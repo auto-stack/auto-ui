@@ -98,6 +98,36 @@ fn module_file(dep_root: &Path, module: &str) -> Option<PathBuf> {
     None
 }
 
+/// Extracts a double-quoted style literal from `tail`, allowing trailing whitespace or `//` comments.
+fn extract_quoted_style_literal(tail: &str) -> Option<String> {
+    let v = tail.trim();
+    if !v.starts_with('"') {
+        return None;
+    }
+    let mut escaped = false;
+    let mut end_idx = None;
+    for (i, ch) in v[1..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => {
+                end_idx = Some(1 + i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let end = end_idx?;
+    let after = v[end + 1..].trim();
+    if !after.is_empty() && !after.starts_with("//") {
+        return None;
+    }
+    Some(v[..=end].to_string())
+}
+
 /// 从源文本里抽单行 `[[pub] style] <name> = "<literal>"` 声明。
 fn style_literal(src: &str, name: &str) -> Option<String> {
     for line in src.lines() {
@@ -114,9 +144,8 @@ fn style_literal(src: &str, name: &str) -> Option<String> {
         if head.trim() != name {
             continue;
         }
-        let v = tail.trim();
-        if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {
-            return Some(v.to_string());
+        if let Some(lit) = extract_quoted_style_literal(tail) {
+            return Some(lit);
         }
     }
     None
@@ -1058,9 +1087,10 @@ fn prepare_component_source_for_target(
             continue;
         };
         let name = name.trim();
-        let value = value.trim();
-        if !name.is_empty() && value.starts_with('"') && value.contains('"') {
-            local_styles.push((name.to_string(), value.to_string()));
+        if !name.is_empty() {
+            if let Some(lit) = extract_quoted_style_literal(value) {
+                local_styles.push((name.to_string(), lit));
+            }
         }
     }
     let mut out = String::with_capacity(src.len());
@@ -5454,7 +5484,34 @@ mod tests {
         for n in &units {
             println!("unit {} = {} bytes", n.id, n.source.len());
         }
-    }}
+    }
+
+    #[test]
+    fn style_with_trailing_comment_strips_comment() {
+        let root = std::env::temp_dir().join(format!(
+            "p116-style-comment-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("src/front")).unwrap();
+        let src = "style timecode = \"text-xs font-mono\" // Phase B: keep mono\nwidget App {\n    view { text \"00:00\" { style: timecode } }\n}\n";
+        let prepared = prepare_component_source(&root, src).expect("prepare");
+        assert!(
+            prepared.source.contains("style: \"text-xs font-mono\""),
+            "inlined style must exclude trailing comment: {}",
+            prepared.source
+        );
+        assert!(
+            !prepared.source.contains("Phase B"),
+            "trailing comment on style declaration must not leak into widget attr: {}",
+            prepared.source
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
 
 /// PLAN-122 永久回归（子模块，可访问本文件私有项）。
 #[cfg(test)]

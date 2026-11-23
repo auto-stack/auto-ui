@@ -2677,11 +2677,14 @@ impl NodeDesktopBridge {
                 }
                 s.publish_focus(focus);
                 let has_authored_buttons = self.buttons.len() > self.route_button_spans.len();
+                let media_widget = widgets::contains_media(&self.view_items);
                 if s.package_frames.is_empty() && self.routes.is_none()
                     && self.inputs.is_empty()
-                    && unsupported_widget_condition(&self.view_items, false).is_none()
-                    && (widgets::contains_svg(&self.view_items) || (!has_authored_buttons
-                        && widgets::contains_preview(&self.view_items)))
+                    && (media_widget
+                        || (unsupported_widget_condition(&self.view_items, false).is_none()
+                            && (widgets::contains_svg(&self.view_items)
+                                || (!has_authored_buttons
+                                    && widgets::contains_preview(&self.view_items)))))
                 {
                     let mut shape = ViewShape::default();
                     project_view_shape(&self.view_items, &mut shape, false).expect("view shape was checked during load");
@@ -3765,6 +3768,12 @@ pub enum NodeDesktopMsg {
         message: String,
         coordinates: Option<(f32, f32)>,
     },
+    MediaEvent {
+        session: i32,
+        instance: usize,
+        message: String,
+        arg: Option<AceStateValue>,
+    },
     PackageClick { session: i32, instance: usize, revision: u64, target: usize },
     PackagePointer {
         session: i32,
@@ -3900,7 +3909,27 @@ impl Component for AceNodeDesktopWindow {
                 });
             }
             NodeDesktopMsg::Pointer { session, instance, message, coordinates } => {
-                with_bridge(|bridge| bridge.dispatch_pointer(session, instance, &message, coordinates));
+                let args = coordinates.map(|(x, y)| [AceStateValue::F32(x), AceStateValue::F32(y)]);
+                with_bridge(|bridge| {
+                    bridge.dispatch_host_event(
+                        session,
+                        instance,
+                        &message,
+                        args.as_ref().map(|a| a.as_slice()),
+                        "ace.desktop.pointer",
+                    )
+                });
+            }
+            NodeDesktopMsg::MediaEvent { session, instance, message, arg } => {
+                with_bridge(|bridge| {
+                    bridge.dispatch_host_event(
+                        session,
+                        instance,
+                        &message,
+                        arg.as_ref().map(std::slice::from_ref),
+                        "ace.desktop.media",
+                    )
+                });
             }
             NodeDesktopMsg::BridgeTick => {
                 with_bridge(|b| b.step());
@@ -3984,21 +4013,22 @@ impl Component for AceNodeDesktopWindow {
 }
 
 impl NodeDesktopBridge {
-    fn dispatch_pointer(
+    fn dispatch_host_event(
         &mut self,
         session: i32,
         instance: usize,
         message: &str,
-        coordinates: Option<(f32, f32)>,
+        args: Option<&[AceStateValue]>,
+        origin: &str,
     ) {
         if self.session == Some(session) {
-            self.apply_pointer(instance, message, coordinates);
+            self.apply_host_event(instance, message, args, origin);
             return;
         }
         if let Some(page) = self.routes.as_deref_mut().and_then(DesktopRoutes::page_mut) {
             if page.session == Some(session) {
                 select_host_session(session);
-                page.apply_pointer(instance, message, coordinates);
+                page.apply_host_event(instance, message, args, origin);
                 if let Some(shell) = self.session {
                     select_host_session(shell);
                 }
@@ -4012,25 +4042,20 @@ impl NodeDesktopBridge {
         }
     }
 
-    fn apply_pointer(&mut self, instance: usize, message: &str, coordinates: Option<(f32, f32)>) {
+    fn apply_host_event(
+        &mut self,
+        instance: usize,
+        message: &str,
+        args: Option<&[AceStateValue]>,
+        origin: &str,
+    ) {
         if !self.can_dispatch_to_current_lane() {
             self.errors.push(format!(
-                "ace.desktop.pointer: message `{message}` refused without an admitted display lane"
+                "{origin}: message `{message}` refused without an admitted display lane"
             ));
             return;
         }
-        match coordinates {
-            Some((x, y)) => {
-                self.dispatch_event(
-                    instance,
-                    message,
-                    Some(&[AceStateValue::F32(x), AceStateValue::F32(y)]),
-                );
-            }
-            None => {
-                self.dispatch_event(instance, message, None);
-            }
-        }
+        self.dispatch_event(instance, message, args);
     }
 }
 

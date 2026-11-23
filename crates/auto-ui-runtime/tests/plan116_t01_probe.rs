@@ -1,0 +1,220 @@
+//! PLAN-116 T-01 probe: A2Vue lane generation for 020-music-player and 030-video-player.
+
+#![cfg(feature = "ace-bridge")]
+
+use auto_ui_runtime::ui::ace_source_prep::prepare_component_source;
+use auto_ui_runtime::ui::ace_vue_script::{
+    generate_sfc_with_lane, generate_sfcs_with_lane_product_stores,
+};
+use std::path::Path;
+
+fn probe_units(app: &str, units: &[&str]) {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/ui")
+        .join(app);
+    for rel in units {
+        let path = base.join(rel);
+        let src = std::fs::read_to_string(&path).expect("read unit");
+        let prepped = prepare_component_source(&base, &src)
+            .map(|p| p.source)
+            .unwrap_or_else(|e| {
+                println!("  prep {app}/{rel} err: {e}");
+                src.clone()
+            });
+        match generate_sfc_with_lane(&prepped, rel) {
+            Ok((sfc, bodies, absent)) => {
+                println!(
+                    "LANE_UNIT {app}/{rel}: OK sfc_bytes={} bodies={} absent={absent:?}",
+                    sfc.len(),
+                    bodies.len()
+                );
+            }
+            Err(e) => {
+                println!("LANE_UNIT {app}/{rel}: FAIL {e}");
+            }
+        }
+    }
+}
+
+fn probe_merged(app: &str, units: &[&str]) {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/ui")
+        .join(app);
+    let mut joined = String::new();
+    for rel in units {
+        let src = std::fs::read_to_string(base.join(rel)).expect("read unit");
+        let prepped = prepare_component_source(&base, &src)
+            .map(|p| p.source)
+            .unwrap_or(src);
+        joined.push_str(&prepped);
+        joined.push('\n');
+    }
+    match generate_sfcs_with_lane_product_stores(
+        &joined,
+        "src/front/app.at",
+        "./a2x_rt.mjs",
+        "./a2x_rt.mjs",
+    ) {
+        Ok((multi, stores)) => {
+            println!(
+                "LANE_MERGED {app}: OK widgets={} stores={}",
+                multi.widgets.len(),
+                stores.len()
+            );
+            for w in &multi.widgets {
+                println!(
+                    "  widget={} sfc_bytes={} bodies={} absent={:?} carried={:?}",
+                    w.name,
+                    w.sfc.len(),
+                    w.bodies.len(),
+                    w.absent,
+                    w.carried
+                );
+            }
+            for s in &stores {
+                println!("  store={} ts_bytes={}", s.name, s.code.len());
+            }
+        }
+        Err(e) => println!("LANE_MERGED {app}: FAIL {e}"),
+    }
+}
+
+#[test]
+fn plan116_t01_020_lane_probe() {
+    probe_units(
+        "020-music-player",
+        &[
+            "src/front/app.at",
+            "src/front/controls.at",
+            "src/front/nav_sidebar.at",
+            "src/front/queue_drawer.at",
+            "src/front/stage.at",
+            "src/front/tracklist.at",
+            "src/front/viewport.at",
+        ],
+    );
+    probe_merged(
+        "020-music-player",
+        &[
+            "src/front/app.at",
+            "src/front/controls.at",
+            "src/front/nav_sidebar.at",
+            "src/front/queue_drawer.at",
+            "src/front/stage.at",
+            "src/front/tracklist.at",
+            "src/front/viewport.at",
+            "src/front/player_store.at",
+        ],
+    );
+}
+
+#[test]
+fn plan116_t01_030_lane_probe() {
+    probe_units(
+        "030-video-player",
+        &[
+            "src/front/app.at",
+            "src/front/controls.at",
+            "src/front/playlist.at",
+            "src/front/viewport.at",
+        ],
+    );
+    probe_merged(
+        "030-video-player",
+        &[
+            "src/front/app.at",
+            "src/front/controls.at",
+            "src/front/playlist.at",
+            "src/front/viewport.at",
+            "src/front/player_store.at",
+        ],
+    );
+}
+
+#[test]
+fn plan116_t01_package_diag_probe() {
+    use ace_core::source::age_component::ComponentScenario;
+    use ace_core::source::age_package::compile_age_package_with_scenario;
+    use ace_core::source::cst::FrontBudget;
+    use ace_core::source::packages::{parse_package_source_age, PackageModuleInput, PACKAGES_CAPABILITY};
+    use auto_ui_runtime::ui::ace_state_bridge::AceAlias;
+
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+    for (app, files) in [
+        (
+            "020-music-player",
+            vec![
+                "app",
+                "controls",
+                "nav_sidebar",
+                "player_store",
+                "queue_drawer",
+                "stage",
+                "tracklist",
+                "viewport",
+            ],
+        ),
+        (
+            "030-video-player",
+            vec!["app", "controls", "player_store", "playlist", "viewport"],
+        ),
+    ] {
+        let mut units = Vec::new();
+        for id in &files {
+            let p = base.join(app).join("src/front").join(format!("{id}.at"));
+            let src = std::fs::read_to_string(&p).unwrap();
+            let res = parse_package_source_age(
+                &src,
+                &[PACKAGES_CAPABILITY.to_string()],
+                FrontBudget::WORK_OWNED_64MIB,
+                &ComponentScenario {
+                    instances: 0,
+                    ops: Vec::new(),
+                },
+                0,
+            );
+            match &res {
+                Ok(syn) => println!(
+                    "PKG_UNIT {app}/{id}: OK components={} imports={}",
+                    syn.age_components.len(),
+                    syn.imports.len()
+                ),
+                Err(ds) => {
+                    let d = &ds[0];
+                    let line = src[..d.span.start.min(src.len())].matches('\n').count() + 1;
+                    let start = src.floor_char_boundary(d.span.start.min(src.len()));
+                    let snip: String = src[start..].chars().take(40).collect::<String>().replace('\n', "\\n");
+                    println!(
+                        "PKG_UNIT {app}/{id}: ERR {}: {} @line {line} ({}..{}) `{snip}`",
+                        d.code, d.message, d.span.start, d.span.end
+                    );
+                }
+            }
+            units.push(PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: (*id).into(),
+                source: src,
+                provider: None,
+            });
+        }
+        let res = compile_age_package_with_scenario(
+            &units,
+            "app::app",
+            AceAlias::Accept,
+            &[PACKAGES_CAPABILITY.to_string()],
+            &ComponentScenario {
+                instances: 1,
+                ops: Vec::new(),
+            },
+        );
+        match res {
+            Ok(c) => println!("PKG_CLOSURE {app}: OK components={}", c.description.components.len()),
+            Err(ds) => {
+                for d in &ds {
+                    println!("PKG_CLOSURE {app}: ERR {}: {} @{}..{}", d.code, d.message, d.span.start, d.span.end);
+                }
+            }
+        }
+    }
+}

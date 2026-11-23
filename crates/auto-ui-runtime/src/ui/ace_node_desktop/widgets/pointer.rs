@@ -7,7 +7,7 @@ use ace_core::source::age_component::{
     ComponentEntryValue, ComponentViewElement, ComponentViewItem,
 };
 
-fn message_for<'a>(el: &'a ComponentViewElement, name: &str) -> Result<Option<&'a str>, String> {
+pub(super) fn message_for<'a>(el: &'a ComponentViewElement, name: &str) -> Result<Option<&'a str>, String> {
     for item in el.items.iter().rev() {
         if let ComponentViewItem::Entry(entry) = item {
             if entry.key == name {

@@ -14,11 +14,13 @@ use crate::ui::{Style, View};
 use ace_core::source::age_component::{
     ComponentClassPart, ComponentField, ComponentViewElement, ComponentViewItem,
 };
-use ace_core::source::ast::{Expr, ExprKind};
+use ace_core::source::ast::{Expr, ExprKind, TypeWord};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod composite;
+mod media;
+pub(super) use media::contains_media;
 mod pointer;
 mod resources;
 pub(super) use resources::{public_assets, PublicImages};
@@ -242,7 +244,7 @@ fn contains_control(items: &[ComponentViewItem]) -> bool {
         ComponentViewItem::Element(element) => {
             matches!(
                 element.tag.as_str(),
-                "accordion" | "carousel" | "collapsible" | "pagination" | "progress" | "slider" | "svg"
+                "accordion" | "carousel" | "collapsible" | "pagination" | "progress" | "slider" | "svg" | "video"
             ) || scroll_axes(element, &style(element)).is_some()
                 || contains_control(&element.items)
         }
@@ -641,18 +643,23 @@ impl Renderer<'_> {
         }
     }
 
-    fn display(&self, expr: &Expr) -> Option<String> {
+    pub(super) fn display(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::StrLit(value) => Some(value.clone()),
             ExprKind::IntLit(value) => Some(value.to_string()),
             ExprKind::BoolLit(value) => Some(value.to_string()),
+            ExprKind::TypedLit { ty, bits } => match ty {
+                TypeWord::Float => Some(f32::from_bits(*bits as u32).to_string()),
+                TypeWord::Double | TypeWord::F64 => Some(f64::from_bits(*bits).to_string()),
+                _ => Some((*bits as i64).to_string()),
+            },
             _ => self_field(expr)
                 .and_then(|field| self.values.iter().find(|(name, _)| name == field))
                 .map(|(_, value)| state_display(value)),
         }
     }
 
-    fn number(&self, el: &ComponentViewElement, prop: &str, default: f32) -> f32 {
+    pub(super) fn number(&self, el: &ComponentViewElement, prop: &str, default: f32) -> f32 {
         expression(el, prop)
             .and_then(|expr| self.display(expr))
             .and_then(|value| value.parse::<f32>().ok())
@@ -686,9 +693,9 @@ impl Renderer<'_> {
     }
 
     fn items(&mut self, items: &[ComponentViewItem]) -> Vec<WidgetView> {
-        items
-            .iter()
-            .filter_map(|item| match item {
+        let mut out = Vec::new();
+        for item in items {
+            match item {
                 ComponentViewItem::Text(leaf) => {
                     let text = self
                         .texts
@@ -696,12 +703,26 @@ impl Renderer<'_> {
                         .cloned()
                         .or_else(|| self.display(&leaf.expr))
                         .unwrap_or_default();
-                    Some(View::text(text))
+                    out.push(View::text(text));
+                }
+                ComponentViewItem::Cond(cond) => {
+                    match super::eval_view_cond(&cond.cond, self.values) {
+                        Ok(true) => {
+                            out.extend(self.items(&cond.then_items));
+                            self.skip_text_leaves(&cond.else_items);
+                        }
+                        Ok(false) => {
+                            self.skip_text_leaves(&cond.then_items);
+                            out.extend(self.items(&cond.else_items));
+                        }
+                        Err(err) => out.push(View::text(err)),
+                    }
                 }
                 ComponentViewItem::Element(el) => {
                     let mut classes = style(el);
                     if let Err(error) = self.append_conditional_classes(el, &mut classes) {
-                        return Some(View::text(error));
+                        out.push(View::text(error));
+                        continue;
                     }
                     let parsed = native_style(&classes);
                     let hidden = parsed.is_hidden();
@@ -710,14 +731,14 @@ impl Renderer<'_> {
                     if hidden {
                         // Keep the AV text cursor aligned with the checked view tree.
                         self.targets.truncate(first_target);
-                        None
                     } else {
-                        Some(view)
+                        out.push(view);
                     }
                 }
-                _ => None,
-            })
-            .collect()
+                _ => {}
+            }
+        }
+        out
     }
 
     fn element(&mut self, el: &ComponentViewElement, classes: &str, parsed: Style) -> WidgetView {
@@ -767,6 +788,7 @@ impl Renderer<'_> {
             },
             "accordion" => self.accordion(el, key),
             "svg" => self.svg(el),
+            "video" => self.video(el, parsed),
             "mouse-area" | "mouse_area" => self.mouse_area(el),
             "link" | "sidebar_menu_button" | "sidebar_menu_sub_button" | "nav-item"
                 if self.state.button_targets.contains_key(&key) =>
@@ -791,6 +813,10 @@ impl Renderer<'_> {
             "progress" => {
                 let max = self.number(el, "max", 100.0).max(f32::EPSILON);
                 let value = self.number(el, "value", 0.0).clamp(0.0, max);
+                let on_seek = match self.progress_seek(el) {
+                    Ok(handler) => handler,
+                    Err(err) => return View::text(err),
+                };
                 self.targets.push(Control {
                     key,
                     label: "Progress".into(),
@@ -803,7 +829,7 @@ impl Renderer<'_> {
                     .child(View::ProgressBar {
                         progress: value / max,
                         style: Some(parsed),
-                        on_seek: None,
+                        on_seek,
                     })
                     .child(View::text(format!("{value} / {max}")))
                     .build()
