@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-121
-status: drafting
+status: executing
 feature_name: U06 Blog Viewer 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-20
+updated_at: 2026-11-25
 plan_revision: 1
-current_step: 0
+current_step: 1
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -18,7 +18,7 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](archived/108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
 
 ## 1. 目标
 
@@ -39,6 +39,8 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 ## 4. 来源与前置
 
 用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+
+2026-11-25 用户要求完成 PLAN-121，授权现有合同内的执行、复审、有限修复和合入。执行基面和依赖身份见 §9。已交 [PLAN-124](archived/124-autoui-u03-routes-and-outlet.md) 是路由挂载、参数及会话的相邻证据。021 与导航菜单的原页交互、焦点及关闭仍按本计划逐端验收。
 
 使用的服务/路由等能力可独立准备；navigationmenu 页面按实际事件和焦点接口交付。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
@@ -74,8 +76,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 当前 harness 如提供任务面板，开工时登记以下任务 ID。各目标按实际接口推进，阶段复核与最终复审分别覆盖对应结果。
 
-- [ ] T-01 固定原项目、依赖与验收矩阵
+- [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
+  - 2026-11-25 已冻结，原入口、独立预期、构建版本与实测首阻断见 §9。
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
 - [ ] T-03 实跑 AV/Iced
@@ -95,6 +98,32 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-20 stage: new，拆分后的草案，实施及产品验证待执行。
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r1 | checkpoint: T-01 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang,auto-down,auto-web}` | branch: `plan-121-dev`（AutoUI、AutoLang） | base_commit: AutoUI `19255aa0a409730995ebb91dcf8a465a39f017b3` | code_commit: 同基面 | dependency_revisions: AutoLang `1dd0991d3201a469ec6121652b24906ab445a73d`、AutoDown `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`、AutoWeb `0cfc7c78446650631d244a9ea442d28635072958`、AutoOS `cdb4883812229576b1f21e6124cd900bfad7c630` | task_ids: T-01 | next_responsible_role: work
+
+原输入按 Git 对象冻结，临时产物在 `D:/autostack/plan-artifacts/plan-121/`。`t01-ui.tar` SHA-256 `78EC6795DB26984EF8826F26F9309F925DE2E52B0C8D39A6F53EA4D4ECE7211A`，`t01-os.tar` `46459E256849217A0F7C167E59DDA73C38B879F4B06972C6A7536CBAB089280F`。主检出的改动未纳入输入。Windows x64，rustc 1.98.0、Node 25.2.1、pnpm 11.6.0。AutoUI Schema 源 `crates/auto-ui-compiler/src/aura/schema.rs` SHA-256 `F91EAF97665C378CF865EB2E38AA93BB6C342EF2F783AAB946D93B35F9D157D0`。
+
+| 原行 | 冻结入口、资源与权限 | 独立预期 | 实际首阻断及生产方 |
+|---|---|---|---|
+| 021 Blog Viewer | 原 `pac.at` 为 `render: vue`、`api: rust`、前端 3021、后端 5441。原 `app.at`、`blog_store.at`、三个 `pages/*.at`、`back/api.at` 及 `back/db.at`，PAC 相对依赖 `stylekit` 与 `themes`。原后端是应用内存中的种子数据，AV 的服务能力须按应用实例授权并在关闭时释放。 | `tests/acceptance.atd` 的 T1–T7 核对 6 张种子卡、Rust 筛选为 2 张、详情路由和至少 3 段、双向点赞、创建置顶并计数为 7、空标题拒绝、确认删除并回归计数。`tests/smoke.spec.ts` 另有主题跨路由 T-P037。按 V-03/V-04 复验嵌入、返焦点、失败重试和资源释放。 | AV `--source` 在根视图 `.store.articles` 处返回 `source.age.component-unsupported`（跨单元 store，exit 4）。严格 A2Vue 在路由包投影返回 `model has no field store`（exit 1）。现行两个入口在解析原路由和挂载服务之前停住。共享多单元接入见 [PLAN-116](116-autoui-media-players-av-vue.md)，续跑条件见 §10。 |
+| Widgets Gallery `/navigationmenu` | 原 `widgets-gallery/pac.at` 为 `render: vm`、端口 4173，原外壳 `/navigationmenu -> use navigationmenu` 及 `pages/navigationmenu.at`、`preview-card` 和 `components/`。完整前端保留 `@autodown/engine` 固定输入，Vue 使用既有 shadcn `navigation-menu` 映射。本页链接目标仅为本页 fragment `#overview` 和 `#buttons`。 | 核对原 `Overview` 链接、`Components` 触发器及 `Buttons and forms` 子链接。触发器应能由键盘打开，关闭恢复焦点，离开与重进清理会话。原静态 `vue-ref` 用于核对组件角色，入口和标注以原 `.at` 为准。 | AV 受检包直接装载原页以 `source.syntax: expected fn, found widget` 拒绝（exit 4）。A2Vue 原 Gallery 的 `/navigationmenu` 指向含同一诊断的 `ace-route-error-41.vue`。通过有无 `href` 以及仅替换最后一段标签的对照，故障定位到 AGE `age-element-tag-dash` 对保留词 `link` 的处理，归 AutoLang AGE 语法。 |
+
+调试工具由工作树执行 `cargo build --locked --offline -j3 -p auto-ui-runtime -p auto-ui-tools --features auto-ui-runtime/ace-bridge,auto-ui-tools/ace-vue --example ace_node_desktop_window --bin auto-ui-tool`。宿主 SHA-256 `B5E423DCBB5CC6D97D8F4E7844CE161DBBF48A3A8F1D8B3A80F3394232F73D6A`，工具 `10B82541AC455F33B9EF1F95DCF9B005E2BE9850F377FE9EF0E5C44EB37CEED6`，已安装的 `auto.exe` `EDDB2CCE50FD8AFE08CD26959C2FE52E090EB833B5C8B9A3F27538B28D947FCF`。A2Vue 启用 `AUTO_UI_ACE_VUE=1`，`AUTO_UI_TOOL_BIN` 指向本树工具，`RUST_MIN_STACK=67108864`，在各原 PAC 根运行 `auto.exe build --render vue --gen-only`。AV `--source` 用于原应用，`--package` 用于菜单语法的单页诊断。每个原输入均保留其 `pac.at`、目录布局和依赖声明。
+
+| 本轮验证面 | 实际结果 | 耗时 |
+|---|---|---|
+| debug 工具准备 | 初试 `CARGO_INCREMENTAL=1` 与本机 sccache 不兼容。按现有 wrapper 的配置重试后两工具均构建成功。`ace_node_desktop_window --prep-only` 退出 0。 | 初试 0.229 s，成功构建 379.738 s，provider 准备 0.629 s |
+| 021 AV 装载和 A2Vue 生成 | 各执行 1 次，分别退出 4 和 1。原产品交互尚未进入测试面。日志 `baseline-blog-av.log` / `baseline-blog-a2vue.log` SHA-256 `CDCAF6813860166392E96126D53700A817A0158F0A62924DB1F21BC438CEACAD` / `4AFC73C70186DAC28EB1774D56BCAC16422C9947EA6B4B671567D7C633905005`。 | 0.516 s / 1.217 s |
+| 116 在途调试宿主对照 | 用现有 `--project` 对照原 021，照样以跨单元 store 诊断退出 4。该临时宿主仅用于对照。`comparison-116-blog-av.log` SHA-256 `9F377108ECFD4425354648935B57AE2420720518CA7E57CD4C11214041A3C490`。 | 0.507 s |
+| AV 菜单原页与语法对照 | 原页 `--package` 退出 4，`navigation-menu-link` 无 `href` 的最小件也退出 4。`navigation-menu-entry` 末段对照、原页仅把 `navigation-menu-link` 临时写成下划线的对照均退出 0。后者仅证明通过语法门，Iced 证据有 1 帧及已关会话，未证原控件动作。原始日志 `baseline-menu-av.log` SHA-256 `E3973BFEF68C40DE26536325F025AC88B1063BBF072110A92B75BAF1EA146B8B`，对照 `baseline-menu-spelling-control.json` `4C70BD744B3A012098D0E7D229896A68EB4527703E3C50F6C7810E5A89D503B6`。 | 0.109 s / 0.198 s / 1.320 s / 1.873 s |
+| 原 Gallery A2Vue 生成与目标检查 | 退出 0，70 路由、234 项产物。`src/router/index.ts` 的 `/navigationmenu` 指向错误页。该页的原诊断保留在 `ace-route-error-41.vue`，SHA-256 `FD597EEDC605A95EAC160FFC068E2F9C3D965E46CCB6DDE1FA9A3F1E10B71773`。生成日志 `baseline-gallery-a2vue.log` `648780C22EF579F66545110016088612A1A6F78207A26FBD7ABB1064287E9FB3`。目标页尚未进入构建后浏览器验收。 | 167.912 s，产物检查未单独计时 |
+
+发现与清理未单独计时。构建前观察到 PLAN-110 及 PLAN-116 的其他工作树测试与链接，期间完成原输入和只读对照，未单计资源等待。本轮没有新增永久用例。真实 Gallery Iced 观察到外壳和侧栏，手工输入未取得目标页交互证据。021 的浏览器、失败恢复、关闭和焦点用例仍未运行。
+
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r1 | outcome: blocked | worktree_path: `D:/autostack/.wt/ui-121/auto-ui` | branch: `plan-121-dev` | code_commit: `19255aa0a409730995ebb91dcf8a465a39f017b3` | task_ids: T-02 | blockers: §10 共享多单元入口及 AGE 标签语法 | next_responsible_role: 共享能力生产方，随后 work。AC-01 有证据，AC-02/03 未通过，T-03 至 T-08 未执行。保留冻结工作树与回放材料。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r1 | round: 1 | from: work | to: work | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-121/auto-ui` | commit: `19255aa0a409730995ebb91dcf8a465a39f017b3` | next: user
+
 ## 10. 待澄清事项
 
-T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
+1. **021，共享路由与 store 装配。** 等 PLAN-116 的消费版本可用，由 AutoUI 两条生产入口对真实闭包重新验证 `use store: BlogStore`。仅对已证实的 021 差额继续修复。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
+2. **`/navigationmenu`，AGE 标签语法。** 共享 AGE 语法由现有生产方维护。需要可消费版本在带属性及带体的标签位置接受原 `navigation-menu-link`，同时保持既有 `link` 路由语义。恢复条件为原页通过两端投影，并在正式产物核实链接、键盘、返焦点和卸载。当前下划线变体仅作归因对照。
