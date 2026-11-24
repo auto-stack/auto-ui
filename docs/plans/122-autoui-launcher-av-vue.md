@@ -463,6 +463,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 3 | from: work | to: work | status: executing | outcome: pass（T-02 模块函数控制流检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang e2062fb7e | next: work（T-02 运算符续行和记录／文本值边界）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui d4faf094 / auto-lang e2062fb7e | code_commit: auto-ui d4faf094 / auto-lang 1b63eb2d2 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 的 JSON key 存在性） | blockers: 无 | next_responsible_role: work
+
+- `json.has_key` 经共享原语目录绑定为 `Dyn, str → bool`，动态参数转换只作用在目录定义的 Dyn 槽。AV 准入核 `Dyn`、文本、`Bool` 和已有 `json.value/1` 能力。两端沿用解析后的对象键语义。Unicode、显式 null、普通键、缺键、非对象、数字键拒绝均有执行或绑定证据。AV 运行 mask 为 `19`，表示命中前三类有效键（含对象字面量），缺键和数组索引未置位。A2X 使用 AGE 包面的受检语义视图发射，生成的脚本由真实 Node 执行，验证 null 键与缺键。
+- 记录 JSON 仍需消费已检查的名义记录字段与嵌套列表信息。下一轮结合现有 `RecordClone`、AV `DynType::Record` 及 A2X 的 widget JSON 转换处理，保留普通 Auto 对裸借用逃逸的拒绝。原样组件的跨行表达式、值边界和真窗／真浏览器尚待验证。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 的新 `p122_json_has_key_distinguishes_null_from_absence` 与两条 JSON 旁支 | 3/3，退出 0 | 联合 `cargo test --offline --locked -p ace-av -p ace-a2x-ts --test conformance --test ts_runtime_and_provider -j 3 --no-run` 19.519 秒 | 新例 0.185 秒；旁支 0.093／0.051 秒 |
+| `ace-a2x-ts --test ts_runtime_and_provider` | 8/8，退出 0；首次新用例误用通用语义视图被拒，换成生产侧使用的 AGE 包面视图后通过 | 首次同上；单目标 `--no-run` 24.835 秒 | 新例 0.228 秒，直接运行既有 JSON 测试 0.084 秒，整模块 0.826 秒 |
+
+本轮新增用例均小于 10 秒，运行时间含进程开销；发现与清理未分计。定向日志 `r2-json-key-run-02.log` SHA256 `376d20140f7a8794bd4ddb838fe33350d858f51fb8ae8e20da5d5c496b953802`，脚本模块 `r2-json-key-a2x-module.log` SHA256 `27f44f1cc44614262381a141f7e67d9d12093bc648fb7ddd2b18b6b9dfe9c650`，AV JSON/HTTP 旁支 `r2-json-key-av-sibling.log` SHA256 `d265963055a038cb714ae3485761e2a7b4537c270e9e3e7f269179ecc435883d`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 4 | from: work | to: work | status: executing | outcome: pass（T-02 JSON key 存在性检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 1b63eb2d2 | next: work（T-02 记录值与 JSON 序列化、运算符续行）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
