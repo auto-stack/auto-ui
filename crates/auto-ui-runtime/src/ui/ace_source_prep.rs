@@ -1137,7 +1137,113 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             out.push('\n');
         }
     }
-    own_helper_results(&out)
+    own_helper_results(&parenthesize_multiline_operands(&out))
+}
+
+/// 作**二元运算右操作数**的跨行字符串加一对括号（`x + "a⏎b"` → `x + ("a⏎b")`）。
+///
+/// 受检 parser 的行敏感规则是"不带括号的表达式不得跨行续写"：运算符之后的右操作数
+/// 首个 token 必须落在运算符所在行。跨行 token（多行字符串）的行按 PLAN-927 取
+/// **结束行**（新旧两套 parser 一致的冻结对齐），于是明明起于同一行的多行字符串也被
+/// 判成续行——整条语句解析失败，进而整个 `widget` 项回退成 `expected fn, found
+/// widget`（运行时这条检查不带诊断文本）。VM/TS 语料的日志拼接大量是这个形状
+/// （020 `app.at` 的 `.Init` 有 4 处 `pins = pins + "…⏎"`）。
+///
+/// 加括号语义中性：括号内深度大于 0，parser 不再设锚点。只在"字符串跨行、前一个有效
+/// token 是二元运算符、圆括号深度为 0"处生效——这些输入今天必然解析失败，所以本改写
+/// 只会把失败变成功，不改变任何既有可解析输入。深度只数圆括号，与 parser 的计数器
+/// 一致。跨行字符串在**左**操作数位、已在一对括号/实参表内、或不跨行时原样保留。
+fn parenthesize_multiline_operands(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 16);
+    // 已写出的源前缀末尾；只在插入括号时冲洗，其余情况整段按偏移复制
+    //（不逐字节落盘，多字节字符不会被拆开）。
+    let mut emitted = 0usize;
+    let mut i = 0usize;
+    // 圆括号深度，以及上一个有效 token 是否为二元运算符。
+    let mut depth = 0i32;
+    let mut after_binary_op = false;
+    // 紧贴引号的 f-string 前缀 `f` 的偏移（括号要加在 `f` 之前）。
+    let mut fstring_at: Option<usize> = None;
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            // 行注释：整段跳到行尾（注释里的引号与括号不算数）。
+            i = src[i..].find('\n').map_or(bytes.len(), |k| i + k);
+            continue;
+        }
+        if b == b'"' {
+            // 字符串字面量：`\` 转义，到闭合引号或文件尾。
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != b'"' {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            let close = j.min(bytes.len());
+            let end = (close + 1).min(bytes.len());
+            let multiline = bytes[i + 1..close].contains(&b'\n');
+            let wrap = multiline && after_binary_op && depth == 0;
+            if wrap {
+                let open = fstring_at.unwrap_or(i);
+                out.push_str(&src[emitted..open]);
+                out.push('(');
+                out.push_str(&src[open..end]);
+                out.push(')');
+                emitted = end;
+            }
+            fstring_at = None;
+            after_binary_op = false;
+            i = end;
+            continue;
+        }
+        fstring_at = None;
+        if b == b'\'' {
+            // 字符字面量（`'x'` / `'\x'`），其中的引号不开字符串。
+            let len = if bytes.get(i + 1) == Some(&b'\\') { 4 } else { 3 };
+            i = (i + len).min(bytes.len());
+            after_binary_op = false;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            // 空白不是 token：`+ "…"` 中间的空格不能清掉"前一个是运算符"。
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+        if is_word(b) {
+            let mut j = i;
+            while j < bytes.len() && is_word(bytes[j]) {
+                j += 1;
+            }
+            if j - i == 1 && b == b'f' && bytes.get(j) == Some(&b'"') {
+                fstring_at = Some(i);
+            } else {
+                after_binary_op = false;
+            }
+            i = j;
+            continue;
+        }
+        let pair = (b, bytes.get(i + 1).copied().unwrap_or(0));
+        if matches!(pair, (b'=', b'=') | (b'!', b'=') | (b'<', b'=') | (b'>', b'=') | (b'&', b'&') | (b'|', b'|') | (b'?', b'?')) {
+            after_binary_op = true;
+            i += 2;
+            continue;
+        }
+        if matches!(pair, (b'-', b'>') | (b'|', b'>')) {
+            // `->` 是箭头、`|>` 是管道，都不是二元运算符。
+            after_binary_op = false;
+            i += 2;
+            continue;
+        }
+        after_binary_op = matches!(b, b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>');
+        i += 1;
+    }
+    out.push_str(&src[emitted..]);
+    out
 }
 
 /// 顶层 helper **结果位**的 `str` 改写成 owned `Str`（`fn f(x float) str {` →
@@ -5862,6 +5968,117 @@ mod tests {
             "the carried helper must return owned text:\n{carried}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PLAN-116（R-05）：作二元运算右操作数的跨行字符串加括号；其余形状不动。
+    #[test]
+    fn package_prep_parenthesizes_a_multiline_string_right_operand() {
+        let root = dep_less_project("paren");
+        let (before, after) = (
+            [
+                "widget W {",
+                "    msg { Go }",
+                "    model { var cmd str = \"\" }",
+                "    view { text \"x\" { } }",
+                "    on {",
+                "        .Go -> {",
+                "            var pins str = \"\"",
+                // 触发：跨行字符串作右操作数，圆括号深度 0（020 的四种真实形态）。
+                "            pins = pins + \"plain",
+                "\"",
+                "            .cmd = \"a\" + .cmd + \"x",
+                "y\"",
+                "            pins = pins + f\"x${pins}y",
+                "z\"",
+                "            pins = pins + \"中文",
+                "文本\"",
+                "            pins = (pins) + \"x",
+                "y\"",
+                // 不触发：不跨行。
+                "            pins = pins + \"abc\"",
+                // 不触发：跨行字符串在左操作数位，或前面不是运算符。
+                "            pins = \"a",
+                "b\" + pins",
+                "            pins = \"a",
+                "b\"",
+                // 不触发：已在一对圆括号 / 实参表内。
+                "            pins = (pins + \"a",
+                "b\") + \"x\"",
+                "            pins = f(pins + \"a",
+                "b\")",
+                // 不触发：注释与字符串内部的同样拼写。
+                "            // pins = pins + \"a",
+                "            pins = \"x + \\\"a",
+                "b\\\"\"",
+                "        }",
+                "    }",
+                "}",
+                "",
+            ],
+            [
+                "widget W {",
+                "    msg { Go }",
+                "    model { var cmd str = \"\" }",
+                "    view { text \"x\" { } }",
+                "    on {",
+                "        .Go -> {",
+                "            var pins str = \"\"",
+                "            pins = pins + (\"plain",
+                "\")",
+                "            .cmd = \"a\" + .cmd + (\"x",
+                "y\")",
+                "            pins = pins + (f\"x${pins}y",
+                "z\")",
+                "            pins = pins + (\"中文",
+                "文本\")",
+                "            pins = (pins) + (\"x",
+                "y\")",
+                "            pins = pins + \"abc\"",
+                "            pins = \"a",
+                "b\" + pins",
+                "            pins = \"a",
+                "b\"",
+                "            pins = (pins + \"a",
+                "b\") + \"x\"",
+                "            pins = f(pins + \"a",
+                "b\")",
+                "            // pins = pins + \"a",
+                "            pins = \"x + \\\"a",
+                "b\\\"\"",
+                "        }",
+                "    }",
+                "}",
+                "",
+            ],
+        );
+        let (src, want) = (before.join("\n"), after.join("\n"));
+        let prepared = prepare_package_source(&root, &src);
+        assert_eq!(prepared, want);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PLAN-116（R-05）：真实语料——020 `app.at` 的 `.Init` 有 4 处日志拼接以跨行
+    /// 字符串收尾；prep 后每处都带括号，同文件里不作右操作数的跨行字符串不动。
+    #[test]
+    fn package_prep_parenthesizes_the_020_init_log_appends() {
+        let ui_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+        let app_root = ui_root.join("020-music-player");
+        let src = std::fs::read_to_string(app_root.join("src/front/app.at")).expect("020 app source");
+        let prepared = prepare_package_source(&app_root, &src);
+        for wrapped in [
+            "pins = pins + (\"log\tinfo\t[music-scan] response arrived (parsed ok)\n\")",
+            "+ .store.library_error + (\"\n\")",
+            "+ rm + (\"; D6 签名面)\n\")",
+            "+ .store.item_count.to_string() + (\"\n\")",
+        ] {
+            assert!(prepared.contains(wrapped), "missing `{wrapped}` in:\n{prepared}");
+        }
+        assert_eq!(prepared.matches("+ (\"").count(), 4, "{prepared}");
+        // 不作右操作数的跨行赋值原样保留（它本来就解析得了）。
+        assert!(
+            prepared.contains(".__desktop_cmd = \"log\tinfo\t[music-scan] scan initiated (GET /api/media/scan)\n\""),
+            "a multi-line assignment must stay untouched:\n{prepared}"
+        );
     }
 }
 

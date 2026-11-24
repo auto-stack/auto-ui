@@ -133,6 +133,8 @@ fn plan116_t01_030_lane_probe() {
 
 /// T-02 诊断入口：解析单个单元文件（`PLAN116_UNIT_FILE=<path>`），打印首条
 /// 诊断或落位结果。用于把每个 B-03 残余缺口定位到具体单元与具体语法点。
+/// 加 `PLAN116_UNIT_PREP=1` 则先过包面 prep（与产品多单元构建同一入口），用于
+/// 区分"原始源缺能力"与"prep 后仍缺能力"。
 #[test]
 fn plan116_t02_parse_one_unit() {
     use ace_core::source::age_component::ComponentScenario;
@@ -143,6 +145,12 @@ fn plan116_t02_parse_one_unit() {
         return;
     };
     let src = std::fs::read_to_string(&path).expect("read unit");
+    let src = if std::env::var("PLAN116_UNIT_PREP").is_ok() {
+        let root = auto_ui_runtime::ui::ace_source_prep::project_root_of(Path::new(&path));
+        auto_ui_runtime::ui::ace_source_prep::prepare_package_source(&root, &src)
+    } else {
+        src
+    };
     let res = parse_package_source_age(
         &src,
         &[PACKAGES_CAPABILITY.to_string()],
