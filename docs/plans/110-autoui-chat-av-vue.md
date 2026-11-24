@@ -276,11 +276,21 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - **未完成清单（如实）**：T-02 blocked；T-03–T-08 未开始；两端原源均未跑通；没有 review pass、merge 收据、归档与清理。已提交并验证的只有 auto-ui `plan-110-dev@d6528af8`（诊断例程、包面单元归一、九条单测；`ace_source_prep::` 31 passed / 1 既有红）。
 - **恢复方式**：同一目标 `/goal 完成计划110` 可直接续跑。恢复入口 = 先读 §10 Q2 的答案；选 1 时先把 `ui-110` 两仓快进到 master（116 落地后）再跑 `D:/autostack/plan-artifacts/plan-110/probe/hostpkg.py <tag>` 与 `drive.py vue all` 复验；选 2 时从 W-g（auto-lang 包面带载荷 prop 回调）与 W-h（Vue 车道多单元装配）开工。检查点都在工作树分支上，未合并、未删除。
 
+2026-11-25 用户裁定（对话中给出）：**Q2 选 1「等 116 交付」**；**S1/H1 回退**；**Q3 由 PLAN-110 顺手移除**。目标当时处于暂停，只执行了后两件明确的改动，T-02 未推进。
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: 按裁定收口 S1/H1 与 Q3 | outcome: pass（T-02 仍 blocked，等 116）| worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@48359160）+ auto-lang fbfc658ff（零改动）| branch: plan-110-dev | base_commit: a1fa640b | code_commit: da0cb116 + 48359160 | task_ids: —（不推进 T-02）| blockers: 等 116 落 master（Q2 选 1）| next_responsible_role: work（116 落地后续跑）
+
+- **S1/H1 没有整笔回退，前一轮的建议有误**：当时说这两项「只服务 `--source` 车道」。实测否定了其中一半——把包面的定型提示置空后，017 在 `--package` 入口立刻退回最初那堵墙（`.store.contacts is not a field of the store declaration (S1)`，`hostpkg.py nohints`）。定型提示在 `prepare_store_units` 里是 `--package` 车道的必需件。
+- **实际删除的（auto-ui `da0cb116`）**：只在 `--source` 车道跑、在 017 路径上是死代码的部分——组件面 prep 的定型提示计算、store 引用记录类型的内联、组件面 store 的提示定型、HTTP 列表赋值拆句（组件面调用 + 包面 store 单元与非 store 单元的调用）及其三个专用 helper。**保留**：`prepare_store_units` 的定型提示、`normalize_store_model` 的提示分支、`package_types`。
+- **判定依据**：删后 `ace_source_prep::` **31 passed / 1 failed**（既有红不变）；宿主 `--package` 入口停在**与删前完全相同**的位置（`module app::composer: unknown function on_send` @ 4070..4078，`hostpkg-final.json` 即 `after-ruling`）。`git revert 8ae6d4ae` 因与后续提交冲突未采用，改为手工精确切除（`probe/apply_ruling.py`）。
+- **Q3（auto-ui `48359160`）**：`ace_package_sfc.rs` 的写死调试落盘其实有**两处**（`generate_package_front_sfc` 与相邻的回落分支各一），都已移除；紧随其后的 `probe` 回落判定保留，行为不变。
+- **仍欠**：`8ae6d4ae` 留下的包面定型提示没有单测（九条单测里没有一条直接钉它）。续跑时补一条「去掉提示即退回 S1」的对照用例。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
 
-**Q2（2026-11-25，待用户裁定；承接 Q1）——T-02 的两端余墙都在本计划不可写的面上，怎么推进？**
+**Q2（2026-11-25，已裁定：选 1「等 116 交付」；S1/H1 按实测结果部分收口，Q3 已移除——见 §9 末段）——T-02 的两端余墙都在本计划不可写的面上，怎么推进？**
 
 - 事实：AV `--package` 六单元入口停在 **W-g**（auto-lang 包面不受理「子组件 handler 体里带载荷的 prop 回调」，仅收无参单位回调）；A2Vue 停在 **W-h**（Vue 车道没有「子组件各成单元」的装配路径，即 116 未交付的 B-03）。auto-ui 侧能在既有授权内做的（单元归一 + 九条单测）已做完并提交（`plan-110-dev@d6528af8`）。
 - 可选：
