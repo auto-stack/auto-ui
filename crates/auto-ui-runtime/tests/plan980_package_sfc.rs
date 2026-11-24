@@ -540,6 +540,42 @@ fn p980_package_sfc_cond_branches_switch_in_real_vue() {
 }
 
 #[test]
+fn p122_package_sfc_emits_module_helper_loop_and_branch_chain() {
+    let helper = r#"
+pub fn score(limit int) int {
+    var n int = 0
+    var sum int = 0
+    while n < limit {
+        if n == 0 {
+            sum = sum + 1
+        } else if n == 1 {
+            sum = sum + 10
+        } else {
+            sum = sum + 100
+        }
+        n = n + 1
+    }
+    return sum
+}
+"#;
+    let panel = r#"
+use helper.score
+widget Panel {
+    msg { Run }
+    model { var result int = 0 }
+    on { .Run -> { .result = score(3) } }
+    view { button "Run" { onclick: .Run } }
+}
+"#;
+    let sfc = generate_package_sfc(&[
+        unit("app", "helper", helper),
+        unit("app", "panel", panel),
+    ], "app::panel").expect("emit a checked loop in an imported helper");
+    assert!(sfc.contains("function a2x_fn_") && sfc.contains("function onRun()"), "{sfc}");
+    assert!(sfc.contains("while (") && sfc.matches("} else {").count() >= 2, "{sfc}");
+}
+
+#[test]
 fn p122_package_sfc_emits_checked_handler_early_return() {
     let source = r#"
 widget Demo {
