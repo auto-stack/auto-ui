@@ -564,6 +564,21 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 10 | from: work | to: work | status: executing | outcome: pass（T-02 输入载荷与条件计算字段检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 1037dd26 / auto-lang 9a793e6b9 | next: work（T-02 UUID、实际弹窗与原组件绑定）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui 1037dd26 / auto-lang 9a793e6b9 | code_commit: auto-ui 8b0aeb7f / auto-lang cc7d3ea09 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c UUID、dialog 与原入口试跑） | blockers: 无 | next_responsible_role: work
+
+- AGE 包面 `str.uuid()` 返回受检的独立 `Str`，由 AV 系统熵源与 A2X widget 的 Web Crypto 各自生成 UUID v4。验证形状、不同调用不同值、AV 已提交状态重复读取稳定，以及参数个数负例。`dialog.open` 走布尔值通道，Iced 使用已有模态层并保留原关闭事件。定向 Iced 交互验证外部点击未透传、Escape 给 handler 传入 `escape`。
+- 096 三个原始模块保留换行、键与 `$event`，按现有包归一后整组件独立编译通过。构建 028 的真实 AV 与 A2Vue 工具后，首次实际入口分别退出 4、1。两端均指向 Launcher 提供给 `CommandPalette.commands` 的裸 `List` 与组件声明的 `List<PaletteCommand>` 的类型边界。AV 未开窗，A2Vue 未产出应用。Launcher 另外提供了包含分类和 Grid 控件的默认插槽，组件接通属性后须实际核父级事件归属。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| UUID 的 AV／Node 定向用例，AGE、聚合、HTTP 与脚本旁支 | 62、33、13、12 条通过 | 联合 `--no-run` 9.735 秒 | 精确 AV 0.147 秒，Node 0.145 秒 |
+| Iced 弹层与控制旁支、链接 Vue 定向生成 | 4 条通过 | `plan114_widget_packages` 联合 `--no-run` 61.623 秒 | 弹层 1.758 秒，其他分别 5.052、0.782、0.228 秒 |
+| 原 Launcher `--source` 窗口入口与 `auto build --render vue --gen-only` | 类型绑定失败，退出 4／1 | `ace_node_desktop_window`、`auto-ui-tool --features ace-vue` 联合原工具编译 157.199 秒 | AV 1.502 秒、Vue 2.598 秒；生成的本地 `deps` junction 待后续实跑后按原清理记录处理 |
+
+证据 SHA256 `r2-dialog-ui-run.log` `7a340404f7aed64a3b51ee3d189dac9b6771b066bed053b5f22f5ea1a1689721`，`r2-uuid-exact-02.log` `9e4b77730aee3205fac1e752f58da9db50091190091a0bb2717b621ad119ac10`，`r2-uuid-regression.log` `4bbc5f50eef17b7f17a9d5809430f9c6542d6600d5a7beb619032f7509756d4a`，`r2-palette-widget-uuid-01.log` `905df5abea132029668b4165571486398c89f6a9818e320d1fc46676a1033edc`，`r2-launcher-iced-initial-01.log` `21d07cb877f6105dff9be9d2c8b21d4b620d71c3fbd418925ba7b82b72e1b411`，`r2-launcher-vue-gen-01.log` `971cf1c8b678f8fd3d8be1dcf40033c8d6749cf384f5580794c3d46fac678ca7`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 11 | from: work | to: work | status: executing | outcome: pass（T-02 UUID 与弹窗检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8b0aeb7f / auto-lang cc7d3ea09 | next: work（T-02 原 Launcher 的列表输入和插槽组合）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
