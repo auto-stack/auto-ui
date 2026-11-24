@@ -571,6 +571,11 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'alert-dialog-footer': 'flex justify-end gap-2',
     'alert-dialog-cancel': 'rounded-md border border-input px-4 py-2 text-sm',
     'alert-dialog-action': 'rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground',
+    'dialog-content': 'flex max-w-full flex-col gap-4 rounded-lg border bg-background p-5 text-foreground shadow-lg',
+    'dialog-header': 'flex flex-col gap-2',
+    'dialog-title': 'text-lg font-semibold',
+    'dialog-description': 'text-sm text-muted-foreground',
+    'dialog-footer': 'flex justify-end gap-2',
   };
   const buttonClasses = tag === 'button' && properties.get('variant') === 'outline'
     ? 'inline-flex items-center justify-center rounded-md border border-input bg-background px-3 py-1 text-sm hover:bg-accent'
@@ -641,12 +646,26 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       }, children),
     ]);
   }
-  if (tag === 'alert-dialog') return h('dialog', {
-    ...props, role: 'alertdialog', 'aria-modal': 'true',
-    class: ['m-auto w-full max-w-lg rounded-lg border bg-background p-5 text-foreground shadow-lg backdrop:bg-black/50', props.class],
-    onVnodeMounted: ({ el: dialog }) => { if (!dialog.open) dialog.showModal(); },
-    onCancel: event => event.preventDefault(),
-  }, children);
+  if (tag === 'alert-dialog' || tag === 'dialog') {
+    const dialog = tag === 'dialog';
+    return h('dialog', {
+      ...props, role: dialog ? 'dialog' : 'alertdialog', 'aria-modal': 'true',
+      class: [dialog
+        ? 'm-auto max-w-full overflow-visible bg-transparent p-0 backdrop:bg-black/50'
+        : 'm-auto w-full max-w-lg rounded-lg border bg-background p-5 text-foreground shadow-lg backdrop:bg-black/50', props.class],
+      onVnodeMounted: ({ el: modal }) => { if (!modal.open) modal.showModal(); },
+      onCancel: event => {
+        event.preventDefault();
+        if (dialog) close?.run(event);
+      },
+      onClick: dialog ? event => {
+        if (event.target === event.currentTarget && properties.get('closeOnOutside') !== 'false') {
+          close?.run(event);
+        }
+      } : props.onClick,
+    }, children);
+  }
+  if (tag === 'slot') return h(Fragment, null, children);
   if (tag === 'sidebar_menu_button' && properties.get('active') === 'true') {
     props.class.push('bg-accent text-accent-foreground');
     props['aria-current'] = 'location';
@@ -664,6 +683,8 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'table-head': 'th', 'table-cell': 'td',
     'alert-dialog-content': 'div', 'alert-dialog-header': 'div', 'alert-dialog-title': 'h2',
     'alert-dialog-description': 'p', 'alert-dialog-footer': 'div',
+    'dialog-content': 'div', 'dialog-header': 'div', 'dialog-title': 'h2',
+    'dialog-description': 'p', 'dialog-footer': 'div',
   };
   if (Object.hasOwn(native, tag)) return h(native[tag], props, children);
   if (/^(div|span|p|strong|em|small|h[1-6]|section|article|header|aside|main|table|thead|tbody|tr|th|td|ul|ol|li)$/.test(tag)) {
@@ -854,7 +875,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       return items.map(element => {
         if (typeof element === 'string') return element;
         if (element.tag === 'svg') return checkedSvgNode(element);
-        if (element.tag === 'alert-dialog' && element.properties.get('open') !== 'true') return null;
+        if ((element.tag === 'alert-dialog' || element.tag === 'dialog') && element.properties.get('open') !== 'true') return null;
         const key = checkedElementKey(element);
         const occurrence = siteOccurrences.get(element.site) ?? 0;
         siteOccurrences.set(element.site, occurrence + 1);
@@ -912,8 +933,9 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           if (extent !== undefined && dimensions === null) {
             throw new Error('ace.widget.pointer: coords must have a finite positive WxH extent');
           }
-          if (element.tag === 'drawer' && kind === 'onclose') {
+          if ((element.tag === 'drawer' || element.tag === 'dialog') && kind === 'onclose') {
             close = { run: domEvent => {
+              if (!active || current !== frame || element.properties.get('disabled') === 'true') return;
               domEvent.stopPropagation();
               dispatch(frame, action);
             } };

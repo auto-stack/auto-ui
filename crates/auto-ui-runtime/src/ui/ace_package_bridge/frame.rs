@@ -496,12 +496,12 @@ impl ViewBindings<'_> {
                 self.destinations.push(to.clone());
             }
         }
-        if matches!(element.tag.as_str(), "drawer" | "alert-dialog")
+        if matches!(element.tag.as_str(), "drawer" | "alert-dialog" | "dialog")
             && property(element, "open") != Some("true")
         {
             return Ok(());
         }
-        let event_key = if element.tag == "drawer" { "onclose" } else { "onclick" };
+        let event_key = if matches!(element.tag.as_str(), "drawer" | "dialog") { "onclose" } else { "onclick" };
         let disabled = property(element, "disabled") == Some("true");
         if let Some(event) = element.events.iter().find(|event| event.key.eq_ignore_ascii_case(event_key)) {
             let target = self.action(event, disabled)?;

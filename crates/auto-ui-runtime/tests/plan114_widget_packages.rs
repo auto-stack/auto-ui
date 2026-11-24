@@ -1645,6 +1645,67 @@ widget App {
 }
 
 #[test]
+fn p122_checked_dialog_uses_authored_escape_and_keeps_outside_clicks_inert() {
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{AceNodeDesktopWindow, StepOutcome},
+        ace_state_bridge::AceStateValue,
+        iced::ComponentIced,
+        Component,
+    };
+    use iced::keyboard::{key::Named, Key};
+
+    ui980::require_prepared();
+    let source = r#"
+widget App {
+    msg { Show, Close(str), Background }
+    model {
+        var open bool = false
+        var closed Str = ""
+        var hits int = 0
+    }
+    on {
+        .Show -> { .open = true }
+        .Close(reason) -> {
+            .open = false
+            .closed = reason
+        }
+        .Background -> { .hits += 1 }
+    }
+    view {
+        col {
+            button (text: "Open", onclick: .Show) {}
+            button (text: "Background", onclick: .Background) {}
+            dialog (open: .open, onclose: .Close("escape"), closeOnOutside: false) {
+                dialog-content (showCloseButton: false) {
+                    dialog-header { dialog-title "Palette" {} }
+                    slot {}
+                }
+            }
+        }
+    }
+}
+"#;
+    let mut bridge = NodeDesktopBridge::load_package(vec![unit("app", "app", source)], "app::app", 1).unwrap();
+    bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    assert!(matches!(bridge.dispatch_typed(0, "Show", &[]), StepOutcome::Dispatched { .. }));
+    let mut ui = iced_test::simulator(window.view_iced());
+    assert!(ui.find("Palette").unwrap().visible_bounds().is_some());
+    ui.click("Background").unwrap();
+    assert_eq!(ui.into_messages().count(), 0, "the modal owns outside clicks");
+    let mut ui = iced_test::simulator(window.view_iced());
+    ui.tap_key(Key::Named(Named::Escape));
+    for event in ui.into_messages() {
+        window.on(event);
+    }
+    let outcome = bridge.step();
+    assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == "Close"), "{outcome:?}");
+    assert!(bridge.states(0).unwrap().contains(&("closed".into(), AceStateValue::Str("escape".into()))));
+    assert!(iced_test::simulator(window.view_iced()).find("Palette").is_err());
+    bridge.close_session().unwrap();
+}
+
+#[test]
 fn guarded_child_timer_follows_keyed_mounts_and_restarts_after_remount() {
     use auto_ui_runtime::ui::ace_node_desktop::{current_session, AceNodeDesktopWindow, StepOutcome};
     use auto_ui_runtime::ui::Component;

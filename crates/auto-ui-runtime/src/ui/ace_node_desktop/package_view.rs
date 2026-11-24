@@ -127,7 +127,7 @@ impl FrameView<'_> {
                 Err(error) => View::text(error),
             };
         }
-        if matches!(element.tag.as_str(), "drawer" | "alert-dialog")
+        if matches!(element.tag.as_str(), "drawer" | "alert-dialog" | "dialog")
             && prop(element, "open") != Some("true")
         {
             return View::empty();
@@ -136,14 +136,25 @@ impl FrameView<'_> {
             return self.input(element, path);
         }
         let mut children = self.items(&element.children, path, outlet);
-        if element.tag == "alert-dialog" {
+        if matches!(element.tag.as_str(), "alert-dialog" | "dialog") {
             // A modal's viewport is the window, even when its owner scrolls.
+            let dialog = element.tag == "dialog";
+            let on_dismiss = if dialog {
+                self.frame.click(path).map(|target| self.action(target))
+            } else {
+                None
+            };
+            let placement = if dialog && prop(element, "closeOnOutside") == Some("false") {
+                PopoverPlacement::ModalExplicit
+            } else {
+                PopoverPlacement::Modal
+            };
             self.dialogs.push(View::Popover {
                 anchor: PopoverAnchor::Widget(Box::new(View::empty())),
                 content: Box::new(View::col().children(children).build()),
-                placement: PopoverPlacement::Modal,
+                placement,
                 open: true,
-                on_dismiss: None,
+                on_dismiss,
             });
             return View::empty();
         }
@@ -285,7 +296,7 @@ impl FrameView<'_> {
                 style,
             },
             "text" | "span" | "h1" | "h2" | "h3" | "th" | "td" | "codeblock"
-            | "alert-dialog-title" | "alert-dialog-description"
+            | "alert-dialog-title" | "alert-dialog-description" | "dialog-title" | "dialog-description"
                 if children.is_empty() =>
             {
                 View::Text {
@@ -310,7 +321,7 @@ impl FrameView<'_> {
                     children.insert(0, View::text(label.to_owned()));
                 }
                 let layout = rederive_layout(style.as_ref()).unwrap_or(match tag {
-                    "row" | "tr" | "mouse-area" | "alert-dialog-footer" => RederivedLayout::Row,
+                    "row" | "tr" | "mouse-area" | "alert-dialog-footer" | "dialog-footer" => RederivedLayout::Row,
                     "grid" => RederivedLayout::Grid { cols: 1, gap: 0 },
                     _ => RederivedLayout::Column,
                 });
@@ -551,13 +562,13 @@ fn style(element: &WidgetElement) -> Option<Style> {
                 "h2" => "text-lg font-semibold",
                 "preview-card" => "rounded-md border p-4",
                 "codeblock" => "font-mono bg-muted p-2",
-                "alert-dialog-content" => {
+                "alert-dialog-content" | "dialog-content" => {
                     "w-96 bg-background border border-border rounded-lg shadow-lg p-6 gap-4"
                 }
-                "alert-dialog-title" => "text-lg font-semibold",
-                "alert-dialog-description" => "text-sm text-muted-foreground",
-                "alert-dialog-header" => "gap-2",
-                "alert-dialog-footer" => "justify-end gap-2",
+                "alert-dialog-title" | "dialog-title" => "text-lg font-semibold",
+                "alert-dialog-description" | "dialog-description" => "text-sm text-muted-foreground",
+                "alert-dialog-header" | "dialog-header" => "gap-2",
+                "alert-dialog-footer" | "dialog-footer" => "justify-end gap-2",
                 "alert-dialog-cancel" => "border bg-background text-foreground rounded-md px-4 py-2",
                 "alert-dialog-action" => "bg-primary text-primary-foreground rounded-md px-4 py-2",
                 _ => return None,
