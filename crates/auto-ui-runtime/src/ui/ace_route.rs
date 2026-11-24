@@ -48,8 +48,20 @@ pub(super) fn front_package_units(
     source: &str,
     modules: &[PathBuf],
 ) -> Result<(Vec<PackageModuleInput>, RouteModulePaths), String> {
+    front_package_units_with(app, source, modules, &(str::to_string as fn(&str) -> String))
+}
+
+/// 同 [`front_package_units`]，但每个单元的**原始源**先经 `rewrite`（内存态，不落盘、
+/// 不改语料），再过包面 prep。桌面宿主用它前缀化相对 HTTP 地址——与 VM 桌面在
+/// `build_dynamic_component` 前对前端源做的变换是同一个函数。
+pub(super) fn front_package_units_with(
+    app: &Path,
+    source: &str,
+    modules: &[PathBuf],
+    rewrite: &(dyn Fn(&str) -> String + Sync),
+) -> Result<(Vec<PackageModuleInput>, RouteModulePaths), String> {
     // PLAN-116（R-13）：多单元包面编译前过**包面 prep**——pac `dep` 的样式导入
-    //（`use stylekit.styles: caption_text`）落成本地 `style` 声明并空白化导入行；
+    // （`use stylekit.styles: caption_text`）落成本地 `style` 声明并空白化导入行；
     // **不**内联 store/helper（多单元编译不允许重复 store）。
     let root = super::ace_source_prep::project_root_of(app);
     let unit = |id: String, source: String| PackageModuleInput {
@@ -57,7 +69,7 @@ pub(super) fn front_package_units(
         version: "1.0.0".into(),
         id,
         source: super::ace_widget_packages::normalize_legacy_json_import(
-            super::ace_source_prep::prepare_package_source(&root, &source),
+            super::ace_source_prep::prepare_package_source(&root, &rewrite(&source)),
         ),
         provider: None,
     };

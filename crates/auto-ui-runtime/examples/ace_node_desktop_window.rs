@@ -8,6 +8,11 @@
 //!   [--sqlite-db <path>]（PLAN-113 T-03：安装真实 SQLite 宿主桥）
 //!   [--script "3:click:0:2,5:click:0:2,7:click:1:2,9:close,11:late,13:reopen"]
 //!   （脚本语法 tick:动作[:实例:目标]；动作 click/close/late/reopen。）
+//!   [--project <app.at> [--app-id <id> --media-root <directory>]]
+//!   （多单元应用：入口与 `src/front` 兄弟单元经产品单元构建进 AGE 包面；
+//!   给 `--media-root` 时同时起真实 back proxy 的原生 media 路由——
+//!   `/api/media/scan` 与 HTTP 206 的 `/api/media/stream/:id`——并把前端源里的
+//!   相对 `/api/…` 地址在内存态前缀化，语料文件不动。）
 
 use auto_lang_core::file_session::FileWritePermissions;
 use auto_ui_runtime::ui::ace_node_desktop::{
@@ -29,6 +34,10 @@ fn main() {
     // PLAN-980 ④-A #2b：AGE 包闭包输入（多单元 + 入口）——与 --source 二选一。
     let mut package_spec: Option<String> = None;
     let mut package_entry: Option<String> = None;
+    // PLAN-116 T-03：多单元应用的产品路径入口，及其后端供给。
+    let mut project_app: Option<String> = None;
+    let mut app_id: Option<String> = None;
+    let mut media_root: Option<String> = None;
     let mut file_root: Option<String> = None;
     let mut file_writes = FileWritePermissions::default();
     // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 opt-in；证据入 bridge evidence）。
@@ -44,6 +53,9 @@ fn main() {
             "--script" => script_spec = args.next(),
             "--package" => package_spec = args.next(),
             "--entry" => package_entry = args.next(),
+            "--project" => project_app = args.next(),
+            "--app-id" => app_id = args.next(),
+            "--media-root" => media_root = args.next(),
             "--file-root" => file_root = Some(args.next().expect("--file-root <directory>")),
             "--sqlite-db" => sqlite_db = Some(args.next().expect("--sqlite-db <path>")),
             "--file-writes" => {
@@ -67,7 +79,42 @@ fn main() {
         }
     }
     let evidence_path = evidence_path.expect("--evidence <out.json> is required");
-    let mut bridge = if let Some(spec) = &package_spec {
+    // The back proxy outlives the window: the program's media requests keep
+    // being answered for as long as the session is open.
+    let mut media_proxy = None;
+    let mut bridge = if let Some(app) = &project_app {
+        let rewrite: Box<dyn Fn(&str) -> String + Sync> = match (&media_root, &app_id) {
+            (Some(root), Some(id)) => {
+                let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
+                    lazy_sessions: false,
+                    port: 0,
+                    sessions: Vec::new(),
+                    native_media: vec![auto_ui_runtime::back_proxy::NativeMediaApp {
+                        app_id: id.clone(),
+                        media_root: Some(root.clone()),
+                    }],
+                    native_photos: Vec::new(),
+                })
+                .unwrap_or_else(|error| {
+                    eprintln!("ace_node_desktop_window: back proxy start failed: {error}");
+                    std::process::exit(10);
+                });
+                let base = proxy.base_url_for(id);
+                eprintln!("ace_node_desktop_window: media backend for `{id}` at {base} (root {root})");
+                media_proxy = Some(proxy);
+                Box::new(move |source| auto_lang_core::back_prefix::prefix_api_url_literals(source, &base, id))
+            }
+            // A back end without a declared media root, or no back end at all.
+            _ => Box::new(|source| source.to_string()),
+        };
+        match NodeDesktopBridge::load_app(std::path::Path::new(app), instances, rewrite.as_ref()) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("ace_node_desktop_window: project load failed: {e}");
+                std::process::exit(4);
+            }
+        }
+    } else if let Some(spec) = &package_spec {
         // --package "app::main=<path>; util::steps=<path>" --entry app::main
         let entry = package_entry.expect("--entry <pkg::module> is required with --package");
         let mut units = Vec::new();

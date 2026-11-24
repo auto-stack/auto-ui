@@ -2319,6 +2319,27 @@ impl NodeDesktopBridge {
         on_widget_stack("compile", || Self::load_package_paths(units, entry, instances, RouteModulePaths::new()))
     }
 
+    /// Load a multi-unit application the way the product builds it: the entry
+    /// `app.at` together with its sibling units under `src/front`, each passed
+    /// through the package prep. `rewrite` sees every unit's raw source first
+    /// (in memory; the corpus on disk is never changed) — the desktop uses it to
+    /// prefix relative HTTP addresses before the back proxy's port is known to
+    /// the program.
+    pub fn load_app(
+        app_at: &std::path::Path,
+        instances: usize,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
+    ) -> Result<Self, String> {
+        on_widget_stack("compile", || {
+            let source = std::fs::read_to_string(app_at)
+                .map_err(|error| format!("ace.app.source: {}: {error}", app_at.display()))?;
+            let modules = front_route_modules(app_at)?;
+            let (units, paths) =
+                super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
+            Self::load_package_paths(units, "app::app", instances, paths)
+        })
+    }
+
     fn load_package_paths(
         units: Vec<PackageModuleInput>,
         entry: &str,
@@ -3639,6 +3660,17 @@ impl NodeDesktopBridge {
                                 "instance": a.instance, "kind": a.kind,
                                 "slot": a.slot, "value": a.value,
                             })).collect::<Vec<_>>(),
+                            // The checked events the published frame offers, by
+                            // target index: what a script's click resolves to.
+                            "package_actions": (0..s.instances).map(|instance| {
+                                s.package_frame(instance).map(|frame| {
+                                    frame.action_rows().iter().map(|row| serde_json::json!({
+                                        "target": row.target, "key": row.key,
+                                        "message": row.message, "node": row.node,
+                                        "instance": row.instance, "disabled": row.disabled,
+                                    })).collect::<Vec<_>>()
+                                }).unwrap_or_default()
+                            }).collect::<Vec<_>>(),
                         })
                     })
                     .collect::<Vec<_>>()

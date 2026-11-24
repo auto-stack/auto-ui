@@ -82,6 +82,19 @@ pub struct PackageAction {
     queued_control: Option<String>,
 }
 
+/// One checked event offered by a package frame revision. `target` is the index a
+/// pointer or a script uses; `node` is the owning component and `instance` its
+/// child-instance path (empty for the root).
+#[derive(Debug, PartialEq, Eq)]
+pub struct PackageActionRow<'a> {
+    pub target: usize,
+    pub key: &'a str,
+    pub message: &'a str,
+    pub node: usize,
+    pub instance: &'a [usize],
+    pub disabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ChildTimerOwner {
     Scenario { path: Vec<usize>, node: usize, instance: Vec<usize> },
@@ -184,6 +197,22 @@ impl PackageFrame {
         path: &[usize],
     ) -> Option<(Option<usize>, Option<usize>, Option<usize>)> {
         self.pens.get(path).copied()
+    }
+
+    /// One reachable checked event of this revision, for scripts and evidence.
+    pub fn action_rows(&self) -> Vec<PackageActionRow<'_>> {
+        self.actions
+            .iter()
+            .enumerate()
+            .map(|(target, action)| PackageActionRow {
+                target,
+                key: action.source.key.as_str(),
+                message: action.message.as_str(),
+                node: action.node,
+                instance: action.instance.as_slice(),
+                disabled: action.disabled,
+            })
+            .collect()
     }
 
     pub(crate) fn click(&self, path: &[usize]) -> Option<usize> {
