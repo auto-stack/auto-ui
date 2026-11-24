@@ -131,6 +131,52 @@ fn plan116_t01_030_lane_probe() {
     );
 }
 
+/// T-02 诊断入口：解析单个单元文件（`PLAN116_UNIT_FILE=<path>`），打印首条
+/// 诊断或落位结果。用于把每个 B-03 残余缺口定位到具体单元与具体语法点。
+#[test]
+fn plan116_t02_parse_one_unit() {
+    use ace_core::source::age_component::ComponentScenario;
+    use ace_core::source::cst::FrontBudget;
+    use ace_core::source::packages::{parse_package_source_age, PACKAGES_CAPABILITY};
+
+    let Ok(path) = std::env::var("PLAN116_UNIT_FILE") else {
+        return;
+    };
+    let src = std::fs::read_to_string(&path).expect("read unit");
+    let res = parse_package_source_age(
+        &src,
+        &[PACKAGES_CAPABILITY.to_string()],
+        FrontBudget::WORK_OWNED_64MIB,
+        &ComponentScenario {
+            instances: 0,
+            ops: Vec::new(),
+        },
+        0,
+    );
+    match &res {
+        Ok(syn) => println!(
+            "ONE {path}: OK components={} imports={}",
+            syn.age_components.len(),
+            syn.imports.len()
+        ),
+        Err(ds) => {
+            for d in ds.iter().take(5) {
+                let line = src[..d.span.start.min(src.len())].matches('\n').count() + 1;
+                let start = src.floor_char_boundary(d.span.start.min(src.len()));
+                let snip: String = src[start..]
+                    .chars()
+                    .take(48)
+                    .collect::<String>()
+                    .replace('\n', "\\n");
+                println!(
+                    "ONE {path}: ERR {}: {} @line {line} ({}..{}) `{snip}`",
+                    d.code, d.message, d.span.start, d.span.end
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn plan116_t01_package_diag_probe() {
     use ace_core::source::age_component::ComponentScenario;
