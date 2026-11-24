@@ -363,6 +363,46 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 10 | from: user | to: work | status: executing | outcome: pass（裁定落定，续跑）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 | next: work（T-02 余量：依赖组件包装配改写）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: Q2 选 2 后的可行性量化——AGE 包面对依赖组件包的受理表 | outcome: partial（选 2 的成本远高于估计，见 §10 Q3）| worktree_path: D:/autostack/.wt/ui-122/auto-ui | code_commit: 8e7ce8c0（本轮无代码改动；auto-lang 零改动，临时用例已撤）| task_ids: T-02（进行中）| next_responsible_role: user（Q3）
+
+**判据**：auto-lang 临时用例（已撤）对变体模块直接编译，`plan-artifacts/plan-122/probe/fnprobe.py`。「通过」= 模块绑定/检查通过或错误推进到无关的后续检查。
+
+| 位置 | **受检** | **不受检** |
+|---|---|---|
+| 模块级 fn 签名 | `List<记录>` 参数与返回值；多参数 | — |
+| fn 体·循环 | 条件 `for`；`break`；循环内 `return`；下标读参数列表元素的字段（`items[i].n`）；带类型的元素局部量后只读字段（`var item R = items[i]; item.n`）；`out.push(items[i])` | `for x in <列表>`；`while`（仅在不含 List 类型的模块里被拒；带 List 签名时切到聚合面后可用）；`else if` 链 |
+| fn 体·值 | 整个列表作实参/返回值（`json.stringify(items)`、`return items`、`return out`）；`if` 表达式（含记录字面量字段内）；`&&`/`||`/`!`；负数字面量初值 | **整条记录元素作为值**（传参 `g(items[0], …)`、`json.stringify(items[0])`、`out.push(item)`：`view-escape`）；**局部 `List<str>` 的元素读**（`ids[0]`/`ids.get(0)`，即使先绑定到带类型局部量）；`.substr()` 结果直接作 `-> str` 返回（`expected str, found Str`） |
+| fn 体·文本 | `.starts_with`、`.contains`、字符串拼接 | — |
+| widget·handler | `str.uuid()`、`if !.open`、列表重置、handler 自调用、嵌套 if | `return`（文法无控制转移） |
+| widget·视图 | `dialog (…)`、`slot {}`、`input (value: .draft + "", disabled: !.editing, onkeydown.up.prevent: …)`、带方括号的 style、`else if` 链、`if .rows.len() == 0`、不带 key 的 `for x in .list` | `for x in .list key: x {…}` 的 `key:` 子句 |
+| widget·computed | if 表达式、`else if` 链、`.len()` | 表达式跨行续写（行尾 `&&`） |
+| 导入 | `use auto.json`、多名导入 | — |
+
+**对照 096 组件源，逐函数可改性**：
+
+| 函数 | 用到的不受检构造 | 机械改写可解？ |
+|---|---|---|
+| `command_palette.at` 的 18 处 handler `return` | 控制转移 | 可（现成标志位改写） |
+| `command_palette.at` 视图 `for … key:`、`computed` 续行 | 两处语法 | 可（去 `key:`、折行） |
+| `palette_data`：`palette_error`、`palette_rows`、`palette_active` | for-in、`break`、多行条件 | 大体可（下标循环 + 字段投影） |
+| `palette_data`：`palette_commands` | `json.parse(json.stringify(item))` 后按 `json.has_key` 重建记录 | **不可**——整条元素作值；对带类型输入它是恒等映射，但这是语义判断，不是模式 |
+| `palette_data`：`palette_move`（及 `palette_local` 的 `ranks[i]`） | 局部 `List<str>`/`List<int>` 的元素读作返回值 | **不可**——元素读不是值，需改成标量跟踪 |
+| `palette_search`：`palette_local` / `palette_rank` | `palette_rank(item, query)` 整条记录传参；`while`；`else if` 链 | 传参**不可**（除非内联并改成字段实参）；其余可 |
+| `palette_search`：`palette_trim`、`palette_ascii_lower` | `while`、`else if` 链、`.substr()` 返回 | 部分可；`Str`/`str` 返回面还需逐处转换 |
+
+**结论**：选 2 不是「套用现成机制」。语法层的 6 类可以机械改写，但有 3 个函数（`palette_commands`、`palette_move`、`palette_local`/`palette_rank`）依赖 AGE 包面不承载的语义（整条记录作值、记录的 JSON 反射、局部标量列表的元素值），只能在 prep 里**手写等价实现**——即原 Q1 选项 2 当初的估计（体量大、语义保真风险高）成立，我在 Q2 里说的「成本远低于当时估计」是错的。
+
+**Q3（2026-11-25，需用户裁定）**：Q2 选 2 的前提（复用现成机制、成本低）经量化不成立。AGE 包面不承载「整条记录作值 / 记录的 JSON 反射 / 局部标量列表的元素值」，096 的 CommandPalette 有 3 个函数建立在这些语义上，prep 侧只能手写等价实现。请选：
+
+1. **继续做 prep 侧的依赖包改写层**：6 类机械规则 + 3 个函数的手写等价实现（等于在每次装配时重写 096 的核心逻辑，需要用 VM 行为对照测试保真）。体量大，且这些等价实现没有独立的 owner 归属。
+2. **原选项 3（建议）**：AV 腿分两段交付——028 自有源（模型、全部 handler、grid/隐藏视图分支）以 AGE 包面真实窗口为证据（现已可装载）；palette 模式以 VM/Iced 真实窗口为证据（028 原 `auto run -r vm` 即 Iced 真窗；096 已有 Native VM 的 Launcher provided 证据可复用）。需你批准变更 §6 V-03 的口径。
+3. **为 CommandPalette 做一份 AGE 原生实现并立项**（新增文件，不改 096 现有源），本计划挂起等它；或移交 096/组件 owner。
+4. **扩 auto-lang**补这三类语义（整条记录作值、局部列表元素值、记录 JSON 反射）——回到语言面，体量最大。
+
+我的建议是 2：它能按原计划把 028 交付掉，并且诚实地区分了「哪些是 AGE 证据、哪些是 VM 证据」；CommandPalette 的 AGE 原生化作为独立事项另行立项。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 11 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb（零改动）| next: user（§10 Q3）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
