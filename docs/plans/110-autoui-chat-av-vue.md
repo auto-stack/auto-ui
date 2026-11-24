@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-110
-status: drafting
+status: executing
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-20
+updated_at: 2026-11-24
 plan_revision: 1
-current_step: 0
+current_step: 1
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -39,6 +39,8 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 ## 4. 来源与前置
 
 用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+
+**授权（2026-11-24）**：用户 `/goal 完成计划110` = /auto-plan-goal 全链授权（work→review→bounded repair→merge，含建组工作树与落主后归档清理）；不授权改目标/验收/范围/仓集/预算。实际工具版本、两端入口与首阻断见 §9 T-01 收据。
 
 实际 SSE/HTTP 和 Store 端口齐后验消息流。状态与共享 Store 接面可消费 105 相关已交结果。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
@@ -74,7 +76,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 当前 harness 如提供任务面板，开工时登记以下任务 ID。各目标按实际接口推进，阶段复核与最终复审分别覆盖对应结果。
 
-- [ ] T-01 固定原项目、依赖与验收矩阵
+- [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
@@ -95,6 +97,209 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-20 stage: new，拆分后的草案，实施及产品验证待执行。
 
+2026-11-24 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass（授权确认，见 §4） | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: 基面见下 | next: work（T-01）
+
+2026-11-24 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-01 固定源/oracle/两端入口 + 双端首阻断 | outcome: pass（T-01）| worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@38e91a2a，基=master tip a1fa640b）+ auto-lang（plan-110-dev@fbfc658ff，基=master tip）+ 只读兄弟 auto-web 0cfc7c7 / auto-down 456c86a（detached）| branch: plan-110-dev×2 | base_commit: auto-ui a1fa640b / auto-lang fbfc658ff | code_commit: 38e91a2a（仅诊断例程 `crates/auto-ui-runtime/examples/p110_diag.rs`，无产品代码改动）| dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac, auto CLI `D:/autostack/auto-man/target/debug/auto.exe` SHA256 `eddb2cce…d947fcf`（与 114/119 钉版一致）| task_ids: T-01 | evidence: `D:/autostack/plan-artifacts/plan-110/`（原始日志与探针，merge 时折叠）| blockers: 无（T-02 待接缺口见下表）| next_responsible_role: work（T-02）
+
+**T-01 逐行矩阵（2026-11-24 核，原源零改动）**
+
+| 项 | 固定值 |
+|---|---|
+| 原项目源 | `examples/ui/017-chat/`（17 tracked）：`pac.at` `bc2583fd…f93f14ad`、`src/front/app.at` `3ffa54a2…5e8a273b8`（124 行）、`chat_store.at` `7695e2da…1d7b998`（51）、`chat_sidebar.at` `08e7b105…9797b476`（95）、`message_thread.at` `388e07a4…e54fb12c`（97）、`composer.at` `514effb1…e0f772c4`（64）、`types.at` `617f9243…cadb6fa`、`src/back/api.at` `4430a679…d35ec2`、`src/back/db.at` `decfdb25…cc75deb`；oracle `tests/acceptance.atd` `26bd0ade…`、`tests/smoke.spec.ts` `e8717f3f…`、`tests/vm-smoke.mjs` `dbf8ea4c…` |
+| 实际使用组件 | `dep stylekit`（`caption_text`）、`dep themes`（`Auto, Solarized`）；`store ChatStore`（6 model 字段、7 handler）；`use chat_store/chat_sidebar/message_thread/composer`；`timer`、`computed`、`design { theme, mode }`；`Http.get_json/post`、`json.from_value`、`try/catch`；视图 `for`、`if`、`f"…"`、`onclick:` 带参、`oninput` lambda、`onenter` |
+| 原 oracle（独立预期） | ①`acceptance.atd` T1–T13：首屏 ≥5 条含 Alice/Bob；双向气泡；发送后右侧新气泡；空不发；发后清空；T6/T7/T9 = **SSE**（EventSource `/api/stream`、跨标签 NewMessage 与 Typing）；T10 联系人；T11 Emoji；T12 Bot Reply；T13 搜索过滤。②`vm-smoke.mjs` A–F：seed、type 回写、Send/Enter 闭环、timer、主题 2x2 往返保草稿。③后端数据独立预期（`db.at`）：4 联系人、5 条 seed、`nextid=5`，`create_message` 置 `mine:true`，bot 按 `contact_id` 回四种固定文本。④源内自述（PLAN-043 注释）：**VM/AV 轨无 SSE 源**，Typing 面保留 handler 而无源，消息走 HTTP——SSE 真流属 A2Vue 端；A2Vue T8 把 EventSource/网络错误排除在"实质错误"之外，原 oracle **没有**显式重连用例，断连恢复按 V-03/V-04 的"取消或断连后旧回写不落、重试恢复"补验，不借用原 T 编号 |
+| 原运行模式 | Vue：`auto gen` + `auto run`（Vue dev :3000 + Axum :8080，`api: "rust"`）；VM：`auto run --render=vm` + MCP 断言 |
+| AV 端入口 | `ace_node_desktop_window.exe --source src/front/app.at --evidence <json>`（prep=`prepare_component_source`→`NodeDesktopBridge::load`）；原项目无 widget 级 `use { package }` 导入 |
+| A2Vue 端入口 | `AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool> RUST_MIN_STACK=67108864 auto.exe build --render vue --gen-only`，后续 `pnpm install --offline` + `pnpm run build` + Playwright 真浏览器 |
+| 工具身份（本树 debug，`--locked --offline -j4`） | `target/debug/examples/ace_node_desktop_window.exe` SHA256 `20eba680…e094f8a`（2m55s）；`auto-ui-tool.exe`（`--features ace-vue`）`1fb79f15…0a211`（5m22s）；诊断例程 `p110_diag.exe` |
+| 环境 | Windows x64、rustc 1.98.0、Node 25.2.1 / pnpm 11.6.0；构建期间机器上有他会话 cargo/rustc 在跑，本计划全程 `-j4`（首次宿主构建中 `auto-lang-core` 的 rustc 无诊断退出，重试即过）|
+| 主检出预检 | auto-ui 主检出仅 `docs/plans/README.md` 未提交（文档面）；**auto-lang 主检出带他方未提交改动**（`experimental/ace/**` 4 项代码面 + 文档）——未触碰，T-02 若需写 auto-lang 走本组 `ui-110/auto-lang` |
+
+**双端首阻断（原源直跑；判据面 `plan-110/probe/drive.py <vue|av|both> <变体>`）**
+
+| # | 端 | 首阻断 | 实证 | 归属 |
+|---|---|---|---|---|
+| S1 | A2Vue + AV 组件面（同一根因）| store 的无类型空列表字段 `var contacts = []` / `var messages = []`。AV：prep 内联门放行原 store 并整块输出，组件面在 `]` 处拒 `source.age.structure: unexpected token in a { key: value, … } record literal`（prepared 第 21 行）；A2Vue：`source.age.component-unsupported: .store.contacts is not a field of the store declaration (S1)`、`on Init assigns undeclared model field contacts`，App 侧 `store.messages = Http.get_json(…)` 使整项回退为 `expected fn, found widget` | `all-av-component.log`、`vue-admit-01.log`、`aa:Init`、`sm:get`；对照 `sm:post`（去掉该赋值后 App 过，错误移到 store 单元）| auto-ui prep（116 R-04b / 119 ⑤ 同族：无类型空列表需按消费点定型）|
+| — | A2Vue 对照 | handler 内 `try { Http.post(…) } catch { }` **可过**（非阻断）：保留 try/catch、仅去掉其后的 `store.messages = Http.get_json(…)` 后 App 单元即过，错误移到 store 单元的 `Init`；只留该赋值、去掉 try/catch 则仍拒。（裸 `Http.post` 去 try 的对照 `sm:ntry` 因仍含该赋值而拒，**未单独隔离**，不作结论）| `sm:post`、`sm:get`、`sm:ntry` | 无缺口 |
+| A1 | AV 组件面（S1 之后）| store 不在 prepared 后，下一墙落在 App 的 `model` 块收尾 `}`：`unexpected token in a model field name type = init`（`sb_minmodel`：只留 `var clock_secs int = 0` 仍拒；`sb_nocomment`/`sb_nodesign` 同）——**未归因**，T-02 入口面内二分 | `sb_*-{vue,av-component}.log`、`p110_diag face` | 待定（auto-ui prep 或 AGE 组件面模型边界）|
+| P1 | AV 包面（原源直喂 `--package`，判据面而非生产入口）| 全单元：`source.syntax: expected fn, found }`；去掉 `chat_store` 单元：`source.module-import-order: imports must precede declarations`。按 122 T-02 勘定，带跨单元 store 的源其生产入口是 `--source`，直喂包面只作构造级证据 | `all-av-package.log`、`PKG_UNITS` 单元二分 | 待 T-02 |
+| — | 其余 | 子组件 `chat_sidebar`/`message_thread`/`composer` 与视图站点尚未到达（被前置墙遮挡）；`message_thread.at` 另有旧 codegen `use-fn module … failed to parse — skipped`（非严格 lane）| `no_views`、`app_only` | — |
+
+- 内联门判据（`p110_diag store ChatStore <store.at>`，prep 同一判据 `project_component_stores`+`project_component_candidates`）：**原 store 整块、model+msg、model 均 ok=true**——即门放行的是未归一的原形，组件面解析器随后才拒。
+- 证据目录 `D:/autostack/plan-artifacts/plan-110/`：`build-0{1..8}.log`、`vue-admit-01.log`、`av-admit-01.log`、`prepared-0{1,2,3}.at`、`diag-store-01.log`、`probe/{drive.py,out/}`。
+- 探针纪律：`auto build` 会在示例目录生成 `deps/` junction——每轮后已删除（`stylekit`/`themes` 两个 ReparsePoint 仅摘链接），`p110-probe/` 每轮清理；四仓工作树 `git status` 干净。
+
+**T-02 入口（待办）**：①S1 定型归一（store 空列表 → `[]Contact`/`[]Message`，记录类型须随 store 单元解析，119 G2 同族）；②A1 App 模型墙归因；③真实后端接通——AV 宿主需 HTTP provider 指向真实 `/api/*`（106/108 的普通 HTTP 与 114 `back_proxy` 先例），A2Vue 需 Axum 后端 + SSE；④取消/断连/恢复判据：AV = 关闭或断连后晚到回写不落（116/117 先例），A2Vue = T6/T7/T9 真流。
+
+2026-11-24 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 38e91a2a（诊断例程）/ auto-lang fbfc658ff | next: work
+
+2026-11-24 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-02 首段——S1/H1 源形归一落地，AV 真装载露出运行时墙 R1 | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@8ae6d4ae）+ auto-lang fbfc658ff（零改动）| branch: plan-110-dev | base_commit: a1fa640b | code_commit: 8ae6d4ae（`ace_source_prep.rs`，+约 330 行；auto-lang 未改）| dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac, auto CLI `eddb2cce…` | task_ids: T-02（进行中）| blockers: 无（余墙见下表）| next_responsible_role: work（T-02 续：R1 归因）
+
+**T-02 首段（auto-ui `8ae6d4ae`，全部在 `ace_source_prep.rs`）**
+
+| 件 | 缺口 | 落地 | 证据 |
+|---|---|---|---|
+| ① 空列表定型 | S1：`var contacts = []` / `var messages = []` 没有 push 点可推断（只经 `Http.get_json` 赋值；push 的是带类型的载荷）| 新判据：入口视图站点流入的**已声明**子组件列表 prop（`ChatSidebar(contacts: []Contact)`、`MessageThread(messages: []Message)`）给 store 字段定型；两个归一函数（组件面 `[]T` / 包面 `List<T>`）接同一份提示。store 的 model/msg 引用而本单元未声明的记录类型（`Message`/`Contact` 在 types.at）从工程本地单元取出内联；包面把包内声明的这些类型同时补进 store 单元与消费单元 | `prepared-04.at`：`var contacts []Contact = []`、`var messages []Message = []`，`type Message`/`type Contact` 前置；`p110_diag face` 越过原第 21 行的 `]` |
+| ② HTTP 列表赋值拆句 | H1：组件面 handler 文法里列表字段赋值只收列表字面量，`.x = Http.get_json(…)` 与 `store.x = Http.get_json(…)` 被拒（`unexpected token in a handler <field> = [ … ] view-data list assignment`）| 拆成 `let __p110_x = Http.get_json(…)` + `.x = __p110_x`（跨 store 写保留 `store.` 限定）；store 块到齐后统一跑 | `prepared` 的 `Init`/`RefreshMessages` 两臂已拆；最小件 `t01_get_list_assign` 组件面 ok + AV rc=0 |
+
+- **回归**：`cargo test -p auto-ui-runtime --features ace-bridge --lib ace_source_prep::` → **22 passed / 1 failed**；红 = `real_u03_apps_load_through_desktop_bridge`（015-notes `st_notes []Note` 组件面模型面），与 116/119 记录的基线既有红同一条（本计划未另做 stash 对照）。
+- **本计划还没有新增单测**：①② 两件目前只有探针证据，T-02 收口前须补永久用例（含反例：无 prop 提示、两站点类型冲突、`try { … }` 包着的赋值不动）。
+
+**余墙（原源 `drive.py av all` 仍 exit 4，两端均未装载）**
+
+| # | 端 | 现象 | 实证 | 初步归因 |
+|---|---|---|---|---|
+| R1 | AV 真装载 | widget 调 `store.Init()` 即 `event program compile failed: source.age.component-event: on <Arm> assigns undeclared model field contacts`（states-only 同串）；store 自己的臂里 `.msgs = <局部>` 也报同串 | 最小件 `s15_widget_calls_init`、`s05_store_tb_plus`（rc=4）；对照 `s07_store_tb_plus_nolet` rc=0 | 列表字段（`[]T`）在事件程序编译里不算可赋值的 model 字段——发射/运行时语义面，prep 的源形改写够不着；与 116 R-12（包面视图观测不到 `[]T` 字段）、122 P1 同族，**待归因** |
+| F1 | AV 组件面判据 | 真语料里 widget 调 `store.TriggerBot(query)` 时，判据报 store 的 `TriggerBot` 臂 `view-data list assignment`（token `Http`，即单行 `try { Http.post(…, json.from_value({…})) } catch { }`）；但同一行在最小件（`s16_widget_calls_bot`、`s08`）组件面 ok | `tb.py c5_try_only` vs `mini s16` | **未归因**：最小件与真语料仍差 `RefreshMessages`/`Search` 臂、`timer`/`computed`/`design`、子组件站点；下一轮在真语料上 leave-one-out |
+| — | 可过的构造（对照）| `try { Http.post(url, json.from_value({…})) } catch { }`（单行、无 `let`）、`let x = Http.get_json(…)` + 标量赋值、`try { let … } catch`（**语法面过**）| `mini t08–t11`、`s01–s04`（rc=0 或仅窗口帧超时 rc=6）| 其中 `try { let … } catch` 在 AV 真装载报 `mir.invoke-profile: invoke requires the closures profile`（`t02–t04`）——try 体内不要留 `let` |
+| P1 | AV 包面（原源直喂）| 仍 `source.syntax: expected fn, found }`；包面的①②改写已写入但**未验证** | `all-av-package.log` | 下一轮随 R1 一并看（生产入口是 `--source`）|
+| V1 | A2Vue | 本轮未复跑：`auto-ui-tool` 尚未随 `8ae6d4ae` 重建 | — | 下一轮重建后跑 `drive.py vue all` |
+
+- 判据面（可复跑，均在 `D:/autostack/plan-artifacts/plan-110/probe/`）：`drive.py <vue|av|both> <变体>`（真语料变体）、`mini.py <名>`（`mini/*.at` 单 widget 最小件，同时给组件面判据与 AV 真装载 rc）、`hv.py`/`tb.py`（store 臂内二分）。工具身份：`ace_node_desktop_window.exe` SHA256 `d9174447…291a82d`（本树，含 `8ae6d4ae`）。
+- **判据口径修正（承 T-01）**：`p110_diag face` 报的行是**被内联的 store 臂头**，不是出错语句所在行；且每次只报一条、顺序非源码序。归因必须靠最小件或 leave-one-out，不能读行号。
+- 探针纪律不变：`deps/` junction 每轮摘除，`p110-probe/`、`p110-mini/` 每轮清理；工作树提交后干净。
+
+2026-11-24 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 8ae6d4ae | next: work（T-02 续）
+
+2026-11-24 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-02 次段——入口勘定修正（生产门是 AGE 包面）+ 余墙归到共享在途写面 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@e00f4040）+ auto-lang fbfc658ff（零改动）| branch: plan-110-dev | base_commit: a1fa640b | code_commit: e00f4040（仅加诊断例程 `p110_diag pkg` 模式；prep 仍是 `8ae6d4ae` 的内容）| dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac；工具 `ace_node_desktop_window.exe` SHA256 `fe86108e…588d0`、`auto-ui-tool.exe` `76b89470…194bb`（均含 `8ae6d4ae`，基面 auto-lang `fbfc658ff`）| task_ids: T-02（停滞）| blockers: 共享包面写面的归属与合入次序待用户裁定（§10 Q1）| next_responsible_role: user
+
+**入口勘定修正（更正上一段的两处记录）**
+
+- **AV 生产门是 AGE 包面，不是纯组件面**：`NodeDesktopBridge::load_source` 在节点带 `package_imports`、`timer`、文件绑定或 `route` 时走 `package_candidates` → 包面装载。017 的 App 有 `timer { ClockTick }`，所以宿主真门是包面；上一段用 `p110_diag face`（`project_component_candidates`）和最小件量的都是纯组件面车道。
+- **R1 作废**：上一段记的「`assigns undeclared model field contacts`，列表字段不算可赋值 model 字段」是**最小件没带 `timer`、落到纯组件面车道的假象**。纯组件面切片确实没有可变列表状态（最小件 `r01–r07`：只要视图或赋值碰到 `[]T` 字段就报 `.store.msgs is not a field of the store declaration`），但那不是 017 的生产路径。
+- 判据面同步更正：`p110_diag pkg <app.at>` = 宿主首门的同一判据（`parse_package_source_age`，带行号与 snippet）；`mini.py` 的最小件若不带 `timer`，量到的是组件面车道，结论只对组件面成立。
+
+**余墙（真语料，基面 auto-lang `fbfc658ff` + auto-ui `8ae6d4ae`；`drive.py both all`：AV exit 4、A2Vue exit 1）**
+
+| # | 门 | 现象 | 实证 | 归属 |
+|---|---|---|---|---|
+| W-a | AV 包面语法 + A2Vue | `widget App` 整项回退（`source.syntax: expected fn, found widget`，`p110_diag pkg` 第 82 行）。`SendMessage` 臂是触发点：`let …` 后 `store.messages = __p110_messages`（跨 store 写局部量）——包面 handler 文法不收 | `aa:SendMessage` 同串；`no_on`（去 App 的 `on`）越过语法门 | auto-ui prep 包面目标归一（122 P1/W 系列同族）|
+| W-b | AV 包面语义 | `package view cannot observe bracket list model field st_contacts`（`.store.contacts` 视图站点）| `no_on` | auto-lang 包面（116 **R-12 未闭合**：`[]T` 拼写未接入视图循环的列表观测通道）|
+| W-c | A2Vue + AV 包面 | `source.age.component-event: on St_Init assigns undeclared model field contacts`。注意这一条是在**无 prop 提示的变体**（`aa:*` 去掉了子组件，store 字段保持无类型 `= []`）上量到的；带提示（`[]Contact`）的形态在 AV 上先被 W-a 挡住，A2Vue 上 `vue all` 也先报 W-a，**未单独隔离** | `drive.py vue "aa:Init"`/`"aa:ClockTick"`；`drive.py av "aa:Init"` | auto-lang 包面：store 列表字段的投影（116 **R-04b**：无类型 `= []` 投影成可变集合）|
+| W-d | AV 包面语法 | store 的 `TriggerBot` 臂单行 `try { Http.post(…, json.from_value({…})) } catch { }` 在 widget 调 `store.TriggerBot` 时被拒 | 上一段 `tb.py c5`；最小件对照仅证组件面可过 | auto-ui prep 包面目标归一（122 P4/W 同族）|
+
+- **S1/H1 的现状**：`8ae6d4ae` 的「`[]T` 定型 + 类型内联」和「HTTP 列表赋值拆句」让 store 单元在包面**语法**上过了（原首墙 `]` 与 `Http` 都不再报），但 `[]T` 拼写随即撞 W-b/W-c——包面要的可能是无类型 `= []`（R-04b 的形），与组件面要的 `[]T` 相反。**这两件尚不能定稿**，取决于 Q1 的裁定；没有新增单测。
+
+**在途旁证（只读探测，均已还原）**
+
+- auto-lang `plan-116-dev` 尖端 `23b0554d1`（领先 master 23 个提交，**未合入**）：本组 auto-lang 临时 detached 到该提交，加一处临时接口垫片后重建，真语料的包面门**一字不差**（`expected fn, found widget` @ 第 82 行）。即 116 已做的部分带不动 017。
+- auto-ui `plan-122-dev` 尖端 `5d90da06` 的已构建宿主跑同一份原源：仍停在 S1 原首墙（`record literal` @ 1033）。即 122 的在途 prep 也不覆盖 017。
+- 探测用的临时改动（`ace_package_sfc.rs` 垫片、prep 环境开关）已 `git checkout` 还原，auto-lang 切回 `plan-110-dev@fbfc658ff`，四仓工作树干净；探测日志 `build-21..23-probe116.log`、`av-122host-01.log`。
+
+2026-11-24 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 3 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui e00f4040 / auto-lang fbfc658ff | next: user（§10 Q1）
+
+2026-11-24 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-02 三段——改走「store 独立单元」包面入口，四项单元归一落地，整包入口已过解析与链接 | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@267034c3）+ auto-lang fbfc658ff（零改动）| branch: plan-110-dev | base_commit: a1fa640b | code_commit: 267034c3（`ace_source_prep.rs` + `p110_diag`）| dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac；`ace_node_desktop_window.exe` SHA256 `809cfc0c…d4f0a3` | task_ids: T-02（进行中）| blockers: 无（Q1 的前提已变，见 §10 更新）| next_responsible_role: work（T-02 续）
+
+**Q1 未获答复期间的自行判断（记录在案，可被用户推翻）**：auto-ui 的 prep 是本计划自己的仓与入口，W-a/W-d 在既有授权内继续做；auto-lang 的包面按 §2 由别的 owner 单写，本计划不碰。
+
+**入口再勘定：017 的 AV 入口改为 `--package`（六单元）+ `--entry app::app`**
+
+- `--source` 车道把组件面 prep 产物当成**一个** `app` 单元（`front_package_units`），store 被prep 内联进 app；包面自己的 store 归一（`prepare_store_units`）只处理纯 store 单元，轮不到它——上一段在 `--source` 上量到的 W-b/W-c 是这条车道的现象。
+- 119 走通并已交付的是 store 独立成单元的 `--package` 入口；017 按单元判定（`p110_diag pkgunit`）时 `chat_store` 经 `prepare_store_units` 即过包面语法。故 017 的 AV 生产入口取 `--package "app::app=…;app::chat_store=…;app::chat_sidebar=…;app::message_thread=…;app::composer=…;app::types=…" --entry app::app`（T-01 矩阵的「AV 端入口」行据此更正）。
+
+**按单元归因与落地（auto-ui `267034c3`，均在 `ace_source_prep.rs`）**
+
+| 件 | 现象（原源） | 归因 | 落地 | 证据 |
+|---|---|---|---|---|
+| ③ 一行记录类型 | 全单元 `expected fn, found }`（T-01 的 P1）| 既有 bug：`collect_type_blocks` 把单行 `type TypingEvent { name str }` 切成多一个 `}` 的残块，注入每个单元 | 剥掉同行收尾的 `}` | `dump-units-01.log`（修前）/ `pkgunit` 六单元（修后）|
+| ④ 列表参数 | `chat_sidebar`、`message_thread` 整单元回退 | widget 签名的 `contacts: []Contact` 包面不收方括号形；`List<Contact>` 即过（类型声明与否无关）| 非 store 单元参数表 `[]T` → `List<T>` | `vb.py`、`vb2.py` |
+| ⑤ 跨 store 刷新 | `app` 整单元回退 | `SendMessage` 臂的 `store.messages = Http.get_json(…)`：包面 handler 文法不收「先取局部再跨 store 写」（W-a 确证）；改成调用 store handler 即过语法 | 该行恰是某无参 store handler 的整个函数体（017 的 `RefreshMessages`）时改成 `store.H()`；没有对应 handler 的留给拆句 | `va.py`；`pkgunit` app 单元 |
+| ⑥ 导入次序 | 整包入口 `module-import-order` | 作者把 `style main_shell` 写在两条 `use` 之间，包面把 `style` 也算声明 | 顶层 `use` 按原序提到单元最前 | `av-pkg-02.log` |
+| — | 类型注入位置 | 注入的记录类型落在后一条 `use` 之前 | 注入点改为「首个顶层声明之前的最后一条 `use`」| `after_imports_before_decls` |
+
+- **现状**：`p110_diag pkgunit`（六单元）= `chat_store`/`chat_sidebar`/`message_thread`/`composer`/`types` 全 ok；`app` 只剩 `model has no field store`（单单元判据看不到跨单元 store，属预期）。宿主 `--package` 整包入口已越过解析与链接，停在 `composer` 的视图站点。
+- **回归**：`ace_source_prep::` **22 passed / 1 failed**，红仍是既有那条 `real_u03_apps_load_through_desktop_bridge`。
+
+**整包入口的余墙（已用手工等价改写探到下一步）**
+
+| # | 单元 | 现象 | 等价改写（探针已验证可越过）| 状态 |
+|---|---|---|---|---|
+| W-e | `composer` | `widget-view-unsupported: cannot execute this event binding`：内联 lambda `oninput: () => { on_typing("You") }` | 合成无参 msg + handler（`.__p110_oninput1 -> { on_typing("You") }`），绑定改 `oninput: .__p110_oninput1`（与同文件 `DoSend` 的写法一致）| **已落地** auto-ui `fae5e343`：`rewrite_inline_lambda_events`；`pkgunit` 六单元全过语法 |
+| W-f | 所有 widget 单元 | `module-missing: unknown module stylekit.styles`：`--package` 车道保留了 pac 依赖的 `use` 行 | 组件面 prep 的样式内联能解（`composer_prep.at` 等三个子组件喂入即越过）；但现有 `prepare_component_source` 会把 store 内联进 app 并拆 HTTP 赋值，不能直接用在 `app` 上 | **未实现**：需要一个「包面单元 prep」——保留本地 store 的 `use` 行、内联依赖样式、不做 store 内联 |
+
+- W-f 之后的墙尚未探到（app 单元同时过包面单元 prep 后再跑一次整包入口才知道）。
+- **A2Vue 未受本轮影响**：`auto-ui-tool` 未随 `267034c3` 重建，A2Vue 车道走的是 `ace_package_sfc`（`prepare_store_units` + 组件面 prep），本轮 ③–⑥ 是否改善 A2Vue 待复跑。
+- 本计划仍**没有新增单测**；③–⑥ 目前只有探针证据，T-02 收口前须补永久用例与反例。
+- 判据面新增：`p110_diag pkgunit <units…>`（整包过 `prepare_store_units` 后逐单元判包面语法；`P110_DUMP=1` 转储）、`p110_diag prep <in> <out>`（导出组件面 prep 产物）、`hostpkg.py <tag> [unit:file…]`（宿主 `--package` 整包入口，可替换单元源）、`va.py`/`vb.py`/`vb2.py`/`bb.py`（单元内二分）。探针脚本经 bash heredoc 写入时反斜杠会被吞，一律用文件方式写。
+
+2026-11-24 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 4 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 267034c3 / auto-lang fbfc658ff | next: work（T-02 续：W-e、W-f）
+
+2026-11-24 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-02 四段——W-e 闭合，整包入口停在 W-f | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@fae5e343）+ auto-lang fbfc658ff（零改动）| branch: plan-110-dev | base_commit: a1fa640b | code_commit: fae5e343（`rewrite_inline_lambda_events`）| dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac；`ace_node_desktop_window.exe` SHA256 `c7237766…fe6426` | task_ids: T-02（进行中）| blockers: 无 | next_responsible_role: work（T-02 续：W-f）
+
+- **W-e 落地**：零参内联 lambda 事件绑定 → 合成无参消息（`msg` 加名、`on` 加一臂执行原体）。限制（有意）：体里带花括号的不动；只处理单元首个 widget 且它已有 `on` 块，否则原样返回。实现中踩到一个既有 helper 的约定：`balanced_end` 的入参要**从开括号之后**开始，否则深度差一、插错块。
+- **现状**：`p110_diag pkgunit`（六单元）语法全 ok（`app` 仍只剩跨单元 store 的单单元预期信息）；宿主 `--package` 整包入口原源直跑 → `source.module-missing: unknown module stylekit.styles`（即 W-f，现在轮到 `app` 单元）。日志 `plan-artifacts/plan-110/`：`dump-units-02.log`、`hostpkg-after-lambda.json`。
+- **回归**：`ace_source_prep::` 22 passed / 1 failed（同一条既有红）。
+- **W-f 的实现方向（下一轮）**：`--package` 车道保留 pac 依赖的 `use` 行，包面解析不到依赖模块。需要一个「包面单元 prep」：内联依赖样式（`stylekit.styles` 等）、不内联 store、不拆 HTTP 赋值、**保留**本地 store / 子组件的 `use` 行（包面靠它链接跨单元 store）。现有 `prepare_component_source` 一体做完所有事，且 `PackageModuleInput` 不带路径——实现点应在宿主解析 `--package` 的位置（那里有工程根）或给 `prepare_store_units` 传入工程根。
+
+2026-11-24 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 5 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui fae5e343 / auto-lang fbfc658ff | next: work（T-02 续：W-f）
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-02 五段——W-f 闭合、九条永久单测落地；两端余墙均落在本计划不可写的面 | outcome: blocked | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@d6528af8）+ auto-lang fbfc658ff（零改动）| branch: plan-110-dev | base_commit: a1fa640b | code_commit: c9bcf27b + d6528af8 | dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac；`ace_node_desktop_window.exe` SHA256 `df1982e4…1b8160d`、`auto-ui-tool.exe` 含 `c9bcf27b` | task_ids: T-02（blocked）| blockers: §10 Q2（W-g 属 auto-lang 包面，W-h 属 Vue 车道的多单元装配）| next_responsible_role: user
+
+**W-f 落地（auto-ui `c9bcf27b`）**
+
+| 件 | 根因 | 落地 |
+|---|---|---|
+| 包面单元 prep | `--package` 车道保留了 pac 依赖的 `use` 行，包面解析不到依赖模块 | 新增 `prepare_package_widget_source`：与组件面 prep 同一套依赖样式内联；本地单元的 `use`（store / 子组件 / 类型 / helper）原样保留；不内联 store、不做组件面专有的语句改写；纯 store 单元原样返回。宿主例程按单元调用（工程根 = 该单元 `pac.at` 的祖先）|
+| 相对工程根下依赖目录算错（**既有 bug**）| `pac_dep_roots` 对相对工程根做逐段化简时没有可弹的上级段，`../stylekit` 被静默吃成 `stylekit`——依赖样式在任何以相对路径调用的入口里都从未内联过 | 先把工程根拼到当前目录再化简 |
+| 类型注入误判「已声明」（**既有 bug**）| 旧判定是「单元里任何位置出现过该名字」；参数类型 `List<Contact>` 命中，`chat_sidebar` 里根本没有 `type Contact`，整包入口报 `unknown type Contact` | 「已声明」只认真正的 `type X` 声明 |
+| 单元归一被写在条件块里（本计划自己引入）| 参数 / lambda / 刷新 / 导入四项归一位于「有 store 类型要注入」的分支内，没有 store 类型的包不跑（新单测抓到）| 移出条件块，对所有包执行 |
+
+- **AV 现状**：宿主 `--package` 六单元入口已依次越过样式、类型、lambda、刷新，停在 `composer` 的 `on_send(.draft)`（见下 W-g）。
+- **永久单测（`d6528af8`）**：`ace_source_prep::plan110_tests::` **9/9**——一行记录类型成块 / 注入后仍成立、方括号列表参数、刷新改调 store handler（含「体里多一句不算」「URL 不同不改」「没有 handler 原样返回」三个反例）、导入提升、零参内联 lambda（含带花括号的体与无 `on` 块不动）、「已声明」判定（含自己已声明不重复注入）、相对工程根依赖目录、包面单元 prep（含组件面 prep 才内联 store 的对照、纯 store 单元原样返回）。回归：`ace_source_prep::` 整体 **31 passed / 1 failed**，红仍是既有那条 `real_u03_apps_load_through_desktop_bridge`。
+- 写单测时抓到并修掉本计划自己的两个实现缺陷：单行 `msg { A }` 插入的逗号空格不对；多语句 handler 被误认成刷新入口。
+- **仍缺单测**：`8ae6d4ae` 的 S1/H1（`[]T` 定型 + HTTP 列表赋值拆句，服务 `--source` 车道）——见下「S1/H1 的处置」。
+
+**两端余墙：都不在本计划可写的面上**
+
+| # | 端 | 现象 | 归属 | 为什么 prep 改不了 |
+|---|---|---|---|---|
+| W-g | AV `--package` | `source.module-symbol: module app::composer: unknown function on_send`——子组件 handler 体里调用带载荷的 prop 回调（`on_send(.draft)`、`on_search(.local_query)`、`on_trigger_bot("…")`、合成的 `on_typing("You")`）| **auto-lang 包面**：`age_package/widget_runtime.rs` 的 `unit_callback` 只认「handler 体是单独一句**无参** `cb()`、目标是 `msg` 类型参数」的单位回调；带载荷的调用在模块绑定里按普通函数解析 | 载荷要送到父组件，包面没有别的通道可走；去掉载荷就改变了语义 |
+| W-h | A2Vue | 仍 `expected fn, found widget`（原源）。Vue 车道走的是「组件面 prep 把 store 内联进 `app` 的**单单元**」：`front_package_units` 只出 `app` 加路由模块，`chat_sidebar` / `message_thread` / `composer` 根本不在单元里；首门失败后的回落再过一次组件面 prep，撞 `on Init assigns undeclared model field contacts`（内联 store 的列表字段在切片里不算状态）| **Vue 车道的多单元装配**（auto-ui `ace_package_sfc`）：即 116 未交付的 B-03「跨单元 store + 多组件组合」| 不是源形问题，是这条车道还没有「子组件各成单元」的装配路径 |
+
+- **S1/H1 的处置**：这两件是在 `--source` 车道上做的。017 的 AV 已改走 `--package`，在那里用不上（包面的 store 单元由 `prepare_store_units` 自己归一）；A2Vue 车道上 W-h 在它们之前。**建议在本计划内回退 `8ae6d4ae` 的 prep 改动**（诊断例程除外），避免把服务不到入口的改写留在共享面上——这要动已提交的实现，等 Q2 一并裁定，本轮不自行回退。
+- **顺带发现（非本计划引入，未处理）**：`ace_package_sfc.rs` 的 `generate_package_front_sfc` 回落分支里有一行产品代码写死的调试落盘（`D:/autostack/plan-artifacts/plan-119/fallback.log`，PLAN-119 遗留）。记入 §10 Q3。
+
+2026-11-24→25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 6 | from: work | to: work | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d6528af8 / auto-lang fbfc658ff | next: user（§10 Q2、Q3）
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 7 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d6528af8 / auto-lang fbfc658ff | next: user（§10 Q2）
+
+- 等待轮 1/3：未收到 Q2 裁定，本轮不做阶段工作、不跑检查。只读核对了解除条件是否自行满足——**没有**：auto-ui `plan-116-dev` 领先 master 13 个提交、`plan-122-dev` 领先 8 个，auto-lang `plan-116-dev` 领先 23 个，均未合入；116、122 两份计划仍 `executing`。
+- 解除条件不变：用户给出 Q2 选项（选 1 时另需 116 落 master）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 8 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d6528af8 / auto-lang fbfc658ff | next: user（§10 Q2）
+
+- 等待轮 2/3：未收到 Q2 裁定，本轮不做阶段工作、不跑检查。只读核对解除条件——**没有**：auto-ui master 仍在 `d2f6069c`，`plan-116-dev`、`plan-122-dev` 均未合入；auto-lang `plan-116-dev` 未合入。`ui-110` 两仓未动（`d6528af8` / `fbfc658ff`，干净）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 9 | from: work | to: blocked | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d6528af8 / auto-lang fbfc658ff | next: user
+
+- 等待轮 3/3，**目标标 blocked**。本轮不做阶段工作、不跑检查；只读核对解除条件——**没有**：auto-ui master 仍在 `d2f6069c`、auto-lang master `6e4ce1df7`，`plan-116-dev`（两仓）与 auto-ui `plan-122-dev` 均未合入。
+- **未完成清单（如实）**：T-02 blocked；T-03–T-08 未开始；两端原源均未跑通；没有 review pass、merge 收据、归档与清理。已提交并验证的只有 auto-ui `plan-110-dev@d6528af8`（诊断例程、包面单元归一、九条单测；`ace_source_prep::` 31 passed / 1 既有红）。
+- **恢复方式**：同一目标 `/goal 完成计划110` 可直接续跑。恢复入口 = 先读 §10 Q2 的答案；选 1 时先把 `ui-110` 两仓快进到 master（116 落地后）再跑 `D:/autostack/plan-artifacts/plan-110/probe/hostpkg.py <tag>` 与 `drive.py vue all` 复验；选 2 时从 W-g（auto-lang 包面带载荷 prop 回调）与 W-h（Vue 车道多单元装配）开工。检查点都在工作树分支上，未合并、未删除。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
+
+**Q2（2026-11-25，待用户裁定；承接 Q1）——T-02 的两端余墙都在本计划不可写的面上，怎么推进？**
+
+- 事实：AV `--package` 六单元入口停在 **W-g**（auto-lang 包面不受理「子组件 handler 体里带载荷的 prop 回调」，仅收无参单位回调）；A2Vue 停在 **W-h**（Vue 车道没有「子组件各成单元」的装配路径，即 116 未交付的 B-03）。auto-ui 侧能在既有授权内做的（单元归一 + 九条单测）已做完并提交（`plan-110-dev@d6528af8`）。
+- 可选：
+  1. **等 116 交付**：116 正在做的「跨单元 store + 多组件组合」「包面作者实参回调」与 W-g/W-h 相邻。116 落 master 后，110 快进 `ui-110` 两仓、复验，只补 017 特有的残墙。本计划在此之前保持 `executing`，不再写共享面。
+  2. **授权 110 自己关**：允许本计划在 auto-lang 包面补「带载荷的 prop 回调」、在 `ace_package_sfc` 补多单元装配；合入排在 116、122 之后并自行解冲突。最快，但与 116 的在途工作重叠最大。
+  3. **改范围**：017 只交 A2Vue 或只交 AV 中能走通的一端——要改验收（AC-02 / AC-03），本计划不自行采纳。
+- 附带两项需一并确认：
+  - **S1/H1 是否回退**（`8ae6d4ae` 的 `[]T` 定型与 HTTP 拆句只服务 `--source` 车道，017 已不走那条道）。建议回退。
+  - **Q3**：`ace_package_sfc.rs` 里 PLAN-119 遗留的写死调试落盘（`plan-artifacts/plan-119/fallback.log`）是否由本计划顺手移除，还是留给它的 owner。
+- 解除条件：用户给出 Q2 的选项。选 1 时另需 116 落 master；选 2 时本计划继续 T-02。
+
+**Q1（2026-11-24，已被 Q2 取代；保留原文备查）——017 余墙落在被 116 / 122 同时在途修改的共享写面，由谁关、按什么次序合入？**
+
+- **更新（round 4）**：Q1 提出时依据的 W-b/W-c（auto-lang 包面）是在 `--source` 车道上量到的；017 的 AV 入口已改走「store 独立单元」的 `--package` 车道，在这条车道上尚未到达任何 auto-lang 的墙。目前闭合的 ③–⑥ 与在做的 W-e/W-f 全在 auto-ui 的 `ace_source_prep.rs`——本计划自己的仓与入口，已在既有授权内推进。**Q1 仍然有效的部分**：(a) 本计划与 122 都在改 `ace_source_prep.rs`，合入次序需要裁定（本计划建议排在 116、122 之后）；(b) 若 `--package` 车道后续撞到 auto-lang 包面的墙，那部分本计划不写，回到「等 116 / 改范围」的二选一。
+
+- 事实：017 的 AV 生产门是 AGE 包面；余墙 W-a/W-d 在 auto-ui `ace_source_prep.rs` 的包面目标归一（122 的 P1/P4/W 系列同一面），W-b/W-c 在 auto-lang 包面（116 的 R-12 未闭合、R-04b 未合入）。116 的 auto-lang 分支领先 master 23 个提交、122 的 auto-ui 分支在途，二者都未交付，且都带不动 017（§9 旁证）。§4 约定「共享写面由其他计划维护时，消费交付版本并在本计划复验」。
+- 可选：
+  1. **等**：116、122 先交付，110 再把 `ui-110` 两仓快进到已交付版本并复验，届时只补 017 特有的残墙。最不撞车，但 110 的交付时间取决于另两个计划。
+  2. **110 自己关**：授权 110 直接在包面写（prep + 必要的 auto-lang），与 116/122 的事实在同一文件上并行，合入时按先后次序解冲突；并把 110 排在 116 之后合入。最快，但冲突与重复实现由本计划承担。
+  3. **改范围**：把 017 的 SSE/HTTP 目标降为仅 A2Vue 一端，AV 端记为已具名的包面缺口——这要改验收（AC-02/V-03），属用户决定，本计划不自行提议采纳。
+- 建议：选 1。若要提速，选 2 并明确「110 在 116 之后合入」。
+- 解除条件：用户给出选项；选 1 时另需 116（至少 R-04b、R-12）与 122（包面 handler/store 归一）落到 master。
