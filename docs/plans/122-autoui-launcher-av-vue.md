@@ -609,6 +609,11 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 最终证据 `r2-launcher-iced-final.json` SHA256 `499f9b47df2d5e7d3205f742bfdfea36b4de9c81b75beef13ef89ab76ac78008`，`r2-launcher-browser-final.log` `5330d814207513b6e07902723117ebc35a5426af0a622b4154d1ef81f09c1b28`，`r2-launcher-visual-generator.log` `edfee5dfdd2cff7b467c5ff4704da9129d6e769a2efe7a03ecc085f56758b593`，`r2-launcher-visual-build.log` `0eea1db755cf7849ececa69dedd1d225905bc7aee180a9f18dce61c0d9f82f98`，`r2-launcher-storage-binding-review-test.log` `dfd9cf4b21e489195751548af1dc836e740657f0e59aa43b49146710b6079105`。
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | task_ids: T-03 | outcome: partial（Iced 网格启动请求读回） | worktree_path: D:/autostack/.wt/ui-122/auto-ui | code_commit: 0783bceba62da1450077491411287db84efdcd2c | next: work（Windows 解锁后观察实窗输入）
+
+- 在原 `examples/ui/028-launcher` 根，用 `ace_node_desktop_window.exe --source src/front/app.at --instances 1 --hold-ms 75000 --min-frames 3 --script '2:click:0:0,100:click:0:17,140:click:0:3'` 补跑独立模式网格。运行器激活 Open、ShowGrid 和网格输入的 `onenter` 对应 Pick。7 帧，错误数 0，退出 0，耗时 11.607 秒。提交后读回 `__desktop_cmd = "launch\t011-calculator"`、`last = "011-calculator"`、首个最近项 `011-calculator` 及 `visible = "0"`。脚本回放覆盖成功请求写回。Windows 窗口工具再次观察到锁屏，实窗键盘与可见焦点仍待核验。
+- 窗口工具 SHA256 `de692cc8bd7511a194229f98eeec5d3ea938c07a413ebc418f5231da97304e27`，原入口 `756a438b7b388e1c842b435c464cfe01c1792f8420c92a2867316e245f6be722`。证据位于 `D:/autostack/plan-artifacts/plan-122/`。`r2-launcher-iced-grid-request.json` SHA256 `399500250ba5944347ac8fb0070627ed681f0326bf41ed00ae8742a3a09ef031`，`r2-launcher-iced-grid-request.log` `efde631d95ee40bc5db41304524211d46c4329ebface53109e96fe8724fbb433`。
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 桌面锁定，等待解锁后继续物理交互观察。当前无待用户裁定项。
