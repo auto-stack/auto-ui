@@ -1292,21 +1292,9 @@ pub fn prepare_component_source(
         let (step, _) = on_block_bounds(&out);
         if let Some((on_open, on_close)) = step {
             let mut on = out[on_open..on_close].to_string();
-            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
-                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-0-raw.at"), &on);
-            }
             on = rewrite_for_in_model_lists(&on);
-            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
-                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-1-forin.at"), &on);
-            }
             on = hoist_record_element_reads(&on, &out, &model_text_of(&out), on_open);
-            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
-                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-2-hoist.at"), &on);
-            }
             on = inline_record_locals_into_model_push(&on);
-            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
-                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-3-inline.at"), &on);
-            }
             on = delay_model_list_move_past_last_read(&on);
             on = guard_moved_else_branch(&on);
             // PLAN-122：widget handler 里的 `return`（028 `.PaletteInvoke` 的早退）
@@ -3623,9 +3611,6 @@ fn normalize_widget_model_package(src: &str) -> String {
                 if ty == "List" && rest.trim_start().starts_with("= []") =>
             {
                 let inferred = widget_list_element_type(src, model, name);
-                if std::env::var("P122_DEBUG").is_ok() {
-                    eprintln!("P122_DEBUG bare-List field={name} -> {:?}", inferred.as_ref().map(|(e, _)| e));
-                }
                 match inferred {
                     Some((elem, decl)) => {
                         decls.push_str(&decl.unwrap_or_default());
@@ -3783,15 +3768,9 @@ fn widget_list_element_type(src: &str, model: &str, field: &str) -> Option<(Stri
                 continue;
             }
             exprs = local_list_push_exprs(src, &local);
-            if std::env::var("P122_DEBUG").is_ok() {
-                eprintln!("P122_DEBUG wlet {field} local={local} pushes={}", exprs.len());
-            }
             if !exprs.is_empty() {
                 break;
             }
-        }
-        if std::env::var("P122_DEBUG").is_ok() {
-            eprintln!("P122_DEBUG wlet {field} exprs={}", exprs.len());
         }
         if exprs.is_empty() {
             return None;
@@ -3807,25 +3786,13 @@ fn widget_list_element_type(src: &str, model: &str, field: &str) -> Option<(Stri
         } else {
             None
         };
-        if literal.is_none() && std::env::var("P122_DEBUG").is_ok() {
-            eprintln!("P122_DEBUG field={field} no-literal expr={expr} at={at}");
-        }
-        if literal.is_none() && std::env::var("P122_DEBUG").is_ok() {
-            eprintln!("P122_DEBUG field={field} no-literal expr={expr} at={at}");
-        }
         if let Some(lit) = literal {
             let Some(inner) = lit.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
-if std::env::var("P122_DEBUG").is_ok() {
-                eprintln!("P122_DEBUG wlet {field} not-literal");
-            }
                 return None;
             };
             let mut fields = Vec::new();
             for part in split_top_level(inner) {
                 let Some((key, value)) = part.split_once(':') else {
-if std::env::var("P122_DEBUG").is_ok() {
-                eprintln!("P122_DEBUG wlet {field} part-no-colon");
-            }
                     return None;
                 };
                 let key = key.trim();
@@ -3833,9 +3800,6 @@ if std::env::var("P122_DEBUG").is_ok() {
                     return None;
                 }
                 let Some(ty) = widget_expr_type(value, src, *at, model, 3) else {
-                    if std::env::var("P122_DEBUG").is_ok() {
-                        eprintln!("P122_DEBUG field={field} key={} value={value}", key.trim());
-                    }
                     return None;
                 };
                 fields.push((key.to_string(), ty));
@@ -3847,9 +3811,6 @@ if std::env::var("P122_DEBUG").is_ok() {
                 None => record = Some(fields),
                 Some(seen) if *seen == fields => {}
                 Some(_) => {
-                    if std::env::var("P122_DEBUG").is_ok() {
-                        eprintln!("P122_DEBUG field={field} record-mismatch {fields:?}");
-                    }
                     return None;
                 }
             }
@@ -3858,9 +3819,6 @@ if std::env::var("P122_DEBUG").is_ok() {
                 return None;
             }
             let Some(ty) = widget_expr_type(expr, src, *at, model, 3) else {
-                if std::env::var("P122_DEBUG").is_ok() {
-                    eprintln!("P122_DEBUG field={field} expr={expr}");
-                }
                 return None;
             };
             match &scalar {
@@ -3872,9 +3830,6 @@ if std::env::var("P122_DEBUG").is_ok() {
     }
     if let Some(scalar) = scalar {
         return Some((scalar, None));
-    }
-    if std::env::var("P122_DEBUG").is_ok() {
-        eprintln!("P122_DEBUG wlet {field} tail record={:?} scalar={:?}", record.as_ref().map(|r| r.len()), scalar);
     }
     let fields = record?;
     let name = row_type_name(field)?;
@@ -4543,12 +4498,6 @@ fn delay_model_list_move_past_last_read(on: &str) -> String {
 fn delay_move_in_arm(body: &str, indent: &str) -> Option<(String, String)> {
     let stmt_indent = format!("{}    ", indent);
     let stmts = top_level_stmt_spans(body, &stmt_indent);
-    if std::env::var("P122_DEBUG").is_ok() {
-        eprintln!("P122_DEBUG arm indent={indent:?} stmts={}", stmts.len());
-        for (a, b) in &stmts {
-            eprintln!("P122_DEBUG   stmt[{}..{}] {:?}", a, b, body[*a..*b].trim().chars().take(60).collect::<String>());
-        }
-    }
     let mut moved_idx = None;
     for (k, (start, end)) in stmts.iter().enumerate() {
         let t = body[*start..*end].trim_start();
@@ -4583,9 +4532,6 @@ fn delay_move_in_arm(body: &str, indent: &str) -> Option<(String, String)> {
         }
     }
     let last = last?;
-    if std::env::var("P122_DEBUG").is_ok() {
-        eprintln!("P122_DEBUG delay field={field} local={local} last={last}");
-    }
     let insert_at = stmts[last].1;
     let assign = &body[start..end];
     let mut new_body = String::with_capacity(body.len());
