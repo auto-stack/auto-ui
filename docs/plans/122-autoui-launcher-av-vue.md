@@ -448,6 +448,21 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 2 | from: work | to: work | status: executing | outcome: pass（T-02 早退检查点）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui a852ba8d / auto-lang f8a42ffeb | next: work（T-02 模块函数控制流与元素值）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui a852ba8d / auto-lang f8a42ffeb | code_commit: auto-ui d4faf094 / auto-lang e2062fb7e | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02a 模块函数） | blockers: 无 | next_responsible_role: work
+
+- AGE 包面模块函数接入现有 `ForIn` 与 `else if` 投影。范围备选在 AGE 面只用现有的不收记录构造的头表达式，避免先行的范围探测在裸列表名后的 `{` 提交到记录构造。保留列表、范围和条件循环各自分派。PLAN-1068 的 AAC 在途改动另改同规则中的两种迭代头，在两线合入时保留其备选结构并合入 AGE 的表达式分支。
+- AV 的无 List 标量 helper 实际计算 `111`，同时覆盖 `while`、两次链式分支与兜底，证实 `while` 规则已在包面受理。列表 helper 通过三组输入得到 `2/2/6`，覆盖空表、`break`、嵌套范围与循环内返回。A2Vue SFC 证实导入的标量 helper 和其循环、分支均发射。原样 `palette_search.at` 已通过包面解析。原样 `palette_data.at` 推进到跨行布尔表达式，其第一条错误回退到了 `palette_error` 签名。
+- V-02b/c 的新实证来自独立编译探针。局部 `List<int>` 下标取值受检，`List<str>` 下标和 `.get` 直接返回仍在绑定报 `source.view-escape`。整条记录经普通调用在绑定报 `source.view-escape`，经无导入的 `json.stringify` 在验证报 `verify.view-escape`，同记录经 for-in 复制到结果列表受检。直接传原 `use auto.json` 到语言编译入口会报 module-missing，实际 AutoUI 装配已有该导入的归一入口。用探针副本仅折行并模拟遮蔽该导入后，真实辅助模块还暴露 `json.has_key` 缺原语、JSON 字段进入具体记录构造时的 Dyn 类型、`item.keywords` 的字段列表迭代和上述元素值失败。VM 的 key 存在性沿 `contains_key`，显式 null 与缺键应区分。原组件文件保持原哈希。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 两条新 `p122_module_helpers_*`，以及四条 handler／普通聚合旁支 | 6/6，最终退出 0。首轮列表在裸名解析失败，次轮进入 fixture 的 f-string 导入绑定；改为 handler 中直接调用后通过 | `cargo test --offline --locked -p ace-av --test conformance -j 3 --no-run` 17.227／19.838／4.062 秒 | 新用例 0.096／0.099 秒，旁支 0.095／0.127／0.220／0.056 秒 |
+| `plan980_package_sfc` 的新 helper 用例及两个既有 handler 用例 | 3/3，退出 0 | `cargo test --offline --locked -p auto-ui-runtime --features ace-bridge --test plan980_package_sfc -j 3 --no-run` 75.765 秒 | 新用例 0.107 秒；既有 0.072／0.090 秒 |
+
+新用例以预构建二进制逐例 `--exact`，计时包含进程开销，发现与清理未分计。日志 `r2-helper-run-03.log` SHA256 `23423c1153351aff1e5865d5a7245e5c472570c68a8d2029e9b03216d21f60be`，`r2-helper-vue-run.log` SHA256 `74e908d519a3c4c23167a293019e62c4171263dc8c72be8d528d5b04a80a8eef`，`r2-values-probe-02.log` SHA256 `d5a2209dff35046882bc86cf8001b6ea8729f0f8b9c1d42761f96c15de5a66a2`。原 Launcher 真窗与真浏览器待 T-03/T-06。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 3 | from: work | to: work | status: executing | outcome: pass（T-02 模块函数控制流检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang e2062fb7e | next: work（T-02 运算符续行和记录／文本值边界）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
