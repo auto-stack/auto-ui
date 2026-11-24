@@ -477,6 +477,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 4 | from: work | to: work | status: executing | outcome: pass（T-02 JSON key 存在性检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 1b63eb2d2 | next: work（T-02 记录值与 JSON 序列化、运算符续行）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui d4faf094 / auto-lang 1b63eb2d2 | code_commit: auto-ui d4faf094 / auto-lang 52dfe5f64 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 的记录 JSON 编码） | blockers: 无 | next_responsible_role: work
+
+- AGE 原语 `json.stringify` 在迭代元素进入动态装箱前，以已有 `RecordClone` 取得独立名义记录，保留输入列表。AV 编码从受检 Dyn 描述读取记录字段名，向嵌套记录或列表传递字段或元素描述。A2X 在记录或含记录的列表装箱时附受检布局，脚本按同一声明顺序编码。AV 与真实 Node 均消费同一 AGE fixture，先序列化迭代项，再读原列表并序列化列表，均观察到可对比的 Unicode、嵌套记录、布尔及字符串列表。
+- 复跑上一轮的直接包编译探针，`record-json-namespace` 已推进到通过。模拟既有 AutoUI 导入归一并仅在探针副本折行后，真实两辅助模块的首组错误为 `palette_commands` 的 `if` 分支 Dyn 值进入名义字段，另复现文本索引返回、整条记录传函数和字段列表迭代。普通聚合直接物化借用的负例仍拒绝。原组件源未改，T-03/T-06 仍待实际完整通过。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 的 `plan981_age_package_av::` 及普通聚合负例 `element_view_materialization_rejects` | 58/58，退出 0 | 联合 `cargo test --offline --locked -p ace-av -p ace-a2x-ts --test conformance --test ts_runtime_and_provider -j 3 --no-run`，最终准备 5.433 秒 | 新例 0.089 秒，AGE 模块 0.989 秒，普通聚合负例 0.121 秒 |
+| `ace-a2x-ts --test ts_runtime_and_provider` | 9/9，退出 0；首轮夹具误引未依赖的 serde_json，改用 Node 内置 JSON 生成期望输出 | 与 AV 同一构建，首轮 17.458 秒退出 101，修正后中间构建 1.290 秒 | 新例 0.125 秒，模块 0.952 秒 |
+
+新增例以预构建二进制逐例 `--exact`，计时含进程开销，发现与清理未分计。日志 `r2-json-record-run-02.log` SHA256 `c5161478b98c21d99f9bef53c17ef249f6aca81a65bad02c5a5f551b1c2c887c`，负例 `r2-json-record-negative.log` SHA256 `61c4cc10167513cacabab68d06dbbad200fe1192d982e5d63af4de599a0c4814d`，直接包编译探针 `r2-values-probe-03.log` SHA256 `8fc52a543b521855ee04f07ac652410af6092d0f17cc9d361685bd4ae2b696f8`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 5 | from: work | to: work | status: executing | outcome: pass（T-02 记录 JSON 编码检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 52dfe5f64 | next: work（T-02 JSON 字段重建、记录参数与文本元素值、运算符续行）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
