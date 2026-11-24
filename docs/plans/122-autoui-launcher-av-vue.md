@@ -491,6 +491,22 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 5 | from: work | to: work | status: executing | outcome: pass（T-02 记录 JSON 编码检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 52dfe5f64 | next: work（T-02 JSON 字段重建、记录参数与文本元素值、运算符续行）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui d4faf094 / auto-lang 52dfe5f64 | code_commit: auto-ui d4faf094 / auto-lang 2fbcf67e5 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 的 JSON 字段重建） | blockers: 无 | next_responsible_role: work
+
+- AGE 名义记录的具名字段在结果为 Dyn 时，按声明的字段类型接入现有受检转换。检查作用在选定分支的结果，缺字段仍走原表达式的默认值。脚本目标在受检 widget JSON 场景走已有带类型的 Dyn 装箱、取值和判空，普通脚本目标保留原处理。
+- AV 与真实 Node 消费相同的 `age_json_rebuild_122.at`，验证 Unicode 字符串、字符串列表与布尔值，以及缺字段的空串、空表和 false。错误字段为数字时，两端拒绝转成文本。AV 真执行验证失败后保留已提交模型。AutoUI 的官方 ImageViewport 生成和两条 122 SFC 旁支通过。
+- 上游 096 两辅助模块的临时探针仅模拟既有导入归一和折行，全部名义字段重建诊断已经消失。剩余诊断在 `palette_move` 的字符串列表元素返回、`palette_rank` 的字段列表迭代以及 `palette_local` 的记录实参。原组件与原 Launcher 的完整 AV/Iced、A2Vue 真浏览器仍待核。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 的 `plan981_age_package_av::` 和 `aggregates_t01_probe::element_view_materialization_rejects` | 59/59，退出 0 | `cargo test --offline --locked -p ace-av -p ace-a2x-ts --test conformance --test ts_runtime_and_provider -j 3 --no-run` 20.510 秒 | 新例 0.091 秒，模块 1.584 秒，普通聚合负例 0.246 秒 |
+| `ace-a2x-ts --test ts_runtime_and_provider` | 10/10，退出 0 | 同上，增量构建 1.555 秒 | 新例 0.355 秒，模块 1.249 秒 |
+| AutoUI `plan117_image_viewport_sfc` 一例与 `plan980_package_sfc` 两个 122 用例 | 3/3，退出 0 | `cargo test --offline --locked -p auto-ui-runtime --features ace-bridge --test plan117_image_viewport_sfc --test plan980_package_sfc -j 2 --no-run` 135.165 秒 | 1.968／0.083／0.082 秒 |
+
+新例单独使用构建所得二进制运行 `--exact`，均小于 10 秒。计时含进程开销，发现和清理未分计。证据 SHA256 `r2-json-rebuild-av-01.log` `a4ae1481c47d0de83c38f24f759dd9e7ed97bc9f4c83144be2021d8929981f8b`，`r2-json-rebuild-a2x-01.log` `565243cdc33514a775e743b279c712211d0ff55c09d6455194ee25111bde05b9`，`r2-json-rebuild-modules.log` `ffb5edaf2bbef8cb27a2a47745bf5d62c8a376460a5184d96071603c1d96b273`，`r2-json-rebuild-negative.log` `b100252ca4f81dcc14814bd63eab2c4c068845075cc3d6de1e0fcfa01d208abb`，`r2-json-rebuild-sfc-run.log` `b042a951a9b954c3bb2d6b999473f6c1d493833a18a3422156615df2049a5046`，`r2-values-probe-04.log` `9804e9a415bdd9ccc9caa75a956e3431e8d1d7bc82047124ccb5e87c7cedb097`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 6 | from: work | to: work | status: executing | outcome: pass（T-02 JSON 字段重建检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 2fbcf67e5 | next: work（T-02 记录实参、字符串列表元素及字段列表迭代，运算符续行）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
