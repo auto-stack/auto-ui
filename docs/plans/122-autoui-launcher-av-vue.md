@@ -487,7 +487,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 | `ace-av --test conformance` 的 `plan981_age_package_av::` 及普通聚合负例 `element_view_materialization_rejects` | 58/58，退出 0 | 联合 `cargo test --offline --locked -p ace-av -p ace-a2x-ts --test conformance --test ts_runtime_and_provider -j 3 --no-run`，最终准备 5.433 秒 | 新例 0.089 秒，AGE 模块 0.989 秒，普通聚合负例 0.121 秒 |
 | `ace-a2x-ts --test ts_runtime_and_provider` | 9/9，退出 0；首轮夹具误引未依赖的 serde_json，改用 Node 内置 JSON 生成期望输出 | 与 AV 同一构建，首轮 17.458 秒退出 101，修正后中间构建 1.290 秒 | 新例 0.125 秒，模块 0.952 秒 |
 
-新增例以预构建二进制逐例 `--exact`，计时含进程开销，发现与清理未分计。日志 `r2-json-record-run-02.log` SHA256 `c5161478b98c21d99f9bef53c17ef249f6aca81a65bad02c5a5f551b1c2c887c`，负例 `r2-json-record-negative.log` SHA256 `61c4cc10167513cacabab68d06dbbad200fe1192d982e5d63af4de599a0c4814d`，直接包编译探针 `r2-values-probe-03.log` SHA256 `8fc52a543b521855ee04f07ac652410af6092d0f17cc9d361685bd4ae2b696f8`。
+新增例以预构建二进制逐例 `--exact`，计时含进程开销，发现与清理未分计。日志 `r2-json-record-run-02.log` SHA256 `c5161478b98c21d99f9bef53c17ef249f6aca81a65bad02c5a5f551b1c2c887c`，负例 `r2-json-record-negative.log` SHA256 `61c4cc10167513cacbab68d06dbbad200fe1192d982e5d63af4de599a0c4814d`，直接包编译探针 `r2-values-probe-03.log` SHA256 `8fc52a543b521855ee04f07ac652410af6092d0f17cc9d361685bd4ae2b696f8`。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 5 | from: work | to: work | status: executing | outcome: pass（T-02 记录 JSON 编码检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 52dfe5f64 | next: work（T-02 JSON 字段重建、记录参数与文本元素值、运算符续行）
 
