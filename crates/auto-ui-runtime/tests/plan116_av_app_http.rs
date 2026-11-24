@@ -8,7 +8,8 @@
 //! * 打开时的 `Init` 能等到应答（装载在宿主 worker 上执行，调用方只等待）；
 //! * 后端不应答时 handler 的 `catch` 照常生效（失败不被吞掉，也不冒充成功）；
 //! * 打开之后的派发**不阻塞调用线程**：立即回到调用方，应答到达后由 `step` 发布；
-//! * 等待期间关闭会话即取消，迟到应答不会写回。
+//! * 等待期间关闭会话即取消，迟到应答不会写回；
+//! * 真实规模的曲库（420 首，槽数据超过 AV 探针默认的 8 MiB）在桌面宿主的预算内打开。
 //!
 //! 需要按序跑（`--test-threads=1`）：用例共用进程级的 ui980 宿主。
 #![cfg(all(windows, feature = "ace-bridge"))]
@@ -194,9 +195,10 @@ fn silent_backend() -> String {
     base
 }
 
-/// 放行一个被扣住的请求（最多等 5 秒）。
+/// 放行一个被扣住的请求。等待上限 20 秒：装载在机器负载高时可能超过 5 秒
+/// （并行构建时实测到一次）；被扣住的请求到达后立即返回，不占用通过时间。
 fn release(parked: &Parked) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if let Some(release) = parked.lock().unwrap().pop() {
             let _ = release.send(());
@@ -323,5 +325,56 @@ fn closing_while_a_reply_is_pending_cancels_the_operation() {
     assert!(!bridge.dispatch_log.iter().any(|(_, msg, _)| msg == "Reload"), "nothing of it is published");
     // 放行被取消的请求，让后端线程收尾。
     release(&held);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 一条 020 扫描回复的曲目（17 字段）：AV 槽账本对每条记约 21 KB。
+fn scan_entry(index: usize) -> String {
+    let stream = "http://127.0.0.1:8474/apps/020-music-player/api/media/stream/";
+    format!(
+        "{{\"id\":\"{index:064x}\",\"index\":{index},\"index_str\":\"{index:02}\",\"title\":\"01 粉雪\",\
+         \"song_title\":\"粉雪\",\"artist\":\"精选音乐\",\"album\":\"本地单曲\",\"is_liked\":false,\
+         \"name\":\"01 粉雪.mp3\",\"rel_dir\":\"\",\"relative_path\":\"01 粉雪.mp3\",\"extension\":\"mp3\",\
+         \"bytes\":7759377,\"size_str\":\"7.4 MB\",\"url\":\"{stream}{index:064x}\",\
+         \"audio_url\":\"{stream}{index:064x}\",\"video_url\":\"{stream}{index:064x}\"}}"
+    )
+}
+
+#[test]
+fn a_library_past_the_probe_default_opens_on_the_desktop_host() {
+    ui980::require_prepared();
+    // 420 首 ≈ 8.9 MB 槽数据，超过 AV 探针默认的 8 MiB；真实 `E:\Music` 是 393 首。
+    let body = format!(
+        "{{\"entries\":[{}],\"root_missing\":false}}",
+        (0..420).map(scan_entry).collect::<Vec<_>>().join(",")
+    );
+    let base = answering_backend(Box::leak(body.into_boxed_str()));
+    let url = format!("{base}/api/media/scan");
+    let root = project("library", &url);
+    // 020 `player_store.at` 的形：无类型列表 + `json.to_value`。
+    std::fs::write(
+        root.join("src/front/counter_store.at"),
+        format!(
+            "store CounterStore {{\n\
+            \x20   model {{\n\
+            \x20       var rows = []\n\
+            \x20       var count int = -2\n\
+            \x20   }}\n\
+            \x20   on {{\n\
+            \x20       .Load -> {{\n\
+            \x20           let data = json.to_value(Http.get_json(\"{url}\"))\n\
+            \x20           .rows = data.entries ?? []\n\
+            \x20           .count = .rows.len()\n\
+            \x20       }}\n\
+            \x20   }}\n\
+            }}\n"
+        ),
+    )
+    .unwrap();
+    let mut bridge = load(&root);
+    // 此前：open failed: ... live slot data would reach ... bytes, above budget 8388608
+    bridge.open().expect("open: a real library fits the desktop slot budget");
+    assert_eq!(int_state(&bridge, "st_count"), 420);
+    bridge.close_session().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }

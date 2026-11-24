@@ -132,6 +132,13 @@ impl PackageEventInput {
     }
 }
 
+/// Live slot data one desktop instance may hold. The AV ledger charges a
+/// scanned media entry (17 fields, about 750 bytes of JSON) about 21 KB, so
+/// the 8 MiB probe default admits fewer than 400 tracks: 020 with a real
+/// library of 393 stopped at `live slot data would reach 8492851 bytes`.
+/// 64 MiB admits about 3,000.
+const SLOT_BYTES: usize = 64 * 1024 * 1024;
+
 fn frame_limits() -> ExecLimits {
     // A checked frame can replay and materialize a full file listing or tree.
     // Give each entry time to use the existing instruction budget on desktop.
@@ -143,6 +150,7 @@ fn frame_limits() -> ExecLimits {
     ExecLimits {
         max_steps: 60_000_000,
         wall: Duration::from_secs(20),
+        max_slot_bytes: SLOT_BYTES,
         ..Default::default()
     }
 }
