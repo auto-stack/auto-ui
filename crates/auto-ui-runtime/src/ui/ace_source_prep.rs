@@ -4119,29 +4119,52 @@ fn model_text_of(src: &str) -> String {
     model_block(src).map(|(o, c)| src[o..c].to_string()).unwrap_or_default()
 }
 
-/// PLAN-122：`let L = if <cond> { <a> } else { <ident> }`——`else` 分支把字符串
+/// PLAN-122：`L = if <cond> { "…" } else { <ident> }`——`else` 分支把字符串
 /// 局部 `<ident>` 作为值交出（移动），其后同一臂内再读 `<ident>` 即
 /// `mir.use-after-move`。改为 `else { <ident> + "" }`（拼接产生新值，不移动）。
-/// 只在 `<ident>` 其后确有整词读时改写。
+/// 只在 then 分支是字符串字面量、且 `<ident>` 其后确有整词读时改写。
 fn guard_moved_else_branch(on: &str) -> String {
     let mut out = String::with_capacity(on.len());
     let mut cursor = 0usize;
-    while let Some(off) = on[cursor..].find(" else { ") {
+    while let Some(off) = on[cursor..].find(" else {") {
         let at = cursor + off;
-        let branch_start = at + " else { ".len();
-        let Some(close) = on[branch_start..].find('}') else {
-            break;
-        };
-        let ident = on[branch_start..branch_start + close].trim().to_string();
-        let line_end = on[at..].find('\n').map(|i| at + i).unwrap_or(on.len());
-        let usable = on[cursor..line_end].contains("let ")
+        let after_brace = at + " else {".len();
+        let rest = on[after_brace..].trim_start();
+        let ident_at = after_brace + (on[after_brace..].len() - rest.len());
+        let ident: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let ident_end = ident_at + ident.len();
+        // `}` 之前只允许空白：分支体恰为 `<ident>`（单行/多行写法皆可）。
+        let close = on[ident_end..].trim_start().starts_with('}');
+        // 回溯到最近的 `if`（`else` 可与 `if` 不同行）。then 分支 = 条件后首个
+        // `{` 到最后一个 `}`：是字符串字面量时，else 交出的 `<ident>` 才是字符串
+        // 值（拼接 `+ ""` 才有意义）；所在语句须是 `let`/`var`/赋值绑定。
+        let usable = close
             && is_ident(&ident)
-            && !ident.starts_with(|c: char| c.is_ascii_digit());
-        out.push_str(&on[cursor..branch_start]);
-        cursor = branch_start;
-        if usable && contains_word(&on[line_end..], &ident) {
+            && on[..at].rfind(" if ").is_some_and(|if_at| {
+                let head = &on[if_at + 1..at];
+                let then_is_str = head.find('{').and_then(|open| {
+                    head.rfind('}').map(|close| head[open + 1..close].trim_start().starts_with('"'))
+                }).unwrap_or(false);
+                let line_start = on[..if_at + 1].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let binding_line = on[line_start..if_at + 1].trim_start();
+                let is_binding = binding_line.starts_with("let ")
+                    || binding_line.starts_with("var ")
+                    || binding_line.contains(" = if ");
+                then_is_str && is_binding
+            });
+        out.push_str(&on[cursor..ident_at]);
+        cursor = ident_at;
+        // 「其后」只算同一臂内：到下一条臂头（缩进 4 空格后的 `.`）为止。
+        let arm_rest = on[at..]
+            .find("\n        .")
+            .filter(|&i| !on[at + i + "\n        .".len()..].starts_with(' '))
+            .unwrap_or(on.len() - at);
+        if usable && contains_word(&on[ident_end..at + arm_rest], &ident) {
             out.push_str(&format!("{ident} + \"\""));
-            cursor = branch_start + close;
+            cursor = ident_end;
         }
     }
     out.push_str(&on[cursor..]);
@@ -5406,3 +5429,8 @@ mod tests {
             println!("unit {} = {} bytes", n.id, n.source.len());
         }
     }}
+
+/// PLAN-122 永久回归（子模块，可访问本文件私有项）。
+#[cfg(test)]
+#[path = "ace_source_prep_plan122_tests.rs"]
+mod plan122_tests;
