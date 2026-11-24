@@ -135,9 +135,20 @@ impl LivePackage {
         &self,
         generation: u64,
         preferences: &[auto_ui_dialect::preferences::PreferenceBinding],
+        backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
     ) -> Result<Arc<Mutex<MountedWidget>>, String> {
         let limits = frame_limits();
-        let session = self.program.open_with_viewport(generation, viewport_width(), &limits)?;
+        let session = if self.uses_http() {
+            self.program.open_with_http_worker(
+                generation,
+                viewport_width(),
+                &limits,
+                Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
+                Duration::from_secs(30),
+            )?
+        } else {
+            self.program.open_with_viewport(generation, viewport_width(), &limits)?
+        };
         for (message, value) in super::preferences::restore(preferences) {
             session.dispatch(message, &[ace_av::age_component::ComponentFieldValue::Str(value)], &limits)?;
         }

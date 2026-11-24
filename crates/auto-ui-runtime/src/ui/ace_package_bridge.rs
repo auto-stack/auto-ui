@@ -431,7 +431,7 @@ impl PackageStateEngine {
             file_backend,
         };
         if let Some(live) = &self.live_package {
-            let mount = live.mount(generation, &self.preferences)?;
+            let mount = live.mount(generation, &self.preferences, slot.file_backend.clone())?;
             let frame = live.update(
                 &mount, 1, None, slot.file_session.as_deref(), self.file_directory.as_ref(),
                 self.file_mutation.as_ref(), self.file_open.as_ref(), None,

@@ -3631,9 +3631,16 @@ impl NodeDesktopBridge {
             })
             .count();
         self.script_done()
+            && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
                 host.sessions.iter().map(|s| s.consumed_events).sum::<usize>() >= expected_events
             })
+    }
+
+    /// Whether a live package event is waiting for its HTTP worker.
+    pub fn package_http_in_flight(&self) -> bool {
+        matches!(&self.engine, Some(BridgeEngine::Package(engine))
+            if self.identities.iter().any(|identity| engine.http_pending(identity)))
     }
 
     /// 宿主侧全部证据（JSON 面；exe/test 消费）。
