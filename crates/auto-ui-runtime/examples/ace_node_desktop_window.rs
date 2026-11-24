@@ -7,7 +7,8 @@
 //!   [--file-root <directory>] [--file-writes <create,copy,rename,delete>]
 //!   [--sqlite-db <path>]（PLAN-113 T-03：安装真实 SQLite 宿主桥）
 //!   [--script "3:click:0:2,5:click:0:2,7:click:1:2,9:close,11:late,13:reopen"]
-//!   （脚本语法 tick:动作[:实例:目标]；动作 click/close/late/reopen。）
+//!   （脚本语法 tick:动作[:实例:目标]；动作 click/type/send/close/late/reopen；
+//!   send 为 tick:send:实例:消息:数值。）
 //!   [--project <app.at> [--app-id <id> --media-root <directory>]]
 //!   （多单元应用：入口与 `src/front` 兄弟单元经产品单元构建进 AGE 包面；
 //!   给 `--media-root` 时同时起真实 back proxy 的原生 media 路由——
@@ -16,7 +17,7 @@
 
 use auto_lang_core::file_session::FileWritePermissions;
 use auto_ui_runtime::ui::ace_node_desktop::{
-    install_bridge, AceNodeDesktopWindow, NodeDesktopBridge, PenPhase, ScriptStep,
+    install_bridge, AceNodeDesktopWindow, NodeDesktopBridge, PenPhase, ScriptStep, SendValue,
 };
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -317,6 +318,25 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                     }
                 };
                 ScriptStep::Pen { instance, target, x, y, phase }
+            }
+            // PLAN-116 T-03：typed 宿主事件——tick:send:实例:消息:数值（带小数点
+            // 按 float 载荷，否则按 int）。
+            "send" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let message = fields.next().unwrap_or("").to_owned();
+                let Some(number) = fields.next() else {
+                    eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
+                    std::process::exit(2);
+                };
+                let value = match number.parse::<f64>() {
+                    Ok(value) if number.contains('.') => SendValue::Float(value),
+                    Ok(value) => SendValue::Int(value as i64),
+                    Err(_) => {
+                        eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
+                        std::process::exit(2);
+                    }
+                };
+                ScriptStep::Send { instance, message, value }
             }
             "close" => ScriptStep::Close,
             "reopen" => ScriptStep::Reopen,
