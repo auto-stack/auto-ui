@@ -99,10 +99,16 @@ fn main() {
                     eprintln!("ace_node_desktop_window: back proxy start failed: {error}");
                     std::process::exit(10);
                 });
-                let base = proxy.base_url_for(id);
-                eprintln!("ace_node_desktop_window: media backend for `{id}` at {base} (root {root})");
+                // The rewrite adds the `/apps/{id}` segment itself, so it
+                // takes the origin only: a base that already carries the
+                // sub-prefix would double it and the proxy would answer 404.
+                let origin = format!("http://127.0.0.1:{}", proxy.port);
+                eprintln!(
+                    "ace_node_desktop_window: media backend for `{id}` at {} (media root {root})",
+                    proxy.base_url_for(id)
+                );
                 media_proxy = Some(proxy);
-                Box::new(move |source| auto_lang_core::back_prefix::prefix_api_url_literals(source, &base, id))
+                Box::new(move |source| auto_lang_core::back_prefix::prefix_api_url_literals(source, &origin, id))
             }
             // A back end without a declared media root, or no back end at all.
             _ => Box::new(|source| source.to_string()),
