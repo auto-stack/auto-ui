@@ -76,7 +76,7 @@ pub struct PackageAction {
     pub(super) instance: Vec<usize>,
     pub(super) message: String,
     pub(super) anchor: ace_core::atom_text::Span,
-    pub(super) input_value: bool,
+    pub(super) input_value: Option<usize>,
     disabled: bool,
     queued_control: Option<String>,
 }
@@ -611,7 +611,7 @@ impl ViewBindings<'_> {
             instance,
             message,
             anchor: self.description.components[node].head_span,
-            input_value: false,
+            input_value: event.input_text,
             disabled,
             queued_control: None,
         });
@@ -696,7 +696,7 @@ impl ViewBindings<'_> {
                     if !kind.eq_ignore_ascii_case("str") {
                         return Err(format!("ace.desktop.widget-input: '{}' requires a text argument", action.message));
                     }
-                    action.input_value = true;
+                    action.input_value = Some(0);
                 }
             }
         }

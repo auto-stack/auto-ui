@@ -51,8 +51,18 @@ function checkedViewItems(tape) {
         throw new Error('ace.widget.view: invalid event arity');
       }
       for (let argument = 0; argument < count; argument += 1) {
-        event.types.push(widgetScalarType(next()));
-        event.values.push(next());
+        const type = next();
+        const value = next();
+        if (type === 'input-text') {
+          if (event.inputText !== undefined || value !== '' || current.tag !== 'input' || event.kind !== 'oninput') {
+            throw new Error('ace.widget.view: invalid input event placeholder');
+          }
+          event.inputText = argument;
+          event.types.push('str');
+        } else {
+          event.types.push(widgetScalarType(type));
+        }
+        event.values.push(value);
       }
       current.events.push(event);
     } else {
@@ -256,8 +266,9 @@ function checkedWidgetAction(context, event, acceptsInputValue = false, typesOve
         throw new Error('ace.widget.context: only the host can deliver widget context');
       }
       const handler = owner.definition.handlers[message];
-      const inputValue = acceptsInputValue && handler.types.length !== 0;
-      const types = inputValue ? ['str'] : typesOverride;
+      const implicitInputValue = acceptsInputValue && handler.types.length !== 0;
+      const inputValue = event.inputText ?? (implicitInputValue ? 0 : null);
+      const types = implicitInputValue ? ['str'] : typesOverride;
       if (handler.types.length !== types.length ||
           handler.types.some((type, index) => widgetScalarType(type) !== types[index])) {
         throw new Error(`ace.widget.payload: mismatched arguments for '${message}'`);
@@ -929,8 +940,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
               domEvent.stopPropagation();
             }
             if (flags.has('prevent')) domEvent.preventDefault();
-            if (action.inputValue) {
-              dispatch(frame, { ...action, values: [domEvent.currentTarget.value] });
+            if (action.inputValue !== null) {
+              const values = action.values.slice();
+              values[action.inputValue] = domEvent.currentTarget.value;
+              dispatch(frame, { ...action, values });
             } else {
               dispatch(frame, action);
             }

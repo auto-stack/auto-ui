@@ -1576,11 +1576,17 @@ fn p122_view_loop_key_is_emitted_in_the_linked_vue_view() {
     let source = r#"
 widget App {
     use { package: tiles from "components" }
-    model { var labels List<str> = ["目录", "任务"] }
+    msg { Edit(str, str) }
+    model {
+        var labels List<str> = ["目录", "任务"]
+        var draft Str = ""
+    }
+    on { .Edit(label, text) -> { .draft = f"${label}:${text}" } }
     view {
+        text .draft {}
         for label in .labels key: label {
             Tile (label: label) {}
-            button (text: label) {}
+            input (value: "", oninput: .Edit(label, $event)) {}
         }
     }
 }
@@ -1590,6 +1596,52 @@ widget App {
     assert!(product.app.contains("<AcePackageView />"));
     assert!(product.app.contains("_key_0"), "key computation must be emitted in the checked view");
     assert!(product.app.contains("checkedElementKey(element) === undefined ? undefined : path"));
+    assert!(product.app.contains("_event_text_"), "text event capture must be emitted in the checked view");
+}
+
+#[test]
+fn p122_checked_iced_input_combines_the_current_item_and_typed_text() {
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{AceNodeDesktopWindow, NodeDesktopMsg, StepOutcome},
+        ace_state_bridge::AceStateValue,
+        iced::ComponentIced,
+        Component,
+    };
+
+    ui980::require_prepared();
+    let source = r#"
+widget App {
+    msg { Edit(str, str) }
+    model {
+        var labels List<str> = ["目录", "任务"]
+        var draft Str = ""
+    }
+    on { .Edit(label, text) -> { .draft = f"${label}:${text}" } }
+    view {
+        col {
+            for label in .labels key: label {
+                input (value: "", placeholder: label, oninput: .Edit(label, $event)) {}
+            }
+            text .draft {}
+        }
+    }
+}
+"#;
+    let mut bridge = NodeDesktopBridge::load_package(vec![unit("app", "app", source)], "app::app", 1).unwrap();
+    bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    let mut ui = iced_test::simulator(window.view_iced());
+    ui.click("任务").unwrap();
+    ui.typewrite("验");
+    let events = ui.into_messages().collect::<Vec<_>>();
+    assert!(matches!(events.as_slice(), [NodeDesktopMsg::PackageText { text, .. }] if text == "验"));
+    for event in events {
+        window.on(event);
+    }
+    let outcome = bridge.step();
+    assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == "Edit"), "{outcome:?}");
+    assert!(bridge.states(0).unwrap().contains(&("draft".into(), AceStateValue::Str("任务:验".into()))));
+    bridge.close_session().unwrap();
 }
 
 #[test]

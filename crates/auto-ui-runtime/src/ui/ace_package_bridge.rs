@@ -108,8 +108,17 @@ impl PackageEventInput {
             Self::Hit(id) if action.source.key.eq_ignore_ascii_case("onhit") => {
                 vec![AceStateValue::Str(id)]
             }
-            Self::Text(text) if action.input_value => vec![AceStateValue::Str(text)],
-            Self::Activation if !motion && !action.input_value => {
+            Self::Text(text) => {
+                let position = action.input_value.ok_or_else(refused)?;
+                let mut args: Vec<_> = action.source.args.iter().map(AceStateValue::from).collect();
+                if position == args.len() {
+                    args.push(AceStateValue::Str(text));
+                } else {
+                    *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
+                }
+                args
+            }
+            Self::Activation if !motion && action.input_value.is_none() => {
                 action.source.args.iter().map(AceStateValue::from).collect()
             }
             Self::ImageSurface(ImageSurfaceCarry::Wheel { delta_y, .. }) if delta_y.is_finite() => {
