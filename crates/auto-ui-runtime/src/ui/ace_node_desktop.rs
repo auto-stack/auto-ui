@@ -347,6 +347,7 @@ struct QueuedPackageEvent {
     target: usize,
     action: Option<PackageQueuedAction>,
     input: PackageEventInput,
+    typed: Option<(String, Vec<AceStateValue>)>,
 }
 
 impl HostSession {
@@ -457,6 +458,46 @@ pub fn push_session_event(id: i32, instance: usize, target: usize) {
     }
 }
 
+/// A scripted typed event enters the same queue as a scripted click, so the
+/// lane takes it in order with the script's clicks and never while an
+/// operation is in flight. It needs a published frame for the instance.
+fn push_script_package_event(
+    id: i32,
+    instance: usize,
+    message: String,
+    args: Vec<AceStateValue>,
+) {
+    let mut host = host().write().unwrap();
+    let Some(session) = host.get(id) else {
+        return;
+    };
+    if session.closed {
+        session.late_dropped += 1;
+        return;
+    }
+    let Some(revision) = session.package_frame(instance).map(|frame| frame.revision) else {
+        return;
+    };
+    session.package_events.push_back(QueuedPackageEvent {
+        instance,
+        revision,
+        target: 0,
+        action: None,
+        input: PackageEventInput::Activation,
+        typed: Some((message, args)),
+    });
+}
+
+/// A scripted event the host takes at once (delivered or refused) counts as
+/// consumed, like one taken from a queue.
+fn count_taken_event(id: Option<i32>) {
+    if let Ok(mut host) = host().write() {
+        if let Some(front) = id.and_then(|id| host.get(id)) {
+            front.consumed_events += 1;
+        }
+    }
+}
+
 fn push_package_event(id: i32, instance: usize, revision: u64, target: usize, input: PackageEventInput) {
     let mut host = host().write().unwrap();
     if let Some(session) = host.get(id) {
@@ -472,7 +513,7 @@ fn push_package_event(id: i32, instance: usize, revision: u64, target: usize, in
                     || !frame.actions()[target].source.key.eq_ignore_ascii_case("onclick")
             });
             session.package_events.push_back(QueuedPackageEvent {
-                instance, revision, target, action, input,
+                instance, revision, target, action, input, typed: None,
             });
         } else {
             session.stale_rejected += 1;
@@ -1141,10 +1182,25 @@ pub enum ScriptStep {
         target: usize,
         text: String,
     },
+    /// PLAN-116 T-03：typed 宿主事件（入口实例的消息 + 一个数值载荷）。宿主元素
+    /// 的上行事件（进度条拖动 → `SeekFraction(ratio)`）没有按钮，真实指针与脚本
+    /// 注入同一边界。
+    Send {
+        instance: usize,
+        message: String,
+        value: SendValue,
+    },
     Close,
     Reopen,
     /// 向最近关闭的 session 定向晚到事件（世代纪律反例靶）。
     LateClick,
+}
+
+/// A scripted event's one numeric payload.
+#[derive(Clone, Copy, Debug)]
+pub enum SendValue {
+    Int(i64),
+    Float(f64),
 }
 
 pub struct NodeDesktopBridge {
@@ -3082,14 +3138,18 @@ impl NodeDesktopBridge {
                 return self.dispatch_typed(0, &message, &[]);
             }
         }
-        let Some((instance, revision, target, input)) = ({
+        let Some((instance, revision, target, input, typed)) = ({
             let mut host = host().write().unwrap();
             host.get(session).and_then(|front| {
                 if let Some(position) = front.package_events.iter().position(|event| ready(event.instance)) {
                     let event = front.package_events.remove(position).expect("ready package event");
                     front.polled += 1;
                     front.consumed_events += 1;
+                    let typed = event.typed;
                     let resolved = front.package_frame(event.instance).and_then(|frame| {
+                        if typed.is_some() {
+                            return Some((frame.revision, 0));
+                        }
                         let target = if frame.revision == event.revision {
                             event.target
                         } else {
@@ -3098,7 +3158,7 @@ impl NodeDesktopBridge {
                         Some((frame.revision, target))
                     });
                     if let Some((revision, target)) = resolved {
-                        return Some((event.instance, revision, target, event.input));
+                        return Some((event.instance, revision, target, event.input, typed));
                     }
                     front.stale_rejected += 1;
                     return None;
@@ -3113,7 +3173,7 @@ impl NodeDesktopBridge {
                         frame.queued_action_target(notice).map(|target| (frame.revision, target))
                     })?;
                     front.polled += 1;
-                    return Some((instance, revision, target, PackageEventInput::Activation));
+                    return Some((instance, revision, target, PackageEventInput::Activation, None));
                 };
                 let (instance, revision, _) = &front.package_focus_notices[first];
                 let position = front.package_focus_notices.iter()
@@ -3124,7 +3184,7 @@ impl NodeDesktopBridge {
                 front.polled += 1;
                 let target = front.package_frame(instance).and_then(|frame| {
                     frame.focus_notice_target(&notice)
-                        .map(|target| (instance, frame.revision, target, PackageEventInput::Activation))
+                        .map(|target| (instance, frame.revision, target, PackageEventInput::Activation, None))
                 });
                 if target.is_none() {
                     front.stale_rejected += 1;
@@ -3135,6 +3195,9 @@ impl NodeDesktopBridge {
             return self.step_package_timers();
         };
         let id = &self.identities[instance];
+        if let Some((message, args)) = typed {
+            return self.dispatch_event(instance, &message, Some(&args));
+        }
         if let Some(frame) = engine.package_frame(id) {
             if let Some(path) = frame.navigation_target(target) {
                 if self.package_route_handlers.is_some() {
@@ -3567,6 +3630,24 @@ impl NodeDesktopBridge {
                         self.inject_text(instance, target, &text);
                     }
                 }
+                ScriptStep::Send { instance, message, value } => {
+                    let args = vec![match value {
+                        SendValue::Int(value) => AceStateValue::Int(value as i32),
+                        SendValue::Float(value) => AceStateValue::F32(value as f32),
+                    }];
+                    // A checked package view only reads its revisioned queue.
+                    if let (true, Some(session)) = (self.has_checked_package_view(), self.session) {
+                        push_script_package_event(session, instance, message, args);
+                    } else {
+                        count_taken_event(self.session);
+                        if let StepOutcome::DispatchRefused(reason) | StepOutcome::LaneError(reason) =
+                            self.dispatch_typed(instance, &message, &args)
+                        {
+                            self.errors
+                                .push(format!("scripted event `{message}` was refused: {reason}"));
+                        }
+                    }
+                }
                 ScriptStep::Close => {
                     if let Err(e) = self.close_session() {
                         self.errors.push(e);
@@ -3626,7 +3707,7 @@ impl NodeDesktopBridge {
             .filter(|(_, step)| {
                 matches!(
                     step,
-                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::TypeText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. }
+                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::TypeText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
                 )
             })
             .count();
@@ -3662,6 +3743,16 @@ impl NodeDesktopBridge {
                             "texts": s.texts,
                             "labels": s.labels,
                             "states": s.states,
+                            // The model of each instance's current frame, typed,
+                            // for packages whose state lives outside the host
+                            // cells (the per-dispatch history is dispatch_log).
+                            "package_states": (0..s.instances).map(|instance| {
+                                s.package_frame(instance).map(|frame| {
+                                    frame.model_values().iter()
+                                        .map(|(name, value)| (name.clone(), state_json(value)))
+                                        .collect::<Vec<_>>()
+                                }).unwrap_or_default()
+                            }).collect::<Vec<_>>(),
                             "widget_state": s.widget_instances.iter().map(widgets::State::evidence).collect::<Vec<_>>(),
                             "applied": s.applied.iter().map(|a| serde_json::json!({
                                 "instance": a.instance, "kind": a.kind,
@@ -3757,6 +3848,19 @@ impl NodeDesktopBridge {
             "routes": self.routes.as_ref().map(|routes| routes.evidence()),
             "sqlite_bridge": self.sqlite_bridge.as_ref().map(|b| b.evidence()),
         })
+    }
+}
+
+/// One model value as evidence JSON (a value with no JSON form, such as
+/// NaN, is written as null).
+fn state_json(value: &AceStateValue) -> serde_json::Value {
+    match value {
+        AceStateValue::Int(v) => serde_json::json!(v),
+        AceStateValue::Bool(v) => serde_json::json!(v),
+        AceStateValue::Str(v) => serde_json::json!(v),
+        AceStateValue::F32(v) => serde_json::Number::from_f64(*v as f64)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
     }
 }
 

@@ -9,7 +9,10 @@
 //!   调用方的 `rewrite`（内存态，磁盘语料不动）再过包面 prep；
 //! * 包面会话上的**脚本点击**进带修订号的包事件队列——此前只进旧车道的队列，带受检
 //!   视图的会话从不消费它（点击丢失，脚本永不结算）；
-//! * 证据里的 `package_actions`：当前帧提供的受检事件按 target 列出。
+//! * 证据里的 `package_actions`：当前帧提供的受检事件按 target 列出；
+//! * 包面会话上的**脚本 typed 事件**（`ScriptStep::Send`）走同一条带修订号的队列：与脚本的
+//!   点击同序取用，模型随之更新；未声明的消息具名拒。证据 `package_states` 给出每个实例
+//!   当前帧的模型（类型保留）。
 #![cfg(all(windows, feature = "ace-bridge"))]
 
 #[path = "support/ui980.rs"]
@@ -18,19 +21,26 @@ mod ui980;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use auto_ui_runtime::ui::ace_node_desktop::{NodeDesktopBridge, ScriptStep, StepOutcome};
+use auto_ui_runtime::ui::ace_node_desktop::{
+    NodeDesktopBridge, ScriptStep, SendValue, StepOutcome,
+};
+use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
 
 const APP: &str = "use counter_store: CounterStore\n\
 use panel: Panel\n\
 widget App {\n\
-    \x20   msg { Init }\n\
+    \x20   msg { Init, Nudge(int), SetRate(float) }\n\
     \x20   model { var hits int = 0 }\n\
     \x20   view {\n\
     \x20       col {\n\
     \x20           Panel()\n\
     \x20       }\n\
     \x20   }\n\
-    \x20   on { .Init -> { store.Reset() } }\n\
+    \x20   on {\n\
+    \x20       .Init -> { store.Reset() }\n\
+    \x20       .Nudge(by int) -> { store.Add(by) }\n\
+    \x20       .SetRate(rate float) -> { store.SetRate(rate) }\n\
+    \x20   }\n\
 }\n";
 
 const PANEL: &str = "use counter_store: CounterStore\n\
@@ -48,9 +58,12 @@ widget Panel {\n\
 
 const STORE: &str = "store CounterStore {\n\
     \x20   model { var count int = 0 }\n\
+    \x20   model { var rate float = 0.0 }\n\
     \x20   on {\n\
     \x20       .Reset -> { .count = 0 }\n\
     \x20       .Bump -> { .count = .count + 1 }\n\
+    \x20       .Add(by int) -> { .count = .count + by }\n\
+    \x20       .SetRate(rate float) -> { .rate = rate }\n\
     \x20   }\n\
 }\n";
 
@@ -196,6 +209,86 @@ fn a_scripted_click_on_an_unknown_target_is_refused_and_not_counted() {
         "an unknown target dispatches nothing: {:?}",
         bridge.dispatch_log
     );
+    bridge.close_session().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_scripted_typed_event_reaches_the_checked_package_lane_in_order() {
+    ui980::require_prepared();
+    let root = project("send");
+    let mut bridge = load(&root, None, false);
+    bridge.open().expect("open");
+    let actions = own_session(&bridge)["package_actions"][0]
+        .as_array()
+        .expect("the published frame lists its actions")
+        .clone();
+    let bump = actions
+        .iter()
+        .find(|action| action["message"] == "Bump")
+        .unwrap_or_else(|| panic!("the child's button is a reachable action: {actions:?}"));
+    let target = bump["target"].as_u64().unwrap() as usize;
+    bridge.install_script(vec![
+        (1, ScriptStep::Click { instance: 0, target }),
+        (1, ScriptStep::Send { instance: 0, message: "Nudge".into(), value: SendValue::Int(7) }),
+        (2, ScriptStep::Send { instance: 0, message: "SetRate".into(), value: SendValue::Float(1.5) }),
+    ]);
+    let mut dispatched = Vec::new();
+    for _ in 0..8 {
+        if let StepOutcome::Dispatched { msg, .. } = bridge.step() {
+            dispatched.push(msg);
+        }
+    }
+    assert!(bridge.script_settled(), "the scripted events were consumed: {dispatched:?}");
+    assert!(
+        dispatched.iter().any(|msg| msg == "Nudge"),
+        "the typed event is dispatched through the package lane: {dispatched:?}"
+    );
+    assert!(dispatched.iter().any(|msg| msg == "SetRate"), "{dispatched:?}");
+    assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
+    // int 载荷与 float 载荷各按自己的类型到达模型；与同一拍的点击同序，
+    // 点击先入队。
+    assert_eq!(int_state(&bridge, "st_count"), 1 + 7);
+    let rate = bridge.states(0).unwrap().into_iter().find(|(name, _)| name == "st_rate");
+    assert!(
+        matches!(rate, Some((_, AceStateValue::F32(rate))) if rate == 1.5),
+        "the float payload keeps its type: {rate:?}"
+    );
+    // 证据：dispatch_log 是包面每次派发的历史（同一拍先入队的点击在前），
+    // package_states 是每个实例当前帧的模型（类型保留）。
+    let messages: Vec<&str> = bridge.dispatch_log.iter().map(|(_, msg, _)| msg.as_str()).collect();
+    assert_eq!(messages, ["Bump", "Nudge", "SetRate"], "the script's order is kept");
+    let model = &own_session(&bridge)["package_states"][0];
+    let count = model.as_array().unwrap().iter().find_map(|pair| {
+        let pair = pair.as_array()?;
+        (pair.first()?.as_str()? == "st_count").then(|| pair.get(1)?.as_i64())
+    });
+    assert_eq!(count.flatten(), Some(8), "the current model: {model}");
+    bridge.close_session().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_scripted_typed_event_to_an_undeclared_message_is_refused_by_name() {
+    ui980::require_prepared();
+    let root = project("send-refused");
+    let mut bridge = load(&root, None, false);
+    bridge.open().expect("open");
+    bridge.install_script(vec![(
+        1,
+        ScriptStep::Send { instance: 0, message: "NoSuchMessage".into(), value: SendValue::Int(1) },
+    )]);
+    for _ in 0..4 {
+        let _ = bridge.step();
+    }
+    assert!(
+        bridge.errors.iter().any(|error| error.contains("NoSuchMessage")),
+        "the refusal names the message: {:?}",
+        bridge.errors
+    );
+    // 被拒的事件也算被宿主取走：脚本结算，模型不变。
+    assert!(bridge.script_settled(), "a refused event still settles");
+    assert_eq!(int_state(&bridge, "st_count"), 0);
     bridge.close_session().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
