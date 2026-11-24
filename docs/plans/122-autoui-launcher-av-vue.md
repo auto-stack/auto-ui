@@ -300,6 +300,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 等待轮 3/3：§10 Q1 连续三轮无裁定 → 目标标 `blocked`。检查点保留：工作树 `plan-122-dev@8e7ce8c0`（两树干净，仅未跟踪探针工程 `examples/ui/p122-probe/`）、主检出簿记至本笔。**解除阻塞的唯一动作**：用户对 §10 Q1 四个选项给出裁定；同一目标（`/goal 完成计划122`）可直接续跑，从 T-02 余量 → T-03 AV 实跑继续。
 
+2026-11-25 §10 裁定结果（用户：**选 1**）：扩 auto-lang 语言面——AGE 包面允许模块级函数的 `List<T>` 参数/返回值；**授权在 plan-122-dev 的 auto-lang 树内改语言 owner 写面**（grammar/resolve/MIR/两端发射，带正反回归）。不动 096 组件源，不改验收口径。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 8 | from: user | to: work | status: executing | outcome: pass（裁定落定，续跑）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb | next: work（T-02 余量：auto-lang 包面 fn List<T>）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
