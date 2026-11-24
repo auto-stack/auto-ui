@@ -176,19 +176,13 @@ fn plan122_empty_list_record_fields_become_typed_locals() {
 }
 
 #[test]
-fn plan122_handler_returns_become_flags_including_multiline_conditions() {
+fn plan122_handler_prep_preserves_authored_returns_and_multiline_conditions() {
     let out = prep(&app(
         "",
         "            if .q != \"\" ||\n                .last != \"\" { return }\n            .q = \"a\"\n            if .last == \"\" { return }\n            .q = \"b\"\n",
     ));
-    println!("{out}");
-    assert!(!out.contains("return"), "{out}");
-    assert!(out.contains("var __p119_ret bool = false"), "{out}");
-    assert!(out.contains(".q != \"\" || .last != \"\" {"), "跨行条件折成一行：{out}");
-    // 早退之后的语句被标志位守卫：`"b"` 只在 `"a"` 之后的守卫块里。
-    let a = out.find(".q = \"a\"").unwrap();
-    let b = out.find(".q = \"b\"").unwrap();
-    assert!(out[a..b].contains("if __p119_ret == false {"), "早退之后的语句被守卫：{out}");
+    assert!(out.contains(".q != \"\" ||\n                .last != \"\" { return }"), "{out}");
+    assert!(out.contains(".q = \"a\"\n            if .last == \"\" { return }\n            .q = \"b\""), "{out}");
 }
 
 #[test]
@@ -226,7 +220,9 @@ fn plan122_launcher_handlers_load_through_the_package_face() {
     let minimal_view = format!("{}\n    view {{ text .q {{ }} }}{}", &src[..view_open], &src[view_close..]);
     let prepared = prepare_component_source(&app_root, &minimal_view).expect("prepare 028").source;
     assert!(prepared.contains("List<RankedRow>") && prepared.contains("List<GridrowsRow>"), "model typed");
-    assert!(prepared.contains("__p119_ret bool = false"), "PaletteInvoke early returns rewritten");
+    assert!(prepared.contains("{ return }"), "PaletteInvoke early returns reach the AGE compiler");
+    assert!(prepared.contains(".palette_items = command_results"), "the ranking projection reaches the model");
+    assert!(prepared.contains(".gridrows.push"), "the grid projection reaches the model");
     let units = vec![ace_core::source::packages::PackageModuleInput {
         package: "app".into(),
         version: "1.0.0".into(),

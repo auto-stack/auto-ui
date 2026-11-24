@@ -466,6 +466,15 @@ impl ViewBindings<'_> {
     }
 
     fn element(&mut self, element: &WidgetElement, path: &mut Vec<usize>) -> Result<(), String> {
+        if element.projected_slot {
+            if self.nodes.len() < 2 {
+                return Err("ace.desktop.widget-view: projected slot has no parent widget".into());
+            }
+            let child = self.nodes.pop().expect("projected slot has a child scope");
+            let result = self.walk(&element.children, path);
+            self.nodes.push(child);
+            return result;
+        }
         let (owner, _, _) = self.nodes.last().expect("view has an owner");
         if let Some(site) = child_site(self.description, self.widget_refs, *owner, element) {
             let (index, child) = self

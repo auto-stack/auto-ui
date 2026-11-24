@@ -64,7 +64,7 @@ pub(super) fn generate(
     let scoped_backend = units.iter().any(|unit| {
         unit.package == super::back_api::PACKAGE && unit.id == super::back_api::MODULE
     });
-    let icons = icon_imports(&compiled);
+    let (icons, dynamic_icons) = icon_imports(&compiled);
     let mut script = String::from("import { Fragment, h, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
     if file_directory.is_some() || file_mutation.is_some() || scoped_backend {
         let mut imports = Vec::new();
@@ -79,11 +79,15 @@ pub(super) fn generate(
     } else if routed {
         script.push_str("import { RouterLink } from 'vue-router'\n");
     }
-    if !icons.is_empty() {
+    let mut icon_symbols: BTreeSet<_> = icons.values().cloned().collect();
+    if dynamic_icons {
+        icon_symbols.insert("icons as aceDynamicIcons".into());
+    }
+    if !icon_symbols.is_empty() {
         writeln!(
             script,
             "import {{ {} }} from 'lucide-vue-next'",
-            icons.values().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")
+            icon_symbols.into_iter().collect::<Vec<_>>().join(", ")
         )
         .unwrap();
     }
@@ -163,6 +167,9 @@ pub(super) fn generate(
         writeln!(script, "  {}: {symbol},", quoted(&name)).unwrap();
     }
     script.push_str("};\n");
+    if !dynamic_icons {
+        script.push_str("const aceDynamicIcons = null;\n");
+    }
     script.push_str(super::POINTER_SAMPLE);
     append_versioned_image_directive(&mut script, VueScriptLanguage::JavaScript);
     script.push_str(include_str!("checked_widget_view.js"));
@@ -443,17 +450,18 @@ fn write_components(
     Ok(roots)
 }
 
-fn icon_imports(compiled: &AgePackageCompilation) -> BTreeMap<String, String> {
-    fn collect(items: &[ComponentViewItem], names: &mut BTreeSet<String>) {
+fn icon_imports(compiled: &AgePackageCompilation) -> (BTreeMap<String, String>, bool) {
+    fn collect(items: &[ComponentViewItem], names: &mut BTreeSet<String>, dynamic: &mut bool) {
         for item in items {
             match item {
                 ComponentViewItem::Element(element) => {
-                    let icon = match element.tag.as_str() {
-                        "icon" => literal(element, "name"),
-                        "button" => literal(element, "icon"),
+                    let property = match element.tag.as_str() {
+                        "icon" => Some("name"),
+                        "button" => Some("icon"),
                         _ => None,
                     };
-                    if let Some(name) = icon {
+                    if let Some(property) = property {
+                        if let Some(name) = literal(element, property) {
                             if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                                 && name.bytes().all(|byte| {
                                     byte.is_ascii_lowercase()
@@ -463,19 +471,25 @@ fn icon_imports(compiled: &AgePackageCompilation) -> BTreeMap<String, String> {
                             {
                                 names.insert(name.into());
                             }
+                        } else if element.items.iter().any(|item| {
+                            matches!(item, ComponentViewItem::Entry(entry) if entry.key == property)
+                        }) {
+                            *dynamic = true;
+                        }
                     }
-                    collect(&element.items, names);
+                    collect(&element.items, names, dynamic);
                 }
                 ComponentViewItem::Cond(branch) => {
-                    collect(&branch.then_items, names);
-                    collect(&branch.else_items, names);
+                    collect(&branch.then_items, names, dynamic);
+                    collect(&branch.else_items, names, dynamic);
                 }
-                ComponentViewItem::For(iteration) => collect(&iteration.items, names),
+                ComponentViewItem::For(iteration) => collect(&iteration.items, names, dynamic),
                 _ => {}
             }
         }
     }
     let mut names = BTreeSet::new();
+    let mut dynamic = false;
     for runtime in &compiled.widget_runtime {
         let component = &compiled.description.components[runtime.node];
         if let Some(unit) = compiled.bound.units.get(&component.module) {
@@ -484,11 +498,11 @@ fn icon_imports(compiled: &AgePackageCompilation) -> BTreeMap<String, String> {
                 .iter()
                 .find(|(node, _, _)| node.name.name == component.name)
             {
-                collect(&node.view.tree, &mut names);
+                collect(&node.view.tree, &mut names, &mut dynamic);
             }
         }
     }
-    names
+    let imports = names
         .into_iter()
         .map(|name| {
             let symbol = match name.as_str() {
@@ -499,7 +513,8 @@ fn icon_imports(compiled: &AgePackageCompilation) -> BTreeMap<String, String> {
             };
             (name, symbol)
         })
-        .collect()
+        .collect();
+    (imports, dynamic)
 }
 
 fn quoted(text: &str) -> String {

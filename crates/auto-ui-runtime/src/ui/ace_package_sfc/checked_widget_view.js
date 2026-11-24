@@ -544,6 +544,16 @@ function checkedElementKey(element) {
   return element.loopKey ?? element.properties.get('key');
 }
 
+function checkedWidgetIcon(name) {
+  if (Object.hasOwn(aceIcons, name)) return aceIcons[name];
+  if (aceDynamicIcons === null || typeof name !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name)) return null;
+  const symbol = name === 'loader-circle' ? 'Loader2' : name.split('-')
+    .map(part => part[0].toUpperCase() + part.slice(1)).join('');
+  return Object.hasOwn(aceDynamicIcons, symbol) ? aceDynamicIcons[symbol] : null;
+}
+
+const suspendedModalInputFocus = new WeakSet();
+
 function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
@@ -587,9 +597,9 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   if (label !== undefined && children.length === 0) children = [label];
   if (tag === 'button' && properties.has('icon')) {
     const icon = properties.get('icon');
-    if (!Object.hasOwn(aceIcons, icon)) throw new Error(`ace.widget.icon: unresolved icon '${icon}'`);
+    const glyph = checkedWidgetIcon(icon);
     if (children.length === 0 && props['aria-label'] === undefined) props['aria-label'] = icon;
-    children = [h(aceIcons[icon], { class: 'size-4', 'aria-hidden': 'true' }), ...children];
+    if (glyph !== null) children = [h(glyph, { class: 'size-4', 'aria-hidden': 'true' }), ...children];
   }
   if (click !== null) {
     if ((children.every(child => child === '') || tag === 'mouse-area') && props['aria-label'] === undefined) {
@@ -597,9 +607,8 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
   }
   if (tag === 'icon') {
-    const name = properties.get('name');
-    if (!Object.hasOwn(aceIcons, name)) throw new Error(`ace.widget.icon: unresolved icon '${name}'`);
-    return h(aceIcons[name], { ...props, 'aria-hidden': 'true' });
+    const glyph = checkedWidgetIcon(properties.get('name'));
+    return glyph === null ? null : h(glyph, { ...props, 'aria-hidden': 'true' });
   }
   if (tag === 'codeblock') return h('pre', props, [h('code', properties.get('code') ?? '')]);
   if (tag === 'separator') return h('hr', props);
@@ -618,6 +627,18 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   if (tag === 'input') return h('input', {
     ...props, type: properties.get('type') ?? 'text', value: properties.get('value') ?? '',
     placeholder: properties.get('placeholder'), disabled: properties.get('disabled') === 'true',
+    onVnodeBeforeUpdate: (next, previous) => {
+      const input = previous.el;
+      if (next.props.disabled && !previous.props.disabled && input === document.activeElement &&
+          input.closest('dialog:modal')) suspendedModalInputFocus.add(input);
+    },
+    onVnodeUpdated: ({ el: input, props: updated }) => {
+      if (updated.disabled || !suspendedModalInputFocus.delete(input)) return;
+      const active = document.activeElement;
+      if (active === document.body || active === input.closest('dialog:modal')) {
+        input.focus({ preventScroll: true });
+      }
+    },
   });
   if (isCheckedImageSurface(tag)) return checkedImageNode(properties, props, path);
   if (tag === 'outlet' && aceRouting?.outlet) {
@@ -815,7 +836,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     const frame = { models: new Map(), timerOwners: new Map(), initActions: new Map(), focus, focusTargets: new Map() };
     const building = new Set();
 
-    function widget(node, inputs, path, parent, channels) {
+    function widget(node, inputs, path, parent, channels, suppliedSlot = null) {
       if (building.has(node)) throw new Error('ace.widget.view: recursive component');
       building.add(node);
       const definition = aceComponents[node];
@@ -865,12 +886,12 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         if (frame.timerOwners.has(path)) throw new Error('ace.widget.timer: duplicate instance key');
         frame.timerOwners.set(path, context);
       }
-      const children = render(checkedViewItems(definition.view(...widgetArguments(context))), context, path);
+      const children = render(checkedViewItems(definition.view(...widgetArguments(context))), context, path, suppliedSlot);
       building.delete(node);
       return children;
     }
 
-    function render(items, owner, parentPath) {
+    function render(items, owner, parentPath, suppliedSlot) {
       const siteOccurrences = new Map();
       return items.map(element => {
         if (typeof element === 'string') return element;
@@ -880,13 +901,16 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         const occurrence = siteOccurrences.get(element.site) ?? 0;
         siteOccurrences.set(element.site, occurrence + 1);
         const path = parentPath + JSON.stringify([element.site, key ?? occurrence]);
+        if (element.tag === 'slot' && suppliedSlot !== null) {
+          return h(Fragment, { key: path }, render(suppliedSlot.items, suppliedSlot.owner, path, suppliedSlot.outer));
+        }
         const site = owner.definition.sites[element.site];
         if (site !== undefined && site.tag === element.tag) {
-          if (element.children.length !== 0) throw new Error('ace.widget.view: unexpected widget slot content');
           const inputs = site.props.map(prop => prop.get !== undefined
             ? prop.get(...(prop.defaulted ? [] : widgetArguments(owner)))
             : widgetScalar(widgetScalarType(prop.type), element.properties.get(prop.name)));
-          return h(Fragment, { key: path }, widget(site.node, inputs, path, owner, site.channels));
+          const slot = element.children.length === 0 ? null : { items: element.children, owner, outer: suppliedSlot };
+          return h(Fragment, { key: path }, widget(site.node, inputs, path, owner, site.channels, slot));
         }
         // PLAN-118（T-06）：画布 arm——场景五平行列表（模型字段）→ 绘图 +
         // `onhit` 命中（与 AV/native 同一条 hit_test：rect 半宽高、circle 半径，
@@ -972,7 +996,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           });
           listeners.set(property, callbacks);
         }
-        return nativeWidgetNode(element, render(element.children, owner, path), click, close, listeners,
+        return nativeWidgetNode(element, render(element.children, owner, path, suppliedSlot), click, close, listeners,
           registerFocusTarget(frame, owner, element.properties.get('id')), path);
       });
     }
@@ -1371,12 +1395,14 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   }
 
   function onShortcut(event) {
-    if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
-        !Object.hasOwn(shortcuts, event.key) || current === null) return;
-    if (event.key !== 'Escape' && event.target instanceof Element &&
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.metaKey || current === null) return;
+    const key = (event.ctrlKey ? 'Ctrl+' : '') + (event.altKey ? 'Alt+' : '') + event.key;
+    if (!Object.hasOwn(shortcuts, key)) return;
+    if (key === 'Escape' && document.querySelector('dialog:modal')) return;
+    if (key === event.key && key !== 'Escape' && key !== 'Tab' && event.target instanceof Element &&
         event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
     const owner = current.models.get('root');
-    const action = checkedWidgetAction(owner, { message: shortcuts[event.key], types: [], values: [] });
+    const action = checkedWidgetAction(owner, { message: shortcuts[key], types: [], values: [] });
     event.preventDefault();
     dispatch(current, action);
   }

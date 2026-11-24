@@ -1441,6 +1441,13 @@ fn declared_child_event_passes_the_authored_payload_to_its_parent() {
     let alias_child = child.replace("widget Collection {", "widget CollectionPicker {");
     let alias_vue = generate_package_sfc(&units(&alias_parent, &alias_child), entry).unwrap();
     assert!(alias_vue.contains("[\"selectionRequested\"]: \"Selected\""));
+    let bare_parent = alias_parent.replace(".Selected($event)", ".Selected");
+    let bare_vue = generate_package_sfc(&units(&bare_parent, &alias_child), entry).unwrap();
+    assert!(bare_vue.contains("[\"selectionRequested\"]: \"Selected\""));
+    let wrong_bare = bare_parent.replace("Selected(str)", "Selected(bool)");
+    let error = generate_package_sfc(&units(&wrong_bare, &alias_child), entry)
+        .expect_err("bare legacy callback must match the declared payload");
+    assert!(error.contains("source.age.child-event-payload"), "{error}");
 
     for (old, new, code) in [
         ("Selected(str)", "Selected(bool)", "source.age.child-event-payload"),
@@ -1465,7 +1472,7 @@ fn declared_child_event_passes_the_authored_payload_to_its_parent() {
     }
 
     let mut native =
-        NodeDesktopBridge::load_package(units(&alias_parent, &alias_child), entry, 1).unwrap();
+        NodeDesktopBridge::load_package(units(&bare_parent, &alias_child), entry, 1).unwrap();
     ui980::require_prepared();
     native.open().unwrap();
     let mut window = AceNodeDesktopWindow::default();
@@ -1570,7 +1577,7 @@ fn p122_view_loop_key_is_emitted_in_the_linked_vue_view() {
     std::fs::write(components.join("package.at"), "name: \"tiles\"\nversion: \"1.0.0\"\n").unwrap();
     std::fs::write(
         components.join("tile.at"),
-        r#"widget Tile (label: str) { view { text .label {} } }"#,
+        r#"widget Tile (label: str) { view { text .label {} slot {} } }"#,
     ).unwrap();
     let app = front.join("app.at");
     let source = r#"
@@ -1585,8 +1592,9 @@ widget App {
     view {
         text .draft {}
         for label in .labels key: label {
-            Tile (label: label) {}
+            Tile (label: label) { button (text: label, onclick: .Edit(label, "selected")) {} }
             input (value: "", oninput: .Edit(label, $event)) {}
+            icon (name: label) {}
         }
     }
 }
@@ -1597,6 +1605,11 @@ widget App {
     assert!(product.app.contains("_key_0"), "key computation must be emitted in the checked view");
     assert!(product.app.contains("checkedElementKey(element) === undefined ? undefined : path"));
     assert!(product.app.contains("_event_text_"), "text event capture must be emitted in the checked view");
+    assert!(product.app.contains("import { icons as aceDynamicIcons } from 'lucide-vue-next'"));
+    let static_source = source.replace("name: label", "name: \"calculator\"");
+    let static_product = generate_linked_front_sfc(&app, &static_source, &[]).unwrap().expect("checked Vue view");
+    assert!(static_product.app.contains("import { Calculator } from 'lucide-vue-next'"));
+    assert!(!static_product.app.contains("icons as aceDynamicIcons"));
 }
 
 #[test]
@@ -1702,6 +1715,65 @@ widget App {
     assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == "Close"), "{outcome:?}");
     assert!(bridge.states(0).unwrap().contains(&("closed".into(), AceStateValue::Str("escape".into()))));
     assert!(iced_test::simulator(window.view_iced()).find("Palette").is_err());
+    bridge.close_session().unwrap();
+}
+
+#[test]
+fn p122_checked_widget_slot_routes_events_to_the_authoring_widget() {
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{AceNodeDesktopWindow, StepOutcome},
+        ace_state_bridge::AceStateValue,
+        iced::ComponentIced,
+        Component,
+    };
+
+    ui980::require_prepared();
+    let outer = r#"
+widget App {
+    use { package: dialogs from "dialogs" }
+    msg { Pick(str) }
+    model { var selected Str = "" }
+    on { .Pick(value) -> { .selected = value } }
+    view {
+        Picker {
+            button (text: "Parent choice", onclick: .Pick("outer")) {}
+        }
+    }
+}
+"#;
+    let inner = r#"
+widget Picker {
+    msg { Pick(str) }
+    model { var selected Str = "" }
+    on { .Pick(value) -> { .selected = value } }
+    view {
+        col {
+            button (text: "Child choice", onclick: .Pick("inner")) {}
+            slot { text "Fallback" {} }
+            text .selected {}
+        }
+    }
+}
+"#;
+    let mut bridge = NodeDesktopBridge::load_package(
+        vec![unit("app", "app", outer), unit("dialogs", "picker", inner)], "app::app", 1,
+    ).unwrap();
+    bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    let mut click = |label| {
+        let mut ui = iced_test::simulator(window.view_iced());
+        assert!(ui.find("Fallback").is_err());
+        ui.click(label).unwrap();
+        for event in ui.into_messages() {
+            window.on(event);
+        }
+        let outcome = bridge.step();
+        assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == "Pick"), "{outcome:?}");
+        bridge.states(0).unwrap()
+    };
+    assert!(click("Parent choice").contains(&("selected".into(), AceStateValue::Str("outer".into()))));
+    assert!(click("Child choice").contains(&("selected".into(), AceStateValue::Str("outer".into()))));
+    assert!(iced_test::simulator(window.view_iced()).find("inner").unwrap().visible_bounds().is_some());
     bridge.close_session().unwrap();
 }
 

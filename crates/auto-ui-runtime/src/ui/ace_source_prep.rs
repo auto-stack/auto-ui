@@ -1297,19 +1297,6 @@ pub fn prepare_component_source(
             on = inline_record_locals_into_model_push(&on);
             on = delay_model_list_move_past_last_read(&on);
             on = guard_moved_else_branch(&on);
-            // PLAN-122：widget handler 里的 `return`（028 `.PaletteInvoke` 的早退）
-            // ——AGE 包面 handler 语句文法无控制转移，整模块回退成 `expected fn,
-            // found widget`。复用 119 的标志位改写（同于纯 store 单元）。
-            if on.contains("return") || on.contains("break") {
-                on = join_multiline_if_heads(&on);
-                if let Some(rewritten) =
-                    rewrite_store_control_flow(&format!("on {{{on}}}")).and_then(|text| {
-                        text.strip_prefix("on {").and_then(|inner| inner.strip_suffix('}')).map(str::to_string)
-                    })
-                {
-                    on = rewritten;
-                }
-            }
             out.replace_range(on_open..on_close, &on);
             // 改写后的 push 点才可定型（`for x in .list` 已成下标读）：补跑一遍。
             out = normalize_widget_model_package(&normalize_widget_model_package(&out));
@@ -4168,45 +4155,6 @@ fn guard_moved_else_branch(on: &str) -> String {
         }
     }
     out.push_str(&on[cursor..]);
-    out
-}
-
-/// 条件跨行的 `if`/`while`（`if a ||\n b { … }`）折成一行：块形改写只认
-/// 单行条件。首行（不含 `{`）与其后不含 `{` 的连续续行一并折入首个含 `{` 的行；
-/// 遇到空行或再无 `{` 则整段保持原样。
-fn join_multiline_if_heads(on: &str) -> String {
-    let lines: Vec<&str> = on.split('\n').collect();
-    let mut out = String::with_capacity(on.len());
-    let mut i = 0usize;
-    while i < lines.len() {
-        let line = lines[i];
-        let t = line.trim_start();
-        let head = (t.starts_with("if ") || t.starts_with("while ")) && !line.contains('{');
-        let mut merged_end = i;
-        if head {
-            let mut j = i + 1;
-            while j < lines.len() && !lines[j].contains('{') && !lines[j].trim().is_empty() {
-                j += 1;
-            }
-            if j < lines.len() && lines[j].contains('{') {
-                let indent = &line[..line.len() - t.len()];
-                out.push_str(indent);
-                out.push_str(t.trim_end());
-                for cont in &lines[i + 1..=j] {
-                    out.push(' ');
-                    out.push_str(cont.trim());
-                }
-                merged_end = j;
-            }
-        }
-        if merged_end == i {
-            out.push_str(line);
-        }
-        i = merged_end + 1;
-        if i < lines.len() {
-            out.push('\n');
-        }
-    }
     out
 }
 
