@@ -132,6 +132,38 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 证据目录 `D:/autostack/plan-artifacts/plan-122/`：`build-0{1..5}.log`、`av-admit-0{1,2}.{log,json}`、`vue-admit-01.log`、`prepared-01.at`、`probe/{drive.py,v1..v8.py,w2..w5.py,out/}`。注：`w5`/`v5`/`v6` 变体因探针自身缺陷（缩进/多重共存）结论作废，不引用。
 - 探针纪律：`auto build` 会在示例目录生成 `deps/` junction——每轮后已删除，复核 `ReparsePoint` 计数 = 0。
 
+2026-11-24 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: T-02 判据面收敛——生产入口勘定 + 模拟归一后的余墙清单 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/auto-ui | branch: plan-122-dev | base_commit: 7f29547a | code_commit: be882088（诊断例程 `p122_diag`，无产品代码改动）| dependency_revisions: auto-lang 27a572afb, auto-web 0cfc7c7, auto-down 456c86ac | task_ids: T-02（进行中）| blockers: 无（缺口见余墙表，均在 auto-ui prep/宿主面）| next_responsible_role: work（T-02 续：prep 包面目标归一）
+
+**入口勘定修正（承 PLAN-118 §9 :122）**：带 widget 级 `use { package: … }` 导入的源，AV 生产入口是 `--source src/front/app.at`（组件面 prep → `NodeDesktopBridge::load` 自动走 AGE 包面，`ace_widget_packages::append_widget_packages` 组包）。原源直喂 `--package`（T-01 的 P1–P4/V1 实验面）**不是**生产入口：其 `component-package-unresolved: missing project component package command_palette` 即缺工程根所致。故 T-01 的 P1–P4 是「未 prep 源」在包面判据下的构造级证据，修法统一落在 prep。
+
+**判据面（已固化，可复跑）**：`plan-artifacts/plan-122/probe/drive.py <group>`（`FACE=package|component`、`BASE=<变体>`、`KEEP_PKG=1`、`ERRLEN=n`）——最小骨架去 view/on/design/bind 后 exit 0（对照），再逐臂/逐视图分支/逐站点加回。包面最小骨架 + 保留包导入的对照：`site-ctl` exit 0、`site-nested-if` exit 0；`CommandPalette` 空站点即 `component-package-unresolved`（= 缺工程根，非站点语法）。
+
+**模拟归一（`probe/v11.py` → `v11.at`，仅探针、非产品改动）**：模型字符串字面量列表→`List<str>`、`ranked/gridrows/recent`→`List<RankedRow|GridRow|str>` + 前置合成 `type`、`storage.get/set`→`.__st_*` 模型字段、`.PaletteInvoke` 三处 `return`→`available && offered` 合并守卫。包面加回结果：
+
+| 臂 | 结果 |
+|---|---|
+| `.Init .Open .Close .SetQ .PickCat .MoveUp .MoveDown .MoveLeft .MoveRight .Pick .Escape .PaletteQuery .PaletteClose .RebuildCats .SwitchMode .ShowGrid` | **exit 0**（16 臂全过；`json.parse` 在无 `use auto.json` 时可解析） |
+| `.ApplyFilter` | 仅因骨架缺 `RebuildCats`（`unknown widget message RebuildCats`）——**组合未测**，非缺口结论 |
+| `.Launch` | `verify widget runtime MIR …: mir.use-after-move: read of moved slot __age_hl_0_0_0_nr (list source)`——局部列表 `nr` 在 `nr.push(name)` 后于嵌套 `if` 内再 `nr.len()`/`nr.push(...)` |
+| `.PaletteInvoke` | 去 `return` 后仍 `expected fn, found widget`——另有未定位构造（候选：`let`、`request.<field>` 连读、`json.stringify` 记录字面量、`for id in .palette_ids`） |
+
+**余墙清单（T-02 续做顺序）**
+
+| # | 墙 | 端 | 拟修位置 |
+|---|---|---|---|
+| W1 | 模型字符串字面量列表 `var cats = ["all", …]`：组件面收 `[]str`、拒 `List<str>`；包面反之 | AV `--source` + A2Vue | prep：按 `package_face_target` 分拼写归一 |
+| W2 | widget 自有模型的记录列表/无类型空列表：`rewrite_typed_list_field` 把记录类型空白化后 `= []` 落拒；包面需 `List<T>` + 前置 `type` | 同上 | prep：包面目标对 widget 模型复用 `normalize_store_model` 的定型/合成 `type` 推断 |
+| W3 | `.PaletteInvoke` 的 `return`（119 G1 同族）+ 第二构造 | 同上 | prep：widget handler 级控制转移改写（`rewrite_store_control_flow` 同法） |
+| W4 | `.Launch` 局部列表 push 后复用 → `mir.use-after-move` | 同上 | 先探最小形（声明/初值/嵌套内 push）；prep 等价改写（如先算后单次赋值），不可达则按 §10 报裁定 |
+| W5 | `.ApplyFilter` 全量（`let`、`for … in .ranked`、`scored[bi].score`、`used[best] = 1`、`List<str>` 局部、`keywords: []`） | 同上 | 与 `RebuildCats` 成对加回后首测 |
+| W6 | A2Vue 严格 lane 消费同一 prep 源（119 先例：lane 入口先 prep） | A2Vue | `auto-ui-tools/src/vue.rs` lane 入口 |
+
+**本轮测试面**：无新增 cargo 用例；全部为探针运行（`p122_diag`、`ace_node_desktop_window` 以 `--hold-ms 1500 --min-frames 1` 运行）。构建：host fresh 4m54s、tool（`ace-vue`）2m50s、diag 24s（均 debug、`-j4`，他方 cargo 并行期间让行）。单次探针耗时**未逐次计量**（各次 exit 于 1.5s hold 窗内或 provider 缓存命中后即返回）——标注为未观测，不作为时序证据。
+
+**探针纪律更正**：①`drive.py` 早期版本剥离 `use { package }` 且视图分支切分含 `} else {` 工件——`views` 组的 view-1/2/6 与 `arm-` 空行均为工件，结论不引用；②`v10`（`storage.set` 多括号、未声明 `offered0`）、`w5`、`v5/v6`（多重共存下 leave-one-out 不翻）作废；③`cv*` 系列建立在含被阻臂的全量 on 块上，不构成视图证据。
+
+2026-11-24 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: pass（检查点：T-01 完成、T-02 判据面收敛）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: be882088 | next: work（T-02 续，余墙 W1–W6）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
