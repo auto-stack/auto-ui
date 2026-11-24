@@ -304,6 +304,30 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 8 | from: user | to: work | status: executing | outcome: pass（裁定落定，续跑）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb | next: work（T-02 余量：auto-lang 包面 fn List<T>）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: Q1 裁定①落地前的事实更正——CommandPalette 过不了 AGE 包面的真实缺口清单 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui 7f29547a / auto-lang 27a572afb | code_commit: auto-ui 8e7ce8c0 / auto-lang 未提交（仅临时复现用例）| task_ids: T-02（进行中）| blockers: 无 | next_responsible_role: work
+
+**对 Q1 表述的更正（重要）**：Q1 把阻塞描述为「AGE 包面不收模块级函数的 `List<T>` 参数/返回值」。在 auto-lang 树里直接编译真实的 `command-palette` 包（临时用例 `crates/av/tests/cases/plan981_age_package_av.rs::p122_tmp_real_command_palette_package`，模块源由 `P122_CP_DIR` 指定；驱动 `plan-artifacts/plan-122/probe/cpbisect.py`）后，事实是：
+
+| # | 事实 | 证据 |
+|---|---|---|
+| F1 | **函数的 `List<记录>` 参数/返回值在 AGE 包面本就受检**——`palette_data.at` 去掉首行 `use auto.json` 后原样通过解析（含 `pub fn palette_commands(items List<PaletteCommand>) List<PaletteCommand>`）；语言仓既有用例 `p114_…`（`pub fn count_children(nodes List<TreeNode>, …)`）同理 | `f0-data-as-is`：错误推进到后段 `source.age.msg-unknown` |
+| F2 | `resolve.rs` 那条「List-typed fields/parameters/results are not part of this source profile」**不是**本例的触发点：`age_package.rs` 在绑定阶段对带 List 签名的函数已自动切到聚合面（`function_has_typed_list` → `SourceProfile::Auto`） | `age_package.rs` profile 选择段 |
+| F3 | `palette_data`/`palette_search` 在 auto-ui 流程里被拒的首因是**旧式导入 `use auto.json` 未被归一**（auto-ui 的 `normalize_legacy_json_import` 依赖 VM 解析先成功；语言仓里 AGE 文法不收该行）。属 auto-ui 装配面，**不需要改语言** | 语言仓去掉该行即过；`ace_widget_packages.rs:206/332` |
+| F4 | **语言面真实缺口①：node handler 里的 `return`**。`CommandPalette` 的 `on {}` 有 18 处 `return`；任一含 `return` 的臂单独加回即整模块回退（`expected fn, found widget`），把 `return` 换成空操作后 9 臂中 8 臂可解析。AGE handler 语句文法无控制转移（119 G1 同根，当时由 auto-ui 的标志位改写绕过） | `x-armNN`、`h-armNN` |
+| F5 | **语言面真实缺口②：widget 能继续编译时出现的派生源语法失败**——报错被按 span 反查定位成 `module palette_data: expected ',' or ')', found '<'`，但同一份 `palette_data` 在 widget 停在前段时能过；触发条件是 `msg` 与 handler 对得上、进入更深的阶段。失败文本是某个**派生源**（待定位是哪一步），不是 `palette_data` 原文 | `m-tick` / `m-real-model` 失败 vs `m-typed1` 等停在前段 |
+| F6 | **语言面真实缺口③：视图构造**——`for mount in .bindings key: mount { dialog (…) { … } }` 分支单独加回即回退；`computed` 的多行条件表达式同样未通过 | `h-real-view`、`h-real-view-computed`、`s-view00` |
+| — | 对照（**已通过**）：widget 参数表（含 `List<PaletteCommand> = []` 默认值）、`use palette_data: …` 多名导入、`msg` 具名事件、`str.uuid()`、`if !.open`、列表重置、handler 自调用、嵌套 if、模块级 fn 的各类循环/早退 | `no-params`…`list-param-nodefault`、`s-tick-*`、`mkfn.py` |
+
+**结论**：裁定①（扩 auto-lang 语言面）方向仍然成立，但要扩的不是「函数 List 签名」，而是 **node handler 的控制转移（`return`）**、**handler 调用辅助函数链路上的派生源受理**、以及 **CommandPalette 用到的视图/`computed` 构造**；另有一处 auto-ui 装配面的 `use auto.json` 归化缺口（F3）。范围与 Q1 表述不同、体量更大；按裁定的目的（让 096 的 CommandPalette 组件包以 AGE 包面为验收面）继续，不回到 prep 改写组件源。
+
+**下一步（T-02 余量）**：
+1. auto-ui：依赖包模块的 `use auto.json` 归一不再依赖 VM 解析成功（F3）。
+2. auto-lang：AGE handler 语句文法接入 `return`（grammar → CST 投影 → AST 降级 → AV 执行 → A2Vue 发射，带正反回归）（F4）。
+3. auto-lang：定位 F5 的派生源与失败构造；定位 F6 的最小触发构造（`for … key:` / `dialog` 站点 / `computed` 表达式）。
+4. 每步在语言仓的临时复现用例上以「真实 `command-palette` 包 + 最小宿主 widget」回归。
+
+**临时件登记（落主前必须移除）**：auto-lang 工作树里 `plan981_age_package_av.rs` 末尾的 `p122_tmp_real_command_palette_package`（未提交）；auto-ui 工作树里的 `examples/ui/p122-probe/`；`plan-artifacts/plan-122/probe/cpvar/`。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
