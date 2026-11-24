@@ -189,6 +189,53 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-24 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 3 | from: work | to: work | status: executing | outcome: pass（检查点：W1/W2 落地 a63defa5；余墙 G-a…G-g）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: a63defa5 | next: work（T-02 续）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: T-02 主段——028 自有 handler 块在包面全通过；palette 模式卡在 096 组件包的语言面能力 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/auto-ui | branch: plan-122-dev | base_commit: 7f29547a | code_commit: 7ac9d0ee（a63defa5…7ac9d0ee 共 8 笔，全部在 `ace_source_prep.rs`；auto-lang 零改动）| dependency_revisions: auto-lang 27a572afb, auto-web 0cfc7c7, auto-down 456c86ac | task_ids: T-02（进行中）| blockers: 见 §10 Q1（需裁定）；A2Vue lane 入口 W6 仍可独立推进 | next_responsible_role: work（W6 → 视裁定）
+
+**已落地（`prepare_component_source`，仅包面目标 `uses_widget_packages`）**
+
+| 改写 | 包面判据（实证） |
+|---|---|
+| widget 模型列表归一：字符串字面量列表（含多行）/无类型空列表/裸 `List`/`[]T` → `List<T>`，记录元素合成 `type`（`RankedRow`/`GridrowsRow`/`PaletteItemsRow`）；定型来源含 push 实参回溯（局部变量、局部列表 push、`xs[i].f` 投影）与 `.field = <local>` 赋值来源 | 无类型列表不是状态：`no local named self`；裸 `List` 赋值：`move-required` |
+| `for x in .list {…}` → 计数器 + 条件 `for`，`x.f`/裸 `x` → `.list[i].f`/`.list[i]` | 对模型列表 for-in：`no local named self` |
+| 记录字面量字段值读列表元素 → 提升为**带类型**局部（元素读上直接调方法的先绑元素再调） | `verify.view-escape: a whole owned element is not a value`；Dyn 接收者：`no builtin method slice on receiver type Dyn` |
+| `var R = {…}; .list.push(R)` → `.list.push({…})` | 记录局部 push 进模型列表：`view-escape` / `mir.list-type` |
+| `.field = <局部列表>` 下移到该局部最后一次读之后（只对 `var L = […]`，跨过语句不读写该字段） | `mir.use-after-move: read of moved slot … (list source)` |
+| `let L = if c { a } else { <str 局部> }` 且其后仍读该局部 → `else { <局部> + "" }` | `mir.use-after-move … (clone source)` |
+| 记录字面量里 `[]` 字段值 → `var __v List<str> = []` | `field … has type list, found list` |
+| 条件跨行的 `if` 折成一行；handler 内 `return`/`break` 复用 119 的标志位改写 | 整模块回退 `expected fn, found widget` |
+
+**判据结果（`plan-artifacts/plan-122/probe/`，`pb.py` 底座 + `p13/p15/p16/p19`）**
+
+| 用例 | 结果 |
+|---|---|
+| `.ApplyFilter` 整臂（骨架 + Init + RebuildCats） | **exit 0**（`p13` y7-all） |
+| 全部 18 臂 + 最小视图，生产入口 `--source` 的前置判据（prep 后源走包面） | **exit 0**（`p19` pre18-Launch） |
+| 固定底座逐臂加回（16 臂） | **16/16 exit 0**（`p15`） |
+| 视图隐藏分支 | **exit 0**（`p16` v5-hidden） |
+| 视图 palette 分支（`CommandPalette` 空站点即触发） | **exit 4**：`source.syntax: module command_palette::command_palette: expected fn, found widget`（`p16` v1-cp-empty） |
+| 视图 grid 分支 | **exit 4**（`p16` v4-grid，未单独归因——palette 分支解除后复测） |
+
+**首阻断归因（组件包侧，`probe/p20.py`，对包副本做消融）**：被拒的不是 `CommandPalette` widget 本身（去 `computed`/`on`/具名事件/视图均同错），而是其依赖模块 `palette_data.at` 的模块级函数签名——`pub fn palette_commands(items List<PaletteCommand>) List<PaletteCommand>`：`source.syntax: module command_palette::palette_data: expected ',' or ')', found '<'`。对应 auto-lang 明文规则：`experimental/ace/crates/core/src/source/resolve.rs`「List-typed fields/parameters/results are not part of this source profile (v1 lists are function-local values)」。即 **096 交付的 CommandPalette 组件包从未以 AGE 包面为验收面**（096 §7 只验 Windows Native VM 与 Vue），028 的 palette 主模式在 AV 上因此没有可装载的组件。**prep 源形改写不可达**（函数签名里的 List 类型是语言 profile 的能力边界，非拼写）。
+
+**A2Vue 严格入口现状**：`vue-admit-02.log`（工具重建后）仍为 `ace.package.app: source.syntax: expected fn, found widget`——Vue lane 入口尚未消费 prep 源（W6，本计划自有工作），与组件包缺口无关；W6 完成后才能判定 A2Vue 是否同样受 Q1 影响。
+
+**回归面（本会话实测）**：`cargo test --locked --offline -j4 -p auto-ui-runtime --features ace-bridge --lib ace_source_prep::` → **22 通过 / 1 失败**，套件 0.67s（构建 1m46s，debug）。唯一红 `real_u03_apps_load_through_desktop_bridge`（015-notes `st_notes []Note`）在本计划基面（改动 stash 后）**同例同 panic**（`test-prep-baseline.log`，0.58s）——既有基线红，非本计划引入；与 119 §9 记录一致。**无新增 cargo 用例**（T-02 的永久回归用例尚未写——交接前必须补，见下）。单例耗时未逐例计量（套件 0.67s / 23 例）。
+
+**本计划新增改写的永久回归用例（待补，落主前）**：上述 8 条改写各需一条正例（028 真语料片段经 prep 后断言产出形）与一条反例（非包面目标不改写 / 推不出定型则原样保留）。另需把 `p19 pre18-Launch`（全 handler 块包面装载）固化为一条集成用例。
+
+**待清理件（落主前）**：未跟踪探针工程 `examples/ui/p122-probe/`；`plan-artifacts/plan-122/patch_*.py`、`cleanup_debug.py`（一次性脚本）。
+
+**Q1（2026-11-25，AV 腿，需用户裁定）**：028 的 palette 主模式依赖 096 的 `CommandPalette` 组件包；该包的 `palette_data.at`/`palette_search.at` 用模块级函数以 `List<记录>` 为参数/返回值，AGE 包面 profile 明文不收（auto-lang `resolve.rs` v1 规则）。028 自有 handler 块已全过包面，AV 腿现在只卡在这里。prep 源形改写不可达。选项：
+
+1. **扩 auto-lang 语言面**：AGE 包面允许模块级函数的 `List<T>` 参数/返回值（grammar + resolve + MIR + 两端发射，带正反回归）。正解，但是语言 owner 的写面，体量最大；由本计划的 auto-lang 树做需你明确授权（先例：119 的 G5/G6 裁定）。
+2. **在 auto-ui prep 侧把组件包的函数改写成无 List 签名的等价形**（117 的标量 helper 手法：`palette_commands`/`palette_rows`/`palette_active`/`palette_move` 等 11 个函数逐个拆解内联）。不动 auto-lang；体量大、语义保真风险高，且改写对象是 096 的已交付组件源（每次 prep 重写）。
+3. **改验收口径**：AV 腿的 palette 模式以 VM/Iced 真实窗口证据交付（028 原 `auto run -r vm` 即 Iced 真窗；096 已有 Native VM 的 Launcher provided 证据），AGE 包面留给组件 owner。需你批准变更 §6 V-03 的口径。
+4. **挂起 AV 腿并移交**：由 096/组件 owner 或新建 AutoLang 计划交付「CommandPalette 的 AGE 包面能力」，本计划先做 A2Vue 腿（W6 之后判定是否同受影响），AV 腿待其落主后复验。
+
+我的建议：先让我做完 W6（A2Vue lane 消费 prep 源，本计划自有、不受 Q1 影响），用结果判断 A2Vue 是否也撞同一面；若两端同受影响，选 1 最彻底、选 3 最快。在你裁定前我不动 auto-lang，也不改 096 的组件源。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 4 | from: work | to: work | status: executing | outcome: pass（检查点：handler 块包面全通过；§10 Q1 待裁定，W6 可独立推进）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: 7ac9d0ee | next: work（W6）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
