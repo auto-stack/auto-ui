@@ -1067,7 +1067,14 @@ pub fn prepare_component_source(
         }
         let Some(rest) = t.strip_prefix("use ") else {
             // 非 use 行：按需改写类型化列表数据字段（`var x []T = [...]`）。
-            if let Some(rewritten) = rewrite_typed_list_field(body) {
+            // PLAN-122：包面目标（widget 级 `use { package: }` 导入，装载走 AGE
+            // 包面）不做类型空白化——包面按 `List<T>` 承载记录列表字段。
+            let rewritten = if uses_widget_packages {
+                None
+            } else {
+                rewrite_typed_list_field(body)
+            };
+            if let Some(rewritten) = rewritten {
                 out.push_str(&rewritten);
                 out.push_str(nl);
             } else {
@@ -1272,6 +1279,15 @@ pub fn prepare_component_source(
     // owned `Str`（model 字段同款语义；`rewrite_model_text_fields` 已覆盖
     // model 块，本 pass 覆盖 fn 形参/返回与块外 var 局部）。
     out = rewrite_model_text_fields(&out);
+    // PLAN-122（028 真语料）：包面目标的 widget **自有模型**列表归一——包面
+    // 视图观察不了无类型列表（`var xs = []` / `var xs = [... ]` 不是状态，
+    // `.xs.len()` 报 `no local named self`）。与纯 store 单元的
+    // [`normalize_store_model`] 同一拼写（`List<T>` + 合成记录 `type`）。
+    if uses_widget_packages {
+        // 两遍：第一遍把字面量列表定型，第二遍的记录推断才能从**已定型**的
+        // 模型查到 `.xs[i]` 的元素类型（归一幂等：已定型行不再改动）。
+        out = normalize_widget_model_package(&normalize_widget_model_package(&out));
+    }
     out = rewrite_str_contains(&out, &mut need_str_contains);
     // PLAN-117（round-28 ②，029 真语料）：`<text>.lower()`/`.upper()`——组件
     // 面无该内建方法，改写为 prep 注入的大小写折叠 helper（`len`/`char_at`/
@@ -3528,6 +3544,381 @@ fn normalize_component_store_model(block: &str) -> String {
     out.push_str(&decls);
     out.push_str(&body);
     out
+}
+
+/// PLAN-122：包面目标的 widget 自有模型列表归一（只动首个 `model { … }` 块）。
+///
+/// - `var xs []T = …` → `var xs List<T> = …`；
+/// - `var xs = [<字面量>, …]` → `var xs List<E> = […]`（元素同型的字符串/整数/
+///   布尔字面量；字面量可跨行）；
+/// - `var xs = []` → `var xs List<E> = []`，`E` 取自全部 push 点；push 实参是
+///   表达式时按 [`widget_expr_type`] 定型（局部变量回溯初值），元素是记录时
+///   合成 `type E { … }` 前置到前导 `use` 之后（028 的 `var row = {…}` →
+///   `.ranked.push(row)`）。
+///
+/// 推不出的字段原样留着，诊断仍由 AGE 给出。
+fn normalize_widget_model_package(src: &str) -> String {
+    let Some((open, close)) = model_block(src) else {
+        return src.to_string();
+    };
+    let model = &src[open..close];
+    let mut body = String::with_capacity(src.len());
+    body.push_str(&src[..open]);
+    let mut decls = String::new();
+    let mut rest = &src[open..close];
+    while !rest.is_empty() {
+        let line_end = rest.find('\n').map(|i| i + 1).unwrap_or(rest.len());
+        let line = &rest[..line_end];
+        let consumed = match parse_model_field(line) {
+            Some(ModelField::Typed { indent, name, ty, .. }) if ty.starts_with("[]") => {
+                let out = format!(
+                    "{indent}var {name} List<{}>{}",
+                    &ty[2..],
+                    &line[line.trim_start().len() + "var ".len() + name.len() + 1 + ty.len()..]
+                );
+                Some((out, line))
+            }
+            Some(ModelField::Untyped { indent, name, init }) if init.starts_with('[') => {
+                // 字面量可跨行：`var xs = [` 行尾无 `]` 时吃到配平的 `]`。
+                let whole = if init == "[" {
+                    let rel = balanced_end(&rest[line_end..], '[', ']')
+                        .map(|i| line_end + i + 1)
+                        .unwrap_or(line_end);
+                    &rest[..rel]
+                } else {
+                    line
+                };
+                let init_text = whole
+                    .trim_start()
+                    .strip_prefix(&format!("var {name}"))
+                    .and_then(|r| r.trim_start().strip_prefix('='))
+                    .map(|r| r.trim().to_string())
+                    .unwrap_or_default();
+                let init_text = init_text.split(" //").next().unwrap_or("").trim_end().to_string();
+                let inferred = if init_text == "[]" {
+                    match widget_list_element_type(src, model, name) {
+                        Some((elem, decl)) => {
+                            decls.push_str(&decl.unwrap_or_default());
+                            Some(elem)
+                        }
+                        None => None,
+                    }
+                } else if init_text.starts_with('[') && init_text.ends_with(']') {
+                    widget_literal_list_type(&init_text[1..init_text.len() - 1])
+                } else {
+                    None
+                };
+                inferred
+                    .map(|elem| (format!("{indent}var {name} List<{elem}> = {init_text}\n"), whole))
+            }
+            _ => None,
+        };
+        match consumed {
+            Some((out, whole)) => {
+                body.push_str(&out);
+                rest = &rest[whole.len()..];
+            }
+            None => {
+                body.push_str(line);
+                rest = &rest[line_end..];
+            }
+        }
+    }
+    body.push_str(&src[close..]);
+    let at = after_leading_uses(&body);
+    let mut out = String::with_capacity(body.len() + decls.len());
+    out.push_str(&body[..at]);
+    out.push_str(&decls);
+    out.push_str(&body[at..]);
+    out
+}
+
+/// 字面量列表 `[a, b, …]` 内部文本的元素类型：全部为同型的字符串/整数/布尔
+/// 字面量时给出该类型，否则 `None`。
+fn widget_literal_list_type(inner: &str) -> Option<String> {
+    let parts: Vec<&str> = split_top_level(inner).into_iter().map(str::trim).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let all = |f: &dyn Fn(&str) -> bool| parts.iter().all(|p| f(p));
+    let quoted = |p: &str| p.len() >= 2 && p.starts_with('"') && p.ends_with('"');
+    if all(&quoted) {
+        return Some("str".to_string());
+    }
+    if all(&|p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return Some("int".to_string());
+    }
+    if all(&|p: &str| p == "true" || p == "false") {
+        return Some("bool".to_string());
+    }
+    None
+}
+
+/// 包面 widget 模型无类型空列表的元素类型：同 [`infer_element_type`]，push 实参
+/// 经 [`widget_expr_type`] 定型；记录字面量的实参是局部变量名时回溯到
+/// `var <名> = { … }` 的初值。
+fn widget_list_element_type(src: &str, model: &str, field: &str) -> Option<(String, Option<String>)> {
+    let exprs = element_exprs(src, field);
+    if exprs.is_empty() {
+        return None;
+    }
+    let mut record: Option<Vec<(String, String)>> = None;
+    let mut scalar: Option<String> = None;
+    for (at, expr) in &exprs {
+        let literal: Option<String> = if expr.starts_with('{') {
+            Some(expr.to_string())
+        } else if is_ident(expr) {
+            widget_var_literal(src, expr, *at)
+        } else {
+            None
+        };
+        if literal.is_none() && std::env::var("P122_DEBUG").is_ok() {
+            eprintln!("P122_DEBUG field={field} no-literal expr={expr} at={at}");
+        }
+        if literal.is_none() && std::env::var("P122_DEBUG").is_ok() {
+            eprintln!("P122_DEBUG field={field} no-literal expr={expr} at={at}");
+        }
+        if let Some(lit) = literal {
+            let inner = lit.strip_prefix('{').and_then(|r| r.strip_suffix('}'))?;
+            let mut fields = Vec::new();
+            for part in split_top_level(inner) {
+                let (key, value) = part.split_once(':')?;
+                let key = key.trim();
+                if !is_ident(key) {
+                    return None;
+                }
+                let Some(ty) = widget_expr_type(value, src, *at, model, 3) else {
+                    if std::env::var("P122_DEBUG").is_ok() {
+                        eprintln!("P122_DEBUG field={field} key={} value={value}", key.trim());
+                    }
+                    return None;
+                };
+                fields.push((key.to_string(), ty));
+            }
+            if scalar.is_some() {
+                return None;
+            }
+            match &record {
+                None => record = Some(fields),
+                Some(seen) if *seen == fields => {}
+                Some(_) => {
+                    if std::env::var("P122_DEBUG").is_ok() {
+                        eprintln!("P122_DEBUG field={field} record-mismatch {fields:?}");
+                    }
+                    return None;
+                }
+            }
+        } else {
+            if record.is_some() {
+                return None;
+            }
+            let Some(ty) = widget_expr_type(expr, src, *at, model, 3) else {
+                if std::env::var("P122_DEBUG").is_ok() {
+                    eprintln!("P122_DEBUG field={field} expr={expr}");
+                }
+                return None;
+            };
+            match &scalar {
+                None => scalar = Some(ty),
+                Some(seen) if *seen == ty => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    if let Some(scalar) = scalar {
+        return Some((scalar, None));
+    }
+    let fields = record?;
+    let name = row_type_name(field)?;
+    if src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == name) {
+        return None;
+    }
+    let mut decl = format!("type {name} {{\n");
+    for (key, ty) in &fields {
+        decl.push_str(&format!("    {key} {ty}\n"));
+    }
+    decl.push_str("}\n\n");
+    Some((name, Some(decl)))
+}
+
+/// 局部变量 `<name>` 在 `before` 之前最近一次声明的记录字面量初值
+/// （`var <name> = { … }`，花括号配平）。
+fn widget_var_literal(src: &str, name: &str, before: usize) -> Option<String> {
+    let pat = format!("var {name} = ");
+    let mut found = None;
+    let mut cursor = 0usize;
+    while let Some(off) = src[cursor..].find(&pat) {
+        let start = cursor + off;
+        if start >= before {
+            break;
+        }
+        let open = start + pat.len();
+        if src[open..].starts_with('{') {
+            let end = balanced_end(&src[open + 1..], '{', '}').map(|i| open + 1 + i)?;
+            found = Some(src[open..=end].to_string());
+        }
+        cursor = open;
+    }
+    found
+}
+
+/// 类型词归一到合成 `type` 声明可用的拼写（模型文本字段已被改写成 owned
+/// `Str`，`i32` 与 `int` 同义）。
+fn normalize_type_word(ty: &str) -> String {
+    match ty {
+        "Str" => "str".to_string(),
+        "i32" | "Int" => "int".to_string(),
+        "Bool" => "bool".to_string(),
+        "f32" | "float" | "Float" => "float".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 局部列表 `<name>` 的元素记录字面量：`<name>` 自身是记录字面量初值时取之；
+/// 否则（`var <name> = []`）取 `before` 之前首个 `<name>.push(<ident>)` 的实参
+/// 变量初值。
+fn widget_list_elem_literal(src: &str, name: &str, before: usize) -> Option<String> {
+    if let Some(lit) = widget_var_literal(src, name, before) {
+        return Some(lit);
+    }
+    let head = &src[..before];
+    // 局部列表的 push 不带前导点（`scored.push(srow)`）；要求前一字符不是
+    // 标识符/成员字符，避免命中 `.xscored.push(`。
+    let pat = format!("{name}.push(");
+    let mut cursor = 0usize;
+    while let Some(off) = head[cursor..].find(&pat) {
+        let at = cursor + off;
+        if at > 0
+            && head.as_bytes()[at - 1].is_ascii_alphanumeric()
+            || at > 0 && matches!(head.as_bytes()[at - 1], b'_' | b'.')
+        {
+            cursor = at + pat.len();
+            continue;
+        }
+        let args = &head[at + pat.len()..];
+        let Some(end) = balanced_end(args, '(', ')') else {
+            break;
+        };
+        let expr = args[..end].trim();
+        if expr.starts_with('{') {
+            return Some(expr.to_string());
+        }
+        if is_ident(expr) {
+            if let Some(lit) = widget_var_literal(src, expr, at) {
+                return Some(lit);
+            }
+        }
+        cursor = at + pat.len();
+    }
+    None
+}
+
+/// [`expr_type`] 的包面扩展：模型列表下标（`.xs[i]` → 元素类型）、字符串方法
+/// （`.slice/.lower/.upper` → `str`）、`.len()` → `int`、含字符串字面量的二元
+/// 表达式 → `str`、无类型局部变量回溯初值（深度受限）。
+fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -> Option<String> {
+    let e = expr.trim();
+    if let Some(ty) = expr_type(e, src, at, model) {
+        return Some(normalize_type_word(&ty));
+    }
+    if depth == 0 {
+        return None;
+    }
+    // `.xs[<idx>]`：模型列表字段的元素类型。
+    if let Some(member) = e.strip_prefix('.') {
+        if let Some(bracket) = member.find('[') {
+            let base = &member[..bracket];
+            if is_ident(base) {
+                if let Some(elem) = model_list_type(model, base) {
+                    return Some(elem);
+                }
+            }
+            return None;
+        }
+        if member.ends_with(".len()") {
+            return Some("int".to_string());
+        }
+        if [".slice(", ".lower()", ".upper()", ".to_string()", ".replace("]
+            .iter()
+            .any(|m| member.contains(m))
+        {
+            return Some("str".to_string());
+        }
+        return None;
+    }
+    if e.contains('"') {
+        return Some("str".to_string());
+    }
+    // `xs[i].field[.method…]` / `xs[i]`：局部记录列表（`var xs = <记录字面量>`）
+    // 的元素字段类型；字段后接方法链时按字符串方法处理。
+    if let Some(bracket) = e.find('[') {
+        let base = &e[..bracket];
+        if is_ident(base) {
+            let Some(close) = e[bracket..].find(']').map(|i| bracket + i + 1) else {
+                return None;
+            };
+            let Some(path) = e[close..].strip_prefix('.') else {
+                return None;
+            };
+            let Some(first) = path.split('.').next() else {
+                return None;
+            };
+            let lit = widget_list_elem_literal(src, base, at)?;
+            let inner = lit.strip_prefix('{').and_then(|r| r.strip_suffix('}'))?;
+            for part in split_top_level(inner) {
+                let Some((key, value)) = part.split_once(':') else {
+                    continue;
+                };
+                if key.trim() != first {
+                    continue;
+                }
+                let rest = &path[first.len()..];
+                if rest.is_empty() {
+                    return widget_expr_type(value, src, at, model, depth - 1);
+                }
+                if rest.contains(".len()") {
+                    return Some("int".to_string());
+                }
+                return Some("str".to_string());
+            }
+        }
+        return None;
+    }
+    if !is_ident(e) {
+        return None;
+    }
+    // 无类型局部：回溯最近一次 `var/let <名> = <初值>`。
+    let head = &src[..at];
+    let pat = format!("var {e} = ");
+    let pat_let = format!("let {e} = ");
+    let pos = head.rfind(&pat).or_else(|| head.rfind(&pat_let))?;
+    let init_start = pos + if head[pos..].starts_with("var ") { pat.len() } else { pat_let.len() };
+    let init_end = src[init_start..].find('\n').map(|i| init_start + i).unwrap_or(src.len());
+    let init = src[init_start..init_end].split(" //").next().unwrap_or("").trim();
+    if init.starts_with('{') {
+        return None;
+    }
+    widget_expr_type(init, src, pos, model, depth - 1)
+}
+
+/// 模型字段 `var <name> List<T>` 的元素类型。
+fn model_list_type(model: &str, name: &str) -> Option<String> {
+    for line in model.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("var ") else {
+            continue;
+        };
+        let Some((field, after)) = rest.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if field != name {
+            continue;
+        }
+        let ty = after.trim_start().split_whitespace().next().unwrap_or("");
+        if let Some(inner) = ty.strip_prefix("List<").and_then(|r| r.strip_suffix('>')) {
+            return Some(normalize_type_word(inner));
+        }
+    }
+    None
 }
 
 /// 把宿主仿真字段插进 `model {` 块尾（无 model 块则不插）。

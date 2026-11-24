@@ -113,6 +113,21 @@ fn load_face(face: &str, path: &str, src: &str) -> Result<(), String> {
             }];
             NodeDesktopBridge::load_package(units, "app::app", 1).map(|_| ()).map_err(|e| e)
         }
+        // 包面 + 组件面 prep：生产入口 `--source` 在回落组件面之前实际先走的判据。
+        "pkgprep" => {
+            let root = project_root(path);
+            let prepared = prepare_component_source(&root, src)
+                .map(|p| p.source)
+                .unwrap_or_else(|_| src.to_string());
+            let units = vec![ace_core::source::packages::PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "app".into(),
+                source: prepared,
+                provider: None,
+            }];
+            NodeDesktopBridge::load_package(units, "app::app", 1).map(|_| ()).map_err(|e| e)
+        }
         _ => load_probe(&prepare(path), path),
     }
 }
