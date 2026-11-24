@@ -123,9 +123,25 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r1 | round: 1 | from: work | to: work | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-121/auto-ui` | commit: `19255aa0a409730995ebb91dcf8a465a39f017b3` | next: user
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r1 | checkpoint: T-02 标签名称 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/auto-lang` | branch: `plan-121-dev` | code_commit: `c73d726c2386d8012ef2f0b5a63693ecb8c654d5` | next_responsible_role: work
+
+用户授权修改 ACE lexer/parser 的连字符标签识别。修复在两条 AGE 视图入口按连续完整拼写建立标签节点。语法编译器从标识符字符集生成标签词段可使用的 token 备选，沿用已有相邻 token 检查。投影留存原标签跨度及属性。独立路由 `link` 和无空格减法按原语义通过。标准 AAC 嵌入表仅 `age-package` 与包含它的 `aac` 两段更新，另外六段逐项核对一致。语言规范与语法规则合同的增量随实现提交在计划工作树。
+
+| 验证 | 结果 | 准备与执行 |
+|---|---|---|
+| `ace-core` conformance `plan105_component_entries` | 28/28，含新增 2 例。两面分别核标签拼写、键和值、路由 `link`、减法 AST 和不相邻词段。 | 已准备测试程序，执行 0.18 s，进程总耗时 0.191 s。 |
+| `ace-core` conformance `plan981_grammar_scope` | 4/4，两条 AGE 指纹重冻，邻接面沿用原断言。 | 准备 2.60 s，执行 0.45 s，总耗时 3.180 s。 |
+| `ace-syntax-grammar --tests` | 48/48。 | 准备 3.36 s，执行 0.93 s，总耗时 4.442 s。 |
+| `aac1046_grammar_data_identity_binding` | 1/1，八个 profile 的嵌入数据与现场编译的 canonical bytes 一致。 | 准备 41.35 s，执行 0.27 s，总耗时 41.735 s。 |
+| `cargo build --locked --offline -j3 -p auto-ui-tools --features ace-vue --bin auto-ui-tool` | 开发用工具已重编，SHA-256 `F8E0E2D0C0FE5CA61B34EA0449075F6B428A898730CFA571BA088E4D35DF6B15`。 | 准备 171.810 s。 |
+| 原 `navigationmenu.at` 两面投影 | 工作树预编译 `ace-core` 的探针 `tag-original.exe` 在 `AgeComponent` 和 `AgePackage` 分别核对冻结指纹，两个原 `navigation-menu-link` 均投影，`href` 保留 `#overview`、`#buttons`。日志 `tag-original.log` SHA-256 `C6E51F274EA910C58A94A99D9C0DCD21295DBCAAEC2EFE555C1EDEB617E79492`。 | 探针链接准备 2.124 s，执行及读回 0.305 s。 |
+| 原 Gallery A2Vue `auto.exe build --render vue --gen-only` | 退出 0，仍生成 70 路由、234 项产物。`/navigationmenu` 现指向 `pages/navigationmenu.vue`。该 SFC 通过页面投影，仍输出原始 `navigation-menu-*` 标签，缺组件导入和两个 `href`，控件产物断言未通过。日志 `tag-gallery-a2vue.log` SHA-256 `78987BE8DEF9A1496D24C276C05C734CEE16BCCAD056196B3688C127225A68B7`，页面 `F8353DF9485598FCAFDED10C8E49A3725AAACFE333D917E4C4FD6AAE7FB851B0`。原 `.at` 的 SHA-256 与 T-01 相同。 | 生成 146.782 s，目标检查未单计。 |
+
+新增 `p121_compound_tags_keep_their_full_spelling_in_both_faces`（各位置关键字、原 `href`、独立 `link` 与减法）单测进程 0.169 s。新增 `p121_spaces_and_trivia_do_not_join_view_tag_names`（带空格词段不得形成单个连字符标签）单测进程 0.076 s。每例均低于 10 s，发现与清理未单计。日志在 `D:/autostack/plan-artifacts/plan-121/tag-*.log`。
+
 ## 10. 待澄清事项
 
 1. **021，共享路由与 store 装配。** 等 PLAN-116 的消费版本可用，由 AutoUI 两条生产入口对真实闭包重新验证 `use store: BlogStore`。仅对已证实的 021 差额继续修复。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
-2. **`/navigationmenu`，AGE 标签语法。** 共享 AGE 语法由现有生产方维护。视图里的 `navigation-menu-link` 是一个连续的标签名。标签位置应按完整拼写识别，名称中首段、中段、末段的词均可与语言保留词重名。独立 `link (to: ...)` 和表达式减法沿用已有语义。恢复条件为两条 AGE 入口按完整拼写投影原页，并在正式产物核实链接、键盘、返焦点和卸载。下划线变体仅作归因对照。
+2. **`/navigationmenu`，产品接线。** AutoLang `plan-121-dev` 的 `c73d726c2` 已解除原页的两条 AGE 解析阻塞。A2Vue 原路由生成了页面，待接入现有 Vue NavigationMenu 控件，并将投影保留的 `href` 发射到链接。Iced 原页的菜单开合、键盘、返焦点和卸载待实跑。下划线变体仅作归因对照。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
