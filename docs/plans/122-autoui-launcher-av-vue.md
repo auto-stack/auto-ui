@@ -521,6 +521,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 7 | from: work | to: work | status: executing | outcome: pass（T-02 记录与集合值检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui ce432df3 / auto-lang 4b4a3f7ca | next: work（T-02 原组件续行、带键循环及生成装载）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui ce432df3 / auto-lang 4b4a3f7ca | code_commit: auto-ui ce432df3 / auto-lang 9c65fd154 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 逻辑表达式续行） | blockers: 无 | next_responsible_role: work
+
+- AGE 包面通过 Pratt 运算符的续行选项接收行尾 `&&`、`||` 的右操作数。语句边界和其他 profile 继续沿用原规则。语法包编解码保留现有运算符字节，新增选项与结合性可独立往返。AV 实例根据 `computed` 条件渲染，AV 与真实 Node 执行跨行辅助函数条件。096 两个辅助模块保留原换行再次直接编译通过，探针仅模拟现有包依赖归一。
+- 完整 widget 的文本前门只去掉 `key:` 仍回退到 `expected fn, found widget`。分块对照证明 `computed` 全块可解析，视图的 `oninput: .Edit(mount, $event)` 另有缺口。仅在探针里把 `$event` 替为普通标识符后，语法过关并暴露实际输入载荷、`str.uuid()`、computed 展开后的状态字段和 `dialog` 的布尔属性验证。后续按实际宿主修复并复跑原件。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-syntax-grammar`、`ace-syntax-runtime` 全组与 `ace-core --test conformance source_frontend::` | 48、47、7、14 条全部通过，保留普通 Auto 的换行负例 | 语法组构建 2.31 秒、core 构建 30.74 秒 | 合计 34.678 秒，退出 0 |
+| `ace-av --test conformance` 的 AGE 包面、普通聚合和 `ace-a2x-ts --test ts_runtime_and_provider` | 59、33、11 条全部通过 | 联合 `--no-run` 17.635 秒 | 新用例独立运行 AV 0.205 秒、A2X/Node 0.452 秒 |
+
+证据 SHA256 `r2-multiline-syntax-test-03.log` `a66ad319168da8bb98cda0f06346df9e930b0efdcb395432e0d9d2cef43ebaed`，`r2-multiline-exact-02.log` `312386af7c3d39d438bc37722a81cef20973eb2d52f79bc691f116737675807f`，`r2-multiline-runtime-regression.log` `eafa40b81eb2d30739e4206e710cdfbd33162c1ec19c5ddbe5c54ca2d3e22679`，`r2-values-probe-09.log` `bb9ca586f0280cd3ace95973038711a1435b03c705f22e42c538d3cc1dd9a267`。组件分块对照见 `r2-palette-widget-blocks-02.log`、`r2-palette-widget-blocks-03.log`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 8 | from: work | to: work | status: executing | outcome: pass（T-02 逻辑表达式续行检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui ce432df3 / auto-lang 9c65fd154 | next: work（T-02 带键循环、真实输入载荷及原组件装载）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
