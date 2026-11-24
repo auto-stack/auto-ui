@@ -4105,7 +4105,15 @@ fn hoist_record_element_reads(on: &str) -> String {
         for (value_at, end, name) in hoists.iter().rev() {
             let value = out[open + 1 + value_at..open + 1 + *end].trim().to_string();
             out.replace_range(open + 1 + value_at..open + 1 + *end, &format!(" {name} "));
-            decls.insert_str(0, &format!("{}var {name} = {value}\n", " ".repeat(indent)));
+            // 元素读上直接调方法（`.xs[i].slice(…)`）同样不是受检值：先把元素
+            // 读绑定到局部，再在局部上调方法。
+            let (value, pre) = bind_element_method_calls(&value, indent, &mut counter);
+            let mut text = String::new();
+            for decl in pre {
+                text.push_str(&decl);
+            }
+            text.push_str(&format!("{}var {name} = {value}\n", " ".repeat(indent)));
+            decls.insert_str(0, &text);
         }
         out.insert_str(line_start, &decls);
     }
@@ -4149,7 +4157,8 @@ fn inline_record_locals_into_model_push(on: &str) -> String {
             continue;
         };
         let open = at + 4 + name.len() + 3;
-        let stmt_end = open + 1 + inner_len;
+        // `balanced_end` 给出闭合 `}` 在 `after` 内的下标：语句尾在其后一位。
+        let stmt_end = open + 2 + inner_len;
         // 语句后到行尾只允许空白与注释。
         let line_end = on[stmt_end..].find('\n').map(|i| stmt_end + i).unwrap_or(on.len());
         let trailing = on[stmt_end..line_end].trim();
@@ -4347,6 +4356,54 @@ fn top_level_stmt_spans(body: &str, indent: &str) -> Vec<(usize, usize)> {
         out.push((start, j));
     }
     out
+}
+
+/// 把表达式里「元素读 + 方法调用」（`.xs[i].m(…)`）的元素读部分换成局部
+/// 变量：返回改写后的表达式与需前置的 `var` 声明。
+fn bind_element_method_calls(
+    value: &str,
+    indent: usize,
+    counter: &mut usize,
+) -> (String, Vec<String>) {
+    let mut decls = Vec::new();
+    let mut out = String::with_capacity(value.len());
+    let mut cursor = 0usize;
+    while let Some(off) = value[cursor..].find('.') {
+        let at = cursor + off;
+        let rest = &value[at + 1..];
+        let list: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let is_candidate = is_ident(&list) && rest[list.len()..].starts_with('[');
+        let Some(close_rel) = is_candidate
+            .then(|| balanced_end(&rest[list.len() + 1..], '[', ']'))
+            .flatten()
+        else {
+            out.push_str(&value[cursor..at + 1]);
+            cursor = at + 1;
+            continue;
+        };
+        let close = at + 1 + list.len() + 1 + close_rel;
+        let after = &value[close + 1..];
+        let method: String = after
+            .strip_prefix('.')
+            .map(|r| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
+            .unwrap_or_default();
+        if method.is_empty() || !after[1 + method.len()..].starts_with('(') {
+            out.push_str(&value[cursor..close + 1]);
+            cursor = close + 1;
+            continue;
+        }
+        let name = format!("__p122_v{counter}");
+        *counter += 1;
+        decls.push(format!("{}var {name} = {}\n", " ".repeat(indent), &value[at..=close]));
+        out.push_str(&value[cursor..at]);
+        out.push_str(&name);
+        cursor = close + 1;
+    }
+    out.push_str(&value[cursor..]);
+    (out, decls)
 }
 
 /// 字段值是否读列表元素：`.<ident>[`。
