@@ -1308,6 +1308,7 @@ pub fn prepare_component_source(
                 let _ = std::fs::write(std::path::Path::new(&dir).join("pass-3-inline.at"), &on);
             }
             on = delay_model_list_move_past_last_read(&on);
+            on = guard_moved_else_branch(&on);
             out.replace_range(on_open..on_close, &on);
             // 改写后的 push 点才可定型（`for x in .list` 已成下标读）：补跑一遍。
             out = normalize_widget_model_package(&normalize_widget_model_package(&out));
@@ -4150,6 +4151,35 @@ fn model_text_of(src: &str) -> String {
     model_block(src).map(|(o, c)| src[o..c].to_string()).unwrap_or_default()
 }
 
+/// PLAN-122：`let L = if <cond> { <a> } else { <ident> }`——`else` 分支把字符串
+/// 局部 `<ident>` 作为值交出（移动），其后同一臂内再读 `<ident>` 即
+/// `mir.use-after-move`。改为 `else { <ident> + "" }`（拼接产生新值，不移动）。
+/// 只在 `<ident>` 其后确有整词读时改写。
+fn guard_moved_else_branch(on: &str) -> String {
+    let mut out = String::with_capacity(on.len());
+    let mut cursor = 0usize;
+    while let Some(off) = on[cursor..].find(" else { ") {
+        let at = cursor + off;
+        let branch_start = at + " else { ".len();
+        let Some(close) = on[branch_start..].find('}') else {
+            break;
+        };
+        let ident = on[branch_start..branch_start + close].trim().to_string();
+        let line_end = on[at..].find('\n').map(|i| at + i).unwrap_or(on.len());
+        let usable = on[cursor..line_end].contains("let ")
+            && is_ident(&ident)
+            && !ident.starts_with(|c: char| c.is_ascii_digit());
+        out.push_str(&on[cursor..branch_start]);
+        cursor = branch_start;
+        if usable && contains_word(&on[line_end..], &ident) {
+            out.push_str(&format!("{ident} + \"\""));
+            cursor = branch_start + close;
+        }
+    }
+    out.push_str(&on[cursor..]);
+    out
+}
+
 /// `on { … }` 块体（不含花括号）的首尾偏移。
 fn on_block_bounds(src: &str) -> (Option<(usize, usize)>, ()) {
     let mut cursor = 0usize;
@@ -4296,7 +4326,7 @@ fn hoist_record_element_reads(on: &str, src: &str, model: &str, on_open: usize) 
             let key = body[*start..*start + colon].trim();
             let value_at = *start + colon + 1;
             let value = body[value_at..*end].trim();
-            if !is_ident(key) || !reads_list_element(value) {
+            if !is_ident(key) || !needs_hoist(value) {
                 continue;
             }
             hoists.push((value_at, *end, format!("__p122_v{counter}")));
@@ -4321,7 +4351,10 @@ fn hoist_record_element_reads(on: &str, src: &str, model: &str, on_open: usize) 
             }
             // 能定型就写显式类型：无类型局部是 Dyn，进记录字面量/模型赋值会被
             // 判 `move-required` 或 `type-mismatch … found Dyn`。
-            let typed = widget_expr_type(&value, src, on_open + open, model, 3)
+            let typed = (value != "[]")
+                .then(|| widget_expr_type(&value, src, on_open + open, model, 3))
+                .flatten()
+                .or_else(|| (value == "[]").then(|| "List<str>".to_string()))
                 .map(|ty| format!("{}var {name} {ty} = {value}\n", " ".repeat(indent)))
                 .unwrap_or_else(|| format!("{}var {name} = {value}\n", " ".repeat(indent)));
             text.push_str(&typed);
@@ -4627,6 +4660,12 @@ fn bind_element_method_calls(
 /// 前一字符不是标识符/成员字符）。
 fn reads_list_element(value: &str) -> bool {
     !list_element_reads(value).is_empty()
+}
+
+/// 记录字面量字段值需要提升：读列表元素，或是无类型空列表 `[]`
+/// （与字段的 `List<T>` 名义类型不符，`var x List<str> = []` 才是受检形）。
+fn needs_hoist(value: &str) -> bool {
+    reads_list_element(value) || value == "[]"
 }
 
 /// 字段值里的列表元素读：`(读的起点, `]` 之后的位置)`；跳过字符串字面量。
