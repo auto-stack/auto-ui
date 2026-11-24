@@ -14,6 +14,8 @@ use super::{AceStateValue, PackageEventInput};
 #[derive(Debug)]
 pub struct PackageFrame {
     pub revision: u64,
+    /// The fingerprint of the frame's events (see [`PackageFrame::structure`]).
+    pub(super) structure: u64,
     pub view: Vec<WidgetViewItem>,
     pub(super) states: Vec<(String, AceStateValue)>,
     pub(super) mounted: BTreeSet<usize>,
@@ -37,6 +39,72 @@ pub struct PackageFrame {
     focus_targets: BTreeMap<(Vec<usize>, String), Option<String>>,
     focus_actions: BTreeMap<String, [Option<usize>; 2]>,
     queued_actions: BTreeMap<String, Option<usize>>,
+    media: BTreeMap<Vec<usize>, BTreeMap<MediaKey, usize>>,
+}
+
+/// One uplink of a controlled media element or of a seek bar, by the key the
+/// author bound. The payload is produced by the host when the report arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MediaKey {
+    TimeUpdate,
+    LoadedMetadata,
+    PlayState,
+    Ended,
+    MediaError,
+    Seek,
+}
+
+impl MediaKey {
+    /// The key an author bound, when it is a media uplink.
+    pub(crate) fn from_binding(key: &str) -> Option<Self> {
+        match key.to_ascii_lowercase().as_str() {
+            "ontimeupdate" => Some(Self::TimeUpdate),
+            "onloadedmetadata" => Some(Self::LoadedMetadata),
+            "onplaystatechange" => Some(Self::PlayState),
+            "onended" => Some(Self::Ended),
+            "onmediaerror" => Some(Self::MediaError),
+            "onseek" => Some(Self::Seek),
+            _ => None,
+        }
+    }
+
+    /// The types a handler of this uplink takes.
+    fn payload(self) -> &'static [&'static str] {
+        match self {
+            Self::TimeUpdate | Self::LoadedMetadata | Self::Seek => &["float"],
+            Self::PlayState => &["bool"],
+            Self::Ended => &[],
+            Self::MediaError => &["str"],
+        }
+    }
+}
+
+/// Whether a handler declares the payload a media report supplies (`float` is
+/// also declared as `f32`).
+fn takes_payload(declared: &[String], supplied: &[&str]) -> bool {
+    declared.len() == supplied.len()
+        && declared.iter().zip(supplied).all(|(declared, supplied)| {
+            declared == supplied || (*supplied == "float" && declared == "f32")
+        })
+}
+
+/// The fingerprint of a frame's events: key, message, owner, instance and
+/// enabled state in walk order, then the number of navigation links.
+fn structure_of(actions: &[PackageAction], destinations: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for action in actions {
+        (
+            action.source.key.as_str(),
+            action.message.as_str(),
+            action.node,
+            action.instance.as_slice(),
+            action.disabled,
+        )
+            .hash(&mut hasher);
+    }
+    destinations.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[derive(Debug, Default)]
@@ -227,6 +295,29 @@ impl PackageFrame {
         self.image_surfaces.get(path)
     }
 
+    /// The checked event a media element at `path` bound to `key`, if it did.
+    pub(crate) fn media(&self, path: &[usize], key: MediaKey) -> Option<usize> {
+        self.media.get(path)?.get(&key).copied()
+    }
+
+    /// A fingerprint of the events the frame offers, in walk order: their key,
+    /// message, owner, instance and enabled state. Two frames with the same
+    /// fingerprint offer the same events at the same targets, whatever their
+    /// model values.
+    pub(crate) fn structure(&self) -> u64 {
+        self.structure
+    }
+
+    /// The checked event, element and key of the media binding that carries
+    /// `message`, if one does.
+    pub(crate) fn media_binding(&self, message: &str) -> Option<(usize, Vec<usize>, MediaKey)> {
+        self.media.iter().find_map(|(path, bindings)| {
+            bindings.iter().find_map(|(key, target)| {
+                (self.actions[*target].message == message).then(|| (*target, path.clone(), *key))
+            })
+        })
+    }
+
     pub(crate) fn link(&self, path: &[usize]) -> Option<usize> {
         self.links.get(path).map(|index| self.actions.len() + index)
     }
@@ -238,7 +329,8 @@ impl PackageFrame {
 
     pub(crate) fn accepts_target(&self, target: usize, input: &PackageEventInput) -> bool {
         self.enabled_action(target).is_some_and(|action| {
-            !action.source.key.eq_ignore_ascii_case("onfocus")
+            MediaKey::from_binding(&action.source.key).is_none()
+                && !action.source.key.eq_ignore_ascii_case("onfocus")
                 && !action.source.key.eq_ignore_ascii_case("onblur")
                 && input.matches_surface(action)
                 && action.source.key.eq_ignore_ascii_case("oninput") == matches!(input, PackageEventInput::Text(_))
@@ -410,10 +502,13 @@ pub(super) fn assemble(
         focus_actions: BTreeMap::new(),
         queued_actions: BTreeMap::new(),
         outline: Vec::new(),
+        media: BTreeMap::new(),
     };
     frame.walk(&view, &mut Vec::new())?;
+    let structure = structure_of(&frame.actions, frame.destinations.len());
     Ok(PackageFrame {
         revision,
+        structure,
         view,
         states,
         timer_enabled,
@@ -434,6 +529,7 @@ pub(super) fn assemble(
         focus_targets: frame.focus_targets,
         focus_actions: frame.focus_actions,
         queued_actions: frame.queued_actions,
+        media: frame.media,
     })
 }
 
@@ -463,6 +559,7 @@ struct ViewBindings<'a> {
     focus_actions: BTreeMap<String, [Option<usize>; 2]>,
     queued_actions: BTreeMap<String, Option<usize>>,
     outline: Vec<(usize, Option<String>, usize)>,
+    media: BTreeMap<Vec<usize>, BTreeMap<MediaKey, usize>>,
 }
 
 impl ViewBindings<'_> {
@@ -553,6 +650,36 @@ impl ViewBindings<'_> {
         }
         let event_key = if matches!(element.tag.as_str(), "drawer" | "dialog") { "onclose" } else { "onclick" };
         let disabled = property(element, "disabled") == Some("true");
+        // A controlled media element or a seek bar reports through the host.
+        // Each key it binds is a checked event of the frame, kept by element.
+        if matches!(element.tag.as_str(), "video" | "progress") {
+            let mut bindings = BTreeMap::new();
+            for event in &element.events {
+                let Some(key) = MediaKey::from_binding(&event.key) else { continue };
+                if bindings.contains_key(&key) {
+                    return Err(format!("ace.desktop.media: repeated binding for `{}`", event.key));
+                }
+                let target = self.action(event, disabled)?;
+                let action = &self.actions[target];
+                let component = &self.description.components[action.node];
+                let typed = component.messages.iter().any(|message| {
+                    message.name == action.message && takes_payload(&message.payload, key.payload())
+                });
+                if !event.args.is_empty() || !typed {
+                    return Err(format!(
+                        "ace.desktop.media: `{}` on `{}` needs {}",
+                        action.message,
+                        event.key,
+                        match key.payload() {
+                            [] => "no payload".to_string(),
+                            types => format!("one {} payload", types[0]),
+                        }
+                    ));
+                }
+                bindings.insert(key, target);
+            }
+            self.media.insert(path.clone(), bindings);
+        }
         if let Some(event) = element.events.iter().find(|event| event.key.eq_ignore_ascii_case(event_key)) {
             let target = self.action(event, disabled)?;
             if !disabled && event_key == "onclick" {

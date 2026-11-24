@@ -26,7 +26,7 @@
 //! 自己的测试/exe）；本模块 = r13 新范围（通用项目入口 + 实际 UI-FFI 效果与
 //! typed 事件）。001/002 完整主题/选择/全部组件与 Widgets 归 W1 B-AV。
 
-use crate::ui::ace_package_bridge::{PackageEventInput, PackageFocusNotice, PackageFrame, PackageQueuedAction, PackageStateEngine};
+use crate::ui::ace_package_bridge::{MediaKey, PackageEventInput, PackageFocusNotice, PackageFrame, PackageQueuedAction, PackageStateEngine};
 /// PLAN-118：canvas 笔事件阶段（脚本 `pen:` 步与视图回调共用）。
 pub use crate::ui::ace_package_bridge::PenPhase;
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
@@ -348,6 +348,34 @@ struct QueuedPackageEvent {
     action: Option<PackageQueuedAction>,
     input: PackageEventInput,
     typed: Option<(String, Vec<AceStateValue>)>,
+    /// A media report, kept by the element and key the author bound so the
+    /// lane finds it again when the frame has moved on.
+    media: Option<(Vec<usize>, MediaKey)>,
+    /// The payload of a media report.
+    payload: Option<AceStateValue>,
+    /// The event structure of the frame the event was prepared for.
+    structure: u64,
+    /// Injected by the controlled script rather than by a pointer or a key.
+    scripted: bool,
+}
+
+/// What the package lane took from a session's queue for one step.
+enum Taken {
+    /// An event of the frame's view; `target` is its checked action.
+    Frame {
+        target: usize,
+        input: PackageEventInput,
+    },
+    /// A typed event the script sent by name; it is not bound to a target.
+    Typed {
+        message: String,
+        args: Vec<AceStateValue>,
+    },
+    /// A media report of a controlled element; `target` is its binding.
+    Media {
+        target: usize,
+        payload: Option<AceStateValue>,
+    },
 }
 
 impl HostSession {
@@ -460,7 +488,9 @@ pub fn push_session_event(id: i32, instance: usize, target: usize) {
 
 /// A scripted typed event enters the same queue as a scripted click, so the
 /// lane takes it in order with the script's clicks and never while an
-/// operation is in flight. It needs a published frame for the instance.
+/// operation is in flight. It needs a published frame for the instance. A
+/// message a media element binds is delivered as that element's report (what
+/// a pointer on a seek bar produces), with the argument as the payload.
 fn push_script_package_event(
     id: i32,
     instance: usize,
@@ -475,9 +505,25 @@ fn push_script_package_event(
         session.late_dropped += 1;
         return;
     }
-    let Some(revision) = session.package_frame(instance).map(|frame| frame.revision) else {
+    let Some(frame) = session.package_frame(instance) else {
         return;
     };
+    let revision = frame.revision;
+    if let Some((target, path, key)) = frame.media_binding(&message) {
+        session.package_events.push_back(QueuedPackageEvent {
+            instance,
+            revision,
+            target,
+            action: None,
+            input: PackageEventInput::Activation,
+            typed: None,
+            media: Some((path, key)),
+            payload: args.into_iter().next(),
+            structure: frame.structure(),
+            scripted: true,
+        });
+        return;
+    }
     session.package_events.push_back(QueuedPackageEvent {
         instance,
         revision,
@@ -485,7 +531,50 @@ fn push_script_package_event(
         action: None,
         input: PackageEventInput::Activation,
         typed: Some((message, args)),
+        media: None,
+        payload: None,
+        structure: frame.structure(),
+        scripted: true,
     });
+}
+
+/// A media report enters the same revisioned queue as a pointer click, bound
+/// to the element and key the author declared. The lane takes it only while
+/// the current frame still binds that key on that element.
+fn push_package_media(
+    id: i32,
+    instance: usize,
+    path: Vec<usize>,
+    key: MediaKey,
+    payload: Option<AceStateValue>,
+) {
+    let mut host = host().write().unwrap();
+    let Some(session) = host.get(id) else {
+        return;
+    };
+    if session.closed {
+        session.late_dropped += 1;
+        return;
+    }
+    let bound = session.package_frame(instance).and_then(|frame| {
+        let target = frame.media(&path, key)?;
+        Some((frame.revision, target, frame.structure()))
+    });
+    match bound {
+        Some((revision, target, structure)) => session.package_events.push_back(QueuedPackageEvent {
+            instance,
+            revision,
+            target,
+            action: None,
+            input: PackageEventInput::Activation,
+            typed: None,
+            media: Some((path, key)),
+            payload,
+            structure,
+            scripted: false,
+        }),
+        None => session.stale_rejected += 1,
+    }
 }
 
 /// A scripted event the host takes at once (delivered or refused) counts as
@@ -499,6 +588,17 @@ fn count_taken_event(id: Option<i32>) {
 }
 
 fn push_package_event(id: i32, instance: usize, revision: u64, target: usize, input: PackageEventInput) {
+    queue_package_event(id, instance, revision, target, input, false);
+}
+
+fn queue_package_event(
+    id: i32,
+    instance: usize,
+    revision: u64,
+    target: usize,
+    input: PackageEventInput,
+    scripted: bool,
+) {
     let mut host = host().write().unwrap();
     if let Some(session) = host.get(id) {
         if session.closed {
@@ -514,6 +614,7 @@ fn push_package_event(id: i32, instance: usize, revision: u64, target: usize, in
             });
             session.package_events.push_back(QueuedPackageEvent {
                 instance, revision, target, action, input, typed: None,
+                media: None, payload: None, structure: frame.structure(), scripted,
             });
         } else {
             session.stale_rejected += 1;
@@ -610,7 +711,7 @@ fn push_script_click(id: i32, instance: usize, target: usize) {
         .and_then(|session| session.package_frame(instance))
         .map(|frame| frame.revision);
     if let Some(revision) = revision {
-        push_package_event(id, instance, revision, target, PackageEventInput::Activation);
+        queue_package_event(id, instance, revision, target, PackageEventInput::Activation, true);
     } else {
         push_session_event(id, instance, target);
     }
@@ -642,6 +743,9 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
         }
         NodeDesktopMsg::PackageImageSurface { session, instance, revision, target, carry } => {
             push_package_event(session, instance, revision, target, PackageEventInput::ImageSurface(carry));
+        }
+        NodeDesktopMsg::PackageMedia { session, instance, path, key, payload, .. } => {
+            push_package_media(session, instance, path, key, payload);
         }
         NodeDesktopMsg::PackageFocus { session, instance, revision, control, gained } => {
             push_package_focus(session, instance, revision, control, gained);
@@ -3138,30 +3242,44 @@ impl NodeDesktopBridge {
                 return self.dispatch_typed(0, &message, &[]);
             }
         }
-        let Some((instance, revision, target, input, typed)) = ({
+        let Some((instance, revision, taken)) = ({
             let mut host = host().write().unwrap();
             host.get(session).and_then(|front| {
                 if let Some(position) = front.package_events.iter().position(|event| ready(event.instance)) {
                     let event = front.package_events.remove(position).expect("ready package event");
                     front.polled += 1;
-                    front.consumed_events += 1;
-                    let typed = event.typed;
-                    let resolved = front.package_frame(event.instance).and_then(|frame| {
-                        if typed.is_some() {
-                            return Some((frame.revision, 0));
-                        }
-                        let target = if frame.revision == event.revision {
-                            event.target
-                        } else {
-                            frame.queued_action_target(event.action.as_ref()?)?
-                        };
-                        Some((frame.revision, target))
-                    });
-                    if let Some((revision, target)) = resolved {
-                        return Some((event.instance, revision, target, event.input, typed));
+                    if event.media.is_none() || event.scripted {
+                        front.consumed_events += 1;
                     }
-                    front.stale_rejected += 1;
-                    return None;
+                    let frame = front.package_frame(event.instance);
+                    let taken = match (event.typed, event.media, event.payload) {
+                        // A typed event is not bound to a target of the frame.
+                        (Some((message, args)), _, _) => {
+                            frame.map(|_| Taken::Typed { message, args })
+                        }
+                        // A media report follows its binding across revisions.
+                        (None, Some((path, key)), payload) => frame.and_then(|frame| {
+                            frame.media(&path, key).map(|target| Taken::Media { target, payload })
+                        }),
+                        (None, None, _) => frame.and_then(|frame| {
+                            // A scripted click is checked against the events of the frame, so
+                            // a frame that only moved the model on (a media report) does not
+                            // retire it. Other events use the normal queued-action validation.
+                            let target = if frame.revision == event.revision
+                                || (event.scripted && frame.structure() == event.structure)
+                            {
+                                event.target
+                            } else {
+                                frame.queued_action_target(event.action.as_ref()?)?
+                            };
+                            Some(Taken::Frame { target, input: event.input })
+                        }),
+                    };
+                    let Some(taken) = taken else {
+                        front.stale_rejected += 1;
+                        return None;
+                    };
+                    return Some((event.instance, frame?.revision, taken));
                 }
                 let first = front.package_focus_notices.iter().position(|(instance, _, _)| ready(*instance));
                 let Some(first) = first else {
@@ -3173,7 +3291,7 @@ impl NodeDesktopBridge {
                         frame.queued_action_target(notice).map(|target| (frame.revision, target))
                     })?;
                     front.polled += 1;
-                    return Some((instance, revision, target, PackageEventInput::Activation, None));
+                    return Some((instance, revision, Taken::Frame { target, input: PackageEventInput::Activation }));
                 };
                 let (instance, revision, _) = &front.package_focus_notices[first];
                 let position = front.package_focus_notices.iter()
@@ -3183,8 +3301,9 @@ impl NodeDesktopBridge {
                 let (instance, _, notice) = front.package_focus_notices.remove(position)?;
                 front.polled += 1;
                 let target = front.package_frame(instance).and_then(|frame| {
-                    frame.focus_notice_target(&notice)
-                        .map(|target| (instance, frame.revision, target, PackageEventInput::Activation, None))
+                    frame.focus_notice_target(&notice).map(|target| {
+                        (instance, frame.revision, Taken::Frame { target, input: PackageEventInput::Activation })
+                    })
                 });
                 if target.is_none() {
                     front.stale_rejected += 1;
@@ -3195,9 +3314,30 @@ impl NodeDesktopBridge {
             return self.step_package_timers();
         };
         let id = &self.identities[instance];
-        if let Some((message, args)) = typed {
-            return self.dispatch_event(instance, &message, Some(&args));
-        }
+        let (target, input) = match taken {
+            Taken::Typed { message, args } => {
+                return self.dispatch_event(instance, &message, Some(&args));
+            }
+            Taken::Media { target, payload } => {
+                return match engine.dispatch_media(id, revision, target, payload) {
+                    Ok((message, DispatchOutcome::Delivered(states))) => {
+                        self.publish_package_frame(instance, &message, states)
+                    }
+                    Ok((_, DispatchOutcome::InFlight)) => {
+                        self.set_package_worker_pending(instance, true);
+                        StepOutcome::Idle
+                    }
+                    Ok((_, DispatchOutcome::Dropped(reason))) => {
+                        StepOutcome::DispatchRefused(format!("{reason:?}"))
+                    }
+                    Err(error) => {
+                        self.errors.push(error.clone());
+                        StepOutcome::DispatchRefused(error)
+                    }
+                };
+            }
+            Taken::Frame { target, input } => (target, input),
+        };
         if let Some(frame) = engine.package_frame(id) {
             if let Some(path) = frame.navigation_target(target) {
                 if self.package_route_handlers.is_some() {
@@ -3281,8 +3421,11 @@ impl NodeDesktopBridge {
                 front.stale_rejected += (pending_before - front.package_focus_notices.len()) as u64;
                 let pending_before = front.package_events.len();
                 front.package_events.retain(|event| {
-                    event.instance != instance || event.action.as_ref()
-                        .is_none_or(|notice| frame.queued_action_target(notice).is_some())
+                    event.instance != instance || match (&event.action, &event.media) {
+                        (Some(notice), _) => frame.queued_action_target(notice).is_some(),
+                        (_, Some((path, key))) => frame.media(path, *key).is_some(),
+                        _ => true,
+                    }
                 });
                 front.stale_rejected += (pending_before - front.package_events.len()) as u64;
                 front.package_frames[instance] = frame;
@@ -3954,6 +4097,17 @@ pub enum NodeDesktopMsg {
     },
     PackageFocus { session: i32, instance: usize, revision: u64, control: String, gained: bool },
     PackageShortcut { session: i32, message: String },
+    /// A controlled media element or seek bar of a checked package reports
+    /// (time, duration, play state, end, error, seek position).
+    PackageMedia {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+        path: Vec<usize>,
+        key: MediaKey,
+        payload: Option<AceStateValue>,
+    },
     Widget { session: i32, instance: usize, action: WidgetAction },
     BridgeTick,
 }
@@ -4083,7 +4237,8 @@ impl Component for AceNodeDesktopWindow {
             | NodeDesktopMsg::PackagePen { .. }
             | NodeDesktopMsg::PackageText { .. }
             | NodeDesktopMsg::PackageImageSurface { .. }
-            | NodeDesktopMsg::PackageFocus { .. }) => {
+            | NodeDesktopMsg::PackageFocus { .. }
+            | NodeDesktopMsg::PackageMedia { .. }) => {
                 queue_package_message(message);
             }
             NodeDesktopMsg::PackageShortcut { session, message } => {

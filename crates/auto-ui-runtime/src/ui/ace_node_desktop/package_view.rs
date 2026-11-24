@@ -2,7 +2,7 @@ use ace_av::age_package::{WidgetElement, WidgetViewItem};
 
 use crate::ui::ace_svg;
 use crate::ui::aura_view_builder::parse_coords_extent;
-use crate::ui::view::PointerMoveHandler;
+use crate::ui::view::{MediaEventHandler, MediaEventPayload, PointerMoveHandler};
 use crate::ui::ace_package_bridge::PenPhase;
 use crate::ui::aura_view_builder::{rederive_layout, RederivedLayout};
 use crate::ui::iced::image_surface_input::ImageSurfaceCallback;
@@ -10,7 +10,7 @@ use crate::ui::style::{SizeValue, StyleClass};
 use crate::ui::view::{PopoverAnchor, PopoverPlacement};
 use crate::ui::{Style, View};
 
-use super::{package_images::{PackageImages, SurfaceCallbacks}, NodeDesktopMsg, PackageFrame};
+use super::{package_images::{PackageImages, SurfaceCallbacks}, AceStateValue, MediaKey, NodeDesktopMsg, PackageFrame};
 use std::sync::Arc;
 
 pub(super) fn view(
@@ -109,6 +109,23 @@ impl FrameView<'_> {
         outlet: Option<&View<NodeDesktopMsg>>,
     ) -> View<NodeDesktopMsg> {
         if self.frame.is_widget(path) {
+            // A widget whose only item is an absolute root hands that root to
+            // the parent layout directly. Behind a column wrapper it would stay
+            // in the parent's flow, where iced gives a child without in-flow
+            // content no space (020's hidden 1x1 media host was laid out 0x0).
+            let roots = element.children.iter().enumerate()
+                .filter(|(_, child)| !matches!(child, WidgetViewItem::Timer(_)))
+                .collect::<Vec<_>>();
+            if let [(index, WidgetViewItem::Element(root))] = roots.as_slice() {
+                if style(root).is_some_and(|style| {
+                    style.classes.iter().any(|class| matches!(class, StyleClass::Absolute))
+                }) {
+                    path.push(*index);
+                    let rendered = self.element(root, path, None);
+                    path.pop();
+                    return rendered;
+                }
+            }
             return View::col().children(self.items(&element.children, path, None)).build();
         }
         let style = style(element);
@@ -134,6 +151,12 @@ impl FrameView<'_> {
         }
         if element.tag == "input" {
             return self.input(element, path);
+        }
+        if element.tag == "video" {
+            return self.video(element, path, style);
+        }
+        if let Some(target) = self.frame.media(path, MediaKey::Seek) {
+            return self.progress(element, path, target, style);
         }
         let mut children = self.items(&element.children, path, outlet);
         if matches!(element.tag.as_str(), "alert-dialog" | "dialog") {
@@ -435,6 +458,96 @@ impl FrameView<'_> {
         self.focusable(input.build(), path, None)
     }
 
+    /// A controlled `<video>`: the downlink is its evaluated properties, and
+    /// each uplink goes to the checked event the element bound.
+    fn video(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
+        let flag = |key: &str| prop(element, key) == Some("true");
+        View::Video {
+            src: prop(element, "src").unwrap_or_default().to_owned(),
+            paused: prop(element, "paused").map_or(true, |value| value == "true"),
+            position: number(element, "position"),
+            volume: number(element, "volume").unwrap_or(100.0).round().clamp(0.0, 100.0) as i32,
+            muted: flag("muted"),
+            rate: number(element, "rate").filter(|rate| *rate > 0.0).unwrap_or(1.0),
+            label: ["title", "label", "alt"].into_iter()
+                .find_map(|key| prop(element, key))
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    prop(element, "src").unwrap_or_default()
+                        .rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
+                }),
+            on_time_update: self.report(path, MediaKey::TimeUpdate),
+            on_loaded_metadata: self.report(path, MediaKey::LoadedMetadata),
+            on_play_state: self.report(path, MediaKey::PlayState),
+            on_ended: self.frame.media(path, MediaKey::Ended).map(|target| NodeDesktopMsg::PackageMedia {
+                session: self.session,
+                instance: self.instance,
+                revision: self.frame.revision,
+                target,
+                path: path.to_vec(),
+                key: MediaKey::Ended,
+                payload: None,
+            }),
+            on_media_error: self.report(path, MediaKey::MediaError),
+            media_key: prop(element, "key").filter(|key| !key.is_empty()).map(str::to_owned),
+            style,
+        }
+    }
+
+    /// A seekable `<progress>`: the bar, and the fraction a pointer seeks to.
+    fn progress(
+        &self,
+        element: &WidgetElement,
+        path: &[usize],
+        target: usize,
+        style: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
+        let max = number(element, "max").unwrap_or(100.0).max(f64::EPSILON) as f32;
+        let value = (number(element, "value").unwrap_or(0.0) as f32).clamp(0.0, max);
+        let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+        let path = path.to_vec();
+        View::ProgressBar {
+            progress: value / max,
+            style,
+            on_seek: Some(PointerMoveHandler::new(move |fraction, _| {
+                NodeDesktopMsg::PackageMedia {
+                    session,
+                    instance,
+                    revision,
+                    target,
+                    path: path.clone(),
+                    key: MediaKey::Seek,
+                    payload: Some(AceStateValue::F32(fraction)),
+                }
+            })),
+        }
+    }
+
+    /// The handler for one media uplink the element bound.
+    fn report(&self, path: &[usize], key: MediaKey) -> Option<MediaEventHandler<NodeDesktopMsg>> {
+        let target = self.frame.media(path, key)?;
+        let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+        let path = path.to_vec();
+        Some(MediaEventHandler::new(move |payload| {
+            let payload = match payload {
+                MediaEventPayload::Time(seconds) | MediaEventPayload::Duration(seconds) => {
+                    AceStateValue::F32(seconds as f32)
+                }
+                MediaEventPayload::Playing(playing) => AceStateValue::Bool(playing),
+                MediaEventPayload::Error(error) => AceStateValue::Str(error),
+            };
+            NodeDesktopMsg::PackageMedia {
+                session,
+                instance,
+                revision,
+                target,
+                path: path.clone(),
+                key,
+                payload: Some(payload),
+            }
+        }))
+    }
+
     fn action(&self, target: usize) -> NodeDesktopMsg {
         NodeDesktopMsg::PackageClick {
             session: self.session,
@@ -557,6 +670,11 @@ fn prop<'a>(element: &'a WidgetElement, key: &str) -> Option<&'a str> {
         .iter()
         .rev()
         .find_map(|(name, value)| (name == key).then_some(value.as_str()))
+}
+
+/// An evaluated numeric property of the view (the AV writes it as text).
+fn number(element: &WidgetElement, key: &str) -> Option<f64> {
+    prop(element, key)?.parse().ok()
 }
 
 fn style(element: &WidgetElement) -> Option<Style> {

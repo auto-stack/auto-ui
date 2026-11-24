@@ -34,7 +34,7 @@ pub(crate) mod file_open;
 pub(crate) mod preferences;
 mod todo_service;
 pub use frame::{PackageAction, PackageFrame};
-pub(crate) use frame::{PackageFocusNotice, PackageQueuedAction};
+pub(crate) use frame::{MediaKey, PackageFocusNotice, PackageQueuedAction};
 use auto_lang_core::file_session::{FileSession, FileWritePermissions};
 use file_directory::FileDirectoryBinding;
 use file_mutation::{FileMutationBinding, MutationRequest};
@@ -872,6 +872,29 @@ impl PackageStateEngine {
         }
         let action = frame.enabled_action(target).ok_or("unknown or disabled checked view event target")?;
         let args = input.arguments(action)?;
+        let index = self.slot(identity).expect("frame has a mounted slot");
+        let outcome = self.dispatch_checked(index, action.node, &action.instance, &action.message, &args, action.anchor)?;
+        Ok((action.message.clone(), outcome))
+    }
+
+    /// A report of a controlled media element or of a seek bar, for the checked
+    /// event the element bound. The report's payload is the argument.
+    pub(crate) fn dispatch_media(
+        &mut self,
+        identity: &str,
+        revision: u64,
+        target: usize,
+        payload: Option<AceStateValue>,
+    ) -> Result<(String, DispatchOutcome), String> {
+        let frame = self.package_frame(identity).ok_or("checked view is not mounted")?;
+        if revision != frame.revision {
+            return Err("ace.desktop.widget-event-stale: view revision has changed".into());
+        }
+        let action = frame.enabled_action(target).ok_or("unknown or disabled checked view event target")?;
+        if MediaKey::from_binding(&action.source.key).is_none() {
+            return Err("ace.desktop.media: the target is not a media binding".into());
+        }
+        let args: Vec<AceStateValue> = payload.into_iter().collect();
         let index = self.slot(identity).expect("frame has a mounted slot");
         let outcome = self.dispatch_checked(index, action.node, &action.instance, &action.message, &args, action.anchor)?;
         Ok((action.message.clone(), outcome))
