@@ -549,6 +549,21 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 9 | from: work | to: work | status: executing | outcome: pass（T-02 带键视图循环检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 31770496 / auto-lang e3ede280c | next: work（T-02 输入载荷、条件计算字段、UUID 与真实弹窗）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui 31770496 / auto-lang e3ede280c | code_commit: auto-ui 1037dd26 / auto-lang 9a793e6b9 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 输入载荷与条件计算字段） | blockers: 无 | next_responsible_role: work
+
+- AGE 前门检查 `.Edit(mount, $event)` 的捕获值、目标实参位置与文本类型，视图输出保留宿主输入位置。Iced 实例测试从第二行输入 Unicode，模型收到 `任务:验`；同时复跑原有隐式单参数输入及重挂载定时器。A2Vue 的链接生成通过。原用法以最后一个 `$event` 携带输入文本，现有单个 `$event` 子组件转发仍走原路径。
+- handler 内联覆盖 if 表达式的条件及各值分支。AV 两实例验证当前 `computed` 状态进入 JSON 对象，并保留未启用实例的空值。原版 096 探针保持 `$event`、键与原换行，文本前门通过。模拟现有依赖装配后，探针剩余首组诊断是 `str.uuid()` 和 `dialog.open` 的值分派。实际产品仍待接通这两项并跑原 Launcher。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| AV 条件计算字段与显式输入回归、AGE 包面组 | 60/60、61/61，退出 0 | 条件编译 11.515 秒，输入最终增量 7.281 秒 | 独立 0.280、0.175 秒 |
+| `ace-syntax-grammar --test conformance` 与 `ace-a2x-ts --test ts_runtime_and_provider` | 48、11 条通过 | 构建与测试合计 13.226 秒 | 各测试组报告 0.98、0.28 秒 |
+| `auto-ui-runtime --features ace-bridge --test plan114_widget_packages` | 显式输入、Vue 生成、带键定时器、原有弹层输入 4 条通过 | `--no-run` 55.573 秒 | 串行 `--exact` 分别 2.148、0.225、1.943、5.085 秒 |
+
+证据 SHA256 `r2-nested-computed-av-exact.log` `05d64b52e70bf3810300388cd95f9816eac25cc58302ac5ddb7f3c24a4bbd508`，`r2-input-event-av-exact.log` `c0bfe7d994edda791d7346e2d33e6e0f8678bf17357e24d487b413f4246e0cfd`，`r2-input-event-av-regression.log` `3156b8a52076fc6f354700de99b2bd1b11aa0a7a26585c8412d7f181d595ea24`，`r2-input-event-syntax-a2x.log` `a2e2b4906ce2676e1c63d8e212f32c9e721417204628609611a125ececeeed8c`，`r2-input-event-ui-run-03.log` `d62ced283c392b723f6d0a047864a78b64976927fdb613752ed2d45e005783a3`，`r2-palette-widget-input-01.log` `b831630e668e53d3a2433fc970bdc0fb831c8c544ce9539503e5d295837701b1`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 10 | from: work | to: work | status: executing | outcome: pass（T-02 输入载荷与条件计算字段检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 1037dd26 / auto-lang 9a793e6b9 | next: work（T-02 UUID、实际弹窗与原组件绑定）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
