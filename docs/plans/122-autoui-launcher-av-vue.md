@@ -328,6 +328,37 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 **临时件登记（落主前必须移除）**：auto-lang 工作树里 `plan981_age_package_av.rs` 末尾的 `p122_tmp_real_command_palette_package`（未提交）；auto-ui 工作树里的 `examples/ui/p122-probe/`；`plan-artifacts/plan-122/probe/cpvar/`。
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: CommandPalette 的 AGE 包面缺口定位完成（更正上一检查点的 F3/F5）| outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | code_commit: auto-ui 8e7ce8c0 / auto-lang 未提交（仅临时复现用例）| task_ids: T-02（进行中，待用户确认范围）| next_responsible_role: user（范围确认）
+
+**最终事实（判据：auto-lang 临时用例 `p122_tmp_real_command_palette_package` + `probe/cpbisect.py` 变体；`module X` 标签是绑定器按顺序报的首个失败模块）**
+
+| 缺口 | 触发构造 | 判据 | 出现在 |
+|---|---|---|---|
+| **L1** | node handler 里的 `return` | 任一含 `return` 的臂加回即 `expected fn, found widget`；中和后 9 臂中 8 臂可解析 | `command_palette.at` 18 处 |
+| **L2** | 模块级 fn 体内的 `for x in <列表> {…}` | 最小函数 `pub fn f(items List<T>) … { for item in items {…} }` 失败；同签名去掉 for-in 即过 | `palette_data.at` |
+| **L3** | 模块级 fn 体内的 `while`（该 profile 要求条件 `for`） | `source.unsupported: while is not part of this source profile; conditional loops use for <condition>` | `palette_search.at` |
+| **L4** | 视图/`computed` 构造（`for m in .xs key: m { dialog (…) {…} }` 分支、`computed` 的多行条件表达式）；最小触发构造未细分 | `h-real-view`、`h-real-view-computed`、`s-view00` | `command_palette.at` |
+
+**更正**：
+- 上一检查点的 **F3 作废**：`use auto.json` 保留/去掉结果完全相同（`j0`=`j1`、`j2`=`j3`），它不是缺口，auto-ui 侧无需改动。
+- 上一检查点的 **F5 改写为 L2**：所谓「派生源」不存在——绑定器按模块顺序报首个失败，之前「去掉 json 就过了」是因为 widget 在前段失败、`palette_data` 根本没被解析到（判据用例换成能走到绑定的 widget 后即稳定复现）。
+- **函数签名里的 `List<记录>` 参数/返回值在 AGE 包面完全受检**（`d6`/`d7`/`d8`、`b0`/`b1`/`b3`–`b7`）。Q1 对缺口的描述（以及 `resolve.rs` 那条规则）与本例无关。
+
+**与既有事实的关系**：L1/L2 与 119 在 038 上遇到的是同一族（当时用户裁定①由 auto-ui prep 的标志位/下标循环改写绕过，未扩语法）；本计划 T-02 对 028 自有源用的也是同一套 prep 改写。L1–L4 合起来是「AGE 相对 VM 的语言面差距」的一部分，auto-lang 主检出上已有一份在改的 `docs/design/strategy/av-autovm-language-parity.md`（他人在写）。
+
+**待用户确认的范围问题（见 §10 Q2）**：裁定①授权的是「扩 auto-lang 语言面让包面接受模块级函数的 `List<T>` 参数/返回值」；该能力已存在，实际要扩的是上表 L1–L4 四族，体量与性质都与原表述不同，且 L1 正是 119 时用户选择不扩语法的那一项。在确认前不动 auto-lang 语法。
+
+**Q2（2026-11-25，需用户确认）**：裁定①所指的「函数 `List<T>` 参数/返回值」在 AGE 包面已受检，不是缺口。096 的 CommandPalette 过不了 AGE 包面的真实原因是四族语言面差距：L1 handler `return`、L2 函数体内 `for x in <列表>`、L3 函数体内 `while`、L4 视图/`computed` 构造。请确认走哪条：
+
+1. **仍扩 auto-lang（原裁定①的精神）**：逐族补 L1–L4（文法 + 投影 + 降级 + AV 执行 + A2Vue 发射，各带正反回归）。L4 尚未细分，体量未定；与 auto-lang 上在写的 language-parity 工作有重叠。
+2. **改用 auto-ui 侧已有的 prep 改写处理依赖组件包**：`append_widget_packages` 装配依赖模块时套用本计划/119 已有的改写（`return`→标志位、for-in→下标循环、`while`→条件 `for`），L4 的视图/`computed` 构造再单独定位。不动 auto-lang，也不改 096 的源文件（每次装配时改写）。这实际上接近原 Q1 的选项 2，但复用现成机制，成本远低于当时估计。
+3. **原选项 3**：AV 腿 palette 模式以 VM/Iced 真实窗口证据交付，改 §6 V-03 口径。
+4. **挂起移交**给 language-parity / 096 组件 owner。
+
+我的建议：先走 2 把 L1–L3 清掉（现成机制、当天可见结果），L4 定位后若是小构造一并用改写处理，确实需要语言能力的再单独立项——这样不占用语言 owner 的写面，也不会与在写的 parity 工作冲突。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 9 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 | next: user（§10 Q2：裁定①所指能力已存在，真实缺口为 L1–L4，请确认范围）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
