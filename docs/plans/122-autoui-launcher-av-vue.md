@@ -292,6 +292,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 5 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: 8e7ce8c0 | next: user（§10 Q1：AV 与 A2Vue 两腿共同止于 CommandPalette 组件包的 fn `List<>` 语言面能力）
 
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 6 | from: user | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: 8e7ce8c0 | next: user（§10 Q1，等待轮 2/3）
+
+- 等待轮 2/3：§10 Q1 未裁定。本轮不做实现、不跑检查。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
