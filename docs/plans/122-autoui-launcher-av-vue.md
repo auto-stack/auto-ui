@@ -236,6 +236,62 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 4 | from: work | to: work | status: executing | outcome: pass（检查点：handler 块包面全通过；§10 Q1 待裁定，W6 可独立推进）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: 7ac9d0ee | next: work（W6）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: T-02 可达部分完成——028 自有源在 AV 与 A2Vue 两个入口均被受理；两端共同止于 Q1 | outcome: partial（余量全部依赖 §10 Q1 裁定）| worktree_path: D:/autostack/.wt/ui-122/auto-ui | branch: plan-122-dev | base_commit: 7f29547a | code_commit: 8e7ce8c0（a63defa5…8e7ce8c0 共 10 笔：`ace_source_prep.rs`、新 `ace_source_prep_plan122_tests.rs`、`ace_package_sfc.rs`、`auto-ui-tools/src/vue.rs`；auto-lang 零改动）| dependency_revisions: auto-lang 27a572afb, auto-web 0cfc7c7, auto-down 456c86ac | task_ids: T-02（代码面完成，AV/A2Vue 实跑待 Q1）| blockers: §10 Q1 | next_responsible_role: user（裁定）→ work
+
+**本段新增**
+- **W6（A2Vue 入口对齐）**：`vue.rs::ace_front` 原先把**原始** `app.at` 交给 `generate_linked_front_sfc`（路由判定也用原始源 AST）——改为包面生成器交组件面 prep 后的源；`generate_linked_front_sfc` 在单单元 inspection 前做与 AV 入口 `load_source` 相同的前置归一（`normalize_package_module_placeholders`）。
+- **`else` 分支移动守卫泛化**：原实现只认 `let L = if …`，改为按「then 分支是字符串字面量 + 所在语句是 `let`/`var`/赋值绑定」判定，`else` 分支体单行/多行皆可，「其后仍读」限定在**同一臂内**（反例实证：扫全 `on` 块会被后续臂的同名局部误触发）。
+- **永久回归**：新增 `crates/auto-ui-runtime/src/ui/ace_source_prep_plan122_tests.rs`（`ace_source_prep` 的子模块），14 条。
+
+**生产入口实测（`plan-artifacts/plan-122/probe/p21.py`，`FACE=component` = `ace_node_desktop_window --source`）**
+
+| 变体 | 结果 |
+|---|---|
+| 原源，仅视图换成最小（`design`/`bind`/`use auto.json`/全部 handler/prep 注入的 helper fn 均保留） | **LOAD OK** |
+| 原源，仅 `CommandPalette` 站点换成占位容器（grid 分支 + 隐藏分支的完整视图） | **LOAD OK** |
+| 原源原样 | exit 4：`source.syntax: module command_palette::command_palette: expected fn, found widget` |
+
+即 028 的模型、全部 handler、grid/隐藏视图分支在 AGE 包面**全部可装载**；AV 腿唯一剩余阻断是 `CommandPalette` 站点所依赖的组件包（Q1）。
+
+**A2Vue 严格入口实测**：prep 产物在诊断例程与工具进程间**逐字节相同**（33516 字节，`cmp` 一致）；单单元 inspection 在带 `CommandPalette` 站点的源上回退（`linked first-inspection error=source.syntax: expected fn, found widget`，`vue-admit-06.log`）。包面 SFC 通道只在**实际使用**了 widget 包站点时才产出（`append_widget_packages` 为空即 `Ok(None)`），因此 028 在 A2Vue 上只能带着 `CommandPalette` 走包面——**与 AV 同受 Q1 影响**。
+
+**纠正上一检查点的一处推断**：此前记「视图 grid 分支 exit 4，未单独归因」。实测 grid 分支无缺口；当时的失败来自探针面 `pkgprep` 不带工程路径、解析不了组件包（该面上连内建 `mouse-area` 都报 `component-package-unresolved`）。视图级结论一律以生产入口为准。
+
+**测试面（本会话实测，均 debug、`-j4`）**
+
+| 模块 / 范围 | 结果 | 构建准备 | 发现 | 执行 | 清理 |
+|---|---|---|---|---|---|
+| `ace_source_prep::`（含新增 14 条） | 36 通过 / 1 失败（`real_u03_apps_load_through_desktop_bridge`，既有基线红，见上轮 stash 复现）| 1m46s | 未单计 | 3.44s | 无（临时目录随用例删除）|
+| `ace_package_sfc::` | 5 通过 | 54s | 未单计 | 13.02s | 无 |
+| `auto-ui-tools --test plan980_ace_vue_tool_wiring` | 1 通过 | 52s | 未单计 | 3.46s | 无 |
+
+新增用例（逐例单独运行，`-- --exact`，含建临时工程与清理；`test-plan122-timing.txt`）：
+
+| 用例 | 行为与 oracle | 耗时 | ≤10s |
+|---|---|---|---|
+| `plan122_types_widget_model_lists_for_package_targets` | 字面量/无类型/裸 `List` 模型字段 → `List<str>`/`List<RankedRow>`/`List<ItemsRow>` + 合成 `type`；赋值来源的局部列表带同元素类型 | 0.06s | 是 |
+| `plan122_component_targets_keep_their_model_spelling` | 反例：无包导入的源不归一、不合成类型 | 0.00s | 是 |
+| `plan122_leaves_an_uninferrable_list_untouched` | 反例：无 push 点的空列表原样保留 | 0.00s | 是 |
+| `plan122_for_in_over_a_model_list_becomes_an_indexed_loop` | 计数器 + 条件 `for`、字段投影、尾推进 | 0.00s | 是 |
+| `plan122_for_in_bare_item_reads_become_subscript_reads` | 裸 `item` → `.list[i]` | 0.01s | 是 |
+| `plan122_record_element_reads_are_hoisted_as_typed_locals` | 记录局部内联进 push；字段值提升为带类型局部；元素读先绑定再调方法；局部记录列表取字段 | 0.01s | 是 |
+| `plan122_does_not_inline_a_record_local_used_elsewhere` | 反例：下一处使用不是 push 实参时不内联 | 0.00s | 是 |
+| `plan122_model_list_move_is_delayed_past_the_last_local_read` | `.field = L` 晚于 `L` 的最后一次读，其后无关语句不被卷入 | 0.00s | 是 |
+| `plan122_keeps_a_model_assignment_in_place_when_the_field_is_read_after` | 反例：其间读写同一模型字段时保持原序 | 0.00s | 是 |
+| `plan122_guards_an_else_branch_that_moves_a_later_used_string_local` | `else { g }` → `else { g + "" }`；反例：同臂其后不再读则不动 | 0.01s | 是 |
+| `plan122_empty_list_record_fields_become_typed_locals` | `[]` 字段值 → `List<str>` 局部，合成类型字段为 `List<str>` | 0.00s | 是 |
+| `plan122_handler_returns_become_flags_including_multiline_conditions` | 跨行条件折行 + `return` → `__p119_ret` 守卫 | 0.01s | 是 |
+| `plan122_a_handler_without_control_flow_keeps_its_text` | 反例：无控制转移的 handler 文本不变 | 0.00s | 是 |
+| `plan122_launcher_handlers_load_through_the_package_face` | 028 真语料（视图换最小）经 prep 后 `load_package` 成功 | 3.56s | 是 |
+
+- 用例编写中被测试纠正的实现缺陷 1 处（`else` 守卫的适用范围与臂内限定），被纠正的用例断言 3 处（守卫计数、原序用例的「其后读」对象、集成用例的模型断言）——均已在 `8e7ce8c0` 收敛。
+
+**顺带发现（非本计划写面，未改）**：master 上留有 PLAN-119 的临时调试写盘——`ace_package_sfc.rs` 的 `p119_store_count`/`p119_dump_units`/两处 `fallback.log` 与 `vue.rs` 的 `call.log`、`P119_VUE_DUMP`，均指向绝对路径 `D:/autostack/plan-artifacts/plan-119/`（该目录已在 119 归档时删除）。119 §9 的复审记录称「临时诊断已清零、全树 grep = 0」，与此不符。建议单独一笔 fix 清理。
+
+**待清理件（落主前）**：未跟踪探针工程 `examples/ui/p122-probe/`；`plan-artifacts/plan-122/{patch_*.py,cleanup_debug*.py}`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 5 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: 8e7ce8c0 | next: user（§10 Q1：AV 与 A2Vue 两腿共同止于 CommandPalette 组件包的 fn `List<>` 语言面能力）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
