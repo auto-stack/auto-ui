@@ -1309,6 +1309,19 @@ pub fn prepare_component_source(
             }
             on = delay_model_list_move_past_last_read(&on);
             on = guard_moved_else_branch(&on);
+            // PLAN-122：widget handler 里的 `return`（028 `.PaletteInvoke` 的早退）
+            // ——AGE 包面 handler 语句文法无控制转移，整模块回退成 `expected fn,
+            // found widget`。复用 119 的标志位改写（同于纯 store 单元）。
+            if on.contains("return") || on.contains("break") {
+                on = join_multiline_if_heads(&on);
+                if let Some(rewritten) =
+                    rewrite_store_control_flow(&format!("on {{{on}}}")).and_then(|text| {
+                        text.strip_prefix("on {").and_then(|inner| inner.strip_suffix('}')).map(str::to_string)
+                    })
+                {
+                    on = rewritten;
+                }
+            }
             out.replace_range(on_open..on_close, &on);
             // 改写后的 push 点才可定型（`for x in .list` 已成下标读）：补跑一遍。
             out = normalize_widget_model_package(&normalize_widget_model_package(&out));
@@ -4180,6 +4193,45 @@ fn guard_moved_else_branch(on: &str) -> String {
     out
 }
 
+/// 条件跨行的 `if`/`while`（`if a ||\n b { … }`）折成一行：块形改写只认
+/// 单行条件。首行（不含 `{`）与其后不含 `{` 的连续续行一并折入首个含 `{` 的行；
+/// 遇到空行或再无 `{` 则整段保持原样。
+fn join_multiline_if_heads(on: &str) -> String {
+    let lines: Vec<&str> = on.split('\n').collect();
+    let mut out = String::with_capacity(on.len());
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        let t = line.trim_start();
+        let head = (t.starts_with("if ") || t.starts_with("while ")) && !line.contains('{');
+        let mut merged_end = i;
+        if head {
+            let mut j = i + 1;
+            while j < lines.len() && !lines[j].contains('{') && !lines[j].trim().is_empty() {
+                j += 1;
+            }
+            if j < lines.len() && lines[j].contains('{') {
+                let indent = &line[..line.len() - t.len()];
+                out.push_str(indent);
+                out.push_str(t.trim_end());
+                for cont in &lines[i + 1..=j] {
+                    out.push(' ');
+                    out.push_str(cont.trim());
+                }
+                merged_end = j;
+            }
+        }
+        if merged_end == i {
+            out.push_str(line);
+        }
+        i = merged_end + 1;
+        if i < lines.len() {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// `on { … }` 块体（不含花括号）的首尾偏移。
 fn on_block_bounds(src: &str) -> (Option<(usize, usize)>, ()) {
     let mut cursor = 0usize;
@@ -4235,6 +4287,8 @@ fn rewrite_for_in_model_lists(on: &str) -> String {
         let idx = format!("__p122_i{counter}");
         counter += 1;
         let mut body = on[open + 1..close].to_string();
+        // `<item>` 裸用法（整词，后面不接 `.`）→ `.<list>[<idx>]`。
+        body = replace_whole_word(&body, item, &format!(".{list}[{idx}]"), Some(b'.'));
         // `<item>.` → `.<list>[<idx>].`（整词：前一字符不是标识符字符）。
         let pat = format!("{item}.");
         let mut rewritten = String::with_capacity(body.len());
@@ -4557,6 +4611,30 @@ fn contains_member(text: &str, field: &str) -> bool {
         cursor = end;
     }
     false
+}
+
+/// 整词替换；`not_before` 给出时不替换后面紧跟该字符的用法。
+fn replace_whole_word(text: &str, word: &str, repl: &str, not_before: Option<u8>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(off) = text[cursor..].find(word) {
+        let at = cursor + off;
+        let end = at + word.len();
+        let b = text.as_bytes();
+        let before_ok = at == 0
+            || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_' || b[at - 1] == b'.');
+        let after_ok = end >= b.len() || !(b[end].is_ascii_alphanumeric() || b[end] == b'_');
+        let skip = not_before.is_some_and(|d| end < b.len() && b[end] == d);
+        if before_ok && after_ok && !skip {
+            out.push_str(&text[cursor..at]);
+            out.push_str(repl);
+        } else {
+            out.push_str(&text[cursor..end]);
+        }
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// 整词出现（前一字符不是标识符/成员字符，后一字符不是标识符字符）。
