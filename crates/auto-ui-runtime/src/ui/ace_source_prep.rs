@@ -1060,6 +1060,8 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
         return src.to_string();
     }
     let mut styles: Vec<(String, String)> = Vec::new();
+    // PLAN-116（R-14）：随 Store 导入一并带上的顶层 helper。
+    let mut helpers: Vec<(String, String)> = Vec::new();
     let mut out = String::with_capacity(src.len());
     for line in src.split_inclusive('\n') {
         let (body, nl) = match line.strip_suffix('\n') {
@@ -1075,6 +1077,33 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             Some((m, i)) => (m.trim(), i.trim()),
             None => (rest.trim(), ""),
         };
+        // PLAN-116（R-14）：`use <unit>: <Store>` ——store 被内联进本单元后，其
+        // handler 体可能调用 store 单元顶层的 helper（030 `fmt_clock`）。包面按
+        // 模块编译，各模块各持一份同名 helper 合法，故这里把 store 单元的顶层
+        // `fn` 一并带到本单元（本单元已定义同名则跳过）。helper 是模块级纯函数，
+        // 不引用 model 作用域，搬运安全。
+        let last = module.rsplit('.').next().unwrap_or(module);
+        let local_unit = [
+            format!("src/front/{last}.at"),
+            format!("src/{last}.at"),
+            format!("{last}.at"),
+        ]
+        .into_iter()
+        .find_map(|rel| std::fs::read_to_string(project_root.join(rel)).ok());
+        if let Some(unit_src) = &local_unit {
+            let imports_store = items.split(',').map(str::trim).filter(|s| !s.is_empty()).any(|item| {
+                let needle = format!("store {item} {{");
+                unit_src.lines().any(|l| l.trim() == needle)
+            });
+            if imports_store {
+                for (name, block) in top_level_fns(unit_src) {
+                    if src.contains(&format!("fn {name}(")) || helpers.iter().any(|(n, _)| *n == name) {
+                        continue;
+                    }
+                    helpers.push((name, block));
+                }
+            }
+        }
         let Some((dep_name, dep_root)) = deps
             .iter()
             .find(|(n, _)| module == n || module.starts_with(&format!("{n}.")))
@@ -1105,7 +1134,39 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
     for (name, lit) in styles {
         out.push_str(&format!("style {name} = {lit}\n"));
     }
+    for (_, block) in helpers {
+        out.push_str(&block);
+        if !block.ends_with('\n') {
+            out.push('\n');
+        }
+    }
     out
+}
+
+/// 顶层（缩进 0）`fn` 的名字与完整块（含 `pub ` 前缀形）。
+fn top_level_fns(src: &str) -> Vec<(String, String)> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let t = line.trim_start();
+        if line.len() != t.len() {
+            continue;
+        }
+        let rest = t.strip_prefix("pub ").unwrap_or(t);
+        let Some(after) = rest.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = after
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() || names.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        if let Some(block) = extract_unit_fn(src, &name) {
+            names.push((name, block));
+        }
+    }
+    names
 }
 /// 准备组件面源：内联依赖样式 + 空白化 `use` 行 + 类型化列表数据字段改写。
 pub fn prepare_component_source(
