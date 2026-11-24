@@ -264,3 +264,87 @@ fn plan116_t01_package_diag_probe() {
         }
     }
 }
+
+/// PLAN-116（R-13 诊断）：把 `pac.at` 声明的依赖包也作为**包单元**加入。
+///
+/// 语料用 `use stylekit.styles: …` / `use themes.themes: …`，两者都是 pac
+/// `dep`（016/020/030 同形）。`ace_source_prep` 会把它们**内联**成 style 常量，
+/// 但那是 lane 形态（prep 还会把 store 内联进每个单元、把 `[]` 改写成
+/// `List<Str>.new()`），**不能**用于包编译。包面需要的是 dep 的**模块单元**。
+/// 实测（2026-11-24）：把 dep 的 `.at` 作为包单元加入后——
+/// * `stylekit.styles` 通过（`use stylekit.styles: caption_text` 解析成功）；
+/// * `themes.themes` **不行**：`themes.at` 用 `pub`，在 age-package 面被判
+///   "`pub` is not part of this source profile"。
+/// 即 pac 依赖在包面缺一条消费路径：要么给 style/theme 包补包面模块形态，
+/// 要么加一个"包面 prep"（只内联 style/theme 导入、**不**内联 store）。
+#[test]
+fn plan116_t01_package_closure_with_pac_deps() {
+    use ace_core::source::age_component::ComponentScenario;
+    use ace_core::source::age_package::compile_age_package_with_scenario;
+    use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
+    use auto_ui_runtime::ui::ace_state_bridge::AceAlias;
+
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+    for (app, files) in [
+        ("020-music-player", vec!["app", "controls", "nav_sidebar", "player_store", "queue_drawer", "stage", "tracklist", "viewport"]),
+        ("030-video-player", vec!["app", "controls", "player_store", "playlist", "viewport"]),
+    ] {
+        let app_root = base.join(app);
+        let mut units = Vec::new();
+        for id in &files {
+            let p = app_root.join("src/front").join(format!("{id}.at"));
+            let src = std::fs::read_to_string(&p).unwrap();
+            units.push(PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: (*id).into(),
+                source: src,
+                provider: None,
+            });
+        }
+        for (dep, root) in auto_ui_runtime::ui::ace_source_prep::pac_dep_roots(&app_root) {
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(&root) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.extension().is_some_and(|x| x == "at") { candidates.push(p); }
+                }
+            }
+            if let Ok(rd) = std::fs::read_dir(root.join("src/front")) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.extension().is_some_and(|x| x == "at") { candidates.push(p); }
+                }
+            }
+            for p in candidates {
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+                // `pac.at`/`package.at` 是包声明元数据，不是模块源（ace_route 同约定）。
+                if matches!(stem, "pac" | "package") { continue; }
+                let Ok(src) = std::fs::read_to_string(&p) else { continue };
+                println!("PKG_DEP {app}: {dep}.{stem}");
+                units.push(PackageModuleInput {
+                    package: dep.clone(),
+                    version: "0.1.0".into(),
+                    id: stem.to_string(),
+                    source: src,
+                    provider: None,
+                });
+            }
+        }
+        let res = compile_age_package_with_scenario(
+            &units,
+            "app::app",
+            AceAlias::Accept,
+            &[PACKAGES_CAPABILITY.to_string()],
+            &ComponentScenario { instances: 1, ops: Vec::new() },
+        );
+        match res {
+            Ok(c) => println!("PKG_DEPS_CLOSURE {app}: OK components={}", c.description.components.len()),
+            Err(ds) => {
+                for d in ds.iter().take(3) {
+                    println!("PKG_DEPS_CLOSURE {app}: ERR {}: {}", d.code, d.message);
+                }
+            }
+        }
+    }
+}
