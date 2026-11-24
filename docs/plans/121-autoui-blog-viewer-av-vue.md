@@ -139,9 +139,24 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r1 | round: 1 | from: work | to
 
 新增 `p121_compound_tags_keep_their_full_spelling_in_both_faces`（各位置关键字、原 `href`、独立 `link` 与减法）单测进程 0.169 s。新增 `p121_spaces_and_trivia_do_not_join_view_tag_names`（带空格词段不得形成单个连字符标签）单测进程 0.076 s。每例均低于 10 s，发现与清理未单计。日志在 `D:/autostack/plan-artifacts/plan-121/tag-*.log`。
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r1 | checkpoint: T-02、T-03、T-06 的 NavigationMenu 验证 | outcome: partial | branch: `plan-121-dev` | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | code_commit: AutoUI `972e16d30606490955128d33d39b1e4860686af0`、AutoLang `c73d726c2386d8012ef2f0b5a63693ecb8c654d5` | blockers: 021 的两端装配与后续后端接口，见 §10 | next_responsible_role: work
+
+AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navigationmenu.at` SHA-256 `7C9C26A169D76E3D559E3596BB6AFBE1AD7356DF2414D82119170F0C22A0084C`。Vue 用已注册的 NavigationMenu 组件和原 `href`。Chromium 曾观测键盘激活 `#buttons` 后误到 `/#/buttons`，现由 Vue 组件把片段写回当前路由，键盘激活后停在 `/#/navigationmenu#buttons`，原触发器保持挂载。Iced 用通过 AGE 检查的 literal 视图、现有弹层和会话状态。真实窗口首跑暴露 AccessKit 安装晚于窗口可见，修复后路由外壳在显示前装好适配器，后续挂载才发布菜单树。拟沉淀的合同在 AutoUI 工作树 `docs/specs/runtime/ace-package-widgets.md`。
+
+| 本轮验证 | 结果和边界 | 时间 |
+|---|---|---|
+| 原 Gallery A2Vue 生成和构建 | `auto.exe build --render vue --gen-only` 退出 0。最终工具 SHA-256 `B5989323A7AB4EFB357E57BF916E119530C675C73F91627CB92343D51666A16E`。最终冷生成的 233 个 `src` 文件逐字节等于浏览器回放产物的源，另核 9 项配置与依赖图。在临时产物目录补入原冻结 `public/icon.png` 后，`pnpm run build` 退出 0。第一次 build 缺该资源时退出 1。 | 工具 debug 构建 70.541 s、`pnpm install --offline` 13.585 s、最后生成 183.549 s、构建首次 33.950 s、最终 55.202 s。 |
+| 原页 Chromium `navigationmenu.mjs` | 两个 DOM `href` 原值、方向键、Enter 激活、Escape 返焦到 `Components`、离页时旧触发器和内容断开、重进默认关闭，均通过。日志 `nav-vue-browser-3.log` SHA-256 `6C0781B6350EAF61FC8BF208373E05D28FBA744A2F1D4DC63D284C46A8D5D88F`。 | 执行含 Chromium 和 server 清理 2.005 s。 |
+| 原页 Iced `iced_navigation_menu_restores_focus_and_releases_the_routed_session` | 用 Gallery 外壳的实际侧栏回调，运行 Iced 布局、窗口组件的键盘消息和 AccessKit 读回。Tab 聚焦 Overview，右键到 Components，Enter 打开，方向键进入子链接，Escape 和激活返焦。离页释放实例，旧键盘消息被拒，重进新会话默认关闭。日志 `nav-iced-original-post-a11y.log` SHA-256 `AABFF995C89ED0CE8FD143D75844BE0DDFC260D3DED8EFC661460B7377375F03`。 | 最终测试准备 25.279 s，原页回放进程 3.730 s。 |
+| 原 Gallery 真实 Iced 窗口 | 实窗可见并读到 `Overview`（`#overview`）和 `Components`。生产宿主脚本走 `/navigationmenu → /row → /navigationmenu → close`，菜单会话 2 与 4 分别挂载，四个会话全部关闭，进程退出 0。`nav-live-iced-close.json` SHA-256 `302F3880A035BAEECA423E876A05EAA68A59A119829CC195BB9135709464F279`。桌面自动化的物理按键未能稳定取得前台输入回读，键盘断言以同源窗口组件回放为证。 | 最终窗口 debug 构建 72.799 s，实窗短回放 3.809 s。 |
+| AutoUI `plan124_routes` | 6/7。两条新增用例通过。`av_package_routes_preserve_owner_across_navigation_and_reopen` 仍从 `/` 留在本页，预期 `/book/17`。PLAN-116 的起点邻居回归已有同名失败。 | 同一已准备测试程序，全目标进程 2.485 s。 |
+| 原 021 两端首阻断复测 | AV exit 4 仍报跨单元 `.store.*`，A2Vue exit 1 仍报 `model has no field store`。`nav-021-av.log` 与 `nav-021-vue.log`。 | 0.213 s 与 1.115 s。 |
+
+新增 `checked_navigation_menu_route_uses_vue_controls_and_keeps_link_destinations`（真实 SFC 组件导入和链接值）进程 0.278 s。新增 `iced_navigation_menu_restores_focus_and_releases_the_routed_session`（窗口键盘消息、可访问性焦点、旧会话拒绝）进程 0.845 s，原页同用例 3.730 s。均低于 10 s。发现未单计。原 Iced 首页 `/` 仍带独立诊断，真实侧栏能进入本轮目标页。其余细节及命令在 `D:/autostack/plan-artifacts/plan-121/nav-*.log`。
+
 ## 10. 待澄清事项
 
 1. **021，共享路由与 store 装配。** 等 PLAN-116 的消费版本可用，由 AutoUI 两条生产入口对真实闭包重新验证 `use store: BlogStore`。仅对已证实的 021 差额继续修复。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
-2. **`/navigationmenu`，产品接线。** AutoLang `plan-121-dev` 的 `c73d726c2` 已解除原页的两条 AGE 解析阻塞。A2Vue 原路由生成了页面，待接入现有 Vue NavigationMenu 控件，并将投影保留的 `href` 发射到链接。Iced 原页的菜单开合、键盘、返焦点和卸载待实跑。下划线变体仅作归因对照。
+2. **`/navigationmenu`，工作阶段验证已记录。** 原标签语法在 `c73d726c2`，两端产品接线在 `972e16d3`。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。留待对应阶段复审及正式交付。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
