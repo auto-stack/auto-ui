@@ -296,6 +296,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 等待轮 2/3：§10 Q1 未裁定。本轮不做实现、不跑检查。
 
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 7 | from: user | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: 8e7ce8c0 | next: user
+
+- 等待轮 3/3：§10 Q1 连续三轮无裁定 → 目标标 `blocked`。检查点保留：工作树 `plan-122-dev@8e7ce8c0`（两树干净，仅未跟踪探针工程 `examples/ui/p122-probe/`）、主检出簿记至本笔。**解除阻塞的唯一动作**：用户对 §10 Q1 四个选项给出裁定；同一目标（`/goal 完成计划122`）可直接续跑，从 T-02 余量 → T-03 AV 实跑继续。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
