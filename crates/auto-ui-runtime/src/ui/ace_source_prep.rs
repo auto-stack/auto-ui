@@ -1299,7 +1299,7 @@ pub fn prepare_component_source(
             if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
                 let _ = std::fs::write(std::path::Path::new(&dir).join("pass-1-forin.at"), &on);
             }
-            on = hoist_record_element_reads(&on);
+            on = hoist_record_element_reads(&on, &out[on_open..on_close], &model_text_of(&out));
             if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
                 let _ = std::fs::write(std::path::Path::new(&dir).join("pass-2-hoist.at"), &on);
             }
@@ -1309,6 +1309,8 @@ pub fn prepare_component_source(
             }
             on = delay_model_list_move_past_last_read(&on);
             out.replace_range(on_open..on_close, &on);
+            // 改写后的 push 点才可定型（`for x in .list` 已成下标读）：补跑一遍。
+            out = normalize_widget_model_package(&out);
         }
     }
     out = rewrite_str_contains(&out, &mut need_str_contains);
@@ -3601,6 +3603,23 @@ fn normalize_widget_model_package(src: &str) -> String {
                 );
                 Some((out, line))
             }
+            // 裸 `List`（无元素类型）与无类型空列表同样按 push 点定型：包面对
+            // 「把局部列表赋给裸 List 模型字段」报 `move-required`。
+            Some(ModelField::Typed { indent, name, ty, rest })
+                if ty == "List" && rest.trim_start().starts_with("= []") =>
+            {
+                let inferred = widget_list_element_type(src, model, name);
+                if std::env::var("P122_DEBUG").is_ok() {
+                    eprintln!("P122_DEBUG bare-List field={name} -> {:?}", inferred.as_ref().map(|(e, _)| e));
+                }
+                match inferred {
+                    Some((elem, decl)) => {
+                        decls.push_str(&decl.unwrap_or_default());
+                        Some((format!("{indent}var {name} List<{elem}> = []\n"), line))
+                    }
+                    None => None,
+                }
+            }
             Some(ModelField::Untyped { indent, name, init }) if init.starts_with('[') => {
                 // 字面量可跨行：`var xs = [` 行尾无 `]` 时吃到配平的 `]`。
                 let whole = if init == "[" {
@@ -3681,9 +3700,32 @@ fn widget_literal_list_type(inner: &str) -> Option<String> {
 /// 经 [`widget_expr_type`] 定型；记录字面量的实参是局部变量名时回溯到
 /// `var <名> = { … }` 的初值。
 fn widget_list_element_type(src: &str, model: &str, field: &str) -> Option<(String, Option<String>)> {
-    let exprs = element_exprs(src, field);
+    let mut exprs = element_exprs(src, field);
     if exprs.is_empty() {
-        return None;
+        // 赋值来源 `.field = <local>`：取该局部列表的 push 点。
+        let mut cursor = 0usize;
+        while let Some(off) = src[cursor..].find(&format!(".{field} = ")) {
+            let at = cursor + off;
+            cursor = at + 1;
+            let rest = &src[at + field.len() + 4..];
+            let local: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !is_ident(&local) {
+                continue;
+            }
+            exprs = local_list_push_exprs(src, &local);
+            if std::env::var("P122_DEBUG").is_ok() {
+                eprintln!("P122_DEBUG wlet {field} local={local} pushes={}", exprs.len());
+            }
+            if !exprs.is_empty() {
+                break;
+            }
+        }
+        if std::env::var("P122_DEBUG").is_ok() {
+            eprintln!("P122_DEBUG wlet {field} exprs={}", exprs.len());
+        }
+        if exprs.is_empty() {
+            return None;
+        }
     }
     let mut record: Option<Vec<(String, String)>> = None;
     let mut scalar: Option<String> = None;
@@ -3702,10 +3744,20 @@ fn widget_list_element_type(src: &str, model: &str, field: &str) -> Option<(Stri
             eprintln!("P122_DEBUG field={field} no-literal expr={expr} at={at}");
         }
         if let Some(lit) = literal {
-            let inner = lit.strip_prefix('{').and_then(|r| r.strip_suffix('}'))?;
+            let Some(inner) = lit.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
+if std::env::var("P122_DEBUG").is_ok() {
+                eprintln!("P122_DEBUG wlet {field} not-literal");
+            }
+                return None;
+            };
             let mut fields = Vec::new();
             for part in split_top_level(inner) {
-                let (key, value) = part.split_once(':')?;
+                let Some((key, value)) = part.split_once(':') else {
+if std::env::var("P122_DEBUG").is_ok() {
+                eprintln!("P122_DEBUG wlet {field} part-no-colon");
+            }
+                    return None;
+                };
                 let key = key.trim();
                 if !is_ident(key) {
                     return None;
@@ -3751,6 +3803,9 @@ fn widget_list_element_type(src: &str, model: &str, field: &str) -> Option<(Stri
     if let Some(scalar) = scalar {
         return Some((scalar, None));
     }
+    if std::env::var("P122_DEBUG").is_ok() {
+        eprintln!("P122_DEBUG wlet {field} tail record={:?} scalar={:?}", record.as_ref().map(|r| r.len()), scalar);
+    }
     let fields = record?;
     let name = row_type_name(field)?;
     if src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == name) {
@@ -3795,6 +3850,29 @@ fn normalize_type_word(ty: &str) -> String {
         "f32" | "float" | "Float" => "float".to_string(),
         other => other.to_string(),
     }
+}
+
+/// 局部列表 `<name>.push(<expr>)` 的实参（偏移取 push 调用处）。
+fn local_list_push_exprs<'a>(src: &'a str, name: &str) -> Vec<(usize, &'a str)> {
+    let pat = format!("{name}.push(");
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(off) = src[cursor..].find(&pat) {
+        let at = cursor + off;
+        cursor = at + pat.len();
+        let boundary = at == 0
+            || !(src.as_bytes()[at - 1].is_ascii_alphanumeric()
+                || src.as_bytes()[at - 1] == b'_'
+                || src.as_bytes()[at - 1] == b'.');
+        if !boundary {
+            continue;
+        }
+        let args = &src[at + pat.len()..];
+        if let Some(end) = balanced_end(args, '(', ')') {
+            out.push((at, args[..end].trim()));
+        }
+    }
+    out
 }
 
 /// 局部列表 `<name>` 的元素记录字面量：`<name>` 自身是记录字面量初值时取之；
@@ -3847,6 +3925,9 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
     if depth == 0 {
         return None;
     }
+    if e == "[]" {
+        return Some("List<str>".to_string());
+    }
     // `.xs[<idx>]`：模型列表字段的元素类型。
     if let Some(member) = e.strip_prefix('.') {
         if let Some(bracket) = member.find('[') {
@@ -3886,6 +3967,11 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
             let Some(first) = path.split('.').next() else {
                 return None;
             };
+            if let Some(elem) = model_list_type(model, base) {
+                if let Some(ty) = record_field_type(src, &elem, first) {
+                    return Some(ty);
+                }
+            }
             let lit = widget_list_elem_literal(src, base, at)?;
             let inner = lit.strip_prefix('{').and_then(|r| r.strip_suffix('}'))?;
             for part in split_top_level(inner) {
@@ -3907,6 +3993,16 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
         }
         return None;
     }
+    if let Some(rest) = e.strip_prefix("if ") {
+        // `if <cond> { <a> } else { <b> }`：两分支同型，取首分支。
+        if let Some(open) = rest.find('{') {
+            if let Some(end) = balanced_end(&rest[open + 1..], '{', '}') {
+                let first = rest[open + 1..open + 1 + end].trim();
+                return widget_expr_type(first, src, at, model, depth - 1);
+            }
+        }
+        return None;
+    }
     if !is_ident(e) {
         return None;
     }
@@ -3922,6 +4018,17 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
         return None;
     }
     widget_expr_type(init, src, pos, model, depth - 1)
+}
+
+/// 合成记录类型 `type <name> { … }` 里字段 `<field>` 的类型。
+fn record_field_type(src: &str, name: &str, field: &str) -> Option<String> {
+    let pat = format!("type {name} {{\n");
+    let at = src.find(&pat)? + pat.len();
+    let end = src[at..].find("\n}\n").map(|i| at + i).unwrap_or(src.len());
+    src[at..end].lines().find_map(|line| {
+        let (f, ty) = line.trim().split_once(char::is_whitespace)?;
+        (f == field).then(|| normalize_type_word(ty.trim()))
+    })
 }
 
 /// 模型字段 `var <name> List<T>` 的元素类型。
@@ -3942,6 +4049,11 @@ fn model_list_type(model: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 首个 `model { … }` 块文本（定型查找用）。
+fn model_text_of(src: &str) -> String {
+    model_block(src).map(|(o, c)| src[o..c].to_string()).unwrap_or_default()
 }
 
 /// `on { … }` 块体（不含花括号）的首尾偏移。
@@ -4057,7 +4169,7 @@ fn rewrite_for_in_model_lists(on: &str) -> String {
 /// AGE 包面对「记录字面量内读列表元素」报 `verify.view-escape: a whole owned
 /// element is not a value`；同一表达式先赋给局部再进字面量即通过（实证）。
 /// 字段值是模型状态的纯读，语句起点到字面量之间无写入，语义等价。
-fn hoist_record_element_reads(on: &str) -> String {
+fn hoist_record_element_reads(on: &str, _src: &str, model: &str) -> String {
     // 候选字面量的 `{` 偏移：其后（跳过空白）是 `<key>:`。
     let mut literals: Vec<(usize, usize)> = Vec::new();
     let mut cursor = 0usize;
@@ -4107,12 +4219,17 @@ fn hoist_record_element_reads(on: &str) -> String {
             out.replace_range(open + 1 + value_at..open + 1 + *end, &format!(" {name} "));
             // 元素读上直接调方法（`.xs[i].slice(…)`）同样不是受检值：先把元素
             // 读绑定到局部，再在局部上调方法。
-            let (value, pre) = bind_element_method_calls(&value, indent, &mut counter);
+            let (value, pre) = bind_element_method_calls(&value, indent, &mut counter, on, model, open);
             let mut text = String::new();
             for decl in pre {
                 text.push_str(&decl);
             }
-            text.push_str(&format!("{}var {name} = {value}\n", " ".repeat(indent)));
+            // 能定型就写显式类型：无类型局部是 Dyn，进记录字面量/模型赋值会被
+            // 判 `move-required` 或 `type-mismatch … found Dyn`。
+            let typed = widget_expr_type(&value, on, open, model, 3)
+                .map(|ty| format!("{}var {name} {ty} = {value}\n", " ".repeat(indent)))
+                .unwrap_or_else(|| format!("{}var {name} = {value}\n", " ".repeat(indent)));
+            text.push_str(&typed);
             decls.insert_str(0, &text);
         }
         out.insert_str(line_start, &decls);
@@ -4358,69 +4475,99 @@ fn top_level_stmt_spans(body: &str, indent: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// 把表达式里「元素读 + 方法调用」（`.xs[i].m(…)`）的元素读部分换成局部
-/// 变量：返回改写后的表达式与需前置的 `var` 声明。
+/// 把表达式里「元素读 + 方法调用」（`.xs[i].m(…)`、`xs[i].f.m(…)`）的
+/// **接收者**换成局部变量：返回改写后的表达式与需前置的 `var` 声明。
 fn bind_element_method_calls(
     value: &str,
     indent: usize,
     counter: &mut usize,
+    src: &str,
+    model: &str,
+    at: usize,
 ) -> (String, Vec<String>) {
-    let mut decls = Vec::new();
-    let mut out = String::with_capacity(value.len());
-    let mut cursor = 0usize;
-    while let Some(off) = value[cursor..].find('.') {
-        let at = cursor + off;
-        let rest = &value[at + 1..];
-        let list: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        let is_candidate = is_ident(&list) && rest[list.len()..].starts_with('[');
-        let Some(close_rel) = is_candidate
-            .then(|| balanced_end(&rest[list.len() + 1..], '[', ']'))
-            .flatten()
-        else {
-            out.push_str(&value[cursor..at + 1]);
-            cursor = at + 1;
-            continue;
-        };
-        let close = at + 1 + list.len() + 1 + close_rel;
+    let mut decls: Vec<String> = Vec::new();
+    let mut out = value.to_string();
+    // 由后往前替换，前面的偏移不漂移。
+    for (start, close) in list_element_reads(value).into_iter().rev() {
+        // `]` 之后可接若干 `.field`，再接 `.method(` 才是方法调用。
         let after = &value[close + 1..];
-        let method: String = after
-            .strip_prefix('.')
-            .map(|r| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
-            .unwrap_or_default();
-        if method.is_empty() || !after[1 + method.len()..].starts_with('(') {
-            out.push_str(&value[cursor..close + 1]);
-            cursor = close + 1;
+        let mut prefix_len = 0usize;
+        let mut rest = after;
+        while let Some(r) = rest.strip_prefix('.') {
+            let f: String = r
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if f.is_empty() || !r[f.len()..].starts_with('.') {
+                break;
+            }
+            prefix_len += 1 + f.len();
+            rest = &r[f.len()..];
+        }
+        let is_call = rest.strip_prefix('.').is_some_and(|r| {
+            let m: String = r
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            !m.is_empty() && r[m.len()..].starts_with('(')
+        });
+        if !is_call {
             continue;
         }
+        let recv_end = close + 1 + prefix_len;
         let name = format!("__p122_v{counter}");
         *counter += 1;
-        decls.push(format!("{}var {name} = {}\n", " ".repeat(indent), &value[at..=close]));
-        out.push_str(&value[cursor..at]);
-        out.push_str(&name);
-        cursor = close + 1;
+        // 接收者能定型时写显式类型：无类型局部是 Dyn，`.slice` 等无内建方法。
+        let receiver = &value[start..recv_end];
+        let typed = widget_expr_type(receiver, src, at, model, 3)
+            .map(|ty| format!("var {name} {ty} = {receiver}"))
+            .unwrap_or_else(|| format!("var {name} = {receiver}"));
+        decls.insert(0, format!("{}{typed}\n", " ".repeat(indent)));
+        out.replace_range(start..recv_end, &name);
     }
-    out.push_str(&value[cursor..]);
     (out, decls)
 }
 
-/// 字段值是否读列表元素：`.<ident>[`。
+/// 字段值是否读列表元素：`.<ident>[`（模型列表）或 `<ident>[`（局部列表，
+/// 前一字符不是标识符/成员字符）。
 fn reads_list_element(value: &str) -> bool {
-    let mut cursor = 0usize;
-    while let Some(off) = value[cursor..].find('.') {
-        let at = cursor + off;
-        let rest = &value[at + 1..];
-        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        if is_ident(&name) && rest[name.len()..].trim_start().starts_with('[') {
-            return true;
-        }
-        cursor = at + 1;
-    }
-    false
+    !list_element_reads(value).is_empty()
 }
 
+/// 字段值里的列表元素读：`(读的起点, `]` 之后的位置)`；跳过字符串字面量。
+fn list_element_reads(value: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let bytes = value.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += 1;
+                }
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+                let boundary = start == 0
+                    || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+                if boundary && bytes.get(i) == Some(&b'[') {
+                    let rest = &value[i + 1..];
+                    if let Some(end) = balanced_end(rest, '[', ']') {
+                        out.push((if preceded_by_dot { start - 1 } else { start }, i + 1 + end));
+                        i += 1 + end;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
 /// 顶层逗号分段的首尾偏移（跳过嵌套括号与字符串）。
 fn split_top_level_spans(s: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
