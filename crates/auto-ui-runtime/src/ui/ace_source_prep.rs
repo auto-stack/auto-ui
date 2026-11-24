@@ -1299,7 +1299,7 @@ pub fn prepare_component_source(
             if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
                 let _ = std::fs::write(std::path::Path::new(&dir).join("pass-1-forin.at"), &on);
             }
-            on = hoist_record_element_reads(&on, &out[on_open..on_close], &model_text_of(&out));
+            on = hoist_record_element_reads(&on, &out, &model_text_of(&out), on_open);
             if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
                 let _ = std::fs::write(std::path::Path::new(&dir).join("pass-2-hoist.at"), &on);
             }
@@ -1310,7 +1310,7 @@ pub fn prepare_component_source(
             on = delay_model_list_move_past_last_read(&on);
             out.replace_range(on_open..on_close, &on);
             // 改写后的 push 点才可定型（`for x in .list` 已成下标读）：补跑一遍。
-            out = normalize_widget_model_package(&out);
+            out = normalize_widget_model_package(&normalize_widget_model_package(&out));
         }
     }
     out = rewrite_str_contains(&out, &mut need_str_contains);
@@ -3672,7 +3672,63 @@ fn normalize_widget_model_package(src: &str) -> String {
     out.push_str(&body[..at]);
     out.push_str(&decls);
     out.push_str(&body[at..]);
+    type_assigned_bare_locals(&out, model)
+}
+
+/// 整体赋给模型列表字段的裸 `List` 局部（`var X List = []` + `.field = X`）带上
+/// 该字段的元素类型：包面按名义类型比较列表，否则报 `expected list, found list`。
+/// 只处理 handler 里声明的局部，且模型字段已是 `List<T>`。
+fn type_assigned_bare_locals(src: &str, model: &str) -> String {
+    let mut out = src.to_string();
+    let mut cursor = 0usize;
+    while let Some(off) = out[cursor..].find(" List = []") {
+        let at = cursor + off;
+        cursor = at + " List = []".len();
+        let Some(decl_start) = out[..at].rfind("var ").map(|i| i + 4) else {
+            continue;
+        };
+        let name = &out[decl_start..at];
+        if !is_ident(name) || model.lines().any(|l| l.trim_start().starts_with(&format!("var {name} "))) {
+            continue;
+        }
+        let Some(elem) = assigned_model_field(&out[at..], name, model) else {
+            continue;
+        };
+        let typed = format!(" List<{elem}> = []");
+        out.replace_range(at..at + " List = []".len(), &typed);
+        cursor = at + typed.len();
+    }
     out
+}
+
+/// `on` 块里 `.F = <local>` 的 `F` 是 `List<T>` 模型字段时返回 `T`。
+fn assigned_model_field(text: &str, local: &str, model: &str) -> Option<String> {
+    let pat = format!(" = {local}");
+    let mut cursor = 0usize;
+    while let Some(off) = text[cursor..].find(&pat) {
+        let at = cursor + off;
+        cursor = at + pat.len();
+        // 其后不能还是标识符字符（` = xs` 不匹配 `xsf`）。
+        if text[cursor..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let head = text[..at].trim_end();
+        let field: String = head
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if field.is_empty() || !head[..head.len() - field.len()].ends_with('.') {
+            continue;
+        }
+        if let Some(elem) = model_list_type(model, &field) {
+            return Some(elem);
+        }
+    }
+    None
 }
 
 /// 字面量列表 `[a, b, …]` 内部文本的元素类型：全部为同型的字符串/整数/布尔
@@ -3934,7 +3990,7 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
             let base = &member[..bracket];
             if is_ident(base) {
                 if let Some(elem) = model_list_type(model, base) {
-                    return Some(elem);
+                    return Some(element_projection_type(src, member, &elem, bracket));
                 }
             }
             return None;
@@ -4003,6 +4059,10 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
         }
         return None;
     }
+    // `<局部>.slice(…)` 等字符串方法的结果。
+    if e.contains(".slice(") || e.contains(".lower(") || e.contains(".upper(") || e.contains(".to(Str)") {
+        return Some("str".to_string());
+    }
     if !is_ident(e) {
         return None;
     }
@@ -4018,6 +4078,40 @@ fn widget_expr_type(expr: &str, src: &str, at: usize, model: &str, depth: u32) -
         return None;
     }
     widget_expr_type(init, src, pos, model, depth - 1)
+}
+
+/// 模型列表读 `.xs[<i>]` 之后的投影：整元素 → 元素类型；`.xs[i].<field>` →
+/// 该记录字段类型（元素是合成记录时）；其后再接方法调用 → 字符串方法给 `str`、
+/// `.len()` 给 `int`，其余方法未知（`None`）。`bracket` 是 `[` 的偏移。
+fn element_projection_type(src: &str, member: &str, elem: &str, bracket: usize) -> String {
+    let Some(close) = balanced_end(&member[bracket + 1..], '[', ']').map(|i| bracket + 1 + i) else {
+        return elem.to_string();
+    };
+    let Some(path) = member[close + 1..].strip_prefix('.') else {
+        return elem.to_string();
+    };
+    let field: String = path
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if field.is_empty() {
+        return elem.to_string();
+    }
+    let rest = &path[field.len()..];
+    let base = record_field_type(src, elem, &field).unwrap_or_else(|| elem.to_string());
+    if rest.is_empty() {
+        return base;
+    }
+    if rest.contains(".len()") {
+        return "int".to_string();
+    }
+    if [".slice(", ".lower(", ".upper(", ".to(", ".replace("]
+        .iter()
+        .any(|m| rest.contains(m))
+    {
+        return "str".to_string();
+    }
+    base
 }
 
 /// 合成记录类型 `type <name> { … }` 里字段 `<field>` 的类型。
@@ -4169,7 +4263,8 @@ fn rewrite_for_in_model_lists(on: &str) -> String {
 /// AGE 包面对「记录字面量内读列表元素」报 `verify.view-escape: a whole owned
 /// element is not a value`；同一表达式先赋给局部再进字面量即通过（实证）。
 /// 字段值是模型状态的纯读，语句起点到字面量之间无写入，语义等价。
-fn hoist_record_element_reads(on: &str, _src: &str, model: &str) -> String {
+/// 定型用**完整源** `src`（合成 `type` 声明在文件头），`on_open` 是 `on` 块体起点。
+fn hoist_record_element_reads(on: &str, src: &str, model: &str, on_open: usize) -> String {
     // 候选字面量的 `{` 偏移：其后（跳过空白）是 `<key>:`。
     let mut literals: Vec<(usize, usize)> = Vec::new();
     let mut cursor = 0usize;
@@ -4219,14 +4314,14 @@ fn hoist_record_element_reads(on: &str, _src: &str, model: &str) -> String {
             out.replace_range(open + 1 + value_at..open + 1 + *end, &format!(" {name} "));
             // 元素读上直接调方法（`.xs[i].slice(…)`）同样不是受检值：先把元素
             // 读绑定到局部，再在局部上调方法。
-            let (value, pre) = bind_element_method_calls(&value, indent, &mut counter, on, model, open);
+            let (value, pre) = bind_element_method_calls(&value, indent, &mut counter, src, model, on_open + open);
             let mut text = String::new();
             for decl in pre {
                 text.push_str(&decl);
             }
             // 能定型就写显式类型：无类型局部是 Dyn，进记录字面量/模型赋值会被
             // 判 `move-required` 或 `type-mismatch … found Dyn`。
-            let typed = widget_expr_type(&value, on, open, model, 3)
+            let typed = widget_expr_type(&value, src, on_open + open, model, 3)
                 .map(|ty| format!("{}var {name} {ty} = {value}\n", " ".repeat(indent)))
                 .unwrap_or_else(|| format!("{}var {name} = {value}\n", " ".repeat(indent)));
             text.push_str(&typed);
