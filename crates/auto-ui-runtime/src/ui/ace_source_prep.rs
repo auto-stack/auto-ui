@@ -2641,6 +2641,10 @@ fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String 
     let (Some(msg), Some(on)) = (find_section_open(&source, "msg"), find_section_open(&source, "on")) else {
         return source;
     };
+    let bind = find_section_open(&source, "bind");
+    let authored_binds = bind.and_then(|open| {
+        scan_balanced(&source, open).map(|close| &source[open + 1..close])
+    }).unwrap_or_default();
     let mut messages = String::new();
     let mut handlers = String::new();
     let mut binds = String::new();
@@ -2648,13 +2652,14 @@ fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String 
         let Some(key) = key.filter(|key| !key.is_empty() && key.bytes().all(|ch| {
             ch.is_ascii_alphanumeric() || b"._-".contains(&ch)
         })) else { continue };
+        if authored_binds.contains(&format!("\"storage:{key}:")) { continue; }
         let restore = format!("__auto_restore_{field}");
         messages.push_str(&format!("\n        {restore}(str),"));
         handlers.push_str(&format!("\n        .{restore}(stored) -> {{ .{field} = stored }}"));
         binds.push_str(&format!("\n        \"storage:{key}:{field}\" -> .{restore}"));
     }
     if binds.is_empty() { return source; }
-    let (bind, binds) = if let Some(open) = find_section_open(&source, "bind") {
+    let (bind, binds) = if let Some(open) = bind {
         (open + 1, binds + "\n")
     } else {
         let start = source[..msg].rfind('\n').map_or(0, |index| index + 1);

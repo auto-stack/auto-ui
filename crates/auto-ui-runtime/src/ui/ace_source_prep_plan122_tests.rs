@@ -1,8 +1,7 @@
 //! PLAN-122（028-launcher）永久回归：包面目标的 widget 模型/handler 等价改写。
 //!
-//! 每条改写一个正例；不应触发的形态带反例。输入都是最小源，不依赖真语料；
-//! 末尾一条集成用例用 028 真语料（视图换成最小——palette 站点依赖的
-//! CommandPalette 组件包能否过 AGE 包面是另一个缺口，见 PLAN-122 §10 Q1）。
+//! 最小用例覆盖各项改写的适用边界。028 集成用例使用最小视图，
+//! 单独检查实际模型和 handler。
 
 use super::*;
 
@@ -193,9 +192,34 @@ fn plan122_a_handler_without_control_flow_keeps_its_text() {
     assert!(!out.contains("__p119_"), "{out}");
 }
 
+#[test]
+fn plan122_vue_storage_preserves_the_explicit_binding_for_a_key() {
+    let source = r#"
+widget App {
+    use { package: widgets from "./widgets" }
+    msg { Save, Restore(str) }
+    model { var choice Str = "" }
+    bind { "storage:example.choice:choice" -> .Restore }
+    on {
+        .Save -> {
+            storage.set("example.choice", .choice)
+            storage.set("example.recent", .choice)
+        }
+        .Restore(value) -> { .choice = value }
+    }
+    view { text .choice {} }
+}
+"#;
+    let root = tempfile::tempdir().unwrap();
+    let prepared = prepare_vue_component_source(root.path(), source).unwrap().source;
+    assert_eq!(prepared.matches("\"storage:example.choice:").count(), 1);
+    assert!(prepared.contains("\"storage:example.recent:__st_example_recent\" -> .__auto_restore___st_example_recent"));
+    assert!(prepared.contains(".Restore(value) -> { .choice = value }"));
+}
+
 /// 028 真语料：全部 handler（含 `.ApplyFilter` 的排序/投影、`.Launch` 的
 /// recent 维护、`.PaletteInvoke` 的早退）经 prep 后可在 AGE 包面装载。视图换成
-/// 最小——palette 站点依赖的组件包能否过包面不在本测范围（PLAN-122 §10 Q1）。
+/// 最小。本用例覆盖 Launcher 的模型和 handler。
 #[test]
 fn plan122_launcher_handlers_load_through_the_package_face() {
     let app_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/028-launcher");
