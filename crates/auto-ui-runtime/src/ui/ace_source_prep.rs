@@ -2428,7 +2428,7 @@ fn rewrite_str_surface_for_package(src: &str, rewrite_params: bool) -> String {
             continue;
         }
         let mut body = trimmed_end.to_string();
-        if t.starts_with("fn ") {
+        if t.starts_with("fn ") || t.starts_with("pub fn ") {
             // 形参表与返回注解：`) str {` → `) Str {`；形参内 ` str` 词 → ` Str`。
             if let Some(open) = rewrite_params.then(|| body.find('(')).flatten() {
                 if let Some(close_rel) = body[open..].find(')') {
@@ -4878,11 +4878,15 @@ mod plan118_tests {
     var t str = ps.substr(1, 2)
     return t
 }
+pub fn exported(ps str) str {
+    return f(ps, 1)
+}
 ";
-        let out = rewrite_str_surface_for_package(src, false);
+        let out = normalize_package_text_surface(src);
         // 形参保持借用 `str`（owner 位；改 owned 会把调用变 move+读）；
         // 返回注解与 `var` 局部归一为 owned `Str`。
         assert!(out.contains("fn f(ps str, n int) Str {"));
+        assert!(out.contains("pub fn exported(ps str) Str {"));
         assert!(out.contains("var t Str ="));
     }
 }
