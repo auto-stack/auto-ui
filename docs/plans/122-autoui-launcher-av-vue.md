@@ -535,6 +535,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 8 | from: work | to: work | status: executing | outcome: pass（T-02 逻辑表达式续行检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui ce432df3 / auto-lang 9c65fd154 | next: work（T-02 带键循环、真实输入载荷及原组件装载）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui ce432df3 / auto-lang 9c65fd154 | code_commit: auto-ui 31770496 / auto-lang e3ede280c | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 带键视图循环） | blockers: 无 | next_responsible_role: work
+
+- `for … key:` 在当前循环值和位置的作用域内受检，使用独立的视图输出记录向 AV 和绑定的 Vue 视图传递身份。组件自己的 `key` 属性可继续作为属性传递。真实 AV 快照验证 Unicode 键、重排后的事件实参与未定义键负例。AutoUI 验证重排后 Iced 桥仍把定时事件发给原子组件，移出后重建状态。链接 SFC 验证原键计算参与 Vue VNode 身份。SFC 测试通过生成入口，原 Launcher 的浏览器行为仍待 T-06。
+- 原 096 两种键写法（字符串元素 `mount` 及记录字段 `item.id`）均已通过文本前门对照，探针对照临时把原输入事件 `$event` 替为 `nevent`。原件仍需实际事件载荷、UUID、条件表达式中的计算字段和 `dialog` 渲染支持。096 源文件未经修改。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 的 AGE 包面、普通聚合和 `ace-a2x-ts --test ts_runtime_and_provider` | 60、33、11 条通过 | 联合 `--no-run` 22.927 秒 | 新增键用例独立 0.183 秒 |
+| `auto-ui-runtime --features ace-bridge --test plan114_widget_packages` 的 SFC 键及 Iced 现有子组件定时器场景 | 2 条通过 | `--no-run` 103.443 秒；UI980 `--prep-only` 0.664 秒 | SFC 0.205 秒，Iced 桥 1.924 秒 |
+
+证据 SHA256 `r2-keyed-view-av-exact.log` `5a4d7fe2fd10ae7c1009e26511aeb8e307a76bcc0a688520ef6a61e6743d62b4`，`r2-keyed-view-regression.log` `375aba1cb27d4081843fab70d6c9591954be14092a7c7ed6df27da1ef8dfeca9`，`r2-keyed-view-ui-build-02.log` `995e8f506fa9ddcd001af23255cf6061677f6cd2e20cafdbaa2c26c2a371d1d4`，`r2-keyed-view-ui-run-02.log` `d01774a02e333262079ea249b2d783559fe3243a5392c39c55f7bac9419a3f70`，`r2-palette-widget-key-02.log` `42cfc32ec83c622226347e996012f49a0067b153646c8ea438bf933112761507`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 9 | from: work | to: work | status: executing | outcome: pass（T-02 带键视图循环检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 31770496 / auto-lang e3ede280c | next: work（T-02 输入载荷、条件计算字段、UUID 与真实弹窗）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
