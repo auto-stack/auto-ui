@@ -507,6 +507,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 6 | from: work | to: work | status: executing | outcome: pass（T-02 JSON 字段重建检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d4faf094 / auto-lang 2fbcf67e5 | next: work（T-02 记录实参、字符串列表元素及字段列表迭代，运算符续行）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui d4faf094 / auto-lang 2fbcf67e5 | code_commit: auto-ui ce432df3 / auto-lang 4b4a3f7ca | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02c 的记录实参与集合元素） | blockers: 无 | next_responsible_role: work
+
+- AGE 包调用按形参类型取得独立的记录或文本元素，`Str` 返回取得独立文本，记录字段列表求值一次并在循环内保留其存储。AV 与真实 Node 运行 `age_collection_values_122.at`，验证多次读取原记录、记录无匹配、空列表、借用文本形参，以及索引与 `get` 的 Unicode 返回值。普通聚合借用负例仍拒绝直接物化。
+- AutoUI 将依赖模块原有的返回注解归一扩展到 `pub fn`，形参仍保持 `str`。直接编译 096 的两个真实辅助模块通过。探针模拟依赖导入、返回类型和局部类型归一，并临时折叠一个逻辑运算符续行。096 源文件保持原样。整组件、原 Launcher 的实际 AV/Iced 与 A2Vue 仍待验。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 的 `plan981_age_package_av::`、`aggregates_t01_probe::` 和 `ace-a2x-ts --test ts_runtime_and_provider` | 59、33、11 条全部通过，退出 0 | `cargo test --offline --locked -p ace-av -p ace-a2x-ts --test conformance --test ts_runtime_and_provider -j 2 --no-run`，17.611 秒 | 各组二进制报告 1.45、0.22、3.34 秒，含进程启动共 5.617 秒 |
+| `auto-ui-runtime` 的 `ui::ace_source_prep::plan118_tests::str_surface_normalizes_fn_scope` | 1 条通过，退出 0 | `cargo test --offline --locked -p auto-ui-runtime --features ace-bridge --lib str_surface_normalizes_fn_scope -j 2`，整次 177.512 秒 | 测试体报告 0.00 秒 |
+
+证据 SHA256 `r2-collection-build-05.log` `3dbe4cf07a38235f5797263f8d5cb1238ea3381bee85e7eeffc54ceb30e6b306`，`r2-collection-regression-02.log` `a39bbc05e3854519d99655c263f3bffae3fa20ca6060f5642a9e6cd33a73b69c`，`r2-collection-ui-test.log` `be347b47fc8673aecfd0c643e287bdfadbc7894dbeb4ccabd052752cea891a9e`，`r2-values-probe-07.log` `129f4cddd1de9b29542d62397ce8a5ef39ebd6ccfe97736d480d7c72607e90da`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 7 | from: work | to: work | status: executing | outcome: pass（T-02 记录与集合值检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui ce432df3 / auto-lang 4b4a3f7ca | next: work（T-02 原组件续行、带键循环及生成装载）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
