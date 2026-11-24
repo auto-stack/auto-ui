@@ -4,12 +4,12 @@ status: executing
 feature_name: U06 Launcher 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-24
-plan_revision: 1
+updated_at: 2026-11-25
+plan_revision: 2
 current_step: 1
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
-supersedes_spec_components: []
+supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
 new_spec_components: []
 touched_goals: [GOAL-002]
 ---
@@ -19,6 +19,8 @@ touched_goals: [GOAL-002]
 ## 0. 变更摘要
 
 2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+
+2026-11-25 r2 按 Q3 选项 4 修订 T-02 的实现路径。AutoLang 接通原样 CommandPalette 用到的 AGE 包面语义，AutoUI 接入对应的已检查行为。延用已完成的 T-01、028 自有源检查点和 §6 V-03/V-04 的原验收。
 
 ## 1. 目标
 
@@ -30,7 +32,7 @@ touched_goals: [GOAL-002]
 
 ## 2. 架构与跨仓职责
 
-AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共语言与领域接缝由现有 owner 单写，本计划在同组接入使用路径和永久回归。AutoOS Widget 使用原页和依赖，归其组件 owner。适用 096 共享 CommandPalette 能力按正式接口消费，Launcher 持有原命令请求与权限。隔离工具接收并核对实际启动请求。
+AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 持 AGE 前门、共享语义、验证、AV 执行与 A2X 发射。本计划在同组接通实际路径并加永久回归。AutoOS Widget 使用原页和依赖，归其组件 owner。096 的 CommandPalette 继续由原组件源提供，Launcher 持有原命令请求与权限。隔离工具接收并核对实际启动请求。
 
 ## 3. 技术与实现入口
 
@@ -42,15 +44,31 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 **授权（2026-11-24）**：用户 `/goal 完成计划122` = /auto-plan-goal 全链授权（work→review→bounded repair→merge，含建组工作树与落主后归档清理）；不授权改目标/验收/范围/仓集/预算。实际工具版本、两端入口与首阻断见 §9 T-01 收据。
 
+**路线裁定（2026-11-25）**：用户在 `/goal 继续完成计划122` 中提出选择 Q3 选项 4。本修订按该选择启动，接通 §5 列出的原样 096 消费所需能力。Q2 的依赖包 prep 改写路线结束。写面限本计划原有的 AutoLang/AutoUI 两棵树；V-03 继续使用 AGE/AV + Iced 真窗，V-04 继续使用 A2Vue 真浏览器。
+
+**r2 基面**：AutoLang `27a572afb`、AutoUI `8e7ce8c0`，依赖钉版沿用 §9。096 三模块及 028 `src/front/app.at` 的 SHA256 与 096 归档所列值相同。语义依据为 [M2 AGE](../../../auto-lang/docs/specs/ace-migration/m2-age.md)、[M2 AutoUI](../../../auto-lang/docs/specs/ace-migration/m2-autoui.md)、[AV 语言对齐](../../../auto-lang/docs/specs/auto-av/language-parity.md) 与 [普通 Auto 集合所有权](../../../auto-lang/docs/plans/archive/962-ace-m2-aggregates.md)。
+
 096 只在实际消费组件接口时成为前置。真实应用启动仍由 Launcher 的 owner 处理。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
 ## 5. 实施与交付边界
 
 T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、独立预期、首阻断与 owner。已有语言组和组件先证实能力，缺具体能力时明确负责计划、版本和最小复现。AV 达成后独立复审并可正式交给 W1。A2Vue 依据其适用源及真实浏览器证据继续关闭。其余 demo 可独立排程，同组范围以 README 交付表为准。
 
+T-02 先从 `compile_age_package_widget_runtime` 复现原组件链路，核实 `for-in-stmt` 的 AGE/Rust 分派和语义入口。PLAN-1068 的在途改动触及共享 `auto-source.at` 的同一规则及 AAC 投影；开工先对照其现有修复，规划对同一规则的复用与落主顺序。AGE 专有的 handler、`computed` 和视图段可独立验证。每个改动要跟到实际消费者。AV 走 `NodeDesktopBridge::load_package`，A2Vue 走 `generate_package_sfc_with_root`。缺口以首次失败的阶段和实际消费结果归因。
+
+| 能力 | T-02 交付边界 |
+|---|---|
+| 控制流 | 支持原依赖模块的 `for … in`、`while`、`else if`，以及 widget handler 的无返回值 `return`。保持循环作用域、分支顺序、一次求值和 handler 提前结束。 |
+| 列表元素、记录和文本 | 支持 096 的局部 `List<str>` / `List<int>` 按原语义读值，和记录元素进入调用、结果列表及序列化所需的受检值路径。用最小复现核实 `.substr()` 到 `str` 的生命周期。以已受检的 `out.push(items[i])` 为对照，先探已有聚合值、显式复制和只读视图能力，确定各消费者实际需要的值或借用边界。借用冲突、移后读和视图逃逸仍按现有规则拒绝。普通 Auto 面 D-962 的显式复制纪律仍适用。 |
+| 记录 JSON | 复用既有 `auto.json` 实现，验证记录序列化、`has_key`、缺省字段、布尔与嵌套 `keywords` 列表。以 096 的原输入和 VM 对照固定可见行为。 |
+| 视图与 `computed` | 让 `for … key:` 的键表达式经检查到达 Iced 和 Vue 的实际渲染路径。验证重排后的身份与事件归属。`computed` 跨行续写保留短路与依赖更新。 |
+
 ### 规范增量
 
-本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
+| ID | 动作 | 规范归属 | 当前边界与拟交付规则 | 验收 |
+|---|---|---|---|---|
+| SD-01 | 修改 | auto-lang `docs/specs/ace-migration/m2-age.md` | 现有包面扩至上表已验证的控制流、元素值和视图语法。明确响应的受检语义和所有权边界。 | AC-02、AC-03，V-02a–d |
+| SD-02 | 修改 | auto-lang `docs/specs/ace-migration/m2-autoui.md` | 补记原组件模块经检查到 AV/Iced、A2Vue 的事件、列表与 keyed 视图消费行为及可复跑入口。 | AC-02、AC-03，V-02a–d、V-03、V-04 |
 
 ## 6. 测试设计
 
@@ -61,6 +79,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | V-03 AV/Iced | 通过原项目实际启动 Iced 并观察如下结果。键盘导航和筛选正确；Enter 发原启动请求且可回读，Escape、失败及关闭路径完成清理。command Widget 逐页验。 |
 | V-04 A2Vue | 同样的原项目和输入，经已交 A2Vue 生成、实际构建和真实浏览器观察适用行为、错误与关闭。引用证据逐行核 SDK、入口、资源和版本。 |
 | V-05 交付 | 对所交目标记录实际命令、生成/构建/运行终态、独立预期、日志摘要及落主提交。保原平台条件、失败、资源与恢复。 |
+
+T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包编译和运行入口，负例记录实际语义拒绝及所处阶段。语言固定组按改动选择 `ace-syntax`、`ace-source`、`ace-av`、`ace-lowering`、`ace-a2x`，若直接触及标准库装配再纳入 `ace-stdlib`。两端接入以 `NodeDesktopBridge::load_package` 和 `generate_package_sfc_with_root` 的实际断言为准。
+
+| 用例 | AC | 入口与判据 |
+|---|---|---|
+| V-02a 控制流 | AC-02、AC-03 | 受检包中的循环覆盖空表、嵌套、`break` 和早退，观察累计值及源序；handler 嵌套 `return` 后无后续赋值或父级回调，正常路径继续；非法返回值在检查阶段拒绝。 |
+| V-02b 值与所有权 | AC-02、AC-03 | 读取并返回字符串 ID、比较整数 rank、把含 `keywords` 的记录传给辅助函数并收集输出，随后仍能从原列表读出相同数据；保留真实逃逸、越界和移后读负控，检查拒绝或 trap 与既有约定一致。 |
+| V-02c JSON 与排序 | AC-02、AC-03 | 经过 `palette_commands`、`palette_local` 和 `palette_move` 对照 096 的 VM 行为，验证有值与缺省配置、布尔值和嵌套 `keywords`、顺序与换位。记录预期值并比较两目标结果。 |
+| V-02d 视图身份 | AC-02、AC-03 | 带稳定键的列表重排后，实看焦点或交互仍归同一元素；无键循环、非法键表达式与跨行 `computed` 短路各有控制。 |
 
 ## 7. 验收标准
 
@@ -79,7 +106,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
 - [ ] T-02 接通本计划的具体运行接口
-  - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
+  - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -403,6 +430,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 11 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb（零改动）| next: user（§10 Q3）
 
+2026-11-25 stage: new | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass | decision: 按当前 `/goal` 用户提出的 Q3 选项 4 修订 T-02；V-03/V-04、AC-01–05 继续按原口径 | verification: 已复核两树版本、096/028 原源哈希、普通 Auto 借用边界和 1068 同规则写面；r2 行为用例待执行 | next: work（T-02）
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 1 | from: new | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb | next: work（T-02，核共享规则归属并重跑受检入口）
+
 ## 10. 待澄清事项
 
-T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
+Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
