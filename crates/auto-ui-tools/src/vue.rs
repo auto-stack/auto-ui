@@ -8333,7 +8333,16 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             Some(generate_routed_front_sfc(&app_at, &source, &modules)?
                 .ok_or_else(|| format!("ace.route.admission: {} routes were not projected", app_at.display()))?)
         } else {
-            generate_linked_front_sfc(&app_at, &source, &modules)
+            // PLAN-122：包面生成器交**组件面 prep 后**的源——与 AV `--source`
+            // 同一准备（widget 模型列表定型、handler 等价改写、storage 仿真）；
+            // 原始源直接过单单元 `package_candidates` 会被未归一的模型/handler
+            // 形态拒掉（028：`expected fn, found widget`）。路由/导入判定仍用
+            // 上面的原始源 AST。
+            let prepared = project_root_of(&app_at).and_then(|root| {
+                auto_ui_runtime::ui::ace_source_prep::prepare_component_source(&root, &source).ok()
+            });
+            let package_source = prepared.as_ref().map(|p| p.source.as_str()).unwrap_or(source.as_str());
+            generate_linked_front_sfc(&app_at, package_source, &modules)
                 .map_err(|error| format!("ace.package.app: {}: {error}", app_at.display()))?
         };
         Ok(product.map(|product| AceFront {

@@ -193,6 +193,11 @@ pub fn generate_linked_front_sfc(
     // PLAN-119：单单元 inspection 看不见**跨单元 store 导入**（`.store.*` 会报
     // `model has no field store`）。该类源改用组件面 prep 后的同源形做
     // inspection（store 片断内联），units 仍按原始源 + store 模块装配。
+    // PLAN-122：与 AV 入口 `NodeDesktopBridge::load_source` 同一前置归一（事件
+    // 占位符 / 旧 `auto.json` 导入 / 包文本面 / canvas 场景绑定）——否则单单元
+    // inspection 先于归一失败，回落成 `expected fn, found widget`。
+    let normalized = super::ace_widget_packages::normalize_package_module_placeholders(source);
+    let source = normalized.as_str();
     let candidates = match package_candidates(source) {
         Ok(candidates) => candidates,
         Err(error) => {
