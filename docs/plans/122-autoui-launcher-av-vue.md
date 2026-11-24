@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-122
-status: drafting
+status: executing
 feature_name: U06 Launcher 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-20
+updated_at: 2026-11-24
 plan_revision: 1
-current_step: 0
+current_step: 1
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -39,6 +39,8 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 ## 4. 来源与前置
 
 用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+
+**授权（2026-11-24）**：用户 `/goal 完成计划122` = /auto-plan-goal 全链授权（work→review→bounded repair→merge，含建组工作树与落主后归档清理）；不授权改目标/验收/范围/仓集/预算。实际工具版本、两端入口与首阻断见 §9 T-01 收据。
 
 096 只在实际消费组件接口时成为前置。真实应用启动仍由 Launcher 的 owner 处理。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
@@ -74,7 +76,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 当前 harness 如提供任务面板，开工时登记以下任务 ID。各目标按实际接口推进，阶段复核与最终复审分别覆盖对应结果。
 
-- [ ] T-01 固定原项目、依赖与验收矩阵
+- [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
@@ -94,6 +96,41 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 ## 9. 复审记录
 
 2026-11-20 stage: new，拆分后的草案，实施及产品验证待执行。
+
+2026-11-24 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass（授权确认，见 §4） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang}（建组中） | commit: 基面见下 | next: work（T-01）
+
+2026-11-24 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: T-01 固定源/oracle/两端入口 + 双端首阻断逐构造归因 | outcome: pass（T-01）| worktree_path: D:/autostack/.wt/ui-122/auto-ui（plan-122-dev@7f29547a，基=master tip）+ auto-lang（plan-122-dev@27a572afb，基=master tip）+ 只读兄弟 auto-web 0cfc7c7 / auto-down 456c86a（detached）| branch: plan-122-dev×2 | base_commit: auto-ui 7f29547a / auto-lang 27a572afb | code_commit: 无产品代码改动；未提交件 = 诊断例程 `crates/auto-ui-runtime/examples/p122_diag.rs`（沿 119 `p119_diag.rs` 先例）| dependency_revisions: auto-web 0cfc7c7, auto-down 456c86ac, auto CLI `D:/autostack/auto-man/target/debug/auto.exe`（与 114/119 钉版一致）| task_ids: T-01 | evidence: `plan-artifacts/plan-122/`（原始日志与探针，merge 时折叠）| blockers: 无（T-02 待接缺口见下表）| next_responsible_role: work（T-02）
+
+**T-01 逐行矩阵（2026-11-24 核，原源零改动）**
+
+| 项 | 固定值 |
+|---|---|
+| 原项目源 | `examples/ui/028-launcher/{pac.at, src/front/app.at, SPEC.md, tests/vue_verify.mjs, tests/desktop_mcp.py}`；`src/front/app.at` SHA256 `756a438b…f6be722`（与 096 §9 记录的 Launcher 源一致）、`pac.at` `915c61a1…`；单 widget `App`（无 store 单元），792 行 |
+| 实际使用组件 | `use { package: command_palette from "../../../packages/command-palette" }`（096 已交，provided 模式）、`use themes.themes: Auto, Solarized`、`use auto.json`（`json.parse/stringify`）、`storage.get/set`（recent 5 槽）、`bind {}` 键盘流、`design { theme/mode }` |
+| 原 oracle（独立预期） | ①`vue_verify.mjs` 5 组：`to`→↓×2→Enter 命中 `012-stopwatch`；recent 置顶且 reload 后仍在；Tab→grid、↓→Enter 命中 `015-notes`；Esc 清词回 12 行→再 Esc 关闭；Ctrl+Space 开启。②SPEC「排序」：exact0 > prefix1 > 词首2 > 子序列3，`score=tier*100+si-recent折扣(5..1)`，同档内重排。③096 §9 对照：空查询 12 项；`to` 依序 Todo、Calculator、Stopwatch、Auto Edit；`tool`+`to` = Calculator、Stopwatch。④启动请求：`.Launch` 写 `__desktop_cmd = "launch\t<name>"`、recent 去重置顶、`visible="0"`；无宿主时 `PaletteInvoke` 回 `status:"rejected"`（"App launching requires the AutoOS desktop."）——不直调启动。⑤关闭：`.Close`/`PaletteClose` 清 `visible` 与 `palette_instance` |
+| 原运行模式 | 独立模式（`hosted="0"`，内嵌 12 项 mock 注册表）；desktop overlay（宿主注入）由 096 T-04 已交真宿主证据（`launch_app(inproc) 011-calculator`）覆盖，本计划不重做，只核独立模式下的请求与拒绝路径 |
+| AV 端入口 | 组件面 `ace_node_desktop_window.exe --source src/front/app.at`（prep=`prepare_component_source`→`NodeDesktopBridge::load`）；包面 `--package "app::app=src/front/app.at" --entry app::app` |
+| A2Vue 端入口 | `AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool> RUST_MIN_STACK=67108864 auto.exe build --render vue --gen-only`（原项目根），后续 `pnpm install --offline` + `pnpm run build` + Playwright 真浏览器 |
+| 工具身份（本树 debug，`--locked --offline -j4`） | `ace_node_desktop_window.exe` SHA256 `7dbc9726…becc471`（fresh 构建 4m54s）；`auto-ui-tool.exe`（`--features ace-vue`）`6efac7bb…3e31b4b07`（2m50s）；`p122_diag.exe` 诊断例程（24s） |
+| 环境 | Windows x64、Cargo/rustc 1.98.0、Node 25.2.1 / pnpm 11.6.0；开工时他方 cargo 在跑（PLAN-1068 `prepare-native`，auto-lang），本计划全程 `-j4` 让行 |
+| Widgets 范围口径 | `command` 原页按 028 的实际消费面验（`CommandPalette` provided 模式站点）；widgets-gallery 独立 `command` 页归 OS064 owner（1071 T-01「跨仓归 OS064」），不在本计划写面 |
+
+**双端首阻断（逐构造实证；判据=最小骨架可装载后逐臂/逐分支加回）**
+
+| # | 端 | 首阻断 | 实证 | 归属 |
+|---|---|---|---|---|
+| A1 | AV 组件面 | 模型里的无类型多元素字符串列表字面量：`source.age.structure: unexpected token in a { key: value, … } record literal`（prepared 第 90 行 `var cats = ["all", …]`） | `av-admit-01.log`；变体 `v2`（9 个字段改 `[]str`）越过 → 下一墙 `var ranked = []` | auto-ui prep 源形归一 |
+| A2 | AV 组件面 | widget 模型里的记录列表：`var ranked/gridrows = []`（无类型空列表）；`[]RankedRow`/`List<RankedRow>` 均被拒——prep 的 `rewrite_typed_list_field` 会把记录元素类型**空白化**（既有设计：记录列表按视图数据改写），随后 `= []` 落拒 | 变体 `v3`/`v4` | auto-ui prep / 组件面模型边界（119 同族：组件面只收标量与内建元素列表） |
+| P1 | AV 包面 + A2Vue | 模型无类型列表不是状态：`.gridrows.len()`、`.cats[ci]`、`.cats_visible = […]` → `source.undefined: no local named 'self'`（`.MoveUp/.MoveDown/.MoveLeft/.MoveRight/.Pick/.RebuildCats`） | `drive.py arms`：逐臂加回骨架；对照 `.Open/.Close/.Escape/.SetQ/.PickCat` exit 0 | auto-ui prep（包面对 widget 自有模型的归一；119 只做了纯 store 单元的 `normalize_store_model`） |
+| P2 | AV 包面 | `storage.get/set` 在 **widget handler** 内：`no local named 'storage' in scope`（`.Init`）/ `storage calls require the owning host`（`.Launch`） | 同上 | auto-ui prep（宿主服务仿真 `rewrite_host_storage` 现只接纯 store 单元） |
+| P3 | AV 包面 | `use auto.json` → `source.module-missing: unknown module 'auto'`（`.PaletteQuery/.PaletteClose` 用 `json.parse`） | 同上 | auto-ui（组件面已由 `ace_widget_packages` 接 `auto.json`；包面入口未走） |
+| P4 | AV 包面 + A2Vue | `.PaletteInvoke` 的 3 处 `return`：`source.syntax: expected fn, found widget`（119 G1 同族误归因） | 同上；A2Vue `vue-admit-01.log` 同串 | auto-ui prep（119 用户裁定①先例：prep 兼容改写，不动 auto-lang grammar） |
+| V1 | AV 包面 | palette 分支（`CommandPalette` 站点）加回即 `expected fn, found widget`：`drive.py views` view-0 exit 4；grid/隐藏分支可装载（view-5 exit 5 仅因骨架缺 handler） | `probe/out/view-*.at` | 待 T-02 站点内二分（props 形 / `for … key:` / 条件 style） |
+| — | 对照 | 最小骨架（去 view/on/design/bind/use-package）**exit 0、frames=1** | `drive.py skeleton` | 无缺口 |
+
+- A2Vue 首阻断与包面同串（`ace.package.app: source.syntax: expected fn, found widget`，`vue-admit-01.log` exit 1，1.257s）：严格 lane 先过单单元 `package_candidates`，故 P1–P4/V1 同为其前墙。
+- 证据目录 `D:/autostack/plan-artifacts/plan-122/`：`build-0{1..5}.log`、`av-admit-0{1,2}.{log,json}`、`vue-admit-01.log`、`prepared-01.at`、`probe/{drive.py,v1..v8.py,w2..w5.py,out/}`。注：`w5`/`v5`/`v6` 变体因探针自身缺陷（缩进/多重共存）结论作废，不引用。
+- 探针纪律：`auto build` 会在示例目录生成 `deps/` junction——每轮后已删除，复核 `ReparsePoint` 计数 = 0。
 
 ## 10. 待澄清事项
 
