@@ -126,4 +126,6 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r1 | round: 1 | from: work | to
 ## 10. 待澄清事项
 
 1. **021，共享路由与 store 装配。** 等 PLAN-116 的消费版本可用，由 AutoUI 两条生产入口对真实闭包重新验证 `use store: BlogStore`。仅对已证实的 021 差额继续修复。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
-2. **`/navigationmenu`，AGE 标签语法。** 共享 AGE 语法由现有生产方维护。需要可消费版本在带属性及带体的标签位置接受原 `navigation-menu-link`，同时保持既有 `link` 路由语义。恢复条件为原页通过两端投影，并在正式产物核实链接、键盘、返焦点和卸载。当前下划线变体仅作归因对照。
+2. **`/navigationmenu`，AGE 标签语法。** 共享 AGE 语法由现有生产方维护。视图里的 `navigation-menu-link` 是一个连续的标签名。标签位置应按完整拼写识别，名称中首段、中段、末段的词均可与语言保留词重名。独立 `link (to: ...)` 和表达式减法沿用已有语义。恢复条件为两条 AGE 入口按完整拼写投影原页，并在正式产物核实链接、键盘、返焦点和卸载。下划线变体仅作归因对照。
+
+2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
