@@ -562,6 +562,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     if (properties.has(name)) props[name] = properties.get(name);
   }
   const layout = {
+    button: 'inline-flex items-center',
     col: 'flex flex-col',
     row: 'flex flex-row',
     grid: 'grid',
@@ -620,6 +621,8 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   }
   if (tag === 'icon') {
     const glyph = checkedWidgetIcon(properties.get('name'));
+    const size = Number(properties.get('size'));
+    if (Number.isFinite(size) && size > 0) props.size = size;
     return glyph === null ? null : h(glyph, { ...props, 'aria-hidden': 'true' });
   }
   if (tag === 'codeblock') return h('pre', props, [h('code', properties.get('code') ?? '')]);
