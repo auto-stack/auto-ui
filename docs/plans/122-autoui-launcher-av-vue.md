@@ -164,6 +164,31 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-24 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: pass（检查点：T-01 完成、T-02 判据面收敛）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: be882088 | next: work（T-02 续，余墙 W1–W6）
 
+2026-11-24 stage: work | plan_id: PLAN-122 | plan_revision: r1 | checkpoint: T-02 首段——W1/W2 落地（包面目标 widget 模型列表归一），余墙降到构造级 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/auto-ui | branch: plan-122-dev | base_commit: 7f29547a | code_commit: a63defa5 | dependency_revisions: auto-lang 27a572afb, auto-web 0cfc7c7, auto-down 456c86a | task_ids: T-02（进行中）| blockers: 无 | next_responsible_role: work（T-02 续）
+
+**已落地（auto-ui `a63defa5`，全部在 `ace_source_prep.rs`，auto-lang 零改动）**：`prepare_component_source` 对包面目标（widget 级 `use { package: }` 导入）新增 `normalize_widget_model_package`，并停用组件面专用的记录类型空白化 `rewrite_typed_list_field`。
+- widget 自有模型里的字符串字面量列表（含多行）→ `List<str>`；`[]T` → `List<T>`；无类型空列表按 push 点定型（局部变量实参回溯记录字面量初值、局部列表 `xs.push(y)` 再回溯一层、`xs[i].field.slice(…)` 取元素字段类型），记录元素合成 `type`（`RankedRow`/`GridrowsRow`）前置到前导 `use` 之后。归一跑两遍（第二遍才能从已定型模型查到 `.xs[i]` 元素类型；已定型行幂等）。
+- 实测（`p122_diag dump`，原源零改动）：`cats/cats_visible/apps_*/recent → List<str>`，`ranked → List<RankedRow>`，`gridrows → List<GridrowsRow>`；`storage.get/set` 既有仿真仍在（`.__st_launcher_recent_apps_0..4`）。
+- `load_source` 路由实证：prep 源先过包面 `package_candidates`，失败才回落组件面——此前看到的 `source.age.structure` 是**次生**错误；诊断例程新增 `pkgprep` 面（prep 后源直喂包面）取首生诊断。
+
+**构造级余墙（`pkgprep` 面逐构造探针，`probe/exp*.py`）**
+
+| # | 构造 | 包面判据 | 状态 |
+|---|---|---|---|
+| G-a | `for item in .ranked { … }`（对模型列表 for-in；空 body 即拒） | `source.undefined: no local named self` | **缺口**，prep 需等价改写（下标循环形；注意 119 的整元素读限制） |
+| G-b | 记录字面量字段读列表元素：`var srow = { name: .apps_names[0], title: .apps_titles[0], score: 1 }` / `xs.push({…同形…})` | `verify.view-escape: a whole owned element is not a value; project a field or use remove` | **缺口**（119 G4 同族；`normalize_store_element_ownership` 现只接纯 store 单元）。对照：`var lt str = .apps_lts[0]` 单独读**通过** |
+| G-c | 打分/选择排序分支（`if ql != ""` 的 else 体）整体 | 整模块回退 `expected fn, found widget`（无位置） | **未定位**；需在其 16 空格缩进的语句层做加回扫描 |
+| G-d | 空查询分支（`if ql == ""` 体） | `no local named self` @ 变体 213 行 | **未定位**（候选同 G-b：`var row = { i: .ranked.len(), name: .apps_names[ai], … }`） |
+| G-e | `.Launch` 局部列表 `nr` push 后复用 | `mir.use-after-move: read of moved slot …_nr (list source)` | **缺口**；与 G-b 可能同根（`nr.push(.recent[oi])` 读列表元素） |
+| G-f | `.PaletteInvoke` 去 `return` 后仍回退 | 整模块回退 | **未定位** |
+| G-g | 裸 `List` 模型字段 `var palette_items List = []` | `no local named self` | **缺口**：归一只认 `[]T`/无类型，裸 `List` 未定型（元素为 7 字段记录，`keywords: []`） |
+| — | 对照（**通过**）：`let`、`used.push(0)` + `used[0] = 1`、嵌套 `while`、`.slice`、`used = []`、`var lt str = .apps_lts[0]`、`if .visible == "1" && …` 嵌套、`storage`→`.__st_*`、`json.parse` | exit 0 | 无缺口 |
+
+- **探针工件登记（结论不引用）**：逐臂/逐语句扫描在「被测块依赖其它块」时会把无关诊断带出——例：去掉 `.ApplyFilter` 后记录列表推不出类型，`Move*/Pick` 即报 `self` 未定义（非缺口）；块切分器对 `if/else` 与同行拼接会产出 `} else {` 碎片与 `}        .Arm` 同行残句。现行判据：最小骨架 exit 0 + **单构造加回**（`probe/exp2.py`、`exp3.py`），只信单构造结果。
+- **待清理件（落主前必须移除）**：`ace_source_prep.rs` 内 3 处 `P122_DEBUG` 环境开关的 `eprintln!`（推断失败定位用）；未跟踪探针工程 `examples/ui/p122-probe/`；`plan-artifacts/plan-122/patch_*.py`（一次性补丁脚本）。
+
+2026-11-24 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 3 | from: work | to: work | status: executing | outcome: pass（检查点：W1/W2 落地 a63defa5；余墙 G-a…G-g）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: a63defa5 | next: work（T-02 续）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
