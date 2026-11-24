@@ -500,6 +500,11 @@ fn generate_package_sfc_leaf(
                 ace_core::source::age_component::ComponentStmt::Try { .. } => {
                     return Some("try");
                 }
+                // PLAN-116：裸 `return` 早退同属结构化语句——扁平重放承载不了
+                // “跳过余下语句”，具名拒绝（fail-closed，不跑半截 handler）。
+                ace_core::source::age_component::ComponentStmt::Return { .. } => {
+                    return Some("return");
+                }
             }
         }
         None
