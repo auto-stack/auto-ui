@@ -540,6 +540,38 @@ fn p980_package_sfc_cond_branches_switch_in_real_vue() {
 }
 
 #[test]
+fn p122_package_sfc_emits_checked_handler_early_return() {
+    let source = r#"
+widget Demo {
+    msg { Go }
+    model { var count int = 0 }
+    view { button "Go" { onclick: .Go } }
+    on {
+        .Go -> {
+            .count += 1
+            if .count == 2 { return }
+            .count = 99
+        }
+    }
+}
+"#;
+    let sfc = generate_package_sfc(&[unit("app", "main", source)], "app::main")
+        .expect("emit a checked handler with an early return");
+    let handler = sfc.split_once("function onGo()").unwrap().1;
+    let lines: Vec<_> = handler.lines().map(str::trim).collect();
+    let exit_check = lines.iter().position(|line| {
+        line.starts_with("const ") && line.ends_with("_handler_return;")
+    }).unwrap_or_else(|| panic!("missing exit flag read: {handler}"));
+    let temporary = lines[exit_check]
+        .strip_prefix("const ").unwrap().split_once(" = ").unwrap().0;
+    assert_eq!(lines[exit_check + 1], format!("if ({temporary}) {{"), "{handler}");
+    assert_eq!(&lines[exit_check + 2..exit_check + 5], [
+        "} else {", "l0___age_s_0_count = 99;", "}",
+    ], "{handler}");
+    assert!(lines[exit_check + 5..].contains(&"count.value = l0___age_s_0_count;"), "{handler}");
+}
+
+#[test]
 fn p107_package_sfc_unit_handler_emits_both_checked_branches() {
     let src = "node T {\n    msg { Go }\n\n    model {\n        var n int = 0\n    }\n\n    view {\n        col { text \"T\" }\n    }\n\n    on {\n        .Go -> { if .n == 1 { .n = 2 } else { .n = 3 } }\n    }\n}\n";
     let generate = |src: &str| generate_package_sfc(&[unit("app", "main", src)], "app::main");

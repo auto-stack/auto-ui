@@ -490,6 +490,9 @@ fn generate_package_sfc_leaf(
                 ace_core::source::age_component::ComponentStmt::Send { .. } => {
                     return Some("message call");
                 }
+                ace_core::source::age_component::ComponentStmt::Return { .. } => {
+                    return Some("return");
+                }
                 ace_core::source::age_component::ComponentStmt::Call { .. } => {}
                 ace_core::source::age_component::ComponentStmt::Focus { .. } => {
                     return Some("focus request");
