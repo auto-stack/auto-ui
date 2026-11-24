@@ -430,7 +430,7 @@ impl ViewBindings<'_> {
         for (index, item) in items.iter().enumerate() {
             if let WidgetViewItem::Element(element) = item {
                 let occurrence = occurrences.entry(element.site).or_default();
-                let key = property(element, "key").map(str::to_owned);
+                let key = element.identity_key().map(str::to_owned);
                 self.outline.push((element.site, key.clone(), if key.is_some() { 0 } else { *occurrence }));
                 *occurrence += 1;
                 path.push(index);

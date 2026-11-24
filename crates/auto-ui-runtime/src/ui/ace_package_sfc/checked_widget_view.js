@@ -30,6 +30,8 @@ function checkedViewItems(tape) {
       }
     } else if (stack.length === 1) {
       throw new Error(`ace.widget.view: '${operation}' outside an element`);
+    } else if (operation === 'loop-key') {
+      current.loopKey = next();
     } else if (operation === 'property') {
       current.properties.set(next(), next());
     } else if (operation === 'label') {
@@ -527,9 +529,13 @@ function checkedPanListeners(samples, enabled, run) {
   ];
 }
 
+function checkedElementKey(element) {
+  return element.loopKey ?? element.properties.get('key');
+}
+
 function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path) {
   const { tag, properties } = element;
-  const props = { key: properties.get('key') };
+  const props = { key: checkedElementKey(element) === undefined ? undefined : path };
   if (focusMarker !== null) props['data-auto-checked-focus'] = focusMarker;
   for (const name of ['id', 'title', 'aria-label', 'aria-expanded', 'role', 'tabindex']) {
     if (properties.has(name)) props[name] = properties.get(name);
@@ -838,7 +844,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         if (typeof element === 'string') return element;
         if (element.tag === 'svg') return checkedSvgNode(element);
         if (element.tag === 'alert-dialog' && element.properties.get('open') !== 'true') return null;
-        const key = element.properties.get('key');
+        const key = checkedElementKey(element);
         const occurrence = siteOccurrences.get(element.site) ?? 0;
         siteOccurrences.set(element.site, occurrence + 1);
         const path = parentPath + JSON.stringify([element.site, key ?? occurrence]);

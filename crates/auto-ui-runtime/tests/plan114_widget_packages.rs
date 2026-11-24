@@ -1559,6 +1559,40 @@ fn guarded_root_timer_follows_the_live_package_instance() {
 }
 
 #[test]
+fn p122_view_loop_key_is_emitted_in_the_linked_vue_view() {
+    use auto_ui_runtime::ui::ace_package_sfc::generate_linked_front_sfc;
+
+    let root = tempfile::tempdir().unwrap();
+    let front = root.path().join("src/front");
+    let components = front.join("components");
+    std::fs::create_dir_all(&components).unwrap();
+    std::fs::write(root.path().join("pac.at"), "name: \"app\"\nversion: \"1.0.0\"\n").unwrap();
+    std::fs::write(components.join("package.at"), "name: \"tiles\"\nversion: \"1.0.0\"\n").unwrap();
+    std::fs::write(
+        components.join("tile.at"),
+        r#"widget Tile (label: str) { view { text .label {} } }"#,
+    ).unwrap();
+    let app = front.join("app.at");
+    let source = r#"
+widget App {
+    use { package: tiles from "components" }
+    model { var labels List<str> = ["目录", "任务"] }
+    view {
+        for label in .labels key: label {
+            Tile (label: label) {}
+            button (text: label) {}
+        }
+    }
+}
+"#;
+    std::fs::write(&app, source).unwrap();
+    let product = generate_linked_front_sfc(&app, source, &[]).unwrap().expect("checked Vue view");
+    assert!(product.app.contains("<AcePackageView />"));
+    assert!(product.app.contains("_key_0"), "key computation must be emitted in the checked view");
+    assert!(product.app.contains("checkedElementKey(element) === undefined ? undefined : path"));
+}
+
+#[test]
 fn guarded_child_timer_follows_keyed_mounts_and_restarts_after_remount() {
     use auto_ui_runtime::ui::ace_node_desktop::{current_session, AceNodeDesktopWindow, StepOutcome};
     use auto_ui_runtime::ui::Component;
@@ -1577,8 +1611,8 @@ fn guarded_child_timer_follows_keyed_mounts_and_restarts_after_remount() {
     }
     view {
         if .visible {
-            for label in .labels {
-                Pulse (key: label, label: label) {}
+            for label in .labels key: label {
+                Pulse (label: label) {}
             }
         }
     }
