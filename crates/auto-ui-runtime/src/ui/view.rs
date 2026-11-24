@@ -9,6 +9,10 @@ use crate::ui::scroll::{ScrollAxes, ScrollbarPolicy};
 use std::fmt::Debug;
 use std::sync::Arc;
 
+pub(crate) fn fallback_input_id(placeholder: &str, width: Option<u16>, password: bool) -> String {
+    format!("auto_input_{placeholder}_{}_{password}", width.unwrap_or(0))
+}
+
 /// PLAN-656 T-03: scroll-pane controller 的 runtime 绑定句柄（IR 层私有形态，
 /// 非核心滚动语义——见 `ui/scroll/mod.rs` 头注记：controller 是 logical
 /// handle，其 runtime 绑定 key 在 IR 层）。

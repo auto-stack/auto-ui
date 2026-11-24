@@ -46,6 +46,7 @@ pub(crate) struct PackageControl {
     pub context_menu: Option<usize>,
     pub double_click: Option<usize>,
     pub input: Option<usize>,
+    editor_focus: Option<String>,
     pub submit: Option<usize>,
     pub on_focus: bool,
     pub on_blur: bool,
@@ -252,6 +253,17 @@ impl PackageFrame {
         self.focus_requests.iter().rev().find_map(|request| {
             let target = focus_target_id(&request.target);
             self.focus_targets.get(&(request.component.clone(), target.to_owned()))?.as_deref()
+        })
+    }
+
+    pub(crate) fn legacy_input_focus(&self) -> Option<(&[usize], &str)> {
+        if !self.states.iter().any(|(name, value)| name == "__focus_input"
+            && matches!(value, AceStateValue::Str(flag) if flag == "1"))
+        {
+            return None;
+        }
+        self.controls.iter().find_map(|(path, control)| {
+            control.editor_focus.as_deref().map(|target| (path.as_slice(), target))
         })
     }
 
@@ -635,6 +647,10 @@ impl ViewBindings<'_> {
             match parts.next() {
                 Some("oninput") if element.tag == "input" && name == "oninput" => {
                     control.input = Some(self.editor_action(event, true)?);
+                    control.editor_focus = Some(crate::ui::view::fallback_input_id(
+                        property(element, "placeholder").unwrap_or_default(), None,
+                        property(element, "type") == Some("password"),
+                    ));
                 }
                 Some("onenter") if element.tag == "input" && name == "onenter" => {
                     control.submit = Some(self.editor_action(event, false)?);

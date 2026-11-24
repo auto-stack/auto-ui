@@ -1587,6 +1587,7 @@ widget App {
     model {
         var labels List<str> = ["目录", "任务"]
         var draft Str = ""
+        var glyph Str = "calculator"
     }
     on { .Edit(label, text) -> { .draft = f"${label}:${text}" } }
     view {
@@ -1594,7 +1595,7 @@ widget App {
         for label in .labels key: label {
             Tile (label: label) { button (text: label, onclick: .Edit(label, "selected")) {} }
             input (value: "", oninput: .Edit(label, $event)) {}
-            icon (name: label) {}
+            icon (name: .glyph) {}
         }
     }
 }
@@ -1606,7 +1607,7 @@ widget App {
     assert!(product.app.contains("checkedElementKey(element) === undefined ? undefined : path"));
     assert!(product.app.contains("_event_text_"), "text event capture must be emitted in the checked view");
     assert!(product.app.contains("import { icons as aceDynamicIcons } from 'lucide-vue-next'"));
-    let static_source = source.replace("name: label", "name: \"calculator\"");
+    let static_source = source.replace("name: .glyph", "name: \"calculator\"");
     let static_product = generate_linked_front_sfc(&app, &static_source, &[]).unwrap().expect("checked Vue view");
     assert!(static_product.app.contains("import { Calculator } from 'lucide-vue-next'"));
     assert!(!static_product.app.contains("icons as aceDynamicIcons"));
@@ -1654,6 +1655,64 @@ widget App {
     let outcome = bridge.step();
     assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == "Edit"), "{outcome:?}");
     assert!(bridge.states(0).unwrap().contains(&("draft".into(), AceStateValue::Str("任务:验".into()))));
+    bridge.close_session().unwrap();
+}
+
+#[test]
+#[cfg(feature = "ui-iced")]
+fn p122_checked_dialog_focus_routes_keys_to_its_editor() {
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{AceNodeDesktopWindow, StepOutcome},
+        ace_state_bridge::AceStateValue,
+        Component,
+    };
+    use iced::keyboard::key::Named;
+
+    ui980::require_prepared();
+    let source = r#"
+widget App {
+    msg { Open, Edit(str), Move(str), Submit }
+    model {
+        var open bool = false
+        var __focus_input Str = "0"
+        var query Str = ""
+        var moves Str = ""
+        var submitted Str = ""
+    }
+    on {
+        .Open -> { .open = true; .__focus_input = "1" }
+        .Edit(text) -> { .query = text }
+        .Move(direction) -> { .moves = .moves + direction }
+        .Submit -> { .submitted = .query + "/" + .moves }
+    }
+    view {
+        dialog (open: .open, closeOnOutside: false) {
+            input (value: .query, placeholder: "Search", oninput: .Edit, onenter: .Submit,
+                onkeydown.up.prevent: .Move("up"), onkeydown.down.prevent: .Move("down")) {}
+        }
+    }
+}
+"#;
+    let mut bridge = NodeDesktopBridge::load_package(vec![unit("app", "app", source)], "app::app", 1).unwrap();
+    bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    assert!(matches!(bridge.dispatch_typed(0, "Open", &[]), StepOutcome::Dispatched { .. }));
+
+    let mut native = PackageFocusHarness::new();
+    let mut cache = Default::default();
+    let request = window.take_focus_request().expect("opening the dialog requests focus for its editor");
+    let input = iced_test::simulator::typewrite("x").collect::<Vec<_>>();
+    for event in native.events(&window, &mut cache, [request], &input) { window.on(event); }
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { ref msg, .. } if msg == "Edit"));
+
+    for (key, expected) in [(Named::ArrowUp, "Move"), (Named::ArrowDown, "Move"), (Named::Enter, "Submit")] {
+        let events = iced_test::simulator::tap_key(key, None).collect::<Vec<_>>();
+        for event in native.events(&window, &mut cache, [], &events) { window.on(event); }
+        let outcome = bridge.step();
+        assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == expected), "{key:?}: {outcome:?}");
+    }
+    assert!(bridge.states(0).unwrap().contains(&("submitted".into(), AceStateValue::Str("x/updown".into()))));
+    assert!(window.take_focus_request().is_none(), "redraw keeps the current editor focus");
     bridge.close_session().unwrap();
 }
 

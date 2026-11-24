@@ -322,7 +322,11 @@ impl FrameView<'_> {
                 }
                 let layout = rederive_layout(style.as_ref()).unwrap_or(match tag {
                     "row" | "tr" | "mouse-area" | "alert-dialog-footer" | "dialog-footer" => RederivedLayout::Row,
-                    "grid" => RederivedLayout::Grid { cols: 1, gap: 0 },
+                    "grid" => RederivedLayout::Grid {
+                        cols: prop(element, "cols").or_else(|| prop(element, "columns"))
+                            .and_then(|cols| cols.parse::<u16>().ok()).map_or(1, |cols| usize::from(cols.max(1))),
+                        gap: prop(element, "gap").and_then(|gap| gap.parse().ok()).unwrap_or(0),
+                    },
                     _ => RederivedLayout::Column,
                 });
                 layout_view(tag, layout, style, children)
@@ -423,6 +427,10 @@ impl FrameView<'_> {
             if let Some(target) = control.submit {
                 input = input.on_submit(self.action(target));
             }
+            input = input.navigation(control.keys.iter()
+                .filter(|(key, _)| matches!(key.as_str(), "up" | "down"))
+                .map(|(key, target)| (key.clone(), self.action(*target)))
+                .collect());
         }
         self.focusable(input.build(), path, None)
     }
@@ -439,10 +447,14 @@ impl FrameView<'_> {
     fn focusable(&self, child: View<NodeDesktopMsg>, path: &[usize], activation: Option<NodeDesktopMsg>) -> View<NodeDesktopMsg> {
         let Some(control) = self.frame.control(path) else { return child };
         let Some(id) = &control.focus else { return child };
+        let input = matches!(&child, View::Input { .. });
         View::FocusTarget {
             id: focus_id(self.session, self.instance, id),
             activation,
-            keys: control.keys.iter().map(|(key, target)| (key.clone(), self.action(*target))).collect(),
+            keys: control.keys.iter()
+                .filter(|(key, _)| !input || !matches!(key.as_str(), "up" | "down"))
+                .map(|(key, target)| (key.clone(), self.action(*target)))
+                .collect(),
             on_focus: control.on_focus.then(|| self.notice(id, true)),
             on_blur: control.on_blur.then(|| self.notice(id, false)),
             child: Box::new(child),

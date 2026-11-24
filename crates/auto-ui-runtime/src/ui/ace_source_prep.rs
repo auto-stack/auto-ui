@@ -1008,6 +1008,22 @@ pub fn prepare_component_source(
     project_root: &Path,
     src: &str,
 ) -> Result<PreparedComponentSource, String> {
+    prepare_component_source_for_target(project_root, src, false)
+}
+
+/// Preserve legacy literal storage keys when Vue renders the checked package.
+pub fn prepare_vue_component_source(
+    project_root: &Path,
+    src: &str,
+) -> Result<PreparedComponentSource, String> {
+    prepare_component_source_for_target(project_root, src, true)
+}
+
+fn prepare_component_source_for_target(
+    project_root: &Path,
+    src: &str,
+    persist_widget_storage: bool,
+) -> Result<PreparedComponentSource, String> {
     let deps = pac_dep_roots(project_root);
     // PLAN-105 T-02（U03 真语料 018/022）：`routes`/`outlet` 页面组合第一片。
     // 路由页面组合默认**关闭**：018 的页面单元仍带未定型 `List` 字段（组件面
@@ -1345,10 +1361,13 @@ pub fn prepare_component_source(
     // 稳定映射）：`storage.get("k")` → `.__st_k`；`storage.set("k", v)` →
     // `.__st_k = v`；`Time.now_sec()` → `.__now_sec`（宿主装载时种子注入）。
     let mut host_fields: Vec<(String, String)> = Vec::new();
-    out = rewrite_host_storage(&out, &mut host_fields);
+    let mut storage_keys = StorageFields::new();
+    out = rewrite_host_storage(&out, &mut host_fields,
+        (persist_widget_storage && package_face_target).then_some(&mut storage_keys));
     if !host_fields.is_empty() {
         out = inject_model_fields(&out, &host_fields);
     }
+    out = bind_vue_widget_storage(out, storage_keys);
     // 声明（内联样式 / 记录类型 / helper 函数 / store 块）必须落在**组件头之前**：
     // 两条消费面都按源码顺序收集，组件之后声明的符号在投影期解析不到。
     if !inlined.is_empty() || !store_blocks.is_empty() || !fn_blocks.is_empty() || !type_blocks.is_empty() {
@@ -2534,7 +2553,11 @@ fn host_field_name(key: &str) -> String {
 }
 
 /// `storage.get/set(<literal key>, …)` 与 `Time.now_sec()` 的组件面改写。
-fn rewrite_host_storage(src: &str, fields: &mut Vec<(String, String)>) -> String {
+fn rewrite_host_storage(
+    src: &str,
+    fields: &mut Vec<(String, String)>,
+    mut storage_keys: Option<&mut StorageFields>,
+) -> String {
     let mut out = src.to_string();
     // Time.now_sec() → .__now_sec（模型 int 字段，宿主装载时种子注入）。
     if out.contains("Time.now_sec()") {
@@ -2570,6 +2593,7 @@ fn rewrite_host_storage(src: &str, fields: &mut Vec<(String, String)>) -> String
         let Some(end) = end else { break };
         let value = args[comma + 1..comma + 1 + end].trim().to_string();
         let name = host_field_name(&key);
+        note_storage_field(&mut storage_keys, &name, &key);
         if !fields.iter().any(|(n, _)| n == &name) {
             fields.push((name.clone(), "str".to_string()));
         }
@@ -2591,6 +2615,7 @@ fn rewrite_host_storage(src: &str, fields: &mut Vec<(String, String)>) -> String
             break;
         }
         let name = host_field_name(&key);
+        note_storage_field(&mut storage_keys, &name, &key);
         if !fields.iter().any(|(n, _)| n == &name) {
             fields.push((name.clone(), "str".to_string()));
         }
@@ -2598,6 +2623,51 @@ fn rewrite_host_storage(src: &str, fields: &mut Vec<(String, String)>) -> String
         out.replace_range(pos..whole_end, &format!(".{name}"));
     }
     out
+}
+
+// A collision is left on the legacy in-memory path, since one model
+// field cannot safely represent two different persistent keys.
+type StorageFields = std::collections::BTreeMap<String, Option<String>>;
+
+fn note_storage_field(fields: &mut Option<&mut StorageFields>, field: &str, key: &str) {
+    let Some(fields) = fields.as_deref_mut() else { return };
+    fields.entry(field.to_owned()).and_modify(|previous| {
+        if previous.as_deref() != Some(key) { *previous = None; }
+    }).or_insert_with(|| Some(key.to_owned()));
+}
+
+fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String {
+    if fields.is_empty() { return source; }
+    let (Some(msg), Some(on)) = (find_section_open(&source, "msg"), find_section_open(&source, "on")) else {
+        return source;
+    };
+    let mut messages = String::new();
+    let mut handlers = String::new();
+    let mut binds = String::new();
+    for (field, key) in fields {
+        let Some(key) = key.filter(|key| !key.is_empty() && key.bytes().all(|ch| {
+            ch.is_ascii_alphanumeric() || b"._-".contains(&ch)
+        })) else { continue };
+        let restore = format!("__auto_restore_{field}");
+        messages.push_str(&format!("\n        {restore}(str),"));
+        handlers.push_str(&format!("\n        .{restore}(stored) -> {{ .{field} = stored }}"));
+        binds.push_str(&format!("\n        \"storage:{key}:{field}\" -> .{restore}"));
+    }
+    if binds.is_empty() { return source; }
+    let (bind, binds) = if let Some(open) = find_section_open(&source, "bind") {
+        (open + 1, binds + "\n")
+    } else {
+        let start = source[..msg].rfind('\n').map_or(0, |index| index + 1);
+        (start, format!("    bind {{{binds}\n    }}\n"))
+    };
+    let mut inserts = [(msg + 1, messages + "\n"), (on + 1, handlers + "\n"), (bind, binds)];
+    inserts.sort_by_key(|(offset, _)| std::cmp::Reverse(*offset));
+    let crlf = source.contains("\r\n");
+    for (offset, text) in inserts {
+        let text = if crlf { text.replace('\n', "\r\n") } else { text };
+        source.insert_str(offset, &text);
+    }
+    source
 }
 
 /// AV 包面：对**纯 store 单元**做装载前归一（PLAN-112，025 真语料）。
@@ -2634,7 +2704,7 @@ pub fn prepare_store_units(
                 unit.source = normalize_store_element_ownership(&unit.source);
                 if storage_keys_are_literals(&unit.source) {
                     let mut fields = Vec::new();
-                    let out = rewrite_host_storage(&unit.source, &mut fields);
+                    let out = rewrite_host_storage(&unit.source, &mut fields, None);
                     if !fields.is_empty() {
                         unit.source = inject_model_fields(&out, &fields);
                     }

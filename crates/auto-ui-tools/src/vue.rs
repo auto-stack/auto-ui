@@ -8339,7 +8339,7 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             // 形态拒掉（028：`expected fn, found widget`）。路由/导入判定仍用
             // 上面的原始源 AST。
             let prepared = project_root_of(&app_at).and_then(|root| {
-                auto_ui_runtime::ui::ace_source_prep::prepare_component_source(&root, &source).ok()
+                auto_ui_runtime::ui::ace_source_prep::prepare_vue_component_source(&root, &source).ok()
             });
             let package_source = prepared.as_ref().map(|p| p.source.as_str()).unwrap_or(source.as_str());
             generate_linked_front_sfc(&app_at, package_source, &modules)
@@ -8450,7 +8450,7 @@ fn ace_vue_sfcs(
     // （子 widget 站点/通道已内联），故单件即根 App.vue。
     if let Some(root) = project_root_of(at_path) {
         if let Ok(prepared) =
-            auto_ui_runtime::ui::ace_source_prep::prepare_component_source(&root, content)
+            auto_ui_runtime::ui::ace_source_prep::prepare_vue_component_source(&root, content)
         {
             // PLAN-119：**同源 store 片断**（单元级 `use <unit>: <Store>` 经 prep
             // 内联后的形态）同样必须走包面 SFC——组件面不收列表 model 字段

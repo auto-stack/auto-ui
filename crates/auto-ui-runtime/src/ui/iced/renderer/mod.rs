@@ -9707,6 +9707,31 @@ widget LoginChild {
         })
     }
 
+    #[test]
+    fn p122_named_space_keeps_the_authored_shortcut_modifiers() {
+        use iced::keyboard::{key, Event, Key, Modifiers};
+
+        let key = Key::Named(key::Named::Space);
+        let physical_key = key::Physical::Unidentified(key::NativeCode::Unidentified);
+        let bindings = [
+            (" ".to_owned(), "Space".to_owned()),
+            ("Ctrl+ ".to_owned(), "Open".to_owned()),
+            ("Ctrl+Alt+ ".to_owned(), "Alternate".to_owned()),
+        ].into_iter().collect();
+        for (modifiers, expected) in [
+            (Modifiers::empty(), "Space"),
+            (Modifiers::CTRL, "Open"),
+            (Modifiers::CTRL | Modifiers::ALT, "Alternate"),
+        ] {
+            let event = iced::Event::Keyboard(Event::KeyPressed {
+                key: key.clone(), modified_key: key.clone(), physical_key,
+                location: iced::keyboard::Location::Standard, modifiers, repeat: false, text: None,
+            });
+            let message = keyboard_event_message(event, iced::event::Status::Ignored, &bindings, true).unwrap();
+            assert_eq!(message.event, expected);
+        }
+    }
+
     /// 042 双 input 形态的登记表快照(DFS 序 = 视觉树序:user 在前)。
     fn p491_registry() -> Vec<iced::widget::Id> {
         let mut ids = Vec::new();

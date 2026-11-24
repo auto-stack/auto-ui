@@ -3182,7 +3182,11 @@ impl NodeDesktopBridge {
         if let Some(session) = self.session {
             let mut host = host().write().unwrap();
             if let Some(front) = host.get(session) {
-                let focus = frame.focus_target().map(|target| package_view::focus_id(session, instance, target));
+                let editor = frame.legacy_input_focus();
+                let previous_editor = front.package_frame(instance).and_then(PackageFrame::legacy_input_focus);
+                let same_editor = editor.is_some() && editor == previous_editor;
+                let focus = frame.focus_target().map(|target| package_view::focus_id(session, instance, target))
+                    .or_else(|| editor.filter(|_| !same_editor).map(|(_, target)| target.to_owned()));
                 let pending_before = front.package_focus_notices.len();
                 front.package_focus_notices.retain(|(root, _, notice)| {
                     *root != instance || frame.focus_notice_target(notice).is_some()
@@ -3195,7 +3199,9 @@ impl NodeDesktopBridge {
                 });
                 front.stale_rejected += (pending_before - front.package_events.len()) as u64;
                 front.package_frames[instance] = frame;
-                front.publish_focus(focus);
+                if focus.is_some() || !same_editor {
+                    front.publish_focus(focus);
+                }
                 front.applies += 1;
             }
         }

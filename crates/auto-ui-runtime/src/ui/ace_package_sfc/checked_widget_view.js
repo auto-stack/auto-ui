@@ -565,6 +565,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     col: 'flex flex-col',
     row: 'flex flex-row',
     grid: 'grid',
+    spacer: 'flex-1',
     scroll: 'overflow-y-auto',
     'preview-card': 'w-full min-w-0 border rounded-md p-4',
     sidebar_provider: 'flex',
@@ -592,6 +593,17 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     : undefined;
   props.class = [layout[tag], buttonClasses, properties.get('style'), properties.get('class')];
   props.style = logicalBoxStyle(properties.get('coords'), props.class);
+  if (tag === 'grid') {
+    const cols = Number(properties.get('cols') ?? properties.get('columns'));
+    const gap = Number(properties.get('gap'));
+    const utilities = props.class.filter(Boolean).join(' ');
+    if (Number.isInteger(cols) && cols > 0 && cols <= 65535 && !/\bgrid-cols-/.test(utilities)) {
+      props.style = { ...props.style, gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` };
+    }
+    if (Number.isInteger(gap) && gap >= 0 && gap <= 65535 && !/\bgap-/.test(utilities)) {
+      props.style = { ...props.style, gap: `${gap}px` };
+    }
+  }
   for (const [property, callbacks] of listeners) props[property] = callbacks;
   const label = properties.get('text');
   if (label !== undefined && children.length === 0) children = [label];
@@ -612,6 +624,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   }
   if (tag === 'codeblock') return h('pre', props, [h('code', properties.get('code') ?? '')]);
   if (tag === 'separator') return h('hr', props);
+  if (tag === 'spacer') return h('div', { ...props, 'aria-hidden': 'true' });
   if (tag === 'checkbox') {
     if (props['aria-label'] === undefined && children.every(child => typeof child === 'string')) {
       const label = children.join(' ');

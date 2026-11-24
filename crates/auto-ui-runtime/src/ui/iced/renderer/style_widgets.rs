@@ -2152,13 +2152,7 @@ pub(super) fn derive_input_id(
 ) -> iced::widget::Id {
     match primary {
         Some((widget, event)) => format!("auto_input_{}_{}", widget, event).into(),
-        None => format!(
-            "auto_input_{}_{}_{}",
-            placeholder,
-            width.unwrap_or(0),
-            password
-        )
-        .into(),
+        None => crate::ui::view::fallback_input_id(placeholder, width, password).into(),
     }
 }
 
