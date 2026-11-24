@@ -434,6 +434,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 1 | from: new | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb | next: work（T-02，核共享规则归属并重跑受检入口）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui 8e7ce8c0 / auto-lang 27a572afb | code_commit: auto-ui a852ba8d / auto-lang f8a42ffeb | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02（V-02a 的 handler 早退）| blockers: 无 | next_responsible_role: work
+
+- AGE 包面 handler 的无值 `return` 经 CST 进入共享受检语句树。降级把退出范围限定在当前调用，退出前的模型写入仍通过现有提交路径，调用者继续执行。AV 正例的两次派发分别观察到 `112` 和 `1133`，区分嵌套循环早退、调用方继续、普通循环落出以及顶层早退。负例在 `return 7` 的 `7` 上报 `source.age.handler-return-value`。A2Vue SFC 正例证实后续赋值只在继续执行的分支，模型写回位于分支之后。
+- 共享规则已对照在途 PLAN-1068。其 `for-in-stmt` 修复把 AAC 同时接纳的两形改为备选；PLAN-122 还需在包面的 `stmt` 分派和 `for-in-stmt` 接入 `age-package`。CST 已有 `ForIn` 投影，先用小包验证复用及 `else if`/`while` 的实际失败边界。此轮 grammar 只改 handler 专有规则，1068 的 `for-in-stmt` 保持单写。
+
+| 本轮测试 | 结果 | 准备 | 独立运行与清理 |
+|---|---|---|---|
+| `ace-av --test conformance` 的两条新 `p122_handler_return_*`、四条既有 handler 调用/循环/错误恢复 | 6/6，最终退出 0 | `cargo test --offline --locked -p ace-av --test conformance -j 3 --no-run` 25.263 秒；首次编译在四处未补穷举处退出 101，3.332 秒 | 新用例含进程开销为 0.199／0.044 秒；既有 0.138／0.322／0.108／0.104 秒 |
+| `plan980_package_sfc` 的 `p122_package_sfc_emits_checked_handler_early_return` 与两个既有 `p107_package_sfc_unit_handler_*` | 3/3，最终退出 0；前两轮新用例断言误读生成的算术调用和临时变量，两条旧用例均过 | `cargo test --offline --locked -p auto-ui-runtime --features ace-bridge --test plan980_package_sfc -j 3 --no-run` 85.130／14.384／39.704 秒 | 新用例含进程开销 0.109 秒，前两轮 0.329／0.196 秒；末轮其余 0.089／0.079 秒 |
+
+定向用例以预构建二进制执行 `--exact`，发现与清理未分计。三条新增测试均在 10 秒内。AV 记录 `r2-handler-av-tests.log` SHA256 `3310d45185ff19215a2c09b605d0ed208697aec9283cde3663b32166c5038d39`，旁支 `r2-handler-av-neighbors.log` SHA256 `7fcef7989d62e759742b294d47d6ca475d0895fd87c6ac2121b717bf523e904f`，Vue 最终记录 `r2-handler-vue-tests-03.log` SHA256 `acbfb702ba2b838d4a0a37d74a9ae46cd8398f26820f12be17ed7fbcd3600720`。原 Launcher 实窗与真浏览器仍待执行 T-03/T-06。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 2 | from: work | to: work | status: executing | outcome: pass（T-02 早退检查点）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui a852ba8d / auto-lang f8a42ffeb | next: work（T-02 模块函数控制流与元素值）
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
