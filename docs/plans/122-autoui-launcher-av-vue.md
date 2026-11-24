@@ -614,6 +614,10 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - 在原 `examples/ui/028-launcher` 根，用 `ace_node_desktop_window.exe --source src/front/app.at --instances 1 --hold-ms 75000 --min-frames 3 --script '2:click:0:0,100:click:0:17,140:click:0:3'` 补跑独立模式网格。运行器激活 Open、ShowGrid 和网格输入的 `onenter` 对应 Pick。7 帧，错误数 0，退出 0，耗时 11.607 秒。提交后读回 `__desktop_cmd = "launch\t011-calculator"`、`last = "011-calculator"`、首个最近项 `011-calculator` 及 `visible = "0"`。脚本回放覆盖成功请求写回。Windows 窗口工具再次观察到锁屏，实窗键盘与可见焦点仍待核验。
 - 窗口工具 SHA256 `de692cc8bd7511a194229f98eeec5d3ea938c07a413ebc418f5231da97304e27`，原入口 `756a438b7b388e1c842b435c464cfe01c1792f8420c92a2867316e245f6be722`。证据位于 `D:/autostack/plan-artifacts/plan-122/`。`r2-launcher-iced-grid-request.json` SHA256 `399500250ba5944347ac8fb0070627ed681f0326bf41ed00ae8742a3a09ef031`，`r2-launcher-iced-grid-request.log` `efde631d95ee40bc5db41304524211d46c4329ebface53109e96fe8724fbb433`。
 
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | from: work | to: user | status: executing | outcome: blocked（T-03 桌面会话连续三轮锁定） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | code_commit: auto-ui 0783bceba62da1450077491411287db84efdcd2c / auto-lang b0d5ca183205a3df77ecf00b67f689f8383fad9b | next: work（用户解锁 Windows 后复验实窗键盘及可见焦点）
+
+- 本轮以 Windows 控制台会话查询复核锁屏。Windows 10.0.26200 会话 1 的 `SessionFlags=0` 表示锁定。`r2-windows-session-locked-audit.log` SHA256 `8a1789a552ee5f4cabad473a85fb8a19c54e3bba5b2c8e8b5bad01985470e013`。已重核 Iced 拒绝、网格启动请求和 A2Vue 真浏览器的证据哈希。T-03 保留实窗输入待验，T-04/T-05/T-07/T-08 依原阶段继续。 [Windows 会话状态定义](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w)
+
 ## 10. 待澄清事项
 
-Q3 按用户在本轮目标中提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 桌面锁定，等待解锁后继续物理交互观察。当前无待用户裁定项。
+Q3 按用户在本轮目标中提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。恢复条件是用户解锁 Windows 桌面并通知继续，随后从 T-03 的实窗键盘和可见焦点验证恢复。当前无待用户裁定项。
