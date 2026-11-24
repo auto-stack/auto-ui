@@ -1099,6 +1099,15 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
                     }
                     helpers.push((name, block));
                 }
+                // PLAN-116（R-23）：store 的 handler 内联后仍调用 `file_basename`，
+                // 为它注入的实现随其它 helper 一起带到本单元。
+                let name = "__p116_file_basename";
+                if unit_src.contains("file_basename(")
+                    && !src.contains(&format!("fn {name}("))
+                    && !helpers.iter().any(|(n, _)| n == name)
+                {
+                    helpers.push((name.to_string(), FILE_BASENAME_HELPER.to_string()));
+                }
             }
         }
         let Some((dep_name, dep_root)) = deps
@@ -1137,7 +1146,111 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             out.push('\n');
         }
     }
-    own_helper_results(&parenthesize_multiline_operands(&out))
+    own_helper_results(&parenthesize_multiline_operands(&rewrite_vm_natives(
+        &out,
+    )))
+}
+
+/// prep 注入的 `file_basename` 实现（VM native 的纯文本等价物：路径的最后一段）。
+///
+/// 形参取借用的 `str`：把借用值传给 owned `Str` 形参时，受检面把源槽标成已 move，
+/// 之后同一值再用一次就过不了 MIR 校验（030 的 `LocalPicked(p, file_basename(p))`，
+/// 见计划 R-32）。
+const FILE_BASENAME_HELPER: &str = "fn __p116_file_basename(path str) Str {\n    var cut int = -1\n    var i int = 0\n    for i < path.len() {\n        var part Str = path.slice(i, i + 1)\n        if part == \"/\" || part == \"\\\\\" {\n            cut = i\n        }\n        i = i + 1\n    }\n    return path.slice(cut + 1, path.len()).clone()\n}\n";
+
+/// 受检面没有对应物的 VM native（PLAN-116 R-23）。
+///
+/// * `dialog_open(…)`：受检语言没有对话框效应。VM 合同对"宿主没有这个能力"的回答是
+///   空串，调用方把它当"取消"（030 的 `.LocalPick` 于是什么都不做，与它自己的注释
+///   一致）。调用改写成这个回答。
+/// * `file_basename(…)`：纯文本函数，由 [`FILE_BASENAME_HELPER`] 顶上。
+///
+/// 注释行不动。
+fn rewrite_vm_natives(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut need_basename = false;
+    for line in src.split_inclusive('\n') {
+        if line.trim_start().starts_with("//") {
+            out.push_str(line);
+            continue;
+        }
+        let mut line = line.to_owned();
+        // 每行从左往右推进，不依赖改写后的文本继续匹配。
+        let mut from = 0;
+        while let Some((start, _, close)) = call_span(&line, "dialog_open", from) {
+            line.replace_range(start..close + 1, "\"\"");
+            from = start + 2;
+        }
+        let mut from = 0;
+        while let Some((start, open, _)) = call_span(&line, "file_basename", from) {
+            line.replace_range(start..open, "__p116_file_basename");
+            need_basename = true;
+            from = start + "__p116_file_basename".len();
+        }
+        out.push_str(&line);
+    }
+    if need_basename {
+        out.push_str(FILE_BASENAME_HELPER);
+    }
+    out
+}
+
+/// `src[from..]` 里对 `name` 的一次调用：`(名字起点, 左括号, 右括号)`。名字前不能是
+/// 标识符字符或 `.`（排除方法与同后缀的名字），也不能落在字符串字面量里；右括号按
+/// 配对深度找，跳过字符串。
+fn call_span(src: &str, name: &str, from: usize) -> Option<(usize, usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut at = from;
+    let mut scanned = from;
+    let mut in_literal = false;
+    while let Some(offset) = src[at..].find(name) {
+        let start = at + offset;
+        // 名字之前若是未闭合的字符串，它就是文本。
+        while scanned < start {
+            match bytes[scanned] {
+                b'\\' if in_literal => scanned += 1,
+                b'"' => in_literal = !in_literal,
+                _ => {}
+            }
+            scanned += 1;
+        }
+        at = start + name.len();
+        if in_literal {
+            continue;
+        }
+        let preceded = start > 0
+            && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_' || bytes[start - 1] == b'.');
+        if preceded || !src[at..].starts_with('(') {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut i = at;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_string {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_string = false;
+                }
+            } else if b == b'"' {
+                in_string = true;
+            } else if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((start, at, i));
+                }
+            }
+            i += 1;
+        }
+        return None;
+    }
+    None
 }
 
 /// 作**二元运算右操作数**的跨行字符串加一对括号（`x + "a⏎b"` → `x + ("a⏎b")`）。
@@ -5968,6 +6081,71 @@ mod tests {
             "the carried helper must return owned text:\n{carried}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PLAN-116（R-23）：受检面没有对应物的两个 VM native——`dialog_open` 按 VM 合同
+    /// 对"宿主无此能力"的回答（空串 = 取消）改写；`file_basename` 换成注入的纯实现。
+    /// 注释行不动；实现随 store 的其它 helper 带到消费单元；没有这两种调用的单元不注入。
+    #[test]
+    fn package_prep_answers_a_native_dialog_as_cancelled_and_gives_basename_a_helper() {
+        let root = dep_less_project("natives");
+        let store_src = r#"store PlayerStore {
+    model { var label str = "" }
+    on {
+        // dialog_open("in a comment") and file_basename("here") stay as written.
+        .LocalPick -> {
+            var p str = dialog_open("mp4, mkv")
+            if p != "" {
+                PlayerStore.LocalPicked(p, file_basename(p))
+            }
+        }
+        .Note -> { .label = "calls dialog_open(x) and file_basename(y) are text here" }
+    }
+}
+"#;
+        // 搬运 helper 时读的是磁盘上的 store 单元，所以先把它写进工程。
+        std::fs::write(root.join("src/front/player_store.at"), store_src).unwrap();
+        let store = prepare_package_source(&root, store_src);
+        assert!(
+            store.contains("var p str = \"\"\n"),
+            "the dialog answers an empty string, which the caller reads as cancelled:\n{store}"
+        );
+        assert!(
+            store.contains("PlayerStore.LocalPicked(p, __p116_file_basename(p))"),
+            "{store}"
+        );
+        assert_eq!(
+            store.matches("dialog_open(").count(),
+            2,
+            "only the commented call and the one inside a string literal keep their name:\n{store}"
+        );
+        assert!(
+            store.contains(r#".label = "calls dialog_open(x) and file_basename(y) are text here""#),
+            "a call-shaped text inside a string literal is text:\n{store}"
+        );
+        assert!(
+            store.contains("// dialog_open(\"in a comment\") and file_basename(\"here\") stay as written."),
+            "{store}"
+        );
+        assert_eq!(
+            store.matches("fn __p116_file_basename(path str) Str {").count(),
+            1,
+            "the helper is appended once:\n{store}"
+        );
+        assert!(!store.contains(") -> str {"), "{store}");
+
+        let consumer = "use player_store: PlayerStore\nwidget App {\n    view { text \"x\" { } }\n}\n";
+        let prepared = prepare_package_source(&root, consumer);
+        assert!(
+            prepared.contains("fn __p116_file_basename(path str) Str {"),
+            "the store's handlers are inlined into the consumer, so the helper travels with them:\n{prepared}"
+        );
+
+        let plain = dep_less_project("natives-plain");
+        let untouched = prepare_package_source(&plain, consumer);
+        assert!(!untouched.contains("__p116_file_basename"), "{untouched}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&plain);
     }
 
     /// PLAN-116（R-05）：作二元运算右操作数的跨行字符串加括号；其余形状不动。

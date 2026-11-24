@@ -285,6 +285,7 @@ fn plan116_t01_package_closure_prepped() {
     use auto_ui_runtime::ui::ace_state_bridge::AceAlias;
 
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+    let mut failed = Vec::new();
     for (app, files) in [
         ("020-music-player", vec!["app", "controls", "nav_sidebar", "player_store", "queue_drawer", "stage", "tracklist", "viewport"]),
         ("030-video-player", vec!["app", "controls", "player_store", "playlist", "viewport"]),
@@ -324,7 +325,10 @@ fn plan116_t01_package_closure_prepped() {
                     });
                     println!("PKG_PREPPED_CLOSURE {app}: ERR {}: {}{}", d.code, d.message, site.unwrap_or_default());
                 }
+                failed.push((app, ds));
             }
         }
     }
+    // 两个原样包的闭包都必须编译（2026-11-25 起：020 自 R-21、030 自 R-23）。
+    assert!(failed.is_empty(), "the as-is package closures must compile: {failed:#?}");
 }
