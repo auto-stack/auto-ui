@@ -359,6 +359,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 9 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 | next: user（§10 Q2：裁定①所指能力已存在，真实缺口为 L1–L4，请确认范围）
 
+2026-11-25 §10 裁定结果（用户：**Q2 选 2**）：用 auto-ui 侧现成的 prep 改写处理依赖组件包（装配依赖模块时套用 `return`→标志位、for-in→下标循环、`while`→条件 `for` 等），L4 定位后另行确定；**不动 auto-lang，不改 096 的源文件**。裁定①（扩 auto-lang 语言面）随之作废，auto-lang 树不产生提交。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r1 | round: 10 | from: user | to: work | status: executing | outcome: pass（裁定落定，续跑）| worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8e7ce8c0 | next: work（T-02 余量：依赖组件包装配改写）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
