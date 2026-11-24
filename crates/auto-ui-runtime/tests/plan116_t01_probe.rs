@@ -305,8 +305,16 @@ fn plan116_t01_package_closure_prepped() {
         match res {
             Ok(c) => println!("PKG_PREPPED_CLOSURE {app}: OK components={}", c.description.components.len()),
             Err(ds) => {
-                for d in ds.iter().take(3) {
-                    println!("PKG_PREPPED_CLOSURE {app}: ERR {}: {}", d.code, d.message);
+                for d in ds.iter().take(8) {
+                    // 模块限定诊断形如 `app::<unit>:<line>:<col>: …`；按 unit 取
+                    // prep 后源的那一行，直接说明诊断落在哪条作者语句上。
+                    let site = units.iter().find_map(|u| {
+                        let rest = d.message.strip_prefix(&format!("app::{}:", u.id))?;
+                        let line = rest.splitn(3, ':').next()?.parse::<usize>().ok()?;
+                        let text = u.source.lines().nth(line - 1).map(str::trim).unwrap_or("");
+                        Some(format!(" | {}:{line} `{text}`", u.id))
+                    });
+                    println!("PKG_PREPPED_CLOSURE {app}: ERR {}: {}{}", d.code, d.message, site.unwrap_or_default());
                 }
             }
         }

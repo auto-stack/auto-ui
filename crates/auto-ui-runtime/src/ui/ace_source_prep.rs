@@ -1056,9 +1056,6 @@ pub fn project_root_of(path: &Path) -> PathBuf {
 }
 pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
     let deps = pac_dep_roots(project_root);
-    if deps.is_empty() {
-        return src.to_string();
-    }
     let mut styles: Vec<(String, String)> = Vec::new();
     // PLAN-116（R-14）：随 Store 导入一并带上的顶层 helper。
     let mut helpers: Vec<(String, String)> = Vec::new();
@@ -1140,7 +1137,141 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             out.push('\n');
         }
     }
-    out
+    own_helper_results(&out)
+}
+
+/// 顶层 helper **结果位**的 `str` 改写成 owned `Str`（`fn f(x float) str {` →
+/// `fn f(x float) Str {`；等长，字节偏移不变）。对本单元自己的与随 store 搬来的
+/// helper 一视同仁（都从列 0 起）。
+///
+/// VM/TS 语料按旧拼写规则写 helper：`str` 在参数位是借用，在返回位是 owned
+/// （`fn fmt_clock(sec float) str { … return a + ":" + b }`）。受检包面把结果位的
+/// `str` 当**借用结果**——借用结果不得返回 owned 拼接（`source.type-mismatch:
+/// expected str, found Str`；资源规划的 `verify.borrow-escape` 拦得对：owned 临时值
+/// 在函数退出时释放）。写成 `Str` 后结果位是 owned：返回 owned 拼接直接成立，
+/// 返回借用局部/参数则按值拷贝（语言既有规则）。
+///
+/// 与 [`rewrite_model_text_fields`] / [`rewrite_record_text_fields`] 同族：VM 拼写在
+/// owned 位置归一为 `Str`。只认列 0 的 `fn`/`pub fn`，跳过字符串与 `//` 注释，
+/// 且只在结果词恰为 `str` 时替换（已写 `Str`、`int` 等不动）。
+fn own_helper_results(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
+    let mut line_start = true;
+    let mut in_string = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            // 行注释：整行跳到行尾（注释里的引号不开字符串）。
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            line_start = true;
+            continue;
+        } else if b == b'"' {
+            in_string = true;
+        } else if line_start && (src[i..].starts_with("fn ") || src[i..].starts_with("pub fn ")) {
+            if let Some(word) = borrowed_result_word(src, i) {
+                // 等长替换：`str` → `Str`。
+                out[word] = b'S';
+            }
+        }
+        line_start = b == b'\n';
+        i += 1;
+    }
+    // 只动了一个 ASCII 字母，长度与 UTF-8 结构都不变。
+    String::from_utf8(out).unwrap_or_else(|_| src.to_string())
+}
+
+/// 从列 0 的 `fn`/`pub fn` 头起，找到参数表右括号之后的结果词；它恰为借用拼写
+/// `str` 时返回其首字节偏移（头不完整或结果词是别的拼写则 `None`）。
+fn borrowed_result_word(src: &str, start: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let skip_ws = |mut i: usize| {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let mut i = skip_ws(start + src[start..].find("fn ")? + 3);
+    if !bytes.get(i).is_some_and(|&b| is_ident(b)) {
+        return None;
+    }
+    while i < bytes.len() && is_ident(bytes[i]) {
+        i += 1;
+    }
+    i = skip_ws(i);
+    if bytes.get(i) == Some(&b'<') {
+        // 泛型参数表：跳到配对的 `>`。
+        let mut depth = 0i32;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'<' => depth += 1,
+                b'>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        i = skip_ws(i + 1);
+    }
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 1i32;
+    let mut in_string = false;
+    i += 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    i = skip_ws(i + 1);
+    if src[i..].starts_with("->") {
+        i = skip_ws(i + 2);
+    }
+    let word_start = i;
+    while i < bytes.len() && is_ident(bytes[i]) {
+        i += 1;
+    }
+    (src.get(word_start..i) == Some("str")).then_some(word_start)
 }
 
 /// 顶层（缩进 0）`fn` 的名字与完整块（含 `pub ` 前缀形）。
@@ -5644,6 +5775,91 @@ mod tests {
             !prepared.source.contains("Phase B"),
             "trailing comment on style declaration must not leak into widget attr: {}",
             prepared.source
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PLAN-116（R-20）：没有 pac 依赖的工程也要走完 prep——store helper 的搬运
+    /// 与结果位归一不依赖样式依赖是否在位。
+    fn dep_less_project(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "p116-no-dep-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("src/front")).unwrap();
+        std::fs::write(root.join("pac.at"), "name: \"app\"\nversion: \"1.0.0\"\n").unwrap();
+        std::fs::write(
+            root.join("src/front/player_store.at"),
+            "fn fmt_clock(sec float) str {\n    return sec.to_string() + \":00\"\n}\n\
+             store PlayerStore {\n    model { var label str = \"\" }\n    on { .Tick -> { .label = fmt_clock(1.0) } }\n}\n",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn package_prep_normalizes_a_helper_result_to_owned_text() {
+        let root = dep_less_project("result");
+        // 结果词恰为 `str` 才替换：已写 `Str`、其它类型、参数位与局部、缩进 fn、
+        // 字符串与注释里的同样拼写都不动。
+        let src = [
+            "fn fmt_clock(sec float) str {",
+            "    var s str = \"fn trap() str {\"",
+            "    // fn commented() str {",
+            "    return s",
+            "}",
+            "pub fn multi(",
+            "    a int,",
+            "    b str,",
+            ") -> str {",
+            "    return b",
+            "}",
+            "fn already() Str {",
+            "    return \"x\"",
+            "}",
+            "fn count() int {",
+            "    return 1",
+            "}",
+            "widget App {",
+            "    view { text \"x\" { } }",
+            "    on { .Go -> { fn inner() str { return \"\" } } }",
+            "}",
+            "",
+        ]
+        .join("\n");
+        let prepared = prepare_package_source(&root, &src);
+        assert_eq!(prepared.len(), src.len(), "the rewrite is same-length");
+        assert!(prepared.contains("fn fmt_clock(sec float) Str {"), "{prepared}");
+        assert!(prepared.contains(") -> Str {"), "{prepared}");
+        assert!(prepared.contains("fn already() Str {"), "{prepared}");
+        assert!(prepared.contains("fn count() int {"), "{prepared}");
+        assert!(prepared.contains("\x20   b str,"), "a `str` parameter stays borrowed: {prepared}");
+        assert!(prepared.contains("var s str = \"fn trap() str {\""), "{prepared}");
+        assert!(prepared.contains("// fn commented() str {"), "{prepared}");
+        assert!(prepared.contains("fn inner() str {"), "an indented fn is not a module helper: {prepared}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn package_prep_normalizes_the_store_unit_and_carries_its_helper() {
+        let root = dep_less_project("carry");
+        let store_src = std::fs::read_to_string(root.join("src/front/player_store.at")).unwrap();
+        let store = prepare_package_source(&root, &store_src);
+        assert!(store.contains("fn fmt_clock(sec float) Str {"), "{store}");
+
+        let consumer = "use player_store: PlayerStore\nwidget App {\n    view { text \"x\" { } }\n}\n";
+        let prepared = prepare_package_source(&root, consumer);
+        // R-14：store 的顶层 helper 随导入带到消费单元；R-20：带来的那份结果位同样归一。
+        let carried = prepared
+            .strip_prefix(consumer)
+            .unwrap_or_else(|| panic!("the consumer text must come first unchanged:\n{prepared}"));
+        assert!(
+            carried.contains("fn fmt_clock(sec float) Str {") && !carried.contains(") str {"),
+            "the carried helper must return owned text:\n{carried}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
