@@ -602,6 +602,13 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 13 | from: work | to: work | status: executing | outcome: pass（T-06） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 917e08f9 / auto-lang b3aec5ebd | next: work（T-03 实窗输入）
 
+2026-11-25 stage: review | review_scope: phase | reviewer_identity/limitations: 实施会话就绪核对，独立复审待 T-03 结束 | plan_id: PLAN-122 | plan_revision: r2 | outcome: blocked（T-03 的桌面输入观察） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui 0783bceba62da1450077491411287db84efdcd2c / auto-lang b0d5ca183205a3df77ecf00b67f689f8383fad9b | spec_inputs: b3aec5ebdfcd68f3c412ecba26f4a7da7c53b846（SD-01/02 草稿） | acceptance_results: AC-01 pass，AC-02 partial，AC-03 pass，AC-04/05 pending | pending_closeout_gates: T-03 实窗桌面输入，T-04/T-07 独立复审，T-05/T-08 落主 | next: work（解锁后验证）
+
+- 最终 Iced 窗口回放以原项目 `--source`、单实例运行，退出 0，61.944 秒，记录 12 帧。按序回读 Open、Edit、三次 Move、Submit、Close。提交时查询是 `to`，拒绝回应指向 `012-stopwatch`，关闭后清空 `palette_instance` 并丢弃一条迟到事件。错误数为 0。此构建后的两笔 AutoUI 提交只调整 Vue 源准备、Vue 显示及其测试。最新 Windows 观察仍返回锁屏，待解锁后核实际桌面输入并交 T-04。
+- A2Vue 最终实际生成 17.151 秒，生产构建 27.809 秒，真实浏览器回放 7.256 秒并退出 0。重查 13 个步骤截图，新增 16px 图标和按钮内图文对齐断言。`App.vue` SHA256 `186df99b851c34818dd6b9767aab536f3570409429a2af223c942d5f176059e3`。现有显式存储绑定与旧字面量键共存的负例退出 0，耗时 0.208 秒。`/favicon.ico` 返回 404，浏览器应用断言全过。计划探针移至证据目录，生成的依赖 junction 和 Vite 预览服务已清理，两仓工作树干净。
+
+最终证据 `r2-launcher-iced-final.json` SHA256 `499f9b47df2d5e7d3205f742bfdfea36b4de9c81b75beef13ef89ab76ac78008`，`r2-launcher-browser-final.log` `5330d814207513b6e07902723117ebc35a5426af0a622b4154d1ef81f09c1b28`，`r2-launcher-visual-generator.log` `edfee5dfdd2cff7b467c5ff4704da9129d6e769a2efe7a03ecc085f56758b593`，`r2-launcher-visual-build.log` `0eea1db755cf7849ececa69dedd1d225905bc7aee180a9f18dce61c0d9f82f98`，`r2-launcher-storage-binding-review-test.log` `dfd9cf4b21e489195751548af1dc836e740657f0e59aa43b49146710b6079105`。
+
 ## 10. 待澄清事项
 
 Q3 按用户在本轮目标中提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 桌面锁定，等待解锁后继续物理交互观察。当前无待用户裁定项。
