@@ -105,7 +105,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
@@ -578,6 +578,18 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 证据 SHA256 `r2-dialog-ui-run.log` `7a340404f7aed64a3b51ee3d189dac9b6771b066bed053b5f22f5ea1a1689721`，`r2-uuid-exact-02.log` `9e4b77730aee3205fac1e752f58da9db50091190091a0bb2717b621ad119ac10`，`r2-uuid-regression.log` `4bbc5f50eef17b7f17a9d5809430f9c6542d6600d5a7beb619032f7509756d4a`，`r2-palette-widget-uuid-01.log` `905df5abea132029668b4165571486398c89f6a9818e320d1fc46676a1033edc`，`r2-launcher-iced-initial-01.log` `21d07cb877f6105dff9be9d2c8b21d4b620d71c3fbd418925ba7b82b72e1b411`，`r2-launcher-vue-gen-01.log` `971cf1c8b678f8fd3d8be1dcf40033c8d6749cf384f5580794c3d46fac678ca7`。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 11 | from: work | to: work | status: executing | outcome: pass（T-02 UUID 与弹窗检查点） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8b0aeb7f / auto-lang cc7d3ea09 | next: work（T-02 原 Launcher 的列表输入和插槽组合）
+
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（T-02，双端生产入口进入行为验收） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui 8b0aeb7f / auto-lang cc7d3ea09 | code_commit: auto-ui d0840e88 / auto-lang b0d5ca183（含中间提交 0df2dc800） | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02、T-03 与 T-06 试跑 | next_responsible_role: work（T-03，T-06 行为继续）
+
+- AGE 将原 Launcher 的裸 `List` 或推导记录列表按 `CommandPalette.commands` 的名义类型校验和物化。只在已检查组件属性边界做转换。同类型、字段类型失配及动态错误按各自检查路径处理。组件状态的文本或列表进入按值调用、条件值及容器时保留状态读写。现有编译前处理移除了会截断 Launcher 排序写回的早退兼容转换，改为让 AGE 检查原控制流。
+- AV 和 A2Vue 按调用方作用域投影组件默认插槽。受检的旧式 `onqueryChanged: .PaletteQuery` 回调与显式 `$event` 使用同一出站载荷和诊断。原包的图标名来自运行时记录，A2Vue 仅为使用动态名称的页面引入本地图标目录。`028` 的主源和 `096` 的三个组件模块 SHA256 仍与冻结来源一致。
+- 64 条 AV 包面测试、5 条 Iced／Vue 组件桥定向测试及 14 条 Launcher prep 测试通过。真实 Iced `--source` 入口退出 0，记录 5 帧、根节点 `App` 和隐藏态开门控件。真实窗口脚本打开原组件，收到 `PaletteQuery` 后生成全量 12 项。Windows 桌面锁定，窗口的真实键盘和焦点验收待解锁，脚本证据仍记录实际入口和事件效果。
+- 原 `auto build --render vue --gen-only` 成功，离线依赖安装和生产构建通过。Edge 158 的独立模式已确认输入自动聚焦、12 项图标、焦点保留、方向键切换及 Enter 选中 Stopwatch 后显示 `App launching requires the AutoOS desktop. Stopwatch`。首次浏览器回放的 Escape 未关闭，已修复模态拥有的快捷键和禁用解除时恢复编辑器焦点，待下一次产物与回放确认。
+- 更正 T-01 记录中对 096 排序对照的转述。096 归档所列 `to` 顺序是 Todo、Calculator、Stopwatch、系统监视器、Auto Edit，共五项，原 028 浏览器结果与之相符。`tool` 加 `to` 的两项预期保持 Calculator、Stopwatch。原 464 验证脚本形成于 096 组件接入以前，记录了更早的默认选择、直接启动、Tab 和 Escape 合同。当前行为仍按 096 的原组件与 028 的真实入口核对，V-03/V-04 保留。
+
+证据位于 `D:/autostack/plan-artifacts/plan-122/`。`r2-state-list-av-05.log` SHA256 `37c34cc6ab7806e0321b69663b12759bef5f479465045ad3b1f36114c3eba5e6`，`r2-widget-wiring-ui-tests.log` `2a48c7679c5d2633802eba52776d29aedd87d89d2f21be76a7f37c1701d68cee`，`r2-launcher-iced-initial-05.json` `62f06a7b9b7b60e79711965001ed5e92dd6a78c49e792570b518bde1622910b0`，`r2-launcher-vue-build-06.log` `305a908ada1b7cea16951363da628c2e236ee5e2291ba550c9dcc765e4234a95`，`r2-launcher-browser-08.log` `cf2e3ab6abc0e50680e2f400bb3873e18536b9122f956c10ce7229d15ea445ff`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 12 | from: work | to: work | status: executing | outcome: pass（T-02） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d0840e88 / auto-lang b0d5ca183 | next: work（T-03 真窗与 T-06 实跑）
 
 ## 10. 待澄清事项
 
