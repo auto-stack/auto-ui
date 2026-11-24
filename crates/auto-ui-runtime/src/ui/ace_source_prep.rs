@@ -1032,6 +1032,81 @@ fn rewrite_typed_list_field(line: &str) -> Option<String> {
     Some(out)
 }
 
+/// PLAN-116（U05 020/030，R-13）：**包面**的依赖导入准备。
+///
+/// 与 [`prepare_component_source`] 的区别：包面一次编译多个单元，**不能**像
+/// 组件面那样把 store / helper / record 内联进每个单元（那会产生重复 store），
+/// 所以这里**只**处理 pac `dep` 的样式导入：
+/// * `use <dep>.<module>: <style>, …` → 行等长空白化 + 在源尾追加
+///   `style <name> = "<literal>"` 声明（包面本来就支持 `style NAME = "…"` 项）；
+/// * 找不到 literal 的成员（如 `themes.themes: Auto` 这类主题枚举）只空白化
+///   导入行——语料里它们以字符串拼写使用（`var theme_name str = "Auto"`）。
+/// 从任一源文件路径向上找最近的 `pac.at` 所在目录（工程根）。找不到就退到
+/// 文件所在目录。
+pub fn project_root_of(path: &Path) -> PathBuf {
+    let start = if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) };
+    let mut cursor = Some(start);
+    while let Some(dir) = cursor {
+        if dir.join("pac.at").is_file() {
+            return normalize(dir.to_path_buf());
+        }
+        cursor = dir.parent();
+    }
+    normalize(start.to_path_buf())
+}
+pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
+    let deps = pac_dep_roots(project_root);
+    if deps.is_empty() {
+        return src.to_string();
+    }
+    let mut styles: Vec<(String, String)> = Vec::new();
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        let t = body.trim_start();
+        let Some(rest) = t.strip_prefix("use ") else {
+            out.push_str(line);
+            continue;
+        };
+        let (module, items) = match rest.split_once(':') {
+            Some((m, i)) => (m.trim(), i.trim()),
+            None => (rest.trim(), ""),
+        };
+        let Some((dep_name, dep_root)) = deps
+            .iter()
+            .find(|(n, _)| module == n || module.starts_with(&format!("{n}.")))
+        else {
+            out.push_str(line);
+            continue;
+        };
+        let sub = if module.len() > dep_name.len() {
+            &module[dep_name.len() + 1..]
+        } else {
+            ""
+        };
+        if let Some(file) = module_file(dep_root, sub) {
+            if let Ok(dep_src) = std::fs::read_to_string(&file) {
+                for item in items.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(lit) = style_literal(&dep_src, item) {
+                        if !styles.iter().any(|(n, _)| n == item) {
+                            styles.push((item.to_string(), lit));
+                        }
+                    }
+                }
+            }
+        }
+        // 导入行等长空白化（保持后续字节偏移）。
+        out.push_str(&" ".repeat(body.len()));
+        out.push_str(nl);
+    }
+    for (name, lit) in styles {
+        out.push_str(&format!("style {name} = {lit}\n"));
+    }
+    out
+}
 /// 准备组件面源：内联依赖样式 + 空白化 `use` 行 + 类型化列表数据字段改写。
 pub fn prepare_component_source(
     project_root: &Path,

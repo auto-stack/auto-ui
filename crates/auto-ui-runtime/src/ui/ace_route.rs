@@ -48,11 +48,17 @@ pub(super) fn front_package_units(
     source: &str,
     modules: &[PathBuf],
 ) -> Result<(Vec<PackageModuleInput>, RouteModulePaths), String> {
+    // PLAN-116（R-13）：多单元包面编译前过**包面 prep**——pac `dep` 的样式导入
+    //（`use stylekit.styles: caption_text`）落成本地 `style` 声明并空白化导入行；
+    // **不**内联 store/helper（多单元编译不允许重复 store）。
+    let root = super::ace_source_prep::project_root_of(app);
     let unit = |id: String, source: String| PackageModuleInput {
         package: "app".into(),
         version: "1.0.0".into(),
         id,
-        source: super::ace_widget_packages::normalize_legacy_json_import(source),
+        source: super::ace_widget_packages::normalize_legacy_json_import(
+            super::ace_source_prep::prepare_package_source(&root, &source),
+        ),
         provider: None,
     };
     let mut paths = BTreeMap::from([("app::app".to_string(), app.to_path_buf())]);
