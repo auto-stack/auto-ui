@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 1
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -113,7 +113,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [ ] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
@@ -591,6 +591,17 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 12 | from: work | to: work | status: executing | outcome: pass（T-02） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui d0840e88 / auto-lang b0d5ca183 | next: work（T-03 真窗与 T-06 实跑）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（T-06） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | code_commit: auto-ui 917e08f9 / auto-lang b0d5ca183 | candidate_spec_commit: auto-lang b3aec5ebd（SD-01/02，待复审和落主） | task_ids: T-03 进行中、T-06 | next_responsible_role: work（T-03 实窗核验）
+
+- 原入口经 `AUTO_UI_ACE_VUE=1` 和本树 `auto-ui-tool` 进行实际 `auto build --render vue --gen-only`。依赖从离线存储安装，`pnpm run build` 退出 0。Chromium Edge 158.0.4370.33 使用真实 loopback HTTP 页面复跑。截图含初始面板、五项查询、按键与拒绝、分类、网格、关闭、Notes 启动结果，以及重载后 Recent 置顶。控制台有一条资源 404，运行全程无页面异常，Vite 报约 1.04 MB 的主 chunk。
+- 浏览器确认初始打开时输入自动聚焦。对 `to` 保持原来仍有效的 Calculator 选中项，方向键可检验 Todo → Calculator → Stopwatch 的移动。Enter 显示原独立模式拒绝并恢复输入焦点。Escape 和 Cancel 各自卸载面板，Ctrl+Space 重开保留调用方的受控查询。`tool` 子集与 096 对照相同。Grid 显示原五列，Tab 回到 palette，独立模式网格方向键及 Enter 命中 `015-notes`。最近项写入原 `launcher.recent_apps.0` 键，并在同一浏览器上下文重载后恢复。
+- Iced 真实程序 `--source src/front/app.at` 脚本用真实 `Edit` 更新 `q=to`，三次移动后由 `Submit` 回读 `012-stopwatch`、`status=rejected`。随后 `Close` 使 `visible=0`，关闭会话后实证丢弃一条迟到事件。窗口记录 12 个渲染帧，进程退出 0，耗时 70.046 秒。该记录的动作由窗口运行器注入。另用原项目和 Iced `UserInterface` 复现自动聚焦、键盘事件、拒绝与 Escape，退出 0，诊断耗时 11.012 秒。正式回归拆成 1.276 秒的受检模态焦点和按键用例，窗体 Escape、现有焦点路由、子回调、动态及静态图标发射、Ctrl+Space 的相关定向测试均通过。物理桌面会话仍待用户解锁后观察。
+- 两仓均完成所改代码的定向验证，SD-01 和 SD-02 草稿进入 AutoLang 工作分支。开发探针目录已移到证据目录，原 028/096 入口和组件模块仍保持冻结 SHA256。
+
+证据 `r2-launcher-browser-14.log` SHA256 `b71a5017437cebbf780092b5518cf2b6ec6c2ded646a3fe6b79f42feb0d6e123`，`r2-launcher-vue-final-gen.log` `b8a1d2166c249bcc16aff03ba71b93a29663a1c771f9b441bc2bdd5416841886`，`r2-launcher-vue-final-build.log` `ab2e292e5b021e6a1e3c400311e8d859c38425ba518186c37291782bdd1783fb`，`r2-launcher-iced-rejection-04.json` `547d818e789a4aac53f504e368a1d351e80fc36f3bbca317807a425fd12d0bd9`，`r2-launcher-native-key-tests-03.log` `8a96ba73779e3991ceee04049ff80d060ac36d97174e1a52509cfdd243ab032f`，`r2-launcher-checked-ui-final-tests.log` `bcf1debd66b1c49bc1da51309c36a6b77e197216dd44614a056589f7462d9407`。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 13 | from: work | to: work | status: executing | outcome: pass（T-06） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 917e08f9 / auto-lang b3aec5ebd | next: work（T-03 实窗输入）
+
 ## 10. 待澄清事项
 
-Q3 按用户在本轮目标中提出的选项 4 执行。T-02 待定位的元素值、记录 JSON 与共享 grammar 接缝由实现阶段按 §5 核定并记录。当前无待用户裁定项。
+Q3 按用户在本轮目标中提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 桌面锁定，等待解锁后继续物理交互观察。当前无待用户裁定项。
