@@ -1287,6 +1287,29 @@ pub fn prepare_component_source(
         // 两遍：第一遍把字面量列表定型，第二遍的记录推断才能从**已定型**的
         // 模型查到 `.xs[i]` 的元素类型（归一幂等：已定型行不再改动）。
         out = normalize_widget_model_package(&normalize_widget_model_package(&out));
+        // PLAN-122：包面 handler 的两条等价改写（AGE 包面判据实证，见
+        // [`rewrite_for_in_model_lists`] / [`hoist_record_element_reads`]）。
+        let (step, _) = on_block_bounds(&out);
+        if let Some((on_open, on_close)) = step {
+            let mut on = out[on_open..on_close].to_string();
+            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-0-raw.at"), &on);
+            }
+            on = rewrite_for_in_model_lists(&on);
+            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-1-forin.at"), &on);
+            }
+            on = hoist_record_element_reads(&on);
+            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-2-hoist.at"), &on);
+            }
+            on = inline_record_locals_into_model_push(&on);
+            if let Ok(dir) = std::env::var("P122_DUMP_PASSES") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join("pass-3-inline.at"), &on);
+            }
+            on = delay_model_list_move_past_last_read(&on);
+            out.replace_range(on_open..on_close, &on);
+        }
     }
     out = rewrite_str_contains(&out, &mut need_str_contains);
     // PLAN-117（round-28 ②，029 真语料）：`<text>.lower()`/`.upper()`——组件
@@ -3919,6 +3942,456 @@ fn model_list_type(model: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// `on { … }` 块体（不含花括号）的首尾偏移。
+fn on_block_bounds(src: &str) -> (Option<(usize, usize)>, ()) {
+    let mut cursor = 0usize;
+    while let Some(off) = src[cursor..].find("on {") {
+        let at = cursor + off;
+        // 只认行首缩进后的 `on {`（排除注释/字符串里的同形文本）。
+        let line_start = src[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if src[line_start..at].trim().is_empty() {
+            if let Some(end) = balanced_end(&src[at + 4..], '{', '}') {
+                return (Some((at + 4, at + 4 + end)), ());
+            }
+        }
+        cursor = at + 4;
+    }
+    (None, ())
+}
+
+/// PLAN-122：`for <item> in .<list> { … }` → 计数器 + 条件 `for`。
+///
+/// AGE 包面对「对模型列表 for-in」报 `no local named self`（空 body 即拒），
+/// 条件 `for` 是既有受检形。体 内 `<item>.<field>` 整词改写为
+/// `.<list>[<i>].<field>`；裸 `<item>`（不接字段）原样留着，由 AGE 诊断。
+/// `<list>` 不是模型列表字段（如 `for id in .palette_ids`）时同样处理——
+/// 包面对局部/模型 `List` 的下标读均成立。
+fn rewrite_for_in_model_lists(on: &str) -> String {
+    let mut out = String::with_capacity(on.len());
+    let mut counter = 0usize;
+    let mut i = 0usize;
+    while i < on.len() {
+        let line_end = on[i..].find('\n').map(|n| i + n + 1).unwrap_or(on.len());
+        let line = &on[i..line_end];
+        let t = line.trim_start();
+        let indent = &line[..line.len() - t.len()];
+        let parsed = t.strip_prefix("for ").and_then(|rest| {
+            let (item, rest) = rest.split_once(" in ")?;
+            let (list, rest) = rest.trim_start().split_once(' ')?;
+            let list = list.strip_prefix('.')?;
+            (is_ident(item) && is_ident(list) && rest.trim_start().starts_with('{'))
+                .then(|| (item, list))
+        });
+        let Some((item, list)) = parsed else {
+            out.push_str(line);
+            i = line_end;
+            continue;
+        };
+        let open = on[i..line_end].find('{').map(|n| i + n).unwrap_or(i);
+        let Some(inner_end) = balanced_end(&on[open + 1..], '{', '}') else {
+            out.push_str(line);
+            i = line_end;
+            continue;
+        };
+        let close = open + 1 + inner_end;
+        let idx = format!("__p122_i{counter}");
+        counter += 1;
+        let mut body = on[open + 1..close].to_string();
+        // `<item>.` → `.<list>[<idx>].`（整词：前一字符不是标识符字符）。
+        let pat = format!("{item}.");
+        let mut rewritten = String::with_capacity(body.len());
+        let mut cursor = 0usize;
+        while let Some(off) = body[cursor..].find(&pat) {
+            let at = cursor + off;
+            let boundary = at == 0
+                || !body.as_bytes()[at - 1].is_ascii_alphanumeric()
+                    && body.as_bytes()[at - 1] != b'_'
+                    && body.as_bytes()[at - 1] != b'.';
+            let end = at + pat.len();
+            rewritten.push_str(&body[cursor..if boundary { at } else { end }]);
+            if boundary {
+                rewritten.push_str(&format!(".{list}[{idx}]."));
+            }
+            cursor = end;
+        }
+        rewritten.push_str(&body[cursor..]);
+        body = rewritten;
+        // 体尾补计数器自增（保留体尾换行与缩进）。
+        let tail_nl = body.ends_with('\n');
+        let trimmed = body.trim_end_matches(['\n', '\r']);
+        let mut new_body = String::with_capacity(body.len() + indent.len() + 32);
+        new_body.push_str(trimmed);
+        if !trimmed.is_empty() && !trimmed.ends_with('\n') {
+            new_body.push('\n');
+        }
+        new_body.push_str(indent);
+        new_body.push_str("    ");
+        new_body.push_str(&format!("{idx} = {idx} + 1"));
+        new_body.push('\n');
+        if !tail_nl && trimmed.is_empty() {
+            new_body.clear();
+            new_body.push('\n');
+            new_body.push_str(indent);
+            new_body.push_str("    ");
+            new_body.push_str(&format!("{idx} = {idx} + 1"));
+        }
+        out.push_str(indent);
+        out.push_str(&format!("var {idx} int = 0\n"));
+        out.push_str(indent);
+        out.push_str(&format!("for {idx} < .{list}.len() {{"));
+        out.push_str(&new_body);
+        out.push('\n');
+        out.push_str(&line[..line.len() - t.len()]);
+        out.push('}');
+        i = close + 1;
+    }
+    out
+}
+
+/// PLAN-122：handler 里记录字面量的字段值若读列表元素（`.xs[i]`、
+/// `.xs[i].f.slice(…)`、含 `"… " + .xs[i] + " …"` 的拼接），把整个字段值提成
+/// 紧邻该语句之前的局部变量。
+///
+/// AGE 包面对「记录字面量内读列表元素」报 `verify.view-escape: a whole owned
+/// element is not a value`；同一表达式先赋给局部再进字面量即通过（实证）。
+/// 字段值是模型状态的纯读，语句起点到字面量之间无写入，语义等价。
+fn hoist_record_element_reads(on: &str) -> String {
+    // 候选字面量的 `{` 偏移：其后（跳过空白）是 `<key>:`。
+    let mut literals: Vec<(usize, usize)> = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(off) = on[cursor..].find('{') {
+        let at = cursor + off;
+        cursor = at + 1;
+        let after = on[at + 1..].trim_start();
+        let Some((key, rest)) = after.split_once(':') else {
+            continue;
+        };
+        if !is_ident(key) || rest.starts_with(':') {
+            continue;
+        }
+        if let Some(inner_end) = balanced_end(&on[at + 1..], '{', '}') {
+            literals.push((at, at + 1 + inner_end));
+        }
+    }
+    // 由后往前改写，偏移不漂移。
+    let mut out = on.to_string();
+    let mut counter = 0usize;
+    for (open, close) in literals.into_iter().rev() {
+        let body = &out[open + 1..close];
+        let mut parts = split_top_level_spans(body);
+        let mut hoists: Vec<(usize, usize, String)> = Vec::new();
+        for (start, end) in &parts {
+            let Some(colon) = body[*start..*end].find(':') else {
+                continue;
+            };
+            let key = body[*start..*start + colon].trim();
+            let value_at = *start + colon + 1;
+            let value = body[value_at..*end].trim();
+            if !is_ident(key) || !reads_list_element(value) {
+                continue;
+            }
+            hoists.push((value_at, *end, format!("__p122_v{counter}")));
+            counter += 1;
+        }
+        if hoists.is_empty() {
+            continue;
+        }
+        let line_start = out[..open].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let indent = out[line_start..].len() - out[line_start..].trim_start().len();
+        let mut decls = String::new();
+        // 同一字面量内由后往前替换。
+        for (value_at, end, name) in hoists.iter().rev() {
+            let value = out[open + 1 + value_at..open + 1 + *end].trim().to_string();
+            out.replace_range(open + 1 + value_at..open + 1 + *end, &format!(" {name} "));
+            decls.insert_str(0, &format!("{}var {name} = {value}\n", " ".repeat(indent)));
+        }
+        out.insert_str(line_start, &decls);
+    }
+    out
+}
+
+/// PLAN-122：`var R = { … }` 紧接 `.<list>.push(R)` → `.<list>.push({ … })`，并
+/// 删去该 `var`。
+///
+/// AGE 包面对「把记录局部变量 push 进**模型**列表」报 `verify.view-escape: a
+/// whole owned element is not a value`；同一字面量直接作实参即通过（实证；
+/// 局部列表 `xs.push(R)` 不受影响，保持原样）。只在 `R` 的下一处整词出现正是
+/// 该 push 实参时改写，其余使用形原样留着。
+fn inline_record_locals_into_model_push(on: &str) -> String {
+    let mut out = String::with_capacity(on.len());
+    let mut cursor = 0usize;
+    while let Some(off) = on[cursor..].find("var ") {
+        let at = cursor + off;
+        // 只认语句位置：前一字符是空白。
+        if at > 0 && !on.as_bytes()[at - 1].is_ascii_whitespace() {
+            out.push_str(&on[cursor..at + 4]);
+            cursor = at + 4;
+            continue;
+        }
+        let line_start = on[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if on[line_start..at].trim() != "" {
+            out.push_str(&on[cursor..at + 4]);
+            cursor = at + 4;
+            continue;
+        }
+        let rest = &on[at + 4..];
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let Some(after) = rest[name.len()..].strip_prefix(" = ").and_then(|r| r.strip_prefix('{')) else {
+            out.push_str(&on[cursor..at + 4]);
+            cursor = at + 4;
+            continue;
+        };
+        let Some(inner_len) = balanced_end(after, '{', '}') else {
+            out.push_str(&on[cursor..at + 4]);
+            cursor = at + 4;
+            continue;
+        };
+        let open = at + 4 + name.len() + 3;
+        let stmt_end = open + 1 + inner_len;
+        // 语句后到行尾只允许空白与注释。
+        let line_end = on[stmt_end..].find('\n').map(|i| stmt_end + i).unwrap_or(on.len());
+        let trailing = on[stmt_end..line_end].trim();
+        if !(trailing.is_empty() || trailing.starts_with("//")) {
+            out.push_str(&on[cursor..at + 4]);
+            cursor = at + 4;
+            continue;
+        }
+        // 下一处非空白文本。
+        let next = on[line_end..].trim_start();
+        let push_prefix: String = next.chars().take_while(|c| *c != '\n').collect();
+        let inline = push_prefix.starts_with('.')
+            && push_prefix.ends_with(&format!(".push({name})"))
+            && {
+                let list = &push_prefix[1..push_prefix.len() - ".push(".len() - name.len() - 1];
+                is_ident(list)
+            };
+        if !inline {
+            out.push_str(&on[cursor..at + 4]);
+            cursor = at + 4;
+            continue;
+        }
+        let literal = &on[open..stmt_end];
+        // 删 var 行（到行尾含换行），把 push 实参换成字面量。
+        out.push_str(&on[cursor..line_start]);
+        let next_line = &on[line_end + 1..];
+        let next_start = line_end + 1 + (next_line.len() - next_line.trim_start().len());
+        let arg_at = next_start + push_prefix.len() - name.len() - 1;
+        out.push_str(&on[next_start..arg_at]);
+        out.push_str(literal);
+        cursor = arg_at + name.len();
+    }
+    out.push_str(&on[cursor..]);
+    out
+}
+
+/// PLAN-122：模型列表赋值 `.<field> = <local>` 会**移动**局部列表；同一 handler
+/// 臂内其后对 `<local>` 的读（028 `.Launch`：`.recent = nr` 之后 `nr[0]` 写
+/// storage 槽）构成 `mir.use-after-move`。把该赋值下移到臂内最后一个读
+/// `<local>` 的顶层语句之后。
+///
+/// 等价条件：被跨过的语句不读写 `.<field>`（否则不动，交 AGE 诊断）。
+fn delay_model_list_move_past_last_read(on: &str) -> String {
+    // 以臂为单位处理：`        .Arm … -> {` 到配平的 `}`。
+    let mut out = String::with_capacity(on.len());
+    let mut cursor = 0usize;
+    while let Some(off) = on[cursor..].find(" -> {") {
+        let arrow = cursor + off;
+        let line_start = on[..arrow].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let head = on[line_start..arrow].trim_start();
+        if !head.starts_with('.') {
+            out.push_str(&on[cursor..arrow + 5]);
+            cursor = arrow + 5;
+            continue;
+        }
+        let open = arrow + 4;
+        let Some(inner_len) = balanced_end(&on[open + 1..], '{', '}') else {
+            out.push_str(&on[cursor..arrow + 5]);
+            cursor = arrow + 5;
+            continue;
+        };
+        let close = open + 1 + inner_len;
+        let arm = &on[line_start..=close];
+        let indent_len = on[line_start..].len() - on[line_start..].trim_start().len();
+        let indent = &on[line_start..line_start + indent_len];
+        let body = &on[open + 1..close];
+        let Some((moved, new_body)) = delay_move_in_arm(body, indent) else {
+            out.push_str(&on[cursor..=close]);
+            cursor = close + 1;
+            continue;
+        };
+        out.push_str(&on[cursor..open + 1]);
+        out.push_str(&new_body);
+        out.push('}');
+        cursor = close + 1;
+    }
+    out.push_str(&on[cursor..]);
+    out
+}
+
+/// 臂体内：找第一条顶层 `.<field> = <local>`，其后的顶层语句若读 `<local>`，
+/// 把赋值移到最后一条这样的语句之后。返回 `None` 表示无需/不可改写。
+fn delay_move_in_arm(body: &str, indent: &str) -> Option<(String, String)> {
+    let stmt_indent = format!("{}    ", indent);
+    let stmts = top_level_stmt_spans(body, &stmt_indent);
+    if std::env::var("P122_DEBUG").is_ok() {
+        eprintln!("P122_DEBUG arm indent={indent:?} stmts={}", stmts.len());
+        for (a, b) in &stmts {
+            eprintln!("P122_DEBUG   stmt[{}..{}] {:?}", a, b, body[*a..*b].trim().chars().take(60).collect::<String>());
+        }
+    }
+    let mut moved_idx = None;
+    for (k, (start, end)) in stmts.iter().enumerate() {
+        let t = body[*start..*end].trim_start();
+        let Some((field, value)) = t.strip_prefix('.').and_then(|r| r.split_once(" = ")) else {
+            continue;
+        };
+        let field: String = field.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let value = value.trim().trim_end_matches(['\n', '\r']);
+        // 只处理**列表**局部量：臂内此前有 `var <local> = [`。
+        let is_list_local = is_ident(&field)
+            && is_ident(value)
+            && body[..*start].contains(&format!("var {value} = ["));
+        if is_list_local {
+            moved_idx = Some((k, field.clone(), value.to_string()));
+            let _ = (start, end);
+            break;
+        }
+    }
+    let Some((k, field, local)) = moved_idx else {
+        return None;
+    };
+    let (start, end) = *stmts.get(k)?;
+    let mut last: Option<usize> = None;
+    for (j, (s, e)) in stmts.iter().enumerate().skip(k + 1) {
+        let text = &body[*s..*e];
+        if contains_member(text, &field) {
+            // 其后读写同一模型字段：保持原序。
+            return None;
+        }
+        if contains_word(text, &local) {
+            last = Some(j);
+        }
+    }
+    let last = last?;
+    if std::env::var("P122_DEBUG").is_ok() {
+        eprintln!("P122_DEBUG delay field={field} local={local} last={last}");
+    }
+    let insert_at = stmts[last].1;
+    let assign = &body[start..end];
+    let mut new_body = String::with_capacity(body.len());
+    new_body.push_str(&body[..start]);
+    new_body.push_str(&body[end..insert_at]);
+    new_body.push_str(assign);
+    new_body.push_str(&body[insert_at..]);
+    Some((field, new_body))
+}
+
+/// 模型成员 `.<field>` 的整词出现：`launcher.recent_apps` 不算 `.recent`。
+fn contains_member(text: &str, field: &str) -> bool {
+    let pat = format!(".{field}");
+    let mut cursor = 0usize;
+    while let Some(off) = text[cursor..].find(&pat) {
+        let at = cursor + off;
+        let end = at + pat.len();
+        if end >= text.len()
+            || !(text.as_bytes()[end].is_ascii_alphanumeric() || text.as_bytes()[end] == b'_')
+        {
+            return true;
+        }
+        cursor = end;
+    }
+    false
+}
+
+/// 整词出现（前一字符不是标识符/成员字符，后一字符不是标识符字符）。
+fn contains_word(text: &str, word: &str) -> bool {
+    let mut cursor = 0usize;
+    while let Some(off) = text[cursor..].find(word) {
+        let at = cursor + off;
+        let b = text.as_bytes();
+        let before_ok = at == 0
+            || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_' || b[at - 1] == b'.');
+        let end = at + word.len();
+        let after_ok = end >= b.len() || !(b[end].is_ascii_alphanumeric() || b[end] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        cursor = end;
+    }
+    false
+}
+
+/// `body` 内缩进恰为 `indent` 的顶层语句：每条从行首到块配平/行尾。
+fn top_level_stmt_spans(body: &str, indent: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let pat = format!("\n{}", indent);
+    let mut cursor = 0usize;
+    while let Some(off) = body[cursor..].find(&pat) {
+        let start = cursor + off + 1;
+        cursor = start + pat.len() - 1;
+        // 缩进必须恰好为 `indent`（下一字符不再是空白）；注释行不算语句。
+        let rest = &body[start + pat.len() - 1..];
+        if rest.starts_with(char::is_whitespace) || rest.starts_with("//") {
+            continue;
+        }
+        let mut j = body[start..].find('\n').map(|i| start + i + 1).unwrap_or(body.len());
+        // 块语句：花括号配平后才结束。
+        let mut depth: i32 = body[start..j].matches('{').count() as i32 - body[start..j].matches('}').count() as i32;
+        while depth > 0 && j < body.len() {
+            let next = body[j..].find('\n').map(|i| j + i + 1).unwrap_or(body.len());
+            depth += body[j..next].matches('{').count() as i32 - body[j..next].matches('}').count() as i32;
+            j = next;
+        }
+        out.push((start, j));
+    }
+    out
+}
+
+/// 字段值是否读列表元素：`.<ident>[`。
+fn reads_list_element(value: &str) -> bool {
+    let mut cursor = 0usize;
+    while let Some(off) = value[cursor..].find('.') {
+        let at = cursor + off;
+        let rest = &value[at + 1..];
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if is_ident(&name) && rest[name.len()..].trim_start().starts_with('[') {
+            return true;
+        }
+        cursor = at + 1;
+    }
+    false
+}
+
+/// 顶层逗号分段的首尾偏移（跳过嵌套括号与字符串）。
+fn split_top_level_spans(s: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => {
+                for (_, q) in chars.by_ref() {
+                    if q == '"' {
+                        break;
+                    }
+                }
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push((start, i));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < s.len() {
+        out.push((start, s.len()));
+    }
+    out
 }
 
 /// 把宿主仿真字段插进 `model {` 块尾（无 model 块则不插）。
