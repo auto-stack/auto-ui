@@ -117,6 +117,8 @@ after the same source is mounted again. The desktop engine waits for the
 requested file to load before publishing its time, duration, and playback
 state. It attributes end and error events to the corresponding load request.
 After natural end, the current binding still receives its pause response.
+Clearing the authored source stops playback and discards outstanding reports.
+Restoring the same source starts a fresh load.
 A `progress` control with `onseek`
 sends a seek fraction. The display-only control shows its current value
 relative to its declared maximum.

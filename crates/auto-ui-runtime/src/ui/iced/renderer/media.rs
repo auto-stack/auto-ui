@@ -282,7 +282,8 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
         // 尺寸：交给父容器（布局说了算）；widget 自身撑满可用空间。
         // PLAN-721 T-19：下行世代打戳——每次视图构建（convert）取新 epoch，
         // 该代全部 primitive 同号；contract 的单调门据此拒绝旧代迟到 prepare。
-        let source = (!src.is_empty()).then_some(src);
+        // An authored empty src explicitly clears playback.
+        let source = Some(src);
         let program = VideoProgram::new(VideoWidgetProps {
             down: VideoContractDown {
                 paused,

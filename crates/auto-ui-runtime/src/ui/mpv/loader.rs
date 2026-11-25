@@ -37,6 +37,7 @@ pub mod render_param {
 
     pub const ADVANCED_CONTROL: i32 = 10;
     pub const BLOCK_FOR_TARGET_TIME: i32 = 12;
+    pub const SKIP_RENDERING: i32 = 13;
     pub const SW_SIZE: i32 = 17;
     pub const SW_FORMAT: i32 = 18;
     pub const SW_STRIDE: i32 = 19;

@@ -307,6 +307,25 @@ impl MpvEngine {
         self.update() & render_param::UPDATE_FRAME != 0
     }
 
+    /// Service the render context while an unbound source is stopping.
+    #[cfg(feature = "mpv-widget")]
+    pub(crate) fn discard_frame(&self) {
+        let Some(ctx) = self.render.filter(|_| self.has_new_frame()) else {
+            return;
+        };
+        let mut skip: c_int = 1;
+        let mut block: c_int = 0;
+        let params = ParamList::new()
+            .push(render_param::SKIP_RENDERING, (&mut skip as *mut c_int).cast())
+            .push(render_param::BLOCK_FOR_TARGET_TIME, (&mut block as *mut c_int).cast());
+        // SAFETY: This is our live render context and both params point to
+        // stack values valid during the call. SKIP_RENDERING needs no target.
+        let rc = unsafe { (self.api.symbols.render_context_render)(ctx, params.as_ptr()) };
+        if rc < 0 {
+            log::warn!("video: 无法丢弃已解绑的帧：{}", self.api.error_text(rc));
+        }
+    }
+
     /// 把当前帧渲染进 `target`（RGBA / `rgb0` 布局，4 字节每像素）。
     ///
     /// `block_for_target_time = false`：不等 mpv 的对齐显示时间，使这次调用的

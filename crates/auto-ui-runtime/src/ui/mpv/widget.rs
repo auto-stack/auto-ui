@@ -153,10 +153,13 @@ fn with_runtime<R>(id: u64, f: impl FnOnce(&mut VideoRuntime) -> R) -> Option<R>
 ///
 /// 返回空 `Vec` 表示「目前没有新事件」——**这是常态**，不是错误。
 pub(crate) fn drain_events_for_source(id: u64, source: Option<&str>) -> Vec<VideoContractEvent> {
+    let Some(source) = source.filter(|src| !src.is_empty()) else {
+        return Vec::new();
+    };
     RUNTIMES.with(|runtimes| {
         let mut runtimes = runtimes.borrow_mut();
         let Some(runtime) = runtimes.get_mut(&id) else { return Vec::new() };
-        if runtime.contract.applied().src.as_deref() == source {
+        if runtime.contract.applied().src.as_deref() == Some(source) {
             std::mem::take(&mut runtime.pending)
         } else {
             Vec::new()
@@ -303,6 +306,11 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
                 rt.pending.clear();
             }
             let events = rt.contract.poll(engine);
+            if rt.contract.applied().src.as_deref() == Some("") {
+                engine.discard_frame();
+                pipeline.targets.remove(&self.id);
+                return Vec::new();
+            }
             rt.pending.extend(events);
             // 只在这帧真有新帧可渲染时才推进（`has_new_frame` 来自
             // ADVANCED_CONTROL，是 T-15 实测的生产形状）。
@@ -342,6 +350,9 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
         pipeline: &Self::Pipeline,
         render_pass: &mut iced_wgpu::wgpu::RenderPass<'_>,
     ) -> bool {
+        if self.down.src.as_deref() == Some("") {
+            return false;
+        }
         let Some(targets) = pipeline.targets.get(&self.id) else {
             // 还没建目标（首帧前 / 无引擎）→ 不画，让上层背景显示。
             return false;

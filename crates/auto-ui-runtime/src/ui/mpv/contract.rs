@@ -58,7 +58,7 @@ pub struct VideoContractDown {
     /// `rate`：倍速。`<= 0` 会被忽略（见 `apply` 的注释）。
     pub rate: f64,
     /// `src`：媒体地址。**本地路径与 http(s) URL 都接受**（mpv 自带网络栈）。
-    /// `None` = 不换片。
+    /// `None` = 不换片，`Some("")` = 停播并解绑当前媒体。
     pub src: Option<String>,
     /// PLAN-721 T-19：**下行世代号**——视图构建（convert）时打戳，同一
     /// 视图生成的全部 VideoPrimitive 共享同号。apply 的单调门据此拒绝
@@ -220,51 +220,58 @@ impl MediaContract {
             return 0;
         }
 
-        // ① 换片：src 变化才 loadfile。**必须先于其它属性**——否则会先给旧片
-        //    设置暂停/音量，无谓地扰动。
+        // ① Handle a source change before writing playback controls.
         if let Some(src) = down.src.as_ref().filter(|_| down.src != self.applied.src) {
-            let effective_src = if src.starts_with('/') {
-                if let Ok(base) = std::env::var("AUTO_HTTP_BASE") {
-                    let base = base.trim().trim_end_matches('/');
-                    if !base.is_empty() {
-                        format!("{}{}", base, src)
-                    } else {
-                        src.clone()
-                    }
-                } else if let Ok(port) = std::env::var("AUTO_HTTP_PORT") {
-                    let port = port.trim();
-                    if !port.is_empty() {
-                        format!("http://127.0.0.1:{}{}", port, src)
-                    } else {
-                        src.clone()
-                    }
-                } else {
-                    src.clone()
-                }
-            } else {
-                src.clone()
-            };
-            // loadfile returns before the previous file stops. Reset the
-            // uplink immediately and wait for this request's START_FILE/FILE_LOADED.
+            // Both stop and loadfile can return before the old file stops.
             self.playback = PlaybackFile::default();
             self.emitted_metadata = false;
-            self.loaded_src = None;
+            let had_active_source = self.loaded_src.take().is_some();
             self.last_seek_target = None;
             self.last_time_update = None;
             self.last_play_state = None;
             self.media_error = None;
             self.pending_load_error = false;
-            match engine.load_file(&effective_src) {
-                Ok(id) => {
-                    // Invalidate any frames still in transit from the previous source.
+            if src.is_empty() {
+                if had_active_source {
                     self.generation = self.generation.wrapping_add(1);
-                    self.playback.entries.push(id..=id);
-                    self.loaded_src = Some(src.clone());
-                    ops += 1;
+                    match engine.command(&["stop"]) {
+                        Ok(()) => ops += 1,
+                        Err(error) => log::warn!("video: 停止已解绑的媒体失败：{error}"),
+                    }
                 }
-                Err(error) => {
-                    self.media_error = Some(error);
-                    self.pending_load_error = true;
+            } else {
+                let effective_src = if src.starts_with('/') {
+                    if let Ok(base) = std::env::var("AUTO_HTTP_BASE") {
+                        let base = base.trim().trim_end_matches('/');
+                        if !base.is_empty() {
+                            format!("{}{}", base, src)
+                        } else {
+                            src.clone()
+                        }
+                    } else if let Ok(port) = std::env::var("AUTO_HTTP_PORT") {
+                        let port = port.trim();
+                        if !port.is_empty() {
+                            format!("http://127.0.0.1:{}{}", port, src)
+                        } else {
+                            src.clone()
+                        }
+                    } else {
+                        src.clone()
+                    }
+                } else {
+                    src.clone()
+                };
+                match engine.load_file(&effective_src) {
+                    Ok(id) => {
+                        self.generation = self.generation.wrapping_add(1);
+                        self.playback.entries.push(id..=id);
+                        self.loaded_src = Some(src.clone());
+                        ops += 1;
+                    }
+                    Err(error) => {
+                        self.media_error = Some(error);
+                        self.pending_load_error = true;
+                    }
                 }
             }
         }
@@ -324,7 +331,7 @@ impl MediaContract {
         }
 
         // ③ seek：**只在「目标值本身变化」时下发**（理由见模块文档第 1 条）。
-        if let Some(target) = down.position {
+        if let Some(target) = down.position.filter(|_| down.src.as_deref() != Some("")) {
             let changed = match self.last_seek_target {
                 Some(prev) => (prev - target).abs() > f64::EPSILON,
                 None => true,

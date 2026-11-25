@@ -186,6 +186,59 @@ fn replacing_source_ignores_queued_events_from_the_previous_load() {
     assert_eq!(durations, [1.5], "{events:?}");
 }
 
+#[test]
+fn clearing_source_stops_playback_and_reloading_the_same_path_recovers() {
+    if libmpv_path().is_none() {
+        eprintln!("SKIP: 本机无 libmpv");
+        return;
+    }
+    let Some(video) = sample_video() else {
+        eprintln!("SKIP: 未设 AUTO_SPIKE_VIDEO");
+        return;
+    };
+    let engine = contract_engine().expect("initialize libmpv");
+    let mut contract = MediaContract::new();
+    let source = video.to_string_lossy().into_owned();
+    let active = VideoContractDown {
+        src: Some(source.clone()),
+        paused: false,
+        epoch: 1,
+        ..Default::default()
+    };
+    let metadata = |events: &[VideoContractEvent], _: &MediaContract| {
+        events.iter().any(|event| matches!(event, VideoContractEvent::LoadedMetadata(_)))
+    };
+    contract.apply(&engine, &active);
+    let loaded = poll_until(&engine, &mut contract, Duration::from_secs(2), metadata);
+    assert!(metadata(&loaded, &contract), "{loaded:?}");
+
+    let unchanged = VideoContractDown { src: None, epoch: 2, ..active.clone() };
+    contract.apply(&engine, &unchanged);
+    assert_eq!(contract.loaded_src(), Some(source.as_str()));
+    assert_eq!(engine.get_flag("idle-active"), Some(false));
+
+    let blank = VideoContractDown { src: Some(String::new()), epoch: 3, ..active.clone() };
+    let playing_generation = contract.generation();
+    assert_eq!(contract.apply(&engine, &blank), 1, "clear sends stop");
+    assert_ne!(contract.generation(), playing_generation);
+    assert_eq!(contract.loaded_src(), None);
+    assert_eq!(contract.apply(&engine, &active), 0, "a stale render cannot remount the source");
+    let stopped = poll_until(&engine, &mut contract, Duration::from_secs(2), |_, _| {
+        engine.get_flag("idle-active") == Some(true)
+    });
+    assert_eq!(engine.get_flag("idle-active"), Some(true));
+    assert!(stopped.is_empty(), "events from the removed file: {stopped:?}");
+    assert_eq!(contract.apply(&engine, &blank), 0, "repeated blank frames are idle");
+
+    let restored = VideoContractDown { paused: true, epoch: 4, ..active };
+    contract.apply(&engine, &restored);
+    let loaded = poll_until(&engine, &mut contract, Duration::from_secs(2), metadata);
+    assert!(metadata(&loaded, &contract), "{loaded:?}");
+    assert_eq!(contract.loaded_src(), Some(source.as_str()));
+    assert_ne!(engine.get_flag("idle-active"), Some(true));
+    assert!(engine.get_f64("time-pos").is_some_and(|seconds| seconds < 0.1));
+}
+
 // ───────────────────────── 单位与默认值（不需要 mpv） ─────────────────────────
 
 /// `volume` 的共享边界是**作者面的 0..100**；Vue 侧把它翻成元素的 0..1。
