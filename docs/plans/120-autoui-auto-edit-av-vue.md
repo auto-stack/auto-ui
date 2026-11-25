@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 4
+current_step: 5
 total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
@@ -136,9 +136,9 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [x] T-10 接通 `actions` 语法
   - work，AC-06，依赖 T-09。在 AutoLang 工作树加入成员槽与校验，重生嵌入语法数据。跑 V-06 并确认原样 041 越过入口。
   - 2026-11-26 两个包编译入口已接受原样 `actions {}`，三类反例具名拒绝，两端均越过入口，见 §9。
-- [ ] T-11 接通 Iced 的动作触发
+- [x] T-11 接通 Iced 的动作触发
   - work，AC-06，依赖 T-10。键盘回退层与空 `toolbar {}` 占位。跑 V-07 的 Iced 部分与无 `actions` 对照。
-  - 2026-11-26 快捷键部分已在 Iced 真实窗口组件上验证，两端的表已合并。工具栏合成与 `enabled_if` 未做，见 §9。
+  - 2026-11-26 快捷键、空 `toolbar {}` 的按钮合成与 `enabled_if` 均已在 Iced 真实窗口组件上验证，见 §9。字面组合页那条渲染路径未接工具栏合成。
 - [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
   - work，AC-06、AC-10，依赖 T-10。工具栏占位与窗口级快捷键；非路由 lane 改用原始源并接入应用级 Store 上下文。跑 V-07 的 Chromium 部分、V-11 及已有非路由生成的逐字节对照。
 - [x] T-13 归一显式 `list` 字面量模型
@@ -330,3 +330,31 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 6 | from: work | to
 用例首版有三处期望写错（快捷键大小写、`bind` 的语法），是对照既有规则修正的，不涉及被测行为。日志在 `D:/autostack/plan-artifacts/plan-120/t11-*`。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 7 | from: work | to: work | status: executing | outcome: partial，T-11 快捷键已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `4e44720a`、AutoLang `b799f648b` | next: work，T-11 工具栏与 `enabled_if`，随后 T-12、T-14、T-15
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-11 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `4e44720a` | code_commit: AutoUI `953cb7a1` | task_ids: T-11 | next_responsible_role: work，T-12
+
+- **`enabled_if` 求值**：新增 `ui/ace_condition.rs`。支持字段读（`.store.x`、`.x`、`x`）、整数与布尔字面量、比较、`&&`/`||`/`!` 与括号。读不到字段或认不出的式子返回空，调用方按禁用处理。指向同一 handler 的多条动作里凡声明了条件的都必须为真。
+- **快捷键闸门**：`key_message` 在动作的 `enabled_if` 为假时不产生消息。状态读的是会话当前真值（`states(0)`），受检会话装载时的 `last_states` 为空，不能用。
+- **工具栏合成**：类型化包帧渲染器（`package_view.rs`）把没有子元素的 `toolbar` 按注册表合成一行按钮。每个按钮经 `PackageShortcut` 派发到该动作的 handler，与快捷键同一条通道；禁用的动作按钮置灰且点击无动作；注册表里找不到的 action 在界面上点名。分隔符渲染为竖线。
+- **边界**：字面组合页那条渲染路径（`widgets.rs`）没有接工具栏合成，该路径下的空 `toolbar` 仍落通用容器。`checked_if` 已解析但尚无消费方（菜单勾选项归 T-15）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（本任务新增 4 例，合计 13 例） | 13/13。`t11b-unit.log` `637A87E1AE47EF50`。 | 0.01 s |
+| `--test plan120_auto_edit`（新增 2 例，合计 6 例） | 6/6。`t11b-iced.log` `545B0E42606A8A0D`。 | 0.35 s |
+| `--test plan124_routes` | 10/10。 | 进程 42 s |
+| `--test plan116_av_app_host` | 5/5。 | 进程 24 s |
+| `--test plan116_av_app_http` | 5/5。 | 进程 19 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_conditions_compare_fields_with_literals` | 字段与整数字面量、布尔字段、`== true` 的比较。 | 0.01 s 档 |
+| `p120_conditions_combine_with_and_or_and_parentheses` | `&&`、`||`、`!` 与括号组合。 | 同上 |
+| `p120_conditions_fail_closed` | 读不到的字段、残缺式子、多余括号、字符串字段都返回空。 | 同上 |
+| `p120_action_enabled_follows_every_entry_for_the_handler` | 同一 handler 的多条动作逐条判条件。 | 同上 |
+| `iced_empty_toolbar_synthesizes_the_registered_buttons` | 空 `toolbar {}` 出现注册的按钮；点击 `Add` 后 Store 为 10；`Inc` 在计数为 0 时禁用、之后可用，点击后为 11；未知 action 在界面点名。 | 0.35 s 档 |
+| `iced_disabled_action_dispatches_neither_by_key_nor_by_button` | `enabled_if` 为假时 `Ctrl+n` 不派发但绑定仍在，计数变正后派发。 | 同上 |
+
+用例首版有一处用了不支持的消息相等比较，改为读按钮的禁用标志；另有一处把受检会话的装载期状态当成当前状态，由用例暴露后改读真值。日志在 `D:/autostack/plan-artifacts/plan-120/t11b-*`。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 8 | from: work | to: work | status: executing | outcome: pass，T-11 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `953cb7a1`、AutoLang `b799f648b` | next: work，T-12
