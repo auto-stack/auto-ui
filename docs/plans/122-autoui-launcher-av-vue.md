@@ -873,6 +873,23 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 28 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（AutoUI 行为用例及浏览器通过，追踪八条失败基线与语言执行） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（监测 PID 1086792 和 570820 并核实实跑结果）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（AutoLang 固定组完成归因，AutoUI 等待基线对照） | candidate: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | phase_gate: running | delivery: pending | next: merge（核对八条 AutoUI 基线终态）
+
+| AutoLang 固定组 | 通过 / 实跑 | 原 ignore | 发现 | 实跑 |
+|---|---|---|---|---|
+| `ace-syntax` | 162 / 162 | 0 | 2.486 秒 | 5.487 秒 |
+| `ace-source` | 1,030 / 1,035 | 1 | 2.374 秒 | 13.998 秒 |
+| `ace-av` | 1,728 / 1,779 | 0 | 4.784 秒 | 44.137 秒 |
+| `ace-lowering` | 9 / 9 | 0 | 1.519 秒 | 1.576 秒 |
+| `ace-a2x` | 395 / 395 | 4 | 9.902 秒 | 96.869 秒 |
+
+- 五组共 3,324 / 3,380 通过，零缺失终态。`--prepare-only --debug-tools` 外层 117.877 秒、退出 0，五个归档逐组耗时 8.192、13.439、15.520、7.816、11.377 秒。provider 编译命令内计 37.149 秒，物化命令内计 4.021 秒，均退出 0。验证产物后等待空闲 246.836 秒，12:22:32 开始正式 `--run-prepared`，外层 184.981 秒、内层 183.294 秒，原退出 1。清理未单独计时。配置 SHA256 `a560d21924cbef243572962499fb7a0eff661b1614767a469118ec3009df8a5f`，准备和执行源状态均 `51b5d1bc0f1f42b65a3aa65805f0241b3dccbdff33ca73ac4abe93f6ec240c9c`。`r27-phase-gate/language-prepared/prepared.json` SHA256 `b911774f6245966b1677f460ba4080a6439e812b34dec48380c4721318bee6a2`，`language-run/results.json` `dad9a330a1a4cd1322c9f00e18770d790f699d4e37cb05b68090495007ac55b5`，`language-run.log` `889ff7ac24217403007c06ac6f59e44670197bdfbe076396b59f237e989a4376`。
+- 比对 r22 的冻结结果，执行测试身份完全相同，16 条转绿，零新增失败。转绿的是原 118 惰性列表用例与 C/Python 产物准备后恢复的 15 条。其余 56 条的身份和诊断逐条一致，比较仅规整 Windows 测试线程 PID 和换行。`ace-source` 的 5 条 `text_record_source` 实际仍是 `verify.double-move`。`ace-av` 的 51 条在 PLAN-1133 归档冻结范围中按 15 个诊断组全部对上，其中此前具名的 5 条方法用例也在原始结果逐项出现。保留两组和总门原始 FAIL。机器对照 `r27-phase-gate/language-comparison.json` SHA256 `3d0258c55e6c135e1d135af1692618d9ca9fb721dc2628738e200d3d730fdd1b`。
+- 由基线到当前源码改动取得 21 条语言新增测试的完整身份，与 `results.json` 中唯一终态全部匹配。语法 1 条 0.201 秒，AV 15 条 0.184–0.431 秒，A2X TS 5 条 0.342–0.696 秒，均通过。逐例记录 `r27-phase-gate/language-added-case-audit.json` SHA256 `eddcc5c93a41b31d061e1ac6c58eff8a215353675be95261578c28fc9e117862`。本轮无新增正式用例。
+- 复核发现上一轮 AutoUI 基线执行器误按 Cargo ID 的 `#` 后缀提取包名，本地 ID `auto-ui-runtime#0.2.0` 的后缀只有版本。控制器仍在等候期间修正执行器，按 Cargo `manifest_path` 目录和 nextest 发现的目标名绑定测试程序，并校验所需四个程序齐备。用 r25 真实 Cargo 收据和 r27 发现结果证实两项同名集成目标定位正确。当前执行器 `run-ui-baseline-cases.py` SHA256 `e77a12db8a99b36ea428da71a8229337dd14a436ee327a5edcde3ad60f1afcc4`。同一控制器 PID `570820` 活跃，等其他测试释放空闲窗口，基线尚未构建。未实际合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 29 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（语言固定组零新增失败，AutoUI 基线仍在排队） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（继续核实 PID 570820 的构建、逐例基线与工作树恢复）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
