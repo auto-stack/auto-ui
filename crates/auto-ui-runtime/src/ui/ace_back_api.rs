@@ -354,7 +354,13 @@ fn write_binding(
             path_parameters.insert(index);
             literal.push('/');
             path.push(format!("{literal:?}"));
-            path.push(format!("arg{index}.to_string()"));
+            // A text parameter is already URL text; an int is spelt.
+            let declared = endpoint.params[index].declared_ty.trim();
+            path.push(if matches!(declared, "int" | "i32") {
+                format!("arg{index}.to_string()")
+            } else {
+                format!("arg{index}")
+            });
             literal.clear();
         } else {
             if segment.is_empty()
@@ -514,10 +520,10 @@ pub fn get_profile(username str) Comment {
             &["create_comment", "get_profile"],
         );
         let create = out.split("pub fn get_profile").next().unwrap();
-        assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0.to_string() + \"/comments\""), "{create}");
+        assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0 + \"/comments\""), "{create}");
         assert!(create.contains("{body: arg1, author: arg2}"), "{create}");
         let profile = out.split("pub fn get_profile").nth(1).unwrap();
-        assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0.to_string() + \"?\""), "{profile}");
+        assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0 + \"?\""), "{profile}");
         assert!(profile.contains("Http.get_json(url + payload)"), "{profile}");
     }
 
@@ -534,7 +540,7 @@ pub fn update_article(slug str, title str, description str, body str) Article {
             &["update_article"],
         );
         assert!(out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"), "{out}");
-        assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0.to_string()"##), "{out}");
+        assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##), "{out}");
         assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
         assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
     }
