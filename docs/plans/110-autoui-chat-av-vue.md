@@ -560,6 +560,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 待验：①消息列表内容是否渲染（frame `texts` 为空、states 未列 `st_messages`——需确认动态列表字段的帧呈现与文本叶）；②脚本点击/发送/取消/断连恢复（V-03 的适用行为）；③`SearchChanged`/`SelectContact`/`TriggerBotReply` 通道是否把载荷送到父消息。
 - A2Vue 端保持完整（18/18 含 SSE）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 脚本交互验证：联系人带载荷通道成功（SelectContact→bob）；DoSend 未发到后端（疑 `.draft` 未被键入更新）| outcome: pass（诊断）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- 落盘证据 `probe/out/av-interact-01.json`：`frames=9`、`errors=[]`；脚本 `1:click:0:2,3:type:0:16:hello-av,4:click:0:18` 依次派发 `SelectContact`（states `st_active_contact_id` 由 alice → **bob**）、`Typing`、`DoSend`。**带载荷通道（子→父）已工作**（`SelectContact(.c.id)` 把 bob 送到父消息）。
+- 但后端消息数仍为 5——`hello-av` 未 POST。最可能：checked 包面的文本输入 `value: .draft`（two-way 绑定）没有被 `TypeText` 写入模型，`.DoSend` 的 `if .draft.trim() != ""` 为假 → 通道未触发；`Typing` 走的是 `oninput` 独立臂。
+- 下一步：验证/补齐 checked 包面的输入绑定（`input { value: .field }` + `TypeText` → 模型字段更新）——017 的 Composer 依赖它；随后重跑脚本，后端应出现 `hello-av`，并补发送后清框、取消/断连恢复与关闭的 V-03 证据。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
