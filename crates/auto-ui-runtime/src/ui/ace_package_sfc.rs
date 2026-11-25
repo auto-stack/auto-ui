@@ -363,7 +363,8 @@ fn generate_route_file(
 ) -> Result<(PackageSfc, BTreeSet<PathBuf>), String> {
     let mut scoped = table.entry_units(units, entry);
     let unit = scoped.first_mut().ok_or_else(|| format!("route entry `{entry}` is missing"))?;
-    let context = prepare_page(&unit.source, None)?;
+    let candidates = package_candidates(&unit.source)?;
+    let context = prepare_page(&unit.source, &candidates, None)?;
     unit.source = context.source.clone();
     let widget_paths = if let Some(path) = source_path {
         let candidates = package_candidates(&context.source)?;
@@ -494,6 +495,9 @@ fn generate_package_sfc_leaf(
                     return Some("return");
                 }
                 ace_core::source::age_component::ComponentStmt::Call { .. } => {}
+                ace_core::source::age_component::ComponentStmt::Navigate { .. } => {
+                    return Some("navigation");
+                }
                 ace_core::source::age_component::ComponentStmt::Focus { .. } => {
                     return Some("focus request");
                 }
