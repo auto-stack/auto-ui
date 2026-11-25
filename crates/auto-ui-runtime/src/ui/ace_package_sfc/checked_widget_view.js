@@ -902,7 +902,69 @@ async function requestWidgetJson(request, signal, fileBackend) {
   }
 }
 
-function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}) {
+function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}, actions = null) {
+  // PLAN-120：`actions` 注册表。条件树由 Rust 侧同一解析器编译；读不到的字段
+  // 或认不出的式子按禁用处理。
+  const actionRegistry = actions ?? { actions: [], toolbar: [] };
+  function conditionValue(node, model) {
+    switch (node.kind) {
+      case 'field': {
+        // 导入的 store 字段在模型里带 `st_` 前缀。
+        if (Object.hasOwn(model, node.name)) return model[node.name];
+        return Object.hasOwn(model, `st_${node.name}`) ? model[`st_${node.name}`] : undefined;
+      }
+      case 'int': return node.value;
+      case 'bool': return node.value;
+      case 'not': return !conditionOk(node.operand, model);
+      case 'and': return conditionOk(node.left, model) && conditionOk(node.right, model);
+      case 'or': return conditionOk(node.left, model) || conditionOk(node.right, model);
+      case 'compare': {
+        const left = conditionValue(node.left, model);
+        const right = conditionValue(node.right, model);
+        if ((typeof left !== 'number' && typeof left !== 'boolean') ||
+            (typeof right !== 'number' && typeof right !== 'boolean')) return null;
+        switch (node.op) {
+          case '==': return left === right;
+          case '!=': return left !== right;
+          case '>': return left > right;
+          case '>=': return left >= right;
+          case '<': return left < right;
+          case '<=': return left <= right;
+          default: return null;
+        }
+      }
+      default: return null;
+  }
+  }
+  function conditionOk(node, model) {
+    const value = conditionValue(node, model);
+    return value === true || (typeof value === 'number' && value !== 0);
+  }
+  function actionEnabled(handler, model) {
+    return actionRegistry.actions.filter(action => action.handler === handler)
+      .every(action => action.enabled === null || conditionOk(action.enabled, model));
+  }
+  // 空的 `toolbar` 占位：按注册表合成一行按钮，点击派发该动作的 handler。
+  function actionToolbar(owner) {
+    return actionRegistry.toolbar.map(item => {
+      if (item.kind === 'sep') return h('span', { class: 'text-border', 'aria-hidden': 'true' }, '|');
+      const action = actionRegistry.actions.find(entry => entry.id === item.id);
+      if (action === undefined) {
+        return h('span', { role: 'alert' }, `ace.actions: unknown action \`${item.id}\``);
+      }
+      const glyph = action.icon ? checkedWidgetIcon(action.icon) : null;
+      return h('button', {
+        type: 'button',
+        disabled: !actionEnabled(action.handler, owner.model),
+        class: 'px-2 py-1',
+        onClick: () => {
+          if (!actionEnabled(action.handler, owner.model)) return;
+          dispatch(current, checkedWidgetAction(owner, { message: action.handler, types: [], values: [] }));
+        },
+      }, [glyph === null ? null : h(glyph, { class: 'size-4', 'aria-hidden': 'true' }),
+          action.title === '' ? action.id : action.title].filter(part => part !== null));
+    });
+  }
   const storeBinding = aceRoutedStoreBinding;
   const storeFields = storeBinding?.[2] ?? [];
   const routedStore = storeBinding === null ? null : aceRoutedStoreScope?.(
@@ -1024,6 +1086,9 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         const occurrence = siteOccurrences.get(element.site) ?? 0;
         siteOccurrences.set(element.site, occurrence + 1);
         const path = parentPath + JSON.stringify([element.site, key ?? occurrence]);
+        if (element.tag === 'toolbar' && element.children.length === 0) {
+          return h('div', { key: path, class: 'flex items-center gap-1' }, actionToolbar(owner));
+        }
         if (element.tag === 'slot' && suppliedSlot !== null) {
           return h(Fragment, { key: path }, render(suppliedSlot.items, suppliedSlot.owner, path, suppliedSlot.outer));
         }
@@ -1650,6 +1715,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     if (event.defaultPrevented || event.repeat || event.isComposing || event.metaKey || current === null) return;
     const key = (event.ctrlKey ? 'Ctrl+' : '') + (event.altKey ? 'Alt+' : '') + event.key;
     if (!Object.hasOwn(shortcuts, key)) return;
+    // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
+    if (!actionEnabled(shortcuts[key], current.models.get('root').model)) return;
     if (key === 'Escape' && document.querySelector('dialog:modal')) return;
     if (key === event.key && key !== 'Escape' && key !== 'Tab' && event.target instanceof Element &&
         event.target.closest('input, textarea, select, [contenteditable="true"]')) return;

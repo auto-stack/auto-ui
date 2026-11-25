@@ -1,9 +1,11 @@
 //! PLAN-120：`actions` 条目的 `enabled_if` / `checked_if` 对合并根状态求值。
 //!
 //! 支持字段读（`.store.x`、`.x`、`x`）、整数与布尔字面量、比较、`&&`/`||`/`!`
-//! 与括号。读不到的字段或认不出的式子返回 `None`，调用方按禁用处理。
+//! 与括号。式子先编译成 [`Condition`]：Iced 直接求值，Vue 运行时拿同一棵树的
+//! 序列化形。读不到的字段或认不出的式子返回 `None`，调用方按禁用处理。
 
 use super::ace_actions::Registry;
+use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Value {
@@ -19,6 +21,60 @@ impl Value {
             Self::Bool(value) => Some(*value),
             Self::Str(_) => None,
         }
+    }
+
+    fn number(&self) -> Option<f64> {
+        match self {
+            Self::Int(value) => Some(f64::from(*value)),
+            Self::Bool(value) => Some(f64::from(*value)),
+            Self::Str(_) => None,
+        }
+    }
+}
+
+/// 条件的结构树。`Field` 的名字已去掉 `store.` 前缀与开头的点。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Condition {
+    Field { name: String },
+    Int { value: i32 },
+    Bool { value: bool },
+    Not { operand: Box<Condition> },
+    And { left: Box<Condition>, right: Box<Condition> },
+    Or { left: Box<Condition>, right: Box<Condition> },
+    Compare { op: &'static str, left: Box<Condition>, right: Box<Condition> },
+}
+
+impl Condition {
+    fn evaluate(&self, field: &impl Fn(&str) -> Option<Value>) -> Option<Value> {
+        Some(match self {
+            Self::Field { name } => (field)(name)?,
+            Self::Int { value } => Value::Int(*value),
+            Self::Bool { value } => Value::Bool(*value),
+            Self::Not { operand } => Value::Bool(!operand.evaluate(field)?.truth()?),
+            Self::And { left, right } => Value::Bool(left.evaluate(field)?.truth()? && right.evaluate(field)?.truth()?),
+            Self::Or { left, right } => Value::Bool(left.evaluate(field)?.truth()? || right.evaluate(field)?.truth()?),
+            Self::Compare { op, left, right } => {
+                let left = left.evaluate(field)?;
+                let right = right.evaluate(field)?;
+                match (left.number(), right.number()) {
+                    (Some(left), Some(right)) => Value::Bool(match *op {
+                        "==" => left == right,
+                        "!=" => left != right,
+                        ">" => left > right,
+                        ">=" => left >= right,
+                        "<" => left < right,
+                        "<=" => left <= right,
+                        _ => return None,
+                    }),
+                    // 数值与字符串不可比；相等性只对同类有意义。
+                    (None, None) if matches!(*op, "==" | "!=") && std::mem::discriminant(&left) == std::mem::discriminant(&right) => {
+                        Value::Bool((left == right) == (*op == "=="))
+                    }
+                    _ => return None,
+                }
+            }
+        })
     }
 }
 
@@ -38,8 +94,6 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
     let bytes = expression.as_bytes();
     let (mut tokens, mut i) = (Vec::new(), 0);
     while i < bytes.len() {
-        let two = bytes.get(i + 2..).is_some(); // 仅用于界定切片长度
-        let _ = two;
         match bytes[i] {
             b' ' | b'\t' | b'\n' | b'\r' => i += 1,
             b'&' if bytes.get(i + 1) == Some(&b'&') => {
@@ -108,13 +162,16 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
     Some(tokens)
 }
 
-struct Parser<'a, F> {
-    tokens: &'a [Token],
-    at: usize,
-    field: &'a F,
+fn field_name(name: &str) -> String {
+    name.trim_start_matches("store.").trim_start_matches('.').to_string()
 }
 
-impl<F: Fn(&str) -> Option<Value>> Parser<'_, F> {
+struct Parser<'a> {
+    tokens: &'a [Token],
+    at: usize,
+}
+
+impl Parser<'_> {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
@@ -128,25 +185,25 @@ impl<F: Fn(&str) -> Option<Value>> Parser<'_, F> {
         }
     }
 
-    fn or(&mut self) -> Option<Value> {
+    fn or(&mut self) -> Option<Condition> {
         let mut left = self.and()?;
         while self.eat("||") {
             let right = self.and()?;
-            left = Value::Bool(left.truth()? || right.truth()?);
+            left = Condition::Or { left: Box::new(left), right: Box::new(right) };
         }
         Some(left)
     }
 
-    fn and(&mut self) -> Option<Value> {
+    fn and(&mut self) -> Option<Condition> {
         let mut left = self.compare()?;
         while self.eat("&&") {
             let right = self.compare()?;
-            left = Value::Bool(left.truth()? && right.truth()?);
+            left = Condition::And { left: Box::new(left), right: Box::new(right) };
         }
         Some(left)
     }
 
-    fn compare(&mut self) -> Option<Value> {
+    fn compare(&mut self) -> Option<Condition> {
         let left = self.unary()?;
         let op = match self.peek() {
             Some(Token::Op(op)) if matches!(*op, ">" | ">=" | "<" | "<=" | "==" | "!=") => *op,
@@ -154,55 +211,32 @@ impl<F: Fn(&str) -> Option<Value>> Parser<'_, F> {
         };
         self.at += 1;
         let right = self.unary()?;
-        // 两侧同类才可比：数值对数值（布尔按 0/1），或字符串对字符串。
-        let (left, right) = match (&left, &right) {
-            (Value::Int(left), Value::Int(right)) => (*left as f64, *right as f64),
-            (Value::Bool(left), Value::Bool(right)) => (f64::from(*left), f64::from(*right)),
-            (Value::Int(left), Value::Bool(right)) | (Value::Bool(right), Value::Int(left)) => {
-                (*left as f64, f64::from(*right))
-            }
-            _ => {
-                return match op {
-                    "==" => Some(Value::Bool(left == right)),
-                    "!=" => Some(Value::Bool(left != right)),
-                    _ => None,
-                };
-            }
-        };
-        Some(Value::Bool(match op {
-            "==" => left == right,
-            "!=" => left != right,
-            ">" => left > right,
-            ">=" => left >= right,
-            "<" => left < right,
-            "<=" => left <= right,
-            _ => return None,
-        }))
+        Some(Condition::Compare { op, left: Box::new(left), right: Box::new(right) })
     }
 
-    fn unary(&mut self) -> Option<Value> {
+    fn unary(&mut self) -> Option<Condition> {
         if self.eat("!") {
-            return Some(Value::Bool(!self.unary()?.truth()?));
+            return Some(Condition::Not { operand: Box::new(self.unary()?) });
         }
         self.atom()
     }
 
-    fn atom(&mut self) -> Option<Value> {
+    fn atom(&mut self) -> Option<Condition> {
         match self.peek()? {
             Token::Int(value) => {
                 let value = *value;
                 self.at += 1;
-                Some(Value::Int(value))
+                Some(Condition::Int { value })
             }
             Token::Bool(value) => {
                 let value = *value;
                 self.at += 1;
-                Some(Value::Bool(value))
+                Some(Condition::Bool { value })
             }
             Token::Field(name) => {
-                let name = name.clone();
+                let name = field_name(name);
                 self.at += 1;
-                (self.field)(&name)
+                Some(Condition::Field { name })
             }
             Token::Op("(") => {
                 self.at += 1;
@@ -215,15 +249,17 @@ impl<F: Fn(&str) -> Option<Value>> Parser<'_, F> {
     }
 }
 
+/// 把条件文本编译成结构树；认不出时返回 `None`。
+pub(crate) fn compile(expression: &str) -> Option<Condition> {
+    let tokens = tokenize(expression)?;
+    let mut parser = Parser { tokens: &tokens, at: 0 };
+    let condition = parser.or()?;
+    (parser.at == tokens.len()).then_some(condition)
+}
+
 /// 求值为布尔；读不到字段或认不出时返回 `None`。
 pub(crate) fn evaluate(expression: &str, field: &impl Fn(&str) -> Option<Value>) -> Option<bool> {
-    let tokens = tokenize(expression)?;
-    let mut parser = Parser { tokens: &tokens, at: 0, field };
-    let value = parser.or()?;
-    if parser.at != tokens.len() {
-        return None;
-    }
-    value.truth()
+    compile(expression)?.evaluate(field)?.truth()
 }
 
 /// 动作当前是否可派发：所有指向该 handler 的条目里，凡声明了 `enabled_if`
@@ -246,6 +282,7 @@ mod tests {
             _ => None,
         }
     }
+
     #[test]
     fn p120_conditions_compare_fields_with_literals() {
         assert_eq!(evaluate(".store.tab_count > 0", &field), Some(true));
@@ -254,6 +291,8 @@ mod tests {
         assert_eq!(evaluate(".console_open", &field), Some(true));
         assert_eq!(evaluate("!console_open", &field), Some(false));
         assert_eq!(evaluate(".console_open == true", &field), Some(true));
+        assert_eq!(evaluate(".console_open == 1", &field), Some(true));
+        assert_eq!(evaluate(".title_active == 0", &field), None, "a string never compares with a number");
     }
 
     /// 041 的真实写法：`.store.edits > 0`、`.store.console_open`。
@@ -271,6 +310,16 @@ mod tests {
         assert_eq!(evaluate(".tab_count > ", &field), None);
         assert_eq!(evaluate(".tab_count > 0)", &field), None);
         assert_eq!(evaluate(".title_active", &field), None);
+    }
+
+    /// 编译结果可序列化给 Vue 运行时，字段名已归一。
+    #[test]
+    fn p120_conditions_serialize_for_the_vue_runtime() {
+        let condition = compile(".store.tab_count > 0 && !.open").unwrap();
+        assert_eq!(
+            serde_json::to_string(&condition).unwrap(),
+            r#"{"kind":"and","left":{"kind":"compare","op":">","left":{"kind":"field","name":"tab_count"},"right":{"kind":"int","value":0}},"right":{"kind":"not","operand":{"kind":"field","name":"open"}}}"#
+        );
     }
 
     #[test]

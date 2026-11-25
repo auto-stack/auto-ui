@@ -207,9 +207,30 @@ pub(super) fn generate(
     let component = compiled.entry_node().ok_or("missing shortcut owner")?;
     let shortcuts = crate::ui::ace_shortcuts::widget_shortcuts(&component.members, &component.messages);
     let shortcuts = serde_json::to_string(&shortcuts).map_err(|error| error.to_string())?;
+    // PLAN-120：`actions` 注册表；`enabled_if` 编译成结构树交给运行时求值。
+    let actions = crate::ui::ace_actions::parse(
+        &component.members.iter()
+            .filter(|row| row.role == "actions")
+            .filter_map(|row| row.text.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let actions = serde_json::to_string(&serde_json::json!({
+        "actions": actions.actions.iter().map(|action| serde_json::json!({
+            "id": action.id,
+            "handler": action.handler,
+            "title": action.title,
+            "icon": action.icon,
+            "enabled": action.enabled_if.as_deref().and_then(crate::ui::ace_condition::compile),
+        })).collect::<Vec<_>>(),
+        "toolbar": actions.toolbar.iter().map(|item| match item {
+            crate::ui::ace_actions::ToolbarItem::Action(id) => serde_json::json!({ "kind": "action", "id": id }),
+            crate::ui::ace_actions::ToolbarItem::Separator => serde_json::json!({ "kind": "sep" }),
+        }).collect::<Vec<_>>(),
+    })).map_err(|error| error.to_string())?;
     writeln!(
         script,
-        "\nreturn createCheckedWidgetView({root_index}, {file_directory}, {file_mutation}, {preferences}, {file_open}, {file_backend}, {shortcuts});\n}})();"
+        "\nreturn createCheckedWidgetView({root_index}, {file_directory}, {file_mutation}, {preferences}, {file_open}, {file_backend}, {shortcuts}, {actions});\n}})();"
     )
     .unwrap();
     if let Some(appearance) = appearance {
