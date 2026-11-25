@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -109,7 +109,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
@@ -824,6 +824,20 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 本轮无新增正式用例，发现和清理未单独计时。未重跑完整桌面或浏览器录制。独立回归留合入阶段，包括 C/Python provider 的显式准备。两棵计划工作树已提交且干净，`git diff --check` 通过。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 25 | from: work/T-02 | to: review/T-04 | status: executing | outcome: pass（F-122-MERGE-02 回修验证） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: review（T-04 定点复核）
+
+2026-11-25 stage: review | review_scope: phase/T-04 | reviewer_identity/limitations: 独立上下文 av_phase_review 核实源码、原始日志和准备产物，主会话逐例重放及另选组合输入 | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（F-122-MERGE-02 已关闭） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | base_commit: auto-ui 98f16dae48347df5c24043f077d0876310d978ef / auto-lang 1665a741dc994274f95304ee954d689ad2d69b80 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 aee1db8d13c425b62d989da0d161ef86b99c28e515d8ae5d01d9fdad089eed01 / SD-02 9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec | acceptance_results: AC-01/02 及 AC-04 AV 阶段通过，AC-03 和 AC-04 双端终审归 T-07，AC-05 待交付 | pending_closeout_gates: T-05 的显式 C/Python provider 准备与固定回归、AutoUI 门、T-07、正式两仓合入及 W1/A2Vue 回执 | next: merge（T-05）
+
+- 独立上下文核验了主线原 118 同输入通过、回修前在 `[` 处失败、回修后同一断言恢复，沿 `age-model-field` 核对两种 CST 初值以及产生诊断的入口。只改 `project.rs` 的数据投影。保留语法指纹、已有测试、两份规范与原 028/096 源，依赖钉版和工作树状态复核通过。复用 r25 的 13 条语言和 5 条 AutoUI 定向证据，5 个测试程序哈希核对一致。
+
+| 实际复核范围 | Debug 准备 | 执行与结果 | 证据 SHA256 |
+|---|---|---|---|
+| 原 118 惰性列表、981 指纹、AV 122 受检记录属性、TS checked take，及原 096 Settings、原 028 Tab 往返、Vue 循环键 | r25 已核哈希的 Debug 产物与已准备 UI980，重放不编译 | 7/7，依次 0.193、0.041、0.368、0.208、2.633、7.606、0.363 秒，控制器 11.413 秒 | `r26-review-exact.log` `69f6ee974cad3ebfa12f9b1f7589d5ac8ef502234bc3247a001f3381be8e8efb` |
+| 仓外同包组合，父标量列表与共享记录列表分别给两个子组件，父 handler 累加同一记录列表 | 2.492 秒，链接回修后的 Cargo 产物 | 0.556 秒、退出 0。标量属性读回两条颜色，父模型只登记记录列表与 `sum`，记录子视图读回 `x:2`、`y:3`，父状态 `5` | `r26-combined-property-check.rs` `7d9ebc7f18e3c780437a768a0d9f5601c9bc87cfd24c4d37e9124d92024acd25`，运行日志 `60dca0db59561f720b0a9cd17daf6cdc1fe390dec95fc81dbe171f510cb2bd6f` |
+| 单标量属性的主线与回修版对照，`compile_age_package_with_scenario` → `evaluate_widget_property` | 主线 6.186 秒，候选 2.639 秒，仓外链接。主线库构建时为 `857f48768`，与 `1665a741` 在相关生产源、语法和构建配置无差额 | 主线 0.545 秒、候选 0.284 秒，均退出 0，均取得 `#111827FF` 与 `#8899AAFF` | `r26-scalar-property-control.rs` `3bbdd083cf890bf58b7870bb99df8917f91b355011c13f3ea688f6465c7bd7fd`，主线日志 `fabbf2ec815d07feb88d9fb47bed0c2874b53f8a2ad892efaa02ec6921597fff`，候选日志 `1cffff6a84e9f7b66793bc78e88acd1a767f8ec15a543a0af185bf83d4dfc134` |
+
+早期组合探针有原始字符串定界错误。更正后快照视图对标量参数的直接 `view for` 产生空子节点，记录在 `r26-scalar-and-record-properties.log` `493e5d96891407800bda93f653ee8086b3911de4e4b5fb4dbeac0126052f6fb7`。单独的同输入对照证实主线与候选都是这一快照表现，且受检属性执行都得到完整颜色列表。另一次对照准备缺场景而无法执行 checked view，补齐场景后按上表取证。本轮探针覆盖包面编译、属性执行和快照范围。无新增正式用例，发现与清理未单计。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 26 | from: review/T-04 | to: merge/T-05 | status: executing | outcome: pass（F-122-MERGE-02 定点复核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（绑定新候选，显式准备 provider 并恢复统一门）
 
 ## 10. 待澄清事项
 
