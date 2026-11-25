@@ -605,6 +605,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 两条修法（下一轮）：①`deliver` 根分支把目标消息改投回桥的 checked dispatch 入口（让桥统一处理 HTTP）；②在 `NodeDesktopBridge` 为转发进来的根消息登记一次 `start_http_update`（需要把「消息+载荷」从 `deliver` 回传给桥）。
 - 另一独立缺口：checked 包面输入绑定（`value: .draft`）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 最后一跳未被本会话完成（上下文预算）；入口与两种修法已固定 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算（非用户决定）| next_responsible_role: work
+
+- 当前唯一阻断：子→父转发进来的根消息（`on_send` → `SendMessage`）没有走桥的 HTTP 调度（`start_http_update`/`http_work` 轮询）；`children.rs::deliver` 根分支只调 `session.transition_root`。
+- 修法（择一，均已定位）：①`deliver` 根分支回到 `ace_package_bridge::dispatch_checked` 的入口（桥统一处理 HTTP）；②在 `NodeDesktopBridge` 为转入的根消息补一次 `start_http_update` 登记（需回传消息+载荷）。
+- 修好后：重跑 `--script "1:click:0:14"`，后端应新增 `Hello! 👋`；再补 `DoSend`（需输入绑定）、取消/断连恢复、关闭的 V-03 证据 → T-04 复核 → T-07 终审 → T-08 交付归档。
+- 独立缺口：checked 包面的 `input { value: .draft }` two-way 绑定。
+- 建议：同一目标开新会话续跑；§9 已记录全部检查点与入口。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
