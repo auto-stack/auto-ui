@@ -369,6 +369,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: pass（computed 闭合）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 0ec180992 | next: work（视图事件实参的循环变量）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 视图循环变量 `.c.id`、`.trim()` 接枝、HTTP 整表赋值动态列表三件落地；017 前进到 store 的 `Dyn → List` 赋值 | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/auto-lang（84bca1b4d）+ auto-ui（d50441b7）| branch: plan-110-dev | code_commit: auto-lang 84bca1b4d / auto-ui d50441b7 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **`84bca1b4d`（auto-lang）**：①`rename_expr_with_params` 的 `Field{base: self, name}` 分支先查 `param_locals`——`.c.id`（循环变量点前缀）映射到循环局部（017 的 `chat_sidebar` 视图事件实参 `.SelectContact(.c.id)`）；②包面文本接枝加入 `trim`/`trim_start_at`/`trim_end_at`/`is_ws_cp`，触发面加 `.trim(`（017 的 `.draft.trim() != ""`）。
+- **`d50441b7`（auto-ui prep）**：列表字段若被 `Http.get_json` 整表赋值，则**不**按 push 点定型（`infer_element_type` 直接返回 None），保持无类型空列表=动态列表；新单测 `plan110_http_assigned_list_stays_dynamic`（含字面量 push 的反例），`plan110_tests::` **9/9**。
+- **017 新墙**：`--project` 越过 sidebar 与 composer，停在 `source.type-mismatch: app::app:1:1: expected list, found Dyn @0..25`（诊断锚在 store 导入行）——store 的 `.messages = Http.get_json("/api/messages")` 把 HTTP 的 Dyn 直接赋给列表字段。020 的可用写法是先 `json.to_value(...)` 再取 `.entries`（`player_store.at:102`）；017 是「整表 JSON 数组」形态，checked AGE 面没有 Dyn→list 的赋值。下一步：评估 prep 归一（把整表赋值改成受检等价形）或语言面赋值强制（后者超出 Q4 的两处授权，需记录/裁定）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 19 | from: work | to: work | status: executing | outcome: pass（三件落地）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 84bca1b4d | next: work（Dyn→list 赋值）
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
