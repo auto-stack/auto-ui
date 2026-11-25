@@ -632,6 +632,12 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - 临时诊断例程 `p122_diag.rs` 已从交付目标移除，仓外原样保存在本计划证据目录，SHA256 `b642f3c0a2d62535bc440e68baba0c0d8c5f6378140a33e404479cc12fe8cd58`。原 `app.at` SHA256 仍为 `756a438b7b388e1c842b435c464cfe01c1792f8420c92a2867316e245f6be722`。
 - 真窗发现分类区域降级为单行并裁掉 Grid view；包面证据仍含 ShowGrid（先前脚本直接激活）。Iced 当前版本已有原生折行控件，已接入普通 `flex-wrap` 横排，正在验证真实按钮边界。
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | task_ids: T-03 | outcome: partial（接通普通 Iced 横排折行） | code_commit: auto-ui 06530084091f1cd126b2f528572dff4b1c42af98 / auto-lang 1d8ca3b63b87850250f2000f206cc24638a2c491 | candidate_spec_commit: auto-lang 3d323709be50eab7e9896acc7e2bef749261c6c4 | next: work（实际窗口复跑）
+
+- 分类横排使用现有 Iced `Row::wrap`。普通 `flex-wrap` 生效，`flex-nowrap` 保持单行。反向折行、拉伸和分布间距组合保留既有降级。
+- Debug `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge --lib --no-run -j 2` 首次因测试缺 `Headless` trait 导入退出 101，补全后 68.661 秒退出 0。新增 `p122_native_row_wrap_keeps_trailing_controls_in_view` 在 80 像素内验证末尾控件换行、仍在边界内及 nowrap 控制，进程 1.294 秒，退出 0。四条邻接对齐和快捷键回归 4/4（0.073–0.154 秒），Iced 样式适配组 11/11（0.155 秒）。发现和清理未分计，日志前缀 `r2-launcher-iced-row-wrap-`。原始 028 与 096 源仍为冻结版本。
+- SD-02 候选文字补记 Iced 原生 Ctrl+Space 绑定与普通横排折行。SD-01 SHA256 `cd7566d74e1f165c8de376ab9121eb5453a87a49cc6fad3bec000294700b38c3`，SD-02 SHA256 `b0868959aeb3914f4a6fd83761360261a8815e9b0d917d7b72f7e2e11409a166`。
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 已解锁，正在处理 T-03 实窗复验发现的两处运行时问题。当前无待用户裁定项。
