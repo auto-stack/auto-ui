@@ -848,6 +848,31 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 27 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（AutoUI 归档与发现完成，正在执行，语言顺位等候） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（监测 PID 1104872 和 1086792，核实两仓终态）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（AutoUI 有 8 条失败待基线归因，AutoLang 归档与 provider 已就绪） | candidate: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | phase_gate: running | delivery: pending | next: merge（完成语言回归和 AutoUI 同用例基线对照）
+
+| AutoUI 配置 | 实跑结果 | 执行外层耗时 | 原始日志 SHA256 |
+|---|---|---|---|
+| `run-daily` | 513/521 通过，原 ignore 3，退出 100，零缺失终态 | 170.075 秒 | `56f968339fc12991adb67d35b9375f3698dc77f978814075cc3d0405241e23aa` |
+| `run-browser` | Vue/Edge 实跑 2/2，退出 0 | 8.031 秒 | `a257bb10544fccd44d2dcaa41263534da536da24a18ac05c020386d70f6728a1` |
+
+计划新增的 31 条 AutoUI 用例全部通过，逐例最长 7.761491 秒。准备与发现成本见上一轮。`r27-phase-gate/ui-results-audit.json` SHA256 `fc0329aecafa8ed465d8b9dcae84900c9019947d36fe1827fa03b1992cfa3742`，包含实跑身份、时间和原始失败诊断。本轮无新增正式用例，清理未开始。
+
+| AutoUI 失败用例 | 失败位置或诊断 |
+|---|---|
+| `plan118_paint_linked_front_sfc_produces_checked_app` | 031 Paint 的无参 `cancelled` 到无参 `PickCancelled` 报 `source.age.child-event-payload`。候选新识别 `.Message` 形式，随后套用只收单个同型标量的校验。等待实跑基线确认。 |
+| `real_u03_apps_load_through_desktop_bridge` | 015-notes `st_notes` 的 `[]Note` 报 `source.age.component-unsupported`。 |
+| `desktop_package_button_delivers_the_authored_id_from_current_instance_state` | 包桥接测试读取空节点列表的第二项。 |
+| `desktop_package_routes_typed_node_ids_to_the_selected_instance` | 包桥接快照返回空列表，期待两条状态文本。 |
+| `p107_package_sfc_emits_quoted_accessibility_attributes` | `aria-pressed` 的布尔值进入 FStr，报 `source.fstr-arg`、`source.fstr-empty`。 |
+| `p107_package_sfc_scopes_chart_css_and_binds_class_branches` | 报 `source.age.view-list`，与归档 PLAN-117 同名失败表现相符。 |
+| `p125_package_sfc_widget_slots_keep_their_state_and_native_roles` | `collapsible` 的布尔 `open` 进入 FStr，报 `source.fstr-arg`、`source.fstr-empty`。 |
+| `ace_project_uses_the_checked_package_for_the_original_photo_gallery` | 029 的 `collection_view` 报 `source.age.widget-context`，要求指定 handler 保存 token 和 width。 |
+
+- AutoLang PID `1086792` 于 12:15:42 开始固定五组 Debug 归档，117.877 秒、退出 0。另编译仓内 `ace-abi` 的 `prepare-av-providers`，37.150 秒，4.080 秒完成 C/Python 的实际准备和校验。`r27-phase-gate/providers.json` SHA256 `af4506f12b91e176b7c73f8a43333dfb5442fa5fc03f1964bf6e59783be7e582`，逐项登记 `parity1093_c` 与 `py` 的描述和 DLL 哈希。控制器当前等候 `--run-prepared` 所需空闲窗口。
+- AutoUI 基线对照 PID `570820` 于 12:15:36 排队。待本计划语言门退出且机器空闲，在两棵原工作树用基线 `98f16dae48347df5c24043f077d0876310d978ef` 和 `1665a741dc994274f95304ee954d689ad2d69b80` 重新只准备对应四个 Debug 测试产物，复用已校核的 UI980 provider，逐条精确执行上述八条原用例并保留终态。结束后校验并恢复两棵 `plan-122-dev` 工作树。控制器 `run-ui-baseline.ps1` SHA256 `d2b009074207fb8b89829018a3bd2b1105408fd189cf57565b2c3e7b65f27597`，逐例执行器 `run-ui-baseline-cases.py` SHA256 `5ef96810f2c322aec2f90e7ea985564175b698266998db951731bdbe58e52ad4`。截至本轮核对，基线构建尚未开始，两棵计划工作树干净且仍在候选提交。T-05 未通过，未实际合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 28 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（AutoUI 行为用例及浏览器通过，追踪八条失败基线与语言执行） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（监测 PID 1086792 和 570820 并核实实跑结果）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
