@@ -196,10 +196,8 @@ fn pkg(path: &str) {
 /// 包面按单元判定：`p110_diag pkgunit <file.at> [...]`。纯 store 单元先过
 /// `prepare_store_units`（与 `load_package` 同一归一），其余单元原样；逐单元跑
 /// `parse_package_source_age`，定位是哪个单元的哪个构造让包面回退。
-fn pkgunit(paths: &[String]) {
-    // 全部单元一起过 `prepare_store_units`（store 提示、类型注入、包面源形归一都
-    // 要看整包），再逐单元跑 `parse_package_source_age` 定位回退的单元。
-    let mut units: Vec<ace_core::source::packages::PackageModuleInput> = paths
+fn prepared_units(paths: &[String]) -> Vec<ace_core::source::packages::PackageModuleInput> {
+    let units: Vec<ace_core::source::packages::PackageModuleInput> = paths
         .iter()
         .map(|path| {
             let src = std::fs::read_to_string(path).expect("read unit");
@@ -217,14 +215,13 @@ fn pkgunit(paths: &[String]) {
             }
         })
         .collect();
-    units = auto_ui_runtime::ui::ace_source_prep::prepare_store_units(match std::env::var("P110_UNITPREP") {
-            Ok(_) => units.into_iter().map(|mut u| {
-                let root = std::env::current_dir().expect("cwd");
-                u.source = auto_ui_runtime::ui::ace_source_prep::prepare_package_widget_source(&root, &u.source).map(|p| p.source).unwrap_or(u.source);
-                u
-            }).collect(),
-            Err(_) => units,
-        });
+    auto_ui_runtime::ui::ace_source_prep::prepare_store_units(units)
+}
+
+fn pkgunit(paths: &[String]) {
+    // 全部单元一起过 `prepare_store_units`（store 提示、类型注入、包面源形归一都
+    // 要看整包），再逐单元跑 `parse_package_source_age` 定位回退的单元。
+    let units = prepared_units(paths);
     let scenario = ace_core::source::age_component::ComponentScenario { instances: 0, ops: Vec::new() };
     for unit in &units {
         if std::env::var("P110_DUMP").ok().as_deref() == Some("1") {
@@ -269,15 +266,14 @@ fn main() {
             .map(|p| p.to_path_buf())
             .expect("project root (pac.at)");
         let prepare = auto_ui_runtime::ui::ace_source_prep::prepare_component_source;
-        let pkg_prepare = auto_ui_runtime::ui::ace_source_prep::prepare_package_widget_source;
         let prepared = if std::env::var("P110_PKGPREP").is_ok() {
-            pkg_prepare(&root, &src)
+            auto_ui_runtime::ui::ace_source_prep::prepare_package_source(&root, &src)
         } else {
             prepare(&root, &src)
-        }
-        .map(|p| p.source)
-        .map_err(|e| eprintln!("PREP ERR: {e}"))
-        .unwrap_or(src);
+                .map(|p| p.source)
+                .map_err(|e| eprintln!("PREP ERR: {e}"))
+                .unwrap_or(src)
+        };
         eprintln!(
             "PREP deps={:?} inlined-styles={:?}",
             auto_ui_runtime::ui::ace_source_prep::pac_dep_roots(&root),
@@ -292,6 +288,15 @@ fn main() {
     }
     if mode == "pkgunit" {
         pkgunit(&args.collect::<Vec<String>>());
+        return;
+    }
+    if mode == "bind" {
+        let paths = args.collect::<Vec<String>>();
+        let units = prepared_units(&paths);
+        match auto_ui_runtime::ui::ace_node_desktop::NodeDesktopBridge::load_package(units, "app::app", 1) {
+            Ok(_) => println!("BIND: ok"),
+            Err(error) => println!("BIND: {error}"),
+        }
         return;
     }
     if mode == "pkg" {
