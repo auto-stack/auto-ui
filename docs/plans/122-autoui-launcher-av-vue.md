@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 4
+current_step: 2
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -105,9 +105,9 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [x] T-02 接通本计划的具体运行接口
+- [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
-- [x] T-03 实跑 AV/Iced
+- [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
@@ -662,6 +662,21 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 14 | from: work | to: review | status: executing | outcome: pass（T-03 与 T-06） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 31f25225 / auto-lang c7551dbb7 | next: review（T-04 AV 阶段）
 
+2026-11-25 stage: review | review_scope: phase | reviewer_identity/limitations: 独立上下文 av_phase_review 在原工作树复核，主会话另行重放原始证据和反例 | plan_id: PLAN-122 | plan_revision: r2 | outcome: needs_fix | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui 31f25225f8dde9e88124c66d1a3d54f9767b2f45 / auto-lang c7551dbb72a1770c79747379a178e56320eb7e74 | diff_base: auto-ui 7f29547ae03815faaaa622a84324e0333c3a6805 / auto-lang 27a572afb951d1de3990641198f0c84aa0730eb1 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 cd7566d74e1f165c8de376ab9121eb5453a87a49cc6fad3bec000294700b38c3 / SD-02 384889a54eee8fbcd6be6ce99bfaa0d5cbae52b72b9ef1a0384812e8d8400698 | acceptance_results: AC-01 pass，AC-02 needs_fix，AC-04 needs_fix，AC-03/05 留原阶段 | next: work（T-02、T-03 回修；重验受影响 A2Vue 行）
+
+| 发现 | 违背的验收与实证 | 回修与重放范围 |
+|---|---|---|
+| F-122-AV-01 缺省字段在组件边界失败 | V-02c，AC-02/04。`resolve.rs` 中旧裸列表到名义记录的转换对每一列无条件取键。以已有 typed widget property 用例为控，只将后一行改为 `{id: "任务"}`，经 `compile_age_package_with_scenario` → `evaluate_package_view` 实测 AV `TrapKind::ObjectMissing`，完整字段对照与错误布尔负例仍满足原断言。探针 `r2-review-av-sparse.rs` SHA256 `e23d581e5186a638433a1a8d08166f935a3a5ee78e57d77097e576b07f49866b`，结果 `r2-review-av-sparse.log` `41014ddf2dafb359564d90a54d061b23dfa8b0bc70e82b9067ddb61d203dd9cb`，准备 2.846 秒、运行 0.254 秒。原 096 的 `examples/command-palette/src/front/app.at` 已有省略字段的 `files.open`，原 028 的 `provided` 模式无法覆盖 `palette_local`。 | 在共享语言路径恢复缺省元数据和显式类型检查。原 096 local 入口分别用 VM、AV 和 A2Vue 对照缺省、布尔、非空关键词、排序和换位。复跑完整字段与错误类型负控，再复验受影响的原 028 行。 |
+| F-122-AV-02 Launcher 原流程回归缺项 | V-03，AC-02/04。实机日志确认双向 Tab，最新真实 Iced 运行器回放只覆盖列表提交拒绝与直接 Close、网格成功写回。现有自动检查只覆盖单向 Tab 并完成网格导航。先前双向尝试 12.241 秒并在后续 MoveDown 上失败，另有原流程按键尝试 11.012 秒。最新版按键重建无原 Launcher Escape 清词、再 Escape 关闭及拒绝后再次编辑的证据。 | 恢复双向 Tab、受控查询与两态焦点的测试断言，补原 Launcher 拒绝后恢复和 Escape 清词/再按关闭。可拆成按义务独立计时的短用例，复跑原真实入口关联事件和状态。 |
+| F-122-AV-03 本计划代码残留编译告警 | AC-04。当前实际构建在 `ace_source_prep.rs` 的 `mut parts`、`arm`、`moved` 发出 3 条警告。这些行属于本计划 r1 检查点，最终 AV 编译仍存在。 | 清理 3 处并复跑本计划的源准备回归与实际 Iced 构建。既有非本计划警告与新增变化分别核对。 |
+| F-122-AV-04 跨行短路缺少可判别负控 | V-02d。现有断言确认换行后的 `computed` 值与依赖更新，右操作数是普通比较，提前求值也会得相同可见结果。 | 在受检消费端复跑可观察的右操作数负控，并用到达右侧的正例确认该控制确实有效。保留无键和非法键控制。 |
+
+- 两目标工作树干净，`git diff --check` 通过。AutoUI r2 检查点为 `8e7ce8c0cbbce3e7434a9531568eb4e0a449b39a`，完整交付差额从上列开工基面核对。原 096 三个模块、local 示例及 028 `pac.at` 与开工基面一致。主检出的合并树只读预检无冲突，未发生合入。SD-01 与 SD-02 的大部分事实有实现支撑，缺省值边界和 Launcher Escape/恢复文字须随回修改验。
+- 冻结产物的 13 条新增语言用例逐例 0.047–0.123 秒通过，另有受管理元素逃逸和越界反例通过。既有 `av_method_modes::use_after_move_of_method_arg_rejected` 在工作树和主检出缓存二进制均返回 `verify.double-move`，与 AutoLang PLAN-1133 §9 的具名基线相符，保留组红口径。语言日志 `r2-review-av-exact.log` SHA256 `f3467b82f20a686109ccd7b3eb8b5b96cf601daf981e82dc41e2537cea0cd7c7`。
+- 原生现有产物复跑 6/6，逐例 0.768–7.612 秒。具名焦点、Escape 与外点隔离、全视口、原 028 单向 Tab 与 Notes 启动、合成输入、调用方插槽均有断言。双向 Tab 和原 Launcher Escape 按 F-122-AV-02 补回。Iced 日志 `r2-review-iced-exact.log` SHA256 `1c60eb269d26a8c7772ff3d50e332951ce0b38496cd9c526c16a72d52d4404bc`。统一门和 W1 收据保持待办。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 15 | from: review | to: work | status: executing | outcome: needs_fix（T-04，F-122-AV-01–04） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 31f25225 / auto-lang c7551dbb7 | next: work（按复核发现回修 T-02、T-03）
+
 ## 10. 待澄清事项
 
-Q3 按用户提出的选项 4 执行。T-02、T-03 与 T-06 的结果及用户走查修正已归入 §9，下一步走 T-04 独立复核。当前无待用户裁定项。
+Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
