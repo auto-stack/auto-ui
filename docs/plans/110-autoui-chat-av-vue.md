@@ -552,6 +552,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下一步：定位该 admission 检查（av-core 列表操作/Dyn 元素），确定动态列表元素为 Dyn 时的合法操作集（`len`/`get`/视图迭代），要么放宽该场景，要么在视图迭代前把 JSON 对象元素整理成记录；随后跑真窗脚本采集 V-03。
 - 当前 017 已越过：绑定/类型/归属/文本能力/HTTP 可达；A2Vue 端保持 18/18 完整。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 017 AV 真窗首次渲染成功（真后端，frames=1、零错误、119 元素）；messages 列表的内容渲染与交互脚本待验 | outcome: pass（里程碑）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-lang f45247dde / auto-ui eb8d90d9 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- 落地（auto-lang `f45247dde`）：Move 写入**动态列表槽**时，把 `Dyn` 包裹的 JSON 数组解包为列表句柄（修 `list operand holds dyn`）。
+- 里程碑：`--project 017-chat --back-origin http://127.0.0.1:8080` 真窗跑满 hold：`frames_rendered=1`、`errors=[]`、`elements=119`、`labels=58`（Send/快捷 chip/Emoji/4 个联系人站点），states 显示 `st_active_contact_id=alice`、`st_loading=false`——HTTP GET 成功、组件树完整渲染。
+- 待验：①消息列表内容是否渲染（frame `texts` 为空、states 未列 `st_messages`——需确认动态列表字段的帧呈现与文本叶）；②脚本点击/发送/取消/断连恢复（V-03 的适用行为）；③`SearchChanged`/`SelectContact`/`TriggerBotReply` 通道是否把载荷送到父消息。
+- A2Vue 端保持完整（18/18 含 SSE）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
