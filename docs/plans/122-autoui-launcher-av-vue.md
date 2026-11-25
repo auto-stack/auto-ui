@@ -976,6 +976,30 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 36 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（语言归档完成，Launcher 分段探针生成并校验） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（核实 842056、296416、333328 的原任务终态）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: needs_fix（F-122-MERGE-04，Launcher 新用例时限） | candidate: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | phase_gate: fail（用例时限） | delivery: pending | next: work（T-03 原输入精确诊断与计时回修）
+
+| AutoLang 固定组 | 通过 / 实跑 | 原 ignore | 发现 | 实跑 |
+|---|---|---|---|---|
+| `ace-syntax` | 162 / 162 | 0 | 2.466 秒 | 4.821 秒 |
+| `ace-source` | 1,030 / 1,035 | 1 | 2.536 秒 | 24.411 秒 |
+| `ace-av` | 1,728 / 1,779 | 0 | 5.132 秒 | 51.719 秒 |
+| `ace-lowering` | 9 / 9 | 0 | 1.666 秒 | 1.851 秒 |
+| `ace-a2x` | 395 / 395 | 4 | 11.352 秒 | 113.822 秒 |
+
+- AutoLang provider 前等 16.791 秒，Debug `prepare-av-providers` 构建 11.409 秒，物化 1.125 秒，均退出 0。`providers.json` SHA256 `5a8eb979fca68f6c6a05595d3e1f8e5d8391ce69afbb44ec8bd76d0986da8f34`，C/Python 两组描述及 DLL 均重核当前哈希。再等空闲 4.322 秒，以同一 Debug `--run-prepared` 执行，外层 221.497 秒、内层 220.012 秒，退出 1。准备与执行源状态均 `df2509ffeaf8b83876833457502754e2a6e8d29bdbcb00f65e3b1e93a7830eb7`。总 3,324/3,380，56 条原失败逐项同 r27，身份无缺失、无新增、诊断正文不变。21 条计划新增全部通过，语法 0.211290 秒、AV 0.070941–0.369861 秒、A2X TS 0.468513–0.568037 秒。`r33-phase-gate/language-run/results.json` SHA256 `abbd1c7e3606841ceeb90db47df999189ac530a4a3de965e869283c55c1a44db`，`language-comparison.json` `fded4e52c4fdb983200dbb4aabe2f69148c32d84b083e73c90452586b288a195`，`language-added-case-audit.json` `f5b205b4c986763a6e12fc3ba5fe2081282716cb4fcdaa967cd3d44a39df12bc`，`language-run.log` `af67e5c5e7f3f44b0908646ae04b66373ac9f10aa3ff1b54865ecf4e0db85fc1`。清理未分计。
+
+| 原 028 同输入对照 | r27 统一门 | r27 单独复放 | r33 统一门 | r33 单独复放 |
+|---|---|---|---|---|
+| `p122_launcher_escape_clears_query_then_closes_the_new_mount` | 7.0301104 秒 | 7.2188086 秒 | 10.3067699 秒 | 8.2907769 秒 |
+| `p122_launcher_rejection_restores_the_editor_without_launching` | 7.7614909 秒 | 6.9848061 秒 | 9.8308213 秒 | 7.3691759 秒 |
+| `p122_launcher_tab_enters_grid_and_focuses_navigation` | 6.7253661 秒 | 7.0959248 秒 | 9.7612929 秒 | 6.9735086 秒 |
+| `p122_launcher_tab_round_trip_keeps_query_and_editor_focus` | 7.4079445 秒 | 7.0350512 秒 | 9.9303641 秒 | 7.3381776 秒 |
+
+- PID `333328` 在原协调器结束后确认空闲，等候合计 689.655 秒。按 `cargo-nextest nextest run --archive-file … --workspace-remap … --test-threads 1 -E` 仅选择上述四条，两份冻结 Debug 归档、原工程文件守恒、共用 r33 UI980 producer。两次均 4/4、退出 0，外层 32.823／36.681 秒，未重编，发现及清理未分计。`launcher-cost-replay/previous.stdout.log` SHA256 `01ca26a3b4ce6ea687455198e5379d9880d12423385a5d73d077bc7e6208f94c`，`current.stdout.log` `49a8ea4349106d5e23de296d56afe9bdce4b11f4510cfd88b34a54cf72bd62c6`，`phases.log` `1572f32d40650b5ed56fea5d16ea53da110ca9897cb254cc321a8d20a11338ba`。所有运行均保留实际记录。复放说明隔离运行有余量，尚无证据把原超限归为外部负载。
+- F-122-MERGE-04 的最小闭环是 `crates/auto-ui-runtime/tests/plan114_widget_packages.rs` 中上述 Escape 用例，保持原 028 项目、原 Iced 键盘入口、首次 Escape 清词且可见、等待 12 行和新实例、第二次 Escape 清除可见状态与实例的同一断言。以已核仓外 `launcher-timing-probe.patch` 分离原源准备、两次包编译、挂载、重挂和关闭成本。按实测修复触面，优先复验这一例及三个共用装载路径的对照，从测试入口到清理保留每次实际墙钟。时间门未通过，稳定的语言与 AutoUI 行为结果可在相关源、配置和输入未变时复用。三进程已经退出，两棵分支干净，无产品代码主线合入，本轮无新增正式用例。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 37 | from: merge/T-05 | to: work/T-03 | status: executing | outcome: needs_fix（F-122-MERGE-04，原 Launcher Escape 计时） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: work（测量并降低原用例成本，保持行为断言）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
