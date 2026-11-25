@@ -651,6 +651,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 现状：`click:14`（SendQuick）仍无后端 POST。下一步只需一次带 `P110_DEBUG_REPLAY` 的运行：确认 `replay forwards=[("SendMessage",1)]` 是否出现；若出现则问题在父消息的 HTTP 过渡（`uses_http`/worker），若不出现则 `LivePackage` 的排空点没被走到（HTTP worker 路径需再核对 `update` 是否在 worker 内调用）。
 - 其余状态不变：A2Vue 完整（18/18）；AV 渲染/站点通道/tape 生成与解码均已验证。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 重放点被调用但队列为空（forwards=[]）；排空/入队点需再定位 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 证据：带 `P110_DEBUG_REPLAY` 的运行打印两次 `replay forwards=[]`——重放函数确实被调用，但 `LivePackage.root_forwards` 为空。两种可能：①`Children::deliver` 的根分支没被走到（转发走的是非根路径/其他分支）；②`LivePackage::update` 的排空行没有执行（`result` 非 Ok 或走的不是该函数）。
+- 下一步（两次定位打印）：在 `Children::deliver` 根分支 push 后打印；在 `LivePackage::update` 的 extend 前打印 `session.take_root_forwards().len()`；据此决定是修入队路径还是排空点。
+- 其余状态不变：A2Vue 完整（18/18）；AV 渲染、站点通道（R-11）、tape 生成与解码均已验证；只差 handler 体通道的根转发执行与输入绑定。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
