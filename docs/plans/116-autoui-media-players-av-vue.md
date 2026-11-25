@@ -1,15 +1,15 @@
 ---
 plan_id: PLAN-116
-status: execution_done
+status: reviewed
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 4
+current_step: 6
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
-supersedes_spec_components: []
+supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
 touched_goals: [GOAL-002]
 ---
@@ -57,7 +57,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
 
-R-33 的待复审增量归 AutoLang `docs/specs/ace-migration/m2-dynamic.md`。受检 AGE 的双 `Dyn` 等值比较按源码顺序各取值一次。两侧为文本时使用原文本内容比较，余下输入沿用整数路径和 `DynTypeMismatch`。规则适用于 `==` 和 `!=`，由现有受检 HIR 等值表达及 MIR 标签测试承载。受检 AGE 的 JavaScript widget 生成遵循同一规则。
+- **AutoLang `docs/specs/ace-migration/m2-dynamic.md`，AC-02/03。** 受检 AGE 的双 `Dyn` 等值比较按源码顺序各取值一次。右侧条件支取值发生在左值完成后。两侧为文本时使用现有文本内容比较，余下输入沿用整数路径和 `DynTypeMismatch`。规则适用于 `==` 和 `!=`，由现有受检 HIR 等值表达及 MIR 标签测试承载。受检 AGE 的 JavaScript widget 生成遵循同一规则。
+- **AutoLang `docs/specs/ace-migration/m2-autoui.md`，AC-02/03。** AGE 包内可使用跨单元 store，并在 store handler 中用 store 名调用其消息。空的无类型 store 列表可写入，并可从检查后的视图读取。受检 handler 的裸 `return` 提前结束当前 handler。受控 `video` 和 `progress` 可把 `$0` 或 `$event` 作为受检媒体事件的载荷转交，相应消息按事件类型和实例校验。其他宿主元素按既有准入规则处理。对运行中包会话有合法宿主 HTTP provider 时，初始化及后续派发可使用其 HTTP 能力，关闭会话取消待处理工作。
+- **AutoUI `docs/specs/runtime/ace-package-widgets.md`，AC-02/03。** 受检包的 Iced `video` 将受控状态交给媒体引擎，时间、时长、播放状态、结束和错误交给当前绑定的组件实例。带 `onseek` 的 `progress` 传递定位比例，普通 `progress` 显示当前值和上限。已关闭会话释放模型与事件绑定。脚本动作可在动作结构一致的模型更新间通过校验，原指针动作按其捕获的帧修订与当前绑定校验。桌面包会话使用 64 MiB 槽预算，常规 AV 默认沿用自身预算。受检 AV 缺少原生文件对话框效应时，播放器按空串取消处理，Vue 本地选择器保有原浏览器路径。
 
 ## 6. 测试设计
 
@@ -116,16 +118,18 @@ R-33 的待复审增量归 AutoLang `docs/specs/ace-migration/m2-dynamic.md`。�
   - 2026-11-25 **020 通过（原样包 + 真实 `E:\Music` 曲库 393 首 + 真实 back proxy，真窗，静音）**：播放（引擎回报 `OnDuration 323.22` 与 `OnTime` 0.26s 步进）、暂停/恢复（store 翻转后下一帧写入 mpv，边缘 `OnPlayState(false/true)` 回报）、换曲（`Next`/`Prev` 含首尾回绕，新曲时长正确）、seek 与进度一致（`SeekFraction 0.98` 落到 316.75735，标签 `05:16 / 05:23`、百分比 98.0，随后 317.01…322.76 同步推进）、自然曲末（`OnEnded` → 顺序播放自动切下一首）、列表末尾播完即停（`OnEnded` → `is_playing=false`、回到第 1 首、进度清零，mpv 回报 `OnPlayState(false)`）、关闭（`closed=true`）。各场景 `errors=[]`、`stale_rejected=0`、`late_dropped=0`。R-23 闭合时 030 仍无法装载。
   - 2026-11-25 **030 进行中（未完成）**：R-23 之后包闭包编译通过、经真实 back proxy（`E:\Video`）装载成功，停在 `Init` 的曲库分组比较——**R-33**：两个动态值用 `==` 比较被受检面按整数比较（`DynTake ty=I32` + `EqI32`），运行时 `DynTypeMismatch`。需用户裁定路线。播放/暂停/seek/进度/关闭回收的真窗证据仍未取得。
   - 2026-11-25 T-03 收据见 §9 第 32 轮。原样 030 真窗加载 14 个视频、3 个分组，播放、暂停/恢复、seek、进度与会话清空已观察。较早重放在 seek 确认前收到一次旧 `OnTime`，一并交复审核验。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 第 35 轮核准 AV 证据及 R-33 桌面产品反例，受影响统一回归进入合并阶段。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-23 完成：`plan116_a2vue_sites`（`p116_build_a2vue_sites` + `p116_a2vue_browser_e2e` 2/2 通过）：`020-music-player`（7 widget SFC + `PlayerStore` TS）与 `030-video-player`（4 widget SFC + `PlayerStore` TS + `FilePicker`）均冷构建 `vite build` 成功，并于真 Chrome + 真实 Rust `back_proxy`（`/apps/*/api/media/scan` 与 HTTP 206 `/api/media/stream/:id`）全项通过（020: 真实 `.wav` 起播/暂停/恢复/ProgressBar seek 1.8s/音量与静音/NextTrack/Shuffle-Single-Sequence 循环/短曲自然 `onended` 切歌/0 pageerror；030: 递归扫描 `nested`+根目录/1920x1080 H.264 解码 `duration=49.429s`/暂停/seek 24.9s/倍速 `1.25x`/音量静音/坏媒体 `errorCode=4` 恢复播放/本地 `FilePicker` `blob:` 起播/0 pageerror）。
   - 第 34 轮修复 `F-116-02`。原两站 Vite 构建由显式准备入口运行。消费最新产物的独立 Chrome 用例覆盖原 21 项断言，耗时 5.866/5.015 秒。缺失与过期产物均具名拒绝。见 §9 第 34 轮。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
+  - 第 35 轮针对两项修复复跑通过并核准规范增量。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
@@ -568,3 +572,14 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 33 | from: review |
 - 冷重编说明：第一次 Rust 准备失败，运行中发现增量对象路径被清空。该失败保留在 `repair-34-browser-compile.log`。原 Debug 配置冷构建 4m38s 成功。两个浏览器用例无本地编译工作。原样 AV 全行为证据沿用第 27、32 轮。R-33 的修补路径只涉及右操作数带前置语句的双动态等值，冻结播放器相关比较为直接读取；本轮独立桌面宿主复跑覆盖该新增路径。复审/合并统一受影响回归及规范落地仍待执行。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 34 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 3a7922d3 / auto-lang e84bd5568 | next: review（F-116-01、F-116-02）
+
+2026-11-25 stage: review | review_scope: final | reviewer_identity/limitations: 在实施会话内复审，另构造桌面宿主输入和重跑浏览器判据 | plan_id: PLAN-116 | plan_revision: r1 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` | branch: `plan-116-dev` | reviewed_commit: `auto-ui 3a7922d3220ec2daa38d86d48b02651bbffaa1b0`, `auto-lang e84bd5568fb05485b69e5b9263de9b1139429d71` | base_commit: `auto-ui 40abfb1f47732b4a65f592a3680fac9988ad6033`, `auto-lang bced4dd79` | dependency_revisions: `auto-web 0cfc7c78446650631d244a9ea442d28635072958`, `auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e` | spec_inputs: `m2-dynamic.md` SHA256 `660e882ca4e0754…`, `m2-autoui.md` `9fea03df960f5585…`, `ace-package-widgets.md` `100e115099e7bec…` | acceptance_results: AC-01/02/03/04 pass | pending_closeout_gates: AC-05、T-05/T-08、统一受影响回归、主线规范与归档、落主核验与清理 | findings: F-116-01/F-116-02 closed | next: merge
+
+- **F-116-01。** 检查修复只在受检 AGE 等值算子的两个 `Dyn` 输入且右侧产生前置语句时插入左值绑定。复用第 34 轮原反例正反结果，新用相同真实桌面包入口验证 `if false` 的 `==` 和 `!=`，请求均为 `/left`、`/else` 各一次，模型结果分别为 2 和 0。左侧 HTTP 503 只请求 `/failed-left`，模型进入 catch（-1）。零次请求非选中分支。`python review-35-order-holdouts.py target/debug/deps/plan116_t03_project_probe-5ef6d82fa330be1b.exe` exit 0，复用第 34 轮准备，三个探针均 0.16 s，命令墙钟 1.190 s。脚本/日志 SHA256 `c68cde3bd51dfd2a…`、`437bf3f8e5270d75…`。
+- **F-116-02。** 浏览器入口验四仓现有源码及准备产物摘要，再启动真实媒体代理和 Chrome。前置缺失及过期的第 34 轮具名拒绝有效，代码无触发 Vite 构建的路径。030 仅替换导航等待条件，仍单独验证解码、暂停、seek、坏媒体恢复和本地文件选择。重用 `repair-34-ready` 新鲜 Vite 产物，复跑第 34 轮的 `plan116_a2vue_sites` nextest 命令，2/2，0 筛除，020 的 11 个断言 7.157 s，030 的 10 个断言 5.329 s，均 `failures=0`。Cargo 准备 2.24 s，runner 12.487 s，发现与清理分项未单列。`review-35-chrome.log` SHA256 `4145ebb002ff2a12…`。
+- **受影响语言回归。** 用第 34 轮 `ace-av` + `ace-a2x-ts` 的 5 例过滤重跑，5/5、1543 筛除，Cargo 准备 53.35 s，runner 0.160 s。现有 AV 源序、双文本/整数和混合诊断、已有 Vue JSON 及 AV JSON 用例通过。扩展的 AV 源序和生成 JavaScript 源序用例本次 0.086 s、0.157 s，文本/整数/混合诊断 0.113 s。`review-35-language.log` SHA256 `36c7488690ca7120…`。本轮只增加仓外复审探针。
+- **验收与规范。** AC-01 原项目 13/19 个冻结文件仍逐路径相同，四仓干净。AC-02 沿用第 27、32 轮原样 AV 收据以及第 33 轮关于 seek 确认前旧时间回报的范围核验，本轮重跑受影响的真实桌面包分支、AV、生成 JavaScript。AC-03 两个 Browser 门均完成。两项 prior finding 均已修复，AC-04 通过。复核后的规范增量位于 §5，合并在主线应用并验源。现有用户改动 `docs/plans/README.md` 保持原内容，合并阶段处理主检出协调。AC-05 待可消费版本落主、W1 与双端收据、归档和清理。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 35 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 3a7922d3 / auto-lang e84bd5568 | next: merge（T-05、T-08）
+
+第 35 轮核准的 §5 规范增量正文 UTF-8/LF SHA256 `b3ad95a90b778c375518bfbc3a711c9555faf9122352debb57a0c60f6075973a`。
