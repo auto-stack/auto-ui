@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 2
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -50,6 +50,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
 
+**2026-11-26 提出（T-02/T-03 实现，独立复审 R-05）**——修改两份既有规范文档，文本已在工作树备好（`auto-ui 4410d4f4`，合并时随实现落地；不改 AGE 共享语义，`auto-lang` 无增量）：
+
+| 操作 | 目标 | 变更 | 依据 |
+|---|---|---|---|
+| 修改 | `docs/specs/runtime/ace-route-page-loading.md` | ① 页 = 模块的第一个 widget（AGE 模块入口）；辅助 widget 须排在页 widget 之后，排在之前则辅助 widget 成为入口、页面不挂载。② 壳/页可导入兄弟单元的 `store`：store 先归一，其 handler 成为导入方的 `St_*` 消息；入口的编译作用域只带它导入的纯 store 单元。③ 整段体是路由命令的 handler 被替换为命令；**载荷驱动的 push**（路径由 handler 形参拼出）没有静态路径——该语句改写为给一个合成字符串模型字段赋值，宿主在 handler 自身工作落定后据此导航；"先做实事再 push"的 handler 保留实事、只改写 push 语句；字段为空时不导航。 | AC-02（G3/G5、T-02）；复审 R-04/R-05 |
+| 修改 | `docs/specs/runtime/native-codegen-semantics.md` | ④ 定高 `justify-center/end` + `overflow-hidden` 列的滚动兜底以"子项无 Fill 高度"为前提；列确有 Fill 高度子项（如 `<video class="w-full h-full">`）时不套兜底，外层定高容器直接把高度给到子项；判定只看该列自己的直接子项，不跨列保留。 | AC-02（T-03）；复审 R-01/R-05 |
+
+`new_spec_components` / `supersedes_spec_components` 保持为空（只修改既有文档）；`touched_goals` 不变。
+
 ## 6. 测试设计
 
 | 项 | 原义务与判据 |
@@ -77,7 +86,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口（**第 15 轮按复审 R-03/R-04/R-05 修复后重新标记，待复审确认**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
 - [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
@@ -329,4 +338,30 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | t
 - **处置**：按技能规则把 T-02、T-03 的勾选重开，`current_step` 改回 2（T-01、T-06）。R-01/R-03/R-04/R-05 与 R-06 的可修项进修复轮；**R-02 需要决定**（在原语料上实现原生播放能力，或经 `new` 修订 T-03 并指明负责计划）。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 14 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: 修复轮 1/3——复审 R-01/R-03/R-04/R-05/R-06 处置；R-02 待决定 | outcome: pass（进行中；T-03 仍开） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `3d404cc1` | code_commit: `4410d4f4` | task_ids: T-02、T-04（修复） | next_responsible_role: review（仅受影响项）／user（R-02）
+
+**发现闭合表**
+
+| 发现 | 不变量 | 受影响路径/状态 | 修复与永久用例 | 当前结果 | 余缺 |
+|---|---|---|---|---|---|
+| R-01 陈旧 Fill 高度标志 | "本列有 `h-full` 子项"只属于紧邻的那一次 `build_column` | 投影通道每次置位故不泄漏；**动态视图路径**（`devtools.rs` 的 `render_dynamic_view_inner`）直接调用、从不置位 | `build_column` 入口无条件取走并以参数显式传给 `apply_column_style`；`layout_tests::plan115_build_column_consumes_a_stale_fill_height_flag` | 通过；**红相成立**（"只读不复位"时标记 y=288，修复后 400） | — |
+| R-03 `.clone()` 不分类型 | 只有 owned 字符串的按值读需要 `.clone()` | 所有走 `prepare_store_units` 的应用；int 字段/形参作调用实参 | 字符串名取自 model 的 `var x str|Str`（单行/多行块）与 handler 头的 `x str` 形参；回归补 int 用例 | 通过；复审反例 `review/intbase` 现在 `av`/`sfc`/页面挂载均 OK | — |
+| R-04 注入点取全文首个 `model {` | 落点字段进入**页 widget 自己的** model 块 | 页文件注释含 `model { }`；单行 model 块；首个 handler 与 `on {` 同行 | 从改写后的 handler 回溯到所属 widget 的 `model {`；文本通道的 handler 名改为"从箭头回看最后一个 `.名字`"；回归 `route_path_field_is_injected_into_the_page_widget_not_a_comment` | 复审反例 `review/cmt` 现在挂载/生成 OK；**红相成立**（修复前命令表为 `{}`） | **未修、按合同处理**：`review/inj`（辅助 widget 排在页 widget 之前）仍失败——AGE 规定模块入口 = 第一个 widget，页因此不是入口。不改语义，写入规范增量① |
+| R-05 规范增量为空 | 改变了共享行为须有规范增量 | `ace-route-page-loading.md`、`native-codegen-semantics.md` | 见 `### 规范增量`（两文档的修改已在工作树备好） | 已备，**未经复审** | 待复审 |
+| R-06 收尾项 | — | ① T-03 过早勾选；② 稳定键 mpv 运行时不释放未登记；③ 诊断探针 `pub`；④ `__auto_route_path` 不复位；⑤ A2Vue 三个提交与 AV 阶段同史 | ① T-03 已重开，仍开；② 写入 §10；③ `probe_component_store` 收进 `ace-bridge` 门并 `doc(hidden)`；④ 写入 §10；⑤ 写入 T-05 说明 | ③ 完成；其余登记 | 见 §10 |
+| R-02 原语料无法播放 | V-03"通过原项目实际启动…播放…可观察" | 原生 `<video controls>` 无控件条 | — | **未处理，需要决定** | 见 §10 |
+
+- **过程中新发现并修掉的形状**：文本通道的 handler 名假定在行首——首个 handler 与 `on {` 同行（`on { .Msg -> {…} }`）时整条路由命令丢失、命令表为 `{}`（写 R-04 回归时暴露）。
+- **验证（`4410d4f4`）**：lib 过滤 `plan115 layout_tests plan642 plan663`：83 过 / 1 败 / 1 个既有 ignored——`plan642_store_qualified_len_condition_resolves` 单跑通过（并行抖动，与此前一致）；`plan115_a2vue_routed` 3/3、`plan115_app_package` 4/4；`plan124_routes` 3 过 / 2 败（一个是未设 `ACE_NODE_DESKTOP_PREPARED_RUSTC` 的前置断言，一个是基线已有的 `av_package_routes…`）。019：`av`、`sfc`、页面挂载均 OK。
+- **顺带核实的既有问题（计划外）**：`auto-ui-runtime` **不带 `ace-bridge` 的默认构建是坏的**（`ase_gallery.rs` 3 个 `E0433`）——在会话基线 `396d5578` 上同样失败，本计划未触及 `ase_gallery.rs`/`ui/mod.rs`/`Cargo.toml`。不属于本计划，仅登记。
+- **工作站再次锁屏**（本轮末前台为锁屏界面），T-03 媒体重跑（真实→真实切换、留存含坏源请求的夹具日志）未做。
+
+§10 补充（2026-11-26，复审 R-02/R-06）：
+- **R-02 需要用户决定**：原生 `<video controls>` 没有控件条，019 在原生窗口里无法播放。两条路——(A) 在本计划内实现原生视频控件（播放/暂停/进度/音量界面）并在原语料上重跑 T-03；属原生渲染面的新能力，超出"用法路径归一"的范围。(B) 经 `new` 修订 T-03/V-03：把"原语料可播放"改为"作者控件驱动的播放已验证 + 原生控件由另一计划负责"，这会改动验收标准。
+- 稳定键（`key:` 声明）的 mpv 运行时按设计跨挂载共享，**会话关闭时也不释放**（`VideoWidgetState::drop` 只释放非稳定键）。
+- `__auto_route_path` 写入后不复位；handler 的其它语句失败时不会提交模型，因而也不会导航（未单独测试）。
+- A2Vue 的三个提交（`b85b54b2`、`aaa70669`、`1859c212`）与 AV 阶段的提交在同一段历史里，T-05 落 AV 阶段时会一并带入。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 15 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4 | next: review
 
