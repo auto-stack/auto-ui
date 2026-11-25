@@ -105,7 +105,7 @@ struct PackageSfc {
     source: String,
     uses_runtime: bool,
     uses_routed_store: bool,
-    embedded_store_module: Option<String>,
+    embedded_store_modules: Vec<String>,
     embedded_widget_modules: BTreeSet<String>,
 }
 
@@ -256,9 +256,9 @@ fn generate_routed_package_sfcs_with_paths(
     )?;
     let mut uses_runtime = app.uses_runtime;
     let mut uses_routed_store = app.uses_routed_store;
-    let store_path = |sfc: &PackageSfc| sfc.embedded_store_module.as_ref()
-        .and_then(|module| paths_by_module.get(module)).and_then(|path| path.canonicalize().ok());
-    let mut embedded_store_sources: BTreeSet<_> = store_path(&app).into_iter().collect();
+    let store_paths = |sfc: &PackageSfc| sfc.embedded_store_modules.iter()
+        .filter_map(|module| paths_by_module.get(module)).filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>();
+    let mut embedded_store_sources: BTreeSet<_> = store_paths(&app).into_iter().collect();
     let mut pages = std::collections::BTreeMap::new();
     let mut paths = Vec::new();
     for route in table.routes() {
@@ -273,7 +273,7 @@ fn generate_routed_package_sfcs_with_paths(
             Ok((sfc, sources)) => {
                 uses_runtime |= sfc.uses_runtime;
                 uses_routed_store |= sfc.uses_routed_store;
-                embedded_store_sources.extend(store_path(&sfc));
+                embedded_store_sources.extend(store_paths(&sfc));
                 embedded_widget_sources.extend(sources);
                 pages.insert(route.module.clone(), sfc.source);
                 route.module.clone()
@@ -362,7 +362,7 @@ fn generate_package_sfc_leaf(
         .find(|component| component.module == entry && component.name == node.name.name)
         .ok_or_else(|| "package declares no component".to_string())?;
     let routed_live = route.is_some()
-        && (entry_component.imported_store.is_some() || entry_component.requests_navigation);
+        && (!entry_component.imported_stores.is_empty() || entry_component.requests_navigation);
     if routed_live || compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
         if route.as_ref().is_some_and(|page| page.legacy_only) {
             return Err("source.age.sfc-widget-route: route command requires legacy replay".into());
@@ -715,7 +715,7 @@ fn generate_package_sfc_leaf(
         source,
         uses_runtime: !has_lists && !runtime_imports.is_empty(),
         uses_routed_store: false,
-        embedded_store_module: None,
+        embedded_store_modules: Vec::new(),
         embedded_widget_modules: BTreeSet::new(),
     })
 }

@@ -72,7 +72,7 @@ impl LivePackage {
         };
         let has_todo_service = component.members.iter()
             .any(|row| row.role == "bind" && row.name == TODO_SERVICE_BINDING);
-        let has_shared_store = component.imported_store.is_some();
+        let has_shared_store = !component.imported_stores.is_empty();
         let mut needs_current_models = has_todo_service || has_shared_store ||
             component.emits_outbound || component.has_watches || component.requests_focus
             || component.requests_navigation || uses_context(component);
@@ -155,7 +155,7 @@ impl LivePackage {
         backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
         store: Option<(&WidgetStoreOwner, &str)>,
         bindings: LiveBindings<'_>,
-    ) -> Result<(Arc<Mutex<MountedWidget>>, Option<Arc<WidgetStoreLease>>, PackageFrame), String> {
+    ) -> Result<(Arc<Mutex<MountedWidget>>, Vec<Arc<WidgetStoreLease>>, PackageFrame), String> {
         let limits = frame_limits();
         let viewport = viewport_width();
         let restore = |session: &WidgetSession| {
@@ -191,8 +191,8 @@ impl LivePackage {
             let frame = session.transaction(|| restore(&session))?;
             (session, frame)
         };
-        let lease = session.store_lease();
-        Ok((Arc::new(Mutex::new(MountedWidget(session))), lease, frame))
+        let leases = session.store_leases();
+        Ok((Arc::new(Mutex::new(MountedWidget(session))), leases, frame))
     }
 
     pub(super) fn refresh_store(

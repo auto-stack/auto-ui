@@ -71,7 +71,7 @@ pub(super) fn generate(node: &ComponentNode) -> Result<Option<PackageSfc>, Strin
         source,
         uses_runtime: false,
         uses_routed_store: false,
-        embedded_store_module: None,
+        embedded_store_modules: Vec::new(),
         embedded_widget_modules: Default::default(),
     }))
 }

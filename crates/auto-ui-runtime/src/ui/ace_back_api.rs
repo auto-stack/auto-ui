@@ -312,7 +312,8 @@ fn write_binding(
         // A `meta str` argument is the request-metadata convention the server
         // injects. The original Vue client sends it as a query key or body
         // field and never as a header, so the checked binding carries it the
-        // same way and leaves its interpretation to the endpoint.
+        // same way and leaves its interpretation to the endpoint. A `str` path
+        // parameter (`/api/articles/:slug`) is spelt into the URL.
         let ty = match (param.declared_ty.as_str(), param.required, param.source) {
             ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
                 "int"
@@ -320,7 +321,7 @@ fn write_binding(
             (
                 "str" | "String",
                 true,
-                ParamSource::Query | ParamSource::Body | ParamSource::Meta,
+                ParamSource::Path | ParamSource::Query | ParamSource::Body | ParamSource::Meta,
             ) => "str",
             ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
             _ => return Err(unsupported()),
@@ -467,7 +468,7 @@ pub fn create_article(slug str, meta str) User {
     return User { id: 0 }
 }
 #[api(method = "GET", path = "/api/profiles/:username")]
-pub fn get_profile(username str, meta int) User {
+pub fn get_profile(username str, meta List<int>) User {
     return User { id: 0 }
 }
 "#;
@@ -491,8 +492,32 @@ pub fn get_profile(username str, meta int) User {
         assert!(out.contains("Http.post_json(url, payload)"), "{out}");
     }
 
+   #[test]
+    fn plan111_text_path_parameters_are_spelt_into_the_url() {
+        let out = bindings(
+            r#"
+pub type Comment = { id: int }
+#[api(method = "POST", path = "/api/articles/:slug/comments")]
+pub fn create_comment(slug str, body str, author str) Comment {
+    return Comment { id: 0 }
+}
+#[api(method = "GET", path = "/api/profiles/:username")]
+pub fn get_profile(username str) Comment {
+    return Comment { id: 0 }
+}
+"#,
+            &["create_comment", "get_profile"],
+        );
+        let create = out.split("pub fn get_profile").next().unwrap();
+        assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0.to_string() + \"/comments\""), "{create}");
+        assert!(create.contains("{body: arg1, author: arg2}"), "{create}");
+        let profile = out.split("pub fn get_profile").nth(1).unwrap();
+        assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0.to_string() + \"?\""), "{profile}");
+        assert!(profile.contains("Http.get_json(url + payload)"), "{profile}");
+    }
+
     #[test]
-    fn plan111_meta_argument_with_a_non_text_type_is_still_unsupported() {
+    fn plan111_a_parameter_outside_the_checked_shapes_is_still_unsupported() {
         let ast = auto_lang_core::Parser::from(META_API).parse().unwrap();
         let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
         let contract = ApiContract::build(&api);

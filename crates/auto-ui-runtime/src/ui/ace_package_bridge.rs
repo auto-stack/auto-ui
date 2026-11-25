@@ -168,7 +168,7 @@ struct Slot {
     ops: Vec<ScenarioOp>,
     frame: Option<Arc<PackageFrame>>,
     widget: Option<Arc<Mutex<MountedWidget>>>,
-    store_lease: Option<Arc<WidgetStoreLease>>,
+    store_leases: Vec<Arc<WidgetStoreLease>>,
     initialized: BTreeSet<usize>,
     timer_due: Vec<Instant>,
     child_timer_due: BTreeMap<frame::ChildTimerKey, Instant>,
@@ -377,7 +377,7 @@ impl PackageStateEngine {
         let mutation = self.file_mutation.as_ref();
         let open = self.file_open.as_ref();
         self.slots.iter_mut().enumerate().filter_map(|(index, slot)| {
-            if slot.store_lease.is_none() || self.http_work.contains_key(&index) {
+            if slot.store_leases.is_empty() || self.http_work.contains_key(&index) {
                 return None;
             }
             let mount = slot.widget.as_deref()?;
@@ -503,14 +503,14 @@ impl PackageStateEngine {
             ops: Vec::new(), frame: None, initialized: BTreeSet::new(), timer_due: Vec::new(),
                 child_timer_due: BTreeMap::new(),
             widget: None,
-            store_lease: None,
+            store_leases: Vec::new(),
             file_session,
             file_backend,
             owns_file_backend: self.file_backend.is_some(),
         };
         if let Some(live) = &self.live_package {
             let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));
-            let (mount, store_lease, frame) = live.mount(
+            let (mount, store_leases, frame) = live.mount(
                 generation, &self.preferences, slot.file_backend.clone(), store,
                 LiveBindings {
                     file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
@@ -519,7 +519,7 @@ impl PackageStateEngine {
             )?;
             slot.publish_frame(frame, Instant::now());
             slot.widget = Some(mount);
-            slot.store_lease = store_lease;
+            slot.store_leases = store_leases;
         } else if self.checked_views {
             slot.initialized = self.startup_handlers.clone();
             slot.ops.extend(self.startup_handlers.iter().copied().map(Self::init_op));
@@ -550,7 +550,7 @@ impl PackageStateEngine {
         self.todo_tabs.remove(identity);
         if let Some(i) = self.slot(identity) {
             let slot = &mut self.slots[i];
-            if let Some(lease) = slot.store_lease.take() {
+            for lease in slot.store_leases.drain(..) {
                 lease.close();
             }
             self.http_work.remove(&i);

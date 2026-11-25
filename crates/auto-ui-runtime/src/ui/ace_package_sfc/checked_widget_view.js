@@ -928,12 +928,45 @@ async function requestWidgetJson(request, signal, fileBackend) {
   }
 }
 
+function combineRoutedStores(stores) {
+  let last = null;
+  let lastParts = null;
+  return {
+    read() {
+      const parts = stores.map(store => store.read());
+      if (last !== null && parts.every((part, index) => part === lastParts[index])) return last;
+      lastParts = parts;
+      last = parts;
+      return last;
+    },
+    subscribe(callback) {
+      const stops = stores.map(store => store.subscribe(callback));
+      return () => stops.forEach(stop => stop());
+    },
+    commit(base, next, equals) {
+      let committed = true;
+      stores.forEach((store, index) => {
+        if (!store.commit(base === null ? null : base[index], next[index], equals)) committed = false;
+      });
+      return committed;
+    },
+  };
+}
+
 function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}) {
-  const storeBinding = aceRoutedStoreBinding;
-  const storeFields = storeBinding?.[2] ?? [];
-  const routedStore = storeBinding === null ? null : aceRoutedStoreScope?.(
-    JSON.stringify(storeBinding.slice(0, 2)), JSON.stringify(storeFields));
-  if (routedStore === undefined) throw new Error('ace.widget.store: missing application owner');
+  // A root may bind several Stores (PLAN-111). They behave as one routed Store
+  // whose value is the array of each Store's value; the array keeps its
+  // identity while no member changed, so the base comparisons below hold.
+  const storeBindings = aceRoutedStoreBinding;
+  const routedStores = storeBindings === null ? null : storeBindings.map(binding => {
+    const store = aceRoutedStoreScope?.(
+      JSON.stringify(binding.slice(0, 2)), JSON.stringify(binding[2]));
+    if (store === undefined) throw new Error('ace.widget.store: missing application owner');
+    return { fields: binding[2], store };
+  });
+  const storeFields = routedStores?.flatMap(entry => entry.fields) ?? [];
+  const fieldSlots = routedStores?.flatMap((entry, at) => entry.fields.map(field => [field, at])) ?? [];
+  const routedStore = routedStores === null ? null : combineRoutedStores(routedStores.map(entry => entry.store));
   const rendered = shallowRef(null);
   const appearance = aceAppearance === null ? null : shallowRef(null);
   const requestIssue = shallowRef(null);
@@ -964,9 +997,12 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function installRoutedStore(model, data) {
     if (data === null) return model;
-    return { ...model, ...Object.fromEntries(storeFields.map((field, index) => [
-      field, restoreStoreData(data[index]),
-    ])) };
+    const installed = {};
+    fieldSlots.forEach(([field, at], index) => {
+      const value = data[at];
+      if (value !== null) installed[field] = restoreStoreData(value[routedStores[at].fields.indexOf(field)]);
+    });
+    return { ...model, ...installed };
   }
 
   function draw(changes = new Map(), effects = widgetEffects(), storeBase = routedStore?.read() ?? null) {
@@ -1275,7 +1311,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       return typeof value === 'boolean' ? String(value) : a2x_str_utf8(value);
     });
     if (routedStore !== null) {
-      const next = storeFields.map(field => storeData(model[field]));
+      const next = routedStores.map(entry => entry.fields.map(field => storeData(model[field])));
       if (!routedStore.commit(frame.storeBase, next, sameWidgetValue)) return false;
       frame.storeBase = routedStore.read();
     }
