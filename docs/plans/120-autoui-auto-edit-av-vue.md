@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 2
+current_step: 3
 total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
@@ -133,8 +133,9 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [x] T-09 确认五项上游接缝
   - work，AC-06 至 AC-10，依赖 T-01。逐项核对 §5 上游阶段表的拟接缝与当前代码：内建的登记方式、嵌入语法的重生步骤、Iced 受检帧的键盘与控件事件入口、非路由 lane 可复用的路由外壳路径。输出每项的确定入口、最小夹具位置、永久用例目标文件，以及 `tree_nodes` 是否需要 AGE 侧类型支持的判定。
   - 2026-11-26 已完成，五项的确定入口与修正见 §9。
-- [ ] T-10 接通 `actions` 语法
+- [x] T-10 接通 `actions` 语法
   - work，AC-06，依赖 T-09。在 AutoLang 工作树加入成员槽与校验，重生嵌入语法数据。跑 V-06 并确认原样 041 越过入口。
+  - 2026-11-26 两个包编译入口已接受原样 `actions {}`，三类反例具名拒绝，两端均越过入口，见 §9。
 - [ ] T-11 接通 Iced 的动作触发
   - work，AC-06，依赖 T-10。键盘回退层与空 `toolbar {}` 占位。跑 V-07 的 Iced 部分与无 `actions` 对照。
 - [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
@@ -246,3 +247,32 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 3 | from: new | to:
 - **`tree_nodes`**：`normalize_store_model` 可承接 `tabs` 与 `tree_expanded`。`tree_nodes` 是嵌套记录且初值之后由 `json.to_value(fs.tree(...))` 整体替换，是否需要 AGE 侧支持待 T-13 用最小夹具判定。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 4 | from: work | to: work | status: executing | outcome: pass，T-09 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: work，T-10
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-10 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoLang `5c0ac8a89`、AutoUI `d43ce856` | code_commit: AutoLang `b799f648b` | task_ids: T-10 | next_responsible_role: work，T-13、T-11
+
+- **语法**：`age-actions-head` 进 contextual 表，`age-node-member` 加 `age-actions-member` 备选。条目体按词元整体接纳，`sep` 在两个 AGE profile 里是专用词元 `sep-tok`，需单列（首版遗漏，空块通过而含 `sep` 的块被拒，二分后补上）。store 的成员备选未加，041 的 store 不含 `actions`。
+- **投影**：`age-actions-member` 行的 `role` 为 `actions`，`text` 取花括号之间的原文。条目不参与受检执行。
+- **校验**：`handler` 未命中 on 事件报 `source.age.action-handler`，重复 `id` 报 `source.age.action-duplicate`，位置指向条目内的字段值。
+- **`.ActNew` 的属性值写法**因条目体按词元接纳而无需单独规则，T-09 的待验证项就此关闭。
+- **重生**：`cargo run -p ace-aac-syntax-conformance --bin generate-grammar > aac/syntax/syntax_grammar_data.at`。两条 AGE 指纹按先例重冻（age-component `8AE4DE49…`，age-package `970A0046…`），其余冻结 profile 不变。
+
+| 验证 | 结果 | 进程耗时 |
+|---|---|---|
+| ACE conformance `plan120_`（4 例新增） | 4/4。`t10-core.log` `CORELOG`。 | 0.06 s |
+| `plan105_component_entries` | 28/28。 | 未单计 |
+| `plan116_store_import` | 11/11。 | 未单计 |
+| `plan981_grammar_scope` | 4/4，重冻后。首跑 2 例因指纹变化失败，属预期的重基线。 | 11.014 s |
+| `aac1046_grammar_data_identity_binding` | 1/1。同一目标里其余 48 例需要 `AAC1046_NATIVE_DIR` 的原生准备，未运行。 | 0.41 s |
+| `ace-syntax-grammar --tests` | 48/48。 | 4.788 s |
+| 原样 041 两端 | Iced 由 `expected fn, found widget` 变为 `st_tabs` 的 `list` 类型（exit 4）；A2Vue 由同一入口诊断变为 `model has no field store`（exit 1）。两条都是下一位任务的真实阻断。AutoUI 工具重建 133 s。 | 未单计 |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_actions_member_is_admitted_with_its_authored_text` | 两个入口接受条目体与嵌套 `toolbar`，原文保留，有无注册表节点相同。 | 0.06 s 档 |
+| `p120_actions_reject_an_unknown_handler_at_its_source_position` | 未知 handler 具名拒绝，位置落在该字段。 | 同上 |
+| `p120_actions_reject_a_duplicate_id` | 重复 id 具名拒绝。 | 同上 |
+| `p120_empty_actions_member_changes_nothing` | 空注册表不影响消息与 handler。 | 同上 |
+
+日志在 `D:/autostack/plan-artifacts/plan-120/t10-*`。用例首版有两处自身错误（Rust 续行吞掉缩进、校验器的引号与偏移），均已修正，不涉及被测行为。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 5 | from: work | to: work | status: executing | outcome: pass，T-10 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoLang `b799f648b`、AutoUI `d43ce856` | next: work，T-13
