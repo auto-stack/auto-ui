@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 5
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -105,11 +105,11 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [x] T-02 接通本计划的具体运行接口
+- [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-- [x] T-04 独立复核 AV 阶段
+- [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
@@ -786,6 +786,27 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 - AutoUI 用 `cargo metadata --locked --offline --no-deps` 核定 4 个集成目标和原生窗口 example 的 owner，脚本通过 PowerShell 语法检查，原浏览器用例的 Node 依赖在其正式候选路径可读。11:32:46 发起 PID `525644`，核定正在等原语言控制器与机器空闲。`r22-phase-gate/run-ui-gate.ps1` SHA256 `02af512042164c8755a23e125c5c23555b6cbbf392ae8852f8503767a8d78238`。先准备窗口 Debug 产物和显式 scratch provider，再准备 nextest 归档，执行前复核候选和空闲。日常受影响选择与两个显式真浏览器用例分开，后者进入真实挂载和交互。AutoUI 准备、发现、执行及清理尚未开始。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 23 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（语言归档 5/5，执行前置准备进行中，AutoUI 已排队） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: merge（重查原 PID 1248432、525644 并处理实际结果）
+
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: needs_fix（F-122-MERGE-02） | candidate: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 0bb2a8cc594f8fdf7353def6140e7c5b272224d7 | phase_gate: failed | delivery: pending | next: work（T-02 AutoLang 包面属性投影回修）
+
+**F-122-MERGE-02（AC-02/03，T-02 与 T-04 回修）**。固定组的原有 `ace-core::conformance$plan118_package_surface::p118_child_property_binds_lazy_view_data_list` 在当前候选失败（0.159 秒），诊断为 `source.syntax`、`expected expression, found '['`，偏移 106–107。测试将父 `var palette = ["#111827FF"]` 直接绑定子 `palette: List = []`，原有 oracle 要求编译并保留两个组件。测试源和输入与主线 `1665a741dc994274f95304ee954d689ad2d69b80` 相同。用该提交已编译 Debug 产物在当前仅新增计划文档的主线 `7b584f437` 上原项重放 1/1、退出 0，测试 0.08 秒、外层 0.597 秒。原件 `r22-phase-gate/p118-lazy-view-baseline.log` SHA256 `f3bee7fc3fa384cd4d9356fa44af7a622dc3b0c978bfac774f96b26bfaa9dbfd`。
+
+- 候选差额将 `project_handler_record_list(initial)` 失败后的普通 `project_expr_sync(initial)` 放进通用 `widget_input` 路径。`WidgetListProjection::model_fields` 也包含旧裸 `List` 参数。其字符串列表属于惰性 view-data，不能经普通表达式投影，探测过程会留下 `source.syntax`。回修须保留原惰性标量列表，并核当前稀疏和嵌套记录属性、旧裸 List 的既有行为、同一列表由父 handler 与受检子组件同时消费。最小重放为原 `plan118_package_surface` 单例与 `plan981_age_package_av` 的记录正反控、原 096/028 包入口。保留已修复的语法指纹和邻居断言。
+
+| AutoLang 固定组 | 通过 / 实跑 | 原 ignore | 发现秒 | 执行秒 |
+|---|---:|---:|---:|---:|
+| `ace-syntax` | 162 / 162 | 0 | 2.355 | 5.432 |
+| `ace-source` | 1,029 / 1,035 | 1 | 2.614 | 12.263 |
+| `ace-av` | 1,713 / 1,779 | 0 | 5.322 | 49.091 |
+| `ace-lowering` | 9 / 9 | 0 | 1.472 | 1.634 |
+| `ace-a2x` | 395 / 395 | 4 | 11.868 | 108.806 |
+
+- 准备 401.563 秒、退出 0；准备后等空闲 4.274 秒。`--run-prepared` 外层 202.374 秒，内部 201.046 秒、退出 1。3,380 条实跑，3,308 通过，零缺失终态，既有 ignore 5 条。准备、执行的 source identity 均 `faf7c320fcf1b77b349fdad68b0c08237c2bc814942b8e087f3617bd90d649dd`。原 `prepared.json` SHA256 `8d52ba08075e88555caf8c0343fa3db5bc445a5dcc9e29a5563e4c7873808548`，`results.json` SHA256 `3541e1fbe9080baa9db222ab304e1d5c0161dc4354c1abe2308115085a9d7ea7`，`language-run.log` SHA256 `562a8d8f01392a999359267e23ae48f5867e6a48048412180ccce10c0aff78fd`。清理未单独计时。
+- 本计划的 21 条语言新增用例全部通过。受检语法编解码 0.288 秒、15 条 AV 新用例 0.111–0.363 秒、5 条 TS 新用例 0.475–0.512 秒，逐例实际终态在上述 `results.json`。本轮无新增用例。固定 `ace-a2x` 里既有 `a2x-worker` Rust 输出集成用例有调用 `rustc` 的记录，保留其原始行为和结果。本计划新增的 TS 语义测试走其 JS 行为入口。
+- 失败分属三部分。`ace-source` 的原 5 条 `text_record_source` 与归档 PLAN-1133 的身份和 `verify.double-move` 一致，另 1 条为本轮已实证的新回归。`ace-av` 的 51 条分布与 PLAN-1133 历史失败族相符，保持 FAIL，最终归因保留逐项输入和诊断。新增出现的 `c_provider_1125` 8 条与 `py_lane_probe_1094` 7 条都报告 `foreign.prepared`，分别缺 `parity1093_c.descriptor.json` 和 `py.descriptor.json`。`ace-av` 固定组自身的工具列表没有 `av-providers`，后续需要按 `toolchains.json` 的 `ace-abi` Debug `prepare-av-providers` 明确准备后再执行，测试过程保持只消费准备产物。原 `ace-av` 子结果 SHA256 `7b609b76592ed3625eec87966ce36bf8c7e4dd5ef35cb2324720d59b981e5218`。
+- 核对 AutoUI 的全部新增测试时，发现原静态过滤漏了 `devtools` 的 Ctrl+Space、`line_edit_tests` 的命名 Space 和 `style_widgets` 的行内折行。在 AutoUI 准备开始之前停止本计划队列 `525644`，保留原日志。运行选择补入 runtime 的 `p122_` 测试，准备脚本 SHA256 `a665eb37d3b454401acea495898dfb7467382bc6f4293b4a14e966d2b8efe1f0`。11:38:41 发起补全队列 PID `497064`，确认语言退出后仍等待 PLAN-116 的 `ace-source ace-av ace-lowering ace-a2x ace-stdlib --prepare-only --debug-tools` 进程。11:42:15 在准备启动前停止本计划队列，待回修后按新候选重新绑定。队列日志 SHA256 `3fc7c3f046fac2708471f54ee68a731fd793fe772b3b13ae6475b2b1c87df727`。AutoUI 编译、发现及执行均未开始。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 24 | from: merge/T-05 | to: work/T-02 | status: executing | outcome: needs_fix（F-122-MERGE-02） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: work（保持惰性标量视图列表和受检记录列表路径，复验后 T-04 定点复核）
 
 ## 10. 待澄清事项
 
