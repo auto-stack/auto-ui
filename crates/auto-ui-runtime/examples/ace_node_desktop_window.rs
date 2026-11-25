@@ -39,6 +39,9 @@ fn main() {
     let mut project_app: Option<String> = None;
     let mut app_id: Option<String> = None;
     let mut media_root: Option<String> = None;
+    // PLAN-110：直接指向一个已运行的 HTTP 后端（不经过 back_proxy）——把源里
+    // `"/api/…"` 字面量前缀化为 `<origin>/api/…`，用于 AV 真实端点证据。
+    let mut back_origin: Option<String> = None;
     let mut file_root: Option<String> = None;
     let mut file_writes = FileWritePermissions::default();
     // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 opt-in；证据入 bridge evidence）。
@@ -57,6 +60,7 @@ fn main() {
             "--project" => project_app = args.next(),
             "--app-id" => app_id = args.next(),
             "--media-root" => media_root = args.next(),
+            "--back-origin" => back_origin = args.next(),
             "--file-root" => file_root = Some(args.next().expect("--file-root <directory>")),
             "--sqlite-db" => sqlite_db = Some(args.next().expect("--sqlite-db <path>")),
             "--file-writes" => {
@@ -84,7 +88,14 @@ fn main() {
     // being answered for as long as the session is open.
     let mut media_proxy = None;
     let mut bridge = if let Some(app) = &project_app {
-        let rewrite: Box<dyn Fn(&str) -> String + Sync> = match (&media_root, &app_id) {
+        let rewrite: Box<dyn Fn(&str) -> String + Sync> = if let Some(origin) = &back_origin {
+            let origin = origin.trim_end_matches('/').to_string();
+            Box::new(move |source| {
+                source
+                    .replace("\"/api/", &format!("\"{origin}/api/"))
+                    .replace("'/api/", &format!("'{origin}/api/"))
+            })
+        } else { match (&media_root, &app_id) {
             (Some(root), Some(id)) => {
                 let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
                     lazy_sessions: false,
@@ -113,7 +124,7 @@ fn main() {
             }
             // A back end without a declared media root, or no back end at all.
             _ => Box::new(|source| source.to_string()),
-        };
+        }};
         match NodeDesktopBridge::load_app(std::path::Path::new(app), instances, rewrite.as_ref()) {
             Ok(b) => b,
             Err(e) => {
