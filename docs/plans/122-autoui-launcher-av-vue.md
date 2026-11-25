@@ -618,6 +618,12 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - 本轮以 Windows 控制台会话查询复核锁屏。Windows 10.0.26200 会话 1 的 `SessionFlags=0` 表示锁定。`r2-windows-session-locked-audit.log` SHA256 `8a1789a552ee5f4cabad473a85fb8a19c54e3bba5b2c8e8b5bad01985470e013`。已重核 Iced 拒绝、网格启动请求和 A2Vue 真浏览器的证据哈希。T-03 保留实窗输入待验，T-04/T-05/T-07/T-08 依原阶段继续。 [Windows 会话状态定义](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w)
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | task_ids: T-03 | outcome: partial（解锁后实窗定位两处输入路径缺口） | baseline: auto-ui 0783bceba62da1450077491411287db84efdcd2c / auto-lang b0d5ca183205a3df77ecf00b67f689f8383fad9b | next: work（定向回归并用原入口复验）
+
+- Windows 会话 1 已解锁。以原项目 `--source src/front/app.at` 无脚本运行，默认 Iced 后端的首轮退出码 `-805306369`，34.098 秒，Windows WER 记录 `AppHangB1`。第二轮 `ICED_BACKEND=tiny-skia` 显示初始按钮，180 秒观察窗口内记录 8,983 帧；尝试 Ctrl+Space 和鼠标点击后 AV 派发为空。退出 6 是观察上限，期间错误数为 0。该轮未取得操作验收证据。
+- 第三轮用 `--script '2:click:0:0'` 仅打开原面板。实际画面显示搜索框焦点环和首选 Calculator。窗口随后持续报告无响应。360 秒观察段仅渲染 21 帧，AV 记录 1 次 Open、1,538 次 Tick，键入没有到达 Edit。退出 6，含启动共 367.627 秒。证据 `r2-launcher-iced-live-keyboard-03.json` SHA256 `769da4672d384b6bb5622bbc283caaad2584689c2eb0f8778d5a384961eca2d0`。Windows SDK CDB 对本计划进程作非侵入式线程采样：`dispatch_due_timer → LivePackage::update → WidgetSession::package_view → Draw::child → execute_program_http_resumable → observe_dispatched → fnv64`。原组件计时器为 50 毫秒。稳定函数负载每次求值时都重新格式化并哈希。采样锚 `r2-launcher-iced-ui-thread-01.log` SHA256 `b11608b44b93cb917b9ab8fbf649914431a78c70464b2da1313d81e675a02684`。
+- Iced 组件订阅的 Ctrl+字母分支漏接命名 Space；已接原 `"Ctrl+ "` 绑定。新例 `p122_component_subscription_preserves_ctrl_space` 覆盖组合键、普通空格、Ctrl 字母和系统修饰键拒绝。Debug 构建并单测共 53.810 秒，测试本体低于 0.01 秒，退出 0。AutoLang 实施在原不可变 `FunctionCode` 上按需缓存原 FNV-1a 指纹，保持 Arc、代次与内容口径，待语言与窗口回归。原 028/096 源不作调整。
+
 ## 10. 待澄清事项
 
-Q3 按用户在本轮目标中提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。恢复条件是用户解锁 Windows 桌面并通知继续，随后从 T-03 的实窗键盘和可见焦点验证恢复。当前无待用户裁定项。
+Q3 按用户提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 已解锁，正在处理 T-03 实窗复验发现的两处运行时问题。当前无待用户裁定项。
