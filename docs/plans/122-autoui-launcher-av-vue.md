@@ -1034,6 +1034,13 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 39 | from: work/T-03 | to: review/T-04 | status: executing | outcome: pass（同冻结程序计时控制 4/4） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: review（独立核验 F-122-MERGE-04 计时范围与收据）
 
+2026-11-25 stage: review | review_scope: phase/T-04 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（原归档与用例体数据重新校验，独立结论进行中） | reviewed_commit: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | next: review（跟进既有独立复核上下文 av_phase_review）
+
+- 主会话直接从 r33 原 `tests.tar.zst` 流读 `plan114_widget_packages-27444befde36f045.exe`，所得 SHA256 `9dd5d3df12f1b01e87157b39664624a9b8b64714863d9bb2345ea7342eb48810` 与冻结复放程序逐字节一致。发现收据唯一指向该归档成员。逐项重读四条原始单例日志与结束码，匹配 6.81、6.73、6.71、6.78 秒。重核 32 条计划用例实跑全部通过，唯一超过 10 秒的进程记录仍为原 Escape 的 10.3067699 秒。仓外 `r38-launcher-cost/independent-archive-audit.json` SHA256 `968407203a81135948fbadbdfdf3ec7f4861d9b7e394325305a4230792ac7f80`。
+- 确认当前候选与两份 Spec 哈希未变，两棵计划工作树干净。复核重读本机 Rust `libtest` 的 `run_tests` 计时，及当前 Nextest 源中先为子进程外层开表、再执行和发射 `exec_time` 的实际入口。此轮无重新构建、发现或运行产品用例，无新增用例或源码改动。既有独立上下文仍在核验，T-05、T-07 和正式合入保留待办。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 40 | from: review/T-04 | to: review/T-04 | status: executing | outcome: partial（原归档直接核哈希与四例原件检查通过，待独立结论） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: review（继续同一独立复核）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
