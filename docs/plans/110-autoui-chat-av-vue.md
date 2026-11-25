@@ -486,6 +486,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 仍阻：`message_thread: a widget with handlers must declare a model`——说明 `unit_callback_literal` 对该 handler 返回 None。下一步在其内部逐条件打印定位（stmts 是否含 Effect / body_foreign / param 类型拼写），或该 handler 的通道调用被投影成 `Effect` 未进 `channel_calls`。
 - 判据不变：017 `--project` 越过 `open` → 真窗脚本（V-03）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 无状态常量回调与 tape 实参替换已落地；017 前进到 app Init 过渡的 MIR move-type | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/auto-lang（2bb46d0aa）+ auto-ui（c2df9539）| commit: auto-lang 2bb46d0aa / auto-ui c2df9539 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- 已提交（auto-lang `2bb46d0aa`）：无状态字面量回调过 `widget_runtime` 的早退检查；出站 tape 实参做两项替换——作者形参名 → 过渡函数卫生形参名；`.field`（self 基座）→ 过渡函数的 model 形参。`cargo check` 通过、宿主重建通过。
+- 新墙：`ace_node_desktop_window: project load failed: verify widget runtime MIR ... runtime_handler_0_0: mir.move-type "move from type 1 into type 11"`——app 的第一个过渡（Init，含 store 展开语句）在 MIR 所有权校验处失败；属运行时过渡体的所有权细节（可能是 `store` 模型字段/队列的 move 语义），下一轮用最小件或转储该 handler 函数体定位。
+- A2Vue 端保持已完成（18/18）。判据不变：017 `--project` 越过 `open` → 真窗脚本（V-03）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
