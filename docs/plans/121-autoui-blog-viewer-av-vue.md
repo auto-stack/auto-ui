@@ -5,9 +5,9 @@ feature_name: U06 Blog Viewer 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
-plan_revision: 2
+plan_revision: 3
 current_step: 2
-total_steps: 12
+total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -21,6 +21,8 @@ touched_goals: [GOAL-002]
 2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](archived/108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
 
 2026-11-25 r2 增加上游受检路由 Store 阶段。保留 021 和 NavigationMenu 的冻结来源、原验收与既有工作记录。
+
+2026-11-25 r3 增加 AGE 受检可选记录阶段，修复原样 021 暴露的字段读取、写入和检查缺口。现有 Iced 和 A2Vue 接线任务使用这项语言能力。
 
 ## 1. 目标
 
@@ -50,6 +52,8 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 2026-11-25 用户批准在 PLAN-121 内增加上游修改阶段，接通 A2Vue 和 Iced 的受检路由 Store。已有执行、复审及交付授权沿用。起点为 AutoUI `ada56780ee181bab277633e4e0ca72c47552fcb3`、AutoLang `cc0d31bdf1463e7e5587fcc117de8fec51f7749c`。两仓已包含 [PLAN-116 交付](archived/116-autoui-media-players-av-vue.md#9-复审记录)。原样 021 双端失败、显式模块名对照和最小跨单元正例见 §9。现有合同依据 [路由页装载](../specs/runtime/ace-route-page-loading.md)、[组件与 Store 实例](../specs/runtime/component-and-store-instances.md) 及 [AutoLang 同包 Store](../../../auto-lang/docs/specs/ace-migration/m2-autoui.md#同包跨单元-storeplan-1112)。
 
+2026-11-25 用户要求在 121 内增加阶段修复可选记录与相关上游缺口。沿用同组工作树。r3 起点为 AutoUI `0aca194b0c70570547e6dbd797ef33865491a27b`、AutoLang `f0fcbbcb554419ff93c90ce1065b7bc6e2be16cf`。现有 `Option<T>` 类型、分支投影和资源约束见 [集合与变体前端规范](../../../auto-lang/docs/specs/auto-ac/source-collections-variants.md) 和 [AGE 运行语义](../../../auto-lang/docs/specs/ace-migration/m2-autoui.md)。原始读写反例、声明初始化正例和 A2Vue 重放拒绝已绑定于 §9。
+
 ## 5. 实施与交付边界
 
 T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、独立预期、首阻断与 owner。已有语言组和组件先证实能力，缺具体能力时明确负责计划、版本和最小复现。AV 达成后独立复审并可正式交给 W1。A2Vue 依据其适用源及真实浏览器证据继续关闭。其余 demo 可独立排程，同组范围以 README 交付表为准。
@@ -63,6 +67,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 通用行为用另一个 Store 类型的最小路由项目证明，再用原样 021 验收。保留既有非路由包共享、路由页参数及历史、每页 `Init`、旧事件拒绝、焦点与诊断合同。已有按应用级上下文显式共享的 Vue 能力沿其现有合同。021 的后端 API 接线和业务复验继续由 T-02、T-03 与 T-06 承接。
 
+### 上游阶段 · AGE 受检可选记录
+
+| 规则 | 实际路径与拟接缝 | 关闭条件 |
+|---|---|---|
+| 带存在性检查的字段访问，AC-08 | 以 `BlogStore.ClapPost` 和详情页的原始 handler、view 为需求。源语法与投影涉及 `grammars/auto-source.at`、`cst/project.rs` 和 `age_component.rs`。沿 `resolve::compare_empty_option` 和现有 Option 活臂投影定位可复用的分支检查。 | `x != None` 真分支和 `x == None` 的 else 可读同一受检模型字段的记录成员。嵌套条件保留有效的存在性信息。缺少有效存在性检查或类型不符的访问给出源位置诊断。 |
+| 带存在性检查的字段更新，AC-08 | 从 AGE handler 左值投影到已有受检记录更新。T-13 先确定支持的左值形状及如何保留 `Some` 标签与 owned 字段。验收面是 021 实际使用的模型字段到记录成员路径。 | 更新后的值仍是 `Some`，只改变指定成员。空值分支或 ID 不匹配时记录保持原值，原 handler 的其他调用和顺序按原样执行。错误字段、错误类型和失效的分支事实具名拒绝。 |
+
+这两条规则共用 ACE 的受检类型和现有变体活臂检查，用非 Blog 的记录夹具验证。原 `blog_store.at` 与 `pages/detail.at` 保持冻结。上游阶段验证语言和执行体，T-11/T-12 负责在各宿主按应用持有 Store。A2Vue 在 T-12 走受检事件执行体，沿用共享 Store 对事件重放的原有拒绝。
+
 ### 规范增量
 
 | delta_id | 操作 | 规范目标 | 前后规则与理由 | 验收 |
@@ -71,6 +84,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | SD-02 | modify | AutoUI `docs/specs/runtime/component-and-store-instances.md` | 将已有 App 级共享、隔离和释放合同落到受检路由。明确页面重挂与应用 Store 生命周期，并分别记录 Vue、Iced 的消费入口。 | AC-07 |
 | SD-03 | modify（随语言实际改面确认） | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 在同包跨单元 Store 规则中记录本阶段实际新增的受检描述或 AV 会话接缝，沿用声明绑定与类型校验。 | AC-06、AC-07 |
 | SD-04 | modify | AutoUI `docs/specs/runtime/ace-package-widgets.md` | 沉淀原 NavigationMenu 的控件、链接与路由卸载合同，沿用工作树中的提案和原页证据。 | AC-02、AC-03 |
+| SD-05 | modify | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 记录受检 AGE 包面如何用已确认存在的 Option 访问并更新记录成员。说明分支事实绑定到同一个值、失效后的诊断及活臂和其余字段的保留规则。 | AC-08 |
 
 ## 6. 测试设计
 
@@ -90,8 +104,12 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | V-07 共享与页重挂 | AC-07 / T-11、T-12 | 受检 Iced 路由入口与严格 A2Vue 生成后的真实浏览器。从 Store 和页面 A 的本地计数均为 0 起步，用页面 A 的事件分别写入 1。外壳和页面 B 都读到 Store 值 1，返回 A 后 Store 仍为 1，页面本地计数恢复 0。 |
 | V-08 隔离与退出 | AC-07 / T-11、T-12 | 使用与 V-07 相同的两端入口，同时打开两个同名应用。对 A 写入后 B 仍是初态。离页后重放该页事件，退出 A 后观察 Store 所属资源释放并重开为初态，旧事件无法写入 A 的新实例，B 的状态和事件仍正常。 |
 | V-09 邻接回归 | AC-06、AC-07 / T-10 至 T-12 | 用 `plan116_av_app_host` 与适用的播放器 A2Vue 证据复核同次挂载共享，用 `plan124_routes` 及受影响的原 NavigationMenu 回放核对路由参数、诊断、键盘、焦点和卸载。把已有红例与本轮结果分别记录。 |
+| V-10 可选记录读取 | AC-08 / T-13、T-14 | 用最小 AGE 包和 WidgetSession 的 handler、view 入口，经受检 AV 及现有 A2X TS 发射取值。嵌套判断和 `== None` 的 else 均得到同一记录的原值，None 分支走原空态。未检查、重赋为 None 后仍读、访问不存在成员的对照在源位置具名拒绝。 |
+| V-11 可选记录更新 | AC-08 / T-13、T-14 | 编译并执行与 021 同形的嵌套条件和记录成员赋值。匹配 ID 时只改计数，保留活臂、ID 和另一 owned 文本字段。不同 ID 及 None 路径的值不变。字段类型错误和失效的存在性检查分别有负例。由 AV live 和 Node 执行的受检 TS 观测实际状态，浏览器交互仍按 T-12、T-06 验收。 |
 
 AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge --test plan124_routes -- --test-threads=1`，AV provider 按现有例程显式准备。AutoLang 定向用例使用 `plan116_store_import` 及适用的 AV 会话测试，实际语言影响面以 `cargo t --list` 已核对的 `ace-source`、`ace-av`、`ace-a2x` 中相关职责为基面，新增或改变 lowering 时纳入 `ace-lowering`。最终合并按实际差分冻结固定组并集。浏览器生成与构建显式准备，测试消费身份可核的产物。
+
+T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` 和既有 A2X TS 发射测试定位最小入口，登记 V-10、V-11 的永久用例位置。T-14 变更语法时重生嵌入语法，并复验 `plan981_grammar_scope`、`aac1046_grammar_data_identity_binding`。原 021 双端入口复跑只确认对应语言阻断解除，并逐端记录下一实际边界。
 
 实施和独立复审沿 §8 在同一权威工作树依序进行。变更共享路径后，§9 旧结果保留原身份，受影响的结果重跑或按原依赖说明复用。
 
@@ -106,6 +124,7 @@ AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime -
 | AC-05 | merge | 可消费版本及两个目标的各自结果落主，各登记下游交接。 |
 | AC-06 | work | 两端的受检路由按完整应用包解析 Store，原 021 导入形态与显式模块名均能使用。V-06 验明真实声明、失配或歧义诊断及有效同级页的可达性。 |
 | AC-07 | work | 两端都通过 V-07、V-08。切页保应用 Store、重建页状态，两个应用互相隔离，关闭并重开得到新的 Store，且具备已释放所有者的迟到事件反例。 |
+| AC-08 | work | V-10、V-11 的受检 AV 和 A2X TS 正反例通过，证明存在性检查、读取、字段更新及其他状态保留。原样 021 的 `ClapPost` 和详情页同形用法通过对应的 AGE 语法与类型门。 |
 
 ## 8. 执行步骤
 
@@ -115,6 +134,13 @@ AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime -
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 已冻结，原入口、独立预期、构建版本与实测首阻断见 §9。
 
+### 上游阶段 · AGE 受检可选记录
+
+- [ ] T-13 冻结可选记录的检查与更新路径
+  - work，AC-08，依赖 T-09 与 T-10 已提交的可选模型声明能力。从 §9 读写反例起步，用现有显式 Option 活臂投影与受检记录更新做正控，记录 handler 与 view 的可复用降级路径、事实失效点和 V-10/V-11 的运行入口。
+- [ ] T-14 实现受检可选记录读写
+  - work，AC-08，依赖 T-13。接通已冻结的字段写入语法、受检分支投影和更新，跟踪已有记录字段及 owned 值，跑 V-10、V-11 两端和语法回归。用原样 021 验该缺口解除，记录后续首阻断。T-10 的原样项目收据消费此结果。
+
 ### 上游阶段 · 应用级 Store 与受检路由
 
 - [x] T-09 定位包级绑定与应用所有者接缝
@@ -122,11 +148,11 @@ AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime -
   - 记录实际候选入口、可复用能力、生命周期风险和最小正反例路径。以该记录确定 T-10 至 T-12 的接线位置和 V-06 至 V-08 的可执行用例。
   - 2026-11-25 最小生产入口对照与接缝已记录于 §9。
 - [ ] T-10 接通受检路由的 Store 绑定
-  - work，AC-06，依赖 T-09。接通模块定位、整包受检投影及两端路由生产入口。按实际接缝修改 AutoLang AGE 包面和 AutoUI 装配，完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
+  - work，AC-06，依赖 T-09，原 021 的收尾核验依赖 T-14。模块定位、整包受检投影及两端路由入口已有阶段提交，见 §9。完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
 - [ ] T-11 接通 Iced 应用级 Store
   - work，AC-07，依赖 T-10。沿 `NodeDesktopBridge` 与 `DesktopRoutes` 把外壳和受检页面的 Store 访问接到应用所有者。验证 V-07、V-08 的 Iced 入口及受影响的 V-09。
 - [ ] T-12 接通 A2Vue 应用级 Store
-  - work，AC-07，依赖 T-10。沿 `ace_package_sfc` 与 `auto-ui-tools` 的真实路由生成入口接入按 App 持有的 Store。生成并构建受检 SFC，在真实浏览器验证 V-07、V-08 与受影响的 V-09。
+  - work，AC-07，依赖 T-10。沿 `ace_package_sfc` 与 `auto-ui-tools` 的真实路由生成入口接入按 App 持有的 Store。把共享 Store handler 接到受检执行体，保留旧重放路径的具名拒绝。生成并构建受检 SFC，在真实浏览器验证 V-07、V-08 与受影响的 V-09。
 
 ### 原项目验收与交付
 
@@ -141,7 +167,7 @@ AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime -
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，021 依赖 T-02、T-12。运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
-  - review，AC-04，核 AC-06、AC-07 和 V-06 至 V-09 的收据、原验收与可复跑输入。共享实现变更后复核受影响的已交结果。
+  - review，AC-04，核 AC-06 至 AC-08 和 V-06 至 V-11 的收据、原验收与可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
@@ -238,6 +264,10 @@ AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navig
 | `plan124_routes` | 7/8，两条 NavigationMenu 用例通过。新增 `iced_routed_page_mounts_with_the_package_store_binding` 0.845 s，核首个真页会话 Store 值与关闭后的页释放。首次误查旧字段证据失败，改查实际 `package_states` 后通过。全目标 5.449 s。唯一仍失败的是既有 `av_package_routes_preserve_owner_across_navigation_and_reopen`，当前路径仍为 `/`，预期 `/book/17`。 |
 
 证据在 `D:/autostack/plan-artifacts/plan-121/t10-*`。装配诊断摘要 `DBCF1864F983FE21`，可选字段读取对照 `436027760C85CBAE`，Iced 新用例 `4112E1934C57DCA9`，路由组 `AD924D43FD39F7F4`（均 SHA-256 前 16 位）。两仓当前代码在专属分支待后续验证。T-10 未关闭。
+
+2026-11-25 stage: new | plan_id: PLAN-121 | plan_revision: r3 | outcome: pass | changed_tasks: 新增 T-13、T-14，更新 T-10、T-12、T-07 | changed_acceptance: AC-08 | next: work，T-13
+
+r3 保留 r2 的已验证包级绑定和可选模型声明结果。把 `ClapPost` 与详情页的可选记录读写列为独立上游能力，以已经绑定的反例起步。两端路由 Store 同实例、迟到事件和退出回收仍使用 AC-07。
 
 ## 10. 待澄清事项
 
