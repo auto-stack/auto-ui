@@ -638,6 +638,12 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下一步（精确）：①auto-ui `live.rs`：`LivePackage` 增 `root_forwards: RefCell<Vec<(String, Vec<ComponentFieldValue>)>>`；`update` 末尾 `self.root_forwards.borrow_mut().extend(session.take_root_forwards())`；提供 `take_root_forwards()`；②桥 non-HTTP 分支与 HTTP worker 完成分支各排空一次并用 `dispatch_checked` 重放（`AceStateValue::from(&ComponentFieldValue)` 已存在）；③正反回归。
 - 之后：`click:14` → 后端 `Hello! 👋`；补输入绑定/取消/断连/关闭 → V-03 → T-04/T-07/T-08。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 本会话上下文已耗尽，无法继续接线；计划状态完整、下一会话可按 §9 精确接手 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: auto-ui 90d1d3ff（文档）/ eb8d90d9 / auto-lang 7f16caacc / 0eb11ccbd 等 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算（非用户决定）| next_responsible_role: work
+
+- 交接摘要（按序）：①A2Vue 端已完成（`plan-artifacts/plan-110/a2vue-02/`，18/18 含 SSE）；②AV 端已打通「编译→装载→真窗渲染→站点通道→出站 tape 生成与解码」，唯一剩余是 `LivePackage` 暴露根转发排空 + 桥重放（三步接线见上一条收据）；③其后为 checked 包面输入绑定（`value: .draft`）与 V-03 的取消/断连/关闭证据；④再走 T-04 复核、T-07 终审、T-08 交付归档。
+- 建议以同一目标 `/goal 完成计划110` 开新会话继续；主检出与两条工作树均干净。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
