@@ -317,6 +317,11 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 12 | from: work | to: work | status: executing | outcome: pass（T-06 收口）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 04391169d | next: work（T-03 的 AV 仍等 Q4；否则 T-06 独立复核）
 
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 13 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang master | next: user（§10 Q4）
+
+- 等待轮 1/3：Q4 未获答复，本轮不推进 T-02/T-03、不跑阶段检查。只读核对解除条件——**没有**变化：auto-lang master 由 `04391169d` 前进到 `c3c672e1c`（两条仅文档提交：Plan 1054/1068），`age_package/widget_runtime.rs::unit_callback` 仍要求 `call.args.is_empty()`，`cst/project.rs` 的分支内调用仍走 `project_handler_call`（`project_channel_call` 只在顶层 handler 收集处）。`ui-110` 两仓未动（`085784fa` / `04391169d`，干净）。
+- 解除条件不变：用户给出 Q4 选项（选 1 需明确「110 可写 auto-lang 通道面」；选 3 需改 AC-02/V-03 的范围，属用户决定）。
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
