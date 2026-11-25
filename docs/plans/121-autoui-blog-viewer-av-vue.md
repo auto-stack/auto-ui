@@ -545,6 +545,16 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 19 | from: merge | 
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 20 | from: work | to: work | status: executing | outcome: partial，A2Vue 接续主线，冷生成和原验收已排入当前候选队列 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `9f2279c7`、AutoLang `2c80b5bd8` | next: work，跟进 T-06 产品生成、真实浏览器矩阵及失败项
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-06 原浏览器诊断与主题接线 | outcome: partial | branch: `plan-121-dev` | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | code_commit: AutoUI `ad52039c48010494fa90b3523cd95965582a458d`、AutoLang `2c80b5bd819bd62c59fb0de8c6e91ff4e1fc9104` | next: work，跟进 T-P037 跨路由及失败恢复、返焦复验
+
+- 等候当前编译资源时，用先前完整同分支工具 `b93cc704bd1e05dd8b7dcd635c5e2e51c94ccf6e0bebf80514a252352282f228` 在冻结原 021 启动真实 `auto run --render vue --server vm`。原 Playwright T1–T5 通过（8.7、3.8、3.5、5.1、3.9 s）。T6 等待进入 `/new` 的断言收到 `/#/`，T7 从 `page.goto` 超时。T-P037 在主题容器缺失处确定失败（1.5 s），和上一轮探针一致。原组 5/8、外层 180.189 s，日志 SHA-256 `962b24be877d93e198447e4147c158fb9a6d2e68abb6ec56cb14a90de9385fe9`。应用及其两个端口回收。后继补充用例排在原组之前，防止 T5 的 7 篇状态影响准备条件。
+- 另用同一旧工具取六篇新实例。连接中断探针在详情观察到 `http.client: request failed` 且未显示预期回退视图，复归原页面及重试判据尚待补齐。独立返页探针确认真实详情返回 `/#/` 后原卡未获焦。待请求用例在初始 `domcontentloaded` 超时，该次未到中止观察点。旧样本外层依次 102.522、31.980、7.150 s，保留过限的诊断样本。原两端口均关闭，日志 SHA-256 `5e74b8499f59adb0615d961d74032be9cf1aed90a329903d551cbd503cca6dce`。
+- `ad52039c` 用已检查的 `design` 选择器读取 shell 的本地文本字段和布尔模式，复用现有主题包和注册表。在应用容器写入 CSS tokens，根选择器与 `theme_name`、`dark_mode` 现有测试接口对接。原 `.at`、资产和测试文件保持冻结。旧构建队列三进程经核对仍处于等待且无工作子进程，因主题修复改变候选源身份而停止。单目标 `cargo build --locked --offline -j1 -p auto-ui-tools --features ace-vue --bin auto-ui-tool` 183.863 s、exit 0。工具 SHA-256 `47c36213a0845aa0a5ba7550260173c5b604affa2881524b7f23cf1fb1d6e65a`，准备日志 `ed44ab2bc94a101b7d0db5c7ebe96c28c5f855e690f1e8cb68b1f11b367f238b`。
+- 当前 021 冷严格生成 10.157 s、离线安装 11.901 s、Vite 生产构建 3.118 s，均 exit 0。检查生成壳使用原字段，详情页继承外壳而无独立主题。开发产物的 Chromium 诊断读回 Solarized 暗、亮和 Auto 暗、亮的四个预期 token，exit 0、外层 41.599 s。该诊断无后端，限于基本主题读写，原 T-P037 跨路由验收仍在产品控制器内。日志 `b04182d674796219c7b67d5613367ecba472010a4543e967355d9c801466e264`。
+- 最新产品生成会话 `26085`、进程 `966160`，已验证产物身份并完成 021，继续原 Gallery 和 Tally。浏览器验收会话 `67838`、进程 `442560` 等本次生成完成后消费产物。原 021 启用真实 VM 后端，按锁离线安装原 Playwright。保持 AC-03 与 T-06 未完成，先跟进同一会话和 `t06-generate-appearance-runner.log`、`t06-browser-appearance-runner.log`。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 21 | from: work | to: work | status: executing | outcome: partial，原主题缺口已修复，当前 021 产物和四个主题 token 已核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `ad52039c`、AutoLang `2c80b5bd8` | next: work，当前候选原矩阵、返焦与网络失败恢复
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已合入两仓主线并登记 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
