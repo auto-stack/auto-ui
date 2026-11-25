@@ -770,6 +770,15 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 21 | from: review/T-04 | to: merge/T-05 | status: executing | outcome: pass（F-122-MERGE-01 定点复核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: merge（T-05 受影响统一门）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（准备队列已启动） | reviewed_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 0bb2a8cc594f8fdf7353def6140e7c5b272224d7 | phase_gate: queued | delivery: pending | next: merge（续读同一队列、验证 AutoUI、准备双端终审）
+
+- `cargo t` 同一固定入口的只读选择核对 5 个实际调用。`ace-syntax` 核语法与 codec，`ace-source` 核包面前门，`ace-av` 核 AV 受检值和宿主派发，`ace-lowering` 核已变的 MIR 接口，`ace-a2x` 核共享与 JS widget 生成。选择配置 SHA256 `a560d21924cbef243572962499fb7a0eff661b1614767a469118ec3009df8a5f`，`r22-phase-gate/selection.log` SHA256 `fca993365ca609b751fa5875f74be040e2f2ceddade3ff1163fb99012879abb8`。未改变固定组或排除条件。
+- 先观察 `lang-1128/auto-ui` 的 `ase_native_todo` 和后续 `autoscape_shell_navigation`、`autoscape_autoweb_readonly`，以及 Plan 1054 的 `ace-native ace-aac-bridge --prepare-only --debug-tools`。11:26:16 启动本计划 PowerShell 控制器 PID `1248432`，命令文件 `r22-phase-gate/run-language-gate.ps1` SHA256 `fac560c30fd000c486edf02f35d32101d437eb1ba88fd5a140584dcc06d8b391`。11:29:27 对照进程名、启动时间和命令，控制器仍在等待，累计约 191 秒。Plan 1054 固定组 PID `1102700` 仍活跃，工具阶段已到 `a2x-worker`。控制器记录 `r22-phase-gate/occupancy.log` 持续写入。待机器空闲即用 `--prepare-only --debug-tools` 准备 Debug 归档，再复查空闲、以同一 `prepared.json` 通过 `--run-prepared` 消费归档。本轮阶段门编译、发现、执行与清理均未发生，无新增用例。
+- AutoUI 受影响组静态清单 `r22-phase-gate/ui-selection.md` SHA256 `8ca2dc43865d3aa08667c5e8e74da79f234fd4c874cedd1a0d53def291ec5ded`，覆盖包与模态、Iced 投影、样式、原 096 VM 对照和 Vue 入口。正式准备与执行在语言门后使用空闲机器。已登记 1133 原 `ace-source`、`ace-av` 与 117 的 Chart CSS 失败作为候选对照，当前结果按实际测试 ID 和同输入诊断逐项归因。
+- W1 U06 028 草稿已按 1071 的分母和 `m2-autoui.md` §14 对照。列出原列表拒绝、恢复和关闭，原 Thumb 网格启动请求与最近项，以及 096 辅助对照的版本。`r22-phase-gate/w1-u06-candidate.md` SHA256 `008e1c2c31e534370a7b460b4b0a8fa7f906f375124b3b331a0f34a43ca4ee67`。回归、T-07 及交付提交待回填，W1 尚未签发。产品主线本轮未写入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 22 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（固定组队列及 W1 草稿已就绪） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: merge（重查 PID 1248432 和队列实际阶段，顺序跑 AutoUI 回归）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
