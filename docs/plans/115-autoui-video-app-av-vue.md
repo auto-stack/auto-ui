@@ -139,9 +139,19 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 2 | from: work | to
 - **实测推进**：`p115_diag av` 依次越过 `unknown module back.api` → `model has no field store` → `module app::watch: expected fn, found widget`（`?T`）→ `unknown type cat`（chip）→ 现停在 `app::app:6:1: no local named self`（app 壳的 `use video_store: VideoStore` 处，视图/design 面引用 `.store.*` 后由 frontdoor 在无 self 的上下文里求值）。下一轮定位：app 壳的 store 导入绑定与 `design { mode: if .dark_mode … }`/`.store.show_settings` 的 self 上下文，最小复现从"store 导入 + 视图读 `.store.f`"两单元起步。
 - 探针留证：`plan-artifacts/plan-115/probe/{order,mini,mini2,nil,btn,cut,prep019f}`。
 
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 4 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 5eeda123 / auto-lang 3cca8d352 | next: work
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: app 壳 `self` 归因（真 store 的 handler 体）+ `?T` f-string 缺口定位 | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | code_commit: 无（本轮只做定位） | task_ids: T-02 | next_responsible_role: work（T-02 续）
+
+- **`design` 无罪**：`probe/design` 最小复现证明 `design { mode: if .dark_mode { … } }`、`theme: .theme_name`、`mode: if .n == 0 {…}` 在包面都通过；只有 `.store.<f>` 进 design 才 `no local named self`。019 的 app.at design 只用自有字段，故非触发点。
+- **归因收敛到真 store 的 handler 体**：prepped 5 单元复现（`probe/prep019f` → `app::app:6:1 no local named self`，span 恰为 `use video_store: VideoStore`，27 字符）；把 store 换成"全字段 + 空 handler"（`probe/bisect3/mid`）后该错消失，并暴露下一层 `app::watch:105:61 field access requires a record-typed value, found list`。删 `design`、`settings` 导入、`.store.*` 视图读都不改变该错（`probe/bisect2`）。
+- **`?T` 归一缺口（已定位，未修）**：`watch.at:105` 的 `text f"${.video.views_fmt} views" {}`——`rewrite_optional_usages` 把 `"` 当字符串起点整段跳过，f-string 插值体内的 `.video` 未被改写，于是"对 list 做字段访问"。修法：f-string 的 `${…}` 段继续走改写，仅跳过纯文本段。
+- 探针留证：`plan-artifacts/plan-115/probe/{self,design,bisect2,bisect3,bisect4}`。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
 
 2026-11-25（T-02 工作项，非用户裁定）：`?T` model 字段被 package 文法拒、`Dyn` model 字段被具名拒（G2）。按 §5 "实际实现若调整共享语义或组件合同……由实现计划提出增量" 与 116 `dialog_open`/`file_basename` 的用法路径先例，先走 **auto-ui prep 源形归一**（`?T` → `{set:bool, value:T}` 包装 + 比较/字段读/赋值改写，类型字段集取自原 `api.at`），不改 AGE 共享语义；只有该路线在真实语料上不成立时才回 `new` 做有界修订。G7 的媒体源映射表在本计划内冻结为：外部 `https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/<name>` → 本地验收 origin 的同名路径，真实资产取 `E:/Video/caelestia.mp4`，坏源取非媒体字节文件（保留原 12 行映射与坏源行）。
+
 
