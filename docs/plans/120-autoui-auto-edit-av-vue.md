@@ -141,6 +141,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - 2026-11-26 快捷键、空 `toolbar {}` 的按钮合成与 `enabled_if` 均已在 Iced 真实窗口组件上验证，见 §9。字面组合页那条渲染路径未接工具栏合成。
 - [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
   - work，AC-06、AC-10，依赖 T-10。工具栏占位与窗口级快捷键；非路由 lane 改用原始源并接入应用级 Store 上下文。跑 V-07 的 Chromium 部分、V-11 及已有非路由生成的逐字节对照。
+  - 2026-11-26 动作部分已在真实 Chromium 验证（V-07）。非路由 Store 与逐字节对照未做，见 §9。
 - [x] T-13 归一显式 `list` 字面量模型
   - work，AC-07，依赖 T-09。扩展 `normalize_store_model` 与元素定型。跑 V-08 及既有 store 归一回归。
   - 2026-11-26 `tabs` 与 `tree_expanded` 已归一并越过受检编译。`tree_nodes` 判定为需要 AGE 侧的 `fs.tree`、`json.to_value` 内建与动态行类型，转入 T-14，见 §9。
@@ -358,3 +359,28 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 7 | from: work | to
 用例首版有一处用了不支持的消息相等比较，改为读按钮的禁用标志；另有一处把受检会话的装载期状态当成当前状态，由用例暴露后改读真值。日志在 `D:/autostack/plan-artifacts/plan-120/t11b-*`。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 8 | from: work | to: work | status: executing | outcome: pass，T-11 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `953cb7a1`、AutoLang `b799f648b` | next: work，T-12
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-12 动作部分 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `953cb7a1` | code_commit: AutoUI `dd0e3c3e` | task_ids: T-12 | next_responsible_role: work，T-12 非路由 Store
+
+- **条件树**：`ace_condition` 改为先编译成可序列化的结构树。Iced 直接求值，Vue 运行时拿同一棵树的 JSON，不在脚本里再写一遍语法。
+- **Vue 运行时**：`createCheckedWidgetView` 多一个注册表参数。`onShortcut` 在动作的 `enabled_if` 为假时不派发。没有子元素的 `toolbar` 渲染成一行按钮，点击走与快捷键相同的派发；禁用的动作按钮为 `disabled`；注册表里找不到的 action 在界面上点名。分隔符渲染为竖线，按钮样式是固定类名，未承接元素自带的样式。
+- **适用的生成路径**：只有走受检视图的应用（路由应用，或导入同包 Store 的应用）经过这段代码。无路由且不导入 Store 的普通应用走旧的非受检生成器，那里的空 `toolbar` 仍是原样的未知元素。041 导入了 Store，走受检路径。
+- **既有红例**：`auto-ui-tools` 的 `plan124_ace_vue_routes` 里 029 相册一条失败，报 `widget:context` 绑定不满足；在 `953cb7a1` 上同样失败，与动作无关。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（新增序列化 1 例，合计 14 例） | 14/14。`t12-unit.log` `807CCD1DA058FC87`。 | 0.00 s |
+| `node --check` 运行时脚本 | 通过。 | 未单计 |
+| 夹具生成、离线安装、Vite 生产构建 | 路由外壳 + `use store: Tally` + `actions`/`toolbar` 的最小夹具。`auto.exe build --render vue --strict --gen-only` 退出 0，23 个文件；`pnpm exec vite build` 退出 0。外壳 SFC 里能看到注册表与编译后的条件。`t12-gen.log` `6190AABAE24BE172`。 | 安装 12 s，构建 1.09 s |
+| Chromium `t12-browser.mjs`（V-07） | 12/12。工具栏出现两个注册按钮；未知动作点名；计数为 0 时 `Inc` 禁用，`Ctrl+n` 与点击都不派发；点 `Add` 后计数 10，`Inc` 变为可用；`Ctrl+n` 后 11；`Ctrl+a` 后 21；点 `Inc` 后 22；无页面错误。`t12-browser.log` `0EC4C98A974EB727`。 | 1.282 s |
+| `--test plan124_routes` | 10/10。`C37A0D2D6E063D91`。 | 进程 72 s |
+| `--test plan116_av_app_host` | 5/5。 | 进程 20 s |
+| `auto-ui-tools --test plan124_ace_vue_routes` | 2/3，029 一条为既有红例（基线 `1E756C955CC87AD5` 同样失败）。 | 进程 24 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_conditions_serialize_for_the_vue_runtime` | 条件编译为带标签的 JSON，字段名已归一。 | 0.00 s |
+
+夹具的页面文本改了两次才用对 AGE 的插值写法（`f"…${.store.count}"`），页面须显式消费同包 Store 才能通过路由准入。浏览器断言未因此放宽。夹具与脚本在 `D:/autostack/plan-artifacts/plan-120/t12-vue` 与 `t12-browser.mjs`。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 9 | from: work | to: work | status: executing | outcome: partial，T-12 动作部分已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `dd0e3c3e`、AutoLang `b799f648b` | next: work，T-12 非路由 Store
