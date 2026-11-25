@@ -144,7 +144,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 1 | from: work | to: work | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user
 
-同轮补充（第 5 项定位，未改代码）：临时探针按 `front_package_units` 同形装配 5 个单元并逐阶段求诊。原始 `app.at` 经包级投影与整包编译均越过 Store 绑定，停在 `st_tabs` 的 `list` 类型诊断，与 Iced 端一致。`vue.rs` 非路由分支交给 `generate_linked_front_sfc` 的是 `prepare_vue_component_source` 之后的源（041 为 15474 字节、`store` 声明 0 行），对它做单单元与包级投影都报 `model has no field store`。即该诊断来自传入源丢了 store 单元，不是绑定能力缺失。接通需要让非路由 lane 改用原始源并走 121 只为路由外壳准备的 live 路径（`prepare_page`、应用级 Store 上下文），且 041 被 `list` 模型挡在整包编译之前，只能用合成夹具验证。曾在该 lane 试过“单单元失败后按包投影”的半成品，因无法端到端验证且会改变既有回落顺序，已撤销，分支保持 `d43ce856`。探针日志 `t02-sfc-diag-build.log` `F00E6CF8607E84FD`，对照生成 `t02-a2vue-bind.log` `ED2AC30F3014C7EB`。
+同轮补充（第 5 项定位，未改代码）：临时探针按 `front_package_units` 同形装配 5 个单元并逐阶段求诊。原始 `app.at` 经包级投影与整包编译均越过 Store 绑定，停在 `st_tabs` 的 `list` 类型诊断，与 Iced 端一致。`vue.rs` 非路由分支交给 `generate_linked_front_sfc` 的是 `prepare_vue_component_source` 之后的源（041 为 15474 字节、`store` 声明 0 行），对它做单单元与包级投影都报 `model has no field store`。即该诊断来自传入源丢了 store 单元，不是绑定能力缺失。接通需要让非路由 lane 改用原始源并走 121 只为路由外壳准备的 live 路径（`prepare_page`、应用级 Store 上下文），且 041 被 `list` 模型挡在整包编译之前，只能用合成夹具验证。曾在该 lane 试过“单单元失败后按包投影”的半成品，因无法端到端验证且会改变既有回落顺序，已撤销，分支保持 `d43ce856`。探针日志 `t02-sfc-diag-build.log` `F00E6CF8607E84FD`，对照生成 `t02-a2vue-bind.log` `ED2AC30F3014C7EB`。撤销后按 `d43ce856` 重建的两件调试工具哈希为窗口 `7B3F338C492A3CEB`、工具 `9A5376D7C4D77208`，与上文跑出证据的二进制不同（本机构建不可复现，哈希只标识当时实际运行的文件）；后续轮次以新二进制重跑并重新绑定。
 
 ## 10. 待澄清事项
 
