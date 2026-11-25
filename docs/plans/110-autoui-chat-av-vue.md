@@ -575,6 +575,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 另一独立缺口：checked 包面的 `input { value: .draft }` two-way 绑定未实现（TypeText 只派发 oninput，不写模型），017 的键入发送依赖它。
 - 交付状态：A2Vue 完整（18/18 含 SSE）；AV 真窗渲染 + 站点通道可用，余两处（handler 体通道送达、输入绑定）与 V-03 收尾。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 澄清——bob 的成功来自视图站点作者实参（R-11），不是 handler 体通道；handler 体 tape 未送达 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 证据：`av-sendquick.json` 的 `dispatch_log` 只有 `SendQuick`，没有父消息 `SendMessage`；`av-interact-01.json` 的 `SelectContact` 是**视图站点作者实参**（子组件视图上的 `onclick: .SelectContact(.c.id)`，116 R-11 车道）直接打到父消息，st_active_contact_id 才变 bob——与 handler 体（`.SendQuick -> { on_send(text) }`）无关。
+- 因此：handler 体通道的出站 tape 仍未送达。下一轮在 `widget_runtime` 加 `P110_DEBUG_TAPE` 转储（通道调用 handler 的过渡函数体 + 队列字段），确认三件事：tape push 是否生成、`return_model` 是否带队列、`children.rs::outgoing` 解码后 `site.channels` 是否命中。
+- 另一独立缺口仍是 checked 包面输入绑定（`value: .draft`）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
