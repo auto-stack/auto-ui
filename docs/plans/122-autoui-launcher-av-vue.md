@@ -890,6 +890,11 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 29 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（语言固定组零新增失败，AutoUI 基线仍在排队） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（继续核实 PID 570820 的构建、逐例基线与工作树恢复）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（修正基线控制器并恢复队列） | candidate: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | phase_gate: running | delivery: pending | next: merge（监测替代 PID 701216，读取 `ui-baseline-retry`）
+
+- PID `570820` 等待 729.265 秒后将两树干净切至指定基线，PowerShell 把分离状态 `git branch --show-current` 的无输出转成空对象，与期望空字符串比较失败。执行和恢复共用同一检查，控制器退出 1，基线编译、测试均未开始。原 `r27-phase-gate/ui-baseline/phases.log` SHA256 `f31efd5ff13bb9271628df50e3e96beaf249f28f08c9d71ddf0a0110d57c7cab`，`git.log` `807a80d1750865cbe7437d1cefb5a46fa6d877910796be6bb5f4327a85515725`。
+- 改用 `Out-String` 将空输出按空字符串比较，在两棵实际分离工作树上运行修正后的检查并验证两个候选分支引用仍在原提交。用 `git switch plan-122-dev` 恢复两树，再以同一检查校验提交和洁净状态。无源码修改。12:29:11 启动替代 PID `701216`，将第二次日志与结果写入 `r27-phase-gate/ui-baseline-retry`，已观察进程等待其他构建。修正控制器 SHA256 `32ac2d0106407e6f9ce22f39a8ae3944b5ef6eca2eb6e345adad7431980d3298`，显式接受输出目录的逐例执行器 SHA256 `97c43d26fd68c36bb3bd8afcdc60059ddc275917dc3083a9f666f8679f4a6677`。
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
