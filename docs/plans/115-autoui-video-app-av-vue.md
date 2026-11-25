@@ -395,7 +395,7 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 16 | from: review |
 - **工作树状态**：干净；`auto-lang 3cca8d352` 未改动。
 
 §10 补充（2026-11-26，诊断检查点）——**需要用户裁定的两件事**：
-1. **R-02（T-03）**：(A) 在本计划内实现原生视频控件并在未改动的 019 上重跑 T-03；或 (B) 经 `new` 修订 T-03/V-03，把"原语料可播放"改为"作者控件驱动的播放已验证 + 原生控件由另一计划负责"。
+1. **R-02（T-03）**：~~(A) … 或 (B) …~~ **用户 2026-11-26 裁定选 (A)**：在本计划内实现原生视频控件（`<video controls>` 的播放/暂停、进度、静音/音量界面），并在未改动的 019 上重跑 T-03。这是用户授权的**范围扩展**（原生渲染面新能力，超出原"用法路径归一"）；验收标准不变。
 2. ~~**R-07（T-02）**：(A) … 或 (B) …~~ **已不需要裁定（2026-11-26 第 21 轮更正）**：根因不在 AGE，而是本计划自己引入的 bug（见 §9 第 21 轮），已在 auto-ui 内修复，`auto-lang` 未改动。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 17 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变）| next: user
