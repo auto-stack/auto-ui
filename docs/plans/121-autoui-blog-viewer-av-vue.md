@@ -489,6 +489,26 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 14 | from: work | t
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 15 | from: review | to: merge | status: executing | outcome: pass，T-05-F01 阶段复核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c5354cd9`、AutoLang `5b38b9b84` | next: merge，复用语言组并完成现行 UI 阶段门及 W1 交付
 
+2026-11-25 stage: merge | review_scope: phase / AV | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05-F02 | outcome: needs_fix | phase_candidate: AutoUI `c5354cd956974d61da210bdb6eb9323443a8f34a`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | next: work，校正旧队列隔离用例的两个会话入口并保留原断言
+
+- 受检工作树在当前候选，AutoLang 固定组和原归档隔离重放沿用先前同提交收据。UI 门等待 115.870 s，复核到 PLAN-110、PLAN-115 的示例构建活动。已准备示例重用校验 3.271 s，UI980 0.161 s，F0 0.855 s，六个测试目标显式 debug 准备 102.849 s。脚本 `t05-ui-gate-f01.ps1` SHA-256 `2c892e71abac964c991dc9280164499698f4c3d480c6b41d2f62460cfbfbd944`，整组收据 `t05-f01-ui-runner.log` SHA-256 `d090be2c7266df0b8ffd813d183dcac4b7953106ff71129bd704635cc673ba60`，控制器最终退出 1。测试发现和清理未另计。
+
+| 宿主目标和运行范围 | 结果 | 测试体合计 | 外层 |
+|---|---|---:|---:|
+| `ace_node_desktop` 含两个实窗 opt-in | 10 通过，1 失败，1 ignored 另列 | 5.96 s | 15.013 s |
+| `plan124_routes` 含冻结 Gallery | 9/9 | 12.04 s | 13.457 s |
+| `plan116_av_app_host` | 5/5 | 0.76 s | 2.318 s |
+| `plan116_av_app_http` | 5/5 | 0.93 s | 2.628 s |
+| `plan117_viewer_backend` | 4/4 | 3.86 s | 5.639 s |
+| `ase_clock_lifecycle` | 5/5 | 3.41 s | 5.434 s |
+| `p107_window_deadline_fails_with_partial_evidence` 单独执行 ignored 用例 | 1/1，另筛除 11 | 1.44 s | 3.059 s |
+
+- **T-05-F02，AC-02、AC-07、T-05。** `p980_node_desktop_lane_tag_queue_isolation_and_double_close` 在 `ace_node_desktop.rs:383` 第二次调用同一 bridge 的 `open` 时报 `ace.desktop.session-already-open`，还没执行跨会话拉取及重复关闭断言。原用例经 `403c936d` 加入，用意是测试 FFI 车道标签、显式句柄隔离和关闭后 stale，旧设置依赖单活动槽被第二次打开覆盖。现行 SD-01 和 T-04-F01 要求一个 bridge 保留其活动会话并拒绝重复打开。回修需让两个独立 bridge 各打开一个 session，保持两个句柄同时存活，并复跑原 `BAD_OP`、`BAD_SLOT`、非当前显式 `poll`、事件归属和双重 raw close 断言。单 bridge 的重复打开保护继续按 SD-01 执行。原组用例日志 `t05-f01-ui-ace_node_desktop.log` SHA-256 `e28a2bc3d9ce52ce07d3b1ae9f36d904ea5b51c218e901478c3927d4dbd8314e`。验收需定向红绿复放、复核与修复后受影响的宿主门。
+- 原样 021 十种实窗全部得到了预期行为（63.532 s 外层），重复打开对照四种通过（20.911 s，窗口用例 3.847–5.758 s）。Gallery 真窗 5.866 s，94 帧，`/navigationmenu → /row → /navigationmenu` 两次菜单会话为 2 和 4，退出回收全部会话且拒绝迟到操作。原页键盘和焦点由通过的 `plan124_routes` 同输入控件及 AccessKit 验证。保留原证据 SHA-256，021 `1b3ebf3c233397f44760fc2e8f2e63d5bdf76d7529c559508f05d1e70950e1ce`，重复打开 `ccbc83455de2a0245753821d18a7e4bbaad79470b8707fd3653df551a6b2ddca`，Gallery `1afec504e771afff733be21a117e612e49db80eb806d6ea00b15f9e491f4104a`。
+- 原 021 返回场景断言通过，外层 14.680 s 超过新场景计时上限。T-03 的同输入样本为 8.950 s，本轮其余九种为 2.691–9.131 s。保留原窗口快照 SHA-256 `d63497e149ff6728a85f764aa7f84b392d70ef64a5ee24cb40abc0c0a75d35f6`，已排队在构建和桌面窗空闲时使用同一 debug 程序与同一场景隔离复测。执行会话 `32019`，进程 `1058464`，日志 `t05-f01-return-isolated-runner.log`。两仓 AV 实现和 W1 尚未合入。主检出的 2、18 件外部文档路径和候选未相交，AutoUI 经 `merge-tree` 检查仅有计划文档提交差，AutoLang 阶段候选可快进。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 16 | from: merge | to: work | status: executing | outcome: needs_fix，T-05 队列隔离既有用例需按正确会话入口复测 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c5354cd9`、AutoLang `5b38b9b84` | next: work，T-05-F02，跟进原 021 返回场景隔离计时
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
