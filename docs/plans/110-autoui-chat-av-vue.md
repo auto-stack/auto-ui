@@ -590,6 +590,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 另一独立缺口：checked 包面输入绑定（`value: .draft`）。
 - 状态：A2Vue 完整（18/18）；AV 渲染与站点通道可用；两侧工作树干净（auto-ui 主线检出 ahead 217，属其他计划文档提交）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 出站 tape 解码与 channels 匹配均正确；父消息经 `transition_root` 投递但 HTTP 效应未执行（无 error、无后端 POST）| outcome: pass（诊断）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- `P110_DEBUG_OUT`（已删）证据：`out msg=SendQuick events=[("on_send", [Str("Hello! 👋")])] channels=["on_send","on_typing"]`——**解码与通道映射完全正确**；随后 `deliver(parent, SendMessage, payload)` 走 `children.request_root_focus(session.transition_root(...))`。
+- 现场：`errors=[]`、dispatch_log 只有 `SendQuick`/`ClockTick`、后端仍 5 条——父 `SendMessage`（含 `try { Http.post }` + GET 刷新）没有被当作 HTTP 过渡执行。
+- 结论：根消息经**子→父转发**进入时，`transition_root` 路径没有像顶层点击那样走 `start_http_update` 的 HTTP 工作流。下一步：让 `deliver` 的根分支在目标 handler `uses_http` 时走与 `dispatch_checked` 相同的 HTTP 启动（或把转发改为先派发到桥的 checked dispatch 队列）。
+- 另一独立缺口：checked 包面输入绑定（`value: .draft`）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
