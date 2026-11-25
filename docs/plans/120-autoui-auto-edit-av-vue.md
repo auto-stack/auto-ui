@@ -5,9 +5,9 @@ feature_name: U06 AutoEdit 与编辑器 Widget 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
-plan_revision: 1
+plan_revision: 2
 current_step: 1
-total_steps: 8
+total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
 new_spec_components: []
@@ -19,6 +19,8 @@ touched_goals: [GOAL-002]
 ## 0. 变更摘要
 
 2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+
+2026-11-25 r2 增加五个上游阶段。T-01 的两端基线表明原样 041 需要 AGE 语法、受检模型、内建、受检 Iced 控件和非路由 A2Vue Store 的新能力。用户决定在 120 内承接。保留 T-01 的冻结来源、原验收与既有工作记录。
 
 ## 1. 目标
 
@@ -32,6 +34,8 @@ touched_goals: [GOAL-002]
 
 AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共语言与领域接缝由现有 owner 单写，本计划在同组接入使用路径和永久回归。AutoOS Widget 使用原页和依赖，归其组件 owner。保持文件读取/保存权限和事务结果，消费正式文件对话框/树接口。code-editor 页面依据自身契约取证，结果仍归 U05 原分母。
 
+r2 起，同组工作树内由本计划补齐下列上游能力，原样 041 的源文件保持冻结。AutoLang 负责 AGE 的 `actions` 成员槽、显式 `list` 字面量模型与编辑器所用内建。AutoUI 负责包面 prep 归一、受检 Iced 的编辑器/工具栏/菜单/对话框/树控件接线，以及 A2Vue 的同一批控件与非路由应用的 Store 所有权。先用最小夹具证明通用行为，再用原样 041 验收。
+
 ## 3. 技术与实现入口
 
 目标入口为 src/front/app.at、EditorStore、file-dialog 与 tree-view。AV 走现有受检 AGE 和 ace_node_desktop 生产宿主。A2Vue 走现有 ace_package_sfc、Vue/TS 与 auto-ui-tools 并用真实浏览器验收。有待补的能力按 §5 冻结后实施。使用 D:/autostack/.wt/ui-120/{auto-ui,auto-lang}，每仓单一 plan-120-dev，附属仓按实际输入钉版本。
@@ -44,13 +48,36 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 2026-11-25 用户要求完成 PLAN-120，授权现有合同内的执行、复审、有限修复和合入。原输入、执行基面和依赖身份见 §9。开工时 [PLAN-121](archived/121-autoui-blog-viewer-av-vue.md) 的 A2Vue 阶段已落主，本计划以该主线为基面；两端在原样 041 上的实际首阻断与最小复现见 §9、§10。
 
+2026-11-25 用户决定在 PLAN-120 内增加上游阶段（r2），沿用同组工作树与已有授权，承接 §10 第 1–5 项。起点为 AutoUI `9be7364f` 上的 `d43ce856`、AutoLang `5c0ac8a89`。合同依据 [受检控件](../specs/runtime/ace-package-widgets.md)、[组件与 Store 实例](../specs/runtime/component-and-store-instances.md)、[路由页装载](../specs/runtime/ace-route-page-loading.md) 与 AutoLang [M2 AutoUI](../../../auto-lang/docs/specs/ace-migration/m2-autoui.md)。
+
 ## 5. 实施与交付边界
 
 T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、独立预期、首阻断与 owner。已有语言组和组件先证实能力，缺具体能力时明确负责计划、版本和最小复现。AV 达成后独立复审并可正式交给 W1。A2Vue 依据其适用源及真实浏览器证据继续关闭。其余 demo 可独立排程，同组范围以 README 交付表为准。
 
+### 上游阶段
+
+下表的“拟接缝”来自 §9 的基线与对照。T-09 逐项确认后才成为实施依据。
+
+| 规则 | 拟接缝 | 关闭条件 |
+|---|---|---|
+| `actions` 成员槽，AC-06 | AutoLang `grammars/auto-source.at` 的 contextual 声明表与 widget 成员规则，仿 `age-design-member`。条目含 `id/handler/title/icon/shortcut` 及 `enabled_if`/`checked_if` 表达式字符串，另有 `toolbar {}` 的 `item(action)` 与 `sep`。改动后重生嵌入语法数据。 | 两个 AGE 包编译入口接受原样 `actions {}`。`handler` 指向不存在的 `on` 事件、重复 `id`、`toolbar` 引用未知 action 给出源位置诊断。 |
+| 动作的三源触发，AC-06 | Iced 受检帧的键盘回退层与空 `toolbar {}` 占位；A2Vue 的同一占位与窗口级快捷键。`enabled_if`/`checked_if` 对合并根状态求值。 | 快捷键、工具栏按钮与显式 `onclick` 派发到同一 handler。禁用的动作不派发。未声明 `actions` 的应用行为不变。 |
+| 显式 `list` 字面量模型，AC-07 | AutoUI `normalize_store_model` 现只处理 `[]T` 与空 `= []`。拟把 `var x list = […]` 的初值并入 `element_exprs`，并允许某一处推不出的字段由其它同构元素定型。`tree_nodes` 的嵌套记录与 `json.to_value` 装载是否需要 AGE 侧类型支持由 T-09 判定。 | `tabs` 与 `tree_expanded` 归一后通过受检编译，初值与原字面量一致。元素不同构时保持原样并给出 AGE 诊断。既有 `[]T` 与空列表归一结果不变。 |
+| 编辑器内建，AC-08 | AutoLang ACE 的宿主内建/外部合同表（T-09 定位 `console_log`、`File.read_text` 的现有登记方式）。范围限 041 与 Gallery `code-editor` 页实际使用的调用。 | 受检 AV 与 A2X TS 两面均可调用，读写的是同一编辑器实例的状态。未登记的函数仍具名拒绝。 |
+| 受检 Iced 控件，AC-09 | Iced 现有 `code_editor` 会话（`CodeEditorCore`）经受检帧的 `oninput/oncursor/oncontextmenu` 载荷接入；menubar 族、alert-dialog、TreeView、FileDialog 按 121 的 NavigationMenu 先例接到受检帧与现有 VM 原语。 | 输入、选区、撤销重做影响实际内容。菜单项、对话框按钮与树节点点击派发到原 handler。卸载后旧事件被丢弃。 |
+| 非路由应用的 Store，AC-10 | `ace_package_sfc::generate_linked_front_sfc` 收到的是不含 store 行的 Vue 组件面 prep 源。拟改用原始源装配包单元，并沿用 121 为路由外壳准备的 `prepare_page` 与应用级 Store 上下文。 | 无 `routes {}` 的应用读写同包 Store。两个同名应用互相隔离，卸载后重挂得到新 Store，旧实例的事件不能写入新实例。已有非路由包与非 Store 应用生成结果不变。 |
+
 ### 规范增量
 
-本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
+| delta_id | 操作 | 规范目标 | 前后规则与理由 | 验收 |
+|---|---|---|---|---|
+| SD-01 | modify | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 记录 `actions` 成员槽的条目、校验与两端触发语义。此前 AGE 无此槽，原样 041 在入口被拒。 | AC-02、AC-03、AC-06 |
+| SD-02 | modify | AutoLang `docs/specs/auto-syntax/grammar-contract.md` | 记录 `actions` 的 contextual 拼写与成员规则，以及嵌入语法数据的重生范围。 | AC-06 |
+| SD-03 | modify | AutoUI `docs/specs/runtime/component-and-store-instances.md` | 记录显式 `list` 字面量的模型归一，以及非路由应用按包绑定 Store 的装配入口。 | AC-07、AC-10 |
+| SD-04 | modify | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 记录编辑器内建在受检 AGE 的名称、载荷与所属编辑器实例。 | AC-08 |
+| SD-05 | modify | AutoUI `docs/specs/runtime/ace-package-widgets.md` | 沉淀受检 `code_editor`、menubar 族、alert-dialog、TreeView 与 FileDialog 在两端的控件合同。 | AC-02、AC-03、AC-09 |
+
+原拆分只迁交付归属。上述增量随 r2 的上游阶段提出，由 review 定稿。
 
 ## 6. 测试设计
 
@@ -62,6 +89,19 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | V-04 A2Vue | 同样的原项目和输入，经已交 A2Vue 生成、实际构建和真实浏览器观察适用行为、错误与关闭。引用证据逐行核 SDK、入口、资源和版本。 |
 | V-05 交付 | 对所交目标记录实际命令、生成/构建/运行终态、独立预期、日志摘要及落主提交。保原平台条件、失败、资源与恢复。 |
 
+新增验证项的入口由 T-09 确认，执行结果见 §9。以下用例均为未执行的提案。
+
+| 用例 | AC / 工作任务 | 入口与区分性判据 |
+|---|---|---|
+| V-06 `actions` 语法 | AC-06 / T-09、T-10 | ACE conformance 的 AGE 包入口。最小件含两条 action 与 `toolbar {}`，两个编译入口均投影出条目与工具栏项。handler 不存在、重复 id、未知 action 三个反例在源位置具名拒绝。 |
+| V-07 三源触发 | AC-06 / T-11、T-12 | Iced 真窗口的键盘消息、工具栏点击与显式点击都使同一计数加一。`enabled_if` 为假时快捷键与点击均不派发。A2Vue 在 Chromium 用窗口级按键与工具栏按钮得到相同结果。无 `actions` 的对照件生成物不变。 |
+| V-08 `list` 字面量模型 | AC-07 / T-13 | 纯 store 单元经 `prepare_store_units` 后，`tabs` 为两条初值的 `List<记录类型>`，`tree_expanded` 为 `List<str>`。混入不同构元素时保持原样并由 AGE 拒绝。 |
+| V-09 编辑器内建 | AC-08 / T-14 | 最小 AGE 包里 `code_editor_set_text` 后 `code_editor_text` 读回相同文本，全选后 `code_editor_selection_len` 等于文本长度，撤销后恢复原文本。AV 会话与 Node 执行的受检 TS 各跑一遍。未登记函数的对照仍具名拒绝。 |
+| V-10 受检 Iced 控件 | AC-09 / T-15 | Iced 布局与窗口组件消息回放：编辑器输入触发 `oninput` 并更新 Store，菜单项与对话框按钮派发到原 handler，树节点点击打开对应项。卸载后迟到的输入被丢弃。 |
+| V-11 非路由 Store | AC-10 / T-12 | 无路由的 Tally 对照经严格 A2Vue 生成后在 Chromium 挂载。应用内两处读写同一 Store；同页第二个同名应用保持初态；卸载重挂得到初态，旧事件不能写入。已有非路由包与非 Store 应用的生成物与 r1 基线逐字节相同。 |
+
+AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge --test plan120_auto_edit`（新增目标）与 `--test plan124_routes`，AV provider 按 `ACE_NODE_DESKTOP_PREPARED_RUSTC` 显式准备。AutoLang 用例落在 `cargo t --list` 的 `ace-source`、`ace-av`、`ace-a2x` 相关职责组，新增或改变 lowering 时纳入 `ace-lowering`。变更语法后重生嵌入语法数据，并复验 `plan981_grammar_scope`、`aac1046_grammar_data_identity_binding`。浏览器生成与构建显式准备，测试消费身份可核的产物。实施和独立复审在同一权威工作树依序进行；变更共享路径后，§9 旧结果保留原身份，受影响的重跑。
+
 ## 7. 验收标准
 
 | ID | owner_stage | 通过条件 |
@@ -71,6 +111,11 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | AC-03 | work | A2Vue 的实际生成、构建、交互、失败和恢复按原矩阵通过。 |
 | AC-04 | review | 收据与冻结版本对证，逐行核验缺失和临时代码，复审通过。 |
 | AC-05 | merge | 可消费版本及两个目标的各自结果落主，各登记下游交接。 |
+| AC-06 | work | 原样 `actions {}` 通过两个 AGE 包编译入口，反例具名拒绝。两端上快捷键、工具栏与显式点击到达同一 handler，禁用动作不派发。V-06、V-07 通过。 |
+| AC-07 | work | 显式 `list` 字面量字段归一后通过受检编译且初值不变，不同构元素仍被拒绝，既有归一结果不变。V-08 通过。 |
+| AC-08 | work | 041 与 Gallery `code-editor` 页使用的内建在受检 AV 与 A2X TS 两面可调用并作用于同一编辑器实例，未知函数仍被拒绝。V-09 通过。 |
+| AC-09 | work | 受检 Iced 的编辑器、menubar、alert-dialog、TreeView、FileDialog 按原事件派发并影响实际状态，卸载后旧事件被丢弃。V-10 通过。 |
+| AC-10 | work | 无路由应用读写同包 Store，同名应用隔离，卸载重挂为新 Store，旧事件被拒。已有非路由生成结果不变。V-11 通过。 |
 
 ## 8. 执行步骤
 
@@ -80,8 +125,26 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 已冻结，原入口、独立预期、构建版本与两端实测首阻断见 §9。
 - [ ] T-02 接通本计划的具体运行接口
-  - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
-  - 2026-11-25 AutoUI 侧包面 prep 的 store 自调用内联缺陷已修并提交（§9）。其余首阻断均为尚不存在的语言与宿主能力，见 §10。
+  - work，AC-02/03，依赖 T-09 至 T-15。按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
+  - 2026-11-25 AutoUI 侧包面 prep 的 store 自调用内联缺陷已修并提交（§9）。其余首阻断由下列上游阶段承接。
+
+### 上游阶段
+
+- [ ] T-09 确认五项上游接缝
+  - work，AC-06 至 AC-10，依赖 T-01。逐项核对 §5 上游阶段表的拟接缝与当前代码：内建的登记方式、嵌入语法的重生步骤、Iced 受检帧的键盘与控件事件入口、非路由 lane 可复用的路由外壳路径。输出每项的确定入口、最小夹具位置、永久用例目标文件，以及 `tree_nodes` 是否需要 AGE 侧类型支持的判定。
+  - 修正 §5 表中不成立的机制并记入 §9。
+- [ ] T-10 接通 `actions` 语法
+  - work，AC-06，依赖 T-09。在 AutoLang 工作树加入成员槽与校验，重生嵌入语法数据。跑 V-06 并确认原样 041 越过入口。
+- [ ] T-11 接通 Iced 的动作触发
+  - work，AC-06，依赖 T-10。键盘回退层与空 `toolbar {}` 占位。跑 V-07 的 Iced 部分与无 `actions` 对照。
+- [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
+  - work，AC-06、AC-10，依赖 T-10。工具栏占位与窗口级快捷键；非路由 lane 改用原始源并接入应用级 Store 上下文。跑 V-07 的 Chromium 部分、V-11 及已有非路由生成的逐字节对照。
+- [ ] T-13 归一显式 `list` 字面量模型
+  - work，AC-07，依赖 T-09。扩展 `normalize_store_model` 与元素定型。跑 V-08 及既有 store 归一回归。
+- [ ] T-14 接通编辑器内建
+  - work，AC-08，依赖 T-09。在受检 AGE 登记所需内建。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
+- [ ] T-15 接通受检 Iced 控件
+  - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -165,3 +228,9 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to
 2026-11-25 用户决定：在 PLAN-120 内增加上游阶段承接 §10 第 1–5 项（经 auto-plan-new 修订合同后实施）。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
+
+2026-11-25 stage: new | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass | changed_tasks: 新增 T-09 至 T-15，T-02 改为依赖上游阶段 | changed_acceptance: AC-06 至 AC-10，SD-01 至 SD-05，V-06 至 V-11 | next: work，T-09
+
+目标、原验收与仓库集合不变。§5 上游阶段表的机制为提案，由 T-09 逐项确认；所有新增用例均未执行。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 3 | from: new | to: work | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: work，T-09
