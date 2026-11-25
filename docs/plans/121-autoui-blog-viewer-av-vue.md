@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 1
+current_step: 2
 total_steps: 12
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -117,9 +117,10 @@ AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime -
 
 ### 上游阶段 · 应用级 Store 与受检路由
 
-- [ ] T-09 定位包级绑定与应用所有者接缝
+- [x] T-09 定位包级绑定与应用所有者接缝
   - work，AC-06、AC-07，依赖 T-01 和已落主 116。从 §4 已绑定版本与 §9 双端红例起步。用两个路由页、一个共享 Store 的最小项目核对包投影、AV 页面会话的值和资源归属、Vue 的 App 上下文安装点。
   - 记录实际候选入口、可复用能力、生命周期风险和最小正反例路径。以该记录确定 T-10 至 T-12 的接线位置和 V-06 至 V-08 的可执行用例。
+  - 2026-11-25 最小生产入口对照与接缝已记录于 §9。
 - [ ] T-10 接通受检路由的 Store 绑定
   - work，AC-06，依赖 T-09。接通模块定位、整包受检投影及两端路由生产入口。按实际接缝修改 AutoLang AGE 包面和 AutoUI 装配，完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
 - [ ] T-11 接通 Iced 应用级 Store
@@ -215,6 +216,13 @@ AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navig
 2026-11-25 stage: new | plan_id: PLAN-121 | plan_revision: r2 | outcome: pass | changed_tasks: T-09～T-12 新增，T-02、T-03、T-06、T-07 明确依赖与复核范围 | changed_acceptance: AC-06、AC-07 | next: work，T-09
 
 上游阶段根据已落主 116 和本轮双端装配反例增加。T-01 的冻结及既有 NavigationMenu 工作记录继续适用。V-06 至 V-09 的结论随新提交验证，原样 021 的产品验收和后端余量仍待运行。
+
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r2 | checkpoint: T-09 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `ada56780`、AutoLang `cc0d31bdf` | next_responsible_role: work，T-10
+
+- 最小项目在 `D:/autostack/plan-artifacts/plan-121/t09-routed-store/`。一个 `Tally`、两个合法页及一个无法绑定 Store 的页。显式模块名对照用已准备 `--project` 窗口，exit 0 且当前路径为 `/`，但该页没有会话，报 `model has no field store`（1.401 s）。严格 `build --render vue --gen-only` exit 1，报 `source.age.store-runtime`（0.691 s）。这与原样 021 的两个装配红例共同作为修前判据。夹具初版坏页有语法错误，生成工具首先拒绝该原输入（0.558 s），修正为有效语法且缺 Store 模块的坏页后才使用上述对照。未新增永久用例。
+- T-10 复用 ACE 在 `packages::binding` 的 Store 声明预投影及绑定，从单页投影补上应用包范围，通过实际包的声明身份解析旧式导入。在最终受检编译之前可逐页投影，坏页诊断仍局限于该路由。
+- T-11 的接缝在 `NodeDesktopBridge` 的应用挂载和 `DesktopRoutes` 的页挂载边界。已有 `ProgramSnapshot::copy_model_fields` 只适用于同一个受检程序和快照。路由页独立快照时需保持已校验的字段类型和世代，并验证页面关闭后迟到回报状态及多应用隔离。
+- T-12 的入口为 `ace_package_sfc` 和 `ace_package_lane`。`PackageFragmentLane::compile` 会为平铺 handler 请求事件重放，ACE 在共享 Store 的场景保留该拒绝。路由 Store 的 handler 应走受检可执行体并接应用级上下文。各 SFC 的受检视图工厂持独立的 owned text/集合运行时，V-07 要用实际状态变更证明所有权接线，V-08 核对卸载和新实例。T-11/T-12 的运行态实现仍待验证。
 
 ## 10. 待澄清事项
 
