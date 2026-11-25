@@ -333,6 +333,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 14 | from: work | to: work | status: executing | outcome: pass（推进：Q4 授权 + 第一刀）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 81426d913 | next: work（定位 on_send 的真实绑定路径）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 分支内通道调用（Effect 形）已闭合，017 AV 前进到 `no local named self` | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-lang（03c6e01fd）+ auto-ui（085784fa，零改动）| branch: plan-110-dev | code_commit: auto-lang 03c6e01fd | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **诊断方法**：加临时 `P110_DEBUG_CHANNEL` 打印（已删，随提交不留），确认 `DoSend` 的 `If.then` 是 `["Effect{Call on_send}", "Assign"]`——分支内调用是单值表达式语句 `ComponentStmt::Effect`，不是 `Call`；`hoist_nested_channel_calls` 增 Effect 臂后 `on_send`/`on_typing` 进 `channel_calls`，`unknown function on_send` 消失。
+- **新墙**：`source.undefined: app::app:58:27: no local named \`self\` in scope @1782..1783`。下一轮先转储 prepared app 定位该偏移（疑为隐藏检查函数里通道实参的 `.field` 重命名上下文），再判是否属 116 既有面或本刀引入。
+- 本轮未动 auto-ui；验收不变。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 15 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 03c6e01fd | next: work（`no local named self`）
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
