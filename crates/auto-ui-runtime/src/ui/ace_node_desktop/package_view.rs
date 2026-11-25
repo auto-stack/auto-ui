@@ -155,8 +155,8 @@ impl FrameView<'_> {
         if element.tag == "video" {
             return self.video(element, path, style);
         }
-        if let Some(target) = self.frame.media(path, MediaKey::Seek) {
-            return self.progress(element, path, target, style);
+        if let Some((target, generation)) = self.frame.media(path, MediaKey::Seek) {
+            return self.progress(element, path, target, generation, style);
         }
         let mut children = self.items(&element.children, path, outlet);
         if matches!(element.tag.as_str(), "alert-dialog" | "dialog") {
@@ -479,13 +479,14 @@ impl FrameView<'_> {
             on_time_update: self.report(path, MediaKey::TimeUpdate),
             on_loaded_metadata: self.report(path, MediaKey::LoadedMetadata),
             on_play_state: self.report(path, MediaKey::PlayState),
-            on_ended: self.frame.media(path, MediaKey::Ended).map(|target| NodeDesktopMsg::PackageMedia {
+            on_ended: self.frame.media(path, MediaKey::Ended).map(|(target, generation)| NodeDesktopMsg::PackageMedia {
                 session: self.session,
                 instance: self.instance,
                 revision: self.frame.revision,
                 target,
                 path: path.to_vec(),
                 key: MediaKey::Ended,
+                generation,
                 payload: None,
             }),
             on_media_error: self.report(path, MediaKey::MediaError),
@@ -500,6 +501,7 @@ impl FrameView<'_> {
         element: &WidgetElement,
         path: &[usize],
         target: usize,
+        generation: u64,
         style: Option<Style>,
     ) -> View<NodeDesktopMsg> {
         let max = number(element, "max").unwrap_or(100.0).max(f64::EPSILON) as f32;
@@ -517,6 +519,7 @@ impl FrameView<'_> {
                     target,
                     path: path.clone(),
                     key: MediaKey::Seek,
+                    generation,
                     payload: Some(AceStateValue::F32(fraction)),
                 }
             })),
@@ -525,7 +528,7 @@ impl FrameView<'_> {
 
     /// The handler for one media uplink the element bound.
     fn report(&self, path: &[usize], key: MediaKey) -> Option<MediaEventHandler<NodeDesktopMsg>> {
-        let target = self.frame.media(path, key)?;
+        let (target, generation) = self.frame.media(path, key)?;
         let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
         let path = path.to_vec();
         Some(MediaEventHandler::new(move |payload| {
@@ -543,6 +546,7 @@ impl FrameView<'_> {
                 target,
                 path: path.clone(),
                 key,
+                generation,
                 payload: Some(payload),
             }
         }))

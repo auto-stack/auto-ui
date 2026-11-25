@@ -90,7 +90,7 @@ struct VideoRuntime {
     /// 不可用原因（缺库/初始化失败）。`Some` 时 widget 不绘制，
     /// 由上层渲染诚实降级面板（AC-10/AC-11）。
     unavailable: Option<String>,
-    /// 上行事件队列：`prepare` 采集，[`drain_events`] 取走。
+    /// 上行事件队列：`prepare` 采集，[`drain_events_for_source`] 取走。
     pending: Vec<VideoContractEvent>,
 }
 
@@ -152,8 +152,16 @@ fn with_runtime<R>(id: u64, f: impl FnOnce(&mut VideoRuntime) -> R) -> Option<R>
 /// 取走某 widget 挂起的上行事件（由调用方分发给应用的 handler）。
 ///
 /// 返回空 `Vec` 表示「目前没有新事件」——**这是常态**，不是错误。
-pub fn drain_events(id: u64) -> Vec<VideoContractEvent> {
-    with_runtime(id, |rt| std::mem::take(&mut rt.pending)).unwrap_or_default()
+pub(crate) fn drain_events_for_source(id: u64, source: Option<&str>) -> Vec<VideoContractEvent> {
+    RUNTIMES.with(|runtimes| {
+        let mut runtimes = runtimes.borrow_mut();
+        let Some(runtime) = runtimes.get_mut(&id) else { return Vec::new() };
+        if runtime.contract.applied().src.as_deref() == source {
+            std::mem::take(&mut runtime.pending)
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 /// 某 widget 当前是否因缺库/初始化失败而不可用；`Some(原因)` 供上层显示降级文案。
@@ -289,7 +297,11 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
                 // 无引擎：保持不可用状态（上层已画降级面板）。
                 return Vec::new();
             };
+            let previous_source = rt.contract.applied().src.clone();
             rt.contract.apply(engine, &self.down);
+            if previous_source != rt.contract.applied().src {
+                rt.pending.clear();
+            }
             let events = rt.contract.poll(engine);
             rt.pending.extend(events);
             // 只在这帧真有新帧可渲染时才推进（`has_new_frame` 来自

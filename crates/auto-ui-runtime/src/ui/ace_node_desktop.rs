@@ -329,7 +329,7 @@ pub struct HostSession {
     package_events: VecDeque<QueuedPackageEvent>,
     package_workers_pending: Vec<bool>,
     package_focus_notices: VecDeque<(usize, u64, PackageFocusNotice)>,
-    queue: VecDeque<(usize, usize)>,
+    queue: VecDeque<(usize, usize, bool)>,
     closed: bool,
     /// 证据：实际 UI 提交计数/轨迹、poll 计数、late/stale 拒绝计数。
     pub applies: u64,
@@ -348,15 +348,26 @@ struct QueuedPackageEvent {
     action: Option<PackageQueuedAction>,
     input: PackageEventInput,
     typed: Option<(String, Vec<AceStateValue>)>,
-    /// A media report, kept by the element and key the author bound so the
-    /// lane finds it again when the frame has moved on.
-    media: Option<(Vec<usize>, MediaKey)>,
+    media: Option<QueuedMedia>,
     /// The payload of a media report.
     payload: Option<AceStateValue>,
     /// The event structure of the frame the event was prepared for.
     structure: u64,
     /// Injected by the controlled script rather than by a pointer or a key.
     scripted: bool,
+}
+
+#[derive(Debug)]
+struct QueuedMedia {
+    path: Vec<usize>,
+    key: MediaKey,
+    generation: u64,
+}
+
+impl QueuedMedia {
+    fn target(&self, frame: &PackageFrame) -> Option<usize> {
+        frame.media_target(&self.path, self.key, self.generation)
+    }
 }
 
 /// What the package lane took from a session's queue for one step.
@@ -476,12 +487,16 @@ fn select_host_session(id: i32) {
 }
 
 pub fn push_session_event(id: i32, instance: usize, target: usize) {
+    queue_session_event(id, instance, target, false);
+}
+
+fn queue_session_event(id: i32, instance: usize, target: usize, scripted: bool) {
     let mut host = host().write().unwrap();
     if let Some(session) = host.get(id) {
         if session.closed {
             session.late_dropped += 1;
         } else {
-            session.queue.push_back((instance, target));
+            session.queue.push_back((instance, target, scripted));
         }
     }
 }
@@ -509,7 +524,7 @@ fn push_script_package_event(
         return;
     };
     let revision = frame.revision;
-    if let Some((target, path, key)) = frame.media_binding(&message) {
+    if let Some((target, path, key, generation)) = frame.media_binding(&message) {
         session.package_events.push_back(QueuedPackageEvent {
             instance,
             revision,
@@ -517,7 +532,7 @@ fn push_script_package_event(
             action: None,
             input: PackageEventInput::Activation,
             typed: None,
-            media: Some((path, key)),
+            media: Some(QueuedMedia { path, key, generation }),
             payload: args.into_iter().next(),
             structure: frame.structure(),
             scripted: true,
@@ -544,8 +559,7 @@ fn push_script_package_event(
 fn push_package_media(
     id: i32,
     instance: usize,
-    path: Vec<usize>,
-    key: MediaKey,
+    media: QueuedMedia,
     payload: Option<AceStateValue>,
 ) {
     let mut host = host().write().unwrap();
@@ -557,7 +571,7 @@ fn push_package_media(
         return;
     }
     let bound = session.package_frame(instance).and_then(|frame| {
-        let target = frame.media(&path, key)?;
+        let target = media.target(frame)?;
         Some((frame.revision, target, frame.structure()))
     });
     match bound {
@@ -568,7 +582,7 @@ fn push_package_media(
             action: None,
             input: PackageEventInput::Activation,
             typed: None,
-            media: Some((path, key)),
+            media: Some(media),
             payload,
             structure,
             scripted: false,
@@ -648,12 +662,13 @@ fn push_script_text(id: i32, instance: usize, target: usize, text: &str) -> bool
             .then_some(frame.revision)
     });
     if let Some(revision) = resolved {
-        push_package_event(
+        queue_package_event(
             id,
             instance,
             revision,
             target,
             PackageEventInput::Text(text.to_string()),
+            true,
         );
         true
     } else {
@@ -667,12 +682,13 @@ fn push_script_tap(id: i32, instance: usize, target: usize, x: f32, y: f32) {
         Some((frame.revision, frame.hit_id_at(target, x, y)))
     });
     if let Some((revision, Some(hit))) = resolved {
-        push_package_event(
+        queue_package_event(
             id,
             instance,
             revision,
             target,
             PackageEventInput::Hit(hit),
+            true,
         );
     }
 }
@@ -689,31 +705,25 @@ fn push_script_pen(
         .and_then(|session| session.package_frame(instance))
         .map(|frame| frame.revision);
     if let Some(revision) = revision {
-        push_package_event(
+        queue_package_event(
             id,
             instance,
             revision,
             target,
             PackageEventInput::Pen { x, y, phase },
+            true,
         );
     }
 }
 
 fn push_script_click(id: i32, instance: usize, target: usize) {
-    {
-        let mut guard = host().write().unwrap();
-        let frame_rev = guard
-            .get(id)
-            .and_then(|session| session.package_frame(instance))
-            .map(|frame| frame.revision);
-    }
     let revision = host().write().unwrap().get(id)
         .and_then(|session| session.package_frame(instance))
         .map(|frame| frame.revision);
     if let Some(revision) = revision {
         queue_package_event(id, instance, revision, target, PackageEventInput::Activation, true);
     } else {
-        push_session_event(id, instance, target);
+        queue_session_event(id, instance, target, true);
     }
 }
 
@@ -744,8 +754,8 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
         NodeDesktopMsg::PackageImageSurface { session, instance, revision, target, carry } => {
             push_package_event(session, instance, revision, target, PackageEventInput::ImageSurface(carry));
         }
-        NodeDesktopMsg::PackageMedia { session, instance, path, key, payload, .. } => {
-            push_package_media(session, instance, path, key, payload);
+        NodeDesktopMsg::PackageMedia { session, instance, path, key, generation, payload, .. } => {
+            push_package_media(session, instance, QueuedMedia { path, key, generation }, payload);
         }
         NodeDesktopMsg::PackageFocus { session, instance, revision, control, gained } => {
             push_package_focus(session, instance, revision, control, gained);
@@ -767,13 +777,17 @@ pub(crate) fn selected_package_view() -> Option<View<NodeDesktopMsg>> {
 /// 向当前 session 推入 typed 事件（窗口点击/脚本注入的同一队列边界）。
 /// 无活动 session 或已关闭 → 丢弃并计数（不复活、不静默成功）。
 pub fn push_event(instance: usize, target: usize) {
+    queue_current_event(instance, target, false);
+}
+
+fn queue_current_event(instance: usize, target: usize, scripted: bool) {
     if let Ok(mut h) = host().write() {
         let routed = h.current.is_some_and(|id| {
             h.get(id).is_some_and(|s| {
                 if s.closed {
                     false
                 } else {
-                    s.queue.push_back((instance, target));
+                    s.queue.push_back((instance, target, scripted));
                     true
                 }
             })
@@ -1084,8 +1098,10 @@ unsafe extern "C" fn hook_poll_event(
     }
     s.polled += 1;
     match s.queue.pop_front() {
-        Some((instance, target)) => {
-            s.consumed_events += 1;
+        Some((instance, target, scripted)) => {
+            if scripted {
+                s.consumed_events += 1;
+            }
             ((instance + 1) * 1000 + (target + 1)) as i32
         }
         None => 0,
@@ -2734,8 +2750,12 @@ impl NodeDesktopBridge {
     /// B-AV U01：文本输入事件注入（真实键入与脚本同一边界）——provider
     /// 队列取 (instance, target) 码、桥面 FIFO 配对键入全文。
     pub fn inject_text(&mut self, instance: usize, target: usize, text: &str) {
+        self.queue_text(instance, target, text, false);
+    }
+
+    fn queue_text(&mut self, instance: usize, target: usize, text: &str, scripted: bool) {
         if let Some(session) = self.session {
-            push_session_event(session, instance, target);
+            queue_session_event(session, instance, target, scripted);
         }
         self.pending_texts
             .push_back((instance, target, text.to_string()));
@@ -3248,7 +3268,7 @@ impl NodeDesktopBridge {
                 if let Some(position) = front.package_events.iter().position(|event| ready(event.instance)) {
                     let event = front.package_events.remove(position).expect("ready package event");
                     front.polled += 1;
-                    if event.media.is_none() || event.scripted {
+                    if event.scripted {
                         front.consumed_events += 1;
                     }
                     let frame = front.package_frame(event.instance);
@@ -3258,15 +3278,17 @@ impl NodeDesktopBridge {
                             frame.map(|_| Taken::Typed { message, args })
                         }
                         // A media report follows its binding across revisions.
-                        (None, Some((path, key)), payload) => frame.and_then(|frame| {
-                            frame.media(&path, key).map(|target| Taken::Media { target, payload })
+                        (None, Some(media), payload) => frame.and_then(|frame| {
+                            media.target(frame).map(|target| Taken::Media { target, payload })
                         }),
                         (None, None, _) => frame.and_then(|frame| {
                             // A scripted click is checked against the events of the frame, so
                             // a frame that only moved the model on (a media report) does not
                             // retire it. Other events use the normal queued-action validation.
                             let target = if frame.revision == event.revision
-                                || (event.scripted && frame.structure() == event.structure)
+                                || (event.scripted
+                                    && matches!(&event.input, PackageEventInput::Activation)
+                                    && frame.structure() == event.structure)
                             {
                                 event.target
                             } else {
@@ -3423,7 +3445,7 @@ impl NodeDesktopBridge {
                 front.package_events.retain(|event| {
                     event.instance != instance || match (&event.action, &event.media) {
                         (Some(notice), _) => frame.queued_action_target(notice).is_some(),
-                        (_, Some((path, key))) => frame.media(path, *key).is_some(),
+                        (_, Some(media)) => media.target(&frame).is_some(),
                         _ => true,
                     }
                 });
@@ -3740,7 +3762,7 @@ impl NodeDesktopBridge {
                     if let Some(session) = self.session {
                         push_script_click(session, instance, target);
                     } else {
-                        push_event(instance, target);
+                        queue_current_event(instance, target, true);
                     }
                 }
                 ScriptStep::ClickPage { instance, target } => {
@@ -3770,7 +3792,7 @@ impl NodeDesktopBridge {
                         routed = push_script_text(session, instance, target, &text);
                     }
                     if !routed {
-                        self.inject_text(instance, target, &text);
+                        self.queue_text(instance, target, &text, true);
                     }
                 }
                 ScriptStep::Send { instance, message, value } => {
@@ -4106,6 +4128,7 @@ pub enum NodeDesktopMsg {
         target: usize,
         path: Vec<usize>,
         key: MediaKey,
+        generation: u64,
         payload: Option<AceStateValue>,
     },
     Widget { session: i32, instance: usize, action: WidgetAction },

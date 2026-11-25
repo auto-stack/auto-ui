@@ -32,7 +32,7 @@ use iced::{Element, Rectangle, Size, Vector};
 use std::sync::Arc;
 
 use crate::ui::mpv::contract::VideoContractEvent;
-use crate::ui::mpv::widget::{drain_events, VideoWidgetState};
+use crate::ui::mpv::widget::{drain_events_for_source, VideoWidgetState};
 use crate::ui::view::{MediaEventHandler, MediaEventPayload};
 
 /// 各 `on*` 上行 handler 的集合（与 [`crate::ui::view::View::Video`] 的
@@ -99,6 +99,7 @@ pub fn synth_messages<M: Clone>(
 
 pub struct VideoUplink<'a, Message> {
     content: Element<'a, Message>,
+    source: Option<String>,
     handlers: Arc<VideoUplinkHandlers<Message>>,
     /// 稳定运行时键（2026-10-10 小组件独立播放配套）——与内层 shader 的
     /// `VideoProgram.runtime_key` 同源同值；`Some` 时事件泵按它取队列
@@ -110,9 +111,10 @@ impl<'a, Message> VideoUplink<'a, Message>
 where
     Message: Clone + 'static,
 {
-    pub fn new(content: impl Into<Element<'a, Message>>) -> Self {
+    pub fn new(content: impl Into<Element<'a, Message>>, source: Option<String>) -> Self {
         Self {
             content: content.into(),
+            source,
             handlers: Arc::new(VideoUplinkHandlers::default()),
             runtime_key: None,
         }
@@ -165,7 +167,7 @@ where
         // 从同一运行时取事件），缺省回落每实例 state id。
         let id = self.runtime_key.or(state_id);
         if let Some(id) = id {
-            let events = drain_events(id);
+            let events = drain_events_for_source(id, self.source.as_deref());
             if !events.is_empty() {
                 synth_messages(&self.handlers, &events, |m| shell.publish(m));
             }

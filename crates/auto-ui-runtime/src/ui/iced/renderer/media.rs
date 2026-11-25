@@ -282,6 +282,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
         // 尺寸：交给父容器（布局说了算）；widget 自身撑满可用空间。
         // PLAN-721 T-19：下行世代打戳——每次视图构建（convert）取新 epoch，
         // 该代全部 primitive 同号；contract 的单调门据此拒绝旧代迟到 prepare。
+        let source = (!src.is_empty()).then_some(src);
         let program = VideoProgram::new(VideoWidgetProps {
             down: VideoContractDown {
                 paused,
@@ -289,11 +290,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
                 volume,
                 muted,
                 rate,
-                src: if src.is_empty() {
-                    None
-                } else {
-                    Some(src.clone())
-                },
+                src: source.clone(),
                 epoch: crate::ui::mpv::contract::next_down_epoch(),
             },
             width: 0,
@@ -305,7 +302,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             .height(Length::Fill);
         // PLAN-712 T-04: 事件泵 wrapper 直接包 shader（children[0] 即 shader
         // 的 Tree,泵靠它定位运行时 id）——黑底 letterbox 容器包在 wrapper 外。
-        let inner: iced::Element<'static, M> = VideoUplink::new(shader)
+        let inner: iced::Element<'static, M> = VideoUplink::new(shader, source)
             .with_runtime_key(runtime_key)
             .on_time_update(on_time_update)
             .on_loaded_metadata(on_loaded_metadata)

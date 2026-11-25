@@ -172,7 +172,8 @@ struct Slot {
 }
 
 impl Slot {
-    fn publish_frame(&mut self, frame: PackageFrame, now: Instant) {
+    fn publish_frame(&mut self, mut frame: PackageFrame, now: Instant) {
+        frame.inherit_media_generations(self.frame.as_deref());
         let mut due = BTreeMap::new();
         for timer in &frame.child_timers {
             let key = &timer.key;
@@ -376,7 +377,8 @@ impl PackageStateEngine {
         let live = self.live_package.as_ref().ok_or("Todo service has no live package")?;
         let mount = slot.widget.as_deref().ok_or("Todo service mount was released")?;
         let message = self.todo_reply.as_deref().ok_or("Todo service has no checked reply")?;
-        let next = live.todo_reply(mount, frame.revision + 1, message, payload)?;
+        let mut next = live.todo_reply(mount, frame.revision + 1, message, payload)?;
+        next.inherit_media_generations(Some(frame));
         let states = next.states.clone();
         slot.frame = Some(Arc::new(next));
         Ok(Some((message.to_owned(), states)))

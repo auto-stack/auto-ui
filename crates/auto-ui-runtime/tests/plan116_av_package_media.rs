@@ -51,7 +51,8 @@ widget Deck {\n\
     \x20       OnEnded,\n\
     \x20       OnMediaError(str),\n\
     \x20       SeekFraction(float),\n\
-    \x20       Toggle\n\
+    \x20       Toggle,\n\
+    \x20       SwapSource\n\
     \x20   }\n\
     \x20   model { var src str = \"sample.mp3\" }\n\
     \x20   view {\n\
@@ -77,6 +78,7 @@ widget Deck {\n\
     \x20               text \"no deck\"\n\
     \x20           }\n\
     \x20           button \"toggle\" { onclick: .Toggle }\n\
+    \x20           button \"swap\" { onclick: .SwapSource }\n\
     \x20       }\n\
     \x20   }\n\
     \x20   on {\n\
@@ -87,6 +89,13 @@ widget Deck {\n\
     \x20       .OnMediaError(err str) -> { store.OnMediaError(err) }\n\
     \x20       .SeekFraction(fraction float) -> { store.SeekFraction(fraction) }\n\
     \x20       .Toggle -> { store.Toggle() }\n\
+    \x20       .SwapSource -> {\n\
+    \x20           if .src == \"sample.mp3\" {\n\
+    \x20               .src = \"replacement.mp3\"\n\
+    \x20           } else {\n\
+    \x20               .src = \"sample.mp3\"\n\
+    \x20           }\n\
+    \x20       }\n\
     \x20   }\n\
 }\n";
 
@@ -160,6 +169,7 @@ struct Reports {
     seek: Option<NodeDesktopMsg>,
     /// The click of the deck's toggle button, as the current view offers it.
     toggle: Option<NodeDesktopMsg>,
+    swap: Option<NodeDesktopMsg>,
 }
 
 fn reports(view: &View<NodeDesktopMsg>) -> Reports {
@@ -173,6 +183,7 @@ fn reports(view: &View<NodeDesktopMsg>) -> Reports {
         error: None,
         seek: None,
         toggle: None,
+        swap: None,
     };
     fn walk(view: &View<NodeDesktopMsg>, found: &mut Reports) {
         match view {
@@ -193,6 +204,9 @@ fn reports(view: &View<NodeDesktopMsg>) -> Reports {
             }
             View::Button { label, onclick, .. } if label == "toggle" => {
                 found.toggle = Some(onclick.clone());
+            }
+            View::Button { label, onclick, .. } if label == "swap" => {
+                found.swap = Some(onclick.clone());
             }
             View::Column { children, .. } | View::Row { children, .. } => {
                 for child in children {
@@ -327,6 +341,73 @@ fn package_lane_projects_media_and_routes_each_report_to_its_element_owner() {
     assert_eq!(after, before, "nothing of it is dispatched");
     assert!(rejected_after > rejected, "the stale report is counted: {rejected} -> {rejected_after}");
     with_bridge(|bridge| bridge.close_session().unwrap());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn old_video_reports_cannot_cross_a_source_change_or_return_to_the_same_url() {
+    ui980::require_prepared();
+    let root = project("source-generation", DECK);
+    let mut bridge = load(&root).expect("load");
+    bridge.open().expect("open");
+    install_bridge(bridge);
+    let mut window = AceNodeDesktopWindow::default();
+    let first = reports(&window.view());
+    let old_duration = first.duration.expect("first duration callback");
+    let old_ended = first.ended.expect("first ended callback");
+
+    window.on(first.swap.expect("swap to the second source"));
+    window.on(old_ended.clone());
+    window.on(old_duration.clone());
+    step(6);
+    let second = reports(&window.view());
+    assert_eq!(second.video.unwrap().0, "replacement.mp3");
+    assert_eq!(state("ended"), Some(AceStateValue::Int(0)));
+    assert_eq!(state("duration"), Some(AceStateValue::F32(0.0)));
+    window.on(old_duration.clone());
+    step(4);
+    assert_eq!(state("duration"), Some(AceStateValue::F32(0.0)));
+
+    window.on(second.duration.expect("second duration callback"));
+    window.on(second.ended.expect("second ended callback"));
+    step(6);
+    assert_eq!(state("duration"), Some(AceStateValue::F32(49.4)));
+    assert_eq!(state("ended"), Some(AceStateValue::Int(1)));
+
+    window.on(reports(&window.view()).swap.expect("return to the first URL"));
+    step(4);
+    assert_eq!(reports(&window.view()).video.unwrap().0, "sample.mp3");
+    window.on(old_ended.clone());
+    step(4);
+    assert_eq!(state("ended"), Some(AceStateValue::Int(1)));
+    with_bridge(|bridge| {
+        assert_eq!(stale_rejected(bridge), 4);
+        bridge.close_session().unwrap();
+    });
+    window.on(old_ended);
+    with_bridge(|bridge| {
+        assert_eq!(bridge.evidence()["sessions"][0]["late_dropped"].as_u64(), Some(1));
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_ordinary_pointer_click_does_not_settle_a_refused_scripted_click() {
+    ui980::require_prepared();
+    let root = project("pointer-settlement", DECK);
+    let mut bridge = load(&root).expect("load");
+    bridge.open().expect("open");
+    bridge.install_script(vec![(1, ScriptStep::Click { instance: 0, target: usize::MAX })]);
+    install_bridge(bridge);
+    let mut window = AceNodeDesktopWindow::default();
+    window.on(reports(&window.view()).toggle.expect("ordinary pointer button"));
+    step(4);
+    assert_eq!(state("shown"), Some(AceStateValue::Bool(false)));
+    with_bridge(|bridge| {
+        assert_eq!(stale_rejected(bridge), 1);
+        assert!(!bridge.script_settled());
+        bridge.close_session().unwrap();
+    });
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -39,7 +39,14 @@ pub struct PackageFrame {
     focus_targets: BTreeMap<(Vec<usize>, String), Option<String>>,
     focus_actions: BTreeMap<String, [Option<usize>; 2]>,
     queued_actions: BTreeMap<String, Option<usize>>,
-    media: BTreeMap<Vec<usize>, BTreeMap<MediaKey, usize>>,
+    media: BTreeMap<Vec<usize>, MediaBindings>,
+}
+
+#[derive(Debug)]
+struct MediaBindings {
+    source: Option<(String, Option<String>)>,
+    targets: BTreeMap<MediaKey, usize>,
+    generation: u64,
 }
 
 /// One uplink of a controlled media element or of a seek bar, by the key the
@@ -296,8 +303,39 @@ impl PackageFrame {
     }
 
     /// The checked event a media element at `path` bound to `key`, if it did.
-    pub(crate) fn media(&self, path: &[usize], key: MediaKey) -> Option<usize> {
-        self.media.get(path)?.get(&key).copied()
+    pub(crate) fn media(&self, path: &[usize], key: MediaKey) -> Option<(usize, u64)> {
+        let binding = self.media.get(path)?;
+        let target = *binding.targets.get(&key)?;
+        self.enabled_action(target)?;
+        Some((target, binding.generation))
+    }
+
+    pub(crate) fn media_target(&self, path: &[usize], key: MediaKey, generation: u64) -> Option<usize> {
+        let (target, current) = self.media(path, key)?;
+        (current == generation).then_some(target)
+    }
+
+    /// Retain the callback identity only while the same source and checked
+    /// bindings continue across consecutive published frames.
+    pub(super) fn inherit_media_generations(&mut self, previous: Option<&Self>) {
+        for (path, binding) in &mut self.media {
+            binding.generation = self.revision;
+            let Some(previous) = previous else { continue };
+            let Some(before) = previous.media.get(path) else { continue };
+            if binding.source == before.source
+                && binding.targets.len() == before.targets.len()
+                && binding.targets.iter().all(|(key, target)| {
+                    let Some(old_target) = before.targets.get(key) else { return false };
+                    let old = &previous.actions[*old_target];
+                    let new = &self.actions[*target];
+                    old.node == new.node && old.instance == new.instance
+                        && old.message == new.message && old.source == new.source
+                        && old.disabled == new.disabled
+                })
+            {
+                binding.generation = before.generation;
+            }
+        }
     }
 
     /// A fingerprint of the events the frame offers, in walk order: their key,
@@ -310,10 +348,11 @@ impl PackageFrame {
 
     /// The checked event, element and key of the media binding that carries
     /// `message`, if one does.
-    pub(crate) fn media_binding(&self, message: &str) -> Option<(usize, Vec<usize>, MediaKey)> {
+    pub(crate) fn media_binding(&self, message: &str) -> Option<(usize, Vec<usize>, MediaKey, u64)> {
         self.media.iter().find_map(|(path, bindings)| {
-            bindings.iter().find_map(|(key, target)| {
-                (self.actions[*target].message == message).then(|| (*target, path.clone(), *key))
+            bindings.targets.iter().find_map(|(key, target)| {
+                let action = self.enabled_action(*target)?;
+                (action.message == message).then(|| (*target, path.clone(), *key, bindings.generation))
             })
         })
     }
@@ -559,7 +598,7 @@ struct ViewBindings<'a> {
     focus_actions: BTreeMap<String, [Option<usize>; 2]>,
     queued_actions: BTreeMap<String, Option<usize>>,
     outline: Vec<(usize, Option<String>, usize)>,
-    media: BTreeMap<Vec<usize>, BTreeMap<MediaKey, usize>>,
+    media: BTreeMap<Vec<usize>, MediaBindings>,
 }
 
 impl ViewBindings<'_> {
@@ -678,7 +717,13 @@ impl ViewBindings<'_> {
                 }
                 bindings.insert(key, target);
             }
-            self.media.insert(path.clone(), bindings);
+            if !bindings.is_empty() {
+                let source = (element.tag == "video").then(|| (
+                    property(element, "src").unwrap_or_default().to_owned(),
+                    property(element, "key").filter(|key| !key.is_empty()).map(str::to_owned),
+                ));
+                self.media.insert(path.clone(), MediaBindings { source, targets: bindings, generation: 0 });
+            }
         }
         if let Some(event) = element.events.iter().find(|event| event.key.eq_ignore_ascii_case(event_key)) {
             let target = self.action(event, disabled)?;
