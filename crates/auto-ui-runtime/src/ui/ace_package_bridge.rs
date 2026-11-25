@@ -110,12 +110,15 @@ impl PackageEventInput {
                 vec![AceStateValue::Str(id)]
             }
             Self::Text(text) => {
-                let position = action.input_value.ok_or_else(refused)?;
                 let mut args: Vec<_> = action.source.args.iter().map(AceStateValue::from).collect();
-                if position == args.len() {
-                    args.push(AceStateValue::Str(text));
-                } else {
-                    *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
+                // PLAN-110：handler 不收文本时，键入全文只写 `value: .field` 绑定。
+                match action.input_value {
+                    Some(position) if position == args.len() => args.push(AceStateValue::Str(text)),
+                    Some(position) => {
+                        *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
+                    }
+                    None if action.value_field.is_some() => {}
+                    None => return Err(refused()),
                 }
                 args
             }
@@ -239,6 +242,16 @@ pub struct PackageStateEngine {
     todo_reply: Option<String>,
     todo_service: Option<(ServiceBinding, RealmId)>,
     todo_tabs: BTreeMap<String, TodoTab>,
+}
+
+/// The outcome of replaying child-to-parent root forwards drained by one update.
+#[derive(Default)]
+pub(crate) struct RootReplay {
+    pub replayed: usize,
+    /// The root states of the last replayed forward that completed synchronously;
+    /// `None` while a replayed HTTP transition is still in flight or was refused.
+    pub states: Option<Vec<(String, AceStateValue)>>,
+    pub errors: Vec<String>,
 }
 
 impl PackageStateEngine {
@@ -937,9 +950,19 @@ impl PackageStateEngine {
             return Err("ace.desktop.widget-event-stale: view revision has changed".into());
         }
         let action = frame.enabled_action(target).ok_or("unknown or disabled checked view event target")?;
+        let binding = match &input {
+            PackageEventInput::Text(text) => action
+                .value_field
+                .as_deref()
+                .map(|field| (field.to_owned(), text.clone())),
+            _ => None,
+        };
+        let binding = binding.as_ref().map(|(field, text)| (field.as_str(), text.as_str()));
         let args = input.arguments(action)?;
         let index = self.slot(identity).expect("frame has a mounted slot");
-        let outcome = self.dispatch_checked(index, action.node, &action.instance, &action.message, &args, action.anchor)?;
+        let outcome = self.dispatch_checked_input(
+            index, action.node, &action.instance, &action.message, &args, action.anchor, binding,
+        )?;
         Ok((action.message.clone(), outcome))
     }
 
@@ -969,6 +992,13 @@ impl PackageStateEngine {
     fn dispatch_checked(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)
         -> Result<DispatchOutcome, String>
     {
+        self.dispatch_checked_input(index, node, instance, message, args, anchor, None)
+    }
+
+    /// `input` is the (`value: .field` field, typed text) pair a text event writes first.
+    fn dispatch_checked_input(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>)
+        -> Result<DispatchOutcome, String>
+    {
         if node == self.entry_node && self.preferences.iter().any(|binding| binding.restore == message) {
             return Err("ace.desktop.storage-binding: only the storage host can restore preferences".into());
         }
@@ -977,14 +1007,14 @@ impl PackageStateEngine {
         }
         if let Some(live) = &self.live_package {
             if live.uses_http() {
-                return self.start_http_update(index, LiveEvent { instance, message, args });
+                return self.start_http_update(index, LiveEvent { instance, message, args, input });
             }
             let slot = &mut self.slots[index];
             let mount = slot.widget.as_deref().ok_or("checked widget is not mounted")?;
             let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
             let revision = previous.revision + 1;
             let frame = live.update(
-                mount, revision, Some(LiveEvent { instance, message, args }),
+                mount, revision, Some(LiveEvent { instance, message, args, input }),
                 LiveBindings {
                     file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
                     mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
@@ -994,11 +1024,12 @@ impl PackageStateEngine {
             preferences::save_changes(&self.preferences, &previous.states, &states);
             slot.publish_frame(frame, Instant::now());
             // PLAN-110：重放子→父转发进来的根消息（HTTP 过渡由 uses_http 分支走 worker）。
-            let forward_errors = self.replay_root_forwards(index);
-            for error in forward_errors {
+            let replay = self.replay_root_forwards(index);
+            for error in &replay.errors {
                 log::warn!("PLAN-110 root forward refused: {error}");
             }
-            return Ok(DispatchOutcome::Delivered(states));
+            // A replayed forward publishes the frame the root model moved to.
+            return Ok(replay.states.map_or(DispatchOutcome::Delivered(states), DispatchOutcome::Delivered));
         }
         let mut trial = self.slots[index].clone();
         let values: Vec<_> = args.iter().map(initial_of).collect();
@@ -1033,6 +1064,7 @@ impl PackageStateEngine {
         let instance = event.instance.to_vec();
         let args = event.args.to_vec();
         let message = event.message.to_owned();
+        let input = event.input.map(|(field, text)| (field.to_owned(), text.to_owned()));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_message = message.clone();
@@ -1042,7 +1074,12 @@ impl PackageStateEngine {
             .spawn(move || {
                 live.update(
                     &mount, revision,
-                    Some(LiveEvent { instance: &instance, message: &worker_message, args: &args }),
+                    Some(LiveEvent {
+                        instance: &instance,
+                        message: &worker_message,
+                        args: &args,
+                        input: input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
+                    }),
                     LiveBindings {
                         file: file.as_deref(), directory: directory.as_ref(),
                         mutation: mutation.as_ref(), open: open.as_ref(),
@@ -1064,28 +1101,35 @@ impl PackageStateEngine {
     }
 
     /// PLAN-110：排空子→父转发进来的根消息，并按 checked dispatch 重放。
-    pub(crate) fn replay_root_forwards(&mut self, index: usize) -> Vec<String> {
-        let Some(live) = self.live_package.clone() else { return Vec::new() };
+    pub(crate) fn replay_root_forwards(&mut self, index: usize) -> RootReplay {
+        let mut replay = RootReplay::default();
+        let Some(live) = self.live_package.clone() else { return replay };
         let forwards = live.take_root_forwards();
         if forwards.is_empty() {
-            return Vec::new();
+            return replay;
         }
+        replay.replayed = forwards.len();
         let entry_node = self.entry_node;
-        let mut errors = Vec::new();
         for (message, args) in forwards {
             let values: Vec<AceStateValue> = args.iter().map(AceStateValue::from).collect();
-            if let Err(error) = self.dispatch_checked(
+            match self.dispatch_checked(
                 index,
                 entry_node,
-                &[0],
+                // A forwarded message targets the root, not the child site it came from.
+                &[],
                 &message,
                 &values,
                 Span { start: 0, end: 0 },
             ) {
-                errors.push(error);
+                Ok(DispatchOutcome::Delivered(states)) => replay.states = Some(states),
+                Ok(_) => replay.states = None,
+                Err(error) => {
+                    replay.states = None;
+                    replay.errors.push(error);
+                }
             }
         }
-        errors
+        replay
     }
 
     pub(crate) fn poll_http_update(

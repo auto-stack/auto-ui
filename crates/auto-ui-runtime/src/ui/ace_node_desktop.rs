@@ -3355,10 +3355,16 @@ impl NodeDesktopBridge {
         };
         if let Some((instance, message, result)) = engine.poll_http_update() {
             // PLAN-110：该次 HTTP 更新可能夹带子→父根转发，统一重放。
-            let forward_errors = engine.replay_root_forwards(instance);
+            let replay = engine.replay_root_forwards(instance);
             self.set_package_worker_pending(instance, false);
-            for error in forward_errors {
-                self.errors.push(error);
+            self.errors.extend(replay.errors);
+            // PLAN-110：子级派发只产生了转发时，帧由根重放发布——同步完成的
+            // 重放发布它的终态；HTTP 重放在途则等它自己的 worker 完成再发布。
+            if replay.replayed > 0 && result.is_ok() {
+                return match replay.states {
+                    Some(states) => self.publish_package_frame(instance, &message, states),
+                    None => StepOutcome::Idle,
+                };
             }
             return match result {
                 Ok(states) => self.publish_package_frame(instance, &message, states),

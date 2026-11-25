@@ -33,6 +33,8 @@ pub(super) struct LiveEvent<'a> {
     pub instance: &'a [usize],
     pub message: &'a str,
     pub args: &'a [AceStateValue],
+    /// PLAN-110：键入先写回 `value: .field` 绑定的（字段, 全文），再派发。
+    pub input: Option<(&'a str, &'a str)>,
 }
 
 #[derive(Clone, Copy)]
@@ -323,16 +325,13 @@ impl LivePackage {
         let LiveBindings { file, directory, mutation, open } = bindings;
         if let Some(event) = event {
             let args = event.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
-            if event.instance.is_empty() {
-                if mutation.is_some_and(|binding| binding.reply_name() == event.message)
-                    || directory.is_some_and(|binding| binding.reply_name() == event.message)
-                {
-                    return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
-                }
-                session.dispatch(event.message, &args, limits)?;
-            } else {
-                session.dispatch_child(event.instance, event.message, &args, limits)?;
+            if event.instance.is_empty()
+                && (mutation.is_some_and(|binding| binding.reply_name() == event.message)
+                    || directory.is_some_and(|binding| binding.reply_name() == event.message))
+            {
+                return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
             }
+            session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
         }
         let current = states(session)?;
         if let Some(binding) = mutation {

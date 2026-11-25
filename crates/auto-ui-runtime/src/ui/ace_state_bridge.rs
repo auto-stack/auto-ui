@@ -1071,10 +1071,13 @@ fn plain_http_request(
         None => (authority, 80u16),
     };
     let body = body.unwrap_or("");
-    let content_type = if verb.ends_with("-json.v1") {
-        "application/json"
-    } else {
+    // `Http.post(url, body)` serializes the body as JSON on every lane (the Vue
+    // emitter sends `application/json` + `JSON.stringify`), so a write with a
+    // body is JSON here too; a JSON backend answers 415 to `text/plain`.
+    let content_type = if body.is_empty() && method == "GET" {
         "text/plain; charset=utf-8"
+    } else {
+        "application/json"
     };
     let mut stream = std::net::TcpStream::connect((host, port))
         .map_err(|e| HttpFailure::Request(format!("connect {host}:{port} failed: {e}")))?;
