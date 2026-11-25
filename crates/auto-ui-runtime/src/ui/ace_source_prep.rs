@@ -649,28 +649,22 @@ fn split_handler_arms(on_inner: &str) -> Option<Vec<(String, String)>> {
 
 /// 顶层语句切分：花括号/圆括号深度 0 处按换行断句（注释行成为独立项）。
 fn split_stmts(body: &str) -> Vec<String> {
-    let bytes = body.as_bytes();
+    let mut chars = body.chars();
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut depth = 0i32;
     let mut parens = 0i32;
     let mut in_str = false;
-    for (i, b) in bytes.iter().enumerate() {
-        if !body.is_char_boundary(i) {
-            continue;
-        }
+    while let Some(ch) = chars.next() {
         if in_str {
-            let ch = *b as char;
             cur.push(ch);
-            if ch == '\\' {
-                continue;
-            }
-            if ch == '"' {
-                in_str = false;
+            match ch {
+                '\\' => cur.extend(chars.next()),
+                '"' => in_str = false,
+                _ => {}
             }
             continue;
         }
-        let ch = *b as char;
         match ch {
             '"' => in_str = true,
             '{' => depth += 1,
@@ -5956,11 +5950,12 @@ mod tests {
 
     #[test]
     fn plan119_guard_return_becomes_flag_and_guarded_rest() {
-        let block = "store S {\n    model {\n        var n int = 0\n    }\n    msg { Inc }\n    on {\n        .Inc -> {\n            if .n > 2 {\n                return\n            }\n            .n = .n + 1\n        }\n    }\n}\n";
+        let block = "store S {\n    model {\n        var n int = 0\n        var label str = \"\"\n    }\n    msg { Inc }\n    on {\n        .Inc -> {\n            if .n > 2 {\n                return\n            }\n            .n = .n + 1\n            .label = \"随机播放\"\n        }\n    }\n}\n";
         let out = rewrite_store_control_flow(block).expect("rewrite");
         assert!(out.contains("var __p119_ret bool = false"));
         assert!(out.contains("__p119_ret = true"));
         assert!(out.contains("if __p119_ret == false {"));
+        assert!(out.contains(r#".label = "随机播放""#), "{out}");
         assert!(
             !out.lines().any(|l| l.trim().trim_end_matches(';') == "return"),
             "{out}"
