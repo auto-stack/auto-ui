@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 2
+current_step: 3
 total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -136,8 +136,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 
 ### 上游阶段 · AGE 受检可选记录
 
-- [ ] T-13 冻结可选记录的检查与更新路径
+- [x] T-13 冻结可选记录的检查与更新路径
   - work，AC-08，依赖 T-09 与 T-10 已提交的可选模型声明能力。从 §9 读写反例起步，用现有显式 Option 活臂投影与受检记录更新做正控，记录 handler 与 view 的可复用降级路径、事实失效点和 V-10/V-11 的运行入口。
+  - 2026-11-25 已冻结 AV、A2X TS 与两种 AGE 包入口的对照结果。T-14 还需关闭 TS 受检变体返回的 owned 字段转移反例，选择依据见 §9。
 - [ ] T-14 实现受检可选记录读写
   - work，AC-08，依赖 T-13。接通已冻结的字段写入语法、受检分支投影和更新，跟踪已有记录字段及 owned 值，跑 V-10、V-11 两端和语法回归。用原样 021 验该缺口解除，记录后续首阻断。T-10 的原样项目收据消费此结果。
 
@@ -268,6 +269,17 @@ AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navig
 2026-11-25 stage: new | plan_id: PLAN-121 | plan_revision: r3 | outcome: pass | changed_tasks: 新增 T-13、T-14，更新 T-10、T-12、T-07 | changed_acceptance: AC-08 | next: work，T-13
 
 r3 保留 r2 的已验证包级绑定和可选模型声明结果。把 `ClapPost` 与详情页的可选记录读写列为独立上游能力，以已经绑定的反例起步。两端路由 Store 同实例、迟到事件和退出回收仍使用 AC-07。
+
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-13 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `0aca194b`、AutoLang `f0fcbbcb5` | next_responsible_role: work，T-14
+
+- AV 正控经 `ace_av::collections_864_support::compile_and_execute_aggregates` 的源、MIR、ABC 受检路径执行。显式 `is` 的 `Some` 活臂内测试记录成员原位更新与重建整条记录两种写法，均保留 ID 7 和 owned 文本 `"keep"`。匹配、不匹配、空值的六次结果分别为 42、21、0，每次退出活体为 0，分配释放分别为 3/3、3/3、0/0 及 5/5、3/3、0/0。执行 0.073 s，探针链接显式准备。
+- A2X TS 正反控通过 `SemanticView` 和 `emit_widget_function_body_fragment` 发射，在 Node 中实际执行。显式读取有值/空值为 21/0，匹配时返回含新记录的 `Some` 得 42。带 owned 文本的记录经两个局部转交给 `Some(output)`，或未命中时直接返回 `Some(live)`，均以 `DoubleClose` 失败。发射体把活臂记录同时留给局部清理和返回值。空值更新对照为 0。六项生成及执行合计 0.678 s，准备与执行分开。T-14 要用真实受检产物锁定转移和清理，不能只依赖 AV 正控。
+- AGE 对照覆盖 `compile_age_package` 和 `compile_age_package_widget_runtime`。在最小带 `?Counter` 模型的 view 中，即便 else 只显示固定文本，`if .current == None` 也报两个 variant 类型不一致。把该分支改为读 `.current.id`，两入口均在该读处报 variant 不是 record（0.148 s）。与 T-10 的 handler 局部比较正控合看，模型 view 路径的存在性比较也需要接到 Option 标签检查。
+- 降级路径已定位。handler 经 `hook_stmts_lower` 进入受检语句，live view 的 `ViewBody::items` 也生成受检分支。用现有 Option 活臂检查投影，必要时将模型字段一次物化到受检临时值。记录成员写入复用现有类型检查及更新，再以相同名义 Option 写回。含 owned 成员时须核投影、临时值和返回值的归属。存在性事实跟随原模型字段及有效分支，对写入新值后的旧事实和分支外访问使用 V-10/V-11 反例。永久用例入口定在 ACE 核心的 `plan116_store_import`、AV `plan981_age_package_av` 的 WidgetSession 入口及 A2X TS `ts_runtime_and_provider` 的 Node 入口。原样 021 通过仍待 T-14。
+
+原始证据在 `D:/autostack/plan-artifacts/plan-121/t13-*`。AV `E5C4BCB12CE06EDA`、Node `61636E75661F36FF`、AGE 两入口 `013699551AB73689` 均为日志 SHA-256 前 16 位。本检查点无新增永久用例及产品代码变更。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 1 | from: work | to: work | status: executing | outcome: partial，T-13 已复现并冻结路径 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `0aca194b`、AutoLang `f0fcbbcb5` | next: work，T-14
 
 ## 10. 待澄清事项
 
