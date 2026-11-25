@@ -144,6 +144,8 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 1 | from: work | to: work | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user
 
+同轮补充（第 5 项定位，未改代码）：临时探针按 `front_package_units` 同形装配 5 个单元并逐阶段求诊。原始 `app.at` 经包级投影与整包编译均越过 Store 绑定，停在 `st_tabs` 的 `list` 类型诊断，与 Iced 端一致。`vue.rs` 非路由分支交给 `generate_linked_front_sfc` 的是 `prepare_vue_component_source` 之后的源（041 为 15474 字节、`store` 声明 0 行），对它做单单元与包级投影都报 `model has no field store`。即该诊断来自传入源丢了 store 单元，不是绑定能力缺失。接通需要让非路由 lane 改用原始源并走 121 只为路由外壳准备的 live 路径（`prepare_page`、应用级 Store 上下文），且 041 被 `list` 模型挡在整包编译之前，只能用合成夹具验证。曾在该 lane 试过“单单元失败后按包投影”的半成品，因无法端到端验证且会改变既有回落顺序，已撤销，分支保持 `d43ce856`。探针日志 `t02-sfc-diag-build.log` `F00E6CF8607E84FD`，对照生成 `t02-a2vue-bind.log` `ED2AC30F3014C7EB`。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
@@ -154,6 +156,6 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 2. **AGE 受检模型**（AutoLang，AutoUI prep 可承接一部分）：`var x list = [记录字面量…]`、`["src", "docs"]` 这类显式 `list` 的非空字面量初值。现有归一只处理 `[]T` 与空 `= []`。
 3. **AGE 内建**（AutoLang）：`code_editor_*` 11 个函数、`console_lines`/`console_log`/`console_clear`、`dialog_open`、`file_basename`、`File.exists` 在受检语言 crates 中均无引用。Gallery 的 `code-editor` 页同样停在 `unknown function code_editor_cursor_line`，属 U05 原分母。`fs.tree`、`json.to_value`、`Env.get`、`Process.exit`、`while` 循环与元素字段写 `.tabs[i].dirty = true` 尚未到达，未判定。
 4. **受检 Iced 宿主与控件**（AutoUI）：`code_editor`、menubar 组件族、空 `toolbar {}` 的 actions 合成、alert-dialog、TreeView 与 FileDialog 包控件在受检路径均无合同（`ace-package-widgets.md` 无对应条目）。
-5. **A2Vue 非路由多单元应用**（AutoUI）：无 `routes {}` 的应用经 `ace.package.app` 报 `model has no field store`。121 落主的是路由包级绑定，本行与 [PLAN-115](115-autoui-video-app-av-vue.md) 记录的同名缺口相邻，需确认 owner。
+5. **A2Vue 非路由多单元应用**（AutoUI）：无 `routes {}` 的应用经 `ace.package.app` 报 `model has no field store`。§9 同轮补充已定位：`vue.rs` 传入的是不含 store 行的 Vue 组件面 prep 源，原始源可越过绑定。接通要把非路由 lane 接到 121 的路由外壳 live 路径，属 121 T-12 在第二条 lane 的延伸，与 [PLAN-115](115-autoui-video-app-av-vue.md) 记录的同名缺口相邻，需确认 owner。
 
 待用户决定：是否授权在 PLAN-120 内增加上述上游阶段（需经 `auto-plan-new` 做合同修订，会扩大语言与宿主改动面），以及第 5 项由本计划还是 115 承接。未获决定前不修改 AutoLang 语法或宿主控件面。
