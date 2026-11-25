@@ -309,11 +309,19 @@ fn write_binding(
     let mut params = Vec::new();
     let mut fields = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
+        // A `meta str` argument is the request-metadata convention the server
+        // injects. The original Vue client sends it as a query key or body
+        // field and never as a header, so the checked binding carries it the
+        // same way and leaves its interpretation to the endpoint.
         let ty = match (param.declared_ty.as_str(), param.required, param.source) {
             ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
                 "int"
             }
-            ("str" | "String", true, ParamSource::Query | ParamSource::Body) => "str",
+            (
+                "str" | "String",
+                true,
+                ParamSource::Query | ParamSource::Body | ParamSource::Meta,
+            ) => "str",
             ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
             _ => return Err(unsupported()),
         };
@@ -419,4 +427,83 @@ pub(super) fn contract_source(
     names: &std::collections::BTreeSet<String>,
 ) -> Result<String, String> {
     super::ace_back_api_legacy::contract_source(api_at, names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bindings(source: &str, names: &[&str]) -> String {
+        let ast = auto_lang_core::Parser::from(source).parse().expect("parse back/api.at");
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let mut out = String::new();
+        let mut records = BTreeSet::new();
+        for name in names {
+            write_binding(
+                &mut out,
+                contract
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| endpoint.fn_name == *name)
+                    .expect("declared endpoint"),
+                &api.types,
+                &mut records,
+                BackendTarget::Scoped,
+            )
+            .expect("supported checked signature");
+        }
+        out
+    }
+
+    const META_API: &str = r#"
+pub type User = { id: int }
+#[api(method = "GET", path = "/api/user")]
+pub fn current_user(meta str) User {
+    return User { id: 0 }
+}
+#[api(method = "POST", path = "/api/articles")]
+pub fn create_article(slug str, meta str) User {
+    return User { id: 0 }
+}
+#[api(method = "GET", path = "/api/profiles/:username")]
+pub fn get_profile(username str, meta int) User {
+    return User { id: 0 }
+}
+"#;
+
+    #[test]
+    fn plan111_meta_argument_travels_as_query_key_on_get() {
+        let out = bindings(META_API, &["current_user"]);
+        assert!(out.contains("pub fn current_user(arg0 str) User {"), "{out}");
+        assert!(out.contains("let payload = json.stringify({meta: arg0})"), "{out}");
+        assert!(out.contains("Http.get_json(url + payload)"), "{out}");
+    }
+
+    #[test]
+    fn plan111_meta_argument_travels_as_body_field_after_the_path_slug_on_post() {
+        let out = bindings(META_API, &["create_article"]);
+        assert!(out.contains("pub fn create_article(arg0 str, arg1 str) User {"), "{out}");
+        assert!(
+            out.contains("let payload = json.stringify({slug: arg0, meta: arg1})"),
+            "{out}"
+        );
+        assert!(out.contains("Http.post_json(url, payload)"), "{out}");
+    }
+
+    #[test]
+    fn plan111_meta_argument_with_a_non_text_type_is_still_unsupported() {
+        let ast = auto_lang_core::Parser::from(META_API).parse().unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let err = write_binding(
+            &mut String::new(),
+            &contract.endpoints[2],
+            &api.types,
+            &mut BTreeSet::new(),
+            BackendTarget::Scoped,
+        )
+        .unwrap_err();
+        assert_eq!(err, "unsupported checked signature for `get_profile`");
+    }
 }
