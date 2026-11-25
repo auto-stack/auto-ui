@@ -395,3 +395,7 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 16 | from: review |
 2. **R-07（T-02）**：(A) 继续在本计划内查到 AGE 的具体语句并修（可能需要动 `auto-lang`，超出本计划"消费 auto-lang、不写共享语义"的边界）；或 (B) 把"同名载荷 + handler 局部变量导致 store 导入静默失败、诊断被掩盖"作为具名缺口登记给 auto-lang 的 owner 计划，本计划只做①"让诊断显形"，T-02 据此修订。019 自身不触发该形状。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 17 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变）| next: user
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 18 | from: user | to: user | status: executing | outcome: waiting（连续第 2 轮） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变） | next: user
+
+- 本轮由目标循环唤起，不是用户答复。重读 §10：R-02 与 R-07 的裁定仍缺；本轮按等待规则不做阶段工作、不跑检查。
