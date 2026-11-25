@@ -559,6 +559,9 @@ pub(super) struct RouteSource {
     pub legacy_only: bool,
     pub commands: BTreeMap<String, RouteAction>,
     pub has_init: bool,
+    /// PLAN-120：是否接入 Vue Router。导入同包 Store 的无路由应用持有应用级
+    /// Store 但没有路由器，此时为假。
+    pub router: bool,
     pub web_params: BTreeMap<String, (String, String)>,
 }
 
@@ -819,6 +822,7 @@ pub(super) fn prepare_page(
         legacy_only,
         commands,
         has_init: initialize,
+        router: true,
         web_params,
     })
 }

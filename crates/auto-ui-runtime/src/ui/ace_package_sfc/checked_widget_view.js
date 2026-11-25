@@ -992,7 +992,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   let mutationRequest = null;
   let initActionsScheduled = false;
   let initActionBudget = null;
-  let outletReady = !(routedStore && aceRouting.outlet && aceComponents[root].handlers.Init?.suspends);
+  // PLAN-120：持有应用级 Store 的无路由外壳没有路由对象。
+  let outletReady = !(routedStore && aceRouting?.outlet && aceComponents[root].handlers.Init?.suspends);
   const pendingHttp = new Set();
   const hasHttp = Object.values(aceComponents).some(component =>
     Object.values(component.handlers).some(handler => handler.suspends));

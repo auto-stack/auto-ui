@@ -78,7 +78,10 @@ pub(super) fn generate(
         if scoped_backend { imports.push("fetchFileBackend"); }
         writeln!(script, "import {{ {} }} from '@/lib/file-browser'", imports.join(", ")).unwrap();
     }
-    if shell {
+    let routed = route.is_some_and(|route| route.router);
+    if !routed {
+        // 无路由应用：持有应用级 Store，不引入路由器。
+    } else if shell {
         script.push_str("import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'\n");
     } else if route.is_some() {
         script.push_str("import { RouterLink, useRoute, useRouter } from 'vue-router'\n");
@@ -102,7 +105,7 @@ pub(super) fn generate(
     } else {
         script.push_str("const aceAppearance = null, aceAppearancePalettes = null;\n");
     }
-    let routing = route.map_or_else(|| "null".to_string(), |route| format!(
+    let routing = route.filter(|route| route.router).map_or_else(|| "null".to_string(), |route| format!(
         "{{ link: RouterLink, outlet: {}, router: useRouter(), params: useRoute().params, fields: {} }}",
         if shell { "RouterView" } else { "null" },
         serde_json::to_string(&route.web_params).expect("route parameters"),

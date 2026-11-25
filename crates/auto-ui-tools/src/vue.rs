@@ -8313,6 +8313,9 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
                     || auto_ui_dialect::preferences::is_preference_binding(&item.key)
             })
         });
+        // PLAN-120：入口导入同包 Store 的无路由应用在这里先不接管——已能经普通
+        // lane 生成的应用保持原样；接管的时机在 `ace_vue_sfcs` 里那条 lane 报错
+        // 或派生不出 handler 之后。
         if !is_routed && !imports_package && !has_timers && !has_host_bindings
             && !auto_ui_runtime::ui::ace_package_sfc::has_linked_front(&source)
         {
@@ -8455,6 +8458,8 @@ fn ace_vue_sfcs(
     // host 成员）走**包面 SFC 生成器**——逐 widget 组件 lane 派生不出包面
     // handler（paint 的 21 个 handler 全在包面检查函数里）。生成件自包含
     // （子 widget 站点/通道已内联），故单件即根 App.vue。
+    // PLAN-120：入口是否以 `use <unit>: <Store>` 导入同目录的纯 store 单元。
+    let imports_store = auto_ui_runtime::ui::ace_package_sfc::same_package_store_import(at_path).is_some();
     #[cfg(feature = "ace-vue")]
     if let Some(root) = project_root_of(at_path) {
         if let Ok(prepared) =
@@ -8467,7 +8472,11 @@ fn ace_vue_sfcs(
                 .source
                 .lines()
                 .any(|line| line.trim_start().starts_with("store "));
-            if has_store_decl
+            // PLAN-120：入口以 `use <unit>: <Store>` 导入同目录的纯 store 单元、而
+            // prep 又没能内联该 store 时，同样必须走包面 SFC——组件面看不到
+            // `.store.*`，逐 widget lane 全班缺席。
+            let package_face = has_store_decl || imports_store;
+            if package_face
                 || auto_ui_runtime::ui::ace_package_sfc::linked_front_imports_packages(
                     &prepared.source,
                 )
@@ -8477,7 +8486,7 @@ fn ace_vue_sfcs(
                 // declarations per node" 实证）。
                 // PLAN-119：store 类应用把 store 单元作为包模块一起交上去（与 AV
                 // `--package` 同形：`app::app` + `app::<store_module>`）。
-                let store_modules: Vec<std::path::PathBuf> = if has_store_decl {
+                let store_modules: Vec<std::path::PathBuf> = if package_face {
                     content
                         .lines()
                         .filter_map(|line| {
@@ -8491,6 +8500,14 @@ fn ace_vue_sfcs(
                         })
                         .filter(|path| path.is_file())
                         .collect()
+                } else if imports_store {
+                    // PLAN-120：别名写法 `use store: <Store>` 不带模块名，把同目录的
+                    // 单元一并交上去，由包绑定按声明定位。
+                    fs::read_dir(at_path.parent().unwrap_or(at_path)).ok()
+                        .into_iter().flatten()
+                        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                        .filter(|path| path != at_path && path.extension().is_some_and(|ext| ext == "at"))
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -8498,7 +8515,7 @@ fn ace_vue_sfcs(
                 // 独立包模块（跨单元导入由 unit 绑定解析）。若 entry 交 prep 后的
                 // 同源形，包面会在同一 node 上看到两条 store 声明
                 // （`multiple store declarations per node`）。
-                let entry_source: &str = if has_store_decl {
+                let entry_source: &str = if package_face {
                     content
                 } else {
                     prepared.source.as_str()
@@ -8568,6 +8585,23 @@ fn ace_vue_sfcs(
             .map(|w| format!("{}[{}]", w.name, w.absent.join("/")))
             .collect();
         if !absent_detail.is_empty() {
+            // PLAN-120：入口导入同包 Store 的无路由应用由受检视图持有应用级
+            // Store；它本来就不在普通 lane 的能力内，不算静默回落。
+            if imports_store {
+                let store_modules: Vec<std::path::PathBuf> = fs::read_dir(at_path.parent().unwrap_or(at_path))
+                    .map_err(|e| auto_val::AutoError::from(format!("read front dir: {e}")))?
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .filter(|path| path != at_path && path.extension().is_some_and(|ext| ext == "at"))
+                    .collect();
+                if let Some(sfc) = auto_ui_runtime::ui::ace_package_sfc::non_routed_store_front(at_path, &store_modules)
+                    .map_err(|e| auto_val::AutoError::from(format!("ace.vue-lane-error: AUTO_UI_ACE_VUE=1 应用级 Store 生成失败：{e}")))?
+                {
+                    return Ok(Some(AceVueProducts {
+                        widgets: vec![(sfc.app_name, sfc.app)],
+                        rt: sfc.runtime_mjs.unwrap_or_default(),
+                    }));
+                }
+            }
             return Err(format!(
                 "ace.vue-lane-unsupported: AUTO_UI_ACE_VUE=1 要求 {} 的全部 widget                  handler 可由 ACE lane 派生；缺席={}（本键下旧道 fallback 禁用，不静默回落）",
                 at_path.display(),

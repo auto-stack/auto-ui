@@ -196,3 +196,50 @@ fn iced_disabled_action_dispatches_neither_by_key_nor_by_button() {
     assert!(matches!(button_state(&window.view(), "Add"), Some((_, false))));
     with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
 }
+
+/// PLAN-120 V-11（生成层）：无路由、入口导入同包 Store 的应用由受检视图持有
+/// 应用级 Store，不引入路由器；调用方传入的 prep 源即使丢了 `use` 行也一样。
+#[test]
+fn non_routed_app_that_imports_a_store_owns_an_application_store() {
+    use auto_ui_runtime::ui::ace_package_sfc::{generate_linked_front_sfc, same_package_store_import};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let front = fixture.path().join("src/front");
+    std::fs::create_dir_all(&front).unwrap();
+    std::fs::write(
+        fixture.path().join("pac.at"),
+        "name: \"probe\"\nversion: \"1.0.0\"\nscene: \"ui\"\nrender: \"vue\"\n",
+    )
+    .unwrap();
+    let app_at = front.join("app.at");
+    std::fs::write(&app_at, &app("", ACTIONS).replace(
+        "            text \"count\"\n",
+        "            text f\"count is ${.store.count}\"\n",
+    )).unwrap();
+    std::fs::write(front.join("tally.at"), TALLY).unwrap();
+    let modules = vec![front.join("tally.at")];
+    assert_eq!(
+        same_package_store_import(&app_at).as_deref().and_then(|path| path.file_name()).and_then(|name| name.to_str()),
+        Some("tally.at"),
+        "the `use store: Tally` alias resolves to the sibling store unit",
+    );
+
+    // Vue 组件面 prep 会抹掉 `use` 行；装配改用原始源，所以结果相同。
+    let stripped: String = std::fs::read_to_string(&app_at).unwrap().lines()
+        .map(|line| if line.starts_with("use ") { " ".repeat(line.len()) } else { line.to_string() })
+        .collect::<Vec<_>>().join("\n");
+    let product = generate_linked_front_sfc(&app_at, &stripped, &modules).unwrap()
+        .expect("a non-routed Store application is generated");
+    assert!(product.app.contains("createCheckedStoreScope"));
+    assert!(product.app.contains("aceUseRoutedStore"), "the shell owns the application Store");
+    assert!(!product.app.contains("vue-router"), "no router is imported");
+    assert!(!product.app.contains("RouterView"), "no outlet is mounted");
+    assert!(product.paths.is_empty() && product.pages.is_empty());
+    assert_eq!(product.embedded_store_sources.len(), 1);
+    assert!(product.app.contains("tally.add"), "the actions registry reached the view");
+
+    // 不导入 Store 的单元不进这条路径。
+    let plain = front.join("plain.at");
+    std::fs::write(&plain, "widget Plain { view { text \"x\" {} } }").unwrap();
+    assert!(same_package_store_import(&plain).is_none());
+}
