@@ -377,7 +377,25 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 19 | from: work | to: work | status: executing | outcome: pass（三件落地）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 84bca1b4d | next: work（Dyn→list 赋值）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Dyn→list 赋值无既有语言通路（for 迭代 Dyn 也被拒），需要第三处 auto-lang 面 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 84bca1b4d（本轮无新提交）| task_ids: T-02/T-03（进行中）| blockers: §10 Q7（第三处 auto-lang 写权限）| next_responsible_role: user
+
+- **最小复现（`plan-artifacts/plan-110/mini-http-store/`）**：包面 store `var items = []` + `.Refresh -> { let data = Http.get_json("/api/items")  .items = []  for it in data { .items.push(it) } }`：
+  - 直接整表赋值 → `expected list, found Dyn`；
+  - 改成 Dyn 迭代 + 逐元素 push → `source.iterate-scrutinee: for requires a Range, List, or Iter<T>, found Dyn`。
+- **既有能力面**：`json` 原语只有 parse/stringify/has_key（无数组→列表）；`Http.get_json` 固定返回 `Dyn`；020 的可用写法是「JSON 对象取字段」（`json.to_value(...)` + `.entries ?? []`），017 是**顶层 JSON 数组**，没有等价通路。
+- **最小修法（第三处）**：允许**动态列表字段**（`List(Dyn)`/裸 `List`）接受 `Dyn` 赋值（运行期若不是数组再拒）；属于 Q4 授权「两处」之外的第三个语言面。
+- 备选：改 017 原源（违反「原源零改动」）；或把 AV 记为具名缺口（改 AC-02/V-03）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 20 | from: work | to: blocked | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 84bca1b4d | next: user（§10 Q7）
+
 ## 10. 待澄清事项
+
+**Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
+
+- 事实：见上段最小复现；checked AGE 面没有「JSON(Dyn) → 动态列表」的赋值或迭代通路，`json` 原语也没有数组→列表函数；020 的可用写法依赖 JSON 对象字段，017 是顶层数组。
+- 可选：1. 授权 110 在 auto-lang 加最小赋值强制（动态列表接受 Dyn，运行期非数组再拒 + 正反回归）；2. 改 017 原源（违反原源零改动约束）；3. AV 记具名缺口、只交 A2Vue（改 AC-02/V-03）。
+- 建议 1（与 Q4 同一思路：只为 017 的残墙开放最小面）。解除条件：你给出选项。
+
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
 - 事实：`chat_sidebar.at` 的搜索框只发 `on_search(.local_query)`，列表 `for c in .contacts` 未用 `search_query` 过滤；真浏览器里搜 "Alice" 仍是 4 人。原 `acceptance.atd` T13 要求动态过滤。
