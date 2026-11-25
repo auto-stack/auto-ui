@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-121
-status: execution_done
+status: reviewed
 feature_name: U06 Blog Viewer 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 13
+current_step: 14
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -184,8 +184,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
   - work，AC-03，021 依赖 T-02、T-12。运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-25 原样 021 的严格生成、Vite 生产构建、真实 VM 后端与 Chromium 原测试 8/8 通过。断线重试、写入保护、离页取消、键盘返焦、Gallery 原页和双 App Store 生命周期通过，见 §9。
   - T-07-F01 回修后，错误提示出现与清除均保留当前页面实例和本地状态。原样 021、原 Gallery 和双应用 Store 接续通过定向复验，见 §9。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审
   - review，AC-04，核 AC-06 至 AC-08 和 V-06 至 V-11 的收据、原验收与可复跑输入。共享实现变更后复核受影响的已交结果。
+  - 2026-11-25 候选 `bbeb472a`、`2c80b5bd` 定向复核通过。T-07-F01 已关闭，交 T-08 固定组、落主和归档。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
@@ -593,9 +594,18 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 23 | from: review |
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 24 | from: work | to: review | status: execution_done | outcome: pass，T-07-F01 红绿复放与受影响 A2Vue 产品验收通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bbeb472a`、AutoLang `2c80b5bd8` | next: review，T-07 定向复核并核定最终交付基线
 
+2026-11-25 stage: review | review_scope: final | reviewer_context: 同一实现会话，按冻结源码、规范差分及新开 Chromium 进程复核 | plan_id: PLAN-121 | plan_revision: r3 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | reviewed_commit: AutoUI `bbeb472a486ef767f0750f0bb0d9b7436e37b5ea`、AutoLang `2c80b5bd819bd62c59fb0de8c6e91ff4e1fc9104` | base_commit: AutoUI `ef86063216fdf7721daf64fd25d60e9c59430db7`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | dependencies: AutoDown `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`、AutoWeb `0cfc7c78446650631d244a9ea442d28635072958`、Gallery AutoOS `cdb4883812229576b1f21e6124cd900bfad7c630` | findings: T-07-F01 已关闭 | next: merge，T-08
+
+- T-07-F01 的候选差分只有固定错误提示槽和受检视图 fragment，以及同义的规范解释。提示变更时 Vue 仍在同一位置更新相同类型的 fragment。主题与无主题视图均消费同一子树结构。`git diff --check` 通过，核源码、生成的 `App.vue` 与对应生产包，后者 `dist/assets/index.js` SHA-256 `D46D0756CDA33F3499F96D442B9ACECA9A732F7442B491C2A2F7DFC7A988D26D`。
+- `node nav-browser-tools/t07-f01-shell-lifecycle.mjs t07-shell-error/gen/front/vue <scenario>` 在产物上各开独立 Vite preview 与 Chromium。`failed-shell-refresh` 2.315 s，核 Connection Reset、错误显示、GET 重试和清除提示后，同一个页面按钮仍挂载，路由、Store 值和本地值仍为原值。`successful-shell-refresh` 3.097 s，核正常响应后同一实例。两项均以原按钮再提交至 2，exit 0，时间含预览启动和退出。复用已核生产包，无新构建和永久用例，发现、清理未分计。复核日志 `t07-final-review-execution.log` SHA-256 `B3662860BB61DCE0CA96A8CCE4B27042BA03417DC6574D0EA4B9AB5ACF445FBF`。
+- AC-03、AC-07 复核通过。重读当前候选原样 021 的 8/8 与失败、写回、离页补测。原 Gallery 精确检查页内 fragment、键盘返焦和卸载，前次启动超时仍保留。双 App Tally 核换页保留应用 Store、重建页状态、释放与旧事件拒绝。AC-01、AC-02、AC-06、AC-08 沿 round 23 的已核冻结输入、两端原运行、正反控与主线 AV 证据复用。V-09 的 116 原播放器源使用同挂载 Store 且无 `routes` 或 `outlet`，复用归档 116 的原样浏览器证据，路由所有权由当前 Tally、021 和 Gallery 判据覆盖。AC-04 通过，AC-05 留 T-08。
+- SD-01、SD-02、SD-04 的 AutoUI 规范 blob 分别为 `78089bfc8334797556f0e57adfdaebec2ed3318a`、`760131d51184016698d57c56acc874ee63ebad22`、`f9ad55ac99242883379d77b9f80dbeb11c3a1293`。AutoLang `m2-autoui` blob `4d95811b31c75b7d29a1b720350aa399152d9f09`，既交 SD-05 至 SD-07、W1 条款保持已核版本。候选差分 SHA-256 `B79856F187D0941F4331FB1C3C080F2DD78B3DD85B087A0583D4F54A745B8699`、`F0C94CCC95BA4B2C98FBD1A8D2AB2163B423369F2DE6C0483C6B2D6A244DD799`。T-08 将实际 A2Vue 交付行记入 `m2-autoui` §15 并验证主线规范内容。
+- 待执行门按末段代码冻结。AutoLang 用 `ace-a2x` 固定组，`python scripts/fixed-tests.py ace-a2x --select-only` 已核 6 crate 完整选择、PERF 排除和 worker 工具前置，配置 SHA-256 `a560d21924cbef243572962499fb7a0eff661b1614767a469118ec3009df8a5f`、选择 `3EE044CBE3B6C4F4`。按固定组 `--prepare-only --debug-tools` 显式准备并 `--run-prepared` 执行。已交 AV 的 `ace-source`、`ace-syntax`、`ace-av`、`ace-lowering` 按 T-05 同源收据复用。AutoUI 核 `plan124_routes`、`plan117_viewer_backend`、`plan117_image_viewport_sfc`、`ace_ts_provider`，加 `auto-ui-tools` 的 Store 增量与 app 入口选择测试。受影响的旧后端与 Iced provider 按现有接口做好显式准备。A2Vue 产品证据已绑当前候选，仅在落主代码或消费输入变化时重跑对应面。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 25 | from: review | to: merge | status: reviewed | outcome: pass，T-07 终审及 T-07-F01 定向复核通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bbeb472a`、AutoLang `2c80b5bd8` | next: merge，T-08 受影响固定组、快进、规范接收和归档
+
 ## 10. 待澄清事项
 
-1. **A2Vue 失败时保留当前页面。** T-07-F01 已实现回修并完成红绿复放。原样 021、Gallery 与双应用 Store 的当前候选均通过，待 T-07 复核与 T-08 交付。AV 已合入两仓主线并登记 W1 收据。
-2. **`/navigationmenu` 原页证据。** 两端已用原页验证键盘、焦点恢复和卸载。A2Vue 原链接与实际控件见 T-06，Iced 原生窗口和路由会话证据见 T-05 前的复核记录。两端证据交 T-07。
+1. **最终交付。** T-07-F01 修复和终审均通过，两端原页验收已核。AV 已合入两仓主线并登记 W1 收据。T-08 尚待当前 A2Vue 候选的受影响回归、落主、§15 接收和归档。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
