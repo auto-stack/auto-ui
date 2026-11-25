@@ -500,6 +500,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 可选下一步：①在 store 内联展开处为「Dyn → 动态列表」插入受检强制（与 Q7 对称）；②或让 MIR 校验对 Dyn→List 槽位放行（更核心、风险更高）；③先从最小件（单 store + `.f = Http.get_json`）复现，确定是哪一跳引入 move。
 - 当前交付状态：A2Vue 端完整（18/18 含 SSE）；AV 端全部编译/绑定/选择面已过，仅余上述 MIR 一跳与真窗脚本证据。建议以同一目标开新会话，按本条继续。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: MIR move 墙定位到 `av-core/src/mir_verify/mod.rs:3338`（Move dst/src 类型等价校验）；类型 id 1/11 未映射 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 定位：`MirInstr::Move { dst, src }` 在校验里要求 `ty_equiv(dst, src)`，否则 `mir.move-type`（`av-core/src/mir_verify/mod.rs:3338`）。我们的 Q7 typecheck 放行没有对应 MIR 强制，于是 `.messages/st_messages`（列表槽）与 `Http.get_json`（Dyn）之间被降级成一条 Move。
+- 下轮起点：转储该过渡模块的类型表，确认 type 1 / type 11 的实际形态（List？Dyn？）；再二选一——①在降级处插入「Dyn → 动态列表」的受检强制（与 Q7 对称，优先）；②在校验器对「dst=List、src=JSON Dyn」的 Move 放行（须先证明运行期值域匹配：JSON 数组在运行期是列表 RC，非数组则会在视图迭代处具名拒）。②风险更高，需正反用例。
+- 其余状态不变：A2Vue 端完整（18/18 含 SSE）；AV 端仅余此一跳与真窗脚本。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
