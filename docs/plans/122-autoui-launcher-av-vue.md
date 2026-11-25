@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -109,7 +109,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
@@ -755,6 +755,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑 4/4，准备 2.64 秒，执行 0.44 秒，外层 3.211 秒，原日志 `r20-age-grammar-freeze.log` `0fb0f6d40f83f50b55bae2afb0462f4a7f6be46b0173594d07604a74946931b9`。发现与清理未单独计量。本轮无新用例，保留既有编译告警。T-03 原窗口和 T-06 原浏览器证据沿用已具名输入及同生产代码差额。无待决项。AV/A2Vue 统一门仍归合入阶段。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 20 | from: work/T-02 | to: review/T-04 | status: executing | outcome: pass（F-122-MERGE-01 回修验证） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: review（T-04 定点复核）
+
+2026-11-25 stage: review | review_scope: phase/T-04 | reviewer_identity/limitations: 独立上下文 av_phase_review 核实冻结差额、原始证据和规范，主会话另外逐例重跑 | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（F-122-MERGE-01 已关闭） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 0bb2a8cc594f8fdf7353def6140e7c5b272224d7 | base_commit: auto-ui 98f16dae48347df5c24043f077d0876310d978ef / auto-lang 1665a741dc994274f95304ee954d689ad2d69b80 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 aee1db8d13c425b62d989da0d161ef86b99c28e515d8ae5d01d9fdad089eed01 / SD-02 9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec | acceptance_results: AC-01/02 和 AC-04 AV 阶段通过，沿用 round 18 原窗口记录及其版本边界。AC-03/04 双端终审留 T-07，AC-05 待交付 | pending_closeout_gates: T-05 受影响固定组、T-07、两仓线性合入、W1/A2Vue 收据、T-08 归档清理 | next: merge（T-05）
+
+- 独立复核读回 round 19 主线同输入 4/4、候选旧断言 3/4 的原始控制。语法指纹由编译的 `GrammarProgram` 身份得出，新冻结值 `ee8d433a…` 在更新断言之前已出现。回修只涉及同一测试的包面期望及版本说明，保留邻居冻结表、包面隔离和重复读取断言。重核新语法的专属 profile 限制及相关 ACE lock、语法生产文件、028 与 096 源的重基差额。复核没有新增正式用例。
+- 逐字节重核 SD-01 含主线 PLAN-1099 的完整 §8 与原 Launcher §9，SD-02 等同原审文本。原工作树与附属依赖干净且提交与交接一致。AutoUI 29 个 patch 等价，AutoLang 22 个 patch 等价加 1 个纯规范调和，回修为单独的测试提交。底座并入 AutoUI PLAN-126 的 renderer 改动、AutoLang 1132 的文本读取及 1133 的前门和 AV 变更。原 Iced/Edge 记录证明各自冻结输入，当前底座组合由受影响统一门和 T-07 复核。
+
+| 实际重放 | 结果 | 准备 | 逐例执行 | 控制器总耗时 | 日志 SHA256 |
+|---|---|---|---|---|---|
+| `ace-core --test conformance`，`plan981_grammar_scope` 四条 `--exact`（邻居冻结表、隔离、重复查询、包面身份） | 4/4，每次过滤 920 | 已准备 Debug 产物，核 SHA256 | 0.453、0.502、0.055、0.047 秒 | 1.070 秒 | `r21-review-grammar-replay.log` `5d1863270b1597e6c033be94f433d6c2101b1b11fe30ff377fea576c2ce70141` |
+| `ace-av --test conformance`，`plan981_age_package_av` 三条 `--exact`（三类循环、短路对照、handler 携值拒绝） | 3/3，每次过滤 1626 | 已准备 Debug 产物，核 SHA256 | 0.111、0.060、0.044 秒 | 0.222 秒 | `r21-review-av-grammar-controls.log` `ee5abc2797718ebed2cfe478c978ef627e6b13a22375b94d7f51072d993bce63` |
+
+发现和清理未分计时，本轮无新编译。独立上下文核验 round 20 原件，14 条普通 Auto 前端、7 条 AV 验证、4 条 codec 结果保留其原始范围。统一门及实际合入留 T-05/T-08。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 21 | from: review/T-04 | to: merge/T-05 | status: executing | outcome: pass（F-122-MERGE-01 定点复核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: merge（T-05 受影响统一门）
 
 ## 10. 待澄清事项
 
