@@ -194,7 +194,8 @@ pub struct FocusRequest {
 }
 
 impl FocusRequest {
-    pub(crate) fn new(
+    /// Request focus on `target` while the shared frame epoch equals `expected`.
+    pub fn new(
         target: String,
         epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
         expected: u64,

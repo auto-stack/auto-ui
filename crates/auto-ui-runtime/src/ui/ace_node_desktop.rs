@@ -610,7 +610,9 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
     true
 }
 
-pub(crate) fn selected_package_view() -> Option<View<NodeDesktopMsg>> {
+/// Projects the selected package session into an embeddable view.
+/// Forward its messages through the session host to preserve input ownership.
+pub fn selected_package_view() -> Option<View<NodeDesktopMsg>> {
     let frame = current_session(|session| {
         (!session.package_frames.is_empty()).then(|| host_frame(session))
     }).flatten()?;
