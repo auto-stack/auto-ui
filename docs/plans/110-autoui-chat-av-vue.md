@@ -396,6 +396,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 21 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 91564ba37 | next: work（live 会话/共享 store 门）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: live 会话回退的根因是两条 handler 过渡面（try/catch 内 Http、handler 内 store 派发） | outcome: pass（诊断收敛）| worktree_path: D:/autostack/.wt/ui-110/auto-ui（d50441b7，干净）+ auto-lang（91564ba37）| commit: 本轮无新代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无（下一条实现面明确）| next_responsible_role: work
+
+- **调试（已删）**：`P110_DEBUG_LIVE` 打印确认 `has_entry_view=true`，但 `LivePackage::prepare` 回退 `Ok(None)`——`compile_age_package_widget_runtime` 报 `source.age.widget-runtime-handler: cannot emit a checked widget transition for handler X`，于是宿主落到场景重放，撞 1112 的共享 store 守卫。
+- **两条独立阻断（probe017 变体）**：①去掉 `store.messages = Http.get_json(...)` 后，阻断变成 `Typing`（`try { Http.post(...) } catch { }`——**try/catch 包 Http 的 handler 无法铸过渡**）；②去掉 try/catch 后，阻断是 `SendMessage`（**handler 内调用 store handler** `store.RefreshMessages()` 无法铸过渡）。两者都是 checked widget runtime 的过渡发射面，不是 017 源形问题。
+- **下一轮**：在 `widget_runtime` 过渡发射面补这两类语句（try/catch 内的 host HTTP 调用按「失败即忽略」的 VM 合同发射；handler 内的 store 派发按 store 内联展开后的语句发射），或先做本仓 prep 的可选归一（不选：会改变失败语义）。均需扩展 auto-lang 写面，按 Q4/Q7 精神记录，可被推翻。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 22 | from: work | to: work | status: executing | outcome: pass（诊断收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 91564ba37 | next: work（过渡发射面两件）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
