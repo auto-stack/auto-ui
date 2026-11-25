@@ -138,6 +138,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - 2026-11-26 两个包编译入口已接受原样 `actions {}`，三类反例具名拒绝，两端均越过入口，见 §9。
 - [ ] T-11 接通 Iced 的动作触发
   - work，AC-06，依赖 T-10。键盘回退层与空 `toolbar {}` 占位。跑 V-07 的 Iced 部分与无 `actions` 对照。
+  - 2026-11-26 快捷键部分已在 Iced 真实窗口组件上验证，两端的表已合并。工具栏合成与 `enabled_if` 未做，见 §9。
 - [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
   - work，AC-06、AC-10，依赖 T-10。工具栏占位与窗口级快捷键；非路由 lane 改用原始源并接入应用级 Store 上下文。跑 V-07 的 Chromium 部分、V-11 及已有非路由生成的逐字节对照。
 - [x] T-13 归一显式 `list` 字面量模型
@@ -301,3 +302,31 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 5 | from: work | to
 日志在 `D:/autostack/plan-artifacts/plan-120/t13-*`，原样 041 的 Iced 日志 `F608D883CAD47AAE`。实现过程中有三处自身错误（配平起点多算一层、同键判断、类型片段残留空格），由新增用例暴露后修正。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 6 | from: work | to: work | status: executing | outcome: pass，T-13 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9e77f8a2`、AutoLang `b799f648b` | next: work，T-14
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-11 快捷键 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `9e77f8a2` | code_commit: AutoUI `4e44720a` | task_ids: T-11、T-12 | next_responsible_role: work，T-11 工具栏与 `enabled_if`
+
+- **共享读取**：新增 `ui/ace_actions.rs`，解析注册表原文得到有序的 `action` 条目（`id/handler/title/icon/shortcut/enabled_if/checked_if`）与 `toolbar {}` 的 `item`/`sep` 顺序。快捷键拼写沿旧 VM 的 `normalize_shortcut` 规则（`Ctrl+n`、`Alt+F4`），Vue 运行时按 `Ctrl+` 加 `event.key` 拼同一个拼写。
+- **接线**：`ace_shortcuts::widget_shortcuts` 在 `bind` 成员之后并入带 `shortcut` 且 handler 为零载荷消息的 `action`，同键 `bind` 优先。Iced 的 `key_message` 与 Vue 的 `checked_widgets` 读同一张表，所以两端的键盘回退层同时接上。Vue 侧只有表级证据，没有浏览器证据。
+- **未做**：空 `toolbar {}` 的按钮合成，以及 `enabled_if` 为假时不派发。Iced 的按钮经 `State::button_targets`（元素 span → 目标）走 `DispatchButton`，合成项需要进入同一条映射或新增 `Action` 变体；`enabled_if`/`checked_if` 需要对合并根状态求值。两者都还没有可执行的关闭证据。
+- **探针**：`p120_diag --closure <app.at>` 与 `--project` 同形装配后整包编译，但编译在第一个错误处停止，目前只报 `st_tree_nodes`。后续缺口仍需逐个越过后才能看到。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（本任务新增 5 例，合计 9 例） | 9/9。`t11-unit.log` `AD1E5599F8C70453`。 | 0.00 s |
+| `--test plan120_auto_edit`（新增目标，4 例） | 4/4。`t11-iced.log` `92D493939E107E7D`。 | 0.30 s，进程 23 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_actions_registry_reads_entries_in_authored_order` | 条目顺序、字段、跨行条目、未声明 `shortcut` 的动作。 | 0.00 s |
+| `p120_actions_registry_keeps_toolbar_order_with_separators` | `toolbar` 的 `item`/`sep` 原文顺序。 | 0.00 s |
+| `p120_actions_registry_ignores_delimiters_inside_values` | 值里的括号、逗号与 `sep` 拼写不干扰切分。 | 0.00 s |
+| `p120_shortcuts_normalize_like_the_legacy_action_config` | 快捷键拼写与旧 VM 一致。 | 0.00 s |
+| `p120_action_shortcuts_join_the_bind_shortcuts` | 带载荷的 handler 不进表，同键 `bind` 优先，非 `actions` 成员不读。 | 0.00 s |
+| `iced_action_shortcuts_dispatch_to_the_same_handler_as_clicks` | `Ctrl+n`、`Ctrl+a` 经窗口按键派发，应用 Store 的 `st_count` 为 1、11。 | 0.30 s 档 |
+| `iced_app_without_actions_has_no_shortcuts` | 无注册表时快捷键表为空。 | 同上 |
+| `iced_bind_wins_over_an_action_on_the_same_key` | 同键 `bind` 的 handler 执行。 | 同上 |
+| `iced_view_button_and_shortcut_reach_one_handler` | 视图按钮与快捷键到达同一 handler。 | 同上 |
+
+用例首版有三处期望写错（快捷键大小写、`bind` 的语法），是对照既有规则修正的，不涉及被测行为。日志在 `D:/autostack/plan-artifacts/plan-120/t11-*`。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 7 | from: work | to: work | status: executing | outcome: partial，T-11 快捷键已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `4e44720a`、AutoLang `b799f648b` | next: work，T-11 工具栏与 `enabled_if`，随后 T-12、T-14、T-15
