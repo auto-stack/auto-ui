@@ -25,6 +25,9 @@ host applies the request. The Vue route generator also supports standalone
 back actions and push paths formed from text segments and integer fields.
 Routed A2Vue Store consumers use the checked transition and issue its
 navigation requests after the Store and frame commit.
+The checked A2Vue shell can read a theme name from its local text model field
+and choose the mode with a local boolean selector. The resolved palette is
+applied to that shell's theme container and inherited by its routed pages.
 
 A page uses the path's parameter bindings for its own `router.param("id")`
 reads. Integer fields receive the checked signed 32-bit value. The route

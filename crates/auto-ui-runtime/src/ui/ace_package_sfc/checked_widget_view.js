@@ -899,6 +899,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     JSON.stringify(storeBinding.slice(0, 2)), JSON.stringify(storeFields));
   if (routedStore === undefined) throw new Error('ace.widget.store: missing application owner');
   const rendered = shallowRef(null);
+  const appearance = aceAppearance === null ? null : shallowRef(null);
   const pointerSamples = new WeakMap();
   const panSamples = new WeakMap();
   let current = null;
@@ -1193,6 +1194,15 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     savedPreferences = nextPreferences;
     current = frame;
     rendered.value = frame.view;
+    if (appearance !== null) {
+      const { family, mode } = aceAppearance;
+      const darkToggle = mode.field === undefined ? null : model[mode.field];
+      appearance.value = {
+        family: family.field === undefined ? family.value : a2x_str_utf8(model[family.field]),
+        mode: mode.field === undefined ? mode.value : darkToggle ? mode.whenTrue : mode.whenFalse,
+        darkToggle,
+      };
+    }
     if (frame.effects.focus.length !== 0) void nextTick(() => applyFrameFocus(frame));
     if (mounted) {
       if (frame.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(frame));
@@ -1602,5 +1612,46 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     keep(null);
     throw error;
   }
-  return { name: 'AcePackageView', setup: () => () => rendered.value };
+  function paletteFor(name) {
+    const tree = globalThis.__AUTO_TREE_THEMES__;
+    if (tree && Object.hasOwn(tree, name)) return tree[name];
+    const composed = globalThis.__AUTO_COMPOSED_THEME__;
+    if (composed?.name === name) return composed;
+    return Object.hasOwn(aceAppearancePalettes, name) ? aceAppearancePalettes[name] : null;
+  }
+
+  function setAppearance(selector, value) {
+    const binding = aceAppearance[selector];
+    if (!active || current === null || binding.field === undefined) return;
+    if (selector === 'family' ? typeof value !== 'string' || !paletteFor(value) : typeof value !== 'boolean') return;
+    const model = current.models.get('root').model;
+    a2x_widget_begin_frame();
+    try {
+      const next = { ...model, [binding.field]: selector === 'family' ? widgetScalar('str', value) : value };
+      if (!publish(draw(new Map([['root', next]])))) keep(current);
+    } catch (error) {
+      keep(current);
+      throw error;
+    }
+  }
+
+  function renderView() {
+    if (appearance?.value == null) return rendered.value;
+    const { family, mode } = appearance.value;
+    const palette = paletteFor(family)?.[mode] ?? {};
+    return h('div', {
+      'data-auto-theme-root': '1',
+      class: ['contents', mode === 'dark' && 'dark'],
+      style: Object.fromEntries(Object.entries(palette).map(([key, value]) => [`--${key}`, value])),
+    }, rendered.value);
+  }
+
+  return {
+    name: 'AcePackageView',
+    setup: () => renderView,
+    appearance: appearance === null ? null : {
+      family: computed({ get: () => appearance.value?.family, set: value => setAppearance('family', value) }),
+      mode: computed({ get: () => appearance.value?.darkToggle, set: value => setAppearance('mode', value) }),
+    },
+  };
 }

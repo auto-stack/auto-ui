@@ -68,7 +68,8 @@ pub(super) fn generate(
             && unit.source.contains(super::back_api::SCOPED_URL)
     });
     let (icons, dynamic_icons) = icon_imports(&compiled);
-    let mut script = String::from("import { Fragment, h, inject, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
+    let appearance = checked_appearance(&compiled.description.components[root_index]);
+    let mut script = String::from("import { computed, Fragment, h, inject, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
     if file_directory.is_some() || file_mutation.is_some() || scoped_backend {
         let mut imports = Vec::new();
         if file_directory.is_some() { imports.push("readFileDirectory"); }
@@ -95,6 +96,12 @@ pub(super) fn generate(
         .unwrap();
     }
     script.push_str("const AcePackageView = (() => {\n");
+    if let Some(appearance) = &appearance {
+        let palettes = auto_ui_compiler::design_tokens::registry::render_theme_palettes_js();
+        writeln!(script, "const aceAppearance = {appearance};\nconst aceAppearancePalettes = {palettes};").unwrap();
+    } else {
+        script.push_str("const aceAppearance = null, aceAppearancePalettes = null;\n");
+    }
     let routing = route.map_or_else(|| "null".to_string(), |route| format!(
         "{{ link: RouterLink, outlet: {}, router: useRouter(), params: useRoute().params, fields: {} }}",
         if shell { "RouterView" } else { "null" },
@@ -205,6 +212,13 @@ pub(super) fn generate(
         "\nreturn createCheckedWidgetView({root_index}, {file_directory}, {file_mutation}, {preferences}, {file_open}, {file_backend}, {shortcuts});\n}})();"
     )
     .unwrap();
+    if let Some(appearance) = appearance {
+        for (selector, name) in [("family", "theme_name"), ("mode", "dark_mode")] {
+            if appearance[selector]["field"].as_str() == Some(name) {
+                writeln!(script, "const {name} = AcePackageView.appearance[{selector:?}];").unwrap();
+            }
+        }
+    }
     let source = format!(
         "<template><AcePackageView /></template>\n<script setup>\n{}</script>\n",
         escape_script(&script)
@@ -224,6 +238,52 @@ pub(super) fn generate(
         source, uses_runtime: false, uses_routed_store: routed_store.is_some(),
         embedded_widget_modules, embedded_store_module,
     })
+}
+
+fn checked_appearance(component: &ace_core::source::age_package::AgePackageComponent) -> Option<serde_json::Value> {
+    use ace_core::source::ast::{Expr, ExprKind};
+
+    fn text(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::StrLit(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn model_field(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::Field { base, name }
+                if matches!(&base.kind, ExprKind::Var(receiver) if receiver.name == "self") => Some(&name.name),
+            _ => None,
+        }
+    }
+
+    let theme = component.design.iter().find(|entry| entry.key == "theme")?.value.as_ref()?;
+    let family = if let Some(name) = text(theme) {
+        serde_json::json!({ "value": name })
+    } else {
+        let name = model_field(theme)?;
+        if !component.fields.iter().any(|(field, ty)| field == name && matches!(ty.as_str(), "str" | "Str")) {
+            return None;
+        }
+        serde_json::json!({ "field": name })
+    };
+    let mode = match component.design.iter().find(|entry| entry.key == "mode") {
+        Some(entry) if entry.cond.is_some() => {
+            let name = model_field(entry.cond.as_ref()?)?;
+            if !component.fields.iter().any(|(field, ty)| field == name && ty == "bool") {
+                return None;
+            }
+            serde_json::json!({
+                "field": name,
+                "whenTrue": text(entry.then_value.as_ref()?)?,
+                "whenFalse": text(entry.else_value.as_ref()?)?,
+            })
+        }
+        Some(entry) => serde_json::json!({ "value": text(entry.value.as_ref()?)? }),
+        None => serde_json::json!({ "value": "light" }),
+    };
+    Some(serde_json::json!({ "family": family, "mode": mode }))
 }
 
 fn directory_binding(
