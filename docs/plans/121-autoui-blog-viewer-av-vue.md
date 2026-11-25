@@ -149,19 +149,23 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
   - work，AC-06、AC-07，依赖 T-01 和已落主 116。从 §4 已绑定版本与 §9 双端红例起步。用两个路由页、一个共享 Store 的最小项目核对包投影、AV 页面会话的值和资源归属、Vue 的 App 上下文安装点。
   - 记录实际候选入口、可复用能力、生命周期风险和最小正反例路径。以该记录确定 T-10 至 T-12 的接线位置和 V-06 至 V-08 的可执行用例。
   - 2026-11-25 最小生产入口对照与接缝已记录于 §9。
-- [ ] T-10 接通受检路由的 Store 绑定
+- [x] T-10 接通受检路由的 Store 绑定
   - work，AC-06，依赖 T-09，原 021 的收尾核验依赖 T-14。模块定位、整包受检投影及两端路由入口已有阶段提交，见 §9。完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
-  - 2026-11-25 原样 021 已越过两端的 Store 绑定。Iced 已挂载原首页，Vue 到达受检事件装配门。V-06 的原参数路径仍随宿主路由动作回归。
+  - 2026-11-25 原样 021 已越过两端的 Store 绑定。Iced 已进入原详情页，A2Vue 到达受检事件装配门。V-06 的绑定反例、有效同级页及整数参数路径通过，见 §9。
 - [ ] T-11 接通 Iced 应用级 Store
   - work，AC-07，依赖 T-10。沿 `NodeDesktopBridge` 与 `DesktopRoutes` 把外壳和受检页面的 Store 访问接到应用所有者。验证 V-07、V-08 的 Iced 入口及受影响的 V-09。
 - [ ] T-12 接通 A2Vue 应用级 Store
   - work，AC-07，依赖 T-10。沿 `ace_package_sfc` 与 `auto-ui-tools` 的真实路由生成入口接入按 App 持有的 Store。把共享 Store handler 接到受检执行体，保留旧重放路径的具名拒绝。生成并构建受检 SFC，在真实浏览器验证 V-07、V-08 与受影响的 V-09。
 
+- [ ] T-15 保留受检 handler 的路由动作
+  - work，AC-06、AC-07，覆盖原 `OpenPost(id)` 的动态路径、发布分支和删除确认。源端保留动作位置并检查目标表达式，宿主在状态提交后消费动作。验证分支未进入、handler 失败和卸载后均不会触发旧请求。
+  - Iced 已用原样窗口验证详情、点赞、确认删除、返回首页和关闭。A2Vue 的受检动作消费与 T-12 一起验证。原编辑页的文本输入与发布接线继续归 T-02。
+
 ### 原项目验收与交付
 
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，021 的路由 Store 联调消费 T-10 至 T-12。按实际阻断接原后端 API，并按 §2–5 完成其余运行接口。可独立验证的后端和 NavigationMenu 工作可以并行准备。
-  - 2026-11-25 原 021 后端契约及 Iced 首页实跑已通过。继续接通处理器中的路由动作，核对详情、发布和删除完成后的导航，见 §9。
+  - 2026-11-25 原 021 后端契约及 Iced 首页实跑已通过。受检路由动作归 T-15。核对原编辑页的文本绑定、发布校验及写入后导航，见 §9。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，021 依赖 T-02、T-11。运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -322,9 +326,21 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 3 | from: work | to
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 4 | from: work | to: work | status: executing | outcome: partial，真实后端与原 Iced 首页已接通 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `43589cf6`、AutoLang `b279600a5` | next: work，T-02 受检路由动作，复验原参数路径
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-10 路由绑定与 T-15 Iced 受检导航 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `ad687db2fe5aeaed6b34969dfb7a3638a8cc6667`、AutoLang `9b2bb3296f1d2959c0b9d7a38b3e5a7fed7ad48f` | next_responsible_role: work，T-11/T-12
+
+- ACE 保留处理器内 `router.push` 和 `router.back` 的位置。目标是受检文本表达式，可访问消息载荷、模型和局部变量。AV 在状态及受检帧提交后按执行顺序交给 Iced 路由宿主。用例覆盖动态 ID、条件分支、状态写入、动作顺序、失败回滚和无外显模型的路由 widget。
+- 原样 021 窗口点击文章进入 `/post/6`，执行点赞与确认删除。日志收到实际 `POST /api/posts/6/clap` 与 `DELETE /api/posts/6`。删除提交后打开新的首页会话，应用关闭后四个会话全部关闭，exit 0。空标题发布在 `/new` 显示 `Title cannot be empty`，保留在原路由，无创建请求，exit 0。原编辑页的 body 使用 `textarea` 和无载荷的 `BodyChanged`。当前受检 Iced 帧只给 `input` 分配编辑目标，本轮证据未覆盖成功发布。
+- AV 包组 69/69（0.36 s），ACE 116 导入组 11/11（0.46 s），`plan124_routes` 9/9（9.30 s）。路由参数、返回、迟到旧页输入及重打开用例改用原窗口的修订绑定点击入口。旧会话仍按原入口核迟到丢弃，当前模型证据按受检帧的类型读取。两条 NavigationMenu 继续通过。
+- 原样 021 的严格 A2Vue 生成仍以 `source.age.store-runtime` 拒绝共享 Store 的场景重放（exit 1）。T-12 要接受检事件执行体和应用 Store；T-15 的 A2Vue 动作及 T-11 的 Iced 跨路由所有权仍待验。T-02 继续覆盖原编辑页的受检文本绑定及成功发布。
+- SD-01 和 SD-03 更新受检动作、提交时机与宿主所有权边界。既有独立 Vue 导航动作与诊断回归通过。
+
+日志在 `D:/autostack/plan-artifacts/plan-121/checked-navigation-*`。原窗删除/关闭 `EB8A5FC8B93CC363`、无效发布 `11B988C4B68D2825`、严格 Vue `ABE81468275975E2`、AV `DD5CD542687E2518`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 5 | from: work | to: work | status: executing | outcome: partial，T-10 与 T-15 Iced 验证通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `ad687db2`、AutoLang `9b2bb3296` | next: work，T-11/T-12 应用级所有权
+
 ## 10. 待澄清事项
 
-1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost` 的事件载荷及发布、删除后的路由动作仍待受检执行，随后对应实跑详情和 CRUD。应用级 Store 按 T-11/T-12 验收。原 API、失败与关闭合同继续适用。
+1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost`、点赞和删除后导航已通过 Iced 窗口验证。成功发布待接通原编辑页的受检文本绑定。A2Vue 受检路由动作和应用级 Store 分别按 T-15、T-11/T-12 验收。原 API、失败与关闭合同继续适用。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
