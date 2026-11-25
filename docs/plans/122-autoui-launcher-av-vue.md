@@ -949,6 +949,15 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 33 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（最新基面对齐和 AutoUI provider 准备已完成） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（持续跟进协调器 842056 与 AutoUI 849412）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（AutoUI 归档与发现完成，等待实跑） | candidate: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | phase_gate: running | delivery: pending | next: merge（跟进原协调器 PID 842056）
+
+- 同一 AutoUI 控制器 `849412` 的 Debug 归档退出 0、外层 462.753 秒，Cargo 输出编译 7m23s、归档 8.13 秒。13 个程序含 2 个非测试程序，归档 231 个文件。`r33-phase-gate/ui-gate-final/tests.tar.zst` SHA256 `4737dcdbc162e375237e4ae85a2583e3c1ab34a4007a56841b9b0b34971f2630`。
+- `discover-daily` 18.187 秒、`discover-browser` 11.102 秒，均退出 0。日常选 558 条，原 ignore 3，预期实跑 555；浏览器选 2 条。32 条本计划新增用例各唯一入选，两个独立窗口专档都不在日常选集。Gallery 邻接选集 `autoscape_native_gallery` 4 条、`ase_native_todo` 1 条、`ase_m0_sessions` 8 条、`autoscape_shell_navigation` 20 条。`r33-phase-gate/ui-discovery-observed.json` SHA256 `da7d40ba5523c9f919922f32584916af7e412234aaf96bd7a86969394d0e115a`，记录逐档、逐目标和发现原件哈希。
+- `r33-phase-gate/audit-ui-candidate.py` SHA256 `df688c84c8f7d910935213d90796903724fba09c8a8f3b51a34933dfdef34356`，以原八例同输入对照复核七条历史失败的完整 panic 正文及 031 终态，逐例统计新增用例时间、邻接目标和真浏览器终态。已校验 panic 正文读取控制，待两个档真正结束再运行此审计。
+- 13:26 核实协调器 `842056`、AutoUI `849412` 均活跃，AutoUI 自 13:23:13 等机器释放执行窗口，实际等候含 PLAN-077 AutoScape 构建、AAC 准备及其他 nextest。未启动 AutoUI 测试，AutoLang 保持顺位。执行和清理未计，本轮无新增正式用例或产品合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 34 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（两档发现完成并核对 32 条新增及 Gallery 选集） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（按原进程核对 AutoUI 与 AutoLang 终态）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
