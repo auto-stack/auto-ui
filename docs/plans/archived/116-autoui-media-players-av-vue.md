@@ -928,3 +928,17 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 51 | from: review |
 2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: archived | outcome: delivered | archive: docs/plans/archived/116-autoui-media-players-av-vue.md | next: guarded cleanup
 
 - 实际归档路径下核对 7/8，T-08 保留待清理。10 条相对链接均可解析，计划索引、PLAN-121、归档 PLAN-112 及 AutoLang W1/A2Vue 的入链都指向本归档。原 README 的其他工作改动保留。
+
+五组分项计时（第 49 轮归档证据）。候选 `37fa7a3ab`，原始结果 SHA256 `1722a83fb3c16647b9fcf4428f90783e8a4d1f068b74136845a224b3c5ba3a78`，来源在清理前为 `plan-artifacts/plan-116/merge-49/language-run/results.json`。
+
+| 固定组 | 通过／已执行 | 排除 | 实际测试进程墙钟 |
+|---|---:|---:|---:|
+| ace-source | 1072/1077 | 1 | 13.899 s |
+| ace-av | 1723/1774 | 0 | 54.438 s |
+| ace-lowering | 9/9 | 0 | 1.637 s |
+| ace-a2x | 391/391 | 4 | 106.929 s |
+| ace-stdlib | 2/2 | 0 | 4.363 s |
+
+- 五组准备 156.080 秒，C/Python Debug provider 构建 27.912 秒，物化 1.382 秒，合并命令执行 204.495 秒，退出 1。该次等待 71.681、189.186、243.055、4.334 秒，分别归选择、准备、provider 和执行。组发现与清理未分开计时。
+- 与冻结的 PLAN-122 对照，source 5 条 `text_record_source` 的 `verify.double-move` 和 AV 51 条既有失败身份及诊断匹配。C 8、Python 7、PLAN-105 的 12 条回归通过。R-33 AV 的求值顺序 0.396 秒，模型注解空白 0.337 秒，导入 store 注解 0.380 秒，文本及整数等值 0.465 秒。JavaScript 双 Dyn 标签用例 0.764 秒。
+- 合成后没有增加运行样本。AutoUI 受影响回归与 AutoLang 重跑按用户指示取消。第 48 轮的原样 AV/Iced 和 A2Vue 保留其各自可执行件、源码与受控输入。
