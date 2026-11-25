@@ -449,3 +449,5 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 21 | from: work | t
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 23 | from: work | to: user | status: executing | outcome: waiting（R-02 裁定 + 桌面解锁） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 5fcebc67 | next: user
 
+
+- 用例计数核对（第 22 轮复审提到"11 vs 12 未解释"）：在当前树上 `cargo test … --lib -- plan115 --list` 列出 **12** 个（`-- plan115 layout_tests --list` 共 85 个，其中含 `plan115` 的也是 12 个）。复审者的 11 应为计数口径差异，未复现出 11。
