@@ -744,6 +744,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 第二个连续等待轮次；无代码与文档以外的新增写入。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q8 仍未裁定（第三个连续等待轮次） | outcome: blocked | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净，保留待续）| commit: auto-ui a0ae0398 / auto-lang f54298c3e | task_ids: T-02/T-03（进行中）| blockers: §10 Q8——AV 端原验收 T6/T7/T9（SSE）选 1 授权补 AV 的 SSE 面 / 2 AV 记具名缺口只交 A2Vue 的 SSE / 3 流事件触发刷新 | next_responsible_role: user
+
+- 重读 §10：Q8 仍为「待裁定」。按目标协议，三个连续等待轮次后停机；工作树与提交原样保留，以同一目标即可续跑。
+- 续跑入口：裁定 Q8 → 按选项关闭 T-02/T-03 → 补帧路由/桥重放的单元回归、收敛 `hir_adapter` 能力派生片段 → T-04 复核 → T-07 终审 → T-08 交付归档。
+
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 34 | from: user | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui a0ae0398 / auto-lang f54298c3e | next: user（§10 Q8）
+
+- 第三个连续等待轮次，目标按协议标为 blocked；条件是用户对 Q8 给出选项。
+
 ## 10. 待澄清事项
 
 **Q8（2026-11-25，待裁定）——AV 端的原验收 T6/T7/T9（SSE）怎么处理？**
