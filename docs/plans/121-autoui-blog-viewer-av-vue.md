@@ -618,6 +618,10 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 26 | from: merge | 
 
 - 22:20:57 复查同一进程仍在运行，已记录 AutoUI 资源等待 209.874 s。`t08-gates.ps1` SHA-256 `EB5C2402B5176E08E7EE7DFF15769841981E619F6E89B220EA09821962489851`。回归控制器监测实际编译和测试进程，空闲后启动 AutoUI。保留同一会话，观测超时不重启。无回归失败或落主动作。
 
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 27 | from: merge | to: merge | status: reviewed | outcome: partial，AutoUI 已核资源等待，归档前置核对完成 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `59311540`、AutoLang `5c0ac8a89` | next: merge，继续跟进同一会话 `69588` 与进程 `1081692`
+
+- 22:27:26 核相同控制器仍活动，AutoUI 记录等待 599.035 s。此时占用包括 PLAN-1137 固定组的 `abi-worker` 准备以及另一个工作树运行的 `plan114_widget_packages`、`plan115_app_package`、`plan115_a2vue_routed`、`plan124_routes`。AutoUI 门尚未进入准备，无本轮新增执行结果。四个计划工作树 `wt-guard` 通过且 clean，17 条移至归档位置后的相对链接预查通过。两仓 `before-av` 只含先前保留的计划分支，证据绑定 T-05、T-06 的分段重放及已核 Git 对象。未落主，运行和调用参数保持同一控制器。
+
 ## 10. 待澄清事项
 
 1. **最终交付。** T-07-F01 修复和终审均通过，两端原页验收已核。AV 已合入两仓主线并登记 W1 收据。T-08 尚待当前 A2Vue 候选的受影响回归、落主、§15 接收和归档。
