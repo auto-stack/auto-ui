@@ -58,7 +58,9 @@ const videoState = () => page.locator('video').first().evaluate(el => ({
   errorCode: el.error ? el.error.code : null,
 }))
 
-await page.goto(`http://127.0.0.1:${port}`, { waitUntil: 'networkidle' })
+// Video can keep streaming while the page is ready. Wait for the queue and
+// real decode below instead of waiting for media requests to stop.
+await page.goto(`http://127.0.0.1:${port}`, { waitUntil: 'domcontentloaded' })
 await page.locator('.queue-item').first().waitFor({ timeout: 10000 })
 
 // Verify recursive scan groups + nested caelestia.mp4 + corrupt fixture
