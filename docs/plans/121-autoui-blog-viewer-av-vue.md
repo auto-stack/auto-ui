@@ -536,6 +536,15 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 18 | from: review |
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 19 | from: merge | to: work | status: executing | outcome: pass，AV/Iced 已落主并登记 W1 两行 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `68fa6932`、AutoLang `5b38b9b84` | next: work，T-06 A2Vue 原项目和 Gallery 在更新基线整体验收
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-06 A2Vue 主线接续 | outcome: partial | branch: `plan-121-dev` | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | base_commit: AutoUI `ef86063216fdf7721daf64fd25d60e9c59430db7`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | code_commit: AutoUI `9f2279c74dbbdf083d2d47969c427b34347b9bb2`、AutoLang `2c80b5bd819bd62c59fb0de8c6e91ff4e1fc9104` | next: work，跟进新基线生成及浏览器原矩阵
+
+- 两仓旧 `plan-121-dev` 分别保留为 `codex/plan-121-before-av`，新 `plan-121-dev` 从各自主线接续。AutoUI 的 SFC、Store 所有者、Vue NavigationMenu、工具和相关测试代码逐文件等于旧完整分支。AutoLang 的 `a2x-ts` 专属差额也与旧完整分支一致。阶段已交 Iced 队列用例、返焦、W1、文本输入说明以及主线新增语法、其他计划内容均在新树中。规范增量按 SFC 和受检 TS 行为补入，原 AV 条款保留。两树 clean。
+- 新编排在计划范围内准备 021、原 Gallery、双应用 Tally 三个冷输入目录。104 件 PAC 或 `src` 文件逐项对原冻结件 SHA-256 一致，021 带原 `stylekit`、主题包和原烟测，Gallery 保持原引擎依赖相对路径。源清单 SHA-256 `6a599af9f75457743130914f32a5046ecf3f03212641b5faa6b5190184d38597`。原 Playwright 配套已按锁离线装好，实际测试待产品服务启动。
+- 生成器显式 `cargo build --locked --offline -j2 -p auto-ui-tools --features ace-vue --bin auto-ui-tool` 会话 `58355`、进程 `119144`，正在等 PLAN-110 的包/窗体用例和 PLAN-1137 的固定组准备释放构建资源。串行产品控制器 `38494`、进程 `1202984` 绑定同一两仓提交和工具哈希，执行严格 `auto build --render vue --strict --gen-only`、离线依赖和 Vite 构建，Gallery 检查原页路由、两个链接、组件和原图标。脚本 SHA-256 `537a3308dd4e090cde02495d7e0d7d91286504af7cf2fb09b9af1dc19217824b`。浏览器控制器 `42987`、进程 `442056` 依次消费实际产物，执行原 021 Playwright T1–T7、T-P037、真实 VM 后端的失败/中止/返焦补测，再执行 Gallery 键盘和 Tally 生命周期。恢复先核三会话及 `t06-*` 日志。
+- T-P037 的交叉检查使用前一版生成的原 021 实际 Vue 开发产物。第一次因 Vite 进程目录错误触发 Tailwind `border-border` 失败。修正工作目录后 Chromium 显示原外壳（4.424 s），但 `data-auto-theme-root` 及根 `setupState` 主题选择均读为空。此次探针未启动后端，只验证上一版主题接线迹象，日志 SHA-256 `38743b4d0a867d8556f00f26922d04768d3fc5f1347a557db01fc8aa55e55b60`。T-06 尚待当前候选、真实后端和原主题断言。若复现，沿现有主题组合与作用域接口处理后再验收。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 20 | from: work | to: work | status: executing | outcome: partial，A2Vue 接续主线，冷生成和原验收已排入当前候选队列 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `9f2279c7`、AutoLang `2c80b5bd8` | next: work，跟进 T-06 产品生成、真实浏览器矩阵及失败项
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已合入两仓主线并登记 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
