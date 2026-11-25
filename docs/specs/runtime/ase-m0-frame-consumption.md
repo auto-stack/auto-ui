@@ -124,6 +124,10 @@ Clock 使用现有 20 毫秒宿主循环消费单个已到期唤醒。宿主负�
 不符/索引越界具名拒绝。已验范围/冻结修订/ASG 映射见 auto-lang
 `docs/specs/ase/native-gallery-integration.md`（单源权威）。
 
+- 登记是条件性的：默认宿主只有 Counter/Clock 两例；Todo 在
+  `with_todo_project` 后追加，真窗以 `--todo-project/--todo-code-root`
+  登记（首批三条），无工程启动为两例且 `app://auto.demo.todo/` 按未登记拒。
+
 - 七区外壳（1118 同模块）新增：`AutoscapeHost::with_todo_project` 只做轻量
   登记（pac.at 与前端入口存在性）；`app://auto.demo.todo/` 加入冻结表，
   身份 → 会话 key `todo` 单点映射。目录卡片/地址栏/收藏共用同一

@@ -1,10 +1,11 @@
 //! PLAN-1128 AutoScape 原生 Gallery 首批整合永久 case（auto-ui 消费面）。
 //!
 //! 覆盖：V-01（七区外壳经统一导航打开原 013 Todo，真实包视图文本输入→新增→
-//! 受检 Store→原生帧回读，Counter 切换不受影响）、V-02（目录/搜索/预览零
-//! guest/零 Todo 闭包准备；预览只读其局部资料；首次打开才准备）、V-03（显式
-//! 数据根跨宿主重开读回同一提交）、V-04（教程/只读源码按版本与摘要追溯；
-//! 错修订/篡改具名拒绝，不冒充当前版本）。
+//! 受检 Store→原生帧回读，关窗后 `todo.json` 与资源终态；Counter 同窗切换与
+//! 两页签跨进程重开由真窗 B3/C3 覆盖，CPU 新用例保持单次 Todo 编译 ≤10 s）、
+//! V-02（目录/搜索/预览零 guest/零 Todo 闭包准备；预览只读其局部资料；首次
+//! 打开才准备）、V-03（显式数据根合法快照的读取路径：新宿主读回行与 ID）、
+//! V-04（教程/只读源码按版本与摘要追溯；错修订/篡改具名拒绝，不冒充当前版本）。
 //!
 //! 准备（全部档，不在 case 计时内；2026-11-14 测试纪律——日常用例零 rustc）：
 //! `cargo build -p auto-ui-runtime --features ace-bridge --example autoscape_window`
@@ -240,10 +241,11 @@ fn p1128_v02_catalog_search_and_previews_are_zero_load() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// V-01/V-03：七区统一导航打开真实 013，包视图文本输入→新增→受检 Store→
-/// 原生帧；Counter 切换零装载；显式数据根跨宿主重开读回同一提交。
+/// V-01：七区统一导航打开真实 013，包视图文本输入→新增→受检 Store→原生帧；
+/// 关窗后显式数据根的 `todo.json` 提交与资源终态。单次 Todo 编译（≤10 s 余量；
+/// Counter 切换与跨进程重开分别由真窗 B3/C3 与下方恢复 case 承担）。
 #[test]
-fn p1128_v01_todo_input_persists_and_counter_switch_keeps_state() {
+fn p1128_v01_todo_input_persists_and_releases() {
     assert!(
         std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_some(),
         "prepare ui980 with autoscape_window --prep-only and set \
@@ -287,51 +289,65 @@ fn p1128_v01_todo_input_persists_and_counter_switch_keeps_state() {
         1
     );
 
-    // Counter 切换：会话层两活上限内的两个页签；切回 Todo 零装载、状态保留。
-    host.new_tab();
-    host.navigate("Counter").unwrap();
-    until(&mut host, "Counter commit", |host| {
-        active_session(host).is_some()
-    });
-    let counter = active_session(&host).unwrap();
-    host.click(2).unwrap();
-    step(&mut host);
-    assert_eq!(engine(&host, counter, "count"), Some(AceStateValue::Int(1)));
-    let loads_before = host.session_host().metrics.loads;
-    host.select_tab(0).unwrap();
-    until(&mut host, "Todo lane restored", |_| {
-        visible().contains("PLAN-1128 原生 Gallery ✓")
-    });
-    assert_eq!(host.session_host().metrics.loads, loads_before);
-    host.close_tab(1).unwrap();
-    assert_eq!(active_session(&host), Some(first));
     host.close_all().unwrap();
-
-    // 跨宿主重开同一显式数据根：读回同一提交（真实磁盘快照，非内存）。
-    let persisted: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(data.join("todo.json")).expect("todo.json committed"),
-    )
-    .expect("todo.json parses");
-    assert!(serde_json::to_string(&persisted)
-        .unwrap()
-        .contains("PLAN-1128 原生 Gallery ✓"));
-    drop(host);
-
-    let mut reopened = host_with_todo(&dir, Some(data));
-    let session = open_todo(&mut reopened);
-    until(&mut reopened, "persisted rows on reopen", |_| {
-        visible().contains("PLAN-1128 原生 Gallery ✓")
-    });
-    assert_eq!(
-        engine(&reopened, session, "st_active_count"),
-        Some(AceStateValue::Int(4))
-    );
-    reopened.close_all().unwrap();
-    let terminal = reopened.session_host().todo_inventory().unwrap();
+    let terminal = host.session_host().todo_inventory().unwrap();
     assert_eq!(
         (terminal.leases, terminal.workers, terminal.owners),
         (0, 0, 0)
     );
+    let persisted: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(data.join("todo.json")).expect("todo.json committed"),
+    )
+    .expect("todo.json parses");
+    assert!(persisted.to_string().contains("PLAN-1128 原生 Gallery ✓"));
+    assert_eq!(persisted["next_id"], serde_json::json!(5));
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// V-03：显式数据根中的合法快照（版本 1，行 + next_id）由新宿主读回同一
+/// 提交，帧显示快照行且读取不产生写入。单次 Todo 编译。
+#[test]
+fn p1128_v03_seeded_snapshot_reopens_with_rows() {
+    assert!(
+        std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_some(),
+        "prepare ui980 with autoscape_window --prep-only and set \
+         ACE_NODE_DESKTOP_PREPARED_RUSTC to rustc --version",
+    );
+    let dir = scratch("restore");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let snapshot = serde_json::json!({
+        "version": 1,
+        // 快照校验要求 next_id >= 4（004 seed 下界）；行 id 升序且 < next_id。
+        "next_id": 4,
+        "todos": [
+            {"id": 0, "text": "快照恢复甲", "done": false},
+            {"id": 1, "text": "快照恢复乙 ✓", "done": true},
+        ],
+    });
+    std::fs::write(data.join("todo.json"), snapshot.to_string()).unwrap();
+
+    let mut host = host_with_todo(&dir, Some(data));
+    let session = open_todo(&mut host);
+    until(&mut host, "snapshot rows on reopen", |_| {
+        visible().contains("快照恢复甲") && visible().contains("快照恢复乙 ✓")
+    });
+    assert_eq!(
+        engine(&host, session, "st_active_count"),
+        Some(AceStateValue::Int(1))
+    );
+    assert_eq!(
+        host.session_host().todo_inventory().unwrap().durable_writes,
+        0
+    );
+    host.close_all().unwrap();
+    let terminal = host.session_host().todo_inventory().unwrap();
+    assert_eq!(
+        (terminal.leases, terminal.workers, terminal.owners),
+        (0, 0, 0)
+    );
+    drop(host);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
