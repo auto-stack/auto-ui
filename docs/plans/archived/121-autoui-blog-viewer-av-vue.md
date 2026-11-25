@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 14
+current_step: 15
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -188,8 +188,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-07 独立终审
   - review，AC-04，核 AC-06 至 AC-08 和 V-06 至 V-11 的收据、原验收与可复跑输入。共享实现变更后复核受影响的已交结果。
   - 2026-11-25 候选 `bbeb472a`、`2c80b5bd` 定向复核通过。T-07-F01 已关闭，交 T-08 固定组、落主和归档。
-- [ ] T-08 正式交付与归档
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
+  - 2026-11-25 受影响回归、双仓快进、规范与归档核验通过。四个工作树、临时分支与 Plan 材料均已清理。
 
 ## 9. 复审记录
 
@@ -657,8 +658,15 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 29 | from: merge | 
 
 - 在实际归档位置复查 17 条相对链接、归档 `status` 和 `completion_kind`，T-08 清理完成前计数为 14/15。确认 AutoUI 归属 README、父计划 108 与 AutoLang `m2-autoui` §15 入链均指向此归档。README 只提交 PLAN-121 的一条交付行，原有其他未提交内容仍留在工作区。依归档记录继续四个工作树、已合入分支及计划材料的所有权核验和删除。
 
+2026-11-25 stage: merge | checkpoint: cleaned | plan_id: PLAN-121 | plan_revision: r3 | outcome: pass | completion_kind: delivered | delivery_commit: AutoUI `9be7364f8a21ce785b2f20616d40ed13be3d23d8`、AutoLang `5c0ac8a89fd61f04576f6b2fc795c8fdd4a2c611` | archive_commit: `e4c932a5a188c0bb7ef4b098824ccd2d879bab78` | archive_path: `docs/plans/archived/121-autoui-blog-viewer-av-vue.md` | next: done
+
+- 已核主线祖先与四个工作树的 `wt-guard`。移除 AutoUI、AutoLang、AutoDown、AutoWeb 四个计划工作树及空组。两仓已合入的 `plan-121-dev` 和 `codex/plan-121-av` 已正常删除。两个 `codex/plan-121-before-av` 先复核其记录的旧 tip 和分段续接证据，再按原记录提交销除引用。清理日志 SHA-256 `41D89BEADF9A08054533852F4B6A83E5E4485EA1B1237ED1ABFC83A884938C0E`。
+- 归档提交已保留验收证据。删除 `D:/autostack/plan-artifacts/plan-121`，登记回收数据 3,939,340,505 字节、文件 110,949、目录 12,955、重解析目录项 4,169。`.retention/policy.json` 中 `auto-ui/PLAN-121` 记录 `deleted-at-merge`，剩余字节 0，无暂存留档。原 021 与原 Gallery 的验收 Vite 产物随材料清理。主检出常规 Debug、Release 路径无独立 `auto-ui-tool.exe`，本次验收工具和生成包均有上述 Debug 收据。编号 121 不触发批量回归，本次仅登记 W1 的两条接收，W1 总体仍按原矩阵收齐。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 30 | from: merge | to: done | status: archived | outcome: pass，双仓交付、规范、归档及清理完成 | commit: AutoUI `9be7364f`、AutoLang `5c0ac8a89` | next: done
+
 ## 10. 待澄清事项
 
-双端交付和规范已验证。暂存工作树及材料的清理结果见 §9。
+无待澄清事项。双端交付、规范及清理见 §9。以下保留修复前的历史诊断。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
