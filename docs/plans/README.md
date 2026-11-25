@@ -57,7 +57,7 @@
 | U06 | [119](119-autoui-minesweeper-av-vue.md) | 038-minesweeper | 依实际消费组件 | drafting。接实际所用的 Store、集合或输入。 |
 | U06 | [120](120-autoui-auto-edit-av-vue.md) | 041-auto-edit | code-editor | drafting。接 085、文件对话框和所用 Store。复用 107 的原页探针，继续查光标宿主能力。 |
 | U06 | [121](121-autoui-blog-viewer-av-vue.md) | 021-blog-viewer | navigationmenu | drafting。可用 124 路由来源准备原服务与焦点验收。 |
-| U06 | [122](122-autoui-launcher-av-vue.md) | 028-launcher | command | drafting。先验原启动场景，用到 Command Palette 时接 096。 |
+| U06 | [122](archived/122-autoui-launcher-av-vue.md) | 028-launcher | command | r2 已交付。Windows AV/Iced 和 A2Vue/Edge 各接收一条原 028，双仓已合入。 |
 | U06 | [123](archived/123-autoui-layout-widgets-av-vue.md) | 布局和组合页 | absolute、alignment、center、col、flex、grid、grid-span、position、responsive、row、sizing、spacing、kitchen-sink | Windows AV/Iced 与 A2Vue 各 13/13。 |
 
 17 份计划覆盖原 18 个 demo 和 26 个独立 Widget 页。120 的 code-editor 页仍计 U05。相同原页证据按同一输入、组件版本及目标复用，实际应用保各自行为验收。

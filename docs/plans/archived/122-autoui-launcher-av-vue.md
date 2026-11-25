@@ -1,12 +1,13 @@
 ---
 plan_id: PLAN-122
-status: reviewed
+status: archived
 feature_name: U06 Launcher 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 6
+current_step: 7
+completion_kind: delivered
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -18,17 +19,17 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](../README.md)。
 
 2026-11-25 r2 按 Q3 选项 4 修订 T-02 的实现路径。AutoLang 接通原样 CommandPalette 用到的 AGE 包面语义，AutoUI 接入对应的已检查行为。延用已完成的 T-01、028 自有源检查点和 §6 V-03/V-04 的原验收。
 
 ## 1. 目标
 
-按原冻结输入验收本计划所列原项目或 Widgets。关联 Widgets 为 [command](../../../auto-os/widgets-gallery/src/front/pages/command.at)。
+按原冻结输入验收本计划所列原项目或 Widgets。关联 Widgets 为 [command](../../../../auto-os/widgets-gallery/src/front/pages/command.at)。
 
 | 原项目 | 原验收重点 |
 |---|---|
-| [028-launcher](../../examples/ui/028-launcher/pac.at) | 键盘导航、列表筛选与原启动请求、关闭清理 |
+| [028-launcher](../../../examples/ui/028-launcher/pac.at) | 键盘导航、列表筛选与原启动请求、关闭清理 |
 
 ## 2. 架构与跨仓职责
 
@@ -40,13 +41,13 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 持 AGE �
 
 ## 4. 来源与前置
 
-用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
 **授权（2026-11-24）**：用户 `/goal 完成计划122` = /auto-plan-goal 全链授权（work→review→bounded repair→merge，含建组工作树与落主后归档清理）；不授权改目标/验收/范围/仓集/预算。实际工具版本、两端入口与首阻断见 §9 T-01 收据。
 
 **路线裁定（2026-11-25）**：用户在 `/goal 继续完成计划122` 中提出选择 Q3 选项 4。本修订按该选择启动，接通 §5 列出的原样 096 消费所需能力。Q2 的依赖包 prep 改写路线结束。写面限本计划原有的 AutoLang/AutoUI 两棵树；V-03 继续使用 AGE/AV + Iced 真窗，V-04 继续使用 A2Vue 真浏览器。
 
-**r2 基面**：AutoLang `27a572afb`、AutoUI `8e7ce8c0`，依赖钉版沿用 §9。096 三模块及 028 `src/front/app.at` 的 SHA256 与 096 归档所列值相同。语义依据为 [M2 AGE](../../../auto-lang/docs/specs/ace-migration/m2-age.md)、[M2 AutoUI](../../../auto-lang/docs/specs/ace-migration/m2-autoui.md)、[AV 语言对齐](../../../auto-lang/docs/specs/auto-av/language-parity.md) 与 [普通 Auto 集合所有权](../../../auto-lang/docs/plans/archive/962-ace-m2-aggregates.md)。
+**r2 基面**：AutoLang `27a572afb`、AutoUI `8e7ce8c0`，依赖钉版沿用 §9。096 三模块及 028 `src/front/app.at` 的 SHA256 与 096 归档所列值相同。语义依据为 [M2 AGE](../../../../auto-lang/docs/specs/ace-migration/m2-age.md)、[M2 AutoUI](../../../../auto-lang/docs/specs/ace-migration/m2-autoui.md)、[AV 语言对齐](../../../../auto-lang/docs/specs/auto-av/language-parity.md) 与 [普通 Auto 集合所有权](../../../../auto-lang/docs/plans/archive/962-ace-m2-aggregates.md)。
 
 096 只在实际消费组件接口时成为前置。真实应用启动仍由 Launcher 的 owner 处理。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
@@ -111,7 +112,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
@@ -1067,6 +1068,16 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 - 修订的 canonical 接收补丁 SHA256 `faa040a5fce0f059001a43e156fe9bb300ff73e5c6ddb443fe15b8a13d3128ee`，应用检查与审阅后的完整文件哈希一致。W1 与 A2Vue 各接收一条原 028 U06 行，各保留 096 作为控制。源码树 Git 干净，原应用本地生成及依赖目录仍属工作树清理范围。四棵树预检无 reparse point。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 43 | from: review/T-07 | to: merge/T-08 | status: reviewed | outcome: pass（AC-01–04 双端终审） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（实际双仓交付及各端接收）
+
+2026-11-25 stage: merge | checkpoint: landed | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（两仓 master 快进与双端接收，归档和清理待办） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | delivery_commit: auto-ui 289679ba49f18fa8624940aa6fcd203d12eea68b / auto-lang 19d96ce9f34f15d1ffd395791b2bc9adbb9f3ab1 | base_commit: auto-ui ec6cf57c710c9bf880efe6c7c80421b40d20c5c4 / auto-lang 8a9d68c57c27a5da6e59e1150231063b73c50554
+
+- `git rebase <master-tip>` 后 `git range-diff` 分别确认 AutoUI 30/30、AutoLang 27/27（含已审接收文档）全等，24／42 个受影响 Git blob 和文件模式逐项一致。新基面仅增加其他 Plan 与本计划文档，`git merge-tree --write-tree` 与实际合入树一致，两仓 `git merge --ff-only` 退出 0，两个 master tip 等于交付提交。两仓现有无关未提交文件均保留。映射原件 `r43-final-review/landing-mapping.json` SHA256 `6815be0aed3740110951095f6ca9c0ec4ef628124ea9bb73af9f289366449732`。
+- 交付 AutoLang 的 `docs/specs/ace-migration/m2-age.md` blob `ae10e2b874199a6872ae14dd887d18032c54eecc`，SHA256 `f67adb4203b56d3646e0c3a6947b718315d56d6cebf722c8fff429fd71042a03`；`m2-autoui.md` blob `5e247b32d1c5d9611dd6dd7b42c080f7880f6100`，SHA256 `bfec259e6e442cc07c57a8b39a6cad2aa38b92f9e591b3235b4866871e4f34c6`。从合入 Git blob 和主检出文件分别核对通过。W1 §14 与 A2Vue §15 各正式登记 028 Launcher 一行。096 Settings 为对照；整包 W1 仍归 980 汇总。使用已审规范和逐项同一源码回归，保留原已知失败。
+- 合入后使用 r33 已准备的同一 Debug 窗口程序、主检出 028 真实源绝对路径和同一三步 `--script` 重跑。观察 55 帧、零错误、`Open/ShowGrid/Pick`、`visible=0`、Calculator 启动请求及最近项，退出 0，墙钟 12.586 秒。原件 `r43-final-review/main-launcher-smoke.json` SHA256 `4ba39f45aad1dbf583d5b522495b1a3185a81da7b4749a0c7e2db5fbe946d640`。未新增测试或构建；运行器注入和退出计时依原口径。现有主检出 Vue dist 的 `index.html` 为 2026-11-10 14:48:05（UTC+8），早于合入；没有重启桌面或重新部署。
+
+2026-11-25 stage: merge | checkpoint: archived | plan_id: PLAN-122 | plan_revision: r2 | outcome: delivered | archive: docs/plans/archived/122-autoui-launcher-av-vue.md | current_step: 7/8 | next: merge（工作树、分支、单一证据域清理）
+
+- 档案内本地链接按新父目录校验，U06 拆分来源、U06 交付映射与两份 canonical Spec 可达。T-05 已登记，T-08 待清理后完成。
 
 ## 10. 待澄清事项
 
