@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -105,7 +105,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
@@ -738,6 +738,23 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 命令为 `cargo test --offline --locked -p ace-core --test conformance plan981_grammar_scope:: -- --nocapture`。本轮无新增用例，发现和清理未单独计时。五组 AutoLang 统一回归只核过选择范围，正式执行及 AutoUI 受影响测试待回修。AV 与 A2Vue 使用同一组实现，按已归档 PLAN-117 的安排送同一候选 T-07 终审，再用已审提交办理两仓正式合入，分别出具 W1 和 A2Vue 收据。T-05 仍待实际落主与 W1 收据。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 19 | from: merge/T-05 | to: work/T-02 | status: executing | outcome: needs_fix（F-122-MERGE-01） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 49207c83 | next: work（包面语法冻结值定点回修 → T-04 复核 → T-05 门禁）
+
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（T-02 定点回修） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui 98f16dae48347df5c24043f077d0876310d978ef / auto-lang 1665a741dc994274f95304ee954d689ad2d69b80 | code_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 0bb2a8cc594f8fdf7353def6140e7c5b272224d7 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | task_ids: T-02 | blockers: 无 | next_responsible_role: review（T-04 定点复核）
+
+| 回修项 | 不变量与验证 | 当前结果与剩余门 |
+|---|---|---|
+| F-122-MERGE-01 | `profile_grammar(AgePackage)` 实编产生的 `grammar_id` 与具名冻结值一致，并保持邻居身份、包面独立性、重复读取稳定。使用 round 19 原失败和主线对照。以邻居固定表、普通 Auto 前端正反例、AV 包面新增语法及程序 codec 复核实际影响。 | `plan981_grammar_scope.rs` 仅变 AgePackage 一行期望 `efb064f2…` → `ee8d433a…` 及其版本说明。冻结以下四组验证均通过。生产代码、用例输入、依赖和规范候选与 round 19 一致，两棵计划工作树干净。T-04 定点复核、T-05/T-08 统一门和正式交付待办。 |
+
+| 实际范围 | 结果 | Debug 准备 | 测试 | 总耗时 | 日志 SHA256 |
+|---|---|---|---|---|---|
+| `ace-core --test conformance plan981_grammar_scope::` | 4/4，过滤 917 | 2.33 秒 | 0.43 秒 | 2.909 秒 | `r20-age-grammar-freeze-final.log` `f1b17da0a1d76856281e79c7678567ac628f20b30f7e444690190f1fcd7ba4ec` |
+| 同一 `ace-core` 最终产物 `source_frontend::` | 14/14，过滤 907 | 复用已准备产物 | 0.17 秒 | 0.191 秒 | `r20-age-grammar-source-neighbours-final.log` `12297610dda961f60cb7c4656fd0ea5a17e14a3fdc726702e4f67709b0386c5b` |
+| `ace-av --test conformance`，`plan981_age_package_av::p122_` 的 handler 早退正反例、无列表 `while/else if`、列表与其他循环、键重排、跨行短路、捕获参数与 `$event`，逐例 `--exact` | 7/7，每次过滤 1626 | `--no-run` 外层 43.611 秒 | 按表列顺序 0.105、0.047、0.088、0.114、0.105、0.057、0.099 秒 | 测试控制器 0.629 秒 | `r20-age-grammar-av-prep.log` `14d265c68cf1a63a5267dad34c78a1f60bad3d5118ebb3c597cb1e126b3a64ba`，`r20-age-grammar-av-exact.log` `41b11dc797cd3ae4d10aadaf49c9dceac3766b1e97a7406f9cdec6b18d8da573` |
+| `ace-syntax-runtime --lib program_codec::tests::` | 4/4，过滤 43 | 4.32 秒 | 0.01 秒 | 4.609 秒 | `r20-age-grammar-codec.log` `1a7bb5cb85dd4ef03bd4e251c23a8b1737b09ab63d82e4c4e6ae69844dfcbfed` |
+
+Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑 4/4，准备 2.64 秒，执行 0.44 秒，外层 3.211 秒，原日志 `r20-age-grammar-freeze.log` `0fb0f6d40f83f50b55bae2afb0462f4a7f6be46b0173594d07604a74946931b9`。发现与清理未单独计量。本轮无新用例，保留既有编译告警。T-03 原窗口和 T-06 原浏览器证据沿用已具名输入及同生产代码差额。无待决项。AV/A2Vue 统一门仍归合入阶段。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 20 | from: work/T-02 | to: review/T-04 | status: executing | outcome: pass（F-122-MERGE-01 回修验证） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: review（T-04 定点复核）
 
 ## 10. 待澄清事项
 
