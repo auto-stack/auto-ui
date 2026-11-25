@@ -900,7 +900,37 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - T-04 阶段复审通过，打勾，`current_step` 到 5。整体计划仍有 T-05/T-07/T-08，状态保持 `executing`（阶段通过不等于终审）。下一阶段：T-05 AV 阶段合入。
 
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: AV 阶段合入（T-05）前置检查——需要用户确认 auto-lang 写面（§10 Q9） | outcome: blocked | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | reviewed_commit: auto-ui bb800037 / auto-lang 217240a31 | blockers: §10 Q9 | next: user
+
+- **相对 master 的漂移**：auto-ui 落后 134、领先 24；auto-lang 落后 35、领先 19（master tip：auto-ui `41d1d6ea`、auto-lang `45d427e0d`）。`git merge-tree` 显示两仓都有内容冲突：auto-ui `ace_package_bridge.rs`、`ace_package_bridge/frame.rs`、`ace_package_bridge/live.rs`、`ace_package_sfc.rs`；auto-lang `av/src/age_package/live_session.rs`、`live_session/children.rs`、`core/src/source/age_package/widget_runtime.rs`。落地前须在 work 里 rebase 并解冲突，对受影响面重新验证与复审，再做 `--ff-only` 合入与 auto-lang 固定组门。
+- **阻断点**：T-04 复审 R-04——auto-lang 的改动里有写面不在已记录裁定（Q4/Q7/Q8）之内，合入共享主线难以撤回，须用户确认（§10 Q9）。未动任何分支与工作树。
+
+
+2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 41 | from: merge | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui bb800037 / auto-lang 217240a31 | next: user（§10 Q9）
+
+- T-05 前置检查完成；因 auto-lang 写面授权确认停机。工作树与提交原样保留。
+
 ## 10. 待澄清事项
+
+**Q9（2026-11-26，待裁定）——auto-lang 这批改动里，不在已记录裁定内的写面要不要按现状合入主线？**
+
+- 事实：PLAN-110 在 auto-lang `plan-110-dev` 上共 19 个提交、16 个文件（+1248/−48）。T-04 复审（R-04）核对了授权范围：
+  - **在裁定内**：`core/src/source/cst/project.rs`（Q4：分支内通道调用投影）、`age_component/outbound.rs` 与 `age_package.rs` 的通道带载荷转发面（Q4）、`typecheck.rs` + `av-core/src/mir_verify/mod.rs` + `av-core/src/ownership.rs`（Q7：Dyn 进动态列表的校验放行）、`live_session.rs` 的记录载荷入口（Q8）。
+  - **不在任何裁定内**（此前会话按「Q4/Q7 精神记录、可被推翻」自行写入，收据里逐条列过，但你从未就这些面给过裁定）：
+    - `av-core/src/av.rs`（+14/−?）：运行期语义——JSON 数组（Dyn）移入动态列表槽时解包成列表句柄（`f45247dde`）。执行器核心。
+    - `core/src/source/age_component.rs`（+80）、`age_component/outbound.rs` 的常量载荷部分：通道调用/出站 tape 的投影与登记。
+    - `core/src/source/age_package/widget_runtime.rs`（+225）：出站 tape 的发射、分支内通道调用原位入队。
+    - `av/src/age_package/live_session.rs`（+618）与 `live_session/children.rs`（+115）中除 Q8 以外的部分：根转发队列与内联分流、compose 继承、`value: .field` 键入回写的 setter。
+    - `av/src/age_package/live_view.rs`、`core/src/source/age_package/live_view.rs`：`value-field` 投影与解码。
+    - `core/src/source/json_ops.rs`（+8）、`core/src/source/adapter.rs`（+7）、`lowering/src/hir_adapter.rs`（文本扫描能力派生）。
+  - auto-ui 侧的改动都在本计划自己的仓与入口，不涉及此问题。
+- 可选：
+  1. **授权按现状合入全部写面**：AV 阶段直接 rebase 后落地 auto-ui 与 auto-lang。
+  2. **只合入裁定内的写面**：把上列「不在裁定内」的部分从 auto-lang 分支拆出（AV 的键入发送、根转发送达、守卫等都依赖它们），另行交给语言 owner 计划；本计划的 AV 阶段只能部分落地或等待。
+  3. **暂不合入 auto-lang**：只落地 auto-ui（但 auto-ui 的 AV 实现依赖这些 auto-lang 改动，落地后 master 上的 AV 车道行为不完整），auto-lang 留待语言 owner 审阅。
+- 建议：选 1 最省，且这些写面都有永久回归与真窗证据、已过独立复审；但执行器核心（`av.rs`）与类型检查（`typecheck.rs`）的改动属语言 owner 的职责面，是否越过 owner 直接合入是你的决定。若你希望语言 owner 先过目，选 3 并指定 owner。
+- 解除条件：你给出选项。
+
 
 **Q8（2026-11-25，已裁定：选 1「授权补 AV 的 SSE 面」；验收不变，再开一处 auto-lang 写面，已记入 §4/r2）——AV 端的原验收 T6/T7/T9（SSE）怎么处理？**
 
