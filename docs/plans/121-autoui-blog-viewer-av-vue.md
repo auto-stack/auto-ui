@@ -465,7 +465,12 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 12 | from: review |
 - `cargo t ace-source ace-syntax ace-av ace-lowering --run-prepared` 运行 107.967 s，原门 FAIL，`results.json` SHA-256 `882b8fdafc8e2e5693badbba77e5ddc424a9f6f8b90eb095341aaa829b64907b`。`ace-source` 1100/1100，`ace-syntax` 162/162，`ace-lowering` 9/9，`ace-av` 1800/1816。当前阶段的 13 个新增 `p121_` 用例全过，0.103–0.843 s。AV 的 15 项 `c_provider_1125`、`py_lane_probe_1094` 报 `foreign.prepared`。`ace-av` 所用 manifest 未选择 `av-providers`。余 1 项为已登记的 `sys_d01_d06_1064::v02_d06_spawn_with_output_av`，报 `ExecutionWall`，与 PLAN-1139 D-1139-PARALLEL-SPAWN-WALL 的隔离前诊断相同。已排队显式准备 C/Python 提供器，串行重放原归档中的这 16 项，保留原全组结果。执行会话 `92125`，进程 `137152`，`t05-language-av-replay.ps1` SHA-256 `c5a770b5de1916de378321c8a9f44cb839c998aa8b93a3d0011d4a556a92ab11`。
 - AutoUI 阶段门已核实两仓候选身份并开始构建，执行会话 `43626`，进程 `1287352`。依次准备两个实窗程序和 UI980/F0 提供器，然后运行六个宿主测试目标，最后串行重放原 021 十种场景及重复打开四种场景。`plan124_routes` 使用原 Gallery。执行脚本 `t05-ui-gate.ps1` SHA-256 `911b2947ccbd43227f790503d586392af7be92f0b632ff473a2bf71392eb92b8`。复放先等此会话结束，恢复时跟踪 `t05-ui-runner.log` 和 `t05-av-replay-runner.log`。两仓主检出分别有 2 和 15 条外部文档路径，已核对与阶段落点无交集。阶段门、两仓合入和 W1 规范落主仍待核验。整计划保留执行状态及同组工作树。
 
-stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 13 | from: merge | to: merge | status: executing | outcome: partial，AV 阶段语法身份通过、四固定组执行完毕、UI 门启动 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `f564246b`、AutoLang `5b38b9b84` | next: merge，跟进阶段 UI 门与 AV 隔离重放并核定 W1 交付
+2026-11-25 stage: merge | review_scope: phase / AV | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05-F01 | outcome: needs_fix | phase_candidate: AutoUI `f564246b334d3a1f30ac53aceb68c4467bff1a88`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | next: work，补齐 AV 抽取的现有 SFC 编译适配
+
+- AutoUI 阶段示例准备 54.490 s、退出 101，尚未执行 UI 用例。`t05-ui-examples.log` SHA-256 `b015a0a70b5f2a552741e4ad6950033ef80c34753cae21eff3087ebc99f4ae9d`。`ace_package_sfc.rs:366` 仍以两参数调用共有 `prepare_page`（E0061），`:469` 的旧降级检查漏掉新增 `ComponentStmt::Navigate`（E0004）。两项均为阶段抽取时遗漏的旧 SFC 编译依赖，完整计划分支已有对应适配。
+- 回修范围限定在 AV 候选中的两个调用边界。`generate_route_file` 以旧 `prepare_page` 内部本来调用的 `package_candidates` 提供候选，保持原 SFC 装配路径。旧降级分类给受检 `Navigate` 返回 `navigation`，与已复核完整分支一致。继续保留 A2Vue 路由、共享 Store 和控件生成专属改动至 T-06。修复后重新编译、复核切分差额，在 T-05 重跑 UI 宿主门。AutoLang 候选仍绑定原固定组归档，其 16 项隔离复跑排队继续。两仓阶段实现和 W1 规范尚未合入。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 13 | from: merge | to: work | status: executing | outcome: needs_fix，T-05 阶段切分遗漏两个现有 SFC 编译依赖 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `f564246b`、AutoLang `5b38b9b84` | next: work，T-05-F01 定点回修，保留语言隔离重放
 
 ## 10. 待澄清事项
 
