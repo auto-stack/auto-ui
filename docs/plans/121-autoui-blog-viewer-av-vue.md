@@ -517,6 +517,14 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 16 | from: merge | 
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 17 | from: work | to: review | status: executing | outcome: pass，T-05-F02 定向 3/3 和 021 返页隔离计时通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bfdb2fbe`、AutoLang `5b38b9b84` | next: review，T-05-F02 阶段复核
 
+2026-11-25 stage: review | review_scope: phase / AV | reviewer_context: 同一实现会话，直接复核旧用例断言和准备产物并执行精确复放 | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05-F02 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `codex/plan-121-av` | reviewed_commit: AutoUI `bfdb2fbe6aa26182b57516d2713a0d3db0e9f519`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | base_commit: AutoUI `c30ef8042e7def9f06277b30ec9d8acb7b9ae347`、AutoLang `3cca8d352a875fff8d8529bb15be95844fe8e64e` | next: merge，重跑受影响的桌面宿主测试目标并核定 T-05
+
+- 单文件差分仅改历史 `p980_node_desktop_lane_tag_queue_isolation_and_double_close` 的测试设置和断言。用第一个 bridge 的重复打开确认具名拒绝，随后用第二个 bridge 创建合法并发会话。原来的两个错误标签状态、零提交差、显式 `poll(s1)`、`s2` 事件及重复 `raw_close(s1)` 全保留，末尾关闭 `s2`。AC-02、AC-07 的这条宿主兼容证据在现行候选通过。生产路径、验收页和六件规范候选与 T-05-F01 的已审差分相同。
+- 同一准备的 debug `ace_node_desktop` 程序逐条 `--exact --test-threads=1` 重放，SHA-256 `8f58e373eb09ad602de3909a3bec2d81d2c3c925967431a1ba83c7b223d62429`。修改用例外层 0.239 s，`p980_node_desktop_bad_schema_and_abi_refuse_before_ui_effects` 0.250 s，`p980_node_desktop_close_reopen_late_events` 0.215 s，三项全过，每次筛除 11 项。复用显式准备程序，无新增独立用例，发现和清理未单计。复核原始记录 `t05-f02-review.log` SHA-256 `2b7ead55943e817d8c5dacc2bb879105a888c3e61c743f471ec44ad1b7b4e11d`。
+- 检查 021 原样和隔离两份快照、当前窗口程序哈希及原 Gallery 最终快照。两个返页样本路径均为 `/ → /post/6 → /`，均观测到返焦。保留 14.680 s 的整组样本和 8.445 s 的同程序、同脚本隔离样本。Gallery 原实窗两个挂载以及全会话回收的结果仍有效。T-05 复用已通过的其余五个宿主目标、窗口复放、语法及四语言固定组和具名隔离重放。`ace_node_desktop` 目标以当前修复重新执行，含有条件的实窗以及单列的 `p107`。阶段 W1 合入、T-06 A2Vue 与 T-07/T-08 整计划交付仍待执行。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 18 | from: review | to: merge | status: executing | outcome: pass，T-05-F02 阶段复核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bfdb2fbe`、AutoLang `5b38b9b84` | next: merge，当前候选的 `ace_node_desktop` 及阶段落主核验
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
