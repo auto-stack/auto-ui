@@ -4,7 +4,7 @@ status: executing
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-24
+updated_at: 2026-11-25
 plan_revision: 1
 current_step: 1
 total_steps: 8
@@ -286,7 +286,24 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - **Q3（auto-ui `48359160`）**：`ace_package_sfc.rs` 的写死调试落盘其实有**两处**（`generate_package_front_sfc` 与相邻的回落分支各一），都已移除；紧随其后的 `probe` 回落判定保留，行为不变。
 - **仍欠**：`8ae6d4ae` 留下的包面定型提示没有单测（九条单测里没有一条直接钉它）。续跑时补一条「去掉提示即退回 S1」的对照用例。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: 116 落主后快进复验——旧 prep 改写被 116 实现取代，017 需要的单元归一已重新移植；AV 只剩 auto-lang 通道面，A2Vue 只剩本仓车道门控 | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@7a684596；含 master 合并 e0ede638）+ auto-lang（plan-110-dev 快进到 04391169d，零改动）| branch: plan-110-dev | base_commit: auto-ui master 0d346166 / auto-lang master 04391169d | code_commit: e0ede638 + 2c11f94b + 7a684596 | dependency_revisions: auto-lang 116 交付 081794df7（master 04391169d）；本树重建 `ace_node_desktop_window.exe`（ace-bridge）与 `auto-ui-tool.exe`（ace-vue）| task_ids: T-02（进行中）| blockers: AV 余墙属 auto-lang 通道面（§10 Q4）；A2Vue 属本仓车道门控（下一轮）| next_responsible_role: work
+
+- **116 落主与快进**：auto-ui `116` 交付 `0d4f4c24`、归档 `0d346166`；auto-lang `081794df7`（master `04391169d`）。`ui-110/auto-ui` 由 `plan-110-dev@48359160` 合并 master（唯一冲突 `ace_source_prep.rs`；`-X theirs` 取 116 的 prep，再把 017 仍需要的归一逐件重植）；`ui-110/auto-lang` 无自有提交，快进到 master。计划分支原 prep 改写（`8ae6d4ae..48359160`，约 680 行）被 116 的包面 prep/多单元构建取代；留档 `plan-artifacts/plan-110/branch-prep-before-supersede.patch`（43255 字节）。
+- **重植清单（auto-ui `2c11f94b`，全在 `ace_source_prep.rs`）**：一行记录类型成块（`collect_type_blocks`，既有 bug：`type X { a str }` 注入后多一个 `}`）、顶层 `use` 提升、widget 列表参数 `[]T`→`List<T>`、零参内联 lambda 事件、跨 store 刷新改调 store handler、类型注入（store 载荷类型 + 单元**按引用**注入，落点 `after_imports_before_decls`）、`pac_dep_roots` 相对工程根（既有 bug）。永久单测 `ace_source_prep::plan110_tests::` **8/8**；`ace_source_prep::` 整体 **51 passed / 1 failed**，红仍是既有基线 `real_u03_apps_load_through_desktop_bridge`（015-notes `[]Note` 组件切片）。
+- **Q3 补齐（`7a684596`）**：`ace_package_sfc.rs` 还有两处 PLAN-119 写死落盘（`plan-artifacts/plan-119/units.log`、`store-count.log`）及其调用点，一并移除。
+- **AV 入口更正**：017 的 AV 产品入口是 `--project <src/front/app.at>`（116 T-03 的多单元产品构建 + 包面 prep），不是 `--package` 直喂（直喂保留 pac 依赖 `use` 行，退回 W-f 的 `unknown module stylekit.styles`）。`p110_diag pkgunit`（六单元）：`chat_store`/`chat_sidebar`/`message_thread`/`composer`/`types` 全 ok，`app` 只剩单单元判据的跨单元 store 预期诊断。宿主 `--project`：依赖样式、类型、store、lambda 全部越过，停在 `module app::composer: unknown function on_send @2979..2986`。
+- **AV 余墙归因（最小复现 `plan-artifacts/plan-110/mini-pkg/`）**：顶层 `on_got(.n)` 装载通过（rc=6 窗口帧超时）；同句放进 `if` → `unknown function on_got`（零参同样）。归因 auto-lang `cst/project.rs::project_view_stmt_children`——分支内 call 走 `project_handler_call`，不复用 `project_channel_call`。运行期（临时单测，已删）：点子组件按钮 → `DispatchRefused("… handler \`Go\` carries a host-channel call (on_got); … must not drop the notification")`，即带载荷通道被认作宿主通道，但 `widget_runtime::unit_callback` 只登记无参回调，带载荷没有转发通路。
+- **A2Vue 现状**：`drive.py vue all` 仍 exit 1：`generate_linked_front_sfc` 的单单元 inspection 兜底（组件面 prep 后 store 与 widget 同单元）报 `expected fn, found widget`；`linked_front_root` 只认 `package_imports`/checked host 成员，017 的「跨单元 store + 子 widget 组合」没有进入 116 多单元 SFC 车道的判据。试改（已还原，未提交）：`vue.rs` 的 `has_store_decl` 改用作者源后，017 落到组件 lane，报 `absent=App[.SearchContacts/.SelectContact/.TriggerBotReply]`——三条都是 widget 里 `store.<Handler>(载荷)` 派发、lane 未派生；该改动会改变其他应用的 lane 选择，未验证前不提交。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 10 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 7a684596 / auto-lang 04391169d | next: work（A2Vue 车道门控）
+
 ## 10. 待澄清事项
+
+**Q4（2026-11-25，待裁定）——017 AV 的两处余量都在 auto-lang 包面通道层，由谁关？**
+
+- 事实（§9 末段有实证）：①分支内（`if`）的通道调用被投影成普通调用，绑定报 `unknown function on_send`（`cst/project.rs::project_view_stmt_children` 不复用 `project_channel_call`）；②带载荷通道调用在运行期没有转发通路（`age_package/widget_runtime.rs::unit_callback` 只登记无参回调，定向事件被 `DispatchRefused` 拒，理由是不能静默丢弃宿主通道通知）。两处都在 auto-lang 公共包面，按 §2 与 Q2 选 1 的裁定，本计划不写 auto-lang 共享面。
+- 可选：1. 授权 110 在 auto-lang 补这两处（最小面：分支内 call 复用通道判定；通道转发支持带载荷并把实参送到父消息）；2. 路由给语言 owner 计划，110 只做 A2Vue 与本仓车道门控；3. 改范围（017 只交 A2Vue，AV 记为具名缺口，要改 AC-02/V-03）。
+- 建议 2（与 Q2 选 1 一致）。A2Vue 与本仓门控不需要裁定，下一轮继续。
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
 
