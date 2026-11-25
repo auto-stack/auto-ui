@@ -686,7 +686,7 @@ pub enum StyleClass {
     /// flex-shrink: 1 (default; shrink-0 已有 Shrink0)
     Shrink,
 
-    /// flex-wrap: wrap — VM degrades to single row (Plan 412 §5 降级矩阵)
+    /// flex-wrap: wrap — Iced supports ordinary horizontal rows
     FlexWrap,
 
     /// flex-wrap: wrap-reverse — VM degrades to single row
@@ -1326,8 +1326,7 @@ impl StyleClass {
             _ => {}
         }
 
-        // Plan 412: flex-wrap 系。iced 无 wrap widget — 解析保存,VM 渲染降级
-        // 为单行(Plan 412 §5 降级矩阵),一次性 eprintln 提示。
+        // Preserve the wrap mode for the renderer.
         match class {
             "flex-wrap" => return Ok(StyleClass::FlexWrap),
             "flex-wrap-reverse" => return Ok(StyleClass::FlexWrapReverse),
