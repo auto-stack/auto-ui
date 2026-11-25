@@ -839,6 +839,15 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 26 | from: review/T-04 | to: merge/T-05 | status: executing | outcome: pass（F-122-MERGE-02 定点复核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（绑定新候选，显式准备 provider 并恢复统一门）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（新候选 AutoUI 开始执行，语言串行排队） | candidate: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | phase_gate: running | delivery: pending | next: merge（取两仓实跑、归因与门禁终态）
+
+- 重核两仓和附属依赖干净，固定语言组及配置沿用 r22，`r27-phase-gate/selection.log` SHA256 `fca993365ca609b751fa5875f74be040e2f2ceddade3ff1163fb99012879abb8`。语言控制器在归档准备后，依 `toolchains.json` 编译 ACE `ace-abi` 的 Debug `prepare-av-providers`，使用仓内 `parity1093_c` 源，校验 C/Python 描述与 DLL 的 SHA256 后，再用原 `--run-prepared` 执行。Python 用例按当前树 `experimental/ace/target/debug` 找产物。目录中产物尚待实际准备。
+- 初始语言 PID `1012680` 从 12:01:56 等待计划 1054 的 `ace-aac-syntax`、`ace-aac-gen1` 及 Autoscape 测试。初始脚本 SHA256 `30cdfb84c0ce8b2f1ed94cea0d6f837a7233eb1c73786ab8e823e255d6c694ec`。AutoUI PID `1104872` 的识别表达式漏匹配了命令行的 Windows 反斜杠，因此先在两次空闲确认后于 12:03:44 开始准备。12:05:14 验证仍未进入准备后只停止本计划原语言队列，保留日志。先完成已启动 AutoUI，再由新语言 PID `1086792` 等待该 AutoUI PID 退出及机器再次空闲。新控制器 `r27-phase-gate/run-language-after-ui.ps1` SHA256 `7a72792aca3a62d9612fd514688280513ca840cd3296c303363d2578176f3625`。两仓无并行准备。
+- AutoUI 脚本 SHA256 `094f56a4d31c877e3c0abeb8a0c943c5d7cba42ad8b21fde0c8263a38b2e5e10`。初次资源等待 83.638 秒，当前候选 Debug 窗口准备 27.455 秒，UI980 provider 0.958 秒，测试归档 251.859 秒，均退出 0。归档 SHA256 `62f8bb0b98dc40913e5e4487f545e86b3cd6892a4437d59af760804b5365199e`。日常和浏览器发现分别 10.545、4.778 秒，均退出 0，二次资源等待 29.523 秒；日常选中 524，原 ignore 3，浏览器显式选中 2。基于源码前后新增函数核对，31 条本计划新增 AutoUI 用例均在实跑选集中，包括原来漏选的三个 Iced 测试。`r27-phase-gate/ui-discovery-audit.json` SHA256 `28d695895faced5b6c029a049cf27451c019dcf254533a4f92e33b166fa990ab`。
+- 首个 AutoUI 实跑于 12:09:10 启动，同一 Debug 归档以 `--test-threads 1` 执行日常编译器、runtime、tools、包与 SFC、096 VM 和 Vue route 测试。浏览器档等待日常完成。测试终态与清理待计。语言结果对照脚本按固定组与完整测试 ID 比对，保留原 gate 结果，r22 原件自对照识别 72 个持续失败且零变化，脚本 `r27-phase-gate/compare-language-results.py` SHA256 `40ea26528a90427777fa6823f6d3001b6f1fa6a6348db9afa8667747116ab055`。本轮未新增用例，也未实际合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 27 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（AutoUI 归档与发现完成，正在执行，语言顺位等候） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: merge（监测 PID 1104872 和 1086792，核实两仓终态）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
