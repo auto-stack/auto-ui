@@ -544,6 +544,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下一步：用真实后端（`auto service --server rust`，127.0.0.1:8080）+ 宿主 back proxy（`--app-id 017-chat`，把 `/api/*` 前缀化到 `/apps/017-chat/api/*`）跑真窗脚本，采集 V-03 证据（发送、取消/断连、重连恢复、关闭）。
 - 备注：`hir_adapter` 的能力派生片段为快速修复的四处并列插入，合并前需收敛为一处 helper（review 前清理）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 真后端已接通（`--back-origin`），Init 的 HTTP 成功；新运行期墙 `list operand holds dyn (admission violation)` | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui eb8d90d9 / auto-lang 0eb11ccbd | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- 宿主新增 `--back-origin <url>`（auto-ui `eb8d90d9`）：不经 back_proxy，直接把源里 `"/api/…"` 字面量前缀化为 `<origin>/api/…`——016/017 这类「真实后端 + 相对 API」的应用可用它直接对接 `auto service --server rust`（127.0.0.1:8080）。
+- 里程碑：前台跑通到 **HTTP 成功**（此前 404/unsupported scheme 全部消失）；新墙在 Init 的返回处理：`Infra("list operand holds dyn (admission violation)")`——`List<Dyn>`（动态列表）承接 JSON 数组后，运行期列表操作对它按 Dyn 元素做了准入拒绝。
+- 下一步：定位该 admission 检查（av-core 列表操作/Dyn 元素），确定动态列表元素为 Dyn 时的合法操作集（`len`/`get`/视图迭代），要么放宽该场景，要么在视图迭代前把 JSON 对象元素整理成记录；随后跑真窗脚本采集 V-03。
+- 当前 017 已越过：绑定/类型/归属/文本能力/HTTP 可达；A2Vue 端保持 18/18 完整。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
