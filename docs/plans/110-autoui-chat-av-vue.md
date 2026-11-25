@@ -624,6 +624,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   3. 正反回归：无 HTTP 的转发仍在同一拍生效；HTTP 转发按 worker 完成后发布帧；未知消息/宿主消息仍具名拒。
 - 之后：`click:14` 后端应新增 `Hello! 👋`；补 `DoSend`（需输入绑定）与取消/断连恢复、关闭 → V-03 → T-04/T-07/T-08。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 三步方案第 1 步已落地（会话收集根转发）；桥排空重放待做 | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/auto-lang（7f16caacc）+ auto-ui（eb8d90d9）| commit: auto-lang 7f16caacc | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- `7f16caacc`：`Children` 增 `root_forwards: Vec<(String, Vec<ComponentFieldValue>)>`；`deliver` 根分支改为入队（不再 `transition_root` 同步执行）；`WidgetSession::take_root_forwards()` 供桥排空。`cargo check -p ace-av` 通过。
+- 余下第 2/3 步：①`NodeDesktopBridge` 在每次 `live.update(...)` 之后 `take_root_forwards()`，对每条用自身 `dispatch_checked` 重放（`ComponentFieldValue → AceStateValue` 转换沿用桥内既有映射）；②正反回归（无 HTTP 转发同拍、HTTP 转发按 worker 完成、未知/宿主消息具名拒）。
+- 之后：`click:14` 后端应新增 `Hello! 👋`；再补输入绑定与取消/断连/关闭 → V-03 → T-04/T-07/T-08。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
