@@ -492,3 +492,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 12 | from: work | t
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 13 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 1 轮）。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 14 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 2 轮）。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | outcome: blocked | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-120-dev` | code_commit: AutoUI `86804527`、AutoLang `b799f648b` | task_ids: T-14、T-15 | blockers: §10 的交付方向三选一连续三轮等待无答复 | next_responsible_role: user。AC-01、AC-06 至 AC-10 中已有证据的见 §9；AC-02、AC-03 未通过，T-02 至 T-08 未执行。保留冻结工作树与回放材料。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 15 | from: work | to: user | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。第 3 个连续等待轮，按目标流程标为 blocked。
