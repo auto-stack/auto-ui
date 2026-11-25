@@ -1261,8 +1261,23 @@ fn apply_row_style<M: Clone + Debug + 'static>(
         }
     }
 
+    let wrap_row = iced_style.as_ref().is_some_and(|style| {
+        style.flex_wrap
+            && !style.items_stretch
+            && matches!(style.justify_content, None | Some(IcedJustify::Start))
+    });
+    if !wrap_row && iced_style.as_ref().is_some_and(|style| style.flex_wrap) {
+        crate::ui::style_iced_adapter::warn_layout_degradation("flex-wrap");
+    }
+    let row_element = |row: iced::widget::Row<'static, M>| -> iced::Element<'static, M> {
+        if wrap_row {
+            row.wrap().into()
+        } else {
+            row.into()
+        }
+    };
     let el = if has_visual {
-        let mut cont = container(r);
+        let mut cont = container(row_element(r));
         cont = cont.padding(pd);
         // Propagate row's width/height to wrapping container
         if let Some(ref is) = iced_style {
@@ -1294,7 +1309,7 @@ fn apply_row_style<M: Clone + Debug + 'static>(
         cont.into()
     } else if row_max_width.is_some() || row_max_width_pct.is_some() {
         r = r.padding(pd);
-        let mut cont = container(r);
+        let mut cont = container(row_element(r));
         // Propagate row's width/height to wrapping container
         if let Some(ref is) = iced_style {
             let row_width_fill =
@@ -1321,9 +1336,9 @@ fn apply_row_style<M: Clone + Debug + 'static>(
         cont.into()
     } else if let Some(id) = widget_id {
         // G4e: same as apply_column_style — keep the id on plain rows.
-        container(r.padding(pd)).id(id).into()
+        container(row_element(r.padding(pd))).id(id).into()
     } else {
-        r.padding(pd).into()
+        row_element(r.padding(pd))
     };
 
     // Apply external margin_top/margin_bottom and mx-auto/ml-auto/mr-auto
@@ -1723,6 +1738,36 @@ pub(super) fn build_row<M: Clone + Debug + 'static>(
         apply_row_style(row_widget, padding, style, widget_id, hover),
         iced_style.as_ref(),
     )
+}
+
+#[test]
+fn p122_native_row_wrap_keeps_trailing_controls_in_view() {
+    use iced::advanced::{layout::Limits, renderer::Headless, widget::Tree};
+
+    let renderer = iced_test::futures::futures::executor::block_on(iced::Renderer::new(
+        iced::Font::DEFAULT,
+        12.0_f32.into(),
+        None,
+    ))
+    .expect("headless renderer");
+    let limits = Limits::new(iced::Size::ZERO, iced::Size::new(80.0, 100.0));
+    let layout = |classes| {
+        let style = Style::parse(classes).unwrap();
+        let children = (0..3)
+            .map(|_| iced::widget::Space::new().width(30).height(20).into())
+            .collect();
+        let mut row = build_row::<()>(children, 0, 0, Some(&style), None, None);
+        let mut state = Tree::new(row.as_widget());
+        row.as_widget_mut().layout(&mut state, &renderer, &limits)
+    };
+
+    let wrapped = layout("w-full flex-wrap items-center gap-1");
+    assert_eq!(wrapped.children()[0].bounds().y, wrapped.children()[1].bounds().y);
+    assert!(wrapped.children()[2].bounds().y > wrapped.children()[0].bounds().y);
+    assert!(wrapped.children()[2].bounds().x + wrapped.children()[2].bounds().width <= 80.0);
+
+    let single_line = layout("w-full flex-wrap flex-nowrap items-center gap-1");
+    assert_eq!(single_line.children()[0].bounds().y, single_line.children()[2].bounds().y);
 }
 
 /// Build a Column from pre-built child elements + shared `apply_column_style`.

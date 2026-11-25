@@ -21,7 +21,7 @@ pub use crate::ui::style::theme::{
 // Plan 412 §1.3:降级必须"显式" — iced 物理不支持的能力(flex-wrap/self-*/order/
 // inset/fixed/sticky)在首次遇到时 eprintln 提示一次(开发期可见),之后静默降级。
 // from_style 每帧都会被调用,必须去重避免刷屏。
-fn warn_layout_degradation(class_name: &str) {
+pub(super) fn warn_layout_degradation(class_name: &str) {
     thread_local! {
         static WARNED: std::cell::RefCell<std::collections::HashSet<&'static str>> =
             std::cell::RefCell::new(std::collections::HashSet::new());
@@ -200,7 +200,7 @@ pub struct IcedStyle {
     pub items_stretch: bool, // cross-axis Fill (build_row/build_column wrap children)
     pub row_reverse: bool,   // flex-row-reverse: reverse children at build time
     pub col_reverse: bool,   // flex-col-reverse: reverse children at build time
-    pub flex_wrap: bool,     // flex-wrap: iced 无 wrap — 降级单行标记(仅提示)
+    pub flex_wrap: bool,     // flex-wrap: enable native wrapping for ordinary rows
 
     // Grid (L3)
     // NOTE: Iced doesn't support grid layout - these fields are ignored
@@ -1262,16 +1262,12 @@ impl IcedStyle {
             StyleClass::FlexColReverse => {
                 self.col_reverse = true;
             }
-            StyleClass::FlexWrap | StyleClass::FlexWrapReverse => {
-                // iced 0.14 无 wrapped row — 降级为单行(Plan 412 §5 降级矩阵),
-                // 一次性提示,不静默歪曲。
-                self.flex_wrap = true;
-                warn_layout_degradation(match class {
-                    StyleClass::FlexWrap => "flex-wrap",
-                    _ => "flex-wrap-reverse",
-                });
+            StyleClass::FlexWrap => self.flex_wrap = true,
+            StyleClass::FlexWrapReverse => {
+                self.flex_wrap = false;
+                warn_layout_degradation("flex-wrap-reverse");
             }
-            StyleClass::FlexNowrap => {}
+            StyleClass::FlexNowrap => self.flex_wrap = false,
             // PLAN-054 T4 (A6): self-start/center/end 由渲染层消费——列臂把
             // 该子项包进 Fill+align 容器实现交叉轴对齐(此前仅降级告警,
             // musk 用户消息行 `self-end` 右对齐失效)。SelfStretch/Order 仍降级。
