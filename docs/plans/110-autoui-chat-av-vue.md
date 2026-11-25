@@ -754,6 +754,17 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 第三个连续等待轮次，目标按协议标为 blocked；条件是用户对 Q8 给出选项。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: `hir_adapter` 能力派生片段收敛为一处（不依赖 Q8 的收尾项之一） | outcome: pass（推进；仍待 Q8） | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| code_commit: auto-lang 见本条下一行 | task_ids: T-02（收尾）| blockers: §10 Q8 | next_responsible_role: user
+
+- auto-lang 提交：把 `av.text.scan/1` 的派生从四处逐字相同的块 + 一处按模块的变体，收敛为 `base_capabilities` / `has_text_scan` / `add_text_scan_capability` 三个 helper；规则不变。
+- 验证：ace-av `--lib` 43 passed（2.53s）、ace-core `--lib` 114 passed / 1 ignored（1.93s）；`ace-lowering` 无库内单测，行为判据用 017 真窗——快捷 chip 后端 5→6、键入发送 6→7 且随后的 Send 被守卫拦住（`av-hircap-*.json`，零错误）。
+- 未做：帧路由/桥重放的单元回归（桥内最小夹具拿不到活子会话，仍是具名覆盖边界）。目标状态不变：blocked，等 §10 Q8。
+
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 35 | from: user | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui a0ae0398 / auto-lang 见上 | next: user（§10 Q8）
+
+- 等待期间完成了一项不依赖裁定的收尾；阻断条件不变（Q8）。
+
 ## 10. 待澄清事项
 
 **Q8（2026-11-25，待裁定）——AV 端的原验收 T6/T7/T9（SSE）怎么处理？**
