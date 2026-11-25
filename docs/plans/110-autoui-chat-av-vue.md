@@ -446,6 +446,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 27 | from: work | to: work | status: executing | outcome: pass（设计勘定）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（两条实现清单）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 带载荷通道出站的两条实现清单已就位，下一轮一次性实施；本会话上下文已近上限 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算（非用户决定；恢复后可直接实施）| next_responsible_role: work
+
+- 实现清单（不重复设计）：①`widget_runtime` 放行 `channel_calls` 并为每个通道调用在过渡体末尾发射出站 tape（消息名 = 通道参数名；实参类型按 str/int/bool 文本化；需在 `model_transition` 之后、`return_model` 之前插入，队列本地已在 `model_record`/`empty_queue` 中）；②`children.rs` 组装 `Outbound` 时登记通道名 → 父消息 `payload` 类型。
+- 判据不变：`chat_sidebar::SelectContact` 可铸 → 017 `--project` 越过 `open` → 真窗脚本（V-03）。
+- 本计划当前可交付状态：A2Vue 端已完整（站点/冷构建/真浏览器 18/18，含 SSE）；AV 端只差上述一处；T-04/T-07/T-08 未开始。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 28 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（两条实现清单）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
