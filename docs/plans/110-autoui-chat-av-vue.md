@@ -297,7 +297,21 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 10 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 7a684596 / auto-lang 04391169d | next: work（A2Vue 车道门控）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-06 首轮——017 的 A2Vue 站点首次生成、冷构建通过，真浏览器对真实 Rust 后端 13/13（T6/T7/T9 的 SSE 面暴露为代码生成缺口）| outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@d97b2f06）+ auto-lang（04391169d，零改动）| branch: plan-110-dev | base_commit: auto-ui master 0d346166（本轮主线已含他方文档提交）| code_commit: d97b2f06（仅新增计划驱动 `crates/auto-ui-runtime/examples/p110_a2vue_prepare.rs`）| dependency_revisions: auto-lang `04391169d`；生成后端 `D:/autostack/auto-ui/examples/ui/017-chat/rust-workspace/017-chat-f05016e8-back`（auto-web `D:/autostack/auto-web`，release 9m27s）| task_ids: T-06（进行中）| evidence: `D:/autostack/plan-artifacts/plan-110/a2vue-01/`（`017-chat/` 站点、`verify-017.mjs`、`browser-result.json` 13/13、`browser-final.png`）| blockers: 无（T6/T7/T9 的 SSE 生成面见 §10 Q5）| next_responsible_role: work
+
+- **入口**：017 的 A2Vue 走 116 同构驱动（逐单元组件面 prep → 去重 store → `generate_sfcs_with_lane_product_stores` → 站点 → vite 冷构建），不走 `auto build --render vue`（该 CLI 车道对「无 `package_imports`/checked-host 的多单元 app」仍在单单元 inspection 兜底处失败，见上段）。新驱动 `examples/p110_a2vue_prepare.rs` 已提交；站点与浏览器证据在 `plan-artifacts/plan-110/a2vue-01/`。
+- **生成与构建**：App + ChatSidebar + MessageThread + Composer 四件 SFC + `useChatStore.ts`；`generation=362ms`、`vite build=5.16s`、退出 0。lane 派生统计：App `absent=[.SearchContacts/.SelectContact/.TriggerBotReply]`、`carried=[.ClockTick/.SendMessage/.Typing]`；三个子组件各有 1–4 条 absent（body 由旧道承载，`store.<Handler>(载荷)` 派发不在 ACE lane 的派生面）。
+- **真浏览器（Chrome headless，站点静态服务 + `/api/*` 直连 8080 真实 Rust 后端）**：13/13 通过——①4 个联系人；②seed 消息 5 条且 Alice/Bob 文案齐；③键入发送后气泡出现（6 条）且输入框清空；④空发送不新增；⑤快捷 chip 发送；⑥Emoji 追加草稿；⑦切联系人后标题变 Bob；⑧Bot Reply 走真实端点并回 "Bob: Sounds great…"；⑨后端持久化键入消息（8 条，含快捷与 bot）；⑩后端联系人 4；⑪页面无 error（favicon 204 后）。后端 `AUTO_SERVICE_READY` 绑定 127.0.0.1:8080。
+- **新发现（SSE 面，T6/T7/T9）**：页面未建立 `EventSource /api/stream`；`useChatStore.ts` 只有 `NewMessage`/`Typing` handler 而无订阅代码；`auto-web` 的 TS 目标只留注释 "stream() is consumed via SSE (EventSource) in the store composable"，仓库内**没有任何生成器**产出该订阅（`auto run` 的旧 `gen/` 输出同样没有）。原验收 T7 要求页面发起 `/api/stream` 请求、T6/T9 要求跨标签 NewMessage/Typing——这一面需在 Vue store composable 生成器里补（本仓，属 T-06/T-07 范围）。见 §10 Q5。
+- **任务口径**：T-06 的「生成、冷构建、真实浏览器」首轮已达成，T6/T7/T9 未达成，故 T-06 不勾选、保持进行中；T-02/T-03 仍停在 §10 Q4 的 auto-lang 通道面。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 11 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d97b2f06 / auto-lang 04391169d | next: work（A2Vue SSE 生成面）
+
 ## 10. 待澄清事项
+
+**Q5（2026-11-25，本仓范围，无需裁定，记录在案）——017 的 SSE（T6/T7/T9）没有生成面。**
+- 事实：`auto-web` 的 TS 目标把 `stream()` 注释成「由 store composable 以 EventSource 消费」，但 `auto-ui-compiler` / `auto-ui-tools` 里没有任何生成器产出订阅；`auto run` 的旧 `gen/front/vue/src/stores/useChatStore.ts` 同样只有 `NewMessage`/`Typing` handler。真浏览器首轮未见 `/api/stream` 请求。
+- 处置：属 T-06/T-07 的本仓实现项（store composable 生成 EventSource + 按 `ChatEvent` 变体派发 `NewMessage`/`Typing`，含关闭/卸载清理），下一轮在 A2Vue 车道补并加永久回归；不需要用户裁定。
 
 **Q4（2026-11-25，待裁定）——017 AV 的两处余量都在 auto-lang 包面通道层，由谁关？**
 
