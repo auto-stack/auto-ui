@@ -272,3 +272,24 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 10 | from: work | t
 - 临时探针已全部撤除（补丁版 `iced_widget`、`video_uplink` 无改动）；保留的 `P115_MEDIA_DIAG` 观测点均只读一次开关。夹具进程已停。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 11 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd9de1fd | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **A2Vue 原验收在真实浏览器通过**：019 自带的 `tests/smoke.spec.ts` T1–T10 **10/10**，后端是真实生成的 Rust 服务 | outcome: pass（进行中；见"仍未闭合"） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `fd9de1fd` | code_commit: `1859c212` | task_ids: T-06、T-02（G6） | next_responsible_role: work
+
+- **验收环境**：019 副本放在组目录 `D:/autostack/.wt/ui-115/p115-019/019-video-app`（各仓之外；pac 的两个依赖路径改成绝对路径）；`AUTO_UI_TOOL_BIN=<工作树 auto-ui-tool> AUTO_UI_ACE_VUE=1 auto build --render vue --gen-only` exit 0；生成的 Rust 后端 `cargo build --offline` **exit 0**（2m17s）——上轮"依赖根混用"的推断得到验证（workspace 的 `auto-lang*` 与 `auto-web` 都指向组内）；后端以 `AUTO_HTTP_PORT=8019` 启动，`/api/categories`、`/api/videos` 均 200；前端 `pnpm dev`，`/api` 代理到后端。**原验收的前端端口 3019 在本机当前绑不上**（落在 Windows 保留端口段 2952–3051；3000、3319 同样），改用 4519，`VIDEO_URL=http://127.0.0.1:4519`。循环脚本 `plan-artifacts/plan-115/a2vue/cycle.sh`。
+- **进度**：首跑 2/10 → 修会话回落 7/10 → 修二次生成 + 导航守卫 9/10 → 修乱码 **10/10**（30.6s，`a2vue/run/pw6.log`）。截图 `a2vue/run/{home,watch}.png`（观看页：带原生控件的视频区、标题、作者、点赞、分享、播放量、简介、相关推荐）；探针 `shots.mjs`：点卡片 → `#/watch/1`，`<video controls>` 存在，点赞 `42001 → 42002`，全程无 pageerror。
+- **本轮五处修复（`1859c212`）**：
+  1. **更正第 11 轮的一个判断**：受检 widget 运行时把 `auto:back:` **一律**判为必须走受检后端会话，并不走普通 `fetch`。合同内联后没有 `back::api` 单元，视图拿不到会话，每次调用都抛 `http.client: backend session unavailable`（首页"No videos found"）。修：无会话时回落到 widget 源上的工程后端（同一套路径/查询校验、同源限制）——与非受控通道及 `auto run` 的托管方式一致。
+  2. **导航钩子的真 bug**（此前只有代码审读）：`ReferenceError: routing is not defined`——守卫表达式引用了只在 `createCheckedWidgetView` 形参里的名字。守卫改为仅挂载标志；回归断言同步。
+  3. 受检浏览器视图新增 `video` 元素（`src/controls/paused/muted/volume/rate/position/label`）；媒体上行事件仍是具名边界。
+  4. **预先存在的产品缺陷**（PLAN-646 增量）：`validate_api_imports` 只在 `dist/.api_functions` 已存在时校验，清单只有函数，作者在同一条 `use` 里导入的记录类型 `Video` 被当成未知函数——冷生成跳过校验、**带清单的二次生成才失败**。修：接受 `back/api.at` 的 `pub type X`。
+  5. **本计划早先引入的回归**（第 5 轮 `rewrite_optional_usages`）：文本段按字节写出，带可选字段的单元里字符串字面量的非 ASCII 全部变成 Latin-1 乱码（仅 `watch.vue` 坏：0 个完好、15 个 C1 控制字符；首页与壳完好）。修为按字符搬运；回归 `plan115_optional_usages_keep_non_ascii_text_intact`。AV 通道同样受益。
+- **验证**：`p115*` lib 回归 9 个全过；lib 过滤 `plan115 plan119 plan124 plan114 plan105 route store prep back_api sfc checked_widget`：218 过 / 2 败（已知的一对）；`plan115_a2vue_routed` 1 过 / 1 ignored（已知缺口）；`p115_diag av` 仍 `OK`。
+- **仍未闭合（不计入完成）**：
+  - A2Vue 通道"页面独立消费 store"的缺口（ignored 回归），根因未定位。
+  - **浏览器侧媒体未验证播放**：`<video>` 已渲染（`controls` 属性在），源是作者写的外部地址，本机无外网，`readyState 0`；A2Vue 侧没有对应的资源映射，原验收 T1–T10 也不含媒体播放断言。
+  - **T-03 视觉证据仍缺**：`PrintWindow` 抓 GPU 呈现面不可靠（本次抓到的"视频区域"是另一个应用的画面碎片，已删除该图，不作为证据）。播放的证据只有诊断计数（上屏帧数）与 libmpv 请求记录；`controls: true` 的交互式播放仍未操作；布局修复仍无永久回归。
+  - 受检浏览器视图的导航钩子/参数注入/`video` 分支没有新的单元回归，执行证据来自 Playwright 整套验收。
+  - `store_backed…` 之外，本会话记录过的两个未解释观察（壳状态异常一次、`plan536_t12…` 一次）仍未解释。
+- 进程：前端、后端、媒体夹具均已停。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 1859c212 | next: work
