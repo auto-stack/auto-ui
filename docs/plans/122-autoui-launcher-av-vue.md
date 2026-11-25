@@ -968,6 +968,14 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 35 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（AutoUI/Gallery/浏览器终态，Launcher 计时诊断已排队） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（顺序跟进 AutoLang 296416 和计时对照 333328）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（AutoLang Debug 归档完成，Launcher 分段探针就绪） | candidate: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | phase_gate: running | delivery: pending | next: merge（语言 provider、实跑和双归档计时对照）
+
+- PID `296416` 等空闲 453.102 秒，实际繁忙含 PLAN-1136 的 `case-av-language-parity` 等正准备 `ace-a2x-worker`。13:43:01 在已核空闲窗口开始五组 `--prepare-only --debug-tools`，112.201 秒、退出 0。各归档内部 6.113、7.954、24.314、5.019、12.583 秒，均退出 0。`r33-phase-gate/language-prepared/prepared.json` SHA256 `2cc79dc4404d539419305cbe4c66f65809351b5c853351372d5a85ed5920641f`，源状态 `df2509ffeaf8b83876833457502754e2a6e8d29bdbcb00f65e3b1e93a7830eb7`。控制器等待 provider 与正式实跑，计时对照 PID `333328` 继续等待协调器实际退出。
+- 按 `LauncherKeyboard::open` 与原生包装载运行链核对计时边界。四个慢用例都读取同一原入口和资源，经组件预处理、`PackageStateEngine::new_with_root` 普通编译，以及 `LivePackage::prepare` 的 runtime 编译。Escape 用例之后仍须核查首次关闭清词及挂载、12 行恢复和第二次关闭。准备仓外临时探针，在原 fixture 和宿主入口记录源准备、普通/实时编译、首轮挂载和准备、编辑、双次 Escape、重挂、最终清理。`r33-phase-gate/launcher-timing-probe.patch` SHA256 `466270026532ac9d26ab6528bd3933ac1c5f39ff88aaf624078c6d009e6ac405`，生成与检查脚本 SHA256 `309bfd194392a4bbf957cc826f329a10fb50197e27e67a52f7bcfa4ad00a4146`，在当前候选 `git apply --check` 通过。探针待两份冻结归档对照后按实测触面使用。当前没有应用到工作树，未改变测试范围或性能判据。
+- 本轮没有新正式用例或执行终态，provider、发现、执行与清理仍须据实记录。两仓仍冻结且尚未合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 36 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（语言归档完成，Launcher 分段探针生成并校验） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（核实 842056、296416、333328 的原任务终态）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
