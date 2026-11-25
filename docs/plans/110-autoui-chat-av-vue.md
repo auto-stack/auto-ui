@@ -464,6 +464,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 29 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（三处编辑）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 无状态子组件的常量载荷通道（message_thread.RequestBotReply）需要 forwards 携带字面量实参 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- **现状**：`d56f4efd8` 后 live 准备只剩 `message_thread: a widget with handlers must declare a model`——`.RequestBotReply -> { on_trigger_bot("…字面量…") }` 是**无状态 + 常量载荷**的通道调用；`widget_runtime` 要求 handler 有 model 才能铸过渡（outbound 队列挂在 model 记录里），运行期 `forwards` 只登记零参 `unit_callback`。
+- **实现方向（下一轮）**：把 `handler_forwards` 从 `BTreeMap<String, String>` 扩成「消息 → (通道名, 常量实参列表)」；`unit_callback` 接受字面量实参（StrLit/IntLit/BoolLit）；`children.rs::deliver` 命中 forward 时把常量实参转成 `ComponentFieldValue` 作为载荷投递父消息（`field_value_to_arg` 的反向：字面量 → `ComponentFieldValue::Str/Int/Bool`，定义在 `av/src/age_component.rs`）。零参路径保持不变（正反回归）。
+- 判据：`message_thread` 的 forward 可铸；017 `--project` 越过 `open` → 真窗脚本（V-03）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 30 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang d56f4efd8 | next: work（forwards 字面量载荷）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
