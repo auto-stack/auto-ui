@@ -1019,6 +1019,21 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 38 | from: work/T-03 | to: work/T-03 | status: executing | outcome: partial（双探针定位装载成本，排队同一冻结程序的用例体回放） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: work（跟进 PID 1157352，判定真正计时门）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（F-122-MERGE-04 已补齐用例入口计时） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | code_commit: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | task_ids: T-03 | next_responsible_role: review（计时证据定点复核）
+
+| 原归档、原输入 Debug `plan114_widget_packages --exact --test-threads=1 --nocapture` | Libtest 单例用例时钟 | 独立进程墙钟 |
+|---|---|---|
+| `p122_launcher_escape_clears_query_then_closes_the_new_mount` | 6.81 秒 | 7.209455 秒 |
+| `p122_launcher_rejection_restores_the_editor_without_launching` | 6.73 秒 | 6.805575 秒 |
+| `p122_launcher_tab_enters_grid_and_focuses_navigation` | 6.71 秒 | 6.790669 秒 |
+| `p122_launcher_tab_round_trip_keeps_query_and_editor_focus` | 6.78 秒 | 6.852791 秒 |
+
+- 原 PID `1157352` 等待 381.460 秒后同一进程结束，退出 0。四项各独立进程，4/4、零跳过，实际进程墙钟合计 27.658489 秒。本轮复用 r33 已校验归档的原程序，SHA256 `9dd5d3df12f1b01e87157b39664624a9b8b64714863d9bb2345ea7342eb48810`，未编译。用例内原工程准备、受检包编译、挂载、事件与清理均在计时范围。发现和清理未分计，新增正式用例为零。`r38-launcher-cost/frozen-archive/body-results.json` SHA256 `ff2e74c9858046debcc10bc2546ae3d3f3afd1a47da8b7845e7cf1fa01ce8e77`，`phases.log` `9874b9793e32fa7ef95ec41a7e88cd84b406c7d8dc1cb949939d7e6b3c8f8a00`。Escape 原件 SHA256 `758fb6123ea0418908769c29eeef3b00c040230da5149792d9148cb4775592e5`，三个邻居原件依表序为 `c9f76bb4bea34c394f0768581248ce9f1fceb1a4fe909fb137ecd26041975f66`、`ae8ba7c770e986422c1afd223b9c949e5cf32f120f81c4c8ee6756703b37f675`、`5c17e0f60d7f18e112fbea74b99c8fa1d67f20e88072ed2418babddc9cd54472`。
+- 固定规则从测试入口计至清理结束。实际 Nextest 0.9.138 `fc97e97bb` 在启动测试子进程前开表，退出后取值，`libtest-json-plus` 的 `exec_time` 取此表。本机 `rustc` `88d9e12ae` 的 `library/test/src/console.rs` 单例 `finished in` 计时包住 `run_tests`，包含原例的 `Drop` 清理。保留 r33 的 10.3067699 秒进程样本，原次用例入口至清理的耗时未记录。r38 已用分段探针看见 9.791631 秒用例体对应 10.247 秒进程，此轮直接以同一未插桩归档补齐适用的计时。 [Nextest 执行计时](https://github.com/nextest-rs/nextest/blob/fc97e97bbe0a3927482a694247da00c099f4269e/nextest-runner/src/runner/executor.rs#L653-L675) [Nextest JSON 计时字段](https://github.com/nextest-rs/nextest/blob/fc97e97bbe0a3927482a694247da00c099f4269e/nextest-runner/src/reporter/structured/libtest.rs#L370-L384)
+- 全部原断言、源及测试产物保留。两棵工作树与 `auto-web`/`auto-down` 钉版干净且不变。统一门原成果继续绑定 r33 候选。用例时限修正依据为实际时钟证据，未改产品或用例。下一阶段独立核以上诊断和重放，T-07 与实际合入仍待办。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 39 | from: work/T-03 | to: review/T-04 | status: executing | outcome: pass（同冻结程序计时控制 4/4） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: review（独立核验 F-122-MERGE-04 计时范围与收据）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
