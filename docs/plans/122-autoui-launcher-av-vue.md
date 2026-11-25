@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-122
-status: executing
+status: reviewed
 feature_name: U06 Launcher 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 5
+current_step: 6
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -115,7 +115,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
@@ -1053,6 +1053,20 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 - 对照 r33 基面，当前两仓主线的新增差额全是计划文档。现有主检出外部工作保留。当前候选和阶段回执具备送审条件。提审同时附带原 Iced／Edge 验收和 r33 组合回归、拟沉淀规范与 W1/A2Vue 接收草稿。T-05 复选框继续等实际 AV 合入和 W1 回执。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 42 | from: merge/T-05 | to: review/T-07 | status: executing | outcome: pass（同一冻结组合通过受影响回归门） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: review（两端独立终审）
+
+2026-11-25 stage: review | review_scope: final/T-07 | reviewer_identity/limitations: 独立上下文 av_phase_review 只读核对原实窗、原应用浏览器、现行冻结组合回归与拟沉淀规范 | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | base_commit: auto-ui c98fb971450f0dd5d20a0fc5ec72158906e25721 / auto-lang f4b9739206d65f8c71fa7224802bbbf81dfcb599 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 f67adb4203b56d3646e0c3a6947b718315d56d6cebf722c8fff429fd71042a03 / SD-02 原文 9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec，合入正文 bfec259e6e442cc07c57a8b39a6cad2aa38b92f9e591b3235b4866871e4f34c6 | acceptance_results: AC-01–04 pass，AC-05 待交付 | pending_closeout_gates: 两仓线性合入、W1/A2Vue 规范接收、T-08 归档及清理 | next: merge
+
+| 验收项 | 冻结复核 |
+|---|---|
+| V-01 原输入与依赖 | 原 028 和 096 项目与包消费关联可查。原始实跑版本、用户源和工具指纹见 rounds 17–18，当前组合入口见 round 33。 |
+| V-02a–d 受检语义与反例 | 稀疏记录、局部元素、JSON、查询及排序、条件短路、键值及错型检查通过。受影响旧宿主控制和新增回归范围见 rounds 33、37、39。 |
+| V-03 Windows AV/Iced | 原 Launcher 的列表查询、选择、拒绝、恢复、两次 Escape、关闭及迟到事件，Thumb 启动请求、最近项和关闭，均有原实窗记录。实机键盘记录和冻结组合的当前 Iced 回归各自绑定执行版本。两态原生离屏图用于 1280×800 边界、遮罩与面板颜色取证，字体与动态列表读回依据原实窗和当前界面断言。 |
+| V-04 A2Vue / Edge | 原 028 生成、生产构建和实际 Edge 测试覆盖两态操作、拒绝、提交、持久化和 1280×800 全屏遮罩。原 096 实际 Edge 记录与 VM 对照一致。r33 Edge 2/2 是受检 SFC 通用消费回归，原应用窗口使用已标版本的独立证据。 |
+
+- 本轮以 r33 候选真实窗口程序 SHA256 `094263c55cd188feb1db9ae204eecd1d1c1567f07cd73238e5a856e98a0a02a0`，消费已准备的 UI980 产物，使用原工程 `--source src/front/app.at --instances 1 --hold-ms 22000 --min-frames 3`；原 096 `--script '2:click:0:0'` 派发 `OpenPalette`、`runtime_track=ace`、5 帧、4.232 秒；原 028 `--script '2:click:0:0,100:click:0:17,140:click:0:3'` 派发 `Open/ShowGrid/Pick`、读回 Calculator 请求及最近项和 `visible=0`，67 帧、10.294 秒。均退出 0、零运行错误。动作由窗口运行器注入。Notes 及向下移动证据保留自原 440 帧记录。仓外 `r43-final-review/native-results.json` SHA256 `b51db1779a457fe0dc7e04c79e65d35b440790c6496b58ca111ae1a8513f49e1`。本轮无新构建、新测试或测试发现与清理耗时，不重复联合门。
+- 修订的 canonical 接收补丁 SHA256 `faa040a5fce0f059001a43e156fe9bb300ff73e5c6ddb443fe15b8a13d3128ee`，应用检查与审阅后的完整文件哈希一致。W1 与 A2Vue 各接收一条原 028 U06 行，各保留 096 作为控制。源码树 Git 干净，原应用本地生成及依赖目录仍属工作树清理范围。四棵树预检无 reparse point。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 43 | from: review/T-07 | to: merge/T-08 | status: reviewed | outcome: pass（AC-01–04 双端终审） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（实际双仓交付及各端接收）
 
 ## 10. 待澄清事项
 
