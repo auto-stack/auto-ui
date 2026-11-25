@@ -1000,6 +1000,25 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 37 | from: merge/T-05 | to: work/T-03 | status: executing | outcome: needs_fix（F-122-MERGE-04，原 Launcher Escape 计时） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: work（测量并降低原用例成本，保持行为断言）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（F-122-MERGE-04 分段定位完成，核冻结程序用例体时钟） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | code_commit: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | task_ids: T-03 | next_responsible_role: work（原程序定点计时终态）
+
+| 原 Escape 用例分段 | 第一轮 | 第二轮 |
+|---|---|---|
+| 工程源准备 | 0.019410 秒 | 0.019193 秒 |
+| 普通受检包编译 | 1.687921 秒 | 1.759831 秒 |
+| 实时包准备合计 | 6.459620 秒 | 4.177440 秒，其中 AGE 编译 2.360255 秒、AV 准备 1.753175 秒 |
+| 工程准备至包加载累计 | 8.994587 秒 | 6.786028 秒 |
+| 累计至初始 12 行就绪 | 9.314690 秒 | 7.101235 秒 |
+| 首次 Escape 后至恢复 12 行 | 0.154926 秒 | 0.154765 秒 |
+| 整体用例体至关闭完毕 | 9.791631 秒 | 7.477210 秒 |
+| 独立进程墙钟 | 10.247 秒 | 7.557 秒 |
+
+- 两份探针均在原 028 和同 Iced 模拟器入口执行原 `--exact --test-threads=1 --nocapture`，1/1、退出 0，输入及断言一致。第一轮初等 146.210 秒、Debug 单目标准备 102.065 秒、执行前等 4.344 秒。第二轮初等 16.921 秒、准备 88.348 秒、执行前等 79.199 秒。编译后各自再次确认空闲再执行，测试发现与清理未分计。原始日志 `r38-launcher-cost/probe.log` SHA256 `14ee310bd00ee6d145684e3c84a90fbae86e3043027d3a1a0bceccdb02907cc1`，`r38-launcher-cost-deep/probe.log` `237ea69e2c97f6f93d3eed1f704f82b12bd9d27811d87add9db90a515129eeb3`。对应 `phases.log` `80ec7e1ef309defee9b2dac8da0aef0a45423c0885c7ed8b4244ddad3d5e2f07`／`bb0a886c62164a44696859c6340b607239e1fc70d5492bac42f028e6dd822632`。
+- 在两个观测中主要波动集中在实时包准备。第一次进程超过 10 秒，入口至关闭的本体低于 10 秒，实证两种时钟会以不同口径跨过边界。r33 的 nextest `exec_time` 超限样本仍保留，尚未有该次内部时钟。按用户计时规则核验同一冻结产物上四条原测试从入口至清理的墙钟，并把进程墙钟单独保留。根据实际计时判定是否需要降低实现成本，避免依据单次进程数据改写原断言。
+- 完整临时探针补丁留仓外 `r38-launcher-cost-deep/probe-applied.patch` SHA256 `71407c04ec725f322f8a47a569e3cba4dd408b66730e30c29925ba3a3b74cbba`。已按三份修改文件哈希核对后逐个撤回，未触及其他文件，补丁复查可应用。两棵分支均干净，提交不变，无新正式用例。从 r33 校验过的归档提取原 `plan114_widget_packages-27444befde36f045.exe`，SHA256 `9dd5d3df12f1b01e87157b39664624a9b8b64714863d9bb2345ea7342eb48810`。原产物计时控制器 PID `1157352` 活跃，等共享机上其他 `cargo` 和固定组准备释放窗口。`r38-launcher-cost/frozen-archive/run-body-replay.ps1` SHA256 `baf510185f2b7fd4f6148ae595a939c592d648dfd90c755c1fdd48563fb9deb1`。未开始实际复放，未合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 38 | from: work/T-03 | to: work/T-03 | status: executing | outcome: partial（双探针定位装载成本，排队同一冻结程序的用例体回放） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: work（跟进 PID 1157352，判定真正计时门）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
