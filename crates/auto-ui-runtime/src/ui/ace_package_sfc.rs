@@ -1781,6 +1781,10 @@ mod p980_cond_render_tests {
         assert!(sfc.app.contains("AcePackageView"));
         assert!(sfc.app.contains("ColorPicker"), "child widget site is wired");
         assert!(sfc.app.contains("\"PickCommitted\""), "outbound channel maps to the parent handler");
+        assert!(
+            sfc.app.contains("[\"cancelled\"]: \"PickCancelled\""),
+            "unit cancel maps to the parent handler"
+        );
         assert!(!sfc.app.contains("storage.set"), "storage surface is normalized to model state");
     }
 }

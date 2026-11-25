@@ -1491,6 +1491,72 @@ fn declared_child_event_passes_the_authored_payload_to_its_parent() {
 }
 
 #[test]
+fn p122_implicit_child_unit_event_reaches_the_parent() {
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{current_session, AceNodeDesktopWindow, NodeDesktopMsg, StepOutcome},
+        Component,
+    };
+
+    let parent = r#"widget Page {
+    use { package: official from "./components" }
+    msg { PickCancelled }
+    model { cancelled bool = false }
+    on { .PickCancelled -> { .cancelled = true } }
+    view { Picker (oncancelled: .PickCancelled) {} }
+}"#;
+    let child = r#"widget Picker {
+    msg { "cancelled" }
+    view { button "Cancel" { onclick: .cancelled } }
+}"#;
+    let units = |parent, child| {
+        vec![unit("paint", "page", parent), unit("official", "picker", child)]
+    };
+    let entry = "paint::page";
+    let vue = generate_package_sfc(&units(parent, child), entry).unwrap();
+    assert!(vue.contains("[\"cancelled\"]: \"PickCancelled\""));
+
+    let explicit = parent.replace(
+        "oncancelled: .PickCancelled",
+        "oncancelled: .PickCancelled($event)",
+    );
+    let scalar_parent = parent
+        .replace("msg { PickCancelled }", "msg { PickCancelled(str) }")
+        .replace(".PickCancelled ->", ".PickCancelled(payload str) ->");
+    let scalar_child = child
+        .replace("msg { \"cancelled\" }", "msg { \"cancelled\"(str) }")
+        .replace("onclick: .cancelled", "onclick: .cancelled(\"reason\")");
+    for input in [
+        units(&explicit, child),
+        units(&scalar_parent, child),
+        units(parent, &scalar_child),
+    ] {
+        let error = generate_package_sfc(&input, entry).expect_err("invalid child cancel payload");
+        assert!(error.contains("source.age.child-event-payload"), "{error}");
+    }
+
+    ui980::require_prepared();
+    let mut native = NodeDesktopBridge::load_package(units(parent, child), entry, 1).unwrap();
+    native.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    let click = current_session(|session| {
+        let frame = session.package_frame(0).unwrap();
+        let target = frame.actions().iter()
+            .position(|action| action.source.message == "cancelled")
+            .unwrap();
+        NodeDesktopMsg::PackageClick {
+            session: session.id,
+            instance: 0,
+            revision: frame.revision,
+            target,
+        }
+    }).unwrap();
+    window.on(click);
+    assert!(matches!(native.step(), StepOutcome::Dispatched { msg, .. } if msg == "PickCancelled"));
+    assert_eq!(native.dispatch_log[0].2, [("cancelled".into(), "true".into())]);
+    native.close_session().unwrap();
+}
+
+#[test]
 fn vue_names_the_unavailable_reactive_computed_view_binding() {
     let source = r#"widget Card {
     model { count int = 2 }
