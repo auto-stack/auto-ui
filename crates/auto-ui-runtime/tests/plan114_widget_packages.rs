@@ -1722,60 +1722,78 @@ widget App {
 #[test]
 #[cfg(feature = "ui-iced")]
 fn p122_launcher_tab_enters_grid_and_focuses_navigation() {
-    use auto_ui_runtime::ui::{
-        ace_node_desktop::{install_bridge, with_bridge, AceNodeDesktopWindow, StepOutcome},
-        ace_source_prep::prepare_component_source,
-        ace_state_bridge::AceStateValue,
-        Component,
-    };
     use iced::keyboard::key::Named;
-    use std::{path::Path, time::{Duration, Instant}};
 
-    ui980::require_prepared();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/028-launcher");
-    let path = root.join("src/front/app.at");
-    let source = std::fs::read_to_string(&path).unwrap();
-    let prepared = prepare_component_source(&root, &source).unwrap();
-    let mut bridge = NodeDesktopBridge::load(&prepared.source, path.to_str().unwrap(), 1).unwrap();
-    bridge.open().unwrap();
-    let mut window = AceNodeDesktopWindow::default();
-    assert!(matches!(bridge.dispatch_typed(0, "Open", &[]), StepOutcome::Dispatched { .. }));
-    install_bridge(bridge);
-    let step = || with_bridge(NodeDesktopBridge::step).unwrap();
-    let states = || with_bridge(|bridge| bridge.states(0)).flatten().unwrap();
+    let mut launcher = LauncherKeyboard::open();
+    launcher.press(Named::Tab, "SwitchMode");
+    assert_eq!(launcher.state("mode"), "grid");
+    launcher.press(Named::ArrowDown, "MoveDown");
+    launcher.press(Named::Enter, "Pick");
+    assert_eq!(launcher.state("__desktop_cmd"), "launch\t015-notes");
+    assert_eq!(launcher.state("visible"), "0");
+}
 
-    let mut native = PackageFocusHarness::new();
-    let mut cache = Default::default();
-    let tab = iced_test::simulator::tap_key(Named::Tab, None).collect::<Vec<_>>();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !format!("{:?}", window.view()).contains("ModalExplicit") {
-        assert!(Instant::now() < deadline, "the palette modal must be visible before Tab");
-        step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let focus = window.take_focus_request();
-    let (messages, statuses) = native.events_with_status(&window, &mut cache, focus, &tab);
-    assert!(messages.is_empty(), "the window handles the authored Tab binding");
-    assert_eq!(statuses.first(), Some(&iced::event::Status::Ignored));
-    window.on(window.key_message("Tab").expect("Launcher declares a Tab shortcut"));
-    assert!(matches!(step(), StepOutcome::Dispatched { ref msg, .. } if msg == "SwitchMode"));
-    assert!(states().contains(&("mode".into(), AceStateValue::Str("grid".into()))));
+#[test]
+#[cfg(feature = "ui-iced")]
+fn p122_launcher_tab_round_trip_keeps_query_and_editor_focus() {
+    use iced::keyboard::key::Named;
 
-    let focus = window.take_focus_request().expect("switching to the grid requests editor focus");
-    let down = iced_test::simulator::tap_key(Named::ArrowDown, None).collect::<Vec<_>>();
-    for event in native.events(&window, &mut cache, [focus], &down) {
-        window.on(event);
-    }
-    assert!(matches!(step(), StepOutcome::Dispatched { ref msg, .. } if msg == "MoveDown"));
-    let enter = iced_test::simulator::tap_key(Named::Enter, None).collect::<Vec<_>>();
-    for event in native.events(&window, &mut cache, [], &enter) {
-        window.on(event);
-    }
-    assert!(matches!(step(), StepOutcome::Dispatched { ref msg, .. } if msg == "Pick"));
-    let states = states();
-    assert!(states.contains(&("__desktop_cmd".into(), AceStateValue::Str("launch\t015-notes".into()))));
-    assert!(states.contains(&("visible".into(), AceStateValue::Str("0".into()))));
-    with_bridge(NodeDesktopBridge::close_session).unwrap().unwrap();
+    let mut launcher = LauncherKeyboard::open();
+    launcher.type_letter("t", "Edit");
+    assert_eq!(launcher.state("q"), "t");
+    launcher.press(Named::Tab, "SwitchMode");
+    assert_eq!(launcher.state("mode"), "grid");
+    assert_eq!(launcher.state("q"), "t");
+    launcher.press(Named::Tab, "SwitchMode");
+    assert_eq!(launcher.state("mode"), "palette");
+    assert_eq!(launcher.state("q"), "t");
+    launcher.wait_for("the palette editor", |frame| frame.actions().iter().any(|action| action.source.message == "Edit"));
+    launcher.type_letter("o", "Edit");
+    assert_eq!(launcher.state("q"), "to");
+}
+
+#[test]
+#[cfg(feature = "ui-iced")]
+fn p122_launcher_rejection_restores_the_editor_without_launching() {
+    use iced::keyboard::key::Named;
+
+    let mut launcher = LauncherKeyboard::open();
+    launcher.type_letter("t", "Edit");
+    launcher.type_letter("o", "Edit");
+    launcher.wait_for_rows(5);
+    let moves = [Named::ArrowUp, Named::ArrowDown, Named::ArrowDown].into_iter()
+        .flat_map(|key| iced_test::simulator::tap_key(key, None)).collect::<Vec<_>>();
+    launcher.deliver(&moves, false, &["Move", "Move", "Move"]);
+    launcher.press(Named::Enter, "Submit");
+    let response: serde_json::Value = serde_json::from_str(&launcher.state("palette_response")).unwrap();
+    assert_eq!(response["commandId"], "012-stopwatch");
+    assert_eq!(response["status"], "rejected");
+    assert_eq!(launcher.state("__desktop_cmd"), "");
+    launcher.wait_for("the rejection message", |frame| {
+        format!("{:?}", frame.view()).contains("App launching requires the AutoOS desktop. Stopwatch")
+    });
+    launcher.type_letter("d", "Edit");
+    assert_eq!(launcher.state("q"), "tod");
+    assert_eq!(launcher.state("palette_response"), "");
+}
+
+#[test]
+#[cfg(feature = "ui-iced")]
+fn p122_launcher_escape_clears_query_then_closes_the_new_mount() {
+    use iced::keyboard::key::Named;
+
+    let mut launcher = LauncherKeyboard::open();
+    let original_instance = launcher.state("palette_instance");
+    launcher.type_letter("t", "Edit");
+    assert_eq!(launcher.state("q"), "t");
+    launcher.press(Named::Escape, "Close");
+    assert_eq!(launcher.state("q"), "");
+    assert_eq!(launcher.state("visible"), "1");
+    launcher.wait_for_rows(12);
+    assert_ne!(launcher.state("palette_instance"), original_instance);
+    launcher.press(Named::Escape, "Close");
+    assert_eq!(launcher.state("visible"), "0");
+    assert_eq!(launcher.state("palette_instance"), "");
 }
 
 #[test]
@@ -2949,17 +2967,128 @@ fn checked_focus_requests_belong_to_committed_widget_instances() {
 }
 
 #[cfg(feature = "ui-iced")]
+struct LauncherKeyboard {
+    window: auto_ui_runtime::ui::ace_node_desktop::AceNodeDesktopWindow,
+    native: PackageFocusHarness,
+    cache: iced_runtime::user_interface::Cache,
+    _bridge: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(feature = "ui-iced")]
+impl LauncherKeyboard {
+    fn open() -> Self {
+        use auto_ui_runtime::ui::{
+            ace_node_desktop::{install_bridge, AceNodeDesktopWindow, StepOutcome},
+            ace_source_prep::prepare_component_source,
+        };
+
+        static BRIDGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = BRIDGE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui980::require_prepared();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/028-launcher");
+        let path = root.join("src/front/app.at");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let prepared = prepare_component_source(&root, &source).unwrap();
+        let mut bridge = NodeDesktopBridge::load(&prepared.source, path.to_str().unwrap(), 1).unwrap();
+        bridge.open().unwrap();
+        assert!(matches!(bridge.dispatch_typed(0, "Open", &[]), StepOutcome::Dispatched { .. }));
+        install_bridge(bridge);
+
+        let launcher = Self {
+            window: AceNodeDesktopWindow::default(),
+            native: PackageFocusHarness::with_backend(Some("tiny-skia")),
+            cache: Default::default(),
+            _bridge: guard,
+        };
+        launcher.wait_for_rows(12);
+        launcher
+    }
+
+    fn wait_for(&self, description: &str, ready: impl Fn(&auto_ui_runtime::ui::ace_package_bridge::PackageFrame) -> bool) {
+        use auto_ui_runtime::ui::ace_node_desktop::{current_session, with_bridge};
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !current_session(|session| session.package_frame(0).is_some_and(&ready)).unwrap_or(false) {
+            assert!(Instant::now() < deadline, "Launcher frame did not show {description}");
+            with_bridge(NodeDesktopBridge::step).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_rows(&self, count: usize) {
+        self.wait_for(&format!("{count} commands"), |frame| {
+            frame.actions().iter().filter(|action| action.source.message == "Invoke").count() == count
+        });
+    }
+
+    fn state(&self, field: &str) -> String {
+        use auto_ui_runtime::ui::{ace_node_desktop::with_bridge, ace_state_bridge::AceStateValue};
+
+        let states = with_bridge(|bridge| bridge.states(0)).flatten().unwrap();
+        states.into_iter().find_map(|(name, value)| match value {
+            AceStateValue::Str(text) if name == field => Some(text),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Launcher has no text state named {field}"))
+    }
+
+    fn press(&mut self, key: iced::keyboard::key::Named, expected: &str) {
+        let events = iced_test::simulator::tap_key(key, None).collect::<Vec<_>>();
+        self.deliver(&events, key == iced::keyboard::key::Named::Tab, &[expected]);
+    }
+
+    fn type_letter(&mut self, letter: &str, expected: &str) {
+        let events = iced_test::simulator::typewrite(letter).collect::<Vec<_>>();
+        self.deliver(&events, false, &[expected]);
+    }
+
+    fn deliver(&mut self, events: &[iced::Event], tab: bool, expected: &[&str]) {
+        use auto_ui_runtime::ui::{ace_node_desktop::{with_bridge, StepOutcome}, Component};
+
+        let focus = self.window.take_focus_request();
+        let (messages, statuses) = self.native.events_with_status(&self.window, &mut self.cache, focus, events);
+        if tab {
+            assert!(messages.is_empty(), "the window handles the authored Tab binding");
+            assert_eq!(statuses.first(), Some(&iced::event::Status::Ignored));
+            self.window.on(self.window.key_message("Tab").expect("Launcher declares a Tab shortcut"));
+        }
+        for event in messages {
+            self.window.on(event);
+        }
+        for expected in expected {
+            let outcome = with_bridge(NodeDesktopBridge::step).unwrap();
+            assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == *expected), "{expected}: {outcome:?}");
+        }
+    }
+}
+
+#[cfg(feature = "ui-iced")]
+impl Drop for LauncherKeyboard {
+    fn drop(&mut self) {
+        use auto_ui_runtime::ui::ace_node_desktop::with_bridge;
+        let result = with_bridge(NodeDesktopBridge::close_session).unwrap();
+        if !std::thread::panicking() {
+            result.unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "ui-iced")]
 struct PackageFocusHarness(iced::Renderer);
 
 #[cfg(feature = "ui-iced")]
 impl PackageFocusHarness {
     fn new() -> Self {
+        Self::with_backend(None)
+    }
+
+    fn with_backend(backend: Option<&str>) -> Self {
         use iced::advanced::renderer::Headless;
 
         let renderer = iced_test::futures::futures::executor::block_on(iced::Renderer::new(
             iced::Font::DEFAULT,
             12.0_f32.into(),
-            None,
+            backend,
         ))
         .unwrap();
         Self(renderer)

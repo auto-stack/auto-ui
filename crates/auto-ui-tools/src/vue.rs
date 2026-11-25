@@ -8448,6 +8448,7 @@ fn ace_vue_sfcs(
     // host 成员）走**包面 SFC 生成器**——逐 widget 组件 lane 派生不出包面
     // handler（paint 的 21 个 handler 全在包面检查函数里）。生成件自包含
     // （子 widget 站点/通道已内联），故单件即根 App.vue。
+    #[cfg(feature = "ace-vue")]
     if let Some(root) = project_root_of(at_path) {
         if let Ok(prepared) =
             auto_ui_runtime::ui::ace_source_prep::prepare_vue_component_source(&root, content)
@@ -8495,7 +8496,6 @@ fn ace_vue_sfcs(
                 } else {
                     prepared.source.as_str()
                 };
-                let _ = std::fs::write("D:/autostack/plan-artifacts/plan-119/call.log", format!("has_store={has_store_decl} src_len={} modules={}", entry_source.len(), store_modules.len()));
                 match auto_ui_runtime::ui::ace_package_sfc::generate_linked_front_sfc(
                     at_path,
                     entry_source,

@@ -211,6 +211,48 @@ fn local_keeps_selected_identity_and_ignores_disabled_empty_and_old_rows() {
 }
 
 #[test]
+fn settings_original_commands_keep_sparse_defaults_and_local_order() {
+    let settings = include_str!("../../../examples/command-palette/src/front/app.at");
+    let (_, data) = settings.split_once("var commands List = ").unwrap();
+    let (data, _) = data.split_once("\n    }").unwrap();
+    let (prefix, choices) = APP.split_once("var choices List = ").unwrap();
+    let (_, suffix) = choices.split_once("\n    }").unwrap();
+    let mut model = mount(&format!("{prefix}var choices List = {data}\n    }}{suffix}"));
+    let ids = |model: &DynamicComponent| {
+        let rows = model.bridge().expand_heap_for_fingerprint(&child(model, "rows"));
+        assert!(matches!(rows, Value::Array(_)), "expected command rows, found {rows:?}");
+        rows.as_array().iter().map(|row| {
+            let row = model.bridge().expand_heap_for_fingerprint(row);
+            row.as_obj().get("id").unwrap().as_str().to_owned()
+        }).collect::<Vec<_>>()
+    };
+    let edit_query = |model: &mut DynamicComponent, query| {
+        edit(model, query);
+        model.drive_scheduler_to_quiescence(16);
+    };
+
+    tick(&mut model);
+    model.drive_scheduler_to_quiescence(16);
+    assert_eq!(ids(&model), ["theme.dark", "theme.light", "theme.settings", "files.open",
+        "settings.general", "settings.layout", "settings.managed"]);
+    edit_query(&mut model, " ThEmE ");
+    assert_eq!(ids(&model), ["theme.dark", "theme.light", "theme.settings"]);
+    let binding = child(&model, "binding");
+    let epoch = child(&model, "result_epoch");
+    action(&mut model, "Move", &[binding, epoch, Value::str("down")]);
+    assert_eq!(child(&model, "active_id"), Value::str("theme.light"));
+    edit_query(&mut model, "外观");
+    assert_eq!(ids(&model), ["theme.settings"]);
+    edit_query(&mut model, "管理");
+    assert_eq!(ids(&model), ["settings.managed"]);
+    assert_eq!(child(&model, "active_id"), Value::str(""));
+    edit_query(&mut model, "file");
+    assert_eq!(ids(&model), ["files.open"]);
+    invoke(&mut model, "files.open");
+    assert_eq!(emitted(&model, "request")["commandId"], "files.open");
+}
+
+#[test]
 fn provided_requires_the_current_request_even_when_query_text_repeats() {
     let mut model = model();
     set(&mut model, "mode", Value::str("provided"));

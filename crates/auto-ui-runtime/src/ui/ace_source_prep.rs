@@ -4372,7 +4372,7 @@ fn hoist_record_element_reads(on: &str, src: &str, model: &str, on_open: usize) 
     let mut counter = 0usize;
     for (open, close) in literals.into_iter().rev() {
         let body = &out[open + 1..close];
-        let mut parts = split_top_level_spans(body);
+        let parts = split_top_level_spans(body);
         let mut hoists: Vec<(usize, usize, String)> = Vec::new();
         for (start, end) in &parts {
             let Some(colon) = body[*start..*end].find(':') else {
@@ -4521,11 +4521,10 @@ fn delay_model_list_move_past_last_read(on: &str) -> String {
             continue;
         };
         let close = open + 1 + inner_len;
-        let arm = &on[line_start..=close];
         let indent_len = on[line_start..].len() - on[line_start..].trim_start().len();
         let indent = &on[line_start..line_start + indent_len];
         let body = &on[open + 1..close];
-        let Some((moved, new_body)) = delay_move_in_arm(body, indent) else {
+        let Some(new_body) = delay_move_in_arm(body, indent) else {
             out.push_str(&on[cursor..=close]);
             cursor = close + 1;
             continue;
@@ -4541,7 +4540,7 @@ fn delay_model_list_move_past_last_read(on: &str) -> String {
 
 /// 臂体内：找第一条顶层 `.<field> = <local>`，其后的顶层语句若读 `<local>`，
 /// 把赋值移到最后一条这样的语句之后。返回 `None` 表示无需/不可改写。
-fn delay_move_in_arm(body: &str, indent: &str) -> Option<(String, String)> {
+fn delay_move_in_arm(body: &str, indent: &str) -> Option<String> {
     let stmt_indent = format!("{}    ", indent);
     let stmts = top_level_stmt_spans(body, &stmt_indent);
     let mut moved_idx = None;
@@ -4585,7 +4584,7 @@ fn delay_move_in_arm(body: &str, indent: &str) -> Option<(String, String)> {
     new_body.push_str(&body[end..insert_at]);
     new_body.push_str(assign);
     new_body.push_str(&body[insert_at..]);
-    Some((field, new_body))
+    Some(new_body)
 }
 
 /// 模型成员 `.<field>` 的整词出现：`launcher.recent_apps` 不算 `.recent`。

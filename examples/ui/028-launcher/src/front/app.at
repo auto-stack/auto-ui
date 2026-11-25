@@ -60,6 +60,7 @@ widget App {
         var palette_query_seq int = 0
         var palette_query str = ""
         var palette_revision int = 0
+        var palette_mount int = 0
         var palette_response str = ""
 
         // ---- 网格形态（P5，对标 Activities/Launchpad）----
@@ -121,7 +122,7 @@ widget App {
     view {
         if .visible == "1" {
             if .mode == "palette" {
-                CommandPalette (open: true, title: "Launcher", placeholder: "Search apps…",
+                CommandPalette (key: f"${.palette_mount}", open: true, title: "Launcher", placeholder: "Search apps…",
                     commands: .palette_items, filterMode: "provided", query: .q, wrapNavigation: true,
                     revision: .palette_revision, resultsSession: .palette_session,
                     resultsQuerySeq: .palette_query_seq, resultsQuery: .palette_query,
@@ -721,7 +722,16 @@ widget App {
         .PaletteClose(payload) -> {
             let request = json.parse(payload)
             if .visible == "1" && request.instanceToken == .palette_instance && request.session == .palette_session {
-                .Close()
+                if request.reason == "escape" && .q != "" {
+                    // The child has ended its current session. Reopen with the cleared query.
+                    .q = ""
+                    .palette_instance = ""
+                    .palette_response = ""
+                    .palette_mount = .palette_mount + 1
+                    .ApplyFilter()
+                } else {
+                    .Close()
+                }
             }
         }
 
