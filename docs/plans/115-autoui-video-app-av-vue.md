@@ -239,3 +239,18 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 8 | from: work | to
 - **取舍说明**：第 3 项把一条具名边界（受检 widget 视图不支持路由）改成了支持，属 auto-ui 消费端能力补齐，不改 AGE 共享语义；第 4 项完全在 auto-ui 的通道选择内。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 9 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: b85b54b2 | next: work
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **A2Vue 产品入口 + 冷构建通过**；G5 回归补上并挖出一条新缺口；浏览器验收（G6）未做 | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `b85b54b2` | code_commit: `aaa70669` | task_ids: T-02（G5）、T-06（生成 + 冷构建） | next_responsible_role: work（G6：先生成后端的离线构建冲突，再 Playwright；媒体段待解锁）
+
+- **桌面仍锁屏**（本轮复查），T-03 媒体段未重试。
+- **产品入口核对通过**：`auto build --render vue` 经 `auto-ui-tools/vue.rs:8331` `use` 的是同一个 `generate_routed_front_sfc`（上一轮 grep 模式漏了 `use` 行，结论已更正）。用工作树自建的工具实测：`cargo build -p auto-ui-tools --features ace-vue`（`auto-ui-tool.exe` SHA256 前 16 位 `8F143C71C72105BB`），`AUTO_UI_TOOL_BIN=<工作树 exe> AUTO_UI_ACE_VUE=1 auto build --render vue --gen-only` 在 019 的 scratch 副本（`plan-artifacts/plan-115/probe/watchmut/019`，pac 依赖路径已改绝对）上 exit 0：`Routes: 2`、29 个文件；`router/index.ts` 两条路由指向真实页面，`src/` 下无 `ace-route-error`。语料工作树未被触碰。`auto` 用的是主检出 auto-man 的调试二进制。
+- **冷构建通过**：生成工程 `pnpm install --offline`（13.7s）后 `pnpm build`（`vue-tsc && vite build`）exit 0，35 模块，3.70s；产物 `index.js` 193.36 kB、`home.js` 80.01 kB、`watch.js` 77.77 kB。留证 `probe/watchmut/build.log`、`probe/watchmut/build_front.log`。
+- **G5 永久回归（`tests/plan115_a2vue_routed.rs`）**：
+  - `route_parameters_seed_the_page_model` **通过**（0.09s）。它顺带挖出一条兄弟缺口：**store 只被页面消费、壳不消费**时，壳的作用域带着该 store 单元，AGE 报 `store … has no checked widget consumer`——019 只是碰巧壳也消费同一个 store。修（`aaa70669`）：`RouteTable::entry_units` 不再把入口没有导入的同包纯 store 单元带入作用域。
+  - `store_backed_pages_generate_on_the_checked_widget_lane` **标为 ignored（已知缺口）**：同一夹具下页面自身在 A2Vue 通道仍报 `source.syntax: expected fn, found widget`。已排除：文本静态化、字段改 int、去掉 `store.Init()`、store 空 `on`、store 后补函数、用真实单元名、壳也导入/读取 store。AV 通道同一夹具通过（`p115_diag av` → `OK session=Some(1) routes=1`）；019 真语料不触发。**根因未定位**。**不计入完成**。
+- **改后复核**：019 真语料两条通道仍通过（`sfc` → `OK app=App pages=[home, watch]`；`av` → `OK session=Some(2) routes=1`）。lib 过滤：214 过 / 3 败——`real_u03…`（基线已有）、`f5…`（并行干扰）；另见一次 `plan536_t12_send_route_survives_stream_open_arg_throw`，单跑过滤器 0 命中（按名重跑未复现），**未再深究，记为未解释**。
+- **集成测试族的环境事实（新发现，非本计划引入）**：`plan114_widget_packages` 需先 `ace_node_desktop_window --prep-only` 并设 `ACE_NODE_DESKTOP_PREPARED_RUSTC="$(rustc --version)"`，否则 41 个 `PREPARATION_REQUIRED`。准备好之后：会话基线 `396d5578` 是 45 过 / 16 败，当前代码两次整文件运行是 44/17 与 45/16，失败集合逐次变化；HEAD 独有的 4 个用例单独跑全过（0.60s）。即该族在本机本来就有约 16 个时序敏感失败，**与本计划改动无关**，但也没有被解释。留证 `a2vue/{p114_base,p114_head,p114_full2,p114_alone}.log`。
+- **G6 未做，两道前置**：① 生成的 Rust 后端在 scratch 里 `cargo build --offline` 解析失败——`auto-web-contract` 的 `links` 值冲突（`failed to select a version for auto-web-contract which could resolve this conflict`）；② 用 JS 按 `api.at`+`db.at` 重写一个后端是替身而非真实服务，没有采用。浏览器侧：合同内联后 `auto:back:` 调用走相对页面源的普通 `fetch("/api/…")`（非 scoped），所以宿主 = 静态 `dist` + 真实 `/api`。原验收 `tests/smoke.spec.ts` T1–T10 的前置是 `auto run` 起前后端，T-06 应照此做。
+- **仍未验证（不计入完成）**：`navigate` 钩子与参数注入的运行期正确性（只有代码审读与生成物文本核对）；T-03 媒体段全部。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 10 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: aaa70669 | next: work
