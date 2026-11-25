@@ -50,9 +50,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let merged = dedupe_store_blocks(&joined);
 
     let started = std::time::Instant::now();
+    let app_at = root.join("src/front/app.at");
     let (multi, stores) = match generate_sfcs_with_lane_product_stores(
         &merged,
-        "src/front/app.at",
+        &app_at.to_string_lossy(),
         "@/a2x_rt.mjs",
         "@/a2x_rt.mjs",
     ) {
@@ -96,6 +97,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &store.code,
         )?;
     }
+    // PLAN-041/057：SSE/timer 等 store 侧资源由 per-App 上下文持有并释放；
+    // store composable 引用 `./__autoStoreContext`（产品车道由编译器落盘）。
+    std::fs::write(
+        out.join("stores/__autoStoreContext.ts"),
+        auto_ui_compiler::ui_gen::api::AUTO_STORE_CONTEXT_TS,
+    )?;
     for widget in &multi.widgets {
         let target = if widget.name == "App" {
             out.join("App.vue")
