@@ -254,3 +254,21 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 9 | from: work | to
 - **仍未验证（不计入完成）**：`navigate` 钩子与参数注入的运行期正确性（只有代码审读与生成物文本核对）；T-03 媒体段全部。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 10 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: aaa70669 | next: work
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **T-03 媒体段取得执行证据**（载入/切换/播放/坏源/恢复/退出释放），修掉两道原生缺口 | outcome: pass（进行中；G6 与页面独立消费 store 的缺口仍开） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `aaa70669` | code_commit: `fd9de1fd` | task_ids: T-03 | next_responsible_role: work（G6）
+
+- **桌面已解锁**（本轮前台为 ZCode），T-03 媒体段本轮补测。**更正第 8 轮的归因**：当时把"视频 shader 从不被驱动"归到锁屏，只对了一半——解锁后的高帧运行里 shader 绘制仍为 0。锁屏只解释了帧数低；真正的原因在下面第 1 条。
+- **缺口 1（布局）**：受检包视图里 `<video class="w-full h-full">` 的布局结果是 **911 × 0**。链路：视频包装每帧被布局但 `draw` 从未被调用 → 补丁版 iced `Column::draw` 会跳过**边界不与视口相交**的子节点，零尺寸矩形不相交。对照实验（scratch 副本，`probe/watchmut/ab`）：播放器列去掉 `overflow-hidden` → 911×288 且 shader 被绘制、mpv 引擎创建；保留 `overflow-hidden` → 0。根因是 **PLAN-642 的 `overflow_fallback`**——`justify-center/end` + `overflow-hidden` 的列把内容包进 Shrink 高度的 Scrollable，Fill 高度子项在其中恒为 0。修（`style_widgets.rs`）：列确有 Fill 高度子项时不套这层兜底（子项样式在转成 iced Element 后丢失，由投影层置位）；无此类子项的列语义不变。修后原语料：视频 911×384（`md:h-96` 断点命中），shader 绘制 291 次。
+- **缺口 2（资源）**：`mpv::widget::RUNTIMES` **没有任何释放路径**——每挂载一个视频控件建一个引擎，页面切走/会话关闭后都留着（V-03 明确要求释放）。修：`VideoWidgetState` 登记它绘制到的运行时，iced 丢弃该状态时最后一个引用解除即移除非稳定键运行时（引擎按文档顺序析构）；稳定键运行时保持跨挂载共享。
+- **实测（未修改的 019 语料，`av/r5/{m11,s1,s2,s3,final}.log`）**：
+  - 载入：夹具收到 `libmpv` 的 Range 请求（`bytes=0-`、尾部 `bytes=7564493-`、`bytes=44-`），暂停态首帧上屏。
+  - 切换 + 坏源：`/watch/1 → /watch/7`，mpv 取 `ForBiggerMeltdowns.mp4` 后报 **`无法播放该媒体：unrecognized file format（错误码 -17）`**；路由到 `/watch/7`，页面自身无 error。切页时引擎被复用（同树位置的状态被 iced 保留），非泄漏。
+  - 坏源后恢复：在 `/watch/7` 点相关视频回到 `/watch/1`，**再次出帧**；事件序 `载入→出帧→坏源错误→切回→出帧`。
+  - 播放：原语料的 `<video>` 无 `paused: false`，默认暂停（与浏览器 `<video controls>` 一致）。scratch 副本加 `paused: false` 后 **314 帧上屏 / ≈9 秒**，无错误。
+  - 退出释放：`close` 脚本步后三个会话全部 `closed`，**引擎销毁 1 次**（修前为 0）。
+- **仍缺的 T-03 证据**：`controls: true` 的原生播放控件**交互式播放**（点播放/暂停/进度条）没有操作——"播放"只在自动播放变体上观察到；画面仍只有 `PrintWindow` 截图（`av/r4/printwindow.png`，是修复前的黑框），**没有修复后的视频画面截图**。
+- **验证**：新增 `mpv::widget::tests::plan115_dropped_widget_states_release_their_unshared_runtime` 与 `…stable_key_runtimes_survive_state_drops`（均过）。lib 过滤 `plan115 mpv::widget plan642 plan663 plan370 plan050 plan054 layout style_widgets`：171 过 / 4 败 / 1 ignored——`plan642_store_qualified_len…`、`plan050_imported_component_icon…` 单跑通过（并行抖动）；`plan370_015_behavior` 两个在**会话基线 `396d5578` 上同样失败**（基线已有）。**布局修复没有永久回归**：无窗布局测试台 `layout_tests.rs` 依赖的 `iced-layout-tests` feature 在当前 `Cargo.toml` 里已不存在；该修复只有真窗前后对照证据。
+- **G6 前置定位（未动手修）**：生成的 Rust 后端离线解析失败的原因是**依赖根混用**——workspace 里 `auto-lang-core` 等指向主检出 `D:\autostack\auto-lang`，而 `auto-web` 指向 `D:\autostack\.wt\ui-115\auto-web`，两边各带一份 `auto-web-contract`，于是 `links` 冲突。这是 scratch 工程放在组目录之外造成的解析结果，不是产品缺陷；把工程放到 `D:/autostack/.wt/ui-115/` 组内（各仓之外）重新生成应可让依赖同根。
+- 临时探针已全部撤除（补丁版 `iced_widget`、`video_uplink` 无改动）；保留的 `P115_MEDIA_DIAG` 观测点均只读一次开关。夹具进程已停。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 11 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd9de1fd | next: work
