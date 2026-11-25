@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-121
-status: executing
+status: execution_done
 feature_name: U06 Blog Viewer 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 12
+current_step: 13
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -98,7 +98,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | V-04 A2Vue | 同样的原项目和输入，经已交 A2Vue 生成、实际构建和真实浏览器观察适用行为、错误与关闭。引用证据逐行核 SDK、入口、资源和版本。 |
 | V-05 交付 | 对所交目标记录实际命令、生成/构建/运行终态、独立预期、日志摘要及落主提交。保原平台条件、失败、资源与恢复。 |
 
-新增验证项由 T-09 定位宿主入口和观察点，以下均待执行。
+新增验证项由 T-09 定位宿主入口和观察点，执行结果见 §9。
 
 | 用例 | AC / 工作任务 | 入口与区分性判据 |
 |---|---|---|
@@ -180,8 +180,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
   - 2026-11-25 两仓 AV 实现和六份规范已快进合入。W1 §14 已登记 021 与原 Gallery 两行，主线原样 021 点赞和关闭复验通过。详见 §9。
-- [ ] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue
   - work，AC-03，021 依赖 T-02、T-12。运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
+  - 2026-11-25 原样 021 的严格生成、Vite 生产构建、真实 VM 后端与 Chromium 原测试 8/8 通过。断线重试、写入保护、离页取消、键盘返焦、Gallery 原页和双 App Store 生命周期通过，见 §9。
 - [ ] T-07 独立终审
   - review，AC-04，核 AC-06 至 AC-08 和 V-06 至 V-11 的收据、原验收与可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -555,9 +556,20 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 20 | from: work | t
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 21 | from: work | to: work | status: executing | outcome: partial，原主题缺口已修复，当前 021 产物和四个主题 token 已核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `ad52039c`、AutoLang `2c80b5bd8` | next: work，当前候选原矩阵、返焦与网络失败恢复
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-06 原样 A2Vue 验收 | outcome: pass | branch: `plan-121-dev` | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | code_commit: AutoUI `21c1c44b6356d75582aa1e4d468bfa513e94651d`、AutoLang `2c80b5bd819bd62c59fb0de8c6e91ff4e1fc9104` | criteria: AC-01、AC-03、AC-06 至 AC-08 | next_responsible_role: review，T-07
+
+- Vue 在本次 App 挂载的路由器内记录原激活入口。返回后，只对仍匹配源位置、受检动作和类型化参数的唯一控件返焦。受检路由动作所在的卡片可由键盘 Enter 或 Space 激活。离页取消页所属的请求。连接错误显示可访问提示，只有已发送的请求全为 GET 时才提供显式重试，失败的写请求可由用户再次明确发起。SD-01 记录同一合同。
+- 使用 T-06 冷准备的原 021 与 Gallery 源和资产、原 Playwright，以及独立的 Tally Store 对照。本次源码修复后用 `cargo build --locked --offline -j1 -p auto-ui-tools --features ace-vue --bin auto-ui-tool` 重建工具，60.739 s，exit 0。工具 SHA-256 `B11FDECD409B663ED5BD9438F8B6C9B4E7658BD77CF060187B10E517CD8D81DB`。`auto build --render vue --strict --gen-only`、`pnpm install --offline --frozen-lockfile`、Vite 生产构建按三个入口重跑，全部 exit 0。021 分别 42.727、0.603、4.276 s，Gallery 167.778、0.622、20.674 s，Tally 7.106、0.440、3.961 s。沿用冷准备后的依赖和输入。原 021 及 Gallery 的项目文件和原用例均无改动。
+- 通过 `auto run --render vue --server vm` 启动原 021 实际后端。两端口和 6 篇种子准备 12.339 s，退出并确认两端口关闭 1.586 s。原 Playwright Chromium T1–T7 与 T-P037 8/8，exit 0，外层 34.842 s。逐例 2.5、3.2、3.2、4.9、3.5、3.3、4.0、4.8 s。覆盖筛选、应用外壳内的详情页与 3 段正文、原 `ClapPost` 双向点赞、真实发布及校验、确认删除、主题状态跨路由保留。
+- 补充 Chromium 回放四项均 exit 0。冻结原详情请求遭遇 `CONNECTION_RESET` 后显式重试，真实 GET 200 并恢复详情，返回列表。首次整组样本 16.322 s。隔离复验仍用同一脚本、工具和原项目，服务准备 6.465 s，另开浏览器预编译 Vite 原列表与详情模块 15.921 s 后关闭，随后独立浏览器从启动到关闭 3.394 s，产品退出及双端口核验 1.688 s。该独立复验把服务和 Vite 准备单列，保留首次过限样本。写入断线无 Retry、实际计数不变且手动点赞可恢复，7.138 s。离页取消实际待完成的详情请求，重新进入后恢复，6.971 s。原文章卡片键盘进入后返回同一卡片，4.399 s。无新增永久用例。
+- Gallery 原 `/navigationmenu` 在 Chromium 使用既有 Vue 控件和两个原 `href`，覆盖键盘打开、方向键、Enter、Escape、返焦、切路由卸载及重挂关闭态，外层 4.891 s，exit 0。Tally 在真实生成 App 和 Router 核对共享状态跨路由、页本地状态重置、两个同名应用隔离、迟到页和应用事件拒绝、重挂新 Store，外层 1.929 s，exit 0。AutoLang 两份 A2X TS 文件逐 blob 与 T-02 完整通过分支一致，结合本轮原样点赞及两个阶段的受检运行证据复用 V-10、V-11。已交 Iced 行及同树 AV 证据继续按 T-05 收据复用。
+- 原始材料在 `D:/autostack/plan-artifacts/plan-121/t06-edge-*`。SHA-256 前 16 位为严格生成控制器 `A3F56C4BBF30A181`，原 Playwright `65E8A0EA8AFD2F53`，021 浏览器控制器 `00EB787763A113FD`，隔离重试控制器 `980D4EC052CA2A80`，写入保护 `31252FF1963D9B63`，离页请求 `675D4CEB220D453D`，返焦 `6D082F66A796F606`，原 Gallery `4E0F03750D3CFD20`，Tally `48A946634489DD83`。两仓候选 clean，T-07 核验最终源与证据，T-08 负责 A2Vue 合入、登记与归档。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 22 | from: work | to: review | status: execution_done | outcome: pass，T-06 原样 A2Vue 产品与补充行为验收通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `21c1c44b`、AutoLang `2c80b5bd8` | next: review，T-07 最终复核
+
 ## 10. 待澄清事项
 
-1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已合入两仓主线并登记 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
-2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
+1. **021 产品验收。** AV 已合入两仓主线并登记 W1 收据。A2Vue 的原样生成、构建、浏览器、失败恢复和完整退出已通过 T-06，待 T-07 终审与 T-08 交付。
+2. **`/navigationmenu` 原页证据。** 两端已用原页验证键盘、焦点恢复和卸载。A2Vue 原链接与实际控件见 T-06，Iced 原生窗口和路由会话证据见 T-05 前的复核记录。两端证据交 T-07。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
