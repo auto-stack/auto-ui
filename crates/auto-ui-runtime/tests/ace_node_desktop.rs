@@ -360,8 +360,8 @@ fn p980_node_desktop_byte_len_lane_is_not_ui_dispatch() {
 fn p980_node_desktop_lane_tag_queue_isolation_and_double_close() {
     ui980::require_prepared();
     let (src, path) = counter_fixture();
-    let mut bridge = NodeDesktopBridge::load(&src, &path, 1).expect("loads");
-    let s1 = bridge.open().expect("open s1");
+    let mut first = NodeDesktopBridge::load(&src, &path, 1).expect("load first bridge");
+    let s1 = first.open().expect("open s1");
     let before = host_session_stats(s1).unwrap();
 
     // ① 错标签（大小写差一位）→ BAD_OP；负打包值 → BAD_SLOT；均零 UI 效果。
@@ -379,8 +379,12 @@ fn p980_node_desktop_lane_tag_queue_isolation_and_double_close() {
         "lane-discipline refusals leave zero UI effects"
     );
 
-    // ② 第二个 live session：current 切到 s2，s1 存活但非当前。
-    let s2 = bridge.open().expect("open s2");
+    // ② 两个 bridge 各持一个会话。第二个成为 current，s1 仍可按句柄访问。
+    let duplicate = first.open().expect_err("reject opening an active bridge");
+    assert!(duplicate.starts_with("ace.desktop.session-already-open:"));
+    assert!(!host_session_stats(s1).unwrap().closed);
+    let mut second = NodeDesktopBridge::load(&src, &path, 1).expect("load second bridge");
+    let s2 = second.open().expect("open s2");
     assert_ne!(s1, s2);
     push_event(0, TARGET_INC); // 落入当前 session（s2）的 typed 队列
     assert_eq!(
@@ -400,6 +404,7 @@ fn p980_node_desktop_lane_tag_queue_isolation_and_double_close() {
     // ③ 显式 close 存活的非当前 session → 0；同句柄再 close → -2（不复活）。
     assert_eq!(raw_close(s1), ui980_status::OK);
     assert_eq!(raw_close(s1), ui980_status::SESSION_CLOSED);
+    second.close_session().expect("close s2");
 }
 
 #[test]
