@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 3
+current_step: 2
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -86,7 +86,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [x] T-02 接通本计划的具体运行接口（**第 15 轮按复审 R-03/R-04/R-05 修复后重新标记，待复审确认**）
+- [ ] T-02 接通本计划的具体运行接口（**第 16 轮复审：R-07 未闭，不可交付**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
 - [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
@@ -364,4 +364,15 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 14 | from: review |
 - A2Vue 的三个提交（`b85b54b2`、`aaa70669`、`1859c212`）与 AV 阶段的提交在同一段历史里，T-05 落 AV 阶段时会一并带入。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 15 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4 | next: review
+
+2026-11-26 stage: review | review_scope: phase（仅受影响项；修复轮 1） | reviewer_identity: 独立复审代理（与首轮同一上下文续审；只读） | plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 4410d4f41d8a80dbe9811b39e2da3f4166f32d25` | base_commit: `396d5578` | dependency_revisions: `auto-lang 3cca8d352` | spec_inputs: `ace-route-page-loading.md`、`native-codegen-semantics.md`（工作树版） | next: work
+
+- **闭合**：R-01（`build_column` 入口无条件取走、显式传参，`note_fill_height_child` 仅一处调用且紧邻 `build_column`）、R-03（`review/intbase` 两条通道与页面挂载均 OK）、R-04 的注释反例（`review/cmt` OK）、R-06（按登记闭合）。**`inj` 的处理被判定为可接受**：AGE 的 `entry_node()` 就是入口单元的第一个组件，不改语义、写进规范是对的；遗留一条非阻塞改进——现行诊断仍报成 `model has no field 'store'`，应改为"模块入口是 widget X 而非路由页"。
+- **R-05 部分闭合**：已写的四段与代码一致（含"`判定只看该列自己的直接子项`"自 R-01 起为真）。仍缺：合成字段名 `__auto_route_path` 未写明为宿主保留；store 作用域应写明"同包"；mpv 运行时生命周期（卸载释放、稳定键不释放）无条文；受检浏览器视图的改动（去掉 `sfc-widget-route` 边界、无会话时回落到 widget 源的 `fetch`、新增 `video` 元素）无条文；源归一（`?T` → 0/1 元素列表、裸标识符 `button` 标签 → f-string、合同内联）无条文。
+- **新发现 R-07（中高，T-02/AC-02，能力缺口，非修复轮引入；首轮未覆盖）**：兄弟 store 里两个 handler **共用同一个载荷名**时，应用在两条通道上都挂。复现 `review/cxE/019`＝原语料 + 消息表一项 + `.Pick(c str) -> { .active_tab = c }`（复用 `.SetCategory(c str)` 的 `c`）⇒ `p115_diag av`/`sfc` 均 `FAIL … model has no field 'store'`（span 落在壳的 `store.Init()`）；对照 `review/cxF`（载荷改名 `p`）两条通道 OK；int 载荷复用 `c`（`cxB`）、两个字符串 handler 共用 `v`（`cxD`）同样挂。**诊断被掩盖**（入口 inspection 报 `inspect=ok`、`p115_diag store` 通过），根因**未定位**。019 只是因为载荷恰好叫 `c`/`t`/`q` 而通过。
+- **修复 diff 未引入新回归**（R-01 调用点、R-04 回溯扫描、R-03 门控均核过）。一条**未测**的疑点：`moved_params` 仍按名字在全单元范围匹配，int 载荷复用字符串载荷的名字时会被加 `.clone()`（R-07 先失败而无法单独观察）。默认构建的损坏得到复核（HEAD 上 3 个 `E0433`，本计划未触及那三个文件）；"基线同样失败"仍是实现的声明。
+- **T-02 在 `4410d4f4` 上不可交付**；**T-03 开着时 AV 阶段不能通过**（V-03 的核心就是原项目上的载入/切换/播放/坏源恢复/释放，而媒体证据仍只有实现的日志：没有 真实→真实 切换、恢复只有 1 帧、没有留存坏源请求）。R-02 作为用户决定搁置是对的。
+- **测试表**：构建 39s；lib `-- plan115 layout_tests plan642 plan663` 84 过 / 0 败 / 1 个既有 ignored（构建 44.98s、测试 7.89s）；`plan115_a2vue_routed` 3/3、`plan115_app_package` 4/4；默认构建 exit 101。新增/变更用例 5 个，均 ≤0.93s。未做真实窗口媒体运行。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 16 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4 | next: work
 
