@@ -514,6 +514,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下轮起点：读 `av-core` 执行器里 Conv 的实现（查 `MirInstr::Conv` 的求值臂），确认是否支持 Dyn→List；支持则在 `hir_adapter` 的字段赋值降级处按「dst 列表 / src Dyn」改发 Conv，并补正反用例；不支持则退回到校验器局部放行方案（并记录运行期风险）。
 - 其余状态不变：A2Vue 端完整（18/18 含 SSE）；AV 端仅余此一跳与真窗脚本。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: `Conv` 只收数值对（`av.rs:5307` 数值矩阵），不能承载 Dyn→List；只剩校验器放行或新指令 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 已核实：`MirInstr::Conv` 的运行期实现要求两侧槽都是数值型（`scalar_shape_of(...).num_ty()`，非数值直接 `admission violation`）——**不能**用 Conv 承载 Dyn→List。
+- 剩余两条：①在 `mir_verify` 对「dst=List 槽、src=JSON/Dyn 槽」的 Move 放行，并在运行期用「JSON 数组即列表 RC」的事实承担（非数组在迭代处已具名拒）；需先映射 type id 1/11 与 MirType 表，补正反用例。②新增一个受检的 Dyn→List 指令（更重）。
+- 建议：优先①，先转储该过渡模块的类型表确认 id；其余状态不变（A2Vue 18/18；AV 仅余此一跳）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
