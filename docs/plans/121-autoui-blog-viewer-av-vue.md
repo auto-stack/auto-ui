@@ -154,9 +154,17 @@ AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navig
 
 新增 `checked_navigation_menu_route_uses_vue_controls_and_keeps_link_destinations`（真实 SFC 组件导入和链接值）进程 0.278 s。新增 `iced_navigation_menu_restores_focus_and_releases_the_routed_session`（窗口键盘消息、可访问性焦点、旧会话拒绝）进程 0.845 s，原页同用例 3.730 s。均低于 10 s。发现未单计。原 Iced 首页 `/` 仍带独立诊断，真实侧栏能进入本轮目标页。其余细节及命令在 `D:/autostack/plan-artifacts/plan-121/nav-*.log`。
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r1 | checkpoint: 116 落主后的 021 Store 对照 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | base_commit: AutoUI `0d346166`、AutoLang `04391169d` | code_commit: AutoUI `ada56780`、AutoLang `cc0d31bdf` | task_ids: T-02 | next_responsible_role: work
+
+116 归档收据的 AutoUI `0d4f4c24` 和 AutoLang `081794df7` 均核为主线祖先。两条 121 分支重基后，Iced 保留 116 的媒体装载条件和 121 的原菜单适配；基于合并语法重生成嵌入数据。与新基面逐段比对，八个 AAC 数据段仅 `age-package` 与 `aac` 变化。直接重放本轮 ACE conformance，组件入口 28/28（0.254 s），116 Store 导入 5/5（0.168 s）。临时对照用同一个 `BlogStore` 源和消费者，完整闭包中的 `use blog_store: BlogStore` 绑定成功，`use store: BlogStore` 失败；只投影消费者单元时，显式模块名也失败。对照源与日志为 `D:/autostack/plan-artifacts/plan-121/116-blog-store-identity.{rs,log}`，探针链接及重放合计 3.381 s，无新增永久用例。
+
+更新后调试工具已构建（10 m 16 s，窗口 SHA-256 `87DA6D2AAD0BF43F…`，生成工具 `33D043FC0F7C7F1D…`）。从 T-01 归档重取原 021，`--project` 装载在入口报 `model has no field store`，exit 4（0.968 s）；严格 `build --render vue --gen-only` 同诊断，exit 1（1.973 s）。单独在临时复制件中改用显式模块名，两端仍以同诊断退出（0.211 s / 0.808 s）。日志为 `116-integrated-blog-{av,vue}.log` 和 `116-module-name-control-{av,vue}.log`。原项目的渲染、业务和生命周期未进入运行验证。重冻后的四条 ACE grammar scope 回归全部通过（0.51 s）。
+
+用户提出通用 Store 设施的方向。用应用的 Store 声明定义状态和消息，实例由应用挂载所有者创建和释放，外壳和路由页共用实例。常规 Vue 已有 `AutoStoreContext`，AV 已有同次挂载的根与嵌套子件共享能力。121 以原样 021 验证应用实例隔离、路由页共享和退出清理，保留现有内容、交互及失败恢复判据。
+
 ## 10. 待澄清事项
 
-1. **021，共享路由与 store 装配。** 等 PLAN-116 的消费版本可用，由 AutoUI 两条生产入口对真实闭包重新验证 `use store: BlogStore`。仅对已证实的 021 差额继续修复。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
+1. **021，共享路由与 Store 装配。** PLAN-116 已交付。最小对照确认目前的 ACE 包绑定需要实际模块名，且单单元投影看不到跨单元 Store。剩余接缝包括旧式 Store 导入定位、两端路由投影及应用实例所有权，由 121 的原样 021 验证。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
 2. **`/navigationmenu`，工作阶段验证已记录。** 原标签语法在 `c73d726c2`，两端产品接线在 `972e16d3`。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。留待对应阶段复审及正式交付。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
