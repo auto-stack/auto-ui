@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 2
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -90,7 +90,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [ ] T-02 接通本计划的具体运行接口（**第 16 轮复审：R-07 未闭，不可交付**）
+- [x] T-02 接通本计划的具体运行接口（**第 21 轮：R-07 根因定位并修复后重新标记，待复审确认**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
 - [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
@@ -396,7 +396,7 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 16 | from: review |
 
 §10 补充（2026-11-26，诊断检查点）——**需要用户裁定的两件事**：
 1. **R-02（T-03）**：(A) 在本计划内实现原生视频控件并在未改动的 019 上重跑 T-03；或 (B) 经 `new` 修订 T-03/V-03，把"原语料可播放"改为"作者控件驱动的播放已验证 + 原生控件由另一计划负责"。
-2. **R-07（T-02）**：(A) 继续在本计划内查到 AGE 的具体语句并修（可能需要动 `auto-lang`，超出本计划"消费 auto-lang、不写共享语义"的边界）；或 (B) 把"同名载荷 + handler 局部变量导致 store 导入静默失败、诊断被掩盖"作为具名缺口登记给 auto-lang 的 owner 计划，本计划只做①"让诊断显形"，T-02 据此修订。019 自身不触发该形状。
+2. ~~**R-07（T-02）**：(A) … 或 (B) …~~ **已不需要裁定（2026-11-26 第 21 轮更正）**：根因不在 AGE，而是本计划自己引入的 bug（见 §9 第 21 轮），已在 auto-ui 内修复，`auto-lang` 未改动。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 17 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变）| next: user
 
@@ -415,3 +415,18 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 19 | from: user | t
 - **未做、等裁定**：R-02（T-03）、R-07（T-02）。T-03 媒体重跑还需桌面解锁。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 20 | from: work | to: user | status: executing | outcome: waiting（裁定未到；本轮只做了不依赖裁定的工作） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: ea1ccd6b | next: user
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **R-07 根因定位并修复**（更正第 17 轮的诊断：不是 AGE，是本计划的 bug）；R-05 余项已补 | outcome: pass（进行中；T-03 仍开） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `ea1ccd6b` | code_commit: `4914b0a6` | task_ids: T-02（R-07）、T-04（R-05） | next_responsible_role: review（R-05、R-07）／user（R-02）
+
+- **R-07 根因（`4914b0a6`）——更正第 17 轮**。第 17 轮我把问题归到"AGE 对 store handler 局部变量 + 载荷名的内联处理"，这是错的。让被掩盖的诊断显形之后（入口导入了 `video_store` 单元的 `VideoStore`，但受检编译没有绑定这次导入），把归一后的 store 单元落盘，直接看到了坏行：
+  ```
+  .Pick(c str) -> {
+   ..active_tab = c.clone()
+  ```
+  链条：更早的一步把单行 handler 拆成两行并在行尾留一个空格（` .active_tab = c `）→ 本计划的 clone 改写用"原行长 − **两端**去空白后的长度"取缩进前缀，行尾空白让差值多算一个字符，前缀成了 `" ."`，再拼上以 `.` 开头的目标 ⇒ `..active_tab = …`。这是 store 单元里的语法错误 ⇒ 该单元的 store 声明不被投影 ⇒ 导入它的入口绑定落空 ⇒ AGE 只在入口 handler 上报后果（`model has no field store`）。载荷名之所以"要紧"，只因为 `c` 是被移动的载荷、会触发这次改写；叫 `p` 时不改写，所以对照通过。**与复审者的描述对照**：现象描述正确；"AGE 内联问题"的归因不成立——那是我第 17 轮的错误诊断，不是复审者的。
+- **修**：缩进前缀改为行首空白；载荷克隆只看**当前 handler** 头里声明为字符串的形参（复审者那条"未测的疑点"被其反例 `cxB` 证实——int 载荷复用字符串载荷的名字会被误加 `.clone()`）；入口导入了兄弟单元声明的 store 而编译未绑定时，诊断指明导入与声明单元（`ace.store.import`），原诊断附后。
+- **验证**：新增回归 `plan115_store_handler_clone_keeps_the_indent_on_lines_with_trailing_whitespace`；`plan115_store_handler_value_reads_of_owned_fields_clone` 增加"int 载荷复用字符串载荷名"用例。复审者全部反例重放：`cxE`、`cxF`、`cxB`、`cxD`、`intbase`、`cmt` 在 AV 通道装载且页面挂载 `error:null`；`inj` 仍是已写进规范的合同情形。lib 过滤 `plan115 layout_tests plan119 plan124 store prep`：186 过 / 3 败（已知三个）/ 1 个既有 ignored；`plan115` 12/12。`plan114_widget_packages`（provider 已备）46 过 / 15 败，其中不在基线集合里的 2 个单跑 3/3 通过（负载敏感，与此前观察一致）。019：`av`、`sfc` 均 OK。
+- **裁定事项更新**：§10 的第 2 件（R-07）**撤销**。仍需裁定的只剩 **R-02（T-03）**。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 21 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4914b0a6 | next: review
+
