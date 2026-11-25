@@ -958,6 +958,16 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 34 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（两档发现完成并核对 32 条新增及 Gallery 选集） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（按原进程核对 AutoUI 与 AutoLang 终态）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（AutoUI 无新增断言失败，一条新增用例超时限，AutoLang 接续） | candidate: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | phase_gate: running | delivery: pending | next: merge（语言固定组终态和 Launcher 计时归因）
+
+- AutoUI 等待日常执行窗口 489.102 秒，13:31:22 起从同一 Debug 归档实跑。日常 548/555，原 ignore 3，外层 231.681 秒、退出 100。真浏览器 2/2，外层 12.594 秒、退出 0。无缺失终态。七条日常失败身份、panic 正文逐条与原同输入基线一致，零新增断言失败。原 031 通过，单例 13.0781822 秒；新无参事件用例 0.2450807 秒。原日志 `r33-phase-gate/ui-gate-final/run-daily.stdout.log` SHA256 `7ae046b37bf4b3512714fce94f4b4788c8d4acb6cd2056e38d3bfa11d4997244`，`run-browser.stdout.log` `d56dc78c8a9d728874b91742e9e0c0c357802e202b86254282f9f779c4c04750`，逐例核验 `ui-results-audit.json` `f25fcabef93d072104403022987cdeec5a34c32ca5beb03bcb75b0d385c83175`。清理未分计，准备与发现见 r33/r34。
+- 四个邻接目标全通过。`autoscape_native_gallery` 4/4、各例执行时间合计 7.453 秒，`ase_native_todo` 1/1、8.256 秒，`ase_m0_sessions` 8/8、3.397 秒，`autoscape_shell_navigation` 20/20、9.537 秒。两个条件窗口专档按上轮口径排除。
+- 计划的 32 条 AutoUI 新增用例断言全过，31 条合计满足逐例时限。`plan114_widget_packages::p122_launcher_escape_clears_query_then_closes_the_new_mount` 有效终态 10.3067699 秒，高于 10.000 秒。原 028 同样输入在 r27 该例 7.0301104 秒，三个同用 `LauncherKeyboard::open()` 的邻居由 7.7614909、6.7253661、7.4079445 秒升至 9.8308213、9.7612929、9.9303641 秒。原 028、096 与组件包树在两候选间无差额。仍需定位原工程 prep、受检包编译、初挂载、输入编辑、双次 Escape 及关闭各自成本。原超时数据留在门禁，复放用于归因。队列 `333328` 等协调器 `842056` 退出及机器空闲，用两份已核 SHA256 的原 Debug 归档和同 UI980 provider 依次重放这四个原始用例。`compare-launcher-cost.ps1` SHA256 `ab7c59619ea5cb5d3ef176f8bf80ea3336d0670cac4885ccabfc66ca2d6db51a`。本轮新增正式用例为零。
+- 13:35:27 AutoUI 退出，协调器顺序启动现有语言控制器 `296416`。核实活跃且在等待其他 Cargo/AAC 准备，语言准备尚未开始。当前三进程 `842056`、`296416`、`333328` 活跃，AutoUI 无在跑子门。
+- 对原三份 Iced 窗口和三份浏览器原件重核版本与实际终态。原 Palette 1,054 帧、Thumb 440 帧、Settings 240 帧均无错误，浏览器 Launcher、Settings、布局三份回放均通过。`r33-phase-gate/handoff-prior-evidence-audit.json` SHA256 `2e99336be0dc94292c15a858b16f24af9d87994afe240f602b476fccbb3cdb24`。为规范 §14 W1 和 §15 A2Vue 各准备接收草稿，`canonical-receipt-draft.patch` SHA256 `652b515fa74dfd9cc226eece6a922c347908b5f27cc9fcfcd1c70339e894c984`，对当前候选 `git apply --check` 通过。草稿仍在仓外，T-07 独立核验与实际两仓落主后签发。两仓产品尚未合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 35 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（AutoUI/Gallery/浏览器终态，Launcher 计时诊断已排队） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（顺序跟进 AutoLang 296416 和计时对照 333328）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
