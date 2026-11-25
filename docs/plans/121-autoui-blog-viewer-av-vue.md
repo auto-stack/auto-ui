@@ -6,8 +6,8 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 3
-total_steps: 14
+current_step: 9
+total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
@@ -81,9 +81,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | delta_id | 操作 | 规范目标 | 前后规则与理由 | 验收 |
 |---|---|---|---|---|
 | SD-01 | modify | AutoUI `docs/specs/runtime/ace-route-page-loading.md` | 在受检页和辅助模块装配合同上明确 Store 的包级绑定、旧式导入定位和逐页诊断。 | AC-06 |
-| SD-02 | modify | AutoUI `docs/specs/runtime/component-and-store-instances.md` | 将已有 App 级共享、隔离和释放合同落到受检路由。明确页面重挂与应用 Store 生命周期，并分别记录 Vue、Iced 的消费入口。 | AC-07 |
-| SD-03 | modify（随语言实际改面确认） | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 在同包跨单元 Store 规则中记录本阶段实际新增的受检描述或 AV 会话接缝，沿用声明绑定与类型校验。 | AC-06、AC-07 |
-| SD-04 | modify | AutoUI `docs/specs/runtime/ace-package-widgets.md` | 沉淀原 NavigationMenu 的控件、链接与路由卸载合同，沿用工作树中的提案和原页证据。 | AC-02、AC-03 |
+| SD-02 | modify | AutoUI `docs/specs/runtime/component-and-store-instances.md` | 将已有 App 级共享、隔离和释放合同落到受检路由。明确页面重挂与应用 Store 生命周期、同名页面字段与跨单元 Store 字段的归属，并分别记录 Vue、Iced 的消费入口。 | AC-07 |
+| SD-03 | modify | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 记录同包跨单元 Store 的绑定与 AV 会话接缝。补充受检文本控件的载荷，以及直接绑定可变文本字段的单位回调在写回后执行。 | AC-02、AC-03、AC-06、AC-07 |
+| SD-04 | modify | AutoUI `docs/specs/runtime/ace-package-widgets.md` | 沉淀原 NavigationMenu 的控件、链接与路由卸载合同。记录两端受检 `input` 和 `textarea` 的文本提交及 Iced 编辑缓冲生命周期。 | AC-02、AC-03 |
 | SD-05 | modify | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 记录受检 AGE 包面如何用已确认存在的 Option 访问并更新记录成员。说明分支事实绑定到同一个值、失效后的诊断及活臂和其余字段的保留规则。 | AC-08 |
 
 ## 6. 测试设计
@@ -165,9 +165,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 
 ### 原项目验收与交付
 
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，021 的路由 Store 联调消费 T-10 至 T-12。按实际阻断接原后端 API，并按 §2–5 完成其余运行接口。可独立验证的后端和 NavigationMenu 工作可以并行准备。
-  - 2026-11-25 原 021 后端契约及 Iced 首页实跑已通过。受检路由动作归 T-15。核对原编辑页的文本绑定、发布校验及写入后导航，见 §9。
+  - 2026-11-25 原 021 已在双端接通原编辑页的文本、发布校验、后端写入及返回列表。测试文章在两个独立运行中均成为第 7 篇并可打开详情，见 §9。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，021 依赖 T-02、T-11。运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -364,9 +364,27 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 6 | from: work | to
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 7 | from: work | to: work | status: executing | outcome: partial，T-12/T-15 已通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `29d9ff0e`、AutoLang `046c9c327` | next: work，T-02 原编辑页双端文本输入及成功发布
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-02 原样 021 受检文本和发布 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `6e482ee0728933206504fe95685ba58781c0ba72`、AutoLang `a6bad09e0bd35ae9c535a8b65697c8ace7810597` | next_responsible_role: work，T-03
+
+- AGE 将 `input`、`textarea` 的直接可变文本字段绑定与单位 `oninput` 回调编成一次受检更新。回调读取已写入的状态。保留显式文本载荷路径和原单位消息。Iced 多行缓冲随原生编辑控件的树状态释放，键盘编辑经受检文本队列提交。Vue 通过受检行协议接收文本。
+- Chromium 的首轮真实写入抓到回归。标题、作者、摘要和正文正确，分类却来自共享 Store 的 `All`。修复后，页面本地字段按其声明解析，`.store.category` 仍访问应用 Store。AV 回归用两个受检页和同名计数字段核对参数转发、共享提交及回滚。原 `editor.at` SHA-256 为 `B265BE9A7FC337B5A9B072FC744C5B289CB1F53EC876B77C41FED244D957BD58`，`blog_store.at` 仍为 T-10 的冻结值。
+- Iced 用原 `src/front/app.at` 实窗执行。空标题点击留在 `/new` 并产生校验。最终构建的发布回放经同一受检事件入口填写标题、作者、摘要和两段正文，真实 POST 后返回列表，再打开 `/post/7`。外壳显示 7 篇，编辑页旧会话已关闭，窗口呈现 217 帧，exit 0。该收据的当前页帧摘要仍取外壳帧，T-03 需要用正确的页面帧或布局入口核对原详情文本和完整退出。
+- A2Vue 严格生成、Vite 生产构建和实际 AutoVM 后端均通过。Chromium 验证空标题和空正文各自留页，输入清除对应校验。POST 及响应逐字段匹配，分类为 `Rust`，正文保留空行。返回列表显示 7 篇并打开 `/post/7`，详情显示原题名、作者与两段正文，页面脚本错误为零。原服务退出后确认测试端口已释放。
+
+| 验证 | 准备 | 执行与结果 |
+|---|---|---|
+| AV `plan981_age_package_av` | 构建 53.79 s | 71/71（0.49 s），含新增的单位回调写回与显式事件对照、扩大后的同名 Store 回归 |
+| Iced 宿主与原 Gallery | 测试构建 4 min 21 s | `plan124_routes` 10/10（10.92 s），`plan116_av_app_host` 5/5（0.48 s），`plan116_av_app_http` 5/5（0.60 s） |
+| Iced 新增键盘用例 | 复用同一个已构建测试程序 | 1/1（1.02 s）。两次挂载从各自空值接收中文和 Enter 换行，点击聚焦时没有文本提交 |
+| 原样 021 双端发布 | 两端工具构建 3 min 12 s，严格 Vue 生成约 48 s，Vite 2.10 s | Iced 窗口请求日志跨度约 15.7 s，Chromium 最终回放进程 4.59 s，均 exit 0 |
+
+证据在 `D:/autostack/plan-artifacts/plan-121/t02-*`。AV `D75FB79F3749FCDD`、宿主回归 `7F2080D456995220`、键盘用例 `9083119399812EC5`、原 Iced 发布 JSON `A2EC14671DE039A1`、空标题 JSON `2D3C9D6D69A4D451`、Vue 严格生成 `327EA712581FAE74`、Vite `8898C1FB203CA3D6`、原浏览器 `2A709F14CC756201`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 8 | from: work | to: work | status: executing | outcome: partial，T-02 原编辑页双端发布通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `6e482ee0`、AutoLang `a6bad09e0` | next: work，T-03 原样 Iced 的页面帧、失败恢复与退出，随后按原交付顺序
+
 ## 10. 待澄清事项
 
-1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost`、点赞和删除后导航已通过 Iced 窗口验证。成功发布待接通原编辑页的受检文本绑定。Iced 和 A2Vue 的应用级 Store 与受检路由动作已通过 T-11/T-12/T-15。原 API、失败与关闭合同继续适用。
+1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。Iced 和 A2Vue 的应用级 Store 与受检路由动作已通过 T-11/T-12/T-15。T-03 和 T-06 继续整体验证原项目的嵌入、焦点、失败恢复和完整退出。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
