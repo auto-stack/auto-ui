@@ -48,6 +48,9 @@ When a route page opened from an Iced control is left and the source page
 is mounted again, Iced restores focus if the new frame still offers the
 same activation and payload. Each bridge reports frames for its own
 session. A closed bridge has no active frame.
+Checked A2Vue routes use the originating control's checked action and payload
+to restore focus when that route returns. A removed or ambiguous control does
+not receive focus. The application router owns the return state.
 
 Iced and A2Vue application mounts own the checked Stores used by their shells
 and routed pages. A replacement page reads the current Store before `Init` and
@@ -68,6 +71,10 @@ use that session. Page replacement releases the page's reference. Closing the
 application releases the session, and reopening initializes a fresh backend.
 Checked A2Vue widgets use the application's same-origin API with the active
 widget request signal.
+An unhandled request failure leaves the previous checked frame in place and
+shows a request error in its mounted view. A read-only request can be retried
+through the same checked action. A transition that has sent a write is not
+offered for replay.
 
 ## Diagnostics and consumers
 

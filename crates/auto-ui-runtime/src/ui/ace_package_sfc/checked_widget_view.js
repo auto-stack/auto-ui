@@ -618,10 +618,11 @@ function checkedWidgetIcon(name) {
 
 const suspendedModalInputFocus = new WeakSet();
 
-function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path) {
+function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
   if (focusMarker !== null) props['data-auto-checked-focus'] = focusMarker;
+  if (activation !== null) props['data-auto-route-activation'] = activation.marker;
   for (const name of ['id', 'title', 'aria-label', 'aria-expanded', 'role', 'tabindex']) {
     if (properties.has(name)) props[name] = properties.get(name);
   }
@@ -681,6 +682,15 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   if (click !== null) {
     if ((children.every(child => child === '') || tag === 'mouse-area') && props['aria-label'] === undefined) {
       props['aria-label'] = [click.message, ...click.values].join(' ');
+    }
+    if (activation !== null && (tag === 'col' || tag === 'div')) {
+      props.role ??= 'button';
+      props.tabindex ??= '0';
+      props.onKeydown ??= event => {
+        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+        event.preventDefault();
+        event.currentTarget.click();
+      };
     }
   }
   if (tag === 'icon') {
@@ -900,6 +910,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   if (routedStore === undefined) throw new Error('ace.widget.store: missing application owner');
   const rendered = shallowRef(null);
   const appearance = aceAppearance === null ? null : shallowRef(null);
+  const requestIssue = shallowRef(null);
+  const router = aceRouting?.router;
+  const routeFocusKey = Symbol.for('auto.checked-route-focus');
+  const routeFocus = router ? (router[routeFocusKey] ??= { origins: [], requested: null, restore: null }) : null;
   const pointerSamples = new WeakMap();
   const panSamples = new WeakMap();
   let current = null;
@@ -930,7 +944,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   }
 
   function draw(changes = new Map(), effects = widgetEffects(), storeBase = routedStore?.read() ?? null) {
-    const frame = { models: new Map(), timerOwners: new Map(), initActions: new Map(), effects, focusTargets: new Map(), storeBase };
+    const frame = { models: new Map(), timerOwners: new Map(), initActions: new Map(), effects,
+      focusTargets: new Map(), activations: new Map(), storeBase };
     const building = new Set();
 
     function widget(node, inputs, path, parent, channels, suppliedSlot = null) {
@@ -1027,6 +1042,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           return checkedCanvasNode(element, owner, frame, path, dispatch);
         }
         let click = null;
+        let activation = null;
         let close = null;
         const bindings = new Set();
         const listeners = new Map();
@@ -1074,7 +1090,14 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             continue;
           }
           const { property, key, flags } = checkedDomBinding(kind);
-          if (property === 'onClick') click ??= event;
+          let clickActivation = null;
+          if (property === 'onClick' && click === null) {
+            click = event;
+            if (routeFocus !== null) {
+              clickActivation = registerRouteActivation(frame, owner, element.site, event);
+              activation = clickActivation;
+            }
+          }
           const callbacks = listeners.get(property) ?? [];
           callbacks.push(domEvent => {
             if (!active || current !== frame || element.properties.get('disabled') === 'true' ||
@@ -1099,13 +1122,13 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
               values[action.inputValue] = domEvent.currentTarget.value;
               dispatch(frame, { ...action, values });
             } else {
-              dispatch(frame, action);
+              dispatch(frame, action, null, clickActivation?.duplicate === false ? clickActivation.key : null);
             }
           });
           listeners.set(property, callbacks);
         }
         return nativeWidgetNode(element, render(element.children, owner, path, suppliedSlot), click, close, listeners,
-          registerFocusTarget(frame, owner, element.properties.get('id')), path);
+          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation);
       });
     }
 
@@ -1146,12 +1169,61 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     frame.effects.focus.length = 0;
   }
 
+  function registerRouteActivation(frame, owner, site, event) {
+    const key = JSON.stringify([owner.definition.name, owner.path, site, event.message, event.types, event.values]);
+    const previous = frame.activations.get(key);
+    if (previous !== undefined) previous.duplicate = true;
+    const target = { key, marker: `${focusScope}-${nextFocusMarker++}`, duplicate: previous !== undefined };
+    frame.activations.set(key, target);
+    return target;
+  }
+
+  function restoreRouteActivation(frame) {
+    const pending = routeFocus?.restore;
+    if (!active || !mounted || frame === null || current !== frame || !pending || router.currentRoute.value.fullPath !== pending.from) return;
+    const target = frame.activations.get(pending.key);
+    if (!target || target.duplicate) return;
+    const element = document.querySelector(`[data-auto-route-activation="${target.marker}"]`);
+    if (!element || element.disabled || !element.matches('button, a[href], [tabindex]')) return;
+    element.focus({ preventScroll: true });
+    if (document.activeElement === element) routeFocus.restore = null;
+  }
+
+  const stopRouteFocus = aceRouting?.outlet ? router.afterEach((to, from, failure) => {
+    if (failure || to.fullPath === from.fullPath) return;
+    const origin = routeFocus.origins.at(-1);
+    const request = routeFocus.requested;
+    routeFocus.requested = null;
+    routeFocus.restore = null;
+    if (origin?.to === from.fullPath && origin.from === to.fullPath) {
+      routeFocus.restore = routeFocus.origins.pop();
+      void nextTick(() => restoreRouteActivation(current));
+    } else if (request?.from === from.fullPath && request.to === to.fullPath) {
+      routeFocus.origins.push(request);
+    } else {
+      routeFocus.origins.length = 0;
+    }
+  }) : null;
+
   async function applyFrameNavigation(frame) {
     if (!active || !mounted || aceRouting === null) return;
     for (const path of frame.effects.navigation.splice(0)) {
       if (!active) return;
       if (path === null) aceRouting.router.back();
-      else await aceRouting.router.push(path);
+      else {
+        const activation = frame.effects.activation;
+        const request = activation == null ? null : {
+          key: activation,
+          from: router.currentRoute.value.fullPath,
+          to: router.resolve(path).fullPath,
+        };
+        routeFocus.requested = request;
+        try {
+          await router.push(path);
+        } finally {
+          if (routeFocus.requested === request) routeFocus.requested = null;
+        }
+      }
     }
   }
 
@@ -1205,6 +1277,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     }
     if (frame.effects.focus.length !== 0) void nextTick(() => applyFrameFocus(frame));
     if (mounted) {
+      if (routeFocus?.restore) void nextTick(() => restoreRouteActivation(frame));
       if (frame.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(frame));
       reconcileTimers(frame.timerOwners);
       startPendingMutation();
@@ -1438,12 +1511,13 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     for (const action of actions) yield* applyWidgetAction(transition, action);
   }
 
-  function dispatch(frame, action, enabled = null) {
-    dispatchActions(frame, [action], enabled, { remaining: 4096 });
+  function dispatch(frame, action, enabled = null, activation = null) {
+    dispatchActions(frame, [action], enabled, { remaining: 4096 }, activation);
   }
 
-  function dispatchActions(frame, actions, enabled, budget) {
+  function dispatchActions(frame, actions, enabled, budget, activation = null) {
     if (!active || current !== frame) return;
+    requestIssue.value = null;
     a2x_widget_begin_frame();
     if (enabled !== null) {
       try {
@@ -1457,12 +1531,13 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       }
     }
     const transition = {
-      sequence: nextTransition++, models: frame.models, touched: new Set(), inputs: new Map(),
+      sequence: nextTransition++, models: frame.models, touched: new Set(), inputs: new Map(), actions,
       changes: new Map(), effects: widgetEffects(), budget, held: new Set(), controller: null,
-      storeBase: routedStore?.read() ?? null,
+      storeBase: routedStore?.read() ?? null, retryable: true,
       opensOutlet: !outletReady && actions.some(action =>
         action.path === 'root' && action.handler === aceComponents[root].handlers.Init),
     };
+    transition.effects.activation = activation;
     transition.iterator = applyWidgetActions(transition, actions);
     advanceWidgetActions(transition, 'next');
   }
@@ -1499,6 +1574,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     if (!validRequest) {
       throw new Error('ace.widget.http: invalid request');
     }
+    transition.retryable &&= typeof request === 'string';
     if (transition.controller === null) {
       transition.models = new Map(transition.models);
       transition.controller = new AbortController();
@@ -1528,7 +1604,21 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     }
     if (!pendingHttp.has(transition)) return;
     a2x_widget_begin_frame(transition.workBudget);
-    advanceWidgetActions(transition, method, value);
+    try {
+      advanceWidgetActions(transition, method, value);
+    } catch (error) {
+      if (method !== 'throw' || error !== value) throw error;
+      const { actions, retryable, effects: { activation } } = transition;
+      const issue = { retry: null };
+      if (retryable) issue.retry = () => {
+        if (!active || !current || requestIssue.value !== issue || !actions.every(action => {
+          const owner = current.models.get(action.path);
+          return owner && Object.values(owner.definition.handlers).includes(action.handler);
+        })) return;
+        dispatchActions(current, actions, null, { remaining: 4096 }, activation);
+      };
+      requestIssue.value = issue;
+    }
   }
 
   function commitWidgetChanges(frame, changes, effects, storeBase) {
@@ -1574,6 +1664,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   onMounted(() => {
     if (current === null) return;
     mounted = true;
+    if (routeFocus?.restore) void nextTick(() => restoreRouteActivation(current));
     if (current.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(current));
     if (hasShortcuts) window.addEventListener('keydown', onShortcut);
     reconcileTimers(current.timerOwners);
@@ -1589,6 +1680,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   onBeforeUnmount(() => {
     if (hasShortcuts) window.removeEventListener('keydown', onShortcut);
     active = false;
+    if (stopRouteFocus !== null) {
+      stopRouteFocus();
+      delete router[routeFocusKey];
+    }
     stopStore?.();
     mounted = false;
     for (const transition of pendingHttp) cancelWidgetHttp(transition);
@@ -1602,6 +1697,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     if (current !== null) current.view = null;
     current = null;
     rendered.value = null;
+    requestIssue.value = null;
     keep(null);
   });
 
@@ -1636,14 +1732,20 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   }
 
   function renderView() {
-    if (appearance?.value == null) return rendered.value;
+    const issue = requestIssue.value;
+    const notice = issue && h('div', { role: 'alert', class: 'flex items-center gap-3 p-3' }, [
+      'Unable to complete the request.',
+      issue.retry && h('button', { type: 'button', onClick: issue.retry }, 'Retry'),
+    ]);
+    const view = notice ? [notice, rendered.value] : rendered.value;
+    if (appearance?.value == null) return view;
     const { family, mode } = appearance.value;
     const palette = paletteFor(family)?.[mode] ?? {};
     return h('div', {
       'data-auto-theme-root': '1',
       class: ['contents', mode === 'dark' && 'dark'],
       style: Object.fromEntries(Object.entries(palette).map(([key, value]) => [`--${key}`, value])),
-    }, rendered.value);
+    }, view);
   }
 
   return {
