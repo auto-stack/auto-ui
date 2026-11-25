@@ -1041,6 +1041,19 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 40 | from: review/T-04 | to: review/T-04 | status: executing | outcome: partial（原归档直接核哈希与四例原件检查通过，待独立结论） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: review（继续同一独立复核）
 
+2026-11-25 stage: review | review_scope: phase/T-04 | reviewer_identity/limitations: 独立上下文 av_phase_review 只读复核冻结提交、探针与四份原始复放 | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（F-122-MERGE-04 关闭） | reviewed_commit: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | base_commit: auto-ui c98fb971450f0dd5d20a0fc5ec72158906e25721 / auto-lang f4b9739206d65f8c71fa7224802bbbf81dfcb599 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 f67adb4203b56d3646e0c3a6947b718315d56d6cebf722c8fff429fd71042a03 / SD-02 9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec | acceptance_results: AC-01/02 及 AC-04 AV 阶段定点通过 | next: merge（T-05 候选门）
+
+- 独立复核确认 Nextest 原样本 10.3067699 秒及该次用例本体耗时的取证缺口保留。r38 保留原断言和清理的探针测得一次 9.791631 秒用例体／10.247 秒进程，对应两种计时范围。冻结归档同程序原用例 4/4，入口至清理分别为 6.81、6.73、6.71、6.78 秒。四份原日志与逐项哈希、归档成员身份、两次 Escape 和清理断言均核实。本轮复核无新测试、编译或执行。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 41 | from: review/T-04 | to: merge/T-05 | status: executing | outcome: pass（计时定点复核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: merge（汇总冻结候选门）
+
+2026-11-25 stage: merge | merge_scope: phase/T-05-candidate | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（受影响回归门，送 T-07） | candidate: auto-ui 8947b9d3d1992de8e518ee93566a89969a6e86d0 / auto-lang dbc06201e210f77bfa5c2da65ce39d363be3ee0f | acceptance_results: AC-05 待实际合入及 W1 回执 | next: review（T-07）
+
+- 冻结 r33 AutoUI 常规组 548/555，7 项既有失败逐项与双仓基线相同，原退出 100；Edge 2/2，Gallery 4/4、Todo 1/1、会话 8/8、导航 20/20。32 条新增用例全部通过，31 条原进程计时和 Escape 同一原程序精确用例体计时分别满足上限，保留原进程超限值。AutoLang 五固定组 3,324/3,380，56 项既有失败逐项与基线相同，原退出 1；21 条新增均通过且低于 0.569 秒。原命令、准备／执行墙钟及原件哈希见 rounds 33、37、39。此阶段复用同冻结结果，无新构建、测试或清理计时。
+- 对照 r33 基面，当前两仓主线的新增差额全是计划文档。现有主检出外部工作保留。当前候选和阶段回执具备送审条件。提审同时附带原 Iced／Edge 验收和 r33 组合回归、拟沉淀规范与 W1/A2Vue 接收草稿。T-05 复选框继续等实际 AV 合入和 W1 回执。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 42 | from: merge/T-05 | to: review/T-07 | status: executing | outcome: pass（同一冻结组合通过受影响回归门） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8947b9d3 / auto-lang dbc06201e | next: review（两端独立终审）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
