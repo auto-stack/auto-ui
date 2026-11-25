@@ -211,3 +211,16 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 6 | from: work | to
 - **T-03 仍未测**：`<video>` 的真实媒体载入/切换/播放（需 G7 的 `AUTO_MEDIA_ORIGIN_MAP` + `media_server.mjs`）、坏源恢复、会话退出后的请求与播放资源释放。A2Vue 侧 G5/G6 未动。基线红测试 `real_u03_apps_load_through_desktop_bridge` 不在本计划范围，未处理。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 7 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 288a2f13 | next: work
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: T-03 媒体段——映射接通，**媒体观察因工作站锁屏未取得** | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `288a2f13` | code_commit: `0ae0238d` | task_ids: T-03（部分） | next_responsible_role: work（A2Vue G5/G6 不受影响可先做；媒体段待解锁后补测）
+
+- **已落地（`0ae0238d`）**：G7 的 `AUTO_MEDIA_ORIGIN_MAP` 原先只接在组件面渲染器上，受检包视图的 `<video>` 把作者 `src` 原样透传——019 的外部样例地址在无外网时必然载入失败。现经同一个映射（拆出纯函数核 + 回归 `plan115_media_origin_map_rewrites_only_matching_prefixes`）。新增 `P115_MEDIA_DIAG`（默认关、只读一次环境），沿链打印：求值后的 `src` → iced 转换 → shader `draw` → GPU `prepare` → mpv 引擎获取/库路径。
+- **实测到的位置**：`render_video src="http://127.0.0.1:4319/gtv-videos-bucket/sample/BigBuckBunny.mp4" paused=true`（映射生效）；其后的 shader `draw` / GPU `prepare` / mpv 引擎**零次**，验收夹具 `media.log` 零请求。
+- **原因（环境）**：`GetForegroundWindow` = "Windows 默认锁屏界面"、`LogonUI.exe` 在跑——**工作站处于锁屏**。锁屏时 DWM 不呈现应用窗口，iced 只在事件到来时重建视图（`deadline reached (frames=39/100000)`，≈4 帧/秒），控件绘制被跳过。对照：未锁屏时的运行是 574–664 帧。锁屏后的 6 次运行（`run5..run10`、`try1..try4`）帧数 23–48、全部零视频活动。
+- **视觉确认取得（仅未锁屏时）**：`CopyFromScreen` 抓不到该窗口（只得到壁纸），改用 `PrintWindow(hwnd, PW_RENDERFULLCONTENT)` 成功——`av/r4/printwindow.png`：watch 页侧栏 VideoApp、"Back to Home"、分类 "Tech"、播放器为**黑框**（那次未设 `AUTO_MPV_LIB`/低帧，属未解码状态，非结论）。
+- **运行前置（下一轮照做）**：`libmpv` 只从 `AUTO_MPV_LIB` 或 exe 同目录解析，须设 `AUTO_MPV_LIB=D:/autostack/tools/mpv/libmpv-2.dll`；`AUTO_MEDIA_ORIGIN_MAP="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample=http://127.0.0.1:4319/gtv-videos-bucket/sample"`；夹具 `node plan-artifacts/plan-115/av/r4/media_server_log.mjs`（带请求日志的副本，原件未改）；id 1 = `BigBuckBunny.mp4`（真实媒体），id 7 = `ForBiggerMeltdowns.mp4`（坏源），链路 `/watch/1 → /watch/7` 即"真实 → 坏源"。**未设 `paused: false` 时视频默认暂停**（与浏览器 `<video controls>` 默认一致），"播放"需要显式驱动。
+- **仍未测（不计入完成）**：媒体载入、切换、播放、坏源恢复、会话退出后的请求与播放资源释放。**解锁动作**：用户解锁工作站（或告知可在何时跑）。解锁后若高帧运行里 shader `draw` 仍为 0，则回到代码侧继续定位（届时本轮的档位可直接给出断点）。
+- **验证**：6 个 `plan115*` 回归全过；定向复跑 `plan047_*`（29 个）与 `f5_embedded_fullstack_multi_store_isolation` 均过（证实此前是宽过滤并行干扰）；`real_u03_apps_load_through_desktop_bridge` 仍是基线已有的红。留证 `av/r4/{win*,try*,final_tests.log,media.log,printwindow.png}`。夹具进程已停。
+- **顺带发现**：窗口脚本的 tick 按 `view()` 计数，锁屏/遮挡时会低到脚本根本跑不到；判断一次运行是否有效先看 `deadline reached (frames=N/…)` 的 N。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 8 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 0ae0238d | next: work
