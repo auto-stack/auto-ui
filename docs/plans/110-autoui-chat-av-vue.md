@@ -722,7 +722,30 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 本轮执行一个 work 阶段：AV 端七处接通修复全部落地并提交，V-03 的取消/断连/恢复/关闭取证完成，新增 6 条永久回归。work 未完成（AV 车道 SSE 订阅面未做），保持 `executing`，下一轮继续 work。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: AV 车道 SSE 订阅面——现有接口无法接通，需要用户裁定（§10 Q8） | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| branch: plan-110-dev | code_commit: 无（本轮只读调研）| task_ids: T-02/T-03（进行中）| blockers: §10 Q8 | next_responsible_role: user
+
+- 事实：017 的流事件载荷是记录——`NewMessage(Message)`、`Typing(TypingEvent)`（`chat_store.at`）。宿主向包面派发的载荷类型 `ComponentFieldValue` 只有 `Int/Bool/Str/F32`（auto-lang `age_component.rs`），`AceStateValue` 同样只有标量；没有「宿主 JSON → 类型化记录载荷」的入口。Vue 车道靠 JS 动态对象（`085784fa` 生成 EventSource，`NewMessage(data)`），AV 没有对应面。
+- 因此 AV 端的 T6/T7/T9（SSE 连接、NewMessage 推送、跨会话 typing）不是「接通既有接口」，而是一项新能力：auto-ui 侧的宿主 SSE 客户端（回环明文 HTTP 长连接 + 事件队列 + 关闭清理）加 auto-lang 侧「宿主以记录载荷派发消息」的新写面。是否做、由谁做，属 §10 Q8。
+- 本轮未改代码；其余不受影响的工作（帧路由/桥重放的单元回归、`hir_adapter` 能力派生片段收敛）留待 Q8 之后与收尾一并处理，避免在裁定前继续扩大 auto-lang 写面。
+- 解除条件：用户给出 Q8 的选项。
+
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 32 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui a0ae0398 / auto-lang f54298c3e | next: user（§10 Q8）
+
+- 本轮只做了 AV SSE 订阅面的可行性调研（只读），结论是需要用户裁定，未执行任何阶段写入。第一个等待轮次。
+
 ## 10. 待澄清事项
+
+**Q8（2026-11-25，待裁定）——AV 端的原验收 T6/T7/T9（SSE）怎么处理？**
+
+- 事实：AV 真窗已交付 T1–T5、T10–T12 与关闭/断连/恢复（§9 本日收据）。T6/T7/T9 依赖 SSE 推送，而流事件的载荷是记录（`Message`、`TypingEvent`），包面车道没有「宿主以记录载荷派发消息」的入口（载荷只有标量）。Vue 车道不受影响（18/18 含 SSE）。
+- 可选：
+  1. **授权本计划补 AV 的 SSE 面**：auto-ui 加宿主 SSE 客户端（连接、事件队列、关闭清理），auto-lang 加「宿主记录载荷派发」写面（`ComponentFieldValue` 记录变体 + 入口参数装载）。AC-02/V-03 不变；工作量明显大于本轮任何一刀，且再开一处 auto-lang 写面。
+  2. **AV 记具名缺口，只交 A2Vue 的 SSE**：AV 交付 T1–T5、T10–T12 与取消/断连/恢复/关闭；T6/T7/T9 在 AV 端记为已具名缺口。要改 AC-02/V-03 的 AV 部分。
+  3. **折中**：宿主收到任一流事件后触发一次消息刷新（走既有 HTTP 刷新），能显示推送来的新消息，但没有 typing 指示器，也不是原合同的真流终态。只改 auto-ui。
+- 建议：AV 端是否需要 SSE 属于产品取舍。若 AV（Iced 桌面端）要作为正式的聊天端交付，选 1；若 AV 这一阶段的目标是证明原项目能在受检包面上真实运行，选 2 最诚实、最省。本计划不自行采纳任何一项。
+- 解除条件：你给出选项。
+
 
 **Q7（2026-11-25，已裁定：选 1「开第三处 auto-lang 写面」，见 §9「Q7 裁定并落地」；本标题此前未同步）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
 
