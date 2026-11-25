@@ -779,6 +779,14 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 22 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（固定组队列及 W1 草稿已就绪） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: merge（重查 PID 1248432 和队列实际阶段，顺序跑 AutoUI 回归）
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial（五个语言组归档完成，工具准备中，AutoUI 已排队） | reviewed_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 0bb2a8cc594f8fdf7353def6140e7c5b272224d7 | phase_gate: preparing | delivery: pending | next: merge（取同一语言和 AutoUI 控制器终态）
+
+- 原语言队列 `1248432` 在 11:31:22 确认空闲，累计等待 305.268 秒。`cargo t ace-syntax ace-source ace-av ace-lowering ace-a2x --prepare-only --debug-tools` 在同一候选启动，固定组进程 PID `433868`，其 `fixed-tests.py` PID `753484`。原有 Plan 1054 运行已退出，后续基线比较作业于 11:33:07 新启动，部分准备时间与本计划重叠。语言控制器已安排执行前再次确认空闲。
+- 五个归档的 Debug 编译与封装按组依次为 `ace-syntax` 23.069 秒、`ace-source` 34.164 秒、`ace-av` 45.607 秒、`ace-lowering` 21.455 秒、`ace-a2x` 21.375 秒，均退出 0。原始记录 `r22-phase-gate/language-prepared/{0…4}/archive-{0…4}.command.json`。11:35:23 核实 PID `467348`、`539576` 正准备同工作树 `auto-case` 与 `test-case-pilot`，之后还要准备执行器和运行时。五组均未发现或执行测试，最终准备墙钟和清理待计。本轮无新增用例。
+- AutoUI 用 `cargo metadata --locked --offline --no-deps` 核定 4 个集成目标和原生窗口 example 的 owner，脚本通过 PowerShell 语法检查，原浏览器用例的 Node 依赖在其正式候选路径可读。11:32:46 发起 PID `525644`，核定正在等原语言控制器与机器空闲。`r22-phase-gate/run-ui-gate.ps1` SHA256 `02af512042164c8755a23e125c5c23555b6cbbf392ae8852f8503767a8d78238`。先准备窗口 Debug 产物和显式 scratch provider，再准备 nextest 归档，执行前复核候选和空闲。日常受影响选择与两个显式真浏览器用例分开，后者进入真实挂载和交互。AutoUI 准备、发现、执行及清理尚未开始。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 23 | from: merge/T-05 | to: merge/T-05 | status: executing | outcome: partial（语言归档 5/5，执行前置准备进行中，AutoUI 已排队） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: merge（重查原 PID 1248432、525644 并处理实际结果）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
