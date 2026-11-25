@@ -509,6 +509,14 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 15 | from: review |
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 16 | from: merge | to: work | status: executing | outcome: needs_fix，T-05 队列隔离既有用例需按正确会话入口复测 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c5354cd9`、AutoLang `5b38b9b84` | next: work，T-05-F02，跟进原 021 返回场景隔离计时
 
+2026-11-25 stage: work | review_scope: phase / AV | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05-F02 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `codex/plan-121-av` | base_commit: AutoUI `c5354cd956974d61da210bdb6eb9323443a8f34a` | code_commit: AutoUI `bfdb2fbe6aa26182b57516d2713a0d3db0e9f519` | dependency_revisions: AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | next: review，复核旧用例覆盖及返页隔离计时
+
+- 用原阶段准备程序对旧用例执行 `--exact --test-threads=1`，同一 `session-already-open` 处失败（exit 101，外层 0.353 s，筛除 11）。`t05-f02-red.log` SHA-256 `595d4b6ef3e2424771e983954bf81bdce840d431a85cb4e8bff5950a6d126027`。修复仅改 `ace_node_desktop.rs` 测试。首个 bridge 验证重复打开诊断且原会话仍活跃。第二个 bridge 创建独立 current 会话。保留原标签拒绝、应用计数、显式句柄 poll、事件编码和双重 raw close 断言，最后通过第二个 bridge 关闭它的会话。无新增独立用例，生产源码和规范保持原候选。
+- 原 021 返页在同一冻结输入和同一 `ace_node_desktop_window.exe` 隔离执行。等待空闲 173.013 s 后，用例 8.445 s、exit 0、290 帧、`/ → /post/6 → /`，原筛选、回退点赞与返焦断言全部通过。运行程序 SHA-256 `d871b77a8a60d6fa744f2be25847b974a6a71fe7965c17c4789b27a83db57d31`，日志 `4eb72c678e83bb85b43174e9f850cab8a8bdbd3ce2f0bd211b95fded93e5354d`，快照 `48a4682fad487d59544e218451f1dc5d2179c4ae6aee6a2d0c0ad7f688da33c9`。保留 14.680 s 的整组样本。修复只改测试，原窗口程序的当前 SHA-256 已核一致。
+- 等 PLAN-110 和 PLAN-115 的测试链接 227.750 s 后，单目标 `cargo test --locked --offline -j2 -p auto-ui-runtime --features ace-bridge --test ace_node_desktop --no-run` 通过（56.410 s）。复用明确准备的 UI980 提供器。三个 `--exact --test-threads=1` 用例全过，每次筛除 11 项。`p980_node_desktop_lane_tag_queue_isolation_and_double_close` 0.508 s，`p980_node_desktop_close_reopen_late_events` 0.495 s，`p980_node_desktop_counter_trajectory_and_two_instance_ratio` 0.389 s。发现和清理未单列。准备程序 SHA-256 `8f58e373eb09ad602de3909a3bec2d81d2c3c925967431a1ba83c7b223d62429`，执行日志 `177af381b78962dc2f92e048a5e4fac7097767697f0cd3177e6f5c98c93e4db7`。计划保持执行中，T-05 复跑受影响的 `ace_node_desktop` 目标，其余阶段门按代码、输入和构建身份复用。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 17 | from: work | to: review | status: executing | outcome: pass，T-05-F02 定向 3/3 和 021 返页隔离计时通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bfdb2fbe`、AutoLang `5b38b9b84` | next: review，T-05-F02 阶段复核
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
