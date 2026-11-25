@@ -524,7 +524,7 @@ fn loaded_metadata_is_emitted_exactly_once() {
     );
 }
 
-/// **`onended`**：正常播到结尾应回灌 `Ended`（而不是 `MediaError`）。
+/// **`onended`**：正常播到结尾应回灌 `Ended`，同一源的停播响应仍回灌暂停。
 /// 做法：seek 到片尾前 0.4 s、用 2 倍速加速。
 #[test]
 fn real_eof_reports_ended_not_error() {
@@ -547,6 +547,12 @@ fn real_eof_reports_ended_not_error() {
     let mut down = VideoContractDown::default();
     down.src = Some(video.to_string_lossy().into_owned());
     down.paused = false;
+    contract.apply(&engine, &down);
+    let playing = poll_until(&engine, &mut contract, Duration::from_secs(2), |events, _| {
+        events.contains(&VideoContractEvent::PlayStateChange(true))
+    });
+    assert!(playing.contains(&VideoContractEvent::PlayStateChange(true)), "{playing:?}");
+
     down.rate = 2.0;
     down.position = Some((duration - 0.4).max(0.0));
     contract.apply(&engine, &down);
@@ -563,6 +569,12 @@ fn real_eof_reports_ended_not_error() {
         "正常结束不得被误报为错误"
     );
     assert!(contract.media_error().is_none(), "正常结束不应留下 media_error");
+
+    down.paused = true;
+    down.position = None;
+    contract.apply(&engine, &down);
+    let stopped = contract.poll(&engine);
+    assert_eq!(stopped, [VideoContractEvent::PlayStateChange(false)]);
 }
 
 /// **`onmediaerror`**：加载不存在的源应回灌 `MediaError`（而非静默）。

@@ -114,6 +114,7 @@ struct PlaybackFile {
     entries: Vec<RangeInclusive<i64>>,
     started: Option<i64>,
     ready: bool,
+    ended: bool,
 }
 
 /// 契约适配器：把「作者面状态」翻成 mpv 的属性与命令，并把 mpv 的状态变化
@@ -362,7 +363,7 @@ impl MediaContract {
         while let Some(info) = engine.wait_event(0.0) {
             self.absorb_event(engine, &info, &mut out);
         }
-        if !self.playback.ready {
+        if !self.playback.ready && !self.playback.ended {
             // pause is core-wide. Remember its first value so pause/resume
             // during loading still has a baseline once this file is ready.
             if self.last_play_state.is_none() && !self.playback.entries.is_empty() {
@@ -373,7 +374,7 @@ impl MediaContract {
 
         // ② 时长：`duration` 在 loadfile 后一段时间才可用，故「首次可知」即发
         //    `onloadedmetadata`（对应浏览器 loadedmetadata）。
-        if !self.emitted_metadata {
+        if self.playback.ready && !self.emitted_metadata {
             if let Some(d) = engine.get_f64("duration") {
                 if d > 0.0 && d.is_finite() {
                     self.emitted_metadata = true;
@@ -383,19 +384,22 @@ impl MediaContract {
         }
 
         // ③ 播放位置：变化超过阈值才回灌。
-        if let Some(pos) = engine.get_f64("time-pos") {
-            let changed = match self.last_time_update {
-                Some(prev) => (prev - pos).abs() >= TIME_UPDATE_EPSILON,
-                None => true,
-            };
-            if changed {
-                self.last_time_update = Some(pos);
-                out.push(VideoContractEvent::TimeUpdate(pos));
+        if self.playback.ready {
+            if let Some(pos) = engine.get_f64("time-pos") {
+                let changed = match self.last_time_update {
+                    Some(prev) => (prev - pos).abs() >= TIME_UPDATE_EPSILON,
+                    None => true,
+                };
+                if changed {
+                    self.last_time_update = Some(pos);
+                    out.push(VideoContractEvent::TimeUpdate(pos));
+                }
             }
         }
 
         // ④ 播放状态：由 `pause` 属性**合成** `onplaystatechange`（§2.3 明写它
         //    不是原生 DOM 事件，是由 play/pause 合成的），故这里做边缘检测。
+        // 同源自然结束后，作者的停播响应仍可收到 pause 边缘。
         //    PLAN-712 T-19：**首次读到的是基线，不是边缘**——运行时刚建时引擎
         //    是空闲默认态（pause=false），把基线当边缘会凭空合成一次
         //    PlayStateChange(true)，把 app 侧受控状态（is_playing）顶成
@@ -446,6 +450,7 @@ impl MediaContract {
         match info.event_id {
             event_id::START_FILE => {
                 self.playback.ready = false;
+                self.playback.ended = false;
                 self.playback.started = info.playlist_entry_id.filter(|id| {
                     self.playback.entries.iter().any(|entries| entries.contains(id))
                 });
@@ -458,6 +463,7 @@ impl MediaContract {
             event_id::QUEUE_OVERFLOW => {
                 self.playback.started = None;
                 self.playback.ready = false;
+                self.playback.ended = false;
                 return;
             }
             event_id::END_FILE
@@ -471,6 +477,7 @@ impl MediaContract {
         }
         if !info.end_file_is_error {
             if info.end_file_reason == Some(end_file_reason::EOF) {
+                self.playback.ended = true;
                 out.push(VideoContractEvent::Ended);
             } else if info.end_file_reason == Some(end_file_reason::REDIRECT) {
                 if let Some(entries) = info.redirected_entries() {
