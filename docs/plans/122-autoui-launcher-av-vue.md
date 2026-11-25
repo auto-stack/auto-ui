@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -109,7 +109,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
@@ -710,6 +710,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 | SD-01、SD-02 候选 | `95df448c43e27e5160b43a9e863c2cbc54e8f02b3047d341a76544aa06c0ef13` / `9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec` |
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 17 | from: work | to: review | status: executing | outcome: pass（T-02、T-03 回修，T-06 受影响行复验） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8ea207be / auto-lang 7f6a37761 | next: review（T-04 AV 阶段独立复审）
+
+2026-11-25 stage: review | review_scope: phase | reviewer_identity/limitations: 独立上下文 av_phase_review 复核冻结工作树与原始证据，主会话单独重核事件并精确重放反例。真实窗口证据沿用运行器回放和已标版本的实机记录 | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（T-04，F-122-AV-01–04 关闭） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui 8ea207bebfd98842d1ba7c0eb153667c7f75ec0a / auto-lang 7f6a377613c39ca3027b9b75fc03544c3a308c33（产品 9812455cf84317102529533a1a65e97b4a15c826） | base_commit: auto-ui 7f29547ae03815faaaa622a84324e0333c3a6805 / auto-lang 27a572afb951d1de3990641198f0c84aa0730eb1 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 95df448c43e27e5160b43a9e863c2cbc54e8f02b3047d341a76544aa06c0ef13 / SD-02 9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec | acceptance_results: AC-01 pass，AC-02 pass，AC-04 AV phase pass，AC-03 与 AC-04 终审留 T-07，AC-05 留 T-05/T-08 | pending_closeout_gates: SD-01 与 PLAN-1099 文尾调和、主线候选受影响固定组、W1 实际回执 | next: merge（T-05 AV 阶段）
+
+| 回修项 | 独立复审结果 |
+|---|---|
+| F-122-AV-01 | 原 096 示例与三个包模块、原 028 `pac.at` 和开工版本一致。核原 Settings V-02c 对照的无过滤顺序、ASCII 折叠、Unicode 关键词、禁用项、稀疏 `files.open`、方向键移动。AV 的属性边界对同一组数据验证显式 `null` 和错误值失败。`Env.track()` 的旧轨不可达分支、局部遮蔽和活动旧宿主调用均有控制。追加复审反例以同一裸列表同时喂子组件并在父 handler 做整数累加。AV 读回子项 `x:2`、`y:3` 和父状态 `5`。 |
+| F-122-AV-02 | 核冻结 JSON。默认原窗回放 1,054 帧，Stopwatch 拒绝后可输入 `tod`，首次 Close 清词留窗、再次 Close 清实例，关闭会话丢弃一个迟到事件。网格原窗 440 帧，`launch\t015-notes` 及最近项齐全。实际键盘路径由原入口 Iced 模拟器核验焦点、输入、双向 Tab 和两次 Escape。保留原物理键盘日志的版本口径。 |
+| F-122-AV-03 | 当前 ACE provider 为显式前置。本计划三处新增 prep 警告从构建日志消失。保留既有 274 条 runtime 告警及早先超时结果。冻结当前正式用例全部过 10 秒门，四条原 Launcher 分别 8.035、8.408、8.179、8.592 秒，原 Settings 3.018 秒及 096 VM 对照 0.320 秒。 |
+| F-122-AV-04 | 跨行 `computed` 的除零右侧在被跳过时输出 `skipped`，启用时 trap 为 `DivByZero`，安全值输出 `matched`。同核真实键重排事件、非法键拒绝、无键原网格。 |
+
+- 复审无新增正式用例，复用 round 17 的 15 条 AV 和 8 条 Iced 冻结 Debug 时序，同输入 VM 采用 round 16 的记录。主会话用已准备的产物逐例重放五条 AV，稀疏属性、轨别、跨行短路、带键重排及既有 p107 过滤对照均通过，0.059–0.374 秒。`plan114_widget_packages` 原 Settings 与模态 Escape 隔离 2/2，2.568、1.945 秒。追加仓外动态输入和父迭代相邻探针准备 3.856 秒、实际执行 0.207 秒，未增产品测试。没有 Cargo 新构建，测试发现和清理未单项计量。复审日志 `r2-rereview-targeted-lang.log` `5474fc4b53f65a18862f2e8a556f9c59dc04f7790b597dd28dc131a28e08b7ea`，`r2-rereview-targeted-iced.log` `0b62300363687a746c9a697e2aa170815859811bf15528f1f7ee71394e810851`，仓外探针输入 `r2-rereview-typed-widget-local-iterate.rs` `48edf6950ff34d7293acd47e40ccb83b0e9dd07c50fa4839b57c87098a880f10`，输出 `e046680d11fe01b92c7e22e67d03367d7436bc68b7cb4324a12b8bca3dbce3c2`。原始证据的独立哈希/状态审核 `r2-rereview-raw-audit.log` `d48876bd8fdf26c0f1830b5d8dac3da12aa73834a71ef6b824cc7f91f98eb39e`。
+- 主线预检发生文档并发变更。AutoLang `merge-tree` 唯一冲突是 `m2-age.md` 文尾，PLAN-1099 主线与本计划都新增 §8。T-05 保留双方内容与独立节号，重绑候选哈希，若调和出现代码或规范语义变化则依评审规则复核。`m2-autoui.md` 主线无并发差额，AutoUI 合并预检无冲突。统一回归、W1 收据和最终 A2Vue 交付照原阶段执行。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 18 | from: review | to: merge | status: executing | outcome: pass（T-04 AV 独立复审） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8ea207be / auto-lang 7f6a37761 | next: merge（T-05 AV 阶段合入与 W1 收据）
 
 ## 10. 待澄清事项
 
