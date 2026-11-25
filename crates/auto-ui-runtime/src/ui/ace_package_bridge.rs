@@ -993,6 +993,11 @@ impl PackageStateEngine {
             let states = frame.states.clone();
             preferences::save_changes(&self.preferences, &previous.states, &states);
             slot.publish_frame(frame, Instant::now());
+            // PLAN-110：重放子→父转发进来的根消息（HTTP 过渡由 uses_http 分支走 worker）。
+            let forward_errors = self.replay_root_forwards(index);
+            for error in forward_errors {
+                log::warn!("PLAN-110 root forward refused: {error}");
+            }
             return Ok(DispatchOutcome::Delivered(states));
         }
         let mut trial = self.slots[index].clone();
@@ -1056,6 +1061,31 @@ impl PackageStateEngine {
 
     pub(crate) fn http_pending(&self, identity: &str) -> bool {
         self.slot(identity).is_some_and(|index| self.http_work.contains_key(&index))
+    }
+
+    /// PLAN-110：排空子→父转发进来的根消息，并按 checked dispatch 重放。
+    pub(crate) fn replay_root_forwards(&mut self, index: usize) -> Vec<String> {
+        let Some(live) = self.live_package.clone() else { return Vec::new() };
+        let forwards = live.take_root_forwards();
+        if forwards.is_empty() {
+            return Vec::new();
+        }
+        let entry_node = self.entry_node;
+        let mut errors = Vec::new();
+        for (message, args) in forwards {
+            let values: Vec<AceStateValue> = args.iter().map(AceStateValue::from).collect();
+            if let Err(error) = self.dispatch_checked(
+                index,
+                entry_node,
+                &[0],
+                &message,
+                &values,
+                Span { start: 0, end: 0 },
+            ) {
+                errors.push(error);
+            }
+        }
+        errors
     }
 
     pub(crate) fn poll_http_update(

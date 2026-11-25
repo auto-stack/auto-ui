@@ -3354,7 +3354,12 @@ impl NodeDesktopBridge {
             unreachable!("package lane has a package engine");
         };
         if let Some((instance, message, result)) = engine.poll_http_update() {
+            // PLAN-110：该次 HTTP 更新可能夹带子→父根转发，统一重放。
+            let forward_errors = engine.replay_root_forwards(instance);
             self.set_package_worker_pending(instance, false);
+            for error in forward_errors {
+                self.errors.push(error);
+            }
             return match result {
                 Ok(states) => self.publish_package_frame(instance, &message, states),
                 Err(error) => {

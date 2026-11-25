@@ -23,6 +23,8 @@ pub(super) struct LivePackage {
     root: usize,
     timers: usize,
     live_children: bool,
+    /// PLAN-110：子→父转发进来的根消息（桥排空后按 checked dispatch 重放）。
+    root_forwards: std::sync::Mutex<Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)>>,
 }
 
 pub(super) struct MountedWidget(WidgetSession);
@@ -138,6 +140,7 @@ impl LivePackage {
             root,
             timers,
             live_children,
+            root_forwards: Default::default(),
         }))
     }
 
@@ -285,13 +288,28 @@ impl LivePackage {
         let update = || session.routed_transaction(&limits, || {
             self.update_session(session, revision, event, bindings, &limits)
         });
-        match http {
+        let result = match http {
             Some((cancel, backend)) => session.with_http_worker(
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
                 cancel, Duration::from_secs(30), update,
             ),
             None => update(),
+        };
+        if result.is_ok() {
+            if let Ok(mut forwards) = self.root_forwards.lock() {
+                forwards.extend(session.take_root_forwards());
+            }
         }
+        result
+    }
+
+    pub(super) fn take_root_forwards(
+        &self,
+    ) -> Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)> {
+        self.root_forwards
+            .lock()
+            .map(|mut forwards| forwards.drain(..).collect())
+            .unwrap_or_default()
     }
 
     fn update_session(
