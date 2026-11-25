@@ -258,7 +258,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 4 | from: work | to
 
 | 验证 | 结果 | 进程耗时 |
 |---|---|---|
-| ACE conformance `plan120_`（4 例新增） | 4/4。`t10-core.log` `CORELOG`。 | 0.06 s |
+| ACE conformance `plan120_`（4 例新增） | 4/4。`t10-core.log` `63C5C6C961BBCF78`。 | 0.06 s |
 | `plan105_component_entries` | 28/28。 | 未单计 |
 | `plan116_store_import` | 11/11。 | 未单计 |
 | `plan981_grammar_scope` | 4/4，重冻后。首跑 2 例因指纹变化失败，属预期的重基线。 | 11.014 s |
