@@ -472,6 +472,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 30 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang d56f4efd8 | next: work（forwards 字面量载荷）
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 本会话上下文耗尽；出站/通道面已全部落地，仅剩 forwards 字面量载荷一处 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: auto-ui d50441b7 / auto-lang d56f4efd8 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算（非用户决定）| next_responsible_role: work
+
+- 已完成并提交：A2Vue 双端证据（18/18 含 SSE）；AV 侧嵌套通道、computed、Dyn→动态列表、宿主 HTTP、json.from_value、带载荷通道出站 tape 与解码登记。
+- 唯一剩余：message_thread 无状态常量载荷通道（forwards 需携带字面量实参）——实现方向见上一轮收据（handler_forwards 扩为 (通道名, 常量实参)；deliver 转 ComponentFieldValue 投递）。完成后即可跑 017 真窗脚本（V-03）并进入 T-04/T-07/T-08。
+- 建议以同一目标开新会话续跑；§9 已完整记录检查点。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
