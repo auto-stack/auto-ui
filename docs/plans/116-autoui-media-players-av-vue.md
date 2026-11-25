@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-116
-status: executing
+status: execution_done
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 1
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -59,7 +59,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - **AutoLang `docs/specs/ace-migration/m2-dynamic.md`，AC-02/03。** 受检 AGE 的双 `Dyn` 等值比较按源码顺序各取值一次。右侧条件支取值发生在左值完成后。两侧为文本时使用现有文本内容比较，余下输入沿用整数路径和 `DynTypeMismatch`。规则适用于 `==` 和 `!=`，由现有受检 HIR 等值表达及 MIR 标签测试承载。受检 AGE 的 JavaScript widget 生成遵循同一规则。
 - **AutoLang `docs/specs/ace-migration/m2-autoui.md`，AC-02/03。** AGE 包内可使用跨单元 store，并在 store handler 中用 store 名调用其消息。空的无类型 store 列表可写入，并可从检查后的视图读取。受检 handler 的裸 `return` 提前结束当前 handler。受控 `video` 和 `progress` 可把 `$0` 或 `$event` 作为受检媒体事件的载荷转交，相应消息按事件类型和实例校验。其他宿主元素按既有准入规则处理。对运行中包会话有合法宿主 HTTP provider 时，初始化及后续派发可使用其 HTTP 能力，关闭会话取消待处理工作。
-- **AutoUI `docs/specs/runtime/ace-package-widgets.md`，AC-02/03。** 受检包的 Iced `video` 将受控状态交给媒体引擎，时间、时长、播放状态、结束和错误交给当前绑定的组件实例。带 `onseek` 的 `progress` 传递定位比例，普通 `progress` 显示当前值和上限。已关闭会话释放模型与事件绑定。脚本动作可在动作结构一致的模型更新间通过校验，原指针动作按其捕获的帧修订与当前绑定校验。桌面包会话使用 64 MiB 槽预算，常规 AV 默认沿用自身预算。受检 AV 缺少原生文件对话框效应时，播放器按空串取消处理，Vue 本地选择器保有原浏览器路径。
+- **AutoUI `docs/specs/runtime/ace-package-widgets.md`，AC-02/03。** 受检包的 Iced `video` 将受控状态交给媒体引擎，时间、时长、播放状态、结束和错误交给同一播放源的当前绑定实例。播放源改变或绑定消失后，过期回报丢弃。带 `onseek` 的 `progress` 传递定位比例，普通 `progress` 显示当前值和上限。已关闭会话释放模型与事件绑定。脚本动作可在动作结构一致的模型更新间通过校验，原指针动作按其捕获的帧修订与当前绑定校验。只有脚本投递的动作计入脚本结算。桌面包会话使用 64 MiB 槽预算，常规 AV 默认沿用自身预算。受检 AV 缺少原生文件对话框效应时，播放器按空串取消处理，Vue 本地选择器保有原浏览器路径。
 
 ## 6. 测试设计
 
@@ -88,7 +88,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-23 完成：源冻结（020 13 文件 + 030 19 文件，SHA256 前 16 位见 §9）；工作树 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` @ `plan-116-dev`（基线 `auto-ui` `40abfb1f` / `auto-lang` `8a52d7364`）+ `auto-web` `0cfc7c7` / `auto-down` `456c86a`（detached）；工具/环境冻结（`rustc 1.98.0 88d9e12ae`、`ace_node_desktop_window.exe` SHA256 `35958D9B…`、`libmpv-2.dll` SHA256 `673E6397…`、Playwright/Chrome/`E:\Music`/`E:\Video` 在位）。AV/A2Vue 首轮基线与首阻断（B-01..B-04）实测记录见 §9。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-23 部分完成（AutoUI 侧已闭环，AutoLang 共享运行期阻塞）：
     1. B-01 已解（`ace_source_prep.rs` `extract_quoted_style_literal` 剥除 `style X = "..." // comment` 尾注释）+ `ace_vue_script.rs`（`generate_sfcs_with_lane_product_stores` 传入 `same_file_module_fns` 使 `fmt_clock` 写入 `usePlayerStore.ts`）。
@@ -114,7 +114,8 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-25 合并门批准前发现 AutoUI 主线源码冲突，重开主线集成。AutoLang 的 25 个实施补丁已等价重基，详见 §9 第 36 轮。
   - 第 37 轮接入主线的每实例 HTTP、画布和文件授权机制，保留受检空文本列表与 Unicode 字面量。F-116-03 按新提交交复审。
   - 第 38 轮重开媒体来源校验与脚本结算（F-116-04、F-116-05），R-33 规则和双仓等价证据沿用。
-- [ ] T-03 实跑 AV/Iced
+  - 第 39 轮修复 F-116-04/05。旧播放源回报无法跨切源，真实指针点击无法代替未送达的脚本动作。
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - 2026-11-23 受控媒体宿主已实跑通过（`mpv_contract` 13/13、`mpv_channel` 10/10、`mpv_engine` 11/11、`plan116_av_media_widget` 2/2、`ace_node_desktop` 10/10 顺序 CPU 用例；`ace_node_desktop_window.exe --features ace-bridge,mpv-widget` 真窗播 `E:\Video\caelestia.mp4` 实测 `duration="49.429"` / `SeekMid=15` -> `OnTime="15"` / `TogglePause="true"` / `frames_rendered=10` / `errors=[]`）；**原样 020/030 多单元包入口因 B-03 阻塞无法在 `PackageStateEngine` 启动**。
   - 2026-11-24 **进行中（未完成）**：多单元应用已能经产品单元构建在真实窗口宿主里装载（`ace_node_desktop_window --project`），但原样 020/030 还跑不起来——030 停在 R-23（`dialog_open`）、020 停在 R-26（live 包车道缺 HTTP provider）。播放/暂停/换曲/结束、seek/进度/关闭回收的真窗证据尚未取得。
@@ -123,17 +124,19 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-25 T-03 收据见 §9 第 32 轮。原样 030 真窗加载 14 个视频、3 个分组，播放、暂停/恢复、seek、进度与会话清空已观察。较早重放在 seek 确认前收到一次旧 `OnTime`，一并交复审核验。
   - 第 37 轮在集成源码上分别重放 020 切曲与曲末、030 暂停与定位，关闭后模型和动作表清空。详见本轮收据。
   - 第 38 轮从原样 020 投影取得媒体回调，以确定顺序复现换曲后旧回报跳曲及覆盖新曲时长。修复后重放同源、换源、关闭和脚本对照。
+  - 第 39 轮复跑原样 020/030 的 AV/Iced 真窗，并在原样 020 宿主重放第 38 轮反例。全部预期行为通过，见本轮记录。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 第 35 轮核准 AV 证据及 R-33 桌面产品反例，受影响统一回归进入合并阶段。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [ ] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-23 完成：`plan116_a2vue_sites`（`p116_build_a2vue_sites` + `p116_a2vue_browser_e2e` 2/2 通过）：`020-music-player`（7 widget SFC + `PlayerStore` TS）与 `030-video-player`（4 widget SFC + `PlayerStore` TS + `FilePicker`）均冷构建 `vite build` 成功，并于真 Chrome + 真实 Rust `back_proxy`（`/apps/*/api/media/scan` 与 HTTP 206 `/api/media/stream/:id`）全项通过（020: 真实 `.wav` 起播/暂停/恢复/ProgressBar seek 1.8s/音量与静音/NextTrack/Shuffle-Single-Sequence 循环/短曲自然 `onended` 切歌/0 pageerror；030: 递归扫描 `nested`+根目录/1920x1080 H.264 解码 `duration=49.429s`/暂停/seek 24.9s/倍速 `1.25x`/音量静音/坏媒体 `errorCode=4` 恢复播放/本地 `FilePicker` `blob:` 起播/0 pageerror）。
   - 第 34 轮修复 `F-116-02`。原两站 Vite 构建由显式准备入口运行。消费最新产物的独立 Chrome 用例覆盖原 21 项断言，耗时 5.866/5.015 秒。缺失与过期产物均具名拒绝。见 §9 第 34 轮。
   - 第 37 轮重新生成两站并运行 Chrome。020 的 11 项为 5.606 s，030 的 10 项为 4.181 s。另重放 020 为 5.284 s。
   - 第 38 轮 21 项浏览器行为复验通过，020 整例 13.754 s 超预算（F-116-06）。保留全部行为断言并修复退出耗时。
+  - 第 39 轮修复 F-116-06。020/030 的 21 项断言通过，两例 5.555/4.049 s。注入 Chrome 挂起退出后，020 仍在 5.464 s 完成并回收进程。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
   - 第 35 轮针对两项修复复跑通过并核准规范增量。
@@ -638,3 +641,27 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 37 | from: work | t
 - 测试发现与独立进程清理分项未单测，020 的脚本内部清理单列见上。原始收据位于 D:/autostack/plan-artifacts/plan-116/，review-38-controls.log（b5565422b33c15c5…）、review-38-chrome.log（9b24807a8901237b…）、review-38-chrome-trace.log（12303e2a0ab67bf7…）及 review-38-chrome-browser.trace（d6fc9cdf5867942d…）。统一回归本轮未启动。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 38 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 76ff18e8 / auto-lang dc1a305ea | next: work（F-116-04、F-116-05、F-116-06）
+
+2026-11-25 stage: work | plan_id: PLAN-116 | plan_revision: r1 | outcome: pass | findings: F-116-04, F-116-05, F-116-06 | worktree_path: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | branch: plan-116-dev | base_commit: auto-ui 76ff18e81a38aeb01df9ea68aabadd18923aa1ff / auto-lang dc1a305ea51d5b9ee250f3844587bc6e5563d8e0 | code_commit: auto-ui fec5c3a90d144f8a2bcad93b2319c97b54a2593e / auto-lang dc1a305ea51d5b9ee250f3844587bc6e5563d8e0 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | task_ids: T-02, T-03, T-06 | next: final review
+
+- **F-116-04。** 先前回报只按路径和 MediaKey 重选目标，路径在换曲后仍有效。e63c1bdd 让已发布的连续播放源及其受检绑定共用一代，回调、宿主队列的接收和取用均核对代号。源变更、绑定更换或离开后重新进入会产生新代，回到同一 URL 也不会承接第一次的回调。Iced 事件泵按 mpv 已应用的源过滤尚未上送的批次，提交新源时清空旧批次。第 38 轮同一探针重链后，next-only 和 same-source 对照保持原值。两个上一源反例都只派发 Next，index=1、duration=0、stale=1。新永久用例覆盖排队后换源、换源后才收到旧回调、新源正常上行、A→B→A 与关闭后迟到。原样 020 的 393 曲真窗组合重放中，Next/Prev/OnEnded 都切到预期曲目并得到正确的 316.93332/323.22177 s 元数据。316.75735 s 定位确认前还收到同一源 10 次旧 OnTime，确认后曲末正常。此修复关闭第 38 轮复现的宿主串源路径。更早真窗的偶发元数据是否另有 mpv 层时序原因仍未确证。
+- **F-116-05。** e63c1bdd 把真实输入和脚本输入的来源标志贯穿包面及原 provider 队列。只有脚本项被取用才计入结算，跨模型帧的额外放宽仍限于脚本点击。第 38 轮的 pointer-settlement 探针在唯一派发 Next、stale=1 时得到 script_settled=false。永久用例锁定该反例，既有脚本点击、Send、未知目标、普通指针时效和旧 provider TypeText 对照通过。031 Paint 同宿主控制验证观察到 HexInput → SurfDown → SurfMove → SurfUp → PaintHit，零 stale 和错误，窗口按脚本结算退出。最初误用 --project 停在该入口的 storage 预处理边界。改用原 --source 后首跑要求 25 个展示帧，实际有 4 帧且 script_settled=true。复跑采用归档门的至少 1 帧，五个实际派发全部保留。
+- **F-116-06。** 第 38 轮慢次跑 8.445 s 位于清理阶段，常规近似 0.17 s，真实慢点未在跟踪快跑复现。fec5c3a9 由测试持有只绑定回环地址的 Chrome 服务器和进程句柄，在 finally 中先关闭媒体入口。正常退出超过 600 ms 时回收本例启动的整个浏览器进程树，并核对其退出状态。保留 020 原 11 项行为断言和真实代理。单独重建四仓绑定的两站后，正常跑 020/030 分别 5.555/4.049 s。用仓外临时 Node/Playwright 包装把正常退出挂起，020 仍在 5.464 s 完成，TIMING 显示 forcedExit=true、cleanupMs=828。正常 020 清理 150 ms。复跑后未发现 Playwright 启动的 Chrome 进程。
+- **原样 AV/Iced。** 窗口产物 SHA256 bd365d8432abcea3…，带 ace-bridge,mpv-widget。020 用真实 E:/Music、393 曲、2285 帧、109 次派发，脚本 1:click:0:20,120:click:0:15,235:click:0:15,350:click:0:16,500:click:0:14,770:send:0:SeekFraction:0.98,2250:close，确认暂停恢复、前后换曲、seek 和曲末自动续播。窗口证据 stale=10、late=0、errors=[]，脚本所需事件均派发。030 用真实 E:/Video、14 个视频/3 组、531 帧、31 次派发，脚本 5:click:0:29,150:click:0:27,265:click:0:27,390:send:0:SeekFraction:0.5,515:close，暂停恢复回报完整，50% 定位到 24.7145 s，stale=0、late=0、errors=[]。两个会话关闭后状态和动作表清空。证据 repair-39-020-window.json（cbb5de194eed0a72…）与 repair-39-030-window.json（6fd0cb6bc5ef43a4…）。列表末尾停播的完整场景沿用第 27 轮，当前重放再次验证自然结束和正确换源。
+- **本轮实跑，Windows Debug。** 不另推算测试发现与独立进程清理耗时。阶段计时可精确取得时单列。上一轮红控保留。
+
+| 模块/执行入口 | 准备 | 执行和结果 | 总墙钟 |
+|---|---:|---|---:|
+| cargo build --offline --locked -p auto-ui-runtime --features ace-bridge,mpv-widget --example ace_node_desktop_window --example plan116_a2vue_prepare -j 3 | 2m34s | exit 0，repair-39-build.log e72ae2fc53831af2… | Cargo 2m34s |
+| cargo nextest run --offline --locked --build-jobs 3 -p auto-ui-runtime --features ace-bridge,mpv-widget --test plan116_av_package_media --test plan116_av_app_host --test plan116_av_app_http --test ace_node_desktop，选全部前两模块及 HTTP 关闭取消、旧 provider 文本输入，--test-threads 1 | 1m05s | 13/13，15 筛除，runner 2.759 s，repair-39-runtime.log 236265ea35fc1a49… | 68.956 s |
+| 第 38 轮 review-38-media-source.rs，以新同树产品 rlib 重链，执行 next-only/same-source/late-end/late-metadata/pointer-settlement | 21.792 s | 5/5，墙钟各 8.869/9.848/11.981/11.349/9.728 s，含原工程装载和必要的队列等待。仓外复审探针复用，无新增产品用例 | 逐例见前列 |
+| ace_node_desktop_window --project 真实 020/030，分别用上文脚本 | 复用显式准备 provider 和例程 | 2/2 exit 0 | 60.906 / 15.229 s |
+| ace_node_desktop_window --source examples/ui/031-paint/src/front/app.at --min-frames 1 --script 1:type:0:15:#FF0000FF,4:pen:0:5:10:10:start,8:pen:0:6:15:15:move,12:pen:0:7:20:20:end,16:tap:0:4:210:50 | 同上 | exit 0，五项按序，repair-39-paint-script-confirmed.json c11916900393739c… | 25.875 s |
+| plan116_a2vue_prepare D:/autostack/plan-artifacts/plan-116/repair-39-ready | 上述 Rust 构建 | 两原项目各自 Vite 构建 exit 0，020 11.032 s、030 3.909 s，repair-39-vue-prepare.log 6edb8b3b3360db34… | 15.090 s |
+| cargo nextest run --offline --locked -p auto-ui-runtime --features ace-bridge,mpv-widget --test plan116_a2vue_sites --run-ignored only --test-threads 1，PLAN116_A2VUE_PREPARED 指向上述产物 | 16.63 s | 2/2，0 筛除，runner 9.610 s，例 5.555/4.049 s，repair-39-chrome.log 7d9a399818928ed0… | 29.344 s |
+| 同一浏览器入口选 music_player_020_in_chrome，A2TS_NODE 包装注入正常退出挂起 | 0.78 s | 1/1，1 筛除，runner 5.464 s，repair-39-chrome-forced.log 2031481342688240… | 7.052 s |
+
+- **两项新增永久用例。** plan116_av_package_media::old_video_reports_cannot_cross_a_source_change_or_return_to_the_same_url 验证两种旧回报、换回同 URL、有效新回报和关闭后迟到，Debug 0.258 s。an_ordinary_pointer_click_does_not_settle_a_refused_scripted_click 验证真实指针送达、无效脚本拒收和未结算，Debug 0.253 s。两项含设置和清理均小于 10 s。Chrome 保留原 21 项行为断言，正常与挂起退出对照均过成本线。真实窗口及复审探针属于已有验收和诊断运行。
+- **交复审。** AC-01/02/03 本轮受影响路径复验通过。R-33 的冻结实现与两个原项目源码未变，保留第 34/35 轮动态比较及源序和第 37 轮集成证据。§5 更新同源回报和脚本结算的已有合同。双树 Git 状态干净，diff 检查和 Windows worktree guard 通过。旧媒体时间的观测已保留供复核。受影响统一回归、规范落主、下游交接及归档归复审和合并阶段。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 39 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui fec5c3a9 / auto-lang dc1a305ea | next: final review（F-116-04、F-116-05、F-116-06）
