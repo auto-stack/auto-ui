@@ -906,3 +906,20 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 50 | from: work | t
 - 两仓逐笔 `git range-diff` 核对上游与合成差分。语法、回调投影、布尔属性和 JSON 重载保留两个计划的输入路径。第 48 轮 R-33、020/030 原样验收及当前冻结差分分别保留各自提交身份。AC-05 后续核实实际快进、规范、归档和清理。合成版本未运行测试或部署。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 51 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI f1abe3cb / AutoLang adb96dbd5 | next: merge
+
+### 2026-11-25 第 52 轮：双仓落主、规范接收和收尾
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: prepared | outcome: pass | reviewed: AutoUI f1abe3cbd929cd111423d5af94035ce1e1a6cb51 / AutoLang adb96dbd50b68e955305f0cac957e8ae5782c1cf | delivery: AutoUI 0d4f4c245e4c18505607e86f0333b92d2205cd38 / AutoLang 081794df75a24aeffd9ed3a053d2b512f680c3a3
+
+- 相对第 51 轮基面新增提交仅触及计划文档。再次重基并核对 AutoUI 29/29、AutoLang 30/30 个补丁完全等价。合成树与落主树一致，对应 AutoUI `d8996aef72b11109429722c2f35edbcefa0e9f79` 和 AutoLang `a8bf110be36fea3750917433f62c361e391fcd63`。`git diff --check` 与两树 `wt-guard.ps1` 均通过。
+- 合成代码的受影响完整组和落主运行均按 2026-11-25 用户明确指示记为 NOT_RUN。先前固定组原始退出和 56 条原有失败保留在第 49 轮。原样窗和 Chrome 的既有证据保留在此前绑定的收据。
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: landed | outcome: pass | AutoUI: e1d04d553667fb1f97f67307552526c48835e4da -> 0d4f4c245e4c18505607e86f0333b92d2205cd38 | AutoLang: f29a0f70b9f595555eaf2f8517902a05ec641a27 -> 081794df75a24aeffd9ed3a053d2b512f680c3a3
+
+- 两仓 `git merge --ff-only` 均退出 0，实际主线当次 HEAD 分别等于交付提交。既有工作区文档编辑均按原范围保留。
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: canonical_verified | outcome: pass | AutoUI: 0d4f4c245e4c18505607e86f0333b92d2205cd38 | AutoLang: 081794df75a24aeffd9ed3a053d2b512f680c3a3
+
+- 主线 Git blob 与本机文件复核一致。AutoUI `docs/specs/runtime/ace-package-widgets.md` SHA256 `af2125163a5f5615d553eec158aaef56e9bb0e0b424e3f44ac4982c72b66483a`。AutoLang `docs/specs/ace-migration/m2-dynamic.md` SHA256 `c527467254c8724e76503c2054d296f1b8236b74a281ec52ff7bfea0c82fc873`，`m2-autoui.md` SHA256 `e09ce766e1b6cc8b5077893dc3feb776b63e56a9c1783502a7d7d0c5b30b9618`。W1 §14 和 A2Vue §15 已收录两个原样播放器并引用归档。原项目源保持冻结版本。未改旧账本或生成索引。
+- R-32 的最小条件已折入本计划 §10。受检 store handler 中 `var p str = .title` 后调用 `store.Two(p, __helper(p))`，若 `__helper` 取 owned `Str`，读源字段槽时报 `mir.use-after-move … (clone source)`。同样的 helper 改用借用 `str` 就通过。原实验源 SHA256 `23d17f88582d846f53acc830422af89c3103fbf6e60fc20d6e8a579008ef9668`。归 AutoLang 受检调用降级 owner 跟进。
+- 当前 AutoLang 生产向 `experimental/ace/target/release/av-worker.exe` 时间为 2026-11-22 20:52:01 UTC+8，早于本次落主。主检出两示例预期路径下无现成 `dist/index.html`。未构建 release 或部署，先前实跑使用计划工作树产物。
