@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-116
-status: reviewed
+status: executing
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 6
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -131,7 +131,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 45 轮最终 020/030 真窗通过，另核实 020 末曲自然结束后的停播回报。
   - 第 46 轮重现原样 030 的重新扫描空源串进度，待按 F-116-10 重放通过。
   - 第 47 轮原样 030 重扫至空库和同一 URL 恢复的最小真窗验收通过。
-- [x] T-04 独立复核 AV 阶段
+- [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 第 35 轮核准 AV 证据及 R-33 桌面产品反例，受影响统一回归进入合并阶段。
   - 第 40 轮复审通过。保留相邻两曲的实际时长证据，并新增同一 URL 卸载再挂载的旧回调拒收对照。
@@ -145,7 +145,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 37 轮重新生成两站并运行 Chrome。020 的 11 项为 5.606 s，030 的 10 项为 4.181 s。另重放 020 为 5.284 s。
   - 第 38 轮 21 项浏览器行为复验通过，020 整例 13.754 s 超预算（F-116-06）。保留全部行为断言并修复退出耗时。
   - 第 39 轮修复 F-116-06。020/030 的 21 项断言通过，两例 5.555/4.049 s。注入 Chrome 挂起退出后，020 仍在 5.464 s 完成并回收进程。
-- [x] T-07 独立终审
+- [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
   - 第 35 轮针对两项修复复跑通过并核准规范增量。
   - 第 40 轮绑定 AutoUI fec5c3a9 / AutoLang dc1a305ea，两个浏览器和强制退出对照通过，批准本轮 §5 规范增量。
@@ -878,3 +878,9 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 48 | from: review |
 - 两仓原工作树重基并各以 `git range-diff` 逐一核对等价。AutoUI 30 个补丁、AutoLang 29 个补丁。合成树分别为 `48a347bd3cbabe6c02853303b332f053e8435446`、`f39b60da420bc6c67ef4aee51957aa2f90b68a6f`，均与预检相同。`git diff --check` 及 `wt-guard.ps1` 通过。三份候选规范的 SHA256 与第 48 轮相同，原样源无差分。AutoWeb `0cfc7c78446650631d244a9ea442d28635072958`、AutoDown `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`。
 - 语言候选五组 `ace-source ace-av ace-lowering ace-a2x ace-stdlib` 已从 `--prepare-only --debug-tools` 归档执行。配置 SHA256 `a560d21924cbef243572962499fb7a0eff661b1614767a469118ec3009df8a5f`。准备 156.080 秒，Debug `prepare-av-providers` 构建 27.912 秒、物化 1.382 秒，C 和 Python 的描述符与 DLL 哈希核对通过。候选固定组执行 204.495 秒，exit 1。`ace-source` 1072/1077，`ace-av` 1723/1774。`ace-lowering` 9/9，`ace-a2x` 395/395，`ace-stdlib` 2/2。51 条 AV 和 5 条 source 的失败 ID 与第 33 轮 PLAN-122 同配置归档一致，归一线程和路径后的诊断文本无差异。PLAN-105、R-33 与已显式准备的 C/Python 受影响对照通过。与当前实际主线的同配置对照待完成，该候选原始退出仍为非零。
 - 本轮材料在 `D:/autostack/plan-artifacts/plan-116/merge-49/`。候选 `language-prepared/prepared.json` SHA256 `4a18349bcd7c0231…`，源状态 `f12e81db2bcbf4f9…`，占用记录和命令计时分别在 `occupancy.log`、`phases.log`。主线对照已选择 `ace-source ace-av`，实质准备等共享车道。AutoUI 合并门与快进落主、规范验证、归档留待本阶段后续收据。
+
+- 合并门排队期间，PLAN-122 已落主至 AutoUI `9fbcbc72` 和 AutoLang `19d96ce9f`（随后测试治理文档提交为 `dcebd8fee`）。两仓的 `git merge-tree --write-tree master plan-116-dev` 分别报告一处及七处重叠冲突，涉及生产源、语法和共享规范。第 48 轮终审和本轮语言门证据保留为原候选证据。新基线上的合并前重新验证为必需。无快进、归档或清理副作用。
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: prepared integration drift | outcome: needs_fix | main: AutoUI 9fbcbc72 / AutoLang dcebd8fee | changes: PLAN-122 source, tests and shared canonical spec | next: work and affected final review
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 49 | from: merge | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI 01c2ead1 / AutoLang 37fa7a3ab | next: work
