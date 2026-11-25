@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 11
+current_step: 12
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -177,8 +177,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 2026-11-25 T-04-F01 修复复核通过。AV 阶段收据绑定两仓提交及冻结输入，交 T-05 核验阶段落主闭包。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
+  - 2026-11-25 两仓 AV 实现和六份规范已快进合入。W1 §14 已登记 021 与原 Gallery 两行，主线原样 021 点赞和关闭复验通过。详见 §9。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，021 依赖 T-02、T-12。运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
@@ -525,9 +526,19 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 17 | from: work | t
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 18 | from: review | to: merge | status: executing | outcome: pass，T-05-F02 阶段复核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bfdb2fbe`、AutoLang `5b38b9b84` | next: merge，当前候选的 `ace_node_desktop` 及阶段落主核验
 
+2026-11-25 stage: merge | review_scope: phase / AV | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05 `landed`, `canonical_verified` | outcome: pass | reviewed_commit: AutoUI `bfdb2fbe6aa26182b57516d2713a0d3db0e9f519`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | landed: AutoUI `68fa69325b37cf123ef6f03328311632732c9dc5`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | next: work，T-06 以阶段主线为基面接续 A2Vue
+
+- 在已审修复的准备程序上重跑 `ace_node_desktop`，开启两个真实窗口用例。等待 13.085 s，常规 11/11（用例 4.29 s，外层 4.313 s，单列 1 ignored），`p107_window_deadline_fails_with_partial_evidence --exact --ignored` 1/1（用例 1.34 s、外层 1.361 s，另筛 11），均 exit 0。发现、清理未分计，无新增用例。程序 SHA-256 `8f58e373eb09ad602de3909a3bec2d81d2c3c925967431a1ba83c7b223d62429`，门记录 `55898309a4129eef7df0bdcef7ad6e6cbdedd64ef2f55590fd4f4dd5e8b51074`。另五个目标复用 T-05-F02 前的 `9+5+5+4+5` 已通过结果，修复只改此桌面测试目标。阶段 UI 合计 40 个不同用例通过，原失败作为历史保留。原 021 十场景与隔离返焦、重复打开四场景和原 Gallery 原窗复用已核输入的回放。
+- AutoLang 四固定组沿用同一源码状态。原运行 3,071/3,087，退出非零。C/Python 提供器显式准备后，原 AV 归档精确隔离重放 16/16，含既有 D-06 墙钟用例。同归档来源、原失败和原终态详见前述记录。嵌入语法一致性额外通过。当前候选已满足该阶段的语言和宿主验收。
+- 两棵工作树 `wt-guard` 均 clean。AutoUI 在 `8282bb6f5013a79018c34ec2e04fc046d4e0fd07` 上重放阶段三个提交，`f564246b → d6d83058`、`c5354cd9 → 8d170060`、`bfdb2fbe → 68fa6932` 的 `range-diff` 全部 `=`。相对已审树只有主线已存在的 115 和 121 两份计划文档差。`range-diff` 收据 SHA-256 `8f5a7a3ab34fc7b8bf4eb392e436442a94c48f5661ea1f6c2c22ea74de226ccd`。AutoLang 候选以 `3cca8d352a875fff8d8529bb15be95844fe8e64e` 为主线基面。两主检出均 `git merge --ff-only codex/plan-121-av`，核入点相同且外部文档状态与文件哈希相等。
+- 六个规范的提交 blob、主线 blob 及主检出标准化文件哈希均逐件相等。AutoUI 的 `ace-package-widgets`、`ace-route-page-loading`、`component-and-store-instances` 分别为 `d86a150b39c32ec69377c7dee5619d3f46488d58`、`9bcc8df123c51206d69723106da81d7e6d2548fd`、`6a15f40bfc31a5458418ba0b407118758faac7b8`。AutoLang 的 `m2-age`、`m2-autoui`、`grammar-contract` 分别为 `57b8b35396c61d1e3ffb5471a3766f9515d9a894`、`ff4535fc1a59bcb80de563ff0966911b59c8323b`、`f832efcb7357284f77cbc965c2c593a683fb32f4`。完整校验记录 SHA-256 `008e717afe0495d7955feb91aaa3add420ca857f2f79dcdf72779232a7da60f8`。W1 §14 的 021 与 Gallery NavigationMenu 两行已在 AutoLang 主线核对。
+- 主线原 021 的八件源输入逐项与冻结副本一致。使用与落主源差分相同的准备窗口程序，在主线 `examples/ui/021-blog-viewer/src/front/app.at` 上验证点赞和关闭。等待 0.476 s，点赞 5.277 s、106 帧并打开 `/post/6`，关闭 3.860 s、65 帧并释放会话，拒绝迟到事件。外层 9.256 s，exit 0。日志 SHA-256 `511abf586315e5fbf3acc3c8bb12e87bc754730bc4e1b32756773d4a6692b561`。计划仍 `executing`，两个工作树、原 `plan-121-dev` 和材料继续为 T-06 至 T-08 保留。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 19 | from: merge | to: work | status: executing | outcome: pass，AV/Iced 已落主并登记 W1 两行 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `68fa6932`、AutoLang `5b38b9b84` | next: work，T-06 A2Vue 原项目和 Gallery 在更新基线整体验收
+
 ## 10. 待澄清事项
 
-1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
+1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已合入两仓主线并登记 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
