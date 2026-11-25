@@ -84,7 +84,8 @@ fn plan1099_migrated_closure_declaration_facts() {
     );
 
     let dial = desc.components.iter().find(|c| c.name == "Dial").expect("Dial");
-    // Dial 文本叶计数为实测事实（该冻结身份对 2 文本叶 + 1 按钮计 4）。`n    assert_eq!(dial.texts.len(), 4, "Dial 文本叶计数（实测）");
+    // Dial 文本叶计数为实测事实（该冻结身份对 2 文本叶 + 1 按钮计 4）。
+    assert_eq!(dial.texts.len(), 4, "Dial 文本叶计数（实测）");
     assert_eq!(
         dial.scene.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
         ["needle", "hub"]
