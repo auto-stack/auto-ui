@@ -582,6 +582,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 因此：handler 体通道的出站 tape 仍未送达。下一轮在 `widget_runtime` 加 `P110_DEBUG_TAPE` 转储（通道调用 handler 的过渡函数体 + 队列字段），确认三件事：tape push 是否生成、`return_model` 是否带队列、`children.rs::outgoing` 解码后 `site.channels` 是否命中。
 - 另一独立缺口仍是 checked 包面输入绑定（`value: .draft`）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: tape 生成侧已证实（4 个通道 handler 各注入 2 条 push、队列在 return_model 中）；未送达在解码/派发侧 | outcome: pass（诊断）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- `P110_DEBUG_TAPE` 证据（已删）：`SelectContact/SearchChanged/DoSend/SendQuick` 四个 handler 均 `injected=2`、`queues=["__age_p_hidden_outbound"]`、`body_len` 合理——**编译侧 tape 已正确生成**。
+- 未送达在**解码/派发侧**：下一步在 `children.rs` 加 `P110_DEBUG_OUT`，打印 `events`（tape 解出的 (name, payload)）与 `site.channels` 的键，确认是解码空、名字不匹配，还是父消息未执行；再修。
+- 另一独立缺口：checked 包面输入绑定（`value: .draft`）。
+- 状态：A2Vue 完整（18/18）；AV 渲染与站点通道可用；两侧工作树干净（auto-ui 主线检出 ahead 217，属其他计划文档提交）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
