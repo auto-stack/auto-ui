@@ -90,7 +90,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [x] T-02 接通本计划的具体运行接口（**第 21 轮：R-07 根因定位并修复后重新标记，待复审确认**）
+- [x] T-02 接通本计划的具体运行接口（**第 22 轮复审：已交付**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
 - [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
@@ -429,4 +429,23 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 20 | from: work | t
 - **裁定事项更新**：§10 的第 2 件（R-07）**撤销**。仍需裁定的只剩 **R-02（T-03）**。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 21 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4914b0a6 | next: review
+
+2026-11-26 stage: review | review_scope: phase（仅 R-07、R-05；修复轮 2） | reviewer_identity: 独立复审代理（同一上下文第 3 次复审；只读；未做媒体运行） | plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix（仅余规范措辞）；T-02 判定已交付；AV 阶段因 T-03 开着不能通过** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 4914b0a6beee86ecdf9f2eafa7069d12e14d6540` | base_commit: `396d5578` | dependency_revisions: `auto-lang 3cca8d352` | spec_inputs: 工作树版三份规范 | next: work（规范措辞）／user（R-02）
+
+- **R-07 闭合**：复审者自行用 `P115_STORE_DUMP` 落盘确认了根因（拆行后的 body 行以一个空格缩进、带行尾空白；旧前缀 `" ."` ⇒ `..active_tab = …`），修后落盘无 `..`。三处改写点都用新缩进；按 handler 的形参作用域正确（每个 handler 头重置、无形参的 handler 清空）；`ace_source_prep.rs` 里其余缩进计算全部基于 `trim_start()`，行尾空白不会再腐蚀别处。
+- **反例重放（`av`/`sfc`/`drive` 均 `error:null`）**：`cxE`、`cxF`、`cxB`、`cxD`、`intbase`、`cmt` 全部 OK；`inj` 不变（已写进规范的合同情形）。**复审者新构造三个反例也全部通过**：`cxG`（Tab 缩进 + 每行行尾空白）、`cxH`（首条语句与 handler 头同行、载荷在后续行复用）、`cxI`（载荷类型 `Str`、第二个 handler `(c str, n int)`）。新诊断不会掩盖别的错误（只包裹带跨单元 store 文本的诊断）。
+- **遗留（非回归）**：字符串载荷作为**调用实参**（`f(c)`）仍不被克隆——该处只认模型字段，本轮之前就如此。
+- **R-05 部分闭合**：清单上的条目在实质上都已具备且正确；仍有两句不准确与三处缺漏——① 媒体运行时"切页即释放"不准确（第 11 轮自己的日志就记录了 `/watch/1 → /watch/7` 时引擎被复用：iced 保留同一树位置的状态）；②"导入共享 store 的入口在两个宿主上都走受检 widget 通道"未在 Iced 侧得到证实（只在 Vue 生成器里看到）；③ `AUTO_MEDIA_ORIGIN_MAP` 现在也作用于受检包视图的 `<video>`，属宿主侧 opt-in，未写入规范；④ `[]T` 记录端点同样被物化但只写了 `?T`；被移除的 `sfc-widget-route` 边界只是隐含；⑤ Fill 高度规则放在了讲"生成的 Rust 布局"的 `native-codegen-semantics.md`，位置不当。
+- **修复 diff 未引入新回归**。
+- **测试表**：构建 16s；lib `-- plan115 layout_tests` 84 过 / 0 败 / 1 个既有 ignored（构建 0.70s、测试 6.99s）——该过滤下 `plan115` 用例为 11 个（实现报 12 个，差异未解释）；`plan115_a2vue_routed` 3/3、`plan115_app_package` 4/4。新增/变更用例 2 个，0.07s / 0.08s。
+- **T-02 在 `4914b0a6` 上已交付**；AC-02 的 T-02 部分成立。
+- **阶段裁定**：范围内项——R-07 闭合；R-05 除上述措辞外闭合（纯文档，不阻塞 T-02）。**AV 阶段整体仍是 `needs_fix`**，原因有二且都在 T-03：R-02 等用户决定；T-03 的媒体证据仍只有实现的日志，从未被复审方复现，还缺"真实→真实"切换与留存的坏源请求。T-03 开着时阶段不能通过；若用户选择修订 T-03，也须在修订落地、且媒体各项在解锁桌面上被重新验证之后才能通过。
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: R-05 复审意见的文档修正 | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `4914b0a6` | code_commit: `5fcebc67`（仅 `docs/specs/runtime/`） | task_ids: T-04（R-05） | next_responsible_role: review（规范措辞）／user（R-02、解锁桌面）
+
+- 复审列出的五点全部处理：① 改为"控件状态被丢弃时释放（如会话关闭）；在同一树位置上替换另一页面的页面保留该控件状态与运行时，引擎被新源复用"；② 限定为"On the Vue host"；③ 写入 `AUTO_MEDIA_ORIGIN_MAP`（opt-in）；④ 点名被移除的 `sfc-widget-route` 边界，补 `[]T` 记录端点的物化；⑤ Fill 高度规则从 `native-codegen-semantics.md` 移到 `ace-package-widgets.md`（`native-codegen-semantics.md` 相对基线已无本计划的改动）。
+- 文档-only：以内容对照代码为验证，未跑测试；实现提交未变（`4914b0a6`）。
+- **工作站仍锁屏**（本轮末复查），T-03 媒体重跑未做。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 23 | from: work | to: user | status: executing | outcome: waiting（R-02 裁定 + 桌面解锁） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 5fcebc67 | next: user
 
