@@ -224,3 +224,18 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 7 | from: work | to
 - **顺带发现**：窗口脚本的 tick 按 `view()` 计数，锁屏/遮挡时会低到脚本根本跑不到；判断一次运行是否有效先看 `deadline reached (frames=N/…)` 的 N。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 8 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 0ae0238d | next: work
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **A2Vue 生成通过（G5 闭合于生成层）**：`app=App pages=[home, watch]` | outcome: pass（进行中；G6 浏览器验收未做，T-03 媒体段仍待解锁） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `0ae0238d` | code_commit: `b85b54b2` | task_ids: T-02（G5）、T-06（生成段） | next_responsible_role: work（G6 浏览器验收宿主 + Playwright；媒体段待解锁）
+
+- **桌面仍锁屏**（本轮开头复查：前台仍为锁屏界面），T-03 媒体段本轮未重试。
+- **G5 四道墙，逐个实测定位并修（`b85b54b2`）**：
+  1. `generate_routed_front_sfc` 直接把 `front_package_units` 交给路由表构建 → 壳的单单元 inspection 报 `model has no field store`。修：先 `prepare_store_units`（与 AV `load_app_units` 同形）+ `append_contract` 兜底。
+  2. 路由表构建与逐页生成处的单单元 inspection 被跨单元 store 拒 → 复用原始源 inspection 节点（与桌面通道同一函数）；`resolve_page` 的页面校验遇该拒放行给实际编译。
+  3. `source.age.sfc-widget-route: checked widget views do not support route commands or parameters`——受检 widget 生成器的具名边界。修：路由命令 handler 带 `navigate: model => …` 钩子（`RouteAction::checked_vue`，handler 自身工作落定后按后置根模型导航：字面量 push / int 字段 / `__auto_route_path` / back），路由参数在根模型首次创建时经 `widgetScalar` 注入（`[[field, key, kind], …]`，种类经 `widgetScalarType` 归一）。`checked_widget_view.js` 的 transition 增加 `navigations`，在 `commitWidgetChanges` 之后执行。
+  4. 两个页面都报 `source.age.store-runtime: shared Stores require a live widget session for events`。定位过程：先以为来自普通编译，给 `generate_package_sfc_leaf` 加档位后发现**普通编译（空操作场景）并不失败**；真正来源是 `ace_package_lane::PackageFragmentLane::compile`——非受控通道用重放场景（`ops = [Send(msg)…]`）编译 handler 体，而 AGE 绑定器拒绝给导入共享 store 的组件用脚本场景。修：入口导入共享 store 时走受检 widget 运行时（壳本来就走这条，所以壳先通过）。
+- **生成物核对**（`plan-artifacts/plan-115/a2vue/sfc/{app,home,watch}.vue`，各 ≈28 万字符）：`app` 有 `GoHome → aceRouter.push("/")`；`home` 有 `OpenVideo → a2x_str_utf8(model.__auto_route_path)` 导航；`watch` 有 `GoHome` 与 `OpenRelated` 两条导航，参数表 `[["ace_route_parameter_0","id","int"]]`，`Init` 把它拷进 `video_id`。三个 SFC 都各有一处 `useRoute()`。
+- **验证**：lib 过滤 `plan115 plan119 plan124 plan105 route store prep back_api sfc checked_widget`：214 过 / 3 败，仍是同一组已知项（`real_u03_apps_load_through_desktop_bridge` 基线已有；`plan047_fp_slow…` 与 `f5_embedded_fullstack_multi_store_isolation` 并行干扰）。本轮**没有新增针对 G5 的永久回归**——生成结果只有 `p115_diag sfc` 的运行证据，属待补项。
+- **未验证（不计入完成）**：生成的 SFC 未在浏览器里跑过（G6：验收宿主 `back_proxy` + 静态站 + Playwright）；`navigate` 钩子与参数注入的运行期正确性只有代码审读，没有执行证据。产品入口 `auto build --render vue` 是否走同一条 `generate_routed_front_sfc` 也未核对（本轮用的是诊断例程）。
+- **取舍说明**：第 3 项把一条具名边界（受检 widget 视图不支持路由）改成了支持，属 auto-ui 消费端能力补齐，不改 AGE 共享语义；第 4 项完全在 auto-ui 的通道选择内。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 9 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: b85b54b2 | next: work
