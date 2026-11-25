@@ -614,6 +614,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 独立缺口：checked 包面的 `input { value: .draft }` two-way 绑定。
 - 建议：同一目标开新会话续跑；§9 已记录全部检查点与入口。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 根转发的 HTTP 缺口给出可落地方案：会话收「根转发队列」→ 桥排空并用 `dispatch_checked` 重放 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 事实：`live_session.rs::transition_root` 用 `self.execute(...)` **同步**执行根处理器（子→父转发在 `children.rs::deliver` 的根分支进入这里）；带 HTTP 的根处理器需要桥的 `start_http_update` 工作线程，故 POST 未发生且被 `try/catch` 静默吞掉。
+- 落地方案（三步，下一轮照做）：
+  1. `WidgetSession` 增 `root_forwards: RefCell<Vec<(String, Vec<ComponentFieldValue>)>>`；`children.rs::deliver` 根分支改为 **push** 到该队列（不直接 `execute`）；暴露 `take_root_forwards()`。
+  2. `NodeDesktopBridge`（auto-ui）在 `live.update(...)` 返回后 `take_root_forwards()`，对每条调用自身 `dispatch_checked`（该路径已区分 `uses_http` → `start_http_update`）。
+  3. 正反回归：无 HTTP 的转发仍在同一拍生效；HTTP 转发按 worker 完成后发布帧；未知消息/宿主消息仍具名拒。
+- 之后：`click:14` 后端应新增 `Hello! 👋`；补 `DoSend`（需输入绑定）与取消/断连恢复、关闭 → V-03 → T-04/T-07/T-08。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
