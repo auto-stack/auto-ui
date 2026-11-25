@@ -5,11 +5,11 @@ feature_name: U06 Blog Viewer 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
-plan_revision: 1
+plan_revision: 2
 current_step: 1
-total_steps: 8
+total_steps: 12
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
-supersedes_spec_components: []
+supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
 new_spec_components: []
 touched_goals: [GOAL-002]
 ---
@@ -19,6 +19,8 @@ touched_goals: [GOAL-002]
 ## 0. 变更摘要
 
 2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [108](archived/108-autoui-u06-complex-interactive-apps-av-vue.md) 的 U06 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+
+2026-11-25 r2 增加上游受检路由 Store 阶段。保留 021 和 NavigationMenu 的冻结来源、原验收与既有工作记录。
 
 ## 1. 目标
 
@@ -32,6 +34,8 @@ touched_goals: [GOAL-002]
 
 AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共语言与领域接缝由现有 owner 单写，本计划在同组接入使用路径和永久回归。AutoOS Widget 使用原页和依赖，归其组件 owner。按原项目冻结内容服务、路由与返回焦点。独立验证 navigationmenu 页面，保其原键盘及生命周期。
 
+新增阶段在 121 的同组工作树修改上游。AutoLang 负责 AGE 同包 Store 绑定与受检描述，以及实际需要变更的 AV 会话接口。AutoUI 负责应用源码装配、路由挂载和两个目标的 Store 所有权接线。项目用既有 `store` 声明定义状态与消息，应用实例持有运行态，路由页按受检绑定访问它。
+
 ## 3. 技术与实现入口
 
 目标入口为 src/front/blog_store.at、routes、pages 与 src/back/api.at。AV 走现有受检 AGE 和 ace_node_desktop 生产宿主。A2Vue 走现有 ace_package_sfc、Vue/TS 与 auto-ui-tools 并用真实浏览器验收。有待补的能力按 §5 冻结后实施。使用 D:/autostack/.wt/ui-121/{auto-ui,auto-lang}，每仓单一 plan-121-dev，附属仓按实际输入钉版本。
@@ -44,13 +48,29 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 使用的服务/路由等能力可独立准备；navigationmenu 页面按实际事件和焦点接口交付。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
+2026-11-25 用户批准在 PLAN-121 内增加上游修改阶段，接通 A2Vue 和 Iced 的受检路由 Store。已有执行、复审及交付授权沿用。起点为 AutoUI `ada56780ee181bab277633e4e0ca72c47552fcb3`、AutoLang `cc0d31bdf1463e7e5587fcc117de8fec51f7749c`。两仓已包含 [PLAN-116 交付](archived/116-autoui-media-players-av-vue.md#9-复审记录)。原样 021 双端失败、显式模块名对照和最小跨单元正例见 §9。现有合同依据 [路由页装载](../specs/runtime/ace-route-page-loading.md)、[组件与 Store 实例](../specs/runtime/component-and-store-instances.md) 及 [AutoLang 同包 Store](../../../auto-lang/docs/specs/ace-migration/m2-autoui.md#同包跨单元-storeplan-1112)。
+
 ## 5. 实施与交付边界
 
 T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、独立预期、首阻断与 owner。已有语言组和组件先证实能力，缺具体能力时明确负责计划、版本和最小复现。AV 达成后独立复审并可正式交给 W1。A2Vue 依据其适用源及真实浏览器证据继续关闭。其余 demo 可独立排程，同组范围以 README 交付表为准。
 
+### 上游阶段 · 应用级 Store 与受检路由
+
+| 规则 | 实际路径与拟接缝 | 关闭条件 |
+|---|---|---|
+| 受检绑定，AC-06 | `ace_route::front_package_units_with` 装配原前端模块，复用 `auto_ui_compiler::ui_ast::resolve_use_module` 的旧式 Store 定位规则。ACE 包面继续按真实模块及声明定位和校验。A2Vue 的 `generate_routed_package_sfcs_with_paths` 与 Iced 的 `NodeDesktopBridge::load_package_paths` 在应用包上下文识别外壳与路由页。T-09 先确定可复用的投影入口。 | 原 `use store: BlogStore` 和 `use <module>: <Store>` 都能绑定实际声明。每个消费单元沿用绑定一个 Store 的现有规则。缺失或歧义保持具名诊断。坏页仍按路由隔离，有效页面可访问。 |
+| 应用所有权，AC-07 | Store 身份由应用挂载与已解析的包、模块及声明共同确定。Iced 的 `DesktopRoutes::load_page` 目前建立独立页面 bridge。T-09 核对 AV `WidgetSession` 已有根和子件共享边界，再选能够跨页面保持受检类型与资源归属的接法。A2Vue 复用 `AutoStoreContext` 的按 App 持有及释放语义，并在实际受检路由生成入口验证。 | 外壳和各页面读写同一应用 Store。换页释放页状态和页所属工作，返回时新建页面并读到已有 Store。并行打开同名应用默认隔离。退出释放应用 Store 及其工作，旧页或旧应用的迟到事件不能更新新会话。 |
+
+通用行为用另一个 Store 类型的最小路由项目证明，再用原样 021 验收。保留既有非路由包共享、路由页参数及历史、每页 `Init`、旧事件拒绝、焦点与诊断合同。已有按应用级上下文显式共享的 Vue 能力沿其现有合同。021 的后端 API 接线和业务复验继续由 T-02、T-03 与 T-06 承接。
+
 ### 规范增量
 
-本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
+| delta_id | 操作 | 规范目标 | 前后规则与理由 | 验收 |
+|---|---|---|---|---|
+| SD-01 | modify | AutoUI `docs/specs/runtime/ace-route-page-loading.md` | 在受检页和辅助模块装配合同上明确 Store 的包级绑定、旧式导入定位和逐页诊断。 | AC-06 |
+| SD-02 | modify | AutoUI `docs/specs/runtime/component-and-store-instances.md` | 将已有 App 级共享、隔离和释放合同落到受检路由。明确页面重挂与应用 Store 生命周期，并分别记录 Vue、Iced 的消费入口。 | AC-07 |
+| SD-03 | modify（随语言实际改面确认） | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 在同包跨单元 Store 规则中记录本阶段实际新增的受检描述或 AV 会话接缝，沿用声明绑定与类型校验。 | AC-06、AC-07 |
+| SD-04 | modify | AutoUI `docs/specs/runtime/ace-package-widgets.md` | 沉淀原 NavigationMenu 的控件、链接与路由卸载合同，沿用工作树中的提案和原页证据。 | AC-02、AC-03 |
 
 ## 6. 测试设计
 
@@ -62,6 +82,19 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | V-04 A2Vue | 同样的原项目和输入，经已交 A2Vue 生成、实际构建和真实浏览器观察适用行为、错误与关闭。引用证据逐行核 SDK、入口、资源和版本。 |
 | V-05 交付 | 对所交目标记录实际命令、生成/构建/运行终态、独立预期、日志摘要及落主提交。保原平台条件、失败、资源与恢复。 |
 
+新增验证项由 T-09 定位宿主入口和观察点，以下均待执行。
+
+| 用例 | AC / 工作任务 | 入口与区分性判据 |
+|---|---|---|
+| V-06 Store 绑定 | AC-06 / T-10 | ACE 包绑定与 `plan124_routes` 消费回归。最小项目的显式模块导入和旧式别名解析到同一实际声明。同名缺失或歧义具名拒绝，坏页保留诊断，有效页和原参数路径仍可进入。保留 `plan116_store_import` 正反控。 |
+| V-07 共享与页重挂 | AC-07 / T-11、T-12 | 受检 Iced 路由入口与严格 A2Vue 生成后的真实浏览器。从 Store 和页面 A 的本地计数均为 0 起步，用页面 A 的事件分别写入 1。外壳和页面 B 都读到 Store 值 1，返回 A 后 Store 仍为 1，页面本地计数恢复 0。 |
+| V-08 隔离与退出 | AC-07 / T-11、T-12 | 使用与 V-07 相同的两端入口，同时打开两个同名应用。对 A 写入后 B 仍是初态。离页后重放该页事件，退出 A 后观察 Store 所属资源释放并重开为初态，旧事件无法写入 A 的新实例，B 的状态和事件仍正常。 |
+| V-09 邻接回归 | AC-06、AC-07 / T-10 至 T-12 | 用 `plan116_av_app_host` 与适用的播放器 A2Vue 证据复核同次挂载共享，用 `plan124_routes` 及受影响的原 NavigationMenu 回放核对路由参数、诊断、键盘、焦点和卸载。把已有红例与本轮结果分别记录。 |
+
+AutoUI 路由定向入口为 `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge --test plan124_routes -- --test-threads=1`，AV provider 按现有例程显式准备。AutoLang 定向用例使用 `plan116_store_import` 及适用的 AV 会话测试，实际语言影响面以 `cargo t --list` 已核对的 `ace-source`、`ace-av`、`ace-a2x` 中相关职责为基面，新增或改变 lowering 时纳入 `ace-lowering`。最终合并按实际差分冻结固定组并集。浏览器生成与构建显式准备，测试消费身份可核的产物。
+
+实施和独立复审沿 §8 在同一权威工作树依序进行。变更共享路径后，§9 旧结果保留原身份，受影响的结果重跑或按原依赖说明复用。
+
 ## 7. 验收标准
 
 | ID | owner_stage | 通过条件 |
@@ -71,6 +104,8 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | AC-03 | work | A2Vue 的实际生成、构建、交互、失败和恢复按原矩阵通过。 |
 | AC-04 | review | 收据与冻结版本对证，逐行核验缺失和临时代码，复审通过。 |
 | AC-05 | merge | 可消费版本及两个目标的各自结果落主，各登记下游交接。 |
+| AC-06 | work | 两端的受检路由按完整应用包解析 Store，原 021 导入形态与显式模块名均能使用。V-06 验明真实声明、失配或歧义诊断及有效同级页的可达性。 |
+| AC-07 | work | 两端都通过 V-07、V-08。切页保应用 Store、重建页状态，两个应用互相隔离，关闭并重开得到新的 Store，且具备已释放所有者的迟到事件反例。 |
 
 ## 8. 执行步骤
 
@@ -79,18 +114,33 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 已冻结，原入口、独立预期、构建版本与实测首阻断见 §9。
+
+### 上游阶段 · 应用级 Store 与受检路由
+
+- [ ] T-09 定位包级绑定与应用所有者接缝
+  - work，AC-06、AC-07，依赖 T-01 和已落主 116。从 §4 已绑定版本与 §9 双端红例起步。用两个路由页、一个共享 Store 的最小项目核对包投影、AV 页面会话的值和资源归属、Vue 的 App 上下文安装点。
+  - 记录实际候选入口、可复用能力、生命周期风险和最小正反例路径。以该记录确定 T-10 至 T-12 的接线位置和 V-06 至 V-08 的可执行用例。
+- [ ] T-10 接通受检路由的 Store 绑定
+  - work，AC-06，依赖 T-09。接通模块定位、整包受检投影及两端路由生产入口。按实际接缝修改 AutoLang AGE 包面和 AutoUI 装配，完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
+- [ ] T-11 接通 Iced 应用级 Store
+  - work，AC-07，依赖 T-10。沿 `NodeDesktopBridge` 与 `DesktopRoutes` 把外壳和受检页面的 Store 访问接到应用所有者。验证 V-07、V-08 的 Iced 入口及受影响的 V-09。
+- [ ] T-12 接通 A2Vue 应用级 Store
+  - work，AC-07，依赖 T-10。沿 `ace_package_sfc` 与 `auto-ui-tools` 的真实路由生成入口接入按 App 持有的 Store。生成并构建受检 SFC，在真实浏览器验证 V-07、V-08 与受影响的 V-09。
+
+### 原项目验收与交付
+
 - [ ] T-02 接通本计划的具体运行接口
-  - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
+  - work，AC-02/03，021 的路由 Store 联调消费 T-10 至 T-12。按实际阻断接原后端 API，并按 §2–5 完成其余运行接口。可独立验证的后端和 NavigationMenu 工作可以并行准备。
 - [ ] T-03 实跑 AV/Iced
-  - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - work，AC-02，021 依赖 T-02、T-11。运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [ ] T-06 实跑 A2Vue
-  - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
+  - work，AC-03，021 依赖 T-02、T-12。运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
-  - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
+  - review，AC-04，核 AC-06、AC-07 和 V-06 至 V-09 的收据、原验收与可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
@@ -162,9 +212,13 @@ AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navig
 
 用户提出通用 Store 设施的方向。用应用的 Store 声明定义状态和消息，实例由应用挂载所有者创建和释放，外壳和路由页共用实例。常规 Vue 已有 `AutoStoreContext`，AV 已有同次挂载的根与嵌套子件共享能力。121 以原样 021 验证应用实例隔离、路由页共享和退出清理，保留现有内容、交互及失败恢复判据。
 
+2026-11-25 stage: new | plan_id: PLAN-121 | plan_revision: r2 | outcome: pass | changed_tasks: T-09～T-12 新增，T-02、T-03、T-06、T-07 明确依赖与复核范围 | changed_acceptance: AC-06、AC-07 | next: work，T-09
+
+上游阶段根据已落主 116 和本轮双端装配反例增加。T-01 的冻结及既有 NavigationMenu 工作记录继续适用。V-06 至 V-09 的结论随新提交验证，原样 021 的产品验收和后端余量仍待运行。
+
 ## 10. 待澄清事项
 
-1. **021，共享路由与 Store 装配。** PLAN-116 已交付。最小对照确认目前的 ACE 包绑定需要实际模块名，且单单元投影看不到跨单元 Store。剩余接缝包括旧式 Store 导入定位、两端路由投影及应用实例所有权，由 121 的原样 021 验证。当前 `ace_back_api.rs` 的路由调用点与能力也需复验。源码显示现有绑定仅收固定段路径、GET/POST 及有限返回型，021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。该差额尚未到达运行验证，后端须保持原 API、权限、失败和关闭义务。
-2. **`/navigationmenu`，工作阶段验证已记录。** 原标签语法在 `c73d726c2`，两端产品接线在 `972e16d3`。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。留待对应阶段复审及正式交付。
+1. **021 后端联调余量。** `ace_back_api.rs` 的路由调用点与能力由 T-02 按实测复验。源码显示现有绑定支持固定段路径、GET/POST 及有限返回型。021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。当前仍在 Store 装配门，相关 API 尚未进入运行验证。以现有原 API、权限、失败和关闭合同为准。
+2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
