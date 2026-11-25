@@ -895,6 +895,26 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 - PID `570820` 等待 729.265 秒后将两树干净切至指定基线，PowerShell 把分离状态 `git branch --show-current` 的无输出转成空对象，与期望空字符串比较失败。执行和恢复共用同一检查，控制器退出 1，基线编译、测试均未开始。原 `r27-phase-gate/ui-baseline/phases.log` SHA256 `f31efd5ff13bb9271628df50e3e96beaf249f28f08c9d71ddf0a0110d57c7cab`，`git.log` `807a80d1750865cbe7437d1cefb5a46fa6d877910796be6bb5f4327a85515725`。
 - 改用 `Out-String` 将空输出按空字符串比较，在两棵实际分离工作树上运行修正后的检查并验证两个候选分支引用仍在原提交。用 `git switch plan-122-dev` 恢复两树，再以同一检查校验提交和洁净状态。无源码修改。12:29:11 启动替代 PID `701216`，将第二次日志与结果写入 `r27-phase-gate/ui-baseline-retry`，已观察进程等待其他构建。修正控制器 SHA256 `32ac2d0106407e6f9ce22f39a8ae3944b5ef6eca2eb6e345adad7431980d3298`，显式接受输出目录的逐例执行器 SHA256 `97c43d26fd68c36bb3bd8afcdc60059ddc275917dc3083a9f666f8679f4a6677`。
 
+2026-11-25 stage: merge | release_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: needs_fix（F-122-MERGE-03） | candidate: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | baseline: auto-ui 98f16dae48347df5c24043f077d0876310d978ef / auto-lang 1665a741dc994274f95304ee954d689ad2d69b80 | phase_gate: fail（一个新增失败） | delivery: pending | next: work（T-02 定点回修）
+
+| 同输入 AutoUI 基线对照 | 基线结果 | 候选归因 |
+|---|---|---|
+| `plan118_paint_linked_front_sfc_produces_checked_app` | PASS，19.326 秒 | 新增回归。候选 7.403 秒后报告无参取消事件的 `source.age.child-event-payload`。 |
+| `real_u03_apps_load_through_desktop_bridge` | FAIL，0.661 秒 | 同一 `015-notes st_notes []Note` 诊断。 |
+| `desktop_package_button_delivers_the_authored_id_from_current_instance_state` | FAIL，0.492 秒 | 同一空列表索引错误。 |
+| `desktop_package_routes_typed_node_ids_to_the_selected_instance` | FAIL，0.191 秒 | 同一空列表断言。 |
+| `p107_package_sfc_emits_quoted_accessibility_attributes` | FAIL，0.215 秒 | 同一布尔 FStr 诊断。 |
+| `p107_package_sfc_scopes_chart_css_and_binds_class_branches` | FAIL，0.052 秒 | 同一 Chart `source.age.view-list`。 |
+| `p125_package_sfc_widget_slots_keep_their_state_and_native_roles` | FAIL，0.063 秒 | 同一 `open` 布尔 FStr 诊断。 |
+| `ace_project_uses_the_checked_package_for_the_original_photo_gallery` | FAIL，2.455 秒 | 同一 `collection_view::collection_view` 和 `source.age.widget-context` 诊断。 |
+
+- PID `701216` 在基线准备时得到退出 101，其中 `rustc` 经 `sccache` 的进程退出 `0xc0000005`。准备 124.147 秒，无用例执行，控制器自动复原并校验两棵候选工作树。`r27-phase-gate/ui-baseline-retry/build.stderr.log` SHA256 `612098001764893dbe9c317e52277960988eee7ac8485605a99678e35b45d205`，`build.jsonl` `4168dec7f15fdb3d522778cecca2964e85c8e89f81cb5e9fd668549f00beee79`。
+- PID `853972` 改用单作业直接调用同一 Debug `rustc`，第一次等空闲 4.264 秒，准备 296.953 秒、退出 0，第二次等空闲 37.633 秒。复用已准备 UI980 provider，以实际 Cargo 清单路径匹配测试程序，按原发现清单中的 cwd 逐项 `--exact --test-threads=1`。八条都得到唯一终态，逐例控制器外层 24.521 秒、退出 0，清理与逐例发现未分计。七条基线失败的 panic 正文逐条与候选一致。工作树退出分离状态并恢复两个原候选提交，复核均干净。`r27-phase-gate/ui-baseline-serial/comparison.json` SHA256 `85d9895b9557935084cf00c12cd46e7675ecbd70f99d6b0ee528bef0d2c0e68a`，`build.jsonl` `50848cd8ad8efffdc226247c36ffc64aa68463ac5a62154fa7758dba104ee2e8`，`runner.log` `eb94ef62fa197229b174ed84cacd629be3f73947b7568ac93b8a124c8ba82a1f`，`phases.log` `cfe7fc2277e8c44a32a92c97d6b8bb9831d2b2b6b6274ea2420934cb068c7e99`。运行控制器最终 SHA256 `57b407d0aea5b12e7d9760a71ef8a6f42c3471eee14d3b1a4790c2202fdc6cd7`。
+- F-122-MERGE-03 的回修判据是原 031 的 `oncancelled: .PickCancelled` 可通过检查并保留无参路由。语言 `WidgetArgumentSite::bind_events` 新识别带声明的裸引用 `.Message`，随后用只接收一对同型标量的规则验证，导致 `() -> ()` 被拒。现有标量转发验证覆盖 `$event`、裸引用、类型错配和未知事件，未覆盖裸引用的两端无参。修复后要求原 031 的检查和取消路由、可观察的无参父 handler、原 028/096 的标量回调和现有显式 `$event` 的错误边界。沿已有包面事件链闭环，保留原输入，不改七条基线失败。前两条合入门发现均已有通过的定点复核，本轮诊断为单独的事件形态，下一阶段按新发现定点验证。
+- 对照期间，PLAN-1128 落入 AutoUI `dbee6c19` 和 `74bb8d5f`，改动锁文件、runtime 依赖登记和 AutoScape 原生 Gallery。两棵候选与当时两仓主线 `dcc99aa0` / `035cffa52` 做 `git merge-tree --write-tree`，均退出 0，无冲突。AutoLang 基线差额属文档，AutoUI Gallery 的会话调用本计划改过的原生桥接模块，因此候选在最新主线重对齐后须复验新 Gallery 的宿主集成。当前精确对照仍用候选的原基面，实际合入尚未开始。本轮无产品代码改动和新增正式用例。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 30 | from: merge/T-05 | to: work/T-02 | status: executing | outcome: needs_fix（F-122-MERGE-03，031 无参事件转发） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: work（定点回修、真实调用链验证、重新绑定候选）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
