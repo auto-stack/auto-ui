@@ -420,6 +420,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 24 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（live 过渡剩余缺口）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: live 回退的剩余缺口 = 子组件的带载荷通道调用（`chat_sidebar.SelectContact`） | outcome: pass（诊断收敛）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **诊断（已删）**：`P110_DEBUG_LIVE` 下 live 准备只报一条：`module app::chat_sidebar: cannot emit a checked widget transition for handler SelectContact`——子组件的带载荷通道调用（`on_select(id)`，即 017 的 `on_select: msg` 参数）。`widget_runtime` 的过渡发射器对 `!channel_calls.is_empty()` 的 handler 一律 `unsupported`，而 `forwards` 只登记零参 `unit_callback`。
+- 这是 Q4 第二处「带载荷通道运行期转发」的正面入口：需要让子组件 handler 的带载荷通道调用在过渡函数里产出**出站事件**（target + 已求值实参），由 `children.rs` 的派发把载荷送到父消息。
+- 下一步：设计并实现该出站路径（transition 内把 channel_calls 的实参求值后 push 到 outbound 队列；派发侧按 target 转发载荷），补正反回归，然后复跑 017 `--project` → 真窗脚本。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 25 | from: work | to: work | status: executing | outcome: pass（诊断收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（带载荷通道出站）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
