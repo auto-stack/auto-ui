@@ -480,6 +480,15 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 13 | from: merge | 
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 14 | from: work | to: review | status: executing | outcome: pass，T-05-F01 修复定向通过，语言同归档隔离重放 16/16 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c5354cd9`、AutoLang `5b38b9b84` | next: review，T-05 阶段修复复核后重启 UI 门
 
+2026-11-25 stage: review | review_scope: phase / AV | reviewer_context: 同一实现会话，直接对照主线、候选差分与原始结果并独立复跑现有用例 | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05-F01 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `codex/plan-121-av` | reviewed_commit: AutoUI `c5354cd956974d61da210bdb6eb9323443a8f34a`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | base_commit: AutoUI `c30ef8042e7def9f06277b30ec9d8acb7b9ae347`、AutoLang `3cca8d352a875fff8d8529bb15be95844fe8e64e` | dependencies: AutoDown `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`、AutoWeb `0cfc7c78446650631d244a9ea442d28635072958`，原 Gallery AutoOS `cdb4883812229576b1f21e6124cd900bfad7c630` | next: merge，T-05 AV 宿主门和 W1 落主核验
+
+- 与 `f564246b` 比较仅一处文件。路由准备传入旧路径本来使用的包候选，检查列表认识 `Navigate` 并给出与完整分支一致的结构化语句分类，编译和兼容性缺口关闭。SFC 已有页面诊断、相近名称和端点负例得到复验。计划的 A2Vue 专属生成、控件、Store 数据和专属测试仍在 `plan-121-dev` 两仓原提交。原 `blog_store.at`、`detail.at` 和 `navigationmenu.at` 原件哈希仍匹配 T-04 及上游收据。
+- 从 T-05-F01 同一提交显式准备的 debug 测试程序独立逐条 `--exact --test-threads=1` 重放。`plan124_routes` 的 `route_sfc_publishes_pages_and_local_diagnostics` 0.281 s、`route_sfc_keeps_hyphenated_and_underscored_page_files_distinct` 0.181 s、`iced_checked_textarea_sends_multiline_values_from_keyboard_edits` 1.042 s，三项全过，每次另筛除 8 项。最后一项通过 Iced 键盘模拟器读回两套多行载荷。`plan117_viewer_backend` 的 `declared_viewer_api_binds_typed_calls_to_the_private_transport` 0.129 s，通过并执行失配端点反例，另筛除 3 项。复用准备程序，逐项外层时间已含用例进程退出，发现和清理未分计。修复未新增用例。原始 `t05-f01-review-replay.log` SHA-256 `31dcf22bca4f6b24536f9af6a8b31801b9bf44b1623f57e70fbfb6c5b27f5984`。
+- AutoLang 代码、测试与规范均未随修复变化。核实四固定组的准备及执行 source identity、一致的 AV 归档 SHA-256、四件提供器文件身份以及 16 项原失败与隔离重放逐名一一对应。原四组整跑仍保留非零及诊断。复用 T-04 的原窗行为与 AC-01、AC-02、AC-06/07/08 的 AV 证据。T-05 余下完整 UI 宿主门须以本次阶段候选为基准重跑。AC-03、AC-05 和最终 AC-04 仍按 T-06 至 T-08。
+- 已核 SD-01 至 SD-07 的阶段差分。AutoUI 规范差分 SHA-256 `a3e02a251fed843c3ef998fd7886f7d5249df63e0a3343a0f0e669759de7ba29`，路由、Store、组件候选 blob 分别 `9bcc8df1`、`6a15f40b`、`d86a150b`。AutoLang 规范差分 SHA-256 `18814e0ad0c380b84bc6c186c7dfbef040925e5de7e9f1c4cc359bd8b818f349`，`m2-age`、`m2-autoui`、语法合同候选 blob 分别 `57b8b353`、`ff4535fc`、`f832efcb`。W1 接收限定原 021 和原 Gallery NavigationMenu 的 Windows AV/Iced 结果。当前为阶段通过，计划仍为 `executing`。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 15 | from: review | to: merge | status: executing | outcome: pass，T-05-F01 阶段复核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c5354cd9`、AutoLang `5b38b9b84` | next: merge，复用语言组并完成现行 UI 阶段门及 W1 交付
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
