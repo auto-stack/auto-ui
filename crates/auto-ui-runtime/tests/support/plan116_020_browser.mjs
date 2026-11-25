@@ -16,7 +16,12 @@ const server = http.createServer((req, res) => {
       { host: '127.0.0.1', port: proxyPort, path: target, method: req.method, headers: req.headers },
       (pRes) => { res.writeHead(pRes.statusCode || 502, pRes.headers); pRes.pipe(res) }
     )
-    pReq.on('error', (e) => { res.writeHead(502); res.end(String(e)) })
+    res.once('close', () => pReq.destroy())
+    pReq.on('error', (e) => {
+      if (res.destroyed) return
+      if (res.headersSent) { res.destroy(e); return }
+      res.writeHead(502); res.end(String(e))
+    })
     req.pipe(pReq)
     return
   }
@@ -135,6 +140,10 @@ check('020 短曲自然播完触发 OnEnded 切歌', !stAfterEnd.src.endsWith(st
 
 check('020 零页面异常', errors.length === 0, JSON.stringify(errors))
 
-await browser.close(); server.close()
+// Stop streaming before asking Chrome to shut down.
+await page.goto('about:blank', { waitUntil: 'commit', timeout: 2000 })
+server.close()
+server.closeAllConnections()
+await browser.close()
 console.log(`RESULT ${JSON.stringify({ failures })}`)
 process.exit(failures === 0 ? 0 : 1)
