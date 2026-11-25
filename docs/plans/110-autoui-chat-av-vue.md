@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-110
-status: executing
+status: execution_done
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 2
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -82,12 +82,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
-  - [2026-11-25] AV 车道已接通并真窗取证（§9 本日收据）：根转发送达、`value: .field` 键入绑定、分支内通道调用受守卫约束、常量载荷直达、JSON 请求体。**未完**：AV 车道没有 SSE 订阅面（原验收 T6/T7/T9）。
-- [ ] T-03 实跑 AV/Iced
+  - [2026-11-25] AV 车道已接通并真窗取证（§9 本日收据）：根转发送达、`value: .field` 键入绑定、分支内通道调用受守卫约束、常量载荷直达、JSON 请求体。
+  - [2026-11-25] Q8 选 1 后补齐：auto-lang 记录载荷入口（`1dd5956b1`、`217240a31`）+ auto-ui 宿主 SSE 客户端（`50ddf086`）。`current_step` 随之到 4。
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-  - [2026-11-25] 已取证：发送（键入/快捷 chip/Emoji）、空消息不发送、发送后清框、选联系人、Bot Reply、关闭（含在途请求）、运行中断连与重试恢复。**未取证**：SSE 推送与跨会话 typing（T6/T7/T9，依赖 T-02 的 AV SSE 订阅面）。
+  - [2026-11-25] 已取证：发送（键入/快捷 chip/Emoji）、空消息不发送、发送后清框、选联系人、Bot Reply、关闭（含在途请求）、运行中断连与重试恢复。
+  - [2026-11-25] SSE 已取证（`av-sse-final.json`，零错误）：T7 流已连接、T9 `St_Typing` 以记录载荷派发并显示 `Erin is typing…`、T6 推送触发的刷新显示出另一客户端的消息。**T6 在 AV 上以推送触发的刷新呈现，不是追加一条记录**（见 §9 本轮收据的具名差异）。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -772,6 +774,24 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 用户裁定 Q8 选 1，已记入 §4。**本条只记录裁定，未动代码**：会话目标处于暂停状态，按规则不继续推进。
 - 恢复后的起点：①auto-lang 加「宿主以记录载荷派发消息」的写面（`ComponentFieldValue` 记录变体 + 入口参数装载 + 直接测试）；②auto-ui 加宿主 SSE 客户端（发现后端 `~Stream` 端点、长连接、事件队列、关闭清理），把事件按变体名派发给对应 handler；③真窗取证 T6/T7/T9，关闭 T-02/T-03；④T-04 复核。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q8 选 1 落地——AV 车道的 SSE 订阅面 + 记录载荷入口；T-02/T-03 关闭 | outcome: pass | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | base_commit: auto-ui a1fa640b / auto-lang aab483a83 | code_commit: auto-ui 50ddf086；auto-lang 1dd5956b1 + 217240a31 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-02、T-03 | evidence: 见下 | blockers: 无 | next_responsible_role: review
+
+- **auto-lang（Q8 授权的「宿主以记录载荷派发消息」写面）**：`WidgetProgram::prepare` 为「恰有一个标量字段记录作载荷」的根 handler 合成受检的构造入口——字段以合法入口形参（文本=借用视图）传入，guest 内做 owned 转换、`Aggregate` 建记录、调用该 handler 的会话入口。会话面：`payload_fields` / `dispatch_fields` / `payload_messages`。回归 `plan110_host_dispatches_a_root_message_with_a_record_payload`（字段形派发 + 三个负例）。
+- **auto-ui（宿主 SSE 客户端）**：每个 `~Stream` 端点一个读线程（明文 HTTP/1.1，分块与非分块都支持，断线重连，桥析构时停止）→ 事件队列 → 每步取一条，按「变体 → 恰有同形记录载荷的根消息」路由（`St_Typing` ↔ `Typing`）。证据新增 `streams` 段。宿主参数 `--stream-route 变体=根消息` 可显式改道。回归 4 条（非分块、分块、非 200 拒绝、字段化与缺字段负例）。
+- **真窗证据**（`--stream-route NewMessage=St_RefreshMessages`，`av-sse-final.json`，零错误）：`streams: [{path:"/api/stream", connected:true, events:2, reconnects:0}]`；实例 0 帧显示 `Erin is typing…`、`st_typing_name = Erin`、另一客户端发出的 `push-…`（窗口自身无任何操作）；实例 1（另一会话）无变化。交互回归同批复验不变：键入发送 +1、快捷 chip +1、空草稿两次 +0、清框后 +1。
+- **具名差异与边界（请 T-04 裁定）**：
+  1. **T6 在 AV 上不是「追加一条记录」**：017 的 `var messages = []` 是动态列表，`Http.get_json` 取回的元素是 json 值（运行时为动态 Object，视图用 `ObjectGet` 读）；`St_NewMessage(msg)` 的 `push` 把 typed 记录追加进去后列表混杂，此后每次过渡都 `DynTypeMismatch`，且这次失败**不会回滚**（列表原地可变）。入口准入（F798-R6-02，冻结契约）又拒绝以 json 值直接作记录形参。因此宿主把 `NewMessage` 显式改道到包自带的 `St_RefreshMessages`（推送触发的重新拉取）：可观察结果与 T6 一致（推送来的消息出现），机制不同。
+  2. 窗口自己键入时后端会把 typing 事件广播回来，同一窗口显示 `You is typing…`——与真实流合同一致（Web 端同样收到自己的广播）。
+  3. 帧路由（字面量携带、状态ful 子组件保留转发）与桥重放（根实例、终态发布）仍**没有单元回归**（桥内最小夹具拿不到活子会话），只有真窗证据。
+  4. 一次失败的原地列表变更不回滚是车道既有性质，不是 SSE 引入的；在本计划内未处理。
+- **测试（debug 增量，`--locked --offline -j4`）**：ace-av `--lib` 44 passed（2.32s，新增 1 条）；auto-ui `--lib plan110` 15 passed（0.08s，新增 4 条）。新增用例单条均 <0.2s。统一回归未跑，按规程留给终审/合并。
+- **work 交接**：work 侧任务 T-01、T-02、T-03、T-06 已完成并提交；T-04（AV 阶段复核）、T-05（AV 收据合入）、T-07（终审）、T-08（交付归档）属 review/merge。状态置 `execution_done`。
+
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 36 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 50ddf086 / auto-lang 217240a31 | next: review（T-04，AV 阶段）
+
+- Q8 裁定后本轮完成 work 阶段：记录载荷入口 + 宿主 SSE 客户端落地，T-02/T-03 关闭。下一阶段是 T-04 独立复核。
 
 ## 10. 待澄清事项
 
