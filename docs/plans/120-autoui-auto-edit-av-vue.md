@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 5
+current_step: 6
 total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
@@ -139,9 +139,9 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [x] T-11 接通 Iced 的动作触发
   - work，AC-06，依赖 T-10。键盘回退层与空 `toolbar {}` 占位。跑 V-07 的 Iced 部分与无 `actions` 对照。
   - 2026-11-26 快捷键、空 `toolbar {}` 的按钮合成与 `enabled_if` 均已在 Iced 真实窗口组件上验证，见 §9。字面组合页那条渲染路径未接工具栏合成。
-- [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
+- [x] T-12 接通 A2Vue 的动作触发与非路由 Store
   - work，AC-06、AC-10，依赖 T-10。工具栏占位与窗口级快捷键；非路由 lane 改用原始源并接入应用级 Store 上下文。跑 V-07 的 Chromium 部分、V-11 及已有非路由生成的逐字节对照。
-  - 2026-11-26 动作部分已在真实 Chromium 验证（V-07）。非路由 Store 与逐字节对照未做，见 §9。
+  - 2026-11-26 动作（V-07）与非路由 Store（V-11）都已在真实 Chromium 验证；既有应用的生成物前后对照见 §9。
 - [x] T-13 归一显式 `list` 字面量模型
   - work，AC-07，依赖 T-09。扩展 `normalize_store_model` 与元素定型。跑 V-08 及既有 store 归一回归。
   - 2026-11-26 `tabs` 与 `tree_expanded` 已归一并越过受检编译。`tree_nodes` 判定为需要 AGE 侧的 `fs.tree`、`json.to_value` 内建与动态行类型，转入 T-14，见 §9。
@@ -384,3 +384,44 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 8 | from: work | to
 夹具的页面文本改了两次才用对 AGE 的插值写法（`f"…${.store.count}"`），页面须显式消费同包 Store 才能通过路由准入。浏览器断言未因此放宽。夹具与脚本在 `D:/autostack/plan-artifacts/plan-120/t12-vue` 与 `t12-browser.mjs`。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 9 | from: work | to: work | status: executing | outcome: partial，T-12 动作部分已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `dd0e3c3e`、AutoLang `b799f648b` | next: work，T-12 非路由 Store
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-12 非路由 Store | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `dd0e3c3e` | code_commit: AutoUI `6a2fe275` | task_ids: T-12 | next_responsible_role: work，T-14、T-15
+
+- **接管的时机**：入口以 `use <模块>: <Store>` 或别名 `use store: <Store>` 导入同目录的纯 store 单元时，应用由受检视图持有应用级 Store。既有路径优先：`generate_linked_front_sfc` 只在旧路径报错时接管；普通 lane 派生不出 handler 时再由 `non_routed_store_front` 接管。`Ok(None)` 表示交给后面的普通 lane，不改道。
+- **装配**：接管时用入口的原始源装配包单元（调用方传入的 Vue 组件面 prep 源抹掉了 `use` 行并可能丢弃 store 块），经 `prepare_page` 后由外壳持有 Store。模块表缺 store 单元时带上同目录的全部单元。
+- **路由器**：`RouteSource` 新增 `router`。无路由外壳持有 Store 但不引入 `vue-router`、不装 Outlet。视图运行时里一处未加保护的 `aceRouting.outlet` 读取随之加了空值保护。
+- **原样 041（A2Vue）**：越过 Store 绑定，停在 `model` 字段 `st_tree_nodes` 的 `list` 类型诊断，与 Iced 端一致。
+
+**既有应用的前后对照**（同一组示例，改动前的工具取自 `dd0e3c3e`，脚本与快照在 `D:/autostack/plan-artifacts/plan-120/lane-compare/`）：
+
+| 示例 | 改动前 | 改动后 | 结论 |
+|---|---|---|---|
+| 038-minesweeper | 退出 0，24 个文件 | 退出 0，24 个文件 | 除 `App.vue` 外逐字节相同；`App.vue` 的唯一差异是空值保护及其注释，两处还原后哈希等于改动前 |
+| 028-launcher、031-paint | 退出 0 | 退出 0 | 同上（20、36 个文件） |
+| 013-todo、030-video-player | 退出 1 | 退出 0（28、33 个文件） | 原先派生不出 handler，现在经应用级 Store 生成 |
+| 015、016、017、025、026 | 退出 1 | 退出 1 | 两端都失败，与本次无关 |
+| 020-music-player | 退出 1 | 退出 1 | 两端都失败 |
+
+对照过程中曾有两版把 038 也改道到新路径（一版把 `Ok(None)` 当成走不通，一版在入口门上提前接管），都已撤回；上表是最终代码的结果。`before/summary.txt` `27093BF095B8403E`，`final/summary.txt` `A359FA5DD1EF2960`。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_` | 14/14。`t12c-unit.log` `B1BCB2120C3A2CD6`。 | 0.00 s |
+| `--test plan120_auto_edit`（新增 1 例，合计 7 例） | 7/7。`t12c-iced.log` `B00145FE9A032DB6`。 | 0.44 s |
+| Chromium V-11 `t12b-browser.mjs` | 11/11：两个同名应用同时挂载且初态一致；按钮写入本应用的 Store；另一个同名应用不受影响；卸载后视图移除；重挂得到新 Store；已卸载实例的迟到点击写不进去；重挂后的应用仍可派发；无页面错误。`t12b-browser-final.log` `86C12E38B29D5A1F`。 | 1.933 s 档 |
+| Chromium V-07 `t12-browser.mjs`（最终代码重跑） | 12/12。`t12-browser-final.log` `0EC4C98A974EB727`。 | 未单计 |
+| `--test plan124_routes` | 10/10。 | 未单计 |
+| `--test plan114_widget_packages` | 59/61，两条实窗桌面用例为既有红例。 | 62.76 s |
+| `--test plan116_av_app_host` | 5/5。 | 未单计 |
+| `auto-ui-tools` `plan124_ace_vue_routes`、`plan980_ace_vue_tool_wiring` | 2/3（029 一条为既有红例）、1/1。`96814DF717D51DDB`。 | 未单计 |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `non_routed_app_that_imports_a_store_owns_an_application_store` | 别名导入被识别；传入抹掉 `use` 行的 prep 源仍生成带应用级 Store 的外壳；不引入路由器、不装 Outlet；内嵌 store 来源为一；注册表到达视图；不导入 Store 的单元不进这条路径。 | 0.44 s 档 |
+
+**边界**：
+- 同一页面挂两个同名应用时，窗口级快捷键会被两个应用同时监听，本轮只验证了按钮，未验证这种情形下的快捷键。
+- 无路由且不导入 Store 的普通应用仍走旧的非受检生成器，那里的空 `toolbar` 仍是未知元素。
+- 规范增量 SD-01 至 SD-05 的文本尚未落到 `docs/specs/`，归 T-02 收尾时一并写入。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 10 | from: work | to: work | status: executing | outcome: pass，T-12 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `6a2fe275`、AutoLang `b799f648b` | next: work，T-14
