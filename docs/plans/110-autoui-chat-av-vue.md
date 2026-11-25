@@ -436,6 +436,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 26 | from: work | to: work | status: executing | outcome: pass（设计勘定）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（编译侧出站发射）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 出站派发的运行期解码还需「通道名 → 父消息载荷类型」映射（除编译侧发射外） | outcome: pass（设计勘定）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **新发现（运行期第二半）**：`children.rs::outgoing` 按 tape 消息名查 `outbound.messages`（名字 → 载荷类型）来解出实参；通道参数名（`on_select`）不在该表里会报 `unknown message on_select`。所以除了编译侧 `outbound::append(on_select, [arg types], args)`，还要在 `children.rs` 组装 `Outbound` 时，把 `AgeWidgetProperty::Message { name, target }` 的通道名登记进 `messages`，载荷类型取**父组件同名消息**的 `payload`（组装时父 `component` 在作用域内）。
+- **两条实现清单**（下一轮按序做）：
+  1. auto-lang `widget_runtime`：含 `channel_calls` 的 handler 不再 `unsupported`；在过渡体末尾为每个通道调用发射出站 tape（消息名 = 通道参数名，实参按 `payload_type` 文本化），并确认 `return_model` 已包含 `outbound::FIELD` 队列（`model_record`/`empty_queue` 已是）。
+  2. auto-ui `children.rs`：`Outbound.messages` 增补通道名 → 父消息载荷类型，保证 `outgoing` 能解码。
+- 判据：`chat_sidebar::SelectContact` 过渡可铸；017 `--project` 越过 `open`；随后真窗脚本（V-03）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 27 | from: work | to: work | status: executing | outcome: pass（设计勘定）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（两条实现清单）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
