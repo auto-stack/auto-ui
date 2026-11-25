@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 7
+current_step: 8
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -151,7 +151,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 35 轮针对两项修复复跑通过并核准规范增量。
   - 第 40 轮绑定 AutoUI fec5c3a9 / AutoLang dc1a305ea，两个浏览器和强制退出对照通过，批准本轮 §5 规范增量。
   - 第 48 轮核准当前双仓候选及 §5，合并门归 T-05/T-08。
-- [ ] T-08 正式交付与归档
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
 ## 9. 复审记录
@@ -942,3 +942,10 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 51 | from: review |
 - 五组准备 156.080 秒，C/Python Debug provider 构建 27.912 秒，物化 1.382 秒，合并命令执行 204.495 秒，退出 1。该次等待 71.681、189.186、243.055、4.334 秒，分别归选择、准备、provider 和执行。组发现与清理未分开计时。
 - 与冻结的 PLAN-122 对照，source 5 条 `text_record_source` 的 `verify.double-move` 和 AV 51 条既有失败身份及诊断匹配。C 8、Python 7、PLAN-105 的 12 条回归通过。R-33 AV 的求值顺序 0.396 秒，模型注解空白 0.337 秒，导入 store 注解 0.380 秒，文本及整数等值 0.465 秒。JavaScript 双 Dyn 标签用例 0.764 秒。
 - 合成后没有增加运行样本。AutoUI 受影响回归与 AutoLang 重跑按用户指示取消。第 48 轮的原样 AV/Iced 和 A2Vue 保留其各自可执行件、源码与受控输入。
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: cleaned | outcome: pass | delivered: AutoUI 0d4f4c245e4c18505607e86f0333b92d2205cd38 / AutoLang 081794df75a24aeffd9ed3a053d2b512f680c3a3 | archive: docs/plans/archived/116-autoui-media-players-av-vue.md
+
+- 四棵工作树逐一确认提交、干净状态、主线祖先关系及最新 `wt-guard.ps1`。四树和两条已合并的 `plan-116-dev` 均已移除。组目录和 Git 注册复查为空。构建产物随各工作树移除。仓外临时范围的 22 个 `node_modules` junction 只解除链接，随后通过 guard。该范围已移入 Windows 回收站，原位置不存在。保留登记仅更新 PLAN-116。
+- 终态核验 8/8，归档与四个入链可解析，两仓交付提交在主线历史中。批量回归按主线新治理，在上次 `b1835f26` 窗口内未发现新的十倍数交付，本计划只完成两个播放器的交付。用户指示本次合成与合并后不重跑测试。主线原有文档工作改动保留。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 52 | from: merge | to: done | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} removed | commit: AutoUI 0d4f4c24 / AutoLang 081794df7 | next: done
