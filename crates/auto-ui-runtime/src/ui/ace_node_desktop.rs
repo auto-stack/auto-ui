@@ -4337,18 +4337,30 @@ impl NodeDesktopBridge {
                 engine.dispatch_root_record(identity, &route.message, &fields)
             }
         });
-        Some(match dispatch {
-            Ok(DispatchOutcome::Delivered(states)) => self.publish_package_frame(0, &route.message, states),
+        match dispatch {
+            Ok(DispatchOutcome::Delivered(states)) => Some(self.publish_package_frame(0, &route.message, states)),
             Ok(DispatchOutcome::InFlight) => {
                 self.set_package_worker_pending(0, true);
-                StepOutcome::Idle
+                Some(StepOutcome::Idle)
             }
-            Ok(DispatchOutcome::Dropped(reason)) => StepOutcome::DispatchRefused(format!("{reason:?}")),
+            // T-04 R-01：上一条事件的过渡还在途——事件放回队首，等 worker 完成后再派，
+            // 不消耗、不静默丢弃。
+            Ok(DispatchOutcome::Dropped(DropReason::HttpBusy)) => {
+                if let Ok(mut queue) = hub.queue.lock() {
+                    queue.push_front((endpoint, tag, data));
+                }
+                None
+            }
+            Ok(DispatchOutcome::Dropped(reason)) => {
+                let error = format!("ace.desktop.stream: event `{tag}` to `{}` was dropped: {reason:?}", route.message);
+                self.errors.push(error.clone());
+                Some(StepOutcome::DispatchRefused(error))
+            }
             Err(error) => {
                 self.errors.push(error.clone());
-                StepOutcome::DispatchRefused(error)
+                Some(StepOutcome::DispatchRefused(error))
             }
-        })
+        }
     }
 
     fn stream_evidence(&self) -> serde_json::Value {
