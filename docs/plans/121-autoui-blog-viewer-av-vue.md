@@ -155,12 +155,13 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-11 接通 Iced 应用级 Store
   - work，AC-07，依赖 T-10。沿 `NodeDesktopBridge` 与 `DesktopRoutes` 把外壳和受检页面的 Store 访问接到应用所有者。验证 V-07、V-08 的 Iced 入口及受影响的 V-09。
   - 2026-11-25 Iced 通过 V-07、V-08 及受影响的 V-09。另以原样 021 验证共享分类、详情、返回、点赞和删除后的外壳更新，见 §9。
-- [ ] T-12 接通 A2Vue 应用级 Store
+- [x] T-12 接通 A2Vue 应用级 Store
   - work，AC-07，依赖 T-10。沿 `ace_package_sfc` 与 `auto-ui-tools` 的真实路由生成入口接入按 App 持有的 Store。把共享 Store handler 接到受检执行体，保留旧重放路径的具名拒绝。生成并构建受检 SFC，在真实浏览器验证 V-07、V-08 与受影响的 V-09。
 
-- [ ] T-15 保留受检 handler 的路由动作
+  - 2026-11-25 严格生成、实际 Chromium 同页双 App、原样 021 的真实 VM 后端、Gallery 原页回归均通过，见 §9。
+- [x] T-15 保留受检 handler 的路由动作
   - work，AC-06、AC-07，覆盖原 `OpenPost(id)` 的动态路径、发布分支和删除确认。源端保留动作位置并检查目标表达式，宿主在状态提交后消费动作。验证分支未进入、handler 失败和卸载后均不会触发旧请求。
-  - Iced 已用原样窗口验证详情、点赞、确认删除、返回首页和关闭。A2Vue 的受检动作消费与 T-12 一起验证。原编辑页的文本输入与发布接线继续归 T-02。
+  - Iced 和 A2Vue 均已用原样 021 验证动态路径、详情、点赞、删除完成后导航及未满足发布条件时留页。A2Vue 另验证离页取消详情请求。原编辑页的文本输入与成功发布继续归 T-02。
 
 ### 原项目验收与交付
 
@@ -351,9 +352,21 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 5 | from: work | to
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 6 | from: work | to: work | status: executing | outcome: partial，T-11 Iced 所有权通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `a69763be`、AutoLang `b514c82c6` | next: work，T-12 A2Vue 应用级 Store 与 T-15 Vue 受检路由动作
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-12 A2Vue 应用级 Store 和 T-15 受检路由动作 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `29d9ff0e4399cbd283816fc518e2ce6c76f5ac9a`、AutoLang `046c9c327015518940c1a42afb019826bfa7ff82` | next_responsible_role: work，T-02
+
+- 严格生成按包模块和 Store 声明选择受检事件执行体。应用外壳在 AutoStoreContext 生命周期内持有共享值，页面建立独立运行时资源。已验证帧和 Store 提交后执行导航，旧式共享 Store 场景重放的具名拒绝保留。增量入口识别已内嵌的纯 Store 模块，避免另走旧 API 导入检查。两侧诊断与旧独立导航继续兼容。
+- V-07、V-08 的 Chromium 计数器走实际生成的 App 和 Router。两个同名应用在同个页面内同时挂载。A 的页面写入后外壳和 B 路由页读到 1，返回 A 后页面局部值为 0。另一个应用保持隔离。已卸载页和已卸载应用的旧按钮重新触发均无写入，重挂恢复初态，另一应用仍可继续写入。
+- 原样 021 严格热生成 0、Vite 生产构建 0（1.71 s），原输入保持冻结。Chromium 通过实际 `auto run --render vue --server vm` 后端，完成 Rust 筛选、动态进入 `/post/6`、离页中止待完成的实际详情请求、重新进入及返回、点赞与删除。真实 GET、POST、DELETE 均 200。删除后返回新的首页且计数变为 1，空标题发布留在 `/new`，浏览器无脚本错误。成功发布仍由 T-02 接通双端文本输入，随后走 T-03/T-06 验收。
+- 原样浏览器将上游缺口定位到受检记录列表的 owned 文本、if 值写入的隐式转移、动态值的空值比较及无请求体 DELETE。三类上游所有权修复经真实 Node 回归，分别覆盖列表条目在创建函数返回后的可读性、两个 if 分支和空值检查后继续取动态字段。路由消费者接受原编辑页的 textarea 渲染，正文和标题写回仍待 T-02。
+- A2X TS 运行组 15/15（0.58 s），片段组 7/7（0.44 s），`plan124_routes` 9/9（10.96 s）。Gallery 使用原冻结 `public/icon.png` 补齐生成目录后，Vite 生产构建通过（34.85 s）。原页 Chromium 键盘打开、方向键、Escape、链接激活、返焦和路由卸载均通过（1.248 s）。SD-01 至 SD-03 记录实际接线。
+
+日志在 `D:/autostack/plan-artifacts/plan-121/t12-*`。原样严格生成 `BF054F9D0217BC63`、Vite `7D2DFCF2C31C57EA`、原样浏览器 `C5EB71CCA3609C78`、Tally 浏览器 `48A946634489DD83`、Gallery 浏览器 `444DAC4354EE292E`、A2X `68F33099619F3F6C`、路由回归 `73C9D5C11DD4C827`、最终工具 `1D9B056309439C2C`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 7 | from: work | to: work | status: executing | outcome: partial，T-12/T-15 已通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `29d9ff0e`、AutoLang `046c9c327` | next: work，T-02 原编辑页双端文本输入及成功发布
+
 ## 10. 待澄清事项
 
-1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost`、点赞和删除后导航已通过 Iced 窗口验证。成功发布待接通原编辑页的受检文本绑定。Iced 应用级 Store 已通过 T-11。A2Vue 受检路由动作和应用级 Store 分别按 T-15、T-12 验收。原 API、失败与关闭合同继续适用。
+1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost`、点赞和删除后导航已通过 Iced 窗口验证。成功发布待接通原编辑页的受检文本绑定。Iced 和 A2Vue 的应用级 Store 与受检路由动作已通过 T-11/T-12/T-15。原 API、失败与关闭合同继续适用。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
