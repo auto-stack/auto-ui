@@ -428,6 +428,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 25 | from: work | to: work | status: executing | outcome: pass（诊断收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（带载荷通道出站）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 带载荷通道出站的实现面已勘定（运行期已支持出站 tape 派发，只差编译侧发射） | outcome: pass（设计勘定）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **关键结论（运行期已具备）**：`children.rs::deliver` 执行子 handler 后调 `outgoing(session, child)` 取出站 tape（`(name, payload)` 序列），再 `site.channels.get(&name)` → 以**载荷**投递父消息（`deliver(parent, message, payload)`）。`site.channels` 的 key = 子组件的通道参数名（`AgeWidgetProperty::Message { name: on_select, target }`）。
+- **只差编译侧**：`widget_runtime` 对 `!channel_calls.is_empty()` 的 handler 直接 `unsupported`；应在过渡体末尾按通道调用发射出站记录——`outbound::append(channel_name, types, values, …)`（tape 形：`List<Str>`，先消息名再逐实参文本化；`payload_type` 支持 str/int/bool）。需要让过渡体的队列本地（`outbound::FIELD`）进入 `return_model` 的模型记录（`model_record` 已含该字段，`empty_queue` 已初始化，但过渡体只重写 model 字段本地——要补一条「把字段本地与队列本地一起返回」的路径）。
+- 判据：`app::chat_sidebar::SelectContact` 过渡可铸；017 `--project` 越过 `open` → 真窗脚本（V-03）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 26 | from: work | to: work | status: executing | outcome: pass（设计勘定）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（编译侧出站发射）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
