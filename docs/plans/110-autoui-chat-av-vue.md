@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-110
-status: executing
+status: execution_done
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -86,7 +86,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - [2026-11-25] AV 车道已接通并真窗取证（§9 本日收据）：根转发送达、`value: .field` 键入绑定、分支内通道调用受守卫约束、常量载荷直达、JSON 请求体。
   - [2026-11-25] Q8 选 1 后补齐：auto-lang 记录载荷入口（`1dd5956b1`、`217240a31`）+ auto-ui 宿主 SSE 客户端（`50ddf086`）。`current_step` 随之到 4。
-- [ ] T-03 实跑 AV/Iced
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - [2026-11-25] 已取证：发送（键入/快捷 chip/Emoji）、空消息不发送、发送后清框、选联系人、Bot Reply、关闭（含在途请求）、运行中断连与重试恢复。
   - [2026-11-25] SSE 已取证（`av-sse-final.json`，零错误）：T7 流已连接、T9 `St_Typing` 以记录载荷派发并显示 `Erin is typing…`、T6 推送触发的刷新显示出另一客户端的消息。**T6 在 AV 上以推送触发的刷新呈现，不是追加一条记录**（见 §9 本轮收据的具名差异）。
@@ -826,6 +826,36 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 37 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 50ddf086 / auto-lang 217240a31 | next: work
 
 - T-04 阶段复审 needs_fix（R-01 阻断）。本轮回到 work：修 R-01 并补其回环回归，同时补 R-03 的帧路由/桥重放永久回归，再复审。work↔review 修复循环第 1 轮。
+
+2026-11-26 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: T-04 修复轮 1——R-01（流事件在途丢失）与 R-03（帧路由/桥重放永久回归） | outcome: pass（交回复审）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | base_commit: auto-ui a1fa640b / auto-lang aab483a83 | code_commit: auto-ui 51fab9ec（auto-lang 不变 217240a31）| dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | task_ids: T-03 | evidence: 见下 | blockers: 无 | next_responsible_role: review
+
+- **R-01 闭环**：`finding → invariant → 路径 → 修复 → 永久用例 → 结果`。
+  - 不变量：流事件要么被派发、要么留在队列，绝不静默丢失。
+  - 受影响路径：`pump_streams` 对 `Dropped(HttpBusy)` 的处理（auto-ui `50ddf086` 引入）。
+  - 修复（auto-ui `51fab9ec`）：忙时把事件放回队首并保持 `Idle`；其余 `Dropped` 写 `errors`。
+  - 永久用例：`tests/plan110_av_lane.rs::a_stream_event_arriving_during_an_in_flight_transition_is_queued_not_dropped`——本地后端扣住第一条事件的 POST，第二条事件在途期间到达；断言第二条仍在队列、`errors` 为空，放行后两条都送达且终态正确。
+  - 判别：去掉重排队即红。真窗：发消息后立刻发 typing、再连发 6 条，两次运行均 `events: 8` → 派发 8 次（1 次 `St_RefreshMessages` + 7 次 `St_Typing`），零错误（`av-race-fix.json`、`av-race-fix2.json`）。
+- **R-03 闭环**（同一文件，两条桥级回环回归，均经变异验证）：
+  - `a_skipped_pass_through_carries_its_literal_to_the_target_message`：`on_ask("status?")` → `Asked("status?")`，单次派发；把 `route` 的携带载荷清空即红。
+  - `a_stateful_child_forward_is_replayed_on_the_root_and_publishes_once`：HTTP 包里有状态子组件的常量转发，终态 `note = "You"`、派发日志只有一条 `Noted`（无中间帧）；把重放目标改回子站点 `[0]` 即红。
+  - 复审意见成立：仓内的 `NodeDesktopBridge` 回环夹具足够，此前「夹具成本过高」的判断不成立。
+- **未处理（按复审裁定）**：R-02（默认路由对「记录 push 进动态列表」失效——运行命令须带 `--stream-route NewMessage=St_RefreshMessages`，收据已写明）、R-04（授权范围确认，属用户/owner）、R-05（`p110_diag.rs` 等示例的去留，T-08 前）、R-06（plan114 两条红与 master 对证——本会话此前已在 master tip 的独立诊断树上验证为同样失败，见「plan114 两条红的归因」收据）。
+- **测试**（debug 增量，`--locked --offline -j4`，预置 provider）：
+
+  | 范围 | 结果 | 耗时 |
+  |---|---|---|
+  | auto-ui `--test plan110_av_lane`（新增 3 条） | 3 passed | 0.52s |
+  | auto-ui `--lib plan110` | 15 passed | 0.04s |
+  | auto-ui `--test plan116_av_app_http`（同夹具的 HTTP 车道） | 5 passed | 0.53s |
+  | auto-ui `--test plan114_widget_packages`（串行） | 59 passed / 2 failed（已知的 master 既有红） | 68s |
+
+  新增 3 条单例均 <0.3s。统一回归仍未跑，留给合并方。
+- **状态**：T-03 重新关闭，`current_step` 回到 4，`execution_done`，交 T-04 复审（第 2 次，范围限 R-01/R-03 及其受影响面）。
+
+
+2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 38 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 51fab9ec / auto-lang 217240a31 | next: review（T-04 复审第 2 次）
+
+- T-04 的 R-01（阻断）与 R-03 已修复并各有经变异验证的永久回归；work↔review 修复循环第 1 轮完成。
 
 ## 10. 待澄清事项
 
