@@ -46,6 +46,8 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 **授权扩充（2026-11-25，r2，Q8 裁定）**：用户选 1——**授权本计划补 AV 车道的 SSE 订阅面**：auto-ui 侧的宿主 SSE 客户端，以及 auto-lang 侧「宿主以记录载荷派发消息」的写面。验收（AC-02/V-03，含原验收 T6/T7/T9）不变；写面仅限这两处及其直接测试，仍不动目标/预算。
 
+**授权扩充（2026-11-26，r2，Q9 裁定）**：用户选 1——**授权本计划在 auto-lang `plan-110-dev` 上的全部写面按现状合入主线**（含此前按「Q4/Q7 精神记录」自行写入的部分：执行器核心 `av-core/src/av.rs` 的运行期语义、类型检查、通道与出站 tape 投影、会话层其余部分等，清单见 Q9）；AV 阶段直接 rebase 后落地 auto-ui 与 auto-lang。执行器核心与类型检查属语言 owner 职责面这一点已由用户知悉并接受。
+
 实际 SSE/HTTP 和 Store 端口齐后验消息流。状态与共享 Store 接面可消费 105 相关已交结果。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
 ## 5. 实施与交付边界
@@ -920,9 +922,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - AV 阶段合入等待用户对 auto-lang 写面的确认；第一个等待轮次。
 
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q9 裁定——选 1，auto-lang 写面授权按现状合入；AV 阶段合入开工（rebase） | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | reviewed_commit: auto-ui bb800037 / auto-lang 217240a31 | blockers: 无（等 rebase 完成后继续）| next: merge
+
+- 用户裁定 Q9 选 1，已记入 §4。下一步：先 rebase auto-lang（被依赖方）再 rebase auto-ui，解冲突后对受影响面重新验证与复审，记录 old→new 映射与 `git range-diff` 等价证明，再做 `--ff-only` 合入与固定组门。
+
+
 ## 10. 待澄清事项
 
-**Q9（2026-11-26，待裁定）——auto-lang 这批改动里，不在已记录裁定内的写面要不要按现状合入主线？**
+**Q9（2026-11-26，已裁定：选 1「授权按现状合入」——AV 阶段直接 rebase 后落地两仓；已记入 §4）——auto-lang 这批改动里，不在已记录裁定内的写面要不要按现状合入主线？**
 
 - 事实：PLAN-110 在 auto-lang `plan-110-dev` 上共 19 个提交、16 个文件（+1248/−48）。T-04 复审（R-04）核对了授权范围：
   - **在裁定内**：`core/src/source/cst/project.rs`（Q4：分支内通道调用投影）、`age_component/outbound.rs` 与 `age_package.rs` 的通道带载荷转发面（Q4）、`typecheck.rs` + `av-core/src/mir_verify/mod.rs` + `av-core/src/ownership.rs`（Q7：Dyn 进动态列表的校验放行）、`live_session.rs` 的记录载荷入口（Q8）。
