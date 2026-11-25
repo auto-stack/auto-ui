@@ -834,10 +834,13 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
 function checkedBackendTarget(pathAndQuery, post) {
   const separator = pathAndQuery.indexOf('?');
   const path = separator === -1 ? pathAndQuery : pathAndQuery.slice(0, separator);
-  if (!/^\/api(?:\/[a-zA-Z0-9_-]+)+$/.test(path) || post !== (separator === -1)) {
+  // A checked binding spells a path parameter's text as it is; encode it.
+  const encoded = /^\/api(?:\/.+)+$/.test(path)
+    ? path.split('/').map(segment => encodeURIComponent(segment)).join('/') : '';
+  if (encoded === '' || post !== (separator === -1)) {
     throw new A2xTrap('Fail', 'http.client: invalid backend request');
   }
-  if (post) return path;
+  if (post) return encoded;
   const json = pathAndQuery.slice(separator + 1);
   if (new TextEncoder().encode(json).length > _jsonMaxText) {
     throw new A2xTrap('Budget', 'http.client: JSON request exceeds the text limit');
@@ -863,7 +866,7 @@ function checkedBackendTarget(pathAndQuery, post) {
 
 async function requestWidgetJson(request, signal, fileBackend) {
   const method = typeof request === 'string' ? 'GET' : request.method ?? 'POST';
-  const post = method === 'POST';
+  const post = method === 'POST' || method === 'PUT';
   const url = typeof request === 'string' ? request : request.url;
   const scoped = url.startsWith('auto:back:');
   const app = url.startsWith('auto:app:');
@@ -1636,7 +1639,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function parkWidgetHttp(transition, request) {
     const validRequest = typeof request === 'string' || (typeof request?.url === 'string' &&
-      (request.method === 'DELETE' || ((request.method === undefined || request.method === 'POST') &&
+      (request.method === 'DELETE' || (['PUT', undefined, 'POST'].includes(request.method) &&
         typeof request.json === 'string')));
     if (!validRequest) {
       throw new Error('ace.widget.http: invalid request');

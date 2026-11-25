@@ -300,7 +300,7 @@ fn write_binding(
     let unsupported = || format!("unsupported checked signature for `{name}`");
     let method = endpoint.method.as_str();
     if !identifier(name)
-        || !matches!(method, "GET" | "POST" | "DELETE")
+        || !matches!(method, "GET" | "POST" | "PUT" | "DELETE")
         || endpoint.response != ResponseKind::Json
         || endpoint.is_async
     {
@@ -375,7 +375,7 @@ fn write_binding(
     }
     let result = JsonType::parse(&endpoint.response_decl, types).ok_or_else(unsupported)?;
     result.record_names(records);
-    if method != "POST" {
+    if matches!(method, "GET" | "DELETE") {
         literal.push('?');
     }
     if !literal.is_empty() {
@@ -396,6 +396,11 @@ fn write_binding(
         "POST" => writeln!(
             source,
             "    let wire = json.parse(Http.post_json(url, payload))"
+        )
+        .unwrap(),
+        "PUT" => writeln!(
+            source,
+            "    let wire = json.parse(Http.put_json(url, payload))"
         )
         .unwrap(),
         "DELETE" => writeln!(
@@ -514,6 +519,24 @@ pub fn get_profile(username str) Comment {
         let profile = out.split("pub fn get_profile").nth(1).unwrap();
         assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0.to_string() + \"?\""), "{profile}");
         assert!(profile.contains("Http.get_json(url + payload)"), "{profile}");
+    }
+
+    #[test]
+    fn plan111_put_endpoints_send_the_body_without_a_query() {
+        let out = bindings(
+            r#"
+pub type Article = { id: int }
+#[api(method = "PUT", path = "/api/articles/:slug")]
+pub fn update_article(slug str, title str, description str, body str) Article {
+    return Article { id: 0 }
+}
+"#,
+            &["update_article"],
+        );
+        assert!(out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"), "{out}");
+        assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0.to_string()"##), "{out}");
+        assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
+        assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
     }
 
     #[test]

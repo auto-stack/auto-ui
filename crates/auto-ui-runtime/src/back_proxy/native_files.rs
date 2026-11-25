@@ -56,20 +56,28 @@ impl FileBackendSession {
                 (method, path, url.query().unwrap_or_default().to_owned(), "")
             }
             "auto.http.post-json.v1" => ("POST", target, String::new(), body.ok_or_else(refused)?),
+            "auto.http.put-json.v1" => ("PUT", target, String::new(), body.ok_or_else(refused)?),
             _ => return Err(refused()),
         };
-        if body.len() > MAX_BODY_BYTES
-            || !path.strip_prefix("/api/").is_some_and(|parts| {
-                parts.split('/').all(|part| {
-                    !part.is_empty()
-                        && part
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-                })
-            })
-        {
+        // The backend is reached under /api/ by plain segments. A checked
+        // binding spells a path parameter's text as it is, so everything
+        // outside the unreserved characters is percent-encoded here (a
+        // profile name such as `Sarah Chen`).
+        let Some(encoded_path) = path.strip_prefix("/api/") else {
             return Err(refused());
+        };
+        let mut segments = Vec::new();
+        for segment in encoded_path.split('/') {
+            if segment.is_empty() {
+                return Err(refused());
+            }
+            segments.push(percent_encode_path(segment));
         }
+        let path = if body.len() > MAX_BODY_BYTES {
+            return Err(refused());
+        } else {
+            format!("/api/{}", segments.join("/"))
+        };
         let req = ParsedRequest {
             method: method.into(),
             path: format!("/apps/{}{path}", self.key),
@@ -121,4 +129,17 @@ pub(crate) fn media_status(source: &str) -> MediaSurfaceStatus {
 
 pub(crate) fn media_render(source: &str) -> Option<(MediaAssetId, u32, u32, Arc<[u8]>)> {
     with_media(source, FileSession::media_render)
+}
+
+/// Percent-encode every byte outside the unreserved URL characters.
+pub(crate) fn percent_encode_path(part: &str) -> String {
+    let mut out = String::with_capacity(part.len());
+    for byte in part.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
