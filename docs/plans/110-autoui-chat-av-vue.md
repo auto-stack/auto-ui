@@ -360,6 +360,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 17 | from: work | to: work | status: executing | outcome: pass（推进：computed 绑定路径收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 03c6e01fd | next: work（rename_expr 的 self 基座归一）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: computed 的 `.store.*` 已闭合（store 重写补 member + If 递归）；017 前进到 chat_sidebar 的视图事件实参 `.c.id`（循环变量点前缀） | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/auto-lang（0ec180992）+ auto-ui（085784fa）| branch: plan-110-dev | code_commit: auto-lang 0ec180992 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **诊断方法**：临时 example（已删）用 `parse_package_source_age` 转储隐藏函数体，看到 `__age_p_hidden_computed_0_0_label` 里仍是 `self.store.active`；再逐层打印确认 `rewrite_store_expr` **没有 If 分支**（computed 的 if 链整段跳过）且 `inline_store_decl` 不重写 member 值。
+- **落地（auto-lang `0ec180992`，`age_component.rs`）**：①`inline_store_decl` 的字段重写扩展到 `node.members[*].value/watch_body`；②`rewrite_store_expr` 增 `ExprKind::If` 递归（cond/then/else_chain/els）。验证：同一转储里 computed 体变成 `__age_state_0_st_active()` 调用。
+- **017 进展**：`--project` 越过 computed，新墙 `app::chat_sidebar:78:49: no local named self @2556`——prepared 单元第 79 行 `onclick: .SelectContact(.c.id)`：视图事件实参里的**点前缀循环变量** `.c.id` 在检查函数里被当成 self 基座（116 R-11 的作者实参只验证过裸循环变量 `i `）。下一轮定位视图事件实参的求值函数是否带循环作用域（`ViewScope`），把 `.c` 映射到循环绑定；或判该拼写不受支持并记录。
+- 未动 auto-ui；证据：`pkgunit-r8.log`、`probe/out/av-project-11.json`。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: pass（computed 闭合）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 0ec180992 | next: work（视图事件实参的循环变量）
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
