@@ -567,6 +567,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 但后端消息数仍为 5——`hello-av` 未 POST。最可能：checked 包面的文本输入 `value: .draft`（two-way 绑定）没有被 `TypeText` 写入模型，`.DoSend` 的 `if .draft.trim() != ""` 为假 → 通道未触发；`Typing` 走的是 `oninput` 独立臂。
 - 下一步：验证/补齐 checked 包面的输入绑定（`input { value: .field }` + `TypeText` → 模型字段更新）——017 的 Composer 依赖它；随后重跑脚本，后端应出现 `hello-av`，并补发送后清框、取消/断连恢复与关闭的 V-03 证据。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 视图站点作者实参（R-11）通道已验证；handler 体通道（on_send/on_trigger_bot）尚未把载荷送达父消息（后端无新消息）| outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 事实：`SelectContact`（视图站点 `.SelectContact(.c.id)`，116 R-11 的 author-arg 车道）把 bob 送到父消息，证明**站点车道**可用；而 `SendQuick`（快捷 chip → handler 体 `on_send(text)`）与 `DoSend` 的 handler 体通道调用**没有**让后端多出消息（5 条不变），说明我们新加的「出站 tape」通道尚未真正送达。
+- 需要核对的点（下一轮按序）：①`behavior_check_fn` 是否为含通道调用的 handler 声明了 `outbound::FIELD` 队列本地并进入 `return_model`；②`outgoing` 解码时 `outbound.messages` 是否含 `on_send/on_trigger_bot`（站点属性登记是否覆盖到这些实例）；③派发侧 `site.channels.get("on_send")` 是否命中以及父 `SendMessage` 是否真正执行（Http.post + refresh）。
+- 另一独立缺口：checked 包面的 `input { value: .draft }` two-way 绑定未实现（TypeText 只派发 oninput，不写模型），017 的键入发送依赖它。
+- 交付状态：A2Vue 完整（18/18 含 SSE）；AV 真窗渲染 + 站点通道可用，余两处（handler 体通道送达、输入绑定）与 V-03 收尾。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
