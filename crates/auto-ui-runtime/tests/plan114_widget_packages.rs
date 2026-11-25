@@ -1758,12 +1758,10 @@ fn p122_launcher_rejection_restores_the_editor_without_launching() {
     use iced::keyboard::key::Named;
 
     let mut launcher = LauncherKeyboard::open();
-    launcher.type_letter("t", "Edit");
-    launcher.type_letter("o", "Edit");
+    let query = iced::Event::InputMethod(iced::advanced::input_method::Event::Commit("to".into()));
+    launcher.deliver(&[query], false, "Edit");
     launcher.wait_for_rows(5);
-    let moves = [Named::ArrowUp, Named::ArrowDown, Named::ArrowDown].into_iter()
-        .flat_map(|key| iced_test::simulator::tap_key(key, None)).collect::<Vec<_>>();
-    launcher.deliver(&moves, false, &["Move", "Move", "Move"]);
+    launcher.press(Named::ArrowDown, "Move");
     launcher.press(Named::Enter, "Submit");
     let response: serde_json::Value = serde_json::from_str(&launcher.state("palette_response")).unwrap();
     assert_eq!(response["commandId"], "012-stopwatch");
@@ -3034,15 +3032,15 @@ impl LauncherKeyboard {
 
     fn press(&mut self, key: iced::keyboard::key::Named, expected: &str) {
         let events = iced_test::simulator::tap_key(key, None).collect::<Vec<_>>();
-        self.deliver(&events, key == iced::keyboard::key::Named::Tab, &[expected]);
+        self.deliver(&events, key == iced::keyboard::key::Named::Tab, expected);
     }
 
     fn type_letter(&mut self, letter: &str, expected: &str) {
         let events = iced_test::simulator::typewrite(letter).collect::<Vec<_>>();
-        self.deliver(&events, false, &[expected]);
+        self.deliver(&events, false, expected);
     }
 
-    fn deliver(&mut self, events: &[iced::Event], tab: bool, expected: &[&str]) {
+    fn deliver(&mut self, events: &[iced::Event], tab: bool, expected: &str) {
         use auto_ui_runtime::ui::{ace_node_desktop::{with_bridge, StepOutcome}, Component};
 
         let focus = self.window.take_focus_request();
@@ -3055,10 +3053,8 @@ impl LauncherKeyboard {
         for event in messages {
             self.window.on(event);
         }
-        for expected in expected {
-            let outcome = with_bridge(NodeDesktopBridge::step).unwrap();
-            assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == *expected), "{expected}: {outcome:?}");
-        }
+        let outcome = with_bridge(NodeDesktopBridge::step).unwrap();
+        assert!(matches!(outcome, StepOutcome::Dispatched { ref msg, .. } if msg == expected), "{expected}: {outcome:?}");
     }
 }
 

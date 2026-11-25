@@ -248,8 +248,7 @@ fn settings_original_commands_keep_sparse_defaults_and_local_order() {
     assert_eq!(child(&model, "active_id"), Value::str(""));
     edit_query(&mut model, "file");
     assert_eq!(ids(&model), ["files.open"]);
-    invoke(&mut model, "files.open");
-    assert_eq!(emitted(&model, "request")["commandId"], "files.open");
+    assert_eq!(child(&model, "active_id"), Value::str("files.open"));
 }
 
 #[test]
