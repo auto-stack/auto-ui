@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 1
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -77,16 +77,19 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
-- [ ] T-03 实跑 AV/Iced
+  - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - 2026-11-26 完成（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [ ] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
+  - 2026-11-26 完成：产品入口 `auto build --render vue --gen-only` exit 0（冷、热两次）；`pnpm build`（`vue-tsc && vite build`）exit 0；生成的 Rust 后端离线构建 exit 0 并真实启动；019 自带 `tests/smoke.spec.ts` T1–T10 在 headless Chromium **10/10**。**保留的边界**：浏览器侧媒体未验证播放（外部源、本机无外网，原验收亦不含播放断言）。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -293,3 +296,17 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 11 | from: work | t
 - 进程：前端、后端、媒体夹具均已停。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 1859c212 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: T-02/T-03 收口；T-02、T-03、T-06 标记完成 | outcome: pass（进行中；下一项 T-04 独立复核 AV 阶段） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `1859c212` | code_commit: `3d404cc1` | task_ids: T-02、T-03、T-06 | next_responsible_role: review（T-04，范围 = AV 阶段：T-01–T-03，AC-04）
+
+- **"页面独立消费 store"缺口闭合（`3d404cc1`）——更正第 10 轮的记录**：根因与 store 无关。是文本通道把合成字段 `__auto_route_path` 插在"`model {` 所在行之后"：单行 model 块时落到闭合括号外 ⇒ `source.syntax: expected fn, found widget`。019 的页 model 是多行的所以不触发；该夹具只是第一次让"单行 model + 载荷驱动 push"走到这里。定位过程：三处编译都不报错 ⇒ 在包面解析总入口加统一失败点，看到第三次解析的源里有注入字段；变异 B（改成多行 model）直接通过。修：紧跟左括号插入并独占一行。回归 `store_backed_pages_generate_on_the_checked_widget_lane` **解除 ignored，通过**（壳不导入 store 走非受控通道，断言同步为 `aceRouter.push("/")`）。
+- **布局修复的永久回归（同上提交）**：`layout_tests::plan115_fill_height_child_gets_the_column_height_in_an_overflow_hidden_column`。**更正第 11 轮的记录**：`iced_test` 是 dev 依赖、`mod layout_tests` 未被 feature 门控（文件头注释过时），测试台可用。以视频下方标记的 y 反推高度：带修复 267.2，撤掉修复 133.6（视频 0 高、标记被居中）——红相成立（第一次"红相"因中和命令没匹配上而无效，已重做）。
+- **交互式播放**：原生播放器**没有实现 `controls`**（`iced` 侧无任何播放/暂停/进度界面），`controls: true` 在原生上无从操作——这是产品边界而非漏测，登记到 §10。用带作者控件的 scratch 变体（`paused: !.playing` + 播放/暂停按钮）经真实点击验证交互机制：不点 `playing=false` 上屏 2 帧；点一次 `playing=true` 上屏 36 帧、结束仍在播；点两次 `playing` 先 true 后 false、上屏 22 帧后停止（`av/r6/p{1,2,3}.{log,json}`）。语料副本已恢复。
+- **验证**：lib 过滤 `plan115 layout_tests style_widgets plan642 plan663`：90 过 / 1 ignored（非本计划的既有 ignored）；`plan115_a2vue_routed` 2/2、`plan115_app_package` 4/4；`plan124_routes` 需先准备 ui980，准备好后 4 过 / 1 败——`av_package_routes_preserve_owner_across_navigation_and_reopen` 在**会话基线 `396d5578` 上同样失败**（同一条断言 `/book/17` vs `/`），基线已有。019 两条诊断通道仍 `OK`。
+- **完成判定说明**：T-02/T-03/T-06 按 §8 的完成条件逐条对照后标记——每项都有绑定到当前提交的执行证据；保留的边界如实写在各任务行与 §10，交 T-04 独立复核裁定。
+
+§10 补充（2026-11-26，T-03 工作项）：
+- **原生 `<video controls>` 没有控件条**。019 依赖浏览器的内置控件播放，原生 Iced 侧目前只能由作者写 `paused:` 绑定与 `<progress onseek>` 驱动；按原样在原生窗口里视频停在首帧、无法播放。缺的具体能力：原生视频控件的播放/暂停/进度/音量界面。最小复现：本计划的真实窗口 + 019 `watch.at`（`controls: true`，无 `paused`），观察 `P115_MEDIA_DIAG` 的上屏帧数恒为个位数。负责计划与版本**待定**（属 auto-ui 原生渲染面的新能力，不在本计划"用法路径归一"范围内）。
+- **原验收的前端端口 3019 在本机当前不可绑**（Windows 保留端口段 2952–3051）；本轮用 4519 + `VIDEO_URL` 完成验收。这是机器环境事实，不是产品缺陷。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
