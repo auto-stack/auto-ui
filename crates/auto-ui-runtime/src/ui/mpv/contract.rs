@@ -269,6 +269,9 @@ impl MediaContract {
                         ops += 1;
                     }
                     Err(error) => {
+                        if crate::ui::sched_diag::media_diag() {
+                            eprintln!("[p115 media] loadfile refused: {error}");
+                        }
                         self.media_error = Some(error);
                         self.pending_load_error = true;
                     }
@@ -509,6 +512,9 @@ impl MediaContract {
                 engine.error_text(code)
             ),
         };
+        if crate::ui::sched_diag::media_diag() {
+            eprintln!("[p115 media] media error: {detail}");
+        }
         self.media_error = Some(detail.clone());
         out.push(VideoContractEvent::MediaError(detail));
     }

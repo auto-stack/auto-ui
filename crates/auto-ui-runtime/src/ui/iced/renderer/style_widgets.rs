@@ -947,9 +947,16 @@ fn apply_column_style<M: Clone + Debug + 'static>(
             && iced_style.as_ref().map_or(false, |is| {
                 matches!(is.overflow_y, Some(IcedOverflow::Hidden))
             });
+        // PLAN-115（019 播放器列 `justify-center … overflow-hidden`）：本兜底把内容包进
+        // Shrink 高度的 Scrollable，而滚动内容的高度上限是无穷——Fill 高度的子项
+        // （`<video class="w-full h-full">`）在其中恒解析为 0 高，被列的视口过滤跳过
+        // 绘制。列确有 Fill 高度子项时（投影层置位 `note_fill_height_child`）不套这层
+        // 兜底：外层定高容器会直接把高度给到子项，且 CSS 的 overflow-hidden 本就不滚动。
+        // 无此类子项的列保持既有语义（短内容居中、长内容滚动）。
+        let fill_height_child = take_fill_height_child();
+        let overflow_fallback = overflow_fallback && !fill_height_child;
         let inner: iced::Element<'static, M> = if overflow_fallback {
-            let col_el: iced::Element<'static, M> = col.into();
-            let sc = iced::widget::scrollable(col_el)
+            let sc = iced::widget::scrollable(col)
                 .width(iced::Length::Fill)
                 .height(iced::Length::Shrink);
             sc.into()
@@ -1775,6 +1782,22 @@ fn p122_native_row_wrap_keeps_trailing_controls_in_view() {
 /// in a width-Fill container; justify-between/around/evenly get vertical
 /// Fill spacers (mirroring build_row's spacer emulation; Center/End keep the
 /// container-wrap path inside apply_column_style).
+thread_local! {
+    /// 最近一次由投影层标记的"本列有 Fill 高度子项"（见 `note_fill_height_child`；
+    /// `build_column` 读取后即复位，未置位 = false = 既有行为）。
+    static FILL_HEIGHT_CHILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 投影层在转换 Column 的子项**之前**调用：子项样式在转成 iced Element 后即丢失，
+/// `build_column` 需要提前知道有没有 `h-full` 子项。
+pub(crate) fn note_fill_height_child(present: bool) {
+    FILL_HEIGHT_CHILD.with(|flag| flag.set(present));
+}
+
+fn take_fill_height_child() -> bool {
+    FILL_HEIGHT_CHILD.with(|flag| flag.replace(false))
+}
+
 pub(crate) fn build_column<M: Clone + Debug + 'static>(
     mut children: Vec<iced::Element<'static, M>>,
     spacing: u16,

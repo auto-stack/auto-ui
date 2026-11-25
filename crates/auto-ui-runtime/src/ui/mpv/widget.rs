@@ -152,6 +152,22 @@ thread_local! {
     static RUNTIMES: RefCell<HashMap<u64, VideoRuntime>> = RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// 活动控件状态 -> （运行时 id，是否稳定键）。PLAN-115（V-03 "会话退出后释放
+    /// 播放资源"）：`RUNTIMES` 原先没有任何释放路径——每挂载一个视频控件就建一个
+    /// mpv 引擎，页面切走、会话关闭后都留着。控件树状态被 iced 丢弃（卸载）时，
+    /// `VideoWidgetState::drop` 据此把不再被任何活动状态引用的非稳定键运行时移除
+    /// （引擎随之按正确顺序析构）；稳定键运行时按设计跨挂载共享，不在此释放。
+    static STATE_BINDINGS: RefCell<HashMap<u64, (u64, bool)>> = RefCell::new(HashMap::new());
+}
+
+/// 登记一次"该控件状态绘制到了该运行时"（幂等）。
+fn bind_state(state_id: u64, runtime_id: u64, stable: bool) {
+    STATE_BINDINGS.with(|bindings| {
+        bindings.borrow_mut().insert(state_id, (runtime_id, stable));
+    });
+}
+
 /// 取（或建）某 widget 的运行时。
 fn with_runtime<R>(id: u64, f: impl FnOnce(&mut VideoRuntime) -> R) -> Option<R> {
     RUNTIMES.with(|m| {
@@ -249,6 +265,25 @@ impl Default for VideoWidgetState {
     }
 }
 
+impl Drop for VideoWidgetState {
+    fn drop(&mut self) {
+        // PLAN-115：控件卸载（iced 丢弃其树状态）→ 该状态对运行时的引用解除。
+        let released = STATE_BINDINGS.with(|bindings| {
+            let mut bindings = bindings.borrow_mut();
+            let Some((runtime_id, stable)) = bindings.remove(&self.id) else {
+                return None;
+            };
+            let still_used = bindings.values().any(|(id, _)| *id == runtime_id);
+            (!stable && !still_used).then_some(runtime_id)
+        });
+        if let Some(runtime_id) = released {
+            RUNTIMES.with(|runtimes| {
+                runtimes.borrow_mut().remove(&runtime_id);
+            });
+        }
+    }
+}
+
 impl<Message: 'static> shader::Program<Message> for VideoProgram {
     type State = VideoWidgetState;
     type Primitive = VideoPrimitive;
@@ -263,9 +298,11 @@ impl<Message: 'static> shader::Program<Message> for VideoProgram {
         if crate::ui::sched_diag::media_diag() {
             eprintln!("[p115 media] shader draw bounds={_bounds:?} src={:?}", self.props.down.src);
         }
+        let runtime_id = self.resolve_runtime_id(state.id);
+        bind_state(state.id, runtime_id, self.runtime_key.is_some());
         VideoPrimitive {
             // 稳定键优先（跨挂载共享引擎），缺省回落每实例 id（旧行为）。
-            id: self.resolve_runtime_id(state.id),
+            id: runtime_id,
             down: self.props.down.clone(),
             width: self.props.width,
             height: self.props.height,
@@ -335,6 +372,10 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
             // 只在这帧真有新帧可渲染时才推进（`has_new_frame` 来自
             // ADVANCED_CONTROL，是 T-15 实测的生产形状）。
             if engine.has_new_frame() {
+                // PLAN-115 diagnostic (off by default): a decoded frame reached the surface.
+                if crate::ui::sched_diag::media_diag() {
+                    eprintln!("[p115 media] new frame presented");
+                }
                 let (gw, gh) = (w, h);
                 pipeline.ensure_target(device, queue, self.id, gw, gh);
                 if let Some(targets) = pipeline.targets.get_mut(&self.id) {
@@ -502,5 +543,69 @@ impl std::fmt::Debug for VideoPipeline {
             .field("targets", &self.targets.len())
             .field("targets_created", &self.targets_created)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_without_engine() -> VideoRuntime {
+        VideoRuntime {
+            engine: None,
+            contract: MediaContract::new(),
+            unavailable: None,
+            pending: Vec::new(),
+        }
+    }
+
+    fn runtime_exists(id: u64) -> bool {
+        RUNTIMES.with(|runtimes| runtimes.borrow().contains_key(&id))
+    }
+
+    /// PLAN-115（V-03 "会话退出后释放播放资源"）：`RUNTIMES` 原先没有任何释放路径。
+    /// 控件树状态被丢弃（卸载/会话关闭）时，不再被任何活动状态引用的非稳定键运行时
+    /// 必须移除（引擎随之析构）。
+    #[test]
+    fn plan115_dropped_widget_states_release_their_unshared_runtime() {
+        RUNTIMES.with(|runtimes| runtimes.borrow_mut().clear());
+        STATE_BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+
+        RUNTIMES.with(|runtimes| {
+            runtimes.borrow_mut().insert(7_001, runtime_without_engine());
+            runtimes.borrow_mut().insert(7_002, runtime_without_engine());
+        });
+        bind_state(1, 7_001, false);
+        bind_state(2, 7_001, false);
+        bind_state(3, 7_002, false);
+        assert!(runtime_exists(7_001) && runtime_exists(7_002));
+
+        // 仍被另一个活动状态引用：保留。
+        drop(VideoWidgetState { id: 1 });
+        assert!(runtime_exists(7_001), "a runtime still referenced by a live state must survive");
+
+        // 最后一个引用解除：移除。
+        drop(VideoWidgetState { id: 2 });
+        assert!(!runtime_exists(7_001), "the last dropped state must release the runtime");
+
+        // 从未登记过的状态：不影响任何运行时。
+        drop(VideoWidgetState { id: 99 });
+        assert!(runtime_exists(7_002));
+
+        drop(VideoWidgetState { id: 3 });
+        assert!(!runtime_exists(7_002));
+    }
+
+    /// 稳定键运行时按设计跨挂载共享，不随单个控件状态的丢弃而释放。
+    #[test]
+    fn plan115_stable_key_runtimes_survive_state_drops() {
+        RUNTIMES.with(|runtimes| runtimes.borrow_mut().clear());
+        STATE_BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+        RUNTIMES.with(|runtimes| {
+            runtimes.borrow_mut().insert(8_001, runtime_without_engine());
+        });
+        bind_state(11, 8_001, true);
+        drop(VideoWidgetState { id: 11 });
+        assert!(runtime_exists(8_001), "a stable-key runtime is shared across mounts");
     }
 }
