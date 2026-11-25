@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-116
-status: execution_done
+status: executing
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 4
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -88,7 +88,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-23 完成：源冻结（020 13 文件 + 030 19 文件，SHA256 前 16 位见 §9）；工作树 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` @ `plan-116-dev`（基线 `auto-ui` `40abfb1f` / `auto-lang` `8a52d7364`）+ `auto-web` `0cfc7c7` / `auto-down` `456c86a`（detached）；工具/环境冻结（`rustc 1.98.0 88d9e12ae`、`ace_node_desktop_window.exe` SHA256 `35958D9B…`、`libmpv-2.dll` SHA256 `673E6397…`、Playwright/Chrome/`E:\Music`/`E:\Video` 在位）。AV/A2Vue 首轮基线与首阻断（B-01..B-04）实测记录见 §9。
-- [x] T-02 接通本计划的具体运行接口
+- [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-23 部分完成（AutoUI 侧已闭环，AutoLang 共享运行期阻塞）：
     1. B-01 已解（`ace_source_prep.rs` `extract_quoted_style_literal` 剥除 `style X = "..." // comment` 尾注释）+ `ace_vue_script.rs`（`generate_sfcs_with_lane_product_stores` 传入 `same_file_module_fns` 使 `fmt_clock` 写入 `usePlayerStore.ts`）。
@@ -736,3 +736,23 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 41 | from: merge | 
 - **交复审。** T-02 恢复完成，T-04/T-07 待绑定修复版本终审。T-05/T-08、集成后的固定组、主线既有失败对照、规范及归档仍归合并。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 42 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI 63520dd6 / AutoLang 97702576e | next: review（T-04/T-07）
+
+### 2026-11-25 第 43 轮：终审发现包面列表注解的词法退化
+
+2026-11-25 stage: review | review_scope: final | reviewer_identity/limitations: 同一实施会话，以独立构造的包面输入重放两版 Debug 库 | plan_id: PLAN-116 | plan_revision: r1 | outcome: needs_fix | worktree_path: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | branch: plan-116-dev | reviewed_commit: AutoUI 63520dd60433c551c682e610bb0a68f1504246a7 / AutoLang 97702576e076e27ae026662bb5932447bb8180e7 | repair_base: AutoLang 53a2c35faab4e0722d32ce1e3b943eeb16ae3bae | dependencies: AutoWeb 0cfc7c78446650631d244a9ea442d28635072958 / AutoDown 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: m2-dynamic.md SHA256 660e882ca4e0754e… / m2-autoui.md 9fea03df960f5585… / ace-package-widgets.md 100e115099e7becf… | findings: F-116-08 | next: work T-02
+
+- **F-116-08（P2，AC-02/T-02）。** 受检 AGE 的 `age-block-comment` 在组件面和包面是 trivia。包面 `age-list-ty` 从括号、可选长度和元素类型构成。向有效输入 `var groups []str = []` 的括号与 `str` 之间插入 `/* element */`，类型 token 序列保持相同。两份探针覆盖 widget 自有模型和由另一单元导入的 Store。均经 `compile_age_package_widget_runtime → WidgetProgram::prepare → open → view`，初始化后从该字段复制到文本列表局部量，最后比较 JSON 中的同值文本并要求视图内容为 1。第 41 轮两套均 3/3。第 42 轮两套均 2/3，仅模型位有块注释的输入在绑定时报 `source.module-symbol: unknown type`。widget 和跨单元 Store 中类型名分别包含 `/* the element type follows */ str` 和 `/* element */ str`。纯空格加大写的 `[] Str`、普通 `[]str` 及仅 hook 局部注解有同样注释仍通过。
+- **原因及修复判据。** `age_component::model_type` 现在对保留源码片段的 `ComponentField.ty` 做 `strip_prefix("[]").map(str::trim)`，将合法 trivia 当成元素类型的一部分，接着 `field_ann` 把这段文本当作名义类型。hook 局部路径识别 CST 的 `elem` 和 `len`，未落入该故障。修复要在 widget 字段和 Store 字段都按实际元素注解识别空文本列表，保留有长度的括号形及其他元素类型的既有规则。用两个原探针、PLAN-105 记录列表、包面整数列表的正负控和 020/030 文本动态等值复核。无需扩大 R-33 语义。
+- **验收重核。** AC-01 通过，四仓身份与工作收据一致且所有工作树干净，原样播放器目录对 `40abfb1f` 的差分为空。作为 F-116-07 的原反例，PLAN-105 组件路径在主线和修复版各 12/12，包面显式整数对照在修复版 0.060 秒。F-116-08 阻断共享列表类型一项，AC-02 未通过。第 42 轮原样 AV/Iced、R-33 与符合费用线的 Chrome 4.642/3.989 秒、强退 6.098 秒收据继续覆盖其绑定输入。保留 Chrome 受占用初跑的超时记录，本轮未重复浏览器。AC-03 原矩阵在当前原样输入通过，AC-04 未通过，AC-05 仍待合并。§5 增量仍为 `2433c1844e4316c6094ce7e314524110af901969543b4ea4739abc99e2b96c10`，三份现行规范本轮未漂移。规范所写列表边界的核准待 F-116-08 修复。
+
+| 本轮独立检查 | Debug 链接准备（秒） | 运行（秒）和结果 | 发现/独立清理 |
+|---|---:|---|---|
+| widget 自有模型，修复候选 | 4.604 | 0.300，2/3，exit 101 | 随 runner，未单测 |
+| 同一探针，第 41 轮 Debug 库 | 2.827 | 0.169，3/3，exit 0 | 同上 |
+| 导入 Store 的模型与 hook 控制，修复候选 | 4.953 | 0.200，2/3，exit 101 | 同上 |
+| 同一探针，第 41 轮 Debug 库 | 1.111 | 0.167，3/3，exit 0 | 同上 |
+
+- 使用 `rustc --edition=2021 --test -C link-arg=/STACK:33554432`，显式链接工作树 Debug 库及 Windows import lib，随后测试程序 `--test-threads=1 --nocapture`。初次给自有模型探针链接未给出 Windows import lib，0.373 秒 exit 1，补正确依赖目录后如表。候选 rlib 为 AutoUI r42 产物的 `libace_core-652f3fdf808cc07f.rlib` 与 `libace_av-e4ae0fdd868eaac8.rlib`。预修复对照为 r41 `ace-av` Debug 准备的 `libace_core-3ce5e95400d29d5e.rlib` 与 `libace_av-9464e4994ac082e6.rlib`。两次实际对照的完整 SHA256 见 `review-43/{baseline-link-inputs,link-inputs}.txt`。
+- 原始探针及日志位于 `D:/autostack/plan-artifacts/plan-116/review-43/`，SHA256 前缀为 `list-trivia.rs 45e179a72c76a3eb`、候选 `214421686e8d8c21`、对照 `afc19678a90e960a`、`store-trivia.rs d879218ee8bd5a78`、候选 `f2420b2a0cf5d317`、对照 `dfdeafa8201c7bfe`。本轮没有新增仓内用例，没有启动统一回归。AutoUI 主检出既有 `docs/plans/README.md` 改动保持原样。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 43 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI 63520dd6 / AutoLang 97702576e | next: work（F-116-08，T-02）
