@@ -3307,7 +3307,48 @@ pub fn prepare_store_units(
             unit.source = rebuilt;
         }
     }
+    // PLAN-120：旧 VM 的 interval 契约——store 里 `var interval int = N`，应用里
+    // `.Tick -> { … }`。AGE 只在节点自己的 model 里认 `interval`，而 store 字段
+    // 要到投影之后才并入，所以把 interval 补进带 Tick handler 的消费者。
+    let intervals: Vec<i64> = out.iter()
+        .filter(|unit| is_pure_store(&unit.source))
+        .filter_map(|unit| declared_interval(&unit.source))
+        .collect();
+    if let Some(ms) = intervals.first().copied() {
+        for unit in out.iter_mut().filter(|unit| !is_pure_store(&unit.source)) {
+            if declared_interval(&unit.source).is_some() || !has_tick_handler(&unit.source) {
+                continue;
+            }
+            if let Some((open, _)) = model_block(&unit.source) {
+                unit.source.insert_str(open, &format!("\n        var interval int = {ms}"));
+            }
+        }
+    }
     out
+}
+
+/// model 里 `var interval int = <正整数>` 的毫秒数。
+fn declared_interval(src: &str) -> Option<i64> {
+    let (open, close) = model_block(src)?;
+    src[open..close].lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix("var interval int = ")?;
+        let ms = rest.split("//").next()?.trim().parse::<i64>().ok()?;
+        (ms > 0).then_some(ms)
+    })
+}
+
+/// 单元里是否有零参的 `.Tick ->` handler。
+fn has_tick_handler(src: &str) -> bool {
+    let mut cursor = 0;
+    while let Some(rel) = src[cursor..].find(".Tick") {
+        let at = cursor + rel;
+        cursor = at + 5;
+        let before_ok = src[..at].chars().next_back().is_none_or(|c| c.is_whitespace());
+        if before_ok && src[at + 5..].trim_start().starts_with("->") {
+            return true;
+        }
+    }
+    false
 }
 
 /// `type <Name> {` 的声明名。
@@ -5616,6 +5657,33 @@ mod tests {
         assert!(normalize_store_model(keys).contains("var rows list = ["));
         let types = "store S {\n    model {\n        var rows list = [\n            {a: 1},\n            {a: \"x\"},\n        ]\n    }\n}\n";
         assert!(normalize_store_model(types).contains("var rows list = ["));
+    }
+
+    /// PLAN-120：旧 VM 的 interval 契约——store 的 `interval` 补进带 `.Tick`
+    /// handler 的消费者；消费者自己声明了 interval、或没有 Tick handler 时不补。
+    #[test]
+    fn p120_store_interval_reaches_the_tick_consumer() {
+        let store = ace_core::source::packages::PackageModuleInput {
+            package: "app".into(), version: "1.0.0".into(), id: "editor_store".into(), provider: None,
+            source: "store EditorStore {\n    model {\n        var auto_open_path str = \"\"\n        var interval int = 800\n    }\n\n    on {\n        .ConsumeOpen -> { }\n    }\n}\n".into(),
+        };
+        let app = ace_core::source::packages::PackageModuleInput {
+            package: "app".into(), version: "1.0.0".into(), id: "app".into(), provider: None,
+            source: "widget App {\n    model {\n        var theme_name str = \"Auto\"\n    }\n    msg { Init }\n    view { col { text \"x\" {} } }\n    on {\n        .Tick -> { store.ConsumeOpen() }\n        .Init -> { }\n    }\n}\n".into(),
+        };
+        let own = ace_core::source::packages::PackageModuleInput {
+            package: "app".into(), version: "1.0.0".into(), id: "page".into(), provider: None,
+            source: "widget Page {\n    model {\n        var interval int = 250\n    }\n    msg { Tick }\n    view { col { text \"x\" {} } }\n    on {\n        .Tick -> { }\n    }\n}\n".into(),
+        };
+        let plain = ace_core::source::packages::PackageModuleInput {
+            package: "app".into(), version: "1.0.0".into(), id: "plain".into(), provider: None,
+            source: "widget Plain {\n    model { var a int = 0 }\n    view { col { text \"x\" {} } }\n    on { .Go -> { } }\n}\n".into(),
+        };
+        let out = prepare_store_units(vec![app, own, plain, store]);
+        assert!(out[0].source.contains("model {\n        var interval int = 800\n        var theme_name"), "{}", out[0].source);
+        assert!(out[1].source.contains("var interval int = 250") && !out[1].source.contains("int = 800"));
+        assert!(!out[2].source.contains("interval"));
+        assert_eq!(out[3].source.matches("var interval").count(), 1, "the store keeps its own field only");
     }
 
     /// PLAN-120：store 自调用内联只取调用自己的实参。调用点之后还有带花括号
