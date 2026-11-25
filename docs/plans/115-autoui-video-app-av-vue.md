@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-115
-status: drafting
+status: executing
 feature_name: U05 Video App 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-20
+updated_at: 2026-11-25
 plan_revision: 1
-current_step: 0
+current_step: 1
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -74,8 +74,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 当前 harness 如提供任务面板，开工时登记以下任务 ID。各目标按实际接口推进，阶段复核与最终复审分别覆盖对应结果。
 
-- [ ] T-01 固定原项目、依赖与验收矩阵
+- [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
+  - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
 - [ ] T-03 实跑 AV/Iced
@@ -95,6 +96,32 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-20 stage: new，拆分后的草案，实施及产品验证待执行。
 
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: T-01 源/工具/双端首阻断冻结 + T-02/G1 闭合 | outcome: pass（T-01、T-02 首项） | worktree_path: `D:/autostack/.wt/ui-115/{auto-ui,auto-lang}`（`plan-115-dev`）+ 只读 `auto-web 0cfc7c7` / `auto-down 456c86a`（detached） | base_commit: auto-ui `ca15c3a9` / auto-lang `3cca8d352` | code_commit: `9a3ecb24` | dependency_revisions: auto-web `0cfc7c78446650631d244a9ea442d28635072958` / auto-down `456c86ac886f9781e56f6153ce9aa41cd59e5c8e` | task_ids: T-01、T-02(G1) | next_responsible_role: work（T-02/G2–G7）
+
+**源冻结（019-video-app，17 tracked，SHA256 前 16 位）**：`pac.at` `63C1634C16568E8E`(531B)、`src/back/api.at` `EAE6944679153697`(1380B)、`src/back/db.at` `3A5FC7963D17E8C2`(11495B)、`src/front/app.at` `8E95AC35D2094B83`(6880B)、`src/front/pages/home.at` `7AD8557C58F361B6`(10690B)、`src/front/pages/watch.at` `B7D04008CABA4FAB`(10363B)、`src/front/settings.at` `23E270F37D17B37C`(7238B)、`src/front/video_store.at` `676CBFC156DC8C9C`(1895B)；`tests/acceptance.atd` `F41BFDBAD8E3F731`、`tests/smoke.spec.ts` `F7C359E20821C7FA`、`tests/test_019_vm.py` `E34FF9400E976790`、`tests/vm-smoke.mjs` `E8521F90BDD26CA4`、`tests/{package.json,playwright.config.ts,pnpm-lock.yaml}`、`README.md`、`.gitignore`（逐文件清单 `plan-artifacts/plan-115/t01-source-freeze.txt`）。
+
+**工具与环境**：`rustc 1.98.0 (88d9e12ae 2026-08-18)`、`node 25.2.1`、`pnpm 11.6.0`；本树 `ace_node_desktop_window.exe` SHA256 `0FE60CB7CE0DEEF7`（`--features ace-bridge,mpv-widget`，5m51s fresh）、`auto-ui-tool.exe`（`--features ace-vue`）`1DFCA47950830957`、诊断例程 `p115_diag.exe` `53E5B174D0D16094`；`auto.exe`（auto-man debug）在位；媒体 `E:/Video/caelestia.mp4`（7,673,805B）与 `D:/autostack/tools/mpv/libmpv-2.dll` 在位；Playwright `D:/autostack/auto-os-config/node_modules/playwright/index.mjs` 在位。**外部网络不可用**：`HEAD https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4` 15s 超时 ⇒ 原 `db.at` 的 12 个外部 `video_url` 必须按资源映射换成本地真实媒体（AC-01 明列的"资源映射"）。
+
+**原 oracle（独立预期）**：`tests/acceptance.atd` T1–T10（首页/分类 chip/Trending 排序/搜索/watch 路由/点赞/相关推荐/设置深浅色/强调色/无实质错误）+ `tests/smoke.spec.ts` 同名断言（含 `video[src]`=BigBuckBunny.mp4、`/watch/1` URL、控制台 0 实质错误）。§1 复验重点 = 真实媒体载入、切换、播放与坏源恢复；§6 V-03 另需"真实服务返回视频列表"与会话退出释放。
+
+**双端首阻断（实测 2026-11-25）**
+
+| # | 端 | 实测阻断（命令 → 输出） | 归属与处置 |
+|---|---|---|---|
+| G1 | AV 项目 lane | `--project …/src/front/app.at` → `module app::home: model has no field store. Declare the store in the same package unit.`（页单元 `use store: VideoStore` 的**作者别名**；受检面按单元键解析） | **已解** `9a3ecb24`：`prepare_package_source` 在别名指不到本地单元时，按 store 类型名找到唯一声明单元并改写模块段（不唯一不动）。回归 `plan115_app_package` 4/4 |
+| G2 | AV 项目 lane | G1 之后 → `module app::watch: expected fn, found widget`；二分定位到 `var video ?Video = None`（**可选记录 model 字段被 package 文法拒**）。另：`var video Dyn = json.parse("null")` 被具名拒（`model field video has type Dyn, which this slice cannot hold yet`） | auto-ui prep 用法路径归一（拟 `?T` → `{set:bool, value:T}` 包装 + 比较/字段读改写）；若不可行回工程计划 |
+| G3 | AV 路由 lane | 路由应用未调用 `append_contract`（只在非路由 `load_source` 分支），`use back.api` 无提供单元 → 探针 `unknown module back.api` | auto-ui：`load_package_paths` 接合同 + entry/每页 engine 带 back session |
+| G4 | AV 合同生成 | `write_binding` 仅支持 `str/int/bool/[]str` 返回；019 `list_videos []Video`、`get_video ?Video` → `unsupported checked signature` | auto-ui `ace_back_api`。**可行性已探针证实**：`let data List = json.parse(...)` → `for row in data` → `let id int = row.id` → 记录构造 → `[]Video` push/返回，整包装载 OK；`== None` 判空不可用（`eq operands must both be i32 or both be bool`），需 try/catch 臂 |
+| G5 | A2Vue 生成 | `AUTO_UI_ACE_VUE=1 auto build --render vue --gen-only` → `generate_ui rejected: internal: project context failed: app.at: model has no field store`；routed SFC lane（`generate_routed_front_sfc`）既未 `prepare_store_units` 也未 `append_contract`，入口/页单单元 inspection 无跨单元 store 回退 | auto-ui `ace_package_sfc` routed lane |
+| G6 | A2Vue 浏览器 | 合同调用生成 `auto:back:/api/…`，浏览器侧经 `fetchFileBackend` 走 `/__auto/file-browser/session` 私有会话；019 验收需真实 back session 承载 `/api/videos`、`/api/categories` | auto-ui 浏览器验收宿主（`back_proxy` + 静态站） |
+| G7 | AV 媒体 | 无外网 ⇒ 原 `video_url` 指向的 https 源不可达；AV 宿主现有 `--media-root` 只做相对地址前缀化，无绝对 URL 源映射 | auto-ui 窗口宿主 opt-in 能力（116 `--media-root` 先例），映射表随 T-01 冻结 |
+
+诊断留证：`plan-artifacts/plan-115/{t01-source-freeze.txt, av/t01*.json, probe/{prep019,t03,model2,decode,dyn}}`。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/{auto-ui,auto-lang} | commit: auto-ui 9a3ecb24 / auto-lang 3cca8d352 | next: work
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
+
+2026-11-25（T-02 工作项，非用户裁定）：`?T` model 字段被 package 文法拒、`Dyn` model 字段被具名拒（G2）。按 §5 "实际实现若调整共享语义或组件合同……由实现计划提出增量" 与 116 `dialog_open`/`file_basename` 的用法路径先例，先走 **auto-ui prep 源形归一**（`?T` → `{set:bool, value:T}` 包装 + 比较/字段读/赋值改写，类型字段集取自原 `api.at`），不改 AGE 共享语义；只有该路线在真实语料上不成立时才回 `new` 做有界修订。G7 的媒体源映射表在本计划内冻结为：外部 `https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/<name>` → 本地验收 origin 的同名路径，真实资产取 `E:/Video/caelestia.mp4`，坏源取非媒体字节文件（保留原 12 行映射与坏源行）。
