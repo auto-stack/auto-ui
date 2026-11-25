@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-110
-status: execution_done
+status: executing
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 4
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -86,7 +86,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - [2026-11-25] AV 车道已接通并真窗取证（§9 本日收据）：根转发送达、`value: .field` 键入绑定、分支内通道调用受守卫约束、常量载荷直达、JSON 请求体。
   - [2026-11-25] Q8 选 1 后补齐：auto-lang 记录载荷入口（`1dd5956b1`、`217240a31`）+ auto-ui 宿主 SSE 客户端（`50ddf086`）。`current_step` 随之到 4。
-- [x] T-03 实跑 AV/Iced
+- [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - [2026-11-25] 已取证：发送（键入/快捷 chip/Emoji）、空消息不发送、发送后清框、选联系人、Bot Reply、关闭（含在途请求）、运行中断连与重试恢复。
   - [2026-11-25] SSE 已取证（`av-sse-final.json`，零错误）：T7 流已连接、T9 `St_Typing` 以记录载荷派发并显示 `Erin is typing…`、T6 推送触发的刷新显示出另一客户端的消息。**T6 在 AV 上以推送触发的刷新呈现，不是追加一条记录**（见 §9 本轮收据的具名差异）。
@@ -792,6 +792,40 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 36 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 50ddf086 / auto-lang 217240a31 | next: review（T-04，AV 阶段）
 
 - Q8 裁定后本轮完成 work 阶段：记录载荷入口 + 宿主 SSE 客户端落地，T-02/T-03 关闭。下一阶段是 T-04 独立复核。
+
+2026-11-26 stage: review | review_scope: phase（T-04，AV 阶段）| reviewer_identity: 独立子代理上下文（与实现会话分离，只读；未暴露模型/会话 ID）| plan_id: PLAN-110 | plan_revision: r2 | outcome: needs_fix | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | reviewed_commit: auto-ui 50ddf086c324f68d4353ecd695e514c50a04c0dd；auto-lang 217240a31477206d77e7ed52cb656e2704460bed | base_commit: auto-ui a1fa640b / auto-lang aab483a83 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | spec_inputs: `### 规范增量` 为空（本计划未提出规范增量）| acceptance_results: 见下 | pending_closeout_gates: 统一回归；plan114 两条红与 master 对证；帧路由/桥重放永久回归（R-03）；T-07 终审；向 W1 交接 T6 具名差异；Q4/Q7/Q8 之外 auto-lang 写面的确认（R-04）| findings: R-01（阻断）、R-02、R-03、R-04、R-05、R-06 | evidence: `D:/autostack/plan-artifacts/plan-110/probe/rv/rv-*.json`（36 份，本地）| next: work（修 R-01、补 R-03 后复审）
+
+- **验收证据映射**（复审者亲自重跑，HEAD 重建宿主）：
+
+  | 项 | 判定 | 依据 |
+  |---|---|---|
+  | AC-01 | pass | 017 源与 `tests/acceptance.atd` T1–T13 可复查；示例源零改动 |
+  | AC-02 交互 | pass | 键入发送（含引号、中文、✦）、空草稿、纯空白草稿、清框、连续两次发送、Emoji、快捷 chip、选联系人、键入后选人再发送、Bot Reply——全部 `errors: []` |
+  | V-03 取消/断连/恢复/关闭 | pass | 完成发送后关闭、tick 12 与 6 在途关闭、杀后端后发送（1 条具名错误、417 帧）、重启后发送 |
+  | AC-02 SSE | partial | T7、T9、T6（带改道）通过；R-01 丢事件；默认路由把会话打死（R-02） |
+  | AC-04（AV 部分） | partial | 见 R-01–R-06 |
+
+- **对执行者四项具名差异的裁定**：
+  - D1（T6 以推送触发的刷新呈现）：**本阶段可接受**，作为具名差异随 T-05 与 W1 交接写明。技术原因经独立复现成立，后果比收据写的更重：带记录载荷的 `St_NewMessage` 一旦 push 进动态列表，会话此后每次过渡都 trap、窗口永久失效。缺失的追加是车道能力缺口，不在 Q7/Q8 授权写面内，应作为新待裁定项交语言 owner。须如实写明：证据依赖非默认宿主参数；机制等同 Q8 的选项 3。
+  - D2（窗口看到自己的 typing）：接受，与源合同一致；另注源里 `typing_name` 从不清空。
+  - D3（帧路由/桥重放无单元回归）：本阶段不阻断，**T-07 前必须补**（R-03）。仓内已有 `NodeDesktopBridge` 级回环夹具（`plan116_av_app_http.rs`），「夹具成本过高」不是定论。
+  - D4（失败的原地列表变更不回滚）：接受为不在本计划处理，但「车道既有性质」未验证；应作为具名车道项交接。
+
+- **R-01｜阻断｜AC-02、V-03、原验收 T6/T9｜本计划回归（auto-ui `50ddf086`）**：一条流事件触发的过渡在途时到达的下一条流事件被静默丢弃，`errors` 不记录。复现 4/4：curl 发消息后紧接发 typing，`streams events: 2` 但只派发 `St_RefreshMessages`；连发 12 条 typing 只派发 1 条。定位：`start_http_update` 在 HTTP 忙时返回 `Dropped(HttpBusy)`，`pump_streams` 把 `Dropped`/`InFlight` 当终态。修正：忙时把事件放回队首并保持 `Idle`；其余 `Dropped` 写 `errors`；补回环回归（第一条过渡挂起时到达第二条，释放后两条都送达）。
+- **R-02｜非阻断｜默认路由失效路径**：不带 `--stream-route NewMessage=St_RefreshMessages` 时一次推送即会话卡死。017 的 AV 运行命令必须带该参数；收据须写明默认路由对「把记录 push 进动态列表」的处理器失效。
+- **R-03｜非阻断，T-07 前必须关闭｜覆盖缺口**：即 D3。
+- **R-04｜信息｜授权范围**：收据自认「按 Q4/Q7 精神」的六个文件之外，本次 diff 还改了 `core/src/source/age_component.rs`（80 行）、`age_component/outbound.rs`、`age_package.rs`、`json_ops.rs`、`typecheck.rs`、`adapter.rs`、`av-core/src/av.rs`（f45247dde 的 JSON 数组解包，属 Q7 运行期侧）、`av-core/src/mir_verify/mod.rs`、`ownership.rs`（Q7）、`lowering/src/hir_adapter.rs`。其中是否需语言 owner 具名批准（尤其 `av.rs` 运行期语义与 `typecheck.rs`）由用户/owner 确认。
+- **R-05｜信息｜临时代码**：`examples/p110_diag.rs`（345 行）、`p110_a2vue_prepare.rs`（225 行）在产品树；T-08 前决定去留。
+- **R-06｜非阻断，未归因**：plan114 两条红需在合并门与 master 对证（执行者称主线既有，复审者未独立验证）。
+- **收据与观察不符**：`av-sse-final.json`（23:33）可能出自最终改动前的构建（源文件最后修改 23:31:03，早于它的二进制构建于 23:30:50）；复审者在 HEAD 重建后带改道结果一致。「不回滚」的后果是会话卡死且后续输入全部丢失，不是中性属性。
+- **环境注意**：在工作树路径下跑 `auto service --server rust` 会因 `auto-web-contract` links 冲突失败，并重写被忽略的 `rust-workspace/`；后端须从主检出 `D:/autostack/auto-ui/examples/ui/017-chat` 启动。复审者误在工作树启动过一次（未动 git 跟踪文件）。
+- **测试耗时**：宿主构建 43 s；auto-ui `--lib plan110` 15 例 0.10 s；ace-av `--lib` 44 例 2.18 s；ace-core `--lib` 114 例 1.22 s；`plan114_widget_packages` 串行 71 s，59 passed / 2 failed。真窗用例单例 2.0–11.3 s。无 >10 s 的永久用例；复审者未新增永久用例。
+- **状态处置**：T-03 重新打开，`current_step` 回到 3，状态 `executing`。
+
+
+2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 37 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 50ddf086 / auto-lang 217240a31 | next: work
+
+- T-04 阶段复审 needs_fix（R-01 阻断）。本轮回到 work：修 R-01 并补其回环回归，同时补 R-03 的帧路由/桥重放永久回归，再复审。work↔review 修复循环第 1 轮。
 
 ## 10. 待澄清事项
 
