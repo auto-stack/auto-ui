@@ -155,3 +155,9 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 2026-11-25（T-02 工作项，非用户裁定）：`?T` model 字段被 package 文法拒、`Dyn` model 字段被具名拒（G2）。按 §5 "实际实现若调整共享语义或组件合同……由实现计划提出增量" 与 116 `dialog_open`/`file_basename` 的用法路径先例，先走 **auto-ui prep 源形归一**（`?T` → `{set:bool, value:T}` 包装 + 比较/字段读/赋值改写，类型字段集取自原 `api.at`），不改 AGE 共享语义；只有该路线在真实语料上不成立时才回 `new` 做有界修订。G7 的媒体源映射表在本计划内冻结为：外部 `https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/<name>` → 本地验收 origin 的同名路径，真实资产取 `E:/Video/caelestia.mp4`，坏源取非媒体字节文件（保留原 12 行映射与坏源行）。
 
 
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: store let-if 与 f-string 归一（self 墙清除），watch 停在动态 router.push | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | code_commit: `b8d5a799` | task_ids: T-02 | next_responsible_role: work（T-02 续）
+
+- **`self` 墙根因与修法（已解）**：`probe/bisect5` 语句级二分证明触发点是 store handler 里的 `let filter_cat = if .active_category == "All" { "" } else { .active_category }`——受检面把它投影成引用 `self` 的形态，而 store 内联（`age_component::rewrite_store_stmts`）只重写 `AssignLocal` 与语句级 `if`。prep 新增 `rewrite_store_let_if`：`let X = if <cond> { "<lit>" } else { <expr> }` → `var X str = <expr>` + 语句级 `if`；`<expr>` 收 `.field` 与裸标识符两种（`.SetCategory(c)` 的 `let filter_cat = if c == "All" …` 是后者）。修后 `app::app` 与 `app::home` 均越过。
+- **f-string 缺口（已解）**：`rewrite_optional_usages` 只跳过纯文本段，`${…}` 插值段继续改写；`watch.at` 的 `text f"${.video.views_fmt} views"` 不再对 list 做字段访问。
+- **当前阻断**：`app::watch:172:25: no local named router`——`.OpenRelated(id)` 里 `router.push("/watch/" + id.to_string())` 的动态前缀形未被 `prepare_page` 的 route command 剥离（`RouteAction::Push(Vec<RoutePart>)` 本有 `RoutePart::Field` int 通道，需核 `route_command`/`render_router_arg` 对该拼写的识别，或该 handler 因含后端调用走了另一分支）。下一轮先从 `prepare_page` 的 handler 分流与 `route_command` 解析两处取证。
