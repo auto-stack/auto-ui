@@ -870,3 +870,11 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 47 | from: work | t
 - 未添加仓内用例或启动构建，沿用核验过的已准备产物。原样实窗为单次手工复审。日志位于 `D:/autostack/plan-artifacts/plan-116/review-48/`，SHA256 前缀 `review-030-clear-and-restore.py a2d4d56232a0593f`、`030-clear-and-restore.json d2bbfdff1956e260`、`030-clear-and-restore-result.log 0b08a2537fc7b6f`、`mpv-checks.log 6f407b3d00a8b7c`、`previous-oracle.log 0e49e02a079122d6`。主检出用户的 README 改动保持原样。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 48 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI c993fedd / AutoLang f4c359cd1 | next: merge（T-05/T-08）
+
+### 2026-11-25 第 49 轮：合并集成准备与语言候选门
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: prepared | outcome: partial | reviewed: AutoUI c993fedd9019e9c00c24b45925bc8eff4a4aa60c / AutoLang f4c359cd1e10564532b379d8b1c4d4d2fd76c5f6 | integration_base: AutoUI 529ba7c954010d2e81a3c6ff65ac9c54af986e0b / AutoLang d809e1d702c6b6abe6deab6e9a0b7c997870f688 | prepared_delivery: AutoUI 01c2ead1c690774d464a7f29c4247929819a670c / AutoLang 37fa7a3ab3501f084766d0d9d531f02ae3eb3c4a | next: merge gate, main baseline and AutoUI
+
+- 两仓原工作树重基并各以 `git range-diff` 逐一核对等价。AutoUI 30 个补丁、AutoLang 29 个补丁。合成树分别为 `48a347bd3cbabe6c02853303b332f053e8435446`、`f39b60da420bc6c67ef4aee51957aa2f90b68a6f`，均与预检相同。`git diff --check` 及 `wt-guard.ps1` 通过。三份候选规范的 SHA256 与第 48 轮相同，原样源无差分。AutoWeb `0cfc7c78446650631d244a9ea442d28635072958`、AutoDown `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`。
+- 语言候选五组 `ace-source ace-av ace-lowering ace-a2x ace-stdlib` 已从 `--prepare-only --debug-tools` 归档执行。配置 SHA256 `a560d21924cbef243572962499fb7a0eff661b1614767a469118ec3009df8a5f`。准备 156.080 秒，Debug `prepare-av-providers` 构建 27.912 秒、物化 1.382 秒，C 和 Python 的描述符与 DLL 哈希核对通过。候选固定组执行 204.495 秒，exit 1。`ace-source` 1072/1077，`ace-av` 1723/1774。`ace-lowering` 9/9，`ace-a2x` 395/395，`ace-stdlib` 2/2。51 条 AV 和 5 条 source 的失败 ID 与第 33 轮 PLAN-122 同配置归档一致，归一线程和路径后的诊断文本无差异。PLAN-105、R-33 与已显式准备的 C/Python 受影响对照通过。与当前实际主线的同配置对照待完成，该候选原始退出仍为非零。
+- 本轮材料在 `D:/autostack/plan-artifacts/plan-116/merge-49/`。候选 `language-prepared/prepared.json` SHA256 `4a18349bcd7c0231…`，源状态 `f12e81db2bcbf4f9…`，占用记录和命令计时分别在 `occupancy.log`、`phases.log`。主线对照已选择 `ace-source ace-av`，实质准备等共享车道。AutoUI 合并门与快进落主、规范验证、归档留待本阶段后续收据。
