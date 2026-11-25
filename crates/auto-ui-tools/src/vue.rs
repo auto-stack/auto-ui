@@ -7486,6 +7486,11 @@ pub fn incremental_compile_changed(
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().map(|e| e == "at").unwrap_or(false) {
+                if ace_route_product.as_ref().is_some_and(|product| {
+                    route_embeds_widget_source(&product.embedded_store_sources, &path)
+                }) {
+                    continue;
+                }
                 let file_name = path
                     .file_name()
                     .unwrap_or_default()
@@ -8264,6 +8269,7 @@ struct AceFront {
     routes: Vec<AuraRoute>,
     runtime_mjs: Option<String>,
     embedded_widget_sources: std::collections::BTreeSet<PathBuf>,
+    embedded_store_sources: std::collections::BTreeSet<PathBuf>,
 }
 
 fn route_embeds_widget_source(sources: &std::collections::BTreeSet<PathBuf>, path: &Path) -> bool {
@@ -8351,6 +8357,7 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             pages: product.pages,
             runtime_mjs: product.runtime_mjs,
             embedded_widget_sources: product.embedded_widget_sources,
+            embedded_store_sources: product.embedded_store_sources,
             routes: product.paths.into_iter().map(|(path, module)| AuraRoute {
                 widget_name: module.clone(),
                 path,

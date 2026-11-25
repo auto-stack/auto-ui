@@ -199,6 +199,46 @@ fn p123_literal_route_uses_registered_vue_widgets() {
     assert!(live.contains("onIncrement") && live.contains("count.value"), "{live}");
 }
 
+#[test]
+fn checked_navigation_menu_route_uses_vue_controls_and_keeps_link_destinations() {
+    let units = [
+        unit("app", r#"widget App {
+    routes { "/navigationmenu" -> use menu }
+    view { col { outlet } }
+}"#),
+        unit("menu", r##"widget Menu {
+    model { activeTab str = "preview" }
+    view {
+        navigation-menu {
+            navigation-menu-list {
+                navigation-menu-item {
+                    navigation-menu-link (href: "#overview") { text "Overview" {} }
+                }
+                navigation-menu-item {
+                    navigation-menu-trigger { text "Components" }
+                    navigation-menu-content {
+                        navigation-menu-link (href: "#buttons") { text "Buttons and forms" {} }
+                    }
+                }
+            }
+        }
+    }
+}"##),
+    ];
+    let product = generate_routed_package_sfcs(&units, "fixture::app").unwrap().unwrap();
+    assert_eq!(product.paths, [("/navigationmenu".into(), "menu".into())]);
+    let page = &product.pages["menu"];
+    for expected in [
+        "from '@/components/ui/navigation-menu'",
+        "<NavigationMenuTrigger",
+        "<NavigationMenuContent",
+        r##"<NavigationMenuLink :href="'#overview'""##,
+        r##"<NavigationMenuLink :href="'#buttons'""##,
+    ] {
+        assert!(page.contains(expected), "missing {expected}: {page}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn iced_navigation_menu_restores_focus_and_releases_the_routed_session() {
@@ -475,6 +515,7 @@ fn native_front_routes_mount_the_checked_page_in_the_authored_outlet() {
 
 #[test]
 fn routed_blog_contract_uses_the_checked_app_backend() {
+    use auto_ui_runtime::ui::ace_package_sfc::generate_routed_front_sfc;
 
     assert!(std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_some());
     let fixture = tempfile::tempdir().unwrap();
@@ -528,6 +569,13 @@ widget Articles {
     }
 }
 "#).unwrap();
+    let product = generate_routed_front_sfc(&app, shell, &[page]).expect("generate routed app")
+        .expect("checked product");
+    let generated = &product.pages["articles"];
+    assert!(generated.contains("auto:app:/api/posts"), "{generated}");
+    assert!(generated.contains("method: 'DELETE'"));
+    assert!(!generated.contains("import { fetchFileBackend }"));
+
     let mut bridge = NodeDesktopBridge::load_app(&app, 1, &str::to_owned).expect("load original API");
     for _ in 0..2 {
         bridge.open().expect("mount a fresh app backend");
@@ -618,6 +666,12 @@ widget Second {
         unit("tally", tally),
         unit("broken", "widget Broken {"),
     ];
+    let vue = generate_routed_package_sfcs(&units(), "fixture::app").unwrap().unwrap();
+    assert!(vue.app.contains("createCheckedStoreScope"));
+    assert!(vue.pages["first"].contains("aceRoutedStoreScope = inject"));
+    assert!(vue.pages["second"].contains("aceRouting.router.back()"));
+    let (_, broken) = vue.paths.iter().find(|(path, _)| path == "/broken").unwrap();
+    assert!(vue.pages[broken].contains("ace.route.page"));
     let mut a = NodeDesktopBridge::load_package(units(), "fixture::app", 1).expect("routed package");
     let mut b = NodeDesktopBridge::load_package(units(), "fixture::app", 1).expect("same routed package");
     let first_shell = a.open().expect("mount application A");

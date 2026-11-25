@@ -23,6 +23,8 @@ failed transition emits no request. A handler may mutate the model or call
 a Store before requesting navigation. The page releases its mount when the
 host applies the request. The Vue route generator also supports standalone
 back actions and push paths formed from text segments and integer fields.
+Routed A2Vue Store consumers use the checked transition and issue its
+navigation requests after the Store and frame commit.
 
 A page uses the path's parameter bindings for its own `router.param("id")`
 reads. Integer fields receive the checked signed 32-bit value. The route
@@ -44,7 +46,7 @@ is mounted again, Iced restores focus if the new frame still offers the
 same activation and payload. Each bridge reports frames for its own
 session. A closed bridge has no active frame.
 
-Iced application mounts own the checked Stores used by their shells
+Iced and A2Vue application mounts own the checked Stores used by their shells
 and routed pages. A replacement page reads the current Store before `Init` and
 initializes its own model. Removing the page revokes its Store access,
 including any outstanding transition. Closing the shell releases the
@@ -61,6 +63,8 @@ types, including records, lists of records, and optional records.
 Each Iced application mount owns a backend session. Its shell and routed pages
 use that session. Page replacement releases the page's reference. Closing the
 application releases the session, and reopening initializes a fresh backend.
+Checked A2Vue widgets use the application's same-origin API with the active
+widget request signal.
 
 ## Diagnostics and consumers
 

@@ -23,7 +23,8 @@ fn checked_viewer_emits_get_and_json_post_in_suspending_handlers() {
     assert!(generated
         .app
         .contains("a2x_json_parse((yield a2x_str_utf8("));
-    assert!(generated.app.contains("options.method = 'POST'"));
+    assert!(generated.app.contains("request.method ?? 'POST'"));
+    assert!(generated.app.contains("credentials: 'same-origin', method"));
 }
 
 #[cfg(feature = "ace-bridge")]

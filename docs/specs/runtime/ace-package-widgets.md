@@ -49,8 +49,10 @@ The literal `/navigationmenu` page uses the authored menu, trigger, content
 and links. Arrow keys move between top-level controls and into open content.
 Escape closes the content and restores focus to its trigger. Closed content
 leaves the focus order. Iced keeps the menu state in the routed page session
-and rejects actions from a released session. Leaving the page releases
-the mounted Iced controls.
+and rejects actions from a released session. A2Vue uses the registered Vue
+NavigationMenu controls and preserves each `href`. Activating a same-page
+fragment in a Vue hash-routed app keeps the current route and updates the
+fragment. Leaving the page releases the mounted controls in both hosts.
 
 Checked Iced `input` and `textarea` controls submit text through the active
 page session and frame revision. Multiline editor buffers belong to their

@@ -54,7 +54,8 @@ function checkedViewItems(tape) {
         const type = next();
         const value = next();
         if (type === 'input-text') {
-          if (event.inputText !== undefined || value !== '' || current.tag !== 'input' || event.kind !== 'oninput') {
+          if (event.inputText !== undefined || value !== '' ||
+            !['input', 'textarea'].includes(current.tag) || event.kind !== 'oninput') {
             throw new Error('ace.widget.view: invalid input event placeholder');
           }
           event.inputText = argument;
@@ -401,9 +402,72 @@ function sameWidgetValue(left, right) {
   return true;
 }
 
-function collectWidgetFocus(context, model, requests) {
+// Only detached Store data crosses page factories, which each own an
+// independent checked allocation ledger.
+function storeData(value, depth = 0) {
+  if (depth > 256) throw new Error('ace.widget.store: value exceeds the transfer depth limit');
+  a2x_bill(1);
+  const encode = item => storeData(item, depth + 1);
+  if (value === null || ['number', 'string', 'boolean', 'bigint'].includes(typeof value)) return value;
+  if (value instanceof A2xOwnedStr) return ['text', a2x_str_utf8(value)];
+  if (value instanceof A2xList) return ['list', value.elemKind, value.items.map(encode)];
+  if (value instanceof A2xVariant) return ['variant', value.disc, encode(value.payload)];
+  if (value instanceof A2xDyn) return ['dyn', encode(value.type), encode(value.value)];
+  if (value instanceof A2xObject) return ['object', value.entries.map(([key, item]) => [encode(key), encode(item)])];
+  if (value instanceof Uint8Array) return ['bytes', value.slice()];
+  if (Array.isArray(value)) return ['array', value.map(encode)];
+  if (typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return ['record', Object.entries(value).map(([key, item]) => [key, encode(item)])];
+  }
+  throw new Error('ace.widget.store: unsupported checked value');
+}
+
+function restoreStoreData(value) {
+  a2x_bill(1);
+  if (!Array.isArray(value)) return value;
+  const [tag, data, payload] = value;
+  switch (tag) {
+    case 'text': return widgetScalar('str', data);
+    case 'bytes': return data.slice();
+    case 'array': return data.map(restoreStoreData);
+    case 'record': return Object.fromEntries(data.map(([key, item]) => [key, restoreStoreData(item)]));
+    case 'list': {
+      const list = a2x_list_new(data);
+      list.items = payload.map(restoreStoreData);
+      return list;
+    }
+    case 'variant': return new A2xVariant(data, restoreStoreData(payload));
+    case 'dyn': return new A2xDyn(restoreStoreData(data), restoreStoreData(payload));
+    case 'object': {
+      const object = new A2xObject();
+      object.entries = data.map(([key, item]) => [restoreStoreData(key), restoreStoreData(item)]);
+      return object;
+    }
+    default: throw new Error('ace.widget.store: malformed value');
+  }
+}
+
+function widgetEffects() {
+  return { focus: [], navigation: [] };
+}
+
+function collectWidgetEffects(context, model, effects) {
   for (const target of model?.[checkedFocusField]?.items ?? []) {
-    requests.push({ path: context.path, target: a2x_str_utf8(target) });
+    effects.focus.push({ path: context.path, target: a2x_str_utf8(target) });
+  }
+  const routes = model?.[checkedNavigationField]?.items ?? [];
+  for (let index = 0; index < routes.length;) {
+    const operation = a2x_str_utf8(routes[index++]);
+    if (operation === 'back') effects.navigation.push(null);
+    else if (operation === 'push' && index < routes.length) {
+      const path = a2x_str_utf8(routes[index++]);
+      if (!path.startsWith('/') || path.startsWith('//')) {
+        throw new Error('ace.widget.navigation: invalid route ' + path);
+      }
+      effects.navigation.push(path);
+    } else {
+      throw new Error('ace.widget.navigation: malformed checked request');
+    }
   }
 }
 
@@ -414,14 +478,14 @@ function focusTargetId(target) {
   return target;
 }
 
-function runWidgetWatches(previous, context, focus) {
+function runWidgetWatches(previous, context, effects) {
   const value = (instance, source) => typeof source === 'number' ? instance.inputs[source] : instance.model[source];
   const active = context.definition.watches.filter(watch => previous === undefined
     ? watch.immediate
     : watch.sources.some(source => !sameWidgetValue(value(previous, source), value(context, source))));
   for (const watch of active) {
     context.model = watch.run(...widgetArguments(context));
-    collectWidgetFocus(context, context.model, focus);
+    collectWidgetEffects(context, context.model, effects);
   }
 }
 
@@ -640,8 +704,9 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       disabled: click === null,
     });
   }
-  if (tag === 'input') return h('input', {
-    ...props, type: properties.get('type') ?? 'text', value: properties.get('value') ?? '',
+  if (tag === 'input' || tag === 'textarea') return h(tag, {
+    ...props, ...(tag === 'input' ? { type: properties.get('type') ?? 'text' } : {}),
+    value: properties.get('value') ?? '',
     placeholder: properties.get('placeholder'), disabled: properties.get('disabled') === 'true',
     onVnodeBeforeUpdate: (next, previous) => {
       const input = previous.el;
@@ -730,8 +795,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   throw new Error(`ace.widget.view: unsupported element '${tag}'`);
 }
 
-function fileBackendTarget(url, post) {
-  const pathAndQuery = url.slice('auto:back:'.length);
+function checkedBackendTarget(pathAndQuery, post) {
   const separator = pathAndQuery.indexOf('?');
   const path = separator === -1 ? pathAndQuery : pathAndQuery.slice(0, separator);
   if (!/^\/api(?:\/[a-zA-Z0-9_-]+)+$/.test(path) || post !== (separator === -1)) {
@@ -762,13 +826,17 @@ function fileBackendTarget(url, post) {
 }
 
 async function requestWidgetJson(request, signal, fileBackend) {
-  const post = typeof request !== 'string';
-  const url = post ? request.url : request;
+  const method = typeof request === 'string' ? 'GET' : request.method ?? 'POST';
+  const post = method === 'POST';
+  const url = typeof request === 'string' ? request : request.url;
   const scoped = url.startsWith('auto:back:');
+  const app = url.startsWith('auto:app:');
   let target;
   if (scoped) {
     if (fileBackend === null) throw new A2xTrap('Fail', 'http.client: backend session unavailable');
-    target = fileBackendTarget(url, post);
+    target = checkedBackendTarget(url.slice('auto:back:'.length), post);
+  } else if (app) {
+    target = checkedBackendTarget(url.slice('auto:app:'.length), post);
   } else {
     try {
       target = new URL(url, globalThis.location.href);
@@ -779,12 +847,11 @@ async function requestWidgetJson(request, signal, fileBackend) {
       throw new A2xTrap('Fail', 'http.client: request must use the widget origin');
     }
   }
-  const options = { signal, mode: 'same-origin', credentials: 'same-origin' };
+  const options = { signal, mode: 'same-origin', credentials: 'same-origin', method };
   if (post) {
     if (new TextEncoder().encode(request.json).length > _jsonMaxText) {
       throw new A2xTrap('Budget', 'http.client: JSON request exceeds the text limit');
     }
-    options.method = 'POST';
     options.headers = { 'Content-Type': 'application/json' };
     options.body = request.json;
   }
@@ -826,6 +893,11 @@ async function requestWidgetJson(request, signal, fileBackend) {
 }
 
 function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}) {
+  const storeBinding = aceRoutedStoreBinding;
+  const storeFields = storeBinding?.[2] ?? [];
+  const routedStore = storeBinding === null ? null : aceRoutedStoreScope?.(
+    JSON.stringify(storeBinding.slice(0, 2)), JSON.stringify(storeFields));
+  if (routedStore === undefined) throw new Error('ace.widget.store: missing application owner');
   const rendered = shallowRef(null);
   const pointerSamples = new WeakMap();
   const panSamples = new WeakMap();
@@ -843,13 +915,21 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   let mutationRequest = null;
   let initActionsScheduled = false;
   let initActionBudget = null;
+  let outletReady = !(routedStore && aceRouting.outlet && aceComponents[root].handlers.Init?.suspends);
   const pendingHttp = new Set();
   const hasHttp = Object.values(aceComponents).some(component =>
     Object.values(component.handlers).some(handler => handler.suspends));
   let nextTransition = 0;
 
-  function draw(changes = new Map(), focus = []) {
-    const frame = { models: new Map(), timerOwners: new Map(), initActions: new Map(), focus, focusTargets: new Map() };
+  function installRoutedStore(model, data) {
+    if (data === null) return model;
+    return { ...model, ...Object.fromEntries(storeFields.map((field, index) => [
+      field, restoreStoreData(data[index]),
+    ])) };
+  }
+
+  function draw(changes = new Map(), effects = widgetEffects(), storeBase = routedStore?.read() ?? null) {
+    const frame = { models: new Map(), timerOwners: new Map(), initActions: new Map(), effects, focusTargets: new Map(), storeBase };
     const building = new Set();
 
     function widget(node, inputs, path, parent, channels, suppliedSlot = null) {
@@ -865,16 +945,26 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           context.mountToken = previous?.mountToken ?? `vue-${mountNamespace}-${nextMountToken++}`;
         }
         if (changes.has(path)) context.model = changes.get(path);
-        else if (previous !== undefined) context.model = previous.model;
+        else if (previous !== undefined) {
+          context.model = path === 'root' && storeBase !== current.storeBase
+            ? installRoutedStore(previous.model, storeBase) : previous.model;
+        }
         else {
           context.model = withWidgetContext(context, definition.init(...widgetInputs(inputs)));
           if (path === 'root') {
+            context.model = installRoutedStore(context.model, storeBase);
+            for (const [field, [name, kind]] of Object.entries(aceRouting?.fields ?? {})) {
+              const value = aceRouting.params[name];
+              if (typeof value !== 'string') throw new Error('ace.route.param: missing ' + name);
+              if (kind === 'int' && !/^[+-]?\d+$/.test(value)) throw new Error('ace.route.param: invalid int for ' + name);
+              context.model[field] = kind === 'int' ? widgetScalar('i32', Number(value)) : widgetScalar('str', value);
+            }
             for (const [key, , restore] of preferences) {
               let value;
               try { value = globalThis.localStorage?.getItem(key); } catch {}
               if (value != null) {
                 context.model = definition.handlers[restore].run(...widgetArguments(context), widgetScalar('str', value));
-                collectWidgetFocus(context, context.model, frame.focus);
+                collectWidgetEffects(context, context.model, frame.effects);
               }
             }
           }
@@ -888,14 +978,14 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             frame.initActions.set(path, [{ path, handler, types: [], values: [] }]);
           } else {
             context.model = handler.run(...widgetArguments(context));
-            collectWidgetFocus(context, context.model, frame.focus);
+            collectWidgetEffects(context, context.model, frame.effects);
             const actions = Array.from(outboundWidgetActions(context, context.model));
             if (actions.length !== 0) frame.initActions.set(path, actions);
           }
         } else if (!inputsChanged && current.initActions.has(path)) {
           frame.initActions.set(path, current.initActions.get(path));
         }
-        if (definition.watches.length !== 0) runWidgetWatches(previous, context, frame.focus);
+        if (definition.watches.length !== 0) runWidgetWatches(previous, context, frame.effects);
         frame.models.set(path, context);
       }
       if (definition.timers.length !== 0) {
@@ -911,6 +1001,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       const siteOccurrences = new Map();
       return items.map(element => {
         if (typeof element === 'string') return element;
+        if (element.tag === 'outlet' && !outletReady) return null;
         if (element.tag === 'svg') return checkedSvgNode(element);
         if ((element.tag === 'alert-dialog' || element.tag === 'dialog') && element.properties.get('open') !== 'true') return null;
         const key = checkedElementKey(element);
@@ -944,9 +1035,9 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           bindings.add(kind);
           // PLAN-118（T-06）：onhit 的命中 id 由渲染层注入（native 侧同款：
           // PackageEventInput::Hit），视图协议里不含显式实参——按 input 位校验。
-          const acceptsInputValue = (element.tag === 'input' &&
-            (kind === 'oninput' || kind === 'onchange' || kind === 'onenter') && event.types.length === 0) ||
-            (kind === 'onhit' && event.types.length === 0);
+          const acceptsInputValue = event.types.length === 0 && (kind === 'onhit' ||
+            (kind === 'oninput' && ['input', 'textarea'].includes(element.tag)) ||
+            (element.tag === 'input' && (kind === 'onchange' || kind === 'onenter')));
           const pointerMove = element.tag === 'mouse-area' && kind === 'onmousemove' && event.types.length === 0;
           const action = checkedWidgetAction(owner, event, acceptsInputValue,
             pointerMove ? ['f32', 'f32'] : event.types);
@@ -1042,8 +1133,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function applyFrameFocus(frame) {
     if (!active || current !== frame) return;
-    for (let index = frame.focus.length - 1; index >= 0; index -= 1) {
-      const { path, target } = frame.focus[index];
+    for (let index = frame.effects.focus.length - 1; index >= 0; index -= 1) {
+      const { path, target } = frame.effects.focus[index];
       const match = frame.focusTargets.get(path)?.get(focusTargetId(target));
       if (match === undefined || match.duplicate) continue;
       const element = globalThis.document?.querySelector(`[data-auto-checked-focus="${match.marker}"]`);
@@ -1051,7 +1142,16 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       element.focus();
       break;
     }
-    frame.focus.length = 0;
+    frame.effects.focus.length = 0;
+  }
+
+  async function applyFrameNavigation(frame) {
+    if (!active || !mounted || aceRouting === null) return;
+    for (const path of frame.effects.navigation.splice(0)) {
+      if (!active) return;
+      if (path === null) aceRouting.router.back();
+      else await aceRouting.router.push(path);
+    }
   }
 
   function keep(frame) {
@@ -1065,15 +1165,20 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   }
 
   function publish(frame) {
-    for (const transaction of pendingHttp) {
-      if (!httpOwnersCurrent(transaction, frame)) cancelWidgetHttp(transaction);
-    }
-    keep(frame);
     const model = frame.models.get('root')?.model;
     const nextPreferences = preferences.map(([, field]) => {
       const value = model[field];
       return typeof value === 'boolean' ? String(value) : a2x_str_utf8(value);
     });
+    if (routedStore !== null) {
+      const next = storeFields.map(field => storeData(model[field]));
+      if (!routedStore.commit(frame.storeBase, next, sameWidgetValue)) return false;
+      frame.storeBase = routedStore.read();
+    }
+    for (const transaction of pendingHttp) {
+      if (!httpOwnersCurrent(transaction, frame)) cancelWidgetHttp(transaction);
+    }
+    keep(frame);
     if (current !== null) {
       for (const [index, [key]] of preferences.entries()) {
         if (savedPreferences[index] !== nextPreferences[index]) {
@@ -1088,11 +1193,24 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     savedPreferences = nextPreferences;
     current = frame;
     rendered.value = frame.view;
-    if (frame.focus.length !== 0) void nextTick(() => applyFrameFocus(frame));
+    if (frame.effects.focus.length !== 0) void nextTick(() => applyFrameFocus(frame));
     if (mounted) {
+      if (frame.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(frame));
       reconcileTimers(frame.timerOwners);
       startPendingMutation();
       scheduleInitActions();
+    }
+    return true;
+  }
+
+  function refreshRoutedStore() {
+    if (!active || current === null || routedStore.read() === current.storeBase || pendingHttp.size !== 0) return;
+    a2x_widget_begin_frame();
+    try {
+      if (!publish(draw())) keep(current);
+    } catch (error) {
+      keep(current);
+      throw error;
     }
   }
 
@@ -1185,8 +1303,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         throw new Error('ace.widget.file-reply: directory reply must clear the pending request');
       }
       changes.set('root', model);
-      collectWidgetFocus(instance, model, request.focus);
-      publish(draw(changes, request.focus));
+      collectWidgetEffects(instance, model, request.effects);
+      if (!publish(draw(changes, request.effects, request.storeBase))) keep(current);
     } catch (error) {
       keep(current);
       throw error;
@@ -1194,13 +1312,13 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     deliverMutationReply();
   }
 
-  function startDirectoryRequest(frame, changes, path, focus = []) {
+  function startDirectoryRequest(frame, changes, path, effects = widgetEffects(), storeBase = frame.storeBase) {
     cancelDirectoryRequest();
     if (fileDirectory.lease.aborted) {
       keep(current);
       return;
     }
-    const request = { frame, changes, focus, controller: new AbortController() };
+    const request = { frame, changes, effects, storeBase, controller: new AbortController() };
     directoryRequest = request;
     keep(current);
     void finishDirectoryRequest(request, path);
@@ -1245,13 +1363,14 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       }
       const path = pendingDirectoryPath('root', model);
       const changes = new Map([['root', model]]);
-      const focus = [];
-      collectWidgetFocus(instance, model, focus);
-      const next = draw(changes, focus);
+      const effects = widgetEffects();
+      collectWidgetEffects(instance, model, effects);
+      const next = draw(changes, effects, current.storeBase);
       // Commit the reply before a refresh can be replaced or canceled.
-      publish(next);
+      const published = publish(next);
       mutationRequest = null;
-      if (path !== null) startDirectoryRequest(next, changes, path);
+      if (!published) keep(current);
+      if (published && path !== null) startDirectoryRequest(next, changes, path);
     } catch (error) {
       keep(current);
       throw error;
@@ -1282,12 +1401,15 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     const instance = transition.models.get(action.path);
     let model = transition.changes.get(action.path) ?? instance.model;
     let inputs = instance.inputs;
-    if (hasHttp) {
+    if (hasHttp || routedStore !== null) {
       if (transition.inputs.has(action.path)) {
         inputs = transition.inputs.get(action.path);
       } else {
         // Changes made before a yield belong to the transition's private state.
         [model, inputs] = a2x_widget_copy_state([model, inputs]);
+        if (action.path === 'root' && transition.storeBase !== current.storeBase) {
+          model = installRoutedStore(model, transition.storeBase);
+        }
         transition.inputs.set(action.path, inputs);
       }
     }
@@ -1296,7 +1418,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     const result = action.handler.run(...widgetArguments({ ...instance, inputs, model: previous }), ...payload);
     model = action.handler.suspends ? yield* result : result;
     transition.changes.set(action.path, model);
-    collectWidgetFocus(instance, model, transition.focus);
+    collectWidgetEffects(instance, model, transition.effects);
     for (const target of outboundWidgetActions(instance, model)) {
       yield* applyWidgetAction(transition, target);
     }
@@ -1326,7 +1448,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     }
     const transition = {
       sequence: nextTransition++, models: frame.models, touched: new Set(), inputs: new Map(),
-      changes: new Map(), focus: [], budget, held: new Set(), controller: null,
+      changes: new Map(), effects: widgetEffects(), budget, held: new Set(), controller: null,
+      storeBase: routedStore?.read() ?? null,
+      opensOutlet: !outletReady && actions.some(action =>
+        action.path === 'root' && action.handler === aceComponents[root].handlers.Init),
     };
     transition.iterator = applyWidgetActions(transition, actions);
     advanceWidgetActions(transition, 'next');
@@ -1340,7 +1465,13 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         keep(current);
       } else if (step.done) {
         pendingHttp.delete(transition);
-        commitWidgetChanges(current, transition.changes, transition.focus);
+        const previousOutlet = outletReady;
+        outletReady ||= transition.opensOutlet;
+        if (!commitWidgetChanges(current, transition.changes, transition.effects, transition.storeBase)) {
+          outletReady = previousOutlet;
+          keep(current);
+        }
+        if (routedStore !== null) refreshRoutedStore();
       } else {
         parkWidgetHttp(transition, step.value);
       }
@@ -1352,7 +1483,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   }
 
   function parkWidgetHttp(transition, request) {
-    if (typeof request !== 'string' && (typeof request?.url !== 'string' || typeof request?.json !== 'string')) {
+    const validRequest = typeof request === 'string' || (typeof request?.url === 'string' &&
+      (request.method === 'DELETE' || ((request.method === undefined || request.method === 'POST') &&
+        typeof request.json === 'string')));
+    if (!validRequest) {
       throw new Error('ace.widget.http: invalid request');
     }
     if (transition.controller === null) {
@@ -1387,7 +1521,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     advanceWidgetActions(transition, method, value);
   }
 
-  function commitWidgetChanges(frame, changes, focus) {
+  function commitWidgetChanges(frame, changes, effects, storeBase) {
     let rootModel = changes.get('root');
     if (fileOpen !== null && rootModel?.file_open_pending) {
       const instance = frame.models.get('root');
@@ -1397,16 +1531,18 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         throw new Error('ace.widget.file-reply: open reply must clear the pending request');
       }
       changes.set('root', rootModel);
-      collectWidgetFocus(instance, rootModel, focus);
+      collectWidgetEffects(instance, rootModel, effects);
     }
     const path = rootModel === undefined ? null : pendingDirectoryPath('root', rootModel);
     if (path !== null) {
-      startDirectoryRequest(frame, changes, path, focus);
+      startDirectoryRequest(frame, changes, path, effects, storeBase);
+      return true;
     } else {
-      const next = draw(changes, focus);
+      const next = draw(changes, effects, storeBase);
       cancelDirectoryRequest();
-      publish(next);
+      if (!publish(next)) return false;
       deliverMutationReply();
+      return true;
     }
   }
 
@@ -1423,10 +1559,12 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     dispatch(current, action);
   }
   const hasShortcuts = Object.keys(shortcuts).length !== 0;
+  const stopStore = routedStore?.subscribe(refreshRoutedStore);
 
   onMounted(() => {
     if (current === null) return;
     mounted = true;
+    if (current.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(current));
     if (hasShortcuts) window.addEventListener('keydown', onShortcut);
     reconcileTimers(current.timerOwners);
     if (fileDirectory !== null) {
@@ -1441,6 +1579,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   onBeforeUnmount(() => {
     if (hasShortcuts) window.removeEventListener('keydown', onShortcut);
     active = false;
+    stopStore?.();
     mounted = false;
     for (const transition of pendingHttp) cancelWidgetHttp(transition);
     cancelDirectoryRequest();

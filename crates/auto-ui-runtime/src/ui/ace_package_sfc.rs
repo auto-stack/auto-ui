@@ -14,7 +14,7 @@ use ace_core::source::age_component::{ComponentClassPart, ComponentNode, Compone
 use ace_core::source::packages::PackageModuleInput;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use super::ace_route::{front_package_units, package_candidates, prepare_page, RouteSource, RouteTable};
+use super::ace_route::{front_package_units, package_candidates, prepare_page, route_candidates, RouteSource, RouteTable};
 pub use super::ace_route::front_route_modules;
 use super::ace_svg;
 use ace_core::source::age_package::{FILE_LIST_BINDING, FILE_MUTATE_BINDING, FILE_OPEN_BINDING, WIDGET_CONTEXT_BINDING};
@@ -117,11 +117,14 @@ pub struct RoutedPackageSfc {
     pub runtime_mjs: Option<String>,
     /// Canonical files whose widgets were all emitted as part of a checked route.
     pub embedded_widget_sources: BTreeSet<PathBuf>,
+    pub embedded_store_sources: BTreeSet<PathBuf>,
 }
 
 struct PackageSfc {
     source: String,
     uses_runtime: bool,
+    uses_routed_store: bool,
+    embedded_store_module: Option<String>,
     embedded_widget_modules: BTreeSet<String>,
 }
 
@@ -132,6 +135,8 @@ pub fn generate_routed_front_sfc(
     modules: &[std::path::PathBuf],
 ) -> Result<Option<RoutedPackageSfc>, String> {
     let (units, paths) = front_package_units(app_at, source, modules)?;
+    let mut units = super::ace_source_prep::prepare_store_units(units);
+    back_api::append_contract(app_at, &mut units, back_api::BackendTarget::App)?;
     generate_routed_package_sfcs_with_paths(&units, "app::app", &paths)
         .map_err(|error| format!("{}: {error}", app_at.display()))
 }
@@ -248,7 +253,7 @@ pub fn generate_linked_front_sfc(
     // The projected host declarations already select the checked widget
     // runtime. Its compiler validates the full closure before emission.
     let sfc = if checked_host {
-        checked_widgets::generate(&units, "app::app", &package_caps(), false, false)
+        checked_widgets::generate(&units, "app::app", &package_caps(), None, false)
     } else {
         generate_package_sfc_leaf(&units, "app::app", None, false)
     }
@@ -265,6 +270,7 @@ pub fn generate_linked_front_sfc(
             ace_a2x_ts::script_runtime_body(ace_a2x_ts::ScriptLang::JavaScript, &[])
         }),
         embedded_widget_sources,
+        embedded_store_sources: BTreeSet::new(),
     }))
 }
 
@@ -307,7 +313,7 @@ fn generate_routed_package_sfcs_with_paths(
 ) -> Result<Option<RoutedPackageSfc>, String> {
     let shell = units.iter().find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
         .ok_or_else(|| format!("entry module `{entry}` is not in the package units"))?;
-    let candidates = package_candidates(&shell.source)?;
+    let candidates = route_candidates(shell, units)?;
     let root = candidates.first().ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
     let Some(table) = RouteTable::from_root(root, units, shell, true)? else {
         return Ok(None);
@@ -317,6 +323,10 @@ fn generate_routed_package_sfcs_with_paths(
         &table, units, entry, true, paths_by_module.get(entry).map(PathBuf::as_path),
     )?;
     let mut uses_runtime = app.uses_runtime;
+    let mut uses_routed_store = app.uses_routed_store;
+    let store_path = |sfc: &PackageSfc| sfc.embedded_store_module.as_ref()
+        .and_then(|module| paths_by_module.get(module)).and_then(|path| path.canonicalize().ok());
+    let mut embedded_store_sources: BTreeSet<_> = store_path(&app).into_iter().collect();
     let mut pages = std::collections::BTreeMap::new();
     let mut paths = Vec::new();
     for route in table.routes() {
@@ -330,6 +340,8 @@ fn generate_routed_package_sfcs_with_paths(
         let name = match result {
             Ok((sfc, sources)) => {
                 uses_runtime |= sfc.uses_runtime;
+                uses_routed_store |= sfc.uses_routed_store;
+                embedded_store_sources.extend(store_path(&sfc));
                 embedded_widget_sources.extend(sources);
                 pages.insert(route.module.clone(), sfc.source);
                 route.module.clone()
@@ -343,7 +355,15 @@ fn generate_routed_package_sfcs_with_paths(
         paths.push((route.pattern.clone(), name));
     }
     Ok(Some(RoutedPackageSfc {
-        app: app.source,
+        app: if uses_routed_store {
+            app.source.replacen(
+                "<script setup>\n",
+                concat!("<script setup>\n", include_str!("ace_package_sfc/routed_store_owner.js"), "\n"),
+                1,
+            )
+        } else {
+            app.source
+        },
         app_name: root.name.name.clone(),
         pages,
         paths,
@@ -351,6 +371,7 @@ fn generate_routed_package_sfcs_with_paths(
             ace_a2x_ts::script_runtime_body(ace_a2x_ts::ScriptLang::JavaScript, &[])
         }),
         embedded_widget_sources,
+        embedded_store_sources,
     }))
 }
 
@@ -362,12 +383,12 @@ fn generate_route_file(
     source_path: Option<&Path>,
 ) -> Result<(PackageSfc, BTreeSet<PathBuf>), String> {
     let mut scoped = table.entry_units(units, entry);
-    let unit = scoped.first_mut().ok_or_else(|| format!("route entry `{entry}` is missing"))?;
-    let candidates = package_candidates(&unit.source)?;
+    let unit = scoped.first().ok_or_else(|| format!("route entry `{entry}` is missing"))?;
+    let candidates = route_candidates(unit, &scoped)?;
     let context = prepare_page(&unit.source, &candidates, None)?;
-    unit.source = context.source.clone();
+    scoped[0].source = context.source.clone();
     let widget_paths = if let Some(path) = source_path {
-        let candidates = package_candidates(&context.source)?;
+        let candidates = route_candidates(&scoped[0], &scoped)?;
         append_widget_packages(path, &context.source, &candidates, &mut scoped)?
     } else {
         BTreeMap::new()
@@ -405,13 +426,24 @@ fn generate_package_sfc_leaf(
     })?;
     let node = compiled.entry_node()
         .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
-    if compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
-        if route.as_ref().is_some_and(|page| {
-            !page.commands.is_empty() || !page.web_params.is_empty()
-        }) {
-            return Err("source.age.sfc-widget-route: checked widget views do not support route commands or parameters".into());
+    let entry_component = compiled.description.components.iter()
+        .find(|component| component.module == entry && component.name == node.name.name)
+        .ok_or_else(|| "package declares no component".to_string())?;
+    let routed_live = route.is_some()
+        && (entry_component.imported_store.is_some() || entry_component.requests_navigation);
+    if routed_live || compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
+        if route.as_ref().is_some_and(|page| page.legacy_only) {
+            return Err("source.age.sfc-widget-route: route command requires legacy replay".into());
         }
-        return checked_widgets::generate(units, entry, &caps, route.is_some(), shell);
+        let live_units = route.as_ref().and_then(|page| page.live_source.as_ref()).map(|source| {
+            let mut live_units = units.to_vec();
+            live_units.iter_mut().find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+                .expect("validated route entry").source = source.clone();
+            live_units
+        });
+        return checked_widgets::generate(
+            live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell,
+        );
     }
     if !shell && route.as_ref().is_some_and(|page| {
         page.commands.is_empty() && page.web_params.is_empty()
@@ -468,7 +500,11 @@ fn generate_package_sfc_leaf(
     ) -> Option<&'static str> {
         for st in stmts {
             match st {
-                ace_core::source::age_component::ComponentStmt::Assign(_) => {}
+                ace_core::source::age_component::ComponentStmt::Assign(assign) => {
+                    if !assign.path.is_empty() {
+                        return Some("record member assignment");
+                    }
+                }
                 ace_core::source::age_component::ComponentStmt::Let { .. } => {
                     return Some("let");
                 }
@@ -746,6 +782,8 @@ fn generate_package_sfc_leaf(
     Ok(PackageSfc {
         source,
         uses_runtime: !has_lists && !runtime_imports.is_empty(),
+        uses_routed_store: false,
+        embedded_store_module: None,
         embedded_widget_modules: BTreeSet::new(),
     })
 }

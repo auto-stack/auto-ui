@@ -9,7 +9,7 @@ use ace_a2x_ts::{
 use ace_core::source::age_component::ComponentViewItem;
 use ace_core::source::age_package::{
     compile_age_package_widget_runtime, AgePackageCompilation, AgeWidgetProperty, AgeWidgetWatchSource,
-    WIDGET_FOCUS_FIELD, WIDGET_OUTBOUND_FIELD,
+    WIDGET_FOCUS_FIELD, WIDGET_NAVIGATION_FIELD, WIDGET_OUTBOUND_FIELD,
 };
 use ace_core::source::packages::PackageModuleInput;
 use auto_ui_compiler::ui_gen::vue::{append_versioned_image_directive, VueScriptLanguage};
@@ -22,12 +22,13 @@ use crate::ui::ace_package_bridge::file_open::{FileOpenBinding, UNAVAILABLE};
 use ace_core::hir::ExprKind;
 use crate::ui::ace_svg;
 use super::PackageSfc;
+use crate::ui::ace_route::RouteSource;
 
 pub(super) fn generate(
     units: &[PackageModuleInput],
     entry: &str,
     caps: &[String],
-    routed: bool,
+    route: Option<&RouteSource>,
     shell: bool,
 ) -> Result<PackageSfc, String> {
     let compiled = compile_age_package_widget_runtime(
@@ -54,6 +55,7 @@ pub(super) fn generate(
         .iter()
         .find(|runtime| compiled.description.components[runtime.node].module == entry)
         .map_or(root.node, |runtime| runtime.node);
+    let routed_store = route.and_then(|_| compiled.description.components[root_index].imported_store.as_ref());
     let file_directory = directory_binding(&compiled, &view, root_index)?;
     let file_mutation = FileMutationBinding::from_component(&compiled.description.components[root_index])?;
     let file_open = FileOpenBinding::from_component(&compiled.description.components[root_index])?;
@@ -63,9 +65,10 @@ pub(super) fn generate(
 
     let scoped_backend = units.iter().any(|unit| {
         unit.package == super::back_api::PACKAGE && unit.id == super::back_api::MODULE
+            && unit.source.contains(super::back_api::SCOPED_URL)
     });
     let (icons, dynamic_icons) = icon_imports(&compiled);
-    let mut script = String::from("import { Fragment, h, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
+    let mut script = String::from("import { Fragment, h, inject, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
     if file_directory.is_some() || file_mutation.is_some() || scoped_backend {
         let mut imports = Vec::new();
         if file_directory.is_some() { imports.push("readFileDirectory"); }
@@ -75,9 +78,9 @@ pub(super) fn generate(
         writeln!(script, "import {{ {} }} from '@/lib/file-browser'", imports.join(", ")).unwrap();
     }
     if shell {
-        script.push_str("import { RouterLink, RouterView } from 'vue-router'\n");
-    } else if routed {
-        script.push_str("import { RouterLink } from 'vue-router'\n");
+        script.push_str("import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'\n");
+    } else if route.is_some() {
+        script.push_str("import { RouterLink, useRoute, useRouter } from 'vue-router'\n");
     }
     let mut icon_symbols: BTreeSet<_> = icons.values().cloned().collect();
     if dynamic_icons {
@@ -92,14 +95,20 @@ pub(super) fn generate(
         .unwrap();
     }
     script.push_str("const AcePackageView = (() => {\n");
-    let routing = if shell {
-        "{ link: RouterLink, outlet: RouterView }"
-    } else if routed {
-        "{ link: RouterLink, outlet: null }"
-    } else {
-        "null"
-    };
+    let routing = route.map_or_else(|| "null".to_string(), |route| format!(
+        "{{ link: RouterLink, outlet: {}, router: useRouter(), params: useRoute().params, fields: {} }}",
+        if shell { "RouterView" } else { "null" },
+        serde_json::to_string(&route.web_params).expect("route parameters"),
+    ));
     writeln!(script, "const aceRouting = {routing};").unwrap();
+    let store = routed_store.map(|store| (&store.module, &store.name, &store.fields));
+    writeln!(script, "const aceRoutedStoreBinding = {};", serde_json::to_string(&store).unwrap()).unwrap();
+    let store_scope = match (routed_store.is_some(), shell) {
+        (true, true) => "aceUseRoutedStore",
+        (true, false) => "inject(Symbol.for('auto.checked-routed-stores'), null)",
+        (false, _) => "null",
+    };
+    writeln!(script, "const aceRoutedStoreScope = {store_scope};").unwrap();
     let svg_tags: Vec<_> = ace_svg::tags().collect();
     writeln!(
         script,
@@ -208,7 +217,13 @@ pub(super) fn generate(
         .map(|runtime| &compiled.description.components[runtime.node].module)
         .filter(|module| !other_modules.contains(module))
         .cloned().collect();
-    Ok(PackageSfc { source, uses_runtime: false, embedded_widget_modules })
+    let embedded_store_module = routed_store.filter(|store| {
+        !compiled.description.components.iter().any(|component| component.module == store.module)
+    }).map(|store| store.module.clone());
+    Ok(PackageSfc {
+        source, uses_runtime: false, uses_routed_store: routed_store.is_some(),
+        embedded_widget_modules, embedded_store_module,
+    })
 }
 
 fn directory_binding(
@@ -292,6 +307,7 @@ fn write_components(
     };
     writeln!(script, "const checkedOutboundField = {};", quoted(WIDGET_OUTBOUND_FIELD)).unwrap();
     writeln!(script, "const checkedFocusField = {};", quoted(WIDGET_FOCUS_FIELD)).unwrap();
+    writeln!(script, "const checkedNavigationField = {};", quoted(WIDGET_NAVIGATION_FIELD)).unwrap();
     script.push_str("const aceComponents = {\n");
     for runtime in &compiled.widget_runtime {
         let owner = &compiled.description.components[runtime.node];

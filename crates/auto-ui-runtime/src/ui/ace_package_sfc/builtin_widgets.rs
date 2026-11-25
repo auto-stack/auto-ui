@@ -70,6 +70,8 @@ pub(super) fn generate(node: &ComponentNode) -> Result<Option<PackageSfc>, Strin
     Ok(Some(PackageSfc {
         source,
         uses_runtime: false,
+        uses_routed_store: false,
+        embedded_store_module: None,
         embedded_widget_modules: Default::default(),
     }))
 }
@@ -103,6 +105,10 @@ fn view(item: &ComponentViewItem, uses_composite: &mut bool) -> Option<AuraNode>
                     | "dropdown-menu"
                     | "hover-card"
                     | "hover_card"
+                    | "navigation-menu"
+                    | "navigation_menu"
+                    | "nav-menu"
+                    | "nav_menu"
                     | "popover"
                     | "select"
                     | "sheet"
