@@ -677,6 +677,15 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 15 | from: review | to: work | status: executing | outcome: needs_fix（T-04，F-122-AV-01–04） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 31f25225 / auto-lang c7551dbb7 | next: work（按复核发现回修 T-02、T-03）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: partial | task_ids: T-02、T-03 | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | code_commit: auto-ui b61fdc24a5db0db76035170b64212d8748f225d1 / auto-lang 81140587d70ad90e63e2e6eb4b3bf73fc812ac82 | candidate_spec_commit: auto-lang 061f4974bdf73873c4b5ba73cfaaac6a09ae9d1b | next_responsible_role: work（同一回修范围续验）
+
+- F-122-AV-01：在语言仓的受检组件输入保留旧裸列表中的对象行。稀疏嵌套字面量与运行期构造走同一类型边界。省略文本、布尔、列表字段分别得到空文本、`false`、空表。显式 `null` 或错误类型仍失败，名义记录与普通 Auto 的构造规则由原路径处理。保留原 CommandPalette 包模块与 096 原样输入。VM 对照从 096 原示例提取原命令字面量，覆盖无过滤顺序、ASCII 折叠、Unicode 关键词、禁用项与稀疏项的选择及换位，Debug 准备 55.603 秒，独立运行通过 0.320 秒，`r2-repair-vm-oracle-exact-04.log` SHA256 `0c7263b2ef1f42e775e71be8f1e6759fa0947c864103f33cba17934d1ed66360`。V-02c 仍须在 AV 和 A2Vue 的正式组件入口对照该原数据。
+- F-122-AV-02：原 028 的 Escape 清掉非空查询时更换 palette 实例键。空查询再按 Escape 关闭。受检视图保留属性单独绑定的子组件的 `key`，供 AV 和 A2Vue 消费。原 028 Iced 测试分别核入网格启动、双向切换保留查询并重新聚焦、清词后仍打开且新实例接收下一次 Escape。独立运行 9.726、9.853、9.898 秒通过。拒绝恢复的首次串行逐键回放通过但耗时 12.837 秒，批量移动键在窗口派发顺序遇到 `Tick`。最新 Iced 输入法一次提交 `to`，方向键至 Stopwatch，Enter 获拒绝，保持未发出启动请求，继续键入 `d` 确实得到 `tod` 并清除响应。Debug 准备 40.166 秒，独立通过 11.369 秒，超过 10 秒，`r2-repair-rejection-exact-04.log` SHA256 `cee32854231cae9dddb124b4bc1298d39392e1235cee3ded0c2f8a10565b558c`。同时观察到 1099 的 ABI worker 构建和 116 的 A2Vue 组编译，需在空闲基线上复测并继续降耗。新版默认 Iced 真窗和 A2Vue 真浏览器仍须重验。
+- F-122-AV-03：ACE 桥接测试编译去掉本计划的三处 prep 警告，构建从 277 条降到 274 条既有警告。默认 `auto-ui-tools` 构建发现一处既有可选 A2Vue 模块调用无编译守卫。已补齐 `ace-vue` 守卫并移除该路径向上一计划目录的硬编码写入，默认配置构建通过。
+- F-122-AV-04：用跨行 `computed` 的除零右操作数做可判别对照。禁用分支显示 `skipped`，启用后确实返回 `DivByZero`，设安全除数后显示 `matched`。保留键重排和非法键对照。冻结 AV Debug 专编最终 29.412 秒，逐例 14/14，0.066–0.291 秒；日志 `r2-repair-av-all-p122.log` SHA256 `7933056b4b66f8ccfee678f29b9e605d0f72e3d303471af7483d94e9bb92e2db`。Iced 原项目首次共编 163.020 秒，后一次含键恢复共编约 155 秒。三条通过加一条待重放原始日志 `r2-repair-iced-tests-02.log` SHA256 `2e6a575d9a26bc034225851cd1052415f859e1d5600fd728fd7395a9473eef03`。发现和清理未单项计时。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 16 | from: work | to: work | status: executing | outcome: partial（F-122-AV-01–04，AV 语言和 VM 对照已验证，正式双端及计时门待核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui b61fdc24 / auto-lang 061f4974b | next: work（原 096 local 的受检对照、原 028 双端及 Iced 计时复验）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
