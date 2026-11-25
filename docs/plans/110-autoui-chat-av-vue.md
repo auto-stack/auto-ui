@@ -910,6 +910,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - T-05 前置检查完成；因 auto-lang 写面授权确认停机。工作树与提交原样保留。
 
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q9 仍未裁定（AV 阶段合入的第 1 个等待轮次） | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净，未动）| reviewed_commit: auto-ui bb800037 / auto-lang 217240a31 | blockers: §10 Q9 | next: user
+
+- 已向用户提出 Q9，未获答复。合入共享主线难以撤回，未确认前不做 rebase 解冲突与落地。
+- 解除条件：用户对 Q9 给出选项（1 授权按现状合入 / 2 只合入裁定内的 / 3 暂不合入 auto-lang）。
+
+
+2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 42 | from: user | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui bb800037 / auto-lang 217240a31 | next: user（§10 Q9）
+
+- AV 阶段合入等待用户对 auto-lang 写面的确认；第一个等待轮次。
+
 ## 10. 待澄清事项
 
 **Q9（2026-11-26，待裁定）——auto-lang 这批改动里，不在已记录裁定内的写面要不要按现状合入主线？**
