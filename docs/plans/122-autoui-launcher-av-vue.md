@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -105,7 +105,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
@@ -807,6 +807,23 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 - 核对 AutoUI 的全部新增测试时，发现原静态过滤漏了 `devtools` 的 Ctrl+Space、`line_edit_tests` 的命名 Space 和 `style_widgets` 的行内折行。在 AutoUI 准备开始之前停止本计划队列 `525644`，保留原日志。运行选择补入 runtime 的 `p122_` 测试，准备脚本 SHA256 `a665eb37d3b454401acea495898dfb7467382bc6f4293b4a14e966d2b8efe1f0`。11:38:41 发起补全队列 PID `497064`，确认语言退出后仍等待 PLAN-116 的 `ace-source ace-av ace-lowering ace-a2x ace-stdlib --prepare-only --debug-tools` 进程。11:42:15 在准备启动前停止本计划队列，待回修后按新候选重新绑定。队列日志 SHA256 `3fc7c3f046fac2708471f54ee68a731fd793fe772b3b13ae6475b2b1c87df727`。AutoUI 编译、发现及执行均未开始。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 24 | from: merge/T-05 | to: work/T-02 | status: executing | outcome: needs_fix（F-122-MERGE-02） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 0bb2a8cc5 | next: work（保持惰性标量视图列表和受检记录列表路径，复验后 T-04 定点复核）
+
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（T-02 包面属性投影回修） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 0bb2a8cc594f8fdf7353def6140e7c5b272224d7 | code_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | task_ids: T-02 | blockers: 无 | next_responsible_role: review（T-04 定点复核）
+
+| 回修项 | 实现不变量、原失败与对照 | 当前结果和余项 |
+|---|---|---|
+| F-122-MERGE-02 | `age-model-field` 的无类型初值由 `age-view-data-lit` 解析，类型化初值由 Pratt 表达式解析。`admit_typed_model_data` 对前者使用已有记录列表投影，纯标量列表在该投影返回空时沿已有惰性绑定。类型化裸列表的稀疏记录仍走一般表达式投影，只有非空对象行列表可提升为受检字段。复用原 118 的失败输入和原主线通过控制。 | 原 118 ColorPicker 字符串列表属性恢复，118 包面全模块及 981 冻结通过。114 属性值与递归记录、122 稀疏和嵌套记录、显式 `null` 与错误布尔负例、共享列表读、TS 接入、原 028 与 096 包入口均通过。测试及语法规范内容保留原口径。T-04 定点复核、T-05 完整统一门、T-07 与实际交付仍待办。 |
+
+| 实际验证范围 | 结果 | Debug 准备 | 执行 | 证据 SHA256 |
+|---|---|---|---|---|
+| 回修前 `ace-core --test conformance plan118_package_surface::p118_child_property_binds_lazy_view_data_list` | 同样的 `source.syntax`，退出 101 | 复用 r20 已核哈希产物 | 0.11 秒，外层 0.614 秒 | `r25-lazy-view-pre-fix.log` `8c51dfbbfe2f04266236038d82bb7df0a9b05e60551829a97322a8d752eed50d` |
+| 回修后 `ace-core` 的 4 条 `plan118_package_surface` 和包面指纹，`ace-av` 的 2 条 122 列表与 3 条 114 记录属性，`ace-a2x-ts` 的 3 条受检集合与 JSON | 13/13，皆为原用例精确选择 | 同一 Cargo `--offline --locked -j 2 --no-run` 外层 56.356 秒 | 依组逐例 0.099–0.282、0.130–0.841、0.354–0.871 秒，含产物校核的控制器 4.544 秒 | `r25-lazy-view-prepare.log` `1e9b54d3b8ac10cade2c1c8761cd8affc582c09119326788eded4dc734d6201`，`r25-lazy-view-lang-exact.log` `48b113755b8d4423f2a3e0a6036981a5a12d9741e978fc563b0a3cce5f2f6424` |
+| 复用 T-04 的仓外输入，父 handler 加和及子属性同时消费同一无类型对象列表 | 得到子项 `x:2`、`y:3`、父状态 `5` | 初次缺 Windows 原生库搜索路径，调入同一 Cargo receipt 的 `linked_paths` 后 1.492 秒 | 0.179 秒 | `r25-lazy-view-shared-input-build-final.log` `82d26c68db664456671a2620f61624b6ed43cc686c401ec40914a5a99cd6bda6`，`r25-lazy-view-shared-input.log` `18940a068e1cab9d8e97437fc3fea242e85891b468b835f80dbf1de52bc5fcd1` |
+| AutoUI `plan114_widget_packages` 原 096 Settings、原 028 双向 Tab、Vue 循环键及 `plan980_package_sfc` 循环分支、受检早退 | 5/5，逐例 `--exact --test-threads=1` | 当前两仓 Debug 构建外层 151.595 秒，复用同 provider 输入的显式 `--prep-only` 0.710 秒 | 2.741、7.382、0.329、0.292、0.086 秒，控制器 11.015 秒 | `r25-lazy-view-ui-prepare.log` `a167d3a6bebaee2717f95adb29c56e81af68adb7adfe12bf09cd944fbbccff77`，`r25-lazy-view-provider.log` `a3a165a00c937a8e5a4dc3dbf2fc11f3943f827a7a0355bfe2b5cc8f2b4232cb`，`r25-lazy-view-ui-exact.log` `9e4cdefd194a4ed4a779e7ebba814286a971a0c5ca2b67f0b0265d0d88ed039` |
+
+本轮无新增正式用例，发现和清理未单独计时。未重跑完整桌面或浏览器录制。独立回归留合入阶段，包括 C/Python provider 的显式准备。两棵计划工作树已提交且干净，`git diff --check` 通过。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 25 | from: work/T-02 | to: review/T-04 | status: executing | outcome: pass（F-122-MERGE-02 回修验证） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: review（T-04 定点复核）
 
 ## 10. 待澄清事项
 
