@@ -5270,6 +5270,76 @@ struct TickWrap<C: Component> {
     accessible_window: Option<iced::window::Id>,
 }
 
+fn component_shortcut_key(
+    key: iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<String> {
+    use iced::keyboard::{key::Named, Key};
+
+    // Keep the PLAN-1118 Ctrl-letter names and the authored Ctrl+Space binding.
+    // The component resolves names against its bindings after the subscription.
+    if modifiers.control() && !modifiers.alt() && !modifiers.logo() {
+        if matches!(key, Key::Named(Named::Space)) {
+            return Some("Ctrl+ ".to_owned());
+        }
+        if let Key::Character(character) = &key {
+            let mut chars = character.chars();
+            if let (Some(first), None) = (chars.next(), chars.next()) {
+                if first.is_ascii_alphabetic() {
+                    let name = format!("Ctrl+{}", first.to_ascii_uppercase());
+                    return Some(name);
+                }
+            }
+        }
+        return None;
+    }
+    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+        return None;
+    }
+    let key = match key {
+        Key::Named(key) => key,
+        Key::Character(character) if character.chars().count() == 1 => {
+            return Some(character.to_string());
+        }
+        _ => return None,
+    };
+    let name = match key {
+        Named::Tab if modifiers.shift() => "Shift+Tab",
+        Named::Tab => "Tab",
+        Named::Enter => "Enter",
+        Named::Escape => "Escape",
+        Named::Space => " ",
+        Named::ArrowLeft => "ArrowLeft",
+        Named::ArrowRight => "ArrowRight",
+        Named::ArrowUp => "ArrowUp",
+        Named::ArrowDown => "ArrowDown",
+        Named::Home => "Home",
+        Named::End => "End",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+#[test]
+fn p122_component_subscription_preserves_ctrl_space() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+
+    let space = Key::Named(Named::Space);
+    assert_eq!(
+        component_shortcut_key(space.clone(), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+ "),
+    );
+    assert_eq!(
+        component_shortcut_key(space.clone(), Modifiers::empty()).as_deref(),
+        Some(" "),
+    );
+    assert_eq!(component_shortcut_key(space, Modifiers::LOGO), None);
+    assert_eq!(
+        component_shortcut_key(Key::Character("d".into()), Modifiers::CTRL).as_deref(),
+        Some("Ctrl+D"),
+    );
+}
+
 impl<C: Component + 'static> TickWrap<C>
 where
     C::Msg: Clone + Debug + Send + 'static,
@@ -5279,54 +5349,15 @@ where
             return iced::Subscription::none();
         }
         iced::event::listen_with(|event, status, _window_id| {
-            use iced::keyboard::{key::Named, Event, Key};
             if status == iced::event::Status::Captured {
                 return None;
             }
-            let iced::Event::Keyboard(Event::KeyPressed { key, modifiers, .. }) = event else {
+            let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) =
+                event
+            else {
                 return None;
             };
-            // PLAN-1118：Ctrl 组合快捷键（如外壳 Ctrl+T/W/D/L）投递为
-            // `Ctrl+<字母>` 名；组件 `key_message` 未声明者自然忽略（与
-            // 既有命名键同过滤面——listen_with 只收无捕获闭包，绑定过滤
-            // 在 update 的 key_message 分派处）。
-            if modifiers.control() && !modifiers.alt() && !modifiers.logo() {
-                if let Key::Character(character) = &key {
-                    let mut chars = character.chars();
-                    if let (Some(first), None) = (chars.next(), chars.next()) {
-                        if first.is_ascii_alphabetic() {
-                            let name = format!("Ctrl+{}", first.to_ascii_uppercase());
-                            return Some(TickWrapMsg::Key(name));
-                        }
-                    }
-                }
-                return None;
-            }
-            if modifiers.control() || modifiers.alt() || modifiers.logo() {
-                return None;
-            }
-            let key = match key {
-                Key::Named(key) => key,
-                Key::Character(character) if character.chars().count() == 1 => {
-                    return Some(TickWrapMsg::Key(character.to_string()));
-                }
-                _ => return None,
-            };
-            let name = match key {
-                Named::Tab if modifiers.shift() => "Shift+Tab",
-                Named::Tab => "Tab",
-                Named::Enter => "Enter",
-                Named::Escape => "Escape",
-                Named::Space => " ",
-                Named::ArrowLeft => "ArrowLeft",
-                Named::ArrowRight => "ArrowRight",
-                Named::ArrowUp => "ArrowUp",
-                Named::ArrowDown => "ArrowDown",
-                Named::Home => "Home",
-                Named::End => "End",
-                _ => return None,
-            };
-            Some(TickWrapMsg::Key(name.to_owned()))
+            component_shortcut_key(key, modifiers).map(TickWrapMsg::Key)
         })
     }
 
