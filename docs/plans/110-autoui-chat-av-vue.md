@@ -857,6 +857,32 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - T-04 的 R-01（阻断）与 R-03 已修复并各有经变异验证的永久回归；work↔review 修复循环第 1 轮完成。
 
+2026-11-26 stage: review | review_scope: phase（T-04 复审第 2 次，范围限 R-01/R-03 及修复影响面）| reviewer_identity: 同一独立子代理上下文（只读）| plan_id: PLAN-110 | plan_revision: r2 | outcome: phase pass（带 R-07 保留）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | reviewed_commit: auto-ui 51fab9ec0a0467964fc5ff50ea4c29eea55775ea；auto-lang 217240a31（未变）| base_commit: auto-ui a1fa640b / auto-lang aab483a83 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | spec_inputs: 无规范增量 | acceptance_results: AC-02 SSE partial→pass（带显式路由）；其余沿用第 1 次复审证据 | pending_closeout_gates: 统一回归；plan114 两条红与 master 对证（R-06）；Q4/Q7/Q8 之外 auto-lang 写面的确认（R-04）；诊断示例去留（R-05）；T-05 收据与 W1 交接写明 T6 具名差异、运行命令须带路由、D4 | findings: R-07（新，非阻断）、R-08（信息）| evidence: `probe/rv/rv2-*.json`（本地）| next: work（R-07 缓解，随后只审该增量）
+
+- **R-01 closed**：复审者在新构建上重跑自己的反例，全部通过、`errors` 均为空——消息推送后紧接 typing 4/4；12 条 typing 连发 12/12 且顺序正确；30 条连发 30/30（两次）；30 条 typing 夹 3 条消息推送 33/33；连发期间脚本键入并 Send 送达、时钟照走（无饿死）；带排队事件关闭会话 2 次均干净退出。变异验证：复审者亲自把重排队改为空操作，R-01 用例变红，随后还原（`git status` 干净）。
+- **R-03 closed**：三条用例断言钉的是行为而非退出码。弱点（非阻断）：R-03b 未断言子状态 `n`，「只发布一次」靠派发日志长度而非帧发布计数。
+- **R-07｜非阻断，须写进 T-05 收据与 W1 交接并提给用户｜R-01 修复的副作用**：不带 `--stream-route` 时，窗口自己的一次发送会让后端把 `NewMessage` 广播回来，现在被派发并 trap，窗口卡死（`3:type:0:16:wedge-plain,4:click:0:18` 得到 6 条 `DynTypeMismatch`、时钟停在 1 s）。此前这条回声是被 R-01 那个缺陷静默丢弃的，才让普通发送「看起来零错误」。
+- **R-08｜信息**：脚本结束即关窗，仍在队列里的事件不会被派发（脚本截取的 SSE 证据可能少数条）；被丢弃的排队事件不计入 `late_dropped`。
+- **测试耗时**：宿主构建 41 s / 50 s；`--test plan110_av_lane` 3 passed 1.01 s（R-01 变异下 20.5 s 失败，是等 `step_until` 上限）；`--lib plan110` 15 passed 0.87 s；真窗探针单例 2.4–10.9 s。
+- **复审未核查**：R-03a/R-03b 的变异（只读了代码与收据声明）；`plan116_av_app_http`、`plan114_widget_packages` 未重跑（改动只在 `pump_streams` 分支内，两套件不订阅流）；后端断线重连期间的排队、远大于 30 条的事件量、后端过渡长时间挂起。
+
+
+2026-11-26 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: T-04 R-07 缓解——流事件只在显式路由时派发 | outcome: pass（交增量复审）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | code_commit: auto-ui bb800037 | task_ids: T-02/T-03 | evidence: 见下 | blockers: 无 | next_responsible_role: review
+
+- **处置**：复审者建议「在 T-05 合入前作为明确问题提给用户」。在提给用户之前，先在授权面内（只改 auto-ui）把默认改成安全的，避免把「默认命令一发送即卡死」留作产品后果。
+- **改动（auto-ui `bb800037`）**：取消「按名字自动匹配记录载荷 handler」的默认路由；路由只来自 `--stream-route 变体=根消息`（一条参数可逗号分隔多段）。没有路由的变体不派发，计入证据的 `streams[].skipped`，不记错。目标带记录载荷时按字段派发，否则为单元消息。
+- **代价**：017 的 AV 运行命令必须写明两条路由——`--stream-route "Typing=St_Typing,NewMessage=St_RefreshMessages"`；不带参数时 SSE 不生效（事件被跳过），但窗口行为正确。
+- **真窗证据**（零错误）：
+  - 不带参数：`3:type:0:16:wedge-plain,4:click:0:18` 保持 9 s——`events: 2, skipped: 2`，消息照常发出并渲染，时钟继续（`av-r07-noflag.json`）。
+  - 带两条路由：`streams connected: true, events: 2, skipped: 0`；派发 `St_Typing`、`St_RefreshMessages` 各一次；实例 0 显示 `Erin is typing…` 与推送来的消息（`av-r07-both.json`）。
+- **永久回归**：`tests/plan110_av_lane.rs` 新增 `a_variant_without_an_explicit_route_is_skipped_not_dispatched`（未路由变体：`skipped == 1`、后端零请求、`errors` 为空；有路由的变体照常派发）。R-01 用例改为显式路由。套件 4 passed 0.72 s；`--lib plan110` 15 passed。
+- **本次改动在复审通过（针对 51fab9ec）之后**，按规程交回只审这一处增量。
+
+
+2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 39 | from: review | to: review | status: execution_done | outcome: pass（R-07 缓解待增量复审）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui bb800037 / auto-lang 217240a31 | next: review（仅审 bb800037 增量）
+
+- 第 2 次复审 phase pass（R-01、R-03 闭环），并提出 R-07。本轮做了 R-07 的缓解并真窗取证，交增量复审；work↔review 循环第 2 轮。
+
 ## 10. 待澄清事项
 
 **Q8（2026-11-25，已裁定：选 1「授权补 AV 的 SSE 面」；验收不变，再开一处 auto-lang 写面，已记入 §4/r2）——AV 端的原验收 T6/T7/T9（SSE）怎么处理？**
