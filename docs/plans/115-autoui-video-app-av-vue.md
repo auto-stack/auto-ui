@@ -131,8 +131,17 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 1 | from: drafting 
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c8533eaa / auto-lang 3cca8d352 | next: work
 
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: T-02 合同内联落地；watch 页与分类 chip 通过，app 壳停在 store 导入的 self 解析 | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | code_commit: `5eeda123` | task_ids: T-02 | next_responsible_role: work（T-02 续）
+
+- **合同改为内联**（上一轮具名墙的定案路线，已落地）：`prepare_package_source` 把 `use back.api:` 行等长空白化，并在单元末尾追加合同源（记录类型 + 绑定函数）；`load_app_units` 只用**原始源**探测后端会话入口，不再产出独立 `back::api` 单元。新增 `ace_back_api::{back_api_entry, contract_source}`。
+- **`?T` 判空改道**：`try`/`catch` 函数体会让该函数的 `[]T` 签名在包面解析失败（实测：仅加 `try` 即 `expected return type, found '['`），改用 R-33 的 Dyn 等值判空（`data != json.parse("null")`），命中后逐字段物化；`List` 档位锚保留。
+- **`button <标识符>` 标签归一**：019 分类 chip 用循环变量当标签，受检面把裸标识符当类型词（`unknown type 'cat'`）；探针证实同位置插值标签 `button f"${cat}"` 可装载（`probe/btn`），故 prep 把该形改写成插值标签（只改 `button`，其它形态不动）。
+- **实测推进**：`p115_diag av` 依次越过 `unknown module back.api` → `model has no field store` → `module app::watch: expected fn, found widget`（`?T`）→ `unknown type cat`（chip）→ 现停在 `app::app:6:1: no local named self`（app 壳的 `use video_store: VideoStore` 处，视图/design 面引用 `.store.*` 后由 frontdoor 在无 self 的上下文里求值）。下一轮定位：app 壳的 store 导入绑定与 `design { mode: if .dark_mode … }`/`.store.show_settings` 的 self 上下文，最小复现从"store 导入 + 视图读 `.store.f`"两单元起步。
+- 探针留证：`plan-artifacts/plan-115/probe/{order,mini,mini2,nil,btn,cut,prep019f}`。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
 
 2026-11-25（T-02 工作项，非用户裁定）：`?T` model 字段被 package 文法拒、`Dyn` model 字段被具名拒（G2）。按 §5 "实际实现若调整共享语义或组件合同……由实现计划提出增量" 与 116 `dialog_open`/`file_basename` 的用法路径先例，先走 **auto-ui prep 源形归一**（`?T` → `{set:bool, value:T}` 包装 + 比较/字段读/赋值改写，类型字段集取自原 `api.at`），不改 AGE 共享语义；只有该路线在真实语料上不成立时才回 `new` 做有界修订。G7 的媒体源映射表在本计划内冻结为：外部 `https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/<name>` → 本地验收 origin 的同名路径，真实资产取 `E:/Video/caelestia.mp4`，坏源取非媒体字节文件（保留原 12 行映射与坏源行）。
+
