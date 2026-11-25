@@ -915,6 +915,24 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 30 | from: merge/T-05 | to: work/T-02 | status: executing | outcome: needs_fix（F-122-MERGE-03，031 无参事件转发） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang c43f70051 | next: work（定点回修、真实调用链验证、重新绑定候选）
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（F-122-MERGE-03 定点回修） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | base_commit: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | code_commit: auto-ui 46bebc59f0f7ea2f83361446b244d2791edffda4 / auto-lang 27c4ea14c51a6fb1031c895adee737280e9ca6fb | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | task_ids: T-02 | blockers: 无 | next_responsible_role: review（T-04 定点复核）
+
+- `WidgetArgumentSite::bind_events` 对检查通过的裸 `.ParentMessage` 和显式 `$event` 使用原有路由结构。裸引用接受两端无载荷或两端同型单标量，显式 `$event` 仍只接受同型单标量。SD-01 §9 同步这一边界，新 SHA256 `f67adb4203b56d3646e0c3a6947b718315d56d6cebf722c8fff429fd71042a03`。SD-02 仍为 `9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec`。
+- 原 031 用现有正式包入口重跑，新增断言 `cancelled` 映射 `PickCancelled`，原显式 `PickCommitted` 与 SFC 完整性断言保留。新增 `p122_implicit_child_unit_event_reaches_the_parent` 直接走同一个包面，确认生成 Vue 路由、原生 `PackageClick` 派发 `PickCancelled`、父状态 `cancelled=true`。双向单侧载荷错配和无参 `$event` 三个反例均命中 `source.age.child-event-payload`。原声明事件、状态子组件对外事件、原 096 的 VM 顺序对照、原 028 双向 Tab 是受影响邻居。
+
+| 用例 | Debug 结果 | 用例体 / 独立进程 |
+|---|---|---|
+| `plan118_paint_linked_front_sfc_produces_checked_app` | PASS，原 031 输入 | 19.69 / 20.171757 秒 |
+| `p122_implicit_child_unit_event_reaches_the_parent` | PASS，新用例，含两个消费者和三个错误边界 | 0.16 / 0.548079 秒 |
+| `declared_child_event_passes_the_authored_payload_to_its_parent` | PASS，裸标量和显式 `$event` 对照 | 0.40 / 0.471471 秒 |
+| `stateful_child_transitions_compile_checked_outbound_events` | PASS，状态子组件对外通知 | 0.42 / 0.491336 秒 |
+| `p122_original_settings_local_palette_matches_vm_order_and_defaults` | PASS，原 096 对照 | 2.15 / 2.219056 秒 |
+| `p122_launcher_tab_round_trip_keeps_query_and_editor_focus` | PASS，原 028 双向 Tab、查询保留和焦点 | 9.94 / 10.013540 秒，进程时间含启动和测试框架开销 |
+
+- 机器首等 243.664 秒，单作业直接 `rustc` 以 `cargo test --offline --locked -p auto-ui-runtime --features ace-bridge --lib --test plan114_widget_packages --no-run` 准备 Debug 613.211 秒、退出 0。二次等空闲 4.294 秒。引导使用已校验的 UI980 provider，逐项 `--exact --test-threads=1`。6/6、零跳过、外层 34.246 秒、退出 0。发现与清理未分计。`r31-unit-event/candidate` 中 `source-inputs.json` SHA256 `6cb9d161db52a32eb21899e2d4e4bc55fcceb2c9b84500cddd1492d235fc0059`，`provider-inputs.json` `b7efa7c429b6b8a8605fab8faf85d4aebddc5153bea577535e6c25ac616c1329`，`build.jsonl` `2c85faeb8f99dc0c8a76fc43d57ed66504ea7f8a65af57d1d8823b70f2d37a88`，`results.json` `1161e4889164e3e7bd759a097f442207558efe7ac0976da96f61a4db98dda659`，`run.log` `14a0e1afbd35b23b91c1781491117fdec67a525df9d2b9820d047f9e451f8523`。两棵实施树均已提交且干净，`git diff --check` 通过。未重拍完整 Windows 桌面或重跑 Launcher 浏览器，未开始最新基面对齐、冻结门或两仓主线合入。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 31 | from: work/T-02 | to: review/T-04 | status: executing | outcome: pass（F-122-MERGE-03，六条定点通过） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 46bebc59 / auto-lang 27c4ea14c | next: review（独立定点复核）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
