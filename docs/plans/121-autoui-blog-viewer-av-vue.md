@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 10
+current_step: 11
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -174,8 +174,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，021 依赖 T-02、T-11。运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - 2026-11-25 原样 021 的种子、筛选、详情与返焦、双向点赞、校验、发布、确认删除、缺失恢复和正常关闭均有窗口或原生控件证据。重复打开及正常关闭再重开的实窗对照见 §9 的 T-04-F01 修复。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 2026-11-25 T-04-F01 修复复核通过。AV 阶段收据绑定两仓提交及冻结输入，交 T-05 核验阶段落主闭包。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [ ] T-06 实跑 A2Vue
@@ -439,9 +440,25 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 10 | from: review |
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 11 | from: work | to: review | status: executing | outcome: partial，T-04-F01 已修复并复放 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `a777114c`、AutoLang `a6bad09e0` | next: review，T-04 AV 修复复核，核定 AV 交付范围
 
+2026-11-25 stage: review | review_scope: phase / AV | reviewer_context: 当前实现会话，按提交差分、冻结输入和重新执行的观察独立核证 | plan_id: PLAN-121 | plan_revision: r3 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | reviewed_commit: AutoUI `a777114cef10d913826c6a2ea02e5270693dabbe`、AutoLang `a6bad09e0bd35ae9c535a8b65697c8ace7810597` | base_commit: AutoUI `0d34616636b09ca2da87c9d36f6ae25009f0d954`、AutoLang `04391169d1df98caf0415cbe2d79ff3fba9c8958` | next: merge，T-05 AV 阶段合入
+
+- **T-04-F01 关闭。** 两个进入 `open_lane` 的入口均在首次变更之前调用 `require_closed_lane`。原样 021 的原脚本 exit 0，只有原外壳和首页两个会话，两者关闭且晚到事件被拒。独立补测在 `/post/6` 已挂载时重复打开。仍用原外壳返回 Rust 列表，计数留在 2，原文章控件收到返焦请求。正常关闭再开对照 exit 0，有新会话且最终四个会话均释放。Tally 两同名应用复验了写入后的重复打开、原 Store 保留、另一应用隔离和正常重开初值。ASE 隐藏后恢复仍可打开新的显示 lane。
+- AC-01、AC-02、AC-06 的 AV 部分、AC-07 的 AV 部分及 AC-08 的 AV 部分通过。前轮 T-04 已核的原项目、Gallery、参数拒绝、HTTP 恢复和取消、AGE 正负控收据继续适用。修复生产差分仅涉及桌面开窗入口，编译器、路由提交、浏览器执行和冻结源码未变。阶段 AC-04 收据通过。AC-03 中仍待的原项目 A2Vue 整体验收、AC-05 的落主证据及最终 AC-04 继续按 T-05 至 T-08 执行。
+- 候选 AutoUI 规范整体差分 SHA-256 前 16 位为 `585EB5648721EEB2`，路由规范新 blob 为 `d0a788423e07992c95ad7ca67fc0e80ef93f0051`。其余规范输入及 AutoLang 差分 `E4164A338F51D216` 沿用前轮 T-04。AV 阶段落实 SD-01/02 的桌面路由、Store 和关闭规则，SD-03 的共享包面与 AV 接缝，SD-04 的 Iced 菜单、受检文本和资源行为，以及 SD-05 至 SD-07 的共享语言规则。W1 的 `021-blog-viewer` 与 `navigationmenu` 实际行交 `docs/specs/ace-migration/m2-autoui.md` 的 UI-W1-AV 接收节。整计划的 A2Vue 交付声明随 T-08。
+- T-05 以本收据绑定的 AV 实现为阶段范围。AutoUI 纳入 Iced 宿主、包会话、菜单、文本编辑、后端及共享路由装配。AutoLang 纳入语法与嵌入数据、Store/Option/文本/导航投影、AV 执行与已受检的规范。A2Vue 专属生成、工具、Store 上下文及 A2X TS 专属发射留同组工作树。混合提交须按实际依赖抽取。共享的 `append_contract` 签名变更需要现有 SFC 入口的对应适配，AV 测试中的 A2Vue 专属断言随下一阶段。抽取后的候选以源差分核等价，任何额外语义变化回到 work/review。阶段门在两仓落主前执行。AutoLang 固定组为 `ace-source`、`ace-syntax`、`ace-av`、`ace-lowering`，边界按候选实际差分复核。AutoUI 核 `ace_node_desktop`、`plan124_routes`、`plan116_av_app_host`、`plan116_av_app_http`、`plan117_viewer_backend` 与 ASE 受影响入口。落主、规范核验和 W1 收据待 T-05，保留 Plan 与同组工作树。
+
+| 本轮复核范围 | 准备 | 执行和结果 |
+|---|---|---|
+| 原样 021 Iced 实窗 | 复用修复提交的 debug 窗口、已准备 provider 和冻结原项目 | 3/3。原反例 5.737 s，活动详情独立对照 6.470 s，正常重开 5.481 s |
+| `plan124_routes` 与 `ase_clock_lifecycle` 精确选择 | 复用修复提交的 debug 程序 | 2/2。双应用 Store 0.932 s、ASE 恢复 0.471 s |
+
+本轮无新增永久用例。发现、清理未单列，未执行阶段合并门。实窗口输出 `382EFAEB77C46538`，三份 JSON 为 `C5178DDA5470DD78`、`A65DE617C610D8B8`、`5739F826A7977615`。精确回归 `4F6569CFB900E0C4`（SHA-256 前 16 位，`D:/autostack/plan-artifacts/plan-121/t04-review-*`）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 12 | from: review | to: merge | status: executing | outcome: pass，T-04 AV 阶段复核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `a777114c`、AutoLang `a6bad09e0` | next: merge，T-05 AV 阶段交付与 W1 收据
+
 ## 10. 待澄清事项
 
-1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。T-04-F01 已完成工作树修复和实窗复放，待 AV 修复复核。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
+1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
