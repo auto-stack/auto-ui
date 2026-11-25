@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-116
-status: reviewed
+status: executing
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 6
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -88,7 +88,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-23 完成：源冻结（020 13 文件 + 030 19 文件，SHA256 前 16 位见 §9）；工作树 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` @ `plan-116-dev`（基线 `auto-ui` `40abfb1f` / `auto-lang` `8a52d7364`）+ `auto-web` `0cfc7c7` / `auto-down` `456c86a`（detached）；工具/环境冻结（`rustc 1.98.0 88d9e12ae`、`ace_node_desktop_window.exe` SHA256 `35958D9B…`、`libmpv-2.dll` SHA256 `673E6397…`、Playwright/Chrome/`E:\Music`/`E:\Video` 在位）。AV/A2Vue 首轮基线与首阻断（B-01..B-04）实测记录见 §9。
-- [x] T-02 接通本计划的具体运行接口
+- [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-23 部分完成（AutoUI 侧已闭环，AutoLang 共享运行期阻塞）：
     1. B-01 已解（`ace_source_prep.rs` `extract_quoted_style_literal` 剥除 `style X = "..." // comment` 尾注释）+ `ace_vue_script.rs`（`generate_sfcs_with_lane_product_stores` 传入 `same_file_module_fns` 使 `fmt_clock` 写入 `usePlayerStore.ts`）。
@@ -125,7 +125,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 37 轮在集成源码上分别重放 020 切曲与曲末、030 暂停与定位，关闭后模型和动作表清空。详见本轮收据。
   - 第 38 轮从原样 020 投影取得媒体回调，以确定顺序复现换曲后旧回报跳曲及覆盖新曲时长。修复后重放同源、换源、关闭和脚本对照。
   - 第 39 轮复跑原样 020/030 的 AV/Iced 真窗，并在原样 020 宿主重放第 38 轮反例。全部预期行为通过，见本轮记录。
-- [x] T-04 独立复核 AV 阶段
+- [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 第 35 轮核准 AV 证据及 R-33 桌面产品反例，受影响统一回归进入合并阶段。
   - 第 40 轮复审通过。保留相邻两曲的实际时长证据，并新增同一 URL 卸载再挂载的旧回调拒收对照。
@@ -138,7 +138,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 37 轮重新生成两站并运行 Chrome。020 的 11 项为 5.606 s，030 的 10 项为 4.181 s。另重放 020 为 5.284 s。
   - 第 38 轮 21 项浏览器行为复验通过，020 整例 13.754 s 超预算（F-116-06）。保留全部行为断言并修复退出耗时。
   - 第 39 轮修复 F-116-06。020/030 的 21 项断言通过，两例 5.555/4.049 s。注入 Chrome 挂起退出后，020 仍在 5.464 s 完成并回收进程。
-- [x] T-07 独立终审
+- [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
   - 第 35 轮针对两项修复复跑通过并核准规范增量。
   - 第 40 轮绑定 AutoUI fec5c3a9 / AutoLang dc1a305ea，两个浏览器和强制退出对照通过，批准本轮 §5 规范增量。
@@ -688,3 +688,25 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 39 | from: work | t
 第 40 轮核准的 §5 规范增量，按正文去首尾空白、UTF-8/LF 的 SHA256 为 851921c3de8847aad0103043b213233b633d7ce2d1bb091479b90b32b7c28985。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 40 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui fec5c3a9 / auto-lang dc1a305ea | next: merge（T-05、T-08）
+
+### 2026-11-25 第 41 轮：合并固定组发现类型化列表回归
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | outcome: needs_fix | reviewed_commit: AutoUI fec5c3a90d144f8a2bcad93b2319c97b54a2593e / AutoLang dc1a305ea51d5b9ee250f3844587bc6e5563d8e0 | integrated_code: AutoUI 8249e9ec354008c1515489c868f897c079147169 / AutoLang 7d0fb910922836de174c8f1e41596553ed70a386 | prepared: AutoUI 63520dd60433c551c682e610bb0a68f1504246a7 / AutoLang 53a2c35faab4e0722d32ce1e3b943eeb16ae3bae | findings: F-116-07 | next: work T-02
+
+- **准备与身份。** AutoUI 两次重基分别核对 25/25、26/26 补丁等价。AutoLang 24 条 range-diff 等价，R-33 首条的清单上下文加入主线 PLAN-1099。两份 R-33 补丁以零上下文的 `git patch-id --stable` 核对，改动身份同为 `a107f945404ddbc0e0b3d697f53d2ef0cab6e094`。集成树均与 `git merge-tree` 预检相同。AutoWeb 为 `0cfc7c78446650631d244a9ea442d28635072958`，AutoDown 为 `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`，原样 020/030 路径相对 `40abfb1f` 的 Git 差分为空。两仓工作树 guard 和 `git diff --check` 通过。冻结的 §5 增量保持 `851921c3de8847aad0103043b213233b633d7ce2d1bb091479b90b32b7c28985`。三份准备规范 SHA256 为 AutoLang `m2-dynamic.md c527467254c8724e…`、`m2-autoui.md 203f0f134f45bcdc…`（含 W1 和 A2Vue 两行）及 AutoUI `ace-package-widgets.md b3529da2304efb4a…`。
+- **合并门。** 在同组 AutoLang 工作树运行 `cargo t ace-source ace-av ace-lowering ace-a2x ace-stdlib --prepare-only --debug-tools --out <scope>/language-prepared`，随后用同五组 `--run-prepared <scope>/language-prepared/prepared.json --out <scope>/language-run`。Windows 常规 test/debug，离线，构建最多 3 并发。固定配置 SHA256 `a560d21924cbef243572962499fb7a0eff661b1614767a469118ec3009df8a5f`，runner 源状态 `0adf71c78cc361fc7fe96be246050bb220e0d504462c57823660e4f4781e8b3b`。依仓规排除性能命名空间、tower milestone 和 Linux/WSL，表内排除数是已发现用例的 ignore 数。先等 PLAN-1054、PLAN-1068、PLAN-122 等车道，11:41:37 开始准备。准备结束后又等 171.304 秒，11:55:11 开始执行。准备命令 exit 0，总墙钟 642.274 秒，包含下表归档、共享 worker 和运行库准备。执行命令 exit 1，总墙钟 186.130 秒，runner 183.314 秒。表列命令墙钟含 runner 本身的进程收尾，独立清理时间未单测。
+- **F-116-07（P1，AC-02，T-02）。** `ace-av` 的 `plan105_list_handlers` 有六项在本候选失败，PLAN-122 同机 Debug 固定组的对应六项通过。两项 `p105_record_list_push_and_project_field`、`p105_record_ctor_str_literal_lands_owned` 在 `List<Todo>` 元素应有文本字段的位置得到 Dyn，`.text.len()` 报 `source.undefined`。四项 `p105_elem_field_text_owned_position_read`、`p105_elem_field_text_view_bracket_read`、`p105_elem_field_text_view_value_read`、`p105_ctor_consumes_str_local_in_loop` 在状态读回时陷阱 `DynTypeMismatch`。六项的共同输入是显式类型 `var todos []Todo = []`。R-12 的 `9e76dbc5e` 在共享 `age_component::model_type` 入口把所有 `[]T = []` 先降为 `List(Dyn)`，抢在原集合/字段注解解析前生效。修复须恢复既有组件场景中类型化列表的元素字段读，保留 030 的动态 Store 列表、包面状态访问和用户批准的 R-33。用相同测试选择核对主线和修复后的六项，并重放 030 原样受检入口及受影响消费者。
+- **失败归因状态。** `ace-source` 的五项 `text_record_source` 与前轮对照同为 `verify.double-move`。其余 66 个 AV 失败 ID 和 PLAN-122 同机固定组一致，包含 8 个 C provider 缺准备、`std::list` 的受检 profile 拒绝以及旧文本和布局断言，逐项以最终主线和同配置证据复核。PLAN-1099 新增的 7 项 AV 对照全部通过。本轮未启动 AutoUI 合并门，已完成的原样双端收据保留作修复对照。两份规范暂存提交留在计划工作树，主线代码、规范发布及归档仍待。AutoUI 主检出其他计划文档和 README 改动保持原样。
+
+| 固定组 | 通过 / 执行，排除 | 测试归档准备（秒） | 发现（秒） | 执行命令（秒） |
+|---|---:|---:|---:|---:|
+| ace-source | 1071 / 1076，1 | 41.653 | 3.108 | 12.504 |
+| ace-av | 1699 / 1771，0 | 60.708 | 4.817 | 45.935 |
+| ace-lowering | 9 / 9，0 | 24.649 | 1.390 | 1.572 |
+| ace-a2x | 391 / 391，4 | 28.922 | 9.859 | 97.535 |
+| ace-stdlib | 2 / 2，0 | 189.787 | 1.982 | 4.415 |
+| AutoUI 桌面与浏览器合并入口 | 未执行 | — | — | — |
+
+- **计划用例成本。** 本轮未新增用例。41 项 `ace-source` 的 `plan116_` 用例全过，最慢 0.206205 秒。R-33 的 `dynamic_equality_evaluates_operands_once_in_source_order` 为 0.153491 秒，`compares_dynamic_strings_in_handlers_and_views_and_preserves_integer_equality` 为 0.225454 秒，两项均过。A2Vue 所用 TS 运行时的 `checked_widget_dynamic_equality_uses_the_runtime_labels` 通过，1.093455 秒。正式验证日志在 `D:/autostack/plan-artifacts/plan-116/merge-41/`，`language-prepared/prepared.json` SHA256 `62c2628d0c8471db…`，`language-run/results.json` SHA256 `855595a96b26ee41…`，占用和阶段计时见 `occupancy.log`、`phases.log`。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 41 | from: merge | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI 63520dd6 / AutoLang 53a2c35fa | next: work（F-116-07，T-02）
