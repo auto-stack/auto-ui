@@ -217,7 +217,11 @@ widget App {{\n\
     let mut bridge = load(&root);
     step_until("states live", &mut bridge, |bridge| bridge.states(0).is_some());
 
-    bridge.subscribe_streams(&base, &[endpoint()], &[]);
+    bridge.subscribe_streams(
+        &base,
+        &[endpoint()],
+        &[("Note".into(), "Note".into()), ("Ping".into(), "Ping".into())],
+    );
     step_until("stream connected", &mut bridge, |_| streams.lock().unwrap().len() == 1);
 
     // 第一条事件的 POST 被后端扣住：过渡在途。
@@ -349,6 +353,46 @@ widget App {{\n\
         "the child dispatch publishes no intermediate frame"
     );
     let _ = StepOutcome::Idle;
+    bridge.close_session().unwrap();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// T-04 R-07：没有显式路由的变体不派发——计入 `skipped`，不记错，不碰会话。
+#[test]
+fn a_variant_without_an_explicit_route_is_skipped_not_dispatched() {
+    ui980::require_prepared();
+    let (base, log, _parked, streams) = backend();
+    let app = format!(
+        "type Note {{ name str }}\n\
+widget App {{\n\
+    msg {{ Note(Note), Ping(Note) }}\n\
+    model {{ var last str = \"\" }}\n\
+    on {{\n\
+        .Note(evt) -> {{ .last = evt.name }}\n\
+        .Ping(evt) -> {{ try {{ Http.post(\"{base}/api/y\", json.from_value({{ sender: \"You\" }})) }} catch {{ }} .last = \"ping\" }}\n\
+    }}\n\
+    view {{ col {{ text .last {{ }} }} }}\n\
+}}\n"
+    );
+    let root = project("skip", &[("app.at", app)]);
+    let mut bridge = load(&root);
+    step_until("states live", &mut bridge, |bridge| bridge.states(0).is_some());
+    // 只有 Note 有路由。
+    bridge.subscribe_streams(&base, &[endpoint()], &[("Note".into(), "Note".into())]);
+    step_until("stream connected", &mut bridge, |_| streams.lock().unwrap().len() == 1);
+    push_event(&streams, r#"{"event":"Ping","name":"bob"}"#);
+    step_until("event seen", &mut bridge, |bridge| stream_events(bridge) == 1);
+    for _ in 0..30 {
+        let _ = bridge.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(bridge.evidence()["streams"][0]["skipped"].as_u64(), Some(1));
+    assert!(log.lock().unwrap().is_empty(), "a skipped event reaches no handler");
+    assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
+    // 有路由的变体照常派发。
+    push_event(&streams, r#"{"event":"Note","name":"ann"}"#);
+    step_until("routed event delivered", &mut bridge, |bridge| state(bridge, "last") == "Str(\"ann\")");
+    assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
     bridge.close_session().unwrap();
     std::fs::remove_dir_all(&root).ok();
 }

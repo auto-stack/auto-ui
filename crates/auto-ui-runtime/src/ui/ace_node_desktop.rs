@@ -1274,6 +1274,8 @@ pub struct StreamStatus {
     pub path: String,
     pub connected: AtomicBool,
     pub events: AtomicUsize,
+    /// T-04 R-07：收到但没有显式路由、因此未派发的事件数。
+    pub skipped: AtomicUsize,
     pub reconnects: AtomicUsize,
     pub last_error: Mutex<String>,
 }
@@ -1284,6 +1286,7 @@ impl StreamStatus {
             path: path.to_owned(),
             connected: AtomicBool::new(false),
             events: AtomicUsize::new(0),
+            skipped: AtomicUsize::new(0),
             reconnects: AtomicUsize::new(0),
             last_error: Mutex::new(String::new()),
         }
@@ -4250,10 +4253,11 @@ impl NodeDesktopBridge {
                 .is_some_and(Self::package_http_in_flight)
     }
 
-    /// 宿主侧全部证据（JSON 面；exe/test 消费）。
-    /// PLAN-110（Q8）：订阅后端的 `~Stream` 端点。每个变体路由到「恰有一个记录
-    /// 载荷、名字等于变体或以 `_变体` 结尾」的根消息（store 展开后的
-    /// `St_NewMessage` ↔ `NewMessage`）；没有对应 handler 的变体具名记错。
+    /// PLAN-110（Q8）：订阅后端的 `~Stream` 端点。**流事件只在显式路由时派发**：
+    /// `变体=根消息`（T-04 R-07——自动匹配记录载荷 handler 是不安全的：把记录
+    /// push 进 json 动态列表的 handler 会让会话此后每次过渡都 trap，017 的
+    /// `NewMessage` 正是如此）。目标带记录载荷时按字段派发，否则是单元消息；
+    /// 没有路由的变体计入 `skipped`，不派发、不记错。
     pub fn subscribe_streams(
         &mut self,
         origin: &str,
@@ -4272,28 +4276,19 @@ impl NodeDesktopBridge {
         let mut routes = Vec::new();
         for (index, endpoint) in endpoints.iter().enumerate() {
             for (tag, action) in &endpoint.variants {
-                // 显式改道（`变体=根消息`）：目标带记录载荷时仍按字段派发，否则是单元消息。
-                let target = overrides
+                let Some(target) = overrides
                     .iter()
-                    .find(|(variant, _)| variant == action)
-                    .map(|(variant, message)| (message.clone(), variant.clone()))
-                    .or_else(|| {
-                        messages
-                            .iter()
-                            .find(|(message, _)| message == action || message.ends_with(&format!("_{action}")))
-                            .map(|(message, _)| (message.clone(), message.clone()))
-                    });
-                match target {
-                    Some((message, key)) => routes.push(StreamRoute {
-                        endpoint: index,
-                        tag: tag.clone(),
-                        fields: messages.iter().find(|(name, _)| *name == key).map(|(_, fields)| fields.clone()).unwrap_or_default(),
-                        message,
-                    }),
-                    None => self.errors.push(format!(
-                        "ace.desktop.stream: no root handler with a record payload for `{action}`"
-                    )),
-                }
+                    .find(|(variant, _)| variant == action || variant == tag)
+                    .map(|(_, message)| message.clone())
+                else {
+                    continue;
+                };
+                let fields = messages
+                    .iter()
+                    .find(|(message, _)| *message == target)
+                    .map(|(_, fields)| fields.clone())
+                    .unwrap_or_default();
+                routes.push(StreamRoute { endpoint: index, tag: tag.clone(), message: target, fields });
             }
         }
         let hub = Arc::new(hub);
@@ -4314,8 +4309,8 @@ impl NodeDesktopBridge {
             .find(|route| route.endpoint == endpoint && route.tag == tag)
             .cloned()
         else {
-            self.errors.push(format!("ace.desktop.stream: no route for event `{tag}`"));
-            return Some(StepOutcome::DispatchRefused(format!("ace.desktop.stream: no route for event `{tag}`")));
+            hub.status.lock().ok()?[endpoint].skipped.fetch_add(1, Ordering::Relaxed);
+            return None;
         };
         if self.session.is_none() {
             hub.queue.lock().ok()?.push_front((endpoint, tag, data));
@@ -4370,6 +4365,7 @@ impl NodeDesktopBridge {
             "path": status.path,
             "connected": status.connected.load(Ordering::Relaxed),
             "events": status.events.load(Ordering::Relaxed),
+            "skipped": status.skipped.load(Ordering::Relaxed),
             "reconnects": status.reconnects.load(Ordering::Relaxed),
             "last_error": status.last_error.lock().map(|slot| slot.clone()).unwrap_or_default(),
         })).collect())

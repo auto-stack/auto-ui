@@ -238,9 +238,11 @@ fn main() {
     if let (Some(app), Some(origin)) = (&project_app, &back_origin) {
         if let Some(root) = std::path::Path::new(app).ancestors().find(|p| p.join("pac.at").is_file()) {
             let endpoints = auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(&root.to_string_lossy());
+            // 一条参数里可写多段（逗号分隔），也可重复给参数。
             let overrides: Vec<(String, String)> = stream_routes
                 .iter()
                 .flatten()
+                .flat_map(|spec| spec.split(','))
                 .filter_map(|spec| spec.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())))
                 .collect();
             bridge.subscribe_streams(origin.trim_end_matches('/'), &endpoints, &overrides);
