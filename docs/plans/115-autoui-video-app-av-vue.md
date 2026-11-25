@@ -407,3 +407,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 18 | from: user | t
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 19 | from: user | to: user | status: executing | outcome: waiting（连续第 3 轮 → **goal blocked**） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变） | next: user
 
 - 连续三轮等待，按目标技能的轮次上限把 goal 标为 **blocked**。解除条件＝用户对 §10 的两件事作出裁定（R-02、R-07 各选 A 或 B）。裁定后从 work 恢复：R-05 余下条文、R-07 所选方案、T-03 媒体重跑（需桌面解锁），随后对受影响项再复审（修复轮已用 1/3）。
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: R-05 余项补齐（仅规范文档；不依赖 R-02/R-07 的裁定） | outcome: pass（进行中；goal 仍因两件裁定而阻塞） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `6e6573f4` | code_commit: `ea1ccd6b`（仅 `docs/specs/runtime/`） | task_ids: T-04（R-05） | next_responsible_role: review（R-05）／user（R-02、R-07）
+
+- 复审列出的 R-05 五处缺项已全部写入：合成字段名 `__auto_route_path`（宿主保留）与注入位置；store 作用域限定"同包"；mpv 运行时生命周期；受检浏览器视图在路由上的行为（去掉 `sfc-widget-route` 边界、无会话时同源回落、`video` 元素）；受检编译前的源归一。条文写前逐条对照了代码（`is_pure_store` 的同包条件、`(!stable && !still_used)`、`ROUTE_PATH_FIELD`、`scoped && fileBackend !== null`、video 事件具名拒绝）。
+- 文档-only 变更：验证方式为内容与代码对照，未跑测试；实现提交未变（仍 `4410d4f4` + 诊断例程）。
+- **未做、等裁定**：R-02（T-03）、R-07（T-02）。T-03 媒体重跑还需桌面解锁。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 20 | from: work | to: user | status: executing | outcome: waiting（裁定未到；本轮只做了不依赖裁定的工作） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: ea1ccd6b | next: user
