@@ -529,6 +529,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下一步：让包面 graft 的文本片段也声明 `av.text.scan/1`（在 graft 装配处向该模块的 requires/能力集注入，或在 `hir_adapter` 对 AGE 面的 text 内建同样识别），然后复跑 017。
 - 状态：A2Vue 端完整（18/18 含 SSE）；AV 端仅余这条能力面与真窗脚本。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: text-scan 能力在 AGE 包面 graft 里未装配到消费单元 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 定位：能力来自 `checked.required_capabilities()`（`verify.rs:145` 的 `bundle.requires`），而 `av.text.scan/1` 在 `hir_adapter.rs:683` 的 `text_scan_signature` 分支按 `auto_language` 派生；AGE 包面把 grafted text.at 的函数体降到**消费单元**（composer）时按非 auto 面处理，能力不进 requires。
+- 下一步候选（择一）：①在 graft 装配/包面 lowering 时，对含 `__std_text_`/`__ace_text_` 调用的单元显式 `require_capability(TEXT_SCAN_CAPABILITY)`；②让 `hir_adapter` 对 AGE 面的文本内建同样派生该能力；③把 grafted text 函数保留为独立模块（不内联进消费单元），使 auto 面 lowering 自己派生。
+- 状态：A2Vue 端完整（18/18 含 SSE）；AV 端只余此能力面与真窗脚本。两侧工作树干净。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
