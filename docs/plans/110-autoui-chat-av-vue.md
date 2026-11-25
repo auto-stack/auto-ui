@@ -507,6 +507,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下轮起点：转储该过渡模块的类型表，确认 type 1 / type 11 的实际形态（List？Dyn？）；再二选一——①在降级处插入「Dyn → 动态列表」的受检强制（与 Q7 对称，优先）；②在校验器对「dst=List、src=JSON Dyn」的 Move 放行（须先证明运行期值域匹配：JSON 数组在运行期是列表 RC，非数组则会在视图迭代处具名拒）。②风险更高，需正反用例。
 - 其余状态不变：A2Vue 端完整（18/18 含 SSE）；AV 端仅余此一跳与真窗脚本。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: MIR 有 `Conv`（无 from/to 字段）可承载「Dyn → 列表」的降级转换；需核运行期 Conv 语义 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 事实：`av-core/src/mir.rs:538` 的 `Conv { dst, src }` 不带 from/to；校验器对 Conv 放行；若运行期 Conv 对「Dyn 值 → 列表槽」是受检转换（JSON 数组即列表；非数组运行期具名拒），把赋值降级从 `Move` 换成 `Conv` 是最小修法，且与 Q7 的 typecheck 放行对称。
+- 下轮起点：读 `av-core` 执行器里 Conv 的实现（查 `MirInstr::Conv` 的求值臂），确认是否支持 Dyn→List；支持则在 `hir_adapter` 的字段赋值降级处按「dst 列表 / src Dyn」改发 Conv，并补正反用例；不支持则退回到校验器局部放行方案（并记录运行期风险）。
+- 其余状态不变：A2Vue 端完整（18/18 含 SSE）；AV 端仅余此一跳与真窗脚本。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
