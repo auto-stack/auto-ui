@@ -161,3 +161,7 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 待用户决定：是否授权在 PLAN-120 内增加上述上游阶段（需经 `auto-plan-new` 做合同修订，会扩大语言与宿主改动面），以及第 5 项由本计划还是 115 承接。未获决定前不修改 AutoLang 语法或宿主控件面。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user。本轮未做阶段工作、未跑检查；§10 仍无对上游缺口承接方式的选择（等待第 1 轮）。
+
+2026-11-25 用户决定：在 PLAN-120 内增加上游阶段承接 §10 第 1–5 项（经 auto-plan-new 修订合同后实施）。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
