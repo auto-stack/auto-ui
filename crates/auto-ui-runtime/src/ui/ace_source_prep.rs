@@ -4120,6 +4120,22 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
     Some((name, Some(decl)))
 }
 
+/// PLAN-120：字段是否在 handler 里被 `json.*`、`Http.*` 或 `fs.*` 的结果整体赋值。
+fn refilled_from_host_data(src: &str, field: &str) -> bool {
+    let head = format!(".{field} = ");
+    let mut cursor = 0;
+    while let Some(rel) = src[cursor..].find(&head) {
+        let at = cursor + rel;
+        cursor = at + head.len();
+        let before_ok = src[..at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let rest = &src[at + head.len()..];
+        if before_ok && ["json.", "Http.", "fs."].iter().any(|prefix| rest.starts_with(prefix)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// store model 的受检面形态（只动 `model { … }` 块里的字段行）：
 /// - `var xs []T = …` → `var xs List<T> = …`；空的 `[]str` 由 AGE 原生解析为动态列表。
 /// - `var xs = []` → `var xs List<E> = []`，`E` 取自全部 push 点（见
@@ -4170,6 +4186,23 @@ fn normalize_store_model(src: &str) -> String {
     let mut decls = String::new();
     for (name, target) in &untyped {
         let Some((elem, decl)) = infer_element_type(src, name) else {
+            // PLAN-120：显式 `list` 推不出元素类型（如嵌套记录），而该字段之后
+            // 由 JSON/HTTP/文件服务整体赋值时，归一成 AGE 的动态列表
+            // （`[]str = []`）。作者写的初值只是装载前的占位，随之去掉。
+            if target.ends_with("list") && refilled_from_host_data(src, name) {
+                if let Some(at) = body.find(target) {
+                    let stem = target.trim_end_matches("list").trim_end().to_string();
+                    body.replace_range(at..at + target.len(), &format!("{stem} []str"));
+                    // 初值在类型之后的第一个 `[`；类型自带的 `[]` 要跳过。
+                    let after_type = at + stem.len() + " []str".len();
+                    if let Some(open) = body[after_type..].find('[') {
+                        let open = after_type + open;
+                        if let Some(end) = balanced_end(&body[open + 1..], '[', ']') {
+                            body.replace_range(open + 1..open + 1 + end, "");
+                        }
+                    }
+                }
+            }
             continue;
         };
         if let Some(at) = body.find(target) {
@@ -5546,6 +5579,21 @@ mod tests {
     fn mem_backend_env_lock() -> &'static std::sync::Mutex<()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         &LOCK
+    }
+
+    /// PLAN-120：推不出元素类型、且之后由宿主数据整体赋值的 `list` 字段归一成
+    /// 动态列表；占位初值去掉。没有整体赋值的同形字段保持原样。
+    #[test]
+    fn p120_host_refilled_untyped_lists_become_dynamic() {
+        let nested = "store S {\n    model {\n        var nodes list = [\n            {id: \"a\", children: [{id: \"b\"}]},\n        ]\n        var other list = [{a: 1, b: [{c: 1}]}]\n    }\n\n    on {\n        .Init -> { .nodes = json.to_value(fs.tree(.root, 4)) }\n    }\n}\n";
+        let out = normalize_store_model(nested);
+        println!("{out}");
+        assert!(out.contains("var nodes []str = []"), "{out}");
+        assert!(out.contains("var other list = [{a: 1, b: [{c: 1}]}]"), "{out}");
+        assert!(out.contains(".nodes = json.to_value(fs.tree(.root, 4))"), "{out}");
+        // 能定出类型的字段不受影响。
+        let typed = "store S {\n    model {\n        var rows list = [{id: \"a\"}]\n    }\n\n    on {\n        .Init -> { .rows = json.parse(\"[]\") }\n    }\n}\n";
+        assert!(normalize_store_model(typed).contains("var rows List<RowsRow> = [{id: \"a\"}]"));
     }
 
     /// PLAN-120：显式 `list` 字段按声明初值定型；记录字面量合成类型，标量
