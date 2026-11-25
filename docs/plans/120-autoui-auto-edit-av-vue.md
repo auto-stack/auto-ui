@@ -147,7 +147,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - 2026-11-26 `tabs` 与 `tree_expanded` 已归一并越过受检编译。`tree_nodes` 判定为需要 AGE 侧的 `fs.tree`、`json.to_value` 内建与动态行类型，转入 T-14，见 §9。
 - [ ] T-14 接通编辑器内建
   - work，AC-08，依赖 T-09、T-13。在受检 AGE 登记所需内建，新增读取控件实时状态的宿主通道（T-09 判定），并承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与动态行类型。
-  - 2026-11-26 `tree_nodes` 的类型已越过。其余内建与宿主读回通道未做；剩余阻断链已枚举到第 8 条，见 §9。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
+  - 2026-11-26 `tree_nodes` 的类型与阻断链第 1 条 `Tick` 已越过。其余内建与宿主读回通道未做；原样 041 现在停在 `menubar-menu`，归 T-15，见 §9。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
 - [ ] T-15 接通受检 Iced 控件
   - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
 - [ ] T-03 实跑 AV/Iced
@@ -464,3 +464,25 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 10 | from: work | t
 实现中初值清空一度作用在类型自带的 `[]` 上，由新增用例暴露后修正。枚举脚本在 `D:/autostack/plan-artifacts/plan-120/enum-041.py`。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 11 | from: work | to: work | status: executing | outcome: partial，T-14 越过 `tree_nodes` 类型 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `83e53344`、AutoLang `b799f648b` | next: work，T-14
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 `Tick` | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `83e53344` | code_commit: AutoUI `86804527` | task_ids: T-14、T-15 | next_responsible_role: work，T-15
+
+- **`Tick`**：AGE 已有旧式 interval 契约的接纳分支，但只在节点自己的 `model` 里找 `interval`；041 把它声明在 store 里，而 store 字段要到投影之后才并入。`prepare_store_units` 现在把 store 里的正整数 `interval` 补进每个带零参 `.Tick` handler、且自己没有声明 `interval` 的消费者单元。
+- **原样 041（Iced）**：越过 `Tick`，停在 `source.age.component-package-unresolved` 的 `menubar-menu`。
+
+**下一条阻断的机制**（读 `age_package.rs` 的 `walk_widget_sites`）：带包导入的组件里，凡含 `-` 或 `_` 的小写标签，以及首字母大写的标签，都先按包控件解析；解析不到时，只要有一个导入的包没有被实际提供，就报“缺少包”，否则小写标签落回普通元素、大写标签报 `widget-unresolved`。041 导入的 `official` 包只有一个清单文件、没有控件，所以没有被提供，于是 `menubar-menu` 得到的是这条误导性的诊断。它真正说明的是：声明式 menubar 族、`TreeView`、`FileDialog` 在受检包模型里都不是控件。要让 041 编译，这三组都得在受检包模型里有控件实现，并且各有 Iced 渲染与 Vue 发射。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（新增 1 例，合计 16 例） | 16/16。 | 0.00 s |
+| `--test plan124_routes` | 10/10。 | 进程 41 s |
+| `--test plan105_p013_store_lane` | 1/1。 | 进程 31 s |
+| `--test plan120_auto_edit` | 7/7。 | 进程 21 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_store_interval_reaches_the_tick_consumer` | store 的 interval 补进带 Tick 的消费者；消费者自己声明的 interval 不被覆盖；没有 Tick handler 的单元不补；store 自身字段不变。 | 0.00 s |
+
+日志在 `D:/autostack/plan-artifacts/plan-120/t14b-*`。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 12 | from: work | to: work | status: executing | outcome: partial，T-14 越过 `Tick` | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: work，T-15
