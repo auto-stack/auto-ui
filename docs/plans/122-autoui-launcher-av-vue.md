@@ -638,6 +638,13 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - Debug `cargo test --locked --offline -p auto-ui-runtime --features ace-bridge --lib --no-run -j 2` 首次因测试缺 `Headless` trait 导入退出 101，补全后 68.661 秒退出 0。新增 `p122_native_row_wrap_keeps_trailing_controls_in_view` 在 80 像素内验证末尾控件换行、仍在边界内及 nowrap 控制，进程 1.294 秒，退出 0。四条邻接对齐和快捷键回归 4/4（0.073–0.154 秒），Iced 样式适配组 11/11（0.155 秒）。发现和清理未分计，日志前缀 `r2-launcher-iced-row-wrap-`。原始 028 与 096 源仍为冻结版本。
 - SD-02 候选文字补记 Iced 原生 Ctrl+Space 绑定与普通横排折行。SD-01 SHA256 `cd7566d74e1f165c8de376ab9121eb5453a87a49cc6fad3bec000294700b38c3`，SD-02 SHA256 `b0868959aeb3914f4a6fd83761360261a8815e9b0d917d7b72f7e2e11409a166`。
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | task_ids: T-03、T-06 | outcome: partial（实际桌面确认和走查修正） | next: work（复核修正版的真窗及浏览器）
+
+- 以默认 Iced 后端启动原 `--source`，无注入脚本。600 秒观察收到两次 Open、一次 PickCat 到 tool、三次 Invoke（Stopwatch 两次，Calculator 一次，均为独立模式具名拒绝）和两次 Close。关闭时 `visible=0` 且 `palette_instance=""`。29,907 帧，错误 0，观察期退出 6，含启动 607.476 秒。`r2-launcher-iced-live-keyboard-06.json` SHA256 `a76baf12ae5f7af30a49fcbb814a89ac0194d41042deda685bd92254843efd1a`。
+- 普通横排折行版完成默认 Iced 真窗观察，所有分类与 Grid view 可见。用户实机确认键盘操作正常，报告面板透出灰色遮罩、Tab 未进入缩略图网格。原 `SPEC.md` 及 `vue_verify.mjs` 已约定 Tab 双向切换，属于原验收范围。
+- 自定义 `dialog-content` 样式保留主题底色和边框等 chrome，同时允许显式样式覆盖。Iced 受检模态把自身未处理的 Tab 交给应用绑定。按用户走查反馈修正原 028 的 `.SwitchMode` 双向切换，并由 `.ShowGrid` 清理旧 palette 实例、聚焦网格编辑器；网格输入将导航键交给现有业务处理器。096 组件源保持冻结。T-01 原源哈希保留为开工基线，修正版按实际源重新绑定 V-03 和 V-04 证据。
+- 受检模态的 Iced 单测覆盖自动聚焦、text/arrow/Enter 及 Tab 留给外层，1.178 秒通过。既有 Escape 与外侧点击隔离 1.543 秒通过。Debug 集成测试准备 62.182 秒，默认 Iced 程序构建 39.516 秒。当前回归继续核对真实窗口和浏览器中的双向 Tab、保留查询、焦点和网格启动。
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 已解锁，正在处理 T-03 实窗复验发现的两处运行时问题。当前无待用户裁定项。
