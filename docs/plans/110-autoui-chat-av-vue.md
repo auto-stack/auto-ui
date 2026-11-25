@@ -479,6 +479,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 唯一剩余：message_thread 无状态常量载荷通道（forwards 需携带字面量实参）——实现方向见上一轮收据（handler_forwards 扩为 (通道名, 常量实参)；deliver 转 ComponentFieldValue 投递）。完成后即可跑 017 真窗脚本（V-03）并进入 T-04/T-07/T-08。
 - 建议以同一目标开新会话续跑；§9 已完整记录检查点。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: forwards 常量载荷已落地（auto-lang dd3ff1036 / auto-ui c2df9539）；message_thread 仍报需 model，说明其通道调用未进 channel_calls 或准入条件未中 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-lang dd3ff1036 / auto-ui c2df9539 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 已提交：`unit_callback_literal`（字面量实参的通道回调）、`handler_forwards` 扩为 (通道名, 常量实参)、`children.rs` 常量载荷投递、`frame.rs`/`checked_widgets.rs` 适配；`widget_runtime` 跳过 forwards 回调。
+- 仍阻：`message_thread: a widget with handlers must declare a model`——说明 `unit_callback_literal` 对该 handler 返回 None。下一步在其内部逐条件打印定位（stmts 是否含 Effect / body_foreign / param 类型拼写），或该 handler 的通道调用被投影成 `Effect` 未进 `channel_calls`。
+- 判据不变：017 `--project` 越过 `open` → 真窗脚本（V-03）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
