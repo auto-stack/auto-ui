@@ -598,6 +598,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 结论：根消息经**子→父转发**进入时，`transition_root` 路径没有像顶层点击那样走 `start_http_update` 的 HTTP 工作流。下一步：让 `deliver` 的根分支在目标 handler `uses_http` 时走与 `dispatch_checked` 相同的 HTTP 启动（或把转发改为先派发到桥的 checked dispatch 队列）。
 - 另一独立缺口：checked 包面输入绑定（`value: .draft`）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 父 HTTP 过渡未执行——`children.rs` 根分支直接 `session.transition_root`，绕过了桥的 `start_http_update` 轮询注册 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- 定位（承上一轮）：`children.rs::deliver` 的根分支 `path.is_empty()` 走 `children.request_root_focus(session.transition_root(message, payload, limits)?)`；而顶层点击在 `ace_package_bridge::dispatch_checked` 里对 `live.uses_http()` 走 `start_http_update`（登记 `http_work` 并在 `step()` 里 poll completion）。转发路径没有这套登记，HTTP 过渡被“执行”但不发起/不回收。
+- 两条修法（下一轮）：①`deliver` 根分支把目标消息改投回桥的 checked dispatch 入口（让桥统一处理 HTTP）；②在 `NodeDesktopBridge` 为转发进来的根消息登记一次 `start_http_update`（需要把「消息+载荷」从 `deliver` 回传给桥）。
+- 另一独立缺口：checked 包面输入绑定（`value: .draft`）。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
