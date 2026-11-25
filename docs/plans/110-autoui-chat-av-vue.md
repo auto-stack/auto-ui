@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 1
+current_step: 2
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -86,8 +86,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [ ] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
+  - [2026-11-25] `plan-110-dev@085784fa`：站点生成 + vite 冷构建 + 真浏览器 18/18（T1–T12、T8 与 T6/T7/T9）；T13 搜索过滤在原源里没有实现（见 §10 Q6/R-01）。证据 `plan-artifacts/plan-110/a2vue-02/`。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -307,9 +308,23 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 11 | from: work | to: work | status: executing | outcome: pass（阶段推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d97b2f06 / auto-lang 04391169d | next: work（A2Vue SSE 生成面）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r1 | checkpoint: T-06 收口——A2Vue 的 SSE 订阅补进 lane store（Q5 关闭），真浏览器 18/18（含 T6/T7/T9 跨标签）；T13 暴露为原源缺口 | outcome: pass（T-06）| worktree_path: D:/autostack/.wt/ui-110/auto-ui（plan-110-dev@085784fa）+ auto-lang（04391169d，零改动）| branch: plan-110-dev | code_commit: 085784fa | dependency_revisions: auto-lang `04391169d`；后端 `017-chat-f05016e8-back`（auto-web，release 复用）| task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-110/a2vue-02/`（站点、`verify-017.mjs` 13/13、`verify-017-sse.mjs` 5/5、`check-t2-t13.mjs`、`browser-result.json`、`sse-result.json`、两张截图）| blockers: 无（T13 见 §10 Q6）| next_responsible_role: review（T-04/T-07 待 T-02/T-03；也可先做 T-06 的独立复核）
+
+- **SSE 生成面（Q5 关闭）**：`ace_vue_script::generate_sfcs_with_lane_product_stores` 现在按「store 的 handler 名命中 `back/api.at` 里 `~Stream<T>` 端点的变体」把该端点挂到 store 上（017 没有 `use back.api: stream`，原门是「api_imports 含端点名」所以永不订阅）；`api_imports` 只用于开门，端点名不会被 `@/lib/api` import（生成器自带排除）。`AUTO_STORE_CONTEXT_TS` 提为公开常量，供计划驱动落 `stores/__autoStoreContext.ts`；驱动改传真实 app.at 路径。
+- **永久回归**：`tests/plan110_sse_wiring.rs` **3/3**（命中变体→EventSource + 两条 dispatch；handler 不匹配→不订阅；无 `back/api.at`→不订阅），0.20s。既有 `plan105_p013_store_composable_and_binding` 1/1 不受影响。
+- **真浏览器终局（a2vue-02 site，真实 Rust 后端）**：13/13 基础（T1/T3/T4/T5/T8/T10/T11/T12 + 后端持久化与 4 联系人）+ 5/5 SSE（T7 两标签各开 `/api/stream`、T6 跨标签 NewMessage、T9 跨标签 typing、第二条消息不复位、零错误）；T2 定点观察 6 右 / 4 左气泡方向正确。
+- **T13 缺口（原源）**：`ChatSidebar` 的搜索框只把 `local_query` 经 `on_search` 交给 `store.Search(query)`，视图里的联系人列表**没有按 `search_query` 过滤**（搜 "Alice" 后仍显示 4 人）。原 oracle 要求动态过滤，但原源未实现；按「原源零改动」的本计划约束不改示例，见 §10 Q6。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r1 | round: 12 | from: work | to: work | status: executing | outcome: pass（T-06 收口）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 04391169d | next: work（T-03 的 AV 仍等 Q4；否则 T-06 独立复核）
+
 ## 10. 待澄清事项
 
-**Q5（2026-11-25，本仓范围，无需裁定，记录在案）——017 的 SSE（T6/T7/T9）没有生成面。**
+**Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
+- 事实：`chat_sidebar.at` 的搜索框只发 `on_search(.local_query)`，列表 `for c in .contacts` 未用 `search_query` 过滤；真浏览器里搜 "Alice" 仍是 4 人。原 `acceptance.atd` T13 要求动态过滤。
+- 可选：1. 判 T13 为**原源既有缺口**，AC-03 按「原矩阵中源已实现的行」通过，T13 记具名缺口（不动示例，符合「原源零改动」）；2. 授权修改示例补过滤（改「原项目源零改动」的既有约束）；3. 改验收删 T13。
+- 建议 1，交 T-07 复审确认。
+
+**Q5（2026-11-25，已关闭）——017 的 SSE（T6/T7/T9）没有生成面。** 已由 `085784fa` 在 lane store 的订阅面补上（命中 `~Stream` 变体的 handler 即挂端点），3 条永久回归；真浏览器 T6/T7/T9 全过。原文备查：
 - 事实：`auto-web` 的 TS 目标把 `stream()` 注释成「由 store composable 以 EventSource 消费」，但 `auto-ui-compiler` / `auto-ui-tools` 里没有任何生成器产出订阅；`auto run` 的旧 `gen/front/vue/src/stores/useChatStore.ts` 同样只有 `NewMessage`/`Typing` handler。真浏览器首轮未见 `/api/stream` 请求。
 - 处置：属 T-06/T-07 的本仓实现项（store composable 生成 EventSource + 按 `ChatEvent` 变体派发 `NewMessage`/`Typing`，含关闭/卸载清理），下一轮在 A2Vue 车道补并加永久回归；不需要用户裁定。
 
