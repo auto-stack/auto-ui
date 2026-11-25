@@ -624,6 +624,14 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - 第三轮用 `--script '2:click:0:0'` 仅打开原面板。实际画面显示搜索框焦点环和首选 Calculator。窗口随后持续报告无响应。360 秒观察段仅渲染 21 帧，AV 记录 1 次 Open、1,538 次 Tick，键入没有到达 Edit。退出 6，含启动共 367.627 秒。证据 `r2-launcher-iced-live-keyboard-03.json` SHA256 `769da4672d384b6bb5622bbc283caaad2584689c2eb0f8778d5a384961eca2d0`。Windows SDK CDB 对本计划进程作非侵入式线程采样：`dispatch_due_timer → LivePackage::update → WidgetSession::package_view → Draw::child → execute_program_http_resumable → observe_dispatched → fnv64`。原组件计时器为 50 毫秒。稳定函数负载每次求值时都重新格式化并哈希。采样锚 `r2-launcher-iced-ui-thread-01.log` SHA256 `b11608b44b93cb917b9ab8fbf649914431a78c70464b2da1313d81e675a02684`。
 - Iced 组件订阅的 Ctrl+字母分支漏接命名 Space；已接原 `"Ctrl+ "` 绑定。新例 `p122_component_subscription_preserves_ctrl_space` 覆盖组合键、普通空格、Ctrl 字母和系统修饰键拒绝。Debug 构建并单测共 53.810 秒，测试本体低于 0.01 秒，退出 0。AutoLang 实施在原不可变 `FunctionCode` 上按需缓存原 FNV-1a 指纹，保持 Arc、代次与内容口径，待语言与窗口回归。原 028/096 源不作调整。
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | task_ids: T-03 | outcome: partial（真窗卡顿修复；桌面输入与画面继续核验） | code_commit: auto-ui 008d97f0f9c5eef7fd55de0951c5b0f1a2821b51 / auto-lang 1d8ca3b63b87850250f2000f206cc24638a2c491 | next: work（补齐真窗输入、网格入口及关闭）
+
+- 新构建 `ace_node_desktop_window.exe` SHA256 `db99ab00ba05c91c6766ae54212307e9050c86dae84706ed3fc4945c524c3d98`。Debug `cargo build --offline --locked -p auto-ui-runtime --features ace-bridge --example ace_node_desktop_window -j 2` 退出 0，98.193 秒。相同软件渲染路径只由脚本打开原面板，30 秒内渲染 1,426 帧，执行 415 次 Tick，错误 0，搜索框焦点环和光标可见。退出 6 是观察上限，含启动耗时 38.132 秒。前轮 360 秒仅 21 帧。回读 `r2-launcher-iced-live-keyboard-05.json`，SHA256 `26bfdff99e88d4b397b13223de7df4cfd32307d1d6ac3832938720536b91b59d`。
+- 新构建的默认 Iced 后端可正常显示初态并维持 9,923 帧。桌面按键和坐标点击未进入派发，Windows 标题栏的最大化和系统菜单输入对照也未触发。两套工具观察到同一结果。留出原窗口请用户以实际键盘交叉确认；运行期间继续定向回归与证据核对。`r2-launcher-iced-live-keyboard-04.json` SHA256 `068f359ab02ba19b4fcd9bb014014c82bbec859328b8a287d4246018115bb83d`。
+- AutoLang `ace-av --test conformance` 定向构建 18.960 秒。逐例复跑三条函数派发身份/单元消费、1106 重复执行轨迹、828 真 IPC 跨版本经历、981 多实例定时器共 6/6，逐例墙钟 0.016–0.307 秒。AutoUI `--lib` 与 `plan114_widget_packages` 联建 95.115 秒，新的组件快捷键 0.175 秒，已有 VM 空格控制 0.075 秒。首次 Iced 测试缺显式 provider 环境，退出 101；执行 `--prep-only` 0.223 秒并传入 `ACE_NODE_DESKTOP_PREPARED_RUSTC` 后，焦点与方向键 1.324 秒、Escape 控制 1.664 秒、提交焦点归属 2.597 秒，3/3。发现与清理未独立计时；无全量回归。证据日志 `r2-launcher-av-trace-repair-exact.log` 与 `r2-launcher-native-input-prepared-integration.log`。
+- 临时诊断例程 `p122_diag.rs` 已从交付目标移除，仓外原样保存在本计划证据目录，SHA256 `b642f3c0a2d62535bc440e68baba0c0d8c5f6378140a33e404479cc12fe8cd58`。原 `app.at` SHA256 仍为 `756a438b7b388e1c842b435c464cfe01c1792f8420c92a2867316e245f6be722`。
+- 真窗发现分类区域降级为单行并裁掉 Grid view；包面证据仍含 ShowGrid（先前脚本直接激活）。Iced 当前版本已有原生折行控件，已接入普通 `flex-wrap` 横排，正在验证真实按钮边界。
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 已解锁，正在处理 T-03 实窗复验发现的两处运行时问题。当前无待用户裁定项。
