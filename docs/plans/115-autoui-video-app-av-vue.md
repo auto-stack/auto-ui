@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 4
+current_step: 2
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -77,12 +77,12 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [x] T-02 接通本计划的具体运行接口
+- [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [x] T-03 实跑 AV/Iced
+- [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-  - 2026-11-26 完成（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
+  - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -310,3 +310,23 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **原验收的前端端口 3019 在本机当前不可绑**（Windows 保留端口段 2952–3051）；本轮用 4519 + `VIDEO_URL` 完成验收。这是机器环境事实，不是产品缺陷。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
+
+2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
+
+- **复审局限（复审者自述）**：工作树里没有 `AGENTS.md`；**复审期间工作站锁屏**（前台为锁屏界面，`LogonUI.exe` 在跑），其真实窗口运行 60 秒只得 232 帧、零条媒体诊断，**媒体行为一条都没能复现**，只能读实现的原始日志；不允许基线构建，故每条"基线已有"只有实现的日志加 diff 分析；R-01 仅由读代码证明。
+- **验收证据图**：AC-01（T-01 源冻结）**pass**——复算 `pac.at 63C1634C…`、`watch.at B7D04008…`、`api.at EAE69446…`、`smoke.spec.ts F7C359E2…` 等与 Plan 一致，17 个 tracked，`git diff 396d5578..HEAD -- examples/` 为空。AC-02 的"装载 + 路由链路"**pass**（`p115_diag av`/`sfc` 复现 OK；`/ → /watch/1` 一段复现，含 `GET /api/videos/1`、`POST /api/videos/1/view`）。T-03 其余各项 **partial / fail / not verified**：路由全链路与媒体载入/坏源/恢复/释放只读到日志；恢复只有 1 帧，区分不出"重新载入"与"保留帧重显"；"切换"只跑过 真实→坏→真实（同一引擎复用），**没有跑过 真实→真实**；**"播放"在原语料上 fail**（见 R-02）；在途请求释放 not verified；夹具请求日志只有 `av/r4/media.log` 留存（12 行，全是 `BigBuckBunny.mp4`），**没有留存坏源的请求记录**（`r5/media1.log`、`media2.log` 为 0 字节）。AC-04 **needs_fix**。
+- **发现**：
+  - **R-01（高，新回归，T-03/AC-02）**：`note_fill_height_child` 在 `projection.rs:1388` 每次 `build_column` 前置位，但 `take_fill_height_child()` 只在 `apply_column_style` 的 `if needs_wrap` 分支内读取。带 `h-full` 子项但自身不需要包裹的列不会清标志 ⇒ 下一个走到该分支的 `justify-center/end` 列（**不论有没有 `h-full` 子项**）悄悄失去 PLAN-642 的 overflow 兜底；`devtools.rs:3869/3895` 两个调用方从不置位却可能消费到陈旧值。影响所有 Iced 通道应用。
+  - **R-02（高，原始需求缺口，T-03/AC-02/V-03）**：V-03 要求"通过原项目实际启动…播放…可观察"，§1 把"播放"列为验收重点。原语料在原生窗口里无法播放（`controls: true` 无原生控件条，停在首帧）。Plan 如实写了，但仍把 T-03 勾成完成，且缺的能力"负责计划待定"——§5 要求缺能力时**给出负责计划、版本和最小复现**。
+  - **R-03（高，新回归，T-02/AC-02）**：`clone_store_handler_field_reads` 对 store handler 调用实参里的裸 `.field` **不分类型**一律加 `.clone()`，且 `prepare_store_units` 对所有应用生效。反例 `plan-artifacts/plan-115/review/intbase/019`（019 + `var hits int` + `.Bump -> { .hits = p115_add(.hits, 1) }`）⇒ `p115_diag av` 报 `source.unsupported: app::app:6:1: numeric receiver has no method 'clone'`。
+  - **R-04（中，新代码缺陷，T-02/AC-02）**：`inject_route_path_field` 用 `source.find("model {")`，原始源 inspection 取 `nodes.first()`。反例 `review/cmt/019`（`home.at` 头部注释含 `model {`）⇒ `source.syntax: expected 'fn', found '}'`；反例 `review/inj/019`（页 widget 之前放了带 model 的辅助 widget）⇒ `model has no field 'store'`。
+  - **R-05（中，需澄清合同，AC-04）**：`ace-route-page-loading.md` 只允许"字面量或由字符串段与整数模型字段拼出的路径"；本次改动新增了载荷驱动 push、混合 handler、合成字段 `__auto_route_path`、导入兄弟 store 的页/壳，并改变了布局（`justify-center/end overflow-hidden` 列里的 `h-full` 子项不再得到滚动兜底），而 Plan 的 `规范增量` 为空。
+  - **R-06（低，收尾缺陷）**：T-03 在播放/请求释放/真实→真实切换未满足或未验证的情况下被勾选；稳定键的 mpv 运行时在会话关闭时也从不释放（§10 未列）；`probe_component_store` 与 `P115_STORE_PROBE_OUT` 仍以 `pub` 留在产品 crate；`__auto_route_path` 从不复位（未测）；三个 A2Vue 提交（`b85b54b2`、`aaa70669`、`1859c212`）与 AV 阶段同处一段历史、会随 AV 阶段一起落地（复审只略读）。
+- **热路径检查**：无未用一次性开关的逐帧调试钩子（`media_diag()` 为 `OnceLock`，`P115_*` 转储按页面装载触发）。
+- **测试表（复审者实跑，debug，`3d404cc1`；机器上有其它 cargo 作业，各命令先等空闲）**：构建两个例程 109s；`--prep-only` 1s；lib `-- plan115 layout_tests` 82 过 / 0 败 / 1 个既有 ignored（等 135s、构建 43.98s、测试 7.44s）；`--test plan115_a2vue_routed --test plan115_app_package` 2/2、4/4（等 255s）；`--test plan124_routes` 4 过 / 1 败；lib 三个红 0 过 / 3 败；`--test plan114_widget_packages` 40 过 / 21 败。真实窗口 62s、exit 6、232 帧、0 条媒体行。
+- **新增用例行为/耗时表**：13 个新增用例逐个列出行为与耗时（3 次取最小），全部 ≤0.16s，均通过；断言有意义（含反例）。`plan115_store_handler_value_reads_of_owned_fields_clone` **没有 int 用例**（见 R-03）。
+- **"基线已有"的核实**：`real_u03…`、`plan370_015` 两个、`plan124_routes::av_package_routes…` 在 HEAD 的失败签名与实现留下的基线日志一致，且 diff 不触及它们各自的路径——但**只是实现的声明，复审未在基线上重建**。`plan114_widget_packages`：复审 40/21，实现的基线 16 个全在其 21 个内，多出的 5 个单跑 3/3 通过（负载敏感）。
+- **处置**：按技能规则把 T-02、T-03 的勾选重开，`current_step` 改回 2（T-01、T-06）。R-01/R-03/R-04/R-05 与 R-06 的可修项进修复轮；**R-02 需要决定**（在原语料上实现原生播放能力，或经 `new` 修订 T-03 并指明负责计划）。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 14 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: work
+
