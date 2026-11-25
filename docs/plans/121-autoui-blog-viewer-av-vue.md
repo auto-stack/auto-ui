@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 3
-current_step: 9
+current_step: 10
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/runtime/ace-route-page-loading.md, docs/specs/runtime/component-and-store-instances.md, docs/specs/runtime/ace-package-widgets.md]
@@ -80,7 +80,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 | delta_id | 操作 | 规范目标 | 前后规则与理由 | 验收 |
 |---|---|---|---|---|
-| SD-01 | modify | AutoUI `docs/specs/runtime/ace-route-page-loading.md` | 在受检页和辅助模块装配合同上明确 Store 的包级绑定、旧式导入定位和逐页诊断。 | AC-06 |
+| SD-01 | modify | AutoUI `docs/specs/runtime/ace-route-page-loading.md` | 明确 Store 的包级绑定、旧式导入定位和逐页诊断。记录 Iced 返回页如何用原激活事件匹配新页面上的控件，以及页面帧如何按会话取证。 | AC-02、AC-06 |
 | SD-02 | modify | AutoUI `docs/specs/runtime/component-and-store-instances.md` | 将已有 App 级共享、隔离和释放合同落到受检路由。明确页面重挂与应用 Store 生命周期、同名页面字段与跨单元 Store 字段的归属，并分别记录 Vue、Iced 的消费入口。 | AC-07 |
 | SD-03 | modify | AutoLang `docs/specs/ace-migration/m2-autoui.md` | 记录同包跨单元 Store 的绑定与 AV 会话接缝。补充受检文本控件的载荷，以及直接绑定可变文本字段的单位回调在写回后执行。 | AC-02、AC-03、AC-06、AC-07 |
 | SD-04 | modify | AutoUI `docs/specs/runtime/ace-package-widgets.md` | 沉淀原 NavigationMenu 的控件、链接与路由卸载合同。记录两端受检 `input` 和 `textarea` 的文本提交及 Iced 编辑缓冲生命周期。 | AC-02、AC-03 |
@@ -168,8 +168,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，021 的路由 Store 联调消费 T-10 至 T-12。按实际阻断接原后端 API，并按 §2–5 完成其余运行接口。可独立验证的后端和 NavigationMenu 工作可以并行准备。
   - 2026-11-25 原 021 已在双端接通原编辑页的文本、发布校验、后端写入及返回列表。测试文章在两个独立运行中均成为第 7 篇并可打开详情，见 §9。
-- [ ] T-03 实跑 AV/Iced
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，021 依赖 T-02、T-11。运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - 2026-11-25 原样 021 的种子、筛选、详情与返焦、双向点赞、校验、发布、确认删除、缺失恢复和关闭均有窗口或对应原生控件证据。待 T-04 复审，见 §9。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -382,9 +383,25 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 7 | from: work | to
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 8 | from: work | to: work | status: executing | outcome: partial，T-02 原编辑页双端发布通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `6e482ee0`、AutoLang `a6bad09e0` | next: work，T-03 原样 Iced 的页面帧、失败恢复与退出，随后按原交付顺序
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-03 AV/Iced 原样项目验收 | outcome: pass | review_scope: av | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `d1e284263d5eef5d55c8c8b90b89fc15328dc60f`、AutoLang `a6bad09e0bd35ae9c535a8b65697c8ace7810597` | next_responsible_role: review，T-04
+
+- 修复 `NodeDesktopBridge::evidence` 的外壳帧误报。各 bridge 按自身会话取帧，关闭的 bridge 无活动帧。Iced 记录路由页的原激活控件，返页时只在新帧仍提供同一调用及实参时发出返焦请求。原 021 返回 Rust 列表命中原卡，确认删除后未把焦点交给顶替该位置的卡。原生布局回归将守卫焦点操作落到实际控件，用 Enter 重新进入原详情。
+- 原窗口从冻结 `src/front/app.at` 启动并使用原应用的有作用域后端。首页 6 张卡，Rust 筛选剩 2 张，首卡进入 `/post/6`。逐页帧核对外壳仍在、详情题名、作者和 3 段正文。点赞 12 → 13 → 12，筛选在返回后仍为 Rust。确认删除后剩 5 张且原卡消失。T-02 空标题留页实窗证据继续适用。最终发布回放返回 7 张、新卡置顶，详情 `/post/7` 的标题、分类、作者、摘要和两段中文正文均匹配。
+- 原后端返空的 `/post/999` 显示 `Article not found`，原 Back 控件仍可返回列表并重进有效详情。相邻受检 HTTP 宿主回归先切断首次连接，原 catch 显示失败状态，同一挂载从作者的 Reload 控件请求同一端点并读取 3 项。原 021 显式关闭后外壳、详情和活动帧均已释放，迟到事件被拒。另一路先删除再关闭重开，恢复 6 张原始卡。相邻宿主对照关闭时有待回复工作，验证取消且没有发布旧回报。原 Gallery 的 Iced 键盘和卸载在本轮路由组重放，原真实窗口关闭收据沿用 §9。
+
+| 验证范围 | 准备 | 执行及结果 |
+|---|---|---|
+| 原 021 Iced 实窗 | `cargo build --locked --offline -j2 -p auto-ui-runtime --features ace-bridge --example ace_node_desktop_window`（2 min 46 s） | 最终 10 次窗口均 exit 0，运行至证据落盘合计 58.568 s。首页 2.169，单次点赞 5.230，返页 8.950，空详情 5.578，恢复 5.869，确认 3.677，删除 5.706，重开 8.445，关闭 3.876，发布 9.068 s |
+| 路由及受检 HTTP | `cargo test --locked --offline -j2 -p auto-ui-runtime --features ace-bridge --test plan124_routes --test plan116_av_app_http -- --test-threads=1`（最终测试准备 36.47 s） | 路由 10/10（10.35 s），HTTP 5/5（1.14 s）；原 Gallery 路由用例使用冻结项目 |
+| 扩展的既有用例 | 复用同一测试程序，使用各自的 `--exact` | `av_package_routes_preserve_owner_across_navigation_and_reopen`（0.88 s）加独立页面帧和返页 Enter；`a_backend_that_does_not_answer_recovers_on_the_authored_reload`（0.35 s）加同端点重试 |
+
+首次批量回放的发布窗口提前关闭，未生成快照。独立重跑完成（12.445 s），缩短脚本间隔后最终重跑 9.068 s。发现和清理未单独计时，测试未新增永久用例。原输入保持 T-01 与 T-02 冻结身份。证据在 `D:/autostack/plan-artifacts/plan-121/t03-*`。最终路由及 HTTP `7B8D8365775AAB6E`，真实返页 `81C809A2FA61B704`，Enter `4DDD2D13603BCFFF`，HTTP 重试 `F187A35DA981B600`，真实恢复 `C5011C438E252423`，删除 `3DFB5587A4BBFDBC`，关闭 `60F8840D539E176E`，重开 `358FE393671B8857`，发布 `2B0E34BF22B9948D`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 9 | from: work | to: review | status: executing | outcome: partial，T-03 原样 AV/Iced 通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `d1e28426`、AutoLang `a6bad09e0` | next: review，T-04 AV 阶段独立复核，整计划仍保留 T-05、T-06、T-07、T-08
+
 ## 10. 待澄清事项
 
-1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。Iced 和 A2Vue 的应用级 Store 与受检路由动作已通过 T-11/T-12/T-15。T-03 和 T-06 继续整体验证原项目的嵌入、焦点、失败恢复和完整退出。
+1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。应用级 Store 与受检路由动作已通过 T-11/T-12/T-15。Iced 已完成 T-03，待 T-04 独立复核。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
