@@ -472,6 +472,14 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 12 | from: review |
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 13 | from: merge | to: work | status: executing | outcome: needs_fix，T-05 阶段切分遗漏两个现有 SFC 编译依赖 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `f564246b`、AutoLang `5b38b9b84` | next: work，T-05-F01 定点回修，保留语言隔离重放
 
+2026-11-25 stage: work | review_scope: phase / AV | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05-F01 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `codex/plan-121-av` | base_commit: AutoUI `f564246b334d3a1f30ac53aceb68c4467bff1a88` | code_commit: AutoUI `c5354cd956974d61da210bdb6eb9323443a8f34a` | dependency_revisions: AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | next: review，核验阶段修复和原冻结范围
+
+- 仅修改旧 SFC 的两个接缝。`generate_route_file` 传入 `package_candidates(&unit.source)`，与主线旧 `prepare_page` 自行取候选等价。平面回放检查将 `ComponentStmt::Navigate` 归类 `navigation`，与已复核的完整分支同一拒绝策略。未改源码输入、受检执行或规范。两棵候选工作树干净且 `diff --check` 通过。
+- AutoUI 定向控制器退出 0。等 PLAN-115 和 PLAN-110 的示例构建释放资源，等待 147.198 s。`cargo build --locked --offline -j2 -p auto-ui-runtime --features ace-bridge --example ace_node_desktop_window --example ace_hello_window` 通过（77.093 s），原 E0061/E0004 关闭。两集合 `cargo test ... --no-run` 通过（27.588 s）。`plan124_routes` 三项通过（用例 0.20、0.10、0.27 s，外层合计 4.082 s），核验已有页面发布和逐页诊断、连字符页面文件和普通 Vue 控件注册。`plan117_viewer_backend` 三项通过（用例 0.10、1.62、0.13 s，外层合计 5.273 s），核验现有 GET、POST、原查看器产物和声明式传输的端点拒绝。发现和清理未分计，无新增用例。`t05-f01-repair-runner.log` SHA-256 `d88784b979359c0bec4bf417d2448a23bdfc5542034af8b4915be1b888d0c784`，脚本 SHA-256 `9a321c165fe3cda58c3bfbb967ab7b6af5bd7d0fe4976bec13db71d3a66e4ad3`。阶段 UI 门仍待 T-05。
+- 上一轮排队的 AutoLang AV 原归档重放已退出 0。Debug 提供器构建 40.579 s，产物准备 1.809 s。同一源状态、同一 AV 归档内重放 C 8/8、Python 7/7、D-06 spawn 1/1，Nextest 5.799 s，外层 8.450 s，D-06 用例 3.954 s，筛除 1833 项。`t05-av-replay.jsonl` SHA-256 `0e783d00909947794bc4f96ed9a5dd5ff3d8cf869f25241900b1b66aae11c80e`，`t05-av-provider-identity.json` SHA-256 `aa73d9f897c890af6fe6943c628202996e8134a4acc7926de473eac5256b7836`。保留原四组 FAIL 和各项原结果。最终阶段门结论由 T-05 结合 UI 回归核定。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 14 | from: work | to: review | status: executing | outcome: pass，T-05-F01 修复定向通过，语言同归档隔离重放 16/16 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c5354cd9`、AutoLang `5b38b9b84` | next: review，T-05 阶段修复复核后重启 UI 门
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
