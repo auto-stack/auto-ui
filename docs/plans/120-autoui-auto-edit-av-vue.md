@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 3
+current_step: 4
 total_steps: 14
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
@@ -140,10 +140,11 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - work，AC-06，依赖 T-10。键盘回退层与空 `toolbar {}` 占位。跑 V-07 的 Iced 部分与无 `actions` 对照。
 - [ ] T-12 接通 A2Vue 的动作触发与非路由 Store
   - work，AC-06、AC-10，依赖 T-10。工具栏占位与窗口级快捷键；非路由 lane 改用原始源并接入应用级 Store 上下文。跑 V-07 的 Chromium 部分、V-11 及已有非路由生成的逐字节对照。
-- [ ] T-13 归一显式 `list` 字面量模型
+- [x] T-13 归一显式 `list` 字面量模型
   - work，AC-07，依赖 T-09。扩展 `normalize_store_model` 与元素定型。跑 V-08 及既有 store 归一回归。
+  - 2026-11-26 `tabs` 与 `tree_expanded` 已归一并越过受检编译。`tree_nodes` 判定为需要 AGE 侧的 `fs.tree`、`json.to_value` 内建与动态行类型，转入 T-14，见 §9。
 - [ ] T-14 接通编辑器内建
-  - work，AC-08，依赖 T-09。在受检 AGE 登记所需内建。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
+  - work，AC-08，依赖 T-09、T-13。在受检 AGE 登记所需内建，新增读取控件实时状态的宿主通道（T-09 判定），并承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与动态行类型。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
 - [ ] T-15 接通受检 Iced 控件
   - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
 - [ ] T-03 实跑 AV/Iced
@@ -276,3 +277,27 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 4 | from: work | to
 日志在 `D:/autostack/plan-artifacts/plan-120/t10-*`。用例首版有两处自身错误（Rust 续行吞掉缩进、校验器的引号与偏移），均已修正，不涉及被测行为。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 5 | from: work | to: work | status: executing | outcome: pass，T-10 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoLang `b799f648b`、AutoUI `d43ce856` | next: work，T-13
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-13 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `d43ce856` | code_commit: AutoUI `9e77f8a2` | task_ids: T-13 | next_responsible_role: work，T-14
+
+- **归一**：`element_exprs` 新增来源 `declared_elements`，取声明行 `var <字段> <类型> = [ … ]` 的列表字面量（可跨行）。`normalize_store_model` 把显式 `list` 字段交给同一条推断，`list` 换成 `List<E>`，初值保留。记录字面量允许同一键在个别元素推不出，由其它同构元素定型；键序不同或同一键类型冲突则不归一。原样 `editor_store` 的结果：`tabs List<TabsRow>` 并合成 `type TabsRow { key title path dirty src }`，`tree_expanded List<str>`。
+- **`tree_nodes` 的判定**：元素是嵌套记录，`children` 是列表；初值之后被 `.tree_nodes = json.to_value(fs.tree(.ws_dir, 4))` 整体替换。`json_ops.rs` 的受检目录只有 `json.parse`/`stringify` 等，没有 `json.to_value`，也没有 `fs.tree`。这不是 prep 能归一的形态，需要 AGE 内建与动态行类型，归 T-14。对照变体试图用占位类型绕过时脚本自身改坏了源，未取得进一步结论，不计入证据。
+- **原样 041（Iced）**：由 `st_tabs` 推进到 `model` 字段 `st_tree_nodes` 的 `list` 类型诊断（exit 4）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（本任务新增 2 例，合计 4 例） | 4/4。`t13-unit.log` `5E06D9D8266FD1C6`。 | 0.00 s |
+| `--lib store_model` | 2/2。 | 未单计 |
+| `--test plan105_p013_store_lane` | 1/1。 | 0.64 s 档，进程 44 s |
+| `--test plan124_routes` | 10/10。`B49464F2ABBBA4D4`。 | 进程 33 s |
+| `--test plan114_widget_packages` | 59/61。两条实窗桌面用例失败：`desktop_package_button_delivers_the_authored_id_from_current_instance_state`、`desktop_package_routes_typed_node_ids_to_the_selected_instance`，会话为空。 | 78.56 s |
+| 同两条在基线 | AutoUI `d43ce856` 且 AutoLang 含 T-10：0/2（`1C9C0E4CA1DE5B66`）；AutoLang 再撤回到 `5c0ac8a89`：0/2（`91BE38633BB783EB`）。属既有红例，不是 T-10 或 T-13 引入。 | 91 s、123 s（含构建） |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_explicit_list_literals_are_typed_from_their_initializers` | 记录字面量合成类型、标量列表取元素类型、初值保留、push 点里推不出的键由初值定型。 | 0.00 s |
+| `p120_heterogeneous_list_literals_stay_as_authored` | 键序不同、同键类型冲突时不归一。 | 0.00 s |
+
+日志在 `D:/autostack/plan-artifacts/plan-120/t13-*`，原样 041 的 Iced 日志 `F608D883CAD47AAE`。实现过程中有三处自身错误（配平起点多算一层、同键判断、类型片段残留空格），由新增用例暴露后修正。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 6 | from: work | to: work | status: executing | outcome: pass，T-13 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9e77f8a2`、AutoLang `b799f648b` | next: work，T-14
