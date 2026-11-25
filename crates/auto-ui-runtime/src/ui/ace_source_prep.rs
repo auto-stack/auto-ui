@@ -4036,7 +4036,7 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
 }
 
 /// store model 的受检面形态（只动 `model { … }` 块里的字段行）：
-/// - `var xs []T = …` → `var xs List<T> = …`——包面视图观察不了方括号列表字段；
+/// - `var xs []T = …` → `var xs List<T> = …`；空的 `[]str` 由 AGE 原生解析为动态列表。
 /// - `var xs = []` → `var xs List<E> = []`，`E` 取自全部 push 点（见
 ///   [`infer_element_type`]）；元素是记录字面量时在前导 `use` 行之后合成类型声明。
 ///
@@ -4052,9 +4052,16 @@ fn normalize_store_model(src: &str) -> String {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         let nl = &line[trimmed.len()..];
         let replaced = match parse_model_field(line) {
-            Some(ModelField::Typed { indent, name, ty, rest }) => ty.strip_prefix("[]").map(|elem| {
-                format!("{indent}var {name} List<{elem}>{rest}{nl}")
-            }),
+            Some(ModelField::Typed { indent, name, ty, rest }) => {
+                // AGE gives an empty bracket text list the dynamic element type.
+                // List<str> instead requires owned elements, including when
+                // appending a field of a dynamic JSON row.
+                let empty_text_list = ty == "[]str" && rest.trim_start().strip_prefix('=')
+                    .is_some_and(|init| init.split("//").next().is_some_and(|code| code.trim() == "[]"));
+                ty.strip_prefix("[]").filter(|_| !empty_text_list).map(|elem| {
+                    format!("{indent}var {name} List<{elem}>{rest}{nl}")
+                })
+            }
             Some(ModelField::Untyped { indent, name, init }) if init == "[]" => {
                 untyped.push((name, indent));
                 None
@@ -5799,11 +5806,12 @@ mod tests {
     /// 行尾注释与换行保留）；handler 里的方括号局部量不动。
     #[test]
     fn p112_types_bracket_lists_in_the_store_model_only() {
-        let src = "store S {\r\n    model {\r\n        var xs []int = [] // ids\r\n        \
+        let src = "store S {\r\n    model {\r\n        var xs []int = [] // ids\r\n        var labels []str = [] // dynamic labels\r\n        \
                    var name str = \"\"\r\n        var ys []Rec\r\n    }\r\n    msg { Go }\r\n    on {\r\n        \
                    .Go -> {\r\n            var r2 []Rec = []\r\n            .name = \"x\"\r\n        }\r\n    }\r\n}\r\n";
         let out = prepare_store_units(vec![package_unit("s", src)]).remove(0).source;
         assert!(out.contains("        var xs List<int> = [] // ids\r\n"), "{out:?}");
+        assert!(out.contains("        var labels []str = [] // dynamic labels\r\n"), "{out:?}");
         assert!(out.contains("        var ys List<Rec>\r\n"), "{out:?}");
         assert!(out.contains("            var r2 []Rec = []\r\n"), "handler 局部量不动：{out:?}");
         assert_eq!(out.matches("\r\n").count(), src.matches("\r\n").count());
