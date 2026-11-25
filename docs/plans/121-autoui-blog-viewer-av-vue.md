@@ -224,6 +224,21 @@ AutoOS 仍用 `cdb4883812229576b1f21e6124cd900bfad7c630` 的原 Gallery，`navig
 - T-11 的接缝在 `NodeDesktopBridge` 的应用挂载和 `DesktopRoutes` 的页挂载边界。已有 `ProgramSnapshot::copy_model_fields` 只适用于同一个受检程序和快照。路由页独立快照时需保持已校验的字段类型和世代，并验证页面关闭后迟到回报状态及多应用隔离。
 - T-12 的入口为 `ace_package_sfc` 和 `ace_package_lane`。`PackageFragmentLane::compile` 会为平铺 handler 请求事件重放，ACE 在共享 Store 的场景保留该拒绝。路由 Store 的 handler 应走受检可执行体并接应用级上下文。各 SFC 的受检视图工厂持独立的 owned text/集合运行时，V-07 要用实际状态变更证明所有权接线，V-08 核对卸载和新实例。T-11/T-12 的运行态实现仍待验证。
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r2 | checkpoint: T-10 包级绑定与可选模型字段 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | base_commit: AutoUI `ada56780`、AutoLang `cc0d31bdf` | code_commit: AutoUI `0aca194b0c70570547e6dbd797ef33865491a27b`、AutoLang `f0fcbbcb554419ff93c90ce1065b7bc6e2be16cf` | task_ids: T-10 | next_responsible_role: work
+
+- 实际接缝选择：同包 Store 声明定位由 ACE 包绑定权威统一处理，直接引用完整声明身份。确有 `store` 模块时按显式模块处理，其余旧式别名要求同包实际声明唯一。AutoUI 两端的路由外壳与页面用这一包级范围投影并继续走正常受检编译。投影阶段保留坏 Store 的语法诊断，已绑定的有效页仍能独立投影。该接法复现普通模块优先的规则并在无工程文件系统的包入口同样生效。
+- 原样 021 仍失败。初次新工具重放 `--project` exit 4（0.388 s），严格 Vue 生成 exit 1（1.141 s），两者此前报 `BlogStore` 缺失。最新绑定探针在未改 021 的入口与实际包预处理输出上将错误定位到 `app::blog_store` 的语法声明，exit 4。原 `blog_store.at` SHA-256 仍为 `C5DC9B3005C413323DB5376BCF9480E7333AD5DB218CF7AC49FBBDECA381E542`。
+- 逐字段、逐 handler 临时对照把原声明拒绝收敛到 `var current ?Article = None` 和 `.current.claps = new_claps`。前者已接到现有受检 Option 类型，包场景和 widget runtime 均通过可选记录字段编译。后者在 `ClapPost` 的最小对照仍被语法拒绝。独立编译对照显示 `if .current != None` 中的标量赋值通过，同一分支读 `.current.id` 会把接收者诊断为 variant。该事实限定下一步在 AGE 中补受检的记录字段访问和更新，原样 021 尚未跑到后端绑定和产品交互。
+- 最小 `Tally` 对照已从 Iced 首页诊断推进为有效页面会话。专用真窗口短命令达到时限时有已挂载的页面状态和动作，平台呈现帧为 0，未作为实窗交互通过。严格 A2Vue 对照仍到达 `source.age.store-runtime` 的重放拒绝。两端 Store 所有权及跨路由共享仍归 T-11/T-12。
+
+| 验证 | 结果与实际执行时间 |
+|---|---|
+| `plan116_store_import`、`plan105_component_entries`、`plan981_grammar_scope` | 7/7、28/28、4/4。进程 0.081 s、0.389 s、0.484 s。新增绑定正反例 `p121_route_projection_and_package_bind_the_same_store` 0.147 s，含显式模块优先、歧义、坏声明。新增 `p121_store_model_accepts_optional_record_types`（包与 live 双入口）0.127 s。最后一次准备 6.02 s。 |
+| `aac1046_grammar_data_identity_binding` | 1/1，执行 0.28 s，准备 90 s。嵌入数据八段逐段核对，仅 `age-package` 与 `aac` 变化。 |
+| `plan124_routes` | 7/8，两条 NavigationMenu 用例通过。新增 `iced_routed_page_mounts_with_the_package_store_binding` 0.845 s，核首个真页会话 Store 值与关闭后的页释放。首次误查旧字段证据失败，改查实际 `package_states` 后通过。全目标 5.449 s。唯一仍失败的是既有 `av_package_routes_preserve_owner_across_navigation_and_reopen`，当前路径仍为 `/`，预期 `/book/17`。 |
+
+证据在 `D:/autostack/plan-artifacts/plan-121/t10-*`。装配诊断摘要 `DBCF1864F983FE21`，可选字段读取对照 `436027760C85CBAE`，Iced 新用例 `4112E1934C57DCA9`，路由组 `AD924D43FD39F7F4`（均 SHA-256 前 16 位）。两仓当前代码在专属分支待后续验证。T-10 未关闭。
+
 ## 10. 待澄清事项
 
 1. **021 后端联调余量。** `ace_back_api.rs` 的路由调用点与能力由 T-02 按实测复验。源码显示现有绑定支持固定段路径、GET/POST 及有限返回型。021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。当前仍在 Store 装配门，相关 API 尚未进入运行验证。以现有原 API、权限、失败和关闭合同为准。
