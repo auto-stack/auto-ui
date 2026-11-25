@@ -139,9 +139,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-13 冻结可选记录的检查与更新路径
   - work，AC-08，依赖 T-09 与 T-10 已提交的可选模型声明能力。从 §9 读写反例起步，用现有显式 Option 活臂投影与受检记录更新做正控，记录 handler 与 view 的可复用降级路径、事实失效点和 V-10/V-11 的运行入口。
   - 2026-11-25 已冻结 AV、A2X TS 与两种 AGE 包入口的对照结果，依据见 §9。
-- [ ] T-14 实现受检可选记录读写
+- [x] T-14 实现受检可选记录读写
   - work，AC-08，依赖 T-13。接通已冻结的字段写入语法、受检分支投影和更新，跟踪已有记录字段及 owned 值，跑 V-10、V-11 两端和语法回归。用原样 021 验该缺口解除，记录后续首阻断。T-10 的原样项目收据消费此结果。
-  - 2026-11-25 已通过成员赋值语法、view 标签比较和 TS owned 载荷转移回归。有效存在性分支的成员读写及原样项目运行仍待验，见 §9。
+  - 2026-11-25 两个包入口、AV 会话与 Node 实测通过 V-10/V-11。原文件的语言门用类型化 API 对照及整数路由参数验证。原样项目的真实后端接线和双端运行归 T-02、T-03、T-06，见 §9。
 
 ### 上游阶段 · 应用级 Store 与受检路由
 
@@ -295,6 +295,18 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 1 | from: work | to
 日志在 `D:/autostack/plan-artifacts/plan-121/t14-*`。原 021 Iced `A70EC53E7CE951CA`、Vue `1FA389775C692F9F`，Option 标签 `1D368BBB185CA51C`，TS 运行 `E501FA7960499C6F`（SHA-256 前 16 位）。
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 2 | from: work | to: work | status: executing | outcome: partial，T-14 语法门与 TS 转移反例已关闭 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `9eb2c0d2`、AutoLang `0a3691a70` | next: work，T-14
+
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-14 受检存在性分支与成员写回 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `c9e63602c9d951c3672477523a38468fd1828683`、AutoLang `aaadb0a3ca4622af1f70f3f4536d2724e8c8d794` | next_responsible_role: work，T-02 与 T-10
+
+- V-10 与 V-11 使用 `age_option_record_121.at` 覆盖两个包编译入口、实际 AV WidgetSession 和 Node 执行的受检 TS。存在性检查绑定原接收者，支持嵌套条件、`== None` 的 else 及 if 值表达式。未检查、检查另一字段、重赋后读取或写入、缺成员、写错类型均在源位置拒绝。大视图分段和只读模型的视图循环保留分支信息。
+- 两端运行时的同形 handler 在匹配 ID 时从 2 更新为 42，保持 ID 7 和 owned 文本 `keep`。不匹配时仍为 2，None 仍走空态。原样详情页的成员文本 `.split` 接到已有受检字符串实现。Node 在清空后核到活文本为 0，AV 验会话再次打开得到初始化值。
+- 使用类型化测试 API 单元，原 `blog_store.at` 在两个包入口均通过。原详情页的独立测试在内存中提供整数路由参数后，两入口均通过。原样独立输入的剩余诊断为缺少路由参数宿主。产品路由准备现已将原形 `router.param("id").to_int()` 作为一个整数参数表达式替换，Vue 路由生成回归实际通过。测试 API 返回固定值，真实 021 的后端模块仍待 T-02 接入。
+- ACE 导入组 10/10（0.45 s）、AV 包组 67/67（0.35 s）、A2X TS 运行组 15/15（0.36 s）、语法隔离 4/4（0.46 s）、AAC 嵌入身份 1/1（0.29 s）。`plan124_routes` 7/8（8.21 s），原 Gallery 的 Iced 菜单返焦及释放回归通过。既有 AV owner 用例仍停在 `/`，预期 `/book/17`。
+- SD-05 在 AutoLang 工作树的 `docs/specs/ace-migration/m2-autoui.md` 补入受检可选记录合同。原 Store 和详情页 SHA-256 分别为 `C5DC9B3005C413323DB5376BCF9480E7333AD5DB218CF7AC49FBBDECA381E542` 与 `EBAC2E18E441B6B620314E519339BF4C2B896B4E639942D48ABF38874B857B1A`。
+
+回放日志位于 `D:/autostack/plan-artifacts/plan-121/t14-*`。原源码编译对照 `D6CA52DC284D0434`、当前 ACE 导入组 `C002CD5495E3C6AB`、AV `260D81337DA158D7`、TS `8679827C83E51191`、路由 `C9187EFC8CAA8373` 为 SHA-256 前 16 位。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 3 | from: work | to: work | status: executing | outcome: partial，T-14 已通过语言及双运行时回归 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c9e63602`、AutoLang `aaadb0a3c` | next: work，T-02 扩展并接入真实 back.api，复验 T-10
 
 ## 10. 待澄清事项
 
