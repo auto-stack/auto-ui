@@ -521,6 +521,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 剩余两条：①在 `mir_verify` 对「dst=List 槽、src=JSON/Dyn 槽」的 Move 放行，并在运行期用「JSON 数组即列表 RC」的事实承担（非数组在迭代处已具名拒）；需先映射 type id 1/11 与 MirType 表，补正反用例。②新增一个受检的 Dyn→List 指令（更重）。
 - 建议：优先①，先转储该过渡模块的类型表确认 id；其余状态不变（A2Vue 18/18；AV 仅余此一跳）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: MIR Dyn→动态列表已放行（校验器+所有权）；新墙是 grafted `.trim()` 的 `av.text.scan/1` 能力没进 AGE 包面模块的 capabilities | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-lang ee6a29f46 / auto-ui 1298e911 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- 已提交：①`av-core` 的 `mir_verify` 与 `ownership` 对「dst=List<Dyn>、src=Dyn」的 Move 放行（打印确认 dst=11 `List(Dyn)`、src=1 `Dyn`）；②auto-ui 两条编译车道 grant `av.text.scan/1`。
+- 新墙：`STR_TRIM requires av.text.scan/1`——能力判定读的是 `module.capabilities`（由 `checked.required_capabilities()` 装配），而 grafted 的 text.at 片段的 `__ace_text_*` 内建在 AGE 包面解析时没有被 `hir_adapter` 的 `text_scan_signature` 分支识别（该分支只对 `auto_language` 生效），所以 requires 里没有该能力。
+- 下一步：让包面 graft 的文本片段也声明 `av.text.scan/1`（在 graft 装配处向该模块的 requires/能力集注入，或在 `hir_adapter` 对 AGE 面的 text 内建同样识别），然后复跑 017。
+- 状态：A2Vue 端完整（18/18 含 SSE）；AV 端仅余这条能力面与真窗脚本。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
