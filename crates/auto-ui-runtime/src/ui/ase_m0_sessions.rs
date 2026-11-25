@@ -116,7 +116,11 @@ pub enum AseSessionAction {
     Close(usize),
     /// frame 按钮（声明序 target；与窗口点击同一 typed 队列）。
     Click(usize),
-    PackageInput { message: String, occurrence: usize, text: Option<String> },
+    PackageInput {
+        message: String,
+        occurrence: usize,
+        text: Option<String>,
+    },
 }
 
 /// 一条会话生命周期记录（证据面；关闭后保留记录、释放 owner）。
@@ -139,11 +143,25 @@ struct LiveSession {
     clock: bool,
 }
 
+/// PLAN-1128：登记时的轻量 Todo 描述。只记录可信工程与数据根，不读取前端
+/// 闭包、不装配包单元、不建立服务——真正准备延至首次显式 Todo 导航。
+#[derive(Clone, Debug)]
+struct TodoPlan {
+    project: PathBuf,
+    code_root: PathBuf,
+    data_root: Option<PathBuf>,
+}
+
 struct TodoProject {
     units: Vec<ace_core::source::packages::PackageModuleInput>,
     service: ase_m0::todo_service::ServiceBinding,
     started: Instant,
     timings: Vec<SessionTiming>,
+    /// 本次准备真实读取的闭包文件数与字节数（按需装载计量）。
+    source_files: u64,
+    source_bytes: u64,
+    /// 就绪闭包的来源修订摘要（PLAN-1128；外壳与目录登记比对同一值）。
+    source_digest: String,
 }
 
 #[derive(serde::Serialize)]
@@ -182,6 +200,7 @@ pub struct AseSessionHost {
     selected: Option<usize>,
     next_id: usize,
     clock_app: Option<String>,
+    todo_plan: Option<TodoPlan>,
     todo_project: Option<TodoProject>,
     visibility: u64,
     clock: Option<VisibleClock>,
@@ -205,6 +224,7 @@ impl AseSessionHost {
             selected: None,
             next_id: 1,
             clock_app: None,
+            todo_plan: None,
             todo_project: None,
             visibility: 0,
             clock: None,
@@ -227,16 +247,16 @@ impl AseSessionHost {
     }
 
     /// Register the actual Gallery 013 project's native frontend and local backend.
+    ///
+    /// PLAN-1128：本调用只做轻量登记（工程/pac.at/前端入口存在性）——不读取
+    /// 前端闭包、不收集包单元、不建立服务绑定。第一次显式 Todo 导航才在
+    /// [`Self::begin_open`] 内按需准备（`ensure_todo_prepared`）。
     pub fn with_todo_project(
         mut self,
         project: &Path,
         code_root: PathBuf,
         data_root: Option<&Path>,
     ) -> Result<Self, String> {
-        use ase_m0::todo_service::{ServiceBinding, TODO_APP, TODO_VERSION};
-        use ase_m0::{Registry, RegistryApp};
-
-        let started = Instant::now();
         if self.apps.iter().any(|app| app.key == TODO_APP_KEY) {
             return Err("ASE Todo key is already registered".into());
         }
@@ -246,12 +266,76 @@ impl AseSessionHost {
             return Err(format!("013 manifest is missing: {}", manifest.display()));
         }
         let path = project.join("src/front/app.at");
-        let source = std::fs::read_to_string(&path)
+        if !path.is_file() {
+            return Err(format!("013 frontend is missing: {}", path.display()));
+        }
+        self.apps.push(AseApp {
+            key: TODO_APP_KEY.into(),
+            path: path.to_string_lossy().into_owned(),
+        });
+        self.todo_plan = Some(TodoPlan {
+            project,
+            code_root,
+            data_root: data_root.map(Path::to_path_buf),
+        });
+        Ok(self)
+    }
+
+    /// Todo 是否已登记（轻量描述；尚未准备运行闭包）。
+    pub fn todo_configured(&self) -> bool {
+        self.todo_plan.is_some()
+    }
+
+    /// Todo 运行闭包是否已准备（源读取 + 包单元 + 服务绑定）。
+    pub fn todo_prepared(&self) -> bool {
+        self.todo_project.is_some()
+    }
+
+    /// PLAN-1128：首次显式 Todo 导航的按需准备。真实读取前端闭包与后端源，
+    /// 收集包单元并建立本地服务绑定；记录读取文件/字节与准备耗时。重复调用
+    /// 复用已准备结果（零额外读取）。
+    fn ensure_todo_prepared(&mut self) -> Result<(), String> {
+        if self.todo_project.is_some() {
+            return Ok(());
+        }
+        let Some(plan) = self.todo_plan.clone() else {
+            return Err("ASE Todo project is not configured".into());
+        };
+        use ase_m0::todo_service::{ServiceBinding, TODO_APP, TODO_VERSION};
+        use ase_m0::{Registry, RegistryApp};
+
+        let started = Instant::now();
+        let path = plan.project.join("src/front/app.at");
+        // 读取闭包一次即得源、逐文件摘要与修订（目录/预览不复用它——它们
+        // 只读登记元数据与单份资料）。
+        let (source_digest, files) = super::ase_gallery::todo_closure_digest(&plan.project)?;
+        let app_index = files
+            .iter()
+            .position(|file| file.relative == "src/front/app.at")
+            .ok_or_else(|| format!("Todo closure is missing {}", path.display()))?;
+        let source = String::from_utf8(files[app_index].bytes.clone())
             .map_err(|error| format!("read {}: {error}", path.display()))?;
-        let modules = super::ace_route::front_route_modules(&path)?;
-        let (units, _) = super::ace_route::front_package_units(&path, &source, &modules)?;
+        let source_files = files.len() as u64;
+        let source_bytes = files.iter().map(|file| file.bytes.len() as u64).sum();
+        let unit = |id: String, source: String| ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id,
+            source: super::ace_widget_packages::normalize_legacy_json_import(source),
+            provider: None,
+        };
+        let mut units = vec![unit("app".into(), source)];
+        for file in &files[2..files.len() - 2] {
+            let id = std::path::Path::new(&file.relative)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| format!("Todo module has no file stem: {}", file.relative))?;
+            let source = String::from_utf8(file.bytes.clone())
+                .map_err(|error| format!("read {}: {error}", file.relative))?;
+            units.push(unit(id.to_string(), source));
+        }
         let registry = Registry {
-            dir: project,
+            dir: plan.project.clone(),
             apps: vec![RegistryApp {
                 identity: TODO_APP.into(),
                 version: TODO_VERSION.into(),
@@ -262,16 +346,25 @@ impl AseSessionHost {
                 capabilities: Vec::new(),
             }],
         };
-        let service = match data_root {
-            Some(root) => ServiceBinding::with_persistence(registry, code_root, TODO_REALM, root)
-                .map_err(|error| format!("Todo data grant: {error:?}"))?,
-            None => ServiceBinding::new(registry, code_root),
+        let service = match plan.data_root.as_deref() {
+            Some(root) => {
+                ServiceBinding::with_persistence(registry, plan.code_root.clone(), TODO_REALM, root)
+                    .map_err(|error| format!("Todo data grant: {error:?}"))?
+            }
+            None => ServiceBinding::new(registry, plan.code_root.clone()),
         };
-        self.apps.push(AseApp { key: TODO_APP_KEY.into(), path: path.to_string_lossy().into_owned() });
-        let mut todo = TodoProject { units, service, started, timings: Vec::new() };
+        let mut todo = TodoProject {
+            units,
+            service,
+            started,
+            timings: Vec::new(),
+            source_files,
+            source_bytes,
+            source_digest,
+        };
         todo.record("host_prepare", TODO_APP_KEY, None, started);
         self.todo_project = Some(todo);
-        Ok(self)
+        Ok(())
     }
 
     /// 已注册应用 key（声明序）。
@@ -332,9 +425,18 @@ impl AseSessionHost {
             return Err(msg);
         }
         let path = self.app_path(app_key)?;
+        // PLAN-1128：首次显式 Todo 导航才准备运行闭包（源读取/包单元/服务
+        // 绑定）；目录/搜索/预览阶段不触发。
+        if app_key == TODO_APP_KEY {
+            self.ensure_todo_prepared()?;
+        }
         self.metrics.loads += 1;
         let started = Instant::now();
-        let bridge = if let Some(todo) = self.todo_project.as_ref().filter(|_| app_key == TODO_APP_KEY) {
+        let bridge = if let Some(todo) = self
+            .todo_project
+            .as_ref()
+            .filter(|_| app_key == TODO_APP_KEY)
+        {
             let mut bridge = NodeDesktopBridge::load_package(todo.units.clone(), "app::app", 1)
                 .map_err(|error| format!("load refused for {app_key}: {error}"))?;
             bridge.install_todo_service(todo.service.clone(), TODO_REALM)?;
@@ -702,17 +804,31 @@ impl AseSessionHost {
                 })
                 .nth(occurrence)?;
             Some((session.id, frame.revision, target))
-        }).flatten().ok_or_else(|| format!("package input {message}[{occurrence}] is unavailable"))?;
+        })
+        .flatten()
+        .ok_or_else(|| format!("package input {message}[{occurrence}] is unavailable"))?;
         let input = if let PackageEventInput::Text(text) = payload {
-            NodeDesktopMsg::PackageText { session, instance: 0, revision, target, text }
+            NodeDesktopMsg::PackageText {
+                session,
+                instance: 0,
+                revision,
+                target,
+                text,
+            }
         } else {
-            NodeDesktopMsg::PackageClick { session, instance: 0, revision, target }
+            NodeDesktopMsg::PackageClick {
+                session,
+                instance: 0,
+                revision,
+                target,
+            }
         };
         self.package_message(input);
         Ok(())
     }
 
-    fn package_message(&mut self, message: NodeDesktopMsg) {
+    /// 包事件入真实 980 typed 队列（包视图 on 消息与脚本同一边界）。
+    pub fn package_message(&mut self, message: NodeDesktopMsg) {
         let click = matches!(message, NodeDesktopMsg::PackageClick { .. });
         if queue_package_message(message) && click {
             self.metrics.clicks_offered += 1;
@@ -734,7 +850,12 @@ impl AseSessionHost {
                     StepOutcome::Dispatched { .. } => {
                         self.metrics.dispatches += 1;
                         if let Some(todo) = &mut self.todo_project {
-                            todo.record("hidden_reply", &session.record.app_key, Some(session.record.id), started);
+                            todo.record(
+                                "hidden_reply",
+                                &session.record.app_key,
+                                Some(session.record.id),
+                                started,
+                            );
                         }
                     }
                     _ => {}
@@ -760,7 +881,11 @@ impl AseSessionHost {
         if let StepOutcome::Dispatched { msg, .. } = &outcome {
             self.metrics.dispatches += 1;
             if let Some(todo) = &mut self.todo_project {
-                let phase = if msg == "TodoFinished" { "visible_reply" } else { "visible_input" };
+                let phase = if msg == "TodoFinished" {
+                    "visible_reply"
+                } else {
+                    "visible_input"
+                };
                 todo.record(phase, &self.live[idx].record.app_key, Some(id), started);
             }
         }
@@ -790,9 +915,11 @@ impl AseSessionHost {
                 AseSessionAction::Select(id) => self.select(*id),
                 AseSessionAction::Close(id) => self.close_session(*id),
                 AseSessionAction::Click(target) => self.click(*target),
-                AseSessionAction::PackageInput { message, occurrence, text } => {
-                    self.package_input(message, *occurrence, text.clone())
-                }
+                AseSessionAction::PackageInput {
+                    message,
+                    occurrence,
+                    text,
+                } => self.package_input(message, *occurrence, text.clone()),
             };
             if let Err(e) = result {
                 self.errors.push(format!("script {action:?}: {e}"));
@@ -808,7 +935,16 @@ impl AseSessionHost {
     }
 
     pub fn todo_inventory(&self) -> Option<ase_m0::todo_service::Inventory> {
-        self.todo_project.as_ref().map(|todo| todo.service.inventory())
+        self.todo_project
+            .as_ref()
+            .map(|todo| todo.service.inventory())
+    }
+
+    /// 已准备 Todo 闭包的来源修订摘要（未准备 → None）。
+    pub fn todo_source_digest(&self) -> Option<&str> {
+        self.todo_project
+            .as_ref()
+            .map(|todo| todo.source_digest.as_str())
     }
 
     /// 该会话真实 handler 执行计数（引擎 `dispatch_log` 同源）。
@@ -910,6 +1046,17 @@ impl AseSessionHost {
                     session.package_frame(0).map(|frame| format!("{:?}", frame.view))
                 }).flatten(),
             })),
+            "todo_plan": {
+                "configured": self.todo_plan.is_some(),
+                "prepared": self.todo_project.is_some(),
+                "source_files": self.todo_project.as_ref().map_or(0, |p| p.source_files),
+                "source_bytes": self.todo_project.as_ref().map_or(0, |p| p.source_bytes),
+                "source_digest": self.todo_project.as_ref().map(|p| p.source_digest.clone()),
+                "project": self.todo_plan.as_ref().map(|p| p.project.to_string_lossy().into_owned()),
+                "data_root": self.todo_plan.as_ref().and_then(|p| {
+                    p.data_root.as_ref().map(|r| r.to_string_lossy().into_owned())
+                }),
+            },
             "switches": self.switches,
             "clock": {
                 "registrations": usize::from(self.clock.is_some()),

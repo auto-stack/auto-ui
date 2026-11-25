@@ -32,7 +32,12 @@
 //! 本模块不复制 FFI/解析/窗口，不修改 980/981 模块；观察口与负控共用
 //! 同一真实调用边界。
 
-use crate::ui::ace_node_desktop::{current_session, StepOutcome};
+use crate::ui::ace_node_desktop::{
+    current_session, selected_package_view, NodeDesktopMsg, StepOutcome,
+};
+use crate::ui::ase_gallery::{
+    self, CatalogEntry, Preview, PreviewKind, TODO_IDENTITY, TODO_SESSION_KEY,
+};
 use crate::ui::ase_m0_sessions::{AseApp, AseOpenTicket, AseSessionHost};
 use crate::ui::autoweb_nav::{AutowebNavOptions, WebNavWorker};
 use crate::ui::component::FocusRequest;
@@ -49,6 +54,18 @@ pub const SHELL_IDENTITY_COUNTER: &str = "auto.demo.counter";
 pub const SHELL_IDENTITY_CLOCK: &str = "auto.demo.clock";
 /// 冻结的内建 Gallery 目录身份（元数据页，零 guest）。
 pub const SHELL_IDENTITY_GALLERY: &str = "auto.gallery";
+/// 冻结的 Todo 演示身份（PLAN-1128；原 Gallery 013，经 1111/1112 本地绑定）。
+pub use crate::ui::ase_gallery::TODO_IDENTITY as SHELL_IDENTITY_TODO;
+
+/// 外壳身份 → 会话层 app key（Todo 的 1111/1112 登记 key 为 `todo`，其余
+/// 与身份同名）。
+fn session_key_of(identity: &str) -> &str {
+    if identity == TODO_IDENTITY {
+        TODO_SESSION_KEY
+    } else {
+        identity
+    }
+}
 
 /// 窄窗判据（逻辑 px）：低于此宽度收藏栏自动收纳、页签标题截断（次要
 /// 工具经窗口菜单 ⋯ 保持可达）。
@@ -361,6 +378,11 @@ pub struct ShellTab {
     pub pending: Option<PendingNav>,
     pub failure: Option<NavFailure>,
     pub nav_generation: u64,
+    /// PLAN-1128：目录页上的教程/源码预览（非 guest；不改变已提交地址与
+    /// 历史）。导航离开目录时清空。
+    pub preview: Option<Preview>,
+    /// 最近一次预览拒绝（具名；已提交页面与历史不动）。
+    pub preview_error: Option<String>,
 }
 
 impl ShellTab {
@@ -373,6 +395,8 @@ impl ShellTab {
             pending: None,
             failure: None,
             nav_generation: 0,
+            preview: None,
+            preview_error: None,
         }
     }
 
@@ -402,6 +426,18 @@ pub struct NavEvent {
     pub outcome: String,
 }
 
+/// 一条预览尝试（证据面：身份/类别/路径/摘要/核验结果；失败具名）。
+#[derive(Clone, Debug)]
+pub struct PreviewEvent {
+    pub tick: usize,
+    pub identity: String,
+    pub kind: String,
+    pub path: String,
+    pub sha256: String,
+    pub verified: bool,
+    pub message: Option<String>,
+}
+
 /// 菜单（七区：标题/菜单栏）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellMenu {
@@ -426,10 +462,28 @@ pub enum ShellAction {
     Click(usize),
     FavoriteAdd,
     FavoriteDelete(usize),
+    /// 从收藏打开（索引序；与收藏栏按钮同一消息面）。
+    FavoriteOpen(usize),
+    /// 地址栏提交（编辑态写入 + 统一导航入口；与回车同一消息面）。
+    BarOpen(String),
     ToggleBar,
     TogglePanel,
     HoverIn(String),
     HoverOut,
+    /// PLAN-1128：目录关键词筛选（空 = 全部）。
+    CatalogFilter(String),
+    /// 打开登记教程预览（身份；零 guest）。
+    PreviewTutorial(String),
+    /// 打开第 idx 份登记源码预览（身份，索引；零 guest）。
+    PreviewSource(String, usize),
+    /// 关闭预览回到目录索引。
+    ClosePreview,
+    /// 包视图业务输入（真实 980 typed 队列；与脚本同一边界）。
+    PackageInput {
+        message: String,
+        occurrence: usize,
+        text: Option<String>,
+    },
 }
 
 /// AutoScape 浏览器宿主：冻结登记表 + 页签表 + 导航状态机 + 收藏 +
@@ -443,6 +497,17 @@ pub struct AutoscapeHost {
     active: usize,
     next_tab_id: usize,
     bookmarks: Vec<Bookmark>,
+    /// PLAN-1128：轻量目录登记（Counter/Clock/Todo；不内嵌执行闭包）。
+    catalog: Vec<CatalogEntry>,
+    /// 目录关键词筛选（标题/分类/关键词/身份/摘要，大小写不敏感）。
+    catalog_filter: String,
+    /// 预览真实读取计量（V-02：目录/搜索零读取，预览只读其局部资料）。
+    catalog_reads: u64,
+    catalog_bytes: u64,
+    /// 预览尝试日志（成功/拒绝均具名；不改已提交页面）。
+    pub preview_log: Vec<PreviewEvent>,
+    /// 已登记 Todo 工程根（未登记 → None；目录/Todo 条目仍可出现）。
+    todo_project: Option<PathBuf>,
     show_favorites_bar: bool,
     favorites_panel_open: bool,
     open_menu: Option<ShellMenu>,
@@ -461,6 +526,9 @@ pub struct AutoscapeHost {
     pub errors: Vec<String>,
     script: Vec<(usize, ShellAction)>,
     tick_no: usize,
+    /// 脚本收口要求关窗：下一个 tick 在主线程执行 `close_all`（资源终态）。
+    shutdown_requested: bool,
+    shutdown_result: Option<Result<(), String>>,
 }
 
 impl AutoscapeHost {
@@ -513,13 +581,19 @@ impl AutoscapeHost {
         }
         let mut shell = AutoscapeHost {
             apps,
-            fixture_root,
+            fixture_root: fixture_root.clone(),
             store,
             sessions,
             tabs: Vec::new(),
             active: 0,
             next_tab_id: 1,
             bookmarks,
+            catalog: ase_gallery::fixture_entries(&fixture_root),
+            catalog_filter: String::new(),
+            catalog_reads: 0,
+            catalog_bytes: 0,
+            preview_log: Vec::new(),
+            todo_project: None,
             show_favorites_bar: true,
             favorites_panel_open: false,
             open_menu: None,
@@ -533,6 +607,8 @@ impl AutoscapeHost {
             errors,
             script: Vec::new(),
             tick_no: 0,
+            shutdown_requested: false,
+            shutdown_result: None,
         };
         shell.new_tab();
         shell
@@ -554,6 +630,159 @@ impl AutoscapeHost {
     pub fn with_autoweb_options(mut self, options: AutowebNavOptions) -> Self {
         self.web_options = options;
         self
+    }
+
+    /// PLAN-1128：登记原 Gallery 013 工程（轻量：目录条目 + 会话层台账）。
+    /// 运行闭包在首次显式 Todo 导航时才准备；`data_root` 为显式授予的数据
+    /// 根（None = 1112 的内存模式）。目录/搜索/预览不触发准备。
+    pub fn with_todo_project(
+        mut self,
+        project: PathBuf,
+        code_root: PathBuf,
+        data_root: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let project = project
+            .canonicalize()
+            .map_err(|error| format!("Todo project root: {error}"))?;
+        let entry = ase_gallery::todo_entry(&project);
+        let sessions = std::mem::replace(&mut self.sessions, AseSessionHost::new(Vec::new()));
+        self.sessions = sessions.with_todo_project(&project, code_root, data_root.as_deref())?;
+        self.apps.push(ShellApp {
+            identity: TODO_IDENTITY.to_string(),
+            display: "Todo".to_string(),
+            kind: ShellAppKind::Node {
+                path: project
+                    .join("src/front/app.at")
+                    .to_string_lossy()
+                    .into_owned(),
+            },
+        });
+        self.catalog.retain(|entry| entry.identity != TODO_IDENTITY);
+        self.catalog.push(entry);
+        self.todo_project = Some(project);
+        Ok(self)
+    }
+
+    /// 目录登记（Counter/Clock/Todo 声明序）。
+    pub fn catalog(&self) -> &[CatalogEntry] {
+        &self.catalog
+    }
+
+    pub fn catalog_filter(&self) -> &str {
+        &self.catalog_filter
+    }
+
+    /// 关键词筛选（空 = 全部）。
+    pub fn set_catalog_filter(&mut self, text: String) {
+        self.catalog_filter = text;
+    }
+
+    /// 当前筛选结果的登记项。
+    pub fn filtered_catalog(&self) -> Vec<&CatalogEntry> {
+        self.catalog
+            .iter()
+            .filter(|entry| entry.matches(&self.catalog_filter))
+            .collect()
+    }
+
+    /// 预览造成的真实读取计量（次/字节；目录与搜索恒为零增长）。
+    pub fn catalog_read_meter(&self) -> (u64, u64) {
+        (self.catalog_reads, self.catalog_bytes)
+    }
+
+    pub fn active_preview(&self) -> Option<&Preview> {
+        self.tabs[self.active].preview.as_ref()
+    }
+
+    pub fn preview_error(&self) -> Option<&str> {
+        self.tabs[self.active].preview_error.as_deref()
+    }
+
+    pub fn todo_project(&self) -> Option<&Path> {
+        self.todo_project.as_deref()
+    }
+
+    /// 打开一条目录资料的只读预览（教程/源码）。只读该一份文件并核登记
+    /// 摘要；不创建 guest、不装配 Todo 闭包、不改已提交地址与历史。
+    pub fn open_preview(&mut self, identity: &str, kind: PreviewKind) -> Result<(), String> {
+        let Some(entry) = self
+            .catalog
+            .iter()
+            .find(|entry| entry.identity == identity)
+            .cloned()
+        else {
+            let message = format!("preview refused: identity {identity:?} is not in the catalog");
+            self.tabs[self.active].preview_error = Some(message.clone());
+            return Err(message);
+        };
+        self.catalog_reads += 1;
+        match ase_gallery::open_preview(&entry, kind) {
+            Ok(preview) => {
+                self.catalog_bytes += preview.bytes as u64;
+                self.tabs[self.active].preview_error = None;
+                self.tabs[self.active].preview = Some(preview.clone());
+                self.preview_log.push(PreviewEvent {
+                    tick: self.tick_no,
+                    identity: preview.identity,
+                    kind: preview.kind_label,
+                    path: preview.path,
+                    sha256: preview.sha256,
+                    verified: true,
+                    message: None,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.tabs[self.active].preview = None;
+                self.tabs[self.active].preview_error = Some(error.clone());
+                let doc = match kind {
+                    PreviewKind::Tutorial => entry.tutorial.clone(),
+                    PreviewKind::Source(index) => entry.sources.get(index).cloned(),
+                };
+                self.preview_log.push(PreviewEvent {
+                    tick: self.tick_no,
+                    identity: entry.identity,
+                    kind: kind.label(),
+                    path: doc.as_ref().map(|doc| doc.path.clone()).unwrap_or_default(),
+                    sha256: doc.map(|doc| doc.sha256).unwrap_or_default(),
+                    verified: false,
+                    message: Some(error.clone()),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    /// 从收藏打开（索引序；与收藏栏按钮同一消息面）。
+    pub fn open_favorite(&mut self, index: usize) -> Result<(), String> {
+        let Some(address) = self.bookmarks.get(index).map(|b| b.address.clone()) else {
+            return Err(format!(
+                "favorite open refused: index {index} out of range ({} bookmarks)",
+                self.bookmarks.len()
+            ));
+        };
+        self.navigate(&address)
+    }
+
+    /// 关闭预览（回到目录索引；已提交地址/历史不动）。
+    pub fn close_preview(&mut self) {
+        self.tabs[self.active].preview = None;
+        self.tabs[self.active].preview_error = None;
+    }
+
+    /// frame 业务输入（真实包动作：文本或激活；同窗口输入同一队列）。
+    pub fn package_input(
+        &mut self,
+        message: &str,
+        occurrence: usize,
+        text: Option<String>,
+    ) -> Result<(), String> {
+        self.sessions.package_input(message, occurrence, text)
+    }
+
+    /// 包事件入真实 980 typed 队列（包视图 on 消息与脚本同一边界）。
+    pub fn package_message(&mut self, message: NodeDesktopMsg) {
+        self.sessions.package_message(message);
     }
 
     /// PLAN-1119：网络导航 worker 观察口（在途计数/事件 drain 由 step 承担）。
@@ -828,11 +1057,48 @@ impl AutoscapeHost {
             });
         }
         self.tabs[self.active].failure = None;
+        // 目录预览与导航互斥：任何新导航离开目录索引（含重开同页）。
+        self.tabs[self.active].preview = None;
+        self.tabs[self.active].preview_error = None;
         // 分段装载：guest 真实编译成票据；Gallery 仅元数据；网络目标交
         // worker（事件驱动完成——可更新所属后台页签）。
         let (ticket, web_cancel) = match &target.kind {
-            ShellAppKind::Node { .. } => match self.sessions.begin_open(&target.identity) {
-                Ok(ticket) => (Some(ticket), None),
+            ShellAppKind::Node { .. } => match self
+                .sessions
+                .begin_open(session_key_of(&target.identity))
+            {
+                Ok(ticket) => {
+                    // PLAN-1128：Todo 的首次导航才准备闭包；准备出的来源修订
+                    // 必须与目录登记一致，否则拒载（不把新闭包装成旧版本）。
+                    if target.identity == TODO_IDENTITY {
+                        let expected = self
+                            .catalog
+                            .iter()
+                            .find(|entry| entry.identity == TODO_IDENTITY)
+                            .map(|entry| entry.revision.clone());
+                        let found = self.sessions.todo_source_digest().map(str::to_string);
+                        if expected.is_none() || found != expected {
+                            drop(ticket);
+                            let error = format!(
+                                "source revision mismatch: catalog declares {} / prepared {}; \
+                                 refusing to open {} as the registered revision",
+                                expected.unwrap_or_else(|| "<unregistered>".into()),
+                                found.unwrap_or_else(|| "<none>".into()),
+                                target.canonical
+                            );
+                            self.tabs[self.active].failure = Some(NavFailure {
+                                address: target.canonical.clone(),
+                                message: error.clone(),
+                                generation,
+                            });
+                            self.log("navigate", &target.canonical, format!("refused: {error}"));
+                            self.errors
+                                .push(format!("navigate {}: {error}", target.canonical));
+                            return Err(error);
+                        }
+                    }
+                    (Some(ticket), None)
+                }
                 Err(error) => {
                     self.tabs[self.active].failure = Some(NavFailure {
                         address: target.canonical.clone(),
@@ -1236,6 +1502,11 @@ impl AutoscapeHost {
                 ShellAction::Click(target) => self.click(*target),
                 ShellAction::FavoriteAdd => self.add_favorite(),
                 ShellAction::FavoriteDelete(index) => self.remove_favorite(*index),
+                ShellAction::FavoriteOpen(index) => self.open_favorite(*index),
+                ShellAction::BarOpen(text) => {
+                    self.address_edited(text.clone());
+                    self.submit_address()
+                }
                 ShellAction::ToggleBar => {
                     self.toggle_favorites_bar();
                     Ok(())
@@ -1252,6 +1523,25 @@ impl AutoscapeHost {
                     self.hover_out();
                     Ok(())
                 }
+                ShellAction::CatalogFilter(text) => {
+                    self.set_catalog_filter(text.clone());
+                    Ok(())
+                }
+                ShellAction::PreviewTutorial(identity) => {
+                    self.open_preview(identity, PreviewKind::Tutorial)
+                }
+                ShellAction::PreviewSource(identity, index) => {
+                    self.open_preview(identity, PreviewKind::Source(*index))
+                }
+                ShellAction::ClosePreview => {
+                    self.close_preview();
+                    Ok(())
+                }
+                ShellAction::PackageInput {
+                    message,
+                    occurrence,
+                    text,
+                } => self.package_input(message, *occurrence, text.clone()),
             };
             if let Err(error) = result {
                 self.errors.push(format!("script {action:?}: {error}"));
@@ -1394,7 +1684,27 @@ impl AutoscapeHost {
         self.run_due_script();
         self.drain_web_events();
         self.commit_active_pending();
-        self.sessions.step_selected()
+        let outcome = self.sessions.step_selected();
+        // 脚本收口（PLAN-1128）：要求关窗时在主线程执行一次真实 close_all，
+        // 记录资源终态；重复 tick 不再执行。
+        if self.shutdown_requested && self.shutdown_result.is_none() {
+            self.shutdown_result = Some(self.close_all());
+        }
+        outcome
+    }
+
+    /// 请求脚本收口关窗（观察线程只置位；真实清理只在窗口 tick 主线程）。
+    pub fn request_shutdown(&mut self) {
+        self.shutdown_requested = true;
+    }
+
+    /// 收口清理是否已完成（观察线程据此写终态证据并退出）。
+    pub fn shutdown_done(&self) -> bool {
+        self.shutdown_result.is_some()
+    }
+
+    pub fn shutdown_result(&self) -> Option<&Result<(), String>> {
+        self.shutdown_result.as_ref()
     }
 
     /// 关窗收口：释放全部 guest 会话（引擎 owner + 状态根）；网络请求
@@ -1447,6 +1757,18 @@ impl AutoscapeHost {
                             "body_bytes": web.body.len(),
                         })),
                     "nav_generation": tab.nav_generation,
+                    "preview": tab.preview.as_ref().map(|preview| serde_json::json!({
+                        "identity": preview.identity,
+                        "kind": preview.kind_label,
+                        "path": preview.path,
+                        "version": preview.version,
+                        "revision": preview.revision,
+                        "declared_sha256": preview.declared_sha256,
+                        "sha256": preview.sha256,
+                        "bytes": preview.bytes,
+                        "body_bytes": preview.body.len(),
+                    })),
+                    "preview_error": tab.preview_error,
                     "history": tab.history.iter().map(|e| serde_json::json!({
                         "address": e.address, "title": e.title,
                     })).collect::<Vec<_>>(),
@@ -1466,6 +1788,31 @@ impl AutoscapeHost {
             "web_in_flight": self.web_in_flight(),
             "fixture_root": self.fixture_root.to_string_lossy(),
             "config_root": self.store.root().to_string_lossy(),
+            "catalog": self.catalog.iter().map(|entry| serde_json::json!({
+                "identity": entry.identity,
+                "title": entry.title,
+                "category": entry.category,
+                "keywords": entry.keywords,
+                "summary": entry.summary,
+                "version": entry.version,
+                "revision": entry.revision,
+                "tutorial": entry.tutorial.as_ref().map(|doc| serde_json::json!({
+                    "label": doc.label, "path": doc.path, "sha256": doc.sha256,
+                })),
+                "sources": entry.sources.iter().map(|doc| serde_json::json!({
+                    "label": doc.label, "path": doc.path, "sha256": doc.sha256,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "catalog_filter": self.catalog_filter,
+            "catalog_reads": self.catalog_reads,
+            "catalog_bytes": self.catalog_bytes,
+            "preview_log": self.preview_log.iter().map(|event| serde_json::json!({
+                "tick": event.tick, "identity": event.identity, "kind": event.kind,
+                "path": event.path, "sha256": event.sha256,
+                "verified": event.verified, "message": event.message,
+            })).collect::<Vec<_>>(),
+            "todo_project": self.todo_project.as_ref().map(|root| root.to_string_lossy().into_owned()),
+            "package_view": selected_package_view().is_some(),
             "tabs": tabs,
             "active_tab": self.active,
             "bookmarks": self.bookmarks,
@@ -1500,6 +1847,8 @@ pub fn address_input_id() -> String {
 }
 
 const ADDRESS_PLACEHOLDER: &str = "地址";
+/// 目录筛选输入框的确定性占位（与地址栏同族 id 规则；真窗脚本用消息面）。
+const CATALOG_FILTER_PLACEHOLDER: &str = "筛选目录";
 
 /// 安装外壳宿主（窗口进程一次）。
 pub fn install_shell_host(host: AutoscapeHost) {
@@ -1545,6 +1894,11 @@ pub enum ShellMsg {
     FavoriteDelete(usize),
     RetryFailed,
     FrameClick(usize),
+    CatalogFilter(String),
+    PreviewTutorial(String),
+    PreviewSource(String, usize),
+    ClosePreview,
+    Package(NodeDesktopMsg),
     ShellTick,
 }
 
@@ -1630,12 +1984,7 @@ impl Component for AutoscapeWindow {
                 let _ = with_shell_host(|h| h.hover_out());
             }
             ShellMsg::FavoriteOpen(index) => {
-                let address =
-                    with_shell_host(|h| h.bookmarks().get(index).map(|b| b.address.clone()))
-                        .flatten();
-                if let Some(address) = address {
-                    let _ = with_shell_host(|h| h.navigate(&address));
-                }
+                let _ = with_shell_host(|h| h.open_favorite(index));
             }
             ShellMsg::FavoriteDelete(index) => {
                 let _ = with_shell_host(|h| h.remove_favorite(index));
@@ -1645,6 +1994,21 @@ impl Component for AutoscapeWindow {
             }
             ShellMsg::FrameClick(target) => {
                 let _ = with_shell_host(|h| h.click(target));
+            }
+            ShellMsg::CatalogFilter(text) => {
+                let _ = with_shell_host(|h| h.set_catalog_filter(text));
+            }
+            ShellMsg::PreviewTutorial(identity) => {
+                let _ = with_shell_host(|h| h.open_preview(&identity, PreviewKind::Tutorial));
+            }
+            ShellMsg::PreviewSource(identity, index) => {
+                let _ = with_shell_host(|h| h.open_preview(&identity, PreviewKind::Source(index)));
+            }
+            ShellMsg::ClosePreview => {
+                let _ = with_shell_host(|h| h.close_preview());
+            }
+            ShellMsg::Package(message) => {
+                let _ = with_shell_host(|h| h.package_message(message));
             }
             ShellMsg::ShellTick => {
                 let _ = with_shell_host(|h| h.step());
@@ -1728,6 +2092,10 @@ impl Component for AutoscapeWindow {
                 h.hover_hint().map(|s| s.to_string()),
                 h.status_line(),
                 h.apps().to_vec(),
+                h.active_tab().preview.clone(),
+                h.active_tab().preview_error.clone(),
+                h.catalog().to_vec(),
+                h.catalog_filter().to_string(),
             )
         });
         let Some((
@@ -1743,6 +2111,10 @@ impl Component for AutoscapeWindow {
             hover_hint,
             status_line,
             apps,
+            preview,
+            preview_error,
+            catalog,
+            catalog_filter,
         )) = snapshot
         else {
             return View::col()
@@ -1956,6 +2328,13 @@ impl Component for AutoscapeWindow {
                 app.canonical() == address && matches!(app.kind, ShellAppKind::Node { .. })
             })
         });
+        // PLAN-1128：guest 用真实包视图（文本/载荷输入的受检投影；on 消息
+        // 直接入 980 typed 队列），文字投影只作无包视图时的回退。
+        let package_view = if committed_is_guest && preview.is_none() {
+            selected_package_view()
+        } else {
+            None
+        };
         if let Some(web) = web_doc {
             // 网络只读文档（PLAN-1119）：来源行 + 已验证 AutoDown 只读视图
             // （渲染前准入已拒图片/HTML/组件指令/越域链接——零隐式资源）。
@@ -1973,8 +2352,49 @@ impl Component for AutoscapeWindow {
                 &web.body, true,
             ));
             content = content.child(doc.build());
+        } else if let Some(preview) = preview {
+            // PLAN-1128：教程/只读源码预览（已核登记摘要；零 guest）。
+            let mut doc = View::col().spacing(6).padding(12);
+            let mut head = View::row().spacing(6);
+            head = head
+                .child(View::button_styled(
+                    "返回目录",
+                    ShellMsg::ClosePreview,
+                    "px-2 py-1 rounded bg-muted text-foreground",
+                ))
+                .child(View::text_styled(
+                    format!(
+                        "{} · {} · v{}",
+                        preview.title, preview.kind_label, preview.version
+                    ),
+                    "font-bold",
+                ));
+            doc = doc.child(head.build());
+            doc = doc
+                .child(View::text_styled(
+                    format!("来源修订 {}", preview.revision),
+                    "text-xs",
+                ))
+                .child(View::text_styled(
+                    format!(
+                        "{} · sha256 {} · {} 字节",
+                        preview.path, preview.sha256, preview.bytes
+                    ),
+                    "text-xs",
+                ));
+            doc = if preview.kind == PreviewKind::Tutorial {
+                doc.child(crate::ui::autodown_render::render_document::<ShellMsg>(
+                    &preview.body,
+                    true,
+                ))
+            } else {
+                doc.child(View::text_styled(preview.body.clone(), "font-mono"))
+            };
+            content = content.child(doc.build());
         } else if committed_is_guest {
-            if let Some((texts, states, buttons, generation)) = current_session(|s| {
+            if let Some(view) = package_view {
+                content = content.child(view.map_msg(ShellMsg::Package));
+            } else if let Some((texts, states, buttons, generation)) = current_session(|s| {
                 (
                     s.texts.clone(),
                     s.states.clone(),
@@ -2006,51 +2426,23 @@ impl Component for AutoscapeWindow {
                 frame = frame.child(row.build());
                 content = content.child(frame.build());
             }
+        } else if let Some(error) = preview_error {
+            // 预览不可用（摘要不符/缺失）：具名提示，不展示旧内容冒充当前版本。
+            let mut row = View::row().spacing(6);
+            row = row
+                .child(View::text_styled(
+                    format!("预览不可用: {error}"),
+                    "text-destructive",
+                ))
+                .child(View::button_styled(
+                    "返回目录",
+                    ShellMsg::ClosePreview,
+                    "px-2 py-1 rounded bg-muted text-foreground",
+                ));
+            content = content.child(row.build());
+            content = content.child(gallery_index(&catalog, &catalog_filter));
         } else if committed_address.is_some() {
-            // Gallery 目录卡片（元数据；悬停显示目标；点击装载 guest）。
-            let mut gallery = View::col().spacing(8).padding(12);
-            gallery = gallery.child(View::text_styled("Gallery", "text-lg font-bold"));
-            gallery = gallery.child(View::text_styled(
-                "本地应用目录（点击卡片打开；此处零装载）",
-                "text-sm",
-            ));
-            let mut cards = View::row().spacing(8);
-            for app in &apps {
-                if matches!(app.kind, ShellAppKind::Gallery) {
-                    continue;
-                }
-                let canonical = app.canonical();
-                let mut card = View::col().spacing(2);
-                card = card
-                    .child(View::text_styled(app.display.clone(), "font-bold"))
-                    .child(View::text_styled(canonical.clone(), "text-sm"));
-                let card = card
-                    .child(View::button_styled(
-                        "打开",
-                        ShellMsg::OpenAddress(canonical.clone()),
-                        "px-2 py-1 rounded bg-primary text-primary-foreground",
-                    ))
-                    .build();
-                // 悬停命中区：进入/离开 → 状态栏目标提示（七区语义）。
-                let hovered = View::MouseArea {
-                    content: Box::new(card),
-                    on_enter: Some(ShellMsg::HoverIn(canonical.clone())),
-                    on_exit: Some(ShellMsg::HoverOut),
-                    on_double_click: None,
-                    on_click: Some(ShellMsg::OpenAddress(canonical.clone())),
-                    on_context_menu: None,
-                    on_release: None,
-                    on_move: None,
-                    logical_extent: None,
-                    style: Some(
-                        crate::ui::style::Style::parse("p-3 rounded-lg border bg-card")
-                            .expect("frozen card style"),
-                    ),
-                };
-                cards = cards.child(hovered);
-            }
-            gallery = gallery.child(cards.build());
-            content = content.child(gallery.build());
+            content = content.child(gallery_index(&catalog, &catalog_filter));
         } else {
             content = content.child(View::text("新页签"));
         }
@@ -2098,6 +2490,78 @@ impl Component for AutoscapeWindow {
 
         root.build()
     }
+}
+
+/// PLAN-1128：内建 Gallery 目录索引（轻量登记卡片 + 关键词筛选 + 教程/源码
+/// 预览入口）。本函数不读任何文件、不建会话——预览由显式消息触发。
+fn gallery_index(catalog: &[CatalogEntry], filter: &str) -> View<ShellMsg> {
+    let mut gallery = View::col().spacing(8).padding(12);
+    gallery = gallery
+        .child(View::text_styled("Gallery", "text-lg font-bold"))
+        .child(View::text_styled(
+            "本地应用目录（筛选不装载；预览只读所选资料；打开才准备应用）",
+            "text-sm",
+        ))
+        .child(
+            View::input(CATALOG_FILTER_PLACEHOLDER)
+                .value(filter.to_string())
+                .on_text(ShellMsg::CatalogFilter)
+                .style("w-full")
+                .build(),
+        );
+    let mut cards = View::row().spacing(8);
+    for entry in catalog.iter().filter(|entry| entry.matches(filter)) {
+        let canonical = entry.canonical();
+        let mut card = View::col().spacing(2);
+        card = card
+            .child(View::text_styled(entry.title.clone(), "font-bold"))
+            .child(View::text_styled(
+                format!("{} · v{}", entry.category, entry.version),
+                "text-sm",
+            ))
+            .child(View::text_styled(canonical.clone(), "text-sm"))
+            .child(View::text_styled(entry.summary.clone(), "text-xs"));
+        let mut actions = View::row().spacing(4);
+        actions = actions.child(View::button_styled(
+            "打开",
+            ShellMsg::OpenAddress(canonical.clone()),
+            "px-2 py-1 rounded bg-primary text-primary-foreground",
+        ));
+        if entry.tutorial.is_some() {
+            actions = actions.child(View::button_styled(
+                "教程",
+                ShellMsg::PreviewTutorial(entry.identity.clone()),
+                "px-2 py-1 rounded bg-secondary text-secondary-foreground",
+            ));
+        }
+        for (index, doc) in entry.sources.iter().enumerate() {
+            actions = actions.child(View::button_styled(
+                format!("源码·{}", doc.label),
+                ShellMsg::PreviewSource(entry.identity.clone(), index),
+                "px-2 py-1 rounded bg-secondary text-secondary-foreground",
+            ));
+        }
+        let card = card.child(actions.build()).build();
+        // 悬停命中区：进入/离开 → 状态栏目标提示（七区语义）。
+        let hovered = View::MouseArea {
+            content: Box::new(card),
+            on_enter: Some(ShellMsg::HoverIn(canonical.clone())),
+            on_exit: Some(ShellMsg::HoverOut),
+            on_double_click: None,
+            on_click: Some(ShellMsg::OpenAddress(canonical.clone())),
+            on_context_menu: None,
+            on_release: None,
+            on_move: None,
+            logical_extent: None,
+            style: Some(
+                crate::ui::style::Style::parse("p-3 rounded-lg border bg-card")
+                    .expect("frozen card style"),
+            ),
+        };
+        cards = cards.child(hovered);
+    }
+    gallery = gallery.child(cards.build());
+    gallery.build()
 }
 
 fn menu_label(menu: ShellMenu) -> &'static str {

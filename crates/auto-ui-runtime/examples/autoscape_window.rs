@@ -7,15 +7,22 @@
 //!
 //! 用法：autoscape_window.exe --evidence <out.json>
 //!   [--config-home <dir>] [--fixture-root <dir>]
+//!   [--todo-project <013 根> --todo-code-root <目录> [--todo-data <既存绝对目录>]]
 //!   [--hold-ms 8000] [--min-frames 8] [--await-window-close]
 //!   [--script "2:open:app://auto.demo.counter/,5:click:2,9:open:Clock,13:back,
 //!              17:forward,21:favadd,25:stop"]
 //!   （脚本语法 tick:动作[:arg]；动作 open:<地址或应用名>/back/forward/
 //!   refresh/stop/newtab/selecttab:<页签序>/closetab:<页签序>/click:<按钮序>
 //!   /favadd/favdel:<收藏序>/bar/panel/hoverin:<地址>/hoverout。
-//!   click 的 target=guest 声明序（Counter：0=-、1=Reset、2=+）。）
+//!   click 的 target=guest 声明序（Counter：0=-、1=Reset、2=+）。
+//!   PLAN-1128 追加：filter:<关键词>（目录筛选）、tutorial:<身份>（教程预览）、
+//!   source:<身份>:<序号>（只读源码预览）、closepreview、press:<消息>:<序号>
+//!   （包视图激活，如 AddTodo）、type:<消息>:<序号>:<文本>（包视图文本输入，
+//!   如 SetInput）。todo 身份 = `auto.demo.todo`。预览/目录零 guest。）
 //!   窄窗基线：env `AUTO_VM_WINDOW=520x700`（常用档为默认 1280x800）。
 //!   --prep-only：预构建 ui980 provider 后即退出（排窗前准备，不开窗）。
+//!   --exit-on-script：脚本收口后经窗口主线程执行 close_all（真实资源终态），
+//!   写终态证据再退出（真窗档用；不依赖外部关窗）。
 
 use auto_ui_runtime::ui::ase_browser_shell::{
     install_shell_host, with_shell_host, AutoscapeHost, AutoscapeWindow, ShellAction,
@@ -37,11 +44,19 @@ fn main() {
     let mut min_frames: usize = 8;
     let mut script_spec: Option<String> = None;
     let mut await_window_close = false;
+    let mut todo_project: Option<PathBuf> = None;
+    let mut todo_code_root: Option<PathBuf> = None;
+    let mut todo_data: Option<PathBuf> = None;
+    let mut exit_on_script = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config-home" => config_home = args.next().map(PathBuf::from),
             "--fixture-root" => fixture_root = args.next().map(PathBuf::from),
+            // PLAN-1128：原 Gallery 013 登记（轻量；运行闭包延至首次打开）。
+            "--todo-project" => todo_project = args.next().map(PathBuf::from),
+            "--todo-code-root" => todo_code_root = args.next().map(PathBuf::from),
+            "--todo-data" => todo_data = args.next().map(PathBuf::from),
             // PLAN-1119：网络导航附加信任根（真窗档 e2e 注入测试 CA；
             // 信任仅作用于 AutoWeb 导航客户端，不碰 OS 信任库）。
             "--autoweb-root-ca" => {
@@ -59,6 +74,7 @@ fn main() {
             "--min-frames" => min_frames = args.next().and_then(|v| v.parse().ok()).unwrap_or(8),
             "--script" => script_spec = args.next(),
             "--await-window-close" => await_window_close = true,
+            "--exit-on-script" => exit_on_script = true,
             "--prep-only" => {
                 auto_ui_runtime::ui::ace_node_desktop::ensure_ui980_provider()
                     .expect("ui980 provider prep");
@@ -98,6 +114,23 @@ fn main() {
         options.extra_root_pem = Some(pem);
         host = host.with_autoweb_options(options);
     }
+    match (todo_project, todo_code_root, todo_data) {
+        (Some(project), Some(code_root), data) => {
+            host = host
+                .with_todo_project(project, code_root, data)
+                .unwrap_or_else(|error| {
+                    eprintln!("autoscape_window: {error}");
+                    std::process::exit(2);
+                });
+        }
+        (None, None, None) => {}
+        _ => {
+            eprintln!(
+                "autoscape_window: --todo-project and --todo-code-root are required together"
+            );
+            std::process::exit(2);
+        }
+    }
     if let Some(spec) = &script_spec {
         host.install_script(parse_script(spec));
     }
@@ -119,8 +152,47 @@ fn main() {
             }
             let mut json = with_shell_host(|h| h.evidence())
                 .unwrap_or_else(|| serde_json::json!({"error": "autoscape host gone"}));
+            let mut cleanup_error: Option<String> = None;
+            if exit_on_script {
+                // 请求主线程收口（观察线程只置位；close_all 只在 tick 主线程）。
+                with_shell_host(|h| h.request_shutdown());
+                let cleanup_deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    let done = with_shell_host(|h| h.shutdown_done()).unwrap_or(true);
+                    if done || Instant::now() > cleanup_deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                cleanup_error = with_shell_host(|h| {
+                    h.shutdown_result()
+                        .and_then(|result| result.as_ref().err().cloned())
+                })
+                .flatten();
+                json["shutdown"] = with_shell_host(|h| {
+                    serde_json::json!({
+                        "requested": true,
+                        "done": h.shutdown_done(),
+                        "cleanup_error": cleanup_error,
+                    })
+                })
+                .unwrap_or(serde_json::json!({"requested": true, "done": false}));
+                json = with_shell_host(|h| h.evidence())
+                    .unwrap_or_else(|| serde_json::json!({"error": "autoscape host gone"}));
+                json["shutdown"] = with_shell_host(|h| {
+                    serde_json::json!({
+                        "requested": true,
+                        "done": h.shutdown_done(),
+                        "cleanup_error": cleanup_error,
+                    })
+                })
+                .unwrap_or(serde_json::json!({"requested": true, "done": false}));
+            }
             json["frames_rendered"] = serde_json::json!(AUTOSCAPE_FRAMES.load(Ordering::Relaxed));
             let _ = std::fs::write(&observer_path, serde_json::to_string_pretty(&json).unwrap());
+            if cleanup_error.is_some() {
+                std::process::exit(8);
+            }
             std::process::exit(0);
         });
     }
@@ -189,6 +261,13 @@ fn parse_script(spec: &str) -> Vec<(usize, ShellAction)> {
                 }
             }
             "favadd" => ShellAction::FavoriteAdd,
+            "favopen" => {
+                let Some(index) = rest.first().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("autoscape_window: favopen needs a bookmark index: {part}");
+                    std::process::exit(2);
+                };
+                ShellAction::FavoriteOpen(index)
+            }
             "bar" => ShellAction::ToggleBar,
             "panel" => ShellAction::TogglePanel,
             "hoverin" => {
@@ -199,6 +278,38 @@ fn parse_script(spec: &str) -> Vec<(usize, ShellAction)> {
                 ShellAction::HoverIn(rest.join(":"))
             }
             "hoverout" => ShellAction::HoverOut,
+            // PLAN-1128：目录筛选 / 教程与只读源码预览 / 包视图输入。
+            "filter" => ShellAction::CatalogFilter(rest.join(":")),
+            "tutorial" => ShellAction::PreviewTutorial(rest.join(":")),
+            "source" => {
+                let Some(identity) = rest.first() else {
+                    eprintln!("autoscape_window: source needs <identity>:<index>: {part}");
+                    std::process::exit(2);
+                };
+                let Some(index) = rest.get(1).and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("autoscape_window: source needs a source index: {part}");
+                    std::process::exit(2);
+                };
+                ShellAction::PreviewSource((*identity).to_string(), index)
+            }
+            "closepreview" => ShellAction::ClosePreview,
+            "baropen" => ShellAction::BarOpen(rest.join(":")),
+            "press" | "type" => {
+                let Some(message) = rest.first() else {
+                    eprintln!("autoscape_window: {action} needs a package message: {part}");
+                    std::process::exit(2);
+                };
+                let Some(occurrence) = rest.get(1).and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("autoscape_window: {action} needs a zero-based occurrence: {part}");
+                    std::process::exit(2);
+                };
+                let text = (action == "type").then(|| rest[2..].join(":"));
+                ShellAction::PackageInput {
+                    message: (*message).to_string(),
+                    occurrence,
+                    text,
+                }
+            }
             other => {
                 eprintln!("autoscape_window: unknown script action `{other}`");
                 std::process::exit(2);

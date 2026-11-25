@@ -115,6 +115,46 @@ Clock 使用现有 20 毫秒宿主循环消费单个已到期唤醒。宿主负�
   （内容视口二态 + 状态栏阶段）与配置接口（`BookmarkStore` 同型根 +
   原子写入口）。
 
+## AutoScape 原生 Gallery 首批整合消费（PLAN-1128）
+
+`crates/auto-ui-runtime/src/ui/ase_gallery.rs` 是 Gallery 轻量目录登记与
+教程/只读源码预览的消费适配：三条登记（Counter/Clock/Todo）的身份、标题、
+分类/关键词、发布版本、来源修订与可预览文件均来自登记元数据；目录构造不
+读取 Todo 运行闭包。预览只读所选**一份**文件并核登记 sha256，缺文件/摘要
+不符/索引越界具名拒绝。已验范围/冻结修订/ASG 映射见 auto-lang
+`docs/specs/ase/native-gallery-integration.md`（单源权威）。
+
+- 七区外壳（1118 同模块）新增：`AutoscapeHost::with_todo_project` 只做轻量
+  登记（pac.at 与前端入口存在性）；`app://auto.demo.todo/` 加入冻结表，
+  身份 → 会话 key `todo` 单点映射。目录卡片/地址栏/收藏共用同一
+  `resolve → navigate` 入口；目录筛选 `CatalogFilter` 与预览
+  `PreviewTutorial/PreviewSource/ClosePreview` 是外壳自有元数据/只读内容，
+  不创建 guest。
+- 首次显式 Todo 导航才由 `AseSessionHost::begin_open` 触发按需准备
+  （7 文件、25,844 字节实测；准备 1.35–2.48 s、装载 1.52–1.63 s、挂载
+  0.06–0.11 s，单机 debug）并编译；准备出的闭包修订与目录登记比对，不符
+  具名拒载且零会话。切回仍驻留会话零装载。
+- 内容视口在有 guest 时使用**共享包视图** `selected_package_view()`（真实
+  标签/事件/文本输入），消息经 `ShellMsg::Package(NodeDesktopMsg)` 入 980
+  typed 队列；文字投影只作无包视图回退。真窗实测 `SetInput`+`AddTodo`
+  经受检 Store 落盘并在帧回读 Unicode 行。
+- 持久化：`--todo-data <既存绝对目录>` 授予 Todo 私有数据根（收藏配置根
+  独立）；跨进程重开经收藏读回同根提交（`todo.json` 行与 next_id 连续）。
+- 入口/关注面：`examples/autoscape_window` 追加
+  `--todo-project/--todo-code-root/--todo-data` 与脚本动作
+  `filter/tutorial/source/closepreview/baropen/favopen/press/type`，
+  `--exit-on-script` 在窗口主线程执行 `close_all` 后写终态证据
+  （`shutdown.done`、租约/worker/owner 归零、`cleanup_error`）。
+  证据字段：`catalog`/`catalog_filter`/`catalog_reads/catalog_bytes`/
+  `preview_log`/`session_host.todo_plan`/`session_host.todo`/`package_view`。
+- 完整目标 `tests/autoscape_native_gallery.rs`（`--test-threads=1`）：目录/
+  筛选/预览零装载、错修订与越界负控、真实输入+持久化跨宿主重开。新增 case
+  计时 0.02/0.87/7.48 s（≤10s 纪律；预备档=构建示例+`--prep-only`）。同轮
+  复跑 `ase_native_todo`、`autoscape_shell_navigation`、`ase_m0_sessions`、
+  `ase_clock_lifecycle`、`autoscape_autoweb_readonly` 全绿。
+- 边界：真鼠标/键盘/物理输入未验；全目录移植与默认入口切换、AutoOS
+  Gallery、跨进程共享写、远程服务/权限、AGE 混合样例不在本切片。
+
 ## AutoWeb 只读网络文档消费（PLAN-1119）
 
 `src/ui/autoweb_nav.rs` 是 AutoWeb HTTPS 只读导航的网络执行面：协议/

@@ -91,6 +91,9 @@ doc-surface = ["dep:wry"]
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+# PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
+# 既有摘要算法；registry 依赖已在本 workspace 图内，无新增传递闭包）。
+sha2 = "0.10"
 # PLAN-980 B-STATE：ACE 状态执行桥消费组件面（场景脱糖→共享 verify→AV）与
 # scheduler 一次性执行入口（异步宿主）。经组内兄弟树解析（../auto-lang）。
 ace-av = { path = "../../../auto-lang/experimental/ace/crates/av", optional = true }

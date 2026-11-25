@@ -173,6 +173,9 @@ pub mod ase_m0_sessions;
 // PLAN-1118 AutoScape：本地浏览器七区外壳（导航/历史/收藏元数据层 +
 // 复用 ase_m0_sessions 会话层；严格地址解析复用 ase-m0 crate 单一语法源）。
 pub mod ase_browser_shell;
+// PLAN-1128 AutoScape：原生 Gallery 首批整合（轻量目录登记、教程/只读源码
+// 预览与来源修订核验；不创建 guest/服务）。
+pub mod ase_gallery;
 // PLAN-1119 AutoWeb：只读网络导航 worker（协议/缓存在 ase-m0 autoweb 层；
 // 本模块为 reqwest native-tls 网络执行 + 事件回投，复用 ase-m0 语法源）。
 #[cfg(feature = "ace-bridge")]
