@@ -56,7 +56,7 @@
 | U06 | [108](108-autoui-u06-complex-interactive-apps-av-vue.md) | 032-handler-async-probe | 依实际消费组件 | 执行中，3/8。A2Vue 已实测，按用户裁定在本计划接 AGE 组件面 AV Http，完成 T-03 原异步行为。 |
 | U06 | [119](119-autoui-minesweeper-av-vue.md) | 038-minesweeper | 依实际消费组件 | drafting。接实际所用的 Store、集合或输入。 |
 | U06 | [120](120-autoui-auto-edit-av-vue.md) | 041-auto-edit | code-editor | drafting。接 085、文件对话框和所用 Store。复用 107 的原页探针，继续查光标宿主能力。 |
-| U06 | [121](121-autoui-blog-viewer-av-vue.md) | 021-blog-viewer | navigationmenu | drafting。可用 124 路由来源准备原服务与焦点验收。 |
+| U06 | [121](archived/121-autoui-blog-viewer-av-vue.md) | 021-blog-viewer | navigationmenu | r3 已交付归档。原样 021 和 NavigationMenu 的 AV/Iced 与 A2Vue 收据均已接收。 |
 | U06 | [122](archived/122-autoui-launcher-av-vue.md) | 028-launcher | command | r2 已交付。Windows AV/Iced 和 A2Vue/Edge 各接收一条原 028，双仓已合入。 |
 | U06 | [123](archived/123-autoui-layout-widgets-av-vue.md) | 布局和组合页 | absolute、alignment、center、col、flex、grid、grid-span、position、responsive、row、sizing、spacing、kitchen-sink | Windows AV/Iced 与 A2Vue 各 13/13。 |
 
