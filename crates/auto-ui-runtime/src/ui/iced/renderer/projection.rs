@@ -110,13 +110,22 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 ))
             }),
             AbstractView::FocusTarget { id, activation, keys, on_focus, on_blur, child } => project_widget(|| {
+                let editor = match child.as_ref() {
+                    AbstractView::Input { placeholder, width, password, disabled: false, .. } =>
+                        Some(derive_input_id(None, placeholder, *width, *password)),
+                    _ => None,
+                };
                 let content = child.into_iced();
                 let id = iced::widget::Id::from(id);
                 let target = match activation {
                     Some(message) => crate::ui::iced::focus_target::FocusTarget::new(content, id, message),
                     None => crate::ui::iced::focus_target::FocusTarget::group(content, id),
                 };
-                target.programmatic().key_bindings(keys, true).focus_events(on_focus, on_blur).into()
+                target.programmatic()
+                    .editor(editor)
+                    .key_bindings(keys, true)
+                    .focus_events(on_focus, on_blur)
+                    .into()
             }),
             AbstractView::Empty => {
                 // Plan 370 (Issue 1): render Empty as a zero-height Space

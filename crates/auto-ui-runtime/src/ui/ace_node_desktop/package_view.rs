@@ -560,6 +560,16 @@ fn prop<'a>(element: &'a WidgetElement, key: &str) -> Option<&'a str> {
 }
 
 fn style(element: &WidgetElement) -> Option<Style> {
+    if element.tag == "dialog-content"
+        && (prop(element, "style").is_some() || prop(element, "class").is_some())
+    {
+        let classes = format!(
+            "bg-background border border-border shadow-lg {} {}",
+            prop(element, "style").unwrap_or_default(),
+            prop(element, "class").unwrap_or_default(),
+        );
+        return Style::parse(&classes).ok();
+    }
     let mut properties = ["style", "class"]
         .into_iter()
         .filter_map(|key| prop(element, key));

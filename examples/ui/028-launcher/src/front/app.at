@@ -139,23 +139,28 @@ widget App {
                 // ---- grid 形态（P5）：图标网格（注册表序全量）+ 方向键焦点
                 //（Plan 503：语义 scrim + 卡片三件套 + 品牌色瓦片）----
                 // PLAN-010 N6d：外点关闭（同 palette 形态）。
-                mouse-area (onclick: .Close) {
+                mouse-area (onclick: .Close, style: "w-full h-screen") {
                 col {
-                    style: "w-full h-full bg-background/60 flex flex-col items-center"
-                    spacer { style: "h-24 w-full" }
+                    style: "w-full h-full bg-black/50 flex flex-col items-center justify-center"
                     // PLAN-010 N6d：卡片守卫（同 palette 形态）。
                     mouse-area (onclick: .ApplyFilter, style: "w-full max-w-2xl") {
                     col {
-                        style: "w-full bg-card/80 border rounded-2xl shadow-2xl p-6"
+                        style: "w-full bg-background border border-border rounded-2xl shadow-2xl p-6"
                         // PLAN-013 W2：grid 形态保留 search 行（与 palette
                         // 同一 input 绑定，Tab 切换后持焦不丢）。
                         row {
                             style: "flex items-center gap-2 px-4 py-3 border-b"
                             text "🔍" { style: "text-lg" }
                             input {
+                                id: "launcher-grid-search"
                                 value: .q
                                 oninput: .SetQ
                                 onenter: .Pick
+                                onkeydown.up.prevent: .MoveUp
+                                onkeydown.down.prevent: .MoveDown
+                                onkeydown.left.prevent: .MoveLeft
+                                onkeydown.right.prevent: .MoveRight
+                                onkeydown.escape.prevent: .Escape
                                 placeholder: "Search apps…"
                                 style: "flex-1 text-lg text-foreground bg-background/50 rounded-lg px-2"
                             }
@@ -223,7 +228,6 @@ widget App {
                         }
                     }
                     }
-                    spacer { style: "h-24 w-full" }
                 }
                 }
             }
@@ -746,16 +750,23 @@ widget App {
         }
 
         .SwitchMode -> {
-            if .visible == "1" && .mode == "grid" {
-                .mode = "palette"
-                .__focus_input = "1"
+            if .visible == "1" {
+                if .mode == "grid" {
+                    .mode = "palette"
+                    .__focus_input = "1"
+                } else {
+                    .ShowGrid()
+                }
             }
         }
 
         .ShowGrid -> {
             if .visible == "1" && .mode == "palette" {
                 .mode = "grid"
+                .palette_instance = ""
+                .palette_response = ""
                 .__focus_input = "1"
+                ui.focus("#launcher-grid-search")
             }
         }
 

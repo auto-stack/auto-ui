@@ -1669,30 +1669,29 @@ fn p122_checked_dialog_focus_routes_keys_to_its_editor() {
     use iced::keyboard::key::Named;
 
     ui980::require_prepared();
-    let source = r#"
+    let source = r##"
 widget App {
     msg { Open, Edit(str), Move(str), Submit }
     model {
         var open bool = false
-        var __focus_input Str = "0"
         var query Str = ""
         var moves Str = ""
         var submitted Str = ""
     }
     on {
-        .Open -> { .open = true; .__focus_input = "1" }
+        .Open -> { .open = true; ui.focus("#search") }
         .Edit(text) -> { .query = text }
         .Move(direction) -> { .moves = .moves + direction }
         .Submit -> { .submitted = .query + "/" + .moves }
     }
     view {
         dialog (open: .open, closeOnOutside: false) {
-            input (value: .query, placeholder: "Search", oninput: .Edit, onenter: .Submit,
+            input (id: "search", value: .query, placeholder: "Search", oninput: .Edit, onenter: .Submit,
                 onkeydown.up.prevent: .Move("up"), onkeydown.down.prevent: .Move("down")) {}
         }
     }
 }
-"#;
+"##;
     let mut bridge = NodeDesktopBridge::load_package(vec![unit("app", "app", source)], "app::app", 1).unwrap();
     bridge.open().unwrap();
     let mut window = AceNodeDesktopWindow::default();
@@ -1713,7 +1712,70 @@ widget App {
     }
     assert!(bridge.states(0).unwrap().contains(&("submitted".into(), AceStateValue::Str("x/updown".into()))));
     assert!(window.take_focus_request().is_none(), "redraw keeps the current editor focus");
+    let tab = iced_test::simulator::tap_key(Named::Tab, None).collect::<Vec<_>>();
+    let (messages, statuses) = native.events_with_status(&window, &mut cache, [], &tab);
+    assert!(messages.is_empty(), "Tab is available to an authored window shortcut");
+    assert_eq!(statuses.first(), Some(&iced::event::Status::Ignored));
     bridge.close_session().unwrap();
+}
+
+#[test]
+#[cfg(feature = "ui-iced")]
+fn p122_launcher_tab_enters_grid_and_focuses_navigation() {
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{install_bridge, with_bridge, AceNodeDesktopWindow, StepOutcome},
+        ace_source_prep::prepare_component_source,
+        ace_state_bridge::AceStateValue,
+        Component,
+    };
+    use iced::keyboard::key::Named;
+    use std::{path::Path, time::{Duration, Instant}};
+
+    ui980::require_prepared();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/028-launcher");
+    let path = root.join("src/front/app.at");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let prepared = prepare_component_source(&root, &source).unwrap();
+    let mut bridge = NodeDesktopBridge::load(&prepared.source, path.to_str().unwrap(), 1).unwrap();
+    bridge.open().unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    assert!(matches!(bridge.dispatch_typed(0, "Open", &[]), StepOutcome::Dispatched { .. }));
+    install_bridge(bridge);
+    let step = || with_bridge(NodeDesktopBridge::step).unwrap();
+    let states = || with_bridge(|bridge| bridge.states(0)).flatten().unwrap();
+
+    let mut native = PackageFocusHarness::new();
+    let mut cache = Default::default();
+    let tab = iced_test::simulator::tap_key(Named::Tab, None).collect::<Vec<_>>();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !format!("{:?}", window.view()).contains("ModalExplicit") {
+        assert!(Instant::now() < deadline, "the palette modal must be visible before Tab");
+        step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let focus = window.take_focus_request();
+    let (messages, statuses) = native.events_with_status(&window, &mut cache, focus, &tab);
+    assert!(messages.is_empty(), "the window handles the authored Tab binding");
+    assert_eq!(statuses.first(), Some(&iced::event::Status::Ignored));
+    window.on(window.key_message("Tab").expect("Launcher declares a Tab shortcut"));
+    assert!(matches!(step(), StepOutcome::Dispatched { ref msg, .. } if msg == "SwitchMode"));
+    assert!(states().contains(&("mode".into(), AceStateValue::Str("grid".into()))));
+
+    let focus = window.take_focus_request().expect("switching to the grid requests editor focus");
+    let down = iced_test::simulator::tap_key(Named::ArrowDown, None).collect::<Vec<_>>();
+    for event in native.events(&window, &mut cache, [focus], &down) {
+        window.on(event);
+    }
+    assert!(matches!(step(), StepOutcome::Dispatched { ref msg, .. } if msg == "MoveDown"));
+    let enter = iced_test::simulator::tap_key(Named::Enter, None).collect::<Vec<_>>();
+    for event in native.events(&window, &mut cache, [], &enter) {
+        window.on(event);
+    }
+    assert!(matches!(step(), StepOutcome::Dispatched { ref msg, .. } if msg == "Pick"));
+    let states = states();
+    assert!(states.contains(&("__desktop_cmd".into(), AceStateValue::Str("launch\t015-notes".into()))));
+    assert!(states.contains(&("visible".into(), AceStateValue::Str("0".into()))));
+    with_bridge(NodeDesktopBridge::close_session).unwrap().unwrap();
 }
 
 #[test]
@@ -2933,6 +2995,19 @@ impl PackageFocusHarness {
         requests: impl IntoIterator<Item = auto_ui_runtime::ui::component::FocusRequest>,
         events: &[iced::Event],
     ) -> Vec<auto_ui_runtime::ui::ace_node_desktop::NodeDesktopMsg> {
+        self.events_with_status(window, cache, requests, events).0
+    }
+
+    fn events_with_status(
+        &mut self,
+        window: &auto_ui_runtime::ui::ace_node_desktop::AceNodeDesktopWindow,
+        cache: &mut iced_runtime::user_interface::Cache,
+        requests: impl IntoIterator<Item = auto_ui_runtime::ui::component::FocusRequest>,
+        events: &[iced::Event],
+    ) -> (
+        Vec<auto_ui_runtime::ui::ace_node_desktop::NodeDesktopMsg>,
+        Vec<iced::event::Status>,
+    ) {
         use auto_ui_runtime::ui::iced::ComponentIced;
         use iced_runtime::user_interface::UserInterface;
 
@@ -2946,7 +3021,7 @@ impl PackageFocusHarness {
             ui.operate(&mut self.0, &mut request.operation::<()>());
         }
         let mut messages = Vec::new();
-        ui.update(
+        let (_, statuses) = ui.update(
             events,
             iced::mouse::Cursor::Unavailable,
             &mut self.0,
@@ -2954,7 +3029,7 @@ impl PackageFocusHarness {
             &mut messages,
         );
         *cache = ui.into_cache();
-        messages
+        (messages, statuses)
     }
 }
 
@@ -4062,6 +4137,8 @@ fn checked_iced_viewport_shows_rows_grid_and_modal() {
             .unwrap();
     let session = bridge.open().unwrap();
     let mut window = AceNodeDesktopWindow::default();
+    assert!(matches!(window.view(), auto_ui_runtime::ui::View::Column { padding: 0, .. }),
+        "a checked package that owns the viewport reaches the window edges");
     let click = |window: &mut AceNodeDesktopWindow, name: &str| {
         let mut ui = iced_test::simulator(window.view_iced());
         ui.click(name).unwrap();

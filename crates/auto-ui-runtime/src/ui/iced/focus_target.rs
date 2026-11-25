@@ -23,6 +23,7 @@ pub fn control_id(widget: &str, event: &str, focus_key: Option<&str>) -> iced::w
 pub struct State<M> {
     pub focused: bool,
     reported_focus: bool,
+    focus_requested: bool,
     id: iced::widget::Id,
     activation: Option<M>,
     key_bindings: Vec<(String, M)>,
@@ -34,9 +35,11 @@ impl<M> widget::operation::Focusable for State<M> {
     }
     fn focus(&mut self) {
         self.focused = true;
+        self.focus_requested = true;
     }
     fn unfocus(&mut self) {
         self.focused = false;
+        self.focus_requested = false;
     }
 }
 
@@ -47,6 +50,7 @@ pub struct FocusTarget<'a, Message> {
     key_bindings: Vec<(String, Message)>,
     retain: bool,
     programmatic: bool,
+    editor: Option<iced::widget::Id>,
     on_focus: Option<Message>,
     on_blur: Option<Message>,
 }
@@ -63,6 +67,7 @@ impl<'a, Message> FocusTarget<'a, Message> {
             key_bindings: Vec::new(),
             retain: false,
             programmatic: false,
+            editor: None,
             on_focus: None,
             on_blur: None,
         }
@@ -77,12 +82,17 @@ impl<'a, Message> FocusTarget<'a, Message> {
     pub fn group(content: Element<'a, Message>, id: iced::widget::Id) -> Self {
         Self {
             content, id, activation: None, key_bindings: Vec::new(), retain: false,
-            programmatic: false, on_focus: None, on_blur: None,
+            programmatic: false, editor: None, on_focus: None, on_blur: None,
         }
     }
 
     pub fn programmatic(mut self) -> Self {
         self.programmatic = true;
+        self
+    }
+
+    pub fn editor(mut self, id: Option<iced::widget::Id>) -> Self {
+        self.editor = id;
         self
     }
 
@@ -143,6 +153,7 @@ where
         widget::tree::State::new(State {
             focused: false,
             reported_focus: false,
+            focus_requested: false,
             id: self.id.clone(),
             activation: self.activation.clone(),
             key_bindings: self.key_bindings.clone(),
@@ -160,6 +171,7 @@ where
         if state.id != self.id {
             state.focused = false;
             state.reported_focus = false;
+            state.focus_requested = false;
         }
         state.id = self.id.clone();
         state.activation = self.activation.clone();
@@ -326,9 +338,15 @@ where
             operation.focusable(Some(&self.id), layout.bounds(), state);
             operation.custom(Some(&self.id), layout.bounds(), state);
         }
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+        let focus_requested = std::mem::take(&mut state.focus_requested);
+        let content = self.content.as_widget_mut();
+        content.operate(&mut tree.children[0], layout, renderer, operation);
+        if let Some(editor) = self.editor.as_ref().filter(|_| focus_requested) {
+            // Keep the scoped control identity and focus its actual editor
+            // after the outer focus operation has visited the subtree.
+            let mut focus = widget::operation::focusable::focus(editor.clone());
+            content.operate(&mut tree.children[0], layout, renderer, &mut focus);
+        }
     }
 
     fn overlay<'b>(

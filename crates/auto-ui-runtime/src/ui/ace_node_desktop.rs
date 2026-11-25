@@ -3974,8 +3974,12 @@ impl Component for AceNodeDesktopWindow {
             (after, view)
         });
         let routed = outlet.is_some();
+        let padding = match shell.package_frames.as_slice() {
+            [frame] if package_view::owns_viewport(frame) => 0,
+            _ => 24,
+        };
         let content = render_host_frame(shell, outlet, routed, &mut dialogs);
-        View::col().padding(24).child(content).children(dialogs).build()
+        View::col().padding(padding).child(content).children(dialogs).build()
     }
 }
 

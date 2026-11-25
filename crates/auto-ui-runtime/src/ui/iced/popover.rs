@@ -708,7 +708,15 @@ where
                     shell,
                     &Rectangle::with_size(Size::INFINITE),
                 );
-                if self.modal && matches!(event, Event::Keyboard(_)) {
+                // Checked dialogs let an unhandled Tab reach the window's
+                // authored shortcut. A panel-local handler still takes priority.
+                let allow_tab = self.placement == PopoverPlacement::ModalExplicit
+                    && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(keyboard::key::Named::Tab),
+                        modifiers,
+                        ..
+                    }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo());
+                if self.modal && matches!(event, Event::Keyboard(_)) && !allow_tab {
                     shell.capture_event();
                 }
             }
