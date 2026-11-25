@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 7
+current_step: 8
 completion_kind: delivered
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
@@ -118,7 +118,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
-- [ ] T-08 正式交付与归档
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
 ## 9. 复审记录
@@ -1078,6 +1078,14 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 2026-11-25 stage: merge | checkpoint: archived | plan_id: PLAN-122 | plan_revision: r2 | outcome: delivered | archive: docs/plans/archived/122-autoui-launcher-av-vue.md | current_step: 7/8 | next: merge（工作树、分支、单一证据域清理）
 
 - 档案内本地链接按新父目录校验，U06 拆分来源、U06 交付映射与两份 canonical Spec 可达。T-05 已登记，T-08 待清理后完成。
+
+2026-11-25 stage: merge | checkpoint: cleaned | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass | archive_commit: 9fbcbc7208535c77c96a80c48fc13ea67b504dd0 | delivery_commit: auto-ui 289679ba49f18fa8624940aa6fcd203d12eea68b / auto-lang 19d96ce9f34f15d1ffd395791b2bc9adbb9f3ab1 | acceptance_results: AC-01–05 pass | current_step: 8/8 | next: done
+
+- 四棵专用工作树各以绝对路径核对提交、Git 干净状态和最新 `wt-guard.ps1` 退出 0 后清理。AutoUI 初次移除注销了 Git 工作树，残留文件由本计划旧 Vite preview 锁住。终止该计划的精确 PID，复核残留目录无 reparse point，以原绝对路径移除后验证消失。AutoLang 与两棵脱离分支的依赖通过 `git worktree remove` 退出 0。两仓 `plan-122-dev` 正常删除，工作树记录、空组目录和对应分支均复查不存在。
+- 仓外唯一证据域先核对登记 owner、绝对路径和无 reparse point。原件要点、实际命令与哈希已收入 §9。整域删除并复查不存在，保留问题域为零；保留登记表写入完成状态。归档和 README 的 028 行已提交，剩余工作区差额属于其他工作，原样保留。
+- 批量到期以收尾期间更新的 AutoLang `dcebd8fee98ecee468ac07bfd7ad90e94f0cc949` 规则复核。自 `.last-batch-regression.json` 的 `covered_commit=b1835f26f2af0c54e75987afd83a68b41b798ba0` 至当前，无新增编号为 10 的倍数的交付记录或具名完成里程碑。本计划只接收两条目标结果，W1 整包仍待其 owner 汇总。批量门未触发，规则收据保留。发布前结果及未更新的本地 Vue dist 时间见 landed 记录。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 44 | from: merge/T-08 | to: done | status: archived | outcome: pass（两仓交付、双端接收、归档及清理） | worktree: D:/autostack/.wt/ui-122（已删除） | commit: auto-ui 289679ba / auto-lang 19d96ce9f | next: done
 
 ## 10. 待澄清事项
 
