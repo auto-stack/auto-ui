@@ -933,6 +933,13 @@ Cargo 验证用 `--offline --locked -j 2`。最终注释调整前冻结组已跑
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 31 | from: work/T-02 | to: review/T-04 | status: executing | outcome: pass（F-122-MERGE-03，六条定点通过） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 46bebc59 / auto-lang 27c4ea14c | next: review（独立定点复核）
 
+2026-11-25 stage: review | review_scope: phase/T-04 | reviewer_identity/limitations: 独立上下文 av_phase_review 复核源、原始证据和拟沉淀规范，主会话重新校核工作树及产物身份 | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（F-122-MERGE-03 已关闭） | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | reviewed_commit: auto-ui 46bebc59f0f7ea2f83361446b244d2791edffda4 / auto-lang 27c4ea14c51a6fb1031c895adee737280e9ca6fb | base_commit: auto-ui 98f16dae48347df5c24043f077d0876310d978ef / auto-lang 1665a741dc994274f95304ee954d689ad2d69b80 | repair_base: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang c43f700512f26ea768c378bc992834ac2eb9c0e7 | dependency_revisions: auto-web 0cfc7c78446650631d244a9ea442d28635072958 / auto-down 456c86ac886f9781e56f6153ce9aa41cd59e5c8e | spec_inputs: SD-01 f67adb4203b56d3646e0c3a6947b718315d56d6cebf722c8fff429fd71042a03 / SD-02 9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec | acceptance_results: AC-01/02 和 AC-04 AV 阶段定点通过，AC-03 及 AC-04 双端终审待 T-07，AC-05 待交付 | pending_closeout_gates: 最新基面对齐、T-05 两仓门与新 Gallery 宿主集成、T-07、实际两仓合入、W1/A2Vue 回执及 T-08 | next: merge（T-05）
+
+- 独立复核串起基线原 031 通过、修前拒绝与修后通过的三段同输入证据。2026-11-25 的 031 配置、ColorPicker 和原 028/096 源均未随本次修复变动。`bind_events` 仅对已声明的裸引用增加 `() -> ()`，保留同型标量、显式 `$event`、目标与重复绑定检查。AV 导出的事件映射进入 `PackageFrame::route`，新用例实际点击并读到父 handler 的 `cancelled=true`。Vue 生成端保留 `site.events`，消费端按声明校验空实参数组后派发。状态子组件的通知队列允许无载荷记录。本轮 Vue 验证限于生成及实际消费者代码核查，浏览器与完整 Windows 窗口未重跑。
+- 核验三负控、原 031、标量子事件、状态通知、原 096 与原 028 共六项的源、记录、两个 Debug 程序和 UI980 产物哈希。缺失或过期 provider 由当前测试入口报准备失败。复用上一轮六条实跑，新增用例体 0.16 秒、进程 0.548079 秒，028 Tab 用例体 9.94 秒、进程 10.013540 秒，保留两种计时。复核实跑、构建和发现均未另启动，无新增用例。主会话的精确重复队列 PID `715164` 在等待 PLAN-1136 / PLAN-1054 时，经核无子进程、无执行起点后终止，避免重复占用已由独立上下文核准的同一组产物。队列记录 `r32-review/phases.log` SHA256 `104adf48566ba45708b071e678e1001862d7e11034cfa6628511d7b1fe9bbfff`。两仓与附属依赖干净，`git diff --check` 通过。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 32 | from: review/T-04 | to: merge/T-05 | status: executing | outcome: pass（F-122-MERGE-03 独立定点复核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 46bebc59 / auto-lang 27c4ea14c | next: merge（对齐最新主线，重新绑定统一门及 Gallery 宿主集成验证）
+
 ## 10. 待澄清事项
 
 Q3 按用户提出的选项 4 执行。T-04 的复核发现和重放范围见 §9。当前无待用户裁定项。
