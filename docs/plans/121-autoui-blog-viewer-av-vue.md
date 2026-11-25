@@ -138,9 +138,10 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 
 - [x] T-13 冻结可选记录的检查与更新路径
   - work，AC-08，依赖 T-09 与 T-10 已提交的可选模型声明能力。从 §9 读写反例起步，用现有显式 Option 活臂投影与受检记录更新做正控，记录 handler 与 view 的可复用降级路径、事实失效点和 V-10/V-11 的运行入口。
-  - 2026-11-25 已冻结 AV、A2X TS 与两种 AGE 包入口的对照结果。T-14 还需关闭 TS 受检变体返回的 owned 字段转移反例，选择依据见 §9。
+  - 2026-11-25 已冻结 AV、A2X TS 与两种 AGE 包入口的对照结果，依据见 §9。
 - [ ] T-14 实现受检可选记录读写
   - work，AC-08，依赖 T-13。接通已冻结的字段写入语法、受检分支投影和更新，跟踪已有记录字段及 owned 值，跑 V-10、V-11 两端和语法回归。用原样 021 验该缺口解除，记录后续首阻断。T-10 的原样项目收据消费此结果。
+  - 2026-11-25 已通过成员赋值语法、view 标签比较和 TS owned 载荷转移回归。有效存在性分支的成员读写及原样项目运行仍待验，见 §9。
 
 ### 上游阶段 · 应用级 Store 与受检路由
 
@@ -281,9 +282,23 @@ r3 保留 r2 的已验证包级绑定和可选模型声明结果。把 `ClapPost
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 1 | from: work | to: work | status: executing | outcome: partial，T-13 已复现并冻结路径 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `0aca194b`、AutoLang `f0fcbbcb5` | next: work，T-14
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-14 成员赋值语法、Option 标签比较及 TS 载荷转移 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `9eb2c0d297f9412a8f12917bff8e124265bb989e`、AutoLang `0a3691a70d7d8fa722d2ea7a67af658b0bafccd6` | next_responsible_role: work，T-14
+
+- AGE 包 handler 接受 `.field.member = expr`。嵌套路径保留在结构化语句中，Store 字段映射保留成员名和源位置。这类赋值要求受检 handler，旧 Vue 平铺重放不会把成员写当成整个字段替换。
+- 两个 AGE 包编译入口通过 view 模型字段与 `None` 比较的回归，分别覆盖仅含可复制成员及含 owned 文本的载荷。带普通条件的可选记录成员写仍在类型检查处拒绝，证明无匹配存在性检查时的边界。
+- A2X TS 依据受检集合所有权事实转移局部和变体载荷。Node 实测有匹配 ID 更新、不同 ID 保持原值和 None 三条路径，检查 ID、计数和原 owned 文本，关闭 T-13 的 `DoubleClose` 反例。运行时套件 14/14（0.28 s）。
+- ACE 导入用例 9/9（0.08 s），组件入口 28/28（0.16 s），语法隔离 4/4（0.47 s），AAC 嵌入身份 1/1（0.28 s）。调试 Iced 窗口与 Vue 生成工具共同构建成功（2 m 35 s）。
+- 原始 `blog_store.at` 及详情页的 Store 投影通过（0.395 s）。同一份 021 经 Iced `--project`（exit 4，0.679 s）及严格 Vue 生成（exit 1，1.749 s），均首先报 `source.module-missing: unknown module back.api`。原 Store 文件仍保持 T-10 的 SHA-256。此结果证实语法门已过，受检可选记录读写正例、实际 API 与跨路由 Store 所有权仍待验。
+- `plan124_routes` 复跑 7/8（18.19 s）。Vue 菜单组件及链接检查、使用原 Gallery 的 Iced 键盘返焦及路由会话释放、最小 Store 首次挂载均通过。首次 provider 回放误把 Rust 编译器路径用作版本身份，按已准备产物的版本身份重跑后恢复。既有 owner 导航用例仍停在 `/`，预期 `/book/17`。最小 Tally 严格 Vue 生成仍以共享 Store 事件需要 live widget session 拒绝（exit 1，2.017 s）。
+- T-14 继续以最小包隔离存在性分支内的读写，确认同一成员接收者、失效检查及 owned 写回。T-02 的下一接缝是 `NodeDesktopBridge::load_app` 和 `generate_routed_front_sfc` 的路由包组装。当前两条入口均未调用已有的 `ace_back_api::append_contract`。两端挂载期间的共享实例、迟到事件及退出清理继续按 T-11/T-12 验收。
+
+日志在 `D:/autostack/plan-artifacts/plan-121/t14-*`。原 021 Iced `A70EC53E7CE951CA`、Vue `1FA389775C692F9F`，Option 标签 `1D368BBB185CA51C`，TS 运行 `E501FA7960499C6F`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 2 | from: work | to: work | status: executing | outcome: partial，T-14 语法门与 TS 转移反例已关闭 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `9eb2c0d2`、AutoLang `0a3691a70` | next: work，T-14
+
 ## 10. 待澄清事项
 
-1. **021 后端联调余量。** `ace_back_api.rs` 的路由调用点与能力由 T-02 按实测复验。源码显示现有绑定支持固定段路径、GET/POST 及有限返回型。021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。当前仍在 Store 装配门，相关 API 尚未进入运行验证。以现有原 API、权限、失败和关闭合同为准。
+1. **021 后端联调余量。** `ace_back_api.rs` 的路由调用点与能力由 T-02 按实测复验。源码显示现有绑定支持固定段路径、GET/POST 及有限返回型。021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。双端已进入包绑定并报 `back.api` 缺失，相关 API 尚未进入运行验证。以现有原 API、权限、失败和关闭合同为准。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
