@@ -341,6 +341,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 15 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 03c6e01fd | next: work（`no local named self`）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 第二处余量定位到 computed 的 `.store.*`；两条改法都试过（语言重写/视图内联）均不成立，已回退，下一步把 store 模型绑进 computed | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-lang（03c6e01fd）+ auto-ui（085784fa，干净）| branch: plan-110-dev | code_commit: auto-lang 03c6e01fd | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **`no local named self` 定位**：prepared `app` 单元偏移 1782 = `computed` 块里的 `.store.active_contact_id`（`app::app:58:27`）。包面把 computed 编成**无 `self` 绑定**的隐藏函数（`rename_expr(value, binding, fields)` 只认本 widget 的 model 字段），`.store.*` 于是落到 `no local named self`。
+- **试法 A（语言面，已回退）**：在 `rewrite_store_references` 里对 `node.members[*].value/watch_body` 也跑 `rewrite_store_expr`，把 `.store.x` 改写成 `self.<prefixed>`。结果仍是 `no local named self`——computed 函数没有 `self` 形参，`rename_expr` 也不会把 `self.<store 字段>` 映射到 model 形参（store 字段不在 `node.fields`）。改动已 `git checkout` 回退，未提交。
+- **试法 B（本仓 prep，已回退）**：`inline_computed_view_refs` 把 `computed { name => expr }` 内联到视图里的 `.name` 并用删块，9 条单测过；但 017 的 computed 是 `if` 链，内联进 **widget prop 值**后报 `source.age.widget-prop-value: widget property active_name requires a value expression`（`if` 只当视图条件值、不是 prop 值表达式）。已整笔回退（含单测），工作树干净。
+- **下一轮入口**：给 computed 函数正确绑定 store——读 `rename_expr`/`FieldBinding` 与 imported-store 的内联命名（视图里 `.store.x` 被重写成 `self.<prefixed>` 后能工作，说明视图的隐藏函数有一个承载 store 的 `self`/形参）；把同一绑定传给 computed 的 `computed_fn`，或让 `rename_expr` 接受「store 前缀字段 → store 形参」的映射。判据：`--project` 越过 computed，进入 handler/运行期。
+- 证据：`plan-artifacts/plan-110/pkgunit-r6.log`（prepared 单元）、`probe/out/av-project-08.json`（no local named self）、`av-project-09.json`（widget-prop-value）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 16 | from: work | to: work | status: executing | outcome: pass（推进：第二处余量定位）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 03c6e01fd | next: work（computed 的 store 绑定）
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
