@@ -399,3 +399,7 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 17 | from: work | t
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 18 | from: user | to: user | status: executing | outcome: waiting（连续第 2 轮） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变） | next: user
 
 - 本轮由目标循环唤起，不是用户答复。重读 §10：R-02 与 R-07 的裁定仍缺；本轮按等待规则不做阶段工作、不跑检查。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 19 | from: user | to: user | status: executing | outcome: waiting（连续第 3 轮 → **goal blocked**） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变） | next: user
+
+- 连续三轮等待，按目标技能的轮次上限把 goal 标为 **blocked**。解除条件＝用户对 §10 的两件事作出裁定（R-02、R-07 各选 A 或 B）。裁定后从 work 恢复：R-05 余下条文、R-07 所选方案、T-03 媒体重跑（需桌面解锁），随后对受影响项再复审（修复轮已用 1/3）。
