@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 2
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -105,9 +105,9 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
-- [ ] T-03 实跑 AV/Iced
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
@@ -685,6 +685,31 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - F-122-AV-04：用跨行 `computed` 的除零右操作数做可判别对照。禁用分支显示 `skipped`，启用后确实返回 `DivByZero`，设安全除数后显示 `matched`。保留键重排和非法键对照。冻结 AV Debug 专编最终 29.412 秒，逐例 14/14，0.066–0.291 秒；日志 `r2-repair-av-all-p122.log` SHA256 `7933056b4b66f8ccfee678f29b9e605d0f72e3d303471af7483d94e9bb92e2db`。Iced 原项目首次共编 163.020 秒，后一次含键恢复共编约 155 秒。三条通过加一条待重放原始日志 `r2-repair-iced-tests-02.log` SHA256 `2e6a575d9a26bc034225851cd1052415f859e1d5600fd728fd7395a9473eef03`。发现和清理未单项计时。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 16 | from: work | to: work | status: executing | outcome: partial（F-122-AV-01–04，AV 语言和 VM 对照已验证，正式双端及计时门待核） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui b61fdc24 / auto-lang 061f4974b | next: work（原 096 local 的受检对照、原 028 双端及 Iced 计时复验）
+
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | outcome: pass（T-04 发现回修） | task_ids: T-02、T-03，T-06 受影响行复验 | worktree_path: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | code_commit: auto-ui 8ea207bebfd98842d1ba7c0eb153667c7f75ec0a / auto-lang 9812455cf84317102529533a1a65e97b4a15c826 | candidate_spec_commit: auto-lang 7f6a377613c39ca3027b9b75fc03544c3a308c33 | next_responsible_role: review（T-04 AV 阶段复审）
+
+- F-122-AV-01：原 096 Settings 入口在语言字段修复后进入 `Env.track()` 绑定，首次原窗试跑退出 4，0.901 秒，日志 `r2-repair-original-local-admit.log`。复用既有未遮蔽轨别判定，接通受检赋值和局部量读取 `ace`，只移除不可达的旧轨分支。首条语言验证定位到旧分支移除后残留的外调用标记，继续修正为检查余下外调用并保留未投影语句的拒绝条件。新例确认轨别读、`vm` 分支跳过、局部遮蔽及可达旧宿主调用负控。原 096 示例和三个组件模块均未改动。原 Settings `app.at` SHA256 `295d11f66733762566981969243c739b4b4cc0db3b1c29876f48cffa8e18cd12`。原 Settings 默认 Iced 窗口回放打开入口，240 帧、0 错误，11.107 秒，读回七项原数据和 `runtime_track=ace`。正式 AV 包面定向用例对照 VM 的原始顺序、ASCII 折叠、Unicode 关键词、禁用项、稀疏项和方向键选择。复用 round 16 的同输入 VM 对照 0.320 秒。本轮首次原 A2Vue Settings 正式生成、离线安装、生产构建和 Edge 对照全部通过。
+- F-122-AV-02：原 028 默认 Iced 的第一轮紧间隔注入仅记录 Open、7 次 Tick，观察超时，窗口渲染 2,097 帧。单独打开的控制退出 0、360 帧、19.166 秒，实证当前动作索引。按该索引拉开正式回放间隔。原窗口读回 Open、Edit(`to`)、Move、Submit 指向 `012-stopwatch` 的具名拒绝、Edit(`tod`) 清响应、首次 Close 清词且 `visible=1`、再次 Close 清实例且 `visible=0`，另外关闭会话丢弃一条迟到事件。1,054 帧、0 错误、退出 0、33.086 秒。原网格窗口读回 ShowGrid、MoveDown、Pick，`__desktop_cmd=launch\t015-notes`，`last` 与首个最近项都是 `015-notes`，并关闭。440 帧、0 错误、退出 0、17.051 秒。上述窗口回放由运行器注入动作。Iced 模拟器原入口定向核键盘仲裁、查询、焦点、两次 Escape、网格启动与拒绝恢复。历史物理 Tab/键盘日志保留本来的来源和版本口径。
+- F-122-AV-03、04：复编后保留原有告警基线，本计划三条 prep 警告仍已消除。受检 AV 重新验证跨行除零短路、非法键及重排、稀疏和错型控制。Launcher A2Vue 在原工程通过输入、导航、拒绝后继续编辑、Escape 清词后再按关闭、Ctrl+Space 重开、两向 Tab、Notes 请求、最近项持久化、两态 CSS 同色和 1280×800 全视口。新 A2Vue 工具重新计算 21 个生成构建输入，逐文件与真实浏览器测试过的构建输入一致。生成 App.vue SHA256 `6ac6ed46214a7842ffacbf36b5508fe0b993686e92a91db7290f50978ab9456e`。Settings App.vue SHA256 `16cb1ba1058719b2f787f9b22fa8ae20a94a395c673ff1c9096e5c87dc5d03bb`。Launcher 的 favicon 404 与两工程 Vite 的大 chunk 通知保留，页面异常断言为空。
+
+| 当前验证 | 准备或构建墙钟 | 执行墙钟与结果 |
+|---|---|---|
+| AutoLang `ace-av --test conformance` 的 `plan981_age_package_av::p122_*` | 最新 Debug 46.325 秒 | 15/15，逐例 0.056–0.204 秒；新增未遮蔽轨别用例首次修好后 0.086 秒，冻结复跑 0.182 秒 |
+| AutoUI `plan114_widget_packages` 精确用例 | Debug 33.824 秒；UI980 显式前置 0.336 秒 | 8/8，Settings 原数据 3.018 秒、Launcher 拒绝恢复 8.592 秒、Tab 入网格 8.035 秒、双向 Tab 8.408 秒、Escape 清词和关闭 8.179 秒、模态编辑键 1.235 秒、模态 Escape/外点 2.140 秒、既有视口 6.563 秒。前轮 11.369 秒的拒绝用例记录保留 |
+| 原窗两项目的执行取证 | 初版 Iced/Vue 工具 26.774／179.344 秒，轨别修复后最终工具 117.005／90.035 秒 | 096 打开 11.107 秒，028 列表 33.086 秒、网格 17.051 秒，均退出 0 |
+| 原 A2Vue 028 与 096 | 028 首轮生成 45.317 秒、离线安装 0.868 秒、生产构建 37.069 秒，最终生成 42.443 秒且输入同字节。096 生成 8.099 秒、离线安装 11.637 秒、生产构建 9.623 秒 | Edge 158.0.4370.33。028 含截图首轮 21.415 秒、最终截图回放 19.055 秒，相同断言无截图的冻结回放 4.060 秒，全部退出 0。096 同 VM 预期的浏览器回放 8.934 秒，退出 0 |
+
+测试发现和各例清理未独立计时。浏览器预览均退出，临时工程依赖 junction 和两处生成 `node_modules` 的链接均清理。两产品树干净且 `wt-guard` 退出 0。`git diff --check` 通过。两仓只读 `merge-tree` 无冲突，本轮未合入。统一门按原归属留 T-05/T-08。
+
+| 冻结证据（`D:/autostack/plan-artifacts/plan-122/`） | SHA256 |
+|---|---|
+| `r2-repair-final-av-exact.log`、`r2-repair-final-native-exact.log`、`r2-repair-final-native-controls.log` | `411e4998b0c72750229dd63f5598e775de73748133aef315be7b4cc5c94ff314` / `552e9f685da1157a3b8da49b486fb256c356d0a86c223515cb37715e5c7e5eaf` / `7d427b2f9ac1557cb160f7cb0bbfb970123762dfee364066a2e119c87a26be03` |
+| `r2-repair-launcher-native-02.json`、`r2-repair-launcher-grid-native.json`、`r2-repair-settings-native-open.json` | `235011f1126c8c053f0ff4f901fb4bc6d7b741d2ed0c1fae3f4621c6f1b8b48b` / `72d5beba38992f93950442d77764d0500db8be21cc564bb91ae1d161038d8846` / `b0fb4b8fcfd008a08846aed0d0b095e807a951bde38de39b2e77a4489108ccc3` |
+| `r2-repair-launcher-browser-assertions.log`、`r2-repair-launcher-final-vue.sha256`、`r2-repair-settings-browser.log` | `ee5bfe83e4ea96e508b10c8df4ccd6a13a206bed879dc3aed930a8f633b4f330` / `df0f770bc1abe58204fa84138941470b65754fae4f5f1cbaf67d17642558a750` / `3fb3d2143d18c213e736f646747aec3a227ac0c6a4a9139fddb42d8a8250d96e` |
+| Launcher `app.at`、最终 Iced exe、最终 A2Vue exe | `310e6b2e20b35b28aaaac5dd0ddd34eba30e7c981c4115ea3092b1df4ebf0eb6` / `ebc6acc46808f5d9960599d4fc7a850bd83556c77074bf464b62a873ecbdcf55` / `54c5b7ff52cb6bcd60e842173ad8874dbfbbb3cedcbcd3042e9e029663a21c2c` |
+| SD-01、SD-02 候选 | `95df448c43e27e5160b43a9e863c2cbc54e8f02b3047d341a76544aa06c0ef13` / `9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec` |
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 17 | from: work | to: review | status: executing | outcome: pass（T-02、T-03 回修，T-06 受影响行复验） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8ea207be / auto-lang 7f6a37761 | next: review（T-04 AV 阶段独立复审）
 
 ## 10. 待澄清事项
 
