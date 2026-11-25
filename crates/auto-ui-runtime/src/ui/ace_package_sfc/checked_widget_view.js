@@ -1737,7 +1737,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       'Unable to complete the request.',
       issue.retry && h('button', { type: 'button', onClick: issue.retry }, 'Retry'),
     ]);
-    const view = notice ? [notice, rendered.value] : rendered.value;
+    // Keep the routed subtree in the same fragment when the notice changes.
+    const view = [notice, h(Fragment, null, rendered.value)];
     if (appearance?.value == null) return view;
     const { family, mode } = appearance.value;
     const palette = paletteFor(family)?.[mode] ?? {};

@@ -72,9 +72,10 @@ application releases the session, and reopening initializes a fresh backend.
 Checked A2Vue widgets use the application's same-origin API with the active
 widget request signal.
 An unhandled request failure leaves the previous checked frame in place and
-shows a request error in its mounted view. A read-only request can be retried
-through the same checked action. A transition that has sent a write is not
-offered for replay.
+shows a request error in its mounted view. Showing or clearing the error
+preserves the current route page instance and its local state. A read-only
+request can be retried through the same checked action. A transition that has
+sent a write is not offered for replay.
 
 ## Diagnostics and consumers
 
