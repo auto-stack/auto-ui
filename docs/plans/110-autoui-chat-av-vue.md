@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-110
-status: execution_done
+status: executing
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -90,8 +90,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - [2026-11-25] 已取证：发送（键入/快捷 chip/Emoji）、空消息不发送、发送后清框、选联系人、Bot Reply、关闭（含在途请求）、运行中断连与重试恢复。
   - [2026-11-25] SSE 已取证（`av-sse-final.json`，零错误）：T7 流已连接、T9 `St_Typing` 以记录载荷派发并显示 `Erin is typing…`、T6 推送触发的刷新显示出另一客户端的消息。**T6 在 AV 上以推送触发的刷新呈现，不是追加一条记录**（见 §9 本轮收据的具名差异）。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - [2026-11-26] 独立子代理复审三轮：第 1 次 needs_fix（R-01 流事件在途丢失、R-03 无永久回归），修复后第 2 次 phase pass（提出 R-07），R-07 缓解后增量复审 phase pass。通过时提交 auto-ui `bb800037` / auto-lang `217240a31`。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
@@ -882,6 +883,22 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 39 | from: review | to: review | status: execution_done | outcome: pass（R-07 缓解待增量复审）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui bb800037 / auto-lang 217240a31 | next: review（仅审 bb800037 增量）
 
 - 第 2 次复审 phase pass（R-01、R-03 闭环），并提出 R-07。本轮做了 R-07 的缓解并真窗取证，交增量复审；work↔review 循环第 2 轮。
+
+2026-11-26 stage: review | review_scope: phase（T-04 增量复审，仅 R-07 缓解）| reviewer_identity: 同一独立子代理上下文（只读）| plan_id: PLAN-110 | plan_revision: r2 | outcome: phase pass | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | reviewed_commit: auto-ui bb8000378baeb72542f3ed6bf7a0d79235b9982b；auto-lang 217240a31（未变）| base_commit: auto-ui a1fa640b / auto-lang aab483a83 | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac | spec_inputs: 无规范增量 | acceptance_results: AC-02 SSE pass（带显式路由）；AC-01、V-03、AC-04（AV 部分）沿用前两轮证据 | pending_closeout_gates: 统一回归；plan114 两条红与 master 对证（R-06）；Q4/Q7/Q8 之外 auto-lang 写面的确认（R-04）；诊断示例去留（R-05）；W1 交接事项（见下）；R-09 复核 | findings: R-09（新，非阻断，未归因）| evidence: `probe/rv/rv3-*.json`（本地）| next: merge（T-05，AV 阶段）
+
+- **R-07 closed**：不带参数的 `3:type:…,4:click:0:18` 保持 9 s——`errors: []`（上一轮 6 条 `DynTypeMismatch`）、时钟走到 7 s（上一轮停在 1 s）、消息入库并渲染、`streams: events 2, skipped 2`。不带参数的空草稿、清框、键入后选联系人再发送均 `errors: []`。
+- **带两条路由**：键入发送、消息后紧接 typing（2/2，顺序正确）、30 条 typing 连发（保持 20 s 两次均 30/30）、连发期间键入并 Send（31 条全部派发、`SendMessage` 送达、700 帧）——均 `skipped: 0`、`errors: []`。
+- **第四条回归**：断言钉住行为（未路由的 `Ping`：`skipped == 1`、后端零请求——该 handler 会发 POST，故同时证明未派发；`errors` 为空；随后有路由的 `Note` 送达且状态未被 `Ping` 污染）。本轮未做变异。
+- **对「只走显式路由」的判断**：本阶段的正确取舍，不构成新缺陷。默认路径从「一次发送即卡死」变为「流事件不生效、窗口正确」；误配的目标消息有具名错误（`unknown widget message "St_Typinng"`）；误配的变体名只进 `skipped`（无错误）——须按 `skipped` 核对配置。`--stream-route=A=B` 形式会以 `unknown arg` 退出 2。
+- **R-09｜非阻断，未归因｜V-03、T9｜流事件处理节奏跟随窗口帧率**：空闲窗口约 4 帧/秒，流事件约每帧出队一条；9 s 内 30 条连发只派发 24–26 条（6 次中 5 次），给足 20 s 则 30/30 且顺序正确；没有丢失。本次提交未改步进或帧节奏，复审者无法归因（当时机器负载高：其他计划的 4 个 cargo 与 16 个 chrome），也没有旧二进制对照。对 017 的 typing 与消息刷新足够。建议 T-07 在负载正常的机器上复核；若仍不足，查空闲窗口的按需重绘是否拖慢出队。
+- **测试耗时**：宿主构建 1.9 s（产物已最新）；`--test plan110_av_lane` 4 passed 0.89 s；真窗探针单例 2.7–20 s（保持窗为脚本设计）。
+- **复审未核查**：四条回归的变异；`--lib plan110` 未重跑（改动不在其覆盖路径）；带路由时的关闭与重连沿用上一轮；后端重连期间的排队事件三轮都未探。
+- **W1 交接须写明**：运行命令必须带两条显式路由；T6 以推送触发的刷新呈现、不是追加（D1）；失败的原地列表变更不回滚（D4）；按 `skipped` 核对路由配置；R-09 的复核结果。
+
+
+2026-11-26 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 40 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui bb800037 / auto-lang 217240a31 | next: merge（T-05）
+
+- T-04 阶段复审通过，打勾，`current_step` 到 5。整体计划仍有 T-05/T-07/T-08，状态保持 `executing`（阶段通过不等于终审）。下一阶段：T-05 AV 阶段合入。
 
 ## 10. 待澄清事项
 
