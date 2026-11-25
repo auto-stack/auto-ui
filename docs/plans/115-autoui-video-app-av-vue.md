@@ -451,3 +451,17 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 23 | from: work | t
 
 
 - 用例计数核对（第 22 轮复审提到"11 vs 12 未解释"）：在当前树上 `cargo test … --lib -- plan115 --list` 列出 **12** 个（`-- plan115 layout_tests --list` 共 85 个，其中含 `plan115` 的也是 12 个）。复审者的 11 应为计数口径差异，未复现出 11。
+
+2026-11-26 stage: review | review_scope: phase（仅 R-05 规范措辞；文档-only） | reviewer_identity: 独立复审代理（同一上下文第 4 次复审；只读；未构建、未跑测试与窗口） | plan_id: PLAN-115 | plan_revision: r1 | **outcome: R-05 闭合；AV 阶段仍 needs_fix（仅因 T-03）** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 5fcebc6773b7d407496cdd23c7b9d8909aa221b6` | base_commit: `396d5578` | dependency_revisions: `auto-lang 3cca8d352` | spec_inputs: `ace-route-page-loading.md`、`ace-package-widgets.md`、`native-codegen-semantics.md` | next: user（R-02）／work（T-03 媒体重跑，需解锁桌面）
+
+- 五点逐条 **closed**（均对照代码）：① 媒体运行时生命周期句与 `VideoWidgetState::drop` 及第 11 轮"引擎跨 `/watch/1 → /watch/7` 复用"的观察一致；② 通道选择限定 Vue 宿主，与 `ace_package_sfc.rs` 的 `imports_store`（唯一出现处）一致；③ `AUTO_MEDIA_ORIGIN_MAP` 的描述与 `map_media_origin_with` 一致；④ 被移除的边界与 `[]T` 物化均已写明；⑤ Fill 高度规则已移到 `ace-package-widgets.md`。实现关于"`native-codegen-semantics.md` 相对基线无改动"的说法字面上不成立——少了文件末尾一个空行（无内容变化）。
+- **编辑未引入新的不准确**。两条可选打磨（均非本次编辑引入）：(a)"列的裁剪切掉超出部分"未经验证——既有代码注释描述的是定高列里超高的内容被压成 0×0 而非裁剪，复审者未测兜底关闭后的实际表现，建议软化为"不可滚动"；(b) `AUTO_MEDIA_ORIGIN_MAP` 也作用于组件面渲染器（早于本计划），新句子只提了受检包视图，读者无从知道该变量是共用的。
+- **R-05 裁定：闭合。** 规范增量对每一处改变了行为的条目都完整且与代码一致。
+- **总体**：T-01 已交付、T-02 在 `4914b0a6` 上已交付（`5fcebc67` 只改文档，证据沿用）；R-01、R-03–R-07 全部闭合。只剩两件事，都在 T-03：R-02 的用户决定；T-03 的媒体证据（仍只有实现的日志、从未被复审方复现，缺"真实→真实"切换与留存的坏源请求）。两者在解锁桌面上重跑并复审之前，AV 阶段保持 `needs_fix`；除此之外不再欠任何工作。
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: 规范打磨（文档-only） | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `5fcebc67` | code_commit: `94ec2619`（仅 `docs/specs/runtime/`） | task_ids: T-04（R-05 打磨） | next_responsible_role: user（R-02）／work（T-03 媒体重跑）
+
+- (a) 改为"定高容器把高度直接给到子项，列不可滚动"——"裁剪"确未被观察到（真实窗口证据只显示视频拿到了列高）；(b) 注明该变量同样作用于组件面渲染器。`native-codegen-semantics.md` 恢复为基线内容（相对 `396d5578` 无 diff）；本计划的规范增量现在只落在两份文档。
+- 文档-only；未跑测试；实现提交未变（`4914b0a6`）。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 24 | from: work | to: user | status: executing | outcome: waiting（R-02 裁定 + 桌面解锁） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 94ec2619 | next: user
