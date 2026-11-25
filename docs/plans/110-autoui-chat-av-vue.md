@@ -454,6 +454,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 28 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（两条实现清单）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 出站实现三处编辑已定稿（含 `outbound::has_messages` 需把 channel_calls 计入），待新会话窗口实施 | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算 | next_responsible_role: work
+
+- **三处编辑（定稿，按序）**：
+  1. `age_component/outbound.rs::has_messages`：把 `!handler.channel_calls.is_empty()` 计入 emits（否则检查函数里不会声明出站队列本地，`return_model` 会引用未定义名）。
+  2. `age_package/widget_runtime.rs`：删除 handler 循环里的 `channel_calls` 拒绝；在 `model_transition` 之后、最后一条 `return` 之前，为每个通道调用依次 push：`outbound::FIELD.push(<通道名 StrLit>)`，再对每个实参 push `__fstr(arg)`（017 的通道实参全为 str；int 也由 `__fstr` 文本化，bool 暂不支持，记限制）。
+  3. `av/.../live_session/children.rs`：组装 `Outbound` 时把 `AgeWidgetProperty::Message { name, target }` 的通道名登记进 `messages`，载荷类型取父组件同名消息的 `payload`。
+- 判据：`chat_sidebar::SelectContact` 可铸 → 017 `--project` 越过 `open` → 真窗脚本（V-03）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 29 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（三处编辑）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
