@@ -490,3 +490,5 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 12 | from: work | t
 2026-11-26 原样 041 在两端停在 `menubar-menu`（§9 第 12 轮）。继续之前需要用户在三选一中定方向：(1) 按原路线继续，由 T-15 实现 menubar 族、TreeView、FileDialog 的受检控件，随后做 T-14 的内建与宿主读回通道；(2) 先让已独立验证的 T-10 至 T-13 走复审与合入，并修订计划把交付拆成两段；(3) 授权改写 041 去用受检栈已有的写法。未获答复前不动控件面。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 13 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 1 轮）。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 14 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 2 轮）。
