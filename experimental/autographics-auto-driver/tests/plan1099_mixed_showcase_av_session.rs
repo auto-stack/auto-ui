@@ -84,7 +84,7 @@ fn plan1099_migrated_closure_declaration_facts() {
     );
 
     let dial = desc.components.iter().find(|c| c.name == "Dial").expect("Dial");
-    // 该冻结身份实测 4（2 文本叶 + 加 按钮 + 旧身份另计 1 叶；计数为实测事实）`n    assert_eq!(dial.texts.len(), 4, "Dial 文本叶计数（实测）");
+    // Dial 文本叶计数为实测事实（该冻结身份对 2 文本叶 + 1 按钮计 4）。`n    assert_eq!(dial.texts.len(), 4, "Dial 文本叶计数（实测）");
     assert_eq!(
         dial.scene.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
         ["needle", "hub"]
@@ -117,7 +117,13 @@ fn plan1099_session_hot_update_and_bad_edit() {
 
     // 坏编辑：Dial model 字段声明被破坏 → 拒，保旧代数。
     let broken = patched("dial", "value int = 0", "value 0");
-    assert!(sess.update_module("dial", &broken[2].1).is_err(), "坏编辑必须被拒");
+    let broken_dial = broken
+        .iter()
+        .find(|(m, _)| m == "dial")
+        .expect("dial module")
+        .1
+        .clone();
+    assert!(sess.update_module("dial", &broken_dial).is_err(), "坏编辑必须被拒");
     assert_eq!(sess.body_generation(), gen0, "坏编辑不进代数");
 
     // 真实变更：Inc 的 off2 增量 8 → 12（同一 PID 热更新，进程内 AV 重编译）。
