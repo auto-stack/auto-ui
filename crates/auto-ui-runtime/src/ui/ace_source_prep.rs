@@ -4353,6 +4353,17 @@ fn row_type_name(field: &str) -> Option<String> {
 /// 无类型空列表字段的元素类型：`(元素类型词, 合成的记录类型声明)`。全部元素表达式
 /// 必须同构——都是标量且类型一致，或都是键序与字段类型一致的字面量。
 fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)> {
+    // PLAN-110：同一字段既按 push 点定型、又被 `Http.get_json` 整表赋值时，静态元素
+    // 类型与 HTTP 的 Dyn 返回值冲突（包面报 `expected list, found Dyn`，017 的
+    // `contacts`/`messages`）。保持无类型空列表 = 动态列表，赋值与视图都按 Dyn 走。
+    let http_assigned = src.lines().any(|line| {
+        let t = line.trim();
+        t.starts_with(&format!(".{field} = Http.get_json("))
+            || t.starts_with(&format!("store.{field} = Http.get_json("))
+    });
+    if http_assigned {
+        return None;
+    }
     let exprs = element_exprs(src, field);
     if exprs.is_empty() {
         return None;
@@ -6755,6 +6766,25 @@ mod plan110_tests {
         assert_eq!(rewrite_inline_lambda_events(braced), braced);
         let no_on = "widget C {\n    msg { A }\n    view { input { oninput: () => { nop() } } }\n}\n";
         assert_eq!(rewrite_inline_lambda_events(no_on), no_on);
+    }
+
+    /// 既被 push 又被 `Http.get_json` 整表赋值的列表字段保持动态（不按 push 定型）。
+    #[test]
+    fn plan110_http_assigned_list_stays_dynamic() {
+        let http = "store S {\n    model {\n        var messages = []\n    }\n\n    msg { A(Message), Refresh }\n\n    on {\n        .A(m) -> {\n            .messages.push(m)\n        }\n        .Refresh -> {\n            .messages = Http.get_json(\"/api/messages\")\n        }\n    }\n}\n";
+        let units = prepare_store_units(vec![unit("s", http)]);
+        assert!(
+            units[0].source.contains("var messages = []"),
+            "HTTP 整表赋值 → 动态列表，不定型：{}",
+            units[0].source
+        );
+        let literal = "store S {\n    model {\n        var messages = []\n    }\n\n    msg { A }\n\n    on {\n        .A -> {\n            .messages.push(\"x\")\n        }\n    }\n}\n";
+        let units = prepare_store_units(vec![unit("s", literal)]);
+        assert!(
+            !units[0].source.contains("var messages = []"),
+            "无 HTTP 赋值时仍按字面量 push 定型：{}",
+            units[0].source
+        );
     }
 
     /// 类型注入的「已声明」只认真正的 `type X`：参数类型里出现名字不算。
