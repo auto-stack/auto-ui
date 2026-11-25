@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-116
-status: executing
+status: execution_done
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 2
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -57,6 +57,8 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
 
+R-33 的待复审增量归 AutoLang `docs/specs/ace-migration/m2-dynamic.md`。受检 AGE 的双 `Dyn` 等值比较按源码顺序各取值一次。两侧为文本时使用原文本内容比较，余下输入沿用整数路径和 `DynTypeMismatch`。规则适用于 `==` 和 `!=`，由现有受检 HIR 等值表达及 MIR 标签测试承载。受检 AGE 的 JavaScript widget 生成遵循同一规则。
+
 ## 6. 测试设计
 
 | 项 | 原义务与判据 |
@@ -84,7 +86,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-23 完成：源冻结（020 13 文件 + 030 19 文件，SHA256 前 16 位见 §9）；工作树 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` @ `plan-116-dev`（基线 `auto-ui` `40abfb1f` / `auto-lang` `8a52d7364`）+ `auto-web` `0cfc7c7` / `auto-down` `456c86a`（detached）；工具/环境冻结（`rustc 1.98.0 88d9e12ae`、`ace_node_desktop_window.exe` SHA256 `35958D9B…`、`libmpv-2.dll` SHA256 `673E6397…`、Playwright/Chrome/`E:\Music`/`E:\Video` 在位）。AV/A2Vue 首轮基线与首阻断（B-01..B-04）实测记录见 §9。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-23 部分完成（AutoUI 侧已闭环，AutoLang 共享运行期阻塞）：
     1. B-01 已解（`ace_source_prep.rs` `extract_quoted_style_literal` 剥除 `style X = "..." // comment` 尾注释）+ `ace_vue_script.rs`（`generate_sfcs_with_lane_product_stores` 传入 `same_file_module_fns` 使 `fmt_clock` 写入 `usePlayerStore.ts`）。
@@ -106,12 +108,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-24 **真窗首跑露出运行期缺口，已闭合四项**：R-22（store 限定自调用 `PlayerStore.SelectIndex(0)` 不被内联展开 → live 包被静默降级；`auto-lang 69ab60d03`）、R-24（VM 方言 `json.to_value`；`2d6ab2fea`）、R-25（hook 局部列表与同拼写 model 字段元素型不一致 → MIR 校验拒；`0cdac4be8`）、R-27（纠正本计划 R-03b 引入的回归：`$0` 只对受控媒体宿主元素 `video`/`progress` 放行；`bacae4f77`）。**未闭合两项**：R-23（`dialog_open`/`file_basename`，VM 内建，受检面无对应物，阻 030 装载）、R-26（桌面桥 live 包车道没有 HTTP provider，阻 020 挂载）。
   - 2026-11-25 **R-26/R-28/R-29/R-30 已闭合（均在 auto-ui，`plan-116-dev`）**：R-26 live 包车道 HTTP（`auto-lang 23b0554d1` + `auto-ui fb8145af`）；R-28 桌面槽预算（`d9e0216d`，实测每首曲目约 21 KB 槽数据、393 首需 8.5 MB，超 AV 探针默认 8 MiB）；R-29 包面受控媒体投影（`0f85e0fd`：包面视图此前把 `<video>` 当普通容器，播放引擎从不启动；另修子 widget 的 absolute 根被站点包装压成 0×0）；R-30 脚本点击按帧的事件结构核对（同提交）。同批宿主补充：脚本 typed 事件 `ScriptStep::Send` 与证据 `package_states`（`544fdfab`）、窗口脚本 `send`（`42801281`）、前缀化 origin 修正（`c04fa46b`）。**新开 R-31（间歇、未复现，未修）**。详见 §9 第 27 轮与 §10。
   - 2026-11-25 **R-23 已闭合（路线改判：按 VM 合同降级；`auto-ui 2207806c`）**：需要裁定的是"新增受检宿主效应"那条路线（新的共享语言面），留作具名缺口；"使用路径降级"是 VM 合同自己定义的缺省（宿主无此能力 ⇒ 空串即取消），与 R-05/R-14/R-20 同类，在 `/goal` 授权内直接闭合。包面 prep：`dialog_open(…)` → `""`；`file_basename(…)` → 注入的纯 Auto 实现。**030 原样包闭包首次整包编译通过**（components=4）并能在桌面宿主装载。**新开**：R-32（语言侧潜在缺陷，不阻）、**R-33（需用户裁定，阻 030 的 `Init`）**。详见 §9 第 28 轮与 §10。
-- [ ] T-03 实跑 AV/Iced
+  - 2026-11-25 **T-02 完成**。用户确认 R-33 方案 (a)，AutoLang `c3bf02ca5` 已实现并通过受检 AGE AV 和 JavaScript 定向回归。详见 §9 第 32 轮。
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - 2026-11-23 受控媒体宿主已实跑通过（`mpv_contract` 13/13、`mpv_channel` 10/10、`mpv_engine` 11/11、`plan116_av_media_widget` 2/2、`ace_node_desktop` 10/10 顺序 CPU 用例；`ace_node_desktop_window.exe --features ace-bridge,mpv-widget` 真窗播 `E:\Video\caelestia.mp4` 实测 `duration="49.429"` / `SeekMid=15` -> `OnTime="15"` / `TogglePause="true"` / `frames_rendered=10` / `errors=[]`）；**原样 020/030 多单元包入口因 B-03 阻塞无法在 `PackageStateEngine` 启动**。
   - 2026-11-24 **进行中（未完成）**：多单元应用已能经产品单元构建在真实窗口宿主里装载（`ace_node_desktop_window --project`），但原样 020/030 还跑不起来——030 停在 R-23（`dialog_open`）、020 停在 R-26（live 包车道缺 HTTP provider）。播放/暂停/换曲/结束、seek/进度/关闭回收的真窗证据尚未取得。
   - 2026-11-25 **020 通过（原样包 + 真实 `E:\Music` 曲库 393 首 + 真实 back proxy，真窗，静音）**：播放（引擎回报 `OnDuration 323.22` 与 `OnTime` 0.26s 步进）、暂停/恢复（store 翻转后下一帧写入 mpv，边缘 `OnPlayState(false/true)` 回报）、换曲（`Next`/`Prev` 含首尾回绕，新曲时长正确）、seek 与进度一致（`SeekFraction 0.98` 落到 316.75735，标签 `05:16 / 05:23`、百分比 98.0，随后 317.01…322.76 同步推进）、自然曲末（`OnEnded` → 顺序播放自动切下一首）、列表末尾播完即停（`OnEnded` → `is_playing=false`、回到第 1 首、进度清零，mpv 回报 `OnPlayState(false)`）、关闭（`closed=true`）。各场景 `errors=[]`、`stale_rejected=0`、`late_dropped=0`。R-23 闭合时 030 仍无法装载。
   - 2026-11-25 **030 进行中（未完成）**：R-23 之后包闭包编译通过、经真实 back proxy（`E:\Video`）装载成功，停在 `Init` 的曲库分组比较——**R-33**：两个动态值用 `==` 比较被受检面按整数比较（`DynTake ty=I32` + `EqI32`），运行时 `DynTypeMismatch`。需用户裁定路线。播放/暂停/seek/进度/关闭回收的真窗证据仍未取得。
+  - 2026-11-25 T-03 收据见 §9 第 32 轮。原样 030 真窗加载 14 个视频、3 个分组，播放、暂停/恢复、seek、进度与会话清空已观察。较早重放在 seek 确认前收到一次旧 `OnTime`，一并交复审核验。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -350,6 +354,8 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 20 | from: work | t
 
 ## 10. 待澄清事项
 
+**R-33 裁定（2026-11-25，用户确认方案 (a)）。** 仅在受检 AGE 的两个操作数静态类型均为 `Dyn` 时，对 `==` / `!=` 检查两侧运行时标签。双文本走现有文本内容比较，其余输入走现有整数比较路径并保留类型不匹配诊断。每个操作数按源码顺序求值恰一次。复用 MIR `DynIs` / `DynTake` 及现有文本比较。030 原样源码在 `player_store.at:165` 和 `playlist.at:92` 都依赖该规则。只替换诊断副本的 store 比较后，视图仍在 `EqI32` 陷阱。两个位置都使用带类型的诊断 helper 后，会话读到 14 项。该结果用于定位，不计入原样验收。按 AC-02 回归文本等值/非等值、整数等值、混合标签诊断、操作数求值次数以及 030 原样真窗播放、暂停、seek、进度和关闭回收。
+
 **B-03 已裁定（2026-11-24，本计划自有工作树内闭合）。** 原 A/B 选择的前提是"`PLAN-117` 正在 `auto-lang` 同一写面上持续改动"，该前提已随 117/118 双仓落主归档而消失；`README.md` 交付表现指示"在 117 后的基线复测，再按残余缺口处理 B-03"。`/goal` 授权的实施树本就含 `auto-lang`（见 §4），故无需再次拍板：**按残余缺口逐项闭合，目标/验收/范围/仓集不变**。若任一缺口经定位后需要改动已冻结的共享语义或超出本计划仓集，再按 §5 停下请示。
 
 复测基线：`auto-lang bced4dd79`（`plan-116-dev`，原 `8a52d7364`）+ `auto-ui e5ce230f`（`plan-116-dev`）。诊断产物：`D:/autostack/plan-artifacts/plan-116/probes/t02-recheck-20261124/`（`pkg-diag-post117.log`、最小复现 `V3/V7/V8`、`U1`、`A/B` 交叉件）。诊断手段：`plan116_t02_parse_one_unit`（`PLAN116_UNIT_FILE=<path>`）。
@@ -383,7 +389,7 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 20 | from: work | t
 | R-30 | 播放期间每次上行都发布新帧，按上一帧准备的点击被判过期（首个完整脚本场景里暂停/恢复/换曲三次脚本点击全部 `stale_rejected`） | auto-ui 宿主（包面车道 `step_package_lane`） | **已闭合（仅脚本点击）**（2026-11-25，`auto-ui 0f85e0fd`）。帧携带其事件结构的指纹（键、消息、归属、实例、启用态，按遍历序）；脚本点击按"事件结构未变"核对，只有模型值前进的帧不作废它。**指针点击的修订号纪律不变**（plan114 钉有"过期修订号的点击一律拒收"，含结构未变的重放场景）。判据：`a_scripted_click_survives_a_frame_that_only_moved_the_model_on`（排在媒体报告之后的脚本点击被取用；重放的指针点击仍拒收并计数；受控变异变红）。**留给包面 owner 的观察**：帧率低时，播放中的媒体应用的真实指针点击也可能大面积被判过期（脚本点击与指针点击此前走同一条排队路径，实测 3/3）；是否改为按事件结构核对属合同变更，需其裁定。 |
 | R-31 | 换曲后 `onloadedmetadata` 报上一首的时长（真窗两次：换到第 2、393 首都报第 1 首的 `323.22177`，而两首真实时长为 316.93 与 379.76 秒） | auto-ui 媒体契约（`mpv/contract.rs`，PLAN-712 域） | **新开（间歇、未复现、未修）**。约 15 次真窗运行里出现 2 次（同一次较早构建），之后带插桩的 11 次真窗与 6 次契约层探针（本地源、经真实代理的 HTTP 源、静音真实音频输出、加渲染上下文、250ms 节奏、第二源迟到 1.5s）都读到正确的新时长——`loadfile` 之后立刻读 `duration` 为 `None`，随后即新值。按"先最小复现再修"的纪律本轮不落修复。候选方向：`LoadedMetadata` 只在 mpv 对本次装载发出 `FILE_LOADED` 之后读 `duration`（与 `duration` 在切换窗口里读到什么无关）。影响：出现时 store 按错误时长算 seek 目标（seek 不生效或提前到曲末）。证据：`plan-artifacts/plan-116/av/t03/020-scenario-2.json`（#23）、`020-scenario-3.json`（#18）；探针 `probes/r31-contract/`。 |
 | R-32 | 把**借用的 `str`** 传给 **owned `Str` 形参**的函数后，同一值再用一次过不了 MIR 校验（030 首版装载：`mir.use-after-move: read of moved slot …_p (call argument)`） | auto-lang 受检面（调用实参的降级规则） | **新开（语言侧潜在缺陷，未修，不阻 030）**。AV 级最小复现：store handler 里 `var p str = .title` 后 `store.Two(p, __helper(p))`，`__helper` 取 owned `Str` 形参 → `read of moved slot __age_s_0_st_title (clone source)`；形参改成借用 `str` 即通过。即借用视图传给 owned 形参时源槽被标成已 move（对 model 字段的视图连字段槽也被标）。源码形状 `LocalPicked(p, file_basename(p))` 是 030 原样自带的。本计划注入的 helper 改取借用形参绕开；修复属语言 owner。复现：`probes/r32-move/probe-store.rs.txt`。 |
-| R-33 | **两个动态值用 `==` 比较被按整数比较**（030 `.Load` 的曲库分组 `if g == item.rel_dir` → 运行时 `Trap { kind: DynTypeMismatch }`，`have=Str want=I32`） | auto-lang 解析器 `Task::Combine`（两侧都是 `VT::Dyn` 时除 `And/Or` 外一律归一到 `I32`） | **新开（需用户裁定，阻 030 的 `Init`）**。MIR 转储实证：`ListGet g` → `DynTake ty=I32`；`item.rel_dir` → `DynTake ty=I32`；`Bin EqI32`。030 的 `.groups` 声明为 `[]str`，但按 R-12/R-17 的包面缺省是 `List(Dyn)`，`g` 与 `item.rel_dir` 都是 Dyn；020 的 `id == .current_id` 是 Dyn 对 str（单侧），走既有单侧 coerce，所以没事。路线：(a) **建议**——两侧都是 Dyn 的 `==`/`!=` 先用现有 `DynIs` 判两侧是否都是文本，是则按文本比较，否则维持整数比较（不新增指令；今天能跑的结果不变，今天会陷阱的变为可比较；属共享语言面的运算语义，故请裁定）；(b) `[]str` 字段按声明取元素类型（推翻 R-12/R-17 与 117 的 `List(Dyn)` 缺省，push 侧还要补强转，回归面大）；(c) 使用路径针对性改写这一处（prep 不知类型，不建议）。证据：`av/t03/r32-probe-*.log`、`r32-scratch-*.log`。 |
+| R-33 | 双 `Dyn` 的 `==` / `!=` 将字符串按整数取用，030 的 store 分组和列表过滤陷阱 | AutoLang 受检 AGE 等值表达、AV MIR、JavaScript widget 生成 | **已闭合（用户确认方案 (a)，`auto-lang c3bf02ca5`）**。两个操作数按源码顺序求值，双文本按内容比较，其余保留整数路径和类型不匹配。原样 030 真窗读到 14 项、3 组并完成播放、暂停、seek 和关闭，见 §9 第 32 轮。 |
 
 | R-27 | 本计划 R-03b 引入的回归：按"标签首字母小写"分界宿主元素，(1) 子 widget 的小写别名 `collection-picker` 丢了子事件载荷通路；(2) `button (onclick: .Msg($0))` 被静默放行，违反 plan114 的负控 | `ace-core` 投影（`collect_view_items`） | **已闭合**（2026-11-24，`auto-lang bacae4f77`）。只对**受控媒体宿主元素** `video`/`progress` 放行（载荷确由桌面宿主供给，auto-ui `widgets/media.rs`）；其余回到既定合同——`$event` 只属于声明的子 widget，别名交给语义层按声明解析，其它元素具名拒 `source.age.child-event-site`。plan114 `declared_child_event_passes_the_authored_payload_to_its_parent` 转绿。**留给复审的设计项**：语言投影里写死了两个宿主标签（与 auto-ui 的受控媒体元素同源）；另一条路是由宿主在包面 prep 里把这两个元素上的 `($0)`/`($event)` 归一成裸消息、语言面完全不认 `$0`（宿主知识留在宿主仓，但多一处文本改写）。 |
 | R-06 | 视图**空参回调**（`020/controls.at` `expected expression, found ')'` @148） | `ace-core` cst/grammar（view 属性位） | **已闭合**（2026-11-24，`auto-lang 563ee47de`）：`age-event-binding` 增显式空参数表臂（`age-event-binding-args-empty`，两面同开，镜像 118 的 handler 空参数）；**零作者实参**投影为裸消息引用（宿主供载荷），不是零实参方法调用——否则与消息载荷 arity 相撞。020/controls 越过该行。 |
@@ -513,3 +519,24 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 27 | from: work | t
 - **未闭合**：**R-33（需用户裁定，阻 030 `Init`）**；R-31（间歇、未复现）；R-32（语言侧潜在缺陷，不阻）。
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 28 | from: work | to: blocked | status: blocked | outcome: blocked | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 2207806c / auto-lang 23b0554d1 | next: user-decision (§10 R-33)
+
+2026-11-25 stage: work | plan_id: PLAN-116 | plan_revision: r1 | checkpoint: R-33 裁定提案 | outcome: blocked | task_ids: T-02, T-03 | evidence: 已读既有 `av/t03/r33-scratch-trace2.log`（SHA256 `a4418515523b968c…`）与 `av/t03/030-scratch-states.log`（`2896678221d1eedf…`），分别见视图 `EqI32` 陷阱和诊断副本的 `item_count=14`。本轮核对源码、工作树与既有日志，未运行产品测试、未新增用例。AutoUI 实施树中已有未提交的诊断探针和副本，本轮保留其现状。 | blockers: 是否在 PLAN-116 实施 §10 的受检 AGE 动态文本等值规则 | next_responsible_role: user
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 29 | from: work | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 2207806c / auto-lang 23b0554d1 | next: user (§10 R-33)
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 30 | from: user | to: work | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 2207806c / auto-lang 23b0554d1 | next: user (§10 R-33，裁定尚未收到)
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 31 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 2207806c / auto-lang 23b0554d1 | next: user（连续三轮等待，确认 §10 R-33 方案 (a) 后恢复 T-02）
+
+2026-11-25 用户明确确认 R-33 方案 (a)。按 §10 的语义范围恢复 T-02，目标、验收和仓集延续 r1。
+
+2026-11-25 stage: work | plan_id: PLAN-116 | plan_revision: r1 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` | branch: `plan-116-dev` | base_commit: `auto-lang 23b0554d1` | code_commit: `auto-lang c3bf02ca50957f52c92228a7ac7ee485d505f225` | dependency_revisions: `auto-ui 2207806c`, `auto-web 0cfc7c7`, `auto-down 456c86a` | task_ids: T-02, T-03, T-06（复验） | next_responsible_role: independent review（T-04、T-07）
+
+- **R-33 闭合。** 受检 HIR 保留双 `Dyn` 的 `Eq/Ne`。AV 按  `DynIs(Str)` 分支，双文本以 `DynTake(Str)`、文本视图和 `StrCmp` 比较，其余值以原 `DynTake(I32)` 和整数等值比较。JavaScript widget 生成使用相同标签规则。冻结的 020/030 示例文件与本次实现前相同。
+- **AV 定向回归 5/5。** `ace-av --test conformance` 的 R-33 两项、PLAN-118 两个列表/视图用例及既有 JSON 数值/视图修订用例。准备 19.48 s，执行 0.155 s，1535 项筛除。新增用例 `compares_dynamic_strings_in_handlers_and_views_and_preserves_integer_equality`（0.148 s）核 Unicode 双文本等值/不等值、视图、整数和混合标签 trap。`dynamic_equality_evaluates_operands_once_in_source_order`（0.089 s）用进程内 HTTP provider 核请求确为 `/left`、`/right` 各一次。`av/t03/r33-language-final.log` SHA256 `3b612d9f1763c8c5…`。
+- **JavaScript 定向回归 2/2。** `ace-a2x-ts --test ts_runtime_and_provider` 的既有 JSON 类型用例和新增 `checked_widget_dynamic_equality_uses_the_runtime_labels`，准备 1.69 s，执行 0.145 s，6 项筛除。新增用例（0.145 s）经受检 widget 生成片段和 Node 核等值、不等值与混合标签 trap。该用例在生成器仍走 JS 对象身份比较时观察到 `0 !== 1`，接通分流后通过。`av/t03/r33-js-final.log` SHA256 `f2c72a292c4e88f5…`。
+- **030 原样 AV/Iced 真窗。** `cargo build --offline --locked -p auto-ui-runtime --example ace_node_desktop_window --features ace-bridge,mpv-widget -j 2` exit 0，准备 59.34 s。窗口以 `--project examples/ui/030-video-player/src/front/app.at --app-id 030-video-player --media-root E:/Video --instances 1 --hold-ms 28000 --min-frames 530 --script '5:click:0:29,150:click:0:27,265:click:0:27,390:send:0:SeekFraction:0.5,515:close'` 和 `AUTO_MPV_LIB=D:/autostack/tools/mpv/libmpv-2.dll` 执行，exit 0。窗口执行、发现和清理分项计时未单列。可执行件 SHA256 `d42acde884aa8f03…`。530 帧、28 次派发，14 个视频、3 个分组，`caelestia` 时长 49.429 s。暂停时钟为 0.52090204 s，停播期间保持该值，恢复后继续。seek 目标与回报均为 24.7145 s（50%，标签 `00:24 / 00:49`），随后推进至 26.54517 s，各次正时长状态的进度与秒数比值误差在 0.001 个百分点以内，标签与秒数匹配。关闭后会话状态和动作均清空，`errors=[]`、`stale_rejected=0`、`late_dropped=0`。`av/t03/030-original-r33-transport.json` SHA256 `6ad310e3c10a62f5…`。较早一轮在 seek 确认前收到 1 次旧 `OnTime=1.2918371`，随即收到 24.7145 s；长跑未再出现。留媒体宿主 owner 定位回报时序，复审核其与现有验收的边界。早轮 `av/t03/030-original-r33-playback.json` SHA256 `19a598da81732d23…`。
+- **A2Vue Chrome 复验。** `AUTO_UI_ACE_WEB_E2E=1 cargo test --offline --locked -p auto-ui-runtime --features ace-bridge --test plan116_a2vue_sites p116_a2vue_browser_e2e -j 2 -- --ignored --nocapture` exit 0。准备 49.84 s，单用例 56.79 s，筛除 1 项。020、030 均经各自 Vite 构建和 Chrome 操作检查回报 `failures=0`，含 030 坏媒体后恢复和 Vue 本地文件选择。`av/t03/r33-a2vue-browser.log` SHA256 `80aefdd36d3a1ede…`。
+- 020 既有 AV 完整收据沿用第 27 轮（R-33 触发条件为双 `Dyn`，020 原比较为 `Dyn` 对具体文本）。工作阶段复验完成，统一回归由复审/合并安排。实验用 030 副本与诊断探针已转入 `probes/r33-preserved-worktree-notes/`，两实施树 `git status` 干净。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 32 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: auto-ui 2207806c / auto-lang c3bf02ca5 | next: review（T-04、T-07）
