@@ -609,6 +609,15 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 25 | from: review |
 - AutoUI 重基至 `6ffa9cabef2695c0b6724f682a13272f6ab1859d`。`git range-diff` 四条均 `=`，生产代码及规范相对评审版逐文件无差，主线侧只有计划文档更新。映射 `9f2279c7 → db83f3e8`、`ad52039c → 55cd0ef7`、`21c1c44b → fbaaabaf`、`bbeb472a → 59311540`，记录 SHA-256 `EC3202E53404C8632398A8EA4E0F6C0F1B67E0480E32E8E1A36A5CD3753499B5`。AutoLang 评审提交之后只追加 `m2-autoui` §15 两行原样 A2Vue 接收与所有权观察，生产代码和配置无变更。
 - 两个生产树和两个已固定附属树复核 clean。交付回归控制器 `t08-gates.ps1` 会话 `69588`、进程 `1081692`，先执行 AutoLang `ace-a2x` 显式 debug 固定组再执行 AutoUI 宿主及生成器，源对验证绑定上列候选。AutoLang 启动前等待 PLAN-115 `plan115_a2vue_routed` 的准备和链接 33.773 s。回归尚无终态，日志 `D:/autostack/plan-artifacts/plan-121/t08-gates.log`。预查归档位置的 17 条相对链接可解析，scratch 所有权已在保留登记中核明。
 
+2026-11-25 stage: merge | checkpoint: language_gate_passed | plan_id: PLAN-121 | plan_revision: r3 | outcome: partial，AutoLang 固定组通过，AutoUI 门待运行 | delivery_candidate: AutoUI `59311540ea635aecfb1b28b68746ebae8694c5b0`、AutoLang `5c0ac8a89fd61f04576f6b2fc795c8fdd4a2c611` | next: 同一控制器串行 AutoUI 宿主和生成器门
+
+- `python scripts/fixed-tests.py ace-a2x --prepare-only --debug-tools` 显式准备 177.977 s。`--run-prepared` 实际执行 134.841 s、exit 0。固定组 `ace-a2x` 六 crate 共 407 通过、7 跳过。Nextest 测试段 125.896 s，发现和清理未另计。Prepare 与执行 source-state 均为 `ab0d6ea7b71602b7f72c33eebcbf2c24400413c8f00a7e1f96a12e3404f111ed`，实际调试 worker SHA-256 `01efbb9ffb876228c2aba447a878ffaee032d6fe841da453901eef0fc9a45f94`。已准备清单 SHA-256 `8F9887FC44906FCB33EB42BA7F8C974BB72E45CD46D85FC77BD97D0E6B209E14`，归档 `C70B2AD4CB591D01BBB6AD52FA0365C03242482AE31B173534CED7B3901A80F0`，结果 `48B9F2CCF99FCF553A18A9A685427839DB282951F91DD217FD63983C6F87E6BE`。
+- A2X TS 计划新增及扩展的逐例计时为 `checked_widget_variant_payload_transfers_preserve_owned_text` 0.284 s，`checked_widget_collection_reads_keep_input_and_return_owned_text` 0.546 s，`checked_widget_dynamic_equality_uses_the_runtime_labels` 0.548 s，`checked_widget_optional_record_members_keep_the_live_model` 0.562 s。分别核变体 owned 载荷、集合记录文本转移、动态标签比较和存在性分支内的成员写回。AutoUI 的 `plan124_routes`、查看器后端、图像视口、TS provider、工具生成门仍由会话 `69588`、进程 `1081692` 在机器空闲后串行。在已核占用中包含 PLAN-1137 的 Debug 固定组归档和其他计划的宿主目标，已保留等待记录，未开始落主。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 26 | from: merge | to: merge | status: reviewed | outcome: partial，交付候选已准备，AutoLang 407 通过，已核 AutoUI 资源等待 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `59311540`、AutoLang `5c0ac8a89` | next: merge，跟进现有会话 `69588` 与进程 `1081692`，复核 AutoUI 终态再落主
+
+- 22:20:57 复查同一进程仍在运行，已记录 AutoUI 资源等待 209.874 s。`t08-gates.ps1` SHA-256 `EB5C2402B5176E08E7EE7DFF15769841981E619F6E89B220EA09821962489851`。回归控制器监测实际编译和测试进程，空闲后启动 AutoUI。保留同一会话，观测超时不重启。无回归失败或落主动作。
+
 ## 10. 待澄清事项
 
 1. **最终交付。** T-07-F01 修复和终审均通过，两端原页验收已核。AV 已合入两仓主线并登记 W1 收据。T-08 尚待当前 A2Vue 候选的受影响回归、落主、§15 接收和归档。
