@@ -456,6 +456,15 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 11 | from: work | t
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 12 | from: review | to: merge | status: executing | outcome: pass，T-04 AV 阶段复核 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `a777114c`、AutoLang `a6bad09e0` | next: merge，T-05 AV 阶段交付与 W1 收据
 
+2026-11-25 stage: merge | review_scope: phase / AV | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-05 阶段候选已抽取，回归门待验 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `codex/plan-121-av` | phase_candidate: AutoUI `f564246b334d3a1f30ac53aceb68c4467bff1a88`、AutoLang `5b38b9b84ae6c195227f5cf3be207f9f397ab422` | next: merge，运行阶段门并核定落主
+
+- 同组原分支 `plan-121-dev` 继续保留两仓复核提交。AV 候选抽取 Iced 实现和共享依赖，A2Vue 专属生成、工具、Store 上下文、测试断言和 A2X TS 变更留在原分支。AutoUI 仅在原有 SFC 入口传入 `BackendTarget::Scoped` 适配共享接口，延续原入口行为。AutoUI 候选以 `c30ef8042e7def9f06277b30ec9d8acb7b9ae347` 为父提交，从 `ed7356e7` 到 `f564246b` 的 `range-diff` 等价。复核源码与提取候选的边界差分为 `t05-av-ui-projected-vs-reviewed.patch`，SHA-256 前 16 位 `A2889754EE8179BD2`。
+- AutoLang 的 AV 源码抽取从 `627bd6c285bfd842940145e1d3ff267b951ec81f` 重放到主线 `3cca8d352a875fff8d8529bb15be95844fe8e64e` 后成为 `a37403f6f175bbf84c99dc7e2060162455b27fbb`，`range-diff` 等价。候选另纳入 W1 的 021 与原 Gallery NavigationMenu 两行，以及按合并后语法重生的嵌入数据。八个 profile 中只有 `auto` 和 `aac` 变化，AGE 包面与余下五个 profile 和复核版一致。规范候选已按 SD-01 至 SD-07 的 AV/共享条款收窄。
+- 用 `scripts/fixed-tests.py ace-source ace-syntax ace-av ace-lowering --select-only` 核实四组选择及各自的工具前置，清单 `027C0268E92CE022`。语法生成 debug 准备 25.40 s，机器占用等待 4.403 s，生成 profile 对照 `57D68B3511E1C4389`。统一门首次等待 56.748 s 时 PLAN-115 的 `p115_diag` 编译仍活动。PLAN-110 的桌面窗口链接也在本轮占用观察中出现。017 的常驻后端已有应用进程，属于运行中的服务。阶段门排队脚本在检测到构建空闲后执行语法身份独立用例、四组 debug 显式准备，再用准备好的 manifest 执行。此时排队脚本已确认活动，执行会话 `70462`，进程 `1140348`，启动记录与输出前缀 `D:/autostack/plan-artifacts/plan-121/t05-language-*`。恢复时先检查同一会话和输出，再决定下一步。
+- 阶段 UI 宿主回归及原 021/Gallery 候选复放待执行。阶段统一回归、两仓合入和 W1 规范落主均待验证。整计划保留执行状态与同组工作树。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 13 | from: merge | to: merge | status: executing | outcome: partial，两仓 AV 阶段候选抽取和语法数据重生完成 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `f564246b`、AutoLang `5b38b9b84` | next: merge，跟进 T-05 语言固定组，执行阶段 UI 门并核定 W1 交付
+
 ## 10. 待澄清事项
 
 1. **021 产品验收。** 原 API、`OpenPost`、点赞、删除和编辑发布已接通。AV 阶段已复核通过，待 T-05 合入和 W1 收据。A2Vue 仍需 T-06 的原项目整体验收，包括失败恢复和完整退出。
