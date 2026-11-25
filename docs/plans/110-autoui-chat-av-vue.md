@@ -493,6 +493,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 新墙：`ace_node_desktop_window: project load failed: verify widget runtime MIR ... runtime_handler_0_0: mir.move-type "move from type 1 into type 11"`——app 的第一个过渡（Init，含 store 展开语句）在 MIR 所有权校验处失败；属运行时过渡体的所有权细节（可能是 `store` 模型字段/队列的 move 语义），下一轮用最小件或转储该 handler 函数体定位。
 - A2Vue 端保持已完成（18/18）。判据不变：017 `--project` 越过 `open` → 真窗脚本（V-03）。
 
+
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: AV 残墙已收敛为「过渡体把 Dyn 写进列表槽」的 MIR 所有权/强制问题（比前缀墙深一层）| outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 会话上下文预算；该墙需要连续多轮语言面工作 | next_responsible_role: work
+
+- 本轮无代码改动：`verify widget runtime MIR ... runtime_handler_0_0: mir.move-type "move from type 1 into type 11"` 的定位需要转储过渡函数体并对照 MIR 所有权规则；高概率来源是 app `Init` 展开 `store.Init()` 后把 `Http.get_json`（Dyn）写进动态列表字段（typecheck 已在 Q7 放行，但 MIR 降级仍按 move 校验）。
+- 可选下一步：①在 store 内联展开处为「Dyn → 动态列表」插入受检强制（与 Q7 对称）；②或让 MIR 校验对 Dyn→List 槽位放行（更核心、风险更高）；③先从最小件（单 store + `.f = Http.get_json`）复现，确定是哪一跳引入 move。
+- 当前交付状态：A2Vue 端完整（18/18 含 SSE）；AV 端全部编译/绑定/选择面已过，仅余上述 MIR 一跳与真窗脚本证据。建议以同一目标开新会话，按本条继续。
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
