@@ -351,6 +351,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 16 | from: work | to: work | status: executing | outcome: pass（推进：第二处余量定位）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 03c6e01fd | next: work（computed 的 store 绑定）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: computed 的绑定路径收敛到 frontdoor 的 `computed_fn_name_at` + `rename_expr(state_at, …)`；已确认 `state_at` 绑定没有 model 形参 | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-lang（03c6e01fd，工作树干净）+ auto-ui（085784fa）| branch: plan-110-dev | code_commit: —（本轮仅诊断，两个试改已回退）| task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **本轮的定位结果**：包面 computed 的检查函数在 `cst/frontdoor.rs` 逐实例生成——`FieldBinding::state_at(node_index, inst, &node)` 绑定后 `rename_expr(value, binding, &node.fields)`，再交 `computed_fn`。`state_at` 构造的是 `StateFnAt { model: None }`，因此**没有 model 形参**；`rename_expr` 的 `Field{base: Var("self")}` 分支只递归 base、不改写，`.store.x`（经 store 内联后仍是 self 基座）于是落到 `no local named self`。
+- **两个试改（均回退，未提交）**：①在 `inline_store_decl` 里把 `node.members[].value/watch_body` 也按 store 映射重写（`.store.x`→`self.st_x`）——错误不变（`self` 仍无绑定）；②在 frontdoor 的 imported-store 分支先 `inline_computed_members` 再 `inline_store_decl`（让内联进视图的 `.store.*` 走同一字段重写）——错误不变。说明 computed 函数取的是 `node.members` 的**原始值**，且 self 基座的 `.field` 在 StateFn 绑定下没有可用的重命名通道。
+- **下一轮入口（最小实验）**：先转储一个「包面 + model 字段 + 文本叶 `.field`」的隐藏函数体，确认裸字段引用最终发射成什么（`__age_state_N_<field>()` 调用还是 `self.field`）；据此把 `rename_expr` 的 self 基座 `.field` 归一到与裸字段相同的重命名通道（或把 store 映射改写成 bare `st_x`），再跑 017。判据同前：`--project` 越过 computed。
+- 证据：`pkgunit-r6.log`、`av-project-08/09/10.json`（三条墙：no local named self → widget-prop-value（prep 试法）→ 仍 no local named self）。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 17 | from: work | to: work | status: executing | outcome: pass（推进：computed 绑定路径收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 03c6e01fd | next: work（rename_expr 的 self 基座归一）
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
