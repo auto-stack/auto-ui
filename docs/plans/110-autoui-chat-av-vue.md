@@ -388,6 +388,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 20 | from: work | to: blocked | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 84bca1b4d | next: user（§10 Q7）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q7 裁定并落地（Dyn→动态列表赋值）；017 首次通过整包 verify，停在 1112 的共享 store 会话门 | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/auto-lang（91564ba37）+ auto-ui（d50441b7）| branch: plan-110-dev | code_commit: auto-lang 91564ba37 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **Q7 落地（`91564ba37`，`typecheck.rs`）**：赋值检查在「目标为动态列表（`List<Dyn>`）且值域为 `Dyn`」时放行——JSON 顶层数组即列表（017 的 `.contacts/.messages = Http.get_json(...)`）。属 Q4 两处之外、经用户裁定的第三处 auto-lang 面；运行期非数组仍由运行期语义承担。
+- **017 进展**：`--project` 首次越过全部绑定/verify，进入宿主 `open`：`open failed: source.age.store-runtime: shared Stores require a live widget session for events @0`。该守卫来自 Plan 1112（`packages/binding.rs`：`!scenario.ops.is_empty() && 任一 imported_store`）。
+- **旁证**：同宿主跑 020 的 `--project` 已越过该守卫（停在缺后端 URL 的 `http.client` 错），说明 017 走的是**场景重放**回退（`live_package` 缺失）而非 live 会话。下一轮定位 017 的 `has_entry_view/live_package` 为何为空（entry view 未发射 → 回退到带 ops 的 trial 编译），再决定「让 live 可用」或「runtime 编译放行共享 store」。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 21 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 91564ba37 | next: work（live 会话/共享 store 门）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
