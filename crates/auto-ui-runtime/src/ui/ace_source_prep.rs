@@ -3846,9 +3846,12 @@ fn after_leading_uses(src: &str) -> usize {
 /// 字段 `.field` 的元素表达式 `(使用点, 表达式)`：`.field.push(<expr>)` 的实参与
 /// `.field = [<expr>, …]` 的各元素（顶层逗号切分；空列表不贡献）。`.field` 之后
 /// 不能接标识符字符（`.cpu_segs2` 不算 `.cpu_segs`）。
+///
+/// PLAN-120：声明行的初值 `var <field> <ty> = [<expr>, …]`（可跨行）同样贡献
+/// 元素——041 的 `var tabs list = [ {…}, {…} ]` 只有这一处初值。
 fn element_exprs<'a>(src: &'a str, field: &str) -> Vec<(usize, &'a str)> {
+    let mut out = declared_elements(src, field);
     let head = format!(".{field}");
-    let mut out = Vec::new();
     let mut cursor = 0;
     while let Some(rel) = src[cursor..].find(&head) {
         let at = cursor + rel;
@@ -3871,6 +3874,37 @@ fn element_exprs<'a>(src: &'a str, field: &str) -> Vec<(usize, &'a str)> {
                         out.push((at, expr));
                     }
                 }
+            }
+        }
+    }
+    out
+}
+
+/// PLAN-120：声明行 `var <field> <ty> = [ … ]` 的列表字面量各元素 `(使用点, 表达式)`。
+/// 方括号配平后按顶层逗号切分，跨行的记录字面量落成一个元素。
+fn declared_elements<'a>(src: &'a str, field: &str) -> Vec<(usize, &'a str)> {
+    let mut out = Vec::new();
+    let head = format!("var {field} ");
+    let mut cursor = 0;
+    while let Some(rel) = src[cursor..].find(&head) {
+        let at = cursor + rel;
+        let rest = &src[at + head.len()..];
+        cursor = at + head.len();
+        let Some((_, init)) = rest.split_once('=') else { continue };
+        let items = init.trim_start();
+        if !items.starts_with('[') {
+            continue;
+        }
+        // 开括号已消费，从它之后开始配平。
+        let inner = &items[1..];
+        let Some(end) = balanced_end(inner, '[', ']') else { continue };
+        let inner = &inner[..end];
+        let base = at + head.len() + (rest.len() - items.len()) + 1;
+        for expr in split_top_level(inner) {
+            let expr = expr.trim();
+            if !expr.is_empty() {
+                let lead = inner.find(expr).unwrap_or(0);
+                out.push((base + lead, expr));
             }
         }
     }
@@ -4018,7 +4052,8 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
     }
     let model = model_block(src).map(|(open, close)| &src[open..close]).unwrap_or("");
     let mut scalar: Option<String> = None;
-    let mut record: Option<Vec<(String, String)>> = None;
+    // 记录字面量：`(键, 该处推出的类型)`。
+    let mut record: Option<Vec<(String, Option<String>)>> = None;
     for (at, expr) in &exprs {
         if let Some(inner) = expr.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
             if scalar.is_some() {
@@ -4031,11 +4066,26 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
                 if !is_ident(key) {
                     return None;
                 }
-                fields.push((key.to_string(), expr_type(value, src, *at, model)?.into_owned()));
+                let ty = expr_type(value, src, *at, model).map(|ty| ty.into_owned());
+                // PLAN-120：同一键允许在个别元素里推不出（push 点的
+                // `title: file_basename(p)`），沿用本元素里已有的定型。
+                match (fields.last_mut(), ty) {
+                    (Some((last, seen @ None)), Some(ty)) if *last == key => *seen = Some(ty),
+                    (_, ty) => fields.push((key.to_string(), ty)),
+                }
             }
-            match &record {
+            let keys: Vec<String> = fields.iter().map(|(key, _)| key.clone()).collect();
+            match &mut record {
                 None => record = Some(fields),
-                Some(seen) if *seen == fields => {}
+                Some(seen) if seen.iter().map(|(key, _)| key).eq(keys.iter()) => {
+                    for ((_, known), (_, ty)) in seen.iter_mut().zip(fields.iter()) {
+                        match (known, ty) {
+                            (known @ None, Some(ty)) => *known = Some(ty.clone()),
+                            (Some(first), Some(ty)) if *first != *ty => return None,
+                            _ => {}
+                        }
+                    }
+                }
                 Some(_) => return None,
             }
         } else {
@@ -4053,7 +4103,11 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
     if let Some(scalar) = scalar {
         return Some((scalar, None));
     }
-    let fields = record?;
+    let fields: Option<Vec<(String, String)>> = record?
+        .into_iter()
+        .map(|(key, ty)| ty.map(|ty| (key, ty)))
+        .collect();
+    let fields = fields?;
     let name = row_type_name(field)?;
     if src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == name) {
         return None;
@@ -4072,17 +4126,26 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
 ///   [`infer_element_type`]）；元素是记录字面量时在前导 `use` 行之后合成类型声明。
 ///
 /// 推不出的无类型字段原样留着，诊断仍由 AGE 给出。
+///
+/// PLAN-120：显式 `list` 同理——`var xs list = [ … ]` 的元素取自声明初值与全部
+/// push 点，`list` 换成 `List<E>`，初值原样保留。
 fn normalize_store_model(src: &str) -> String {
     let Some((open, close)) = model_block(src) else {
         return src.to_string();
     };
     let mut body = String::with_capacity(src.len());
     body.push_str(&src[..open]);
-    let mut untyped: Vec<(&str, &str)> = Vec::new();
+    // `(字段名, 待替换的类型片段)`；片段换成 `List<E>`。
+    let mut untyped: Vec<(&str, String)> = Vec::new();
     for line in src[open..close].split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         let nl = &line[trimmed.len()..];
         let replaced = match parse_model_field(line) {
+            // PLAN-120：显式 `list` 按初值与 push 点定型。
+            Some(ModelField::Typed { indent, name, ty: "list", .. }) => {
+                untyped.push((name, format!("{indent}var {name} list")));
+                None
+            }
             Some(ModelField::Typed { indent, name, ty, rest }) => {
                 // AGE gives an empty bracket text list the dynamic element type.
                 // List<str> instead requires owned elements, including when
@@ -4094,7 +4157,7 @@ fn normalize_store_model(src: &str) -> String {
                 })
             }
             Some(ModelField::Untyped { indent, name, init }) if init == "[]" => {
-                untyped.push((name, indent));
+                untyped.push((name, format!("{indent}var {name} = []")));
                 None
             }
             _ => None,
@@ -4105,13 +4168,20 @@ fn normalize_store_model(src: &str) -> String {
         }
     }
     let mut decls = String::new();
-    for (name, indent) in untyped {
+    for (name, target) in &untyped {
         let Some((elem, decl)) = infer_element_type(src, name) else {
             continue;
         };
-        let target = format!("{indent}var {name} = []");
-        if let Some(at) = body.find(&target) {
-            body.replace_range(at..at + target.len(), &format!("{indent}var {name} List<{elem}> = []"));
+        if let Some(at) = body.find(target) {
+            // 声明初值随 `list` 字段原样保留；空列表字段补回 `= []`。
+            let keeps_init = target.ends_with("list");
+            let stem = target
+                .trim_end_matches("list")
+                .trim_end_matches(" = []")
+                .trim_end()
+                .to_string();
+            let typed = format!("{stem} List<{elem}>{}", if keeps_init { "" } else { " = []" });
+            body.replace_range(at..at + target.len(), &typed);
             if let Some(decl) = decl {
                 decls.push_str(&decl);
             }
@@ -5476,6 +5546,28 @@ mod tests {
     fn mem_backend_env_lock() -> &'static std::sync::Mutex<()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         &LOCK
+    }
+
+    /// PLAN-120：显式 `list` 字段按声明初值定型；记录字面量合成类型，标量
+    /// 列表直接取元素类型；初值原样保留。
+    #[test]
+    fn p120_explicit_list_literals_are_typed_from_their_initializers() {
+        let src = "store S {\n    model {\n        var tabs list = [\n            {key: \"a\", title: \"x\", dirty: false},\n            {key: \"b\", title: \"y\", dirty: false},\n        ]\n        var names list = [\"src\", \"docs\"]\n    }\n\n    on {\n        .Add -> { .tabs.push({key: \"c\", title: file_basename(p), dirty: true}) }\n    }\n}\n";
+        let out = normalize_store_model(src);
+        println!("{out}");
+        assert!(out.contains("var tabs List<TabsRow> = ["), "{out}");
+        assert!(out.contains("var names List<str> = [\"src\", \"docs\"]"), "{out}");
+        assert!(out.contains("type TabsRow {\n    key str\n    title str\n    dirty bool\n}"), "{out}");
+        assert!(out.contains(".tabs.push({key: \"c\""), "{out}");
+    }
+
+    /// PLAN-120：元素键序不同、或同一键推出不同类型时不归一，原样留给 AGE。
+    #[test]
+    fn p120_heterogeneous_list_literals_stay_as_authored() {
+        let keys = "store S {\n    model {\n        var rows list = [\n            {a: 1, b: \"x\"},\n            {b: \"y\", a: 2},\n        ]\n    }\n}\n";
+        assert!(normalize_store_model(keys).contains("var rows list = ["));
+        let types = "store S {\n    model {\n        var rows list = [\n            {a: 1},\n            {a: \"x\"},\n        ]\n    }\n}\n";
+        assert!(normalize_store_model(types).contains("var rows list = ["));
     }
 
     /// PLAN-120：store 自调用内联只取调用自己的实参。调用点之后还有带花括号
