@@ -975,7 +975,7 @@ impl ViewBindings<'_> {
                             return None;
                         };
                         let matches = match forward {
-                            Some(channel) => name == channel,
+                            Some((channel, _)) => name == channel,
                             None => channel_pascal(name) == message,
                         };
                         matches.then_some(target.as_str())

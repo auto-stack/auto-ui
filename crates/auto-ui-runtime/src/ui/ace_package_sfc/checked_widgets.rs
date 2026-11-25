@@ -506,7 +506,7 @@ fn write_components(
             }
             for (message, channel) in &declaration.handler_forwards {
                 if let Some(target) = site.properties.iter().find_map(|prop| match prop {
-                    AgeWidgetProperty::Message { name, target, .. } if name == channel => Some(target),
+                    AgeWidgetProperty::Message { name, target, .. } if name == &channel.0 => Some(target),
                     _ => None,
                 }) {
                     channels.insert(message.clone(), target);
