@@ -615,6 +615,43 @@ fn scan_balanced(src: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// 从 `open`（指向 `(`）找配平的 `)`；跳过字符串字面量（含转义）。
+/// 实参列表只能按圆括号配平——花括号扫描会越过调用点，把调用所在的块尾
+/// 乃至后续 handler 当成实参（PLAN-120：041 的 `store.RemoveAt(.confirm_idx)`）。
+fn scan_paren_group(src: &str, open: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut i = open;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// `on { … }` 内逐条 `.Msg(..) -> { … }` 臂：返回（臂头, 体内文本）。
 fn split_handler_arms(on_inner: &str) -> Option<Vec<(String, String)>> {
     let mut arms = Vec::new();
@@ -3417,7 +3454,7 @@ fn inline_store_self_calls(src: &str) -> String {
             while let Some(rel) = out[from..].find(&needle) {
                 let at = from + rel;
                 let arg_open = at + needle.len() - 1;
-                let Some(arg_close) = scan_balanced(&out, arg_open) else { break };
+                let Some(arg_close) = scan_paren_group(&out, arg_open) else { break };
                 let args = split_top_level(&out[arg_open + 1..arg_close]);
                 if args.len() != params.len() {
                     from = arg_close + 1;
@@ -5439,6 +5476,38 @@ mod tests {
     fn mem_backend_env_lock() -> &'static std::sync::Mutex<()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         &LOCK
+    }
+
+    /// PLAN-120：store 自调用内联只取调用自己的实参。调用点之后还有带花括号
+    /// 的 handler 时，花括号配平会把那段文本并进实参并破坏整个 store 源。
+    #[test]
+    fn p120_store_self_call_inline_keeps_the_following_handlers_intact() {
+        let src = "store S {\n    model {\n        var tabs list = []\n        var tab_count int = 2\n        var confirm_idx int = 0\n    }\n\n    on {\n        .RemoveAt(i) -> {\n            .tabs.remove(i)\n            if .tab_count > 0 {\n                if i == .tab {\n                    .tab = .tab_count - 1\n                }\n            }\n        }\n\n        .ConfirmClose -> {\n            if .confirm_idx >= 0 {\n                store.RemoveAt(.confirm_idx)\n                console_log(\"closed\")\n            }\n            .confirm_idx = -1\n        }\n\n        .ConsumeOpen -> {\n            if .path != \"\" {\n                if .path != .seen {\n                    .path = \"\"\n                }\n            }\n        }\n    }\n}\n";
+        let out = inline_store_self_calls(src);
+        assert!(!out.contains("store.RemoveAt("), "{out}");
+        assert!(
+            out.contains(
+                ".ConfirmClose -> {\n            if .confirm_idx >= 0 {\n                \n            .tabs.remove(.confirm_idx)\n            if .tab_count > 0 {\n                if .confirm_idx == .tab {\n                    .tab = .tab_count - 1\n                }\n            }\n        \n                console_log(\"closed\")"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                ".ConsumeOpen -> {\n            if .path != \"\" {\n                if .path != .seen {\n                    .path = \"\"\n                }\n            }\n        }"
+            ),
+            "{out}"
+        );
+        assert_eq!(out.matches(".ConsumeOpen ->").count(), 1, "{out}");
+    }
+
+    /// PLAN-120：实参里的嵌套括号、字符串和记录字面量不提前截断调用；
+    /// 没有右括号的调用保持原样。
+    #[test]
+    fn p120_paren_group_scan_stops_at_the_call_close() {
+        let src = "f(g(1), \"a)b\", {k: \"x\"}) tail } }";
+        // 字符串里的 `)` 不是闭括号：回到调用自己的 `)`。
+        assert_eq!(scan_paren_group(src, 1), src.rfind(')'));
+        assert_eq!(scan_paren_group("store.X(.a", 7), None);
     }
 
     fn temp_project() -> PathBuf {
