@@ -1,0 +1,15 @@
+{
+  "files": {
+    "dial.at": "75b8af04379515162d6c0245cf3167f056ba32e3f0580976ee28e2ab22e4c20c",
+    "pair.at": "375066906c1501092a90ec6039ea51575ccc81c3e8e8137f0b12c33cab522b4c",
+    "main.at": "1c06fe2a7ecd6acd40bf54534007599ab547f10b5dd14085a436e831cfc27ac4"
+  },
+  "provenance": "migrated from age-examples ea0fc59 showcases/ui-2d-3d/src/*.at (054 dialect -> AGE standard dialect; mapping in PLAN-1099 §9)",
+  "original": {
+    "main_at": "832e4e331188e492228d21e5251920ef570c553f6875a5fb1072cc87c27eb437",
+    "pair_at": "9fd8703610cfb4837a6becaf9a0645f6e6ce36bf9dca146efb43da8fcf529456",
+    "dial_at": "780655e6952bb19f5b2a36f003f6a25543f5a44d2258c9965ea225a517bd445c"
+  },
+  "schema": "plan1099.age-fixture/1",
+  "note": "identical bytes in auto-ui driver fixtures_plan1099/showcase and auto-lang ace av fixtures_plan1099"
+}
