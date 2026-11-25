@@ -324,6 +324,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 等待轮 1/3：Q4 未获答复，本轮不推进 T-02/T-03、不跑阶段检查。只读核对解除条件——**没有**变化：auto-lang master 由 `04391169d` 前进到 `c3c672e1c`（两条仅文档提交：Plan 1054/1068），`age_package/widget_runtime.rs::unit_callback` 仍要求 `call.args.is_empty()`，`cst/project.rs` 的分支内调用仍走 `project_handler_call`（`project_channel_call` 只在顶层 handler 收集处）。`ui-110` 两仓未动（`085784fa` / `04391169d`，干净）。
 - 解除条件不变：用户给出 Q4 选项（选 1 需明确「110 可写 auto-lang 通道面」；选 3 需改 AC-02/V-03 的范围，属用户决定）。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q4 已裁定；auto-lang 通道面第一刀（分支内通道调用）落地但 017 行为未变，拒绝点尚在别处 | outcome: partial | worktree_path: D:/autostack/.wt/ui-110/auto-lang（plan-110-dev@81426d913）+ auto-ui（085784fa，零改动）| branch: plan-110-dev | code_commit: auto-lang 81426d913 | dependency_revisions: auto-ui 工作树经 `crates/auto-ui-runtime/../../../auto-lang` 消费本组 auto-lang 工作树（`cargo tree` 已核）| task_ids: T-02/T-03（进行中）| blockers: 无（诊断继续）| next_responsible_role: work
+
+- **Q4 裁定**：用户选 1（授权 110 写 auto-lang 通道面两处），已记入 §4/r2；plan_revision 升 r2。
+- **第一刀（`81426d913`，WIP）**：`cst/project.rs` 的 `project_view_if`/`project_view_stmt_children` 增通道上下文；新增 `hoist_nested_channel_calls` + `channel_call_from_expr`，把分支/循环体里的 `ComponentStmt::Call`（callee ∈ widget 头参数、位置实参）移进 `channel_calls`。`cargo check -p ace-core` 过。
+- **复测未变**：宿主 `--project`（重建后，`cargo tree` 确认链接本组 auto-lang）仍报 `module app::composer: unknown function on_send @2979..2986`。即拒绝发生在**不是** `ComponentStmt` 投影的那条路上——下一步定位 `age_package` 侧从 AGE 源生成/绑定的 handler 隐藏函数（`PackagedAgeComponent`/`bind_packages_face_with` 的模块 AST）与 `project_on_stmts` 的关系；可能需要在模块绑定层按 widget 头参数把同名调用当通道行放行（仅校验实参）。
+- 未动验收与 auto-ui 实现；auto-ui 工作树干净。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 14 | from: work | to: work | status: executing | outcome: pass（推进：Q4 授权 + 第一刀）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui 085784fa / auto-lang 81426d913 | next: work（定位 on_send 的真实绑定路径）
+
 ## 10. 待澄清事项
 
 **Q6（2026-11-25，review 时裁定）——T13「搜索过滤」与 017 原源不符。**
