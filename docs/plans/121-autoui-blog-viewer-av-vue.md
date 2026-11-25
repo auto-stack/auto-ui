@@ -152,8 +152,9 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 - [x] T-10 接通受检路由的 Store 绑定
   - work，AC-06，依赖 T-09，原 021 的收尾核验依赖 T-14。模块定位、整包受检投影及两端路由入口已有阶段提交，见 §9。完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
   - 2026-11-25 原样 021 已越过两端的 Store 绑定。Iced 已进入原详情页，A2Vue 到达受检事件装配门。V-06 的绑定反例、有效同级页及整数参数路径通过，见 §9。
-- [ ] T-11 接通 Iced 应用级 Store
+- [x] T-11 接通 Iced 应用级 Store
   - work，AC-07，依赖 T-10。沿 `NodeDesktopBridge` 与 `DesktopRoutes` 把外壳和受检页面的 Store 访问接到应用所有者。验证 V-07、V-08 的 Iced 入口及受影响的 V-09。
+  - 2026-11-25 Iced 通过 V-07、V-08 及受影响的 V-09。另以原样 021 验证共享分类、详情、返回、点赞和删除后的外壳更新，见 §9。
 - [ ] T-12 接通 A2Vue 应用级 Store
   - work，AC-07，依赖 T-10。沿 `ace_package_sfc` 与 `auto-ui-tools` 的真实路由生成入口接入按 App 持有的 Store。把共享 Store handler 接到受检执行体，保留旧重放路径的具名拒绝。生成并构建受检 SFC，在真实浏览器验证 V-07、V-08 与受影响的 V-09。
 
@@ -338,9 +339,21 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 4 | from: work | to
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 5 | from: work | to: work | status: executing | outcome: partial，T-10 与 T-15 Iced 验证通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `ad687db2`、AutoLang `9b2bb3296` | next: work，T-11/T-12 应用级所有权
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-11 Iced 应用级 Store | outcome: pass | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `a69763bec1b384d2e634db65f601b48ce8e3051f`、AutoLang `b514c82c639ccbe1f5e507ac16113f98a10b70b1` | next_responsible_role: work，T-12
+
+- Iced 按应用挂载、实例槽及已解析的 Store 声明持有值。独立受检程序交换拥有的数据并重建目标类型索引。页面在 `Init` 前读入当前 Store，成功的帧接受写回，版本变化时刷新同一应用的其他消费者。
+- V-07 通过两页 Tally 的生产路由入口。A 页的受检帧点击把 Store 和页本地计数从 0 改为 1，外壳立刻读到 Store 值 1，B 页挂载及 `Init` 读到 1，返回后 A 页新挂载的本地计数恢复 0 而 Store 保持 1。
+- V-08 同时挂载两个同名 Tally 应用。第一应用的写入未改变第二应用。离页后的旧输入被丢弃，关闭并重开得到新会话和初态，第二应用仍能独立提交。AV 对照用实际线程撤销在途 mount lease，并通过另一个受检转换推进版本。两种情况下旧候选均被具名拒绝，Store 和本地状态回滚。动态文本列表、标量、原 021 的列表记录及可选记录均走受检查路径。
+- 原样 021 的 Iced 窗口筛选 Rust 后进入 `/post/6` 并返回。外壳及当前页面均呈现 `st_category = Rust`，返回时新首页仍读到 Rust，三份窗口收据均 exit 0。点赞与确认删除在实际 HTTP 入口出现，删除后回到新首页且外壳按 Rust 数据刷新为 `1 articles`。原编辑页成功发布仍归 T-02，A2Vue 应用级 Store 和受检动作归 T-12/T-15。
+- AV 包组 70/70（0.36 s），`plan124_routes` 9/9（8.58 s），`plan116_av_app_host` 5/5（0.72 s），`plan116_av_app_http` 5/5（0.84 s）。保留同包非路由、等待回报、关闭取消、两条 NavigationMenu 和路由参数回归。SD-01 至 SD-03 记录 Iced 实际所有权、受检值布局与提交条件。
+
+日志在 `D:/autostack/plan-artifacts/plan-121/t11-*`。原窗口详情 `035060F8A735CCB0`、返回 `C6C51C84FA1CB6F2`、点赞删除 `CCC21475EF9C8E05`、AV `1BDE12B9B67EFF87`、宿主回归 `0D2915C7BE114680`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 6 | from: work | to: work | status: executing | outcome: partial，T-11 Iced 所有权通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `a69763be`、AutoLang `b514c82c6` | next: work，T-12 A2Vue 应用级 Store 与 T-15 Vue 受检路由动作
+
 ## 10. 待澄清事项
 
-1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost`、点赞和删除后导航已通过 Iced 窗口验证。成功发布待接通原编辑页的受检文本绑定。A2Vue 受检路由动作和应用级 Store 分别按 T-15、T-11/T-12 验收。原 API、失败与关闭合同继续适用。
+1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost`、点赞和删除后导航已通过 Iced 窗口验证。成功发布待接通原编辑页的受检文本绑定。Iced 应用级 Store 已通过 T-11。A2Vue 受检路由动作和应用级 Store 分别按 T-15、T-12 验收。原 API、失败与关闭合同继续适用。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
