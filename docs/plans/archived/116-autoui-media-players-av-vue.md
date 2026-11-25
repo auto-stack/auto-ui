@@ -1,12 +1,13 @@
 ---
 plan_id: PLAN-116
-status: reviewed
+status: archived
+completion_kind: delivered
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -18,7 +19,7 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [107](archived/107-autoui-u05-media-chart-and-paint-apps-av-vue.md) 的 U05 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [107](107-autoui-u05-media-chart-and-paint-apps-av-vue.md) 的 U05 原矩阵承接本页所列行。 [原分母与交付映射](../README.md)。
 
 ## 1. 目标
 
@@ -26,8 +27,8 @@ touched_goals: [GOAL-002]
 
 | 原项目 | 原验收重点 |
 |---|---|
-| [020-music-player](../../examples/ui/020-music-player/pac.at) | 音频播放暂停、曲目切换与结束状态 |
-| [030-video-player](../../examples/ui/030-video-player/pac.at) | 播放/暂停/seek、进度一致、关闭回收 |
+| [020-music-player](../../../examples/ui/020-music-player/pac.at) | 音频播放暂停、曲目切换与结束状态 |
+| [030-video-player](../../../examples/ui/030-video-player/pac.at) | 播放/暂停/seek、进度一致、关闭回收 |
 
 ## 2. 架构与跨仓职责
 
@@ -39,11 +40,11 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 ## 4. 来源与前置
 
-用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
 按同一媒体引擎接口核 090，公共组件版本仅在使用时消费。已备播放接线可逐项目验收。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
-2026-11-23 用户通过 `/goal 完成计划116` 授权按 `/auto-plan-goal` 推进全链交付：在 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` 实施、独立复审、合同内有限修复与合并归档（目标、验收、范围与仓集不变）。截至 T-01，[PLAN-090](090-media-player-and-transport-controls.md) 仍为 `drafting 0/8`（`packages/media-player/` 尚未建立），本计划按 §2/§4 约定直接以原 020/030 的受控 `<video>` / `mpv` / `progress.onseek` 引擎接口验收，不阻塞于 090。
+2026-11-23 用户通过 `/goal 完成计划116` 授权按 `/auto-plan-goal` 推进全链交付：在 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` 实施、独立复审、合同内有限修复与合并归档（目标、验收、范围与仓集不变）。截至 T-01，[PLAN-090](../090-media-player-and-transport-controls.md) 仍为 `drafting 0/8`（`packages/media-player/` 尚未建立），本计划按 §2/§4 约定直接以原 020/030 的受控 `<video>` / `mpv` / `progress.onseek` 引擎接口验收，不阻塞于 090。
 
 2026-11-24 **基线复测与 B-03 恢复裁定**：`PLAN-117`（图片应用）与 `PLAN-118`（Paint）已分别于 11-24 双仓落主并归档（`docs/plans/archived/117-*`、`archived/118-*`），§10 原裁定所依据的"与 PLAN-117 共享 `auto-lang` 上游写面"冲突因此消失；`README.md` 交付表当前指示为"先在 117 后的基线复测 020/030，再按残余缺口处理 B-03"。据此本会话把 `D:/autostack/.wt/ui-116/auto-lang`（`plan-116-dev`）由 `8a52d7364` 快进到 `bced4dd79`（post-117/118，含 1124 的 Dyn/JSON 与 117/118 的包面闭合），并在 `auto-ui` 侧提交 `e5ce230f` 完成两处接口适配（`HttpProvider::http_poll` → `HttpFailure`、`ComponentStmt::Try` 在扁平重放车道具名拒绝）。
 
@@ -136,7 +137,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 35 轮核准 AV 证据及 R-33 桌面产品反例，受影响统一回归进入合并阶段。
   - 第 40 轮复审通过。保留相邻两曲的实际时长证据，并新增同一 URL 卸载再挂载的旧回调拒收对照。
   - 第 48 轮终审通过，原样 030 完成空源隔离及原 URL 恢复。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
@@ -923,3 +924,7 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 51 | from: review |
 - 主线 Git blob 与本机文件复核一致。AutoUI `docs/specs/runtime/ace-package-widgets.md` SHA256 `af2125163a5f5615d553eec158aaef56e9bb0e0b424e3f44ac4982c72b66483a`。AutoLang `docs/specs/ace-migration/m2-dynamic.md` SHA256 `c527467254c8724e76503c2054d296f1b8236b74a281ec52ff7bfea0c82fc873`，`m2-autoui.md` SHA256 `e09ce766e1b6cc8b5077893dc3feb776b63e56a9c1783502a7d7d0c5b30b9618`。W1 §14 和 A2Vue §15 已收录两个原样播放器并引用归档。原项目源保持冻结版本。未改旧账本或生成索引。
 - R-32 的最小条件已折入本计划 §10。受检 store handler 中 `var p str = .title` 后调用 `store.Two(p, __helper(p))`，若 `__helper` 取 owned `Str`，读源字段槽时报 `mir.use-after-move … (clone source)`。同样的 helper 改用借用 `str` 就通过。原实验源 SHA256 `23d17f88582d846f53acc830422af89c3103fbf6e60fc20d6e8a579008ef9668`。归 AutoLang 受检调用降级 owner 跟进。
 - 当前 AutoLang 生产向 `experimental/ace/target/release/av-worker.exe` 时间为 2026-11-22 20:52:01 UTC+8，早于本次落主。主检出两示例预期路径下无现成 `dist/index.html`。未构建 release 或部署，先前实跑使用计划工作树产物。
+
+2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: archived | outcome: delivered | archive: docs/plans/archived/116-autoui-media-players-av-vue.md | next: guarded cleanup
+
+- 实际归档路径下核对 7/8，T-08 保留待清理。10 条相对链接均可解析，计划索引、PLAN-121、归档 PLAN-112 及 AutoLang W1/A2Vue 的入链都指向本归档。原 README 的其他工作改动保留。

@@ -50,7 +50,7 @@
 | U04 | [114](archived/114-autoui-file-manager-av-vue.md) | 027-file-manager | filetree、treeview | 已交付。原 027 与两棵树各有 AV/Iced 与 A2Vue 收据，向 123 交所用树与受检包接口。 |
 | U05 | [107](archived/107-autoui-u05-media-chart-and-paint-apps-av-vue.md) | 024-charts | area-chart、bar-chart、donut-chart、line-chart、flow-diagram | 已交付两端验收与图表接面，供 123 接续。 |
 | U05 | [115](115-autoui-video-app-av-vue.md) | 019-video-app | 依实际消费组件 | drafting。门户可先验，播放接实际 116/090 接口。 |
-| U05 | [116](116-autoui-media-players-av-vue.md) | 020-music-player、030-video-player | 依实际消费组件 | drafting。先核原播放，公共控件按所用 090 版本接续。 |
+| U05 | [116](archived/116-autoui-media-players-av-vue.md) | 020-music-player、030-video-player | 依实际消费组件 | archived。原样 AV/Iced 与 A2Vue 均已交付。 |
 | U05 | [117](archived/117-autoui-image-apps-av-vue.md) | 029-photo-gallery、031-image-viewer | carousel | 已交付归档。Windows AV/Iced 与 A2Vue/Chrome 各 3/3，供 W1 和 A2Vue 接收。 |
 | U05 | [118](118-autoui-paint-av-vue.md) | 031-paint | 依实际消费组件 | drafting。接实际 ColorPicker、指针和画布输入。 |
 | U06 | [108](108-autoui-u06-complex-interactive-apps-av-vue.md) | 032-handler-async-probe | 依实际消费组件 | 执行中，3/8。A2Vue 已实测，按用户裁定在本计划接 AGE 组件面 AV Http，完成 T-03 原异步行为。 |
