@@ -376,3 +376,22 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 15 | from: work | t
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 16 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4 | next: work
 
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **诊断检查点**（连续两次复审未过）——R-07 根因未定位；R-02 待决定 | outcome: waiting | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `4410d4f4` | code_commit: 实现未变（`4410d4f4`）；仅诊断例程有提交 | task_ids: T-02（R-07）、T-03（R-02） | next_responsible_role: user
+
+- **R-07 诊断（复审者的触发条件被部分推翻）**。复审者说"两个 handler 共用载荷名即挂"。对照实验（`plan-artifacts/plan-115/probe/r07/`，全部经 AV 装载入口 `p115_diag pkg`）：
+  - 019 + `Pick(c)`：失败（复现）。把 `Pick` 的 handler **拆成多行**、载荷仍叫 `c`：**通过** ⇒ 重名本身不是充分条件。
+  - 对 `SetCategory` 的 handler 体二分：只留 `.active_category = c` 通过；加回 `let filter_cat = if c == "All" { "" } else { c }` 即失败；else 分支改成字段形 `.active_category` 通过；条件用字段、else 用 `c` 仍失败。⇒ 触发需要"`let-if` 的 else 分支是**裸载荷标识符**"（我的归一把它变成 handler 局部 `var filter_cat str = c`）**且**另一个 handler 的载荷与之同名。
+  - 最小工程（不带合同的 `Counter` store，按 019 格式）：五种"重名 × 单行/多行"组合**全部通过** ⇒ 这两个条件也不是充分条件，还依赖 store 的其它内容。
+  - 手写"归一后等价形"再喂装载入口：结果与 019 相反（单行通过、多行失败），且不含合同。⇒ 行为对文本细节敏感，落在 AGE 包面对"store handler 局部变量 + 载荷名"的内联处理上。
+  - **已确立**：失败发生在壳单元的 store 导入没有被绑定时（`@Span 6457..6469` = 壳里的 `store.Init()`），诊断文本是这条链末端的结果，真实原因被掩盖。**未确立**：AGE 在哪一步、为什么丢掉这个 store。
+  - **责任侧判断**：触发形之一（handler 局部 `var` 由载荷初始化）是本计划的 `rewrite_store_let_if` 造出来的，另一侧（同名载荷 + 局部变量时导入静默不绑定、不报真因）在 AGE 核心。auto-ui 侧可做的两件事——① 让被掩盖的诊断显形；② 改 `let-if` 归一，不产生 handler 局部变量。②是设计调整，需要先证实"AGE 是否支持 store handler 里的局部 `var`"。
+- **诊断工具**：`p115_diag raw <dir> <entry>`（`auto-ui` 提交"chore(diag)"）直接把单元目录交给 AGE 包面编译。**注意它不是跨单元 store 的有效判据**——019 自己的作者形在该入口同样失败（那是 SFC 通道的编译入口）。
+- **为什么停在这里**：修复轮已用 1/3。R-07 的修法取决于 AGE 侧的归属，可能需要 auto-lang owner 介入；在根因未定位前再提交一次修复只会消耗轮次。R-02 是验收范围的取舍，不由实现决定。
+- **工作树状态**：干净；`auto-lang 3cca8d352` 未改动。
+
+§10 补充（2026-11-26，诊断检查点）——**需要用户裁定的两件事**：
+1. **R-02（T-03）**：(A) 在本计划内实现原生视频控件并在未改动的 019 上重跑 T-03；或 (B) 经 `new` 修订 T-03/V-03，把"原语料可播放"改为"作者控件驱动的播放已验证 + 原生控件由另一计划负责"。
+2. **R-07（T-02）**：(A) 继续在本计划内查到 AGE 的具体语句并修（可能需要动 `auto-lang`，超出本计划"消费 auto-lang、不写共享语义"的边界）；或 (B) 把"同名载荷 + handler 局部变量导致 store 导入静默失败、诊断被掩盖"作为具名缺口登记给 auto-lang 的 owner 计划，本计划只做①"让诊断显形"，T-02 据此修订。019 自身不触发该形状。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 17 | from: work | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4410d4f4（实现未变）| next: user
