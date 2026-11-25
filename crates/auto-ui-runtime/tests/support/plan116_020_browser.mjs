@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+const started = performance.now()
 const root = path.resolve('dist')
 const proxyPort = Number(process.env.P116_PROXY_PORT)
 const appId = '020-music-player'
@@ -59,8 +60,9 @@ const mediaState = () => page.locator('video').first().evaluate(el => ({
   ended: el.ended,
 }))
 
-await page.goto(`http://127.0.0.1:${port}`, { waitUntil: 'networkidle' })
-await page.waitForTimeout(500)
+await page.goto(`http://127.0.0.1:${port}`, { waitUntil: 'domcontentloaded' })
+await page.getByText('alpha-tone', { exact: true }).first().waitFor({ state: 'visible' })
+const ready = performance.now()
 
 const body0 = (await page.textContent('body')) || ''
 check('020 初始标题渲染真实曲目', body0.includes('alpha-tone') && !body0.includes('Midnight Reverie'), body0.slice(0, 120))
@@ -141,9 +143,15 @@ check('020 短曲自然播完触发 OnEnded 切歌', !stAfterEnd.src.endsWith(st
 check('020 零页面异常', errors.length === 0, JSON.stringify(errors))
 
 // Stop streaming before asking Chrome to shut down.
+const checked = performance.now()
 await page.goto('about:blank', { waitUntil: 'commit', timeout: 2000 })
 server.close()
 server.closeAllConnections()
 await browser.close()
+console.log(`TIMING ${JSON.stringify({
+  startupMs: Math.round(ready - started),
+  checksMs: Math.round(checked - ready),
+  cleanupMs: Math.round(performance.now() - checked),
+})}`)
 console.log(`RESULT ${JSON.stringify({ failures })}`)
 process.exit(failures === 0 ? 0 : 1)
