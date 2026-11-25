@@ -151,6 +151,7 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
   - 2026-11-25 最小生产入口对照与接缝已记录于 §9。
 - [ ] T-10 接通受检路由的 Store 绑定
   - work，AC-06，依赖 T-09，原 021 的收尾核验依赖 T-14。模块定位、整包受检投影及两端路由入口已有阶段提交，见 §9。完成 V-06 并确认原样 021 越过 Store 绑定这一步。保留同级页诊断和 116 的非路由正反控。
+  - 2026-11-25 原样 021 已越过两端的 Store 绑定。Iced 已挂载原首页，Vue 到达受检事件装配门。V-06 的原参数路径仍随宿主路由动作回归。
 - [ ] T-11 接通 Iced 应用级 Store
   - work，AC-07，依赖 T-10。沿 `NodeDesktopBridge` 与 `DesktopRoutes` 把外壳和受检页面的 Store 访问接到应用所有者。验证 V-07、V-08 的 Iced 入口及受影响的 V-09。
 - [ ] T-12 接通 A2Vue 应用级 Store
@@ -160,6 +161,7 @@ T-13 从当前可执行 ACE conformance、`compile_age_package_widget_runtime` �
 
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，021 的路由 Store 联调消费 T-10 至 T-12。按实际阻断接原后端 API，并按 §2–5 完成其余运行接口。可独立验证的后端和 NavigationMenu 工作可以并行准备。
+  - 2026-11-25 原 021 后端契约及 Iced 首页实跑已通过。继续接通处理器中的路由动作，核对详情、发布和删除完成后的导航，见 §9。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，021 依赖 T-02、T-11。运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -308,9 +310,21 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 2 | from: work | to
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 3 | from: work | to: work | status: executing | outcome: partial，T-14 已通过语言及双运行时回归 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `c9e63602`、AutoLang `aaadb0a3c` | next: work，T-02 扩展并接入真实 back.api，复验 T-10
 
+2026-11-25 stage: work | plan_id: PLAN-121 | plan_revision: r3 | checkpoint: T-02 真实后端与 T-10 原样包绑定 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | branch: `plan-121-dev` | code_commit: AutoUI `43589cf697ab15a2c014d1bcbef72b1f5230002b`、AutoLang `b279600a538df801f5bdadca96788a2aa018b3de` | next_responsible_role: work，T-02
+
+- 两端文件入口从原 `back/api.at` 构造受检包契约。GET、POST、DELETE、整数路径参数及 `Article`、记录列表和可选记录返回类型进入原来共享的 HTTP 路径。扫描导入时使用路由的包级投影。Iced 外壳挂载持有后端会话，页面借用同一会话，关闭应用时回收。普通 A2Vue 应用走同源 API。
+- 路由夹具使用原始 021 后端文件，Iced 实际执行 Rust 筛选、读取、点赞、删除、读取空值与创建。关闭重开后从原始种子重新执行。相同夹具生成 A2Vue 的受检 GET、POST 和 DELETE。Node 验查询编码、JSON 请求体、DELETE 路径、私有会话与同源约束。
+- 原样 021 的 Iced 首页真实挂载并呈现 5 帧，实时 GET 后显示 6 篇文章，exit 0（2.121 s）。Rust 点击回放呈现 6 帧，原页面保留 2 个 `OpenPost` 动作，`st_category` 为 Rust，外壳仍为 All（1.935 s）。这给 T-11 留下原样共享状态反例。原样 A2Vue 严格生成越过包绑定，到达 `source.age.store-runtime` 的共享 Store 事件重放拒绝（1.130 s），接线归 T-12。
+- 原样首次后端接线回放在首页报参数 `c` 未绑定。补齐 Store 内联对 if 值表达式中参数的替换后，首页与标签筛选通过。点首条文章时原 `OpenPost` 已派发，仍停在 `/`（1.779 s）。投影对照确认 `router.push` 在 handler 检查前被移走，合入 Store 时又清除了 foreign 标记。无 Store 对照保留该标记。下一步要保留受检路由动作的载荷、分支及执行顺序，覆盖 `OpenPost`、删除完成和发布成功后的导航。
+- `plan116_store_import` 11/11（0.44 s），A2X TS 15/15（0.41 s），`plan117_viewer_backend` 4/4（3.83 s），新增路由后端夹具 1/1（0.57 s）。`plan124_routes` 8/9（11.41 s），两条 NavigationMenu 继续通过，既有 AV owner 用例仍停在 `/`。
+
+日志在 `D:/autostack/plan-artifacts/plan-121/t02-*`。原首页 `078F2D0AA9BADE3F`、Rust `516105B5BE137A89`、详情动作 `5A3DD15E7F73B9B1`、Vue `13724DF3830830E6`、路由投影对照 `4F67586C9B4AA9D7`、后端夹具 `76276CA0DE8D340E`（SHA-256 前 16 位）。
+
+stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 4 | from: work | to: work | status: executing | outcome: partial，真实后端与原 Iced 首页已接通 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `43589cf6`、AutoLang `b279600a5` | next: work，T-02 受检路由动作，复验原参数路径
+
 ## 10. 待澄清事项
 
-1. **021 后端联调余量。** `ace_back_api.rs` 的路由调用点与能力由 T-02 按实测复验。源码显示现有绑定支持固定段路径、GET/POST 及有限返回型。021 要求 `:id` 路径、DELETE、`Article`、`[]Article` 和 `?Article`。双端已进入包绑定并报 `back.api` 缺失，相关 API 尚未进入运行验证。以现有原 API、权限、失败和关闭合同为准。
+1. **021 剩余联调。** 已接入原后端契约和 Iced 首页。原 `OpenPost` 的事件载荷及发布、删除后的路由动作仍待受检执行，随后对应实跑详情和 CRUD。应用级 Store 按 T-11/T-12 验收。原 API、失败与关闭合同继续适用。
 2. **`/navigationmenu` 原页证据。** 标签解析和两端接线已重基到 §4 所列工作树。原页浏览器、Iced 窗口组件键盘回放及真实 Iced 路由会话释放见 §9。按 V-09 复验受影响路径并进入对应阶段复审。
 
 2026-11-25 补充标签名称诊断。沿 T-01 的调试探针执行 `P122_FACE=package p122_diag.exe probe <case.at>`。`navigation-menu-link`、`nav-link-item`、`nav-return-item`、`return-menu-item` 均拒绝，`navigation-menu-entry` 和含空格的 `navigation - menu - entry` 均可装载。现状既受各段词法分类约束，也缺连续性约束。修复回归需核完整名称投影、带空格写法的边界、独立路由 `link` 和无空格减法。日志 `D:/autostack/plan-artifacts/plan-121/tag-names.log`，SHA-256 `68CCE8CE7A7FC77F56CD8D1EFCD9AE8631B38C1DAB14AC0EE9EEE6A18920F2AE`，单次 0.051–0.149 s，无新增永久用例。
