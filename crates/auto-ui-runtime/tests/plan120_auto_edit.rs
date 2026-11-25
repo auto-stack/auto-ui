@@ -110,15 +110,89 @@ fn iced_view_button_and_shortcut_reach_one_handler() {
 }
 
 fn find_button(view: &View<NodeDesktopMsg>, label: &str) -> Option<NodeDesktopMsg> {
+    button_state(view, label).map(|(onclick, _)| onclick)
+}
+
+fn has_text(view: &View<NodeDesktopMsg>, needle: &str) -> bool {
     match view {
-        View::Button { label: name, onclick, .. } if name == label => Some(onclick.clone()),
+        View::Text { content, .. } => content.contains(needle),
+        View::Column { children, .. } | View::Row { children, .. } => children.iter().any(|child| has_text(child, needle)),
+        View::Container { child, .. } | View::Scrollable { child, .. } | View::FocusTarget { child, .. } => {
+            has_text(child, needle)
+        }
+        View::MouseArea { content, .. } => has_text(content, needle),
+        _ => false,
+    }
+}
+
+/// `(onclick, disabled)`。
+fn button_state(view: &View<NodeDesktopMsg>, label: &str) -> Option<(NodeDesktopMsg, bool)> {
+    match view {
+        View::Button { label: name, onclick, disabled, .. } if name == label => Some((onclick.clone(), *disabled)),
         View::Column { children, .. } | View::Row { children, .. } => {
-            children.iter().find_map(|child| find_button(child, label))
+            children.iter().find_map(|child| button_state(child, label))
         }
         View::Container { child, .. } | View::Scrollable { child, .. } | View::FocusTarget { child, .. } => {
-            find_button(child, label)
+            button_state(child, label)
         }
-        View::MouseArea { content, .. } => find_button(content, label),
+        View::MouseArea { content, .. } => button_state(content, label),
         _ => None,
     }
+}
+
+const TOOLED: &str = r#"    actions {
+        action (id: "tally.inc", handler: .Inc, title: "Inc", icon: "plus", shortcut: "Ctrl+n",
+                enabled_if: ".count > 0")
+        action (id: "tally.add", handler: .Add, title: "Add", shortcut: "Ctrl+a")
+
+        toolbar {
+            item (action: "tally.inc")
+            sep
+            item (action: "tally.add")
+            item (action: "tally.missing")
+        }
+    }
+"#;
+
+fn tooled_app() -> String {
+    app("", TOOLED).replace(
+        "            text \"count\"\n",
+        "            row {\n                toolbar (style: \"ml-auto\") {}\n            }\n",
+    )
+}
+
+fn tooled() -> (AceNodeDesktopWindow, i64) {
+    mount(vec![unit("app", &tooled_app()), unit("tally", TALLY)])
+}
+
+/// 空的 `toolbar {}` 按注册表合成按钮，点击派发到该动作的 handler。
+#[test]
+fn iced_empty_toolbar_synthesizes_the_registered_buttons() {
+    let (mut window, session) = tooled();
+    let add = find_button(&window.view(), "Add").expect("the synthesized Add button");
+    assert!(matches!(button_state(&window.view(), "Inc"), Some((_, true))), "Inc is disabled at count 0");
+    assert!(has_text(&window.view(), "unknown action `tally.missing`"), "an unknown toolbar action is named on screen");
+    window.on(add);
+    window.on(NodeDesktopMsg::BridgeTick);
+    assert_eq!(count(session), 10);
+    assert!(matches!(button_state(&window.view(), "Inc"), Some((_, false))), "Inc enables once count > 0");
+    let inc = find_button(&window.view(), "Inc").expect("Inc stays on screen");
+    window.on(inc);
+    window.on(NodeDesktopMsg::BridgeTick);
+    assert_eq!(count(session), 11);
+    with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
+}
+
+/// `enabled_if` 为假时快捷键与按钮都不派发，为真后恢复。
+#[test]
+fn iced_disabled_action_dispatches_neither_by_key_nor_by_button() {
+    let (mut window, session) = tooled();
+    assert!(window.key_bindings().contains_key("Ctrl+n"), "the disabled action keeps its binding");
+    assert!(window.key_message("Ctrl+n").is_none(), "Ctrl+n does not dispatch at count 0");
+    press(&mut window, "Ctrl+a");
+    assert_eq!(count(session), 10);
+    press(&mut window, "Ctrl+n");
+    assert_eq!(count(session), 11);
+    assert!(matches!(button_state(&window.view(), "Add"), Some((_, false))));
+    with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
 }

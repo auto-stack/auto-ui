@@ -1373,6 +1373,8 @@ pub struct NodeDesktopBridge {
     route_button_spans: Vec<usize>,
     package_route_handlers: Option<RouteHandlers>,
     shortcuts: std::collections::BTreeMap<String, String>,
+    /// PLAN-120：`actions` 注册表（工具栏合成与 `enabled_if` 的来源）。
+    actions: super::ace_actions::Registry,
     pending_shortcuts: VecDeque<String>,
     route_requests: VecDeque<RouteNavigation>,
     route_activation: Option<(usize, PackageQueuedAction)>,
@@ -2487,6 +2489,7 @@ impl NodeDesktopBridge {
             route_button_spans: Vec::new(),
             package_route_handlers: None,
             shortcuts: Default::default(),
+            actions: Default::default(),
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,
@@ -2702,11 +2705,36 @@ impl NodeDesktopBridge {
             route_button_spans: Vec::new(),
             package_route_handlers: None,
             shortcuts: if checked { super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages) } else { Default::default() },
+            actions: node.members.iter()
+                .filter(|row| row.role == "actions")
+                .find_map(|row| row.text.as_deref())
+                .map(super::ace_actions::parse)
+                .unwrap_or_default(),
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
         })
+    }
+
+    /// PLAN-120：按当前根状态判断动作是否可派发（`enabled_if` 为假或读不到
+    /// 字段时为否）。字段按合并根状态匹配：`.store.x` 与 `x` 同义，导入的
+    /// store 字段在状态里以 `st_` 前缀出现。
+    pub(super) fn action_enabled(&self, handler: &str) -> bool {
+        let field = |name: &str| -> Option<super::ace_condition::Value> {
+            let name = name.trim_start_matches("store.").trim_start_matches('.');
+            // 受检会话的 `last_states` 在装载时为空，读当前真值。
+            self.states(0)?
+                .iter()
+                .find(|(key, _)| key == name || *key == format!("st_{name}") || key.strip_prefix("st_") == Some(name))
+                .and_then(|(_, value)| match value {
+                    AceStateValue::Int(value) => Some(super::ace_condition::Value::Int(*value)),
+                    AceStateValue::Bool(value) => Some(super::ace_condition::Value::Bool(*value)),
+                    AceStateValue::Str(value) => Some(super::ace_condition::Value::Str(value.clone())),
+                    AceStateValue::F32(_) => None,
+                })
+        };
+        super::ace_condition::action_enabled(&self.actions, handler, &field)
     }
 
     pub(super) fn set_source_assets(&mut self, source: &std::path::Path) {
@@ -4316,10 +4344,12 @@ impl Component for AceNodeDesktopWindow {
             })
         })
         .flatten()
-        .or_else(|| with_bridge(|bridge| Some(NodeDesktopMsg::PackageShortcut {
-            session: bridge.session?,
-            message: bridge.shortcuts.get(key)?.clone(),
-        })).flatten())
+        .or_else(|| with_bridge(|bridge| {
+            let session = bridge.session?;
+            let message = bridge.shortcuts.get(key)?.clone();
+            // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
+            bridge.action_enabled(&message).then(|| NodeDesktopMsg::PackageShortcut { session, message })
+        }).flatten())
     }
 
     #[cfg(windows)]
@@ -4604,16 +4634,17 @@ fn render_host_frame(
         widget_instances, widget_values, package_frames, package_images,
     } = frame;
     if widget_tree.is_none() && !package_frames.is_empty() {
+let actions = with_bridge(|bridge| bridge.actions.clone()).unwrap_or_default();
         if let [frame] = package_frames.as_slice() {
             if (!routed || outlet.is_some()) && package_view::owns_viewport(frame) {
                 let page = outlet.as_ref().map(|(_, page)| page);
-                return package_view::view(id, 0, frame, package_images.as_deref(), page, routed, dialogs);
+                return package_view::view(id, 0, frame, package_images.as_deref(), page, routed, dialogs, &actions);
             }
         }
         let views = package_frames.iter().enumerate()
             .map(|(index, frame)| {
                 let page = if index == 0 { outlet.take().map(|(_, page)| page) } else { None };
-                package_view::view(id, index, frame, package_images.as_deref(), page.as_ref(), routed, dialogs)
+                package_view::view(id, index, frame, package_images.as_deref(), page.as_ref(), routed, dialogs, &actions)
             });
         let content = View::col().children(views).build();
         return if routed { content } else { View::scrollable(content).build() };

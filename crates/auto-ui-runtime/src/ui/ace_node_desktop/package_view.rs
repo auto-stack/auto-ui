@@ -11,6 +11,8 @@ use crate::ui::view::{PopoverAnchor, PopoverPlacement};
 use crate::ui::{Style, View};
 
 use super::{package_images::{PackageImages, SurfaceCallbacks}, AceStateValue, MediaKey, NodeDesktopMsg, PackageFrame};
+use crate::ui::ace_actions::{Registry, ToolbarItem};
+use crate::ui::ace_condition::{self, Value};
 use std::sync::Arc;
 
 pub(super) fn view(
@@ -21,6 +23,7 @@ pub(super) fn view(
     outlet: Option<&View<NodeDesktopMsg>>,
     routed: bool,
     dialogs: &mut Vec<View<NodeDesktopMsg>>,
+    actions: &Registry,
 ) -> View<NodeDesktopMsg> {
     let mut context = FrameView {
         session,
@@ -29,6 +32,7 @@ pub(super) fn view(
         images,
         routed,
         dialogs,
+        actions,
     };
     let mut builder = View::col()
         .children(context.items(&frame.view, &mut Vec::new(), outlet))
@@ -77,9 +81,64 @@ struct FrameView<'a> {
     images: Option<&'a PackageImages>,
     routed: bool,
     dialogs: &'a mut Vec<View<NodeDesktopMsg>>,
+    actions: &'a Registry,
 }
 
 impl FrameView<'_> {
+    /// PLAN-120：`enabled_if` 的字段读，取本帧的合并根状态。`.store.x` 与 `x`
+    /// 同义；导入的 store 字段在状态里带 `st_` 前缀。
+    fn condition_field(&self, name: &str) -> Option<Value> {
+        let name = name.trim_start_matches("store.").trim_start_matches('.');
+        self.frame.states().iter()
+            .find(|(key, _)| key == name || *key == format!("st_{name}") || key.strip_prefix("st_") == Some(name))
+            .and_then(|(_, value)| match value {
+                AceStateValue::Int(value) => Some(Value::Int(*value)),
+                AceStateValue::Bool(value) => Some(Value::Bool(*value)),
+                AceStateValue::Str(value) => Some(Value::Str(value.clone())),
+                AceStateValue::F32(_) => None,
+            })
+    }
+
+    /// PLAN-120：空的 `toolbar {}` 占位按注册表合成按钮。每个按钮派发它所指
+    /// 动作的 handler，`enabled_if` 为假或读不到时禁用。
+    fn toolbar(&self, style: Option<Style>) -> View<NodeDesktopMsg> {
+        let mut buttons = Vec::new();
+        for item in &self.actions.toolbar {
+            match item {
+                ToolbarItem::Separator => buttons.push(View::text("│")),
+                ToolbarItem::Action(id) => {
+                    let Some(action) = self.actions.actions.iter().find(|action| action.id == *id) else {
+                        buttons.push(View::text(format!("ace.actions: unknown action `{id}`")));
+                        continue;
+                    };
+                    let enabled = ace_condition::action_enabled(&self.actions, &action.handler, &|name| self.condition_field(name));
+                    let onclick = enabled.then(|| NodeDesktopMsg::PackageShortcut {
+                        session: self.session,
+                        message: action.handler.clone(),
+                    });
+                    let mut content = Vec::new();
+                    if !action.icon.is_empty() {
+                        content.push(View::Image {
+                            src: format!("lucide:{}", action.icon),
+                            style: Style::parse("w-4 h-4").ok(),
+                        });
+                    }
+                    let _ = style;
+                    buttons.push(View::Button {
+                        label: if action.title.is_empty() { action.id.clone() } else { action.title.clone() },
+                        onclick: onclick.unwrap_or(NodeDesktopMsg::BridgeTick),
+                        style: Style::parse("px-2 py-1").ok(),
+                        on_right_click: None,
+                        content: (!content.is_empty()).then(|| Box::new(View::row().spacing(6).children(content).build())),
+                        disabled: !enabled,
+                        keyboard: None,
+                    });
+                }
+            }
+        }
+        View::row().spacing(4).children(buttons).build()
+    }
+
     fn items(
         &mut self,
         items: &[WidgetViewItem],
@@ -134,6 +193,10 @@ impl FrameView<'_> {
         }
         if element.tag == "outlet" {
             return outlet.cloned().unwrap_or_else(View::empty);
+        }
+        // PLAN-120：没有子元素的 `toolbar` 是注册表工具栏的占位。
+        if element.tag == "toolbar" && element.children.is_empty() {
+            return self.toolbar(style);
         }
         if element.tag == "svg" {
             return match ace_svg::checked_document(element) {
