@@ -884,3 +884,12 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 48 | from: review |
 2026-11-25 stage: merge | key: PLAN-116:r1 | checkpoint: prepared integration drift | outcome: needs_fix | main: AutoUI 9fbcbc72 / AutoLang dcebd8fee | changes: PLAN-122 source, tests and shared canonical spec | next: work and affected final review
 
 stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 49 | from: merge | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI 01c2ead1 / AutoLang 37fa7a3ab | next: work
+
+### 2026-11-25 第 50 轮：与已落主的 Launcher 版本组合
+
+2026-11-25 stage: work | plan_id: PLAN-116 | plan_revision: r1 | checkpoint: PLAN-122 composition | outcome: partial | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | base_commit: AutoUI acf9288e / AutoLang dcebd8fee | current_commit: AutoUI f1abe3cbd929cd111423d5af94035ce1e1a6cb51 / AutoLang 35646ee7acd20c50ab059b1c01639de9d26baf2a | next: grammar and affected integration evidence
+
+- 已在相同开发分支完成重基。AutoUI 同时保留两计划的源预处理回归模块，独立格式补丁已由上游等价覆盖。AutoLang 使用主线已有的 handler 早退能力，保留组件面的裸早退、媒体占位、作者实参、122 的输入捕获、对话框布尔属性及原 JSON 参数规则。两个计划的 W1 与 Vue 交接分别留在各自条目。现阶段只完成文本冲突解决、`git diff --check`、两树 `wt-guard.ps1` 和三个示例原样路径检查，未执行重基后的回归。
+- 第 49 轮未进入主检出的构建或测试。老主线对照仅发现完成，因基线推进取消。第 49 轮原记录的 `ace-a2x` 为 391/391，通过分母排除 4 条；395/395 是 PLAN-122 对照结果。
+- 原样 020/030 相对 `40abfb1f` 无差分，028 相对已落主 Launcher 无差分。第 48 轮的 §5 合同未变。合并后的共享规范 `m2-autoui.md` SHA256 `e09ce766e1b6cc8b5077893dc3feb776b63e56a9c1783502a7d7d0c5b30b9618`。其余两份规范哈希同第 49 轮。工作树中没有本计划的旧账本或手写索引变更。
+- 合并语法指纹探针和单例／固定组、实窗及浏览器控制器放在 `D:/autostack/plan-artifacts/plan-116/integration-50/`。语法探针等待 PLAN-1136 的固定组、PLAN-1139 的回归归档以及 PLAN-1054 的 Gen1 准备。空闲后才开始 Debug 准备；T-04、T-07 仍等组合版本复审。
