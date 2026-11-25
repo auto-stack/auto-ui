@@ -8,7 +8,7 @@
 //! 于是调用方不必与 `libloading::Symbol<'lib, T>` 的生命周期搏斗——
 //! 只要 [`MpvApi`] 活着，函数地址就有效。
 
-use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, OsStr};
+use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, OsStr};
 use std::path::{Path, PathBuf};
 
 /// 运行库文件名（**按平台**；本计划只在 Windows 上实测过，其它平台按惯例写，
@@ -47,13 +47,60 @@ pub mod render_param {
     pub const API_TYPE_SW: &[u8] = b"sw\0";
 }
 
-/// `mpv_event`（client.h）——只需 `event_id` 与 `error`。
+/// `mpv_event`（client.h）。
 #[repr(C)]
 pub struct MpvEvent {
     pub event_id: c_int,
     pub error: c_int,
     pub reply_userdata: u64,
     pub data: *mut c_void,
+}
+
+/// `mpv_node` and its map representation (client.h).
+#[repr(C)]
+pub(crate) struct MpvNode {
+    value: MpvNodeValue,
+    format: c_int,
+}
+
+#[repr(C)]
+union MpvNodeValue {
+    int64: i64,
+    list: *mut MpvNodeList,
+}
+
+#[repr(C)]
+struct MpvNodeList {
+    num: c_int,
+    values: *mut MpvNode,
+    keys: *mut *mut c_char,
+}
+
+impl MpvNode {
+    pub(crate) fn empty() -> Self {
+        Self {
+            value: MpvNodeValue { int64: 0 },
+            format: format::NONE,
+        }
+    }
+
+    /// SAFETY: `self` must contain a live node returned by libmpv.
+    pub(crate) unsafe fn map_int64(&self, key: &CStr) -> Option<i64> {
+        if self.format != format::NODE_MAP {
+            return None;
+        }
+        // SAFETY: The node format selects the list member. mpv owns the map
+        // and guarantees `num` values and NUL-terminated keys for a live node.
+        let list = unsafe { self.value.list.as_ref()? };
+        for i in 0..list.num as usize {
+            let name = unsafe { CStr::from_ptr(*list.keys.add(i)) };
+            if name == key {
+                let node = unsafe { &*list.values.add(i) };
+                return (node.format == format::INT64).then(|| unsafe { node.value.int64 });
+            }
+        }
+        None
+    }
 }
 
 /// `mpv_format`（client.h）——get/set_property 的数据类型标签。
@@ -64,6 +111,7 @@ pub mod format {
     pub const FLAG: i32 = 3;
     pub const INT64: i32 = 4;
     pub const DOUBLE: i32 = 5;
+    pub const NODE_MAP: i32 = 8;
 }
 
 /// `mpv_event_end_file.reason`（client.h）——区分「放完了」与「出错」。
@@ -84,6 +132,7 @@ pub mod end_file_reason {
 pub mod event_id {
     pub const NONE: i32 = 0;
     pub const LOG_MESSAGE: i32 = 2;
+    pub const START_FILE: i32 = 6;
     pub const END_FILE: i32 = 7;
     pub const FILE_LOADED: i32 = 8;
     pub const IDLE: i32 = 11;
@@ -92,6 +141,7 @@ pub mod event_id {
     pub const SEEK: i32 = 20;
     pub const PLAYBACK_RESTART: i32 = 21;
     pub const PROPERTY_CHANGE: i32 = 22;
+    pub const QUEUE_OVERFLOW: i32 = 24;
 }
 
 /// 解析结果：要么拿到一个库路径，要么**明确地**什么都没有。
@@ -179,6 +229,9 @@ pub struct MpvSymbols {
     /// `mpv_get_time_us(handle)` —— 单调递增的墙钟微秒，用作 A/V 与帧节奏的时基。
     pub get_time_us: unsafe extern "C" fn(*mut c_void) -> i64,
     pub command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
+    pub(crate) command_ret:
+        unsafe extern "C" fn(*mut c_void, *const *const c_char, *mut MpvNode) -> c_int,
+    pub(crate) free_node_contents: unsafe extern "C" fn(*mut MpvNode),
     pub wait_event: unsafe extern "C" fn(*mut c_void, c_double) -> *mut MpvEvent,
     pub error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     pub client_api_version: unsafe extern "C" fn() -> c_ulong,
@@ -263,6 +316,11 @@ impl MpvApi {
                 b"mpv_command\0",
                 unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int
             ),
+            command_ret: sym!(
+                b"mpv_command_ret\0",
+                unsafe extern "C" fn(*mut c_void, *const *const c_char, *mut MpvNode) -> c_int
+            ),
+            free_node_contents: sym!(b"mpv_free_node_contents\0", unsafe extern "C" fn(*mut MpvNode)),
             wait_event: sym!(
                 b"mpv_wait_event\0",
                 unsafe extern "C" fn(*mut c_void, c_double) -> *mut MpvEvent

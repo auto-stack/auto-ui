@@ -113,7 +113,10 @@ The checked Iced package projects a `video` control into its media engine.
 Time, duration, playback state, end and error reports go to the current
 binding for the same continuously mounted source. A source change or a
 disappearing binding discards reports from the earlier binding, including
-after the same source is mounted again. A `progress` control with `onseek`
+after the same source is mounted again. The desktop engine waits for the
+requested file to load before publishing its time, duration, and playback
+state. It attributes end and error events to the corresponding load request.
+A `progress` control with `onseek`
 sends a seek fraction. The display-only control shows its current value
 relative to its declared maximum.
 

@@ -36,22 +36,42 @@
 //! 全程不 panic、不黑屏。渲染层据此走今日的诚实占位。
 
 use std::ffi::{c_char, c_int, c_void};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::ThreadId;
 
 use super::frame::SwTarget;
-use super::loader::{cstring, event_id, render_param, MpvApi, MpvLoadError, MpvSymbols, ParamList};
+use super::loader::{
+    cstring, end_file_reason, event_id, render_param, MpvApi, MpvLoadError, MpvNode, MpvSymbols,
+    ParamList,
+};
 use super::locale;
+
+const PLAYLIST_EVENT_API: u32 = 1 << 16 | 108;
+
+#[repr(C)]
+struct EndFile {
+    reason: c_int,
+    error: c_int,
+}
+
+#[repr(C)]
+struct EndFileWithPlaylist {
+    header: EndFile,
+    playlist_entry_id: i64,
+    playlist_insert_id: i64,
+    playlist_insert_num_entries: c_int,
+}
 
 /// 一个事件里我们实际要用的字段——`mpv_event` 的**值拷贝**。
 ///
 /// 不返回 `&MpvEvent` 的理由见 [`MpvEngine::wait_event`]（指针只活到下一次
-/// `wait_event`，借用出去就会悬垂）。`data` 是各事件特有的负载（如
-/// `END_FILE` 的 reason），T-18 需要时再按事件类型单独转换。
+/// `wait_event`，借用出去就会悬垂）。事件特有的负载在取出时按事件类型解码。
 #[derive(Debug, Clone, Copy)]
 pub struct MpvEventInfo {
     pub event_id: std::ffi::c_int,
+    /// `END_FILE` 使用负载里的媒体错误码。其余事件使用外层错误码。
     pub error: std::ffi::c_int,
     pub reply_userdata: u64,
     /// 仅 `END_FILE` 有值：结束原因（[`super::loader::end_file_reason`]）。
@@ -60,6 +80,16 @@ pub struct MpvEventInfo {
     pub end_file_reason: Option<std::ffi::c_int>,
     /// 仅 `END_FILE` 且原因不是 EOF 时才有意义：是否属于「出错」。
     pub end_file_is_error: bool,
+    pub(crate) playlist_entry_id: Option<i64>,
+    pub(crate) inserted_playlist_entries: Option<(i64, c_int)>,
+}
+
+impl MpvEventInfo {
+    pub(crate) fn redirected_entries(&self) -> Option<RangeInclusive<i64>> {
+        let (first, count) = self.inserted_playlist_entries?;
+        let last = first.checked_add(i64::from(count) - 1)?;
+        Some(first..=last)
+    }
 }
 
 /// 引擎不可用的原因。
@@ -333,6 +363,28 @@ impl MpvEngine {
         Ok(())
     }
 
+    /// Send a replace command and return the ID assigned to that specific load.
+    pub(crate) fn load_file(&self, source: &str) -> Result<i64, String> {
+        if self.api_version < PLAYLIST_EVENT_API {
+            return Err("libmpv 不支持媒体加载事件的播放列表条目 ID".into());
+        }
+        let source = cstring(source)?;
+        let argv = [c"loadfile".as_ptr(), source.as_ptr(), std::ptr::null()];
+        let mut result = MpvNode::empty();
+        // SAFETY: The NUL-terminated argv and writable result live through the call.
+        let rc = unsafe { (self.api.symbols.command_ret)(self.handle, argv.as_ptr(), &mut result) };
+        if rc < 0 {
+            return Err(format!("mpv loadfile 失败：{}", self.api.error_text(rc)));
+        }
+        // SAFETY: A successful command initialized the result and requires us to free it.
+        let id = unsafe {
+            let id = result.map_int64(c"playlist_entry_id");
+            (self.api.symbols.free_node_contents)(&mut result);
+            id
+        };
+        id.ok_or_else(|| "mpv loadfile 未返回播放列表条目 ID".into())
+    }
+
     /// 阻塞至多 `timeout_secs` 秒取一个事件（`None` = 超时）。
     ///
     /// client.h:1699 —— **同一 handle 同时只允许一个线程**调它。
@@ -356,29 +408,42 @@ impl MpvEngine {
         if ev.event_id == event_id::NONE {
             return None;
         }
-        let mut end_file_reason = None;
-        let mut end_file_is_error = false;
-        if ev.event_id == event_id::END_FILE && !ev.data.is_null() {
-            // `mpv_event.data` 在 END_FILE 时指向 `mpv_event_end_file`：
-            // { int reason; int error; int64 playlist_entry_id; ... }
-            #[repr(C)]
-            struct EndFile {
-                reason: std::ffi::c_int,
-                error: std::ffi::c_int,
-            }
-            // SAFETY: 按 client.h 的事件契约，END_FILE 的 data 就是该结构体；
-            // 只读前两个 int，生命周期覆盖本次调用。
-            let ef = unsafe { &*(ev.data as *const EndFile) };
-            end_file_reason = Some(ef.reason);
-            end_file_is_error = ef.reason == super::loader::end_file_reason::ERROR;
-        }
-        Some(MpvEventInfo {
+        let mut info = MpvEventInfo {
             event_id: ev.event_id,
             error: ev.error,
             reply_userdata: ev.reply_userdata,
-            end_file_reason,
-            end_file_is_error,
-        })
+            end_file_reason: None,
+            end_file_is_error: false,
+            playlist_entry_id: None,
+            inserted_playlist_entries: None,
+        };
+        let has_playlist_ids = self.api_version >= PLAYLIST_EVENT_API;
+        if !ev.data.is_null() {
+            match ev.event_id {
+                event_id::START_FILE if has_playlist_ids => {
+                    // SAFETY: Since API 1.108, the START_FILE payload is one int64 playlist ID.
+                    info.playlist_entry_id = Some(unsafe { *ev.data.cast::<i64>() });
+                }
+                event_id::END_FILE => {
+                    // SAFETY: These two ints are the prefix of every END_FILE payload.
+                    let end = unsafe { &*ev.data.cast::<EndFile>() };
+                    info.end_file_reason = Some(end.reason);
+                    info.end_file_is_error = end.reason == end_file_reason::ERROR;
+                    info.error = end.error;
+                    if has_playlist_ids {
+                        // SAFETY: API 1.108 added the playlist fields to this payload.
+                        let end = unsafe { &*ev.data.cast::<EndFileWithPlaylist>() };
+                        info.playlist_entry_id = Some(end.playlist_entry_id);
+                        if end.playlist_insert_num_entries > 0 {
+                            info.inserted_playlist_entries =
+                                Some((end.playlist_insert_id, end.playlist_insert_num_entries));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(info)
     }
 
     /// 等到「首个可渲染事件」（`FILE_LOADED` / `VIDEO_RECONFIG`）。

@@ -35,6 +35,8 @@
 //! 3. **`generation` 在换片与 seek 时前进**，供 T-17 的 `VideoLatestWins`
 //!    把在途的旧帧判为过期——否则 seek 后旧帧的上屏会盖掉新位置的画面。
 
+use std::ops::RangeInclusive;
+
 use super::engine::{MpvEngine, MpvEventInfo};
 use super::loader::{end_file_reason, event_id};
 
@@ -106,6 +108,14 @@ pub enum VideoContractEvent {
     MediaError(String),
 }
 
+#[derive(Debug, Default)]
+struct PlaybackFile {
+    /// IDs assigned by the current load command and any playlist expansion it triggers.
+    entries: Vec<RangeInclusive<i64>>,
+    started: Option<i64>,
+    ready: bool,
+}
+
 /// 契约适配器：把「作者面状态」翻成 mpv 的属性与命令，并把 mpv 的状态变化
 /// 翻回契约事件。
 ///
@@ -121,7 +131,9 @@ pub struct MediaContract {
     last_play_state: Option<bool>,
     emitted_metadata: bool,
     loaded_src: Option<String>,
+    playback: PlaybackFile,
     media_error: Option<String>,
+    pending_load_error: bool,
 }
 
 impl Default for MediaContract {
@@ -157,7 +169,9 @@ impl MediaContract {
             last_play_state: None,
             emitted_metadata: false,
             loaded_src: None,
+            playback: PlaybackFile::default(),
             media_error: None,
+            pending_load_error: false,
         }
     }
 
@@ -172,7 +186,7 @@ impl MediaContract {
         self.media_error.as_deref()
     }
 
-    /// 已经加载的源（换片判定用）。
+    /// 最近一次被 mpv 接受的加载请求对应的源。
     pub fn loaded_src(&self) -> Option<&str> {
         self.loaded_src.as_deref()
     }
@@ -207,46 +221,49 @@ impl MediaContract {
 
         // ① 换片：src 变化才 loadfile。**必须先于其它属性**——否则会先给旧片
         //    设置暂停/音量，无谓地扰动。
-        if down.src != self.applied.src {
-            if let Some(src) = down.src.as_ref() {
-                let effective_src = if src.starts_with('/') {
-                    if let Ok(base) = std::env::var("AUTO_HTTP_BASE") {
-                        let base = base.trim().trim_end_matches('/');
-                        if !base.is_empty() {
-                            format!("{}{}", base, src)
-                        } else {
-                            src.clone()
-                        }
-                    } else if let Ok(port) = std::env::var("AUTO_HTTP_PORT") {
-                        let port = port.trim();
-                        if !port.is_empty() {
-                            format!("http://127.0.0.1:{}{}", port, src)
-                        } else {
-                            src.clone()
-                        }
+        if let Some(src) = down.src.as_ref().filter(|_| down.src != self.applied.src) {
+            let effective_src = if src.starts_with('/') {
+                if let Ok(base) = std::env::var("AUTO_HTTP_BASE") {
+                    let base = base.trim().trim_end_matches('/');
+                    if !base.is_empty() {
+                        format!("{}{}", base, src)
+                    } else {
+                        src.clone()
+                    }
+                } else if let Ok(port) = std::env::var("AUTO_HTTP_PORT") {
+                    let port = port.trim();
+                    if !port.is_empty() {
+                        format!("http://127.0.0.1:{}{}", port, src)
                     } else {
                         src.clone()
                     }
                 } else {
                     src.clone()
-                };
-                match engine.command(&["loadfile", &effective_src]) {
-                    Ok(()) => {
-                        // 换片 = 新一代：清掉上一部的 seek/时长/错误等物化状态，
-                        // 并让 T-17 的在途帧失效。
-                        self.generation = self.generation.wrapping_add(1);
-                        self.emitted_metadata = false;
-                        self.loaded_src = Some(src.clone());
-                        self.media_error = None;
-                        self.last_seek_target = None;
-                        self.last_time_update = None;
-                        self.last_play_state = None;
-                        ops += 1;
-                    }
-                    Err(e) => {
-                        // 加载失败就是 onmediaerror 的来源之一（另一处是 END_FILE/ERROR）。
-                        self.media_error = Some(e);
-                    }
+                }
+            } else {
+                src.clone()
+            };
+            // loadfile returns before the previous file stops. Reset the
+            // uplink immediately and wait for this request's START_FILE/FILE_LOADED.
+            self.playback = PlaybackFile::default();
+            self.emitted_metadata = false;
+            self.loaded_src = None;
+            self.last_seek_target = None;
+            self.last_time_update = None;
+            self.last_play_state = None;
+            self.media_error = None;
+            self.pending_load_error = false;
+            match engine.load_file(&effective_src) {
+                Ok(id) => {
+                    // Invalidate any frames still in transit from the previous source.
+                    self.generation = self.generation.wrapping_add(1);
+                    self.playback.entries.push(id..=id);
+                    self.loaded_src = Some(src.clone());
+                    ops += 1;
+                }
+                Err(error) => {
+                    self.media_error = Some(error);
+                    self.pending_load_error = true;
                 }
             }
         }
@@ -337,9 +354,21 @@ impl MediaContract {
     pub fn poll(&mut self, engine: &MpvEngine) -> Vec<VideoContractEvent> {
         let mut out = Vec::new();
 
-        // ① 事件面：结束/错误。放最前，因为它决定本帧后续是否还有意义。
+        if std::mem::take(&mut self.pending_load_error) {
+            out.extend(self.media_error.iter().cloned().map(VideoContractEvent::MediaError));
+        }
+
+        // ① 先处理文件切换事件，再读取当前文件的属性。
         while let Some(info) = engine.wait_event(0.0) {
             self.absorb_event(engine, &info, &mut out);
+        }
+        if !self.playback.ready {
+            // pause is core-wide. Remember its first value so pause/resume
+            // during loading still has a baseline once this file is ready.
+            if self.last_play_state.is_none() && !self.playback.entries.is_empty() {
+                self.last_play_state = engine.get_flag("pause").map(|paused| !paused);
+            }
+            return out;
         }
 
         // ② 时长：`duration` 在 loadfile 后一段时间才可用，故「首次可知」即发
@@ -407,31 +436,53 @@ impl MediaContract {
         out
     }
 
-    /// 处理单个事件：只把与契约有关的两类翻成事件，其余忽略。
+    /// Match file lifecycle events to the requested source before publishing them.
     fn absorb_event(
         &mut self,
         engine: &MpvEngine,
         info: &MpvEventInfo,
         out: &mut Vec<VideoContractEvent>,
     ) {
-        if info.event_id != event_id::END_FILE {
-            return;
+        match info.event_id {
+            event_id::START_FILE => {
+                self.playback.ready = false;
+                self.playback.started = info.playlist_entry_id.filter(|id| {
+                    self.playback.entries.iter().any(|entries| entries.contains(id))
+                });
+                return;
+            }
+            event_id::FILE_LOADED => {
+                self.playback.ready = self.playback.started.is_some();
+                return;
+            }
+            event_id::QUEUE_OVERFLOW => {
+                self.playback.started = None;
+                self.playback.ready = false;
+                return;
+            }
+            event_id::END_FILE
+                if self.playback.started.is_some()
+                    && self.playback.started == info.playlist_entry_id =>
+            {
+                self.playback.started = None;
+                self.playback.ready = false;
+            }
+            _ => return,
         }
         if !info.end_file_is_error {
             if info.end_file_reason == Some(end_file_reason::EOF) {
                 out.push(VideoContractEvent::Ended);
+            } else if info.end_file_reason == Some(end_file_reason::REDIRECT) {
+                if let Some(entries) = info.redirected_entries() {
+                    self.playback.entries.push(entries);
+                }
             }
             // STOP/QUIT/REDIRECT 是我们自己或 core 的行为：不是媒体错误，也不代表放完。
             return;
         }
-        // 加载/解码失败。**注意**：mpv 在 END_FILE/ERROR 上**不总是**给出错误码——
-        // 实测加载不存在的文件时 `error == 0`，直接拿 `mpv_error_string(0)` 会得到
-        // 「success」这种毫无信息量的文案。故这里以错误码为可选信息，主信息是
-        // 「哪个源加载失败」。
-        let src = engine
-            .get_string("path")
-            .or_else(|| engine.get_string("filename"))
-            .or_else(|| self.loaded_src.clone());
+        // END_FILE arrives after unloading. The current path property can
+        // already refer to a different file.
+        let src = self.loaded_src.as_deref();
         let detail = match (info.error, src) {
             (0, Some(s)) => format!("无法播放该媒体（加载或解码失败）：{s}"),
             (0, None) => "无法播放该媒体（加载或解码失败，mpv 未给出错误码）".to_string(),

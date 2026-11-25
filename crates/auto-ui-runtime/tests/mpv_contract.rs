@@ -89,6 +89,103 @@ fn load(engine: &MpvEngine, contract: &mut MediaContract, src: &std::path::Path)
     evs
 }
 
+#[test]
+fn replacing_source_ignores_queued_events_from_the_previous_load() {
+    if libmpv_path().is_none() {
+        eprintln!("SKIP: 本机无 libmpv");
+        return;
+    }
+    let engine = MpvEngine::new_with_options(&[
+        ("vo", "null"),
+        ("ao", "null"),
+        ("terminal", "no"),
+        ("keep-open", "no"),
+    ])
+    .expect("initialize libmpv");
+    let dir = tempfile::tempdir().unwrap();
+    let audio = |name, samples: u32| {
+        let file = dir.path().join(name);
+        let bytes = samples * 2;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        for value in [1_u16, 1] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [8_000_u32, 16_000] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [2_u16, 16] {
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&bytes.to_le_bytes());
+        wav.resize(44 + bytes as usize, 0);
+        std::fs::write(&file, wav).unwrap();
+        file.to_string_lossy().into_owned()
+    };
+    let first = audio("first.wav", 4_800);
+    let second = audio("second.wav", 12_000);
+    let mut contract = MediaContract::new();
+    let mut down = VideoContractDown {
+        src: Some(first.clone()),
+        paused: false,
+        ..Default::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(6);
+    fn wait_on_core(deadline: Instant, ready: impl Fn() -> bool) {
+        while !ready() {
+            assert!(Instant::now() < deadline, "core did not reach the expected state");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    contract.apply(&engine, &down);
+    // Leave the first load and natural EOF in the event queue.
+    wait_on_core(deadline, || engine.get_f64("duration") == Some(0.6));
+    wait_on_core(deadline, || engine.get_flag("idle-active") == Some(true));
+
+    down.src = Some(second.clone());
+    down.paused = true;
+    contract.apply(&engine, &down);
+    let events = poll_until(
+        &engine,
+        &mut contract,
+        deadline.saturating_duration_since(Instant::now()),
+        |evs, _| evs.iter().any(|e| matches!(e, VideoContractEvent::LoadedMetadata(_))),
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, VideoContractEvent::LoadedMetadata(d) if *d == 1.5)),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, VideoContractEvent::Ended | VideoContractEvent::MediaError(_))),
+        "the previous load's EOF reached the new source: {events:?}"
+    );
+
+    // Reload second.wav while events from the intervening first.wav are queued.
+    down.src = Some(first);
+    contract.apply(&engine, &down);
+    wait_on_core(deadline, || engine.get_f64("duration") == Some(0.6));
+    down.src = Some(second);
+    contract.apply(&engine, &down);
+    let events = poll_until(
+        &engine,
+        &mut contract,
+        deadline.saturating_duration_since(Instant::now()),
+        |evs, _| evs.iter().any(|e| matches!(e, VideoContractEvent::LoadedMetadata(_))),
+    );
+    let durations: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            VideoContractEvent::LoadedMetadata(duration) => Some(*duration),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(durations, [1.5], "{events:?}");
+}
+
 // ───────────────────────── 单位与默认值（不需要 mpv） ─────────────────────────
 
 /// `volume` 的共享边界是**作者面的 0..100**；Vue 侧把它翻成元素的 0..1。
