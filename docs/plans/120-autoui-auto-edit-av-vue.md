@@ -159,3 +159,5 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 5. **A2Vue 非路由多单元应用**（AutoUI）：无 `routes {}` 的应用经 `ace.package.app` 报 `model has no field store`。§9 同轮补充已定位：`vue.rs` 传入的是不含 store 行的 Vue 组件面 prep 源，原始源可越过绑定。接通要把非路由 lane 接到 121 的路由外壳 live 路径，属 121 T-12 在第二条 lane 的延伸，与 [PLAN-115](115-autoui-video-app-av-vue.md) 记录的同名缺口相邻，需确认 owner。
 
 待用户决定：是否授权在 PLAN-120 内增加上述上游阶段（需经 `auto-plan-new` 做合同修订，会扩大语言与宿主改动面），以及第 5 项由本计划还是 115 承接。未获决定前不修改 AutoLang 语法或宿主控件面。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user。本轮未做阶段工作、未跑检查；§10 仍无对上游缺口承接方式的选择（等待第 1 轮）。
