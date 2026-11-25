@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-116
-status: executing
+status: reviewed
 feature_name: U05 Music Player 与 Video Player 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 1
-current_step: 4
+current_step: 6
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-dynamic.md, docs/specs/ace-migration/m2-autoui.md, docs/specs/runtime/ace-package-widgets.md]
@@ -131,7 +131,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 45 轮最终 020/030 真窗通过，另核实 020 末曲自然结束后的停播回报。
   - 第 46 轮重现原样 030 的重新扫描空源串进度，待按 F-116-10 重放通过。
   - 第 47 轮原样 030 重扫至空库和同一 URL 恢复的最小真窗验收通过。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 第 35 轮核准 AV 证据及 R-33 桌面产品反例，受影响统一回归进入合并阶段。
   - 第 40 轮复审通过。保留相邻两曲的实际时长证据，并新增同一 URL 卸载再挂载的旧回调拒收对照。
@@ -145,7 +145,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 第 37 轮重新生成两站并运行 Chrome。020 的 11 项为 5.606 s，030 的 10 项为 4.181 s。另重放 020 为 5.284 s。
   - 第 38 轮 21 项浏览器行为复验通过，020 整例 13.754 s 超预算（F-116-06）。保留全部行为断言并修复退出耗时。
   - 第 39 轮修复 F-116-06。020/030 的 21 项断言通过，两例 5.555/4.049 s。注入 Chrome 挂起退出后，020 仍在 5.464 s 完成并回收进程。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
   - 第 35 轮针对两项修复复跑通过并核准规范增量。
   - 第 40 轮绑定 AutoUI fec5c3a9 / AutoLang dc1a305ea，两个浏览器和强制退出对照通过，批准本轮 §5 规范增量。
@@ -893,3 +893,16 @@ stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 49 | from: merge | 
 - 第 49 轮未进入主检出的构建或测试。老主线对照仅发现完成，因基线推进取消。第 49 轮原记录的 `ace-a2x` 为 391/391，通过分母排除 4 条；395/395 是 PLAN-122 对照结果。
 - 原样 020/030 相对 `40abfb1f` 无差分，028 相对已落主 Launcher 无差分。第 48 轮的 §5 合同未变。合并后的共享规范 `m2-autoui.md` SHA256 `e09ce766e1b6cc8b5077893dc3feb776b63e56a9c1783502a7d7d0c5b30b9618`。其余两份规范哈希同第 49 轮。工作树中没有本计划的旧账本或手写索引变更。
 - 合并语法指纹探针和单例／固定组、实窗及浏览器控制器放在 `D:/autostack/plan-artifacts/plan-116/integration-50/`。语法探针等待 PLAN-1136 的固定组、PLAN-1139 的回归归档以及 PLAN-1054 的 Gen1 准备。空闲后才开始 Debug 准备；T-04、T-07 仍等组合版本复审。
+
+- **2026-11-25 用户调整合并验证。** 用户确认合并后的代码无需再跑测试，直接继续合并清理。已取消候选运行队列，未启动其准备和测试。保留第 48 轮通过的原样验收及第 49 轮固定组的原始非零结果，证据分别绑定原候选。合成后的 AutoLang、AutoUI 运行回归和落主 smoke 依此次授权均记为 NOT_RUN。
+- **语法数据同步。** 用当前候选的 Debug 语法编译器计算主线和合成语法的身份。只有 `age-component`（变更后 `a73ba1367d1fba89…`）、`age-package`（`08082239308af1ab…`）和继承包面规则的 `aac`（`15d0e105b6353835…`）变化。按既有生成器更新固定身份及 AAC 数据，数据文件八种 profile 中仅 `age_package` 和 `aac` 字节变化。新生成字节 SHA256 分别为 `205da52c60a3b144b99cf240616358cc81f87be3264c7a52178fff9dd022911b` 和 `5f5058673887e75706c547c62b8f3215fe81569fe80f668b3616814e3405d87a`。这一过程生成交付数据，未执行测试。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 50 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI f1abe3cb / AutoLang adb96dbd5 | next: review
+
+### 2026-11-25 第 51 轮：合成差分复审与用户授权交接
+
+2026-11-25 stage: review | review_scope: final | reviewer_context: 本会话独立查看合成差分、冻结契约与原终审收据 | plan_id: PLAN-116 | plan_revision: r1 | outcome: pass（用户明确免重跑，运行证据沿用原版本） | reviewed_commit: AutoUI f1abe3cbd929cd111423d5af94035ce1e1a6cb51 / AutoLang adb96dbd50b68e955305f0cac957e8ae5782c1cf | spec_delta: 8ccf0bb1e48218e910cac0cf873a47814ab926eb1b3b9ba7a4e31ade265f4f24 | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | next: merge
+
+- 两仓逐笔 `git range-diff` 核对上游与合成差分。语法、回调投影、布尔属性和 JSON 重载保留两个计划的输入路径。第 48 轮 R-33、020/030 原样验收及当前冻结差分分别保留各自提交身份。AC-05 后续核实实际快进、规范、归档和清理。合成版本未运行测试或部署。
+
+stage: goal | plan_id: PLAN-116 | plan_revision: r1 | round: 51 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-116/{auto-ui,auto-lang} | commit: AutoUI f1abe3cb / AutoLang adb96dbd5 | next: merge
