@@ -1174,7 +1174,7 @@ fn compile_package(
     instances: usize,
     ops: Vec<ScenarioOp>,
 ) -> Result<AgePackageCompilation, String> {
-    let caps = [PACKAGES_CAPABILITY.to_string()];
+    let caps = [PACKAGES_CAPABILITY.to_string(), "av.text.scan/1".to_string()];
     let scenario = ComponentScenario { instances, ops };
     compile_age_package_with_scenario(units, entry, alias, &caps, &scenario)
         .map_err(|diagnostics| package_diagnostic(&diagnostics))

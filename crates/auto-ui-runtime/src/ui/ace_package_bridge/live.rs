@@ -101,7 +101,7 @@ impl LivePackage {
             units,
             entry,
             alias,
-            &[PACKAGES_CAPABILITY.into()],
+            &[PACKAGES_CAPABILITY.into(), "av.text.scan/1".into()],
         ) {
             Ok(compiled) => compiled,
             Err(diagnostics)
