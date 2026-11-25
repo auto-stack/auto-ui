@@ -604,6 +604,11 @@ stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 24 | from: work | t
 
 stage: goal | plan_id: PLAN-121 | plan_revision: r3 | round: 25 | from: review | to: merge | status: reviewed | outcome: pass，T-07 终审及 T-07-F01 定向复核通过 | worktree: `D:/autostack/.wt/ui-121/{auto-ui,auto-lang}` | commit: AutoUI `bbeb472a`、AutoLang `2c80b5bd8` | next: merge，T-08 受影响固定组、快进、规范接收和归档
 
+2026-11-25 stage: merge | checkpoint: prepared | plan_id: PLAN-121 | plan_revision: r3 | outcome: partial，交付候选已核，回归执行中 | reviewed_commit: AutoUI `bbeb472a486ef767f0750f0bb0d9b7436e37b5ea`、AutoLang `2c80b5bd819bd62c59fb0de8c6e91ff4e1fc9104` | delivery_candidate: AutoUI `59311540ea635aecfb1b28b68746ebae8694c5b0`、AutoLang `5c0ac8a89fd61f04576f6b2fc795c8fdd4a2c611` | next: 核同一回归控制器的准备与运行终态
+
+- AutoUI 重基至 `6ffa9cabef2695c0b6724f682a13272f6ab1859d`。`git range-diff` 四条均 `=`，生产代码及规范相对评审版逐文件无差，主线侧只有计划文档更新。映射 `9f2279c7 → db83f3e8`、`ad52039c → 55cd0ef7`、`21c1c44b → fbaaabaf`、`bbeb472a → 59311540`，记录 SHA-256 `EC3202E53404C8632398A8EA4E0F6C0F1B67E0480E32E8E1A36A5CD3753499B5`。AutoLang 评审提交之后只追加 `m2-autoui` §15 两行原样 A2Vue 接收与所有权观察，生产代码和配置无变更。
+- 两个生产树和两个已固定附属树复核 clean。交付回归控制器 `t08-gates.ps1` 会话 `69588`、进程 `1081692`，先执行 AutoLang `ace-a2x` 显式 debug 固定组再执行 AutoUI 宿主及生成器，源对验证绑定上列候选。AutoLang 启动前等待 PLAN-115 `plan115_a2vue_routed` 的准备和链接 33.773 s。回归尚无终态，日志 `D:/autostack/plan-artifacts/plan-121/t08-gates.log`。预查归档位置的 17 条相对链接可解析，scratch 所有权已在保留登记中核明。
+
 ## 10. 待澄清事项
 
 1. **最终交付。** T-07-F01 修复和终审均通过，两端原页验收已核。AV 已合入两仓主线并登记 W1 收据。T-08 尚待当前 A2Vue 候选的受影响回归、落主、§15 接收和归档。
