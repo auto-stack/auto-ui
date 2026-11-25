@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -107,7 +107,7 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
 - [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
-- [ ] T-03 实跑 AV/Iced
+- [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
@@ -652,6 +652,16 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - 用户用两张真窗截图反馈遮罩颜色不同、缩略图背景露出宿主内边距。两态统一为 50% 黑色遮罩与主题卡片底色，独立 checked 全视口根按其声明占据宿主窗口。保留网格外点关闭与已声明的导航。
 - 原 Launcher 定向用例在装好实际全局 Bridge 后可以重放 Tab 双向派发，进一步复现 `ui.focus` 只定位了外层 FocusTarget，网格编辑器未收到向下键。复现日志 `r2-launcher-original-tab-test-02.log` 报 12.241 秒且退出 101；修改真实焦点目标把焦点委托给同子树编辑器，待短测与原入口重验。
 
+2026-11-25 stage: work | plan_id: PLAN-122 | plan_revision: r2 | task_ids: T-03、T-06 | outcome: pass（原 Launcher 双端实跑与用户走查修正） | code_commit: auto-ui 31f25225f8dde9e88124c66d1a3d54f9767b2f45 / auto-lang 1d8ca3b63b87850250f2000f206cc24638a2c491 | candidate_spec_commit: auto-lang c7551dbb72a1770c79747379a178e56320eb7e74 | next: review（T-04，AV 阶段）
+
+- 真窗历史证据与用户实测确认键盘可用，关闭清实例，另记录 11 次双向切换。新构建以相同原入口和默认 Iced 后端分别复跑 palette 与 grid。列表回放 36.251 秒，108 帧，退出 0。顺序 Open、Edit、Move×3、Submit、Close。输入 `to` 后确认 `012-stopwatch`，独立模式具名拒绝。关闭使 `visible=0`、`palette_instance=""`，关闭会话后丢弃一条迟到事件，错误 0。网格回放 24.617 秒，64 帧，退出 0。Open、ShowGrid、MoveDown、Pick，回读 `__desktop_cmd = "launch\t015-notes"`、`last = "015-notes"`、首个最近项和 `visible=0`，错误 0。回放通过窗口运行器注入动作，手动键盘证据以 09 和用户确认记账。测试源 SHA256 `b07241bb225144448025cf97cd85f19c81dd5608e4d61f8ab4af06ab0a673b69`，最新窗口程序 `181d8c3968a22553f4c8530b067a9aa3625aec64286c6587a0a1dc1c70038b15`。
+- 最新窗口几何采用实际受检 Iced 树离屏渲染，逻辑 1280×800。Windows 桌面再次锁定，最后一轮未捕获新的桌面截图。缩略图及列表的四角和四边中点均有遮罩，颜色分别为 128 与 127 灰阶（两种 alpha 路径的整数舍入），卡片中央均为 RGB(9,14,26)。原生窗口回放和真实浏览器均进入缩略图视图。离屏诊断耗时 13.089 秒，仅为计划取证，诊断入口已移除。缩略图 PNG `bcc83e5e52ea66a58dade8e826e189daca35a1a576e3f1fcd091699a49b04863`，列表 PNG `bac984b2818f0840e854734362915434c4d82954e8334726dccc06dbb52747e8`。
+- Debug Iced 程序准备 336.622 秒（依赖需重建）。显式 UI980 provider 准备后定向测试 4/4：受检具名编辑器聚焦、方向键、Enter 及 Tab 仲裁 1.506 秒，Escape 与外侧点击隔离 1.768 秒，单实例全视口、列表、网格与模态 4.760 秒，原 Launcher Tab 入网格、聚焦、方向键及 Enter 读回 Notes 9.203 秒。此前过长的多轮原源探针 12.241 秒保留在仓外，正式回归收敛到单次切换，双向桌面证据仍有效。测试构建首次因测试的 raw string 与借用写法退出 101，修正后 24.310 秒退出 0。发现和清理未分计。
+- A2Vue 复用原工程入口正式生成 37.720 秒、生产构建 48.427 秒、Edge 真浏览器 7.591 秒，均退出 0。实测 Tab 双向、查询保留、两态焦点、拒绝恢复、外露 Grid view、网格键盘启动、关闭以及最近项持久化。两个面板底色与遮罩 CSS 计算色分别相同，网格遮罩边界为 `x=0,y=0,w=1280,h=800`。生成 `App.vue` SHA256 `81edcd6676215089dc22893861b3b193074322b36cbb31e4cd0102af9028854f`。预览服务和此次生成的依赖 junction 已清理。既有 `favicon.ico` 404 和 Vite 大 chunk 通知仍可见，应用断言全过。
+- 证据目录 `D:/autostack/plan-artifacts/plan-122/`。列表 JSON `d4c418611c8d81a52488fc352a8a6c7fa9e160b0ca01ee3a4deac3cc038d3f0e`，网格 JSON `8f460fbfc1b3fa845a7fe26a09a9a7c8b6eaeea02a88db877da309e6eeb07d90`，Iced 定向 `d80feb4a1854a0c73c5052ccceab959fa23d3912f2e5c49cab225f7122f85bae`，A2Vue 浏览器 `8fe77a97117c525e035e54a92b5adef04062407bfcee1e6a3fdf6fb7f1659af7`，SD-02 候选 `384889a54eee8fbcd6be6ce99bfaa0d5cbae52b72b9ef1a0384812e8d8400698`。原 096 三模块版本不变，按 T-01 的实际提供模式验收。统一回归门留在后续阶段。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 14 | from: work | to: review | status: executing | outcome: pass（T-03 与 T-06） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 31f25225 / auto-lang c7551dbb7 | next: review（T-04 AV 阶段）
+
 ## 10. 待澄清事项
 
-Q3 按用户提出的选项 4 执行。T-02 的元素值、记录 JSON 与共享 grammar 接缝已按 §5 实现并记录。Windows 已解锁，正在处理 T-03 实窗复验发现的两处运行时问题。当前无待用户裁定项。
+Q3 按用户提出的选项 4 执行。T-02、T-03 与 T-06 的结果及用户走查修正已归入 §9，下一步走 T-04 独立复核。当前无待用户裁定项。
