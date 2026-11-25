@@ -404,6 +404,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 22 | from: work | to: work | status: executing | outcome: pass（诊断收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 91564ba37 | next: work（过渡发射面两件）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 过渡失败点收敛到 `handler_check_fn` 本身（`SendMessage` 返回 None），不是 `model_transition` | outcome: pass（诊断收敛）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（双方干净）| commit: 本轮无代码提交 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **调试（已删）**：在 `widget_runtime` 三处失败点加 `P110_DEBUG_TRANS` 打印，017 命中 `fail check_fn handler=SendMessage`——即 `handler_check_fn(...).transpose()` 返回 `None`，还没走到 `model_transition`。据此下一轮直接读 `behavior_check_fn` 的 `None` 返回路径（`first_field` 之后还有哪些 `return None`：载荷/包面列表/store 派发相关分支），而不是改过渡发射器。
+- 两条已知来源（上一轮 probe017）：`SendMessage` = handler 内 `store.RefreshMessages()`（导入 store 的派发）；`Typing` = `try { Http.post(...) } catch { }`。两者都可能让 `behavior_check_fn` 提前返回 None；补齐后再看 `model_transition` 是否也需放宽。
+- 状态：两边工作树干净（auto-ui `d50441b7`、auto-lang `91564ba37`），无新代码提交。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 23 | from: work | to: work | status: executing | outcome: pass（诊断收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 91564ba37 | next: work（behavior_check_fn 的 None 路径）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
