@@ -1,0 +1,19 @@
+// PLAN-1099（T-02）条件挂卸负控夹具：原 `pair.at` 的 `if .show { Dial a {…} }`
+// 是 054 区域级条件挂卸的证据面。受检前门以 view-if **结构承载**该条件
+// （cond_spans 树序事实），但 AV 平铺文本观察入口按 m2-age §3 契约对含条件
+// 的包 fail-closed 具名拒 `source.age.view-conditional`——否则两支文本会被
+// 当作同时可见。本夹具证明该契约（撤门条件=分支选择真值 owner 980 车道）。
+node Gate {
+    model {
+        show int = 1
+    }
+    on Toggle {
+        show = 1 - show
+    }
+    view {
+        text "a" {}
+        if show == 1 {
+            text "b" {}
+        }
+    }
+}
