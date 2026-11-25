@@ -120,6 +120,17 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/{auto-ui,auto-lang} | commit: auto-ui 9a3ecb24 / auto-lang 3cca8d352 | next: work
 
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: T-02 G2/G3/G4/G7 接线（合同生成、路由 lane 会话、`?T` 归一、媒体源映射）；G4 余一项具名文法墙 | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui`（`plan-115-dev`） | base_commit: auto-ui `9a3ecb24` | code_commit: `c8533eaa` | task_ids: T-02 | next_responsible_role: work（T-02 续）
+
+- **G3 已接线**：`load_app` 走统一 `load_app_units`（单元装配 + 包面 prep + `append_contract`），受检后端会话装到入口 engine 与**每个路由页** engine（`DesktopRoutes` 携带 `CheckedBackend`；页挂载时各自开后端会话）。`--source` 路由分支同入口。真实语料效果：`unknown module back.api` / `model has no field store` 不再出现，019 装载推进到 watch 页内部。
+- **G4 合同生成器**：`[]T` 记录端点按 `List`（Dyn）逐元素物化（`let rows List = data` + 逐字段 `let __auto_x T = row.x` + 记录构造 + `out.push`），`?T` 端点物化为 0/1 元素列表（try/catch 臂，禁用体内 `return`），路径参数（`:id` → `id.to_string()`）、记录类型声明按包面文法（`pub type T {` 逐行、无逗号、`= {` 两种作者拼写都识别）发射。**可行性探针**：该解码形在包面装载通过（`plan-artifacts/plan-115/probe/decode/v1`）。
+- **G2 prep 归一**：`var f ?T = None` → `var f []T = []`，消费点 `!= None`/`== None` → `.len() != 0`/`.len() == 0`，`.f.<field>` → `.f[0].<field>`，裸 `.f` → `.f[0]`（赋值左侧保留）。store 单元的 `use back.api:` 符号随内联带入消费单元（home 页需要 `Video` 类型与 `list_videos`）。回归待补（下一轮随合同内联一起加）。
+- **G7 已接线**：`widgets/media.rs` 的受控 `<video>` 在交给引擎前应用 `AUTO_MEDIA_ORIGIN_MAP`（`from=to;…`，未配置逐字不变）；验收夹具 `plan-artifacts/plan-115/media_server.mjs`（Range/206，真实 `E:/Video/caelestia.mp4`，`ForBiggerMeltdowns.mp4` 为坏源字节）。
+- **G4 余一项具名墙（下一轮）**：合同单元 `back::api` 作为**模块单元**被包面模块文法解析，`pub fn … []Video` / `List<Video>` 返回位两种拼写均被拒（`expected return type, found '['` / `expected '{', found '<'`）；而同形函数放在**入口单元**可装载（`probe/ret2` 四拼写全 OK）。定案路线：把合同**内联进每个消费单元**（`prepare_package_source` 把 `use back.api:` 行等长空白化并在单元末尾追加类型+绑定函数），不再产出独立 `back::api` 单元；会话描述仍由 `load_app_units` 预先探测（原始源扫描）。
+- 诊断档位：`P115_PREP_DUMP`（准备后逐单元）、`P115_CONTRACT_DUMP`（合同单元源）、`p115_diag {av,pkg,sfc,prep}`。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c8533eaa / auto-lang 3cca8d352 | next: work
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
