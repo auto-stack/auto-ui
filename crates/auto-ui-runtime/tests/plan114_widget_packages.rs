@@ -1720,6 +1720,88 @@ widget App {
 }
 
 #[test]
+fn p122_original_settings_local_palette_matches_vm_order_and_defaults() {
+    use ace_av::age_component::ComponentFieldValue;
+    use ace_av::age_package::WidgetViewItem;
+    use auto_ui_runtime::ui::{
+        ace_node_desktop::{current_session, AceNodeDesktopWindow, NodeDesktopMsg, StepOutcome},
+        ace_source_prep::prepare_component_source,
+        Component,
+    };
+    use std::{path::Path, time::{Duration, Instant}};
+
+    fn collect_rows(items: &[WidgetViewItem], rows: &mut Vec<(String, bool, bool)>) {
+        for item in items {
+            let WidgetViewItem::Element(element) = item else { continue };
+            if let Some(event) = element.events.iter().find(|event| event.message == "Invoke") {
+                let Some(ComponentFieldValue::Str(id)) = event.args.last() else { panic!("{event:?}") };
+                let selected = element.properties.iter().any(|(name, value)| name == "style" && value.contains("ring-primary"));
+                let disabled = element.properties.iter().any(|(name, value)| name == "disabled" && matches!(value.as_str(), "true" | "1"));
+                rows.push((id.clone(), selected, disabled));
+            }
+            collect_rows(&element.children, rows);
+        }
+    }
+
+    ui980::require_prepared();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/command-palette");
+    let path = root.join("src/front/app.at");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let prepared = prepare_component_source(&root, &source).unwrap();
+    let mut bridge = NodeDesktopBridge::load(&prepared.source, path.to_str().unwrap(), 1).unwrap();
+    let session = bridge.open().unwrap();
+    assert!(matches!(bridge.dispatch_typed(0, "OpenPalette", &[]), StepOutcome::Dispatched { .. }));
+    let mut window = AceNodeDesktopWindow::default();
+
+    let await_rows = |bridge: &mut NodeDesktopBridge, ids: &[&str]| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut rows = Vec::new();
+            current_session(|host| collect_rows(host.package_frame(0).unwrap().view(), &mut rows));
+            if rows.iter().map(|(id, _, _)| id.as_str()).eq(ids.iter().copied()) { return rows; }
+            assert!(Instant::now() < deadline, "expected rows {ids:?}, found {rows:?}");
+            let outcome = bridge.step();
+            assert!(!matches!(outcome, StepOutcome::LaneError(_)), "{outcome:?}");
+            if matches!(outcome, StepOutcome::Idle) { std::thread::sleep(Duration::from_millis(5)); }
+        }
+    };
+    let target = |message: &str, key: &str| {
+        current_session(|host| {
+            let frame = host.package_frame(0).unwrap();
+            let target = frame.actions().iter().position(|action| {
+                action.source.message == message && action.key() == key
+            }).unwrap();
+            (frame.revision, target)
+        }).unwrap()
+    };
+    let edit = |window: &mut AceNodeDesktopWindow, bridge: &mut NodeDesktopBridge, text: &str| {
+        let (revision, target) = target("Edit", "oninput");
+        window.on(NodeDesktopMsg::PackageText { session, instance: 0, revision, target, text: text.to_owned() });
+        assert!(matches!(bridge.step(), StepOutcome::Dispatched { ref msg, .. } if msg == "Edit"));
+    };
+
+    await_rows(&mut bridge, &["theme.dark", "theme.light", "theme.settings", "files.open",
+        "settings.general", "settings.layout", "settings.managed"]);
+    edit(&mut window, &mut bridge, " ThEmE ");
+    let theme = ["theme.dark", "theme.light", "theme.settings"];
+    assert!(await_rows(&mut bridge, &theme)[0].1);
+    let (revision, target) = target("Move", "onkeydown.down.prevent");
+    window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision, target });
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { ref msg, .. } if msg == "Move"));
+    assert!(await_rows(&mut bridge, &theme)[1].1);
+
+    edit(&mut window, &mut bridge, "外观");
+    assert!(await_rows(&mut bridge, &["theme.settings"])[0].1);
+    edit(&mut window, &mut bridge, "管理");
+    let disabled = await_rows(&mut bridge, &["settings.managed"]);
+    assert!(!disabled[0].1 && disabled[0].2);
+    edit(&mut window, &mut bridge, "file");
+    let sparse = await_rows(&mut bridge, &["files.open"]);
+    assert!(sparse[0].1 && !sparse[0].2);
+    bridge.close_session().unwrap();
+}
+
+#[test]
 #[cfg(feature = "ui-iced")]
 fn p122_launcher_tab_enters_grid_and_focuses_navigation() {
     use iced::keyboard::key::Named;
