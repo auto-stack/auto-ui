@@ -5,7 +5,7 @@ feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
-plan_revision: 1
+plan_revision: 2
 current_step: 2
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
@@ -41,6 +41,8 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
 **授权（2026-11-24）**：用户 `/goal 完成计划110` = /auto-plan-goal 全链授权（work→review→bounded repair→merge，含建组工作树与落主后归档清理）；不授权改目标/验收/范围/仓集/预算。实际工具版本、两端入口与首阻断见 §9 T-01 收据。
+
+**授权扩充（2026-11-25，r2，Q4 裁定）**：用户裁定选 1——**授权本计划在 auto-lang 包面通道层写两处**（`cst/project.rs` 分支内通道调用投影；`age_package` 通道转发的带载荷面）。写面仅限这两处及其直接测试，仍不动目标/验收/预算，合入排在 116/122 之后。
 
 实际 SSE/HTTP 和 Store 端口齐后验消息流。状态与共享 Store 接面可消费 105 相关已交结果。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
@@ -333,7 +335,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 事实：`auto-web` 的 TS 目标把 `stream()` 注释成「由 store composable 以 EventSource 消费」，但 `auto-ui-compiler` / `auto-ui-tools` 里没有任何生成器产出订阅；`auto run` 的旧 `gen/front/vue/src/stores/useChatStore.ts` 同样只有 `NewMessage`/`Typing` handler。真浏览器首轮未见 `/api/stream` 请求。
 - 处置：属 T-06/T-07 的本仓实现项（store composable 生成 EventSource + 按 `ChatEvent` 变体派发 `NewMessage`/`Typing`，含关闭/卸载清理），下一轮在 A2Vue 车道补并加永久回归；不需要用户裁定。
 
-**Q4（2026-11-25，待裁定）——017 AV 的两处余量都在 auto-lang 包面通道层，由谁关？**
+**Q4（2026-11-25，已裁定：选 1「授权 110 在 auto-lang 补这两处」；r2 起本计划可写 auto-lang 通道面）——017 AV 的两处余量都在 auto-lang 包面通道层，由谁关？**
 
 - 事实（§9 末段有实证）：①分支内（`if`）的通道调用被投影成普通调用，绑定报 `unknown function on_send`（`cst/project.rs::project_view_stmt_children` 不复用 `project_channel_call`）；②带载荷通道调用在运行期没有转发通路（`age_package/widget_runtime.rs::unit_callback` 只登记无参回调，定向事件被 `DispatchRefused` 拒，理由是不能静默丢弃宿主通道通知）。两处都在 auto-lang 公共包面，按 §2 与 Q2 选 1 的裁定，本计划不写 auto-lang 共享面。
 - 可选：1. 授权 110 在 auto-lang 补这两处（最小面：分支内 call 复用通道判定；通道转发支持带载荷并把实参送到父消息）；2. 路由给语言 owner 计划，110 只做 A2Vue 与本仓车道门控；3. 改范围（017 只交 A2Vue，AV 记为具名缺口，要改 AC-02/V-03）。
