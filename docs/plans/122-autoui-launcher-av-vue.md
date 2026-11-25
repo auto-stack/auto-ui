@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-25
 plan_revision: 2
-current_step: 5
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: [docs/specs/ace-migration/m2-age.md, docs/specs/ace-migration/m2-autoui.md]
@@ -105,11 +105,11 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [x] T-02 接通本计划的具体运行接口
+- [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03。基于两棵既有工作树，先核 1068 的共享 grammar 改动，沿包面入口复现元素、记录和 JSON 的受检值路径，记录逐项归属和生命周期。按 §5 各能力接通共用实现与两端消费者，逐项跑 V-02a–d。原 096 包加原 028 在两个生产入口均可进入行为验收后，转 T-03。
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-- [x] T-04 独立复核 AV 阶段
+- [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
@@ -724,6 +724,20 @@ T-02 的补充验证如下，均待在 r2 执行。正例使用现有解析/包�
 - 主线预检发生文档并发变更。AutoLang `merge-tree` 唯一冲突是 `m2-age.md` 文尾，PLAN-1099 主线与本计划都新增 §8。T-05 保留双方内容与独立节号，重绑候选哈希，若调和出现代码或规范语义变化则依评审规则复核。`m2-autoui.md` 主线无并发差额，AutoUI 合并预检无冲突。统一回归、W1 收据和最终 A2Vue 交付照原阶段执行。
 
 2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 18 | from: review | to: merge | status: executing | outcome: pass（T-04 AV 独立复审） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui 8ea207be / auto-lang 7f6a37761 | next: merge（T-05 AV 阶段合入与 W1 收据）
+
+2026-11-25 stage: merge | review_scope: phase/T-05 | plan_id: PLAN-122 | plan_revision: r2 | outcome: needs_fix（F-122-MERGE-01，AGE 包面语法冻结值） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | branch: plan-122-dev×2 | candidate_commits: auto-ui de86367e5367f269bc66fa562259fe9d5c717da1 / auto-lang 49207c83e0993965e673eb4e22960ab550abf32c | base_commits: auto-ui 98f16dae48347df5c24043f077d0876310d978ef / auto-lang 1665a741dc994274f95304ee954d689ad2d69b80 | delivery: pending | archive: pending | cleanup: pending | next: work（T-02 定点回修）
+
+- 两棵原工作树已完成重基。AutoUI 29 个 patch 均等价。AutoLang 22 个 patch 等价，唯一差异为 `m2-age.md` 的调和。逐字节比对通过，PLAN-1099 §8 与主线相同，原 Launcher 节内容相同且节号由 §8 改为 §9。规范候选 SHA256 为 `m2-age.md` `aee1db8d13c425b62d989da0d161ef86b99c28e515d8ae5d01d9fdad089eed01` 和 `m2-autoui.md` `9680359bfc1fd723ebaecd6bc48f054ab1a1765cf3da409133cd8350b67bb7ec`。两仓 `git diff --check` 通过。`t05-ui-range-diff.txt` `6d586f2760c41685c48612cd1d3cd4505bcb78ba0aec1d8a618169f980a29e74`，`t05-lang-range-diff.txt` `f9b7465364d904b3021e1c81106b34c7242a8f267bc593b853abf3fbe724ea05`。
+- **F-122-MERGE-01**。Plan 122 的包面 `key:`、handler 早退、集合循环、条件链、带末位 `$event` 的输入和逻辑右侧续行改变 AgePackage 语法身份。`plan981_grammar_scope::p981_age_package_grammar_id_is_frozen` 的期望仍是 PLAN-118 的 `efb064f2f9dac8715600cc94e725a23d32dcd0dc02a303ec1e9ac6777f045583`，本候选实际为 `ee8d433a5ffa52c37062aa7b3f912fc43628e3d22594ce313286dcdd807c9bd3`。邻居冻结表、隔离和重复查询三例均过。回修于 AutoLang 原工作树，核语法差额与实际身份后具名更新唯一受影响的冻结行，保留邻居断言。复跑冻结组及影响的语法行为，由 T-04 定点复核回修和候选绑定。T-03、T-06 已采集的应用证据保留。
+
+| 预检范围 | Debug 准备 | 测试 | 日志 SHA256 |
+|---|---|---|---|
+| 候选 AutoLang `ace-core --test conformance plan981_grammar_scope::` | 构建 26.03 秒 | 3 过、1 失败，0.44 秒，退出 101 | `t05-core-grammar-preflight.log` `223e2a37c14cd35c76da7303ea8042f0e6790eb1058ab9487174e1c5a37a3096` |
+| AutoLang 主线 `1665a741` 同命令同输入 | 构建 29.69 秒 | 4 过，0.46 秒，退出 0 | `t05-core-grammar-main.log` `8eb21752af07482036bc5069129b3da01e683a20f56b797a4e0794c20890eeee` |
+
+命令为 `cargo test --offline --locked -p ace-core --test conformance plan981_grammar_scope:: -- --nocapture`。本轮无新增用例，发现和清理未单独计时。五组 AutoLang 统一回归只核过选择范围，正式执行及 AutoUI 受影响测试待回修。AV 与 A2Vue 使用同一组实现，按已归档 PLAN-117 的安排送同一候选 T-07 终审，再用已审提交办理两仓正式合入，分别出具 W1 和 A2Vue 收据。T-05 仍待实际落主与 W1 收据。
+
+2026-11-25 stage: goal | plan_id: PLAN-122 | plan_revision: r2 | round: 19 | from: merge/T-05 | to: work/T-02 | status: executing | outcome: needs_fix（F-122-MERGE-01） | worktree: D:/autostack/.wt/ui-122/{auto-ui,auto-lang} | commit: auto-ui de86367e / auto-lang 49207c83 | next: work（包面语法冻结值定点回修 → T-04 复核 → T-05 门禁）
 
 ## 10. 待澄清事项
 
