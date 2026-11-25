@@ -146,7 +146,8 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - work，AC-07，依赖 T-09。扩展 `normalize_store_model` 与元素定型。跑 V-08 及既有 store 归一回归。
   - 2026-11-26 `tabs` 与 `tree_expanded` 已归一并越过受检编译。`tree_nodes` 判定为需要 AGE 侧的 `fs.tree`、`json.to_value` 内建与动态行类型，转入 T-14，见 §9。
 - [ ] T-14 接通编辑器内建
-  - work，AC-08，依赖 T-09、T-13。在受检 AGE 登记所需内建，新增读取控件实时状态的宿主通道（T-09 判定），并承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与动态行类型。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
+  - work，AC-08，依赖 T-09、T-13。在受检 AGE 登记所需内建，新增读取控件实时状态的宿主通道（T-09 判定），并承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与动态行类型。
+  - 2026-11-26 `tree_nodes` 的类型已越过。其余内建与宿主读回通道未做；剩余阻断链已枚举到第 8 条，见 §9。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
 - [ ] T-15 接通受检 Iced 控件
   - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
 - [ ] T-03 实跑 AV/Iced
@@ -425,3 +426,41 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 9 | from: work | to
 - 规范增量 SD-01 至 SD-05 的文本尚未落到 `docs/specs/`，归 T-02 收尾时一并写入。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 10 | from: work | to: work | status: executing | outcome: pass，T-12 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `6a2fe275`、AutoLang `b799f648b` | next: work，T-14
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 `tree_nodes` 类型 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `6a2fe275` | code_commit: AutoUI `83e53344` | task_ids: T-14、T-15 | next_responsible_role: work，T-14
+
+- **`tree_nodes`**：AGE 对由 JSON 填充的列表有既定写法——空的 `[]str` 列表按动态元素处理。`normalize_store_model` 新增一条：显式 `list` 推不出元素类型、且该字段在 handler 里被 `json.*`/`Http.*`/`fs.*` 的结果整体赋值时，归一成 `[]str = []`。作者的初值只是装载前的占位，随之去掉；没有这种整体赋值的同形字段保持原样。`fs.tree` 与 `json.to_value` 本身仍未接通。
+- **原样 041（Iced）**：越过 `st_tree_nodes`，下一条是 `source.age.msg-unknown: handler Tick`。
+
+**剩余阻断链**。临时副本放在工作树 `examples/ui/` 下（用后已删，不入库），每条中和后用真实宿主入口取下一条。中和只为枚举，不是修复：
+
+| # | 诊断 | 归属 |
+|---|---|---|
+| 1 | `source.age.msg-unknown: handler Tick`。041 用旧 VM 的 interval 契约（store 里 `var interval int = 800`），AGE 需要的是 `timer` 成员 | T-14 |
+| 2 | `source.age.component-package-unresolved`：`menubar-menu`。声明式 menubar 组件族在受检宿主没有控件 | T-15 |
+| 3 | 同上：`TreeView`、`FileDialog` 包控件解析不到 | T-15 |
+| 4 | `source.module-symbol: unknown function`：`code_editor_cursor_line` 等 11 个编辑器内建 | T-14 |
+| 5 | 同上：`console_lines`（另有 `console_log`、`console_clear`） | T-14 |
+| 6 | 同上：`toggle_id`，来自 `bps` 包的外部 helper | T-14 |
+| 7 | 中和 4–6 之后是 `source.index-type: an index must be i32 in this profile`（`app::app`）。`Env.get`、`file_basename`、`fs.tree`、`json.to_value`、`dialog_open`、`File.read_text`/`exists`/`write_text`、`Process.exit` 尚未到达 | T-14 |
+| 8 | 第 7 条之后未到达。已知源里还有：`while` 循环、`.tabs[i].dirty = true` 的元素字段写、`.tabs.remove(i)`、`.str()`、`for i, t in .store.tabs` 带下标条件的循环、三个子组件实例、alert-dialog 族、`code_editor` 元素 | T-14、T-15 |
+
+这张表说明：原样 041 要在受检栈上跑起来，是把整个应用移植到受检栈的工作量。每条内建按 `uuid` 先例要穿过 AutoLang 的六层，编辑器读取还需要 AutoUI 向 AutoLang 提供控件状态的提供方。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（新增 1 例，合计 15 例） | 15/15。`t14-unit.log` `97FCF63EC319A970`。 | 0.00 s |
+| `--lib store_model` | 2/2。 | 未单计 |
+| `--test plan124_routes` | 10/10。`4FCB821826410857`。 | 进程 24 s |
+| `--test plan120_auto_edit` | 7/7。`9FC0579B5B8726E9`。 | 进程 18 s |
+| `--test plan105_p013_store_lane` | 1/1。`75D3AC2E8CB89B30`。 | 进程 18 s |
+| `auto-ui-tools` `plan980_ace_vue_tool_wiring` | 1/1。 | 未单计 |
+| 既有应用生成物对照（同 §9 T-12 的 11 个示例） | 退出码与文件数全部与上一轮相同；013、038、028、031、030 的哈希逐字节相同。`A359FA5DD1EF2960`。 | 未单计 |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_host_refilled_untyped_lists_become_dynamic` | 推不出类型且被宿主数据整体赋值的 `list` 归一成动态列表并去掉占位初值；同形但没有整体赋值的字段不变；能定出类型的字段不变。 | 0.00 s |
+
+实现中初值清空一度作用在类型自带的 `[]` 上，由新增用例暴露后修正。枚举脚本在 `D:/autostack/plan-artifacts/plan-120/enum-041.py`。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 11 | from: work | to: work | status: executing | outcome: partial，T-14 越过 `tree_nodes` 类型 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `83e53344`、AutoLang `b799f648b` | next: work，T-14
