@@ -35,6 +35,8 @@ pub(super) struct LiveEvent<'a> {
     pub args: &'a [AceStateValue],
     /// PLAN-110：键入先写回 `value: .field` 绑定的（字段, 全文），再派发。
     pub input: Option<(&'a str, &'a str)>,
+    /// PLAN-110（Q8）：记录载荷（字段按声明序），经 `dispatch_fields` 派发。
+    pub record: Option<&'a [ace_av::age_component::ComponentFieldValue]>,
 }
 
 #[derive(Clone, Copy)]
@@ -305,6 +307,11 @@ impl LivePackage {
         result
     }
 
+    /// PLAN-110（Q8）：根消息及其记录载荷字段（声明序）。
+    pub(super) fn payload_messages(&self) -> Vec<(String, Vec<String>)> {
+        self.program.payload_messages()
+    }
+
     pub(super) fn take_root_forwards(
         &self,
     ) -> Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)> {
@@ -331,7 +338,11 @@ impl LivePackage {
             {
                 return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
             }
-            session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
+            if let Some(fields) = event.record {
+                session.dispatch_fields(event.message, fields, limits)?;
+            } else {
+                session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
+            }
         }
         let current = states(session)?;
         if let Some(binding) = mutation {

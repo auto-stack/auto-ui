@@ -7,7 +7,7 @@
 //! 首版边界（具名）：只观察 `int/i32` model 字段（`observe_age_package` 的
 //! 状态面即该域）；包面场景**无 initials 面**，非空 props 种子具名拒；
 //! Payload events are directed to the entry component and checked by the package front door.
-use ace_av::age_component::{ComponentScenario, InitialValue, LegacyWidgetAlias, ScenarioOp};
+use ace_av::age_component::{ComponentFieldValue, ComponentScenario, InitialValue, LegacyWidgetAlias, ScenarioOp};
 use ace_av::age_package::{ExecLimits, WidgetViewItem};
 use ace_core::atom_text::Span;
 use ace_core::source::age_component::ComponentNode;
@@ -961,7 +961,7 @@ impl PackageStateEngine {
         let args = input.arguments(action)?;
         let index = self.slot(identity).expect("frame has a mounted slot");
         let outcome = self.dispatch_checked_input(
-            index, action.node, &action.instance, &action.message, &args, action.anchor, binding,
+            index, action.node, &action.instance, &action.message, &args, action.anchor, binding, None,
         )?;
         Ok((action.message.clone(), outcome))
     }
@@ -992,11 +992,30 @@ impl PackageStateEngine {
     fn dispatch_checked(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)
         -> Result<DispatchOutcome, String>
     {
-        self.dispatch_checked_input(index, node, instance, message, args, anchor, None)
+        self.dispatch_checked_input(index, node, instance, message, args, anchor, None, None)
+    }
+
+    /// PLAN-110（Q8）：以记录载荷派发根消息（宿主流事件，如 SSE 的
+    /// `NewMessage(Message)`）；字段按 `payload_messages` 给出的声明序。
+    pub(crate) fn dispatch_root_record(
+        &mut self,
+        identity: &str,
+        message: &str,
+        fields: &[ComponentFieldValue],
+    ) -> Result<DispatchOutcome, String> {
+        let index = self.slot(identity).ok_or("checked view is not mounted")?;
+        self.dispatch_checked_input(
+            index, self.entry_node, &[], message, &[], Span { start: 0, end: 0 }, None, Some(fields),
+        )
+    }
+
+    /// PLAN-110（Q8）：带记录载荷入口的根消息及其字段（声明序）。
+    pub fn payload_messages(&self, _identity: &str) -> Vec<(String, Vec<String>)> {
+        self.live_package.as_ref().map(|live| live.payload_messages()).unwrap_or_default()
     }
 
     /// `input` is the (`value: .field` field, typed text) pair a text event writes first.
-    fn dispatch_checked_input(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>)
+    fn dispatch_checked_input(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>)
         -> Result<DispatchOutcome, String>
     {
         if node == self.entry_node && self.preferences.iter().any(|binding| binding.restore == message) {
@@ -1007,14 +1026,14 @@ impl PackageStateEngine {
         }
         if let Some(live) = &self.live_package {
             if live.uses_http() {
-                return self.start_http_update(index, LiveEvent { instance, message, args, input });
+                return self.start_http_update(index, LiveEvent { instance, message, args, input, record });
             }
             let slot = &mut self.slots[index];
             let mount = slot.widget.as_deref().ok_or("checked widget is not mounted")?;
             let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
             let revision = previous.revision + 1;
             let frame = live.update(
-                mount, revision, Some(LiveEvent { instance, message, args, input }),
+                mount, revision, Some(LiveEvent { instance, message, args, input, record }),
                 LiveBindings {
                     file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
                     mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
@@ -1065,6 +1084,7 @@ impl PackageStateEngine {
         let args = event.args.to_vec();
         let message = event.message.to_owned();
         let input = event.input.map(|(field, text)| (field.to_owned(), text.to_owned()));
+        let record = event.record.map(<[ComponentFieldValue]>::to_vec);
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_message = message.clone();
@@ -1079,6 +1099,7 @@ impl PackageStateEngine {
                         message: &worker_message,
                         args: &args,
                         input: input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
+                        record: record.as_deref(),
                     }),
                     LiveBindings {
                         file: file.as_deref(), directory: directory.as_ref(),

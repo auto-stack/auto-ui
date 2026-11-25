@@ -37,6 +37,7 @@ fn main() {
     let mut package_entry: Option<String> = None;
     // PLAN-116 T-03：多单元应用的产品路径入口，及其后端供给。
     let mut project_app: Option<String> = None;
+    let mut stream_routes: Vec<Option<String>> = Vec::new();
     let mut app_id: Option<String> = None;
     let mut media_root: Option<String> = None;
     // PLAN-110：直接指向一个已运行的 HTTP 后端（不经过 back_proxy）——把源里
@@ -58,6 +59,8 @@ fn main() {
             "--package" => package_spec = args.next(),
             "--entry" => package_entry = args.next(),
             "--project" => project_app = args.next(),
+            // PLAN-110（Q8）：`变体=根消息`，把一个流变体改派到指定的根消息（可重复）。
+            "--stream-route" => stream_routes.push(args.next()),
             "--app-id" => app_id = args.next(),
             "--media-root" => media_root = args.next(),
             "--back-origin" => back_origin = args.next(),
@@ -229,6 +232,19 @@ fn main() {
     if let Err(e) = opened {
         eprintln!("ace_node_desktop_window: open failed: {e}");
         std::process::exit(5);
+    }
+    let mut bridge = bridge;
+    // PLAN-110（Q8）：有真后端时订阅它的 `~Stream` 端点（SSE），事件按变体派发给根消息。
+    if let (Some(app), Some(origin)) = (&project_app, &back_origin) {
+        if let Some(root) = std::path::Path::new(app).ancestors().find(|p| p.join("pac.at").is_file()) {
+            let endpoints = auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(&root.to_string_lossy());
+            let overrides: Vec<(String, String)> = stream_routes
+                .iter()
+                .flatten()
+                .filter_map(|spec| spec.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())))
+                .collect();
+            bridge.subscribe_streams(origin.trim_end_matches('/'), &endpoints, &overrides);
+        }
     }
     install_bridge(bridge);
 
