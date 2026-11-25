@@ -734,6 +734,16 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 本轮只做了 AV SSE 订阅面的可行性调研（只读），结论是需要用户裁定，未执行任何阶段写入。第一个等待轮次。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q8 仍未裁定（第二个等待轮次） | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（干净）| commit: 无 | task_ids: T-02/T-03（进行中）| blockers: §10 Q8 | next_responsible_role: user
+
+- 重读 §10：Q8 仍为「待裁定」，无新答复。按协议本等待轮次不做阶段工作、不跑检查。
+- 解除条件：用户给出 Q8 的选项（1 授权补 AV 的 SSE 面 / 2 AV 记具名缺口 / 3 流事件触发刷新）。
+
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 33 | from: user | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui a0ae0398 / auto-lang f54298c3e | next: user（§10 Q8）
+
+- 第二个连续等待轮次；无代码与文档以外的新增写入。
+
 ## 10. 待澄清事项
 
 **Q8（2026-11-25，待裁定）——AV 端的原验收 T6/T7/T9（SSE）怎么处理？**
