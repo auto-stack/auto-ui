@@ -412,6 +412,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 23 | from: work | to: work | status: executing | outcome: pass（诊断收敛）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 91564ba37 | next: work（behavior_check_fn 的 None 路径）
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: 宿主 HTTP 调用与 `json.from_value` 已进受检 handler 面；017 整包装载通过，仍停在 open 的 live 回退 | outcome: pass（推进）| worktree_path: D:/autostack/.wt/ui-110/auto-lang（88c9b98e4）+ auto-ui（d50441b7）| branch: plan-110-dev | code_commit: auto-lang 88c9b98e4 | task_ids: T-02/T-03（进行中）| blockers: 无 | next_responsible_role: work
+
+- **落地（`88c9b98e4`）**：①新增 `is_http_host_call`，`has_foreign_handler_calls` 与 `inline_store_decl::is_emittable_call` 认可 `Http.<verb>`（宿主 HTTP 归 live 道的 `uses_http`，不再算域外体）；②handler 调用守卫放行宿主 HTTP；③`json.from_value(value)` 作为 VM 方言别名映射到 `auto.json.stringify.v1`（与 R-24 的 `to_value` 对称）。
+- **017 现状**：`--project` 已能整包装载（绕过前面所有绑定/verify 墙），停在 `open failed: source.age.store-runtime: shared Stores require a live widget session for events`——说明 live 准备仍回退 `None`（过渡面还有缺口，需重跑上一轮的 `P110_DEBUG_LIVE` 诊断看现在卡在哪个 handler）或者宿主仍走场景道。
+- 下一步：复跑 live 诊断（`P110_DEBUG_LIVE`/过渡调试），补齐剩余 handler 过渡铸形；之后再验证窗口真跑与脚本交互。
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 24 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui d50441b7 / auto-lang 88c9b98e4 | next: work（live 过渡剩余缺口）
+
 ## 10. 待澄清事项
 
 **Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
