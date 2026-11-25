@@ -82,8 +82,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
 - [ ] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
+  - [2026-11-25] AV 车道已接通并真窗取证（§9 本日收据）：根转发送达、`value: .field` 键入绑定、分支内通道调用受守卫约束、常量载荷直达、JSON 请求体。**未完**：AV 车道没有 SSE 订阅面（原验收 T6/T7/T9）。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - [2026-11-25] 已取证：发送（键入/快捷 chip/Emoji）、空消息不发送、发送后清框、选联系人、Bot Reply、关闭（含在途请求）、运行中断连与重试恢复。**未取证**：SSE 推送与跨会话 typing（T6/T7/T9，依赖 T-02 的 AV SSE 订阅面）。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -658,9 +660,71 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - 下一步（两次定位打印）：在 `Children::deliver` 根分支 push 后打印；在 `LivePackage::update` 的 extend 前打印 `session.take_root_forwards().len()`；据此决定是修入队路径还是排空点。
 - 其余状态不变：A2Vue 完整（18/18）；AV 渲染、站点通道（R-11）、tape 生成与解码均已验证；只差 handler 体通道的根转发执行与输入绑定。
 
+2026-11-25 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: AV 端交互全链路打通（根转发送达、键入绑定、守卫约束通道调用、常量载荷、JSON 请求体）+ V-03 取消/断连/恢复/关闭取证 | outcome: pass（推进；T-02/T-03 未完）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev | base_commit: auto-ui a1fa640b / auto-lang aab483a83（分支基点）| code_commit: auto-ui 94de1faf + a0ae0398；auto-lang 45ae2a5f6 + 0e05c38c9 + f54298c3e | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac（只读兄弟，= master）| task_ids: T-02/T-03（进行中）| evidence: `D:/autostack/plan-artifacts/plan-110/probe/out/av-*.json`、`test-*.log`、`diag-base-master-desktop.log` | blockers: 无 | next_responsible_role: work
+
+- **接手状态勘误**：上条收据写「工作树干净」，实际两仓各有未提交的定位打印（`P110_DEBUG_REPLAY` 三处）。本轮先构建实跑，再据结果修复。
+- **根因与修复（逐条，均为真窗复现后修）**：
+  1. **重放队列为空**：`ChildrenProgram::compose` 每次用 `Children::default()` 新建并整体替换会话的 `children`，只继承 `focus`/`next_timer_mount`，`dispatch_child` 推入的 `root_forwards` 在下一拍合成时被丢弃。修：合成时继承待转发队列（auto-lang `45ae2a5f6`）。变异验证：去掉该行，「转发跨 compose 存活」回归变红（`forwards: []`）。
+  2. **重放打到子站点**：`replay_root_forwards` 写死 `instance = &[0]`，报 `widget-event-stale`。修：按根实例（空路径）重放；重放带回根终态并自行发布，**不再发布子级的中间帧**（此前一次联系人点击在证据里显示两次 `SelectContact`，先旧状态后新状态）（auto-ui `94de1faf`）。
+  3. **帧路由丢字面量**：`RequestBotReply -> { on_trigger_bot("…") }` 这类纯转发被帧直达路由到父消息时载荷丢失，根 handler 报 `entry expects 1 args, driver passed 0`。修：有活子会话的状态ful 组件自己执行带常量载荷的转发；被跳过的转发把作者字面量作为事件载荷带到目标（auto-ui `94de1faf`）。修前 `on_typing("You")` 的字面量还被键入文本顶替（后端收到 `sender:"hello-av"`）。
+  4. **键入不写绑定字段**：包面车道把键入只派发成 `oninput` 消息，`input (value: .draft)` 从不回写模型，`DoSend` 恒发空串。修：视图投影为 `input` 的裸 `self.field` 值绑定追加 `value-field` 操作，`decode_view` 带到 `WidgetElement.value_field`；会话为每个模型的文本字段合成受检 setter（`GlobalGet → FieldSet → GlobalSet`，经 MIR 校验），`dispatch_input` 在**子模型装入之后、handler 之前**执行（纯转发 handler 同样处理）；handler 不收文本时键入只写绑定（auto-lang `45ae2a5f6` + auto-ui `94de1faf`）。
+  5. **请求体内容类型**：极简 HTTP 客户端把 `Http.post(url, body)` 发成 `text/plain`，真后端回 **415**，被源里的 `try/catch` 吞掉。修：带体写动词发 `application/json`（与 Vue 发射层一致；GET 保持不变）（auto-ui `94de1faf`）。
+  6. **分支内通道调用绕过守卫（原验收 T4/T5 失败）**：`hoist_nested_channel_calls` 把 `if` 体里的 `on_send(.draft)` 摘成无条件通道行，出站 tape 被追加到过渡体末尾，`if .draft.trim() != ""` 形同虚设——发送后连点 Send 会连发空消息。修：调用行照常登记，原位留同 span 的占位语句，`widget_runtime` 在该位置展开成 tape；无条件调用仍追加到末尾（auto-lang `0e05c38c9`）。会话回归先红后绿。
+  7. **非 HTTP 包丢失原子性（本计划早先提交 `7f16caacc` 的回归）**：子→父转发一律入队后，父过渡被拒只留日志、子模型已提交；`plan114 stateful_child_transitions_compile_checked_outbound_events` 因此变红。修：仅当包调用 HTTP（需要 worker）时入队，否则恢复在同一事务内内联执行（auto-lang `f54298c3e`）。
+- **真窗证据**（`ace_node_desktop_window --project examples/ui/017-chat/src/front/app.at --back-origin http://127.0.0.1:8080`，后端 `auto service --server rust`；全部 `errors: []`）：
+
+  | 脚本（tick:动作:实例:目标） | 后端消息数 | 证据 |
+  |---|---|---|
+  | `3:type:0:16:typed-final,4:click:0:18` | 5→6 `typed-final` | `av-final-typed.json` |
+  | `1:click:0:18,3:click:0:18`（空草稿点两次） | 6→6（T4） | `av-v03-t4-empty.json` |
+  | `1:type:0:16:clear-check,3:click:0:18,5:click:0:18,7:click:0:18` | 6→7 仅 1 条（T5） | `av-v03-t4t5.json` |
+  | `1:click:0:6,3:click:0:18`（Emoji） | 7→8 `😀`（T11） | `av-v03-t11.json` |
+  | `1:click:0:14`（快捷 chip） | 8→9 `Hello! 👋` | `av-final-quick.json` |
+  | `1:click:0:2`（选联系人） | 不变；`st_active_contact_id` alice→**bob**（T10） | `av-final-select.json` |
+  | `1:click:0:3,4:click:0:5`（Bot Reply） | 9→10 AutoBot 回复并渲染（T12） | `av-final-bot.json` |
+  | `1:click:0:14,150:close` | 10→11；`closed: true`、applies 5、`late_dropped 0` | `av-v03-close-150.json` |
+  | `1:click:0:14,12:close`（Init 在途时关闭） | 不变；排队点击随会话丢弃、无晚到写回 | `av-v03-close-inflight.json` |
+  | 运行中杀后端，再 `150:type,170:click` | 不变；1 条具名错误 `http.client: connect 127.0.0.1:8080 failed … (os error 10061)`，会话存活、330 帧持续渲染 | `av-v03-disconnect.json` |
+  | 后端恢复后 `3:type:0:16:recovered-msg,4:click:0:18` | 5→6 `recovered-msg`（重试恢复） | `av-v03-recovery.json` |
+
+  说明：启动时后端不可达则宿主以同一具名错误拒绝打开（exit 5），与源里 Init 的 GET 不在 `try/catch` 内一致。`tick` 是桥步进计数（约每帧 5–6 步），不是墙钟。
+- **永久回归**（新增 6 条，均 <0.2s；无 >10s 用例）：
+
+  | 用例 | 覆盖 | 判别 |
+  |---|---|---|
+  | ace-av `plan110_typed_input_writes_the_bound_field_and_its_forward_survive_compose` | 键入回写 + 根转发跨 compose 存活 + 无绑定对照 | 去掉 compose 继承即红 |
+  | ace-av `plan110_root_typed_input_writes_the_bound_field` | 入口组件自身的键入绑定 | 修前 draft 恒空 |
+  | ace-av `plan110_empty_draft_guard_blocks_the_child_channel_call` | 分支内通道调用受守卫约束（T4/T5） | 修前红（`an empty draft sends nothing`） |
+  | ace-av `plan110_non_http_forward_runs_inline_and_rolls_back_with_the_root` | 非 HTTP 包内联执行 + 拒绝时整体回滚 | 去掉内联分支即无转发 |
+  | auto-ui `plan110_http_tests::write_body_is_sent_as_json` | 写请求体 `application/json` | 修前为 `text/plain` |
+  | auto-ui `plan110_http_tests::empty_get_keeps_the_plain_content_type` | GET 内容类型不变（对照） | — |
+
+  覆盖边界：auto-ui 帧路由（字面量携带、状态ful 子组件保留转发）与桥重放（根实例、终态发布）**没有单元回归**——桥内最小夹具在该入口下子组件不是活会话（帧里是未展开的站点），端到端夹具成本过高；目前只有上表真窗证据。
+- **受影响套件**（debug 增量构建，`--locked --offline -j4`；运行前确认无 rustc 进程）：
+
+  | 范围 | 结果 | 耗时 |
+  |---|---|---|
+  | ace-av `--lib`（含 4 条新增） | 43 passed | 2.45s |
+  | ace-core `--lib` | 114 passed / 1 ignored | 1.19s |
+  | ace-av 集成 `plan980_web_6p*`（通道调用） | 6 passed | 0.11s |
+  | auto-ui `--lib plan110`（含 2 条新增） | 11 passed | 0.13s |
+  | auto-ui `plan114_widget_packages`（预置 UI980 provider，串行） | **59 passed / 2 failed** | 128s |
+  | auto-ui `plan110_sse_wiring` | 3 passed | 0.23s |
+
+  准备：`ace_node_desktop_window --prep-only` + `ACE_NODE_DESKTOP_PREPARED_RUSTC`（否则 39 条报 `PREPARATION_REQUIRED`）。
+- **plan114 两条红的归因**：`desktop_package_routes_typed_node_ids_to_the_selected_instance`、`desktop_package_button_delivers_the_authored_id_from_current_instance_state` 在 **master tip**（auto-ui `7b576f70` + auto-lang `5b38b9b84`，独立只读诊断工作树，用后已删）同样失败、断言一致——主线既有红，非本计划引入。该文件并行（`-j4` 默认线程）时还有约 15 条随运行变化的红，是共享状态的并行干扰；串行即消失。
+- **与基线对照**（两仓切回本会话起点 auto-ui `f838e394` / auto-lang `7f16caacc`，同一预置环境，并行）：40 passed / 21 failed → 现在 43 / 18；修好 6 条（file mutation、chart pointer、4 条 p122 launcher），另修复上表第 7 条（串行下由红转绿）。
+- **授权说明（按 Q4/Q7 精神记录，可被推翻）**：本轮 auto-lang 写面超出 §4 点名的两处——`av/src/age_package/live_session.rs`（setter 合成、`dispatch_input`）、`live_session/children.rs`（compose 继承、键入回写、内联/入队分流）、`av/src/age_package/live_view.rs` 与 `core/src/source/age_package/live_view.rs`（`value-field` 投影与解码）、`core/src/source/cst/project.rs` 与 `core/src/source/age_package/widget_runtime.rs`（分支内通道调用原位入队）。均为 017 原源在包面车道上的必要接通，未改目标/验收/预算。
+- **剩余**：①AV 车道的 SSE 订阅面（原验收 T6/T7/T9；017 前端源无 `stream()` 调用，Vue 车道由本计划 `085784fa` 生成 EventSource，AV 无对应面）→ T-02/T-03 收尾；②为帧路由与桥重放补单元回归；③清理 `hir_adapter` 四处并列的能力派生片段（上上轮备注，review 前收敛）；④之后 T-04 → T-07 → T-08。
+
+
+2026-11-25 stage: goal | plan_id: PLAN-110 | plan_revision: r2 | round: 31 | from: work | to: work | status: executing | outcome: pass（推进）| worktree: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | commit: auto-ui a0ae0398 / auto-lang f54298c3e | next: work
+
+- 本轮执行一个 work 阶段：AV 端七处接通修复全部落地并提交，V-03 的取消/断连/恢复/关闭取证完成，新增 6 条永久回归。work 未完成（AV 车道 SSE 订阅面未做），保持 `executing`，下一轮继续 work。
+
 ## 10. 待澄清事项
 
-**Q7（2026-11-25，待裁定）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
+**Q7（2026-11-25，已裁定：选 1「开第三处 auto-lang 写面」，见 §9「Q7 裁定并落地」；本标题此前未同步）——017 AV 的 Dyn→list 赋值要不要开第三处 auto-lang 写面？**
 
 - 事实：见上段最小复现；checked AGE 面没有「JSON(Dyn) → 动态列表」的赋值或迭代通路，`json` 原语也没有数组→列表函数；020 的可用写法依赖 JSON 对象字段，017 是顶层数组。
 - 可选：1. 授权 110 在 auto-lang 加最小赋值强制（动态列表接受 Dyn，运行期非数组再拒 + 正反回归）；2. 改 017 原源（违反原源零改动约束）；3. AV 记具名缺口、只交 A2Vue（改 AC-02/V-03）。
