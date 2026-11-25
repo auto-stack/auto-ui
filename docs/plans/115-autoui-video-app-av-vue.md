@@ -57,6 +57,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | 修改 | `docs/specs/runtime/ace-route-page-loading.md` | ① 页 = 模块的第一个 widget（AGE 模块入口）；辅助 widget 须排在页 widget 之后，排在之前则辅助 widget 成为入口、页面不挂载。② 壳/页可导入兄弟单元的 `store`：store 先归一，其 handler 成为导入方的 `St_*` 消息；入口的编译作用域只带它导入的纯 store 单元。③ 整段体是路由命令的 handler 被替换为命令；**载荷驱动的 push**（路径由 handler 形参拼出）没有静态路径——该语句改写为给一个合成字符串模型字段赋值，宿主在 handler 自身工作落定后据此导航；"先做实事再 push"的 handler 保留实事、只改写 push 语句；字段为空时不导航。 | AC-02（G3/G5、T-02）；复审 R-04/R-05 |
 | 修改 | `docs/specs/runtime/native-codegen-semantics.md` | ④ 定高 `justify-center/end` + `overflow-hidden` 列的滚动兜底以"子项无 Fill 高度"为前提；列确有 Fill 高度子项（如 `<video class="w-full h-full">`）时不套兜底，外层定高容器直接把高度给到子项；判定只看该列自己的直接子项，不跨列保留。 | AC-02（T-03）；复审 R-01/R-05 |
 
+| 修改 | `docs/specs/runtime/ace-package-widgets.md` | ⑤ 视频控件的媒体运行时：无 `key` 的控件独占一个运行时，首次为渲染做准备时创建，最后一个引用它的控件状态被丢弃时按引擎既定顺序释放（含切页与会话关闭）；带 `key` 的在同会话各挂载间共享、不随会话关闭释放。Vue 受检 widget 视图里的 `video` = HTML `video` 元素（`src/controls/paused/muted/volume/rate/position` + 标签），媒体事件不回传模型。⑥ 路由上的受检 widget 视图：带路由命令与路由参数（导航钩子在后置根模型上运行、参数先于 `Init` 注入）；导入共享 store 的入口在两宿主上都走受检 widget 通道。⑦ `use back.api` 合同可内联进消费单元而不成 `back::api` 包单元——此时视图没有后端会话，`auto:back:` 请求经同一套路径/查询校验、仅限同源地发往 widget 源上的工程后端；提供了会话则走会话。⑧ 受检编译前的源归一（AutoUI 侧，不改 AGE 语言）：`?T` → `T` 列表及 `None` 比较/字段读改写、`?T` 端点物化为 0/1 元素列表且判空比较 JSON 文本与 `"null"`；store handler 的 let-if → 有类型局部变量 + 语句级 `if`；字符串字段/字符串载荷的按值读加 clone；裸标识符 `button` 标签 → 插值标签；store model 的方括号列表在包面定型为 `List<T>`。 | AC-02（T-02/T-03）；复审 R-05 余项（第 20 轮补齐，**未复审**） |
+
+2026-11-26 补齐复审 R-05 余项：①–④ 的两处修订（合成字段名 `__auto_route_path` 为宿主保留、注入到拥有被改写 handler 的 widget 的 model 块；store 作用域限定"同包"）与 ⑤–⑧（新增对 `ace-package-widgets.md` 的修改）见 `auto-ui` 提交 "docs(spec): complete the PLAN-115 delta"。文本在工作树备好，待复审。
+
 `new_spec_components` / `supersedes_spec_components` 保持为空（只修改既有文档）；`touched_goals` 不变。
 
 ## 6. 测试设计
