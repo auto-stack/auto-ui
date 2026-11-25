@@ -108,7 +108,7 @@ pub struct TextEditor<
     Renderer: text::Renderer,
 {
     id: Option<widget::Id>,
-    content: &'a Content<Renderer>,
+    content: EditorContent<'a, Renderer>,
     placeholder: Option<text::Fragment<'a>>,
     font: Option<Renderer::Font>,
     text_size: Option<Pixels>,
@@ -122,12 +122,18 @@ pub struct TextEditor<
     class: Theme::Class<'a>,
     key_binding: Option<Box<dyn Fn(KeyPress) -> Option<Binding<Message>> + 'a>>,
     on_edit: Option<Box<dyn Fn(Action) -> Message + 'a>>,
+    on_value: Option<Box<dyn Fn(String) -> Message + 'a>>,
     highlighter_settings: Highlighter::Settings,
     highlighter_format: fn(
         &Highlighter::Highlight,
         &Theme,
     ) -> highlighter::Format<Renderer::Font>,
     last_status: Option<Status>,
+}
+
+enum EditorContent<'a, R: text::Renderer> {
+    Borrowed(&'a Content<R>),
+    Value(String),
 }
 
 impl<'a, Message, Theme, Renderer>
@@ -138,6 +144,15 @@ where
 {
     /// Creates new [`TextEditor`] with the given [`Content`].
     pub fn new(content: &'a Content<Renderer>) -> Self {
+        Self::with_content(EditorContent::Borrowed(content))
+    }
+
+    /// Creates an editor whose content and cursor belong to the widget tree.
+    pub fn with_value(value: impl Into<String>) -> Self {
+        Self::with_content(EditorContent::Value(value.into()))
+    }
+
+    fn with_content(content: EditorContent<'a, Renderer>) -> Self {
         Self {
             id: None,
             content,
@@ -154,6 +169,7 @@ where
             class: <Theme as Catalog>::default(),
             key_binding: None,
             on_edit: None,
+            on_value: None,
             highlighter_settings: (),
             highlighter_format: |_highlight, _theme| {
                 highlighter::Format::default()
@@ -218,6 +234,12 @@ where
         on_edit: impl Fn(Action) -> Message + 'a,
     ) -> Self {
         self.on_edit = Some(Box::new(on_edit));
+        self
+    }
+
+    /// Receives edited document text when using [`Self::with_value`].
+    pub fn on_value(mut self, on_value: impl Fn(String) -> Message + 'a) -> Self {
+        self.on_value = Some(Box::new(on_value));
         self
     }
 
@@ -301,6 +323,7 @@ where
             class: self.class,
             key_binding: self.key_binding,
             on_edit: self.on_edit,
+            on_value: self.on_value,
             highlighter_settings: settings,
             highlighter_format: to_format,
             last_status: self.last_status,
@@ -339,6 +362,7 @@ where
     fn input_method<'b>(
         &self,
         state: &'b State<Highlighter>,
+        content: &Content<Renderer>,
         renderer: &Renderer,
         layout: Layout<'_>,
     ) -> InputMethod<&'b str> {
@@ -351,7 +375,7 @@ where
         };
 
         let bounds = layout.bounds();
-        let internal = self.content.0.borrow_mut();
+        let internal = content.0.borrow_mut();
 
         let text_bounds = bounds.shrink(self.padding);
         let translation = text_bounds.position() - Point::ORIGIN;
@@ -376,6 +400,20 @@ where
             ),
             purpose: input_method::Purpose::Normal,
             preedit: state.preedit.as_ref().map(input_method::Preedit::as_ref),
+        }
+    }
+
+    fn content<'b>(&'b self, mounted: &'b Option<MountedContent<Renderer>>) -> &'b Content<Renderer> {
+        match self.content {
+            EditorContent::Borrowed(content) => content,
+            EditorContent::Value(_) => &mounted.as_ref().expect("editor content is mounted").content,
+        }
+    }
+
+    fn is_disabled(&self) -> bool {
+        match self.content {
+            EditorContent::Borrowed(_) => self.on_edit.is_none(),
+            EditorContent::Value(_) => self.on_value.is_none(),
         }
     }
 }
@@ -533,6 +571,24 @@ pub struct State<Highlighter: text::Highlighter> {
     highlighter_format_address: usize,
 }
 
+struct EditorState<H: text::Highlighter, R: text::Renderer> {
+    interaction: State<H>,
+    mounted: Option<MountedContent<R>>,
+}
+
+struct MountedContent<R: text::Renderer> {
+    id: Option<widget::Id>,
+    value: String,
+    content: Content<R>,
+}
+
+fn publish_edit<M>(shell: &mut Shell<'_, M>, message: Option<M>) {
+    match message {
+        Some(message) => shell.publish(message),
+        None => shell.request_redraw(),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Focus {
     updated_at: Instant,
@@ -589,14 +645,14 @@ impl<Highlighter, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
 where
     Highlighter: text::Highlighter,
     Theme: Catalog,
-    Renderer: text::Renderer,
+    Renderer: text::Renderer + 'static,
 {
     fn tag(&self) -> widget::tree::Tag {
-        widget::tree::Tag::of::<State<Highlighter>>()
+        widget::tree::Tag::of::<EditorState<Highlighter, Renderer>>()
     }
 
     fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(State {
+        let interaction = State {
             focus: None,
             preedit: None,
             last_click: None,
@@ -608,6 +664,10 @@ where
             )),
             highlighter_settings: self.highlighter_settings.clone(),
             highlighter_format_address: self.highlighter_format as usize,
+        };
+        widget::tree::State::new(EditorState::<Highlighter, Renderer> {
+            interaction,
+            mounted: None,
         })
     }
 
@@ -624,8 +684,30 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> iced_renderer::core::layout::Node {
-        let mut internal = self.content.0.borrow_mut();
-        let state = tree.state.downcast_mut::<State<Highlighter>>();
+        let EditorState { interaction: state, mounted } =
+            tree.state.downcast_mut::<EditorState<Highlighter, Renderer>>();
+        match &self.content {
+            EditorContent::Borrowed(_) => *mounted = None,
+            EditorContent::Value(value) => match mounted {
+                Some(mounted) if mounted.id == self.id => {
+                    if mounted.value != *value {
+                        if mounted.content.text() != *value {
+                            mounted.content = Content::with_text(value);
+                            mounted.content.perform(Action::Move(Motion::DocumentEnd));
+                        }
+                        mounted.value.clone_from(value);
+                    }
+                }
+                _ => {
+                    *mounted = Some(MountedContent {
+                        id: self.id.clone(),
+                        value: value.clone(),
+                        content: Content::with_text(value),
+                    });
+                }
+            },
+        }
+        let mut internal = self.content(mounted).0.borrow_mut();
 
         if state.highlighter_format_address != self.highlighter_format as usize
         {
@@ -686,11 +768,21 @@ where
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
-        let Some(on_edit) = self.on_edit.as_ref() else {
+        if self.is_disabled() {
             return;
-        };
+        }
 
-        let state = tree.state.downcast_mut::<State<Highlighter>>();
+        let EditorState { interaction: state, mounted } =
+            tree.state.downcast_mut::<EditorState<Highlighter, Renderer>>();
+        let content = self.content(mounted);
+        let on_edit = |action| match self.content {
+            EditorContent::Borrowed(_) => self.on_edit.as_ref().map(|on_edit| on_edit(action)),
+            EditorContent::Value(_) => {
+                let edit = matches!(action, Action::Edit(_));
+                content.0.borrow_mut().editor.perform(action);
+                edit.then(|| (self.on_value.as_ref().expect("editor is enabled"))(content.text()))
+            }
+        };
         let is_redraw = matches!(
             event,
             Event::Window(window::Event::RedrawRequested(_now)),
@@ -752,17 +844,17 @@ where
                     state.last_click = Some(click);
                     state.drag_click = Some(click.kind());
 
-                    shell.publish(on_edit(action));
+                    publish_edit(shell, on_edit(action));
                     shell.capture_event();
                 }
                 Update::Drag(position) => {
-                    shell.publish(on_edit(Action::Drag(position)));
+                    publish_edit(shell, on_edit(Action::Drag(position)));
                 }
                 Update::Release => {
                     state.drag_click = None;
                 }
                 Update::Scroll(lines) => {
-                    let bounds = self.content.0.borrow().editor.bounds();
+                    let bounds = content.0.borrow().editor.bounds();
 
                     if bounds.height >= i32::MAX as f32 {
                         return;
@@ -771,7 +863,7 @@ where
                     let lines = lines + state.partial_scroll;
                     state.partial_scroll = lines.fract();
 
-                    shell.publish(on_edit(Action::Scroll {
+                    publish_edit(shell, on_edit(Action::Scroll {
                         lines: lines as i32,
                     }));
                     shell.capture_event();
@@ -793,7 +885,7 @@ where
                         shell.request_redraw();
                     }
                     Ime::Commit(text) => {
-                        shell.publish(on_edit(Action::Edit(Edit::Paste(
+                        publish_edit(shell, on_edit(Action::Edit(Edit::Paste(
                             Arc::new(text),
                         ))));
                     }
@@ -807,12 +899,12 @@ where
                         binding: Binding<Message>,
                         content: &Content<R>,
                         state: &mut State<H>,
-                        on_edit: &dyn Fn(Action) -> Message,
+                        on_edit: &dyn Fn(Action) -> Option<Message>,
                         clipboard: &mut dyn Clipboard,
                         shell: &mut Shell<'_, Message>,
                     ) {
                         let mut publish =
-                            |action| shell.publish(on_edit(action));
+                            |action| publish_edit(shell, on_edit(action));
 
                         match binding {
                             Binding::Unfocus => {
@@ -893,9 +985,9 @@ where
 
                     apply_binding(
                         binding,
-                        self.content,
+                        content,
                         state,
-                        on_edit,
+                        &on_edit,
                         clipboard,
                         shell,
                     );
@@ -908,7 +1000,7 @@ where
         }
 
         let status = {
-            let is_disabled = self.on_edit.is_none();
+            let is_disabled = self.is_disabled();
             let is_hovered = cursor.is_over(layout.bounds());
 
             if is_disabled {
@@ -923,11 +1015,10 @@ where
         };
 
         if is_redraw {
-            self.last_status = Some(status);
-
             shell.request_input_method(
-                &self.input_method(state, renderer, layout),
+                &self.input_method(state, content, renderer, layout),
             );
+            self.last_status = Some(status);
         } else if self
             .last_status
             .is_some_and(|last_status| status != last_status)
@@ -948,8 +1039,9 @@ where
     ) {
         let bounds = layout.bounds();
 
-        let mut internal = self.content.0.borrow_mut();
-        let state = tree.state.downcast_ref::<State<Highlighter>>();
+        let EditorState { interaction: state, mounted } =
+            tree.state.downcast_ref::<EditorState<Highlighter, Renderer>>();
+        let mut internal = self.content(mounted).0.borrow_mut();
 
         let font = self.font.unwrap_or_else(|| renderer.default_font());
 
@@ -1072,7 +1164,7 @@ where
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        let is_disabled = self.on_edit.is_none();
+        let is_disabled = self.is_disabled();
 
         if cursor.is_over(layout.bounds()) {
             if is_disabled {
@@ -1092,7 +1184,7 @@ where
         _renderer: &Renderer,
         operation: &mut dyn widget::Operation,
     ) {
-        let state = tree.state.downcast_mut::<State<Highlighter>>();
+        let state = &mut tree.state.downcast_mut::<EditorState<Highlighter, Renderer>>().interaction;
 
         operation.focusable(self.id.as_ref(), layout.bounds(), state);
     }
@@ -1105,7 +1197,7 @@ where
     Highlighter: text::Highlighter,
     Message: 'a,
     Theme: Catalog + 'a,
-    Renderer: text::Renderer,
+    Renderer: text::Renderer + 'static,
 {
     fn from(
         text_editor: TextEditor<'a, Highlighter, Message, Theme, Renderer>,

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use ace_av::age_package::live_session::{WidgetProgram, WidgetSession};
+use ace_av::age_package::live_session::{WidgetProgram, WidgetSession, WidgetStoreLease, WidgetStoreOwner};
 use ace_core::source::age_package::{
     compile_age_package_widget_runtime, AgePackageCompilation, AgePackageComponent,
     AgePackageDescription, AgeWidgetProperty, AgeWidgetRefs, TODO_SERVICE_BINDING,
@@ -33,6 +33,14 @@ pub(super) struct LiveEvent<'a> {
     pub args: &'a [AceStateValue],
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LiveBindings<'a> {
+    pub file: Option<&'a FileSession>,
+    pub directory: Option<&'a FileDirectoryBinding>,
+    pub mutation: Option<&'a FileMutationBinding>,
+    pub open: Option<&'a FileOpenBinding>,
+}
+
 // A mount owns all of its AV cells and arena handles. Its shared program is
 // immutable, and no AV reference leaves the lock protecting the mount.
 unsafe impl Send for MountedWidget {}
@@ -49,7 +57,7 @@ impl LivePackage {
         ordinary: &AgePackageCompilation,
         component: &AgePackageComponent,
     ) -> Result<Option<Self>, String> {
-        if component.fields.is_empty() || !component.params.is_empty() {
+        if (component.fields.is_empty() && !component.requests_navigation) || !component.params.is_empty() {
             return Ok(None);
         }
         let mut requires_child_state = false;
@@ -60,7 +68,8 @@ impl LivePackage {
             .any(|row| row.role == "bind" && row.name == TODO_SERVICE_BINDING);
         let has_shared_store = component.imported_store.is_some();
         let mut needs_current_models = has_todo_service || has_shared_store ||
-            component.emits_outbound || component.has_watches || component.requests_focus || uses_context(component);
+            component.emits_outbound || component.has_watches || component.requests_focus
+            || component.requests_navigation || uses_context(component);
         for site in ordinary.widget_refs.values().flatten() {
             let child = ordinary
                 .description
@@ -77,6 +86,7 @@ impl LivePackage {
             needs_current_models |= child.emits_outbound
                 || child.has_watches
                 || child.requests_focus
+                || child.requests_navigation
                 || uses_context(child)
                 || child.members.iter().any(|row| row.role == "timer");
         }
@@ -136,23 +146,64 @@ impl LivePackage {
         generation: u64,
         preferences: &[auto_ui_dialect::preferences::PreferenceBinding],
         backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
-    ) -> Result<Arc<Mutex<MountedWidget>>, String> {
+        store: Option<(&WidgetStoreOwner, &str)>,
+        bindings: LiveBindings<'_>,
+    ) -> Result<(Arc<Mutex<MountedWidget>>, Option<Arc<WidgetStoreLease>>, PackageFrame), String> {
         let limits = frame_limits();
-        let session = if self.uses_http() {
-            self.program.open_with_http_worker(
+        let viewport = viewport_width();
+        let restore = |session: &WidgetSession| {
+            for (message, value) in super::preferences::restore(preferences) {
+                session.dispatch(message, &[ace_av::age_component::ComponentFieldValue::Str(value)], &limits)?;
+            }
+            self.update_session(session, 1, None, bindings, &limits)
+        };
+        let (session, frame) = if let Some((owner, instance)) = store {
+            let session = self.program.link_routed(generation, viewport, owner, instance)?;
+            let start = || session.start_routed(&limits, || restore(&session));
+            let frame = if self.uses_http() {
+                session.with_http_worker(
+                    Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
+                    Arc::new(AtomicBool::new(false)), Duration::from_secs(30), start,
+                )?
+            } else {
+                start()?
+            };
+            (session, frame)
+        } else if self.uses_http() {
+            let session = self.program.open_with_http_worker(
                 generation,
-                viewport_width(),
+                viewport,
                 &limits,
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
                 Duration::from_secs(30),
-            )?
+            )?;
+            let frame = session.transaction(|| restore(&session))?;
+            (session, frame)
         } else {
-            self.program.open_with_viewport(generation, viewport_width(), &limits)?
+            let session = self.program.open_with_viewport(generation, viewport, &limits)?;
+            let frame = session.transaction(|| restore(&session))?;
+            (session, frame)
         };
-        for (message, value) in super::preferences::restore(preferences) {
-            session.dispatch(message, &[ace_av::age_component::ComponentFieldValue::Str(value)], &limits)?;
+        let lease = session.store_lease();
+        Ok((Arc::new(Mutex::new(MountedWidget(session))), lease, frame))
+    }
+
+    pub(super) fn refresh_store(
+        &self,
+        mount: &Mutex<MountedWidget>,
+        revision: u64,
+        bindings: LiveBindings<'_>,
+    ) -> Result<Option<PackageFrame>, String> {
+        let mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
+        let session = &mounted.0;
+        if !session.routed_store_changed()? {
+            return Ok(None);
         }
-        Ok(Arc::new(Mutex::new(MountedWidget(session))))
+        let limits = frame_limits();
+        session.set_viewport_width(viewport_width());
+        session.routed_transaction(&limits, || {
+            self.update_session(session, revision, None, bindings, &limits)
+        }).map(Some)
     }
 
     fn frame(&self, session: &WidgetSession, revision: u64) -> Result<PackageFrame, String> {
@@ -185,6 +236,7 @@ impl LivePackage {
             }
         }
         frame.focus_requests = session.take_focus_requests();
+        frame.navigation_requests = session.take_navigation_requests();
         if self.live_children {
             frame.child_timers = session.child_timers().into_iter().map(|timer| frame::ChildTimer {
                 key: frame::ChildTimerKey {
@@ -209,8 +261,9 @@ impl LivePackage {
     ) -> Result<PackageFrame, String> {
         let mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
         let session = &mounted.0;
-        session.transaction(|| {
-            session.todo_service_reply(message, value, &frame_limits())?;
+        let limits = frame_limits();
+        session.routed_transaction(&limits, || {
+            session.todo_service_reply(message, value, &limits)?;
             self.frame(session, revision)
         })
     }
@@ -220,10 +273,7 @@ impl LivePackage {
         mount: &Mutex<MountedWidget>,
         revision: u64,
         event: Option<LiveEvent<'_>>,
-        file: Option<&FileSession>,
-        directory: Option<&FileDirectoryBinding>,
-        mutation: Option<&FileMutationBinding>,
-        open: Option<&FileOpenBinding>,
+        bindings: LiveBindings<'_>,
         http: Option<(Arc<AtomicBool>, Option<Arc<crate::back_proxy::FileBackendSession>>)>,
     ) -> Result<PackageFrame, String> {
         let mounted = mount
@@ -231,74 +281,9 @@ impl LivePackage {
             .map_err(|_| "checked widget mount is unavailable")?;
         let session = &mounted.0;
         session.set_viewport_width(viewport_width());
-        let update = || session.transaction(|| {
-            let limits = frame_limits();
-            if let Some(event) = event {
-                let args = event.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
-                if event.instance.is_empty() {
-                    if mutation.is_some_and(|binding| binding.reply_name() == event.message)
-                        || directory.is_some_and(|binding| binding.reply_name() == event.message)
-                    {
-                        return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
-                    }
-                    session.dispatch(event.message, &args, &limits)?;
-                } else {
-                    session.dispatch_child(event.instance, event.message, &args, &limits)?;
-                }
-            }
-            let current = states(session)?;
-            if let Some(binding) = mutation {
-                if let Some(action) = binding.pending_request(&current)? {
-                    let access = file.ok_or("ace.desktop.file-session: no live mutation binding")?;
-                    let prepare = |ok| session.preview_update(|| {
-                        session.dispatch(binding.reply_name(), &[ace_av::age_component::ComponentFieldValue::Bool(ok)], &limits)?;
-                        let frame = self.frame(session, revision)?;
-                        if binding.pending_request(&frame.states)?.is_some() {
-                            return Err("ace.desktop.file-reply: mutation reply must clear the pending request".into());
-                        }
-                        Ok(frame)
-                    });
-                    let accepted = prepare(true)?;
-                    let refused = prepare(false)?;
-                    let committed = if action.execute(access) { accepted.commit() } else { refused.commit() };
-
-                    // The mutation is committed even if refreshing its directory fails.
-                    let refreshed = session.transaction(|| {
-                        self.refresh_directory(session, revision, file, directory, &committed.states)
-                    });
-                    return Ok(match refreshed {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => committed,
-                        Err(error) => {
-                            log::warn!("ace.desktop.file-reply: mutation refresh failed: {error}");
-                            committed
-                        }
-                    });
-                }
-            }
-            if let Some(binding) = open {
-                if let Some(path) = binding.pending_path(&current)? {
-                    let access = file.ok_or("ace.desktop.file-session: no live open binding")?;
-                    let prepare = |status| session.preview_update(|| {
-                        session.dispatch(binding.reply_name(), &[ace_av::age_component::ComponentFieldValue::Int(status)], &limits)?;
-                        let frame = self.frame(session, revision)?;
-                        if binding.pending_path(&frame.states)?.is_some() {
-                            return Err("ace.desktop.file-reply: open reply must clear the pending request".into());
-                        }
-                        Ok(frame)
-                    });
-                    if !cfg!(windows) {
-                        return Ok(prepare(file_open::UNAVAILABLE)?.commit());
-                    }
-                    let opened = prepare(file_open::OPENED)?;
-                    let denied = prepare(file_open::DENIED)?;
-                    return Ok(if file_open::open_document(access, path) { opened.commit() } else { denied.commit() });
-                }
-            }
-            if let Some(frame) = self.refresh_directory(session, revision, file, directory, &current)? {
-                return Ok(frame);
-            }
-            self.frame(session, revision)
+        let limits = frame_limits();
+        let update = || session.routed_transaction(&limits, || {
+            self.update_session(session, revision, event, bindings, &limits)
         });
         match http {
             Some((cancel, backend)) => session.with_http_worker(
@@ -307,6 +292,83 @@ impl LivePackage {
             ),
             None => update(),
         }
+    }
+
+    fn update_session(
+        &self,
+        session: &WidgetSession,
+        revision: u64,
+        event: Option<LiveEvent<'_>>,
+        bindings: LiveBindings<'_>,
+        limits: &ace_av::age_package::ExecLimits,
+    ) -> Result<PackageFrame, String> {
+        let LiveBindings { file, directory, mutation, open } = bindings;
+        if let Some(event) = event {
+            let args = event.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
+            if event.instance.is_empty() {
+                if mutation.is_some_and(|binding| binding.reply_name() == event.message)
+                    || directory.is_some_and(|binding| binding.reply_name() == event.message)
+                {
+                    return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
+                }
+                session.dispatch(event.message, &args, limits)?;
+            } else {
+                session.dispatch_child(event.instance, event.message, &args, limits)?;
+            }
+        }
+        let current = states(session)?;
+        if let Some(binding) = mutation {
+            if let Some(action) = binding.pending_request(&current)? {
+                let access = file.ok_or("ace.desktop.file-session: no live mutation binding")?;
+                let prepare = |ok| session.preview_update(|| {
+                    session.dispatch(binding.reply_name(), &[ace_av::age_component::ComponentFieldValue::Bool(ok)], limits)?;
+                    let frame = self.frame(session, revision)?;
+                    if binding.pending_request(&frame.states)?.is_some() {
+                        return Err("ace.desktop.file-reply: mutation reply must clear the pending request".into());
+                    }
+                    Ok(frame)
+                });
+                let accepted = prepare(true)?;
+                let refused = prepare(false)?;
+                let committed = if action.execute(access) { accepted.commit() } else { refused.commit() };
+
+                // The mutation is committed even if refreshing its directory fails.
+                let refreshed = session.transaction(|| {
+                    self.refresh_directory(session, revision, file, directory, &committed.states)
+                });
+                return Ok(match refreshed {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => committed,
+                    Err(error) => {
+                        log::warn!("ace.desktop.file-reply: mutation refresh failed: {error}");
+                        committed
+                    }
+                });
+            }
+        }
+        if let Some(binding) = open {
+            if let Some(path) = binding.pending_path(&current)? {
+                let access = file.ok_or("ace.desktop.file-session: no live open binding")?;
+                let prepare = |status| session.preview_update(|| {
+                    session.dispatch(binding.reply_name(), &[ace_av::age_component::ComponentFieldValue::Int(status)], limits)?;
+                    let frame = self.frame(session, revision)?;
+                    if binding.pending_path(&frame.states)?.is_some() {
+                        return Err("ace.desktop.file-reply: open reply must clear the pending request".into());
+                    }
+                    Ok(frame)
+                });
+                if !cfg!(windows) {
+                    return Ok(prepare(file_open::UNAVAILABLE)?.commit());
+                }
+                let opened = prepare(file_open::OPENED)?;
+                let denied = prepare(file_open::DENIED)?;
+                return Ok(if file_open::open_document(access, path) { opened.commit() } else { denied.commit() });
+            }
+        }
+        if let Some(frame) = self.refresh_directory(session, revision, file, directory, &current)? {
+            return Ok(frame);
+        }
+        self.frame(session, revision)
     }
 
     fn refresh_directory(

@@ -180,16 +180,18 @@ fn holding_backend(body: &'static str) -> (String, Parked) {
     (base, parked)
 }
 
-/// 收到请求后直接断开、不应答的后端。
-fn silent_backend() -> String {
+/// The first request loses its connection and subsequent requests succeed.
+fn recovering_backend(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (attempt, stream) in listener.incoming().take(2).enumerate() {
             let mut stream = stream.expect("accept");
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let _ = read_request(&mut stream);
-            drop(stream);
+            if attempt != 0 {
+                respond(&mut stream, body);
+            }
         }
     });
     base
@@ -223,14 +225,26 @@ fn init_reads_the_backend_through_the_host_http_lane() {
 }
 
 #[test]
-fn a_backend_that_does_not_answer_takes_the_handler_catch_arm() {
+fn a_backend_that_does_not_answer_recovers_on_the_authored_reload() {
     ui980::require_prepared();
-    let base = silent_backend();
+    let base = recovering_backend(r#"{"entries":[1,2,3]}"#);
     let root = project("silent", &format!("{base}/api/media/scan"));
     let mut bridge = load(&root);
     bridge.open().expect("open: a failed request is the handler's catch arm, not a failed mount");
     // `-1` 是 catch 分支，`-2` 是声明初值：说明请求真的发出过并失败了。
     assert_eq!(int_state(&bridge, "st_count"), -1);
+    let evidence = bridge.evidence();
+    let frame = &evidence["sessions"].as_array().unwrap().last().unwrap()["package_actions"][0];
+    let target = frame.as_array().unwrap().iter()
+        .find(|action| action["message"] == "Reload")
+        .expect("retry action remains reachable")["target"].as_u64().unwrap() as usize;
+    bridge.install_script(vec![(1, ScriptStep::Click { instance: 0, target })]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(bridge.step(), StepOutcome::Dispatched { msg, .. } if msg == "Reload") {
+        assert!(Instant::now() < deadline, "retry did not publish its reply");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(int_state(&bridge, "st_count"), 3);
     bridge.close_session().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }

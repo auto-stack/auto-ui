@@ -6828,6 +6828,8 @@ mod tests_314 {
             placeholder: String::new(),
             value: "draft text".into(),
             on_change: None,
+            on_text: None,
+            editor_id: None,
             on_submit: None,
             height: None,
             style: None,

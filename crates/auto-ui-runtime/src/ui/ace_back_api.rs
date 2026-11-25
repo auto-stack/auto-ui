@@ -5,20 +5,44 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use ace_core::source::packages::PackageModuleInput;
-use auto_lang_core::api::{ApiEndpoint, ApiExtractor, ResponseKind};
+use auto_lang_core::api::{
+    ApiContract, ApiExtractor, ApiType, EndpointContract, ParamSource, ResponseKind,
+};
 
 pub(super) const PACKAGE: &str = "back";
 pub(super) const MODULE: &str = "api";
 pub(super) const SCOPED_URL: &str = "auto:back:";
+pub(super) const APP_URL: &str = "auto:app:";
+
+#[derive(Clone, Copy)]
+pub(super) enum BackendTarget {
+    Scoped,
+    App,
+}
+
+impl BackendTarget {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Scoped => SCOPED_URL,
+            Self::App => APP_URL,
+        }
+    }
+}
 
 pub(super) fn append_contract(
     app_at: &Path,
     units: &mut Vec<PackageModuleInput>,
+    target: BackendTarget,
 ) -> Result<Option<PathBuf>, String> {
     let mut names = BTreeSet::new();
     for unit in units.iter() {
         if unit.source.contains("back.api") {
-            let syntax = super::ace_route::package_syntax(&unit.source)?;
+            // A routed consumer may import both an endpoint and a package
+            // Store. Read its imports in the same scope as route admission.
+            // Recoverable page diagnostics remain with the page compiler.
+            let Ok(syntax) = super::ace_route::route_syntax(unit, units) else {
+                continue;
+            };
             for import in syntax.imports {
                 if let [package, module, name] = import.path.as_slice() {
                     if package == PACKAGE
@@ -46,9 +70,15 @@ pub(super) fn append_contract(
         .parse()
         .map_err(|err| error(err.to_string()))?;
     let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+    let contract = ApiContract::build(&api);
     let mut bindings = String::new();
+    let mut records = BTreeSet::new();
     for name in names {
-        let mut matches = api
+        if api.types.iter().any(|record| record.name == name) {
+            records.insert(name);
+            continue;
+        }
+        let mut matches = contract
             .endpoints
             .iter()
             .filter(|endpoint| endpoint.fn_name == name);
@@ -58,8 +88,17 @@ pub(super) fn append_contract(
         if matches.next().is_some() {
             return Err(error(format!("ambiguous endpoint `{name}`")));
         }
-        write_binding(&mut bindings, endpoint).map_err(&error)?;
+        if api
+            .endpoints
+            .iter()
+            .filter(|decl| decl.fn_name == name)
+            .any(|decl| decl.params.iter().any(|param| param.default.is_some()))
+        {
+            return Err(error(format!("unsupported checked signature for `{name}`")));
+        }
+        write_binding(&mut bindings, endpoint, &api.types, &mut records, target).map_err(&error)?;
     }
+    write_records(&mut bindings, &api.types, records).map_err(&error)?;
     units.push(PackageModuleInput {
         package: PACKAGE.into(),
         version: "1.0.0".into(),
@@ -70,66 +109,304 @@ pub(super) fn append_contract(
     Ok(Some(path))
 }
 
-fn write_binding(source: &mut String, endpoint: &ApiEndpoint) -> Result<(), String> {
+fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+#[derive(Clone)]
+enum JsonType {
+    Int,
+    Bool,
+    Text,
+    Record(String),
+    List(Box<JsonType>),
+    Optional(Box<JsonType>),
+}
+
+impl JsonType {
+    fn parse(ty: &str, records: &[ApiType]) -> Option<Self> {
+        let ty = ty.trim();
+        Some(match ty {
+            "int" | "i32" => Self::Int,
+            "bool" => Self::Bool,
+            "str" | "Str" | "String" => Self::Text,
+            name if identifier(name) && records.iter().any(|record| record.name == name) => {
+                Self::Record(name.into())
+            }
+            _ => {
+                if let Some(inner) = ty.strip_prefix('?') {
+                    Self::Optional(Box::new(Self::parse(inner, records)?))
+                } else {
+                    let inner = ty
+                        .strip_prefix("[]")
+                        .or_else(|| ty.strip_prefix("List<")?.strip_suffix('>'))?;
+                    Self::List(Box::new(Self::parse(inner, records)?))
+                }
+            }
+        })
+    }
+
+    fn spelling(&self) -> String {
+        match self {
+            Self::Int => "int".into(),
+            Self::Bool => "bool".into(),
+            Self::Text => "Str".into(),
+            Self::Record(name) => name.clone(),
+            Self::List(inner) => format!("List<{}>", inner.spelling()),
+            Self::Optional(inner) => format!("?{}", inner.spelling()),
+        }
+    }
+
+    fn record_names(&self, names: &mut BTreeSet<String>) {
+        match self {
+            Self::Record(name) => {
+                names.insert(name.clone());
+            }
+            Self::List(inner) | Self::Optional(inner) => inner.record_names(names),
+            _ => {}
+        }
+    }
+}
+
+fn record_fields<'a>(
+    records: &'a [ApiType],
+    name: &str,
+) -> Result<Vec<(&'a str, JsonType)>, String> {
+    let mut matching = records.iter().filter(|record| record.name == name);
+    let record = matching
+        .next()
+        .ok_or_else(|| format!("undeclared backend record `{name}`"))?;
+    if matching.next().is_some() || record.alias_of.is_some() || record.fields.is_empty() {
+        return Err(format!("unsupported checked backend record `{name}`"));
+    }
+    record
+        .fields
+        .iter()
+        .map(|field| {
+            let ty = JsonType::parse(&field.ty, records)
+                .filter(|ty| !matches!(ty, JsonType::Optional(_)));
+            match ty {
+                Some(ty)
+                    if identifier(&field.name) && !field.optional && field.default.is_none() =>
+                {
+                    Ok((field.name.as_str(), ty))
+                }
+                _ => Err(format!(
+                    "unsupported checked backend field `{name}.{}`",
+                    field.name
+                )),
+            }
+        })
+        .collect()
+}
+
+fn write_records(
+    source: &mut String,
+    records: &[ApiType],
+    mut pending: BTreeSet<String>,
+) -> Result<(), String> {
+    let mut written = BTreeSet::new();
+    while let Some(name) = pending.pop_first() {
+        if !written.insert(name.clone()) {
+            continue;
+        }
+        writeln!(source, "pub type {name} {{").unwrap();
+        for (field, ty) in record_fields(records, &name)? {
+            writeln!(source, "    {field} {}", ty.spelling()).unwrap();
+            ty.record_names(&mut pending);
+        }
+        writeln!(source, "}}").unwrap();
+    }
+    Ok(())
+}
+
+struct JsonDecoder<'a> {
+    records: &'a [ApiType],
+    next_local: usize,
+}
+
+impl JsonDecoder<'_> {
+    fn decode(
+        &mut self,
+        source: &mut String,
+        ty: &JsonType,
+        wire: &str,
+        indent: &str,
+        record_stack: &mut Vec<String>,
+    ) -> Result<String, String> {
+        let local = format!("decoded{}", self.next_local);
+        self.next_local += 1;
+        match ty {
+            JsonType::Record(name) => {
+                if record_stack.contains(name) {
+                    return Err(format!("recursive checked backend record `{name}`"));
+                }
+                record_stack.push(name.clone());
+                let mut fields = Vec::new();
+                for (field, ty) in record_fields(self.records, name)? {
+                    let value = self.decode(
+                        source,
+                        &ty,
+                        &format!("{wire}.{field}"),
+                        indent,
+                        record_stack,
+                    )?;
+                    fields.push(format!("{field}: {value}"));
+                }
+                record_stack.pop();
+                writeln!(
+                    source,
+                    "{indent}let {local} {name} = {name} {{ {} }}",
+                    fields.join(", ")
+                )
+                .unwrap();
+            }
+            JsonType::List(inner)
+                if !matches!(
+                    inner.as_ref(),
+                    JsonType::Int | JsonType::Bool | JsonType::Text
+                ) =>
+            {
+                let rows = format!("{local}_rows");
+                let row = format!("{local}_row");
+                writeln!(source, "{indent}let {rows} List = {wire}").unwrap();
+                writeln!(source, "{indent}var {local} {} = []", ty.spelling()).unwrap();
+                writeln!(source, "{indent}for {row} in {rows} {{").unwrap();
+                let nested = format!("{indent}    ");
+                let value = self.decode(source, inner, &row, &nested, record_stack)?;
+                writeln!(source, "{nested}{local}.push({value})\n{indent}}}").unwrap();
+            }
+            JsonType::Optional(_) => return Err("nested optional checked backend response".into()),
+            _ => {
+                writeln!(source, "{indent}let {local} {} = {wire}", ty.spelling()).unwrap();
+            }
+        }
+        Ok(local)
+    }
+}
+
+fn write_binding(
+    source: &mut String,
+    endpoint: &EndpointContract,
+    types: &[ApiType],
+    records: &mut BTreeSet<String>,
+    target: BackendTarget,
+) -> Result<(), String> {
     let name = &endpoint.fn_name;
     let unsupported = || format!("unsupported checked signature for `{name}`");
-    let method = endpoint.method();
-    let path = endpoint.path();
-    let valid_path = path.strip_prefix("/api/").is_some_and(|path| {
-        path.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        })
-    });
-    if !valid_path
-        || !matches!(method.as_str(), "GET" | "POST")
+    let method = endpoint.method.as_str();
+    if !identifier(name)
+        || !matches!(method, "GET" | "POST" | "DELETE")
         || endpoint.response != ResponseKind::Json
+        || endpoint.is_async
     {
         return Err(unsupported());
     }
     let mut params = Vec::new();
     let mut fields = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
-        let ty = match (param.ty.as_str(), param.optional, param.default.is_none()) {
-            ("str" | "String", false, true) => "str",
-            ("int", false, true) => "int",
-            ("bool", false, true) => "bool",
+        let ty = match (param.declared_ty.as_str(), param.required, param.source) {
+            ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
+                "int"
+            }
+            ("str" | "String", true, ParamSource::Query | ParamSource::Body) => "str",
+            ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
             _ => return Err(unsupported()),
         };
         params.push(format!("arg{index} {ty}"));
-        fields.push(format!("{}: arg{index}", param.name));
+        if param.source != ParamSource::Path {
+            if !identifier(&param.name) {
+                return Err(unsupported());
+            }
+            fields.push(format!("{}: arg{index}", param.name));
+        }
     }
-    let result = match endpoint.return_type.as_str() {
-        "str" | "String" => "Str",
-        "int" => "int",
-        "bool" => "bool",
-        "[]str" | "List<str>" | "List<String>" => "List<Str>",
-        _ => return Err(unsupported()),
-    };
+    let mut literal = format!("{}/api", target.prefix());
+    let mut path = Vec::new();
+    let segments = endpoint
+        .path
+        .strip_prefix("/api/")
+        .ok_or_else(unsupported)?;
+    let mut path_parameters = BTreeSet::new();
+    for segment in segments.split('/') {
+        if let Some(key) = segment
+            .strip_prefix(':')
+            .or_else(|| segment.strip_prefix('{')?.strip_suffix('}'))
+        {
+            let index = endpoint
+                .params
+                .iter()
+                .position(|param| param.source == ParamSource::Path && param.name == key)
+                .ok_or_else(unsupported)?;
+            path_parameters.insert(index);
+            literal.push('/');
+            path.push(format!("{literal:?}"));
+            path.push(format!("arg{index}.to_string()"));
+            literal.clear();
+        } else {
+            if segment.is_empty()
+                || !segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            {
+                return Err(unsupported());
+            }
+            literal.push('/');
+            literal.push_str(segment);
+        }
+    }
+    if endpoint.params.iter().enumerate().any(|(index, param)| {
+        param.source == ParamSource::Path && !path_parameters.contains(&index)
+    }) {
+        return Err(unsupported());
+    }
+    let result = JsonType::parse(&endpoint.response_decl, types).ok_or_else(unsupported)?;
+    result.record_names(records);
+    if method != "POST" {
+        literal.push('?');
+    }
+    if !literal.is_empty() {
+        path.push(format!("{literal:?}"));
+    }
+    let path = path.join(" + ");
     let params = params.join(", ");
     let fields = fields.join(", ");
-    writeln!(source, "pub fn {name}({params}) {result} {{").unwrap();
+    writeln!(source, "pub fn {name}({params}) {} {{", result.spelling()).unwrap();
+    writeln!(source, "    let url = {path}").unwrap();
     if fields.is_empty() {
         writeln!(source, "    let payload = \"{{}}\"").unwrap();
     } else {
         writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
     }
-    if method == "GET" {
-        writeln!(
+    match method {
+        "GET" => writeln!(source, "    let wire = Http.get_json(url + payload)").unwrap(),
+        "POST" => writeln!(
             source,
-            "    let result {result} = Http.get_json(\"{SCOPED_URL}{path}?\" + payload)"
+            "    let wire = json.parse(Http.post_json(url, payload))"
         )
-        .unwrap();
+        .unwrap(),
+        "DELETE" => writeln!(
+            source,
+            "    let wire = json.parse(Http.delete(url + payload))"
+        )
+        .unwrap(),
+        _ => unreachable!(),
+    };
+    let mut decoder = JsonDecoder {
+        records: types,
+        next_local: 0,
+    };
+    if let JsonType::Optional(inner) = result {
+        writeln!(source, "    if wire == nil {{ return None }}").unwrap();
+        let value = decoder.decode(source, &inner, "wire", "    ", &mut Vec::new())?;
+        writeln!(source, "    return Some({value})\n}}").unwrap();
     } else {
-        writeln!(
-            source,
-            "    let response = Http.post_json(\"{SCOPED_URL}{path}\", payload)"
-        )
-        .unwrap();
-        writeln!(source, "    let result {result} = json.parse(response)").unwrap();
+        let value = decoder.decode(source, &result, "wire", "    ", &mut Vec::new())?;
+        writeln!(source, "    return {value}\n}}").unwrap();
     }
-    writeln!(source, "    return result\n}}").unwrap();
     Ok(())
 }

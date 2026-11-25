@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use ace_av::age_package::live_session::WidgetStoreOwner;
 use ace_core::source::age_component::{ComponentEntryValue, ComponentNode, ComponentViewItem};
 use ace_core::source::ast::{Expr, ExprKind};
 use ace_core::source::packages::PackageModuleInput;
 
 use super::ace_node_desktop::NodeDesktopBridge;
-use super::ace_route::{RouteAction, RouteModulePaths, RouteNavigation, RouteTable};
+use super::ace_package_bridge::PackageQueuedAction;
+use super::ace_route::{prepare_page, route_candidates, RouteAction, RouteModulePaths, RouteNavigation, RouteTable};
 use super::ace_widget_packages::append_widget_packages;
 
 pub(super) struct DesktopRoutes {
@@ -15,6 +18,9 @@ pub(super) struct DesktopRoutes {
     history: Vec<String>,
     current: Option<ActivePage>,
     transitions: Vec<serde_json::Value>,
+    backends: BTreeMap<String, Arc<crate::back_proxy::FileBackendSession>>,
+    store_owner: Option<Arc<WidgetStoreOwner>>,
+    route_activations: BTreeMap<String, (usize, PackageQueuedAction)>,
 }
 
 struct ActivePage {
@@ -31,7 +37,23 @@ impl DesktopRoutes {
             history: Vec::new(),
             current: None,
             transitions: Vec::new(),
+            backends: BTreeMap::new(),
+            store_owner: None,
+            route_activations: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn begin_store_mount(&mut self) -> Arc<WidgetStoreOwner> {
+        let owner = Arc::new(WidgetStoreOwner::default());
+        self.store_owner = Some(owner.clone());
+        owner
+    }
+
+    pub(super) fn set_backends(
+        &mut self,
+        backends: BTreeMap<String, Arc<crate::back_proxy::FileBackendSession>>,
+    ) {
+        self.backends = backends;
     }
 
     pub fn navigate(&mut self, action: RouteNavigation, instances: usize) -> Result<(), String> {
@@ -54,12 +76,21 @@ impl DesktopRoutes {
     }
 
     fn mount(&mut self, path: String, instances: usize) -> Result<(), String> {
+        if let Some(ActivePage { path, content: Ok(page) }) = &mut self.current {
+            if let Some(activation) = page.take_route_activation() {
+                self.route_activations.insert(path.clone(), activation);
+            }
+        }
         self.close_page()?;
         let content = self.load_page(&path, instances).map(Box::new);
+        let restored_focus = self.route_activations.remove(&path).is_some_and(|(instance, action)| {
+            content.as_ref().is_ok_and(|page| page.restore_route_activation(instance, &action))
+        });
         self.transitions.push(serde_json::json!({
             "path": path,
             "session": content.as_ref().ok().and_then(|page| page.session),
             "error": content.as_ref().err(),
+            "restored_focus": restored_focus,
         }));
         self.current = Some(ActivePage { path, content });
         Ok(())
@@ -70,13 +101,12 @@ impl DesktopRoutes {
         let entry = route.page.as_ref().map_err(Clone::clone)?;
         let result = (|| {
             let mut units = self.table.entry_units(&self.units, entry);
-            let unit = units
-                .iter_mut()
-                .find(|unit| format!("{}::{}", unit.package, unit.id) == *entry)
+            let unit = units.first()
                 .ok_or_else(|| format!("resolved module {entry:?} disappeared"))?;
-            let prepared = super::ace_route::prepare_page(&unit.source, Some(&params))?;
-            unit.source = prepared.source.clone();
-            let nodes = super::ace_route::package_candidates(&prepared.source)?;
+            let candidates = route_candidates(unit, &units)?;
+            let prepared = prepare_page(&unit.source, &candidates, Some(&params))?;
+            units[0].source = prepared.source.clone();
+            let nodes = route_candidates(&units[0], &units)?;
             let root = nodes.first().ok_or("prepared page widget is missing")?;
             let links = route_links(root)?;
             if let Some(source_path) = self.paths.get(entry) {
@@ -87,6 +117,8 @@ impl DesktopRoutes {
                 bridge.set_source_assets(source_path);
             }
             bridge.set_route_controls(prepared.commands, links);
+            bridge.set_routed_backends(self.backends.clone());
+            bridge.set_routed_store_owner(self.store_owner.clone());
             bridge.open()?;
             if prepared.has_init && !bridge.has_checked_package_view() {
                 if let Err(err) = bridge.initialize_route_page() {
@@ -117,11 +149,21 @@ impl DesktopRoutes {
 
     pub fn close(&mut self) -> Result<(), String> {
         self.history.clear();
-        self.close_page()
+        self.route_activations.clear();
+        let result = self.close_page();
+        if let Some(owner) = self.store_owner.take() {
+            owner.close();
+        }
+        self.backends.clear();
+        result
     }
 
     pub fn page_mut(&mut self) -> Option<&mut NodeDesktopBridge> {
         self.current.as_mut()?.content.as_deref_mut().ok()
+    }
+
+    pub(super) fn page(&self) -> Option<&NodeDesktopBridge> {
+        self.current.as_ref()?.content.as_deref().ok()
     }
 
     pub fn outlet_after(&self) -> usize {
@@ -129,7 +171,7 @@ impl DesktopRoutes {
     }
 
     pub fn page_session(&self) -> Option<i32> {
-        self.current.as_ref()?.content.as_ref().ok()?.session
+        self.page()?.session
     }
 
     pub fn error(&self) -> Option<&str> {

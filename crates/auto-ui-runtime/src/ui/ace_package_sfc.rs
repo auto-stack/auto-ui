@@ -63,7 +63,7 @@ pub fn generate_package_front_sfc(
     // store 声明（"model has no field `store`" 实证）。
     let mut units = super::ace_source_prep::prepare_store_units(units);
     p119_dump_units("after_prepare", &units);
-        back_api::append_contract(app_at, &mut units)?;
+        back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
         // PLAN-119：单单元 inspection 看不见**跨单元 store 导入**（`.store.*` 会报
     // `model has no field store`）。该类源改用组件面 prep 后的同源形做
     // inspection（store 片断内联），units 仍按原始源 + store 模块装配。
@@ -237,7 +237,7 @@ pub fn generate_linked_front_sfc(
     // store 声明（"model has no field `store`" 实证）。
     let mut units = super::ace_source_prep::prepare_store_units(units);
     p119_dump_units("after_prepare", &units);
-    back_api::append_contract(app_at, &mut units)?;
+    back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
     p119_store_count("after_units", &units);
     let widget_paths = append_widget_packages(app_at, source, &candidates, &mut units)?;
     p119_store_count("after_widget_packages", &units);

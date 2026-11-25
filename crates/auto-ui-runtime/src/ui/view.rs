@@ -891,6 +891,8 @@ pub enum View<M: Clone + Debug> {
         placeholder: String,
         value: String,
         on_change: Option<M>,
+        on_text: Option<TextInputCallback<M>>,
+        editor_id: Option<String>,
         on_submit: Option<M>, // Fires on Enter key press (Plan 053 M4)
         height: Option<u16>,
         style: Option<Style>,
@@ -2352,6 +2354,8 @@ impl<M: Clone + Debug> View<M> {
             placeholder: placeholder.into(),
             value: String::new(),
             on_change: None,
+            on_text: None,
+            editor_id: None,
             on_submit: None,
             height: None,
             style: None,
@@ -2920,6 +2924,8 @@ impl<M: Clone + Debug> View<M> {
                 placeholder,
                 value,
                 on_change,
+                on_text,
+                editor_id,
                 on_submit,
                 height,
                 style,
@@ -2932,6 +2938,11 @@ impl<M: Clone + Debug> View<M> {
                 placeholder,
                 value,
                 on_change: on_change.map(|m| f(m)),
+                on_text: on_text.map(|callback| {
+                    let f = Arc::clone(f);
+                    TextInputCallback::new(move |text| f(callback.call(text)))
+                }),
+                editor_id,
                 on_submit: on_submit.map(|m| f(m)),
                 height,
                 style,
@@ -3697,6 +3708,8 @@ pub struct ViewTextareaBuilder<M: Clone + Debug> {
     placeholder: String,
     value: String,
     on_change: Option<M>,
+    on_text: Option<TextInputCallback<M>>,
+    editor_id: Option<String>,
     on_submit: Option<M>,
     height: Option<u16>,
     style: Option<Style>,
@@ -3720,6 +3733,16 @@ impl<M: Clone + Debug> ViewTextareaBuilder<M> {
 
     pub fn on_change(mut self, msg: M) -> Self {
         self.on_change = Some(msg);
+        self
+    }
+
+    pub(crate) fn controlled(mut self, id: String) -> Self {
+        self.editor_id = Some(id);
+        self
+    }
+
+    pub(crate) fn on_text(mut self, callback: impl Fn(String) -> M + Send + Sync + 'static) -> Self {
+        self.on_text = Some(TextInputCallback::new(callback));
         self
     }
 
@@ -3832,6 +3855,8 @@ impl<M: Clone + Debug> ViewTextareaBuilder<M> {
             placeholder: self.placeholder,
             value: self.value,
             on_change: self.on_change,
+            on_text: self.on_text,
+            editor_id: self.editor_id,
             on_submit: self.on_submit,
             height: self.height,
             style: self.style,

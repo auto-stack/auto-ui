@@ -18,14 +18,14 @@ fn family(tag: &str) -> Option<&'static str> {
 pub(super) fn contains_panel(items: &[ComponentViewItem]) -> bool {
     items.iter().any(|item| match item {
         ComponentViewItem::Element(element) => {
-            (family(&element.tag).is_some() && literal_panel(element))
+            ((family(&element.tag).is_some() || super::navigation_menu::is_menu(element)) && literal_panel(element))
                 || contains_panel(&element.items)
         }
         _ => false,
     })
 }
 
-fn literal_panel(element: &ComponentViewElement) -> bool {
+pub(super) fn literal_panel(element: &ComponentViewElement) -> bool {
     use ace_core::source::{age_component::ComponentEntryValue, ast::ExprKind};
     element.items.iter().all(|item| match item {
         ComponentViewItem::Text(text) => matches!(text.expr.kind, ExprKind::StrLit(_)),

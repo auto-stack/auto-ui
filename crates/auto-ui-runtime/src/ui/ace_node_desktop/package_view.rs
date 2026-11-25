@@ -152,6 +152,9 @@ impl FrameView<'_> {
         if element.tag == "input" {
             return self.input(element, path);
         }
+        if element.tag == "textarea" {
+            return self.textarea(element, path, style);
+        }
         if element.tag == "video" {
             return self.video(element, path, style);
         }
@@ -458,6 +461,23 @@ impl FrameView<'_> {
         self.focusable(input.build(), path, None)
     }
 
+    fn textarea(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
+        let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+        let mut textarea = View::textarea(prop(element, "placeholder").unwrap_or_default())
+            .controlled(format!("ace-textarea-{session}-{instance}-{path:?}"))
+            .value(prop(element, "value").unwrap_or_default())
+            .disabled(prop(element, "disabled") == Some("true"));
+        if let Some(style) = style {
+            textarea = textarea.with_style(style);
+        }
+        if let Some(target) = self.frame.control(path).and_then(|control| control.input) {
+            textarea = textarea.on_text(move |text| NodeDesktopMsg::PackageText {
+                session, instance, revision, target, text,
+            });
+        }
+        self.focusable(textarea.build(), path, None)
+    }
+
     /// A controlled `<video>`: the downlink is its evaluated properties, and
     /// each uplink goes to the checked event the element bound.
     fn video(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
@@ -562,18 +582,23 @@ impl FrameView<'_> {
     }
 
     fn focusable(&self, child: View<NodeDesktopMsg>, path: &[usize], activation: Option<NodeDesktopMsg>) -> View<NodeDesktopMsg> {
-        let Some(control) = self.frame.control(path) else { return child };
-        let Some(id) = &control.focus else { return child };
+        let control = self.frame.control(path);
+        let id = if self.routed && activation.is_some() {
+            self.frame.route_focus(path)
+        } else {
+            control.and_then(|control| control.focus.clone())
+        };
+        let Some(id) = id else { return child };
         let input = matches!(&child, View::Input { .. });
         View::FocusTarget {
-            id: focus_id(self.session, self.instance, id),
+            id: focus_id(self.session, self.instance, &id),
             activation,
-            keys: control.keys.iter()
+            keys: control.into_iter().flat_map(|control| &control.keys)
                 .filter(|(key, _)| !input || !matches!(key.as_str(), "up" | "down"))
                 .map(|(key, target)| (key.clone(), self.action(*target)))
                 .collect(),
-            on_focus: control.on_focus.then(|| self.notice(id, true)),
-            on_blur: control.on_blur.then(|| self.notice(id, false)),
+            on_focus: control.filter(|control| control.on_focus).map(|_| self.notice(&id, true)),
+            on_blur: control.filter(|control| control.on_blur).map(|_| self.notice(&id, false)),
             child: Box::new(child),
         }
     }

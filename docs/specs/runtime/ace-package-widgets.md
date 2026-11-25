@@ -45,6 +45,17 @@ a choice and after a new page mount. The Vue page keeps those states in its
 mounted controls. A sidebar used as a preview occupies a viewport inside its
 page, so it does not capture the shell's navigation.
 
+The literal `/navigationmenu` page uses the authored menu, trigger, content
+and links. Arrow keys move between top-level controls and into open content.
+Escape closes the content and restores focus to its trigger. Closed content
+leaves the focus order. Iced keeps the menu state in the routed page session
+and rejects actions from a released session. Leaving the page releases
+the mounted Iced controls.
+
+Checked Iced `input` and `textarea` controls submit text through the active
+page session and frame revision. Multiline editor buffers belong to their
+native widget trees and are released with those widgets.
+
 Native editors have distinct keys per page session, widget instance and
 source element. Closing a page releases those native editors and its public
 ImageSurface tickets. Checked local image references resolve within the

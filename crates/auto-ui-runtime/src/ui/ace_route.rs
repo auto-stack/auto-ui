@@ -8,7 +8,8 @@ use ace_core::source::age_component::ComponentNode;
 use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::cst::FrontBudget;
 use ace_core::source::packages::{
-    parse_package_source_age, PackageModuleInput, PackageSyntax, PACKAGES_CAPABILITY,
+    parse_package_source_age, project_age_package_unit, PackageModuleInput, PackageSyntax,
+    PACKAGES_CAPABILITY,
 };
 
 pub fn front_route_modules(app: &Path) -> Result<Vec<PathBuf>, String> {
@@ -92,6 +93,28 @@ pub(super) fn package_candidates(source: &str) -> Result<Vec<ComponentNode>, Str
     })
 }
 
+pub(super) fn route_candidates(
+    unit: &PackageModuleInput,
+    units: &[PackageModuleInput],
+) -> Result<Vec<ComponentNode>, String> {
+    route_syntax(unit, units)
+        .map(|syntax| syntax.age_components.into_iter().map(|(node, _, _)| node).collect())
+}
+
+pub(super) fn route_syntax(
+    unit: &PackageModuleInput,
+    units: &[PackageModuleInput],
+) -> Result<PackageSyntax, String> {
+    project_age_package_unit(
+        &unit.source,
+        &unit.package,
+        units,
+        &[PACKAGES_CAPABILITY.to_string()],
+        FrontBudget::WORK_OWNED_64MIB,
+    )
+    .map_err(package_diagnostics)
+}
+
 pub(super) fn package_syntax(source: &str) -> Result<PackageSyntax, String> {
     parse_package_source_age(
         source,
@@ -103,13 +126,14 @@ pub(super) fn package_syntax(source: &str) -> Result<PackageSyntax, String> {
         },
         0,
     )
-    .map_err(|diagnostics| {
-        diagnostics
-            .into_iter()
-            .map(|d| format!("{}: {}", d.code, d.message))
-            .collect::<Vec<_>>()
-            .join(", ")
-    })
+    .map_err(package_diagnostics)
+}
+
+fn package_diagnostics(diagnostics: Vec<ace_core::atom_text::Diagnostic>) -> String {
+    diagnostics.into_iter()
+        .map(|d| format!("{}: {}", d.code, d.message))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug)]
@@ -323,7 +347,7 @@ fn resolve_page(
         return Err(format!("{id}: page refers to the app entry"));
     }
     if validate_page {
-        let components = package_candidates(&target.source)
+        let components = route_candidates(target, units)
             .map_err(|reason| format!("{id}: projection failed: {reason}"))?;
         if page_widget(&components).is_none() {
             return Err(format!("{id}: module has no page widget with a view"));
@@ -531,6 +555,8 @@ impl RouteAction {
 
 pub(super) struct RouteSource {
     pub source: String,
+    pub live_source: Option<String>,
+    pub legacy_only: bool,
     pub commands: BTreeMap<String, RouteAction>,
     pub has_init: bool,
     pub web_params: BTreeMap<String, (String, String)>,
@@ -538,14 +564,16 @@ pub(super) struct RouteSource {
 
 pub(super) fn prepare_page(
     source: &str,
+    candidates: &[ComponentNode],
     native_params: Option<&BTreeMap<String, String>>,
 ) -> Result<RouteSource, String> {
     use ace_core::source::ast::{Arg, ExprKind};
 
-    let candidates = package_candidates(source)?;
-    let widget = page_widget(&candidates)
+    let widget = page_widget(candidates)
         .ok_or_else(|| "module has no page widget with a view".to_string())?;
     let mut replacements = Vec::new();
+    let mut flat_navigation = Vec::new();
+    let mut legacy_only = false;
     // PLAN-105 W111：文本定位游标——resolver 对重复 `router.param` 调用的
     // expr.span 可能重复（实测两处同 span），按“上次命中之后”递进定位。
     let mut param_search_from = 0usize;
@@ -584,6 +612,20 @@ pub(super) fn prepare_page(
                 }
             }
         }
+        if native_params.is_none() && handler.params.is_empty() {
+            use ace_core::source::age_component::ComponentStmt;
+            if let [ComponentStmt::Navigate { destination, .. }] = handler.stmts.as_slice() {
+                let command = match destination {
+                    Some(path) => push_parts(path, widget).ok().map(RouteAction::Push),
+                    None => Some(RouteAction::Back),
+                };
+                if let Some(command) = command {
+                    commands.insert(handler.msg.clone(), command);
+                    flat_navigation.push((span, format!(".{} -> {{}}", handler.msg)));
+                    continue;
+                }
+            }
+        }
         if handler.body_foreign {
             let body = source[span.clone()]
                 .split_once("->")
@@ -592,6 +634,7 @@ pub(super) fn prepare_page(
                 .map(str::trim)
                 .unwrap_or("");
             if let Some(command) = route_command(body, widget)? {
+                legacy_only = true;
                 commands.insert(handler.msg.clone(), command);
                 replacements.push((span, format!(".{} -> {{}}", handler.msg)));
             } else {
@@ -626,6 +669,7 @@ pub(super) fn prepare_page(
                 .join(", ");
             let text = format!("router.{}({})", name.name, rendered_args);
             if let Some(command) = route_command(&text, widget)? {
+                legacy_only = true;
                 commands.insert(handler.msg.clone(), command);
                 if let Some(pos) = source.find(&text) {
                     replacements.push((pos..pos + text.len(), String::new()));
@@ -643,8 +687,8 @@ pub(super) fn prepare_page(
                 .iter()
                 .find(|field| field.name == assign.field)
                 .map(|field| field.ty.as_str());
-            let mut expressions = vec![&assign.rhs];
-            while let Some(expr) = expressions.pop() {
+            let mut expressions = vec![(&assign.rhs, None)];
+            while let Some((expr, int_conversion)) = expressions.pop() {
                 match &expr.kind {
                     ExprKind::Method { recv, name, args }
                     | ExprKind::MethodCall { recv, name, args, .. }
@@ -662,7 +706,7 @@ pub(super) fn prepare_page(
                         };
                         let kind = match field_type {
                             Some("int" | "i32") => "int",
-                            Some("str") => "str",
+                            Some("str") if int_conversion.is_none() => "str",
                             _ => {
                                 return Err(format!(
                                     "ace.route.param: invalid destination field {:?}",
@@ -697,27 +741,53 @@ pub(super) fn prepare_page(
                         let range = match source[param_search_from..].find(&param_text) {
                             Some(rel) => {
                                 let pos = param_search_from + rel;
-                                param_search_from = pos + param_text.len();
-                                pos..pos + param_text.len()
+                                let mut end = pos + param_text.len();
+                                if int_conversion.is_some() {
+                                    let tail = &source[end..];
+                                    let trimmed = tail.trim_start();
+                                    let conversion = trimmed.strip_prefix(".to_int")
+                                        .and_then(|tail| tail.trim_start().strip_prefix('('))
+                                        .and_then(|tail| tail.trim_start().strip_prefix(')'))
+                                        .ok_or("ace.route.param: could not locate the integer conversion")?;
+                                    end = source.len() - conversion.len();
+                                }
+                                param_search_from = end;
+                                pos..end
                             }
                             None => {
-                                let a = expr.span.start as usize;
-                                let b = expr.span.end as usize;
+                                let span = int_conversion.unwrap_or(expr.span);
+                                let a = span.start as usize;
+                                let b = span.end as usize;
                                 if b <= source.len() { a..b } else { a..a }
                             }
                         };
                         replacements.push((range, literal));
                     }
-                    ExprKind::Binary { lhs, rhs, .. } => {
-                        expressions.extend([lhs.as_ref(), rhs.as_ref()])
+                    ExprKind::Method { recv, name, args }
+                    | ExprKind::MethodCall { recv, name, args, .. }
+                        if name.name == "to_int" && args.is_empty() =>
+                    {
+                        // The route supplies an already checked integer.
+                        // Consume the conversion together with a direct param read.
+                        if matches!(&recv.kind,
+                            ExprKind::Method { recv, name, .. }
+                            | ExprKind::MethodCall { recv, name, .. }
+                            if name.name == "param"
+                                && matches!(&recv.kind, ExprKind::Var(owner) if owner.name == "router"))
+                        {
+                            expressions.push((recv.as_ref(), Some(expr.span)));
+                        }
                     }
-                    ExprKind::Unary { operand, .. } => expressions.push(operand),
+                    ExprKind::Binary { lhs, rhs, .. } => {
+                        expressions.extend([(lhs.as_ref(), None), (rhs.as_ref(), None)])
+                    }
+                    ExprKind::Unary { operand, .. } => expressions.push((operand.as_ref(), None)),
                     ExprKind::Call { args, .. } => {
-                        expressions.extend(args.iter().map(|arg| match arg {
+                        expressions.extend(args.iter().map(|arg| (match arg {
                             Arg::Pos(value) | Arg::MovePos(value) | Arg::Named { value, .. } => {
                                 value
                             }
-                        }));
+                        }, None)));
                     }
                     _ => {}
                 }
@@ -741,6 +811,19 @@ pub(super) fn prepare_page(
         }
         replacements.push((start..start, declarations));
     }
+    let live_source = (!flat_navigation.is_empty()).then(|| apply_route_edits(source, replacements.clone()));
+    replacements.extend(flat_navigation);
+    Ok(RouteSource {
+        source: apply_route_edits(source, replacements),
+        live_source,
+        legacy_only,
+        commands,
+        has_init: initialize,
+        web_params,
+    })
+}
+
+fn apply_route_edits(source: &str, mut replacements: Vec<(std::ops::Range<usize>, String)>) -> String {
     let mut rewritten = source.to_string();
     // PLAN-105 W111（落地适配）：解析期坐标与原源可能偏移（AGE 脱糖）——
     // 越界替换直接丢弃（文本定位路径已在产替换前锚定原源坐标）。
@@ -757,12 +840,7 @@ pub(super) fn prepare_page(
         rewritten.replace_range(range.clone(), &replacement);
         applied_floor = applied_floor.min(range.start);
     }
-    Ok(RouteSource {
-        source: rewritten,
-        commands,
-        has_init: initialize,
-        web_params,
-    })
+    rewritten
 }
 
 

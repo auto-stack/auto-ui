@@ -1704,6 +1704,8 @@ fn convert_view_messages(view: AbstractView<DynamicMessage>) -> AbstractView<Ice
             placeholder,
             value,
             on_change,
+            on_text,
+            editor_id,
             on_submit,
             height,
             style,
@@ -1716,6 +1718,10 @@ fn convert_view_messages(view: AbstractView<DynamicMessage>) -> AbstractView<Ice
             placeholder,
             value,
             on_change: on_change.map(|m| IcedMessage::from_dynamic(&m)),
+            on_text: on_text.map(|callback| {
+                crate::ui::view::TextInputCallback::new(move |text| IcedMessage::from_dynamic(&callback.call(text)))
+            }),
+            editor_id,
             on_submit: on_submit.map(|m| IcedMessage::from_dynamic(&m)),
             height,
             style,

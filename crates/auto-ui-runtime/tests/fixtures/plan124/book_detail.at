@@ -12,7 +12,7 @@ widget DetailPage {
         }
     }
     on {
-        .Init -> { .book_id = router.param("id") }
+        .Init -> { .book_id = router.param("id").to_int() }
         .Add -> { .total = .total + router.param("id") }
         .Back -> { router.back() }
     }

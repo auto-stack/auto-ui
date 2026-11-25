@@ -12,12 +12,21 @@ binding. Each routed shell has one `outlet`.
 
 The shell starts at `/`. A `link (to: "...")` or
 `sidebar_menu_button (to: "...")` navigates to the destination. A page can
-call `router.push(...)` with a literal path or a path assembled from string
-segments and integer model fields converted with `.to_string()`.
-`router.back()` revisits the preceding history entry.
+call `router.push(...)`. In a checked Iced widget the destination is a text
+expression evaluated where the statement runs, including access to message
+payloads, model fields and locals. `router.back()` revisits the preceding
+history entry.
+
+The Iced host consumes navigation requests in statement execution order
+after the checked handler and its frame succeed. A skipped branch or a
+failed transition emits no request. A handler may mutate the model or call
+a Store before requesting navigation. The page releases its mount when the
+host applies the request. The Vue route generator also supports standalone
+back actions and push paths formed from text segments and integer fields.
 
 A page uses the path's parameter bindings for its own `router.param("id")`
-reads. Integer fields receive the checked signed 32-bit value. The target
+reads. Integer fields receive the checked signed 32-bit value. The route
+preparation also handles `router.param("id").to_int()` for those fields. The target
 instance runs `Init` when mounted. Its later handlers read the same bindings
 and retain that instance's model state while it is mounted.
 
@@ -25,8 +34,33 @@ Navigating to a different path releases the previous instance, including
 when two paths use the same page module. Revisiting a path mounts a fresh
 instance. The AV event carries the session identity that produced it, and
 the Vue outlet keys its component by path. A released page cannot navigate
-the active app. Closing and reopening the app resets navigation and creates
-a new initial page.
+the active app. An Iced bridge with an active session refuses another open
+with `ace.desktop.session-already-open`. Its existing shell, page, and Store
+continue to own their state. Closing and reopening the app resets navigation
+and creates a new initial page.
+
+When a route page opened from an Iced control is left and the source page
+is mounted again, Iced restores focus if the new frame still offers the
+same activation and payload. Each bridge reports frames for its own
+session. A closed bridge has no active frame.
+
+Iced application mounts own the checked Stores used by their shells
+and routed pages. A replacement page reads the current Store before `Init` and
+initializes its own model. Removing the page revokes its Store access,
+including any outstanding transition. Closing the shell releases the
+application's Store values.
+
+## Declared backend APIs
+
+Routed project entry points bind referenced `back.api` imports to the project's
+declared endpoints and response types. The checked transport supports GET and
+DELETE query values, POST JSON bodies, and declared integer path parameters.
+The checked response decoder converts the JSON values to the declared model
+types, including records, lists of records, and optional records.
+
+Each Iced application mount owns a backend session. Its shell and routed pages
+use that session. Page replacement releases the page's reference. Closing the
+application releases the session, and reopening initializes a fresh backend.
 
 ## Diagnostics and consumers
 

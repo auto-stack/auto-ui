@@ -3673,6 +3673,7 @@ fn render_dynamic_view_inner(
             ghost,
             keydown,
             keymap,
+            ..
         } => {
             // PLAN-725 T-00：臂累积探针（勘定钻取）。
             let p725_arm_t = std::time::Instant::now();
@@ -5377,12 +5378,10 @@ where
                 #[cfg(not(feature = "ace-bridge"))]
                 let pointer_clock = iced::Task::none();
                 if C::native_accessibility_enabled() {
-                    if let Some(tree) = self.inner.native_accessibility_tree() {
-                        super::native_accessibility::set_typed_tree(window, tree);
-                        self.accessible_window = Some(window);
-                        return pointer_clock.chain(super::native_accessibility::install_task(window, true).discard());
-                    }
-                    return pointer_clock.chain(iced::window::set_mode(window, iced::window::Mode::Windowed));
+                    let tree = self.inner.native_accessibility_tree().unwrap_or_else(window_accessibility_root);
+                    super::native_accessibility::set_typed_tree(window, tree);
+                    self.accessible_window = Some(window);
+                    return pointer_clock.chain(super::native_accessibility::install_task(window, true).discard());
                 }
                 return pointer_clock;
             }
@@ -5427,15 +5426,7 @@ where
         });
         #[cfg(windows)]
         if let Some(window) = self.accessible_window {
-            let tree = self.inner.native_accessibility_tree().unwrap_or_else(|| {
-                let root = accesskit::NodeId(1);
-                accesskit::TreeUpdate {
-                    nodes: vec![(root, accesskit::Node::new(accesskit::Role::Window))],
-                    tree: Some(accesskit::TreeInfo::new(root)),
-                    tree_id: accesskit::TreeId::ROOT,
-                    focus: root,
-                }
-            });
+            let tree = self.inner.native_accessibility_tree().unwrap_or_else(window_accessibility_root);
             if super::native_accessibility::set_typed_tree(window, tree) {
                 return iced::Task::batch([focus, super::native_accessibility::publish_typed(window)]);
             }
@@ -5451,6 +5442,17 @@ impl<C: Component + Default> Default for TickWrap<C> {
             #[cfg(windows)]
             accessible_window: None,
         }
+    }
+}
+
+#[cfg(windows)]
+fn window_accessibility_root() -> accesskit::TreeUpdate {
+    let root = accesskit::NodeId(1);
+    accesskit::TreeUpdate {
+        nodes: vec![(root, accesskit::Node::new(accesskit::Role::Window))],
+        tree: Some(accesskit::TreeInfo::new(root)),
+        tree_id: accesskit::TreeId::ROOT,
+        focus: root,
     }
 }
 

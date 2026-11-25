@@ -1476,6 +1476,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 placeholder,
                 value,
                 on_change,
+                on_text,
+                editor_id,
                 on_submit,
                 height,
                 style,
@@ -1495,10 +1497,12 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     }
                 } else {
                     let key = format!("__textarea_{}", placeholder.len());
-
-                    let content = get_textarea_content(&key, &value);
-                    let ph: &'static str = leaked_placeholder(&placeholder);
-                    let mut editor = text_editor(content).placeholder(ph);
+                    let mut editor = if editor_id.is_some() {
+                        iced_widget::TextEditor::with_value(value).placeholder(placeholder)
+                    } else {
+                        let content = get_textarea_content(&key, &value);
+                        text_editor(content).placeholder(leaked_placeholder(&placeholder))
+                    };
                     // PLAN-051 P2: 稳定 Id——iced text_editor 点击聚焦的前提
                     // (update 内 state.focus(id) 仅在 id 存在时执行;无 Id 则点
                     // 击永不聚焦=无光标无法输入,composer 命中区修复后仍复现
@@ -1507,7 +1511,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     // Textarea 臂以 on_input handler 主键派生 Id（聚焦寻址面）；
                     // 本泛型臂保 legacy 键（非 IcedMessage 树不可读 handler）。
                     editor = editor
-                        .id(iced::widget::Id::from(format!("textarea_{}", key)))
+                        .id(iced::widget::Id::from(editor_id.unwrap_or_else(|| format!("textarea_{key}"))))
                         // 此前不消费,可见容器内可点区只有顶部 30px 条(composer 命中区)。
                         .height(textarea_editor_height(height, style.as_ref()));
 
@@ -1566,7 +1570,11 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     let is_enter = |action: &text_editor::Action| {
                         matches!(action, text_editor::Action::Edit(text_editor::Edit::Enter))
                     };
-                    let el: iced::Element<'static, M> = if let Some(msg) = on_change {
+                    let el: iced::Element<'static, M> = if disabled {
+                        editor.into()
+                    } else if let Some(callback) = on_text {
+                        editor.on_value(move |text| callback.call(text)).into()
+                    } else if let Some(msg) = on_change {
                         let action_key = key.clone();
                         let submit_clone = on_submit.clone();
                         editor

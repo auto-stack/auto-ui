@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ace_av::age_package::{WidgetElement, WidgetEvent, WidgetViewItem};
-use ace_av::age_package::live_session::WidgetFocusRequest;
+use ace_av::age_package::live_session::{WidgetFocusRequest, WidgetNavigationRequest};
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePackageDescription, AgeWidgetProperty, AgeWidgetRef, AgeWidgetRefs,
 };
@@ -21,6 +21,7 @@ pub struct PackageFrame {
     pub(super) mounted: BTreeSet<usize>,
     pub(super) timer_enabled: Vec<bool>,
     pub(super) focus_requests: Vec<WidgetFocusRequest>,
+    pub(in crate::ui) navigation_requests: Vec<WidgetNavigationRequest>,
     pub(super) actions: Vec<PackageAction>,
     pub(super) child_timers: Vec<ChildTimer>,
     pointers: BTreeMap<Vec<usize>, PointerEvents>,
@@ -409,6 +410,19 @@ impl PackageFrame {
         self.controls.get(path)
     }
 
+    pub(crate) fn activation_focus(&self, target: usize) -> Option<String> {
+        let path = self.clicks.iter().find_map(|(path, &click)| (click == target).then_some(path))?;
+        self.route_focus(path)
+    }
+
+    pub(crate) fn route_focus(&self, path: &[usize]) -> Option<String> {
+        if let Some(focus) = self.control(path).and_then(|control| control.focus.as_ref()) {
+            return Some(focus.clone());
+        }
+        let action = self.enabled_action(*self.clicks.get(path)?)?;
+        Some(format!("activation:{}", action.queued_control.as_ref()?))
+    }
+
     pub(crate) fn focus_target(&self) -> Option<&str> {
         self.focus_requests.iter().rev().find_map(|request| {
             let target = focus_target_id(&request.target);
@@ -552,6 +566,7 @@ pub(super) fn assemble(
         states,
         timer_enabled,
         focus_requests: Vec::new(),
+        navigation_requests: Vec::new(),
         mounted: frame.mounted,
         actions: frame.actions,
         child_timers: frame.child_timers,
@@ -846,12 +861,14 @@ impl ViewBindings<'_> {
             let name = event.key.to_ascii_lowercase();
             let mut parts = name.split('.');
             match parts.next() {
-                Some("oninput") if element.tag == "input" && name == "oninput" => {
+                Some("oninput") if matches!(element.tag.as_str(), "input" | "textarea") && name == "oninput" => {
                     control.input = Some(self.editor_action(event, true)?);
-                    control.editor_focus = Some(crate::ui::view::fallback_input_id(
-                        property(element, "placeholder").unwrap_or_default(), None,
-                        property(element, "type") == Some("password"),
-                    ));
+                    if element.tag == "input" {
+                        control.editor_focus = Some(crate::ui::view::fallback_input_id(
+                            property(element, "placeholder").unwrap_or_default(), None,
+                            property(element, "type") == Some("password"),
+                        ));
+                    }
                 }
                 Some("onenter") if element.tag == "input" && name == "onenter" => {
                     control.submit = Some(self.editor_action(event, false)?);
@@ -876,7 +893,7 @@ impl ViewBindings<'_> {
         }
         let focusable = matches!(element.tag.as_str(), "button" | "alert-dialog-action" | "alert-dialog-cancel")
             && self.clicks.contains_key(path)
-            || element.tag == "input"
+            || matches!(element.tag.as_str(), "input" | "textarea")
             || property(element, "tabindex").is_some_and(|value| value.parse::<i32>().is_ok())
             || !control.keys.is_empty();
         if focusable {

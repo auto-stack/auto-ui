@@ -69,6 +69,14 @@
 - 显式共享（跨 App 共享 owner）走 context 注入端口（mount 时注入外部
   context）；无隐式跨 App 共享。
 
+- **受检 Iced 路由（PLAN-121）**：应用挂载持有 Store。Store 身份由已解析的包模块
+  和声明确定。外壳与路由页在 `Init` 和事件处理前读取应用值，成功的受检帧提交
+  Store 变更，并刷新同一应用的其他消费者。页面本地字段随页面重挂初始化。
+  页卸载撤销该页的写入资格，应用关闭清除 Store。并行的同名应用各持一份。
+  处理期间 Store 版本变化时，旧候选状态以 `ace.desktop.shared-store` 拒绝。
+  页面本地字段与 Store 字段同名时，直接字段绑定读取页面值，限定到 Store 的绑定
+  仍读取应用值。
+
 ## 4. 资源与生命周期（C-04）
 
 - 实例释放 = 反押全部字段 stake + `__auto_parent`/`__auto_root` 引用 stake +

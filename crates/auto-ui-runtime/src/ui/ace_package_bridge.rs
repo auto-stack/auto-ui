@@ -39,7 +39,8 @@ use auto_lang_core::file_session::{FileSession, FileWritePermissions};
 use file_directory::FileDirectoryBinding;
 use file_mutation::{FileMutationBinding, MutationRequest};
 use file_open::FileOpenBinding;
-use live::{LiveEvent, LivePackage, MountedWidget};
+use ace_av::age_package::live_session::{WidgetStoreLease, WidgetStoreOwner};
+use live::{LiveBindings, LiveEvent, LivePackage, MountedWidget};
 use std::path::{Path, PathBuf};
 use ase_m0::todo_service::{RealmId, ServiceBinding};
 use todo_service::TodoTab;
@@ -164,11 +165,13 @@ struct Slot {
     ops: Vec<ScenarioOp>,
     frame: Option<Arc<PackageFrame>>,
     widget: Option<Arc<Mutex<MountedWidget>>>,
+    store_lease: Option<Arc<WidgetStoreLease>>,
     initialized: BTreeSet<usize>,
     timer_due: Vec<Instant>,
     child_timer_due: BTreeMap<frame::ChildTimerKey, Instant>,
     file_session: Option<Arc<FileSession>>,
     file_backend: Option<Arc<FileBackendSession>>,
+    owns_file_backend: bool,
 }
 
 impl Slot {
@@ -229,7 +232,9 @@ pub struct PackageStateEngine {
     file_directory: Option<FileDirectoryBinding>,
     file_mutation: Option<FileMutationBinding>,
     file_open: Option<FileOpenBinding>,
-    file_backend: Option<(SessionSpec, PathBuf)>,
+    file_backend: Option<(SessionSpec, Option<PathBuf>)>,
+    routed_backends: BTreeMap<String, Arc<FileBackendSession>>,
+    routed_store_owner: Option<Arc<WidgetStoreOwner>>,
     preferences: Vec<auto_ui_dialect::preferences::PreferenceBinding>,
     todo_reply: Option<String>,
     todo_service: Option<(ServiceBinding, RealmId)>,
@@ -317,6 +322,8 @@ impl PackageStateEngine {
             file_mutation,
             file_open,
             file_backend: None,
+            routed_backends: BTreeMap::new(),
+            routed_store_owner: None,
             preferences,
             todo_reply,
             todo_service: None,
@@ -336,7 +343,51 @@ impl PackageStateEngine {
     }
 
     pub(super) fn set_file_backend(&mut self, spec: SessionSpec, source_dir: &Path) {
-        self.file_backend = Some((spec, source_dir.to_path_buf()));
+        self.file_backend = Some((spec, Some(source_dir.to_path_buf())));
+    }
+
+    pub(super) fn set_app_backend(&mut self, spec: SessionSpec) {
+        self.file_backend = Some((spec, None));
+    }
+
+    pub(super) fn set_routed_backends(&mut self, backends: BTreeMap<String, Arc<FileBackendSession>>) {
+        self.routed_backends = backends;
+    }
+
+    pub(super) fn set_routed_store_owner(&mut self, owner: Option<Arc<WidgetStoreOwner>>) {
+        self.routed_store_owner = owner;
+    }
+
+    pub(super) fn refresh_routed_stores(&mut self) -> Vec<(usize, Result<Arc<PackageFrame>, String>)> {
+        let Some(live) = self.live_package.as_ref() else { return Vec::new() };
+        let directory = self.file_directory.as_ref();
+        let mutation = self.file_mutation.as_ref();
+        let open = self.file_open.as_ref();
+        self.slots.iter_mut().enumerate().filter_map(|(index, slot)| {
+            if slot.store_lease.is_none() || self.http_work.contains_key(&index) {
+                return None;
+            }
+            let mount = slot.widget.as_deref()?;
+            let previous = slot.frame.as_ref()?;
+            let bindings = LiveBindings { file: slot.file_session.as_deref(), directory, mutation, open };
+            match live.refresh_store(mount, previous.revision + 1, bindings) {
+                Ok(None) => None,
+                Ok(Some(frame)) => {
+                    preferences::save_changes(&self.preferences, &previous.states, &frame.states);
+                    slot.publish_frame(frame, Instant::now());
+                    Some((index, Ok(slot.frame.as_ref().expect("published frame").clone())))
+                }
+                Err(error) => Some((index, Err(error))),
+            }
+        }).collect()
+    }
+
+    pub(super) fn app_backends(&self) -> BTreeMap<String, Arc<FileBackendSession>> {
+        self.slots.iter().filter_map(|slot| {
+            slot.file_backend.as_ref().filter(|_| slot.live).map(|backend| {
+                (slot.identity.clone(), backend.clone())
+            })
+        }).collect()
     }
 
     pub(crate) fn install_todo_service(&mut self, binding: ServiceBinding, realm: RealmId) -> Result<(), String> {
@@ -417,9 +468,11 @@ impl PackageStateEngine {
             }
         }
         let generation = self.next_generation;
-        let file_backend = self.file_backend.as_ref().map(|(spec, source)| {
-            crate::back_proxy::native_files::open(spec, source).map(Arc::new)
-        }).transpose()?;
+        let file_backend = match &self.file_backend {
+            Some((spec, Some(source))) => Some(Arc::new(crate::back_proxy::native_files::open(spec, source)?)),
+            Some((spec, None)) => Some(Arc::new(crate::back_proxy::native_files::open_app(spec)?)),
+            None => self.routed_backends.get(identity).cloned(),
+        };
         let file_session = file_backend.as_ref().map(|backend| backend.file_access())
             .or_else(|| {
                 (self.file_directory.is_some() || self.file_mutation.is_some() || self.file_open.is_some())
@@ -437,17 +490,23 @@ impl PackageStateEngine {
             ops: Vec::new(), frame: None, initialized: BTreeSet::new(), timer_due: Vec::new(),
                 child_timer_due: BTreeMap::new(),
             widget: None,
+            store_lease: None,
             file_session,
             file_backend,
+            owns_file_backend: self.file_backend.is_some(),
         };
         if let Some(live) = &self.live_package {
-            let mount = live.mount(generation, &self.preferences, slot.file_backend.clone())?;
-            let frame = live.update(
-                &mount, 1, None, slot.file_session.as_deref(), self.file_directory.as_ref(),
-                self.file_mutation.as_ref(), self.file_open.as_ref(), None,
+            let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));
+            let (mount, store_lease, frame) = live.mount(
+                generation, &self.preferences, slot.file_backend.clone(), store,
+                LiveBindings {
+                    file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
+                    mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
+                },
             )?;
             slot.publish_frame(frame, Instant::now());
             slot.widget = Some(mount);
+            slot.store_lease = store_lease;
         } else if self.checked_views {
             slot.initialized = self.startup_handlers.clone();
             slot.ops.extend(self.startup_handlers.iter().copied().map(Self::init_op));
@@ -477,8 +536,11 @@ impl PackageStateEngine {
     pub(crate) fn unmount(&mut self, identity: &str) {
         self.todo_tabs.remove(identity);
         if let Some(i) = self.slot(identity) {
-            self.http_work.remove(&i);
             let slot = &mut self.slots[i];
+            if let Some(lease) = slot.store_lease.take() {
+                lease.close();
+            }
+            self.http_work.remove(&i);
             slot.live = false;
             slot.frame = None;
             slot.widget = None;
@@ -488,7 +550,9 @@ impl PackageStateEngine {
             slot.child_timer_due.clear();
             let access = slot.file_session.take();
             if let Some(backend) = slot.file_backend.take() {
-                backend.close();
+                if slot.owns_file_backend {
+                    backend.close();
+                }
             } else if let Some(session) = access {
                 session.close();
             }
@@ -920,8 +984,11 @@ impl PackageStateEngine {
             let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
             let revision = previous.revision + 1;
             let frame = live.update(
-                mount, revision, Some(LiveEvent { instance, message, args }), slot.file_session.as_deref(),
-                self.file_directory.as_ref(), self.file_mutation.as_ref(), self.file_open.as_ref(), None,
+                mount, revision, Some(LiveEvent { instance, message, args }),
+                LiveBindings {
+                    file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
+                    mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
+                }, None,
             )?;
             let states = frame.states.clone();
             preferences::save_changes(&self.preferences, &previous.states, &states);
@@ -971,7 +1038,10 @@ impl PackageStateEngine {
                 live.update(
                     &mount, revision,
                     Some(LiveEvent { instance: &instance, message: &worker_message, args: &args }),
-                    file.as_deref(), directory.as_ref(), mutation.as_ref(), open.as_ref(), Some((worker_cancel, backend)),
+                    LiveBindings {
+                        file: file.as_deref(), directory: directory.as_ref(),
+                        mutation: mutation.as_ref(), open: open.as_ref(),
+                    }, Some((worker_cancel, backend)),
                 )
             })
             .map_err(|error| format!("start checked package HTTP worker: {error}"))?;

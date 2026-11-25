@@ -21,6 +21,7 @@ use std::sync::Arc;
 mod composite;
 mod media;
 pub(super) use media::contains_media;
+mod navigation_menu;
 mod pointer;
 mod resources;
 pub(super) use resources::{public_assets, PublicImages};
@@ -29,6 +30,9 @@ mod svg;
 mod carousel;
 pub use carousel::CarouselAction;
 use carousel::CarouselState;
+pub use navigation_menu::MenuAction;
+pub(super) use navigation_menu::is_literal_page as literal_navigation_menu_page;
+use navigation_menu::{MenuControl, MenuControlKind, MenuState};
 
 type WidgetView = View<NodeDesktopMsg>;
 
@@ -64,6 +68,7 @@ pub enum Action {
         metrics: ScrollMetrics,
     },
     Carousel(CarouselAction),
+    NavigationMenu(MenuAction),
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +85,7 @@ pub(super) struct State {
     scroll: BTreeMap<usize, ScrollMetrics>,
     button_targets: Arc<BTreeMap<usize, usize>>,
     carousel: CarouselState,
+    navigation_menu: MenuState,
 }
 
 impl State {
@@ -97,6 +103,7 @@ impl State {
             scroll: BTreeMap::new(),
             button_targets: Arc::default(),
             carousel: CarouselState::default(),
+            navigation_menu: MenuState::default(),
         }
     }
 
@@ -119,6 +126,8 @@ impl State {
         for state in states {
             state.inputs.clear();
             state.public_assets = None;
+            state.focus = None;
+            state.navigation_menu = MenuState::default();
         }
     }
 
@@ -180,6 +189,9 @@ impl State {
                 }
                 self.carousel.apply(action);
             }
+            Action::NavigationMenu(action) => {
+                self.focus = Some(self.navigation_menu.apply(action));
+            }
         }
     }
 
@@ -192,6 +204,10 @@ impl State {
             "pages": self.pages,
             "slider": self.slider,
             "carousel": self.carousel.positions(),
+            "navigation_menu": {
+                "open": self.navigation_menu.open,
+                "fragments": self.navigation_menu.fragments,
+            },
             "scroll": self.scroll.iter().map(|(key, m)| serde_json::json!({
                 "key": key, "offset": [m.offset_x, m.offset_y],
                 "viewport": [m.viewport_w, m.viewport_h], "content": [m.content_w, m.content_h],
@@ -286,6 +302,7 @@ pub(super) const KEYS: &[&str] = &[
     "ArrowDown",
     "Home",
     "End",
+    "Escape",
 ];
 
 struct Control {
@@ -313,10 +330,14 @@ enum Target {
     },
     Carousel(carousel::Navigation),
     CarouselSlide,
+    NavigationMenu(MenuControl),
 }
 
 impl Target {
     fn takes_focus(&self) -> bool {
+        if let Self::NavigationMenu(control) = self {
+            return control.takes_focus();
+        }
         matches!(
             self,
             Self::Button {
@@ -352,9 +373,18 @@ pub(super) fn keyboard_action(
         } else {
             focus.map_or(0, |i| (i + 1) % n)
         };
-        return Some(Action::Focus(targets[next].key));
+        let next = targets[next];
+        if let Some(Target::NavigationMenu(menu)) = focus.map(|index| &targets[index].target) {
+            if let Some(action) = navigation_menu::exit(menu, &state.navigation_menu, next) {
+                return Some(action);
+            }
+        }
+        return Some(Action::Focus(next.key));
     }
     let control = targets[focus?];
+    if let Target::NavigationMenu(menu) = &control.target {
+        return navigation_menu::keyboard(control, menu, &targets, &state.navigation_menu, key);
+    }
     let carousel = match &control.target {
         Target::Carousel(nav) => Some(nav),
         _ => control.parent.and_then(|parent| {
@@ -478,6 +508,7 @@ pub(super) fn accessibility_action(
     match control.target {
         _ if request.action == Request::Focus => Some(Action::Focus(key)),
         Target::Button { action, .. } => action,
+        Target::NavigationMenu(control) => control.activate(key),
         Target::Slider {
             min,
             max,
@@ -581,6 +612,30 @@ impl Control {
                 node.set_role_description("slide");
                 node
             }
+            Target::NavigationMenu(control) => {
+                let mut node = match &control.kind {
+                    MenuControlKind::Trigger { expanded, .. } => {
+                        let mut node = Node::new(Role::Button);
+                        node.set_expanded(*expanded);
+                        node.add_action(if *expanded { Request::Collapse } else { Request::Expand });
+                        node
+                    }
+                    MenuControlKind::Link { fragment, .. } => {
+                        let mut node = Node::new(Role::Link);
+                        if let Some(fragment) = fragment {
+                            node.set_url(fragment.as_str());
+                        }
+                        node
+                    }
+                };
+                if control.takes_focus() {
+                    node.add_action(Request::Click);
+                    node.add_action(Request::Focus);
+                } else {
+                    node.set_disabled();
+                }
+                node
+            }
         };
         node.set_label(self.label.as_str());
         node
@@ -625,6 +680,10 @@ impl Renderer<'_> {
                 selected,
             },
         });
+        self.button_view(key, label, classes, action)
+    }
+
+    fn button_view(&self, key: usize, label: String, classes: &str, action: Option<Action>) -> WidgetView {
         let classes = if self.state.focus == Some(key) {
             format!("{classes} border-2 border-blue-700")
         } else {
@@ -743,6 +802,9 @@ impl Renderer<'_> {
 
     fn element(&mut self, el: &ComponentViewElement, classes: &str, parsed: Style) -> WidgetView {
         let key = el.span.start;
+        if let Some(view) = self.render_navigation_menu(el, &parsed) {
+            return view;
+        }
         if let Some(view) = self.render_panel(el).or_else(|| self.panel_close_button(el, classes)) {
             return view;
         }

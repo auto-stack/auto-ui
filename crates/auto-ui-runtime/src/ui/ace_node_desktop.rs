@@ -30,14 +30,14 @@ use crate::ui::ace_package_bridge::{MediaKey, PackageEventInput, PackageFocusNot
 /// PLAN-118：canvas 笔事件阶段（脚本 `pen:` 步与视图回调共用）。
 pub use crate::ui::ace_package_bridge::PenPhase;
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
-use super::ace_route::{front_package_units, front_route_modules, package_candidates, RouteAction, RouteModulePaths, RouteNavigation, RouteTable};
+use super::ace_route::{front_package_units, front_route_modules, package_candidates, route_candidates, RouteAction, RouteModulePaths, RouteNavigation, RouteTable};
 use super::ace_route_desktop::{DesktopRoutes, RouteHandlers, RouteLink, route_links};
 use crate::ui::ace_state_bridge::{
     AceStateEngine, AceStateValue, DispatchOutcome, EngineExecutionAudit,
     DropReason,
 };
 use crate::ui::{Component, View};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -1280,6 +1280,7 @@ pub enum ScriptStep {
         target: usize,
     },
     ClickPage { instance: usize, target: usize },
+    Navigate { path: String },
     /// PLAN-118：canvas tap 脚本步（逻辑坐标 → 场景 hit_test → onhit 载荷）。
     Tap {
         instance: usize,
@@ -1302,6 +1303,7 @@ pub enum ScriptStep {
         target: usize,
         text: String,
     },
+    TypePageText { instance: usize, target: usize, text: String },
     /// PLAN-116 T-03：typed 宿主事件（入口实例的消息 + 一个数值载荷）。宿主元素
     /// 的上行事件（进度条拖动 → `SeekFraction(ratio)`）没有按钮，真实指针与脚本
     /// 注入同一边界。
@@ -1321,6 +1323,14 @@ pub enum ScriptStep {
 pub enum SendValue {
     Int(i64),
     Float(f64),
+}
+
+fn route_navigation(request: &ace_av::age_package::live_session::WidgetNavigationRequest) -> RouteNavigation {
+    use ace_av::age_package::live_session::WidgetNavigationRequest;
+    match request {
+        WidgetNavigationRequest::Push(path) => RouteNavigation::Push(path.clone()),
+        WidgetNavigationRequest::Back => RouteNavigation::Back,
+    }
 }
 
 pub struct NodeDesktopBridge {
@@ -1357,13 +1367,15 @@ pub struct NodeDesktopBridge {
     /// 状态驱动的叶刷新。（PLAN-1106 T-05：源串与场景 op 历史随增量会话
     /// 接线退役——文本叶改由会话纯读 `AceStateEngine::read_texts`。）
     expanded_static: bool,
+    literal_navigation_menu: bool,
     routes: Option<Box<DesktopRoutes>>,
     route_actions: std::collections::BTreeMap<usize, RouteAction>,
     route_button_spans: Vec<usize>,
     package_route_handlers: Option<RouteHandlers>,
     shortcuts: std::collections::BTreeMap<String, String>,
     pending_shortcuts: VecDeque<String>,
-    route_request: Option<RouteNavigation>,
+    route_requests: VecDeque<RouteNavigation>,
+    route_activation: Option<(usize, PackageQueuedAction)>,
     /// PLAN-113 T-03：真实 SQLite 宿主桥（V-03 冻结合同；opt-in，测试入口
     /// `--sqlite-db` 安装；默认 None 零行为变化）。
     sqlite_bridge: Option<crate::ui::ace_sqlite_bridge::SqliteHostBridge>,
@@ -2229,7 +2241,7 @@ impl NodeDesktopBridge {
             if candidates.first().is_some_and(|node| node.members.iter().any(|row| row.role == "route")) {
                 let app = std::path::Path::new(path);
                 let (units, paths) = front_package_units(app, package_src, &front_route_modules(app)?)?;
-                return Self::load_package_paths(units, "app::app", instances, paths);
+                return Self::load_front_package(app, units, instances, paths);
             }
             if candidates.iter().any(|node| !node.package_imports.is_empty())
                 || candidates.first().is_some_and(|node| node.members.iter().any(|row| {
@@ -2251,7 +2263,9 @@ impl NodeDesktopBridge {
                     &mut units,
                 )?;
                 let source = std::path::Path::new(path);
-                let backend = super::ace_back_api::append_contract(source, &mut units)?;
+                let backend = super::ace_back_api::append_contract(
+                    source, &mut units, super::ace_back_api::BackendTarget::Scoped,
+                )?;
                 let mut bridge = Self::load_package_paths(units, "app::app", instances, RouteModulePaths::new())?;
                 if let Some(back_entry) = backend {
                     let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
@@ -2467,13 +2481,15 @@ impl NodeDesktopBridge {
             widget_initial_bools: widgets::initial_bools(&node.fields),
             public_assets: None,
             expanded_static,
+            literal_navigation_menu: false,
             routes: None,
             route_actions: Default::default(),
             route_button_spans: Vec::new(),
             package_route_handlers: None,
             shortcuts: Default::default(),
             pending_shortcuts: VecDeque::new(),
-            route_request: None,
+            route_requests: VecDeque::new(),
+            route_activation: None,
             sqlite_bridge: None,
         })
     }
@@ -2512,8 +2528,30 @@ impl NodeDesktopBridge {
             let modules = front_route_modules(app_at)?;
             let (units, paths) =
                 super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
-            Self::load_package_paths(units, "app::app", instances, paths)
+            Self::load_front_package(app_at, units, instances, paths)
         })
+    }
+
+    fn load_front_package(
+        app_at: &std::path::Path,
+        units: Vec<PackageModuleInput>,
+        instances: usize,
+        paths: RouteModulePaths,
+    ) -> Result<Self, String> {
+        let mut units = super::ace_source_prep::prepare_store_units(units);
+        let backend = super::ace_back_api::append_contract(
+            app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
+        )?;
+        let mut bridge = Self::load_prepared_package_paths(units, "app::app", instances, paths)?;
+        if let Some(back_entry) = backend {
+            let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
+                return Err("checked backend requires a desktop package".into());
+            };
+            engine.set_app_backend(crate::back_proxy::SessionSpec {
+                app_id: "checked-desktop".into(), back_entry,
+            });
+        }
+        Ok(bridge)
     }
 
     fn load_package_paths(
@@ -2527,31 +2565,30 @@ impl NodeDesktopBridge {
         // prep 同一映射）；否则受检 AGE 停在 model 形态或
         // `storage calls require the owning host`。
         let units = super::ace_source_prep::prepare_store_units(units);
+        Self::load_prepared_package_paths(units, entry, instances, paths)
+    }
+
+    fn load_prepared_package_paths(
+        units: Vec<PackageModuleInput>,
+        entry: &str,
+        instances: usize,
+        paths: RouteModulePaths,
+    ) -> Result<Self, String> {
         let unit = units.iter().find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
             .ok_or_else(|| format!("entry module `{entry}` is not in the package units"))?;
-        let candidates = match package_candidates(&unit.source) {
-            Ok(candidates) => candidates,
-            // The single-unit inspection cannot resolve a Store imported
-            // from another package unit. The complete package remains checked.
-            Err(error) if error.contains("Declare the store in the same package unit") => {
-                return Self::load_package_leaf(units, entry, instances);
-            }
-            Err(error) => return Err(error),
-        };
+        let candidates = route_candidates(unit, &units)?;
         let node = candidates.first()
             .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
         // A desktop session admits only the page it is about to mount.
         let Some(table) = RouteTable::from_root(node, &units, unit, false)? else {
             return Self::load_package_leaf(units, entry, instances);
         };
-        let prepared = super::ace_route::prepare_page(&unit.source, Some(&Default::default()))?;
+        let prepared = super::ace_route::prepare_page(&unit.source, &candidates, Some(&Default::default()))?;
         let mut shell_units = table.entry_units(&units, entry);
-        let shell_unit = shell_units.iter_mut().find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
-            .expect("entry was present in the package units");
-        shell_unit.source = prepared.source;
+        shell_units[0].source = prepared.source;
         if let Some(path) = paths.get(entry) {
-            let source = shell_unit.source.clone();
-            let nodes = package_candidates(&source)?;
+            let source = shell_units[0].source.clone();
+            let nodes = route_candidates(&shell_units[0], &shell_units)?;
             super::ace_widget_packages::append_widget_packages(path, &source, &nodes, &mut shell_units)?;
         }
         let mut bridge = Self::load_package_leaf(shell_units, entry, instances)?;
@@ -2659,19 +2696,54 @@ impl NodeDesktopBridge {
             widget_initial_bools: widgets::initial_bools(&node.fields),
             public_assets: None,
             expanded_static: false,
+            literal_navigation_menu: widgets::literal_navigation_menu_page(&node),
             routes: None,
             route_actions: Default::default(),
             route_button_spans: Vec::new(),
             package_route_handlers: None,
             shortcuts: if checked { super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages) } else { Default::default() },
             pending_shortcuts: VecDeque::new(),
-            route_request: None,
+            route_requests: VecDeque::new(),
+            route_activation: None,
             sqlite_bridge: None,
         })
     }
 
     pub(super) fn set_source_assets(&mut self, source: &std::path::Path) {
         self.public_assets = widgets::public_assets(source).map(Arc::new);
+    }
+
+    pub(super) fn take_route_activation(&mut self) -> Option<(usize, PackageQueuedAction)> {
+        self.route_activation.take()
+    }
+
+    pub(super) fn restore_route_activation(&self, instance: usize, action: &PackageQueuedAction) -> bool {
+        let Some(session) = self.session else { return false };
+        let mut host = host().write().unwrap();
+        let Some(front) = host.get(session) else { return false };
+        let Some(frame) = front.package_frame(instance) else { return false };
+        let Some(focus) = frame.queued_action_target(action).and_then(|target| frame.activation_focus(target)) else {
+            return false;
+        };
+        front.publish_focus(Some(package_view::focus_id(session, instance, &focus)));
+        true
+    }
+
+    pub(super) fn set_routed_backends(
+        &mut self,
+        backends: BTreeMap<String, Arc<crate::back_proxy::FileBackendSession>>,
+    ) {
+        if let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() {
+            engine.set_routed_backends(backends);
+        }
+    }
+
+    pub(super) fn set_routed_store_owner(
+        &mut self, owner: Option<Arc<ace_av::age_package::live_session::WidgetStoreOwner>>,
+    ) {
+        if let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() {
+            engine.set_routed_store_owner(owner);
+        }
     }
 
     pub(super) fn set_route_controls(&mut self, handlers: RouteHandlers, links: Vec<RouteLink>) {
@@ -2764,14 +2836,32 @@ impl NodeDesktopBridge {
     /// open：AV `ui_open` → session；就位显示模型并提交文本叶与状态初值
     /// （FFI 实效果——UI 创建/提交效果经 provider 车道承载）。
     pub fn open(&mut self) -> Result<i32, String> {
-        let shell = self.open_lane(false)?;
+        self.require_closed_lane()?;
         if let Some(routes) = self.routes.as_mut() {
+            let owner = routes.begin_store_mount();
+            self.set_routed_store_owner(Some(owner));
+        }
+        let shell = match self.open_lane(false) {
+            Ok(shell) => shell,
+            Err(error) => {
+                if let Some(routes) = self.routes.as_mut() {
+                    let _ = routes.close();
+                    self.set_routed_store_owner(None);
+                }
+                return Err(error);
+            }
+        };
+        if let Some(routes) = self.routes.as_mut() {
+            if let Some(BridgeEngine::Package(engine)) = self.engine.as_ref() {
+                routes.set_backends(engine.app_backends());
+            }
             let result = routes.navigate(RouteNavigation::Push("/".to_string()), self.instances);
             select_host_session(shell);
             if let Err(error) = result {
                 let _ = self.close_for_shutdown();
                 return Err(error);
             }
+            self.refresh_routed_store_frames();
         }
         Ok(shell)
     }
@@ -2794,12 +2884,24 @@ impl NodeDesktopBridge {
 
     /// Open the frame layout and defer its values until a fresh event arrives.
     pub(crate) fn open_awaiting_event(&mut self) -> Result<i32, String> {
+        self.require_closed_lane()?;
         self.open_lane(true)
+    }
+
+    fn require_closed_lane(&self) -> Result<(), String> {
+        if let Some(session) = self.session {
+            return Err(format!("ace.desktop.session-already-open: session {session} is still open"));
+        }
+        Ok(())
     }
 
     fn open_lane(&mut self, deferred_snapshot: bool) -> Result<i32, String> {
         install_ui980_lane()?;
         let (frames, mounted_here) = self.mount_package_views()?;
+        let mut initial_navigation = VecDeque::new();
+        if mounted_here && self.package_route_handlers.is_some() {
+            initial_navigation.extend(frames.iter().flat_map(|frame| frame.navigation_requests.iter().map(route_navigation)));
+        }
         let session = match av_call(&format!("ui_open(\"open\", {}, 0)", self.instances)) {
             Ok(session) => session,
             Err(error) => {
@@ -2878,15 +2980,16 @@ impl NodeDesktopBridge {
                 }
                 s.publish_focus(focus);
                 let has_authored_buttons = self.buttons.len() > self.route_button_spans.len();
-                let media_widget = widgets::contains_media(&self.view_items);
-                if s.package_frames.is_empty() && self.routes.is_none()
+                let flat_widget_view = s.package_frames.is_empty()
                     && self.inputs.is_empty()
-                    && (media_widget
+                    && (widgets::contains_media(&self.view_items)
                         || (unsupported_widget_condition(&self.view_items, false).is_none()
                             && (widgets::contains_svg(&self.view_items)
                                 || (!has_authored_buttons
-                                    && widgets::contains_preview(&self.view_items)))))
-                {
+                                    && widgets::contains_preview(&self.view_items)))));
+                // Literal menu pages use the native widget adapter for focus and
+                // disclosure, with their checked package session still mounted.
+                if self.routes.is_none() && (self.literal_navigation_menu || flat_widget_view) {
                     let mut shape = ViewShape::default();
                     project_view_shape(&self.view_items, &mut shape, false).expect("view shape was checked during load");
                     let bindings = Arc::new(
@@ -2922,6 +3025,7 @@ impl NodeDesktopBridge {
         if let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() {
             engine.start_timers(std::time::Instant::now());
         }
+        self.route_requests.append(&mut initial_navigation);
         Ok(session)
     }
 
@@ -3067,23 +3171,27 @@ impl NodeDesktopBridge {
         let Some(shell_session) = self.session else {
             return shell_outcome;
         };
-        let (outcome, action) = if let Some(action) = self.route_request.take() {
-            (shell_outcome, Some(action))
+        let (outcome, actions) = if !self.route_requests.is_empty() {
+            (shell_outcome, std::mem::take(&mut self.route_requests))
         } else if let (StepOutcome::Idle, Some(page)) = (&shell_outcome, routes.page_mut()) {
             if let Some(session) = page.session {
                 select_host_session(session);
             }
             let outcome = page.step_lane();
-            (outcome, page.route_request.take())
+            (outcome, std::mem::take(&mut page.route_requests))
         } else {
-            (shell_outcome, None)
+            (shell_outcome, VecDeque::new())
         };
-        let result = action.map_or(Ok(()), |action| routes.navigate(action, self.instances));
+        let result = actions.into_iter().try_for_each(|action| routes.navigate(action, self.instances));
+        if let Some(page) = routes.page_mut() {
+            page.refresh_routed_store_frames();
+        }
         select_host_session(shell_session);
         if let Err(error) = result {
             self.errors.push(error.clone());
             return StepOutcome::LaneError(error);
         }
+        self.refresh_routed_store_frames();
         outcome
     }
 
@@ -3163,7 +3271,7 @@ impl NodeDesktopBridge {
             };
             return match action.native(state) {
                 Ok(navigation) => {
-                    self.route_request = Some(navigation);
+                    self.route_requests.push_back(navigation);
                     StepOutcome::Idle
                 }
                 Err(error) => StepOutcome::DispatchRefused(error),
@@ -3361,9 +3469,12 @@ impl NodeDesktopBridge {
             Taken::Frame { target, input } => (target, input),
         };
         if let Some(frame) = engine.package_frame(id) {
+            if self.package_route_handlers.is_some() && matches!(input, PackageEventInput::Activation) {
+                self.route_activation = frame.queued_action(target).map(|action| (instance, action));
+            }
             if let Some(path) = frame.navigation_target(target) {
                 if self.package_route_handlers.is_some() {
-                    self.route_request = Some(RouteNavigation::Push(path.to_owned()));
+                    self.route_requests.push_back(RouteNavigation::Push(path.to_owned()));
                 }
                 return StepOutcome::Idle;
             }
@@ -3372,7 +3483,7 @@ impl NodeDesktopBridge {
             }) {
                 return match action.native(frame.model_values()) {
                     Ok(navigation) => {
-                        self.route_request = Some(navigation);
+                        self.route_requests.push_back(navigation);
                         StepOutcome::Idle
                     }
                     Err(error) => StepOutcome::DispatchRefused(error),
@@ -3428,6 +3539,22 @@ impl NodeDesktopBridge {
         };
         let frame = engine.package_frame(&self.identities[instance]).expect("checked dispatch produced a frame");
         let states: Vec<_> = states.iter().map(|(name, value)| (name.clone(), state_display(value))).collect();
+        self.replace_package_frame(instance, frame);
+        self.dispatch_log.push((instance, message.to_owned(), states.clone()));
+        StepOutcome::Dispatched { instance, msg: message.to_owned(), states }
+    }
+
+    fn refresh_routed_store_frames(&mut self) {
+        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else { return };
+        for (instance, result) in engine.refresh_routed_stores() {
+            match result {
+                Ok(frame) => self.replace_package_frame(instance, frame),
+                Err(error) => self.errors.push(error),
+            }
+        }
+    }
+
+    fn replace_package_frame(&mut self, instance: usize, frame: Arc<PackageFrame>) {
         if let Some(session) = self.session {
             let mut host = host().write().unwrap();
             if let Some(front) = host.get(session) {
@@ -3450,6 +3577,9 @@ impl NodeDesktopBridge {
                     }
                 });
                 front.stale_rejected += (pending_before - front.package_events.len()) as u64;
+                if self.package_route_handlers.is_some() {
+                    self.route_requests.extend(frame.navigation_requests.iter().map(route_navigation));
+                }
                 front.package_frames[instance] = frame;
                 if focus.is_some() || !same_editor {
                     front.publish_focus(focus);
@@ -3457,8 +3587,6 @@ impl NodeDesktopBridge {
                 front.applies += 1;
             }
         }
-        self.dispatch_log.push((instance, message.to_owned(), states.clone()));
-        StepOutcome::Dispatched { instance, msg: message.to_owned(), states }
     }
 
     fn set_package_worker_pending(&self, instance: usize, pending: bool) {
@@ -3701,7 +3829,11 @@ impl NodeDesktopBridge {
             return Ok(());
         };
         let route_result = self.routes.as_mut().map_or(Ok(()), |routes| routes.close());
-        self.route_request = None;
+        if self.routes.is_some() {
+            self.set_routed_store_owner(None);
+        }
+        self.route_requests.clear();
+        self.route_activation = None;
         let rc = av_call(&format!("ui_close(\"close\", {session}, 0)"))?;
         if rc != ui980_status::OK {
             return Err(format!("ui_close refused: {rc}"));
@@ -3770,6 +3902,11 @@ impl NodeDesktopBridge {
                         push_script_click(session, instance, target);
                     }
                 }
+                ScriptStep::Navigate { path } => {
+                    if self.routes.is_some() && self.session.is_some() {
+                        self.route_requests.push_back(RouteNavigation::Push(path));
+                    }
+                }
                 ScriptStep::Tap { instance, target, x, y } => {
                     if let Some(session) = self.session {
                         push_script_tap(session, instance, target, x, y);
@@ -3793,6 +3930,11 @@ impl NodeDesktopBridge {
                     }
                     if !routed {
                         self.queue_text(instance, target, &text, true);
+                    }
+                }
+                ScriptStep::TypePageText { instance, target, text } => {
+                    if let Some(session) = self.routes.as_ref().and_then(|routes| routes.page_session()) {
+                        push_script_text(session, instance, target, &text);
                     }
                 }
                 ScriptStep::Send { instance, message, value } => {
@@ -3872,7 +4014,8 @@ impl NodeDesktopBridge {
             .filter(|(_, step)| {
                 matches!(
                     step,
-                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::TypeText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
+                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::TypeText { .. }
+                        | ScriptStep::TypePageText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
                 )
             })
             .count();
@@ -3887,6 +4030,8 @@ impl NodeDesktopBridge {
     pub fn package_http_in_flight(&self) -> bool {
         matches!(&self.engine, Some(BridgeEngine::Package(engine))
             if self.identities.iter().any(|identity| engine.http_pending(identity)))
+            || self.routes.as_deref().and_then(DesktopRoutes::page)
+                .is_some_and(Self::package_http_in_flight)
     }
 
     /// 宿主侧全部证据（JSON 面；exe/test 消费）。
@@ -3944,11 +4089,7 @@ impl NodeDesktopBridge {
         let frame_rows: Vec<serde_json::Value> = host()
             .read()
             .map(|h| {
-                let target = h
-                    .current
-                    .and_then(|id| h.sessions.iter().find(|s| s.id == id))
-                    .or_else(|| h.sessions.iter().rev().find(|s| !s.closed))
-                    .or_else(|| h.sessions.first());
+                let target = self.session.and_then(|id| h.sessions.iter().find(|s| s.id == id));
                 target
                     .map(|s| {
                         s.package_frames
@@ -4183,7 +4324,10 @@ impl Component for AceNodeDesktopWindow {
 
     #[cfg(windows)]
     fn native_accessibility_enabled() -> bool {
+        // A routed shell can mount a native control page after the first frame.
+        // Windows requires its accessibility adapter before the window is visible.
         widget_keyboard_session().is_some()
+            || with_bridge(|bridge| bridge.routes.is_some()).unwrap_or(false)
     }
 
     #[cfg(windows)]
@@ -4459,7 +4603,7 @@ fn render_host_frame(
         id, generation, texts, states, buttons, inputs, visibility, labels, widget_tree,
         widget_instances, widget_values, package_frames, package_images,
     } = frame;
-    if !package_frames.is_empty() {
+    if widget_tree.is_none() && !package_frames.is_empty() {
         if let [frame] = package_frames.as_slice() {
             if (!routed || outlet.is_some()) && package_view::owns_viewport(frame) {
                 let page = outlet.as_ref().map(|(_, page)| page);

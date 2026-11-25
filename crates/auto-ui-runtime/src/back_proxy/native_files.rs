@@ -18,6 +18,11 @@ pub(crate) fn open(spec: &SessionSpec, source_dir: &Path) -> Result<FileBackendS
     open_file_session(&NATIVE_FILES, 0, spec, Arc::new(access)).map_err(|error| error.to_string())
 }
 
+pub(crate) fn open_app(spec: &SessionSpec) -> Result<FileBackendSession, String> {
+    open_file_session(&NATIVE_FILES, 0, spec, Arc::new(FileSession::default()))
+        .map_err(|error| error.to_string())
+}
+
 impl FileBackendSession {
     pub(crate) fn file_access(&self) -> Arc<FileSession> {
         self.access.clone()
@@ -31,7 +36,7 @@ impl FileBackendSession {
     ) -> Result<String, String> {
         let refused = || String::from("invalid checked backend request");
         let (method, path, query, body) = match verb {
-            "auto.http.get-json.v1" if body.is_none() => {
+            "auto.http.get-json.v1" | "auto.http.delete.v1" if body.is_none() => {
                 let (path, params) = target.split_once('?').ok_or_else(refused)?;
                 let params =
                     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(params)
@@ -47,7 +52,8 @@ impl FileBackendSession {
                     };
                     url.query_pairs_mut().append_pair(&key, &value);
                 }
-                ("GET", path, url.query().unwrap_or_default().to_owned(), "")
+                let method = if verb == "auto.http.delete.v1" { "DELETE" } else { "GET" };
+                (method, path, url.query().unwrap_or_default().to_owned(), "")
             }
             "auto.http.post-json.v1" => ("POST", target, String::new(), body.ok_or_else(refused)?),
             _ => return Err(refused()),
