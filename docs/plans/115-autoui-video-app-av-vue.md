@@ -171,3 +171,8 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 
 - **根因**：`load_package_paths` 对入口做**单单元** `package_candidates` 时，019 的 `app.at` 视图/处理器引用 `.store.show_settings` 与 `store.Init()`（store 在兄弟单元 `video_store.at`），单单元面报 `Declare the store in the same package unit`，于是命中既有回退分支 `load_package_leaf_with_backend(units_all)`——`RouteTable::from_root` 从未运行，`home`/`watch` 与壳一起编译，页级 `prepare_page`（`router.param`/动态 `router.push` 剥离）也就无从发生。`prep019i/app.at` 的 routes/outlet 完好只是佐证"不是源形缺失"。
 - **修法（下一轮，两步）**：① 入口 inspection 在命中该错误时改用**组件面 prep 后**的同源形（store 已内联）取 route 行，再以原 units 建 `RouteTable`（与 `ace_package_sfc::generate_package_front_sfc` 的既有回退同形）；② `prepare_page` 对同一错误也需要 store 感知（或改为对组件面 prep 形做 inspection、把命令替换落回原文本），否则壳的 `.GoHome -> router.push("/")` 仍会留下未解析的 `router`。两步都属 auto-ui 用法路径，不改共享语义。
+
+2026-11-25 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: 路由表回退与壳的文本级页准备已落地；入口 inspection 回退仍返回 None | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | code_commit: `396d5578` | task_ids: T-02 | next_responsible_role: work（T-02 续）
+
+- **已落地**：① `load_package_paths` 命中跨单元 store 拒时，改用组件面 prep 后的同源形取 route 行（不再直接落 leaf）；② `prepare_page` 新增文本级通道：整段体就是 `router.push("<字面量>")`/`router.back()` 的 handler 直接剥成路由命令（壳的 `.GoHome -> router.push("/")`）；③ `P115_ROUTE_DIAG` 档位在表建成后记录 candidates/route 行数/roles。
+- **本轮未解**：运行后 `P115_ROUTE_DIAG` **未生成**，说明 `RouteTable::from_root` 仍未执行——即入口的回退 inspection 返回了 None（`paths.get(entry)`、`prepare_component_source`、或其对结果的 `package_candidates` 三者之一失败），于是仍走 leaf，watch 的 `router.param` 照旧报 `no local named router`。下一轮把这三步各自加一条 env 档位（`P115_ROUTE_DIAG` 里追加 `inspect=missing_path|prep_failed|inspect_failed`），按实际失败点收紧。
