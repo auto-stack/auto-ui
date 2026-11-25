@@ -106,3 +106,23 @@ item, instance and checked action.
 A mounted Carousel keeps its own position. Previous and Next advance within its item range. A vertical track responds to vertical drags and keeps its position on a horizontal drag. Looping wraps at the bounds. Leaving the route releases the mounted state, and reopening the page restores its authored starting position.
 
 The generated Vue `/carousel` route uses the original gallery pages and authored item data. Dragging and arrow keys follow the declared axis. The loop option governs how the track moves at its bounds. At both wide and narrow widths, the viewport clips the track to its visible area. Leaving and reopening the route mounts a fresh Carousel at its authored starting position.
+
+## Controlled media and playback (PLAN-116)
+
+The checked Iced package projects a `video` control into its media engine.
+Time, duration, playback state, end and error reports go to the current
+binding for the same continuously mounted source. A source change or a
+disappearing binding discards reports from the earlier binding, including
+after the same source is mounted again. A `progress` control with `onseek`
+sends a seek fraction. The display-only control shows its current value
+relative to its declared maximum.
+
+Closing a session releases its model and event bindings. A scripted click
+can survive a model update when its action structure still matches. Pointer
+actions are validated against their captured frame revision and current
+binding. Script settlement counts actions submitted by the script.
+
+Checked desktop package sessions use a 64 MiB slot budget. The ordinary AV
+runtime keeps its own default budget. When the checked AV host has no native
+open-file dialog effect, the player treats the empty result as cancellation.
+Vue keeps the browser's local file picker.
