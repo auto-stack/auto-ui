@@ -15,6 +15,13 @@
 use std::sync::OnceLock;
 
 /// AUTO_SCHED_DIAG=1 门（读一次定格；未设=关闭）。
+/// PLAN-115：媒体段诊断（`P115_MEDIA_DIAG`）。视频控件每帧都会经过这些档位，
+/// 故与 [`enabled`] 同样只读一次环境。
+pub fn media_diag() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("P115_MEDIA_DIAG").is_some())
+}
+
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("AUTO_SCHED_DIAG").ok().as_deref() == Some("1"))

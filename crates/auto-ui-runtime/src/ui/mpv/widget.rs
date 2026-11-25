@@ -96,6 +96,7 @@ struct VideoRuntime {
 
 impl VideoRuntime {
     fn new() -> Self {
+        let probe = crate::ui::sched_diag::media_diag();
         match MpvEngine::new() {
             Ok(mut engine) => {
                 // **render context 必须在这里就建**（在第一次 `apply` 触发
@@ -104,6 +105,9 @@ impl VideoRuntime {
                 // 恒假、`render_sw_frame()` 恒报错 ⇒ 画面永远不动。
                 // （这个坑是 T-20 实机验证时用诊断打印抓到的：mpv 明明在播
                 //   time-pos 在走、duration 已解析，就是没有帧。）
+                if probe {
+                    eprintln!("[p115 media] mpv engine created (lib={:?})", super::loader::resolve_library());
+                }
                 if let Err(e) = engine.create_sw_render_context() {
                     return Self {
                         engine: None,
@@ -119,18 +123,26 @@ impl VideoRuntime {
                     pending: Vec::new(),
                 }
             }
-            Err(MpvUnavailable::NoLibrary) => Self {
+            Err(error @ MpvUnavailable::NoLibrary) => {
+                if probe {
+                    eprintln!("[p115 media] mpv engine unavailable: {error}");
+                }
+                Self {
                 engine: None,
                 contract: MediaContract::new(),
                 unavailable: Some("本后端没有 libmpv（未安装运行库），暂无视频解码能力".into()),
                 pending: Vec::new(),
-            },
-            Err(e) => Self {
+            }},
+            Err(e) => {
+                if probe {
+                    eprintln!("[p115 media] mpv engine failed: {e}");
+                }
+                Self {
                 engine: None,
                 contract: MediaContract::new(),
                 unavailable: Some(format!("libmpv 不可用：{e}")),
                 pending: Vec::new(),
-            },
+            }}
         }
     }
 }
@@ -247,6 +259,10 @@ impl<Message: 'static> shader::Program<Message> for VideoProgram {
         _cursor: mouse::Cursor,
         _bounds: Rectangle,
     ) -> Self::Primitive {
+        // PLAN-115 diagnostic (off by default).
+        if crate::ui::sched_diag::media_diag() {
+            eprintln!("[p115 media] shader draw bounds={_bounds:?} src={:?}", self.props.down.src);
+        }
         VideoPrimitive {
             // 稳定键优先（跨挂载共享引擎），缺省回落每实例 id（旧行为）。
             id: self.resolve_runtime_id(state.id),
@@ -284,6 +300,10 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
         bounds: &Rectangle,
         _viewport: &Viewport,
     ) {
+        // PLAN-115 diagnostic (off by default).
+        if crate::ui::sched_diag::media_diag() {
+            eprintln!("[p115 media] gpu prepare id={} bounds={bounds:?}", self.id);
+        }
         // 尺寸以 bounds 为准（布局最终说了算），props 只作兜底。
         let (mut w, mut h) = self.target_size();
         if bounds.width >= 1.0 && bounds.height >= 1.0 {

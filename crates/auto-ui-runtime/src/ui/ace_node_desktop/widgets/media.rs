@@ -23,6 +23,32 @@ pub(in crate::ui::ace_node_desktop) fn contains_media(items: &[ComponentViewItem
     })
 }
 
+/// PLAN-115：媒体源 origin 映射（验收宿主的资源映射，opt-in）。
+///
+/// `AUTO_MEDIA_ORIGIN_MAP="from=to;from2=to2"`：`src` 以 `from` 开头时替换成 `to`
+/// 加余下路径。原项目的外部媒体地址在无外网环境据此指向本地真实媒体；未配置时
+/// 逐字不变（生产行为零变化）。
+pub(in crate::ui::ace_node_desktop) fn map_media_origin(src: String) -> String {
+    map_media_origin_with(src, std::env::var("AUTO_MEDIA_ORIGIN_MAP").ok().as_deref())
+}
+
+/// [`map_media_origin`] 的纯函数形（`spec` 为未配置时的 `None`）。
+fn map_media_origin_with(src: String, spec: Option<&str>) -> String {
+    let Some(spec) = spec else {
+        return src;
+    };
+    for pair in spec.split(';') {
+        let Some((from, to)) = pair.split_once('=') else {
+            continue;
+        };
+        let (from, to) = (from.trim(), to.trim());
+        if !from.is_empty() && src.starts_with(from) {
+            return format!("{to}{}", &src[from.len()..]);
+        }
+    }
+    src
+}
+
 fn eval_number_expr(expr: &Expr, values: &[(String, AceStateValue)]) -> Option<f32> {
     match &expr.kind {
         ExprKind::IntLit(v) => Some(*v as f32),
@@ -200,5 +226,31 @@ impl Renderer<'_> {
             media_key,
             style: Some(parsed),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_media_origin_with;
+
+    /// PLAN-115（G7）：019 的外部样例 origin 映射到本地验收 origin；未命中与未配置
+    /// 逐字不变（生产行为零变化）。
+    #[test]
+    fn plan115_media_origin_map_rewrites_only_matching_prefixes() {
+        let spec = Some("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample=http://127.0.0.1:4319/gtv-videos-bucket/sample");
+        let mapped = map_media_origin_with(
+            "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4".to_string(),
+            spec,
+        );
+        assert_eq!(
+            mapped,
+            "http://127.0.0.1:4319/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+        );
+        let local = "/api/__auto/media/1.mp4".to_string();
+        assert_eq!(map_media_origin_with(local.clone(), spec), local);
+        let external = "https://example.test/a.mp4".to_string();
+        assert_eq!(map_media_origin_with(external.clone(), spec), external);
+        assert_eq!(map_media_origin_with(external.clone(), None), external);
+        assert_eq!(map_media_origin_with(local.clone(), Some("malformed;=x")), local);
     }
 }

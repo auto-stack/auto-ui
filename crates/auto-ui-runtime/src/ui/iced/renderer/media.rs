@@ -223,6 +223,12 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
 ) -> iced::Element<'static, M> {
     use iced::Length;
 
+    // PLAN-115 diagnostic (off by default): whether the iced conversion reaches
+    // the native player for this element.
+    if crate::ui::sched_diag::media_diag() {
+        eprintln!("[p115 media] render_video src={src:?} paused={paused} poster={}", crate::ui::media_poster::frame(media_key.as_deref().unwrap_or(&src)).is_some());
+    }
+
     // PLAN-062（AC-03，用户裁定 2026-11-08）：**静态帧（海报/首帧/暂停帧）优先**。
     // 媒体管线发布过一帧时，这里用普通 `image` 元素出图——资源身份/去重/上传
     // 预算/驻留全部走既有图片管线（记录器按栅格字节过线），不新增第二套通道。

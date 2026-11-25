@@ -481,9 +481,22 @@ impl FrameView<'_> {
     /// A controlled `<video>`: the downlink is its evaluated properties, and
     /// each uplink goes to the checked event the element bound.
     fn video(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
+        // PLAN-115 diagnostic (off by default): the evaluated source the host loads.
+        if crate::ui::sched_diag::media_diag() {
+            eprintln!(
+                "[p115 media] session={} instance={} path={:?} src={:?} paused_prop={:?}",
+                self.session,
+                self.instance,
+                path,
+                prop(element, "src"),
+                prop(element, "paused")
+            );
+        }
         let flag = |key: &str| prop(element, key) == Some("true");
         View::Video {
-            src: prop(element, "src").unwrap_or_default().to_owned(),
+            // PLAN-115 (G7): the same resource map as the component-face renderer
+            // (`AUTO_MEDIA_ORIGIN_MAP`).
+            src: super::widgets::map_media_origin(prop(element, "src").unwrap_or_default().to_owned()),
             paused: prop(element, "paused").map_or(true, |value| value == "true"),
             position: number(element, "position"),
             volume: number(element, "volume").unwrap_or(100.0).round().clamp(0.0, 100.0) as i32,
