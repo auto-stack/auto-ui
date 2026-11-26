@@ -2271,8 +2271,12 @@ impl NodeDesktopBridge {
                     let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
                         return Err("checked backend requires a live desktop package".into());
                     };
-                    let spec = crate::back_proxy::SessionSpec { app_id: "checked-desktop".into(), back_entry };
-                    engine.set_file_backend(spec, source.parent().unwrap_or(std::path::Path::new(".")));
+                    // PLAN-1134（T-03）：split 下同一 `checked-desktop` 会话在
+                    // 回环代理上运行，这里不挂进程内会话。
+                    if super::ace_state_bridge::checked_back_split_base().is_none() {
+                        let spec = crate::back_proxy::SessionSpec { app_id: "checked-desktop".into(), back_entry };
+                        engine.set_file_backend(spec, source.parent().unwrap_or(std::path::Path::new(".")));
+                    }
                 }
                 return Ok(bridge);
             }
@@ -2547,9 +2551,14 @@ impl NodeDesktopBridge {
             let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
                 return Err("checked backend requires a desktop package".into());
             };
-            engine.set_app_backend(crate::back_proxy::SessionSpec {
-                app_id: "checked-desktop".into(), back_entry,
-            });
+            // PLAN-1134（T-03）：split 拓扑不挂进程内会话——启动器已把同一
+            // `checked-desktop` 会话跑在受检 back proxy 上，provider 走真实
+            // 回环 HTTP（`AUTO_UI_CHECKED_BACK_SPLIT` 是唯一开关）。
+            if super::ace_state_bridge::checked_back_split_base().is_none() {
+                engine.set_app_backend(crate::back_proxy::SessionSpec {
+                    app_id: "checked-desktop".into(), back_entry,
+                });
+            }
         }
         Ok(bridge)
     }

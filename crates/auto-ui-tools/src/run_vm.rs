@@ -84,6 +84,10 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
         //（`load_app`：入口 + 兄弟单元 + store 预处理 + 后端契约）。单文件
         // 源保持原单源入口；两条路都按具名拒绝出面源，不静默回退旧 VM。
         if has_sibling_units(entry) {
+            // PLAN-1134（T-03）：拓扑由启动器显式选择并打印（merged=进程内
+            // 零 TCP；split=受检 back proxy 上的真实回环 HTTP）。
+            prepare_checked_back_topology(entry)
+                .map_err(|error| format!("ace node desktop topology: {error}"))?;
             return auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(entry, access)
                 .map_err(|error| format!("ace node desktop app lane: {error}").into());
         }
@@ -95,6 +99,63 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
         .map_err(|error| format!("ace node desktop lane: {error}").into());
     }
     auto_ui_runtime::run_file_dynamic_ui(code, path)
+}
+
+/// PLAN-1134（T-03）：`AUTO_UI_BACK_TOPOLOGY=merged|split`。split 在启动器里
+/// 起受检 back proxy（同一 `checked-desktop` 会话），把回环基址写进
+/// `AUTO_UI_CHECKED_BACK_SPLIT`；merged 清掉该基址，桌面桥挂进程内会话。
+fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
+    let topology = std::env::var("AUTO_UI_BACK_TOPOLOGY")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match topology.as_str() {
+        "" | "merged" => {
+            std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
+            println!("  [ace-desktop] topology: merged (in-process backend, zero TCP)");
+            Ok(())
+        }
+        "split" => {
+            let project = entry
+                .parent()
+                .and_then(|front| front.parent())
+                .ok_or_else(|| "split topology needs a project directory above the entry".to_string())?;
+            let api = auto_lang_core::config::resolve_back_api(project)
+                .ok_or_else(|| "split topology requires src/back/api.at".to_string())?;
+            let policy = auto_ui_runtime::vm_sys_kill::parse_policy(
+                std::env::var(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV)
+                    .ok()
+                    .as_deref(),
+            )
+            .map_err(|error| format!("sys kill policy: {error}"))?;
+            let proxy = auto_ui_runtime::back_proxy::start(
+                auto_ui_runtime::back_proxy::BackProxyConfig {
+                    sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
+                        app_id: "checked-desktop".into(),
+                        back_entry: api,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| format!("checked back proxy: {error}"))?;
+            // 与 split 服务端同一 route_request 决策边：结束进程授权在这里。
+            proxy.set_sys_kill_policy("checked-desktop", policy);
+            let base = format!(
+                "http://127.0.0.1:{}/apps/checked-desktop",
+                proxy.port
+            );
+            std::env::set_var(
+                auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+                &base,
+            );
+            println!("  [ace-desktop] topology: split (loopback {base})");
+            // RunningProxy drop 不停机（宿主进程生命周期即 proxy 生命周期）。
+            Ok(())
+        }
+        other => Err(format!(
+            "unknown AUTO_UI_BACK_TOPOLOGY `{other}` (merged|split)"
+        )),
+    }
 }
 
 /// 入口同目录是否还有别的 `.at` 单元（产品多单元工程的判据）。
@@ -711,6 +772,52 @@ mod plan1134_launcher_tests {
         let entry = dir.join("app.at");
         std::fs::write(&entry, "widget App { view { text \"x\" {} } }\n").unwrap();
         assert!(!has_sibling_units(&entry));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// PLAN-1134（T-03）：启动器的拓扑选择——显式 split 起回环代理并把基址
+    /// 交给 provider，显式 merged 清掉该基址；未知名具名失败（不静默）。
+    #[test]
+    fn topology_selection_is_explicit_and_named() {
+        let dir = scratch("topology");
+        let front = dir.join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::create_dir_all(dir.join("src/back")).unwrap();
+        std::fs::write(
+            dir.join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]
+pub fn ping() int { return 7 }
+",
+        )
+        .unwrap();
+        let entry = front.join("app.at");
+        std::fs::write(&entry, "widget App { view { text \"x\" {} } }
+").unwrap();
+        let saved = std::env::var("AUTO_UI_BACK_TOPOLOGY").ok();
+
+        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "split");
+        super::prepare_checked_back_topology(&entry).expect("split topology must start");
+        let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
+            .expect("split base is published");
+        assert!(base.starts_with("http://127.0.0.1:") && base.ends_with("/apps/checked-desktop"), "{base}");
+
+        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "merged");
+        super::prepare_checked_back_topology(&entry).expect("merged topology must be accepted");
+        assert!(
+            auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none(),
+            "merged must clear the split base"
+        );
+
+        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "carrier-pigeon");
+        assert!(
+            super::prepare_checked_back_topology(&entry).is_err(),
+            "an unknown topology must be named-rejected"
+        );
+
+        match saved {
+            Some(value) => std::env::set_var("AUTO_UI_BACK_TOPOLOGY", value),
+            None => std::env::remove_var("AUTO_UI_BACK_TOPOLOGY"),
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

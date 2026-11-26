@@ -1082,6 +1082,21 @@ pub struct UiHttpProvider {
     next_job: u64,
     jobs: std::collections::HashMap<u64, std::thread::JoinHandle<Result<String, HttpFailure>>>,
     backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>,
+    /// PLAN-1134（T-03）：split 拓扑的受检回环代理基址（`<base>/apps/<id>`）；
+    /// 与进程内 `backend` 互斥（merged 恒走 native_json，零 TCP）。
+    split_base: Option<String>,
+}
+
+/// PLAN-1134（T-03）：split 拓扑基址环境变量（启动器写入并打印；运行时装
+/// 配 provider 与桌面桥共读这一个开关）。
+pub const CHECKED_BACK_SPLIT_ENV: &str = "AUTO_UI_CHECKED_BACK_SPLIT";
+
+/// 当前 split 基址（未设置 = merged 进程内）。
+pub fn checked_back_split_base() -> Option<String> {
+    std::env::var(CHECKED_BACK_SPLIT_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 impl UiHttpProvider {
@@ -1090,10 +1105,23 @@ impl UiHttpProvider {
     }
 
     pub(super) fn with_backend(backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>) -> Self {
+        let split_base = backend.is_none().then(checked_back_split_base).flatten();
         Self {
             next_job: 1,
             jobs: std::collections::HashMap::new(),
             backend,
+            split_base,
+        }
+    }
+
+    /// 显式 split 基址（单位测试与启动器接线用；优先于环境变量）。
+    #[cfg(test)]
+    fn with_split_base(base: String) -> Self {
+        Self {
+            next_job: 1,
+            jobs: std::collections::HashMap::new(),
+            backend: None,
+            split_base: Some(base),
         }
     }
 }
@@ -1108,13 +1136,22 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         };
         let body = body.map(str::to_string);
         let backend = self.backend.clone();
+        let split_base = self.split_base.clone();
         let handle = std::thread::spawn(move || {
             if let Some(target) = url.strip_prefix(super::ace_back_api::SCOPED_URL) {
-                let backend = backend.ok_or_else(|| {
-                    HttpFailure::Rejected("checked backend session unavailable".into())
-                })?;
-                return backend.native_json(&verb, target, body.as_deref())
-                    .map_err(HttpFailure::Rejected);
+                if let Some(backend) = backend {
+                    return backend.native_json(&verb, target, body.as_deref())
+                        .map_err(HttpFailure::Rejected);
+                }
+                // PLAN-1134（T-03）：split——真实回环 HTTP 打到受检 back proxy，
+                // 参数校验/授权门与 merged 走同一 route_request 决策边。
+                if let Some(base) = split_base {
+                    let url = format!("{}{}", base.trim_end_matches('/'), target);
+                    return plain_http_request(&verb, &url, body.as_deref());
+                }
+                return Err(HttpFailure::Rejected(
+                    "checked backend session unavailable".into(),
+                ));
             }
             plain_http_request(&verb, &url, body.as_deref())
         });
@@ -1213,3 +1250,81 @@ fn plain_http_request(
 }
 
 
+
+#[cfg(test)]
+mod plan1134_split_tests {
+    use super::*;
+    use ace_av::component_event_sessions::HttpProvider;
+
+    /// PLAN-1134（T-03）：split 拓扑的 `auto:back:` 请求走**真实回环 HTTP**
+    /// 到受检 back proxy（同一 `route_request` 决策边）；provider 无进程内
+    /// 会话，结果从代理执行 `api.at` 返回。
+    #[test]
+    fn p1134_split_provider_reaches_the_loopback_checked_backend() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = root.path().join("api.at");
+        std::fs::write(
+            &entry,
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 7 }\n",
+        )
+        .unwrap();
+        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
+            sessions: vec![crate::back_proxy::SessionSpec {
+                app_id: "split-test".into(),
+                back_entry: entry,
+            }],
+            ..Default::default()
+        })
+        .expect("checked back proxy starts");
+        let mut provider = UiHttpProvider::with_split_base(format!(
+            "http://127.0.0.1:{}/apps/split-test",
+            proxy.port
+        ));
+        let job = provider.http_start(
+            "auto.http.get-json.v1",
+            "auto:back:/api/ping",
+            None,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let result = loop {
+            if let Some(result) = provider.http_poll(job) {
+                break result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "split request never completed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let body = result.expect("split request must succeed");
+        assert_eq!(body, "7", "the proxy executed api.at and returned its value");
+    }
+
+    /// merged 语义负控：既无进程内会话也无 split 基址时，`auto:back:` 具名
+    /// 拒绝（不静默落到某处）。
+    #[test]
+    fn p1134_scoped_request_without_a_backend_is_named_rejected() {
+        let mut provider = UiHttpProvider::with_backend(None);
+        provider.split_base = None;
+        let job = provider.http_start(
+            "auto.http.get-json.v1",
+            "auto:back:/api/ping",
+            None,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let result = loop {
+            if let Some(result) = provider.http_poll(job) {
+                break result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the rejected request never settled"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(
+            matches!(&result, Err(HttpFailure::Rejected(reason)) if reason.contains("checked backend session unavailable")),
+            "expected a named rejection, got {result:?}"
+        );
+    }
+}
