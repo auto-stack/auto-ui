@@ -390,22 +390,35 @@ fn generate_package_sfc_leaf(
 ) -> Result<PackageSfc, String> {
     // 受检描述：字段/初值/处理器赋值（同名一次编译）。
     let caps = package_caps();
-    let compiled = ace_core::source::age_package::compile_age_package_with_scenario(
-        units,
-        entry,
-        ace_av::age_component::LegacyWidgetAlias::Accept,
-        &caps,
-        &ace_av::age_component::ComponentScenario {
-            instances: 1,
-            ops: Vec::new(),
-        },
-    )
-    .map_err(|ds| {
-        ds.iter()
-            .map(|d| format!("{}: {}", d.code, d.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
+    let alias = ace_av::age_component::LegacyWidgetAlias::Accept;
+    let diagnostics = |ds: Vec<ace_core::atom_text::Diagnostic>| {
+        ds.iter().map(|d| format!("{}: {}", d.code, d.message)).collect::<Vec<_>>().join("; ")
+    };
+    // PLAN-1134（复审 R2）：widget-runtime 模式是带场景模式的**超集**（同一份描述与
+    // 受检模块，外加 widget 运行时入口），所以先按它编译一次——下面走受检 widget 分支
+    // 时直接复用，不必把整个包再编译第二遍（025 实测 14.8 s → 约一半）。它失败时回退
+    // 到带场景模式，后续路径与此前逐字节一致。
+    let runtime_compiled = ace_core::source::age_package::compile_age_package_widget_runtime(
+        units, entry, alias, &caps,
+    ).ok();
+    let scenario_compiled;
+    let compiled: &ace_core::source::age_package::AgePackageCompilation = match &runtime_compiled {
+        Some(compiled) => compiled,
+        None => {
+            scenario_compiled = ace_core::source::age_package::compile_age_package_with_scenario(
+                units,
+                entry,
+                alias,
+                &caps,
+                &ace_av::age_component::ComponentScenario {
+                    instances: 1,
+                    ops: Vec::new(),
+                },
+            )
+            .map_err(&diagnostics)?;
+            &scenario_compiled
+        }
+    };
     let node = compiled.entry_node()
         .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
     let entry_component = compiled.description.components.iter()
@@ -423,9 +436,13 @@ fn generate_package_sfc_leaf(
                 .expect("validated route entry").source = source.clone();
             live_units
         });
-        return checked_widgets::generate(
-            live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell,
-        );
+        // 单元没有替换、且 widget-runtime 编译可用：复用它；否则按原路重新编译。
+        return match (&runtime_compiled, live_units.as_deref()) {
+            (Some(compiled), None) => checked_widgets::generate_compiled(units, entry, compiled, route.as_ref(), shell),
+            _ => checked_widgets::generate(
+                live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell,
+            ),
+        };
     }
     if !shell && route.as_ref().is_some_and(|page| {
         page.commands.is_empty() && page.web_params.is_empty()
