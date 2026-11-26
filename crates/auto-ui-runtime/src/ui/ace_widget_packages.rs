@@ -62,7 +62,12 @@ pub(super) fn quote_reserved_object_keys(src: &str) -> String {
             let start = i;
             i += 1;
             while i < bytes.len() && bytes[i] != b'"' {
-                i += if bytes[i] == b'\\' { 2 } else { 1 };
+                // An escape steps over the escaped character (it may be multi-byte).
+                i += if bytes[i] == b'\\' {
+                    1 + src[i + 1..].chars().next().map_or(0, char::len_utf8)
+                } else {
+                    src[i..].chars().next().map_or(1, char::len_utf8)
+                };
             }
             i = (i + 1).min(bytes.len());
             out.push_str(&src[start..i]);
@@ -110,7 +115,12 @@ fn object_literal_end(src: &str, open: usize) -> Option<usize> {
             b'"' => {
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    // An escape steps over the escaped character (it may be multi-byte).
+                    i += if bytes[i] == b'\\' {
+                        1 + src[i + 1..].chars().next().map_or(0, char::len_utf8)
+                    } else {
+                        src[i..].chars().next().map_or(1, char::len_utf8)
+                    };
                 }
             }
             b'/' if bytes[i..].starts_with(b"//") => {
@@ -144,7 +154,11 @@ fn quote_top_level_keys(inner: &str) -> String {
             let start = i;
             i += 1;
             while i < inner.len() && !inner[i..].starts_with('"') {
-                i += if inner[i..].starts_with('\\') { 2 } else { 1 };
+                i += if inner[i..].starts_with('\\') {
+                    1 + inner[i + 1..].chars().next().map_or(0, char::len_utf8)
+                } else {
+                    inner[i..].chars().next().map_or(1, char::len_utf8)
+                };
             }
             i = (i + 1).min(inner.len());
             out.push_str(&inner[start..i]);
@@ -223,6 +237,16 @@ mod reserved_key_tests {
         assert_eq!(
             quote_reserved_object_keys(src),
             "let r = { a: f(tag, { type: 1 }), \"tag\": 2 }\n"
+        );
+    }
+
+    #[test]
+    fn plan1146_an_escaped_multibyte_character_inside_a_string_is_skipped_whole() {
+        // 029 的真实源：字符串里反斜杠后跟多字节字符；按 2 字节前进会切在字符中间。
+        let src = "let s = \"a\\全b: 1\"\nlet r = { tag: 2 }\n";
+        assert_eq!(
+            quote_reserved_object_keys(src),
+            "let s = \"a\\全b: 1\"\nlet r = { \"tag\": 2 }\n"
         );
     }
 }

@@ -4593,7 +4593,11 @@ fn rewrite_int_text_concat(src: &str, int_fields: &[String]) -> String {
             let open = i;
             let mut close = i + 1;
             while close < bytes.len() && bytes[close] != b'"' && bytes[close] != b'\n' {
-                close += if bytes[close] == b'\\' { 2 } else { 1 };
+                close += if bytes[close] == b'\\' {
+                    1 + src[close + 1..].chars().next().map_or(0, char::len_utf8)
+                } else {
+                    src[close..].chars().next().map_or(1, char::len_utf8)
+                };
             }
             if close >= bytes.len() || bytes[close] != b'"' {
                 out.push('"');
