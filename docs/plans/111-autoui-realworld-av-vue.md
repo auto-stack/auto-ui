@@ -454,6 +454,8 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 - 待修：`a2x-ts` 视图降级对 `.store.<字段>` 读取的所有权分类——当前生成 `l3___agg_effect_0 = t43["st_me"]` 后按拥有量释放；需按借用（或 clone 后释放）处理，覆盖 User/Article 记录与 Str 字段，并加正反用例（模板：023 的 nav 读 `.store.me.username`）。
 - - 2026-11-26 续（所有权定位）：把 `resolve.rs::eval_for_effect` 的纯地方读取（FieldGet/TupleGet/ListFieldGet/ObjectGet/ElemView）从 owned 临时量里排除后（WIP，未提交），双释放变成 **use-after-free on Str#2**——说明根不在视图临时量，而在**合成 Store→模型的浅拷贝**：`age_component.rs:4340` 把 Store 字段物化成 `__age_s_0_<field>` 只读局部，合成模型记录再以 `{ "st_me": l2___age_s_0_st_me, … }` 直接别名进模型（`gen/.../App.vue:3147`），而同一 finally 先释放那些局部、模型的 `a2x_rec_free_..._model` 又释放 `st_me`（`:2269`）——两种顺序分别得到双释放与 use-after-free。AV 侧靠 `copy_model_fields` 每帧深拷贝进模型（模型自有所属），TS 侧缺同一步。
 - 正确修法（下一轮）：在合成 Store→模型适配处对**记录/Str 字段做深拷贝**（`a2x_rec_clone_*`/`a2x_str_clone`），让模型真正拥有副本；视图临时量对模型的读取按借用（不回写、不释放）。两侧一起改并加正反回归（023 nav 的 `.store.me == nil` 与 `.store.me.username` 是活模板）。
+- 2026-11-26 续（第二层：借用局部量被当拥有）：在 a2x-ts 记录构造处对记录字段做深拷贝（AutoLang `0e8ec1931`，a2x-ts 44/44、core 1003/1003、AV lib 45/45 保持绿）后，模型不再别名 Store 物化局部；浏览器推进到下一层 `A2xTrap: use-after-free on Str#22`，栈落在 `storeData`（快照 Store 时 `a2x_str_utf8` 读到已释放的 Str，`t06-devprobe2.log`）。原因：合成 view/handler 体把模型字段物化成 `__age_s_{inst}_{field}` 局部，`compute_body_facts` 只按类型判 owned，于是在函数收尾把**从模型/Store 借来的值**释放了。
+- 第三层修法（下一轮）：按函数种类定所有权——view/handler 里从入参模型绑定的 `__age_s_*` 局部是借用（不释放）；init 里是新建字面量（移交进模型，不需要 clone+free）；`return_model` 只对借用来源做 clone。实现点：合成处给这些局部标注借用（或在 facts 里按函数种类/名字跳过 `__age_s_*`），并加正反回归（023 nav 的 `me == nil`、`me.username`）。
 - 修好后：重启 `auto service --server rust -B 18123`（release 缓存已在主检出布局下，约秒级）+ `vite build`（秒级）+ `node t06-browser.mjs <dist> 18123 <playwright>`，全绿后写 T-06 收据并进 T-07 终审。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: work（T-06 修 A2Vue 双释放）
@@ -469,3 +471,14 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | t
 - 下一轮实现：合成适配处对记录/Str 字段深拷贝 + 视图按借用；正反回归用 023 的 `me == nil` 与 `me.username`；随后重跑 `t06-browser.mjs` 9 项断言。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 15 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（WIP 已回滚） | next: work（T-06 所有权深拷贝）
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（记录构造已按值拷贝；借用局部量是下一层）| outcome: pass（推进，未完成）| worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净；wt-guard 双 clean）| branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `0e8ec1931`（落 T-06 修复用）| delivery_commit: 未落地 | task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen3,build3,browser4,devprobe2}.log` | blockers: A2Vue 借用局部量所有权（本计划 T-06 内修）| next_responsible_role: work（T-06 第三层）
+
+**本轮**
+
+- 修：a2x-ts `RecordCtor` 对记录字段改用 `a2x_rec_clone_*`（记录是值；列表仍共享，Str 仍 `to_owned`）——AutoLang `0e8ec1931`。生成物复核：模型构造处 `"st_me": a2x_rec_clone_t4_backm3_api_User(...)`（`App.vue:3147/3278/...`）。
+- 验证：a2x-ts 44/44、core conformance 1003/1003、AV lib 45/45；A2Vue 重新生成（`t06-gen3.log`）+ 构建（1.95s，`t06-build3.log`）。
+- 浏览器：双释放消失，推进到 `storeData` 的 use-after-free（`t06-browser4.log`/`t06-devprobe2.log`）——即合成体收尾释放了从模型借来的 `__age_s_*` 局部量。这是下一层的唯一缺口。
+- 环境：后端与 vite 已停、端口释放；A2Vue node_modules 与 `deps/` 的 407 个 junction 已清；`wt-guard` 双 clean。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 16 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `0e8ec1931` | next: work（T-06 第三层：借用局部量）
