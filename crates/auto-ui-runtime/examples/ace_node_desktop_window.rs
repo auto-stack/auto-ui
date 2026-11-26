@@ -336,6 +336,7 @@ fn main() {
                             "max_ms": stats.max_ms,
                             "timeout_offsets_ms": stats.timeout_offsets_ms,
                             "timeout_diagnostics": stats.timeout_diagnostics,
+                            "latencies_ms": stats.latencies_ms,
                         }),
                     );
                 }
@@ -384,6 +385,8 @@ struct WmNullProbe {
     timeout_offsets_ms: Vec<Option<f64>>,
     /// 每次超时瞬间的 UI 线程定位（偏移毫秒、是否在 `step()` 内、距上次建帧毫秒）。
     timeout_diagnostics: Vec<(Option<f64>, bool, bool, Option<f64>)>,
+    /// 每次探测的往返毫秒（D-1134-01 判据辅助：看清是"偶发长尾"还是"普遍慢"）。
+    latencies_ms: Vec<f64>,
 }
 
 #[cfg(windows)]
@@ -438,6 +441,7 @@ fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let mut guard = sink.lock().unwrap();
             guard.sent += 1;
+            guard.latencies_ms.push(ms);
             if ms >= WM_NULL_TIMEOUT_MS as f64 {
                 guard.timeouts += 1;
                 let offset = auto_ui_runtime::ui::ace_node_desktop::sampling_started()
