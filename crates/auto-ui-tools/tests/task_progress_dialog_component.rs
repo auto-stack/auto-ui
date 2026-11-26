@@ -693,6 +693,67 @@ fn relocated_package_generates_the_consumer_and_shared_validation() {
     for emitted in [&app_source, &component] {
         assert!(!emitted.contains("D:/") && !emitted.contains("D:\\\\"), "a development path leaked into the generated output");
     }
+
+    // X-01 negative: without the declared dependency, strict generation must
+    // fail by naming it instead of picking up another checkout's package.
+    fs::remove_dir_all(&package).unwrap();
+    let strict = auto_ui_tools::tool_ops::GenerateOptions { strict: Some(true), ..Default::default() };
+    let result = auto_ui_tools::tool_ops::generate_report_with(&request, &strict);
+    let named = match &result {
+        Err(error) => format!("{error}").contains("task_progress"),
+        Ok(report) => format!("{report:?}").contains("package load failed") && format!("{report:?}").contains("task-progress"),
+    };
+    let text = match &result {
+        Err(error) => format!("{error}"),
+        Ok(report) => format!("{report:?}"),
+    };
+    assert!(text.contains("package load failed") && text.contains("packages/task-progress"),
+        "the missing task_progress dependency must be named, got {text}");
+}
+
+/// X-01: the package name collides with no builtin element, the official
+/// component compiles through both generators, and a same-named widget in
+/// the consumer is rejected by name: a package never silently takes over a
+/// registered widget.
+#[test]
+fn official_component_compiles_and_a_same_name_widget_is_rejected() {
+    let schema = fs::read_to_string(repository().join("crates/auto-ui-compiler/schema/aura.at")).unwrap();
+    let folded: String = schema.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    assert!(!folded.contains("taskprogressdialog"), "a builtin already owns the component name");
+    let source = repository().join("packages/task-progress/task_progress.at");
+    let path = source.to_str().unwrap();
+    let rust = auto_ui_compiler::pipeline::ui_build(path, "ui", "rust", None).expect("official Rust generation");
+    assert!(rust.contains("TaskProgressDialog") && rust.contains("cancelRequested"));
+    let vue = auto_ui_compiler::pipeline::ui_build(path, "ui", "vue", None).expect("official Vue generation");
+    assert!(vue.contains("<template>") && vue.contains("closeRequested"));
+
+    let (model, helpers) = package_sources();
+    let consumer = r#"
+widget App {
+    model { var open bool = true }
+    view {
+        col {
+            TaskProgressDialog (open: .open) {}
+        }
+    }
+}
+widget TaskProgressDialog (open: bool = false) {
+    view {
+        text "local-widget"
+    }
+}
+"#;
+    let ast = Parser::from(&format!("{consumer}
+{helpers}
+{}", model.replace(MODEL_IMPORT, "")))
+        .with_session(CompilerSession::ui())
+        .parse_domain(&auto_ui_dialect::UiDialect);
+    let rejected = format!(
+        "{}",
+        auto_ui_compiler::ui_ast::lower_ui(&auto_ui_dialect::UiCode(ast.unwrap())).unwrap_err()
+    );
+    assert!(rejected.contains("duplicate widget declaration") && rejected.contains("TaskProgressDialog"),
+        "a same-named widget must be rejected by name, got {rejected}");
 }
 
 
@@ -727,3 +788,25 @@ fn close_is_refused_until_a_legal_terminal_state() {
 }
 
 
+
+/// The single footer button acts as Cancel while running and as Close at a
+/// terminal state, with the same locks as the Escape paths.
+#[test]
+fn footer_button_is_cancel_then_close_with_the_same_locks() {
+    let mut model = running();
+    let queued = binding(&model);
+    act(&mut model, "Action", std::slice::from_ref(&queued));
+    assert_eq!(int(&model, "requests"), 1);
+    assert_eq!(int(&model, "closes"), 0);
+    let queued = binding(&model);
+    act(&mut model, "Action", std::slice::from_ref(&queued));
+    assert_eq!(int(&model, "requests"), 1, "the footer button stays locked while running");
+    set(&mut model, "state", Value::str("failed"));
+    tick(&mut model);
+    let footer = binding(&model);
+    act(&mut model, "Action", std::slice::from_ref(&footer));
+    assert_eq!(int(&model, "closes"), 1);
+    assert_eq!(int(&model, "requests"), 1, "Close never cancels");
+    act(&mut model, "Action", std::slice::from_ref(&footer));
+    assert_eq!(int(&model, "closes"), 1, "a repeated Close gesture is locked");
+}

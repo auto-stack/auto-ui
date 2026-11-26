@@ -15,7 +15,7 @@ use auto.json
 use task_progress_model: tp_state_terminal, tp_config_code, tp_config_message, tp_results_code
 
 widget TaskProgressDialog (open: bool = false, taskId: str = "", runId: str = "", snapshotRevision: int = 0, title: str = "", currentStep: str = "", state: str = "running", mode: str = "determinate", completed: int = 0, total: int = 0, succeeded: int = 0, failed: int = 0, skipped: int = 0, results: List = [], canCancel: bool = true, cancelPending: bool = false, response: str = "") {
-    msg { Tick, Cancel(str), Close(str), "cancelRequested"(str), "closeRequested"(str), "error"(str) }
+    msg { Tick, Action(str), Cancel(str), Close(str), "cancelRequested"(str), "closeRequested"(str), "error"(str) }
 
     model {
         var interval int = 50
@@ -64,6 +64,10 @@ widget TaskProgressDialog (open: bool = false, taskId: str = "", runId: str = ""
         close_visible => .is_terminal
         // Escape 与遮罩走同一个 onclose：非终态不得关闭运行中的任务。
         close_disabled => .open == false || .valid == false || .is_terminal == false || .close_locked
+        // 页脚始终是同一个按钮：运行中为取消，终态为关闭。节点身份不变，
+        // 终态切换时焦点留在按钮上，不需要重新定位。
+        action_caption => if .is_terminal { "关闭" } else { .cancel_caption }
+        action_disabled => if .is_terminal { .close_disabled } else { .cancel_disabled }
     }
 
     view {
@@ -111,19 +115,10 @@ widget TaskProgressDialog (open: bool = false, taskId: str = "", runId: str = ""
                         }
                     }
                     dialog-footer (style: "gap-2") {
-                        if .cancel_visible {
-                            button .cancel_caption {
-                                onclick: .Cancel(action_binding)
-                                disabled: .cancel_disabled
-                                style: "h-8 rounded-md"
-                            }
-                        }
-                        if .close_visible {
-                            button "关闭" {
-                                onclick: .Close(action_binding)
-                                disabled: .close_disabled
-                                style: "h-8 rounded-md bg-primary text-primary-foreground"
-                            }
+                        button .action_caption {
+                            onclick: .Action(action_binding)
+                            disabled: .action_disabled
+                            style: if .is_terminal { "h-8 rounded-md bg-primary text-primary-foreground" } else { "h-8 rounded-md" }
                         }
                     }
                 }
@@ -273,6 +268,34 @@ widget TaskProgressDialog (open: bool = false, taskId: str = "", runId: str = ""
                     .action_key = key
                     .binding = str.uuid()
                     .bindings = [.binding]
+                }
+            }
+        }
+
+        // 页脚按钮：按当前任务状态执行取消或关闭，两边的锁与校验相同。
+        .Action(action_binding) -> {
+            if action_binding == .binding {
+                if .is_terminal {
+                    if .close_disabled == false {
+                        .close_locked = true
+                        .seq = .seq + 1
+                        ."closeRequested"(json.stringify({
+                            instanceToken: .instance_token, seq: .seq, taskId: .target_task, runId: .target_run,
+                            baseRevision: .target_revision
+                        }))
+                    }
+                } else {
+                    if .cancel_disabled == false {
+                        .cancel_locked = true
+                        .awaiting = true
+                        .cancel_seq = .cancel_seq + 1
+                        .seq = .seq + 1
+                        .rejection = ""
+                        ."cancelRequested"(json.stringify({
+                            instanceToken: .instance_token, seq: .seq, taskId: .target_task, runId: .target_run,
+                            baseRevision: .target_revision
+                        }))
+                    }
                 }
             }
         }

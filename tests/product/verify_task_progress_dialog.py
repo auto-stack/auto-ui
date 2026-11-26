@@ -37,6 +37,8 @@ EXIT_LIMIT = 30.0
 TITLE_A = "校验导入记录"
 TITLE_B = "逐项发现记录"
 CANCEL = "取消任务"
+LOCKED = "已请求取消，等待任务响应"
+CANCELLING = "正在取消"
 CLOSE = "关闭"
 
 
@@ -409,6 +411,11 @@ class VueTaskSession:
                               "focused": "[active]" in flags})
         return found
 
+    def dialog_is_active(self, title):
+        """True when the dialog container itself holds the accessible focus."""
+        return any(re.search(rf'- dialog "{re.escape(title)}" \[active\]', line)
+                   for line in self.last_snapshot.splitlines())
+
     def dialog(self, title):
         """The dialog role node and everything under it."""
         lines = self.last_snapshot.splitlines()
@@ -562,6 +569,8 @@ def case_progress_cancel(session):
     press(session, "开始校验")
     _, readback = wait_until(session, lambda snap, rb: at_fixture(session, snap, rb),
                              8, "the 6/10 fixture snapshot")
+    wait_until(session, lambda snap, rb: "R06 的值不是非空正整数" in session.dialog(TITLE_A), 2,
+               "the failure detail to join the snapshot")
     dialog_requires(session, TITLE_A, "6/10 完成", "5 成功、1 失败", "60%", "正在处理",
                     "R06 的值不是非空正整数")
     press(session, CANCEL)
@@ -582,6 +591,7 @@ def case_progress_cancel(session):
     requires(readback.unstarted == unexecuted(readback),
              "the unexecuted list must be exactly the remaining fixture items", readback.text)
     requires(starts_in(readback.trace) == done, "the trace must hold one start per completed item", readback.trace)
+    requires("hidden;" not in readback.trace, "an earlier run's hide threshold must not hide this task", readback.trace)
     # R06 is the only invalid record: accepted output doubles every started valid id.
     expected_output = "".join(f"{index * 2}," for index in range(1, done + 1) if index != 6)
     requires(readback.accepted == expected_output,
@@ -593,9 +603,17 @@ def case_progress_cancel(session):
     _, after = wait_until(session, lambda snap, rb: TITLE_A not in snap, 4, "the dialog to close")
     requires(after.trace == before and after.state == "cancelled",
              "closing the dialog must not restart or alter the task", after.text)
+    if session.backend == "vue":
+        # Closing returns the focus to an operable control of the parent page.
+        session.snapshot()
+        active = [line for line in session.last_snapshot.splitlines() if "[active]" in line]
+        requires(active and "- dialog" not in active[0], "focus must return to the parent page after closing",
+                 session.last_snapshot[-1500:])
+        session.out_dir.joinpath("focus-after-close.txt").write_text("\\n".join(active), encoding="utf-8")
     session.screenshot("progress-cancel.png")
     return ["fixture-6-of-10", "cancel-once", "owner-confirms-stop", "unexecuted-listed",
-            "accepted-from-validation", "close-terminal"]
+            "accepted-from-validation", "no-stale-hide-threshold", "close-terminal",
+            "focus-returns-to-page" if session.backend == "vue" else "close-terminal-native"]
 
 
 def case_finish_failed(session):
@@ -612,10 +630,42 @@ def case_finish_failed(session):
                     "R06 的值不是非空正整数", CLOSE)
     dialog_lacks(session, TITLE_A, CANCEL)
     requires(readback.accepted == "2,4,6,8,10,14,16,18,20,",
-             "accepted records must be the real validation results", readback.text)
+             "accepted records must be the validation results", readback.text)
+    if session.backend == "vue":
+        requires(control(session, CLOSE)["focused"], "Close must hold focus once the task is terminal",
+                 session.last_snapshot[-2000:])
+    else:
+        focus = system_focus(session, "terminal")
+        requires(focus["focused"] == [CLOSE], "Close must hold focus once the task is terminal", focus)
     session.key("Escape")
     wait_until(session, lambda snap, rb: TITLE_A not in snap, 4, "Escape to close the terminal dialog")
-    return ["escape-keeps-running", "failed-terminal", "escape-closes-terminal"]
+    return ["escape-keeps-running", "failed-terminal", "terminal-focus-on-close",
+            "escape-closes-terminal"]
+
+
+def case_cancelling_state(session):
+    """§5: an accepted request shows "cancelling", stays locked, then the owner confirms."""
+    press(session, "开始慢速校验")
+    running_past(session, 1)
+    press(session, CANCEL)
+    _, readback = wait_until(session, lambda snap, rb: rb.state == "cancelling", 4,
+                             "the owner to publish cancelling")
+    dialog_requires(session, TITLE_A, "正在取消")
+    dialog_lacks(session, TITLE_A, CANCEL, "已取消", CLOSE)
+    target = control(session, "正在取消")
+    requires(target["disabled"], "Cancel must stay locked while cancelling", session.last_snapshot[-2000:])
+    try:
+        session.press(target["handle"])
+    except ExpectedActionFailure:
+        pass
+    time.sleep(0.2)
+    readback = Readback(session.snapshot())
+    requires(readback.trace.count("cancel-requested;") == 1 and readback.state == "cancelling",
+             "a locked control must not reach the owner again", readback.text)
+    _, readback = wait_until(session, lambda snap, rb: rb.state == "cancelled", 8,
+                             "the owner to confirm the stop")
+    requires(readback.trace.count("cancel-requested;") == 1, readback.trace)
+    return ["cancelling-published", "cancelling-caption", "cancelling-locked", "then-cancelled"]
 
 
 def case_reject_cancel(session):
@@ -696,6 +746,18 @@ def case_hide_reopen(session):
             hidden = readback
         time.sleep(0.04)
     requires(hidden is not None, "the dialog was never hidden by its owner", session.last_snapshot[-2500:])
+    # While the owner hides the dialog, input belongs to the parent page again.
+    page_dark = False
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        snapshot = session.snapshot()
+        if TITLE_A not in snapshot:
+            press(session, "切换明暗")
+            page_dark = True
+            break
+        time.sleep(0.04)
+    requires(page_dark, "a parent-page control must be operable while the dialog is hidden",
+             session.last_snapshot[-2000:])
     _, readback = wait_until(session, lambda snap, rb: "shown;" in rb.trace and TITLE_A in snap,
                              8, "the owner to show the dialog again")
     requires(readback.completed >= 5, "reopening must show the current run", readback.text)
@@ -704,7 +766,8 @@ def case_hide_reopen(session):
     requires("hidden;" in readback.trace and readback.trace.index("hidden;") < readback.trace.index("shown;"),
              readback.trace)
     dialog_requires(session, TITLE_A, f"{readback.completed}/10 完成", CANCEL)
-    return ["owner-hides", "run-continues-hidden", "reopen-same-run", "reopen-keeps-results"]
+    return ["owner-hides", "run-continues-hidden", "parent-page-takes-input", "reopen-same-run",
+            "reopen-keeps-results"]
 
 
 def case_remount_pending(session):
@@ -716,14 +779,14 @@ def case_remount_pending(session):
     _, readback = wait_until(session, lambda snap, rb: "remounted;" in rb.trace and TITLE_A in snap,
                              6, "the owner-driven remount")
     requires(readback.trace.index("unmount;") < readback.trace.index("remounted;"), readback.trace)
-    session.snapshot()
-    pending = session.buttons("已请求取消，等待任务响应")
-    if pending:
-        # Still waiting for the owner: the remounted instance must stay locked.
-        requires(pending[-1]["disabled"], "the remounted dialog must stay locked while the owner is pending",
-                 session.last_snapshot[-2500:])
-    session.out_dir.joinpath("remount-lock.json").write_text(
-        json.dumps({"observed_pending_lock": bool(pending)}), encoding="utf-8")
+    # The remounted instance must be seen still locked while the owner is pending.
+    _, waiting = wait_until(
+        session,
+        lambda snap, rb: "remounted;" in rb.trace and rb.state == "cancelling"
+        and any(item["disabled"] for item in session.buttons(CANCELLING)),
+        6, "the remounted dialog to show its locked cancel control")
+    requires(waiting.trace.count("cancel-requested;") == 1,
+             "the remounted instance must not repeat the request", waiting.trace)
     _, readback = wait_until(session, lambda snap, rb: rb.state == "cancelled", 6, "the cancelled state")
     requires(readback.trace.count("cancel-requested;") == 1,
              "the remounted dialog must not repeat the request", readback.trace)
@@ -821,6 +884,23 @@ def case_cannot_cancel(session):
     target = control(session, CANCEL)
     requires(target["disabled"], "Cancel must be disabled for a non-interruptible task",
              session.last_snapshot[-2500:])
+    if session.backend == "vue":
+        requires(session.dialog_is_active(TITLE_A), "the dialog container must hold focus when nothing is cancellable",
+                 session.last_snapshot[-2000:])
+        active = [line for line in session.last_snapshot.splitlines() if "[active]" in line]
+        session.out_dir.joinpath("focus.txt").write_text(chr(10).join(active), encoding="utf-8")
+    else:
+        focus = system_focus(session, "not-cancellable")
+        # Native has no focusable dialog container: focus stays on the trigger.
+        # The contract that can be observed here is that no page control is
+        # operable (the system tree reports them disabled) and focus stays in
+        # the owned window.
+        # Native has no focusable dialog container: the trigger keeps the focus
+        # flag while every page control is disabled behind the modal.
+        requires(CANCEL not in focus["focused"], "a disabled control must not hold focus", focus)
+        page = [row for row in focus["buttons"] if row["name"] != CANCEL]
+        requires(page and all(row["enabled"] is False for row in page),
+                 "every page control must be disabled behind the modal", focus)
     try:
         # A disabled control may carry no actionable reference at all.
         session.press(target["handle"])
@@ -834,7 +914,7 @@ def case_cannot_cancel(session):
     session.out_dir.joinpath("disabled-press.json").write_text(
         json.dumps({"refused_by_provider": refused_by_provider}), encoding="utf-8")
     session.screenshot("cannot-cancel.png")
-    return ["non-interruptible-notice", "cancel-disabled", "no-request-from-disabled",
+    return ["non-interruptible-notice", "cancel-disabled", "focus-stays-in-dialog", "no-request-from-disabled",
             "disabled-press-refused" if refused_by_provider else "disabled-press-ignored"]
 
 
@@ -908,6 +988,55 @@ if ($window[2] -eq 'invoke') {
 """
 
 
+SYSTEM_FOCUS = r"""
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+$ErrorActionPreference = 'Stop'
+$window = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'system-window.txt')) -split ' '
+$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([long]$window[0]))
+if ($root.Current.ProcessId -ne [int]$window[1]) { throw 'system window owner changed' }
+# The element-level focus flag of the application's own tree: it does not
+# depend on the window being the foreground window.
+$condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button)
+$buttons = @()
+foreach ($node in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+    $buttons += @{name=$node.Current.Name; enabled=$node.Current.IsEnabled; focus=$node.Current.HasKeyboardFocus}
+}
+$focusedButtons = @()
+foreach ($row in $buttons) { if ($row.focus) { $focusedButtons += $row.name } }
+[Console]::WriteLine((@{
+    focused = $focusedButtons
+    buttons = $buttons
+} | ConvertTo-Json -Depth 4))
+"""
+
+
+def system_focus(session, label):
+    """Where the real keyboard focus is, read from the Windows UIA tree."""
+    session.snapshot()
+    (session.out_dir / "system-window.txt").write_text(
+        f'{session.identity["window"]["handle"]} {session.identity["window"]["pid"]} read', encoding="ascii")
+    script = session.out_dir / "system-focus.ps1"
+    script.write_text(SYSTEM_FOCUS, encoding="utf-8-sig")
+    helper = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-STA", "-File", str(script)],
+        capture_output=True, timeout=ACTION_LIMIT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    requires(helper.returncode == 0, "Windows UIA focus reader failed",
+             helper.stderr.decode("utf-8", "replace")[-1200:])
+    evidence = json.loads(helper.stdout.decode("utf-8-sig"))
+    (session.out_dir / f"system-focus-{label}.json").write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    return evidence
+
+
+def page_control(session, label):
+    """Press a control of the parent page through the provider."""
+    return press(session, label)
+
+
 def case_system_tree(session):
     """X-07: the real Windows accessibility tree of the owned window drives Cancel."""
     # The slower cadence keeps the task running while the system reader starts.
@@ -979,6 +1108,7 @@ def case_negative_control(session):
 CASES = {
     "progress-cancel": (case_progress_cancel, "J-01,J-02,J-04 / AC-01,02,04,05", "MCP actions + app readback", "native,vue"),
     "finish-failed": (case_finish_failed, "J-01 / AC-02,04", "MCP keyboard + readback", "native,vue"),
+    "cancelling-state": (case_cancelling_state, "§5 任务状态 / AC-02,03", "MCP actions + readback", "native,vue"),
     "reject-cancel": (case_reject_cancel, "J-02 / AC-02,03", "MCP actions + readback", "native,vue"),
     "empty-task": (case_empty_task, "J-01 / AC-02", "MCP actions + readback", "native,vue"),
     "indeterminate": (case_indeterminate, "J-01 / AC-02", "MCP actions + readback", "native,vue"),

@@ -1,6 +1,6 @@
 # PLAN-095 实施决策与探针
 
-当前合同为 r2。实施工作树 `D:/autostack/.wt/ui-095/auto-ui`，分支 `codex/ui-095-task-progress-dialog`，基线 `a44c68cb13c7a138ac0ea2ade37a49802f33c452`。
+当前合同为 r3（2026-11-26 用户授权仅以 Windows Native VM 与 Windows Vue 两门验收；Linux 两门如实记 not_run 并转债务跟踪）。实施工作树 `D:/autostack/.wt/ui-095/auto-ui`，分支 `codex/ui-095-task-progress-dialog`，基线 `a44c68cb13c7a138ac0ea2ade37a49802f33c452`。
 
 ## 依赖与基线
 
@@ -52,10 +52,16 @@
 | 缺浏览器 MCP 配置 | `not_run`，退出码 2 |
 | `cargo nextest run … --test task_progress_dialog_component` | 9/9，合计约 1.0–2.9 秒，单用例 0.08–1.07 秒 |
 | 兄弟组件定向回归 | prompt_dialog、tag_input、file_dialog、pagination、command_palette、color_picker 共 34/34 |
-| Linux native、Linux Vue | 无 VMware runner，`not_run`；本 runner 也只为 Windows 准备，非 Windows 主机记 `not_run` |
+| Linux native、Linux Vue | 无 VMware runner，`not_run`，r3 起不再是交付前置；本 runner 只为 Windows 准备，非 Windows 主机记 `not_run` |
+
+| R-8 | 原生对话框没有可聚焦的容器：任务不可取消时焦点标志留在触发按钮上，模态把页面控件全部置为禁用（UIA 可见）。Vue 的对话框容器自身获得焦点 | 未修。组件不另造焦点服务；规范把它写成原生平台的已知差异 |
+| R-9 | 验证机桌面不交互时，系统级 `FocusedElement` 属于另一个进程（锁屏界面） | 焦点证据一律读应用自身 UIA 树的 `HasKeyboardFocus`，不依赖前台窗口 |
 
 ## 边界
 
+- 证据绑定方式：产品门证据按源码提交加依赖提交识别，二进制 SHA256 只作为当次运行的参考——同一源码重建的 `auto-ui-tool.exe` 哈希并不稳定。
+
 - Linux 两门未运行。按 r2，AC-04 与 AC-07 要求四个平台门都有通过结果，这一项需要用户决定验收范围。
 - 原生截图由工具写入应用目录后由 runner 移入证据目录；应用源码目录不留产物。
+- 对话框宿主被滚出视口时，原生可访问性树不登记对话框控件（R-2）。在可滚动长页面上放置本组件前需把宿主放在视口内，或等待运行时修复；这不是受支持的场景。
 - 千条明细用例在 native 下首轮可能是整表标定帧（`results-window.json` 记录实际形态），首末项均可读。

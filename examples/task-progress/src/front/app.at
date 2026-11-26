@@ -194,6 +194,8 @@ widget App {
         }
         .ToggleTheme -> { .dark_mode = !.dark_mode }
         .StartValidation -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_task = "validation"
             .a_limit = 10
             .a_can_cancel = true
@@ -252,6 +254,8 @@ widget App {
             .a_request_token = ""
         }
         .StartRemount -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_remount_on_cancel = true
             .a_task = "validation"
             .a_limit = 10
@@ -262,7 +266,7 @@ widget App {
             .a_run = "run-" + .a_runs
             .a_state = "running"
             .a_completed = if .a_bad { 11 } else { 0 }
-            .pulse_limit = 5
+            .pulse_limit = 25
             .timer_active = true
             .a_open = true
             .a_next = 0
@@ -281,6 +285,8 @@ widget App {
             .a_request_token = ""
         }
         .StartLateReject -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_late_reject = true
             .a_task = "validation"
             .a_limit = 10
@@ -310,6 +316,8 @@ widget App {
             .a_request_token = ""
         }
         .StartBatch -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_task = "validation"
             .a_limit = 1000
             .a_can_cancel = true
@@ -338,6 +346,8 @@ widget App {
             .a_request_token = ""
         }
         .StartBoth -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_task = "validation"
             .a_limit = 10
             .a_can_cancel = true
@@ -380,6 +390,8 @@ widget App {
             .b_not_started = ""
         }
         .StartSlow -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             // 较长调度间隔便于观察与取消；间隔本身不增加进度。
             .a_task = "validation"
             .a_limit = 10
@@ -409,6 +421,8 @@ widget App {
             .a_request_token = ""
         }
         .StartCritical -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_task = "critical"
             .a_limit = 10
             .a_can_cancel = false
@@ -437,6 +451,8 @@ widget App {
             .a_request_token = ""
         }
         .StartEmpty -> {
+            .a_hide_at = -1
+            .a_show_at = -1
             .a_task = "empty"
             .a_limit = 0
             .a_can_cancel = true
@@ -506,7 +522,7 @@ widget App {
             .pulse = .pulse + 1
             if .pulse >= .pulse_limit {
                 .pulse = 0
-            if .a_state == "running" {
+            if .a_state == "running" || .a_state == "cancelling" {
                 if .a_next < .a_limit {
                     if .a_cancel_pending {
                         // 在途项已结束：不再启动新项，由 owner 确认取消。
@@ -580,7 +596,7 @@ widget App {
                     .a_revision = .a_revision + 1
                 }
             }
-            if .b_state == "running" {
+            if .b_state == "running" || .b_state == "cancelling" {
                 if .b_cancel_pending {
                     .b_state = "cancelled"
                     var m int = .b_next
@@ -630,6 +646,8 @@ widget App {
                     .a_trace = .a_trace + "cancel-held;"
                 } else {
                     .a_cancel_pending = true
+                    // 先发布 cancelling：已接受请求，尚未停止。
+                    .a_state = "cancelling"
                     .a_trace = .a_trace + "cancel-requested;"
                     if .a_remount_on_cancel {
                         .a_remount_on_cancel = false
@@ -644,6 +662,7 @@ widget App {
             let request = json.parse(payload)
             if .b_state == "running" && request.taskId == .b_task && request.runId == .b_run && !.b_cancel_pending {
                 .b_cancel_pending = true
+                .b_state = "cancelling"
                 .b_trace = .b_trace + "cancel-requested;"
             }
         }
