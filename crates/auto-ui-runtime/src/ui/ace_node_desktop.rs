@@ -3150,7 +3150,15 @@ impl NodeDesktopBridge {
         // PLAN-108（T-03c M2）：收取在途 Http 派发（不阻塞）；完成/迟到
         // 落账或丢弃（世代核对——卸载后迟到结果隔离）。
         if let Some(BridgeEngine::Component(engine)) = self.engine.as_mut() {
-            for completion in engine.poll_http_completions() {
+            // PLAN-1134（T-02）：每拍先续一段已让出的长计算，再收 Http 完成
+            // ——两者同一结算面（让出点零提交，完成才 diff/apply）。
+            let completions = engine
+                .pump_slice_completions()
+                .into_iter()
+                .chain(engine.poll_http_completions());
+            let mut completions: Vec<_> = completions.collect();
+            completions.sort_by_key(|completion| completion.generation);
+            for completion in completions {
                 let Some(instance) = self.identities.iter().position(|id| id == &completion.identity) else {
                     continue;
                 };
