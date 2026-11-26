@@ -224,7 +224,14 @@ fn main() {
     // Observe the window thread's progress and preserve the snapshot on timeout.
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_millis(hold_ms.max(1000));
-        let completed = loop {
+        let (completed, app_exit) = loop {
+            // PLAN-120（T-05）：受检 `Process.exit` 的退出请求——provider 记录
+            // 了应用请求的退出码；窗口宿主在此把它变成真实的进程退出，否则
+            // 041 的 `.ActQuit` 只是记一条日志（T-01「退出进程结束」无观测）。
+            let requested = auto_ui_runtime::ui::ace_widget_host::requested_exit_code();
+            if let Some(code) = requested {
+                break (true, Some(code));
+            }
             let settled = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|bridge| {
                 bridge.script_settled()
             })
@@ -232,23 +239,32 @@ fn main() {
             let frames =
                 auto_ui_runtime::ui::ace_node_desktop::NODE_DESKTOP_FRAMES.load(Ordering::Relaxed);
             if settled && frames >= min_frames {
-                break true;
+                break (true, None);
             }
             if Instant::now() >= deadline {
                 eprintln!(
                     "ace_node_desktop_window: deadline reached (frames={frames}/{min_frames}, script_settled={settled})"
                 );
-                break false;
+                break (false, None);
             }
             std::thread::sleep(Duration::from_millis(40));
         };
-        let json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
+        let mut json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
             .unwrap_or_else(|| serde_json::json!({"error": "bridge gone"}));
+        if let Some(code) = app_exit {
+            if let Some(object) = json.as_object_mut() {
+                object.insert("app_exit_code".into(), serde_json::json!(code));
+            }
+        }
         if let Err(error) = std::fs::write(&evidence_path, serde_json::to_string_pretty(&json).unwrap()) {
             eprintln!("ace_node_desktop_window: writing evidence `{evidence_path}` failed: {error}");
             std::process::exit(8);
         }
-        std::process::exit(if completed { 0 } else { 6 });
+        std::process::exit(match (completed, app_exit) {
+            (true, Some(code)) => code,
+            (true, None) => 0,
+            (false, _) => 6,
+        });
     });
 
     match auto_ui_runtime::ui::iced::run_app::<AceNodeDesktopWindow>() {

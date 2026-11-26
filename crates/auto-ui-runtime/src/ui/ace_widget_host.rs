@@ -10,14 +10,21 @@ use std::sync::{Arc, Mutex};
 use ace_av::age_package::live_session::WidgetHostProvider;
 use ace_av_core::host::HostError;
 
-#[derive(Clone, Debug, Default)]
-pub struct UiWidgetHostProvider {
-    exit_code: Arc<Mutex<Option<i32>>>,
+/// `Process.exit` is a process-wide request: the checked host records the
+/// code here and the window shell turns it into the actual process exit.
+static REQUESTED_EXIT: Mutex<Option<i32>> = Mutex::new(None);
+
+/// The exit code a checked program requested via `Process.exit`, if any.
+pub fn requested_exit_code() -> Option<i32> {
+    *REQUESTED_EXIT.lock().unwrap()
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct UiWidgetHostProvider;
 
 impl UiWidgetHostProvider {
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
     /// The process-wide provider shared by every checked session: editor
@@ -32,7 +39,7 @@ impl UiWidgetHostProvider {
     }
 
     pub fn exit_code(&self) -> Option<i32> {
-        *self.exit_code.lock().unwrap()
+        requested_exit_code()
     }
 
     #[cfg(feature = "code-editor")]
@@ -280,7 +287,7 @@ impl WidgetHostProvider for UiWidgetHostProvider {
     }
 
     fn process_exit(&mut self, code: i32) -> Result<(), HostError> {
-        *self.exit_code.lock().unwrap() = Some(code);
+        *REQUESTED_EXIT.lock().unwrap() = Some(code);
         Ok(())
     }
 }
@@ -327,5 +334,19 @@ mod tests {
         assert!(provider.editor_set_text(key, "seeded").unwrap());
         assert_eq!(provider.editor_text(key).unwrap(), "seeded");
         crate::ui::code_editor::code_editor_dispose(&sk);
+    }
+
+    /// PLAN-120（T-05）：`Process.exit` 的退出码必须能被窗口壳读到；否则
+    /// 041 的 `.ActQuit` 只是记一条日志（T-01「退出进程结束」无观测）。
+    /// 真实进程退出的两轮证据见 PLAN-120 §9 的 `t05-quit`。
+    #[test]
+    fn p120_process_exit_is_observable_to_the_window_shell() {
+        let mut provider = UiWidgetHostProvider::new();
+        assert_eq!(requested_exit_code(), None);
+        provider.process_exit(0).unwrap();
+        assert_eq!(provider.exit_code(), Some(0));
+        assert_eq!(requested_exit_code(), Some(0));
+        // Other unit cases must not inherit this process-wide request.
+        *REQUESTED_EXIT.lock().unwrap() = None;
     }
 }
