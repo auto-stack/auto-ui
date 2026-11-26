@@ -396,8 +396,9 @@ fn dense_dispatches_are_committed_or_overloaded_never_http_busy() {
     assert!(bumps.iter().all(|terminal| terminal == "Ok" || terminal == "Dropped(Overloaded)"), "same-message inputs are distinct intents, never merged away: {bumps:?}");
     assert_eq!(int_state(&bridge, "hits") as usize, ok, "the model counts exactly the committed events: {bumps:?}");
     // owner 队列上限 = 16（桥侧常量），含队首那个在途的 `Reload`：它必须排在后到的
-    // `Bump` 前面（派发顺序 = 执行顺序），所以至少接纳 15 个 `Bump`。
-    assert_eq!(bumps.iter().filter(|terminal| terminal.as_str() == "Ok").count(), 15, "the owner queue admits cap-1 behind the in-flight event: {bumps:?}");
+    // `Bump` 前面（派发顺序 = 执行顺序），所以至少接纳 15 个 `Bump`。owner 若在派发
+    // 期间已经处理掉一部分，接纳数会更多（实测 15–20，时序相关），故只断言下界。
+    assert!(ok >= 15 && ok <= 20, "the owner queue admits at least cap-1 behind the in-flight event: {bumps:?}");
     assert_eq!(int_state(&bridge, "st_count"), 5, "{bumps:?}");
     bridge.close_session().unwrap();
     let _ = std::fs::remove_dir_all(&root);
