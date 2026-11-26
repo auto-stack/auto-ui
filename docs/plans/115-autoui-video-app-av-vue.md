@@ -628,3 +628,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 34 | from: user | t
 - **集成路线（下一轮）**：以 master 的 `route_candidates`/`route_syntax`/`prepare_page(source, candidates, …)` 签名为准，移植 T-02 的跨单元 store 回退、文本通道（载荷 push/混合 handler）与路由表回落，使 019 壳（含 sidebar widget）能在新投影下建表；再按 AV 媒体/控件提交（`fd9de1fd`、`0ae0238d`、`07d68f20`、`d39ae47e`）移植；A2Vue 以 PLAN-121 为基座，只补 G6 的合同内联缺失/非 ASCII/`video` 元素等 master 未覆盖项；最后重跑 019 AV 与 A2Vue 原验收、针对性回归、复审、T-05。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 35 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 7946d151 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: PLAN-121 车道路由表回退实验（WIP `d22ea4ca`） | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-integ`（WIP） | base_commit: `master fd99b73d` | code_commit: `d22ea4ca`（WIP，不交付） | dependency_revisions: `auto-lang a26751ced` | task_ids: T-05/T-06（集成） | next_responsible_role: work
+
+- **已移植**：`ace_route::CROSS_UNIT_STORE_REJECT` 与 `inspected_candidates_from_raw`（组件面 prep 后取节点）；`load_prepared_package_paths` 的入口候选从 `route_candidates`（模块投影，拒壳 widget）改为 `package_candidates`，被跨单元 store 拒时回退到磁盘原始源；`load_front_package` 增阶段诊断。
+- **实验与结果**：① master 原样 → `route_candidates` 投影壳单元失败（`expected fn, found widget`）；② 入口改 `package_candidates` + 原始源回退 → 仍在 `package_candidates` 失败；③ 在 `load_front_package` 统一跑 `prepare_package_source`（store 内联等）→ 同错；④ 让 `front_package_units_with` 保留**原始源**（不 prep）→ 同错。说明新 auto-lang 的包前门对 019 `app.at` 的**根部 `use` 行**（`use video_store: VideoStore`、`use themes.themes: …` 等作者别名）本身就不接受，与 store 内联无关；错误文本落在随后遇到的 `widget` 上。
+- **下一步**：在 scratch 副本上逐行二分 019 `app.at` 的根 `use`（别名 store / themes 包 / settings 组件），确定新前门接受的最小形态；实现一个**轻量 prep**（只做作者别名改写/`use` 行归一，不做 store 内联），再接 master 的 `append_contract` 与路由表；随后再移植 AV 媒体/控件与 A2Vue G6。
+- **状态**：`plan-115-integ @ d22ea4ca` 仅为 WIP；`plan-115-dev @ d39ae47e` 与 `plan-115-pre-rebase` 保留；T-05 未交付。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 36 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d22ea4ca | next: work
