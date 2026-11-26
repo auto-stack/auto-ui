@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 5
+current_step: 6
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -97,7 +97,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
   - 2026-11-26 尝试（blocked，publication-only）：两仓已 rebase 到当前 `master` 并保持干净——AutoUI 6 提交（`08dc7b53→f92e4c25`、`910a297e→daf35bae`、`85f20cbb→a020d724`、`6ba7d900→793cc15b`、`74bfcb8c→650fa029`、`dce4b39d→16e19637`，`git range-diff` 全 `=`），AutoLang 12 提交（11 个 `=` 映射 + `a409487f9` 文法基线重算：新冻结 ID AgeComponent `e68bdc32…`/AgePackage `9562eff2…`，`plan981` 253/253、`aac1046_grammar_data_identity_binding` 1/1 通过）。落地前验证发现**默认分支自带的红**：在未改动的 `D:/autostack/auto-lang`（master `7c00ee1b3`）上 `plan104_bare_tags` 4 红、`plan106_entry_if_chain` 1 红、`plan979_component_profile` 1 红，与 rebase 后分支的 6 红完全同集（`source.age.slot: expected \`outlet\` at the declared \`bare-tag\` slot`）；同一原因使 `plan124_routes` 9/10 与 `plan111_package_text_input` 失败，原样 023 的 `--project` 装载失败（`source.syntax: expected fn, found widget`）。该回归由其他计划在途修复（plan-115 记录同一「等一对绿的 auto-lang」状态），本计划不重复实现、不绕过：暂不 ff 落地，保留两个交付候选与工作树，等默认分支恢复后重跑受影响组再落地。
-- [ ] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 进行中（生成/构建/后端已通；真实浏览器被 A2Vue 运行时双释放挡住）：`AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool（13:56 重建 2m48s）> RUST_MIN_STACK=67108864 auto build --render vue --gen-only` 退出 0，写出 App + 7 个路由页、无诊断（`t06-gen.log`）；`pnpm install --force --offline`（7.3s）+ `pnpm run build`（`vue-tsc && vite build`，1.98s，7 页 chunk + index，`t06-build.log`）；后端 `auto service --server rust -B 18123` 在主检出布局下 release 构建 5m12s 后 `AUTO_SERVICE_READY`，`GET /api/articles` 返回 3 篇种子（React / TypeScript,tRPC,API / CSS,Web,Design）。真实浏览器（Playwright 1.63 + Chrome，`t06-browser.mjs` 静态服务 dist + `/api` 代理）在首屏渲染即崩：`A2xTrap: double free on Str#2`，栈为 `a2x_fn_p3_appm3_app___age_p_hidden_runtime_view_0_fragment_0` → `a2x_rec_free_t4_backm3_api_User` → `a2x_str_free`（`t06-devprobe.log`，vite dev 未压缩栈）。生成代码定位：`gen/front/vue/src/App.vue:2498` `l3___agg_effect_0 = t43["st_me"]`（**借用的 Store 字段**），`:2929` 的 `finally` 却按拥有临时量 `a2x_rec_free_t4_backm3_api_User(l3___agg_effect_0)` 释放，与模型 `a2x_rec_free_..._model` 里对 `st_me` 的释放重叠 → 双释放。属 A2Vue 视图降级的所有权分类（Store 字段读被当作 owned 临时量），在 AC-03 范围内、本计划待修；修好后重启后端与预构建再跑同一驱动。证据：`D:/autostack/plan-artifacts/plan-111/probes/t06-*.{log,mjs}`（含 `t06-devprobe.log` 栈与调试脚本）。
 - [ ] T-07 独立终审
@@ -455,6 +455,7 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 - - 2026-11-26 续（所有权定位）：把 `resolve.rs::eval_for_effect` 的纯地方读取（FieldGet/TupleGet/ListFieldGet/ObjectGet/ElemView）从 owned 临时量里排除后（WIP，未提交），双释放变成 **use-after-free on Str#2**——说明根不在视图临时量，而在**合成 Store→模型的浅拷贝**：`age_component.rs:4340` 把 Store 字段物化成 `__age_s_0_<field>` 只读局部，合成模型记录再以 `{ "st_me": l2___age_s_0_st_me, … }` 直接别名进模型（`gen/.../App.vue:3147`），而同一 finally 先释放那些局部、模型的 `a2x_rec_free_..._model` 又释放 `st_me`（`:2269`）——两种顺序分别得到双释放与 use-after-free。AV 侧靠 `copy_model_fields` 每帧深拷贝进模型（模型自有所属），TS 侧缺同一步。
 - 正确修法（下一轮）：在合成 Store→模型适配处对**记录/Str 字段做深拷贝**（`a2x_rec_clone_*`/`a2x_str_clone`），让模型真正拥有副本；视图临时量对模型的读取按借用（不回写、不释放）。两侧一起改并加正反回归（023 nav 的 `.store.me == nil` 与 `.store.me.username` 是活模板）。
 - 2026-11-26 续（第二层：借用局部量被当拥有）：在 a2x-ts 记录构造处对记录字段做深拷贝（AutoLang `0e8ec1931`，a2x-ts 44/44、core 1003/1003、AV lib 45/45 保持绿）后，模型不再别名 Store 物化局部；浏览器推进到下一层 `A2xTrap: use-after-free on Str#22`，栈落在 `storeData`（快照 Store 时 `a2x_str_utf8` 读到已释放的 Str，`t06-devprobe2.log`）。原因：合成 view/handler 体把模型字段物化成 `__age_s_{inst}_{field}` 局部，`compute_body_facts` 只按类型判 owned，于是在函数收尾把**从模型/Store 借来的值**释放了。
+- 2026-11-26 完成（第三层落地，T-06 收口）：`resolve.rs::eval_for_effect` 对纯地方读取（`FieldGet`/`TupleGet`/`ListFieldGet`/`ObjectGet`/`ElemView`）不再落 owned 临时量（AutoLang `cf8e53537`），配合记录构造深拷贝（`0e8ec1931`），浏览器 12 项断言全绿。红→绿回归：新增 `a2x-ts` 用例 `checked_widget_record_field_nil_test_keeps_the_borrowed_record`（Node 实跑：模型记录字段在 view 后被读回；去掉 resolve 修复即 `use-after-free on Str#2`）。门禁：a2x-ts 45/45、core 1003/1003、AV lib 45/45、语法 52/52。
 - 第三层修法（下一轮）：按函数种类定所有权——view/handler 里从入参模型绑定的 `__age_s_*` 局部是借用（不释放）；init 里是新建字面量（移交进模型，不需要 clone+free）；`return_model` 只对借用来源做 clone。实现点：合成处给这些局部标注借用（或在 facts 里按函数种类/名字跳过 `__age_s_*`），并加正反回归（023 nav 的 `me == nil`、`me.username`）。
 - 修好后：重启 `auto service --server rust -B 18123`（release 缓存已在主检出布局下，约秒级）+ `vite build`（秒级）+ `node t06-browser.mjs <dist> 18123 <playwright>`，全绿后写 T-06 收据并进 T-07 终审。
 
@@ -482,3 +483,22 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 15 | from: work | t
 - 环境：后端与 vite 已停、端口释放；A2Vue node_modules 与 `deps/` 的 407 个 junction 已清；`wt-guard` 双 clean。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 16 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `0e8ec1931` | next: work（T-06 第三层：借用局部量）
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（完成：真实浏览器 12 项全绿）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | delivery_commit: 待 T-08（AutoUI 在途无改动；AutoLang 两个修复提交待落）| task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen-final,build-final,browser-final}.log`、`t06-browser.mjs` | blockers: 无 | next_responsible_role: review（T-07）
+
+**T-06 收据（V-04 / AC-03）**
+
+| 步骤 | 命令/入口 | 结果 |
+|---|---|---|
+| 生成 | `AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool> RUST_MIN_STACK=67108864 auto.exe build --render vue --gen-only`（PAC 根） | 退出 0，App + 7 个路由页，无诊断页（`t06-gen-final.log`） |
+| 冷构建 | `pnpm install --force --offline` + `pnpm run build`（`vue-tsc && vite build`） | 退出 0，2.03s，7 页 chunk + index（`t06-build-final.log`） |
+| 真实后端 | `auto service --server rust -B 18123`（主检出布局，release） | `AUTO_SERVICE_READY`；`GET /api/articles` = 3 篇种子 |
+| 真实浏览器 | Playwright 1.63 + Chrome（`t06-browser.mjs`：静态 dist + `/api` 代理） | **12/12 断言通过，`failures=0`，无页面级 JS 异常**（`t06-browser-final.log`） |
+
+断言明细：T1 首页 3 篇种子；T2 React 标签过滤（tRPC 文章消失）；T3 详情正文 + 评论；登录失败码（`email or password is invalid`、不导航）；登录成功（`POST /api/users/login` → 首页 + `Sarah Chen`）；设置页资料；登出入口；登出后匿名首页；未登录守卫 `/settings`；坏路由 `ace.route.no-match`；坏路由后恢复；无页面异常。
+
+疑难修复（本轮新增，随后随 T-08 落主）：① 记录构造按值深拷贝（AutoLang `0e8ec1931`）——模型不再别名 Store 物化局部；② 纯地方读取不落 owned 临时量（AutoLang `cf8e53537`）——view 只借用模型记录。红→绿回归 `checked_widget_record_field_nil_test_keeps_the_borrowed_record`。
+
+说明：「Update Settings (stage 2)」是原 023 编辑器页自带的分阶段文案，原样保留，不属缺陷。工作树已清（junction 407 个、`deps/`），后端端口释放。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 17 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | next: review（T-07）
