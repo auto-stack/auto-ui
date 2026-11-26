@@ -172,6 +172,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - W1 收据：交付行为原样 041 的编辑器输入/选区/撤销重做、声明式 menubar 与快捷键/工具栏、alert-dialog、TreeView、FileDialog（打开→Confirm 写出/Cancel 取消/失败保旧），以及 A2Vue 生成面的同批控件与应用级 Store 绑定；AC-09 的 FileDialog 行 closed（§9 第 34–36 轮）。  - 仍待收口：① 已关闭——受检 `fd_command` 宿主协议于 AutoLang `bc982c59e` + AutoUI `e8290530` 实现，041 实窗 Confirm/Cancel 均经对话框走通（§9 第 34 轮）；② 新增用例 `p120_auto_edit_a2vue_product_renders_the_checked_controls` 实测 27.58 s，超 10 s 上限，需在 T-06 改成 <=10 s 的日用例或把 041 生成移到显式准备档；③ `64d749f0`/`01e5d884`/`8dd923175`/`f97269198` 是复核后的新代码/规范，需按受影响面再复核（`bc982c59e`/`e8290530` 同样需要）。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
+  - 2026-11-26 10 s 上限已解：041 的生成移入显式准备档 `cargo run -p auto-ui-runtime --features ace-bridge --example p120_a2vue_prepare`（两遍生成 + 逐字节确定性核对，写 `target/p120-a2vue/{app.sfc,manifest.json}`，源文件 SHA-256 绑定）；日用例只读产物并复核源哈希与产物哈希，实测 **0.04 s**（`52c014da`）。冷构建与真实浏览器档仍未做。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -934,3 +935,9 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | t
 - **合并后验证（合并树上新跑）**：`--lib p120_` 21/21（0.53 s）、`plan120_auto_edit` 10/10（0.60 s）、`plan120_a2vue` 1/1（23.37 s，**超 10 s 上限**，T-06）、`plan124_routes` 8/10、`file_dialog` 11/13、`ace-av --lib` 46/46、`core conformance` 1019/1019、`p107/p122` 组 71/71；041 实窗 Confirm `saved: …`、`stale_rejected=0`、`errors` 空。两条 `plan124` 红与两条 `file_dialog` 红都在主检出 master 基线同现，属既有红。
 - **合入后调整**：`plan120_a2vue` 的 Store 绑定断言随 master 的多 Store 发射形更新为 `aceRoutedStoreBinding = [["app::editor_store","EditorStore",…]]`（`74048017`）。
 - **仍开放**：A2Vue 用例 23.37 s 超 10 s（T-06 需改成日用例或把 041 生成移到显式准备档）；A2Vue 浏览器档；T-07/T-08。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-06 10 s 上限（A2Vue 生成移入显式准备档） | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | code_commit: `52c014da` | task_ids: T-06 | next_responsible_role: work，T-06 冷构建与真实浏览器档
+
+- 新增显式准备档 `crates/auto-ui-runtime/examples/p120_a2vue_prepare.rs`：对原样 041 生成两遍并逐字节核对，写 `app.sfc` + `manifest.json`（每个源文件 SHA-256、产物 SHA-256、`identical`）。日用例 `plan120_a2vue` 改为只读该 source-bound 产物：源哈希不一致或产物哈希不符即失败，并提示重跑准备档。
+- 实测：准备档一次 28.67 s（含增量构建；生成本身约 23 s），日用例 **0.04 s**（墙钟 1.17 s 含测试进程启动），满足 ≤10 s；确定性断言移到准备档（不一致即准备失败）。`--lib p120_` 不受影响（21/21）。
+- 仍开放：T-06 的冷构建与真实浏览器档（V-04），以及 T-07/T-08。
