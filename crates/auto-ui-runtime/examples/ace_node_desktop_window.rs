@@ -141,6 +141,23 @@ fn main() {
                     std::process::exit(3);
                 }
             };
+            // PLAN-110：成员单元先过包面单元 prep（内联 pac 依赖样式，保留本地
+            // 单元导入）；工程根 = 该单元 pac.at 的祖先目录。
+            let src = {
+                let path = std::path::Path::new(path.trim());
+                let root = path
+                    .ancestors()
+                    .find(|p| p.join("pac.at").is_file())
+                    .map(|p| p.to_path_buf());
+                match root {
+                    Some(root) => {
+                        auto_ui_runtime::ui::ace_source_prep::prepare_package_widget_source(&root, &src)
+                            .map(|p| p.source)
+                            .unwrap_or(src)
+                    }
+                    None => src,
+                }
+            };
             units.push(ace_core::source::packages::PackageModuleInput {
                 package: pkg.trim().to_string(),
                 version: "1.0.0".to_string(),
