@@ -4,9 +4,9 @@ status: executing
 feature_name: U05 Video App 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-25
+updated_at: 2026-11-26
 plan_revision: 1
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -93,9 +93,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-02 接通本计划的具体运行接口（**第 22 轮复审：已交付**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
+- [x] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
+  - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -319,8 +320,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **完成判定说明**：T-02/T-03/T-06 按 §8 的完成条件逐条对照后标记——每项都有绑定到当前提交的执行证据；保留的边界如实写在各任务行与 §10，交 T-04 独立复核裁定。
 
 §10 补充（2026-11-26，T-03 工作项）：
-- **原生 `<video controls>` 没有控件条**。019 依赖浏览器的内置控件播放，原生 Iced 侧目前只能由作者写 `paused:` 绑定与 `<progress onseek>` 驱动；按原样在原生窗口里视频停在首帧、无法播放。缺的具体能力：原生视频控件的播放/暂停/进度/音量界面。最小复现：本计划的真实窗口 + 019 `watch.at`（`controls: true`，无 `paused`），观察 `P115_MEDIA_DIAG` 的上屏帧数恒为个位数。负责计划与版本**待定**（属 auto-ui 原生渲染面的新能力，不在本计划"用法路径归一"范围内）。
+- **原生 `<video controls>` 没有控件条**。019 依赖浏览器的内置控件播放，原生 Iced 侧目前只能由作者写 `paused:` 绑定与 `<progress onseek>` 驱动；按原样在原生窗口里视频停在首帧、无法播放。缺的具体能力：原生视频控件的播放/暂停/进度/音量界面。最小复现：本计划的真实窗口 + 019 `watch.at`（`controls: true`，无 `paused`），观察 `P115_MEDIA_DIAG` 的上屏帧数恒为个位数。负责计划与版本**待定**（属 auto-ui 原生渲染面的新能力，不在本计划"用法路径归一"范围内）。**2026-11-26 已由用户裁定 (A) 在本计划内实现并落地（`07d68f20`，见 §9 第 25 轮与本节末尾）。**
 - **原验收的前端端口 3019 在本机当前不可绑**（Windows 保留端口段 2952–3051）；本轮用 4519 + `VIDEO_URL` 完成验收。这是机器环境事实，不是产品缺陷。
+
+§10 补充（2026-11-26，R-02 落地）：
+- 原生控件条 owner = auto-ui 原生渲染面（`ui/iced/video_controls.rs`），版本 = `07d68f20`；只在 `mpv-widget` 构建启用。未改动的 019 上已取得播放/暂停/定位/静音与真实→真实、坏源→恢复证据（`plan-artifacts/plan-115/av/r8/summary.md`）。
+- 保留边界：音量只有静音开关，没有音量档位滑块；控件条是宿主覆盖（作者面状态变化时差量下行接管）；脚本 `media` 步面对多个带控件视频时取注册表首个通道；修复后的视频画面截图仍缺（锁屏）；稳定键运行时在会话关闭时不释放。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
@@ -465,3 +470,15 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 23 | from: work | t
 - 文档-only；未跑测试；实现提交未变（`4914b0a6`）。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 24 | from: work | to: user | status: executing | outcome: waiting（R-02 裁定 + 桌面解锁） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 94ec2619 | next: user
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **R-02 原生 `<video controls>` 控件条落地**；T-03 在未改动的 019 上补齐控件、真实→真实与坏源恢复证据 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `94ec2619` | code_commit: `07d68f20` | task_ids: T-03 | next_responsible_role: review（T-04，范围 = AV 阶段）
+
+- **实现（`07d68f20`）**：新增 `ui/iced/video_controls.rs`——原生控件条（▶/⏸ 播放暂停、可点进度条、`mm:ss / mm:ss` 时间（未知时长 `--:--`）、🔊/🔇 静音）。控件条不发应用消息：点击按布局命中转成 `VideoHostCommand`，经 `VideoHostBridge`（线程局部、按稳定键 `key:` 或片源缓存，跨帧同一对象）在 GPU `prepare` 阶段**于作者面下行之后**应用到 mpv 引擎；显示快照在下次视图重建时读取（滞后一帧）。作者面的 `paused/position` 变化仍按差量下行接管（宿主操作是覆盖，不改 `applied`）。`View::Video` 新增 `controls` 字段，包面 `prop("controls")` 与组件面 `eval_bool_expr` 两路带入，其余构造点默认 false。控件条与窗口脚本 `media` 步（`playpause`/`mute`/`seek:<秒>`）都在 `mpv-widget` 门内——`--features ace-bridge --lib` 的 check exit 0。
+- **控件证据（未改动的 019，`av/r8/ctl6,ctl7.{log,json}`）**：ctl6 第 469 行播放 → `playing=true`，470–1965 共 300 帧上屏（点前只有 2 帧）；第 1970 行 `Seek(5.0)` → `time=6.01s duration=49.43s`，其后 88 帧，媒体帧合计 390、UI 帧 508。ctl7 第 245 行播放 → 246–1241 共 200 帧；第 1246 行暂停 → `time=4.01s playing=false`，尾部 3 帧（最后 1257）后停止；第 1650 行静音 → `Ok`；UI 帧 704、`script_settled=true`。全部命令 `Ok`，页面 `errors: []`。
+- **切换证据（`av/r8/s1,s2.{log,json}`）**：真实→真实 `/watch/1 → /watch/12`（history `["/","/watch/1"]`，3 条 transition 全 `error:null`，363 UI 帧），夹具日志按片源命中 `BigBuckBunny.mp4` 与 `WhatCarCanYouGetForAGrand.mp4` 各 3 条 Range 请求；坏源→恢复 `/watch/7` 报 `unrecognized file format（-17）`（s2.log:19）后切 `/watch/1` 恢复出帧（404 UI 帧），夹具日志含 `ForBiggerMeltdowns.mp4` 与恢复用的 `BigBuckBunny.mp4` 请求。请求均 `ua=libmpv`。摘要 `plan-artifacts/plan-115/av/r8/summary.md`。
+- **验证（`07d68f20`）**：`cargo test -p auto-ui-runtime --features ace-bridge,mpv-widget --lib -- plan115_` **15/15**（`tests_07d68f20.log`，3.68s），新增 `video_controls::tests` 3 个（时钟、命中表含时间文字/条外空白不发命令、未知时长 seek=0）；`cargo build … --example ace_node_desktop_window --example p115_diag` exit 0（`build_07d68f20.log`）；`cargo check … --features ace-bridge --lib` exit 0（`check_ace_only.log`，门控）。
+- **收尾**：逐帧诊断打印已撤（`package_view`/`render_video`/`draw`/`prepare`），只保留 `P115_MEDIA_DIAG` 下的每命令一行；诊断落盘 `1`/`1.shell` 已删；工作树干净。
+- **保留边界**：无修复后的视频画面截图（工作站锁屏，`PrintWindow` 抓 GPU 面不可靠）；音量只有静音开关、无档位滑块；脚本 `media` 步在多视频并存时取注册表首个通道；稳定键运行时在会话关闭时不释放（既有登记）。
+- **R-02 关闭依据**：用户 2026-11-26 裁定 (A)，本提交即其落地；负责面 = auto-ui 原生渲染面，版本 = `07d68f20`。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 25 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 07d68f20 | next: review
