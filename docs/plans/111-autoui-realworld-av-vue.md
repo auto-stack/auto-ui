@@ -452,6 +452,20 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 
 - 已过：原样 023 的 A2Vue 生成（无诊断页）、`vue-tsc && vite build`、原 Rust 后端 release 构建与真实端点（3 篇种子）、Playwright 已完成脚手架（静态 dist + `/api` 代理 + T1/T2/T3/登录成功/失败/设置登出/未登录守卫/坏路由恢复 9 项断言）。浏览器在首屏即报双释放，故上述断言尚未执行。
 - 待修：`a2x-ts` 视图降级对 `.store.<字段>` 读取的所有权分类——当前生成 `l3___agg_effect_0 = t43["st_me"]` 后按拥有量释放；需按借用（或 clone 后释放）处理，覆盖 User/Article 记录与 Str 字段，并加正反用例（模板：023 的 nav 读 `.store.me.username`）。
+- - 2026-11-26 续（所有权定位）：把 `resolve.rs::eval_for_effect` 的纯地方读取（FieldGet/TupleGet/ListFieldGet/ObjectGet/ElemView）从 owned 临时量里排除后（WIP，未提交），双释放变成 **use-after-free on Str#2**——说明根不在视图临时量，而在**合成 Store→模型的浅拷贝**：`age_component.rs:4340` 把 Store 字段物化成 `__age_s_0_<field>` 只读局部，合成模型记录再以 `{ "st_me": l2___age_s_0_st_me, … }` 直接别名进模型（`gen/.../App.vue:3147`），而同一 finally 先释放那些局部、模型的 `a2x_rec_free_..._model` 又释放 `st_me`（`:2269`）——两种顺序分别得到双释放与 use-after-free。AV 侧靠 `copy_model_fields` 每帧深拷贝进模型（模型自有所属），TS 侧缺同一步。
+- 正确修法（下一轮）：在合成 Store→模型适配处对**记录/Str 字段做深拷贝**（`a2x_rec_clone_*`/`a2x_str_clone`），让模型真正拥有副本；视图临时量对模型的读取按借用（不回写、不释放）。两侧一起改并加正反回归（023 nav 的 `.store.me == nil` 与 `.store.me.username` 是活模板）。
 - 修好后：重启 `auto service --server rust -B 18123`（release 缓存已在主检出布局下，约秒级）+ `vite build`（秒级）+ `node t06-browser.mjs <dist> 18123 <playwright>`，全绿后写 T-06 收据并进 T-07 终审。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: work（T-06 修 A2Vue 双释放）
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（A2Vue 所有权根因定位到 Store→模型浅拷贝；WIP 补丁已回滚）| outcome: pass（推进，未完成）| worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净；wt-guard 双 clean）| branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `8fd9a357e`（= master）| delivery_commit: 未落地 | task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen2,build2,browser2,debug}.log`、`t06-browser.mjs` | blockers: A2Vue Store→模型所有权（本计划 T-06 内修）| next_responsible_role: work（T-06 续：模型构建深拷贝）
+
+**本轮做了什么**
+
+- 复核：master 修复后 A2Vue 生成、`vue-tsc && vite build`、后端 release、3 篇种子端点均正常（`t06-gen2.log`、`t06-build2.log`）。
+- 第一处修补：`resolve.rs::eval_for_effect` 跳过纯地方读取（FieldGet/TupleGet/ListFieldGet/ObjectGet/ElemView）——双释放消失，但同一页面转为 `A2xTrap: use-after-free on Str#2`。两向结果共同把根因钉在 Store→模型的浅拷贝，而不是视图临时量本身。
+- 结论：模型记录直接别名 Store 物化局部（`__age_s_0_st_me`）→ 释放顺序无论先释放局部还是先释放模型都会坏。AV 侧已有 `copy_model_fields` 深拷贝，TS 侧缺同一步。
+- 处理：WIP 补丁已回滚（工作树回到 master tip），A2Vue 生成物与 node_modules junction 已清理（411 个），后端与 vite 均已停（端口释放）；证据与脚本留在 plan-artifacts。
+- 下一轮实现：合成适配处对记录/Str 字段深拷贝 + 视图按借用；正反回归用 023 的 `me == nil` 与 `me.username`；随后重跑 `t06-browser.mjs` 9 项断言。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 15 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（WIP 已回滚） | next: work（T-06 所有权深拷贝）
