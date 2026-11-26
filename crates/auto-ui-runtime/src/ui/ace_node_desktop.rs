@@ -3439,17 +3439,43 @@ impl NodeDesktopBridge {
                 }
             };
         }
-        let ready = |instance: usize| self.identities.get(instance)
-            .is_some_and(|identity| !engine.http_pending(identity));
+        // PLAN-1134（T-01/AC-01）：等待期间**已接纳的无关输入**必须能提交——
+        // 从前这里用 `!http_pending` 一刀挡住实例的全部输入，等于把"等待中仍
+        // 可交互"整个否掉。现在只挡**同键**事件（在途消息本身，防重入）；
+        // 不同消息的输入在挂起期间经同一会话派发（会话自身按字段提交/冲突
+        // 规则结算）。同键写在桥面仍由 pending 门拒绝。
+        let inflight_message: Vec<Option<String>> = self
+            .identities
+            .iter()
+            .map(|identity| engine.inflight_message(identity))
+            .collect();
+        let blocked = |instance: usize, message: Option<&str>| -> bool {
+            match (inflight_message.get(instance).and_then(|m| m.as_deref()), message) {
+                (Some(inflight), Some(message)) => inflight == message,
+                (Some(_), None) => true,
+                _ => false,
+            }
+        };
+        let ready = |instance: usize| !blocked(instance, None);
         if ready(0) {
             if let Some(message) = self.pending_shortcuts.pop_front() {
-                return self.dispatch_typed(0, &message, &[]);
+                if !blocked(0, Some(&message)) {
+                    return self.dispatch_typed(0, &message, &[]);
+                }
+                // 同键在途：放回队首等它在途结束。
+                self.pending_shortcuts.push_front(message);
             }
         }
         let Some((instance, revision, taken)) = ({
             let mut host = host().write().unwrap();
             host.get(session).and_then(|front| {
-                if let Some(position) = front.package_events.iter().position(|event| ready(event.instance)) {
+                if let Some(position) = front.package_events.iter().position(|event| {
+                    let message = event
+                        .typed
+                        .as_ref()
+                        .map(|(message, _)| message.as_str());
+                    !blocked(event.instance, message)
+                }) {
                     let event = front.package_events.remove(position).expect("ready package event");
                     front.polled += 1;
                     if event.scripted {

@@ -1410,6 +1410,20 @@ impl TopologyWitness {
 /// 配 provider 与桌面桥共读这一个开关）。
 pub const CHECKED_BACK_SPLIT_ENV: &str = "AUTO_UI_CHECKED_BACK_SPLIT";
 
+/// PLAN-1134（T-04，AC-04）：受检请求的**确定性门闩保持**（毫秒）。accepted 的
+/// 请求会在 provider job 里先睡这么久再落结果，让验收在"门闩保持至少 1 秒"
+/// 的窗口内注入真实输入。生产默认 0（逐字节旧行为）。
+pub const CHECKED_LATCH_HOLD_MS_ENV: &str = "AUTO_UI_CHECKED_LATCH_HOLD_MS";
+
+fn latch_hold() -> std::time::Duration {
+    std::env::var(CHECKED_LATCH_HOLD_MS_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(std::time::Duration::from_millis)
+        .unwrap_or_default()
+}
+
 /// 当前 split 基址（未设置 = merged 进程内）。
 pub fn checked_back_split_base() -> Option<String> {
     std::env::var(CHECKED_BACK_SPLIT_ENV)
@@ -1481,6 +1495,8 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         let witness_for_job = witness_sink.clone();
         let handle = std::thread::spawn(move || {
             if let Some(target) = url.strip_prefix(super::ace_back_api::SCOPED_URL) {
+                // PLAN-1134（T-04）：确定性门闩保持（默认 0 = 旧行为）。
+                let hold = latch_hold();
                 if let Some(backend) = backend {
                     // 进程内：请求线程在此同步进入代理会话（native_json →
                     // route_request → 会话线程），记录服务侧线程 id。
@@ -1489,13 +1505,20 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
                         .map_err(HttpFailure::Rejected);
                     *witness_for_job.lock().unwrap() =
                         crate::back_proxy::last_service_thread_id();
+                    if !hold.is_zero() {
+                        std::thread::sleep(hold);
+                    }
                     return result;
                 }
                 // PLAN-1134（T-03）：split——真实回环 HTTP 打到受检 back proxy，
                 // 参数校验/授权门与 merged 走同一 route_request 决策边。
                 if let Some(base) = split_base {
                     let url = format!("{}{}", base.trim_end_matches('/'), target);
-                    return plain_http_request(&verb, &url, body.as_deref());
+                    let result = plain_http_request(&verb, &url, body.as_deref());
+                    if !hold.is_zero() {
+                        std::thread::sleep(hold);
+                    }
+                    return result;
                 }
                 return Err(HttpFailure::Rejected(
                     "checked backend session unavailable".into(),

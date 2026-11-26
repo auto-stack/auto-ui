@@ -1058,6 +1058,13 @@ impl PackageStateEngine {
         self.slot(identity).is_some_and(|index| self.http_work.contains_key(&index))
     }
 
+    /// PLAN-1134（T-01/AC-01）：该实例**在途**的 Http 消息名（None = 空闲）。
+    /// 包车道据此只挡同键重入，放行等待期间的无关输入。
+    pub(crate) fn inflight_message(&self, identity: &str) -> Option<String> {
+        let index = self.slot(identity)?;
+        self.http_work.get(&index).map(|work| work.message.clone())
+    }
+
     pub(crate) fn poll_http_update(
         &mut self,
     ) -> Option<(usize, String, Result<Vec<(String, AceStateValue)>, String>)> {
