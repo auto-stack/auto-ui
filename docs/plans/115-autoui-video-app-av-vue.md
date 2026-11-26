@@ -122,10 +122,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。**r2**：新前门与两端验收通过后一次落地；G-1/G-2 显式承接。
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [ ] T-06 实跑 A2Vue（**r2 重开**：以 PLAN-121 为基座审计 G5/G6 缺口）
+- [x] T-06 实跑 A2Vue（**r2 重跑：G5 绿、G6 10/10**）
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 完成：产品入口 `auto build --render vue --gen-only` exit 0（冷、热两次）；`pnpm build`（`vue-tsc && vite build`）exit 0；生成的 Rust 后端离线构建 exit 0 并真实启动；019 自带 `tests/smoke.spec.ts` T1–T10 在 headless Chromium **10/10**。**保留的边界**：浏览器侧媒体未验证播放（外部源、本机无外网，原验收亦不含播放断言）。
-  - 2026-11-26 r2 复跑（`plan-115-fix`）：**G5 通过**——`auto build --render vue --gen-only` exit 0（Routes 2、29 文件），`pnpm install` + `pnpm build`（`vue-tsc && vite build`）exit 0；生成 Rust 后端构建并以 `AUTO_HTTP_PORT=8019` 真实启动。**G6 6/10**：T5/T6/T7/T10 失败，两个具体缺口——① 浏览器控制台 `ace.widget.view: unsupported element 'video'`（A2Vue 视图面未支持 `video` 元素）；② 点击卡片后 URL 仍 `/#/`（生成物里 `"/watch/" + id` 的拼接存在，但 PLAN-121 的 push 通道未在浏览器生效）。下一个 T-06 迭代补这两项并重跑 10/10。**注意**：G5 生成仍要求 `P115_NO_STORE_INLINE=1`/`P115_NO_OPTIONAL_REWRITE=1`（新车道默认化前，产品入口默认会报 `duplicate declaration Video`）。
+  - 2026-11-26 r2 复跑（`plan-115-fix`）：**G5 通过**——`auto build --render vue --gen-only` exit 0（Routes 2、29 文件），`pnpm install` + `pnpm build`（`vue-tsc && vite build`）exit 0；生成 Rust 后端构建并以 `AUTO_HTTP_PORT=8019` 真实启动。**G6 10/10**：补上 A2Vue 检查视图的 `video` 元素（`src`/`controls`/`paused`/`muted`/`volume`/`rate`/`position`，媒体事件不回传）后，019 原 `smoke.spec.ts` T1–T10 全过（首轮 6/10 的 T5/T6/T7/T10 均恢复；T5 单独/全量复跑均过）。`pnpm build` 再次 exit 0。**注意**：G5 生成仍要求 `P115_NO_STORE_INLINE=1`/`P115_NO_OPTIONAL_REWRITE=1`（新车道默认化前，产品入口默认会报 `duplicate declaration Video`）。
 - [x] T-09 适配新包前门的 prep 与路由（r2 新增）
   - work，AC-02/03，在 `plan-115-integ`（master `fd99b73d` + `auto-lang a26751ced`）上确定根 widget 壳与作者别名 store 的接受形态；实现轻量 prep（别名/`use`/必要语法归一，保持根 widget 形），合同走 master `append_contract`，路由走 master `route_candidates`/`prepare_page`；载荷 push 先验 `WidgetNavigationRequest` 是否已覆盖。
   - 关闭 oracle：019 装载到 `/watch/:id` 且媒体引擎出帧；`plan115_` 相关回归在集成树通过。
@@ -749,3 +749,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 45 | from: work | t
 - **下一步**：补 `video` 元素与 push 通道两缺口 → 重跑 T1–T10 10/10；随后 T-04 复审、T-05 落地。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 46 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: f6333936 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-06 完成——A2Vue `video` 元素补齐，019 原验收 10/10 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `8524b617` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-06（完成） | next_responsible_role: work（T-04/T-05）
+
+- **改动**：`ace_package_sfc/checked_widget_view.js` 新增 `video` 元素——HTML `<video>`，由 `src`/`controls`/`paused`/`muted`/`volume`/`rate`/`position` 驱动；挂载时应用音量/倍速/定位并按 `paused` 决定 autoplay；媒体事件不回传模型（与规范文本一致）。
+- **验证**：重建 `auto-ui-tool` → 重新生成 019 Vue → 019 原 `smoke.spec.ts` **10/10**（首轮 6/10 的 T5/T6/T7/T10 恢复；T5 单独与全量复跑均过）；`pnpm build`（`vue-tsc && vite build`）exit 0。生成后端 `AUTO_HTTP_PORT=8019` + Vite 4519 实测。
+- **观察**：首轮全量 T5 曾因 HMR/时序 flake 一次（URL 仍 `/#/`），再跑即过；浏览器实际 push 正常（探针点击后 `/#/watch/1`）。
+- **遗留**：生成仍依赖两个 prep env 开关；G-1/G-2 未解锁；T-04 复审、T-05 落地待做。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 47 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 8524b617 | next: work
