@@ -166,7 +166,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
   - 2026-11-26 前置进展：`Process.exit` 的退出码现在由窗口壳观测并以真实进程退出（`64d749f0`），041 的 `.ActQuit` 两轮实测 `app_exit_code=0`/`exit=0`（无脏 tab 与脏 tab+`QuitDiscard`）；`p107`/`p122` 按 r2 合同重新裁定后转绿（`8dd923175`）：无注解 `List` 为动态列表、有注解列表仍拒异构 append；`Process.exit` 属已声明 `widget.host/1` 内建，未登记调用仍拒。
-  - 仍待收口：① FileDialog 的 `fd_command`/`fd_view` 宿主协议在受检车道未实现，AC-09 的 FileDialog 回调尚无经对话框的真实派发证据（T-03 的保存/取消是直接发 store 消息）；② 新增用例 `p120_auto_edit_a2vue_product_renders_the_checked_controls` 实测 27.58 s，超 10 s 上限，需在 T-06 改成 <=10 s 的日用例或把 041 生成移到显式准备档；③ `64d749f0`/`01e5d884`/`8dd923175`/`f97269198` 是复核后的新代码/规范，需按受影响面再复核。
+  - 仍待收口：① 已关闭——受检 `fd_command` 宿主协议于 AutoLang `bc982c59e` + AutoUI `e8290530` 实现，041 实窗 Confirm/Cancel 均经对话框走通（§9 第 34 轮）；② 新增用例 `p120_auto_edit_a2vue_product_renders_the_checked_controls` 实测 27.58 s，超 10 s 上限，需在 T-06 改成 <=10 s 的日用例或把 041 生成移到显式准备档；③ `64d749f0`/`01e5d884`/`8dd923175`/`f97269198` 是复核后的新代码/规范，需按受影响面再复核（`bc982c59e`/`e8290530` 同样需要）。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
@@ -252,6 +252,8 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to
 未决前 T-05 不合入；本轮不擅自修改 AC-09。
 
 2026-11-26 用户答复：**先暂停**，稍后换 agent 再决策 FileDialog 方向。本轮在此停下；工作树与提交保持可续，T-05 不合入。
+
+2026-11-26 用户选择**方向 B**（先做 30–60 分钟可行性探针，通过即实现受检 `fd_command` 宿主协议）。探针通过：AutoLang 子件状态读写 API 的单测首先转绿；随后实现与 041 实窗 Confirm/Cancel 证据见 §9 第 34 轮（AutoLang `bc982c59e`、AutoUI `e8290530`）。SD-05 已补宿主 pump 合同。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
 
@@ -910,3 +912,11 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | t
 - **方向 B（120 内实现受检 `fd_command` 宿主协议）**：①AutoLang `live_session/children.rs` + `ProgramSnapshot` 增加按渲染位置枚举/读/写已挂载子件 model 标量字段（`fd_command`/`fd_seq`/`fd_view`/`fd_event`/`seen_open`），带挂载代号处理重挂生命周期；②AutoUI 在 `ace_package_bridge/live.rs` 的受检包面 update 里驱动一个新 pump，逐条对齐 `ComponentIo` 语义并复用 `DialogModel`；③证据：实窗 `ActSave`→对话框出现（出现 Confirm/Cancel 动作行）→Confirm 写出且读回一致 / Cancel 出 `save: cancelled` / 失败走 `SaveError` 保旧；`--lib p120_` 增子件状态读写与 pump 单测；复跑 `plan120_auto_edit`、`plan124_routes`、p120 lib；SD-05 增补宿主协议（AutoLang 侧或需一条增量）。成本 1–2 个 work 轮 + 复核；中风险（动共享子件状态面）。残余未知：子件 50 ms Tick 在本 harness 长尾轮只观察到 67 次 Tick 派发，未单独证实子件定时器按 50 ms 跑；A2Vue 浏览器面的 FileDialog 交互仍归 T-06（其 JS 宿主同样没有 fd 消费者，原始 oracle 也是 out of scope）。
 - **方向 C（改写 041 用别的 file 绑定）**：改冻结源，违反 §1/§3，验收分母变化；不推荐。
 - **建议**：先做 B 的 30–60 分钟可行性探针（子件字段读回 → 写 `fd_view` → 下一次 Tick 后 `fd_active` 置位 → Confirm 回合），通过则按 B 推进，失败回退 A 并记具名 hold。A 是诚实收缩但会留下用户可见的保存路径缺陷；B 是 AC-09 的完整交付。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: 受检 FileDialog `fd_command` 宿主协议（用户选 B） | outcome: pass（探针 + 实现 + 实窗证据） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | code_commit: AutoUI `e8290530`、AutoLang `bc982c59e` | task_ids: T-15（FileDialog）、T-05 前置 | next_responsible_role: review，T-04 受影响面（`bc982c59e`/`e8290530`）
+
+- **AutoLang `bc982c59e`**：`live_session` 增加 `child_instances()`（按渲染位置 + 挂载代号枚举已挂载子件）、`child_scalars()`（读子件 model 标量）、`set_child_scalar()`（写子件 model 标量，全局事务内提交）；`children.rs` 在 `Mount` 上记录实例代号、组件名与字段表；`ProgramSnapshot::set_record_field` 校验可写单元、记录形状与字段标量类型。永久用例 `a_host_can_read_and_write_a_mounted_child_model_field` 钉住"读命令 → 宿主写回 → 组合视图可见 → 子件下一次 Tick 消费 → 未声明字段/错误类型具名拒绝"；`cargo test -p ace-av --lib` 40/40（2.29 s）。
+- **AutoUI `e8290530`**：`component_io` 把命令解析/应用抽成 `parse_command`/`apply_command`（旧 VM 车道语义逐字保留）；新增 `ace_package_bridge/file_dialog_io.rs` 的 `CheckedFileDialogIo`（每实例一个 `DialogModel`，`fd_command` → 模型 → `fd_view`/`fd_event`，实例释放即丢弃），挂在 `LivePackage::update_session` 的帧组合之前；`MountedWidget` 持该状态。SD-05 补受检 FileDialog 邮箱合同（`docs/specs/runtime/ace-package-widgets.md`）。
+- **041 实窗（原样源，受检 Iced）**：`ActNew`→`ActSave` 后对话框真实打开，帧动作里出现 FileDialog 的 `Confirm`/`Cancel`/`RequestClose`（打开态 62 项动作）；点 Confirm → `untitled.at` 写出、`st_save_open=false`、`st_console="saved: …"`；点 Cancel → `save: cancelled`、无文件、`st_save_open=false`。两轮 `stale_rejected=0`、`errors` 空。证据 `fd-pump-save.json` `5EC4DDCE66DC0295`、`fd-pump-confirm4.json` `C2EA5F1787EB1F15`、`fd-pump-cancel.json` `EF007D79D881237D`（`D:/autostack/plan-artifacts/plan-120/`）。
+- **验证**：`cargo test -p auto-ui-runtime --features ace-bridge --lib p120_` 20/20（0.76 s）；AutoLang `ace-av --lib` 40/40。旧 VM 车道的 `--test file_dialog` 11/13：两条红（`package_fixture_builds_and_opens_a_real_component_instance`、`root_parent_close_reopen_starts_a_fresh_session_before_another_clock`）在主检出基线同样复现，属既有红，不归本次改动。
+- **仍待**：`plan120_a2vue` 27.58 s 超 10 s（T-06）；`bc982c59e`/`e8290530` 与既有四条新提交的受影响面复核；T-05 合入与 W1 收据；T-06 浏览器档。计划保持 `executing`。
