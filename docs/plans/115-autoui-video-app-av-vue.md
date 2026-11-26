@@ -376,6 +376,8 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 
 **2026-11-26 用户选 A（已恢复工作）**：以 PLAN-121 为基座集成。依赖先决：master `fd99b73d` 需要 `auto-lang a26751ced`（已 fast-forward，32 提交），否则 master 自身 22 个编译错误；019 在 master 上仍缺 T-02 prep（`expected fn, found widget`）。集成 WIP 分支 `plan-115-integ @ 7946d151`：master + PLAN-115 prep（inline contract 暂禁、由 master `append_contract` 供合同单元）+ 阶段诊断；下一轮按 master 的 `route_candidates`/`route_syntax`/`prepare_page` 签名移植跨单元 store 回退与文本/载荷 push 通道。
 
+**2026-11-26 R-15 阻塞（默认分支自身不绿）**：干净 master `fd99b73d` + `auto-lang a26751ced` 上，master 自己的 `plan124_routes` **9/10 失败**，全部 `source.syntax: expected fn, found widget`（已按仓库要求 prep + `ACE_NODE_DESKTOP_PREPARED_RUSTC`）；raw plan124 夹具的 `route_candidates` 同错。即默认分支的包前门/路由 lane 与当前 auto-lang 依赖不匹配，不是 019 特例。A 的 T-09 需要先有绿灯基座：给出匹配的 auto-lang revision，或由 PLAN-121/auto-lang owner 修复根 `widget` 壳解析。
+
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
 2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
@@ -676,3 +678,13 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 37 | from: work | t
 - **下一步**：T-09 先确定新前门对根 widget 壳/作者别名 store 的接受形态，再实现轻量 prep 与路由；T-09 通过后 T-10 移植媒体/控件并重跑 019 AV；T-06 在 PLAN-121 上审计 G5/G6 缺口；随后 T-05 落地、T-07 终审、T-08 归档。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 38 | from: new | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 90009f9d | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: **默认分支自身在新依赖下不绿**——T-09 无法在红基座上适配 | outcome: blocked | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-mastercheck`（实验） | base_commit: `master fd99b73d` | dependency_revisions: `auto-lang a26751ced` | task_ids: T-09 | next_responsible_role: user / PLAN-121 owner
+
+- **实验**：干净 master（`fd99b73d`）+ `auto-lang a26751ced`（master 所需）上跑 master 自己的 `plan124_routes`：**9/10 失败**，全部 `source.syntax: expected fn, found widget`（`p124_tests.log`）；已按仓库要求先 `--prep-only` 并设 `ACE_NODE_DESKTOP_PREPARED_RUSTC`，仍失败。测试未加载我们的任何改动（`plan-115-mastercheck` 仅有一个 env-gated bypass 与探针）。
+- **进一步**：连 raw 的 plan124 夹具（无 store）调用 `route_candidates` 也报同一错误；说明不是 019 特有，而是**默认分支的包前门/路由 lane 与当前 auto-lang 依赖不匹配**（根 `widget` 壳被当作模块拒绝）。
+- **含义**：A 不能在一个自身红灯的基座上完成 T-09；继续改 auto-ui 只能掩盖上游未落地的依赖（PLAN-121 的路由/Store 支持需要配套的 auto-lang/解析器版本或 owner 修复）。
+- **解阻（需用户/PLAN-121 owner）**：① 给出与 master 匹配且 `plan124_routes` 全绿的 auto-lang revision（或对应分支/提交）；② 或由 PLAN-121/auto-lang owner 修复根 `widget` 壳在新包前门下的解析，再恢复 T-09。现有旧分支 `plan-115-dev @ d39ae47e`、WIP `plan-115-integ @ 90009f9d`、实验分支 `plan-115-mastercheck` 均保留；未落地任何代码。
+- **未做**：T-09 未开始实现；T-10/T-06/T-05 未动；未落地、未归档、未清理。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 39 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd99b73d | next: user
