@@ -34,6 +34,8 @@ function checkedViewItems(tape) {
       current.loopKey = next();
     } else if (operation === 'property') {
       current.properties.set(next(), next());
+    } else if (operation === 'value-field') {
+      current.valueField = next();
     } else if (operation === 'label') {
       current.children.push(next());
     } else if (operation === 'image-surface-event') {
@@ -1141,6 +1143,11 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
               domEvent.stopPropagation();
             }
             if (flags.has('prevent')) domEvent.preventDefault();
+            // PLAN-110：`input (value: .field)` 的绑定字段随视图带出；宿主键入先
+            // 回写模型字段，handler 读到的才是最新值。
+            if (element.valueField !== undefined && typeof domEvent.currentTarget.value === 'string') {
+              owner.model[element.valueField] = widgetScalar('str', domEvent.currentTarget.value);
+            }
             if (action.inputValue !== null) {
               const values = action.values.slice();
               values[action.inputValue] = domEvent.currentTarget.value;
