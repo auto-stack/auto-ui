@@ -27,6 +27,7 @@
 //! typed 事件）。001/002 完整主题/选择/全部组件与 Widgets 归 W1 B-AV。
 
 use crate::ui::ace_package_bridge::{MediaKey, PackageEventInput, PackageFocusNotice, PackageFrame, PackageQueuedAction, PackageStateEngine};
+use crate::ui::ace_state_bridge::EventTerminal;
 /// PLAN-118：canvas 笔事件阶段（脚本 `pen:` 步与视图回调共用）。
 pub use crate::ui::ace_package_bridge::PenPhase;
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
@@ -2313,6 +2314,15 @@ fn on_widget_stack<T: Send>(
     })
 }
 
+/// PLAN-1134（T-02）：引擎借用仍在时也可调用的在途标记写入（owner 回收用）。
+fn set_package_worker_pending(session: Option<i32>, instance: usize, pending: bool) {
+    if let Some(session) = session {
+        if let Some(front) = host().write().unwrap().get(session) {
+            front.package_workers_pending[instance] = pending;
+        }
+    }
+}
+
 impl NodeDesktopBridge {
     /// 装载：投影 view 形状（文本叶/按钮目标）+ 文本叶 AV 真值（静态观察面）
     /// + states-only 引擎挂载（keyed 实例、世代纪律；无 model/msg 的 Hello 类
@@ -3475,8 +3485,20 @@ impl NodeDesktopBridge {
         let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
             unreachable!("package lane has a package engine");
         };
-        if let Some((instance, message, result)) = engine.poll_http_update() {
-            self.set_package_worker_pending(instance, false);
+        // PLAN-1134（T-02，D-1134-03）：实例 owner 的结果先回写——在途期间提交的
+        // 独立输入在这里提前出帧；失败/超时/取消进错误面（终态已入包车道台账）。
+        // 已退出的 owner 先回收：最后一帧发布时该实例即不再在途。
+        loop {
+            for instance in engine.reap_http_owners() {
+                set_package_worker_pending(self.session, instance, false);
+            }
+            let Some((instance, message, terminal, result)) = engine.poll_http_progress() else {
+                break;
+            };
+            // 实例已换代/卸载的迟到帧不再发布（台账已记 `Closed`）。
+            if terminal == EventTerminal::Closed {
+                continue;
+            }
             return match result {
                 Ok(states) => self.publish_package_frame(instance, &message, states),
                 Err(error) => {
@@ -3485,13 +3507,9 @@ impl NodeDesktopBridge {
                 }
             };
         }
-        // PLAN-1134（AC-01，实测结论）：在途 Http 期间该实例的输入**排队等它在途
-        // 结束后再派发**（不丢）。不能在挂起期并发派发——`live.update` 在整个
-        // 更新（含等待 Http）期间持有该实例 widget 的互斥锁，且包车道每实例只有
-        // 一个在途槽：此时取走只会得到 `Dropped(HttpBusy)`（不进台账的静默丢弃）。
-        // 真正的「等待期间可提交独立输入」需要实例 owner + 字段增量提交（D-1134-03）。
-        let ready = |instance: usize| self.identities.get(instance)
-            .is_some_and(|identity| !engine.http_pending(identity));
+        // 实例 owner 在途期间同实例的事件入队、由 owner 在挂起段之间执行（超限
+        // `Overloaded`，均入台账），所以这里不再按在途状态拦输入。
+        let ready = |_: usize| true;
         if ready(0) {
             if let Some(message) = self.pending_shortcuts.pop_front() {
                 return self.dispatch_typed(0, &message, &[]);
@@ -3717,11 +3735,7 @@ impl NodeDesktopBridge {
     }
 
     fn set_package_worker_pending(&self, instance: usize, pending: bool) {
-        if let Some(session) = self.session {
-            if let Some(front) = host().write().unwrap().get(session) {
-                front.package_workers_pending[instance] = pending;
-            }
-        }
+        set_package_worker_pending(self.session, instance, pending);
     }
 
     /// Dispatch a typed host event to its current lane using the normal AV and frame path.
@@ -4164,6 +4178,25 @@ impl NodeDesktopBridge {
                 .is_some_and(Self::package_http_in_flight)
     }
 
+    /// PLAN-1134（T-02）：包车道事件台账（序号、消息、终态），仅当前引擎。
+    pub fn package_event_log(&self) -> Vec<(u64, String, String)> {
+        self.package_event_ledger().into_iter().map(|(seq, msg, terminal, _)| (seq, msg, terminal)).collect()
+    }
+
+    /// PLAN-1134（AC-01）：同上，另带 `latched`（派发时该实例已有请求在途）——
+    /// `latched=true` 且终态 `Ok` 即"门闩释放前提交"的直接证据。
+    pub fn package_event_ledger(&self) -> Vec<(u64, String, String, bool)> {
+        self.package_event_rows().into_iter().map(|row| (row.seq, row.msg, row.terminal, row.latched)).collect()
+    }
+
+    /// PLAN-1134（AC-01）：台账行（含实例标识、门闩状态与派发/结算时刻）。
+    pub fn package_event_rows(&self) -> Vec<crate::ui::ace_package_bridge::LedgerRow> {
+        match &self.engine {
+            Some(BridgeEngine::Package(engine)) => engine.event_rows_snapshot(),
+            _ => Vec::new(),
+        }
+    }
+
     /// 宿主侧全部证据（JSON 面；exe/test 消费）。
     pub fn evidence(&self) -> serde_json::Value {
         let sessions = host()
@@ -4279,6 +4312,11 @@ impl NodeDesktopBridge {
                 "instance": i, "msg": m, "states": st,
             })).collect::<Vec<_>>(),
             "errors": self.errors,
+            // PLAN-1134（AC-01）：包车道事件台账——`latched` = 派发时该实例已有请求在途。
+            "package_events": self.package_event_rows().iter().map(|row| serde_json::json!({
+                "seq": row.seq, "instance": row.identity, "msg": row.msg, "terminal": row.terminal,
+                "latched": row.latched, "dispatched_ms": row.dispatched_ms, "settled_ms": row.settled_ms,
+            })).collect::<Vec<_>>(),
             "sessions": sessions,
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),
             "routes": self.routes.as_ref().map(|routes| routes.evidence()),

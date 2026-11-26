@@ -20,13 +20,15 @@ use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use crate::ui::ace_state_bridge::{initial_of, AceStateValue, DispatchOutcome, DropReason};
 use crate::back_proxy::{FileBackendSession, SessionSpec};
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
-use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex}};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex}};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod frame;
 mod live;
+
+use live::{OwnedEvent, OwnerHandle, OwnerProgress};
+use crate::ui::ace_state_bridge::{EventRecord, EventTerminal};
 mod scene;
 pub(crate) mod file_directory;
 pub(crate) mod file_mutation;
@@ -195,18 +197,46 @@ struct PackageTimer {
     message: String,
 }
 
+/// PLAN-1134（T-02）：一个实例的在途工作 = 它的 owner 线程 + 待处理队列。
 struct PackageHttpWork {
     generation: u64,
-    message: String,
     cancel: Arc<AtomicBool>,
-    worker: Option<JoinHandle<Result<PackageFrame, String>>>,
+    owner: OwnerHandle,
 }
 
 impl Drop for PackageHttpWork {
     fn drop(&mut self) {
+        // 卸载/释放 owner：线程在下一轮把排队与挂起的事件结算为 `Cancelled` 后退出。
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
+
+/// PLAN-1134（AC-01）：台账行的时间与门闩状态（见 [`PackageStateEngine::event_rows_snapshot`]）。
+/// PLAN-1134（AC-01）：包车道台账的一行（见 [`PackageStateEngine::event_rows_snapshot`]）。
+pub struct LedgerRow {
+    pub seq: u64,
+    pub identity: String,
+    pub msg: String,
+    pub terminal: String,
+    /// 派发时该实例已有请求在途。
+    pub latched: bool,
+    pub dispatched_ms: u128,
+    /// 未结算为 `None`。
+    pub settled_ms: Option<u128>,
+}
+
+#[derive(Clone, Copy)]
+struct EventMeta {
+    latched: bool,
+    dispatched_ms: u128,
+    settled_ms: Option<u128>,
+}
+
+/// PLAN-1134（T-02）：单个实例 owner 的待处理事件上限（超出 = `Overloaded`，不接纳）。
+const OWNER_QUEUE_CAP: usize = 16;
+
+/// PLAN-1134（T-02）：包车道事件台账上限（与组件车道同值）。
+const OWNER_EVENT_LOG_CAP: usize = 256;
 
 #[derive(Default)]
 pub(super) struct PackageSnapshot {
@@ -228,6 +258,16 @@ pub struct PackageStateEngine {
     startup_handlers: BTreeSet<usize>,
     live_package: Option<Arc<LivePackage>>,
     http_work: BTreeMap<usize, PackageHttpWork>,
+    /// PLAN-1134（T-02）：包车道事件台账（含 `Dropped(HttpBusy/Overloaded/Superseded)`）。
+    event_log: VecDeque<EventRecord>,
+    /// PLAN-1134（T-02）：owner 已回收、尚未发布的结果（实例下标、世代、结果）。
+    pending_progress: VecDeque<(usize, u64, OwnerProgress)>,
+    next_event_seq: u64,
+    current_event_seq: Option<u64>,
+    /// PLAN-1134（AC-01）：派发时该实例已有请求在途的事件序号（台账配对的门闩状态）。
+    event_meta: BTreeMap<u64, EventMeta>,
+    /// 台账时间的零点（引擎创建时刻）。
+    created: Instant,
     timers: Vec<PackageTimer>,
     file_directory: Option<FileDirectoryBinding>,
     file_mutation: Option<FileMutationBinding>,
@@ -317,6 +357,12 @@ impl PackageStateEngine {
             startup_handlers,
             live_package,
             http_work: BTreeMap::new(),
+            event_log: VecDeque::new(),
+            pending_progress: VecDeque::new(),
+            next_event_seq: 1,
+            current_event_seq: None,
+            event_meta: BTreeMap::new(),
+            created: Instant::now(),
             timers,
             file_directory,
             file_mutation,
@@ -536,6 +582,7 @@ impl PackageStateEngine {
     pub(crate) fn unmount(&mut self, identity: &str) {
         self.todo_tabs.remove(identity);
         if let Some(i) = self.slot(identity) {
+            self.settle_terminal(identity, |terminal| matches!(terminal, EventTerminal::InFlight), |_record| EventTerminal::Closed);
             let slot = &mut self.slots[i];
             if let Some(lease) = slot.store_lease.take() {
                 lease.close();
@@ -966,7 +1013,52 @@ impl PackageStateEngine {
         Ok((action.message.clone(), outcome))
     }
 
+    /// PLAN-1134（T-02）：派发入口统一记账；终态先按本次返回值登记，在途项由
+    /// `poll_http_progress` / 卸载时结算。
     fn dispatch_checked(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)
+        -> Result<DispatchOutcome, String>
+    {
+        let (identity, generation) = (self.slots[index].identity.clone(), self.slots[index].generation);
+        let seq = self.next_event_seq;
+        self.next_event_seq += 1;
+        self.current_event_seq = Some(seq);
+        self.event_meta.insert(seq, EventMeta { latched: self.http_work.contains_key(&index), dispatched_ms: self.elapsed_ms(), settled_ms: None });
+        let result = self.dispatch_checked_inner(index, node, instance, message, args, anchor);
+        self.current_event_seq = None;
+        let terminal = match &result {
+            Ok(DispatchOutcome::Delivered(_)) => EventTerminal::Ok,
+            Ok(DispatchOutcome::InFlight) => EventTerminal::InFlight,
+            Ok(DispatchOutcome::Dropped(reason)) => EventTerminal::Dropped(reason.clone()),
+            Err(error) => EventTerminal::Error(error.clone()),
+        };
+        self.push_event(seq, identity, generation, message, terminal);
+        result
+    }
+
+    fn push_event(&mut self, seq: u64, identity: String, generation: u64, msg: &str, terminal: EventTerminal) {
+        self.event_log.push_back(EventRecord { seq, identity, generation, msg: msg.to_owned(), terminal });
+        while self.event_log.len() > OWNER_EVENT_LOG_CAP {
+            if let Some(dropped) = self.event_log.pop_front() {
+                self.event_meta.remove(&dropped.seq);
+            }
+        }
+    }
+
+    /// PLAN-1134（T-02）：按条件改写台账里已登记项的终态（仅尚未结算的项）。
+    fn settle_terminal(&mut self, identity: &str, keep: impl Fn(&EventTerminal) -> bool, replace: impl Fn(&EventRecord) -> EventTerminal) {
+        let now = self.elapsed_ms();
+        for record in self.event_log.iter_mut().filter(|record| record.identity == identity && keep(&record.terminal)) {
+            let next = replace(record);
+            if next != record.terminal {
+                record.terminal = next;
+                if let Some(meta) = self.event_meta.get_mut(&record.seq) {
+                    meta.settled_ms = Some(now);
+                }
+            }
+        }
+    }
+
+    fn dispatch_checked_inner(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)
         -> Result<DispatchOutcome, String>
     {
         if node == self.entry_node && self.preferences.iter().any(|binding| binding.restore == message) {
@@ -1012,74 +1104,225 @@ impl PackageStateEngine {
         Ok(DispatchOutcome::Delivered(states))
     }
 
+    /// PLAN-1134（T-02）：`uses_http` 包的每个事件都交给该实例的 owner：首个事件
+    /// 起 owner 线程；在途期间后到的事件**入队**（超出上限 = `Overloaded`，不按消息
+    /// 合并——同消息的两次点击是两个意图），由 owner 在挂起事件的段之间执行并提前建帧。
     fn start_http_update(&mut self, index: usize, event: LiveEvent<'_>) -> Result<DispatchOutcome, String> {
+        let seq = self.current_event_seq.unwrap_or(0);
         if self.http_work.contains_key(&index) {
-            return Ok(DispatchOutcome::Dropped(DropReason::HttpBusy));
+            let queue = Arc::clone(&self.http_work[&index].owner.queue);
+            let owned = {
+                let mut queue = queue.lock().unwrap_or_else(|error| error.into_inner());
+                if queue.len() >= OWNER_QUEUE_CAP {
+                    return Ok(DispatchOutcome::Dropped(DropReason::Overloaded));
+                }
+                OwnedEvent {
+                    instance: event.instance.to_vec(), message: event.message.to_owned(), args: event.args.to_vec(), seq,
+                }
+            };
+            queue.lock().unwrap_or_else(|error| error.into_inner()).push_back(owned);
+            return Ok(DispatchOutcome::InFlight);
         }
+        let owned = OwnedEvent {
+            instance: event.instance.to_vec(), message: event.message.to_owned(), args: event.args.to_vec(), seq,
+        };
+        self.spawn_owner(index, vec![owned])?;
+        Ok(DispatchOutcome::InFlight)
+    }
+
+    /// 为实例起一个 owner 线程，`initial` 是它开工前的队列内容（回收时转交的残留
+    /// 事件走同一入口）。
+    fn spawn_owner(&mut self, index: usize, initial: Vec<OwnedEvent>) -> Result<(), String> {
         let live = Arc::clone(self.live_package.as_ref().expect("HTTP requires a live package"));
         let slot = &self.slots[index];
         let mount = slot.widget.clone().ok_or("checked widget is not mounted")?;
         let revision = slot.frame.as_ref().ok_or("missing checked widget frame")?.revision + 1;
         let file = slot.file_session.clone();
-        let backend = slot.file_backend.clone();
         let directory = self.file_directory.clone();
         let mutation = self.file_mutation.clone();
         let open = self.file_open.clone();
-        let instance = event.instance.to_vec();
-        let args = event.args.to_vec();
-        let message = event.message.to_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        let worker_message = message.clone();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let outbox = Arc::new(Mutex::new(VecDeque::new()));
+        let owner_queue = Arc::clone(&queue);
+        let owner_outbox = Arc::clone(&outbox);
+        let parked = Arc::new(AtomicUsize::new(0));
+        let owner_parked = Arc::clone(&parked);
+        let owner_backend = slot.file_backend.clone();
+        let first_revision = revision + 1;
+        let generation = slot.generation;
         let worker = std::thread::Builder::new()
-            .name("ace-package-http".into())
+            .name("ace-package-owner".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                live.update(
-                    &mount, revision,
-                    Some(LiveEvent { instance: &instance, message: &worker_message, args: &args }),
-                    LiveBindings {
-                        file: file.as_deref(), directory: directory.as_ref(),
-                        mutation: mutation.as_ref(), open: open.as_ref(),
-                    }, Some((worker_cancel, backend)),
+                owner_queue.lock().unwrap_or_else(|error| error.into_inner()).extend(initial);
+                live.run_owner(
+                    mount, owner_backend, worker_cancel, Duration::from_secs(30), first_revision, owner_queue, owner_outbox,
+                    owner_parked, file, directory, mutation, open,
                 )
             })
-            .map_err(|error| format!("start checked package HTTP worker: {error}"))?;
-        self.http_work.insert(index, PackageHttpWork {
-            generation: slot.generation,
-            message,
-            cancel,
-            worker: Some(worker),
-        });
-        Ok(DispatchOutcome::InFlight)
+            .map_err(|error| format!("start checked package owner thread: {error}"))?;
+        self.http_work.insert(index, PackageHttpWork { generation, cancel, owner: OwnerHandle { queue, outbox, parked, worker: Some(worker) } });
+        Ok(())
     }
 
     pub(crate) fn http_pending(&self, identity: &str) -> bool {
         self.slot(identity).is_some_and(|index| self.http_work.contains_key(&index))
     }
 
-    pub(crate) fn poll_http_update(
+    /// PLAN-1134（T-02）：取走一项 owner 结果——事件终态 + （提交时）提前发布的帧。
+    /// 帧只在实例仍是同一世代时发布；终态总能进台账。
+    ///
+    /// 取到的是**最后一项**时（队列为空），就地等 owner 压入退出标记并回收它，再返回
+    /// 这一项：结果不会因先回收而丢失，且"最后一帧已发布"与"该实例不再在途"同时成立。
+    pub(crate) fn poll_http_progress(
         &mut self,
-    ) -> Option<(usize, String, Result<Vec<(String, AceStateValue)>, String>)> {
-        let index = self.http_work.iter()
-            .find(|(_, work)| work.worker.as_ref().is_some_and(|worker| worker.is_finished()))
-            .map(|(&index, _)| index)?;
-        let mut work = self.http_work.remove(&index).expect("finished worker");
-        let slot = &mut self.slots[index];
-        if !slot.live || slot.generation != work.generation {
-            return None;
+    ) -> Option<(usize, String, EventTerminal, Result<Vec<(String, AceStateValue)>, String>)> {
+        loop {
+            if let Some((index, generation, progress)) = self.pending_progress.pop_front() {
+                return self.publish_progress(index, generation, progress);
+            }
+            let index = self.http_work.iter()
+                .find(|(_, work)| !work.owner.outbox.lock().unwrap_or_else(|error| error.into_inner()).is_empty())
+                .map(|(&index, _)| index)?;
+            let progress = self.http_work[&index].owner.outbox.lock().unwrap_or_else(|error| error.into_inner()).pop_front()?;
+            if matches!(progress, OwnerProgress::Exit) {
+                self.reap_owner(index);
+                continue;
+            }
+            let generation = if self.owner_settled(index) {
+                self.reap_owner(index)
+            } else {
+                self.http_work[&index].generation
+            };
+            return self.publish_progress(index, generation, progress);
         }
-        let result = work.worker.take().expect("finished worker").join()
-            .map_err(|_| "checked package HTTP worker panicked".to_string())
-            .and_then(|frame| frame)
-            .map(|frame| {
-                let previous = slot.frame.as_ref().expect("live HTTP worker has a published frame");
-                preferences::save_changes(&self.preferences, &previous.states, &frame.states);
-                let states = frame.states.clone();
-                slot.publish_frame(frame, Instant::now());
-                states
-            });
-        Some((index, std::mem::take(&mut work.message), result))
+    }
+
+    /// owner 是否已到最后一项结果之后。只有在它**不忙**（无挂起事件、队列空、没有
+    /// 正在执行的段）时才等它的退出标记——那之后它几微秒内就会退出；上限 50ms，
+    /// 低于宿主消息探针的阈值，长 handler 执行期间不会在这里空等。
+    fn owner_settled(&self, index: usize) -> bool {
+        let work = &self.http_work[&index];
+        let (outbox, queue) = (&work.owner.outbox, &work.owner.queue);
+        if outbox.lock().unwrap_or_else(|error| error.into_inner()).front().is_some_and(|progress| matches!(progress, OwnerProgress::Exit)) {
+            return true;
+        }
+        let deadline = Instant::now() + Duration::from_millis(50);
+        loop {
+            if work.owner.parked.load(Ordering::Relaxed) > 0
+                || !queue.lock().unwrap_or_else(|error| error.into_inner()).is_empty()
+            {
+                // owner 还活着（忙、或有新事件）：不算 settled。
+                return false;
+            }
+            let front_is_exit = outbox.lock().unwrap_or_else(|error| error.into_inner()).front()
+                .is_some_and(|progress| matches!(progress, OwnerProgress::Exit));
+            // 只有退出标记（或线程已结束）算 settled：发件箱里的其它结果不算。
+            if front_is_exit || work.owner.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// 回收一个 owner 线程：残留的结果转入待发布队列（退出标记除外），线程崩溃时
+    /// 把它名下未结算的事件记为错误。返回该实例的世代。
+    fn reap_owner(&mut self, index: usize) -> u64 {
+        let mut work = self.http_work.remove(&index).expect("live owner");
+        let generation = work.generation;
+        let identity = self.slots[index].identity.clone();
+        // 竞态补全：owner 最后一次清空队列之后、回收之前入队的事件，转交给新 owner
+        // （台账序号不变，终态照常结算）——否则它们会停在一个再没人读的队列里。
+        let leftover_queue: Vec<OwnedEvent> = work.owner.queue.lock().unwrap_or_else(|error| error.into_inner()).drain(..).collect();
+        let leftover: Vec<OwnerProgress> = work.owner.outbox.lock().unwrap_or_else(|error| error.into_inner()).drain(..).collect();
+        self.pending_progress.extend(leftover.into_iter()
+            .filter(|progress| !matches!(progress, OwnerProgress::Exit))
+            .map(|progress| (index, generation, progress)));
+        if work.owner.worker.take().is_some_and(|worker| worker.join().is_err()) {
+            let error = "checked package owner thread panicked".to_string();
+            self.settle_terminal(&identity, |terminal| matches!(terminal, EventTerminal::InFlight), |_| EventTerminal::Error(error.clone()));
+        }
+        if !leftover_queue.is_empty() {
+            if self.slots[index].live && self.spawn_owner(index, leftover_queue).is_err() {
+                let error = "checked package owner could not be restarted for queued events".to_string();
+                self.settle_terminal(&identity, |terminal| matches!(terminal, EventTerminal::InFlight), |_| EventTerminal::Error(error.clone()));
+            }
+        }
+        generation
+    }
+
+    /// 发布一项 owner 结果（事件终态 + 提交时的帧）。帧只在实例仍是同一世代时发布；
+    /// 终态总能进台账。
+    fn publish_progress(
+        &mut self,
+        index: usize,
+        generation: u64,
+        progress: OwnerProgress,
+    ) -> Option<(usize, String, EventTerminal, Result<Vec<(String, AceStateValue)>, String>)> {
+        let slot = &mut self.slots[index];
+        let identity = slot.identity.clone();
+        let (message, seq, terminal, result) = match progress {
+            OwnerProgress::Exit => unreachable!("the exit marker is handled by the caller"),
+            OwnerProgress::Committed { message, seq, frame, conflicts } => {
+                let terminal = if conflicts.is_empty() { EventTerminal::Ok } else { EventTerminal::Conflict(conflicts) };
+                if !slot.live || slot.generation != generation {
+                    let states = frame.states.clone();
+                    (message, seq, EventTerminal::Closed, Ok(states))
+                } else {
+                    let previous_states = slot.frame.as_ref().map(|previous| previous.states.clone());
+                    if let Some(previous) = &previous_states {
+                        preferences::save_changes(&self.preferences, previous, &frame.states);
+                    }
+                    let states = frame.states.clone();
+                    slot.publish_frame(frame, Instant::now());
+                    (message, seq, terminal, Ok(states))
+                }
+            }
+            OwnerProgress::Failed { message, seq, error } => {
+                let terminal = if error.contains("timed out") { EventTerminal::Timeout(error.clone()) } else if error.starts_with("cancelled") { EventTerminal::Cancelled } else { EventTerminal::Error(error.clone()) };
+                (message, seq, terminal, Err(error))
+            }
+        };
+        self.settle_terminal(&identity, |current| matches!(current, EventTerminal::InFlight), |record| if record.seq == seq { terminal.clone() } else { record.terminal.clone() });
+        Some((index, message, terminal, result))
+    }
+
+    /// PLAN-1134（T-02）：回收已退出的 owner 线程（未带退出标记就结束的那类，如线程
+    /// 崩溃），返回因此不再在途的实例。残留结果转入待发布队列，不丢。
+    pub(crate) fn reap_http_owners(&mut self) -> Vec<usize> {
+        let finished: Vec<usize> = self.http_work.iter()
+            .filter(|(_, work)| work.owner.worker.as_ref().is_some_and(|worker| worker.is_finished()))
+            .map(|(&index, _)| index).collect();
+        for &index in &finished {
+            self.reap_owner(index);
+        }
+        finished
+    }
+
+    fn elapsed_ms(&self) -> u128 {
+        self.created.elapsed().as_millis()
+    }
+
+    /// PLAN-1134（AC-01）：台账行（含实例标识、门闩状态与时间）。台账是引擎级的，
+    /// 多实例的行交错排列。
+    pub(crate) fn event_rows_snapshot(&self) -> Vec<LedgerRow> {
+        self.event_log.iter().map(|record| {
+            let meta = self.event_meta.get(&record.seq).copied().unwrap_or(EventMeta { latched: false, dispatched_ms: 0, settled_ms: None });
+            LedgerRow {
+                seq: record.seq,
+                identity: record.identity.clone(),
+                msg: record.msg.clone(),
+                terminal: format!("{:?}", record.terminal),
+                latched: meta.latched,
+                dispatched_ms: meta.dispatched_ms,
+                settled_ms: meta.settled_ms,
+            }
+        }).collect()
     }
 
     fn dispatch_event(
