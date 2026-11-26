@@ -689,3 +689,30 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 21 | from: work | t
 - **下一阶段**：T-15 / V-10——编辑器输入派发 `oninput` 并更新 Store、menubar 项与 alert/confirm 按钮派发到原 handler、TreeView 节点点击打开对应项、卸载后迟到输入被丢弃；跑 V-10 与 121 NavigationMenu 回归。此外 §9 上一轮的两条既有红（`p107` 异构 append、`p122` 无守卫 `Process.exit`）与 041 `.ActQuit` 的合同冲突仍开放待裁定。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 22 | from: work | to: work | status: executing | outcome: pass，T-14 V-09 双面（AV + Node）已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `fc82b4a1e` | next: work，T-15 V-10 受检 Iced 控件交互
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 V-10 受检 Iced 控件交互 | outcome: pass，V-10 四项有脚本证据 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `ffc814a9`、AutoLang `fc82b4a1e` | code_commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15 | next_responsible_role: work，T-15 剩余（Vue menubar/alert-dialog、FileDialog、TreeView 动态行）与 §9 既有红
+
+**V-10 的四项都在原样 041 上取得了脚本证据**（实例 0，14 s hold，`errors=0`）：
+| 判据 | 派发 | 观测（`dispatch_log` 状态） |
+|---|---|---|
+| 编辑器输入 → `oninput` → Store | `SrcChanged` | `st_edits 0→1`（同一步把 tab 标脏，下一条即证） |
+| 对话框按钮派发到原 handler | `CloseTab(0)`（脏 tab）→ `ConfirmCancel` | `st_confirm_open false→true→false`、`st_confirm_idx -1→0→-1` |
+| 菜单项派发到原 handler | `ActNew` | `st_title_active main.at→untitled.at` |
+| 树节点点击打开对应项 | `TreeSelect:src\front\app.at` | `st_tab_count 2→3`、新 `tab-3`、`st_title_active=app.at`、`st_tree_sel` 落值 |
+| 卸载后迟到输入被丢弃 | `close` → `late` | 会话 `closed=true`、`late_dropped=1` |
+
+- **脚本车道扩展（UI）**：`PackageStateEngine` 记录每条 `msg` 的载荷元数，unit 消息的 `send` 不再塞多余实参（旧行为在入口处 `entry expects 0 args` 具名拒）；`SendValue::Text` 让非数值值位按文本载荷发送（`TreeSelect(str)` 这类树消息此前根本发不出）。
+- **编辑器注册表的字体源（UI）**：`editor_set_text` 在建实例前安装缺省字体源——041 的 `.ActNew` 在视图构建该元素**之前**就写编辑器，旧代码 panic `code_editor: font system callback not installed`。
+- **测试前置（记录）**：`plan120_auto_edit` / `plan114_widget_packages` 这些 Iced 用例要求 `ACE_NODE_DESKTOP_PREPARED_RUSTC=$(rustc --version)` 且先跑 `ace_node_desktop_window.exe --prep-only --evidence …`；缺前置时 8 例在 `mount()` 的断言处失败，不是产品缺陷。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `plan120_auto_edit`（本计划的 Iced 回归：快捷键/menubar/工具栏） | 9/9。 | 0.57 s |
+| `plan116_av_app_host`（串行） | 5/5。 | 0.51 s |
+| `plan114_widget_packages`（串行，61 例） | 58/61；三条红在**撤回本轮改动**后同样红（`desktop_package_button_delivers_…`、`desktop_package_routes_typed_node_ids_…` 是 §9 已登记的既有红，`p107_chart_builder_uses_types_of_selected_bound_record_fields` 报 `dyn-take operand holds f32` 亦既有）。 | 98 s |
+| `ace-a2x-ts` / core `plan120_`（上一轮同树状态） | 47/47 / 15/15。 | 1.1 s / 0.1 s |
+
+- **边界**：脚本注入走的是 typed 事件队列（与真实鼠标/键盘同一入口），不是设备级注入；编辑器"输入 → oninput"用 `SrcChanged` 消息复现，未打真实按键。
+- **下一阶段**：T-15 剩余——A2Vue 面的 menubar/alert-dialog、FileDialog 动态行、TreeView 动态行渲染；以及 §9 仍开放的合同冲突（`p122` 无守卫 `Process.exit` vs 041 `.ActQuit`）。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 23 | from: work | to: work | status: executing | outcome: pass，T-15 V-10 四项已验 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e` | next: work，T-15 剩余（Vue menubar/alert-dialog、FileDialog、TreeView 动态行）
