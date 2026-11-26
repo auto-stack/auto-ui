@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -101,10 +101,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
   - 2026-11-26 复审 R-08 更正并重跑（**提交绑定**，`av/r9/`）：上一行引用的 `av/r8` 日志采集于提交前中间树（含本提交不存在的 `controls_prop=`/`host_bridge=` 诊断，`host command` 行缺 `muted=`），**不作为 `07d68f20` 的执行证据**。在 `07d68f20`（HEAD 经 `rev-parse` 确认，例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑：ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5.0→`time=3.61s`（关键帧吸附）、暂停→`playing=false`（`time=10.73s`，尾 3 帧后停）、静音→`muted=true`，媒体帧 474/UI 帧 1888，夹具 3 条 BigBuckBunny 请求；s1b 真实→真实 `current=/watch/12`（`history ["/","/watch/1"]`，6 条请求：BigBuckBunny 3 + WhatCar 3）；s2b 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（7 条请求：BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3，`unrecognized file format -17` 后第 38 行恢复出帧）。三轮 `errors: []`。摘要 `av/r9/summary.md`。**仍非目视**，且真实鼠标点击控件条仍列为关闭门（脚本 `media` 步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
-  - 2026-11-26 R-11 修复（`500280a3`）：控件条改到视频面**之前**（视频区顶部），44px 顶部让位避开作者左上叠层（019 的 `Tech` chip），进度轨 6px，视频面占剩余高度。真实窗口 `PrintWindow` 可见 `▶ 00:00 / 00:49 🔊`：chip 在上、控件条在下、视频面在其后（`av/r11/printwindow.png`）。新增 `plan115_control_bar_fits_above_a_short_video_surface`（290 高播放器容器内 play 图标与时间文字不越界）；`plan115_` 16/16。**边界**：真实鼠标点击仍无 OS 输入通道（合成 `PostMessage` 只到 `update` 且 `cursor=None`）。
-- [ ] T-04 独立复核 AV 阶段
+  - 2026-11-26 R-11 修复（`d39ae47e`，原 `500280a3`；差异仅测试）：控件条改到视频面**之前**（视频区顶部），44px 顶部让位避开作者左上叠层（019 的 `Tech` chip），进度轨 6px，视频面占剩余高度。真实窗口 `PrintWindow` 可见 `▶ 00:00 / 00:49 🔊`：chip 在上、控件条在下、视频面在其后（`av/r10/printwindow.png`）。新增 `plan115_control_bar_fits_above_a_short_video_surface`（**384 高播放器 / 290 视口**内 play 图标与时间文字不越界；红相实测 play y=357.2 失败）；`plan115_` 16/16。**边界**：真实鼠标点击仍无 OS 输入通道（合成 `PostMessage` 只到 `update` 且 `cursor=None`）。
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
-  - ~~2026-11-26 通过（受影响项再审，`reviewed_commit 4fdecdb6`，实现在 `07d68f20`）：R-08/R-09/R-10 全部 closed；AC-01/AC-02/AC-04 pass；残留关闭门 G-1（控件条真实鼠标点击与显示）转 T-05/T-07。详见 §9 第 28 轮。~~ **第 29 轮 merge 验证把 G-1 证实为缺陷 R-11（控件条在真实窗口不被绘制），本行复审结论失效，需修复后重审。**
+  - 2026-11-26 通过（R-11 受影响项再审，`reviewed_commit d39ae47e`）：R-11 closed；AC-01/AC-02/AC-04 pass；残留门 G-1（真实鼠标点击）、G-2（画面截图）转 T-05/T-07。详见 §9 第 31 轮。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
@@ -341,10 +341,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **A-1/A-2/A-3（非阻塞打磨，T-07 终审可一并处理）**：规范中 `the declared duration` 应写引擎报告的时长（`contract.rs:391`）；`An authored key separates them` 应限定为**不同** `key`（同 `key` 共享运行时/通道）；可补一句 seek 可能落到最近关键帧（r9 实测 5.0→3.61s）。这些是措辞准确性，不改变已审行为，未在 `4fdecdb6` 之后改写以免失效已通过的复审基线。
 
 §10 补充（2026-11-26，T-05 落地前验证发现 R-11；第 30 轮已修）：
-- **R-11（高，新缺陷；T-03/AC-02/AC-04）——已修（`500280a3`）**：原生控件条在真实窗口曾被布局但不被绘制。实测（1280×800、`07d68f20` 构建、临时诊断）：控件条全局 bounds `(313, 427.2, 911, 66.8)`，视频 primitive `(313, 110, 911, 317.2)`，player 列 384；`VideoUplink` draw 的 `viewport` 仅 `(313,110,911,290)` → 控件条在裁剪外，`VideoControlsBar::draw` 从不发生。修法：控件条放到视频面**之前**（视频区顶部）+ 44px 顶部让位避开作者左上叠层 + 进度轨 6px；真实窗口 `PrintWindow` 已见 `▶ 00:00 / 00:49 🔊`（chip 在上、控件条在下、视频面其后）。回归 `plan115_control_bar_fits_above_a_short_video_surface`；`plan115_` 16/16。
+- **R-11（高，新缺陷；T-03/AC-02/AC-04）——已修（`d39ae47e`，原 `500280a3`；差异仅测试）**：原生控件条在真实窗口曾被布局但不被绘制。实测（1280×800、`07d68f20` 构建、临时诊断）：控件条全局 bounds `(313, 427.2, 911, 66.8)`，视频 primitive `(313, 110, 911, 317.2)`，player 列 384；`VideoUplink` draw 的 `viewport` 仅 `(313,110,911,290)` → 控件条在裁剪外，`VideoControlsBar::draw` 从不发生。修法：控件条放到视频面**之前**（视频区顶部）+ 44px 顶部让位避开作者左上叠层 + 进度轨 6px；真实窗口 `PrintWindow` 已见 `▶ 00:00 / 00:49 🔊`（chip 在上、控件条在下、视频面其后）。回归 `plan115_control_bar_fits_above_a_short_video_surface`；`plan115_` 16/16。
 - **G-1 余项（真实鼠标点击）**：锁屏下 OS 输入不可注入——`PostMessage` 能到 `update` 但 `cursor=None`，`hit` 不产生命令（`av/r10/click_probe.*`）。控件条可见性已由 `PrintWindow` 关闭；"真实鼠标点击"仍需解锁后按 `av/r9` 例程执行，或由 T-07 显式承接。
 - **G-2**：无修复后视频画面截图（锁屏；`PrintWindow` 抓 GPU 面不可靠）。
 - **A-1/A-2/A-3（非阻塞打磨，T-07 终审可一并处理）**：规范中 `the declared duration` 应写引擎报告的时长（`contract.rs:391`）；`An authored key separates them` 应限定为**不同** `key`；可补一句 seek 可能落到最近关键帧（r9 实测 5.0→3.61s）。
+- **R-11 后的实现边界**：控件条总高 80.8（顶 44 + 轨 6 + 间距 4 + 行 20.8 + 底 6），使 019 可见视频面由 290 降到约 209（页面可滚动）；44px 顶部让位是为 019 分类 chip 的启发式，**不是**对任意高度作者叠层的保证；短于 80.8 的播放器（如 `h-16`）没有下界用例，图标行会被裁；轨道 6px 的命中区偏窄。均为已记录边界，不阻塞本阶段。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
@@ -573,3 +574,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 29 | from: merge | 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 30 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 500280a3 | next: review
 
 2026-11-26 补记（送审前，R-11 回归加强）：R-11 修复提交经一次 amend 变为 `d39ae47e`（原 `500280a3`）；实现代码不变，只把新增回归改成"384 高 player / 290 视口"并实际验证红相——把 `player_with_controls` 的顺序换回 `[surface, bar]` 时，测试报 `control bar must stay inside the player container, got Rectangle { x: 10.0, y: 357.2, ... }`（`av/r11/red3.log`），恢复后 `plan115_` 16/16（`tests_final.log`）。后续复审以 `d39ae47e` 为准。
+
+2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03；仅 R-11 受影响项再审） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓库/计划文件；AGENTS.md 缺席） | plan_id: PLAN-115 | plan_revision: r1 | **outcome: pass（AV 阶段通过；计划仍 executing）** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui d39ae47eeac039557aefbf7622ea3513a65ff6fa` | base_commit: `4fdecdb6`（实现基线 `500280a3`；`500280a3..d39ae47e` 仅测试代码 9+/3−） | dependency_revisions: `auto-lang 3cca8d352`（组内 `.wt/ui-115/auto-lang`，clean） | spec_inputs: 工作树版 `docs/specs/runtime/ace-package-widgets.md:139-153`（`d39ae47e` 改 5 行：控件条改述为"视频面之上、视频区顶部"）、`ace-route-page-loading.md`、`native-codegen-semantics.md`（后两者本计划无新 diff） | acceptance_results: AC-01 **pass**；AC-02 **pass**（R-11 修前控件条 `(313,427.2,911,66.8)` 对 viewport `(313,110,911,290)` 在裁剪外；修后 `column![bar, surface]` + 顶 44/轨 6，条占 110..190.8 全在视口内；红相 `av/r11/red3.log` y=357.2 失败、绿 16/16；真实窗口截图定性可见 `▶ 00:00 / 00:49 🔊` 与细进度线，位于 chip 之下、视频面之上）；AC-04 **pass**（无残留临时诊断：`git grep "controls bar layout/update/draw"` 0 命中；R-13 为收尾路径修正） | pending_closeout_gates: **G-1** 控件条真实鼠标点击（环境性：锁屏下 `PostMessage` 到 `update` 但 `cursor=None`；解锁+前台后真实点击应见 `host command TogglePause` 且持续出帧；建议 T-05 前关闭或由 T-07 承接）；**G-2** 修复后视频画面截图（`PrintWindow` 抓 GPU 面不可靠）；**R-13** §8 T-03 行路径/描述修正（主代理本轮已改，见上） | findings: **R-11 closed**（约束：条高 80.8 使 019 可见视频面 290→≈209，属"控件常驻可见"的取舍；44px 内边距已在 §10 记录，**不得**写成对任意作者叠层的保证）；非阻塞：短播放器（高 <80.8）图标行会被裁、无下界用例；轨道 6px 命中区偏窄；规范 `the declared duration` 与 `An authored key separates them` 两处措辞（A-1/A-2 仍未改）；代码注释把裁剪归因于播放器容器而非 uplink 视口 | evidence: `plan-artifacts/plan-115/review/r8c/review-r8c.md`；`plan-artifacts/plan-115/av/r11/{vp.log,red3.log,tests_final.log}`、`av/r10/{diag3,diag4}.log`、`av/r10/printwindow.png`（例程 SHA256 `CEF824BDCFF7D1061AEDC714BEDBD0ECB1945040054CDD39F2D118926E7B28FB`，09:16:30 构建）；实跑 `cargo test … -- plan115_` 16/16（1.08s 测试/2.33s 墙钟）、`cargo check --features ace-bridge --lib` exit 0（1.01s） | next: T-04 可勾选、`current_step: 5`；T-05 merge（按 `d39ae47e` 重新落地验证；G-1/G-2 显式承接；R-13 已闭合）→ T-07 → T-08
+
+- **R-13 闭合**：§8 T-03 行已把 `av/r11/printwindow.png` 改为 `av/r10/printwindow.png`，描述改为"384 高播放器 / 290 视口"（本轮落笔前）。
+- **R-11 关闭依据**：修前控件条起点 427.2 落在 viewport 下界 400 之外（`av/r11/vp.log`、`av/r10/diag3/4.log`）；修后条高 80.8、占 110..190.8，全在视口内；红相 y=357.2 失败、绿 16/16；截图定性采信。44px 顶部让位与顶部放置作为**已记录实现边界**，规范只承诺"视频面之上、视频区顶部"。
+- **保留边界**：条总高 80.8 使 019 可见视频面由 290 降到约 209（可滚动），是"控件常驻可见"的取舍；44px 不是对任意高度作者叠层的承诺；短于 80.8 的播放器无下界用例；轨道 6px 命中区偏窄。
+- **G-1 定位**：环境性残留门（不是 finding）——锁屏下窗口拿不到 OS 光标，`hit` 用标准 `cursor.position_over`；本计划所有窗口运行都用 `--script`，从未用 OS 级输入。关闭条件：解锁 + 窗口前台 + 真实鼠标点击 ▶，出现 `host command TogglePause` 且持续出帧。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 31 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: merge
