@@ -213,12 +213,15 @@ store SysStore {
 
         .ConfirmKill -> {
             if .kill_target > 0 {
-                let killed = kill_process(.kill_target).await
+                // 命令目标在第一个等待点前读入局部量（§5 命令目标捕获）：等待
+                // 期间别的事件可以改 `.kill_target`，本事件仍只作用于确认时的目标。
+                var target = .kill_target
                 .kill_dialog_open = false
                 .kill_target = 0
                 .kill_target_name = ""
                 .selected_pid = 0
                 .selected_proc_name = ""
+                let killed = kill_process(target).await
                 .Refresh()
             }
         }
