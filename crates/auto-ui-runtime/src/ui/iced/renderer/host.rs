@@ -4395,7 +4395,14 @@ fn run_session(
                                             ),
                                         ))
                                     })
-                                    .unwrap_or_else(iced::Task::none)
+                                    .unwrap_or_else(|| {
+                                        // The modal has no focusable control (for example a dialog whose
+                                        // only button is disabled): take the focus off the page instead of
+                                        // leaving it on the trigger behind the modal.
+                                        iced::advanced::widget::operate(
+                                            crate::ui::iced::focus_target::guarded_unfocus(guard.clone(), generation),
+                                        )
+                                    })
                             },
                         ),
                     );

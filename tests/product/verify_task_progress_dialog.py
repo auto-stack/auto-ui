@@ -603,7 +603,11 @@ def case_progress_cancel(session):
     _, after = wait_until(session, lambda snap, rb: TITLE_A not in snap, 4, "the dialog to close")
     requires(after.trace == before and after.state == "cancelled",
              "closing the dialog must not restart or alter the task", after.text)
-    if session.backend == "vue":
+    if session.backend == "native":
+        focus = system_focus(session, "after-close")
+        requires(focus["focused"] and CLOSE not in focus["focused"],
+                 "focus must return to a control of the parent page after closing", focus)
+    else:
         # Closing returns the focus to an operable control of the parent page.
         session.snapshot()
         active = [line for line in session.last_snapshot.splitlines() if "[active]" in line]
@@ -613,7 +617,7 @@ def case_progress_cancel(session):
     session.screenshot("progress-cancel.png")
     return ["fixture-6-of-10", "cancel-once", "owner-confirms-stop", "unexecuted-listed",
             "accepted-from-validation", "no-stale-hide-threshold", "close-terminal",
-            "focus-returns-to-page" if session.backend == "vue" else "close-terminal-native"]
+            "focus-returns-to-page"]
 
 
 def case_finish_failed(session):
@@ -895,9 +899,9 @@ def case_cannot_cancel(session):
         # The contract that can be observed here is that no page control is
         # operable (the system tree reports them disabled) and focus stays in
         # the owned window.
-        # Native has no focusable dialog container: the trigger keeps the focus
-        # flag while every page control is disabled behind the modal.
-        requires(CANCEL not in focus["focused"], "a disabled control must not hold focus", focus)
+        # Native dialogs have no focusable container widget: the runtime takes
+        # the focus off the page, so no control holds the focus flag.
+        requires(focus["focused"] == [], "no page or disabled control may hold focus behind the modal", focus)
         page = [row for row in focus["buttons"] if row["name"] != CANCEL]
         requires(page and all(row["enabled"] is False for row in page),
                  "every page control must be disabled behind the modal", focus)

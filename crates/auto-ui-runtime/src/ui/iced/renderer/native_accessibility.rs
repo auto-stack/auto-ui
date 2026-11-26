@@ -1126,6 +1126,12 @@ impl Widget<IcedMessage, Theme, iced::Renderer> for SemanticWidget<'_> {
         cursor: iced::mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if self.ticket.focus.is_none() {
+            // A control that is disabled or blocked by a modal cannot hold
+            // keyboard focus: a focus flag left from before it became
+            // unreachable must not stay reported (PLAN-095).
+            self.note_focus(false);
+        }
         {
             let mut state = self.ticket.state.lock().unwrap();
             let bounds = layout.bounds().intersection(viewport);
@@ -2074,5 +2080,24 @@ widget App {
             ""
         );
         remove(window);
+    }
+}
+
+#[cfg(test)]
+mod focus_release_tests {
+    use super::*;
+
+    /// PLAN-095: a control that is disabled or blocked by a modal has no focus
+    /// target; a focus flag left on it from before is released.
+    #[test]
+    fn a_control_without_a_focus_target_releases_the_reported_focus() {
+        let window = iced::window::Id::unique();
+        let a = u64::MAX - 95;
+        let state = shared(window);
+        let ticket = Ticket { state: state.clone(), id: a, focus: None, click: None, button_focus: false };
+        state.lock().unwrap().focus = NodeId(a);
+        let widget = SemanticWidget { ticket, child: iced::widget::text("Blocked").into() };
+        widget.note_focus(false);
+        assert_eq!(state.lock().unwrap().focus, ROOT);
     }
 }

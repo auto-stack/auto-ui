@@ -64,6 +64,8 @@ widget App {
         var a_remount_on_cancel bool = false
         var a_hide_at int = -1
         var a_show_at int = -1
+        // 取消确认前的保持脉冲数：让“取消中”的锁定状态可被观察。
+        var a_stop_hold int = 0
         var a_bad bool = false
         var a_bad_fix_at int = 0
         var a_trace str = ""
@@ -196,6 +198,7 @@ widget App {
         .StartValidation -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_task = "validation"
             .a_limit = 10
             .a_can_cancel = true
@@ -256,6 +259,7 @@ widget App {
         .StartRemount -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_remount_on_cancel = true
             .a_task = "validation"
             .a_limit = 10
@@ -266,7 +270,7 @@ widget App {
             .a_run = "run-" + .a_runs
             .a_state = "running"
             .a_completed = if .a_bad { 11 } else { 0 }
-            .pulse_limit = 25
+            .a_stop_hold = 12
             .timer_active = true
             .a_open = true
             .a_next = 0
@@ -287,6 +291,7 @@ widget App {
         .StartLateReject -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_late_reject = true
             .a_task = "validation"
             .a_limit = 10
@@ -318,6 +323,7 @@ widget App {
         .StartBatch -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_task = "validation"
             .a_limit = 1000
             .a_can_cancel = true
@@ -348,6 +354,7 @@ widget App {
         .StartBoth -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_task = "validation"
             .a_limit = 10
             .a_can_cancel = true
@@ -392,6 +399,7 @@ widget App {
         .StartSlow -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             // 较长调度间隔便于观察与取消；间隔本身不增加进度。
             .a_task = "validation"
             .a_limit = 10
@@ -423,6 +431,7 @@ widget App {
         .StartCritical -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_task = "critical"
             .a_limit = 10
             .a_can_cancel = false
@@ -453,6 +462,7 @@ widget App {
         .StartEmpty -> {
             .a_hide_at = -1
             .a_show_at = -1
+            .a_stop_hold = 0
             .a_task = "empty"
             .a_limit = 0
             .a_can_cancel = true
@@ -524,7 +534,9 @@ widget App {
                 .pulse = 0
             if .a_state == "running" || .a_state == "cancelling" {
                 if .a_next < .a_limit {
-                    if .a_cancel_pending {
+                    if .a_cancel_pending && .a_stop_hold > 0 {
+                        .a_stop_hold = .a_stop_hold - 1
+                    } else if .a_cancel_pending {
                         // 在途项已结束：不再启动新项，由 owner 确认取消。
                         .a_state = "cancelled"
                         var k int = .a_next

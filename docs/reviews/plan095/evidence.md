@@ -1,18 +1,19 @@
 # PLAN-095 实施证据
 
-实施分支 `codex/ui-095-task-progress-dialog`，基线 `a44c68cb13c7a138ac0ea2ade37a49802f33c452`。依赖与工具版本见 [decisions.md](decisions.md)。合同 r3（仅 Windows 两门验收）。修复轮 1 的最终门原始产物：`D:/autostack/plan-artifacts/plan-095/repair-r1/final/`，对应提交 `9a67141f`；更早的轮次在 `gate/`。
+实施分支 `codex/ui-095-task-progress-dialog`，基线 `a44c68cb13c7a138ac0ea2ade37a49802f33c452`。依赖与工具版本见 [decisions.md](decisions.md)。合同 r3（仅 Windows 两门验收）。修复轮 2 的最终门原始产物：`D:/autostack/plan-artifacts/plan-095/repair-r2/final/`；第 1 轮在 `repair-r1/final/`，更早的轮次在 `gate/`。
 
 ## 工具与源码身份
 
 | 对象 | SHA256 |
 | --- | --- |
-| `auto-ui-tool.exe`（本工作树 debug，`--features ace-vue`，当次运行二进制） | `fd0a5370391ed04e8eba548531ed780633501929628a20ddd4c9722e0a7c5f1e`；同源码重建的哈希不稳定，证据按源码提交与依赖提交识别 |
+| `auto-ui-tool.exe`（本工作树 debug，`--features ace-vue`，当次运行二进制） | `3dc5adc82c7192f788e3c6b0ac3e2a4bc88df45396a0b370f5eb7b25e03702f2`；同源码重建的哈希不稳定，证据按源码提交与依赖提交识别 |
 | `auto.exe`（auto-man debug） | `eddb2cce50fd8afe08cd26959c2fe52e090eb833b5c8b9a3f27538b28d947fcf` |
-| `verify_task_progress_dialog.py` | `f7ea1e756d9a70741b1f4ed30919608fb11b6bf227a59d3cf36f974734e8bae3` |
+| `verify_task_progress_dialog.py` | `7d9ac5f10b616b9ad454653ccd6d18e611cca1d3598e543f5e547b7ad551cdaa` |
 | `task_progress.at` | `2e3c09b85fd1ba83f516403ab274fc85515fbbde8bec3a142992ac9b8c54b288` |
 | `task_progress_model.at` | `e6da161d399654dbe6ba47c12efab10ab3ca52cfb8dcd9c4996718ed40a02f47` |
-| 示例 `app.at` | `e12b24b5f76d7a31a074982636f26f8616e185dde11077c55344bae11d93859a` |
+| 示例 `app.at` | `424cfbe1f1be66f112036b1bd8786fc246a7dda5e3beee1dbcf1f666de0c96c6` |
 | `virtual_list.rs` | `e48db472b4cec60be62c73f85162a3a3e49725d7a259167275a31a463eaac50d` |
+| `focus_target.rs`、`renderer/host.rs`、`renderer/native_accessibility.rs` | 见提交记录（修复轮 2 新增的焦点接缝） |
 | `virtual_rows.rs` | `a1d8c2f16cf2317c5255badc19ddca197c72b94cd531ac5ef6eaff149dfeda1b` |
 | `tags_panels.rs` | `d2fa82de60d7bfbd74fff7ecba7f543a636ff12cc2d3a1c437078216d51d4534` |
 | `task_progress_dialog_component.rs` | `63c5a29a0bc6c0a4b0e9a47d955126fdc03e85305de47ebc70123bacec25979c` |
@@ -33,48 +34,48 @@
 每个用例一个独立进程：启动、动作、读回和清理都计入墙时，全部不超过 10 秒。`reopen-app` 的两段分别列出。
 
 | native 用例 | 结果 | 墙时 | 启动 | 动作 | 清理 |
-| --- | --- | --- | --- | --- | --- |
-| both-instances | pass | 3.576 | 1.187 | 2.024 | 0.364 |
-| cancelling-state | pass | 5.437 | 1.186 | 3.891 | 0.359 |
-| cannot-cancel | pass | 4.081 | 1.210 | 2.603 | 0.268 |
-| config-error | pass | 4.344 | 1.330 | 2.647 | 0.367 |
-| empty-task | pass | 3.225 | 1.497 | 1.380 | 0.347 |
-| finish-failed | pass | 7.574 | 1.197 | 5.854 | 0.523 |
-| hide-reopen | pass | 3.598 | 1.270 | 1.998 | 0.329 |
-| indeterminate | pass | 4.259 | 1.177 | 2.700 | 0.382 |
-| indeterminate-cancel | pass | 2.584 | 1.204 | 1.013 | 0.367 |
-| late-reject | pass | 5.584 | 1.306 | 3.915 | 0.363 |
-| negative-control | pass | 2.039 | 1.217 | 0.478 | 0.344 |
-| progress-cancel | pass | 6.012 | 1.217 | 4.425 | 0.370 |
-| reject-cancel | pass | 4.158 | 1.276 | 2.504 | 0.378 |
-| remount-pending | pass | 5.322 | 1.202 | 3.778 | 0.341 |
-| reopen-app | pass | 5.382 | 1.210 / 1.525 | 0.658 / 0.408 | 1.226 / 0.355 |
-| scroll-results | pass | 7.369 | 1.273 | 5.688 | 0.406 |
-| system-tree | pass | 6.025 | 2.479 | 3.161 | 0.385 |
-| visual-dark | pass | 5.042 | 1.319 | 3.280 | 0.442 |
-| visual-light | pass | 4.833 | 1.219 | 3.323 | 0.291 |
+| --- | --- | --- | --- | --- | --- | --- |
+| both-instances | pass | 2.805 | 1.700 | 0.668 | 0.437 |
+| cancelling-state | pass | 4.685 | 1.263 | 3.155 | 0.267 |
+| cannot-cancel | pass | 3.044 | 1.508 | 1.232 | 0.303 |
+| config-error | pass | 3.003 | 1.276 | 1.348 | 0.378 |
+| empty-task | pass | 1.943 | 1.168 | 0.418 | 0.357 |
+| finish-failed | pass | 5.565 | 1.363 | 3.819 | 0.381 |
+| hide-reopen | pass | 3.325 | 1.189 | 1.619 | 0.438 |
+| indeterminate | pass | 3.794 | 1.196 | 2.230 | 0.368 |
+| indeterminate-cancel | pass | 1.991 | 1.176 | 0.452 | 0.362 |
+| late-reject | pass | 5.038 | 1.174 | 3.454 | 0.410 |
+| negative-control | pass | 1.958 | 1.182 | 0.419 | 0.357 |
+| progress-cancel | pass | 5.557 | 1.462 | 3.671 | 0.424 |
+| reject-cancel | pass | 2.367 | 1.203 | 0.676 | 0.487 |
+| remount-pending | pass | 6.077 | 1.485 | 4.315 | 0.277 |
+| reopen-app | pass | 5.033 | 1.199 / 1.181 | 0.672 / 0.382 | 1.232 / 0.366 |
+| scroll-results | pass | 6.294 | 1.395 | 4.277 | 0.621 |
+| system-tree | pass | 4.607 | 1.189 | 3.056 | 0.361 |
+| visual-dark | pass | 3.888 | 1.173 | 2.348 | 0.367 |
+| visual-light | pass | 3.734 | 1.157 | 2.206 | 0.371 |
 
 | vue 用例 | 结果 | 墙时 | 启动 | 动作 | 清理 |
-| --- | --- | --- | --- | --- | --- |
-| both-instances | pass | 3.250 | 0.608 | 2.321 | 0.320 |
-| cancelling-state | pass | 3.918 | 0.529 | 3.067 | 0.321 |
-| cannot-cancel | pass | 1.803 | 0.517 | 0.960 | 0.325 |
-| config-error | pass | 3.306 | 0.599 | 2.382 | 0.324 |
-| empty-task | pass | 1.466 | 0.565 | 0.615 | 0.285 |
-| finish-failed | pass | 4.347 | 0.517 | 3.487 | 0.342 |
-| focus | pass | 1.446 | 0.511 | 0.615 | 0.320 |
-| hide-reopen | pass | 2.492 | 0.530 | 1.607 | 0.355 |
-| indeterminate | pass | 2.998 | 0.513 | 2.197 | 0.287 |
-| indeterminate-cancel | pass | 2.019 | 0.523 | 1.166 | 0.330 |
-| late-reject | pass | 4.261 | 0.548 | 3.393 | 0.320 |
+| --- | --- | --- | --- | --- | --- | --- |
+| both-instances | pass | 4.308 | 1.163 | 2.740 | 0.404 |
+| cancelling-state | pass | 4.745 | 1.075 | 3.114 | 0.555 |
+| cannot-cancel | pass | 2.385 | 0.843 | 0.996 | 0.545 |
+| config-error | pass | 3.400 | 0.676 | 2.387 | 0.336 |
+| empty-task | pass | 1.465 | 0.532 | 0.613 | 0.319 |
+| finish-failed | pass | 4.344 | 0.517 | 3.502 | 0.324 |
+| focus | pass | 4.294 | 1.334 | 0.747 | 2.212 |
+| hide-reopen | pass | 2.567 | 0.571 | 1.666 | 0.329 |
+| indeterminate | pass | 3.153 | 0.643 | 2.184 | 0.326 |
+| indeterminate-cancel | pass | 2.009 | 0.554 | 1.151 | 0.304 |
+| late-reject | pass | 4.272 | 0.551 | 3.382 | 0.339 |
 | missing-mcp | not_run | – | – | – | – |
-| progress-cancel | pass | 4.070 | 0.696 | 3.042 | 0.331 |
-| reject-cancel | pass | 3.115 | 0.524 | 2.288 | 0.303 |
-| remount-pending | pass | 4.042 | 0.563 | 3.097 | 0.382 |
-| reopen-app | pass | 3.377 | 0.514 / 0.537 | 1.151 / 0.586 | 0.279 / 0.309 |
-| scroll-results | pass | 3.278 | 0.644 | 2.375 | 0.258 |
-| visual-dark | pass | 3.476 | 0.609 | 2.520 | 0.338 |
-| visual-light | pass | 2.790 | 0.507 | 1.989 | 0.294 |
+| progress-cancel | pass | 4.160 | 0.773 | 3.063 | 0.324 |
+| reject-cancel | pass | 3.102 | 0.523 | 2.254 | 0.324 |
+| remount-pending | pass | 5.581 | 0.940 | 4.254 | 0.386 |
+| reopen-app | pass | 6.000 | 1.118 / 1.145 | 1.165 / 0.671 | 0.408 / 1.094 |
+| scroll-results | pass | 2.614 | 0.649 | 1.590 | 0.374 |
+| visual-dark | pass | 4.767 | 1.154 | 2.610 | 1.002 |
+| visual-light | pass | 3.997 | 1.357 | 1.936 | 0.704 |
 
 ## case → AC
 
@@ -105,8 +106,9 @@
 | 范围 | 结果 | 时间 |
 | --- | --- | --- |
 | `task_progress_dialog_component`（11 个新用例） | 11/11 | 见 `repair-r1/model-final.log`，单用例均小于 1.1 秒 |
-| `virtual_list` 单元测试（串行） | 25/25（含新增 1 个） | <0.1 秒 |
-| prompt_dialog、tag_input、file_dialog、pagination、command_palette、color_picker 定向回归 | 34/34 | 合计 4.7 秒，进程墙时 18 秒 |
+| `virtual_list`、`focus_target`、`native_accessibility` 单元测试（串行） | 27/27（含新增 3 个） | 0.06 秒 |
+| prompt_dialog、tag_input、file_dialog、pagination、command_palette、color_picker 定向回归（与 11 个本组件模型用例同批） | 45/45 | 合计 6.9 秒 |
+| 094 PromptDialog 示例原生冒烟（焦点接缝修改后） | `names` 6.509、`cancel` 4.161、`tab` 4.661 秒，均通过 | 隔离目录 `repair-r2/prompt-smoke/` |
 | Vue 类型检查 `vue-tsc --noEmit` | 退出 0 | – |
 
 `virtual_list` 单元测试并行执行时在基线与本树上都有顺序依赖的失败（基线 16 过 8 败，本树 21 过 4 败），串行均通过；该问题不是本计划引入。
@@ -161,3 +163,12 @@ merge 阶段落 `docs/specs/ui/task-progress-dialog.md`，正文见 [spec-delta-
 | F-04 | 决策、README、规范提案同步到 r3 与实现，补 `cancelPending`、重建后的实例身份、原生焦点与可访问性限制；证据按源码提交识别 | 文档核对 |
 
 原生焦点证据读应用自身 UIA 树的 `HasKeyboardFocus`：验证机桌面不交互，系统级前台焦点属于另一个进程。
+
+## 修复轮 2（第 1 轮复验仅剩 F-02a 原生焦点）
+
+| 发现 | 修复 | 复验 |
+| --- | --- | --- |
+| F-02a（原生） | 禁用的按钮不再带焦点包装，普通取消焦点操作到不了它，焦点标志一直留在触发按钮上。两处运行时接缝：模态作用域内没有可聚焦控件时用模态代际守卫的 `guarded_unfocus` 把键盘焦点移出页面；可访问性登记处释放禁用或被模态阻挡的控件上的焦点标志。 | `cannot-cancel` 断言没有任何控件持有焦点；`progress-cancel` 断言关闭后焦点回到页面控件。单元测试 `guarded_unfocus_clears_focus_only_for_the_current_modal_generation`、`a_control_without_a_focus_target_releases_the_reported_focus`；094 示例原生冒烟通过 |
+| 确定性 | 重建变体改为在取消确认前保持 12 个脉冲（约 0.7 秒），不再依赖慢速节奏的相位 | `remount-pending` 两端通过 |
+
+上表用例时间取自 `repair-r2/final/`。

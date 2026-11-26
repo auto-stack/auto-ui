@@ -443,6 +443,35 @@ impl<M: Clone + Send + 'static> widget::Operation<(Option<iced::widget::Id>, Opt
     }
 }
 
+/// A modal that offers no focusable control takes the focus off the page:
+/// no control behind it keeps the focus flag (PLAN-095). Guarded by the same
+/// modal generation as [`guarded_focus`].
+pub fn guarded_unfocus<T>(
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    expected: u64,
+) -> impl widget::Operation<T> {
+    struct Unfocus {
+        generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        expected: u64,
+    }
+    impl<T> widget::Operation<T> for Unfocus {
+        fn focusable(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            _bounds: Rectangle,
+            state: &mut dyn widget::operation::Focusable,
+        ) {
+            if self.generation.load(std::sync::atomic::Ordering::Acquire) == self.expected {
+                state.unfocus();
+            }
+        }
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<T>)) {
+            operate(self);
+        }
+    }
+    Unfocus { generation, expected }
+}
+
 /// Focus effects are checked when the native widget tree is visited, so an
 /// operation queued by an old modal session cannot steal a reopened scope.
 pub fn guarded_focus<T>(
@@ -510,4 +539,41 @@ pub fn guarded_select_all<T>(
         }
     }
     SelectAll { target, generation, expected }
+}
+
+#[cfg(test)]
+mod unfocus_tests {
+    use super::*;
+
+    struct Probe(bool);
+
+    impl widget::operation::Focusable for Probe {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+
+    fn visit<T>(operation: &mut dyn widget::Operation<T>, state: &mut dyn widget::operation::Focusable) {
+        operation.focusable(Some(&iced::widget::Id::new("control")), Rectangle::default(), state);
+    }
+
+    /// PLAN-095: a modal without a focusable control takes the focus off the
+    /// page; an operation queued by an older modal generation changes nothing.
+    #[test]
+    fn guarded_unfocus_clears_focus_only_for_the_current_modal_generation() {
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(3));
+        let mut page = Probe(true);
+        let mut stale = guarded_unfocus::<()>(generation.clone(), 2);
+        visit(&mut stale, &mut page);
+        assert!(page.0, "a stale modal session must not touch focus");
+        let mut current = guarded_unfocus::<()>(generation, 3);
+        visit(&mut current, &mut page);
+        assert!(!page.0, "the current modal without focusable controls clears focus");
+    }
 }
