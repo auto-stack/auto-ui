@@ -142,6 +142,25 @@ impl ComponentRegistry {
         rejected
     }
 
+    /// PLAN-120：只有清单（`package.at`）、没有控件源的包是被显式声明过的空包
+    /// （041 的 `official`）。它不提供控件，但也不是装载错误。只看包目录的
+    /// 直接子文件，与 [`Self::load_package`] 的读取范围一致。
+    pub fn is_manifest_only(dir: &Path, base: &Path) -> bool {
+        let dir = if dir.is_absolute() { dir.to_path_buf() } else { base.join(dir) };
+        let Ok(entries) = std::fs::read_dir(&dir) else { return false };
+        let mut has_manifest = false;
+        let mut has_widget_source = false;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name().is_some_and(|name| name == "package.at") {
+                has_manifest = true;
+            } else if path.extension().is_some_and(|ext| ext == "at") {
+                has_widget_source = true;
+            }
+        }
+        has_manifest && !has_widget_source
+    }
+
     /// 加载并注册一个 `.at` 组件包。
     /// `dir` 相对路径按 `base`(调用方源文件目录)解析。
     pub fn load_package(&mut self, dir: &Path, base: &Path) -> Result<&LoadedPackage, String> {
@@ -426,4 +445,40 @@ fn parse_package_widgets(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod manifest_only_tests {
+    use super::ComponentRegistry;
+    use std::path::{Path, PathBuf};
+
+    fn package(name: &str, files: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let base = tempfile::tempdir().expect("temp base dir");
+        let dir = base.path().join(name);
+        std::fs::create_dir_all(&dir).expect("package dir");
+        for file in files {
+            std::fs::write(dir.join(file), "widget W { view { col { text \"w\" {} } } }
+").expect("write file");
+        }
+        let path = dir.clone();
+        (base, path)
+    }
+
+    /// PLAN-120：只有清单的包是显式声明的空包；有控件源、没有清单或目录不存在的
+    /// 都不算——装载错误必须照常报出。相对路径按 `base` 解析。
+    #[test]
+    fn manifest_only_package_is_recognized() {
+        let (empty, path) = package("empty", &["package.at"]);
+        assert!(ComponentRegistry::is_manifest_only(&path, &path));
+        assert!(ComponentRegistry::is_manifest_only(Path::new("empty"), empty.path()));
+        let (_readme, path) = package("readme", &["package.at", "README.md"]);
+        assert!(ComponentRegistry::is_manifest_only(&path, &path));
+        let (_sourced, path) = package("sourced", &["package.at", "card.at"]);
+        assert!(!ComponentRegistry::is_manifest_only(&path, &path));
+        let (_bare, path) = package("bare", &["card.at"]);
+        assert!(!ComponentRegistry::is_manifest_only(&path, &path));
+        let (base, path) = package("base", &["package.at"]);
+        let missing = base.path().join("missing");
+        assert!(!ComponentRegistry::is_manifest_only(&missing, &path));
+    }
 }

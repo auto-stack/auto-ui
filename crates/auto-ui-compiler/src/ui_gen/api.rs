@@ -1067,6 +1067,9 @@ export function installAutoStoreContext(app: { provide(key: string, value: unkno
             for imp in &w.ext_imports {
                 if matches!(imp.kind, auto_ui_dialect::ast::ExtImportKind::Package) {
                     let dir = std::path::Path::new(imp.path.as_str());
+                    if ComponentRegistry::is_manifest_only(dir, &base) {
+                        continue;
+                    }
                     match registry.load_package(dir, &base) {
                         Ok(pkg) => {
                             for name in pkg.widgets.values() {
