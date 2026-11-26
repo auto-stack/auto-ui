@@ -5,9 +5,9 @@ feature_name: U05 Video App 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
-plan_revision: 1
-current_step: 5
-total_steps: 8
+plan_revision: 2
+current_step: 1
+total_steps: 10
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
 new_spec_components: []
@@ -42,9 +42,23 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 使用的播放端口若尚未交付，接 116/090 的对应接口；门户服务验收独立推进。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
+### r2 修订背景（2026-11-26，用户选 A）
+
+- 原交付分支基于旧 `auto-lang 3cca8d352`；`master` 已前进 137 个提交并落主 **PLAN-121 A2Vue 路由架构**，且要求 `auto-lang a26751ced`。旧依赖下 master 自身 22 个编译错误，已把组内依赖 fast-forward 到 `a26751ced`。
+- 在 master + `a26751ced` 上，**旧 PLAN-115 prep 连 plan124（无 store）夹具都失败**于 `source.syntax: expected fn, found widget`；019 亦同。证明不兼容点是旧 prep 变换出的源与新包前门，而非 019 的跨单元 store 特例。
+- **授权**：用户 2026-11-26 选 **A**——以 PLAN-121 为基座适配；验收标准不变，仓库范围仍为 auto-ui + 既有 auto-lang 依赖，不新增仓。依赖冻结 `auto-lang a26751ced`；实现基线 `master fd99b73d`（及其后的计划文档提交）。旧分支 `plan-115-dev @ d39ae47e` 仅作移植来源与历史证据。
+
 ## 5. 实施与交付边界
 
 T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、独立预期、首阻断与 owner。已有语言组和组件先证实能力，缺具体能力时明确负责计划、版本和最小复现。AV 达成后独立复审并可正式交给 W1。A2Vue 依据其适用源及真实浏览器证据继续关闭。其余 demo 可独立排程，同组范围以 README 交付表为准。
+
+### r2 集成设计（A：适配 PLAN-121）
+
+- 分支 `plan-115-integ` 从 `master` 起；依赖 `auto-lang a26751ced`。**不**逐提交 replay 旧分支，也不把旧 prep 整体搬入。
+- **T-09 新前门 prep/路由**：先确定新包前门对根 widget 壳（含 `use <unit>: <Store>` 作者别名）的接受形态；实现只做必要别名/`use`/语法归一的轻量 prep，保持根 widget 形；合同单元优先走 master 的 `append_contract`（仅缺口才补 inline）；路由表走 master 的 `route_candidates`/`prepare_page`，载荷 push 先验证新 runtime 的 `WidgetNavigationRequest` 是否已覆盖，未覆盖再移植文本通道。关闭 oracle：019 在 `plan-115-integ` 上装载到 `/watch/:id` 并出帧。
+- **T-10 AV 媒体/控件移植**：在 T-09 通过后，按文件移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体、运行时、控件条与 `View::Video.controls`；不带走旧 G5 的 SFC 生成器。之后重跑 `av/r9` 的 019 AV 场景并把证据绑到新 delivery commit。
+- **T-06 A2Vue**：以 master 的 PLAN-121 路由/Store/outlet/effects 为基座，审计 019 原验收的 G5/G6 缺口（路由命令/参数、合同内联、非 ASCII、`video` 元素、后端回退），只补缺失项，重跑原 Playwright T1–T10。
+- **落地**：T-05 在新前门与两端验收通过、受影响项复审通过后一次落地；G-1/G-2 显式承接。
 
 ### 规范增量
 
@@ -93,23 +107,30 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [x] T-02 接通本计划的具体运行接口（**第 22 轮复审：已交付**）
+- [ ] T-02 接通本计划的具体运行接口（**r2 重开**：旧实现基于 auto-lang 3cca8d352；新前门需重做）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [x] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06；第 26 轮 R-08 重开；第 29 轮 R-11 重开，第 30 轮修复后关闭）
+- [ ] T-03 实跑 AV/Iced（**r2 重开**：媒体/控件尚未移植到新集成提交，证据需重新绑定）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
   - 2026-11-26 复审 R-08 更正并重跑（**提交绑定**，`av/r9/`）：上一行引用的 `av/r8` 日志采集于提交前中间树（含本提交不存在的 `controls_prop=`/`host_bridge=` 诊断，`host command` 行缺 `muted=`），**不作为 `07d68f20` 的执行证据**。在 `07d68f20`（HEAD 经 `rev-parse` 确认，例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑：ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5.0→`time=3.61s`（关键帧吸附）、暂停→`playing=false`（`time=10.73s`，尾 3 帧后停）、静音→`muted=true`，媒体帧 474/UI 帧 1888，夹具 3 条 BigBuckBunny 请求；s1b 真实→真实 `current=/watch/12`（`history ["/","/watch/1"]`，6 条请求：BigBuckBunny 3 + WhatCar 3）；s2b 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（7 条请求：BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3，`unrecognized file format -17` 后第 38 行恢复出帧）。三轮 `errors: []`。摘要 `av/r9/summary.md`。**仍非目视**，且真实鼠标点击控件条仍列为关闭门（脚本 `media` 步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
   - 2026-11-26 R-11 修复（`d39ae47e`，原 `500280a3`；差异仅测试）：控件条改到视频面**之前**（视频区顶部），44px 顶部让位避开作者左上叠层（019 的 `Tech` chip），进度轨 6px，视频面占剩余高度。真实窗口 `PrintWindow` 可见 `▶ 00:00 / 00:49 🔊`：chip 在上、控件条在下、视频面在其后（`av/r10/printwindow.png`）。新增 `plan115_control_bar_fits_above_a_short_video_surface`（**384 高播放器 / 290 视口**内 play 图标与时间文字不越界；红相实测 play y=357.2 失败）；`plan115_` 16/16。**边界**：真实鼠标点击仍无 OS 输入通道（合成 `PostMessage` 只到 `update` 且 `cursor=None`）。
-- [x] T-04 独立复核 AV 阶段
+- [ ] T-04 独立复核 AV 阶段（**r2 重开**：待新集成提交再审）
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 2026-11-26 通过（R-11 受影响项再审，`reviewed_commit d39ae47e`）：R-11 closed；AC-01/AC-02/AC-04 pass；残留门 G-1（真实鼠标点击）、G-2（画面截图）转 T-05/T-07。详见 §9 第 31 轮。
 - [ ] T-05 交付 AV 收据
+  - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。**r2**：新前门与两端验收通过后一次落地；G-1/G-2 显式承接。
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [x] T-06 实跑 A2Vue
+- [ ] T-06 实跑 A2Vue（**r2 重开**：以 PLAN-121 为基座审计 G5/G6 缺口）
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 完成：产品入口 `auto build --render vue --gen-only` exit 0（冷、热两次）；`pnpm build`（`vue-tsc && vite build`）exit 0；生成的 Rust 后端离线构建 exit 0 并真实启动；019 自带 `tests/smoke.spec.ts` T1–T10 在 headless Chromium **10/10**。**保留的边界**：浏览器侧媒体未验证播放（外部源、本机无外网，原验收亦不含播放断言）。
+- [ ] T-09 适配新包前门的 prep 与路由（r2 新增）
+  - work，AC-02/03，在 `plan-115-integ`（master `fd99b73d` + `auto-lang a26751ced`）上确定根 widget 壳与作者别名 store 的接受形态；实现轻量 prep（别名/`use`/必要语法归一，保持根 widget 形），合同走 master `append_contract`，路由走 master `route_candidates`/`prepare_page`；载荷 push 先验 `WidgetNavigationRequest` 是否已覆盖。
+  - 关闭 oracle：019 装载到 `/watch/:id` 且媒体引擎出帧；`plan115_` 相关回归在集成树通过。
+- [ ] T-10 移植 AV 媒体与原生控件到新集成提交（r2 新增）
+  - work，AC-02，移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体运行时、`View::Video.controls`、控件条与回归；在新 delivery commit 上重跑 `av/r9` 的 ctl/s1/s2 场景并重新绑定证据。
+  - 不带走旧 G5 的 SFC 生成器；旧 `d39ae47e` 证据保留为历史。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -646,3 +667,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 36 | from: work | t
 - **建议修订范围（new）**：① 依赖固定 `auto-lang a26751ced`；② T-02 拆成"新前门 prep/路由适配"（含根 widget 壳、跨单元 store、载荷 push、合同单元）与"AV 媒体/控件移植"；③ T-05 的落地路线改为新前门通过后一次落地；④ T-06 的 G5/G6 以 PLAN-121 为基座，只保留 master 未覆盖项；⑤ 保留 T-01/T-03/T-04 的既有结论与证据（不重开已闭合项）。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 37 | from: work | to: new | status: executing | outcome: needs_replan | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 90009f9d | next: new
+
+2026-11-26 stage: new | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-integ`（WIP） | base_commit: `master fd99b73d` | dependency_revisions: `auto-lang a26751ced` | task_ids: T-02/T-03/T-04/T-05/T-06（重开）、T-09/T-10（新增） | next: work
+
+- **修订原因**：用户选 A 后实测旧 PLAN-115 prep 与新 `auto-lang a26751ced` 的包前门不兼容（连 plan124 无 store 夹具都报 `expected fn, found widget`），A 集成不能靠搬运旧实现。修订只改执行设计与依赖版本，**目标与 AC-01–AC-05 不变**，仓库范围不变（auto-ui + 既有 auto-lang 依赖）。
+- **契约变化**：`plan_revision 1→2`；依赖冻结 `auto-lang a26751ced`；新增 §5 "r2 集成设计"；T-02/T-03/T-04/T-05/T-06 重开（旧结论保留为历史，相关验证标记 stale）；新增 **T-09**（新前门 prep/路由适配）与 **T-10**（AV 媒体/控件移植并重绑证据）；`total_steps: 10`、`current_step: 1`。§5 规范增量文本不变（仍是已在 `4fdecdb6` 备好的两份文档 + ⑨）。
+- **不再适用**：旧分支 `plan-115-dev @ d39ae47e` 的 `av/r9`、`plan115_ 16/16`、A2Vue 10/10 只作为移植来源与历史证据，不作为 r2 交付证据；WIP `plan-115-integ @ 90009f9d` 不交付。
+- **下一步**：T-09 先确定新前门对根 widget 壳/作者别名 store 的接受形态，再实现轻量 prep 与路由；T-09 通过后 T-10 移植媒体/控件并重跑 019 AV；T-06 在 PLAN-121 上审计 G5/G6 缺口；随后 T-05 落地、T-07 终审、T-08 归档。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 38 | from: new | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 90009f9d | next: work
