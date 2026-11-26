@@ -128,6 +128,8 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - work，AC-02/03，依赖 T-09 至 T-15。按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-25 AutoUI 侧包面 prep 的 store 自调用内联缺陷已修并提交（§9）。其余首阻断由下列上游阶段承接。
   - 2026-11-26 关闭：T-09 至 T-15 全部落地，接口与控件逐项有正反用例（矩阵见 §9 第 28 轮）；AC-02 的实窗部分由 T-03 的四轮运行覆盖，AC-03 的浏览器档仍归 T-06。
+  - 2026-11-26 **V-08 指针更正**（复审 N3）：矩阵里的 V-08 应指 `p120_explicit_list_literals_are_typed_from_their_initializers` 与 `p120_heterogeneous_list_literals_stay_as_authored`（`--lib p120_` 17/17），`plan11` 52/52 不覆盖 list 归一。
+  - 2026-11-26 **工具栏合成口径更正**（复审附注）：`toolbar {}` 为空时**不**按注册表合成按钮；T-11 记录里"空 `toolbar {}` 的按钮合成"应读作"显式工具栏项的按钮与快捷键到达同一 handler"（`plan120_auto_edit` 的 `tooled()` 夹具即显式两项）。未知 action 现在在源位置被拒（`source.age.action-toolbar`）。
 
 ### 上游阶段
 
@@ -805,3 +807,33 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 27 | from: work | t
 - **下一步交给复核**：T-04（AV 阶段独立复核）可按上表逐项抽验，冻结来源与运行命令都在 T-03 条目里。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 28 | from: work | to: review | status: executing | outcome: pass，T-02 关闭、矩阵可复核 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `944d3b056` | next: review，T-04 独立复核 AV 阶段
+
+2026-11-26 stage: review | review_scope: AV-phase (internal) | reviewer_identity: 独立复核代理（独立上下文；非执行会话自评，执行者为本会话 lead） | plan_id: PLAN-120 | plan_revision: r2 | outcome: needs_fix → 已修复并复验 pass（phase） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | reviewed_commit: AutoUI `6a0214d0` / AutoLang `76d12b5fe`（复核时 `ce76da5d` / `944d3b056`） | base_commit: AutoUI `ce76da5d`、AutoLang `944d3b056` | pending_closeout_gates: SD-01/SD-05 规范增量未写、V-04/V-05 浏览器档、`p107`/`p122` 既有红
+
+**首次复核结论：needs_fix**（一条阻断 + 三条非阻断）。复核按 §9 矩阵逐项复跑并**独立构造反例**，不采信收据叙述。
+
+| V 项 | 复核运行 | 结果 |
+|---|---|---|
+| V-06 | `ace-core --test conformance plan120_` | 15/15 pass（但第三反例只在渲染面，见 N2） |
+| V-08 | `plan11` 52/52；`--lib p120_` 17/17 | pass（矩阵指针错，见 N3） |
+| V-09 | `ace-av plan120_widget_host` 5/5、`ace-a2x-ts` 47/47 | pass |
+| V-10 | `plan120_auto_edit` 9/9、`plan124_routes` 10/10、实窗脚本 | **partial**：编辑器 `oninput` 目标不可达（F1） |
+| V-03 | 实窗 `SrcChanged→ActSave→SaveCancelled` + 两个自造臂（保存成功、只读失败保旧）+ 五源哈希 | pass（保存 175 B 逐字节等于 `st_src_active`） |
+| V-11 | `plan120_a2vue` 1/1 | partial（浏览器档未跑，如实记录） |
+
+**F1（阻断，已修）**：编辑器 `on_change` 原先发 `PackageClick`（→ `Activation`），而受检 `oninput` 只收 `Text(_)`，于是每次键入都被记为 `stale_rejected`，Store 永远看不到——此前 "编辑器输入→Store" 的证据用的是绕过控件的 `send`。
+- 关闭判据（复核指定）：`3:click:0:34` → 修后 `3:edit:0:34`，`exit=0`、`errors=0`、`stale_rejected=0`、`SrcChanged` 入 `dispatch_log`、`st_edits 0→1`。
+- 施修：新增 `PackageEventInput::EditorChange`（只对**编辑器元素**的 `oninput` 生效，参数取自声明）、`NodeDesktopMsg::PackageEditorChange`、`push_editor_change` 与脚本步 `edit`；永久用例 `iced_editor_change_reaches_the_oninput_handler`（正向 + 同目标点击仍 stale）。AutoUI `6a0214d0`、`02bbca7c`。
+- 复验（同一复核代理，独立重跑）：正例逐字一致，反例 `3:click:0:34` 仍 `exit=6`/`stale_rejected=1`/`st_edits=0` → **pass**。
+
+**N2（非阻断 → 已修）**：V-06 第三反例"未知 action"此前只在渲染面上屏。AutoLang `76d12b5fe` 在 `reject_bad_actions` 里扫 `toolbar { … }` 的 `action: "<id>"`，未声明者以 `source.age.action-toolbar` 在 id 处具名拒绝；`plan120_` 16/16。
+**N3（非阻断 → 已更正）**：V-08 的证据指针改为两个 `p120_*list_literal*` 用例（`--lib p120_` 17/17）。
+**N4（非阻断 → 待办）**：生产 `UiWidgetHostProvider` 的未知键具名错误仍无永久用例（AV 侧用的是假宿主）。
+
+**新增用例耗时**：`p120_auto_edit_a2vue_product_renders_the_checked_controls` 15.26 s（唯一超 10 s 的用例体，见 §9 第 24 轮，属生成面不是运行面）；其余新增用例均 <1 s。构建墙时不计入用例（`--lib p120_` 首建 95 s、`plan124_routes` 30.4 s）。
+
+**附注（记录口径）**：`toolbar {}` 为空时**不**合成按钮；T-11 的"空 toolbar 按钮合成"已按实际行为更正为"显式工具栏项与快捷键到达同一 handler"。
+
+- **下一步**：T-04 的 AV 阶段可判 pass（F1/N2 已关，N4 记为待办）；进 T-05 交付收据前需补 SD-01/SD-05 两条规范增量；T-06 的 A2Vue 浏览器档单独排。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review | to: work | status: executing | outcome: 复核 needs_fix → 阻断项已修并复验 pass（phase） | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | next: work，SD-01/SD-05 规范增量与 N4
