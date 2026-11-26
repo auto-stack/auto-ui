@@ -65,38 +65,20 @@ pub fn generate_package_front_sfc(
     p119_dump_units("after_prepare", &units);
         back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
         // PLAN-119：单单元 inspection 看不见**跨单元 store 导入**（`.store.*` 会报
-    // `model has no field store`）。该类源改用组件面 prep 后的同源形做
-    // inspection（store 片断内联），units 仍按原始源 + store 模块装配。
+    // `model has no field store`）。该类源改走**包面投影**（与 AV `load_app`
+    // 同一条 `project_age_package_unit`：带 store 导入解析），不再对单源做
+    // 组件面 prep 后重试——单源 prep 无法凭空造出跨单元 store。
+    // PLAN-1134（T-03/V-05）：025 迁到 `List<T>`/显式类型后单源 prep 不再能
+    // 内联 store，故此处直接用包面 candidates。
     let candidates = match package_candidates(source) {
         Ok(candidates) => candidates,
         Err(error) => {
-            let root = app_at
-                .ancestors()
-                .find(|path| path.join("pac.at").is_file())
-                .unwrap_or_else(|| app_at.parent().unwrap_or(app_at));
-            let prepared = super::ace_source_prep::prepare_component_source(root, source)
-                .map_err(|prep| format!("{error}; prep: {prep}"))?;
-            let stores = prepared
-                .source
-                .lines()
-                .filter(|line| line.trim_start().starts_with("store "))
-                .count();
-            let package_ready = p119_package_list_spelling(&prepared.source);
-            let probe = package_candidates(&package_ready);
-            let _ = std::fs::write(
-                "D:/autostack/plan-artifacts/plan-119/fallback.log",
-                format!(
-                    "len={} store_lines={stores} candidates={:?} first_stores={:?}",
-                    prepared.source.len(),
-                    probe.as_ref().map(|n| n.len()),
-                    probe
-                        .as_ref()
-                        .ok()
-                        .and_then(|n| n.first())
-                        .map(|node| node.stores.len())
-                ),
-            );
-            probe?
+            let entry = units
+                .iter()
+                .find(|unit| format!("{}::{}", unit.package, unit.id) == "app::app")
+                .ok_or_else(|| format!("{error}; entry module `app::app` is not in the package"))?;
+            crate::ui::ace_route::route_candidates(entry, &units)
+                .map_err(|package| format!("{error}; package: {package}"))?
         }
     };
         let root = candidates.first().ok_or("no AGE node candidate in the entry module")?;
