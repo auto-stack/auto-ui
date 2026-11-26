@@ -108,6 +108,17 @@ package's authored handler; its outbound result reaches the parent handler
 named by the event property. Removing the instance discards events from the
 released child session.
 
+The checked FileDialog keeps the package's own mailbox contract: the component
+writes `fd_command` JSON from its authored handlers and reads `fd_view`/
+`fd_event` back. The Iced host owns one dialog model per mounted instance,
+parses each new `fd_command`, and writes the projection and one pending
+terminal event into the instance's model before the next composition; the
+package's timer tick then delivers `accepted`/`cancelled`/`error` as its
+declared outbound event. A remounted instance starts a fresh model and a
+released instance discards its mailbox. The host reads and writes those
+modeled scalar fields through the checked session's child-instance state
+access; that access is a host capability, not a language surface.
+
 A2Vue emits the same control tags into the checked application SFC: the
 editor and alert dialog as element literals, the menubar items, and the
 `TreeView`/`FileDialog` component slots, under one application-level Store

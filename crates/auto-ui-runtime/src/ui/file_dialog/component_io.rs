@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
-enum Command {
+pub(crate) enum Command {
     Open {
         config: DialogConfig,
     },
@@ -52,6 +52,58 @@ enum Command {
     RequestClose,
 }
 
+/// PLAN-120: parse one mailbox command so both hosts (the legacy VM mailbox
+/// and the checked package lane) drive `DialogModel` from the same spelling.
+pub(crate) fn parse_command(text: &str) -> Result<Command, serde_json::Error> {
+    serde_json::from_str(text)
+}
+
+/// PLAN-120: apply one parsed command. `Open` belongs to the caller because
+/// opening is gated on the parent prop's edge in the legacy lane.
+pub(crate) fn apply_command(model: &mut DialogModel, command: Command) {
+    match command {
+        Command::Open { .. } => {}
+        Command::Navigate { path } => model.navigate(path),
+        Command::Input { value } => model.set_path_input(value),
+        Command::Up => model.up(),
+        Command::Refresh => model.refresh(),
+        Command::Name { value } => model.set_name_query(value),
+        Command::Filter { id } => model.set_filter(&id),
+        Command::Hidden { value } => model.set_show_hidden(value),
+        Command::Toggle { id } => {
+            model.toggle(&id);
+        }
+        Command::Enter { id } => {
+            model.enter(&id);
+        }
+        Command::Clear => model.clear_selection(),
+        Command::Page { index } => model.set_page(index),
+        Command::Confirm => {
+            model.confirm();
+        }
+        Command::Cancel => {
+            model.cancel();
+        }
+        Command::SaveName { value } => model.set_save_name(value),
+        Command::SelectCurrent => {
+            model.select_current();
+        }
+        Command::ConfirmOverwrite => {
+            model.confirm_overwrite();
+        }
+        Command::OverwriteBack => {
+            model.overwrite_back();
+        }
+        Command::RequestClose => {
+            model.request_close();
+        }
+    }
+}
+
+pub(crate) fn error_event(error: Failure) -> serde_json::Value {
+    serde_json::json!({"kind":"error", "payload":serde_json::to_string(&error).unwrap()})
+}
+
 struct Instance {
     state_id: u64,
     last_command: String,
@@ -79,10 +131,6 @@ fn write(bridge: &mut VmBridge, identity: &str, field: &str, value: String) -> b
     bridge
         .write_instance_state(identity, field, Value::str(value))
         .is_ok()
-}
-
-fn error_event(error: Failure) -> serde_json::Value {
-    serde_json::json!({"kind":"error", "payload":serde_json::to_string(&error).unwrap()})
 }
 
 impl ComponentIo {
@@ -151,47 +199,14 @@ impl ComponentIo {
             let command = text(bridge, &identity, "fd_command");
             if !command.is_empty() && command != slot.last_command {
                 slot.last_command = command.clone();
-                match serde_json::from_str::<Command>(&command) {
+                match parse_command(&command) {
                     Ok(Command::Open { config }) => {
                         if desired_open && slot.model.open(config) {
                             slot.events.clear();
                             changed |= write(bridge, &identity, "fd_event", String::new());
                         }
                     }
-                    Ok(Command::Navigate { path }) => slot.model.navigate(path),
-                    Ok(Command::Input { value }) => slot.model.set_path_input(value),
-                    Ok(Command::Up) => slot.model.up(),
-                    Ok(Command::Refresh) => slot.model.refresh(),
-                    Ok(Command::Name { value }) => slot.model.set_name_query(value),
-                    Ok(Command::Filter { id }) => slot.model.set_filter(&id),
-                    Ok(Command::Hidden { value }) => slot.model.set_show_hidden(value),
-                    Ok(Command::Toggle { id }) => {
-                        slot.model.toggle(&id);
-                    }
-                    Ok(Command::Enter { id }) => {
-                        slot.model.enter(&id);
-                    }
-                    Ok(Command::Clear) => slot.model.clear_selection(),
-                    Ok(Command::Page { index }) => slot.model.set_page(index),
-                    Ok(Command::Confirm) => {
-                        slot.model.confirm();
-                    }
-                    Ok(Command::Cancel) => {
-                        slot.model.cancel();
-                    }
-                    Ok(Command::SaveName { value }) => slot.model.set_save_name(value),
-                    Ok(Command::SelectCurrent) => {
-                        slot.model.select_current();
-                    }
-                    Ok(Command::ConfirmOverwrite) => {
-                        slot.model.confirm_overwrite();
-                    }
-                    Ok(Command::OverwriteBack) => {
-                        slot.model.overwrite_back();
-                    }
-                    Ok(Command::RequestClose) => {
-                        slot.model.request_close();
-                    }
+                    Ok(other) => apply_command(&mut slot.model, other),
                     Err(error) => slot.events.push_back(error_event(Failure::new(
                         "invalid_path",
                         format!("FileDialog request: {error}"),

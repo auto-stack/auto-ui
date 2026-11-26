@@ -182,4 +182,4 @@ impl Drop for DirectoryRequest {
 }
 
 mod component_io;
-pub(crate) use component_io::ComponentIo;
+pub(crate) use component_io::{apply_command, error_event, parse_command, Command, ComponentIo};

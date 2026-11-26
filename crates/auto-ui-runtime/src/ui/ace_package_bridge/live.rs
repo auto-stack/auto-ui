@@ -12,7 +12,7 @@ use ace_core::source::packages::PACKAGES_CAPABILITY;
 use auto_lang_core::file_session::FileSession;
 
 use super::{
-    file_open, frame, frame_limits, AceStateValue, FileDirectoryBinding, FileMutationBinding, FileOpenBinding,
+    file_open, frame, frame_limits, AceStateValue, CheckedFileDialogIo, FileDirectoryBinding, FileMutationBinding, FileOpenBinding,
     LegacyWidgetAlias, PackageFrame, PackageModuleInput,
 };
 
@@ -25,7 +25,12 @@ pub(super) struct LivePackage {
     live_children: bool,
 }
 
-pub(super) struct MountedWidget(WidgetSession);
+pub(super) struct MountedWidget {
+    session: WidgetSession,
+    /// PLAN-120: the FileDialog host mailbox for this mount (one model per
+    /// rendered package-widget instance).
+    file_dialog: CheckedFileDialogIo,
+}
 
 pub(super) struct LiveEvent<'a> {
     pub instance: &'a [usize],
@@ -203,16 +208,17 @@ impl LivePackage {
         // PLAN-120 (T-14)：控件内建读回通道（进程级共享 provider；会话创建后、
         // 首次派发前注入，装载期 handler 也能读编辑器/控制台）。
         let widget_host = crate::ui::ace_widget_host::UiWidgetHostProvider::shared();
-        let restore = |session: &WidgetSession| {
+        let mut file_dialog = CheckedFileDialogIo::default();
+        let restore = |session: &WidgetSession, file_dialog: &mut CheckedFileDialogIo| {
             for (message, value) in super::preferences::restore(preferences) {
                 session.dispatch(message, &[ace_av::age_component::ComponentFieldValue::Str(value)], &limits)?;
             }
-            self.update_session(session, 1, None, bindings, &limits)
+            self.update_session(session, file_dialog, 1, None, bindings, &limits)
         };
         let (session, frame) = if let Some((owner, instance)) = store {
             let session = self.program.link_routed(generation, viewport, owner, instance)?;
             session.set_widget_host(Arc::clone(&widget_host));
-            let start = || session.start_routed(&limits, || restore(&session));
+            let mut start = || session.start_routed(&limits, || restore(&session, &mut file_dialog));
             let frame = if self.uses_http() {
                 session.with_http_worker(
                     Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
@@ -231,7 +237,7 @@ impl LivePackage {
                 Duration::from_secs(30),
             )?;
             session.set_widget_host(Arc::clone(&widget_host));
-            let frame = session.transaction(|| restore(&session))?;
+            let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
             (session, frame)
         } else {
             // PLAN-120（T-14）：入口/初始化执行期就读控件内建的 app（041 的
@@ -242,11 +248,11 @@ impl LivePackage {
                 &limits,
                 Arc::clone(&widget_host),
             )?;
-            let frame = session.transaction(|| restore(&session))?;
+            let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
             (session, frame)
         };
         let lease = session.store_lease();
-        Ok((Arc::new(Mutex::new(MountedWidget(session))), lease, frame))
+        Ok((Arc::new(Mutex::new(MountedWidget { session, file_dialog })), lease, frame))
     }
 
     pub(super) fn refresh_store(
@@ -255,15 +261,16 @@ impl LivePackage {
         revision: u64,
         bindings: LiveBindings<'_>,
     ) -> Result<Option<PackageFrame>, String> {
-        let mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
-        let session = &mounted.0;
+        let mut mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
+        let MountedWidget { session, file_dialog } = &mut *mounted;
+        let session: &WidgetSession = session;
         if !session.routed_store_changed()? {
             return Ok(None);
         }
         let limits = frame_limits();
         session.set_viewport_width(viewport_width());
         session.routed_transaction(&limits, || {
-            self.update_session(session, revision, None, bindings, &limits)
+            self.update_session(session, file_dialog, revision, None, bindings, &limits)
         }).map(Some)
     }
 
@@ -321,7 +328,7 @@ impl LivePackage {
         value: ace_av::age_package::live_session::HostInput,
     ) -> Result<PackageFrame, String> {
         let mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
-        let session = &mounted.0;
+        let session = &mounted.session;
         let limits = frame_limits();
         session.routed_transaction(&limits, || {
             session.todo_service_reply(message, value, &limits)?;
@@ -337,14 +344,15 @@ impl LivePackage {
         bindings: LiveBindings<'_>,
         http: Option<(Arc<AtomicBool>, Option<Arc<crate::back_proxy::FileBackendSession>>)>,
     ) -> Result<PackageFrame, String> {
-        let mounted = mount
+        let mut mounted = mount
             .lock()
             .map_err(|_| "checked widget mount is unavailable")?;
-        let session = &mounted.0;
+        let MountedWidget { session, file_dialog } = &mut *mounted;
+        let session: &WidgetSession = session;
         session.set_viewport_width(viewport_width());
         let limits = frame_limits();
         let update = || session.routed_transaction(&limits, || {
-            self.update_session(session, revision, event, bindings, &limits)
+            self.update_session(session, file_dialog, revision, event, bindings, &limits)
         });
         match http {
             Some((cancel, backend)) => session.with_http_worker(
@@ -358,6 +366,7 @@ impl LivePackage {
     fn update_session(
         &self,
         session: &WidgetSession,
+        file_dialog: &mut CheckedFileDialogIo,
         revision: u64,
         event: Option<LiveEvent<'_>>,
         bindings: LiveBindings<'_>,
@@ -376,6 +385,12 @@ impl LivePackage {
             } else {
                 session.dispatch_child(event.instance, event.message, &args, limits)?;
             }
+        }
+        // PLAN-120: drive the FileDialog host mailbox (fd_command → model →
+        // fd_view/fd_event) before composing the frame, so the child's next
+        // Tick and this frame see the same instance state.
+        if file_dialog.pump(session) {
+            log::trace!("ace.desktop.file-dialog: mailbox changed");
         }
         let current = states(session)?;
         if let Some(binding) = mutation {
