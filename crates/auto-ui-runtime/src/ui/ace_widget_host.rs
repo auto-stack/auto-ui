@@ -284,3 +284,48 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "code-editor"))]
+mod tests {
+    use super::*;
+
+    /// PLAN-120（N4）：生产 provider 的未知键必须以具名错误点名，不能静默返回
+    /// 空串——041 的 `.WriteActive` 靠这个区别在保存失败时保旧。AV 侧此前只有
+    /// 假宿主覆盖这条；这里用真实编辑器注册表再钉一次。
+    #[test]
+    fn p120_production_widget_host_rejects_an_unknown_editor_key_by_name() {
+        let key = "plan120-production-known";
+        let sk = crate::ui::code_editor::storage_key(key);
+        crate::ui::code_editor::ensure_font_system_call();
+        crate::ui::code_editor::code_editor(&sk, &crate::ui::code_editor::CodeEditorConfig::default());
+        crate::ui::code_editor::code_editor_set_text(&sk, "hello");
+
+        let mut provider = UiWidgetHostProvider::new();
+        assert_eq!(provider.editor_text(key).unwrap(), "hello");
+
+        let error = provider
+            .editor_text("plan120-production-missing")
+            .expect_err("an unknown key must not read as empty text");
+        match error {
+            HostError::Io(message) => {
+                assert!(message.contains("no editor registered for key"), "{message}");
+                assert!(message.contains("plan120-production-missing"), "{message}");
+            }
+            other => panic!("the failure must be a named host error, got {other:?}"),
+        }
+        crate::ui::code_editor::code_editor_dispose(&sk);
+    }
+
+    /// 写入口的相反边界：元素尚未构建时 set_text 会建实例（041 的新建 tab
+    /// 先写缓冲、后渲染元素），随后读回同一台。
+    #[test]
+    fn p120_production_widget_host_can_seed_an_editor_before_its_element() {
+        let key = "plan120-production-seed";
+        let sk = crate::ui::code_editor::storage_key(key);
+        assert!(crate::ui::code_editor::code_editor_text(&sk).is_none());
+        let mut provider = UiWidgetHostProvider::new();
+        assert!(provider.editor_set_text(key, "seeded").unwrap());
+        assert_eq!(provider.editor_text(key).unwrap(), "seeded");
+        crate::ui::code_editor::code_editor_dispose(&sk);
+    }
+}
