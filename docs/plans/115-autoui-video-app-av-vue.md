@@ -693,3 +693,7 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 40 | from: user | t
 
 - 本轮由目标循环唤起，不是用户答复；重读 §10，仍无与 master 匹配的绿灯 `auto-lang` revision 或 owner 修复结论。按等待规则不做阶段工作、不跑检查、不改实现。
 - 实验分支 `plan-115-mastercheck` 的临时 bypass/探针改动已回退，工作树干净；`plan-115-dev @ d39ae47e`、`plan-115-integ @ 90009f9d` 保留。T-09/T-10/T-06/T-05 未动。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 41 | from: user | to: user | status: executing | outcome: waiting（R-15 同一阻塞，连续第 3 轮） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd99b73d | next: user
+
+- 本轮仍由目标循环唤起，不是用户答复；§10 无绿灯 `auto-lang` revision 或 owner 结论。未做阶段工作、未跑检查、未改实现。按目标规则，R-15 已连续 3 轮（第 14/15/16 轮）无解，目标标记 blocked。
