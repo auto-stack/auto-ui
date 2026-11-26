@@ -29,7 +29,11 @@ fn p1134_a2vue_package_sfc_runs_in_chromium() {
         eprintln!("not scheduled (set AUTO_UI_ACE_WEB_E2E=1; browser tier, playwright required)");
         return;
     }
-    let app = repo_root().join("examples/ui/025-sys-monitor/src/front/app.at");
+    // `P1134_A2VUE_APP` 可指向另一份等价工程（如改动前的 025），用来判定某个
+    // 失败是产品缺陷还是本轮源改动引入的。
+    let app = std::env::var("P1134_A2VUE_APP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| repo_root().join("examples/ui/025-sys-monitor/src/front/app.at"));
     let source = std::fs::read_to_string(&app).expect("read 025 app.at");
     let modules = auto_ui_runtime::ui::ace_package_sfc::front_route_modules(&app)
         .unwrap_or_else(|error| panic!("front_route_modules: {error}"));
