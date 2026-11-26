@@ -571,3 +571,5 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 29 | from: merge | 
 - **收尾**：T-03 勾选、T-04 未勾、`current_step: 4`；工作树实现干净（`500280a3`），临时诊断已回退，`auto-lang` 未改动。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 30 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 500280a3 | next: review
+
+2026-11-26 补记（送审前，R-11 回归加强）：R-11 修复提交经一次 amend 变为 `d39ae47e`（原 `500280a3`）；实现代码不变，只把新增回归改成"384 高 player / 290 视口"并实际验证红相——把 `player_with_controls` 的顺序换回 `[surface, bar]` 时，测试报 `control bar must stay inside the player container, got Rectangle { x: 10.0, y: 357.2, ... }`（`av/r11/red3.log`），恢复后 `plan115_` 16/16（`tests_final.log`）。后续复审以 `d39ae47e` 为准。
