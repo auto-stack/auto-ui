@@ -2,7 +2,7 @@
 
 ## 通用组件扩展（2026-11-26）
 
-原路线还有 [095 TaskProgressDialog](095-task-progress-dialog.md)、[090 MediaPlayer / TransportControls](090-media-player-and-transport-controls.md)、[093 DockLayout / DockPanel](093-dock-layout-and-panels.md)，均 r2、0/8。095 可优先执行，090 消费 116 已交付基线，093 接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。原路线还有 [090 MediaPlayer / TransportControls](090-media-player-and-transport-controls.md)、[093 DockLayout / DockPanel](093-dock-layout-and-panels.md)，均 r2、0/8；090 消费 116 已交付基线，093 接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
 | 新立计划 | 首版范围 |
 |---|---|
@@ -117,7 +117,7 @@ PromptDialog、TaskProgressDialog、CommandPalette、TagInput已分别补为094�
 | 本仓号 | 实施计划 | 首版消费者 / 边界 |
 |---|---|---|
 | 094 | [PromptDialog（归档）](archived/094-prompt-dialog.md) | r3 已交付，Windows Native VM 与 Vue 已验收； 027重命名/新建与普通名称管理；失败留窗，应用持文件写入，Vue权限边界保留 |
-| 095 | [TaskProgressDialog](095-task-progress-dialog.md) | 普通实际记录校验任务；参考Reader导入/批处理，取消请求须由任务owner确认 |
+| 095 | [TaskProgressDialog（归档）](archived/095-task-progress-dialog.md) | r3 已交付 `0423857c`，Windows Native VM 与 Vue 通过独立复审；[规范](../specs/ui/task-progress-dialog.md)；Linux 两门见 DEBT-013 |
 | 096 | [CommandPalette](archived/096-command-palette.md) | 已交付 r3，Windows Native VM 与 Vue。028 搜索后真实启动 Calculator。[规范](../specs/ui/command-palette.md) |
 | 097 | [TagInput（归档）](archived/097-tag-input.md) | 015 Notes与普通设置；复用update_tags/vocab，稳定noteId防迟到错写 |
 
