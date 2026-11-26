@@ -521,6 +521,49 @@ pub fn ui_step_in_progress() -> bool {
     UI_STEP_ENTERED.load(Ordering::Relaxed) != UI_STEP_EXITED.load(Ordering::Relaxed)
 }
 
+// PLAN-1134（D-1134-01）：`view()` 的耗时（布局 + 建帧）。`WM_NULL` 的诊断需要
+// 区分"卡在事件步"（`ui_step_in_progress`）与"卡在建帧"（这里）——两者都不是
+// iced/wgpu 的呈现路径。计数单位为微秒。
+pub static UI_VIEW_ENTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_EXITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_MAX_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `view()` 是否正在执行（进/出计数不等）。
+pub fn ui_view_in_progress() -> bool {
+    UI_VIEW_ENTERED.load(Ordering::Relaxed) != UI_VIEW_EXITED.load(Ordering::Relaxed)
+}
+
+/// 建帧耗时汇总：`(次数, 合计微秒, 单次最大微秒)`。
+pub fn ui_view_stats() -> (u64, u64, u64) {
+    (
+        UI_VIEW_COUNT.load(Ordering::Relaxed),
+        UI_VIEW_MICROS.load(Ordering::Relaxed),
+        UI_VIEW_MAX_MICROS.load(Ordering::Relaxed),
+    )
+}
+
+/// `view()` 的计时代理：建帧的每条退出路径都会记账。
+pub struct ViewScope(std::time::Instant);
+
+impl ViewScope {
+    pub fn enter() -> Self {
+        UI_VIEW_ENTERED.fetch_add(1, Ordering::Relaxed);
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Drop for ViewScope {
+    fn drop(&mut self) {
+        let micros = self.0.elapsed().as_micros() as u64;
+        UI_VIEW_EXITED.fetch_add(1, Ordering::Relaxed);
+        UI_VIEW_COUNT.fetch_add(1, Ordering::Relaxed);
+        UI_VIEW_MICROS.fetch_add(micros, Ordering::Relaxed);
+        UI_VIEW_MAX_MICROS.fetch_max(micros, Ordering::Relaxed);
+    }
+}
+
 /// 距最近一次建帧的毫秒数（尚未建帧 = `None`）。
 pub fn ms_since_last_draw() -> Option<f64> {
     UI_LAST_DRAW
@@ -4651,6 +4694,7 @@ impl Component for AceNodeDesktopWindow {
     }
 
     fn view(&self) -> View<Self::Msg> {
+        let _view_scope = ViewScope::enter();
         NODE_DESKTOP_FRAMES.fetch_add(1, Ordering::Relaxed);
         // PLAN-1134（T-04，AC-04）：真实绘制边界——把上一枚输入结账。
         settle_input_draw_sample();

@@ -293,6 +293,16 @@ fn main() {
                 "backend_wakes".into(),
                 serde_json::json!(auto_ui_runtime::ui::ace_node_desktop::backend_wake_count()),
             );
+            let (views, view_micros, view_max) =
+                auto_ui_runtime::ui::ace_node_desktop::ui_view_stats();
+            object.insert(
+                "view_ms".into(),
+                serde_json::json!({
+                    "count": views,
+                    "avg": if views == 0 { 0.0 } else { view_micros as f64 / 1000.0 / views as f64 },
+                    "max": view_max as f64 / 1000.0,
+                }),
+            );
             object.insert(
                 "tick_interval_ms".into(),
                 serde_json::json!(
@@ -373,7 +383,7 @@ struct WmNullProbe {
     /// 启动阶段；`None` = 采样尚未开始）。判据只认窗口内的超时。
     timeout_offsets_ms: Vec<Option<f64>>,
     /// 每次超时瞬间的 UI 线程定位（偏移毫秒、是否在 `step()` 内、距上次建帧毫秒）。
-    timeout_diagnostics: Vec<(Option<f64>, bool, Option<f64>)>,
+    timeout_diagnostics: Vec<(Option<f64>, bool, bool, Option<f64>)>,
 }
 
 #[cfg(windows)]
@@ -433,9 +443,10 @@ fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
                 let offset = auto_ui_runtime::ui::ace_node_desktop::sampling_started()
                     .map(|started| started.elapsed().as_secs_f64() * 1000.0);
                 let in_step = auto_ui_runtime::ui::ace_node_desktop::ui_step_in_progress();
+                let in_view = auto_ui_runtime::ui::ace_node_desktop::ui_view_in_progress();
                 let since_draw = auto_ui_runtime::ui::ace_node_desktop::ms_since_last_draw();
                 guard.timeout_offsets_ms.push(offset);
-                guard.timeout_diagnostics.push((offset, in_step, since_draw));
+                guard.timeout_diagnostics.push((offset, in_step, in_view, since_draw));
             }
             if ms > guard.max_ms {
                 guard.max_ms = ms;
