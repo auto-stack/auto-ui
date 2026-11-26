@@ -120,6 +120,9 @@ fn identifier(name: &str) -> bool {
 #[derive(Clone)]
 enum JsonType {
     Int,
+    /// PLAN-1134（T-03，F1134-01）：JSON 数字面。025 的 `Snapshot` 用
+    /// `cpu float` / `cores []float`，此前整个端点被拒。
+    Float,
     Bool,
     Text,
     Record(String),
@@ -132,6 +135,7 @@ impl JsonType {
         let ty = ty.trim();
         Some(match ty {
             "int" | "i32" => Self::Int,
+            "float" | "f32" => Self::Float,
             "bool" => Self::Bool,
             "str" | "Str" | "String" => Self::Text,
             name if identifier(name) && records.iter().any(|record| record.name == name) => {
@@ -153,6 +157,7 @@ impl JsonType {
     fn spelling(&self) -> String {
         match self {
             Self::Int => "int".into(),
+            Self::Float => "f32".into(),
             Self::Bool => "bool".into(),
             Self::Text => "Str".into(),
             Self::Record(name) => name.clone(),
