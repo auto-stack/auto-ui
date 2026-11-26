@@ -270,6 +270,9 @@ store SysStore {
             // 序对拍）。两面只用基本类型、列表下标读写与 `int`/`float` 比较。
             var byName = .sortColumn == "name"
             var useFloat = .sortColumn == "cpu" || .sortColumn == "disk" || .sortColumn == "net"
+            // 未知列（持久化偏好里可能有任意字符串）：不排序、按原顺序取前 120
+            // ——与改动前的选择排序在同一情形下的退化行为一致，不读空键表。
+            var sortable = useFloat || byName || .sortColumn == "mem" || .sortColumn == "pid"
             var desc = .sortDir == "desc"
             var kf []float = []
             var ki []int = []
@@ -296,7 +299,7 @@ store SysStore {
             }
             // 归并：每轮把长度 width 的有序段两两合并，稳定（相等时取左段）。
             var width = 1
-            while width < total {
+            while sortable && width < total {
                 var dst []int = []
                 var lo = 0
                 while lo < total {

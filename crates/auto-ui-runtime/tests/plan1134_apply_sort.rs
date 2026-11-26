@@ -133,6 +133,19 @@ fn selection_sort_matches_the_reference_for_every_column_and_direction() {
     seed.push_str("            .procs = filled\n        }\n");
     let mut msgs = Vec::new();
     let mut handlers = Vec::new();
+    // F-8（复审）：持久化偏好可能是任意列名——未知列不排序、按原顺序取前 120。
+    msgs.push("Bogus".to_string());
+    handlers.push(format!(
+        "        .Bogus -> {{
+            .sortColumn = \"bogus\"
+            .sortDir = \"desc\"
+{}
+            var acc = \"\"
+            for p in .procsView {{ acc = acc + f\"${{p.pid}}:${{p.name}}|\" }}
+            .summary = acc
+        }}",
+        apply_sort_block()
+    ));
     for (index, (column, _)) in COLUMNS.iter().enumerate() {
         for (dir_index, dir) in ["asc", "desc"].iter().enumerate() {
             let tag = format!("C{index}{dir_index}");
@@ -203,6 +216,29 @@ store SortProbe {{\n    model {{\n        var procs []ProcInfo = []\n        var
             }
         }
     }
+    // 未知列：与改动前的退化行为一致——按原顺序取前 120 行。
+    engine.dispatch("a", "St_Bogus").expect("unknown column dispatch");
+    let states: std::collections::BTreeMap<String, String> = engine
+        .read_all("a")
+        .expect("the instance is live")
+        .into_iter()
+        .filter_map(|(name, value)| match value {
+            AceStateValue::Str(text) => Some((name, text)),
+            _ => None,
+        })
+        .collect();
+    let summary = states
+        .get("st_summary")
+        .or_else(|| states.get("summary"))
+        .unwrap_or_else(|| panic!("no summary field: {states:?}"));
+    let got: Vec<String> = summary.split('|').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let expected: Vec<String> = rows
+        .iter()
+        .take(120)
+        .map(|(pid, name, ..)| format!("{pid}:{name}"))
+        .collect();
+    assert_eq!(got, expected, "an unknown column keeps the incoming order (no key list is read)");
+
     for line in &bad {
         eprintln!("{line}");
     }

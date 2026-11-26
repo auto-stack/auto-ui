@@ -23,7 +23,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auto_ui_runtime::ui::ace_node_desktop::{backend_wake_count, NodeDesktopBridge, ScriptStep, StepOutcome};
+use auto_ui_runtime::ui::ace_node_desktop::{backend_wake_count, NodeDesktopBridge, ScriptStep};
 use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
 
 const APP: &str = "use counter_store: CounterStore\n\
@@ -97,20 +97,22 @@ fn read_request(stream: &mut std::net::TcpStream) {
 
 type Parked = Arc<Mutex<Vec<std::sync::mpsc::Sender<()>>>>;
 
-/// 收到请求就扣住，测试放行后才应答。
-fn holding_backend(body: &'static str) -> (String, Parked) {
+/// 收到请求就扣住，测试放行后才应答；第 n 个请求的应答体是 `bodies` 的第 n 项
+/// （超出取最后一项）。不同应答体让“唤醒那一拍真的结算了”可观察。
+fn holding_backend(bodies: &'static [&'static str]) -> (String, Parked) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let parked: Parked = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&parked);
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (request, stream) in listener.incoming().enumerate() {
             let Ok(mut stream) = stream else { continue };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
             read_request(&mut stream);
             let (release, released) = channel::<()>();
             sink.lock().unwrap().push(release);
             let _ = released.recv();
+            let body = bodies[request.min(bodies.len() - 1)];
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -193,7 +195,7 @@ fn count_of(bridge: &NodeDesktopBridge, field: &str) -> i64 {
 #[test]
 fn the_package_owner_wakes_the_idle_host_when_a_reply_lands() {
     ui980::require_prepared();
-    let (base, parked) = holding_backend("{\"count\":5}");
+    let (base, parked) = holding_backend(&["{\"count\":5}", "{\"count\":9}"]);
     let root = project("owner", &format!("{base}/api/count"));
     let (mut bridge, targets) = open_held(&root, &parked);
     assert_eq!(count_of(&bridge, "st_count"), 5, "Init reads the backend");
@@ -227,9 +229,26 @@ fn the_package_owner_wakes_the_idle_host_when_a_reply_lands() {
         backend_wake_count()
     );
 
-    // 被唤醒的那一拍就把结果落账。
-    let _ = bridge.step();
-    assert_eq!(count_of(&bridge, "st_count"), 5, "the woken step settles the reply");
+    // 唤醒之后（不再有任何等待）的步进把结果落账：整段都在毫秒级，靠的是
+    // 完成信号，不是计时器。
+    let settled = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = None;
+        while Instant::now() < deadline {
+            let _ = bridge.step();
+            if count_of(&bridge, "st_count") == 9 {
+                seen = Some(Instant::now());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        seen
+    };
+    assert!(
+        settled.is_some(),
+        "the woken step(s) must settle the new reply (Init read 5, the reload answers 9); still {}",
+        count_of(&bridge, "st_count")
+    );
     // owner 的回收可以落在后续拍（与"落账"不是同一件事）。
     let deadline = Instant::now() + Duration::from_secs(10);
     while bridge.package_http_in_flight() && Instant::now() < deadline {
@@ -244,7 +263,7 @@ fn the_package_owner_wakes_the_idle_host_when_a_reply_lands() {
 #[test]
 fn an_idle_host_with_no_in_flight_work_is_not_woken() {
     ui980::require_prepared();
-    let (base, parked) = holding_backend("{\"count\":3}");
+    let (base, parked) = holding_backend(&["{\"count\":3}"]);
     let root = project("idle", &format!("{base}/api/count"));
     let (bridge, _) = open_held(&root, &parked);
     let baseline = backend_wake_count();
