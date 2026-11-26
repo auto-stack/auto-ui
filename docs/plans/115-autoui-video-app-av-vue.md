@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 4
+current_step: 3
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -93,7 +93,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-02 接通本计划的具体运行接口（**第 22 轮复审：已交付**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [x] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06）
+- [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06；第 26 轮 R-08 再次重开）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
@@ -482,3 +482,18 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 24 | from: work | t
 - **R-02 关闭依据**：用户 2026-11-26 裁定 (A)，本提交即其落地；负责面 = auto-ui 原生渲染面，版本 = `07d68f20`。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 25 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 07d68f20 | next: review
+
+2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03；AC-01/AC-02/AC-04；修复轮 3） | reviewer_identity: 独立复审代理（与实现会话分离的子代理上下文；只读，未改任何仓库/计划文件；AGENTS.md 缺席） | plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix（AV 阶段不通过；T-02 维持已在 `4914b0a6` 交付）** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 07d68f207a18f3a9ea706245ee5d67f46e7b6f99` | base_commit: `94ec2619`（会话基线 `396d5578`） | dependency_revisions: `auto-lang 3cca8d352`（组内 `.wt/ui-115/auto-lang`，clean；主检出已到 `7c1157588`，其为祖先、不参与本树构建） | spec_inputs: 工作树版 `docs/specs/runtime/{ace-package-widgets.md,ace-route-page-loading.md,native-codegen-semantics.md}`（后两者相对基线无本计划改动） | acceptance_results: AC-01 **pass**；AC-02 **partial**；AC-04 **fail** | pending_closeout_gates: ① 解锁后在 `07d68f20` 上重跑 ctl/s1/s2 并把提交写入收据（R-08）；② 控件条真实鼠标点击（非脚本步）在真实窗口验证；③ 规范条文落地后按 diff 复核（R-09）；④ R-10 的关闭 oracle | findings: **R-08**（中高）证据不绑定被复审提交；**R-09**（中）§5 规范增量缺 R-02 新能力；**R-10**（低中）同源双视频共享宿主通道 | evidence: `plan-artifacts/plan-115/review/r8/review-r8.md` | next: work（R-08/R-09/R-10；解锁后重跑并在真实窗口点控件条），随后对受影响项再审
+
+- **基线核实**：完整 HEAD `07d68f207a18f3a9ea706245ee5d67f46e7b6f99`；`git status --porcelain` 空；diff `94ec2619..07d68f20` 为 18 文件 +588/−26；`examples/` 相对 `396d5578` 无 diff，`pac.at 63C1634C16568E8E`、`watch.at B7D04008CABA4FAB` 与 §9 冻结表一致；计划 `status: executing`、`plan_revision: 1`、`current_step: 4` 与任务状态一致。T-02 维持 `4914b0a6` 交付；本 diff 未触路由/prep 路径。
+- **AC 图**：AC-01 pass（源冻结复算、17 tracked、`examples/` 无 diff）。AC-02 partial：装载/路由沿用 `4914b0a6` 证据；媒体各项只做到**日志复核**（帧数、命令、路由、夹具请求逐项复算全部吻合），但日志不是本提交产物（R-08）；控件条的真实鼠标点击从未在真实窗口走过（脚本 `media` 步绕过 `update`/`hit`），mute 的引擎效果在证据里不可见。AC-04 fail（R-08 收据与提交对不上；R-09 新能力无规范条文；R-10 边界未登记）。
+- **R-08（中高，收尾/证据绑定；T-03、AC-02、AC-04）**：收据称"`07d68f20` 上取得执行证据"不成立。证据日志（mtime 07:44）含本提交不存在的诊断：`s2.log:8 controls_prop=Some("true")`、`s2.log:14 prepare id=1 host_bridge=true`（`git grep` 在 `07d68f20` 0 命中），且 `ctl6:469`、`ctl7:245/1246/1650` 的 `host command` 行以 `playing=… )` 结尾、缺 `muted=`——而提交里的格式串（`widget.rs`）含 `muted={}`。reflog：`622f0b59`（08:09）→ amend `07d68f20`（08:15）；`widget.rs`/`media.rs` mtime 07:47、`ace_node_desktop`/例程 08:01、`video_controls.rs` 08:13 均晚于日志 07:44；例程 exe 08:16 重建、从未用于这些运行。**已证**：证据采集于未提交的中间树，其后源码被改动再提交；**未证**：中间树与提交在控件逻辑上是否完全等价。数值本身可复算：ctl6 390 帧（35/40 + 470–1965 共 300 + seek 后 88）、ctl7 205 帧（2 + 200 + 3）、`frames_rendered` 508/704/363/404、`s1 current=/watch/12 history=["/","/watch/1"]`、`s2 current=/watch/1 history=["/","/watch/7"]` 且 transitions 全 `error:null`、夹具按片源且 `ua=libmpv`。**关闭 oracle**：解锁后在 `07d68f20`（或其后继）重跑 ctl/s1/s2 并把提交写进收据（重跑后 `muted=` 随行打印，mute 效果可证）；若暂不重跑，则收据改写为"中间树证据"并在 `pending_closeout_gates` 明列。同类缺口会影响任何"先跑后提交"的证据；不影响单测结论。
+- **R-09（中，合同澄清/增量；T-03、AC-04）**：`docs/specs/runtime/ace-package-widgets.md:110-144` 只把 `controls` 写成 **Vue** 的 HTML 属性（:134），全文无原生控件条/宿主覆盖/通道生命周期字样。期望新增一段常青条文（落在 *Controlled media and playback* 节）：Iced 宿主上带 `controls` 的 `video` 在视频面之下渲染原生控件条（播放/暂停、可点进度轨、已播/总时长、静音开关）；控件直接驱动引擎，命令在本帧作者面下行**之后**应用且**不改写**已应用的作者值，故作者面 `paused/position/muted` 之后有变化时照常接管；显示文本与进度取自渲染期发布的引擎快照、滞后一帧；通道按作者 `key`、否则按片源键控，无控件引用时释放；轨道点击按声明时长折算定位，时长未知时定位为 0。`supersedes/new_spec_components` 为空仍成立（只改既有文档）；`touched_goals` 仍为 `[GOAL-002]`。关闭 oracle：条文与 `media.rs:279/309/349-364`、`widget.rs:267-292/455/471`、`contract.rs:366/388`、`video_controls.rs:216-241` 逐句对得上。
+- **R-10（低中，新能力边界缺陷；T-03、AC-02）**：一页两个 `<video controls src="/same.mp4">`（无 `key`）时，`media.rs:279-282` 的键是 `src:<src>`，`widget.rs:337-339` 给无 key 控件各发一个运行时，但 `widget.rs:455` 是"谁先 prepare 谁取走全部命令"、`widget.rs:471` 两个 primitive 都往同一快照槽发布 ⇒ 点第二个的控件驱动第一个的引擎、两个条显示后发布者状态；同 `src`/同 `key` 重挂载时上一轮未消费的命令会落到新引擎。机制由代码逐行确立（静态），未运行复现（无并列同源语料 + 锁屏）。关闭 oracle：加两个同源受控视频的永久用例，或在 §10 与新增规范句子里写成显式边界。不影响 019（单视频）与不同片源。
+- **测试成本（复审者实跑，debug/dev + incremental，warm 无重编译）**：lib `-- plan115_` 15/15（测试体 1.75s / 墙钟 4.83s）；新增 3 例 `--exact` 墙钟 1.23s / 2.37s / 1.71s（用例体 0.00s / 1.32s / 0.58s），均 <10s；`cargo check --features ace-bridge --lib` exit 0（门控成立）。未跑其它族/全仓。3 例断言有意义，但 seek 断言 `|s−25|<6` 对 100s 片为 ±6%，偏松。
+- **静态复核的正向结论**（非 pass 依据）：`controls=false` → `host=None`、返回原 surface；`duration=0` → 分数 0、时间 `--:--`、seek=0；播放/暂停/静音读引擎实态、`host_control` 不改 `applied`，作者面变化时差量下行接管；通道跨帧同一对象（线程局部 BTreeMap + `strong_count > 1` 惰性清理）；`operate` 只转发子控件、无双重事件；门控覆盖模块、`ScriptStep::Media` 与例程解析臂，`ace-bridge` 单独构建通过；其余 `View::Video` 构造点填 `false`。
+- **非阻塞观察**：`prepare` 每受控视频每帧 4 次 mpv 属性读 + 2 次 mutex（无测试/构建成本影响）；`host_channel`/`VideoHostBridge`/`VideoSnapshot` 只被 `media.rs` 内部用却随 `mpv` 模块公开（可后续收紧）；`media.rs:233` 的 `[T02DBG]` 属 PLAN-062 遗留、计划外。
+- **限制**：复审期工作站锁屏，未重跑任何真实窗口媒体；无窗单测覆盖命中/命令/无时长分支，不覆盖真实窗口事件路由与视觉；修复后的视频画面截图仍缺；工作树无 `AGENTS.md`；默认（不带 `ace-bridge`）构建在会话基线 `396d5578` 即有 `ase_gallery.rs` 3×E0433，未复核、不计本计划回归；`Seek(5.0)` 后引擎时间 6.01s 说明 mpv 关键帧吸附约 +1s，规范句不应承诺精确位置。
+- **处置**：重开 T-03、`current_step` 回到 3；T-01/T-02/T-06 保持完成，R-01…R-07 保持闭合。交 work 修复 R-08（证据重绑或收据改写 + 关闭门）、R-09（规范条文）、R-10（用例或显式边界）；解锁后的真实窗口点击列为关闭门。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 26 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 07d68f20 | next: work
