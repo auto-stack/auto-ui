@@ -4180,8 +4180,9 @@ fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String 
 /// （如调用方的循环变量）保持原样，由调用点的词法位置解析。只认独占一行的
 /// 调用 `Name(key: expr, …)`；推不出的形状原样留着，诊断仍由 AGE 给出。
 fn inline_view_fns(src: &str) -> String {
-    // 一轮里摘除全部声明并逐个展开调用；声明排在调用方之后的片段，其体内对
-    // 排在前面的片段的调用也在同一轮展开完，不需要再迭代。
+    // 一轮里先摘除全部声明，再按声明在源里的先后逐个展开调用。片段体内对另一
+    // 片段的调用，只有被调片段排在调用方之后时才会在同一轮展开；其余嵌套调用
+    // 原样留下，由 AGE 给出诊断。
     inline_view_fn_decls(src).unwrap_or_else(|| src.to_string())
 }
 
@@ -4710,9 +4711,6 @@ mod field_read_local_tests {
     }
 }
 
-/// 只处理恰含一个 store、没有 widget/node 声明、带 `model {` 块的单元；storage
-/// 改写另要求每个 `storage.` 调用的键都是字符串字面量。推不出的形状原样留着，
-/// 诊断仍由 AGE 给出。
 /// AV 包面：对**纯 store 单元**做装载前归一（PLAN-112，025 真语料）。
 ///
 /// 受检 AGE 对 store 的要求比 VM 前端严，宿主在交给 AGE 之前把作者源里 VM 允许的
@@ -4724,6 +4722,9 @@ mod field_read_local_tests {
 /// 2. **宿主服务仿真**：handler 里的 `storage.get/set` 改写成 store 的模型字段，与
 ///    组件面 prep 同一映射（`.__st_<key>`；内存态、不落盘，是 AV 车道既有合同）。
 ///
+/// 只处理恰含一个 store、没有 widget/node 声明、带 `model {` 块的单元；storage
+/// 改写另要求每个 `storage.` 调用的键都是字符串字面量。推不出的形状原样留着，
+/// 诊断仍由 AGE 给出。
 pub fn prepare_store_units(
     units: Vec<ace_core::source::packages::PackageModuleInput>,
 ) -> Vec<ace_core::source::packages::PackageModuleInput> {
