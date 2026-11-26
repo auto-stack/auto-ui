@@ -1619,6 +1619,19 @@ fn clone_store_handler_field_reads(src: &str) -> String {
         }
     }
     let str_member = |text: &str| field_read(text) && str_names.contains(text.trim_start_matches('.'));
+    // PLAN-1146（015）：已声明为字符串的局部量（`var|let <name> str`）。
+    let mut str_locals: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for line in src.lines() {
+        let t = line.trim();
+        let rest = t.strip_prefix("var ").or_else(|| t.strip_prefix("let "));
+        if let Some(rest) = rest {
+            if let Some((name, tail)) = rest.split_once(char::is_whitespace) {
+                if tail.starts_with("str") && ident(name) {
+                    str_locals.insert(name.to_string());
+                }
+            }
+        }
+    }
     // 载荷克隆只认**当前 handler** 头里声明为字符串的形参。此前按名字在全单元范围匹配
     // （复审 R-07 的 `cxB`）：另一个 handler 的 int 载荷与某字符串载荷同名时也会被加
     // `.clone()`（`numeric receiver has no method 'clone'`）。
@@ -1682,6 +1695,19 @@ fn clone_store_handler_field_reads(src: &str) -> String {
                     && target.strip_prefix('.').is_some_and(|f| field_read(&format!(".{f}")))
                 {
                     body = format!("{}{} = {}.clone()", indent, target, value.trim());
+                }
+            }
+            // PLAN-1146（015）：`f = .active_folder`——把 owned 字段按值读进**已声明的
+            // 字符串局部**（015 的 NewNote）。与上面两类同理；目标不是字段、不是字面量。
+            if let Some((target, value)) = t.split_once(" = ") {
+                let (target, value) = (target.trim(), value.trim());
+                if !target.starts_with('.')
+                    && !value.starts_with('"')
+                    && str_locals.contains(target)
+                    && str_member(value)
+                    && !value.ends_with(".clone()")
+                {
+                    body = format!("{}{} = {}.clone()", indent, target, value);
                 }
             }
             // 调用实参 `f(a, .field)`
@@ -4676,6 +4702,21 @@ mod int_concat_tests {
         assert!(out.contains("let ok = .draft_id + 1"), "{out}");
         assert!(out.contains("// \"x\" + .draft_id\n"), "{out}");
         assert!(out.contains("let s = \"a\" + .title\n"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod field_read_local_tests {
+    use super::clone_store_handler_field_reads;
+
+    #[test]
+    fn plan1146_a_string_local_assigned_from_an_owned_field_is_cloned() {
+        let src = "store S {\n    model {\n        var active_folder str = \"all\"\n        var count int = 0\n    }\n    on {\n        .New -> {\n            var f str = \"\"\n            if .active_folder != \"pinned\" {\n                f = .active_folder\n            }\n            create(\"\", \"\", f)\n            var n int = 0\n            n = .count\n            f = \"lit\"\n            .active_folder = f\n        }\n    }\n}\n";
+        let out = clone_store_handler_field_reads(src);
+        assert!(out.contains("f = .active_folder.clone()"), "{out}");
+        // int 字段、字面量、写入字段的目标都不动。
+        assert!(out.contains("n = .count\n") && out.contains("f = \"lit\""), "{out}");
+        assert!(out.contains(".active_folder = f\n"), "{out}");
     }
 }
 
