@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -58,10 +58,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | 修改 | `docs/specs/runtime/native-codegen-semantics.md` | ④ 定高 `justify-center/end` + `overflow-hidden` 列的滚动兜底以"子项无 Fill 高度"为前提；列确有 Fill 高度子项（如 `<video class="w-full h-full">`）时不套兜底，外层定高容器直接把高度给到子项；判定只看该列自己的直接子项，不跨列保留。 | AC-02（T-03）；复审 R-01/R-05 |
 
 | 修改 | `docs/specs/runtime/ace-package-widgets.md` | ⑤ 视频控件的媒体运行时：无 `key` 的控件独占一个运行时，首次为渲染做准备时创建，最后一个引用它的控件状态被丢弃时按引擎既定顺序释放（含切页与会话关闭）；带 `key` 的在同会话各挂载间共享、不随会话关闭释放。Vue 受检 widget 视图里的 `video` = HTML `video` 元素（`src/controls/paused/muted/volume/rate/position` + 标签），媒体事件不回传模型。⑥ 路由上的受检 widget 视图：带路由命令与路由参数（导航钩子在后置根模型上运行、参数先于 `Init` 注入）；导入共享 store 的入口在两宿主上都走受检 widget 通道。⑦ `use back.api` 合同可内联进消费单元而不成 `back::api` 包单元——此时视图没有后端会话，`auto:back:` 请求经同一套路径/查询校验、仅限同源地发往 widget 源上的工程后端；提供了会话则走会话。⑧ 受检编译前的源归一（AutoUI 侧，不改 AGE 语言）：`?T` → `T` 列表及 `None` 比较/字段读改写、`?T` 端点物化为 0/1 元素列表且判空比较 JSON 文本与 `"null"`；store handler 的 let-if → 有类型局部变量 + 语句级 `if`；字符串字段/字符串载荷的按值读加 clone；裸标识符 `button` 标签 → 插值标签；store model 的方括号列表在包面定型为 `List<T>`。 | AC-02（T-02/T-03）；复审 R-05 余项（第 20 轮补齐，**未复审**） |
+| 修改 | `docs/specs/runtime/ace-package-widgets.md` | ⑨ Iced 宿主上带 `controls` 的 `video` 在视频面之下渲染原生控件条（播放/暂停、可点进度轨、已播/总时长、静音）；控件命令在作者面下行**之后**应用且不改写已应用值，作者面 `paused/position/muted` 之后变化仍接管；显示快照取自渲染期发布、可滞后一帧；通道按 `key`/片源键控、无引用时释放；轨道点击按时长折算、未知时长定位 0；无 `key` 同源双控件共享通道（首个 prepared 控件消费命令、快照随后发布者），`key` 可分隔。 | AC-02（T-03）；复审 R-09/R-10 |
 
 2026-11-26 补齐复审 R-05 余项：①–④ 的两处修订（合成字段名 `__auto_route_path` 为宿主保留、注入到拥有被改写 handler 的 widget 的 model 块；store 作用域限定"同包"）与 ⑤–⑧（新增对 `ace-package-widgets.md` 的修改）见 `auto-ui` 提交 "docs(spec): complete the PLAN-115 delta"。文本在工作树备好，待复审。
 
 `new_spec_components` / `supersedes_spec_components` 保持为空（只修改既有文档）；`touched_goals` 不变。
+
+2026-11-26 增补（R-02 原生控件条；复审 R-09/R-10）：⑨ 追加到同一份 `ace-package-widgets.md` 的 *Controlled media and playback* 节（文本见上表）。其中"无 `key` 同源双控件共享通道"是复审 R-10 的显式边界（首个 prepared 控件消费命令、快照随后发布者），不作行为承诺之外的扩展；019 为单视频，不受影响。合并时随实现落地。
 
 ## 6. 测试设计
 
@@ -93,10 +96,11 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-02 接通本计划的具体运行接口（**第 22 轮复审：已交付**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [ ] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06；第 26 轮 R-08 再次重开）
+- [x] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06；第 26 轮 R-08 再次重开，第 27 轮重跑后关闭）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
+  - 2026-11-26 复审 R-08 更正并重跑（**提交绑定**，`av/r9/`）：上一行引用的 `av/r8` 日志采集于提交前中间树（含本提交不存在的 `controls_prop=`/`host_bridge=` 诊断，`host command` 行缺 `muted=`），**不作为 `07d68f20` 的执行证据**。在 `07d68f20`（HEAD 经 `rev-parse` 确认，例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑：ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5.0→`time=3.61s`（关键帧吸附）、暂停→`playing=false`（`time=10.73s`，尾 3 帧后停）、静音→`muted=true`，媒体帧 474/UI 帧 1888，夹具 3 条 BigBuckBunny 请求；s1b 真实→真实 `current=/watch/12`（`history ["/","/watch/1"]`，6 条请求：BigBuckBunny 3 + WhatCar 3）；s2b 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（7 条请求：BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3，`unrecognized file format -17` 后第 38 行恢复出帧）。三轮 `errors: []`。摘要 `av/r9/summary.md`。**仍非目视**，且真实鼠标点击控件条仍列为关闭门（脚本 `media` 步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -324,8 +328,10 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **原验收的前端端口 3019 在本机当前不可绑**（Windows 保留端口段 2952–3051）；本轮用 4519 + `VIDEO_URL` 完成验收。这是机器环境事实，不是产品缺陷。
 
 §10 补充（2026-11-26，R-02 落地）：
-- 原生控件条 owner = auto-ui 原生渲染面（`ui/iced/video_controls.rs`），版本 = `07d68f20`；只在 `mpv-widget` 构建启用。未改动的 019 上已取得播放/暂停/定位/静音与真实→真实、坏源→恢复证据（`plan-artifacts/plan-115/av/r8/summary.md`）。
+- 原生控件条 owner = auto-ui 原生渲染面（`ui/iced/video_controls.rs`），版本 = `07d68f20`；只在 `mpv-widget` 构建启用。未改动的 019 上已取得播放/暂停/定位/静音与真实→真实、坏源→恢复证据；**提交绑定**的重跑在 `plan-artifacts/plan-115/av/r9/summary.md`（`av/r8` 的日志实为中间树，不作为提交证据，见 §9 第 26 轮 R-08）。
 - 保留边界：音量只有静音开关，没有音量档位滑块；控件条是宿主覆盖（作者面状态变化时差量下行接管）；脚本 `media` 步面对多个带控件视频时取注册表首个通道；修复后的视频画面截图仍缺（锁屏）；稳定键运行时在会话关闭时不释放。
+- **R-10 显式边界**：无 `key` 且同源的两个 `<video controls>` 共享宿主通道（键 `src:<src>`）：先 prepare 的 primitive 取走全部命令，两个控件条显示同一快照（后发布者）。需要各自独立时给 `key:`。019 单视频不受影响；条文已写入 `ace-package-widgets.md` 的 ⑨。
+- **R-08 处置**：`av/r8` 的 ctl6/ctl7/s1/s2 不再作为 `07d68f20` 证据；`av/r9` 在提交（HEAD 经 `rev-parse` 确认、例程 SHA256 记录）上重跑并逐项复现。真实鼠标点击控件条仍列为关闭门（脚本步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
@@ -497,3 +503,20 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 25 | from: work | t
 - **处置**：重开 T-03、`current_step` 回到 3；T-01/T-02/T-06 保持完成，R-01…R-07 保持闭合。交 work 修复 R-08（证据重绑或收据改写 + 关闭门）、R-09（规范条文）、R-10（用例或显式边界）；解锁后的真实窗口点击列为关闭门。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 26 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 07d68f20 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **R-08/R-09/R-10 处置**；T-03 以提交绑定证据重新完成 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | base_commit: `07d68f20` | code_commit: `4fdecdb6`（仅规范文档；实现仍 `07d68f20`） | dependency_revisions: `auto-lang 3cca8d352` | task_ids: T-03 | next_responsible_role: review（T-04，受影响项）
+
+| 发现 | 不变量 | 处置 | 当前结果 | 余缺 |
+|---|---|---|---|---|
+| R-08 证据不绑定提交 | 运行证据必须由被复审 revision 产出 | 在 `07d68f20`（HEAD 经 `rev-parse` 确认、例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑 ctl/s1/s2；`av/r8` 中间树日志降级为不作证据 | 通过：ctl3 四条命令全 `Ok`（播放、seek 5.0→3.61s、暂停→`playing=false` 尾 3 帧、静音→`muted=true`）、474 媒体帧/1888 UI 帧；s1b `/watch/12`（6 条请求）、s2b 坏源 `-17` 后恢复到 `/watch/1`（7 条请求，含 ForBiggerMeltdowns），三轮 `errors: []` | 真实鼠标点击仍列为关闭门 |
+| R-09 规范增量缺原生控件条 | 改变组件合同须有常青条文 | `ace-package-widgets.md` *Controlled media and playback* 新增一段（`4fdecdb6`），§5 增 ⑨ | 条文与 `video_controls.rs`/`widget.rs`/`contract.rs` 逐句对照一致 | 待复审按 diff 复核 |
+| R-10 同源双控件共享通道 | 一个宿主通道归属一个控件的引擎 | 选择**显式边界**：规范 ⑨ 与 §10 写明"首个 prepared 控件消费命令、快照随后发布者，`key:` 分隔" | 已写入；019 单视频不受影响 | 未加双视频永久用例（按复审给出的二选一） |
+
+- **R-08 重跑（`av/r9/`，摘要 `summary.md`）**：`ctl3` 行 19 播放 → `playing=true muted=false`，行 200 `Seek(5.0)` → `time=3.61s/49.43s`，行 490 暂停 → `time=10.73s playing=false`（尾 3 帧 491–493 后停），行 494 静音 → `muted=true`；点前 2 帧、播放→seek 180 帧、seek→暂停 289 帧，合计 474。`s1b`：`current=/watch/12`、`history ["/","/watch/1"]`、`errors []`、1595 UI 帧，夹具 BigBuckBunny 3 + WhatCar 3。`s2b`：`history ["/","/watch/1","/watch/7"]`、`current=/watch/1`、`errors []`、2090 UI 帧，夹具 BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3；`s2b.log:28` 媒体错误 `unrecognized file format（-17）`，第 38 行恢复出帧。**运行前已终止 07:45 遗留的旧夹具进程**（此前 r8/r4 日志因此串写）。
+- **R-09 条文**：`docs/specs/runtime/ace-package-widgets.md` 新增 15 行（`4fdecdb6`）：Iced 宿主 `controls` 控件条（播放/暂停、可点进度轨、已播/总时长、静音）、命令在作者面下行后应用且不改写已应用值、快照可滞后一帧、通道按 `key`/片源键控并惰性释放、轨道按时长折算（未知时长→0）、无 `key` 同源双控件共享通道的边界。`native-codegen-semantics.md` 相对基线仍无本计划 diff；`supersedes/new_spec_components` 为空、`touched_goals` 不变。
+- **R-10 处置**：按复审二选一选择显式边界（未加双视频用例）；写入规范 ⑨ 与 §10。理由：019 单视频、真实窗口证据已足；避免为边界行为增加新的产品承诺。
+- **验证范围**：本轮只有规范文档改动（`4fdecdb6`），实现代码与 `07d68f20` 逐字节相同，复用 `tests_07d68f20.log` 的 `plan115_` 15/15 与两个例程构建（均绑定 `07d68f20`）；**无新增用例**，未跑其它测试族。规范文本以代码对照与 diff 复核，未跑测试。
+- **收尾**：`T-03` 重新勾选（提交绑定证据），`T-04` 未勾；`current_step: 4`；工作树实现干净（仅规范文档提交），`auto-lang` 未改动。
+- **仍开**：真实窗口鼠标点击控件条（事件入口不同）；修复后画面截图；稳定键运行时不随会话关闭释放（既有登记）；`__auto_route_path` 不复位（既有登记）。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 27 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4fdecdb6 | next: review
