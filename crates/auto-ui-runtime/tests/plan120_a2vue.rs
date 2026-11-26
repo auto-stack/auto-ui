@@ -49,11 +49,17 @@ fn p120_auto_edit_a2vue_product_renders_the_checked_controls() {
             &app_source[..app_source.len().min(1200)]
         );
     }
-    // 应用级 Store 所有权：生成物把 store 状态挂在应用实例上（composable 或
-    // 响应式容器），不是每个子件各自的副本。
+    // 应用级 Store 所有权：生成物必须绑定**包级** store 条目并由应用 owner
+    // 提供给子件；组件局部 `useEditorStore` 式的声明不算数。
     assert!(
-        app_source.contains("useEditorStore") || app_source.contains("aceRoutedStoreBinding"),
-        "the generated app must own the store binding"
+        app_source.contains(
+            "aceRoutedStoreBinding = [\"app::editor_store\",\"EditorStore\","
+        ),
+        "the generated app must bind the application-level editor_store"
+    );
+    assert!(
+        app_source.contains("provideRoutedStore"),
+        "the generated app must provide the routed-store scope to its children"
     );
     // 再生成一次必须逐字节相同（确定性）。
     let again = generate_linked_front_sfc(&app, &source, &front_modules())

@@ -71,10 +71,11 @@ A checked `code_editor` (also accepted as `code-editor`) owns one native
 editor per source element. Its identity is the element key (`key` attribute
 or loop key) passed through `code_editor::storage_key`; the `code_editor_*`
 builtins address the same registry entry, so a handler reads back the text of
-the editor the frame rendered. `content` seeds the registry text when the
-element is first built; the seed, like a later `code_editor_set_text`, does
-not overwrite an in-progress user edit. A content change delivers the
-element's `oninput` target as an editor-change input; only editor elements
+the editor the frame rendered. `content` seeds the registry text on each
+build, deduplicated against the last external value: re-pushing the same
+content leaves a live edit alone, while a changed content or a new
+`code_editor_set_text` value replaces the buffer. A content change delivers
+the element's `oninput` target as an editor-change input; only editor elements
 accept that input kind, and an ordinary click on the same target stays a
 stale action. Cursor changes deliver `oncursor` without payload. A missing
 editor key makes `code_editor_text` fail by name (`no editor registered for
@@ -83,15 +84,18 @@ instance before the element is built, which is how a new tab seeds its
 buffer. Closing the session discards late input.
 
 The declarative `menubar` family renders as a trigger button and a popover of
-its items. The trigger toggles its own menu; a press outside and any checked
-click close every menu of the instance. `menubar-item` and
-`menubar-checkbox-item` are buttons (the checkbox item prefixes its tick from
-the authored `checked` value); `menubar-separator` draws a separator. An item
-click dispatches its authored `onclick` through the checked event target.
+its items. The trigger toggles its own menu; an outside press closes the menu
+whose popover dismisses, and any checked click (including an editor cursor
+change, which is routed as a click) closes every menu of the instance.
+`menubar-item` and `menubar-checkbox-item` are buttons (the checkbox item
+prefixes its tick from the current evaluated `checked` value);
+`menubar-separator` draws a separator. An item click dispatches its authored
+`onclick` through the checked event target.
 
 `alert-dialog` and `dialog` render as modals over the window. An alert dialog
-does not dismiss on an outside press; a `dialog` dismisses through its
-`onclose` target unless `closeOnOutside: false`. `alert-dialog-action` and
+does not dismiss on an outside press; a `dialog` closes through its `onclose`
+target on an outside press unless `closeOnOutside: false`, while Escape still
+publishes `onclose` in both cases. `alert-dialog-action` and
 `alert-dialog-cancel` are buttons that dispatch their `onclick`; the
 remaining dialog content stays in place.
 
