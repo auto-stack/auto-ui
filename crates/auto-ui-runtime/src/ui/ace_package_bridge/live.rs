@@ -209,7 +209,7 @@ impl LivePackage {
             let frame = if self.uses_http() {
                 session.with_http_worker(
                     Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
-                    Arc::new(AtomicBool::new(false)), Duration::from_secs(30), start,
+                    Arc::new(AtomicBool::new(false)), crate::ui::ace_state_bridge::checked_http_timeout(), start,
                 )?
             } else {
                 start()?
@@ -221,7 +221,7 @@ impl LivePackage {
                 viewport,
                 &limits,
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
-                Duration::from_secs(30),
+                crate::ui::ace_state_bridge::checked_http_timeout(),
             )?;
             let frame = session.transaction(|| restore(&session))?;
             (session, frame)
@@ -334,7 +334,7 @@ impl LivePackage {
         match http {
             Some((cancel, backend)) => session.with_http_worker(
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
-                cancel, Duration::from_secs(30), update,
+                cancel, crate::ui::ace_state_bridge::checked_http_timeout(), update,
             ),
             None => update(),
         }

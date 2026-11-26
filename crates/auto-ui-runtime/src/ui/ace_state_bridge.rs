@@ -1415,6 +1415,18 @@ pub const CHECKED_BACK_SPLIT_ENV: &str = "AUTO_UI_CHECKED_BACK_SPLIT";
 /// 的窗口内注入真实输入。生产默认 0（逐字节旧行为）。
 pub const CHECKED_LATCH_HOLD_MS_ENV: &str = "AUTO_UI_CHECKED_LATCH_HOLD_MS";
 
+/// PLAN-1134（AC-03，复审 T-05）：在途请求的等待上限（默认 30 s = 生产值）。
+/// 验收 `AUTO_UI_CHECKED_TIMEOUT_MS` 可调小，以便在真窗/进程内触发并观察
+/// `EventTerminal::Timeout` 终态。
+pub fn checked_http_timeout() -> std::time::Duration {
+    std::env::var("AUTO_UI_CHECKED_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(std::time::Duration::from_millis)
+        .unwrap_or_else(|| std::time::Duration::from_secs(30))
+}
+
 fn latch_hold() -> std::time::Duration {
     std::env::var(CHECKED_LATCH_HOLD_MS_ENV)
         .ok()

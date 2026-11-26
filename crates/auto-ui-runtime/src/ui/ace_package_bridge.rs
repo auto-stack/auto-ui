@@ -1161,7 +1161,7 @@ impl PackageStateEngine {
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
                 live.run_owner(
-                    mount, owner_backend, worker_cancel, Duration::from_secs(30), first_revision, owner_queue, owner_outbox,
+                    mount, owner_backend, worker_cancel, crate::ui::ace_state_bridge::checked_http_timeout(), first_revision, owner_queue, owner_outbox,
                     owner_parked, file, directory, mutation, open,
                 )
             })
