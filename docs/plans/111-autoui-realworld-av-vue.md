@@ -358,6 +358,16 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review |
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | to: merge | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `16e19637`、AutoLang `a409487f9`（交付候选，未落地）| next: 默认分支恢复后重试 T-05
 
+2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（阻塞第 2 轮；根因收窄到槽位机制）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（均干净：`16e19637` / `a409487f9`）| base_commit: master `7c00ee1b3` | delivery_commit: 未落地 | task_ids: T-05 | evidence: 本轮 master 复跑（`plan104_bare_tags` 仍 4 红）、原地实验后回滚（工作树干净，`plan981` 4/4、`aac1046` identity 1/1）| blockers: 默认分支 `bare-tag` 槽位回归（owner: PLAN-1054/1068 写面）| next_responsible_role: user 决策（等待 / 扩权修复 / 改基线）
+
+**复跑与原地实验（未提交，已回滚）**
+
+- 默认分支复查：`D:/autostack/auto-lang`（master `7c00ee1b3`）`plan104_bare_tags` 仍 1 通过 / 4 红，与上轮一致。
+- 单点假设证伪：在文法 `age-element-block-tag` 的 alternative 表补 `alt { name(of: "age-bare-outlet") {} }` 并重生成嵌入数据后，4 例仍红，且报错从 `expected \`outlet\`` 前移到 `expected \`spacer\``。说明不是「少一条 `outlet`」，而是 1054/1068 把硬 keyword token 换成 `name(..., role: "bare-tag")` 后，`crates/syntax-runtime/src/parse/mod.rs` 的槽位判定（`ctx_name` / `token_is_name_like` / `ancestor_consumed`）不再承接 AGE 裸标签的拼写，属其写面；本计划不改。
+- 回滚后工作树干净（`a409487f9`），`plan981_grammar_scope` 4/4、`aac1046_grammar_data_identity_binding` 1/1 仍绿，交付候选未受影响。
+
+**决策点（需用户裁定，§10 Q4）**：① 等 PLAN-1054/1068 owner 修槽位（本计划保持 executing，工作树与证据保留）；② 授权 111 接管该写面（需明确 owner 变更与 AC-04 复审口径）；③ 改交付基线到上一次绿的 master（不推荐，等于把已审实现落在旧基面上）。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
