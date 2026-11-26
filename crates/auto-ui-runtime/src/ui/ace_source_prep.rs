@@ -4513,6 +4513,168 @@ mod view_fn_tests {
     }
 }
 
+/// PLAN-1146（015）：`type R { … }` 块里声明为 `int` 的成员名（本单元的声明）。
+fn int_type_members(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in collect_type_blocks(src) {
+        let mut depth = 0i32;
+        for line in block.lines() {
+            for ch in line.chars() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if depth <= 0 {
+                continue;
+            }
+            let t = line.trim();
+            if t.is_empty() || t.starts_with("//") || t.contains('{') || t.contains('}') {
+                continue;
+            }
+            let mut parts = t.split_whitespace();
+            if let (Some(name), Some(ty)) = (parts.next(), parts.next()) {
+                if ty.starts_with("int") && !out.iter().any(|f| f == name) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// PLAN-1146（015）：store 的 model 里声明为 `int` 的字段名（`var x int = …`）。
+fn store_int_fields(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(open) = find_section_open(src, "model") else {
+        return out;
+    };
+    let Some(close) = scan_balanced(src, open) else {
+        return out;
+    };
+    for line in src[open + 1..close].lines() {
+        let Some(rest) = line.trim().strip_prefix("var ") else {
+            continue;
+        };
+        if let Some((name, tail)) = rest.split_once(char::is_whitespace) {
+            if tail.trim_start().starts_with("int") && !out.iter().any(|f| f == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// PLAN-1146（015）：`"字面量" + .int字段` → `"字面量" + .int字段.to_string()`。
+/// 只认「字符串字面量、`+`、以 `.` 起头并以 int 字段结尾的字段路径」这一形；
+/// 行注释里的内容不动。
+fn rewrite_int_text_concat(src: &str, int_fields: &[String]) -> String {
+    if int_fields.is_empty() {
+        return src.to_string();
+    }
+    let bytes = src.as_bytes();
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut i = 0usize;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            in_comment = false;
+            out.push('\n');
+            i += 1;
+            continue;
+        }
+        if !in_comment && bytes[i..].starts_with(b"//") {
+            in_comment = true;
+        }
+        if !in_comment && b == b'"' {
+            let open = i;
+            let mut close = i + 1;
+            while close < bytes.len() && bytes[close] != b'"' && bytes[close] != b'\n' {
+                close += if bytes[close] == b'\\' { 2 } else { 1 };
+            }
+            if close >= bytes.len() || bytes[close] != b'"' {
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            close += 1;
+            let ws = |at: usize| {
+                (at..bytes.len()).take_while(|&k| (bytes[k] as char).is_whitespace() && bytes[k] != b'\n').last().map_or(at, |k| k + 1)
+            };
+            let mut j = ws(close);
+            let mut replaced = None;
+            if j < bytes.len() && bytes[j] == b'+' {
+                j = ws(j + 1);
+                let start = j;
+                if j < bytes.len() && bytes[j] == b'.' {
+                    while j < bytes.len()
+                        && !matches!(bytes[j], b'\n' | b')' | b',' | b'=')
+                        && !((bytes[j] as char).is_whitespace() && j > start)
+                        && !(matches!(bytes[j], b'+' | b'-' | b'*' | b'/' | b'<' | b'>' | b'&' | b'|') && j > start)
+                    {
+                        j += 1;
+                    }
+                    let expr = &src[start..j];
+                    let terminal: String = expr
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take_while(|c| is_ident(*c))
+                        .collect();
+                    let candidate = terminal == expr.rsplit('.').next().unwrap_or("")
+                        && int_fields.iter().any(|f| *f == terminal)
+                        && !expr.ends_with(".to_string()")
+                        && expr.chars().all(|c| is_ident(c) || matches!(c, '.' | '[' | ']'));
+                    if candidate {
+                        replaced = Some((start + expr.len(), j));
+                    }
+                }
+            }
+            let Some((expr_end, resume)) = replaced else {
+                out.push_str(&src[open..close]);
+                i = close;
+                continue;
+            };
+            out.push_str(&src[open..expr_end]);
+            out.push_str(".to_string()");
+            out.push_str(&src[expr_end..resume]);
+            i = resume;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+#[cfg(test)]
+mod int_concat_tests {
+    use super::{int_type_members, rewrite_int_text_concat, store_int_fields};
+
+    #[test]
+    fn plan1146_int_fields_come_from_the_model_and_type_declarations() {
+        let src = "type Note {\n    id int\n    title str\n}\nstore S {\n    model {\n        var draft_id int = 0\n        var name str = \"\"\n    }\n}\n";
+        assert_eq!(int_type_members(src), ["id"]);
+        assert_eq!(store_int_fields(src), ["draft_id"]);
+    }
+
+    #[test]
+    fn plan1146_string_literal_plus_int_field_gets_to_string() {
+        let src = ".tag_context = \"note-\" + .draft_id\nvar e str = \"note-\" + .notes[.active_id].id\nlet ok = .draft_id + 1\n// \"x\" + .draft_id\nlet s = \"a\" + .title\n";
+        let out = rewrite_int_text_concat(src, &["draft_id".into(), "id".into()]);
+        assert!(out.contains("\"note-\" + .draft_id.to_string()"), "{out}");
+        assert!(out.contains("\"note-\" + .notes[.active_id].id.to_string()"), "{out}");
+        assert!(out.contains("let ok = .draft_id + 1"), "{out}");
+        assert!(out.contains("// \"x\" + .draft_id\n"), "{out}");
+        assert!(out.contains("let s = \"a\" + .title\n"), "{out}");
+    }
+}
+
 /// 只处理恰含一个 store、没有 widget/node 声明、带 `model {` 块的单元；storage
 /// 改写另要求每个 `storage.` 调用的键都是字符串字面量。推不出的形状原样留着，
 /// 诊断仍由 AGE 给出。
@@ -4529,6 +4691,10 @@ pub fn prepare_store_units(
     let sibling_records: Vec<(String, Vec<String>)> = units
         .iter()
         .flat_map(|unit| record_field_names(&unit.source))
+        .collect();
+    let sibling_int_members: Vec<String> = units
+        .iter()
+        .flat_map(|unit| int_type_members(&unit.source))
         .collect();
     let mut out: Vec<ace_core::source::packages::PackageModuleInput> = units
         .into_iter()
@@ -4547,6 +4713,14 @@ pub fn prepare_store_units(
                 // PLAN-119：元素所有权写法归一（整元素读/view-escape、索引写入、
                 // `.pop`——038 的真实写法，AGE 包面各有受检等价形）。
                 unit.source = normalize_store_element_ownership(&unit.source, &sibling_records);
+                // PLAN-1146：字符串字面量拼整数字段要显式 `to_string()`。
+                let mut int_fields = store_int_fields(&unit.source);
+                for name in &sibling_int_members {
+                    if !int_fields.contains(name) {
+                        int_fields.push(name.clone());
+                    }
+                }
+                unit.source = rewrite_int_text_concat(&unit.source, &int_fields);
                 // PLAN-115（019 真语料）：store handler 内的 `let x = if .f == "lit" { "a" }
                 // else { .f }` 在受检面投影成引用 `self` 的形态，而 store 内联只重写
                 // `AssignLocal`/语句级 `if`——该形因此留下未绑定的 `self`

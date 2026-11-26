@@ -98,7 +98,8 @@ pub(super) fn append_contract(
         }
         write_binding(&mut bindings, endpoint, &api.types, &mut records, target).map_err(&error)?;
     }
-    write_records(&mut bindings, &api.types, records).map_err(&error)?;
+    let written = write_records(&mut bindings, &api.types, records).map_err(&error)?;
+    share_record_declarations(units, &written);
     units.push(PackageModuleInput {
         package: PACKAGE.into(),
         version: "1.0.0".into(),
@@ -208,7 +209,7 @@ fn write_records(
     source: &mut String,
     records: &[ApiType],
     mut pending: BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<BTreeSet<String>, String> {
     let mut written = BTreeSet::new();
     while let Some(name) = pending.pop_first() {
         if !written.insert(name.clone()) {
@@ -221,7 +222,59 @@ fn write_records(
         }
         writeln!(source, "}}").unwrap();
     }
-    Ok(())
+    Ok(written)
+}
+
+/// PLAN-1146（015）：记录类型的**同一性**。消费单元各自带着一份 `type Note { … }`
+/// 副本时，`.notes = list_notes()` 两侧是两个同名异身的记录（`expected list,
+/// found list`）。后端单元已经导出同名记录：已经从 `back.api` 导入其它名字的
+/// 单元改为导入它，并去掉自己的副本；没有导入后端的单元不动。
+fn share_record_declarations(units: &mut [PackageModuleInput], records: &BTreeSet<String>) {
+    let prefix = format!("use {PACKAGE}.{MODULE}: ");
+    for unit in units.iter_mut() {
+        if unit.package == PACKAGE {
+            continue;
+        }
+        let mut lines: Vec<String> = unit.source.split_inclusive('\n').map(str::to_string).collect();
+        let Some(import_at) = lines.iter().position(|line| line.starts_with(&prefix)) else {
+            continue;
+        };
+        fn bare(line: &str) -> &str {
+            line.trim_end_matches(['\r', '\n']).trim_end()
+        }
+        let mut shared: Vec<String> = Vec::new();
+        for record in records {
+            let Some(start) = lines
+                .iter()
+                .position(|line| bare(line) == format!("type {record} {{"))
+            else {
+                continue;
+            };
+            let Some(end) = (start + 1..lines.len()).find(|&k| bare(&lines[k]) == "}") else {
+                continue;
+            };
+            lines.drain(start..=end);
+            shared.push(record.clone());
+        }
+        if shared.is_empty() {
+            continue;
+        }
+        let import = lines[import_at].clone();
+        let tail = if import.ends_with('\n') { "\n" } else { "" };
+        let mut names: Vec<String> = import[prefix.len()..]
+            .trim_end_matches(['\r', '\n'])
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        for record in shared {
+            if !names.contains(&record) {
+                names.push(record);
+            }
+        }
+        lines[import_at] = format!("{prefix}{}{tail}", names.join(", "));
+        unit.source = lines.concat();
+    }
 }
 
 struct JsonDecoder<'a> {
@@ -551,6 +604,36 @@ pub fn update_article(slug str, title str, description str, body str) Article {
         assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##), "{out}");
         assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
         assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_consumers_import_the_backend_record_instead_of_a_copy() {
+        let mut units = vec![
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "store".into(),
+                source: format!(
+                    "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n}}\nstore S {{\n}}\n"
+                ),
+                provider: None,
+            },
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "other".into(),
+                source: "type Note {\n    id int\n}\n".into(),
+                provider: None,
+            },
+        ];
+        let records = BTreeSet::from(["Note".to_string(), "Folder".to_string()]);
+        share_record_declarations(&mut units, &records);
+        assert_eq!(
+            units[0].source,
+            format!("use {PACKAGE}.{MODULE}: list_notes, Note\nstore S {{\n}}\n")
+        );
+        // 没有从后端导入的单元保持原样。
+        assert_eq!(units[1].source, "type Note {\n    id int\n}\n");
     }
 
     #[test]
