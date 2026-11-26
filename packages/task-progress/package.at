@@ -1,0 +1,4 @@
+name: "task-progress"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI controlled task progress dialog (PLAN-095)"

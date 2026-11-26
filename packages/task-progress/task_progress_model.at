@@ -1,0 +1,74 @@
+// task_progress_model.at — TaskProgressDialog 的纯校验函数（PLAN-095）。
+//
+// 只接收普通标量或应用提供的明细列表，不持有任务、不做 I/O。
+// 返回具名错误码；空字符串表示配置合法。
+
+pub fn tp_state_terminal(state str) bool {
+    return state == "succeeded" || state == "failed" || state == "cancelled"
+}
+
+pub fn tp_config_code(mode str, state str, completed int, total int, succeeded int, failed int, skipped int) str {
+    if mode != "determinate" && mode != "indeterminate" {
+        return "invalid-mode"
+    }
+    if state != "running" && state != "cancelling" && !tp_state_terminal(state) {
+        return "invalid-state"
+    }
+    if completed < 0 || total < -1 || succeeded < 0 || failed < 0 || skipped < 0 {
+        return "negative-count"
+    }
+    if mode == "determinate" && total < 0 {
+        return "invalid-total"
+    }
+    if completed != succeeded + failed + skipped {
+        return "count-mismatch"
+    }
+    if total >= 0 && completed > total {
+        return "completed-exceeds-total"
+    }
+    if state == "succeeded" && failed > 0 {
+        return "succeeded-with-failures"
+    }
+    if state == "succeeded" && mode == "determinate" && total > 0 && completed != total {
+        return "succeeded-incomplete"
+    }
+    return ""
+}
+
+/// 明细记录 {id,label,state,message}：id 非空且在同 run 中唯一，state 取自
+/// 固定集合。重复检测用已见 id 串的子串查找，整体保持线性。
+pub fn tp_results_code(results List) str {
+    var seen str = "|"
+    for r in results {
+        let id = r.id
+        let kind = r.state
+        if id == "" || kind == "" {
+            return "invalid-results"
+        }
+        if kind != "pending" && kind != "running" && kind != "succeeded" && kind != "failed" && kind != "skipped" {
+            return "invalid-results"
+        }
+        let marked str = "|" + id + "|"
+        if seen.contains(marked) {
+            return "duplicate-result-ids"
+        }
+        seen = seen + id + "|"
+    }
+    return ""
+}
+
+pub fn tp_config_message(code str) str {
+    if code == "invalid-mode" { return "mode 只能是 determinate 或 indeterminate" }
+    if code == "invalid-state" { return "state 不是合法的任务状态" }
+    if code == "negative-count" { return "任务计数不能为负" }
+    if code == "invalid-total" { return "determinate 模式的 total 不能为负" }
+    if code == "count-mismatch" { return "完成计数应等于成功、失败与跳过之和" }
+    if code == "completed-exceeds-total" { return "完成计数不能大于总任务量" }
+    if code == "succeeded-with-failures" { return "存在失败项时任务不能标记为成功" }
+    if code == "succeeded-incomplete" { return "任务未全部完成时不能标记为成功" }
+    if code == "invalid-results" { return "结果明细需要唯一的 id 和合法的状态" }
+    if code == "duplicate-result-ids" { return "结果明细含重复的 id" }
+    if code == "stale-snapshot" { return "收到早于当前修订的旧快照，已忽略" }
+    if code == "state-regression" { return "同一任务进入终态后不能回到运行中" }
+    return ""
+}

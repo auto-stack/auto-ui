@@ -1,0 +1,667 @@
+use auto.json
+use themes.themes: Auto
+
+// 夹具记录的值必须是正整数；非法返回 -1。
+fn demo_task_value(text str) int {
+    if text == "" {
+        return -1
+    }
+    var n int = -1
+    try {
+        n = text.to_int()
+    } catch {
+        return -1
+    }
+    if n <= 0 {
+        return -1
+    }
+    return n
+}
+
+fn demo_record_id(index int) str {
+    var id str = "" + index
+    while id.len() < 2 {
+        id = "0" + id
+    }
+    return "R" + id
+}
+
+widget App {
+    use { package: task_progress from "../../../../packages/task-progress" }
+
+    msg { Init, ToggleTheme, StartValidation, StartHiding, StartRemount, StartLateReject, StartBatch, StartBoth, StartDiscovery, StartEmpty, StartCritical, ToggleReject, InjectInvalid, StartSlow, Reset, Pulse, CancelTask(str), CancelDiscovery(str), CloseTask(str), CloseDiscovery(str), ConfigError(str), Exit }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var runtime_track str = ""
+        // ── 任务 A：应用持有的校验任务。owner 状态在对话框隐藏或重建后保留。──
+        var a_records List = []
+        var a_task str = "validation"
+        var a_run str = ""
+        var a_runs int = 0
+        var a_state str = "idle"
+        var a_open bool = false
+        var a_mounted bool = true
+        var remounting bool = false
+        var a_can_cancel bool = true
+        var a_limit int = 0
+        var a_batch int = 1
+        var a_trace_items bool = true
+        var a_next int = 0
+        // 传给对话框的完成数：owner 注入非法进度时与真实完成数不同。
+        var a_completed int = 0
+        var a_succeeded int = 0
+        var a_failed int = 0
+        var a_accepted List = []
+        var a_results List = []
+        var a_revision int = 0
+        var a_cancel_pending bool = false
+        var a_reply str = ""
+        var a_hold str = ""
+        var a_reject bool = false
+        var a_late_reject bool = false
+        var a_remount_on_cancel bool = false
+        var a_hide_at int = -1
+        var a_show_at int = -1
+        var a_bad bool = false
+        var a_bad_fix_at int = 0
+        var a_trace str = ""
+        var a_summary str = ""
+        var a_output str = ""
+        var a_not_started str = ""
+        var a_request_token str = ""
+        // ── 任务 B：逐项发现的未知总量任务 ──
+        var b_pool List = []
+        var b_task str = "discovery"
+        var b_total int = -1
+        var b_run str = ""
+        var b_runs int = 0
+        var b_state str = "idle"
+        var b_open bool = false
+        var b_next int = 0
+        var b_discovered int = 0
+        var b_succeeded int = 0
+        var b_failed int = 0
+        var b_results List = []
+        var b_revision int = 0
+        var b_cancel_pending bool = false
+        var b_trace str = ""
+        var b_not_started str = ""
+        var config_errors int = 0
+        var pulse int = 0
+        var pulse_limit int = 5
+        var timer_active bool = false
+    }
+
+    // 任务只由应用事件循环推进；调度间隔本身不增加进度。
+    // 单一定时器：每 5 个脉冲（约 300 ms）推进一项，脉冲本身不增加进度。
+    // timer 的 when 只识别 model 布尔量：比较表达式和 computed 都不会触发。
+    timer { Pulse (every_ms: 60, when: .timer_active) }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col (style: "w-full h-full gap-2 overflow-y-auto bg-background p-3 text-xs text-foreground") {
+            row (style: "items-center justify-between gap-2") {
+                text "记录校验任务" { style: "text-base font-semibold" }
+                button "切换明暗" { onclick: .ToggleTheme, style: "h-8 rounded-md px-2" }
+            }
+            // 对话框是覆盖层，页面位置不决定其显示位置；放在页面顶部使原生
+            // 可访问性树按视口内的布局边界登记它的控件。
+            if .a_mounted {
+                TaskProgressDialog (open: .a_open, taskId: .a_task, runId: .a_run, snapshotRevision: .a_revision,
+                    title: "校验导入记录", currentStep: if .a_task == "critical" { "写入系统目录，此步骤由应用声明为不可中断" } else { "" },
+                    state: .a_state, mode: "determinate",
+                    completed: .a_completed, total: .a_limit,
+                    succeeded: .a_succeeded, failed: .a_failed, results: .a_results,
+                    canCancel: .a_can_cancel, cancelPending: .a_cancel_pending, response: .a_reply,
+                    oncancelRequested: .CancelTask, oncloseRequested: .CloseTask, onerror: .ConfigError) {}
+            }
+            TaskProgressDialog (open: .b_open, taskId: .b_task, runId: .b_run, snapshotRevision: .b_revision,
+                title: "逐项发现记录", currentStep: "逐项发现并校验记录",
+                state: .b_state, mode: "indeterminate", total: .b_total,
+                completed: .b_next, succeeded: .b_succeeded, failed: .b_failed, results: .b_results,
+                oncancelRequested: .CancelDiscovery, oncloseRequested: .CloseDiscovery, onerror: .ConfigError) {}
+            row (style: "flex-wrap gap-2") {
+                button "开始校验" { onclick: .StartValidation, style: "h-8 rounded-md px-2" }
+                button "开始空任务" { onclick: .StartEmpty, style: "h-8 rounded-md px-2" }
+                button "开始不可取消任务" { onclick: .StartCritical, style: "h-8 rounded-md px-2" }
+                button "开始慢速校验" { onclick: .StartSlow, style: "h-8 rounded-md px-2" }
+                button "开始发现" { onclick: .StartDiscovery, style: "h-8 rounded-md px-2" }
+                button "开始双任务" { onclick: .StartBoth, style: "h-8 rounded-md px-2" }
+            }
+            row (style: "flex-wrap gap-2") {
+                button "开始校验（中途隐藏）" { onclick: .StartHiding, style: "h-8 rounded-md px-2" }
+                button "开始校验（取消后重建）" { onclick: .StartRemount, style: "h-8 rounded-md px-2" }
+                button "开始校验（迟到拒绝）" { onclick: .StartLateReject, style: "h-8 rounded-md px-2" }
+                button "开始千条明细" { onclick: .StartBatch, style: "h-8 rounded-md px-2" }
+            }
+            row (style: "flex-wrap gap-2") {
+                button "切换拒绝取消" { onclick: .ToggleReject, style: "h-8 rounded-md px-2" }
+                button "传入非法进度" { onclick: .InjectInvalid, style: "h-8 rounded-md px-2" }
+                button "重置" { onclick: .Reset, style: "h-8 rounded-md px-2" }
+                if .runtime_track == "vm" { button "退出示例" { onclick: .Exit, style: "h-8 rounded-md px-2" } }
+            }
+            col (style: "gap-1 rounded-md border border-border p-3") {
+                text "任务读回" { style: "text-sm font-semibold" }
+                text f"任务 ${.a_task} ${.a_run} 状态 ${.a_state}"
+                text f"完成 ${.a_next}/${.a_limit} 成功 ${.a_succeeded} 失败 ${.a_failed}"
+                text f"接受记录 ${.a_output}"
+                text f"结果 ${.a_summary}"
+                text f"未执行 ${.a_not_started}"
+                text f"请求 ${.a_request_token}"
+                text f"trace ${.a_trace}"
+            }
+            col (style: "gap-1 rounded-md border border-border p-3") {
+                text "发现任务读回" { style: "text-sm font-semibold" }
+                text f"任务 ${.b_task} ${.b_run} 状态 ${.b_state} 已发现 ${.b_discovered} 成功 ${.b_succeeded} 失败 ${.b_failed}"
+                text f"未执行 ${.b_not_started}"
+                text f"trace ${.b_trace}"
+            }
+            text f"配置错误通知 ${.config_errors} 次 拒绝取消 ${.a_reject} 非法进度 ${.a_bad}"
+
+        }
+    }
+
+    on {
+        .Init -> {
+            .runtime_track = Env.track()
+            var i int = 1
+            while i <= 1000 {
+                // R06 的值为空，用于产生一条失败明细。
+                var value str = "" + i
+                if i == 6 {
+                    value = ""
+                }
+                .a_records.push({id: demo_record_id(i), value: value})
+                i = i + 1
+            }
+            var j int = 1
+            while j <= 6 {
+                // 先算后拼：拼接里的括号算术在 Vue 生成代码中会丢失括号。
+                var offset int = j + 10
+                var value_b str = "" + offset
+                if j == 4 {
+                    value_b = "abc"
+                }
+                .b_pool.push({id: "D0" + j, value: value_b})
+                j = j + 1
+            }
+        }
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+        .StartValidation -> {
+            .a_task = "validation"
+            .a_limit = 10
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartHiding -> {
+            .a_hide_at = 2
+            .a_show_at = 5
+            .a_task = "validation"
+            .a_limit = 10
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartRemount -> {
+            .a_remount_on_cancel = true
+            .a_task = "validation"
+            .a_limit = 10
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartLateReject -> {
+            .a_late_reject = true
+            .a_task = "validation"
+            .a_limit = 10
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartBatch -> {
+            .a_task = "validation"
+            .a_limit = 1000
+            .a_can_cancel = true
+            .a_batch = 1000
+            .a_trace_items = false
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartBoth -> {
+            .a_task = "validation"
+            .a_limit = 10
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+            .b_runs = .b_runs + 1
+            .b_run = "run-" + .b_runs
+            .b_state = "running"
+            .timer_active = true
+            .b_open = true
+            .b_next = 0
+            .b_discovered = 0
+            .b_succeeded = 0
+            .b_failed = 0
+            .b_results = []
+            .b_revision = .b_revision + 1
+            .b_cancel_pending = false
+            .b_trace = "start;"
+            .b_not_started = ""
+        }
+        .StartSlow -> {
+            // 较长调度间隔便于观察与取消；间隔本身不增加进度。
+            .a_task = "validation"
+            .a_limit = 10
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 25
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartCritical -> {
+            .a_task = "critical"
+            .a_limit = 10
+            .a_can_cancel = false
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartEmpty -> {
+            .a_task = "empty"
+            .a_limit = 0
+            .a_can_cancel = true
+            .a_batch = 1
+            .a_trace_items = true
+            .a_runs = .a_runs + 1
+            .a_run = "run-" + .a_runs
+            .a_state = "running"
+            .a_completed = if .a_bad { 11 } else { 0 }
+            .pulse_limit = 5
+            .timer_active = true
+            .a_open = true
+            .a_next = 0
+            .a_succeeded = 0
+            .a_failed = 0
+            .a_accepted = []
+            .a_results = []
+            .a_revision = .a_revision + 1
+            .a_cancel_pending = false
+            .a_reply = ""
+            .a_hold = ""
+            .a_trace = "start;"
+            .a_summary = ""
+            .a_output = ""
+            .a_not_started = ""
+            .a_request_token = ""
+        }
+        .StartDiscovery -> {
+            .b_runs = .b_runs + 1
+            .b_run = "run-" + .b_runs
+            .b_state = "running"
+            .timer_active = true
+            .b_open = true
+            .b_next = 0
+            .b_discovered = 0
+            .b_succeeded = 0
+            .b_failed = 0
+            .b_results = []
+            .b_revision = .b_revision + 1
+            .b_cancel_pending = false
+            .b_trace = "start;"
+            .b_not_started = ""
+        }
+        .ToggleReject -> { .a_reject = !.a_reject }
+        .InjectInvalid -> {
+            // 非法进度由 owner 持有两步后自行修正。
+            .a_bad = true
+            .a_bad_fix_at = 3
+        }
+        .Reset -> {
+            .a_state = "idle"
+            .a_open = false
+            .b_state = "idle"
+            .b_open = false
+            .a_bad = false
+            .a_reject = false
+        }
+        .Pulse -> {
+            if !.timer_active {
+                .pulse = 0
+            } else {
+            if .remounting {
+                .remounting = false
+                .a_mounted = true
+                .a_trace = .a_trace + "remounted;"
+            }
+            .pulse = .pulse + 1
+            if .pulse >= .pulse_limit {
+                .pulse = 0
+            if .a_state == "running" {
+                if .a_next < .a_limit {
+                    if .a_cancel_pending {
+                        // 在途项已结束：不再启动新项，由 owner 确认取消。
+                        .a_state = "cancelled"
+                        var k int = .a_next
+                        while k < .a_limit {
+                            .a_not_started = .a_not_started + .a_records[k].id + ","
+                            k = k + 1
+                        }
+                        .a_trace = .a_trace + "cancel-confirmed;"
+                        .a_cancel_pending = false
+                        .a_revision = .a_revision + 1
+                    } else {
+                        var done int = 0
+                        while done < .a_batch && .a_next < .a_limit {
+                            let rec = .a_records[.a_next]
+                            if .a_trace_items {
+                                .a_trace = .a_trace + "start " + rec.id + ";"
+                            }
+                            let n = demo_task_value(rec.value)
+                            if n > 0 {
+                                .a_succeeded = .a_succeeded + 1
+                                .a_accepted.push({id: rec.id, value: n * 2})
+                                .a_results.push({id: rec.id, label: f"校验 ${rec.id}", state: "succeeded", message: f"输出 ${n * 2}"})
+                                if .a_trace_items {
+                                .a_summary = .a_summary + rec.id + "成功;"
+                            }
+                                .a_output = .a_output + n * 2 + ","
+                            } else {
+                                .a_failed = .a_failed + 1
+                                .a_results.push({id: rec.id, label: f"校验 ${rec.id}", state: "failed", message: f"${rec.id} 的值不是非空正整数"})
+                                if .a_trace_items {
+                                .a_summary = .a_summary + rec.id + "失败;"
+                            }
+                            }
+                            .a_next = .a_next + 1
+                            done = done + 1
+                        }
+                        .a_revision = .a_revision + 1
+                        if .a_bad && .a_next >= .a_bad_fix_at {
+                            .a_bad = false
+                        }
+                        .a_completed = if .a_bad { .a_next + 11 } else { .a_next }
+                        if .a_next == .a_hide_at {
+                            .a_open = false
+                            .a_trace = .a_trace + "hidden;"
+                        }
+                        if .a_next == .a_show_at {
+                            .a_open = true
+                            .a_trace = .a_trace + "shown;"
+                        }
+                    }
+                } else {
+                    // 自然完成与取消竞态时，真实终态优先。
+                    .a_state = if .a_failed > 0 { "failed" } else { "succeeded" }
+                    .a_trace = .a_trace + "finish;"
+                    if .a_cancel_pending {
+                        .a_cancel_pending = false
+                        .a_trace = .a_trace + "finish-wins;"
+                    }
+                    if .a_hold != "" {
+                        // 任务已结束后才到达的迟到拒绝。
+                        let held = json.parse(.a_hold)
+                        .a_reply = json.stringify({
+                            instanceToken: held.instanceToken, seq: held.seq, taskId: held.taskId, runId: held.runId,
+                            status: "rejected", message: "迟到的拒绝"
+                        })
+                        .a_hold = ""
+                        .a_trace = .a_trace + "cancel-rejected-late;"
+                    }
+                    .a_revision = .a_revision + 1
+                }
+            }
+            if .b_state == "running" {
+                if .b_cancel_pending {
+                    .b_state = "cancelled"
+                    var m int = .b_next
+                    while m < .b_pool.len() {
+                        .b_not_started = .b_not_started + .b_pool[m].id + ","
+                        m = m + 1
+                    }
+                    .b_trace = .b_trace + "cancel-confirmed;"
+                    .b_cancel_pending = false
+                    .b_revision = .b_revision + 1
+                } else if .b_next < .b_pool.len() {
+                    let item = .b_pool[.b_next]
+                    .b_discovered = .b_discovered + 1
+                    .b_trace = .b_trace + "discover " + item.id + ";"
+                    let value = demo_task_value(item.value)
+                    if value > 0 {
+                        .b_succeeded = .b_succeeded + 1
+                        .b_results.push({id: item.id, label: f"校验 ${item.id}", state: "succeeded", message: f"输出 ${value * 2}"})
+                    } else {
+                        .b_failed = .b_failed + 1
+                        .b_results.push({id: item.id, label: f"校验 ${item.id}", state: "failed", message: f"${item.id} 的值不是非空正整数"})
+                    }
+                    .b_next = .b_next + 1
+                    .b_revision = .b_revision + 1
+                } else {
+                    .b_state = if .b_failed > 0 { "failed" } else { "succeeded" }
+                    .b_trace = .b_trace + "finish;"
+                    .b_revision = .b_revision + 1
+                }
+            }
+            }
+        }
+        }
+        .CancelTask(payload) -> {
+            let request = json.parse(payload)
+            if .a_state == "running" && request.taskId == .a_task && request.runId == .a_run && !.a_cancel_pending {
+                .a_request_token = request.instanceToken
+                if .a_reject {
+                    .a_reply = json.stringify({
+                        instanceToken: request.instanceToken, seq: request.seq, taskId: request.taskId, runId: request.runId,
+                        status: "rejected", message: "当前步骤不允许中断，请稍后重试"
+                    })
+                    .a_trace = .a_trace + "cancel-rejected;"
+                } else if .a_late_reject {
+                    // owner 先不回应；任务自然结束后才发出迟到的拒绝。
+                    .a_hold = payload
+                    .a_trace = .a_trace + "cancel-held;"
+                } else {
+                    .a_cancel_pending = true
+                    .a_trace = .a_trace + "cancel-requested;"
+                    if .a_remount_on_cancel {
+                        .a_remount_on_cancel = false
+                        .remounting = true
+                        .a_mounted = false
+                        .a_trace = .a_trace + "unmount;"
+                    }
+                }
+            }
+        }
+        .CancelDiscovery(payload) -> {
+            let request = json.parse(payload)
+            if .b_state == "running" && request.taskId == .b_task && request.runId == .b_run && !.b_cancel_pending {
+                .b_cancel_pending = true
+                .b_trace = .b_trace + "cancel-requested;"
+            }
+        }
+        .CloseTask(payload) -> {
+            let request = json.parse(payload)
+            if request.taskId == .a_task && request.runId == .a_run {
+                .a_open = false
+            }
+        }
+        .CloseDiscovery(payload) -> {
+            let request = json.parse(payload)
+            if request.taskId == .b_task && request.runId == .b_run {
+                .b_open = false
+            }
+        }
+        .ConfigError(payload) -> { .config_errors = .config_errors + 1 }
+        .Exit -> {
+            if .runtime_track == "vm" { Process.exit(0) }
+        }
+    }
+}
