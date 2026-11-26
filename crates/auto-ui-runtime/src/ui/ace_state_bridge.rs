@@ -98,6 +98,8 @@ pub enum DropReason {
     StaleGeneration,
     /// PLAN-108：同实例已有 Http 派发worker在途（重入拒绝；完成后再派）。
     HttpBusy,
+    /// PLAN-1134（T-02）：本实例在途事件已达 `EVENT_INFLIGHT_CAP`（过载）。
+    Overloaded,
 }
 
 /// 定向事件结果。
@@ -128,6 +130,9 @@ pub struct HttpCompletion {
     pub generation: u64,
     pub msg: String,
     pub result: Result<Vec<(String, AceStateValue)>, String>,
+    /// PLAN-1134（T-02）：本事件的终态（`Ok`/`Conflict`/`Stale`/`Error`/
+    /// `Dropped`）；`result` 只承载状态面。
+    pub terminal: EventTerminal,
 }
 
 /// 卸载结果（返回被释放实例的世代）。
@@ -225,11 +230,18 @@ pub enum EventTerminal {
     InFlight,
     /// PLAN-1134（T-02）：续跑时同字段被并发写——冲突字段零提交（并发者胜出）。
     Conflict(Vec<String>),
+    /// PLAN-1134（T-02）：续跑时读依赖被并发改写——输入意图过期，零提交。
+    Stale(Vec<String>),
+    /// PLAN-1134（T-02）：本实例在途事件已达上限，事件未被接纳。
+    Overloaded,
     /// 派发在会话面被具名拒绝（未声明消息/载荷错/执行失败）。
     Error(String),
-    /// 未接纳（未知身份/已释放/世代过期/同消息在途）。
+    /// 未接纳（未知身份/已释放/世代过期/同消息在途/过载）。
     Dropped(DropReason),
 }
+
+/// PLAN-1134（T-02）：每实例在途 Http 事件上限（有界队列；超出即 `overloaded`）。
+pub const EVENT_INFLIGHT_CAP: usize = 8;
 
 /// PLAN-1134（T-02）：事件台账的一行（序号 + 归属 + 终态）。
 #[derive(Clone, Debug)]
@@ -536,15 +548,17 @@ impl AceStateEngine {
                         "dropped: instance released or remounted before http completion (late result isolated)"
                             .to_string(),
                     ),
+                    terminal: EventTerminal::Dropped(DropReason::InstanceReleased),
                 });
                 continue;
             }
-            let (resumed, conflict) = {
+            let (resumed, conflict, stale) = {
                 let slot = self.slot_mut(&p.identity).expect("checked above");
                 let session = slot.session.as_mut().expect("live slot holds a session");
                 let resumed = session.0.resume_http();
                 let conflict = session.0.take_conflict();
-                (resumed, conflict)
+                let stale = session.0.take_stale();
+                (resumed, conflict, stale)
             };
             match resumed {
                 None => still.push(p),
@@ -556,17 +570,20 @@ impl AceStateEngine {
                     let slot = self.slot_mut(&p.identity).unwrap();
                     slot.states = states.clone();
                     self.audit.events_delivered += 1;
-                    self.settle_event(
-                        p.seq,
+                    let terminal = if let Some(stale) = stale {
+                        EventTerminal::Stale(stale)
+                    } else {
                         conflict
                             .map(EventTerminal::Conflict)
-                            .unwrap_or(EventTerminal::Ok),
-                    );
+                            .unwrap_or(EventTerminal::Ok)
+                    };
+                    self.settle_event(p.seq, terminal.clone());
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
                         msg: p.msg,
                         result: Ok(states),
+                        terminal,
                     });
                 }
                 Some(Err(reason)) => {
@@ -575,6 +592,7 @@ impl AceStateEngine {
                         identity: p.identity,
                         generation: p.generation,
                         msg: p.msg,
+                        terminal: EventTerminal::Error(reason.clone()),
                         result: Err(reason),
                     });
                 }
@@ -598,6 +616,7 @@ impl AceStateEngine {
         let terminal = match &outcome {
             Ok(DispatchOutcome::Delivered(_)) => EventTerminal::Ok,
             Ok(DispatchOutcome::InFlight) => EventTerminal::InFlight,
+            Ok(DispatchOutcome::Dropped(DropReason::Overloaded)) => EventTerminal::Overloaded,
             Ok(DispatchOutcome::Dropped(reason)) => EventTerminal::Dropped(reason.clone()),
             Err(error) => EventTerminal::Error(error.clone()),
         };
@@ -654,6 +673,17 @@ impl AceStateEngine {
                 .any(|p| p.identity == identity && p.msg == msg)
             {
                 return Ok(DispatchOutcome::Dropped(DropReason::HttpBusy));
+            }
+            // PLAN-1134（T-02）：有界在途队列——每实例上限固定，满了即
+            // `overloaded`（入队立即返回，不阻塞 UI）。
+            if self
+                .http_pending
+                .iter()
+                .filter(|p| p.identity == identity)
+                .count()
+                >= EVENT_INFLIGHT_CAP
+            {
+                return Ok(DispatchOutcome::Dropped(DropReason::Overloaded));
             }
             let slot = self.slot_mut(identity).expect("live checked above");
             let result = {
