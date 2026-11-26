@@ -81,8 +81,40 @@ fn main() {
     }
     let evidence_path = evidence_path.expect("--evidence <out.json> is required");
     // PLAN-1134（T-04，AC-04）：输入到绘制采样（验收入口显式开启）。
+    let mut wm_null_probe = None;
     if std::env::var("PLAN1134_AC04_SAMPLING").as_deref() == Ok("1") {
         auto_ui_runtime::ui::ace_node_desktop::enable_input_draw_sampling();
+        wm_null_probe = Some(spawn_wm_null_probe());
+    }
+    // PLAN-1134（T-04，AC-04）：split 拓扑——起受检 back proxy 并发布回环基址，
+    // 桌面桥据此不挂进程内会话（与启动器 `prepare_checked_back_topology` 同一
+    // 开关；验收 example 不经 auto-ui-tools，故在此就位）。
+    let mut _split_proxy = None;
+    if std::env::var("AUTO_UI_BACK_TOPOLOGY").as_deref() == Ok("split") {
+        let project = project_app
+            .as_ref()
+            .and_then(|app| std::path::Path::new(app).parent().and_then(|front| front.parent()))
+            .expect("split topology needs a project directory above the entry");
+        let api = auto_lang_core::config::resolve_back_api(project)
+            .expect("split topology requires src/back/api.at");
+        let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
+            sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
+                app_id: "checked-desktop".into(),
+                back_entry: api,
+            }],
+            ..Default::default()
+        })
+        .expect("checked back proxy starts");
+        let base = format!("http://127.0.0.1:{}/apps/checked-desktop", proxy.port);
+        std::env::set_var(
+            auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+            &base,
+        );
+        eprintln!("[ace-desktop] topology: split (loopback {base})");
+        _split_proxy = Some(proxy);
+    } else {
+        std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
+        eprintln!("[ace-desktop] topology: merged (in-process backend, zero TCP)");
     }
     // The back proxy outlives the window: the program's media requests keep
     // being answered for as long as the session is open.
@@ -246,6 +278,11 @@ fn main() {
             }
             std::thread::sleep(Duration::from_millis(40));
         };
+        // PLAN-1134（T-04）：最后一个输入被消费后，它那一帧的绘制结账还在路上
+        // ——多等几拍再取证据，免得末样本被截掉。
+        if completed {
+            std::thread::sleep(Duration::from_millis(750));
+        }
         let mut json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
             .unwrap_or_else(|| serde_json::json!({"error": "bridge gone"}));
         // PLAN-1134（T-04，AC-04）：把输入到绘制样本一并落进证据 JSON。
@@ -262,6 +299,21 @@ fn main() {
                 let index = ((values.len() as f64) * 0.95).ceil() as usize;
                 values.get(index.saturating_sub(1)).copied()
             };
+            if let Some(probe) = &wm_null_probe {
+                let stats = probe.lock().unwrap();
+                if let Some(object) = json.as_object_mut() {
+                    object.insert(
+                        "wm_null_probe".into(),
+                        serde_json::json!({
+                            "timeout_ms": WM_NULL_TIMEOUT_MS,
+                            "sent": stats.sent,
+                            "timeouts": stats.timeouts,
+                            "max_ms": stats.max_ms,
+                            "timeout_offsets_ms": stats.timeout_offsets_ms,
+                        }),
+                    );
+                }
+            }
             if let Some(object) = json.as_object_mut() {
                 object.insert(
                     "input_to_draw_ms".into(),
@@ -289,6 +341,94 @@ fn main() {
         Err(e) => eprintln!("ace_node_desktop_window: window run failed: {e:?}"),
     }
     std::process::exit(7);
+}
+
+/// PLAN-1134（T-04，AC-04）：`WM_NULL` 探测——跨线程向宿主窗发 `WM_NULL`
+/// （`SendMessageTimeoutW`，超时 250 ms）。消息泵若被在途工作卡住，探测即超时；
+/// 判据 = **零超时**。
+const WM_NULL_TIMEOUT_MS: u32 = 250;
+
+#[derive(Default)]
+struct WmNullProbe {
+    sent: u32,
+    timeouts: u32,
+    max_ms: f64,
+    /// 每次超时相对**采样窗口起点**的毫秒偏移（负 = 首个输入之前，即窗口
+    /// 启动阶段；`None` = 采样尚未开始）。判据只认窗口内的超时。
+    timeout_offsets_ms: Vec<Option<f64>>,
+}
+
+#[cfg(windows)]
+fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SendMessageTimeoutW, SMTO_BLOCK,
+        WM_NULL,
+    };
+    static PROBE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static FOUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    PROBE_PID.store(std::process::id(), Ordering::SeqCst);
+    unsafe extern "system" fn find_own_window(hwnd: HWND, _: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == PROBE_PID.load(Ordering::SeqCst) && IsWindowVisible(hwnd).as_bool() {
+                FOUND.store(hwnd.0 as isize, Ordering::SeqCst);
+                return windows::Win32::Foundation::BOOL(0);
+            }
+        }
+        windows::Win32::Foundation::BOOL(1)
+    }
+    let stats = std::sync::Arc::new(std::sync::Mutex::new(WmNullProbe::default()));
+    let sink = stats.clone();
+    std::thread::spawn(move || {
+        // 等窗口出现（最多 120 s）。
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while FOUND.load(Ordering::SeqCst) == 0 {
+            if Instant::now() >= deadline {
+                return;
+            }
+            unsafe {
+                let _ = EnumWindows(Some(find_own_window), LPARAM(0));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let hwnd = HWND(FOUND.load(Ordering::SeqCst) as *mut _);
+        loop {
+            let started = Instant::now();
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    hwnd,
+                    WM_NULL,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                    SMTO_BLOCK,
+                    WM_NULL_TIMEOUT_MS,
+                    None,
+                );
+            }
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let mut guard = sink.lock().unwrap();
+            guard.sent += 1;
+            if ms >= WM_NULL_TIMEOUT_MS as f64 {
+                guard.timeouts += 1;
+                let offset = auto_ui_runtime::ui::ace_node_desktop::sampling_started()
+                    .map(|started| started.elapsed().as_secs_f64() * 1000.0);
+                guard.timeout_offsets_ms.push(offset);
+            }
+            if ms > guard.max_ms {
+                guard.max_ms = ms;
+            }
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    });
+    stats
+}
+
+#[cfg(not(windows))]
+fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
+    std::sync::Arc::new(std::sync::Mutex::new(WmNullProbe::default()))
 }
 
 fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {

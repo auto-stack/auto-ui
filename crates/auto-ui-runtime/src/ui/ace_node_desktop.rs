@@ -491,9 +491,19 @@ pub fn input_draw_sampling_on() -> bool {
     INPUT_DRAW_SAMPLES.get().is_some()
 }
 
+/// PLAN-1134（T-04）：首个输入注入的时刻（`WM_NULL` 探测据此区分"采样窗口内"
+/// 与窗口启动/收尾阶段的超时）。
+pub static SAMPLING_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// PLAN-1134（T-04）：采样窗口起点（无采样时 `None`）。
+pub fn sampling_started() -> Option<std::time::Instant> {
+    SAMPLING_STARTED.get().copied()
+}
+
 /// PLAN-1134（T-04）：在**输入注入点**记时刻与门闩状态（`latch_held` =
 /// 该实例此刻有在途 Http 请求）。
 pub fn mark_input_injected(latch_held: bool) {
+    let _ = SAMPLING_STARTED.set(std::time::Instant::now());
     let Some(pending) = INPUT_DRAW_PENDING.get() else {
         return;
     };
@@ -3449,10 +3459,11 @@ impl NodeDesktopBridge {
             .iter()
             .map(|identity| engine.inflight_message(identity))
             .collect();
+        // 无消息键的输入（帧点击/焦点/媒体回报）不重入在途请求本身，放行——
+        // 它们经同一会话派发，提交按会话的字段级规则结算（PLAN-1134 T-02）。
         let blocked = |instance: usize, message: Option<&str>| -> bool {
             match (inflight_message.get(instance).and_then(|m| m.as_deref()), message) {
                 (Some(inflight), Some(message)) => inflight == message,
-                (Some(_), None) => true,
                 _ => false,
             }
         };
