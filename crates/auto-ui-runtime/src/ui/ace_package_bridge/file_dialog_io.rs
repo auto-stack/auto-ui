@@ -25,7 +25,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(crate) struct CheckedFileDialogIo {
-    slots: HashMap<(Vec<usize>, u64), Slot>,
+    slots: HashMap<u64, Slot>,
 }
 
 impl CheckedFileDialogIo {
@@ -38,7 +38,10 @@ impl CheckedFileDialogIo {
             if instance.component != "FileDialog" {
                 continue;
             }
-            let key = (instance.position.clone(), instance.instance);
+            // The mount identity is stable across compositions; the render
+            // position is not (a preceding sibling appearing shifts it), so the
+            // slot must key on the instance alone.
+            let key = instance.instance;
             live.insert(key.clone());
             let fields = match session.child_scalars(&instance.position) {
                 Ok(fields) => fields,
@@ -63,7 +66,22 @@ impl CheckedFileDialogIo {
                 slot.last_command = command.clone();
                 match parse_command(&command) {
                     Ok(Command::Open { config }) => {
-                        slot.model.open(config);
+                        // Mirror the legacy mailbox: a new session drops terminal
+                        // events that belong to the previous one.
+                        if slot.model.open(config) {
+                            slot.events.clear();
+                            if field("fd_event") != Some(ComponentFieldValue::Str(String::new()))
+                                && session
+                                    .set_child_scalar(
+                                        &instance.position,
+                                        "fd_event",
+                                        ComponentFieldValue::Str(String::new()),
+                                    )
+                                    .is_ok()
+                            {
+                                changed = true;
+                            }
+                        }
                         changed = true;
                     }
                     Ok(other) => {
@@ -128,5 +146,156 @@ impl CheckedFileDialogIo {
         }
         self.slots.retain(|key, _| live.contains(key));
         changed
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ace_av::age_package::live_session::{WidgetProgram, WidgetSession};
+    use ace_av::age_package::ExecLimits;
+    use ace_core::source::age_h0::LegacyWidgetAlias;
+    use ace_core::source::age_package::compile_age_package_widget_runtime;
+    use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
+
+    /// PLAN-120（T-15）：受检 FileDialog 邮箱的永久回归。宿主写 `fd_command`
+    /// （模拟包内 Tick 的产物）→ pump 驱动模型并写 `fd_view` → 保存态可接受后
+    /// 发 confirm → pump 写 `fd_event`；已打开的新会话丢弃上一会话的终态事件。
+    #[test]
+    fn p120_checked_file_dialog_pump_drives_the_mailbox() {
+        let input = |id: &str, source: &str| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        };
+        let parent = r#"
+use picker: FileDialog
+widget App {
+    model { var seen str = "" }
+    view { FileDialog() {} }
+}
+"#;
+        let child = r#"
+widget FileDialog {
+    model {
+        var interval int = 50
+        var fd_command str = ""
+        var fd_view str = ""
+        var fd_event str = ""
+        var fd_active bool = false
+        var fd_seq int = 0
+    }
+    msg { Tick }
+    on { .Tick -> { } }
+    view { text "dialog" {} }
+}
+"#;
+        let compiled = compile_age_package_widget_runtime(
+            &[input("app", parent), input("picker", child)],
+            "app::app",
+            LegacyWidgetAlias::Accept,
+            &[PACKAGES_CAPABILITY.into()],
+        )
+        .unwrap_or_else(|diagnostics| panic!("the pump fixture must compile: {diagnostics:?}"));
+        let program = WidgetProgram::prepare(&compiled, "app::app").unwrap();
+        let limits = ExecLimits::default();
+        let session = program.open(1, &limits).unwrap();
+        session
+            .package_view(&compiled.description, &compiled.widget_refs, &limits)
+            .unwrap();
+        let instances = session.child_instances();
+        assert_eq!(instances.len(), 1, "{instances:?}");
+        assert_eq!(instances[0].component, "FileDialog");
+        let position = instances[0].position.clone();
+        let mut io = CheckedFileDialogIo::default();
+        let dir = std::env::temp_dir().join(format!("p120-fd-pump-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        let view = |session: &WidgetSession| -> String {
+            session
+                .child_scalars(&position)
+                .unwrap()
+                .into_iter()
+                .find(|(name, _)| name == "fd_view")
+                .and_then(|(_, value)| match value {
+                    ComponentFieldValue::Str(view) => Some(view),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let event = |session: &WidgetSession| -> String {
+            session
+                .child_scalars(&position)
+                .unwrap()
+                .into_iter()
+                .find(|(name, _)| name == "fd_event")
+                .and_then(|(_, value)| match value {
+                    ComponentFieldValue::Str(event) => Some(event),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let open = serde_json::json!({
+            "op": "open",
+            "seq": 1,
+            "config": {
+                "initialDirectory": dir.to_string_lossy(),
+                "selectionMode": "saveFile",
+                "defaultFileName": "untitled.at",
+            },
+        });
+        session
+            .set_child_scalar(&position, "fd_command", ComponentFieldValue::Str(open.to_string()))
+            .unwrap();
+        // A pending terminal event from a previous session must be dropped by
+        // the open round (the legacy mailbox rule).
+        session
+            .set_child_scalar(
+                &position,
+                "fd_event",
+                ComponentFieldValue::Str("{\"kind\":\"cancelled\",\"payload\":\"\"}".into()),
+            )
+            .unwrap();
+        io.pump(&session);
+        assert!(view(&session).contains("\"active\":true"), "{}", view(&session));
+        assert!(event(&session).is_empty(), "{}", event(&session));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            io.pump(&session);
+            if view(&session).contains("\"canAccept\":true") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dialog never became acceptable: {}",
+                view(&session)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        session
+            .set_child_scalar(
+                &position,
+                "fd_command",
+                ComponentFieldValue::Str("{\"op\":\"confirm\",\"seq\":2}".into()),
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let accepted = loop {
+            io.pump(&session);
+            let event = event(&session);
+            if !event.is_empty() {
+                break event;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dialog never delivered a terminal event"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(accepted.contains("\"kind\":\"accepted\""), "{accepted}");
+        assert!(accepted.contains("untitled.at"), "{accepted}");
+        // Releasing the instance discards its model; a remount starts clean.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

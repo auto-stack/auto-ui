@@ -117,7 +117,10 @@ package's timer tick then delivers `accepted`/`cancelled`/`error` as its
 declared outbound event. A remounted instance starts a fresh model and a
 released instance discards its mailbox. The host reads and writes those
 modeled scalar fields through the checked session's child-instance state
-access; that access is a host capability, not a language surface.
+access; that access is a host capability, not a language surface. The package's
+authored command stream is authoritative: the host does not sample the parent
+`open` prop itself, because the package's own tick derives open and cancel
+commands from that prop.
 
 A2Vue emits the same control tags into the checked application SFC: the
 editor and alert dialog as element literals, the menubar items, and the
