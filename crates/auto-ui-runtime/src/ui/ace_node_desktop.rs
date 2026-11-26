@@ -3729,7 +3729,13 @@ impl NodeDesktopBridge {
                 self.set_package_worker_pending(instance, true);
                 StepOutcome::Idle
             }
-            Ok((_, DispatchOutcome::Dropped(reason))) => StepOutcome::DispatchRefused(format!("{reason:?}")),
+            Ok((_, DispatchOutcome::Dropped(reason))) => {
+                // PLAN-111：拒绝原因要留在证据里（此前只返回 StepOutcome，脚本/验收
+                // 只能看到"事件被消费但无效果"）。
+                let message = format!("{reason:?}");
+                self.errors.push(message.clone());
+                StepOutcome::DispatchRefused(message)
+            }
             Err(error) => {
                 self.errors.push(error.clone());
                 StepOutcome::DispatchRefused(error)
