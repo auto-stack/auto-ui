@@ -20,6 +20,8 @@ pub type ProcInfo {
     name str
     // PLAN-1134：名称的原生序键（见 fmt.name_key）；排序快路径用。
     nameKey int
+    // PLAN-1134（D-1134-05）：第 5–8 个字符的序键（见 fmt.name_key2）。
+    nameKey2 int
     cpu float
     mem_mb int
     disk_kbs float

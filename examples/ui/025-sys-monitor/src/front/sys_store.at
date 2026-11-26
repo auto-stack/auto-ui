@@ -2,7 +2,7 @@
 // Holds all monitor state, sliding windows, sorting, tabs, and API calls.
 
 use back.api: system_snapshot, kill_process
-use fmt: n1, rate, str_gt, name_key
+use fmt: n1, rate, str_gt, name_key, name_key2
 use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 store SysStore {
@@ -258,81 +258,118 @@ store SysStore {
             if .sortColumn == "net" { .netH = f"网络${arrow}" }
             if .sortColumn == "pid" { .pidH = f"PID${arrow}" }
 
-            var remaining []ProcInfo = []
-            for p in .procs { remaining.push(p) }
+            // PLAN-1134（D-1134-05）：按当前列排出前 120 行。原先的逐轮选择排序是
+            // O(行数 × 120)，受检 AGE 面每次迭代都很贵（真窗实测名称列 645 ms、每次
+            // 刷新都跑到，实例锁被占 ⇒ UI 停顿 = D-1134-01）。这里改为**自底向上稳定
+            // 归并**：只对行下标排序，键按当前列预抽取成基本类型（名称列另取两个整型
+            // 序键），记录只在最后复制选中的行。归并稳定 ⇒ 同值取先出现者，与原先
+            // 严格选择排序的输出逐项一致（`plan1134_apply_sort` 以 130 行 6 列 × 升降
+            // 序对拍）。两面只用基本类型、列表下标读写与 `int`/`float` 比较。
+            var byName = .sortColumn == "name"
+            var useFloat = .sortColumn == "cpu" || .sortColumn == "disk" || .sortColumn == "net"
+            var desc = .sortDir == "desc"
+            var kf []float = []
+            var ki []int = []
+            var ki2 []int = []
+            var kName []str = []
+            var total = .procs.len()
+            var src []int = []
+            var t = 0
+            while t < total {
+                src.push(t)
+                if useFloat {
+                    if .sortColumn == "cpu" { kf.push(.procs[t].cpu) }
+                    if .sortColumn == "disk" { kf.push(.procs[t].disk_kbs) }
+                    if .sortColumn == "net" { kf.push(.procs[t].net_kbs) }
+                } else if byName {
+                    ki.push(.procs[t].nameKey)
+                    ki2.push(.procs[t].nameKey2)
+                    kName.push(.procs[t].name.clone())
+                } else {
+                    if .sortColumn == "mem" { ki.push(.procs[t].mem_mb) }
+                    if .sortColumn == "pid" { ki.push(.procs[t].pid) }
+                }
+                t = t + 1
+            }
+            // 归并：每轮把长度 width 的有序段两两合并，稳定（相等时取左段）。
+            var width = 1
+            while width < total {
+                var dst []int = []
+                var lo = 0
+                while lo < total {
+                    var mid = lo + width
+                    if mid > total { mid = total }
+                    var hi = mid + width
+                    if hi > total { hi = total }
+                    var i = lo
+                    var j = mid
+                    while i < mid || j < hi {
+                        var takeRight = false
+                        if i < mid {
+                            if j < hi {
+                                var a = src[i]
+                                var b = src[j]
+                                if useFloat {
+                                    if desc {
+                                        if kf[b] > kf[a] { takeRight = true }
+                                    } else {
+                                        if kf[b] < kf[a] { takeRight = true }
+                                    }
+                                } else if byName {
+                                    // 名称列：键 1 → 键 2 → 逐字符 `str_gt`（都相等则取左段）。
+                                    var ka = ki[a]
+                                    var kb = ki[b]
+                                    if desc {
+                                        if kb > ka { takeRight = true }
+                                        else {
+                                            if kb == ka {
+                                                var k2a = ki2[a]
+                                                var k2b = ki2[b]
+                                                if k2b > k2a { takeRight = true }
+                                                else { if k2b == k2a { if str_gt(kName[b], kName[a]) { takeRight = true } } }
+                                            }
+                                        }
+                                    } else {
+                                        if kb < ka { takeRight = true }
+                                        else {
+                                            if kb == ka {
+                                                var k2a = ki2[a]
+                                                var k2b = ki2[b]
+                                                if k2b < k2a { takeRight = true }
+                                                else { if k2b == k2a { if str_gt(kName[a], kName[b]) { takeRight = true } } }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if desc {
+                                        if ki[b] > ki[a] { takeRight = true }
+                                    } else {
+                                        if ki[b] < ki[a] { takeRight = true }
+                                    }
+                                }
+                            }
+                        } else {
+                            takeRight = true
+                        }
+                        if takeRight {
+                            dst.push(src[j])
+                            j = j + 1
+                        } else {
+                            dst.push(src[i])
+                            i = i + 1
+                        }
+                    }
+                    lo = hi
+                }
+                src = dst
+                width = width * 2
+            }
             var out []ProcInfo = []
-            var n = remaining.len()
+            var n = total
             if n > 120 { n = 120 }
             var k = 0
             while k < n {
-                var bi = 0
-                var first = true
-                var bCpu float = 0.0
-                var bMem = 0
-                var bDisk float = 0.0
-                var bNet float = 0.0
-                var bPid = 0
-                var bName = ""
-                var bNameKey = 0
-                var idx = 0
-                for q in remaining {
-                    var take = false
-                    if first {
-                        take = true
-                    } else {
-                        if .sortColumn == "cpu" {
-                            if .sortDir == "desc" { if q.cpu > bCpu { take = true } }
-                            else { if q.cpu < bCpu { take = true } }
-                        }
-                        if .sortColumn == "mem" {
-                            if .sortDir == "desc" { if q.mem_mb > bMem { take = true } }
-                            else { if q.mem_mb < bMem { take = true } }
-                        }
-                        if .sortColumn == "pid" {
-                            if .sortDir == "desc" { if q.pid > bPid { take = true } }
-                            else { if q.pid < bPid { take = true } }
-                        }
-                        if .sortColumn == "disk" {
-                            if .sortDir == "desc" { if q.disk_kbs > bDisk { take = true } }
-                            else { if q.disk_kbs < bDisk { take = true } }
-                        }
-                        if .sortColumn == "net" {
-                            if .sortDir == "desc" { if q.net_kbs > bNet { take = true } }
-                            else { if q.net_kbs < bNet { take = true } }
-                        }
-                        if .sortColumn == "name" {
-                            // PLAN-1134：原生序键先定序；只有前两字符相同的名字
-                            // 才回落到逐字符 `str_gt`（顺序等价，见 fmt.name_key）。
-                            if q.nameKey != bNameKey {
-                                if .sortDir == "desc" { if q.nameKey > bNameKey { take = true } }
-                                else { if q.nameKey < bNameKey { take = true } }
-                            } else {
-                                if .sortDir == "desc" { if str_gt(q.name, bName) { take = true } }
-                                else { if str_gt(bName, q.name) { take = true } }
-                            }
-                        }
-                    }
-                    if take {
-                        bi = idx
-                        bCpu = q.cpu
-                        bMem = q.mem_mb
-                        bDisk = q.disk_kbs
-                        bNet = q.net_kbs
-                        bPid = q.pid
-                        bName = q.name
-                        bNameKey = q.nameKey
-                        first = false
-                    }
-                    idx = idx + 1
-                }
-                out.push(remaining[bi])
-                var r2 []ProcInfo = []
-                var j = 0
-                for q in remaining {
-                    if j != bi { r2.push(q) }
-                    j = j + 1
-                }
-                remaining = r2
+                out.push(.procs[src[k]])
                 k = k + 1
             }
             .procsView = out
@@ -360,7 +397,7 @@ store SysStore {
 
                 var filled []ProcInfo = []
                 for raw in snap.procs {
-                    filled.push(ProcInfo { pid: raw.pid, name: raw.name, nameKey: name_key(raw.name), cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
+                    filled.push(ProcInfo { pid: raw.pid, name: raw.name, nameKey: name_key(raw.name), nameKey2: name_key2(raw.name), cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
                 }
                 .procs = filled
                 var diskRows []DiskInfo = []

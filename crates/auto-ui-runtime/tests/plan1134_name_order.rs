@@ -49,10 +49,32 @@ fn rank(c: char) -> i64 {
     }
 }
 
-fn expected_key(s: &str) -> i64 {
-    let chars: Vec<char> = s.chars().collect();
-    let d = |i: usize| chars.get(i).map(|c| rank(*c)).unwrap_or(0);
-    (d(0) * 97 + d(1)) * 97 + d(2)
+/// 4 位 97 进制键：`chars[from..from + 4]` 的秩依次入键，缺位补 0（前缀更小）。
+fn key_of(chars: &[char], from: usize) -> i64 {
+    let mut k = 0;
+    for i in from..from + 4 {
+        k = k * 97 + chars.get(i).map(|c| rank(*c)).unwrap_or(0);
+    }
+    k
+}
+
+/// `name_key` / `name_key2` 的期望值（与 `fmt.at` 同一定义，独立实现）：前 4 个字符、
+/// 第 5–8 个字符。D-1134-05：由单个 3 位键改为两个 4 位键（受检面 int 为 32 位）。
+fn expected_keys(name: &str) -> (i64, i64) {
+    let chars: Vec<char> = name.chars().collect();
+    (key_of(&chars, 0), if chars.len() > 4 { key_of(&chars, 4) } else { 0 })
+}
+
+/// 键能定序的条件：两个名字的前 8 个字符不全是同一前缀（否则两键都相等，排序回落
+/// 到 `str_gt`）。
+fn keys_distinguish(a: &str, b: &str) -> bool {
+    let p = |name: &str| name.chars().take(8).map(rank).collect::<Vec<_>>();
+    p(a) != p(b)
+}
+
+/// 键序（键 1 优先，键 1 相同比键 2）。
+fn keys_less(a: (i64, i64), b: (i64, i64)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
 }
 
 // ---------------------------------------------------------------------------
@@ -79,7 +101,7 @@ fn old_vm_program(funcs: &str) -> String {
     s.push_str("                }\n");
     s.push_str("                print(\"CMP \" + a + \"|\" + b + \"|\" + v)\n");
     s.push_str(
-        "                print(\"KEY \" + a + \"|\" + b + \"|\" + name_key(a).to_string() + \"|\" + name_key(b).to_string())\n",
+        "                print(\"KEY \" + a + \"|\" + b + \"|\" + name_key(a).to_string() + \"|\" + name_key2(a).to_string() + \"|\" + name_key(b).to_string() + \"|\" + name_key2(b).to_string())\n",
     );
     s.push_str("            }\n");
     s.push_str("            j = j + 1\n");
@@ -94,7 +116,7 @@ fn old_vm_program(funcs: &str) -> String {
 fn old_vm_comparators_match_codepoint_order() {
     let (_, stdout) =
         auto_lang_core::run_autovm_capture(&old_vm_program(&fmt_at())).expect("the old VM runs");
-    let mut got: BTreeMap<(String, String), (bool, i64, i64)> = BTreeMap::new();
+    let mut got: BTreeMap<(String, String), (bool, (i64, i64), (i64, i64))> = BTreeMap::new();
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("CMP ") {
             let mut parts = rest.rsplitn(2, '|');
@@ -102,13 +124,15 @@ fn old_vm_comparators_match_codepoint_order() {
             let (a, b) = parts.next().unwrap().split_once('|').expect("a|b");
             got.entry((a.into(), b.into())).or_default().0 = value;
         } else if let Some(rest) = line.strip_prefix("KEY ") {
-            let mut parts = rest.rsplitn(3, '|');
-            let kb: i64 = parts.next().unwrap().parse().expect("kb");
-            let ka: i64 = parts.next().unwrap().parse().expect("ka");
+            let mut parts = rest.rsplitn(5, '|');
+            let kb2: i64 = parts.next().unwrap().parse().expect("kb2");
+            let kb1: i64 = parts.next().unwrap().parse().expect("kb1");
+            let ka2: i64 = parts.next().unwrap().parse().expect("ka2");
+            let ka1: i64 = parts.next().unwrap().parse().expect("ka1");
             let (a, b) = parts.next().unwrap().split_once('|').expect("a|b");
             let entry = got.entry((a.into(), b.into())).or_default();
-            entry.1 = ka;
-            entry.2 = kb;
+            entry.1 = (ka1, ka2);
+            entry.2 = (kb1, kb2);
         }
     }
     let mut bad = Vec::new();
@@ -129,8 +153,10 @@ fn old_vm_comparators_match_codepoint_order() {
             }
             if ka == kb {
                 key_ties += 1;
-            } else if (ka < kb) != (a < b) || ka != &expected_key(a) || kb != &expected_key(b) {
-                bad.push(format!("{a:?} vs {b:?}: name_key gave {ka}/{kb}, expected {}/{}", expected_key(a), expected_key(b)));
+            } else if keys_distinguish(a, b)
+                && (keys_less(*ka, *kb) != (a < b) || *ka != expected_keys(a) || *kb != expected_keys(b))
+            {
+                bad.push(format!("{a:?} vs {b:?}: name keys gave {ka:?}/{kb:?}, expected {:?}/{:?}", expected_keys(a), expected_keys(b)));
             }
         }
     }
@@ -139,7 +165,7 @@ fn old_vm_comparators_match_codepoint_order() {
         eprintln!("{line}");
     }
     assert!(bad.is_empty(), "{} comparator mismatches on the old VM", bad.len());
-    assert!(key_ties > 0, "some names must share a three-char prefix key");
+    assert!(key_ties > 0, "some names must share both key prefixes (the str_gt fallback stays reachable)");
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +193,11 @@ const PAIRS: &[(&str, &str)] = &[
     ("svchost.exe", "svchost2.exe"),
     ("msedge.exe", "MSEDGE.EXE"),
     ("system", "System"),
+    // D-1134-05：前 4 个字符相同、第 5–8 个字符定序（只有第二个键能分开）。
+    ("chrome.exe", "chromium.exe"),
+    ("svchost.exe", "svchost_.exe"),
+    ("RuntimeBroker.exe", "RuntimeBrokerX.exe"),
+    ("prepare-gen1.exe", "prepare+gen.exe"),
 ];
 
 fn unit(package: &str, id: &str, source: &str) -> PackageModuleInput {
@@ -187,7 +218,11 @@ fn checked_units(funcs: &str) -> Vec<PackageModuleInput> {
         msgs.push(format!("P{index}"));
         fields.push(format!("        g{index} bool = false\n        k{index} bool = false"));
         handlers.push(format!(
-            "        .P{index} -> {{\n            .g{index} = str_gt({}, {})\n            .k{index} = name_key({}) < name_key({})\n        }}",
+            "        .P{index} -> {{\n            .g{index} = str_gt({}, {})\n            .k{index} = name_key({}) < name_key({}) || (name_key({}) == name_key({}) && name_key2({}) < name_key2({}))\n        }}",
+            lit(a),
+            lit(b),
+            lit(a),
+            lit(b),
             lit(a),
             lit(b),
             lit(a),
@@ -195,7 +230,7 @@ fn checked_units(funcs: &str) -> Vec<PackageModuleInput> {
         ));
     }
     let store = format!(
-        "use fmt: str_gt, name_key\nstore Probe {{\n    model {{\n{}\n    }}\n\n    msg Msg {{ {} }}\n\n    on {{\n{}\n    }}\n}}\n",
+        "use fmt: str_gt, name_key, name_key2\nstore Probe {{\n    model {{\n{}\n    }}\n\n    msg Msg {{ {} }}\n\n    on {{\n{}\n    }}\n}}\n",
         fields.join("\n"),
         msgs.join(", "),
         handlers.join("\n")
@@ -237,18 +272,24 @@ fn checked_av_comparators_match_codepoint_order() {
         }
     };
     let mut bad = Vec::new();
+    // 两个键都由 `name_key`/`name_key2` 定序的配对（前 8 个字符不同）。
+    let mut key_ordered = 0usize;
     for (index, (a, b)) in PAIRS.iter().enumerate() {
-        let (ka, kb) = (expected_key(a), expected_key(b));
+        let (ka, kb) = (expected_keys(a), expected_keys(b));
         if flag(&format!("g{index}")) != gt(a, b) {
             bad.push(format!("{a:?} > {b:?}: str_gt gave {}", flag(&format!("g{index}"))));
         }
-        // 键不同才由键定序；同键（回落）时本断言不适用。
-        if ka != kb && flag(&format!("k{index}")) != (ka < kb) {
-            bad.push(format!("{a:?} vs {b:?}: name_key order gave {}", flag(&format!("k{index}"))));
+        // 两键不全相同才由键定序；全同（回落）时本断言不适用。
+        if keys_distinguish(a, b) {
+            key_ordered += 1;
+            if flag(&format!("k{index}")) != keys_less(ka, kb) || keys_less(ka, kb) != (a < b) {
+                bad.push(format!("{a:?} vs {b:?}: name key order gave {}", flag(&format!("k{index}"))));
+            }
         }
     }
     for line in &bad {
         eprintln!("{line}");
     }
     assert!(bad.is_empty(), "{} comparator mismatches on the checked AV", bad.len());
+    assert!(key_ordered >= PAIRS.len() - 4, "the two keys order almost every pair ({key_ordered}/{total})", total = PAIRS.len());
 }
