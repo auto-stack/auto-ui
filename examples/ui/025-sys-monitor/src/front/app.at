@@ -1,5 +1,6 @@
 // src/front/app.at — System Monitor shell. PLAN-684：全高独立 app 框；用户页退役。
 use sys_store: SysStore
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 use processes: ProcessesView
 use performance: PerformanceView
 use back.api: system_snapshot, kill_process

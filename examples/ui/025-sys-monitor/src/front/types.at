@@ -54,3 +54,8 @@ pub type Snapshot {
     cores []CoreInfo
     users []UserInfo
 }
+
+pub type SegRow {
+    st str
+    color str
+}

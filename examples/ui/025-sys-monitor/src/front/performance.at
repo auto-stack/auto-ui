@@ -2,6 +2,7 @@
 // Displays mini rail selector, big SVG area curves, per-core sparklines, and system hardware specifications.
 
 use sys_store: SysStore
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 widget PerformanceView {
     msg {

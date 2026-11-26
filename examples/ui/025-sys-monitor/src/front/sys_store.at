@@ -3,7 +3,7 @@
 
 use back.api: system_snapshot, kill_process
 use fmt: n1, rate, str_gt
-use types: ProcInfo, DiskInfo, CoreInfo
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 store SysStore {
     model {
@@ -34,8 +34,8 @@ store SysStore {
         var mem_lit int = 0
         var cpu_color str = "bg-green-500"
         var mem_color str = "bg-green-500"
-        var cpu_segs = []
-        var mem_segs = []
+        var cpu_segs []SegRow = []
+        var mem_segs []SegRow = []
         var diskLabel str = "0 KB/s"
         var netLabel str = "0 KB/s"
         var netSent_s str = "0.0"
