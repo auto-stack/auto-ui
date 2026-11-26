@@ -117,6 +117,8 @@ struct HttpPending {
     identity: String,
     generation: u64,
     msg: String,
+    /// PLAN-1134（T-02）：台账序号——完成时结算这一行的终态。
+    seq: u64,
 }
 
 /// PLAN-108：Http 派发完成（桥逐步循环消费回写）。
@@ -213,6 +215,33 @@ struct AceStateSlot {
     states: Vec<(String, AceStateValue)>,
 }
 
+/// PLAN-1134（T-02）：一个被接纳事件的终态。每个派发调用取一个序号，终态
+/// 恰好一次（投递成功 / 在途 / 具名错误 / 丢弃原因）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventTerminal {
+    /// handler 真实派发并提交。
+    Ok,
+    /// Http 效应挂起在途（完成经 `poll_http_completions` 结算）。
+    InFlight,
+    /// 派发在会话面被具名拒绝（未声明消息/载荷错/执行失败）。
+    Error(String),
+    /// 未接纳（未知身份/已释放/世代过期/同消息在途）。
+    Dropped(DropReason),
+}
+
+/// PLAN-1134（T-02）：事件台账的一行（序号 + 归属 + 终态）。
+#[derive(Clone, Debug)]
+pub struct EventRecord {
+    pub seq: u64,
+    pub identity: String,
+    pub generation: u64,
+    pub msg: String,
+    pub terminal: EventTerminal,
+}
+
+/// PLAN-1134（T-02）：单个引擎的事件台账上限（有界，不累积业务历史）。
+const EVENT_LOG_CAP: usize = 256;
+
 /// 单个组件源的状态执行引擎（每 engine = 一个组件定义；双 App = 双 engine））
 ///
 /// PLAN-1106：内部持有**一次编译**的增量事件程序；每挂载实例一个会话。
@@ -222,6 +251,10 @@ pub struct AceStateEngine {
     alias: LegacyWidgetAlias,
     program: ComponentEventSessionProgram,
     slots: Vec<AceStateSlot>,
+    /// PLAN-1134（T-02）：事件台账（序号 → 终态；有界）。
+    event_log: std::collections::VecDeque<EventRecord>,
+    /// PLAN-1134（T-02）：下一个事件序号（单调，含被拒绝者）。
+    next_event_seq: u64,
     /// V-06 负控：强制在线走旧场景重放道（生产路径恒关）。
     force_replay: bool,
     /// V-06 负控基线：开启时的当前状态（场景 initials）——重放道外层数字
@@ -278,6 +311,8 @@ impl AceStateEngine {
             http_provider: None,
             http_pending: Vec::new(),
             slots: Vec::new(),
+            event_log: std::collections::VecDeque::new(),
+            next_event_seq: 0,
             force_replay: false,
             replay_baseline: Vec::new(),
             force_rebuild: false,
@@ -412,6 +447,8 @@ impl AceStateEngine {
     /// 定向事件：一次被接纳事件 = 恰一次目标 handler 真实派发（全部求值在
     /// ACE 内；桥只路由消息）。已释放/未知身份 → 丢弃（不复活、不重定向、
     /// 不诊断）。未声明消息/载荷错在会话面先验具名拒（零效果）。
+    ///
+    /// PLAN-1134（T-02）：每次调用取一个台账序号，终态记入 `event_log`。
     pub fn dispatch(&mut self, identity: &str, msg: &str) -> Result<DispatchOutcome, String> {
         self.dispatch_impl(identity, msg.to_string(), None)
     }
@@ -426,6 +463,22 @@ impl AceStateEngine {
         args: &[AceStateValue],
     ) -> Result<DispatchOutcome, String> {
         self.dispatch_impl(identity, msg.to_string(), Some(args.to_vec()))
+    }
+
+    /// PLAN-1134（T-02）：本引擎的事件台账（序号递增；上限 256，溢出丢最旧）。
+    pub fn event_log(&self) -> &std::collections::VecDeque<EventRecord> {
+        &self.event_log
+    }
+
+    /// PLAN-1134（T-02）：按序号查台账一行（终态查询口）。
+    pub fn event_record(&self, seq: u64) -> Option<&EventRecord> {
+        self.event_log.iter().rev().find(|record| record.seq == seq)
+    }
+
+    fn settle_event(&mut self, seq: u64, terminal: EventTerminal) {
+        if let Some(record) = self.event_log.iter_mut().find(|record| record.seq == seq) {
+            record.terminal = terminal;
+        }
     }
 
     /// PLAN-108（T-03c M2）：注入宿主 HTTP provider（UI 桥开窗时调用）；
@@ -471,6 +524,8 @@ impl AceStateEngine {
                 Some(slot) if slot.live && slot.generation == p.generation
             );
             if !accepted {
+                // PLAN-1134（T-02）：晚到结果隔离 = 该事件终态 Dropped。
+                self.settle_event(p.seq, EventTerminal::Dropped(DropReason::InstanceReleased));
                 out.push(HttpCompletion {
                     identity: p.identity,
                     generation: p.generation,
@@ -497,6 +552,7 @@ impl AceStateEngine {
                     let slot = self.slot_mut(&p.identity).unwrap();
                     slot.states = states.clone();
                     self.audit.events_delivered += 1;
+                    self.settle_event(p.seq, EventTerminal::Ok);
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
@@ -505,6 +561,7 @@ impl AceStateEngine {
                     });
                 }
                 Some(Err(reason)) => {
+                    self.settle_event(p.seq, EventTerminal::Error(reason.clone()));
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
@@ -523,6 +580,37 @@ impl AceStateEngine {
         identity: &str,
         msg: String,
         args: Option<Vec<AceStateValue>>,
+    ) -> Result<DispatchOutcome, String> {
+        // PLAN-1134（T-02）：先取序号与世代，再进原有派发核；终态一次落账。
+        let generation = self.slot(identity).map(|slot| slot.generation).unwrap_or(0);
+        let seq = self.next_event_seq;
+        self.next_event_seq += 1;
+        let outcome = self.dispatch_core(identity, msg.clone(), args, seq);
+        let terminal = match &outcome {
+            Ok(DispatchOutcome::Delivered(_)) => EventTerminal::Ok,
+            Ok(DispatchOutcome::InFlight) => EventTerminal::InFlight,
+            Ok(DispatchOutcome::Dropped(reason)) => EventTerminal::Dropped(reason.clone()),
+            Err(error) => EventTerminal::Error(error.clone()),
+        };
+        self.event_log.push_back(EventRecord {
+            seq,
+            identity: identity.to_string(),
+            generation,
+            msg,
+            terminal,
+        });
+        while self.event_log.len() > EVENT_LOG_CAP {
+            self.event_log.pop_front();
+        }
+        outcome
+    }
+
+    fn dispatch_core(
+        &mut self,
+        identity: &str,
+        msg: String,
+        args: Option<Vec<AceStateValue>>,
+        seq: u64,
     ) -> Result<DispatchOutcome, String> {
         {
             let Some(slot) = self.slot(identity) else {
@@ -573,6 +661,7 @@ impl AceStateEngine {
                         identity: identity.to_string(),
                         generation,
                         msg,
+                        seq,
                     });
                     return Ok(DispatchOutcome::InFlight);
                 }
