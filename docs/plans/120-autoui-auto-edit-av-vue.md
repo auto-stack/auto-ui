@@ -623,3 +623,24 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | t
 - V-09 的 Node/A2X-TS 面、真实 Iced `code_editor` 元素实例键、T-15 控件与 Vue 菜单/弹层仍待。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 19 | from: work | to: work | status: executing | outcome: partial，T-14 浮点/动态行/共享 store 车道已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | next: work，T-14 元素整替身的记录类型同一性（MIR `mir.move-type`）
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 MIR 动态列表等价与下一接缝 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | code_commit: AutoUI `5f70eefa`（无改动）、AutoLang `8baae39bc` | task_ids: T-14 | next_responsible_role: work，T-14 `Dyn → List` 物化（MIR `handler_0_28`）
+
+- **MIR 动态列表等价（语言）**：`ty_equiv` 在两侧都是列表且**一侧元素是 `Dyn`** 时判等价——AGE 的 `list` 只有静态元素型，运行期是同一个值容器；受检源面早已放行该边界（`expect_vt`），MIR 面若仍按元素型区隔，`.field = 动态列表` 会落 `mir.move-type` / `mir.call-result-type`。记录/variant 等名义类型不受影响。
+- **诊断（语言）**：`mir.move-type` / `mir.call-result-type` 现在渲染类型本身（`record ``R`` of ``m```、`list of Dyn`），不再只给 id。这两条把 041 的接缝从 “23 → 24” 变成 “`list of Dyn` → `list of Str`”。
+- **041 位置**：`runtime_handler_0_26` 的 `mir.move-type`（`list of Dyn` → `list of Str`）已清；下一条是 `runtime_handler_0_28` 的 `mir.move-type: Dyn → list of Dyn`——`json.to_value(…)` 的 `Dyn` 写进列表字段。受检面允许 `Dyn → List`，但 MIR 侧没有 `Dyn → List` 的物化指令（`DynTake` 无发射点），这是下一刀的落点。
+- **首次全量 `ace-av` conformance 摸底**：1637/1664（22 条唯一失败）。逐条定性：
+  - **既有红（与本轮改动无关，已用 stash 在 `25fe0111a` 上复现）**：`plan981_age_package_av::p107_chart_numeric_builders_infer_list_types_in_the_handler`（异构 append 不再被拒——`List`（Dyn）元素的 append 推断）、`plan981_age_package_av::p122_checked_widget_can_record_its_track_without_calling_legacy_hosts`（无 `Env.track()` 守卫的 `Process.exit(0)` 现被接受——T-14 宿主目录与 checked-track 合同冲突）。
+  - `module_v_1064::module_1064_v_json_at_real_source_executes` 单跑通过（全量跑失败 = 并行干扰，计划 §9 已记录的 `install_ui980_lane` 竞态族）。
+  - 其余 19 条为环境门（`*_worker_memory_hard_gate_parent_sampled`、`c_provider_1125::*` 需 C 工具链、`py_lane_probe_1094::*` 需 Python、`closures_fn_912_performance`）。
+- **合同问题（留给复审裁定）**：p122 的判据是“无守卫的**主动** legacy 宿主调用必须拒”，而 041 的 store `.ActQuit -> { Process.exit(0) }` 正是这个形状；二者不能同时成立。T-14 要么给 `Process.exit` 加显式类别（编辑器类内建 vs 退出类主动调用），要么 041 的退出臂补 `Env.track()` 守卫。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `ace-av-core` lib | 84/84。 | 0.21 s |
+| core conformance `plan11` / `plan12` / `plan120_` | 52/52 / 16/16 / 15/15。 | 0.5 s / 0.1 s / 0.1 s |
+| av conformance `plan12` | 4/4。 | 0.06 s |
+| av conformance 全量 | 1637/1664（22 条唯一失败，定性见上）。 | 656 s |
+| 041 Iced `--project` | 编译通过；live 车道 MIR 从 `handler_0_26` 推进到 `handler_0_28`（`Dyn → List`）。 | 进程 ~6 s |
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 20 | from: work | to: work | status: executing | outcome: partial，MIR 动态列表等价已落，`Dyn → List` 为下一接缝 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `8baae39bc` | next: work，T-14 `Dyn → List` 物化（MIR `handler_0_28`）
