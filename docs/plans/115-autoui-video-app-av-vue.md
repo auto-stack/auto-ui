@@ -353,6 +353,8 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 
 **2026-11-26 集成尝试结果（R-14 升级为阻塞，需要决定）**：`git merge --squash d39ae47e` 于 master 产生 **9 文件 / 39 处冲突**（`ace_back_api` 8、`ace_node_desktop` 6、`checked_widget_view.js` 6、`ace_route_desktop` 5、`ace_package_sfc` 4、`checked_widgets` 4、`ace_route` 4、`widgets` 1、窗口例程 1），已丢弃合并态、分支回到 `d39ae47e`。冲突不是文本性的：master 的 `9be7364f`/`f05f4c27`/`d3a00b83`/`cf777b58` 已落主一套 A2Vue 路由架构（`routed_store_owner.js`、路由激活/恢复、outlet/effects/focus），与本计划 G5/G6 的路由 lane（navigate 钩子、路由参数、跨单元 store 回退、合同内联）并行；`ace_route.rs` 的 `route_candidates`/`route_syntax` 签名也被 master 改成 `Result`。需先决定：**A（推荐）** 以 PLAN-121 路由架构为准，把 AV 媒体/控件与 T-02 修正重落到其上，G5/G6 只保留 master 未覆盖部分；**B** 由 PLAN-115 取代 PLAN-121 的路由实现（需其 owner 同意并影响其交付）。在决定前 T-05 无法安全落地。
 
+**2026-11-26 用户选 A（已恢复工作）**：以 PLAN-121 为基座集成。依赖先决：master `fd99b73d` 需要 `auto-lang a26751ced`（已 fast-forward，32 提交），否则 master 自身 22 个编译错误；019 在 master 上仍缺 T-02 prep（`expected fn, found widget`）。集成 WIP 分支 `plan-115-integ @ 7946d151`：master + PLAN-115 prep（inline contract 暂禁、由 master `append_contract` 供合同单元）+ 阶段诊断；下一轮按 master 的 `route_candidates`/`route_syntax`/`prepare_page` 签名移植跨单元 store 回退与文本/载荷 push 通道。
+
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
 2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
@@ -616,3 +618,13 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 33 | from: work | t
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 34 | from: user | to: user | status: executing | outcome: waiting（R-14 的 A/B 决定未到；连续第 3 轮同一阻塞） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: user
 
 - 本轮由目标循环唤起，不是用户答复。重读 §10：A（适配 PLAN-121）/ B（PLAN-115 取代 PLAN-121）仍未选择；按等待规则不做阶段工作、不跑检查、不改实现。工作树仍 `d39ae47e` 干净，`plan-115-pre-rebase` 保留。
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: **用户选 A**；开始把 PLAN-115 适配到 PLAN-121 车道（WIP 分支 `plan-115-integ`） | outcome: pass（进行中；T-05 未完成） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-integ`（WIP） | base_commit: `master fd99b73d` | code_commit: `7946d151`（WIP，不交付） | dependency_revisions: `auto-lang a26751ced`（从 `3cca8d352` fast-forward，共 32 个提交） | task_ids: T-05/T-06（集成） | next_responsible_role: work（继续移植）
+
+- **决定**：用户 2026-11-26 选 **A**——以 PLAN-121 的路由架构为准，把本计划的 AV 媒体/控件与 T-02 prep 修正重落到其之上；G5/G6 只保留 master 未覆盖的部分。
+- **依赖前提**：master `fd99b73d` 依赖 `auto-lang a26751ced`（旧 `3cca8d352` 缺 `WidgetNavigationRequest`/`WidgetStoreOwner`/`WIDGET_NAVIGATION_FIELD`/`project_age_package_unit`，master 的 auto-ui 直接 22 个 E0432/E0425 编译失败）。已把组内 `.wt/ui-115/auto-lang` fast-forward 到 `a26751ced`；master 例程构建 exit 0。
+- **019 基线**：master + 新依赖下 `--project 019/app.at` 仍失败于 `source.syntax: expected fn, found widget`（T-02 的 prep 缺口）；把 PLAN-115 的 `ace_source_prep.rs` 带过去（暂用 `P115_NO_INLINE_CONTRACT=1` 禁用 inline contract，改由 master 的 `append_contract` 供合同单元）后，装载推进到 `load_prepared_package_paths` 的 `route_candidates` 投影，仍在同一错误停下（壳单元被当作模块投影，widget 被拒）。
+- **WIP（`plan-115-integ @ 7946d151`）**：master 基座 + PLAN-115 prep（含 `?T`/f-string/let-if/clone/button 归一，inline contract 暂禁）+ `ace_back_api::contract_source` 占位 + `load_front_package` 阶段诊断。**未交付、未复审**；`plan-115-dev @ d39ae47e` 与 `plan-115-pre-rebase` 保留。
+- **集成路线（下一轮）**：以 master 的 `route_candidates`/`route_syntax`/`prepare_page(source, candidates, …)` 签名为准，移植 T-02 的跨单元 store 回退、文本通道（载荷 push/混合 handler）与路由表回落，使 019 壳（含 sidebar widget）能在新投影下建表；再按 AV 媒体/控件提交（`fd9de1fd`、`0ae0238d`、`07d68f20`、`d39ae47e`）移植；A2Vue 以 PLAN-121 为基座，只补 G6 的合同内联缺失/非 ASCII/`video` 元素等 master 未覆盖项；最后重跑 019 AV 与 A2Vue 原验收、针对性回归、复审、T-05。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 35 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 7946d151 | next: work
