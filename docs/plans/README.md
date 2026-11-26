@@ -1,5 +1,16 @@
 # auto-ui 计划管理
 
+## 通用组件扩展（2026-11-26）
+
+原路线还有 [095 TaskProgressDialog](095-task-progress-dialog.md)、[090 MediaPlayer / TransportControls](090-media-player-and-transport-controls.md)、[093 DockLayout / DockPanel](093-dock-layout-and-panels.md)，均 r2、0/8。095 可优先执行，090 消费 116 已交付基线，093 接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+
+| 新立计划 | 首版范围 |
+|---|---|
+| [127 DataTableView](127-data-table-view.md) | r1、0/8。026 数据表、受控排序与选择、086 分页，核验可选 126 固定行高虚拟化 |
+| [128 DatePicker / DateRangePicker](128-date-picker-and-date-range-picker.md) | r1、0/8。016 可操作月格、单日期与范围、手输与校验 |
+| [129 SearchField / FilterBar](129-search-field-and-filter-bar.md) | r1、0/8。027 即时搜索、AssetBrowser 先输入后提交与类型筛选 |
+| [130 FontPicker](130-font-picker.md) | r1、0/8。字体列表、真实预览、受控选择及 Reader 适配说明 |
+
 ## 共用资源视图（2026-11-20）
 
 [PLAN-109 CollectionView / Thumbnail（归档）](archived/109-collection-view-and-thumbnail.md) 已交付 r2。交付提交为 `a6b16627`。AssetBrowser 与 027 FileManager 已迁移共用包，Windows 原生 VM 和 Vue 已验收。Linux 两轨随统一 Linux 开发补验，见 [DEBT-011](debts.md#debt-011-collectionview-的-linux-平台验收)。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md#33-共用资源视图接续)。
@@ -29,6 +40,7 @@
 | 113 · Database | 已交付归档，8/8。026 的真实 SQLite 宿主桥、独立数据库读回与 A2Vue 浏览器回放可消费。 [交付收据](archived/113-autoui-database-av-vue.md) |
 | 096 · Command Palette | r3 已归档。Windows Native VM 与 Vue 已验，含 028 搜索并启动 Calculator。 [交付收据](archived/096-command-palette.md) |
 | 112 · 025 Sys Monitor | r2 已归档。按裁定交原样 VM 桌面与 A2Vue 收据。 [交付收据](archived/112-autoui-sys-monitor-av-vue.md) |
+| 111 · RealWorld | **已交付归档**（2026-11-26）：原样 023 的 AV/Iced（真窗、登录/失败码、关闭→重开）与 A2Vue（生成+冷构建+真实浏览器 12/12）双端落主；AutoUI a1d65278 / AutoLang 673881e9d；规范增量 m2-age §10。 [交付收据](archived/111-autoui-realworld-av-vue.md) |
 | 116 · 020/030 播放器 | 11-25 双仓交付归档，8/8。跨单元 Store、桌面包 HTTP 和媒体播放可接续。030 的 AV 本地文件选择按取消契约处理。 [交付收据](archived/116-autoui-media-players-av-vue.md) |
 | 117 · 图片应用 | 11-24 已双仓落主归档，8/8。029、031 Image Viewer 与 Carousel 的 Windows AV/Iced、A2Vue/Chrome 各 3/3。 [交付收据](archived/117-autoui-image-apps-av-vue.md) |
 | 118 · Paint | 已归档，原样 Paint 的 AV 画布与 A2Vue 浏览器已交。 [交付收据](archived/118-autoui-paint-av-vue.md) |
@@ -37,12 +49,12 @@
 
 ## 当前执行顺序
 
-U04–U06 的 17 项中，106、107、108、110、112、113、114、116、117、118、119、122、123 已归档。剩余 4 项为 121、111 执行中，以及 115、120 待开工。116、122 与 110 已满足原合入顺序，121 继续各自剩余验收。111 的 T-02 已接通两端运行接口，继续 T-03/T-06 的实跑行验收。需要新开一项时先验 115。
+U04–U06 的 17 项中，106、107、108、110、111、112、113、114、116、117、118、119、122、123 已归档。剩余 3 项为 121 执行中，以及 115、120 待开工。116、122 与 110 已满足原合入顺序，121 继续各自剩余验收。需要新开一项时先验 115。
 
 1. **121 Blog Viewer（执行中，r3）。** 已接 116，原样 021 的 Iced 已挂载真实后端，NavigationMenu 两端已有回放。继续原编辑页发布、跨路由 Store 实例和受检路由动作的完整验证，尤其是 A2Vue 共享 Store 与动作接线，然后收双端终审。
 2. **110 Chat（已交付归档，8/8）。** 原 017 的 AV/Iced 与 A2Vue 双端已交：AV 真窗对真实后端（发送、T4/T5、联系人、Bot、关闭、断连恢复、显式路由 SSE），A2Vue 18/18（含跨标签 SSE）；T13 为原源既有缺口。[交付收据](archived/110-autoui-chat-av-vue.md)
 3. **115 Video App（待开工，下一项优先）。** 接 116 已交的包面媒体宿主和播放接口，直接验 019 门户、播放和坏源恢复。实际使用公共 TransportControls 时再核 090 的前置。
-4. **111 RealWorld（执行中，T-02 完成）。** 原样 023 的两端运行接口已接通：AV `--project` 路由 `/` 无错装载，A2Vue 七个路由页全部生成并通过 `vue-tsc` + `vite build`。继续 T-03（真实窗口操作与关闭）与 T-06（A2Vue 真实浏览器）。
+4. **111 RealWorld（已交付归档，8/8）。** 原样 023 的 AV/Iced 与 A2Vue 双端已交：AV 真窗对真实后端（列表/详情/键入登录/失败码/关闭→重开），A2Vue 生成+冷构建+真实浏览器 12/12；规范增量落 `m2-age.md` §10（多 Store、记录字段、值语义与借用）。[交付收据](archived/111-autoui-realworld-av-vue.md)
 5. **120 Auto Edit（待开工，可先做编辑器与文件流程探针）。** 接 085 TreeView 与 084 FileDialog，验证 041 编辑、选区、保存和取消。原 ActOpen 使用 dialog_open；116 在 AV 对该调用提供取消行为，120 需实测真实选档及读写，再确定文件宿主的剩余交付。
 
 完整 W1 按原矩阵和具名裁定对账。112 的 025 按已批准的 VM 桌面入口单列，015 Notes 原样 AV 回放缺口继续单列。W1 齐后依次交 1097 W2/AC、1074 W3/A2R。A2Vue 各自正式交接，Web 按下节已归档接口复用。
@@ -53,7 +65,7 @@ U04–U06 的 17 项中，106、107、108、110、112、113、114、116、117、
 |---|---|---|---|---|
 | U04 | [106](archived/106-autoui-u04-service-and-data-apps-av-vue.md) | 014-weather | 依实际消费组件 | **已交付归档**（2026-11-22）：AV/A2Vue 双端落主 + HTTP 合同。 |
 | U04 | [110](archived/110-autoui-chat-av-vue.md) | 017-chat | 依实际消费组件 | 已交付归档，8/8。原 017 的 Windows AV/Iced 与 A2Vue（含 SSE）双端收据已接收；T13 为原源既有缺口。 |
-| U04 | [111](111-autoui-realworld-av-vue.md) | 023-realworld | 依实际消费组件 | executing。T-01 冻结；T-02 已接通两端运行接口（原样 023 的 AV 路由装载与 A2Vue 生成+冷构建），继续 T-03/T-06 实跑。 |
+| U04 | [111](archived/111-autoui-realworld-av-vue.md) | 023-realworld | 依实际消费组件 | **已交付归档**（2026-11-26）：AV/Iced 真窗 + A2Vue 真实浏览器 12/12 双端落主；规范增量 `m2-age.md` §10。 |
 | U04 | [112](archived/112-autoui-sys-monitor-av-vue.md) | 025-sys-monitor | 依实际消费组件 | 已归档。按裁定交 VM 桌面与 A2Vue 收据。 |
 | U04 | [113](archived/113-autoui-database-av-vue.md) | 026-database | datatable、table | 已交付归档，8/8。026 的真实 SQLite 宿主桥、独立读回与 A2Vue 浏览器证据可消费。 |
 | U04 | [114](archived/114-autoui-file-manager-av-vue.md) | 027-file-manager | filetree、treeview | 已交付。原 027 与两棵树各有 AV/Iced 与 A2Vue 收据，向 123 交所用树与受检包接口。 |

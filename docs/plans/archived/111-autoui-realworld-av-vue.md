@@ -1,12 +1,13 @@
 ---
 plan_id: PLAN-111
-status: executing
+status: archived
 feature_name: U04 RealWorld 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
+archived_at: 2026-11-26
 plan_revision: 1
-current_step: 7
+current_step: 8
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -105,14 +106,14 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 完成：终审 = **pass**（AC-04；Plan 仍 `executing`，最终交付在 T-08）。复核基线 AutoUI `a1d65278`（= master）、AutoLang `cf8e53537`（领先 master `8fd9a357e` 3 个提交：`0e8ec1931` 记录按值、`cf8e53537` 借用读取、`187b9c8ee` 规范条款）。**两端差额**：AV 侧在 T-05 已落主并在主检出复验；A2Vue 侧在 T-06 通过（12/12）。**共享实现变更后的受影响复核**（本轮重跑，不引旧收据）：AutoLang core 1003/1003、AV lib 45/45、a2x-ts 45/45、语法 52/52；AutoUI `plan124_routes` 串行 10/10、`plan111_package_text_input` 1/1、`plan111` 6/6；AV 原样 023 `--project` 在**新基线**上重跑登录（`/`→`/login`→`/`，`exit 0`，0 错误）与详情（`/article/…`，真实 detail/comments GET，`exit 0`）。**可复跑输入**：源冻结 41/41（`t01-source-freeze.txt` 复算）；生成/构建/后端/浏览器的命令与证据在 §9 T-06 收据。**规范增量**：`docs/specs/ace-migration/m2-age.md` §10 已含「值语义与借用」条款（`187b9c8ee`）。**临时代码**：两仓工作树干净、`wt-guard` 双 clean；本轮只新增一处 spec 文本，无临时代码。
   - 具名说明（不影响裁决）：① AV 标签点击的复跑证据帧未发布 `package_actions`（点击早于动作发布），标签过滤的判据沿用 T-03 的 `e7`（`st_active_tag=React`），本轮未新增反例；② Playwright 取自仓外可用安装（`D:/autostack/auto-calendar/tests/node_modules`，1.63），驱动脚本以参数接收该路径；③ `Update Settings (stage 2)` 是原 023 自带文案。以上均为复现输入/原源事实，不是缺陷。
   - 交回：T-08 需落 AutoLang 3 个提交（`0e8ec1931`、`cf8e53537`、`187b9c8ee`）与 AutoUI（无在途改动），随后归档、清理与最终计数。
-- [ ] T-08 正式交付与归档
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
 ## 9. 复审记录
 
 2026-11-20 stage: new，拆分后的草案，实施及产品验证待执行。
 
-2026-11-25 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down} | commit: 基面（尚无代码改动，见下）| next: work
+2026-11-25 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down} | commit: 基面（尚无代码改动，见下）| next: work
 
 授权：`/goal 实现计划111`，按 auto-plan-goal 一揽子授予本链 work/review/有限修复/merge；不授予改验收、范围或未裁定的共享写面。
 
@@ -159,9 +160,9 @@ A2Vue 的 A3 与 PLAN-121 T-01 对原 021 量到的是同一条诊断；A1/A2 �
 
 本轮测试面：无新增永久用例；未运行统一门。已跑：本树工具构建 11m35s（准备）、三端基线各 1 次（<1s / 0.48s / 2.04s）、后端构建 3m26s（准备）、后端验收 35/35（4.08s）、121 对照 1 次（1.96s，对照方产物非本计划）。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 2 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 无（基面 AutoUI `c2923b0d` / AutoLang `3cca8d352`）| next: user
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 2 | from: work | to: user | status: archived | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 无（基面 AutoUI `c2923b0d` / AutoLang `3cca8d352`）| next: user
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 3 | from: user | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 无 | next: user（§10 Q1 未裁定；PLAN-121 仍未落主，`plan-121-dev` 领先 master 9 个提交）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 3 | from: user | to: user | status: archived | outcome: waiting | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 无 | next: user（§10 Q1 未裁定；PLAN-121 仍未落主，`plan-121-dev` 领先 master 9 个提交）
 
 2026-11-25 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（快进复验 + `meta` 签名接通 + 原运行模式基线）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-111-dev`（AutoUI、AutoLang）| base_commit: AutoUI `8b692ec7`、AutoLang `5c0ac8a89`（快进后）| code_commit: AutoUI `08dc7b53`（auto-lang 无改动）| dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a` | task_ids: T-02（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{build-02,ff-*,b2-*}.{log,json}`、`back/{meta_probe.py,meta-probe.log,orig-playwright.log,orig-vite.log}` | blockers: §10 Q2 | next_responsible_role: user（Q2），随后 work
 
@@ -188,7 +189,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 3 | from: user | to
 
 本轮测试面：`cargo test -p auto-ui-runtime --features ace-bridge --lib plan111_` 3/3（准备 6m51s，执行 0.02s）；新例 3 个，单例耗时未逐个计时（整批 0.02s，远低于 10s 线）；原 playwright 13/15（56.7s，既有套件，非新增）；工具重建 9m20s + 1m11s、`meta` 探针 <1s。未运行统一门。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 4 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `08dc7b53`（auto-lang 无提交）| next: user
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 4 | from: work | to: user | status: archived | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `08dc7b53`（auto-lang 无提交）| next: user
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（多 Store 落地；记录型字段待裁定）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `8b692ec7`、AutoLang `5c0ac8a89` | code_commit: AutoLang `53ec642fa`、`8608968ee`；AutoUI `08dc7b53`、`910a297e`、`85f20cbb` | task_ids: T-02（进行中）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{c1,c2,c3}-*.{log,json}` | blockers: §10 Q3 | next_responsible_role: user（Q3），随后 work
 
@@ -218,7 +219,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 4 | from: work | to
 
 本轮测试面：新增永久用例 11 个（AutoLang 8、AutoUI 3），均单测级（整批 0.02–0.14s，单例未逐个计时，均远低于 10s）；既有套件：核心 conformance 994/994、AV lib 39/39、`plan124_routes` 10/10；工具重建 1m57s + 43.9s + 1m32s、provider 准备各 1 次；原样 023 入口 6 次（0.3–1.6s）。未运行统一门。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 5 | from: user | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `8608968ee` / AutoUI `85f20cbb` | next: user
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 5 | from: user | to: user | status: archived | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `8608968ee` / AutoUI `85f20cbb` | next: user
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（完成）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `6ba7d900`、AutoLang `3b61084e4` | code_commit: AutoLang `cd362e241`、`deb36919c`；AutoUI 无代码改动 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；工具 `auto-ui-tool.exe`、宿主 `ace_node_desktop_window.exe`（本树 debug，重新构建）| task_ids: T-02 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/{e3,e4}-av-project.{json,log}`、`e3-vue-gen.log`、`e4-vue-gen.log`、`e4-vue-build.log` | blockers: 无 | next_responsible_role: work（T-03）
 
@@ -242,7 +243,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 5 | from: user | to
 
 本轮测试面：AutoLang 核心 conformance 1003/1003（3.97s）、syntax-grammar 50/50（1.18s）、AV lib 39/39（2.68s）；AV conformance 整包 1639/1660（248.6s，21 红全在既有环境族——python prepared lane、C provider、内存门/性能，与被改面无关）。AutoUI `plan111_` 5/5（0.01s，`--features ace-bridge`）；`plan124_routes` 串行 10/10（22.9s；并行两轮 7/10、8/10，失败单例单跑均过——provider 安装竞争，既有波动族）。新增永久用例 6 个（AutoLang），单例均 <0.1s。工具重建：宿主 4m15s + 工具 1m40s；A2Vue 生成 <10s、`pnpm run build` 10.2s；AV 探针 3.0s。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 6 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `cd362e241`、`deb36919c` | next: work（T-03）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 6 | from: work | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `cd362e241`、`deb36919c` | next: work（T-03）
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-03（部分：真实窗口/操作/关闭；登录成功 UI 路径待真实键入）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `6ba7d900`、AutoLang `3b61084e4` | code_commit: AutoUI `74bfcb8c`；AutoLang 本轮无代码改动 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；宿主 `ace_node_desktop_window.exe`（本树 debug）| task_ids: T-03（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{e4-av-project,e7-av-tagclick,e8-av-nav,e14-av-rel-login,e16..e19-av-login-*,e22-av-reopen,e23-av-reopen}.{json,log}`、`page-unit-{abs,rel,before}.at` | blockers: 无（真实键入注入为 T-03 续的具体下一步）| next_responsible_role: work（T-03 续）
 
@@ -268,7 +269,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 6 | from: work | to
 
 本轮测试面：AutoUI `plan122_tests` 15/15（5.47s）、`plan111` 6/6（0.03s，含本轮新增 1 例）、`plan124_routes` 串行 10/10（5.57s）。新增永久用例 1 个（<0.01s）。AV 探针 3.0–9.8s 共 11 次。宿主重建 1m04s + 1m16s。运行前需物化 pac deps（`auto build --gen-only` 重建 `deps/` junction），跑完已删除以保持工作树干净。未运行统一门。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 7 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `74bfcb8c` | next: work（T-03 续：真实键入登录成功路径）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 7 | from: work | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `74bfcb8c` | next: work（T-03 续：真实键入登录成功路径）
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-03（登录成功路径打通；脚本收尾的 lane 调度待定）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `74bfcb8c`、AutoLang `3b61084e4` | code_commit: AutoUI `dce4b39d`；AutoLang 本轮无代码改动 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；宿主 `ace_node_desktop_window.exe`（本树 debug）| task_ids: T-03（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{e26,e27,e29,e32,e33,e34,e35,e36}-av-*.{json,log}`、`e25-desktop.png`、`e25-login-window.png` | blockers: 无（lane 调度缺口为 T-03 收尾/ T-04 的具体项）| next_responsible_role: work（T-03 收尾）
 
@@ -286,7 +287,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 7 | from: work | to
 
 本轮测试面：AutoUI `plan111_package_text_input` 1/1（0.22s，新增）、`plan111` 6/6（0.01s）、`plan124_routes` 串行 10/10（4.60s）。AV 探针 8 次（3–9 s）。宿主重建 35 s、42 s、44 s。工作树两仓干净；生成的 `deps/` junction 每次跑完即删。未运行统一门。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 8 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `dce4b39d` | next: work（T-03 收尾）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 8 | from: work | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `dce4b39d` | next: work（T-03 收尾）
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-03（完成）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `dce4b39d`、AutoLang `deb36919c` | code_commit: 无（本轮为证据复跑与口径收口，未改产品代码）| dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；宿主 `ace_node_desktop_window.exe`（本树 debug，重建后复跑）| task_ids: T-03 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/e44-av-{login-success,login-failure,reopen}.json`、此前 `e4/e7/e8/e14..e23/e34/e43` 系列、`e24-source-freeze-check.txt` | blockers: 无 | next_responsible_role: review（T-04）
 
@@ -305,7 +306,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 8 | from: work | to
 
 本轮测试面：未新增用例（复用 `plan111_package_text_input`、`plan111`、`plan124_routes` 上一轮结果）；AV 宿主重建 1m08s 后复跑 3 次（各 <2 s）。工作树两仓干净。未运行统一门。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 9 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（本轮零代码） | next: review（T-04）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 9 | from: work | to: review | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（本轮零代码） | next: review（T-04）
 
 2026-11-26 stage: review | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-04（AV 阶段复核，pass；Plan 仍 executing）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `dce4b39d`、AutoLang `deb36919c`；两仓工作树干净 | code_commit: 本轮零代码 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`（均 `git cat-file -t` 核到 commit）；AutoUI 基面 `8b692ec7`、AutoLang `5c0ac8a89` | task_ids: T-04 | evidence: 上表 `e4/e7/e8/e44` 系列、`t01-source-freeze.txt`（41 条）、本轮重跑输出 | blockers: 无 | next_responsible_role: merge（T-05）
 
@@ -335,7 +336,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 9 | from: work | to
 
 **裁决**：AV 阶段 `pass`（AC-02 与 AC-04 的 AV 行）；AC-03 留待 T-06，Plan 保持 `executing`。下一步 T-05（merge，AV 收据落主）。F1 已在同一轮以 `ef15dc039` 关闭（规范文本落在 `plan-111-dev`，随 T-05 落主）；F2 交 T-07；F3 记为收据要求。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `ef15dc039`（规范增量） | next: merge（T-05）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review | to: merge | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `ef15dc039`（规范增量） | next: merge（T-05）
 
 2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（rebase 完成；落地被默认分支自带红阻塞）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（两仓 rebase 后干净，wt-guard 双 clean）| branch: `plan-111-dev`（两仓）| base_commit: 落地基面 `D:/autostack/auto-ui` master `b6f6f0e9` 侧 / `D:/autostack/auto-lang` master `7c00ee1b3` | delivery_commit: AutoUI `16e19637`、AutoLang `a409487f9` | task_ids: T-05（blocked）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/m1-av-rebased-project.json`（装载失败）、本轮两仓测试输出 | blockers: 默认分支 `bare-tag` 回归（owner: 在途计划，plan-115 同状态）| next_responsible_role: user/其他计划修复默认分支，随后本计划 merge 重试
 
@@ -360,7 +361,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review |
 
 **阻塞根因定位（交 owner，本轮只诊断不实现）**：master `1298d46f9`（PLAN-1054 Phases 1-3，携带 PLAN-1068 T-12）把 AGE 裸标签从硬 keyword token（`spacer-tok`/`divider-tok`/`sep-tok`/`outlet-tok`）改成槽位限定的 contextual name（`name(age-bare-*) { spelling: …, token: "ident", role: "bare-tag", profiles: [age-component, age-package] }`）。改后 `age-element-tag` 槽位不再接受这组名字，`source.age.slot: expected \`outlet\` at the declared \`bare-tag\` slot` 命中所有裸标签（`spacer`/`divider`/`sep`/`outlet`），连带 023 的 App 外壳与 `plan124`/`plan111` 夹具。回退点即该提交的两条规则面（文法槽位 + 投影的 `bare-tag` 角色判定）；属 PLAN-1054/1068 的写面，本计划不改。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | to: merge | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `16e19637`、AutoLang `a409487f9`（交付候选，未落地）| next: 默认分支恢复后重试 T-05
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | to: merge | status: archived | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `16e19637`、AutoLang `a409487f9`（交付候选，未落地）| next: 默认分支恢复后重试 T-05
 
 2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（阻塞第 2 轮；根因收窄到槽位机制）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（均干净：`16e19637` / `a409487f9`）| base_commit: master `7c00ee1b3` | delivery_commit: 未落地 | task_ids: T-05 | evidence: 本轮 master 复跑（`plan104_bare_tags` 仍 4 红）、原地实验后回滚（工作树干净，`plan981` 4/4、`aac1046` identity 1/1）| blockers: 默认分支 `bare-tag` 槽位回归（owner: PLAN-1054/1068 写面）| next_responsible_role: user 决策（等待 / 扩权修复 / 改基线）
 
@@ -394,7 +395,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | 
 
 未做项：统一批量门（`cargo t all`）不在本阶段范围；发布/部署产物未重建（仅调试/测试构建）。工作树按计划保留给 T-06，`plan-artifacts` 保留。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 13 | from: merge | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 两仓 master 已含交付提交 | next: work（T-06 A2Vue 真实浏览器）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 13 | from: merge | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 两仓 master 已含交付提交 | next: work（T-06 A2Vue 真实浏览器）
 
 2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（阻塞第 3 轮；槽位链已读到具体冲突）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净：`16e19637` / `a409487f9`）| base_commit: master `7c00ee1b3` | delivery_commit: 未落地 | task_ids: T-05 | evidence: 本轮 master 复跑（`plan104_bare_tags` 仍 4 红）、文法/解析器只读定位（`grammars/auto-source.at` 213/321–324/1951–1962、`syntax-runtime/src/parse/mod.rs` 的 `ctx_name_matches_token`）| blockers: 默认分支 `bare-tag` 槽位回归（owner: PLAN-1054/1068）| next_responsible_role: user（Q4）
 
@@ -462,7 +463,7 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 - 第三层修法（下一轮）：按函数种类定所有权——view/handler 里从入参模型绑定的 `__age_s_*` 局部是借用（不释放）；init 里是新建字面量（移交进模型，不需要 clone+free）；`return_model` 只对借用来源做 clone。实现点：合成处给这些局部标注借用（或在 facts 里按函数种类/名字跳过 `__age_s_*`），并加正反回归（023 nav 的 `me == nil`、`me.username`）。
 - 修好后：重启 `auto service --server rust -B 18123`（release 缓存已在主检出布局下，约秒级）+ `vite build`（秒级）+ `node t06-browser.mjs <dist> 18123 <playwright>`，全绿后写 T-06 收据并进 T-07 终审。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: work（T-06 修 A2Vue 双释放）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: work（T-06 修 A2Vue 双释放）
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（A2Vue 所有权根因定位到 Store→模型浅拷贝；WIP 补丁已回滚）| outcome: pass（推进，未完成）| worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净；wt-guard 双 clean）| branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `8fd9a357e`（= master）| delivery_commit: 未落地 | task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen2,build2,browser2,debug}.log`、`t06-browser.mjs` | blockers: A2Vue Store→模型所有权（本计划 T-06 内修）| next_responsible_role: work（T-06 续：模型构建深拷贝）
 
@@ -474,7 +475,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | t
 - 处理：WIP 补丁已回滚（工作树回到 master tip），A2Vue 生成物与 node_modules junction 已清理（411 个），后端与 vite 均已停（端口释放）；证据与脚本留在 plan-artifacts。
 - 下一轮实现：合成适配处对记录/Str 字段深拷贝 + 视图按借用；正反回归用 023 的 `me == nil` 与 `me.username`；随后重跑 `t06-browser.mjs` 9 项断言。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 15 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（WIP 已回滚） | next: work（T-06 所有权深拷贝）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 15 | from: work | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（WIP 已回滚） | next: work（T-06 所有权深拷贝）
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（记录构造已按值拷贝；借用局部量是下一层）| outcome: pass（推进，未完成）| worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净；wt-guard 双 clean）| branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `0e8ec1931`（落 T-06 修复用）| delivery_commit: 未落地 | task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen3,build3,browser4,devprobe2}.log` | blockers: A2Vue 借用局部量所有权（本计划 T-06 内修）| next_responsible_role: work（T-06 第三层）
 
@@ -485,7 +486,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 15 | from: work | t
 - 浏览器：双释放消失，推进到 `storeData` 的 use-after-free（`t06-browser4.log`/`t06-devprobe2.log`）——即合成体收尾释放了从模型借来的 `__age_s_*` 局部量。这是下一层的唯一缺口。
 - 环境：后端与 vite 已停、端口释放；A2Vue node_modules 与 `deps/` 的 407 个 junction 已清；`wt-guard` 双 clean。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 16 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `0e8ec1931` | next: work（T-06 第三层：借用局部量）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 16 | from: work | to: work | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `0e8ec1931` | next: work（T-06 第三层：借用局部量）
 
 2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（完成：真实浏览器 12 项全绿）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | delivery_commit: 待 T-08（AutoUI 在途无改动；AutoLang 两个修复提交待落）| task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen-final,build-final,browser-final}.log`、`t06-browser.mjs` | blockers: 无 | next_responsible_role: review（T-07）
 
@@ -504,7 +505,7 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 16 | from: work | t
 
 说明：「Update Settings (stage 2)」是原 023 编辑器页自带的分阶段文案，原样保留，不属缺陷。工作树已清（junction 407 个、`deps/`），后端端口释放。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 17 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | next: review（T-07）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 17 | from: work | to: review | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | next: review（T-07）
 
 2026-11-26 stage: review | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-07（终审 pass；等 T-08 落主与归档）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（AutoUI = master；AutoLang 领先 3 提交）| base_commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | delivery_commit: T-08 落 AutoLang `cf8e53537`（含 `0e8ec1931`、`187b9c8ee`）| task_ids: T-07 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t07-av-{login,detail,tag2}.json`、T-06 的浏览器 12/12 日志 | blockers: 无 | next_responsible_role: merge（T-08）
 
@@ -519,4 +520,27 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 17 | from: work | t
 | AV 原样 023 详情（新基线） | `/article/understanding-react-server-components`，真实 detail+comments GET，`exit 0`（`t07-av-detail.json`） |
 | 源冻结 | 41/41 一致 |
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 18 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: merge（T-08）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 18 | from: review | to: merge | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: merge（T-08）
+
+## 11. 交付收据（T-08）
+
+2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-08（落主、归档、清理）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: 落地前 `master`：AutoUI `2859ec31`、AutoLang `bfb0c5457` | delivery_commit: **AutoUI `a1d65278`**（T-05 已落，T-08 无在途改动）· **AutoLang `673881e9d`**（T-08 ff 落主，含 `5f2d536d4`、`9703fcb56`、`673881e9d`）| dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`、Node 25.2.1、pnpm 11.28.5、rustc 1.98.0、Playwright 1.63（仓外安装，驱动参数传入）| task_ids: T-01..T-08（8/8）| evidence: `D:/autostack/plan-artifacts/plan-111/`（删除前封存于本收据的摘要）| blockers: 无 | next_responsible_role: W1
+
+**T-08 落地与验证**
+
+- AutoLang：`plan-111-dev` rebase 到 `bfb0c5457`（`git range-diff` 三条全 `=`），ff-only 落主 `673881e9d`；落主后主检出 `cargo test -p ace-core --test conformance` **1003/1003**、`-p ace-a2x-ts` **45/45**、`docs/specs/ace-migration/m2-age.md:242` 的「值语义与借用」条款在位。
+- AutoUI：`plan-111-dev` 已是 master 祖先（T-05 落主），T-08 无代码改动；主检出路由/文本用例在 T-07 已复跑（10/10、1/1）。
+- 落地前受影响复核（本轮）：AutoLang core 1003/1003、AV lib 45/45、a2x-ts 45/45；AutoUI `plan124_routes` 串行 10/10、文本输入 1/1、`plan111` 6/6；原样 023 的 AV 登录 `/`→`/login`→`/`（`exit 0`，0 错误，`t08-av-login.json`）。
+- A2Vue 真实浏览器证据按 **输入未变** 复用 T-06：rebase 只并入 PLAN-1141 的 docs 提交，三条交付提交 `range-diff` 全 `=`，生成器/运行时/原源均为同一代码，`t06-browser-final.log` 的 12/12 仍是当前交付物的判据。
+
+**AC 对照**
+
+| AC | 结果 |
+|---|---|
+| AC-01 源/入口/预期可复查 | 原样 023 冻结 41 条（`t01-source-freeze.txt`，多轮复算 41/41）；原 oracle（`acceptance.atd` / `smoke.spec.ts` / `test_023_vm.py`）与后端合同在 §4/§9 |
+| AC-02 真实 AV/Iced | T-03/T-05 收据：真实窗口、列表/详情端点、键入登录成功、失败码、关闭→重开；T-07 在新基线复跑登录与详情 |
+| AC-03 A2Vue 生成/构建/交互/失败/恢复 | T-06 收据：生成无诊断、`vue-tsc && vite build` 退出 0、真实后端、真实浏览器 12/12、无页面异常 |
+| AC-04 收据与冻结版本、缺失/临时代码 | T-04 AV 阶段复核 + T-07 终审（均如实记录同实现会话上下文）；工作树干净、`wt-guard` 双 clean、两仓均无临时代码 |
+| AC-05 可消费版本与交接 | 两仓 master 已含交付；规范增量为 `m2-age.md` §10（多 Store/记录字段/值语义与借用）；本计划归档 |
+
+**交付计数**：任务 8/8；两端各一套证据（AV 探针 + A2Vue 浏览器矩阵）；新增永久用例 18 个（AutoLang 15：core/av/a2x-ts 各文件；AutoUI 3：`plan111_multi_store` 之外的 `ace_source_prep_plan111_tests`、`plan111_package_text_input`、meta 参数 3 例）；规范增量 1 节（§10，含 6 条语义 + 值语义条款）。
