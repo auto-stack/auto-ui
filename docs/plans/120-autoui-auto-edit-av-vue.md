@@ -145,12 +145,14 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [x] T-13 归一显式 `list` 字面量模型
   - work，AC-07，依赖 T-09。扩展 `normalize_store_model` 与元素定型。跑 V-08 及既有 store 归一回归。
   - 2026-11-26 `tabs` 与 `tree_expanded` 已归一并越过受检编译。`tree_nodes` 判定为需要 AGE 侧的 `fs.tree`、`json.to_value` 内建与动态行类型，转入 T-14，见 §9。
-- [ ] T-14 接通编辑器内建
+- [x] T-14 接通编辑器内建
   - work，AC-08，依赖 T-09、T-13。在受检 AGE 登记所需内建，新增读取控件实时状态的宿主通道（T-09 判定），并承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与动态行类型。
   - 2026-11-26 `tree_nodes` 的类型与阻断链第 1 条 `Tick` 已越过。其余内建与宿主读回通道未做；原样 041 现在停在 `menubar-menu`，归 T-15，见 §9。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
   - 2026-11-26 控件内建目录、MIR 准入/执行与宿主读回通道已接，V-09 的 AV 面有 4 例证据；原样 041 越过编辑器内建与 `toggle_id`，停在 `.字段[下标].成员 = 值` 的元素字段写（§9 第 17 轮）。V-09 的 Node 面与真实 Iced 编辑器实例键仍待做。
-- [ ] T-15 接通受检 Iced 控件
+  - 2026-11-26 关闭：V-09 双面齐（AV 4 例、Node 3 例，含无宿主 fail-closed 与发射面断言）；元素字段写归一、浮点上下文、动态列表边界/物化、共享 store 的 live 挂载均落；原样 041 在受检 Iced 车道挂载并出帧。实例键两侧同用 `code_editor::storage_key`。证据见 §9 第 18–23 轮。
+- [x] T-15 接通受检 Iced 控件
   - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
+  - 2026-11-26 关闭：V-10 的四项判据在**原样 041** 上取得脚本证据（编辑器输入→Store、对话框按钮、菜单项、树节点打开，另加卸载后迟到输入 `late_dropped=1`）；`plan120_auto_edit` 9/9（快捷键/menubar/工具栏），`plan124_routes` 10/10（NavigationMenu SFC 回归）；A2Vue 生成面 pin 住五类控件与应用级 Store 绑定（`plan120_a2vue` 1/1）。见 §9 第 23–24 轮。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -716,3 +718,18 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 22 | from: work | t
 - **下一阶段**：T-15 剩余——A2Vue 面的 menubar/alert-dialog、FileDialog 动态行、TreeView 动态行渲染；以及 §9 仍开放的合同冲突（`p122` 无守卫 `Process.exit` vs 041 `.ActQuit`）。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 23 | from: work | to: work | status: executing | outcome: pass，T-15 V-10 四项已验 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e` | next: work，T-15 剩余（Vue menubar/alert-dialog、FileDialog、TreeView 动态行）
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 A2Vue 生成面 + T-14/T-15 关闭 | outcome: pass，T-14、T-15 关闭 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e` | code_commit: AutoUI `68152acb`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15、T-14 | next_responsible_role: work，T-02 Gallery `code-editor` 页与 T-03 实窗运行
+
+- **A2Vue 生成面（新用例 `plan120_a2vue.rs`）**：原样 041 经 `generate_linked_front_sfc` 生成 66,890 行应用 SFC；控件族按受检发射面的实际拼写落地——`a2x_str_lit("code_editor")`（编辑器）、`"menubar-item"`（菜单条）、`a2x_str_lit("alert-dialog")`（确认弹层）、`tag: "TreeView"`、`tag: "FileDialog"`（包控件子件位）；应用级 Store 以 `aceRoutedStoreBinding = ["app::editor_store","EditorStore",[…]]` + `provideRoutedStore` 挂到应用实例；再生成逐字节相同。浏览器档仍在 `AUTO_UI_ACE_WEB_E2E` 门后（本轮未排程）。
+- **121 NavigationMenu 回归**：`plan124_routes` 10/10（含 `/navigationmenu` 那条 SFC 断言）。
+- **任务关闭**：T-14（编辑器内建 + 动态行 + 宿主通道，V-09 双面）与 T-15（受检 Iced 控件 + V-10 四项 + A2Vue 生成面）在计划里标 `[x]`，各附证据轮次。
+- **剩余**：T-02（Gallery `code-editor` 页、运行接口收口）、T-03 实窗运行与冻结、T-04 复核、T-05 合入、T-06..T-08（A2Vue 实跑/复核/合入与双面收据）。§9 仍挂着两条既有红（`p107` 异构 append、`p122` 无守卫 `Process.exit`）与 041 `.ActQuit` 的合同冲突。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `plan120_a2vue`（生成面 + 确定性） | 1/1。 | 27 s |
+| `plan124_routes`（串行） | 10/10。 | 6.8 s |
+| `plan120_auto_edit`（上一轮同树状态） | 9/9。 | 0.57 s |
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 24 | from: work | to: work | status: executing | outcome: pass，T-14 与 T-15 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `68152acb`、AutoLang `fc82b4a1e` | next: work，T-02 Gallery `code-editor` 页
