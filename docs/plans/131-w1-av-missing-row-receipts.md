@@ -4,8 +4,8 @@ status: drafting
 feature_name: W1 AV 缺收据行补证
 author: [ZCode]
 created_at: 2026-11-26
-updated_at: 2026-11-26
-plan_revision: 1
+updated_at: 2026-11-27
+plan_revision: 2
 current_step: 0
 total_steps: 8
 supersedes_spec_components: []
@@ -17,7 +17,15 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-承接 [AutoLang PLAN-985](../../../auto-lang/docs/plans/985-ace-m2-certification.md) r36 W1 AV 收据对账的 D-985-W1-02：按 [1071 冻结分母](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)，39 行在 AutoUI 104–126 的归档计划里找不到页级或例级 AV/Iced 收据。用户裁定（2026-11-26）：这些行全部留在 W1 分母，由本计划补收据并沉到 `m2-autoui.md` §14，不具名移出。当前为 r1，0/8，只做了规划，未实施。
+承接 [AutoLang PLAN-985](../../../auto-lang/docs/plans/985-ace-m2-certification.md) r36 W1 AV 收据对账的 D-985-W1-02：按 [1071 冻结分母](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)，39 行在 AutoUI 104–126 的归档计划里找不到页级或例级 AV/Iced 收据。用户裁定（2026-11-26）：这些行全部留在 W1 分母，由本计划补收据并沉到 `m2-autoui.md` §14，不具名移出。当前为 r2，0/8，只做了规划，未实施。
+
+**2026-11-27 r2 范围更新（待用户确认后开工）**。AutoLang PLAN-1146 阶段二合入后，用含全部修复的 `ace_node_desktop_window.exe`（auto-ui `10045cc1`）对 35 个示例做了默认入口装载普查（[PLAN-1146 §9 round 8](../../../auto-lang/docs/plans/1146-age-component-notes-015-av-replay.md)，债务 **D-985-W1-03**）：
+
+- 6 例装载并渲染：001、004、014、024、031-image-viewer、038。
+- 7 例编译与 MIR 通过、只差真实后端或准备好的 provider：015（接真实后端后已通过）、017、019、021、022、023、041。
+- **22 例装载失败**：002、003、005、006、007、008、009、010、011、012、013、016、018、020、025、026、027、028、029、030、031-paint、032。
+
+985 r36 把其中多数记为「有归档收据」，依据是归档计划文字。各计划登记的入口与准备步骤不同（`--source`、`--project`、`--back-origin` 加真实后端、先准备 provider），普查不等于收据失效；但 012、013、018、022 已用改动前的 master 二进制对照，首错相同，即早已不可复现。本计划因此增加一项职责：**对 22 例按各自登记的入口逐例重放核实**，能复现的补记当前结果，不能复现的由本计划修复或具名移交。这是本计划体量的主要不确定项——015 一例的修复用了 PLAN-1146 两阶段共十余处适配。
 
 ## 1. 目标
 
@@ -34,7 +42,9 @@ touched_goals: [GOAL-002]
 
 规范源为 `auto-os/widgets-gallery/src/front/pages/`（只读，不写）与 `auto-ui/examples/ui/`（原源零改动）。
 
-非目标：015-notes（归 [AutoLang PLAN-1146](../../../auto-lang/docs/plans/1146-age-component-notes-015-av-replay.md)）；A2Vue 收据；已交的 33 页与其余 32 个示例。
+非目标：015-notes（已由 [AutoLang PLAN-1146](../../../auto-lang/docs/plans/1146-age-component-notes-015-av-replay.md) 交付）；A2Vue 收据；已交的 33 个 Widgets 页。
+
+r2 新增职责：对普查中装载失败的 22 个示例按各自登记的入口逐例重放核实（D-985-W1-03）。
 
 ## 2. 架构方案
 
@@ -88,12 +98,14 @@ touched_goals: [GOAL-002]
 | 编号 | 完成条件 |
 |---|---|
 | AC-01 | 39 行各有归档交付的 AV/Iced 页级或例级收据，原源零改动，独立预期可追溯 |
+| AC-04 | 22 个已登记示例各有一行「按登记入口可复现／已修复／具名移出」的结论，985 §5 据此改准（D-985-W1-03 关闭） |
 | AC-02 | W1 行沉入 `m2-autoui.md` §14，985 §5 对账表与 D-985-W1-02 同步关闭 |
 | AC-03 | 同树冻结独立复审，实际窗口证据与交付提交绑定 |
 
 ## 8. 执行步骤
 
 - [ ] **T-01｜work｜冻结 39 行的入口、独立预期与首阻断**。逐页（例）跑一次装载级回放，记录哪些能过、哪些被拒及诊断。
+- [ ] **T-00｜work｜22 个已登记示例按登记入口重放核实（r2）**。逐例查归档计划登记的入口、准备步骤与后端要求，在当前 master 二进制上重放：能复现的补记当前结果；不能复现的按首阻断分组，给出「本计划修复／移交 AutoLang owner／改口径」的建议与体量估计，**先报用户裁定再动手修**。
 - [ ] **T-02｜work｜U01 与 U02**：button/label/input/form 及 U02 的 25 页，加 003、011。
 - [ ] **T-03｜work｜U03 余页与未归属页**：calendar/sidebar/toast/sonner、aspectratio/textarea/toggle/togglegroup。
 - [ ] **T-04｜work｜画廊 index** 及共享缺口的最小复现与 owner 登记。
