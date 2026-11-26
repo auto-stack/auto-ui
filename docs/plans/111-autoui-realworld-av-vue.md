@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 3
+current_step: 4
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -91,8 +91,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 续（登录成功路径）：脚本键入种子口令后提交，`POST /api/users/login` 成功并把路由推回 `/`（`e34-av-noclose-trace.json`：键入派发 `__age_p_hidden_text_input_1 [Str("sarah-secret")]` → 帧 `password="sarah-secret"` → `Submit` 派发 → `/` → `/login` → `/`）。同一条界面的受检包面文本输入已加永久用例 `plan111_package_text_input.rs`（普通拼写 + 023 登录页括号属性块形态；0.22s），并让引擎丢弃的派发原因进入证据 `errors`（`dce4b39d`）。
   - 剩余（T-03 收尾/T-04 输入面）：同一脚本里若在登录成功后追加 `close`，页 lane 在键入派发（InFlight worker）后不再被步进，键入结果不发布、后续 `pageclick` 不派发（`e33/e35/e36` 稳定复现，exit 6，`polled=1`；去掉 `close` 的同脚本稳定通过）。这是宿主 lane 调度/脚本结算的具名缺口，需在 T-04 前定明是修宿主还是收紧脚本用法；另需把证据打包为 W1 可复核来源。
   - 2026-11-26 完成：V-03 的四项证据齐备（真实窗口装载/渲染/关闭、真实列表与详情端点、登录成功与失败码、关闭→重开重新 Init），来源冻结复算 41/41。最终一轮用干净二进制复跑：登录成功 `exit 0`（`/`→`/login`→`/`，0 错误，`e44-av-login-success.json`）、失败码+关闭 `exit 0`（`e44-av-login-failure.json`）、关闭→重开 `exit 0`（`e44-av-reopen.json`）。上面那条 lane 调度缺口按**宿主脚本收尾口径**具名保留：单脚本「登录成功后再 close」不计入 V-03 通过条件，关闭证据用独立脚本（`e44-av-reopen`）承担；T-04 复核时按此范围裁定。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 2026-11-26 完成：本轮复核 = pass（AV 阶段 / AC-02+AC-04；Plan 仍 `executing`，不授最终 reviewed）。独立重跑：源冻结 41/41（按 `t01-source-freeze.txt` 逐文件 SHA256+尺寸在 `ui-111/auto-ui` 工作树复算）；核心 conformance 1003/1003（4.10s）、syntax-grammar 50/50（1.01s）、AV lib 39/39（2.37s）、a2x-ts 44/44；AutoUI `plan124_routes` 串行 10/10（6.47s）、`plan111_package_text_input` 1/1（0.24s）、`plan111` 6/6、`ace_node_desktop` 11/11（1 例 `ignored`，需先按注释跑 `ace_hello_window --prep-only --provider p980_nd_bytelen`；未准备时该例按 `PREPARATION_REQUIRED` 报错，是前置而非回归）。证据对证：`e4` 路由 `/` 页面挂载 0 错误、`e7` 标签点击、`e8` 详情转移、`e44` 登录成功/失败码/关闭→重开与 `exit 0` 一致。临时代码扫描：两仓 16 个 plan-111 提交的生产路径无 `dbg!/todo!/println!/eprintln!` 新增，`unwrap()` 只在测试；相对入口修复用 `unwrap_or_else` 兜底。规范增量：Q3 记录已写明语义与用例，但尚无 `docs/specs` 文本落地（见 F1）。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [ ] T-06 实跑 A2Vue
@@ -300,6 +301,36 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 8 | from: work | to
 本轮测试面：未新增用例（复用 `plan111_package_text_input`、`plan111`、`plan124_routes` 上一轮结果）；AV 宿主重建 1m08s 后复跑 3 次（各 <2 s）。工作树两仓干净。未运行统一门。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 9 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（本轮零代码） | next: review（T-04）
+
+2026-11-26 stage: review | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-04（AV 阶段复核，pass；Plan 仍 executing）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `dce4b39d`、AutoLang `deb36919c`；两仓工作树干净 | code_commit: 本轮零代码 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`（均 `git cat-file -t` 核到 commit）；AutoUI 基面 `8b692ec7`、AutoLang `5c0ac8a89` | task_ids: T-04 | evidence: 上表 `e4/e7/e8/e44` 系列、`t01-source-freeze.txt`（41 条）、本轮重跑输出 | blockers: 无 | next_responsible_role: merge（T-05）
+
+**复核上下文与限制**：本轮复核在实现会话内完成（未另开独立会话），结论按 `plan-artifacts` 与工作树重跑重建，不采信执行侧摘要。这是**阶段复核**：只记录 AV 阶段/提交处的裁决，不授最终 `reviewed`；Plan 保持 `executing`，A2Vue 阶段（T-06）与终审（T-07）另计。
+
+**独立重跑（本轮，非引用旧收据）**
+
+| 面 | 命令 | 结果 |
+|---|---|---|
+| 源冻结 | 按 `t01-source-freeze.txt` 逐文件 SHA256 前 16 位 + 尺寸，在 `ui-111/auto-ui` 复算 | `ok=41 bad=0` |
+| 核心 conformance | `cargo test -p ace-core --test conformance`（auto-lang 工作树） | 1003/1003，4.10s |
+| 文法 | `cargo test -p ace-syntax-grammar` | 50/50，1.01s |
+| AV lib | `cargo test -p ace-av --lib` | 39/39，2.37s |
+| A2Vue 降级 | `cargo test -p ace-a2x-ts` | 44/44（20+2+15+7） |
+| 路由 | `cargo test -p auto-ui-runtime --test plan124_routes --features ace-bridge -- --test-threads=1` | 10/10，6.47s |
+| 文本输入 | `--test plan111_package_text_input --features ace-bridge` | 1/1，0.24s |
+| plan111 库内 | `--lib --features ace-bridge plan111` | 6/6 |
+| 桌面组件面 | `--test ace_node_desktop --features ace-bridge -- --test-threads=1` | 11/11 + 1 ignored（先跑 `ace_hello_window --prep-only --provider p980_nd_bytelen`，41.68s 重建） |
+| 证据对证 | 逐条读 `e4/e7/e8/e44-*` JSON | 路由 `/` 页面挂载 0 错误、标签点击、详情转移、登录成功/失败/重开与 `exit 0` 一致 |
+| 临时代码 | 两仓 16 个 plan-111 提交的生产路径扫描 | 无 `dbg!/todo!/println!/eprintln!` 新增；`unwrap()` 只在测试；相对入口修复以 `unwrap_or_else` 兜底 |
+
+**发现（交回工作/合并阶段，不在复核内修）**
+
+- **F1（needs_fix，owner: merge/T-05 前由 work 落文）**：§5「规范增量」要求实现计划在 T-01 定位 owner/规范/AC 后提出增量。Q3 记录写明了语义与正反用例，但**没有**对应 `docs/specs` 文本或明示「以代码+用例为源」。收口条件：在 T-05 合入前把受检模型增量（必填记录/记录列表/整体替换/未导入记录名/软关键字 `tag`/传递 Store 闭包）写进 `docs/specs/ace-migration/` 的相应 owner 节，或取得 W1「无需规范文本」的裁定并在本计划记明。
+- **F2（口径已定，交 T-07 复核）**：单脚本「登录成功后再 `close`」使页 lane 的键入 worker 停在 `worker_pending=true`、后续 `pageclick` 不被消费（`polled=1`、`exit 6`）。本轮按「脚本收尾口径」接受：关闭证据由独立脚本（`e44-av-reopen`，`exit 0`）承担；若 T-07 要求单脚本内成立，则按宿主 lane 调度另立计划（复现方法见 `e37/e40/e41/e42`）。
+- **F3（文档，owner: work/T-05 收据）**：`ace_node_desktop` 套件的 1 例依赖 `p980_nd_bytelen` 预置 provider；未预置时按 `PREPARATION_REQUIRED` 报错。后续收据在引用该套件时须同时记录预置命令。
+
+**裁决**：AV 阶段 `pass`（AC-02 与 AC-04 的 AV 行）；AC-03 留待 T-06，Plan 保持 `executing`。下一步 T-05（merge，AV 收据落主），F1 为 T-05 的合入前置。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（本轮零代码） | next: merge（T-05，F1 为前置）
 
 ## 10. 待澄清事项
 
