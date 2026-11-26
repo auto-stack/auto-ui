@@ -122,6 +122,8 @@ pub(crate) struct PackageControl {
     pub context_menu: Option<usize>,
     pub double_click: Option<usize>,
     pub input: Option<usize>,
+    /// PLAN-120（T-15）：`oncursor` 的受检事件目标（编辑器光标/选区变化）。
+    pub cursor: Option<usize>,
     editor_focus: Option<String>,
     pub submit: Option<usize>,
     pub on_focus: bool,
@@ -861,7 +863,12 @@ impl ViewBindings<'_> {
             let name = event.key.to_ascii_lowercase();
             let mut parts = name.split('.');
             match parts.next() {
-                Some("oninput") if matches!(element.tag.as_str(), "input" | "textarea") && name == "oninput" => {
+                Some("oninput")
+                    if matches!(
+                        element.tag.as_str(),
+                        "input" | "textarea" | "code_editor" | "code-editor"
+                    ) && name == "oninput" =>
+                {
                     control.input = Some(self.editor_action(event, true)?);
                     if element.tag == "input" {
                         control.editor_focus = Some(crate::ui::view::fallback_input_id(
@@ -869,6 +876,13 @@ impl ViewBindings<'_> {
                             property(element, "type") == Some("password"),
                         ));
                     }
+                }
+                // PLAN-120（T-15）：编辑器光标/选区变化——事件不带载荷，处理
+                // 器经 `code_editor_cursor_*`/`selection_len` 读回。
+                Some("oncursor")
+                    if matches!(element.tag.as_str(), "code_editor" | "code-editor") =>
+                {
+                    control.cursor = Some(self.action(event, false)?);
                 }
                 Some("onenter") if element.tag == "input" && name == "onenter" => {
                     control.submit = Some(self.editor_action(event, false)?);

@@ -324,16 +324,20 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
             "send" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let message = fields.next().unwrap_or("").to_owned();
-                let Some(number) = fields.next() else {
-                    eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
+                // 值位可以含 `:`（JSON 载荷），所以余下各段重新拼回。
+                let payload: Vec<&str> = fields.collect();
+                if payload.is_empty() {
+                    eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a value");
                     std::process::exit(2);
-                };
+                }
+                let payload = payload.join(":");
                 // PLAN-120（T-15）：数值位解析不出数时按**文本载荷**理解
-                // （树节点消息是 `str`；`send:0:TreeSelect:src/main.at`）。
-                let value = match number.parse::<f64>() {
-                    Ok(value) if number.contains('.') => SendValue::Float(value),
+                // （树节点消息是 `str`；`send:0:TreeSelect:src/main.at`）；
+                // `%XX` 转义可承载 JSON（`send:0:SaveAccepted:%7B…%7D`）。
+                let value = match payload.parse::<f64>() {
+                    Ok(value) if payload.contains('.') => SendValue::Float(value),
                     Ok(value) => SendValue::Int(value as i64),
-                    Err(_) => SendValue::Text(number.to_owned()),
+                    Err(_) => SendValue::Text(percent_decode(&payload)),
                 };
                 ScriptStep::Send { instance, message, value }
             }
@@ -349,4 +353,23 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
         out.push((tick, step));
     }
     out
+}
+/// PLAN-120（T-15）：脚本值位的 `%XX` 转义解码（UTF-8 字节序列）。
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

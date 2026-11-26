@@ -298,6 +298,13 @@ impl FrameView<'_> {
         if element.tag == "textarea" {
             return self.textarea(element, path, style);
         }
+        // PLAN-120（T-15）：受检帧的编辑器控件。身份取元素 `key`（循环键或
+        // `key` 属性），与宿主内建共用 `code_editor::storage_key`——
+        // `code_editor_text("tab-main")` 读的就是这一台；变更/光标事件按受检
+        // 事件目标派发（`oninput`/`oncursor` 都不带载荷，处理器读注册表）。
+        if matches!(element.tag.as_str(), "code_editor" | "code-editor") {
+            return self.code_editor(element, path, style);
+        }
         if element.tag == "video" {
             return self.video(element, path, style);
         }
@@ -612,6 +619,48 @@ impl FrameView<'_> {
                 .collect());
         }
         self.focusable(input.build(), path, None)
+    }
+
+    /// PLAN-120（T-15）：受检帧里的代码编辑器（见 `element()` 的分支）。
+    fn code_editor(
+        &self,
+        element: &WidgetElement,
+        path: &[usize],
+        style: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
+        let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+        let key = element
+            .identity_key()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ace-editor-{session}-{instance}-{path:?}"));
+        let value = prop(element, "content")
+            .or_else(|| prop(element, "value"))
+            .unwrap_or_default()
+            .to_owned();
+        let mut editor = View::code_editor(key.clone())
+            .value(value)
+            .lang(prop(element, "lang").unwrap_or("none"));
+        if let Some(style) = style {
+            editor = editor.with_style(style);
+        }
+        let control = self.frame.control(path);
+        if let Some(target) = control.and_then(|control| control.input) {
+            editor = editor.on_change(NodeDesktopMsg::PackageClick {
+                session,
+                instance,
+                revision,
+                target,
+            });
+        }
+        if let Some(target) = control.and_then(|control| control.cursor) {
+            editor = editor.on_cursor(NodeDesktopMsg::PackageClick {
+                session,
+                instance,
+                revision,
+                target,
+            });
+        }
+        self.focusable(editor.build(), path, None)
     }
 
     fn textarea(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
