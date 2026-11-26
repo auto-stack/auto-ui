@@ -372,6 +372,12 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | 
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
 
+**Q4（2026-11-26，待裁定）——默认分支的 AGE 裸标签槽位回归由谁修、本计划怎么交付？**
+
+- 事实：master `1298d46f9`（PLAN-1054 Phases 1-3，携带 PLAN-1068 T-12）把 AGE 裸标签从硬 keyword token 改成 `name(..., role: "bare-tag")` 的槽位限定拼写；改后 `spacer`/`divider`/`sep`/`outlet` 在受检前门报 `source.age.slot: expected … at the declared \`bare-tag\` slot`。未改动的 master 检出上 `plan104_bare_tags` 4 红、`plan106_entry_if_chain` 1 红、`plan979_component_profile` 1 红；同因 `plan124_routes` 9/10、`plan111_package_text_input` 1 红，原样 023 `--project` 装载失败。原地实验补 `age-bare-outlet` 一条 alternative 后仍红且报错前移到 `spacer`，说明断点在 `syntax-runtime` 的槽位判定，不是缺一条规则。
+- 可选：① 等 1054/1068 owner 修（本计划保持 executing；工作树 `16e19637`/`a409487f9` 与证据保留，master 恢复后重跑受影响组再 ff 落地）；② 授权 111 接管该写面（需同步改 owner 归属与 AC-04 复审口径，并重算文法冻结 ID）；③ 把交付基线回退到上一次绿的 master（不推荐：已审实现会落在旧基面，且与「AV 达成后交给 W1」的时间点冲突）。
+- 建议：选 ①。该回归不是 023 特有，修它属于 1054/1068 的交付责任；本计划的其余面（语言、AutoUI、A2Vue 生成器、023 源）都已就绪。
+- 解除条件：你给出 Q4 的选项；选 ① 时默认分支变绿后我直接重试 T-05。
 **Q3（2026-11-26，已裁定：选 1）**——023 的 Store 带记录型字段，受检模型当前只放行 121 加的可选记录（`?T`）；是否授权 111 把必填记录和记录列表纳入受检模型？
 
 - 事实：两端现在同报 `` `model` field `st_me` has type `User`, which this slice cannot hold yet ``（`age_component.rs::model_type` / `lambda_value_fn` 只认 int/bool/str/`[]T` 列表和可选记录）。023 的两个 Store 共 5 个记录型字段：`me User`、`viewed_profile User`、`current_article Article`（必填，带记录字面量初值），`articles []Article`、`comments []Comment`（记录列表）。原 Vue 生成里这些字段就是以记录字面量初值持有、之后整体替换成接口返回值（`stores/useAuthStore.ts`、`useArticleStore.ts`）。写面在 AutoLang 受检模型（`field_ann`、所有权与快照布局 `StoreLayout`）和两端运行时的值模型，没有在途计划持有。
