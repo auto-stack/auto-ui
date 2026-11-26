@@ -809,4 +809,4 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 51 | from: review |
 - **holds**：无 plan-artifacts 遗留 hold；G-1（真实鼠标点击控件条）、G-2（修复后视频画面截图）仍为未关闭的产品门，owner=后续桌面可用会话，closure=在解锁工作站上补真实点击与截图；不影响本次代码/验收交付。
 - **batch regression due check**：PLAN-115 非 10 的倍数、无命名里程碑，不触发 auto-plan-regress 批次门。
 
-stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 52 | from: merge | to: complete | status: archived | outcome: pass | commit: 待归档提交 | next: complete
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 52 | from: merge | to: complete | status: archived | outcome: pass | commit: e6f71e7f | next: complete
