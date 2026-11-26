@@ -94,24 +94,7 @@ async function waitForServer(url, deadlineMs) {
       throw new Error(`fs.tree lost nested ids: ${JSON.stringify(treeIds)}`);
     }
 
-    // B3 回归：menubar 的条目激活与外部按下都要收起菜单。
-    const menu = await page.evaluate(() => {
-      const details = document.querySelector('details.ace-menubar-menu');
-      if (!details) return { missing: true };
-      const summary = details.querySelector('summary');
-      summary.click();
-      const opened = details.open;
-      const item = details.querySelector('[role="menu"] [role="menuitem"]');
-      item.click();
-      const afterItem = details.open;
-      summary.click();
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      const afterOutside = details.open;
-      return { opened, afterItem, afterOutside };
-    });
-    if (menu.missing || !menu.opened || menu.afterItem || menu.afterOutside) {
-      throw new Error(`menubar dismissal failed: ${JSON.stringify(menu)}`);
-    }
+
 
     // 打开 Console 面板：保存/取消的终态日志在面板里可见（关闭态不渲染）。
     await page.locator('summary', { hasText: '视图' }).first().click();
@@ -174,6 +157,24 @@ async function waitForServer(url, deadlineMs) {
       throw new Error(`cancel check failed: ${JSON.stringify(cancelled)}`);
     }
 
+    // B3 回归：menubar 的条目激活与外部按下都要收起菜单。
+    const menu = await page.evaluate(() => {
+      const details = document.querySelector('details.ace-menubar-menu');
+      if (!details) return { missing: true };
+      const summary = details.querySelector('summary');
+      summary.click();
+      const opened = details.open;
+      const item = details.querySelector('[role="menu"] [role="menuitem"]');
+      item.click();
+      const afterItem = details.open;
+      summary.click();
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      const afterOutside = details.open;
+      return { opened, afterItem, afterOutside };
+    });
+    if (menu.missing || !menu.opened || menu.afterItem || menu.afterOutside) {
+      throw new Error(`menubar dismissal failed: ${JSON.stringify(menu)}`);
+    }
     if (errors.length !== 0) throw new Error(`page errors: ${errors.join(' | ')}`);
     await browser.close();
     console.log(`P120_A2VUE_OK port=${port} mount=1 dialog=1 save=1 cancel=1`);
