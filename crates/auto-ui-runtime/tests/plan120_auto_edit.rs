@@ -154,11 +154,12 @@ const TOOLED: &str = r#"    actions {
                 enabled_if: ".count > 0")
         action (id: "tally.add", handler: .Add, title: "Add", shortcut: "Ctrl+a")
 
+        // 工具栏项引用注册表里的两个 id；未知 id 现在在**源位置**被拒（见 core 的
+        // `p120_actions_reject_an_unknown_toolbar_action_at_its_source_position`）。
         toolbar {
             item (action: "tally.inc")
             sep
             item (action: "tally.add")
-            item (action: "tally.missing")
         }
     }
 "#;
@@ -181,7 +182,7 @@ fn iced_empty_toolbar_synthesizes_the_registered_buttons() {
     let (mut window, session) = tooled();
     let add = find_button(&window.view(), "Add").expect("the synthesized Add button");
     assert!(matches!(button_state(&window.view(), "Inc"), Some((_, true))), "Inc is disabled at count 0");
-    assert!(has_text(&window.view(), "unknown action `tally.missing`"), "an unknown toolbar action is named on screen");
+
     window.on(add);
     window.on(NodeDesktopMsg::BridgeTick);
     assert_eq!(count(session), 10);
@@ -374,5 +375,14 @@ fn iced_editor_change_reaches_the_oninput_handler() {
         1,
         "the editor's on_change must dispatch the authored oninput handler"
     );
+    // 反面：同一个目标的**点击**仍是 stale（新输入种类没有把点击变成编辑变更）。
+    window.on(NodeDesktopMsg::PackageClick {
+        session: session as i32,
+        instance: 0,
+        revision: 0,
+        target,
+    });
+    window.on(NodeDesktopMsg::BridgeTick);
+    assert_eq!(count(session), 1, "a click on the oninput target must stay stale");
     with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
 }

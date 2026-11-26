@@ -124,6 +124,9 @@ pub(crate) struct PackageControl {
     pub input: Option<usize>,
     /// PLAN-120（T-15）：`oncursor` 的受检事件目标（编辑器光标/选区变化）。
     pub cursor: Option<usize>,
+    /// PLAN-120：这个 `oninput` 属于受检编辑器（内容变化），不是文本控件的
+    /// 键入——只有它接受 `EditorChange`。
+    pub editor_change: bool,
     editor_focus: Option<String>,
     pub submit: Option<usize>,
     pub on_focus: bool,
@@ -156,6 +159,8 @@ pub struct PackageAction {
     pub(super) message: String,
     pub(super) anchor: ace_core::atom_text::Span,
     pub(super) input_value: Option<usize>,
+    /// PLAN-120：`oninput` 属于受检编辑器（接受 `EditorChange`）而非文本控件。
+    editor_change: bool,
     disabled: bool,
     queued_control: Option<String>,
 }
@@ -382,7 +387,8 @@ impl PackageFrame {
                         action.source.key.eq_ignore_ascii_case("oninput")
                     }
                     PackageEventInput::EditorChange => {
-                        action.source.key.eq_ignore_ascii_case("oninput")
+                        action.editor_change
+                            && action.source.key.eq_ignore_ascii_case("oninput")
                     }
                     _ => !action.source.key.eq_ignore_ascii_case("oninput"),
                 }
@@ -861,6 +867,7 @@ impl ViewBindings<'_> {
             message,
             anchor: self.description.components[node].head_span,
             input_value: event.input_text,
+            editor_change: false,
             disabled,
             queued_control: None,
         });
@@ -879,7 +886,10 @@ impl ViewBindings<'_> {
                         "input" | "textarea" | "code_editor" | "code-editor"
                     ) && name == "oninput" =>
                 {
-                    control.input = Some(self.editor_action(event, true)?);
+                    let editor = matches!(element.tag.as_str(), "code_editor" | "code-editor");
+                    let target = self.editor_action(event, true)?;
+                    self.actions[target].editor_change = editor;
+                    control.input = Some(target);
                     if element.tag == "input" {
                         control.editor_focus = Some(crate::ui::view::fallback_input_id(
                             property(element, "placeholder").unwrap_or_default(), None,
