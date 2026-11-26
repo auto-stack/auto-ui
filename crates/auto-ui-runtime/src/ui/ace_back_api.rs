@@ -433,7 +433,10 @@ fn write_binding(
     }
     let mut params = Vec::new();
     let mut fields = Vec::new();
-    // GET/DELETE carry their non-path parameters as a query string.
+    // GET/DELETE carry their non-path parameters as a query string, unless one
+    // of them cannot be spelt there (see `payload_form` below).
+    let query_only = matches!(method, "GET" | "DELETE");
+    let mut as_query = query_only;
     let mut query: Vec<(String, String)> = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
         // A `meta str` argument is the request-metadata convention the server
@@ -456,11 +459,13 @@ fn write_binding(
             ("[]str" | "List<str>", true, ParamSource::Body) => "List<Str>",
             _ => return Err(unsupported()),
         };
-        // A GET/DELETE carries its parameters as a query string, where the checked
-        // profile can only spell `int` and text. A bool or list parameter stays a
-        // named rejection on those methods rather than an uncompilable binding.
-        if matches!(method, "GET" | "DELETE") && matches!(ty, "bool" | "List<Str>") {
-            return Err(unsupported());
+        // The checked profile can only spell `int` and text in a query string. A
+        // bool or list parameter on GET/DELETE keeps the earlier JSON-payload
+        // form instead, so an app that referenced such an endpoint still loads
+        // (013's `remove_completed(done bool)`); that request is no more broken
+        // than it was.
+        if query_only && param.source != ParamSource::Path && matches!(ty, "bool" | "List<Str>") {
+            as_query = false;
         }
         params.push(format!("arg{index} {ty}"));
         if param.source != ParamSource::Path {
@@ -527,15 +532,14 @@ fn write_binding(
     // append its JSON payload after `?`, which no real backend parses. The
     // parameters now travel as `?name=value&name=value`. The checked profile
     // has no URL encoding, so values are spelt as they are.
-    let query_only = matches!(method, "GET" | "DELETE");
-    if query_only && query.is_empty() {
+    if query_only && (query.is_empty() || !as_query) {
         literal.push('?');
     }
     if !literal.is_empty() {
         path.push(format!("{literal:?}"));
     }
     for (position, (key, value)) in query.iter().enumerate() {
-        if !query_only {
+        if !as_query {
             break;
         }
         let separator = if position == 0 { '?' } else { '&' };
@@ -546,15 +550,16 @@ fn write_binding(
     let fields = fields.join(", ");
     writeln!(source, "pub fn {name}({params}) {} {{", result.spelling()).unwrap();
     writeln!(source, "    let url = {path}").unwrap();
-    if !query_only {
+    if !as_query {
         if fields.is_empty() {
             writeln!(source, "    let payload = \"{{}}\"").unwrap();
         } else {
             writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
         }
     }
+    let url = if as_query { "url" } else { "url + payload" };
     match method {
-        "GET" => writeln!(source, "    let wire = Http.get_json(url)").unwrap(),
+        "GET" => writeln!(source, "    let wire = Http.get_json({url})").unwrap(),
         "POST" => writeln!(
             source,
             "    let wire = json.parse(Http.post_json(url, payload))"
@@ -572,7 +577,7 @@ fn write_binding(
         .unwrap(),
         "DELETE" => writeln!(
             source,
-            "    let wire = json.parse(Http.delete(url))"
+            "    let wire = json.parse(Http.delete({url}))"
         )
         .unwrap(),
         _ => unreachable!(),
@@ -871,12 +876,16 @@ pub fn search_notes(query []str) []Note {
     }
 
     #[test]
-    fn plan1146_a_bool_query_parameter_is_rejected_instead_of_mispelt() {
+    fn plan1146_a_bool_parameter_keeps_the_payload_form_on_get_and_delete() {
         let api = r#"
 pub type Note = { id int }
 #[api(method = "GET", path = "/api/notes")]
 pub fn list_notes(pinned bool) []Note {
     return []
+}
+#[api(method = "DELETE", path = "/api/notes/completed")]
+pub fn remove_completed(done bool) bool {
+    return true
 }
 #[api(method = "POST", path = "/api/notes")]
 pub fn find_notes(pinned bool) []Note {
@@ -887,28 +896,26 @@ pub fn find_notes(pinned bool) []Note {
         let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
         let contract = ApiContract::build(&api);
         let bind = |name: &str| {
+            let mut out = String::new();
             write_binding(
-                &mut String::new(),
+                &mut out,
                 contract.endpoints.iter().find(|e| e.fn_name == name).unwrap(),
                 &api.types,
                 &mut BTreeSet::new(),
                 BackendTarget::Scoped,
             )
+            .unwrap();
+            out
         };
-        assert_eq!(
-            bind("list_notes").unwrap_err(),
-            "unsupported checked signature for `list_notes`"
-        );
-        // A body parameter keeps its JSON spelling on the other methods.
-        let mut post = String::new();
-        write_binding(
-            &mut post,
-            contract.endpoints.iter().find(|e| e.fn_name == "find_notes").unwrap(),
-            &api.types,
-            &mut BTreeSet::new(),
-            BackendTarget::Scoped,
-        )
-        .unwrap();
+        // A bool cannot be spelt into a query string: the binding keeps the
+        // earlier JSON-payload form so the app still loads (013 does this).
+        let get = bind("list_notes");
+        assert!(get.contains("let url = \"auto:back:/api/notes?\""), "{get}");
+        assert!(get.contains("let payload = json.stringify({pinned: arg0})"), "{get}");
+        assert!(get.contains("Http.get_json(url + payload)"), "{get}");
+        let delete = bind("remove_completed");
+        assert!(delete.contains("Http.delete(url + payload)"), "{delete}");
+        let post = bind("find_notes");
         assert!(post.contains("let payload = json.stringify({pinned: arg0})"), "{post}");
         assert!(post.contains("Http.post_json(url, payload)"), "{post}");
     }
