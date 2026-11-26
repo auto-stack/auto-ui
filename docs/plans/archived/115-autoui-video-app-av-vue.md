@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-115
-status: reviewed
+status: archived
 feature_name: U05 Video App 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 9
+current_step: 10
 total_steps: 10
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -18,7 +18,7 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [107](archived/107-autoui-u05-media-chart-and-paint-apps-av-vue.md) 的 U05 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [107(107-autoui-u05-media-chart-and-paint-apps-av-vue.md) 的 U05 原矩阵承接本页所列行。 [原分母与交付映射](../README.md)。
 
 ## 1. 目标
 
@@ -26,7 +26,7 @@ touched_goals: [GOAL-002]
 
 | 原项目 | 原验收重点 |
 |---|---|
-| [019-video-app](../../examples/ui/019-video-app/pac.at) | 真实媒体载入、切换、播放与坏源恢复 |
+| [019-video-app](../../../examples/ui/019-video-app/pac.at) | 真实媒体载入、切换、播放与坏源恢复 |
 
 ## 2. 架构与跨仓职责
 
@@ -38,7 +38,7 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 ## 4. 来源与前置
 
-用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
 使用的播放端口若尚未交付，接 116/090 的对应接口；门户服务验收独立推进。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
@@ -142,8 +142,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-07 独立终审（**r2 终审：pass**）
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
   - 2026-11-26 终审（`auto-ui de198a10`，交付代码 `78f1e62e`；`auto-lang bb690f003`）：AC-01–AC-05 全 pass；主检出 AV ctl 四条命令 `Ok`（1783 帧）、s1 `/watch/12`（1587 帧、BigBuckBunny+WhatCar）、s2 `/watch/7`→`/watch/1`（2066 帧、`unrecognized file format -17`、ForBiggerMeltdowns+恢复）、A2Vue 原 smoke **10/10**（35.2s）、`plan115_` 14/14（1.89s）。无阻塞 finding。T-08 归档/清理待做；G-1/G-2 仍为未关闭门。详见 §9 第 51 轮。
-- [ ] T-08 正式交付与归档
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
+  - 2026-11-26 完成：auto-ui `78f1e62e` + auto-lang `bb690f003` 已 ff-only 落主；规范 `ace-package-widgets.md` 已落；计划归档到 `docs/plans/archived/115-autoui-video-app-av-vue.md`（链接已按归档目录重校）；`plan-artifacts/plan-115/` 与 `D:/autostack/.wt/ui-115/{auto-ui,auto-lang}` 已清理。G-1/G-2 作为未关闭门保留在 §10。
 
 ## 9. 复审记录
 
@@ -799,3 +800,13 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 50 | from: merge | 
 - **结论**：final pass；T-08 完成归档/清理前不得声称已交付；G-1/G-2 仍需在可用桌面上补。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 51 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/auto-ui | commit: de198a10 | next: merge（T-08）
+
+2026-11-26 stage: merge（T-08 归档/清理） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | delivery_commit: auto-ui `78f1e62e`、auto-lang `bb690f003` | archive: `D:/autostack/auto-ui/docs/plans/archived/115-autoui-video-app-av-vue.md` | cleaned: yes
+
+- **prepared/landed/canonical_verified**：见 §9 第 50 轮；落地后 `de198a10` 清掉 `P115_NO_PREP`/`P115_DUMP_UNITS` 并把 `video_store` 硬编码改为纯 store 单元判定；主检出复验 ctl/s1/s2 与 A2Vue 10/10 通过。
+- **archived**：`git mv` 到 `docs/plans/archived/`，`status: archived`，`current_step: 10`；归档目录下相对链接重校（`../../../../auto-lang`、`../../../examples`、`../../specs`、`../README.md`、同目录 107），7 条链接全部可解析。
+- **cleaned**：auto-ui `plan-115-fix`、auto-lang `plan-115-dev` 分支删除；`D:/autostack/.wt/ui-115/{auto-ui,auto-lang,auto-down,auto-web,p115-019}` 与空组目录删除（auto-ui 目录因残留 Vite/esbuild 进程分两步清理，最终 guard clean 后移除）；`D:/autostack/plan-artifacts/plan-115/` 8.8GB 删除；registry `.retention/policy.json` 追加 `auto-ui/PLAN-115` `deleted-at-merge` 条目（archive sha256 `8CBE28AA…`）。
+- **holds**：无 plan-artifacts 遗留 hold；G-1（真实鼠标点击控件条）、G-2（修复后视频画面截图）仍为未关闭的产品门，owner=后续桌面可用会话，closure=在解锁工作站上补真实点击与截图；不影响本次代码/验收交付。
+- **batch regression due check**：PLAN-115 非 10 的倍数、无命名里程碑，不触发 auto-plan-regress 批次门。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 52 | from: merge | to: complete | status: archived | outcome: pass | commit: 待归档提交 | next: complete
