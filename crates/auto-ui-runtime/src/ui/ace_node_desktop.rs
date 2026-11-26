@@ -2483,7 +2483,13 @@ impl NodeDesktopBridge {
             if candidates.first().is_some_and(|node| node.members.iter().any(|row| row.role == "route")) {
                 let app = std::path::Path::new(path);
                 let (units, paths) = front_package_units(app, package_src, &front_route_modules(app)?)?;
-                return Self::load_front_package(app, units, instances, paths);
+                return Self::load_front_package(
+                    app,
+                    units,
+                    instances,
+                    paths,
+                    &(str::to_string as fn(&str) -> String),
+                );
             }
             if candidates.iter().any(|node| !node.package_imports.is_empty())
                 || candidates.first().is_some_and(|node| node.members.iter().any(|row| {
@@ -2775,7 +2781,7 @@ impl NodeDesktopBridge {
             let modules = front_route_modules(app_at)?;
             let (units, paths) =
                 super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
-            Self::load_front_package(app_at, units, instances, paths)
+            Self::load_front_package(app_at, units, instances, paths, rewrite)
         })
     }
 
@@ -2784,6 +2790,7 @@ impl NodeDesktopBridge {
         units: Vec<PackageModuleInput>,
         instances: usize,
         paths: RouteModulePaths,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Self, String> {
         let mut units = super::ace_source_prep::prepare_store_units(units);
         // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
@@ -2812,7 +2819,14 @@ impl NodeDesktopBridge {
         let backend = match super::ace_back_api::append_contract(
             app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
         )? {
-            Some(path) => Some(path),
+            Some(path) => {
+                // PLAN-1146（015）：生成的后端绑定也是一个单元，宿主的地址改写
+                // （`--back-origin` 把 `auto:back:` 前缀换成真实后端）同样作用到它。
+                if let Some(binding) = units.last_mut() {
+                    binding.source = rewrite(&binding.source);
+                }
+                Some(path)
+            }
             // PLAN-115 r2：合同已被 prep 内联（`use back.api` 被空白化），
             // `append_contract` 看不到导入；仍按工程入口挂上受检后端会话。
             None => super::ace_back_api_legacy::back_api_entry(app_at),

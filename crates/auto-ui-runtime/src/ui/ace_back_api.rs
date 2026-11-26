@@ -433,6 +433,8 @@ fn write_binding(
     }
     let mut params = Vec::new();
     let mut fields = Vec::new();
+    // GET/DELETE carry their non-path parameters as a query string.
+    let mut query: Vec<(String, String)> = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
         // A `meta str` argument is the request-metadata convention the server
         // injects. The original Vue client sends it as a query key or body
@@ -460,6 +462,12 @@ fn write_binding(
                 return Err(unsupported());
             }
             fields.push(format!("{}: arg{index}", param.name));
+            let value = if ty == "int" {
+                format!("arg{index}.to_string()")
+            } else {
+                format!("arg{index}")
+            };
+            query.push((param.name.clone(), value));
         }
     }
     let mut literal = format!("{}/api", target.prefix());
@@ -509,24 +517,38 @@ fn write_binding(
     }
     let result = JsonType::parse(&endpoint.response_decl, types).ok_or_else(unsupported)?;
     result.record_names(records);
-    if matches!(method, "GET" | "DELETE") {
+    // PLAN-1146 (015 `search_notes(query str)`): a parameterised GET used to
+    // append its JSON payload after `?`, which no real backend parses. The
+    // parameters now travel as `?name=value&name=value`. The checked profile
+    // has no URL encoding, so values are spelt as they are.
+    let query_only = matches!(method, "GET" | "DELETE");
+    if query_only && query.is_empty() {
         literal.push('?');
     }
     if !literal.is_empty() {
         path.push(format!("{literal:?}"));
+    }
+    for (position, (key, value)) in query.iter().enumerate() {
+        if !query_only {
+            break;
+        }
+        let separator = if position == 0 { '?' } else { '&' };
+        path.push(format!("{:?} + {value}", format!("{separator}{key}=")));
     }
     let path = path.join(" + ");
     let params = params.join(", ");
     let fields = fields.join(", ");
     writeln!(source, "pub fn {name}({params}) {} {{", result.spelling()).unwrap();
     writeln!(source, "    let url = {path}").unwrap();
-    if fields.is_empty() {
-        writeln!(source, "    let payload = \"{{}}\"").unwrap();
-    } else {
-        writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
+    if !query_only {
+        if fields.is_empty() {
+            writeln!(source, "    let payload = \"{{}}\"").unwrap();
+        } else {
+            writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
+        }
     }
     match method {
-        "GET" => writeln!(source, "    let wire = Http.get_json(url + payload)").unwrap(),
+        "GET" => writeln!(source, "    let wire = Http.get_json(url)").unwrap(),
         "POST" => writeln!(
             source,
             "    let wire = json.parse(Http.post_json(url, payload))"
@@ -544,7 +566,7 @@ fn write_binding(
         .unwrap(),
         "DELETE" => writeln!(
             source,
-            "    let wire = json.parse(Http.delete(url + payload))"
+            "    let wire = json.parse(Http.delete(url))"
         )
         .unwrap(),
         _ => unreachable!(),
@@ -621,8 +643,48 @@ pub fn get_profile(username str, meta List<int>) User {
     fn plan111_meta_argument_travels_as_query_key_on_get() {
         let out = bindings(META_API, &["current_user"]);
         assert!(out.contains("pub fn current_user(arg0 str) User {"), "{out}");
-        assert!(out.contains("let payload = json.stringify({meta: arg0})"), "{out}");
-        assert!(out.contains("Http.get_json(url + payload)"), "{out}");
+        // PLAN-1146: a GET carries its parameters as a query string, never as
+        // a JSON payload appended after `?`.
+        assert!(out.contains("let url = \"auto:back:/api/user\" + \"?meta=\" + arg0"), "{out}");
+        assert!(!out.contains("json.stringify({meta: arg0})"), "{out}");
+        assert!(out.contains("Http.get_json(url)"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_a_parameterised_get_builds_a_query_string() {
+        let out = bindings(
+            r#"
+pub type Note = { id int }
+#[api(method = "GET", path = "/api/notes/search")]
+pub fn search_notes(query str) []Note {
+    return []
+}
+#[api(method = "GET", path = "/api/notes")]
+pub fn list_notes() []Note {
+    return []
+}
+#[api(method = "DELETE", path = "/api/notes/:id")]
+pub fn delete_note(id int) bool {
+    return true
+}
+"#,
+            &["search_notes", "list_notes", "delete_note"],
+        );
+        let search = out.split("pub fn list_notes").next().unwrap();
+        assert!(
+            search.contains("let url = \"auto:back:/api/notes/search\" + \"?query=\" + arg0"),
+            "{search}"
+        );
+        assert!(search.contains("Http.get_json(url)") && !search.contains("payload"), "{search}");
+        let list = out.split("pub fn list_notes").nth(1).unwrap();
+        let list = list.split("pub fn delete_note").next().unwrap();
+        assert!(list.contains("let url = \"auto:back:/api/notes?\""), "{list}");
+        let delete = out.split("pub fn delete_note").nth(1).unwrap();
+        assert!(
+            delete.contains("let url = \"auto:back:/api/notes/\" + arg0.to_string()"),
+            "{delete}"
+        );
+        assert!(delete.contains("Http.delete(url)"), "{delete}");
     }
 
     #[test]
@@ -654,10 +716,10 @@ pub fn get_profile(username str) Comment {
         );
         let create = out.split("pub fn get_profile").next().unwrap();
         assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0 + \"/comments\""), "{create}");
-        assert!(create.contains("{body: arg1, author: arg2}"), "{create}");
+        assert!(create.contains("let payload = json.stringify({body: arg1, author: arg2})"), "{create}");
         let profile = out.split("pub fn get_profile").nth(1).unwrap();
         assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0 + \"?\""), "{profile}");
-        assert!(profile.contains("Http.get_json(url + payload)"), "{profile}");
+        assert!(profile.contains("Http.get_json(url)"), "{profile}");
     }
 
     #[test]

@@ -99,6 +99,10 @@ fn main() {
                 source
                     .replace("\"/api/", &format!("\"{origin}/api/"))
                     .replace("'/api/", &format!("'{origin}/api/"))
+                    // PLAN-1146: an app whose calls go through the generated checked
+                    // backend binding addresses it as `auto:back:`; point that at the
+                    // real backend too.
+                    .replace("\"auto:back:/api/", &format!("\"{origin}/api/"))
             })
         } else { match (&media_root, &app_id) {
             (Some(root), Some(id)) => {
