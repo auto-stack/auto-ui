@@ -167,11 +167,27 @@ pub struct FileBackendSession {
     port: u16,
     access: Arc<FileSession>,
     shared: Arc<ProxyShared>,
+    /// PLAN-1134（T-03/AC-02）：该会话的**应用身份**（`checked-desktop`）。进程内
+    /// 请求的键是 `file-session-<nonce>`，`route_request` 据此跳过授权门；会话
+    /// 自己按这个 app_id 先过同一张 `sys_kill_policies` 表，使 merged 的"拒绝"
+    /// 与 split 同形（同一条 `check_sys_kill_policy`）。
+    app_id: String,
 }
 
 impl FileBackendSession {
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}/apps/{}", self.port, self.key)
+    }
+
+    /// PLAN-1134（T-03/AC-02）：进程内请求的授权门——与 `route_request` 对普通
+    /// 应用施加的**同一条**策略判定（`SysKillPolicy` 按 app_id 登记）。
+    pub(crate) fn sys_kill_policy_reply(&self, req: &ParsedRequest, sub_path: &str) -> Option<(u16, String)> {
+        check_sys_kill_policy(&self.shared, req, &self.app_id, sub_path).and_then(|reply| match reply {
+            ProxyReply::Response { status, body, .. } => {
+                Some((status, String::from_utf8_lossy(&body).into_owned()))
+            }
+            _ => None,
+        })
     }
 
     pub fn grant_read(&self, root: &std::path::Path) -> Result<(), FileAccessError> {
@@ -588,7 +604,32 @@ fn open_file_session(
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "file session collision"));
     };
     slot.insert(spawn_session(spec, Some(access.clone()))?);
-    Ok(FileBackendSession { key, port, access, shared: shared.clone() })
+    // PLAN-1134（T-03/AC-02）：进程内会话与 split 代理**同源**登记结束进程授权
+    // 策略（`AUTO_UI_VM_SYS_KILL_POLICY`；未设 = 无门）。非法值具名失败，不
+    // 静默退回无门——与启动器 `prepare_checked_back_topology` 同纪律。
+    let policy = crate::vm_sys_kill::parse_policy(
+        std::env::var(crate::vm_sys_kill::VM_SYS_KILL_POLICY_ENV)
+            .ok()
+            .as_deref(),
+    )
+    .map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("back-proxy: sys kill policy for `{}`: {error}", spec.app_id),
+        )
+    })?;
+    shared
+        .sys_kill_policies
+        .lock()
+        .unwrap()
+        .insert(spec.app_id.clone(), policy);
+    Ok(FileBackendSession {
+        key,
+        port,
+        access,
+        shared: shared.clone(),
+        app_id: spec.app_id.clone(),
+    })
 }
 
 fn remove_session(shared: &ProxyShared, key: &str) -> Option<std::thread::JoinHandle<()>> {

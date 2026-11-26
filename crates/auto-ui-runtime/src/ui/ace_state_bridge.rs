@@ -1437,7 +1437,7 @@ impl UiHttpProvider {
         Self::with_backend(None)
     }
 
-    pub(super) fn with_backend(backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>) -> Self {
+    pub fn with_backend(backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>) -> Self {
         let split_base = backend.is_none().then(checked_back_split_base).flatten();
         Self {
             next_job: 1,
