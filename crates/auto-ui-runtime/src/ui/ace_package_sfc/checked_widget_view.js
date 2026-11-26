@@ -1,3 +1,236 @@
+// ---- PLAN-120（T-06，G5）：浏览器面 FileDialog 宿主泵 ---------------------
+// 桌面面由 Rust `CheckedFileDialogIo` 驱动（宿主读子件 model 的
+// `fd_command`/`fd_view`/`fd_event` 邮箱）；Vue 面没有 VmBridge，这里对同一
+// 组邮箱做最小实现：虚拟工程树（`__AUTO_UI_FILES`）+ 保存/打开模式的
+// confirm/cancel/name/navigate/enter/toggle。投影字段与 DialogModel 的
+// camelCase 投影一致，子件 Tick 按原协议消费。
+function fileDialogState() {
+  return {
+    session: 0,
+    active: false,
+    loading: false,
+    dir: '/project',
+    pathInput: '/project',
+    home: '/project',
+    name: '',
+    mode: 'openFile',
+    config: null,
+    selected: new Set(),
+    page: 0,
+    pageCount: 1,
+    overwrite: null,
+    error: null,
+  };
+}
+
+function fileDialogListing(dir) {
+  const files = globalThis.__AUTO_UI_FILES ?? {};
+  const prefix = dir.endsWith('/') ? dir : dir + '/';
+  const dirs = new Map();
+  const rows = [];
+  for (const [path, text] of Object.entries(files)) {
+    if (!path.startsWith(prefix)) continue;
+    const rel = path.slice(prefix.length);
+    const cut = rel.indexOf('/');
+    if (cut !== -1) {
+      const name = rel.slice(0, cut);
+      dirs.set(name, { id: prefix + name, name, path: prefix + name, isDir: true, size: 0, sizeLabel: '', selected: false });
+      continue;
+    }
+    const size = String(text).length;
+    rows.push({ id: path, name: rel, path, isDir: false, size, sizeLabel: `${size} B`, selected: false });
+  }
+  return [...dirs.values()].sort((a, b) => a.name.localeCompare(b.name))
+    .concat(rows.sort((a, b) => a.name.localeCompare(b.name)));
+}
+
+function fileDialogResolve(state) {
+  if (state.mode === 'saveFile' || state.mode === 'saveFileMulti') {
+    const raw = String(state.name).trim() || 'untitled.at';
+    const dir = state.dir.endsWith('/') ? state.dir : state.dir + '/';
+    return { path: dir + raw, name: raw };
+  }
+  const first = [...state.selected][0];
+  return first === undefined ? null : { path: first, name: first.split('/').pop() };
+}
+
+function fileDialogApply(state, command) {
+  const op = command === null || typeof command !== 'object' ? null : command.op;
+  if (op === 'open') {
+    const config = command.config ?? {};
+    state.config = config;
+    state.session = command.seq ?? 0;
+    state.active = true;
+    state.mode = config.selectionMode ?? 'openFile';
+    state.dir = String(config.initialDirectory ?? '/project') || '/project';
+    state.home = state.dir;
+    state.pathInput = state.dir;
+    state.name = String(config.defaultFileName ?? '');
+    state.selected.clear();
+    state.overwrite = null;
+    state.error = null;
+    return null;
+  }
+  if (op === 'cancel' || op === 'requestClose') {
+    if (!state.active) return null;
+    state.active = false;
+    return { kind: 'cancelled', payload: '' };
+  }
+  if (op === 'confirm') {
+    if (!state.active) return null;
+    const file = fileDialogResolve(state);
+    if (file === null) {
+      state.error = { code: 'file-dialog.selection', message: 'select a file first', recoverable: true };
+      return null;
+    }
+    state.active = false;
+    return {
+      kind: 'accepted',
+      payload: JSON.stringify({ files: [{ path: file.path, name: file.name, size: 0 }] }),
+    };
+  }
+  if (!state.active) return null;
+  if (op === 'name' || op === 'saveName') {
+    state.name = String(command.value ?? '');
+    return null;
+  }
+  if (op === 'input') {
+    state.pathInput = String(command.value ?? '');
+    state.dir = state.pathInput;
+    return null;
+  }
+  if (op === 'navigate') {
+    state.dir = String(command.path ?? state.dir) || '/';
+    state.pathInput = state.dir;
+    state.selected.clear();
+    return null;
+  }
+  if (op === 'up') {
+    state.dir = state.dir.replace(/\/[^/]+$/, '') || '/';
+    state.pathInput = state.dir;
+    return null;
+  }
+  if (op === 'home') {
+    state.dir = state.home;
+    state.pathInput = state.home;
+    return null;
+  }
+  if (op === 'toggle') {
+    const id = String(command.id ?? '');
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+    return null;
+  }
+  if (op === 'enter') {
+    const row = fileDialogListing(state.dir).find(entry => entry.id === command.id);
+    if (row !== undefined && row.isDir) {
+      state.dir = row.id;
+      state.pathInput = row.id;
+      state.selected.clear();
+    } else if (row !== undefined) {
+      state.selected.add(row.id);
+    }
+    return null;
+  }
+  if (op === 'clear') {
+    state.selected.clear();
+    return null;
+  }
+  if (op === 'refresh' || op === 'page' || op === 'filter' || op === 'hidden' || op === 'selectCurrent') {
+    if (op === 'page') state.page = Math.max(0, Number(command.index) || 0);
+    return null;
+  }
+  return null;
+}
+
+function fileDialogProjection(state) {
+  const rows = state.active ? fileDialogListing(state.dir).map(row => ({ ...row, selected: state.selected.has(row.id) })) : [];
+  const config = state.config ?? {};
+  return {
+    session: state.session,
+    active: state.active,
+    loading: state.loading,
+    currentDirectory: state.dir,
+    pathInput: state.pathInput,
+    parent: state.dir === '/' ? null : (state.dir.replace(/\/[^/]+$/, '') || '/'),
+    home: state.home,
+    roots: [state.home],
+    nameQuery: '',
+    activeFilterId: config.activeFilterId ?? '',
+    showHidden: Boolean(config.showHidden),
+    entries: rows,
+    totalEntries: rows.length,
+    visibleEntries: rows.length,
+    visibleFileCount: rows.filter(row => !row.isDir).length,
+    page: state.page,
+    pageCount: state.pageCount,
+    selectedCount: state.selected.size,
+    selectedPaths: [...state.selected],
+    canAccept: state.active && (state.mode !== 'saveFile' || String(state.name).trim() !== ''),
+    mode: state.mode,
+    saveName: state.name,
+    overwrite: state.overwrite,
+    error: state.error,
+  };
+}
+
+const fileDialogSlots = new Map();
+
+function pumpFileDialogs(frame) {
+  if (frame === null || frame === undefined) return;
+  const text = value => (typeof value === 'string' ? value : a2x_str_utf8(value));
+  const owned = value => a2x_str_to_owned(a2x_str_lit(String(value)));
+  for (const context of frame.models.values()) {
+    const model = context.model;
+    if (model === null || typeof model !== 'object' || !('fd_command' in model) || !('fd_view' in model) || !('fd_event' in model)) {
+      continue;
+    }
+    let slot = context.fileDialogHost;
+    if (slot === undefined) {
+      // The render context is rebuilt while the child instance persists, so the
+      // slot lives in a path-keyed map (the dialog identity is its mount path).
+      const key = context.path ?? 'root';
+      slot = fileDialogSlots.get(key);
+      if (slot === undefined) {
+        slot = { lastCommand: '', state: fileDialogState() };
+        fileDialogSlots.set(key, slot);
+      }
+      context.fileDialogHost = slot;
+    }
+    let command = '';
+    try {
+      command = text(model.fd_command);
+    } catch {
+      command = '';
+    }
+    if (command !== '' && command !== slot.lastCommand) {
+      slot.lastCommand = command;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(command);
+      } catch {
+        parsed = null;
+      }
+      if (parsed !== null) {
+        try {
+          const event = fileDialogApply(slot.state, parsed);
+          if (event !== null) model.fd_event = owned(JSON.stringify(event));
+        } catch {
+          // A malformed host reply must not take the whole frame down.
+        }
+      }
+    }
+    const view = JSON.stringify(fileDialogProjection(slot.state));
+    let previous = '';
+    try {
+      previous = text(model.fd_view);
+    } catch {
+      previous = '';
+    }
+    if (previous !== view) model.fd_view = owned(view);
+  }
+}
+
 function checkedViewItems(tape) {
   const cells = tape.items;
   const root = { children: [] };
@@ -1207,6 +1440,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   let savedPreferences = [];
   let active = true;
   let mounted = false;
+  let fileDialogPump = null;
   const scheduled = new Map();
   const focusScopeKey = Symbol.for('auto.checked-widget-focus-scope');
   const focusScope = globalThis[focusScopeKey] = (globalThis[focusScopeKey] ?? 0) + 1;
@@ -2017,6 +2251,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     if (current.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(current));
     if (hasShortcuts) window.addEventListener('keydown', onShortcut);
     reconcileTimers(current.timerOwners);
+    // PLAN-120（T-06）：FileDialog 子件的宿主泵（见 pumpFileDialogs）。
+    fileDialogPump = setInterval(() => {
+      if (active && current !== null) pumpFileDialogs(current);
+    }, 100);
     if (fileDirectory !== null) {
       const model = current.models.get('root').model;
       const path = pendingDirectoryPath('root', model);
@@ -2029,6 +2267,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   onBeforeUnmount(() => {
     if (hasShortcuts) window.removeEventListener('keydown', onShortcut);
     active = false;
+    if (fileDialogPump !== null) clearInterval(fileDialogPump);
+    fileDialogSlots.clear();
     if (stopRouteFocus !== null) {
       stopRouteFocus();
       delete router[routeFocusKey];
