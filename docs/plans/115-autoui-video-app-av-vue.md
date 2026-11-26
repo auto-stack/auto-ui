@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -101,8 +101,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
   - 2026-11-26 复审 R-08 更正并重跑（**提交绑定**，`av/r9/`）：上一行引用的 `av/r8` 日志采集于提交前中间树（含本提交不存在的 `controls_prop=`/`host_bridge=` 诊断，`host command` 行缺 `muted=`），**不作为 `07d68f20` 的执行证据**。在 `07d68f20`（HEAD 经 `rev-parse` 确认，例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑：ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5.0→`time=3.61s`（关键帧吸附）、暂停→`playing=false`（`time=10.73s`，尾 3 帧后停）、静音→`muted=true`，媒体帧 474/UI 帧 1888，夹具 3 条 BigBuckBunny 请求；s1b 真实→真实 `current=/watch/12`（`history ["/","/watch/1"]`，6 条请求：BigBuckBunny 3 + WhatCar 3）；s2b 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（7 条请求：BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3，`unrecognized file format -17` 后第 38 行恢复出帧）。三轮 `errors: []`。摘要 `av/r9/summary.md`。**仍非目视**，且真实鼠标点击控件条仍列为关闭门（脚本 `media` 步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 2026-11-26 通过（受影响项再审，`reviewed_commit 4fdecdb6`，实现在 `07d68f20`）：R-08/R-09/R-10 全部 closed；AC-01/AC-02/AC-04 pass；残留关闭门 G-1（控件条真实鼠标点击与显示）转 T-05/T-07。详见 §9 第 28 轮。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue
@@ -333,6 +334,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **R-10 显式边界**：无 `key` 且同源的两个 `<video controls>` 共享宿主通道（键 `src:<src>`）：先 prepare 的 primitive 取走全部命令，两个控件条显示同一快照（后发布者）。需要各自独立时给 `key:`。019 单视频不受影响；条文已写入 `ace-package-widgets.md` 的 ⑨。
 - **R-08 处置**：`av/r8` 的 ctl6/ctl7/s1/s2 不再作为 `07d68f20` 证据；`av/r9` 在提交（HEAD 经 `rev-parse` 确认、例程 SHA256 记录）上重跑并逐项复现。真实鼠标点击控件条仍列为关闭门（脚本步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
 
+§10 补充（2026-11-26，T-04 通过后的关闭门与打磨）：
+- **G-1 控件条真实鼠标点击与真实窗口显示**：脚本 `media` 步只证明通道→引擎；`ctl3.json` 的 texts/labels 不含控件条叶子（`▶/⏸/00:00 /` 0 命中）。关闭条件：解锁后用 `07d68f20` 构建（例程 SHA256 `BF97416C…`）跑 019，用真实鼠标点 ▶，要求出现 `host command TogglePause` 且随后持续出帧，并确认控件条位于视频面下方、图标/时间随快照更新。建议 T-05 落地前关闭；若用户同意，可由 T-07 终审显式承接，但不得默认视为已验。
+- **G-2**：无修复后画面截图（锁屏；`PrintWindow` 抓 GPU 面不可靠）。
+- **A-1/A-2/A-3（非阻塞打磨，T-07 终审可一并处理）**：规范中 `the declared duration` 应写引擎报告的时长（`contract.rs:391`）；`An authored key separates them` 应限定为**不同** `key`（同 `key` 共享运行时/通道）；可补一句 seek 可能落到最近关键帧（r9 实测 5.0→3.61s）。这些是措辞准确性，不改变已审行为，未在 `4fdecdb6` 之后改写以免失效已通过的复审基线。
+
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
 2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
@@ -520,3 +526,16 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 26 | from: review |
 - **仍开**：真实窗口鼠标点击控件条（事件入口不同）；修复后画面截图；稳定键运行时不随会话关闭释放（既有登记）；`__auto_route_path` 不复位（既有登记）。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 27 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4fdecdb6 | next: review
+
+2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03；仅受影响项 R-08/R-09/R-10 再审） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓库/计划文件；AGENTS.md 缺席） | plan_id: PLAN-115 | plan_revision: r1 | **outcome: pass（AV 阶段通过；计划仍 executing）** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 4fdecdb636231c3d138e3b208a250d983e07470a`（实现在 `07d68f20`，二者代码逐字节相同；`4fdecdb6` 仅 +15 行规范文档） | base_commit: `07d68f20`（会话基线 `396d5578`） | dependency_revisions: `auto-lang 3cca8d352`（组内 `.wt/ui-115/auto-lang`，clean） | spec_inputs: 工作树版 `docs/specs/runtime/ace-package-widgets.md`（相对基线 +82，含本节新增段）、`ace-route-page-loading.md`（+23）、`native-codegen-semantics.md`（无本计划 diff） | acceptance_results: AC-01 **pass**；AC-02 **pass**（提交绑定证据：ctl3 四命令全 `Ok`、474 媒体帧/1888 UI 帧；s1b 真实→真实、s2b 坏源→恢复且恢复有新的载入请求；三轮 `errors` 空）；AC-04 **pass** | pending_closeout_gates: **G-1** 控件条真实鼠标点击与真实窗口显示（解锁后按 `av/r9` 例程 SHA `BF97416C…` 执行，出现 `host command TogglePause` 且持续出帧；建议 T-05 落地前关闭，或经用户同意由 T-07 承接）；**G-2** 无修复后画面截图（锁屏，沿用既有登记） | findings: R-08 **closed**；R-09 **closed**；R-10 **closed（显式边界）**；非阻塞建议 A-1/A-2/A-3 | evidence: `plan-artifacts/plan-115/review/r8b/review-r8b.md`；运行证据 `plan-artifacts/plan-115/av/r9/{summary.md,ctl3.log:19,200,490,494,ctl3.json,s1b.*,s2b.*,s1b_media.log,s2b_media.log,ctl3_media.log}`；实跑 `cargo test … -- plan115_` 15/15、`cargo check --features ace-bridge --lib` exit 0 | next: T-04 可勾选、`current_step: 5`；T-05 merge（AV 收据，G-1 落地前关闭或转交）→ T-07 → T-08
+
+- **基线（本轮实测）**：HEAD `4fdecdb636231c3d138e3b208a250d983e07470a`；`git status --porcelain` 空；`git diff 07d68f20..4fdecdb6` 仅 `ace-package-widgets.md` +15；`examples/` 相对 `396d5578` 无 diff；依赖 `3cca8d352` clean；计划 T-03 `[x]`、T-04 `[ ]`、`current_step: 4`、`supersedes/new_spec_components: []`、`touched_goals [GOAL-002]`（主检出 §9 第 27 轮 `4206dc55`）。
+- **R-08 closed**：例程 exe SHA256 `BF97416CB78D666937A8F797366A746DF50A38A5E8C8783632B79266DCD9DBBE`、mtime 08:16:40 晚于提交 08:15:28；`ctl3/s1b/s2b` 中 `controls_prop=`/`host_bridge=`/`shader draw`/`gpu prepare`/`render_video`/`prepare id=` **全 0 命中**；`ctl3.log:19/200/490/494` 的 `host command` 行含 `muted=`，与 `widget.rs:460` 格式串一致 ⇒ 二进制来自提交版源码。逐值复核：`19` 播放 `playing=true muted=false`、`200` `Seek(5.0)→time=3.61s/49.43s`、`490` 暂停 `time=10.73s playing=false`、`494` 静音 `muted=true`；帧段 17–18(2)/20–199(180)/201–489(289)/491–493(3)=474，`ctl3.json frames_rendered=1888` 与日志 `deadline reached (frames=1888/…)` 一致。s1b `current=/watch/12`、`history ["/","/watch/1"]`、3 条 transition 全 null、`errors` 0、1595 帧；s2b `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`、4 条 transition 全 null、`errors` 0、2090 帧，`s2b.log:28` `-17`、`s2b.log:38` 恢复出帧；夹具按片源独立（ctl3 BB×3；s1b BB×3+WhatCar×3；s2b BB×3+Meltdowns×1+BB×3），每份各有 `P115_MEDIA_READY` 头、全 `ua=libmpv`；无旧夹具残留（4319 端口 0 连接、`node.exe` 0 个）。
+- **R-09 closed**：新段落逐句对得上——控件条内容/位置 `media.rs:344-364`+`video_controls.rs:48-71`；命令在下行后应用且不改写 `applied` `widget.rs:452→455`、`contract.rs:366-384`；快照渲染期发布/滞后一次重建 `widget.rs:471`+`video_controls.rs:48-49`；通道键控与惰性释放 `media.rs:279-282`、`widget.rs:267-292`；轨道分数与未知时长→0 `video_controls.rs:218-229`、`contract.rs:377/391`。`supersedes/new_spec_components` 空仍成立，`touched_goals` 仍 `[GOAL-002]`。
+- **R-10 closed（显式边界）**：规范 ⑨ 与 §10:333 的"首个 prepared 控件消费命令、快照随后发布者、`key:` 分隔"与代码一致（`media.rs:279-282` 同 `src:` 键、`widget.rs:337-339` 无 key 各自运行时、`widget.rs:455` 先 prepare 全取、`widget.rs:471` 同槽发布）；019 单视频不受影响。
+- **非阻塞建议（不重开 R-09/R-10，不为它们单独跑轮）**：A-1 规范 `the declared duration` 应写引擎报告的时长（`contract.rs:391`）；A-2 `An authored key separates them` 应限定为**不同** `key`（同 `key` 共享运行时/通道，文档已述）；A-3 可补一句"seek 可能落到最近关键帧"（r9 实测 5.0→3.61s；未引用的 `ctl2` 同脚本复现 3.46s/10.70s/4 条命令/465 帧/UI 2125，行为可重复；`ctl_lock` 为无命令探针，两者均未在收据中引用）。
+- **测试与耗时（本轮实跑；代码未变，无重编译）**：`cargo test -p auto-ui-runtime --features ace-bridge,mpv-widget --lib -- plan115_` 15/15（测试体 1.24s / 墙钟 3.45s）；`cargo check -p auto-ui-runtime --features ace-bridge --lib` exit 0（1.24s，沿用第 26 轮同一代码结论）。未跑其它族/全仓；未重跑真实窗口。**复用**：第 26 轮 3 个新用例耗时（1.23/2.37/1.71s）、`av/r9` 三组运行证据（本轮逐值复核而非重跑）、T-01/T-02/T-06 与 R-01/R-03–R-07 的既有证据。
+- **限制**：工作站仍锁屏，未重跑真实窗口；R-08 的绑定由 exe SHA/构建时间 + 诊断指纹 + 代码同一性判定，`av/r9` 数值由逐行复算确认。
+- **残留关闭门**：G-1 控件条真实鼠标点击与真实窗口显示（提交绑定的 `ctl3.json` 不枚举控件条文本叶子，`▶/⏸/00:00 /` 0 命中；脚本 `media` 步只证明通道→引擎）；建议 T-05 落地前关闭，或经用户同意由 T-07 终审显式承接，不得默认视为已验。G-2 无修复后画面截图。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 28 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 4fdecdb6 | next: merge
