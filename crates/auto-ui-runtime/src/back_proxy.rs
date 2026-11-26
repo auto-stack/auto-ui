@@ -181,7 +181,7 @@ impl FileBackendSession {
 
     /// PLAN-1134（T-03/AC-02）：进程内请求的授权门——与 `route_request` 对普通
     /// 应用施加的**同一条**策略判定（`SysKillPolicy` 按 app_id 登记）。
-    pub(crate) fn sys_kill_policy_reply(&self, req: &ParsedRequest, sub_path: &str) -> Option<(u16, String)> {
+    fn sys_kill_policy_reply(&self, req: &ParsedRequest, sub_path: &str) -> Option<(u16, String)> {
         check_sys_kill_policy(&self.shared, req, &self.app_id, sub_path).and_then(|reply| match reply {
             ProxyReply::Response { status, body, .. } => {
                 Some((status, String::from_utf8_lossy(&body).into_owned()))

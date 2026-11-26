@@ -51,6 +51,31 @@ widget App {\n\
 }\n\
 ";
 
+/// 复审 R1 的形：挂起事件写**根部件自己的**模型字段（不是 store 字段），挂起期间被
+/// 并发事件改写——并发者必须胜出并报 `Conflict`。
+const APP_ROOT: &str = "use counter_store: CounterStore\n\
+widget App {\n\
+    \x20   msg { Init, Reload, Bump }\n\
+    \x20   model {\n\
+    \x20       var hits int = 0\n\
+    \x20       var mark int = 0\n\
+    \x20   }\n\
+    \x20   view {\n\
+    \x20       col {\n\
+    \x20           text .store.count { }\n\
+    \x20           text .hits { }\n\
+    \x20           button \"reload\" { onclick: .Reload }\n\
+    \x20           button \"bump\" { onclick: .Bump }\n\
+    \x20       }\n\
+    \x20   }\n\
+    \x20   on {\n\
+    \x20       .Init -> { store.Load() }\n\
+    \x20       .Reload -> { .mark = 7\n\x20   store.Load() }\n\
+    \x20       .Bump -> { .mark = 3\n\x20   .hits = .hits + 1 }\n\
+    \x20   }\n\
+}\n\
+";
+
 /// 025 的形：定时器每个周期发一个带 Http 的事件（请求被扣住 = 在途），其间有不联网
 /// 的输入；`Stop` 关掉定时器以便把在途排空。
 const APP_TIMER: &str = "use counter_store: CounterStore\n\
@@ -370,8 +395,10 @@ fn dense_dispatches_are_committed_or_overloaded_never_http_busy() {
     let ok = bumps.iter().filter(|terminal| terminal.as_str() == "Ok").count();
     assert!(bumps.iter().all(|terminal| terminal == "Ok" || terminal == "Dropped(Overloaded)"), "same-message inputs are distinct intents, never merged away: {bumps:?}");
     assert_eq!(int_state(&bridge, "hits") as usize, ok, "the model counts exactly the committed events: {bumps:?}");
-    // owner 队列上限 = 16（桥侧常量）：至少接纳满一队。
-    assert!(ok >= 16, "the owner queue admits at least its cap: {bumps:?}");
+    // owner 队列上限 = 16（桥侧常量），含队首那个在途的 `Reload`：它必须排在后到的
+    // `Bump` 前面（派发顺序 = 执行顺序），所以至少接纳 15 个 `Bump`。
+    assert_eq!(bumps.iter().filter(|terminal| terminal == "Ok").count(), 15, "the owner queue admits cap-1 behind the in-flight event: {bumps:?}");
+    assert_eq!(int_state(&bridge, "st_count"), 5, "{bumps:?}");
     bridge.close_session().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -454,6 +481,33 @@ fn a_write_committed_during_in_flight_survives_later_events() {
     let stuck: Vec<_> = log.iter().filter(|(_, _, terminal, _)| terminal == "InFlight").collect();
     assert!(stuck.is_empty(), "every in-flight event settles: {stuck:?} / {log:?}");
     assert_eq!(int_state(&bridge, "hits"), 3, "the write made during in-flight is not clobbered by later events: {log:?}");
+    bridge.close_session().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 复审 R1（2026-11-27 独立复审复现 3/3）：挂起事件的写入落在根部件模型字段上时，
+/// 并发者此前被静默覆盖且结算为 `Ok`。
+#[test]
+fn a_root_model_write_while_parked_keeps_the_concurrent_value() {
+    ui980::require_prepared();
+    let (base, held) = holding_backend(&[r#"{"count":5}"#, r#"{"count":9}"#]);
+    let root = project_with("root", &format!("{base}/api/data"), APP_ROOT);
+    let (mut bridge, targets) = open_held(&root, &held);
+    install(&mut bridge, &targets, &[(1, "Reload")]);
+    // 复审的形态：Reload 刚挂起就**直接**派发 Bump（不走脚本点击）。
+    let _ = bridge.step();
+    assert!(bridge.package_http_in_flight());
+    let _ = bridge.dispatch_typed(0, "Bump", &[]);
+    assert!(step_until_count(&mut bridge, "Bump", 1), "{:?}", bridge.package_event_ledger());
+    assert_eq!(int_state(&bridge, "mark"), 3, "Bump commits while Reload is parked");
+    assert!(bridge.package_http_in_flight());
+    release(&held);
+    assert!(step_until_count(&mut bridge, "Reload", 1));
+    assert!(step_until_idle(&mut bridge));
+    let log = bridge.package_event_ledger();
+    assert_eq!(int_state(&bridge, "mark"), 3, "the concurrent write wins: {log:?}");
+    assert_eq!(int_state(&bridge, "hits"), 1, "{log:?}");
+    assert!(log.iter().any(|(_, msg, terminal, _)| msg == "Reload" && terminal == "Conflict([\"mark\"])"), "{log:?}");
     bridge.close_session().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }

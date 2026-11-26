@@ -11,7 +11,6 @@
 //! - `name_key` 的键序与字典序一致（键不同时才定序；键相同回落到 `str_gt`）；
 //! - 两面都验：**旧 VM**（`run_autovm_capture`，全矩阵）与**受检 AV**
 //!   （`ComponentEventSessionProgram` 真实派发，代表性配对）。
-use ace_av::component_event_sessions::ComponentEventSessionProgram;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::packages::PackageModuleInput;
 use std::collections::BTreeMap;

@@ -1112,7 +1112,7 @@ impl PackageStateEngine {
         if self.http_work.contains_key(&index) {
             let queue = Arc::clone(&self.http_work[&index].owner.queue);
             let owned = {
-                let mut queue = queue.lock().unwrap_or_else(|error| error.into_inner());
+                let queue = queue.lock().unwrap_or_else(|error| error.into_inner());
                 if queue.len() >= OWNER_QUEUE_CAP {
                     return Ok(DispatchOutcome::Dropped(DropReason::Overloaded));
                 }
@@ -1144,6 +1144,10 @@ impl PackageStateEngine {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
+        // `initial` 在**派发线程**上、起线程之前入队：执行顺序 = 派发顺序。若留到线程
+        // 里再压，线程启动前派发的后续事件会排到它前面（复审 R1 的形态：先派的
+        // `Reload` 后执行，覆盖了后派的 `Bump`，且没有并发可言、不报 `Conflict`）。
+        queue.lock().unwrap_or_else(|error| error.into_inner()).extend(initial);
         let outbox = Arc::new(Mutex::new(VecDeque::new()));
         let owner_queue = Arc::clone(&queue);
         let owner_outbox = Arc::clone(&outbox);
@@ -1156,7 +1160,6 @@ impl PackageStateEngine {
             .name("ace-package-owner".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                owner_queue.lock().unwrap_or_else(|error| error.into_inner()).extend(initial);
                 live.run_owner(
                     mount, owner_backend, worker_cancel, Duration::from_secs(30), first_revision, owner_queue, owner_outbox,
                     owner_parked, file, directory, mutation, open,
