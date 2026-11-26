@@ -1014,3 +1014,4 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | t
 - **cleaned**：工作树与分支移除、`plan-artifacts/plan-120/` 折叠后删除、registry 刷新——见清理收据提交。
 - 落主前复跑：`--lib p120_` 21/21（0.51 s）、`plan120_a2vue` 1/1（0.04 s）/缺档 0.00 s skip、gated 浏览器 9.27 s；AutoLang `ace-av --lib` 46/46、`core conformance` 1019/1019（复核轮）。
 - 前提记录：`plan120_a2vue` 在无 `target/p120-a2vue` 准备档时按约定 skip；批量回归需先跑 `cargo run -p auto-ui-runtime --features ace-bridge --example p120_a2vue_prepare`。
+- **cleaned**：AutoUI/AutoLang 工作树与 `plan-120-dev` 分支已移除（guard clean；AutoWeb/AutoDown 钉扎附件树一并移除）；`plan-artifacts/plan-120/` 按 2026-10-31 delete-at-merge 裁定删除（证据要点已折叠至 §9/§11），registry 已刷新。构建中间产物随工作树销毁，未回收。
