@@ -468,9 +468,15 @@ static HOST: OnceLock<RwLock<NodeDesktopHost>> = OnceLock::new();
 /// 窗口渲染帧计数（真实渲染观察面）。
 pub static NODE_DESKTOP_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
-/// PLAN-1134（T-04，AC-04）：输入到绘制的采样口。`SampleKind::Input` 在**输入
-/// 注入点**记时刻，`SampleKind::Draw` 在 `view()`（真实绘制边界）把上一枚输入
-/// 的时延结账入表。只由测试/验收入口开启（生产路径零开销）。
+/// PLAN-1134（T-04，AC-04）：输入到绘制的采样口。在**输入注入点**记时刻（连同
+/// 当时的门闩状态），在 `view()`（真实绘制边界）把上一枚输入的时延结账入表。
+/// 只由测试/验收入口开启（生产路径零开销）。
+///
+/// **量度边界（勿过度解读）**：本口量的是「输入被注入 → 下一帧建帧」的时延，
+/// 即帧循环在门闩期间仍在转。它**不**证明该输入已被处理或可见提交——包车道在
+/// 请求在途期间把输入**排队到在途结束后**才派发（见 `step_package_lane` 的
+/// `ready` 门），所以门闩期样本对应的输入此刻尚未提交。输入是否真的被派发以
+/// 证据 JSON 的 `dispatch_log` 为准。
 pub static INPUT_DRAW_SAMPLES: std::sync::OnceLock<
     std::sync::Mutex<Vec<(std::time::Duration, bool)>>,
 > = std::sync::OnceLock::new();
@@ -3479,44 +3485,22 @@ impl NodeDesktopBridge {
                 }
             };
         }
-        // PLAN-1134（T-01/AC-01）：等待期间**已接纳的无关输入**必须能提交——
-        // 从前这里用 `!http_pending` 一刀挡住实例的全部输入，等于把"等待中仍
-        // 可交互"整个否掉。现在只挡**同键**事件（在途消息本身，防重入）；
-        // 不同消息的输入在挂起期间经同一会话派发（会话自身按字段提交/冲突
-        // 规则结算）。同键写在桥面仍由 pending 门拒绝。
-        let inflight_message: Vec<Option<String>> = self
-            .identities
-            .iter()
-            .map(|identity| engine.inflight_message(identity))
-            .collect();
-        // 无消息键的输入（帧点击/焦点/媒体回报）不重入在途请求本身，放行——
-        // 它们经同一会话派发，提交按会话的字段级规则结算（PLAN-1134 T-02）。
-        let blocked = |instance: usize, message: Option<&str>| -> bool {
-            match (inflight_message.get(instance).and_then(|m| m.as_deref()), message) {
-                (Some(inflight), Some(message)) => inflight == message,
-                _ => false,
-            }
-        };
-        let ready = |instance: usize| !blocked(instance, None);
+        // PLAN-1134（AC-01，实测结论）：在途 Http 期间该实例的输入**排队等它在途
+        // 结束后再派发**（不丢）。不能在挂起期并发派发——`live.update` 在整个
+        // 更新（含等待 Http）期间持有该实例 widget 的互斥锁，且包车道每实例只有
+        // 一个在途槽：此时取走只会得到 `Dropped(HttpBusy)`（不进台账的静默丢弃）。
+        // 真正的「等待期间可提交独立输入」需要实例 owner + 字段增量提交（D-1134-03）。
+        let ready = |instance: usize| self.identities.get(instance)
+            .is_some_and(|identity| !engine.http_pending(identity));
         if ready(0) {
             if let Some(message) = self.pending_shortcuts.pop_front() {
-                if !blocked(0, Some(&message)) {
-                    return self.dispatch_typed(0, &message, &[]);
-                }
-                // 同键在途：放回队首等它在途结束。
-                self.pending_shortcuts.push_front(message);
+                return self.dispatch_typed(0, &message, &[]);
             }
         }
         let Some((instance, revision, taken)) = ({
             let mut host = host().write().unwrap();
             host.get(session).and_then(|front| {
-                if let Some(position) = front.package_events.iter().position(|event| {
-                    let message = event
-                        .typed
-                        .as_ref()
-                        .map(|(message, _)| message.as_str());
-                    !blocked(event.instance, message)
-                }) {
+                if let Some(position) = front.package_events.iter().position(|event| ready(event.instance)) {
                     let event = front.package_events.remove(position).expect("ready package event");
                     front.polled += 1;
                     if event.scripted {
