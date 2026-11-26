@@ -612,3 +612,7 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 32 | from: merge | 
 - **未做**：未落地、未归档、未清理；T-05 未勾。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 33 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: user
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 34 | from: user | to: user | status: executing | outcome: waiting（R-14 的 A/B 决定未到；连续第 3 轮同一阻塞） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: user
+
+- 本轮由目标循环唤起，不是用户答复。重读 §10：A（适配 PLAN-121）/ B（PLAN-115 取代 PLAN-121）仍未选择；按等待规则不做阶段工作、不跑检查、不改实现。工作树仍 `d39ae47e` 干净，`plan-115-pre-rebase` 保留。
