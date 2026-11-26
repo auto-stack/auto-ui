@@ -6,8 +6,8 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 6
-total_steps: 14
+current_step: 10
+total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
 new_spec_components: []
@@ -837,3 +837,17 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 28 | from: work | t
 - **下一步**：T-04 的 AV 阶段可判 pass（F1/N2 已关，N4 记为待办）；进 T-05 交付收据前需补 SD-01/SD-05 两条规范增量；T-06 的 A2Vue 浏览器档单独排。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review | to: work | status: executing | outcome: 复核 needs_fix → 阻断项已修并复验 pass（phase） | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | next: work，SD-01/SD-05 规范增量与 N4
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: SD-01/SD-05 与 N4 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | code_commit: AutoUI `5f195225`、`58fc1c8a`、AutoLang `ca55e907a` | task_ids: SD-01、SD-05、N4 | next_responsible_role: review，T-04 收口与 T-05 准备
+
+- **SD-01（AutoLang `ca55e907a`）**：`docs/specs/ace-migration/m2-autoui.md` 新增「受检 `actions` 成员槽」：两个 AGE 包入口的语法备选（contextual 拼写、`age-actions-member`、`sep` 专用词元）、`role: "actions"` 原文投影、三条源位置校验（`action-handler` / `action-duplicate` / `action-toolbar`）、两端快捷键/工具栏/`enabled_if` 触发语义与 `checked_if` 的当前边界。§5 的“`actions` 具名拒绝”旧口径改为已交付。
+- **SD-05（AutoUI `5f195225`）**：`docs/specs/runtime/ace-package-widgets.md` 新增受检控件合同：编辑器身份（`key` → `code_editor::storage_key`）与 `content` 首建种子、`oninput` 只接受编辑器变更（同目标点击仍 stale）、缺键 `code_editor_text` 具名失败与 `set_text` 预建实例；menubar 触发器/弹层/勾选项/分隔线；alert-dialog 与 dialog 的模态与关闭语义；TreeView/FileDialog 的父子 prop 与 outbound 事件；A2Vue 生成面的 tag 与单一应用级 Store 绑定，浏览器档仍归 V-04。
+- **N4（AutoUI `58fc1c8a`）**：`ace_widget_host.rs` 新增 2 例生产 provider 永久回归。`p120_production_widget_host_rejects_an_unknown_editor_key_by_name` 用真实注册表：已知键读回、未知键以 `no editor registered for key "<key>"` 具名失败；`p120_production_widget_host_can_seed_an_editor_before_its_element` 钉住写入口相反的合法边界（041 新建 tab 先写缓冲后渲染元素）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（`--features ace-bridge`，串行，含新增 2 例） | 19/19。 | 用例进程 0.55 s（增量构建 1.07 s） |
+| 新增 N4 两例单跑 | 2/2。 | 0.79 s |
+
+**边界**：本轮只补规范与永久用例，不改运行时行为；既有 Iced/浏览器证据按 §9 第 28–29 轮不变。SD-02（grammar-contract）、SD-03（component-and-store-instances）、SD-04（editor builtins）仍无独立文本，review 未把它们列为 T-05 前的门；按 T-08「沉淀适用规范」随 A2Vue/终审排。
+- **下一步**：T-04 复核可收口（F1/N2/N4 全关，SD-01/SD-05 已落），随后 T-05 交付 AV 收据；计划保持 `executing`。
