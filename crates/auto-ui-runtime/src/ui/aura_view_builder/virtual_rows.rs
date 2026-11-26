@@ -44,6 +44,32 @@ impl VlistScopeGuard<'_, '_> {
     }
 }
 
+/// dialog 家族节点（模态覆盖层根；与 `modal_dialog_family` 的入参同归一）。
+fn is_modal_overlay_node(node: &AuraNode) -> bool {
+    match node {
+        AuraNode::Element { tag, .. } => {
+            let norm: String = tag
+                .chars()
+                .filter(|c| *c != '-' && *c != '_')
+                .collect::<String>()
+                .to_lowercase();
+            matches!(norm.as_str(), "dialog" | "alertdialog" | "dropdownmenu")
+        }
+        _ => false,
+    }
+}
+
+/// 模态覆盖层边界 Drop guard（与 [`VlistScopeGuard`] 同一出栈通道）。
+pub(super) struct OverlayScopeGuard<'b, 'a> {
+    b: &'b AuraViewBuilder<'a>,
+}
+
+impl Drop for OverlayScopeGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.b.pop_vlist_scope();
+    }
+}
+
 impl<'a> AuraViewBuilder<'a> {
     /// 进入虚拟列表 pane 作用域；返回的 guard 在离开作用域时自动出栈。
     /// `guard.key()` 即本帧该 pane 的稳定 key（写进 `View::Scrollable.measure_key`）。
@@ -55,6 +81,13 @@ impl<'a> AuraViewBuilder<'a> {
     /// 退出当前 pane 作用域（guard 用）。
     pub(super) fn pop_vlist_scope(&self) {
         virtual_list::pop_scope();
+    }
+
+    /// 进入模态覆盖层边界；guard 离开时自动出栈（见
+    /// [`virtual_list::push_overlay_boundary`]）。
+    pub(super) fn enter_overlay_scope(&self) -> OverlayScopeGuard<'_, 'a> {
+        virtual_list::push_overlay_boundary();
+        OverlayScopeGuard { b: self }
     }
 
     /// 当前最内层 pane 作用域 key。
@@ -168,6 +201,15 @@ impl<'a> AuraViewBuilder<'a> {
         bindings: &Bindings,
     ) -> Option<View<DynamicMessage>> {
         if !virtual_list::enabled() {
+            return None;
+        }
+        // 模态覆盖层行不是 pane 的行（PLAN-095）：循环体只含 dialog 家族节点时，
+        // 内容由覆盖层呈现、不随 pane 滚动，而循环标记仍按页面坐标测量——窗口化
+        // 会把标记落在视口外的对话框整体算成零行。此类循环保留完整构建。
+        if !body.is_empty() && body.iter().all(is_modal_overlay_node) {
+            if virtual_list::diag() {
+                eprintln!("[VLIST-TRY] modal-overlay rows iterable={iterable} -> full build");
+            }
             return None;
         }
         let Some(scope) = self.vlist_scope() else {
