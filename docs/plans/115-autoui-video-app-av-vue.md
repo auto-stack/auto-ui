@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 7
+current_step: 8
 total_steps: 10
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -121,8 +121,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 2026-11-26 r2 阶段复审（`plan-115-fix @ 6fbfc8c8`，base `master 413361c9`，`auto-lang 428f4486a`）：F1（规范文档被 cherry-pick 覆盖掉 master 的 navigationmenu/input 段落，并残留旧的 `?T→[]T`/内联合同描述）已在 `6fbfc8c8` 修复并复读。AC-01/AC-02/AC-03 pass；AC-04 阶段 pass；AC-05 仍待 T-05。G-1/G-2 转 T-05/T-07 关闭门。详见 §9 第 49 轮。
   - 2026-11-26 通过（R-11 受影响项再审，`reviewed_commit d39ae47e`）：R-11 closed；AC-01/AC-02/AC-04 pass；残留门 G-1（真实鼠标点击）、G-2（画面截图）转 T-05/T-07。详见 §9 第 31 轮。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据（**r2 阶段落地：auto-ui `78f1e62e` + auto-lang `bb690f003`**）
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。**r2**：新前门与两端验收通过后一次落地；G-1/G-2 显式承接。
+  - 2026-11-26 落地：auto-lang `plan-115-dev` rebase 到 `master 0546fe137` → `bb690f003`，`git merge --ff-only` 成功；auto-ui `plan-115-fix` rebase 到 `master 605ffce7` → `78f1e62e`，`git merge --ff-only` 成功（无 merge commit）。主检出构建 exit 0，019 AV ctl 四条命令全 `Ok`（2128 UI 帧、`errors: []`）。**落地中修**：auto-lang master 的 `value-field` 视图 op 未在 Vue 宿主实现，补上后 019 原 smoke 10/10（30.5s）。T-07 终审、T-08 归档/清理仍待做。
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
 - [x] T-06 实跑 A2Vue（**r2 重跑：G5 绿、G6 10/10**）
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
@@ -777,3 +778,15 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 48 | from: work | t
 - **边界**：阶段复审不授予 `reviewed`；T-05 落地后仍需 T-07 终审。G-1/G-2 未取得，不得在 T-05 声称已关闭。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 49 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 6fbfc8c8 | next: merge
+
+2026-11-26 stage: merge（T-05 阶段落地） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass（landing；archive 待 T-08） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | reviewed_commit: `6fbfc8c8`（phase pass） | delivery_commit: `78f1e62e` | base_commit: `master 605ffce7` | dependency_revisions: `auto-lang bb690f003`（原 `428f4486a` rebase 到 master `0546fe137`） | archived: pending（T-08） | cleaned: pending（T-08）
+
+- **prepared**：阶段复审 pass（§9 第 49 轮）；规范增量 `docs/specs/runtime/ace-package-widgets.md`。
+- **rebase 等价**：`git range-diff 413361c9..6fbfc8c8 605ffce7..7419ee2a` 全 `=`（10/10 提交一一对应）；auto-lang `plan-115-dev` rebase 到 `0546fe137` 无冲突。
+- **landed**：auto-lang `git merge --ff-only plan-115-dev`：`0546fe137` → `bb690f003`；auto-ui `git merge --ff-only plan-115-fix`：`605ffce7` → `78f1e62e`。无 merge commit；`78f1e62e` 已是 master 祖先（其后 `c1ba24ae` 为 PLAN-120 文档提交）。
+- **落地中修复（T-05）**：auto-lang master 的 checked view 新增 `value-field` op，Vue 宿主未实现（`unknown operation 'value-field'`，首页网格空白）；在 `checked_widget_view.js` 解码并按 `input (value: .field)` 回写模型，`78f1e62e`。
+- **canonical_verified**：`docs/specs/runtime/ace-package-widgets.md` 在 `78f1e62e` 上 SHA256 `223C2189BAB7B54E4EC90DA414D2CB99A2A965D37B827DB3FA9E8AEEFC376D78`。
+- **main gates**：主检出 `cargo build --features ace-bridge,mpv-widget --example ace_node_desktop_window` exit 0（2m51s）；主检出 019 AV ctl 四条命令全 `Ok`（2128 UI 帧、`errors: []`）；rebase 后 `plan115_` 14/14（6.32s）；A2Vue 生成 exit 0 + `pnpm build` exit 0 + 原 smoke **10/10**（30.5s）。
+- **pending_closeout_gates**：T-07 终审；T-08 归档/清理与 plan-artifacts 删除；G-1 真实鼠标、G-2 画面截图。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 50 | from: merge | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 78f1e62e | next: review（T-07 终审）
