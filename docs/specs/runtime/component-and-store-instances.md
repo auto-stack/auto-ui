@@ -203,3 +203,26 @@
 - 永久锚点：`crates/auto-ui-runtime` 出口一致性检查器（probe/vtree 路径
   一致）+ 009 消费回归真 harness W-07 五叶与 S06/S07 四叶（t05-run10：
   全绿、零进程死亡，results.json auto sha256 8d7dc2cf…/tool b59d358f…）。
+
+## 10. 受检列表模型与非路由应用 Store（PLAN-120）
+
+- **显式 list 字面量归一**：store prep 取声明 `var <field> list = [ … ]` 的列表
+  初值（可跨行），按元素推断 `List<E>`；记录字面量按字段合成记录类型
+  （`TabsRow` 这类），个别元素缺某键时由其它同构元素定型。键序不同或同键
+  类型冲突保持原样，由 AGE 具名拒绝；既有 `[]T` 与空 `= []` 的归一结果不变。
+- **宿主整体填充的无注解列表**：显式 `list` 推不出元素类型、且 handler 里被
+  `json.*`/`Http.*`/`fs.*` 的结果整体赋值时，归一到动态空列表（`[]str = []`），
+  初值只作装载前占位并去掉；没有整体赋值的同形字段保持原样。执行面按 `Dyn`
+  元素解释，记录字段经动态行投影读。
+- **非路由应用按包绑定 Store**：入口以 `use <模块>: <Store>`（或别名
+  `use store: <Store>`）导入同目录纯 store 单元时，受检视图持有应用级 Store。
+  既有路径优先；旧路径派生不出 handler 时由非路由 store lane 接管
+  （`Ok(None)` 仍交给普通 lane）。接管用入口原始源装配包单元（调用方传入的
+  Vue 组件面 prep 源抹掉了 `use` 行并可能丢弃 store 块），经 `prepare_page`
+  后外壳持有 Store；无路由外壳不引入 `vue-router`、不装 Outlet。两个同名应用
+  互相隔离，卸载重挂得到新 Store，旧实例的事件拒绝。
+- **永久证据**：`p120_explicit_list_literals_are_typed_from_their_initializers`、
+  `p120_heterogeneous_list_literals_stay_as_authored`、
+  `p120_host_refilled_untyped_lists_become_dynamic`、
+  `non_routed_app_that_imports_a_store_owns_an_application_store`（AutoUI）；
+  既有应用的生成物前后对照见 PLAN-120 §9。
