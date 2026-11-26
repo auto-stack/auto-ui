@@ -129,7 +129,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - 2026-11-25 AutoUI 侧包面 prep 的 store 自调用内联缺陷已修并提交（§9）。其余首阻断由下列上游阶段承接。
   - 2026-11-26 关闭：T-09 至 T-15 全部落地，接口与控件逐项有正反用例（矩阵见 §9 第 28 轮）；AC-02 的实窗部分由 T-03 的四轮运行覆盖，AC-03 的浏览器档仍归 T-06。
   - 2026-11-26 **V-08 指针更正**（复审 N3）：矩阵里的 V-08 应指 `p120_explicit_list_literals_are_typed_from_their_initializers` 与 `p120_heterogeneous_list_literals_stay_as_authored`（`--lib p120_` 17/17），`plan11` 52/52 不覆盖 list 归一。
-  - 2026-11-26 **工具栏合成口径更正**（复审附注）：`toolbar {}` 为空时**不**按注册表合成按钮；T-11 记录里"空 `toolbar {}` 的按钮合成"应读作"显式工具栏项的按钮与快捷键到达同一 handler"（`plan120_auto_edit` 的 `tooled()` 夹具即显式两项）。未知 action 现在在源位置被拒（`source.age.action-toolbar`）。
+  - 2026-11-26 **工具栏合成口径更正**（复审 N9 再更正）：`toolbar {}` 为空时按 `actions.toolbar` 的**显式** item 合成按钮（注册表为空则得到空行，不从动作清单自动补项）；T-11 记录里"空 `toolbar {}` 的按钮合成"即此义，`plan120_auto_edit` 的 `tooled()` 夹具为显式两项。未知 action 现在在源位置被拒（`source.age.action-toolbar`）。
 
 ### 上游阶段
 
