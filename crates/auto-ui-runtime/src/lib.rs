@@ -139,6 +139,27 @@ pub fn run_ace_node_desktop_entry_with_access(
     }
 }
 
+/// PLAN-1134（T-03，G-01）：产品多单元入口——带兄弟单元的工程经 `load_app`
+/// 装载（入口 + 兄弟单元 + store 预处理 + 后端契约），再跑同一真窗。
+pub fn run_ace_node_desktop_app_entry_with_access(
+    app_at: &std::path::Path,
+    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+) -> Result<String, String> {
+    #[cfg(feature = "ace-bridge")]
+    {
+        crate::ui::ace_node_desktop::run_ace_node_desktop_app_ui_with_access(app_at, 1, access)
+            .map(|_| "ace node desktop window closed".to_string())
+    }
+    #[cfg(not(feature = "ace-bridge"))]
+    {
+        let _ = (app_at, access);
+        Err(
+            "AUTO_UI_ENGINE=ace requires the ace-bridge feature (build auto-ui-runtime with              --features ace-bridge)"
+                .to_string(),
+        )
+    }
+}
+
 pub fn install_ui_host_capabilities() {
     // PLAN-814: i18n lookup 钩子注册（原 shim_i18n_t 的 ui 直连边收口；
     // i18n_lookup 模块在 ui-interpreter 门——钩子注册随同门，R9-03 补齐）。

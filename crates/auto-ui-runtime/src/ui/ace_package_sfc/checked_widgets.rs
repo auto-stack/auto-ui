@@ -44,6 +44,19 @@ pub(super) fn generate(
             .collect::<Vec<_>>()
             .join("; ")
     })?;
+    generate_compiled(units, entry, &compiled, route, shell)
+}
+
+/// PLAN-1134（复审 R2）：用调用方已经做好的 widget-runtime 编译结果生成——`units`
+/// 必须就是产出 `compiled` 的那一份（生成中还要看单元内容）。
+pub(super) fn generate_compiled(
+    units: &[PackageModuleInput],
+    entry: &str,
+    compiled: &AgePackageCompilation,
+    route: Option<&RouteSource>,
+    shell: bool,
+) -> Result<PackageSfc, String> {
+    let compiled = compiled;
     let view = SemanticView::from_checked_age_package(&compiled.checked)
         .map_err(|err| format!("source.age.sfc-widget-view: {err:?}"))?;
     let root = compiled

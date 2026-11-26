@@ -1,7 +1,7 @@
 // fmt.at — 1/2 位小数 + 速率自适应单位（PLAN-684 rev6）
 
 /// 速率：≥1000 KB/s → MB/s（2 位小数），否则 KB/s（1 位小数）
-fn rate(kbs float) str {
+pub fn rate(kbs float) str {
     if kbs >= 1000.0 {
         let mb float = kbs / 1024.0
         return n2(mb) + " MB/s"
@@ -10,7 +10,7 @@ fn rate(kbs float) str {
 }
 
 /// 保留 1 位小数（截断）
-fn n1(x float) str {
+pub fn n1(x float) str {
     let s str = x.to_string()
     var i int = 0
     var dot int = -1
@@ -37,7 +37,7 @@ fn n1(x float) str {
 }
 
 /// 保留 2 位小数（截断）
-fn n2(x float) str {
+pub fn n2(x float) str {
     let s str = x.to_string()
     var i int = 0
     var dot int = -1
@@ -61,4 +61,86 @@ fn n2(x float) str {
         cut = cut + "0"
     }
     return cut
+}
+
+// PLAN-1134（AC-04 旧 VM 对照回归修复）：名称排序的**原生序键**。
+//
+// 迁移把名称比较从原生 `>` 换成逐字符的 `str_gt`（受检 AGE 面没有 Str 的序
+// 比较），而 `str_gt` 的每字符循环让旧 VM 的排序/每个 Tick 撞 1000 万步预算。
+// 这里只用**两面语义一致的原子**（`substr`/`==`/`len`）：可打印 ASCII 按码点
+// 顺序列表查秩（ASCII 1..95、非 ASCII 96、缺位 0），键 = 四个字符的秩
+// （97 进制，最大约 8.8e7；受检面的 int 是 32 位，97^5 就溢出——实测 `IntOverflow`）。
+// 各位数字都随码点单调（缺位 < ASCII < 非 ASCII），所以键序与字典序一致。
+//
+// PLAN-1134（D-1134-05）：键原先只有前三个字符，且只有一个。进程名大量共享前缀
+// （`svchost`、`chrome`…），按名称排序时几乎每次比较都回落到逐字符的 `str_gt`
+// ——它每字符做一次 `split` 查秩，真窗实测 `SortName` handler 6.0 s，且其后
+// **每个 Tick** 的刷新同样 6 s（实例锁被占，UI 停顿，D-1134-01）。现在用两个键：
+// `name_key` = 前 4 个字符，`name_key2` = 第 5–8 个字符，排序先比键 1 再比键 2
+// （等效 8 个字符的区分度），只有前 8 个字符都相同的名字才回落到 `str_gt`
+// （基本就是同名，走 `a == b` 短路）。
+pub fn ascii_rank(c str) int {
+    // 一次原生 `split` 代替 95 次循环比较：c 在表里恰出现一次时首段长度即秩。
+    var table str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var parts = table.split(c)
+    if parts.len() == 2 {
+        return parts[0].len() + 1
+    }
+    return 96
+}
+
+/// `s` 的前 4 个字符的 97 进制键（不足 4 个字符按 0 补位：前缀更小）。
+pub fn name_key(s str) int {
+    var n = s.len()
+    if n > 4 {
+        n = 4
+    }
+    var k = 0
+    var i = 0
+    while i < 4 {
+        if i < n {
+            k = k * 97 + ascii_rank(s.substr(i, 1))
+        } else {
+            k = k * 97
+        }
+        i = i + 1
+    }
+    return k
+}
+
+/// `s` 的第 5–8 个字符的同一键；`s` 不足 5 个字符时为 0（补位 0，与 `name_key` 的
+/// "前缀更小"一致：任何第 5 个字符的秩都 ≥ 1）。
+pub fn name_key2(s str) int {
+    if s.len() <= 4 {
+        return 0
+    }
+    return name_key(s.substr(4, s.len() - 4))
+}
+
+/// 名称排序用的字典序比较（受检 AGE 面没有 Str 的 `>`；旧 VM 有但不能两面通用）。
+// PLAN-1134（AC-04 旧 VM 对照回归修复）：只用两面语义一致的原子逐位比秩。
+// 此前写作 `a.char_at(i).to_codepoint()`——旧 VM 的 `char_at` 直接返回 int，
+// 对 int 调 `to_codepoint()` 静默得 None，于是比较恒假、退化成按长度。
+// 局限：同位的两个非 ASCII 字符秩相同（都记 96），视为相等继续后移——非 ASCII
+// 名称之间的先后不在本比较的保证内（ASCII 名称完全等同于码点字典序）。
+pub fn str_gt(a str, b str) bool {
+    if a == b {
+        return false
+    }
+    var la = a.len()
+    var lb = b.len()
+    var n = la
+    if lb < n {
+        n = lb
+    }
+    var i = 0
+    while i < n {
+        var ca = ascii_rank(a.substr(i, 1))
+        var cb = ascii_rank(b.substr(i, 1))
+        if ca != cb {
+            return ca > cb
+        }
+        i = i + 1
+    }
+    return la > lb
 }

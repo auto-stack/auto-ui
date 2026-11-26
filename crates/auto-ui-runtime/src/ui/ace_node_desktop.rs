@@ -27,6 +27,7 @@
 //! typed 事件）。001/002 完整主题/选择/全部组件与 Widgets 归 W1 B-AV。
 
 use crate::ui::ace_package_bridge::{MediaKey, PackageEventInput, PackageFocusNotice, PackageFrame, PackageQueuedAction, PackageStateEngine};
+use crate::ui::ace_state_bridge::EventTerminal;
 /// PLAN-118：canvas 笔事件阶段（脚本 `pen:` 步与视图回调共用）。
 pub use crate::ui::ace_package_bridge::PenPhase;
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
@@ -469,6 +470,186 @@ static HOST: OnceLock<RwLock<NodeDesktopHost>> = OnceLock::new();
 /// 窗口渲染帧计数（真实渲染观察面）。
 pub static NODE_DESKTOP_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
+/// PLAN-1134（T-04，AC-04）：输入到绘制的采样口。在**输入注入点**记时刻（连同
+/// 当时的门闩状态），在 `view()`（真实绘制边界）把上一枚输入的时延结账入表。
+/// 只由测试/验收入口开启（生产路径零开销）。
+///
+/// **量度边界（勿过度解读）**：本口量的是「输入被注入 → 下一帧建帧」的时延，
+/// 即帧循环在门闩期间仍在转。它**不**证明该输入已被处理或可见提交——包车道在
+/// 请求在途期间把输入**排队到在途结束后**才派发（见 `step_package_lane` 的
+/// `ready` 门），所以门闩期样本对应的输入此刻尚未提交。输入是否真的被派发以
+/// 证据 JSON 的 `dispatch_log` 为准。
+pub static INPUT_DRAW_SAMPLES: std::sync::OnceLock<
+    std::sync::Mutex<Vec<(std::time::Duration, bool)>>,
+> = std::sync::OnceLock::new();
+/// 最近一次注入输入的时刻与当时的门闩状态（`None` = 没有待结账输入）。
+/// 门闩 = 该实例有在途 Http 请求（AC-04 要求"门闩期间"的真实输入）。
+pub static INPUT_DRAW_PENDING: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+> = std::sync::OnceLock::new();
+
+/// PLAN-1134（T-04）：打开采样口（验收入口调用；同进程幂等）。
+pub fn enable_input_draw_sampling() {
+    let _ = INPUT_DRAW_SAMPLES.set(std::sync::Mutex::new(Vec::new()));
+    let _ = INPUT_DRAW_PENDING.set(std::sync::Mutex::new(None));
+    let _ = UI_LAST_DRAW.set(std::sync::Mutex::new(None));
+}
+
+/// 采样口是否开启。
+pub fn input_draw_sampling_on() -> bool {
+    INPUT_DRAW_SAMPLES.get().is_some()
+}
+
+/// PLAN-1134（T-04）：首个输入注入的时刻（`WM_NULL` 探测据此区分"采样窗口内"
+/// 与窗口启动/收尾阶段的超时）。
+pub static SAMPLING_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// PLAN-1134（T-04）：采样窗口起点（无采样时 `None`）。
+pub fn sampling_started() -> Option<std::time::Instant> {
+    SAMPLING_STARTED.get().copied()
+}
+
+/// PLAN-1134（T-04）：UI 线程停顿定位——`step()` 进/出计数与最近一次建帧时刻。
+/// `WM_NULL` 超时的瞬间读这组值：`step_in_progress=true` = 卡在我们的事件步
+/// 里；`false` 且距上次建帧很久 = 卡在 iced/winit/GPU 一侧。
+pub static UI_STEP_ENTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_STEP_EXITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_LAST_DRAW: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+
+/// `step()` 是否正在执行（进/出计数不等）。
+pub fn ui_step_in_progress() -> bool {
+    UI_STEP_ENTERED.load(Ordering::Relaxed) != UI_STEP_EXITED.load(Ordering::Relaxed)
+}
+
+// PLAN-1134（D-1134-01）：`view()` 的耗时（布局 + 建帧）。`WM_NULL` 的诊断需要
+// 区分"卡在事件步"（`ui_step_in_progress`）与"卡在建帧"（这里）——两者都不是
+// iced/wgpu 的呈现路径。计数单位为微秒。
+pub static UI_VIEW_ENTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_EXITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_VIEW_MAX_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `view()` 是否正在执行（进/出计数不等）。
+pub fn ui_view_in_progress() -> bool {
+    UI_VIEW_ENTERED.load(Ordering::Relaxed) != UI_VIEW_EXITED.load(Ordering::Relaxed)
+}
+
+/// 建帧耗时汇总：`(次数, 合计微秒, 单次最大微秒)`。
+pub fn ui_view_stats() -> (u64, u64, u64) {
+    (
+        UI_VIEW_COUNT.load(Ordering::Relaxed),
+        UI_VIEW_MICROS.load(Ordering::Relaxed),
+        UI_VIEW_MAX_MICROS.load(Ordering::Relaxed),
+    )
+}
+
+/// `view()` 的计时代理：建帧的每条退出路径都会记账。
+pub struct ViewScope(std::time::Instant);
+
+impl ViewScope {
+    pub fn enter() -> Self {
+        UI_VIEW_ENTERED.fetch_add(1, Ordering::Relaxed);
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Drop for ViewScope {
+    fn drop(&mut self) {
+        let micros = self.0.elapsed().as_micros() as u64;
+        UI_VIEW_EXITED.fetch_add(1, Ordering::Relaxed);
+        UI_VIEW_COUNT.fetch_add(1, Ordering::Relaxed);
+        UI_VIEW_MICROS.fetch_add(micros, Ordering::Relaxed);
+        UI_VIEW_MAX_MICROS.fetch_max(micros, Ordering::Relaxed);
+    }
+}
+
+/// 距最近一次建帧的毫秒数（尚未建帧 = `None`）。
+pub fn ms_since_last_draw() -> Option<f64> {
+    UI_LAST_DRAW
+        .get()?
+        .lock()
+        .ok()?
+        .map(|at| at.elapsed().as_secs_f64() * 1000.0)
+}
+
+// ---------------------------------------------------------------------------
+// PLAN-1134（D-1134-07）：后端完成唤醒
+// ---------------------------------------------------------------------------
+
+/// 完成信号（`notify_one` 会在无等待者时留一个许可，不会丢；多枚完成合并成一次唤醒）。
+static BACKEND_WAKE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
+    std::sync::OnceLock::new();
+/// 累计唤醒次数（证据面；空闲宿主据此与 `frames_rendered` 对账）。
+pub static BACKEND_WAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 唤醒源的共享句柄（iced 订阅持有一个）。
+pub fn backend_wake_handle() -> std::sync::Arc<tokio::sync::Notify> {
+    BACKEND_WAKE
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Notify::new()))
+        .clone()
+}
+
+/// 一次在途请求/事件落地：显式叫醒空闲宿主（不依赖下一次 `step()` 轮询）。
+/// 任意线程可调；无人订阅时只是计数。
+pub fn notify_backend_completion() {
+    BACKEND_WAKES.fetch_add(1, Ordering::Relaxed);
+    backend_wake_handle().notify_one();
+}
+
+/// 已发出的唤醒次数（证据 JSON 用）。
+pub fn backend_wake_count() -> u64 {
+    BACKEND_WAKES.load(Ordering::Relaxed)
+}
+
+/// 验收 seam：`AUTO_UI_TICK_INTERVAL_MS` 覆盖桌面宿主的步进周期（默认 20 ms =
+/// 生产值）。把周期调大后，"完成 → 呈现"若仍远快于该周期，就只可能来自完成
+/// 唤醒而不是计时器步进（D-1134-07 的关闭证据）。
+pub fn tick_interval_override_ms() -> Option<u32> {
+    std::env::var("AUTO_UI_TICK_INTERVAL_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|ms| *ms > 0)
+}
+
+/// PLAN-1134（T-04）：在**输入注入点**记时刻与门闩状态（`latch_held` =
+/// 该实例此刻有在途 Http 请求）。
+pub fn mark_input_injected(latch_held: bool) {
+    let _ = SAMPLING_STARTED.set(std::time::Instant::now());
+    let Some(pending) = INPUT_DRAW_PENDING.get() else {
+        return;
+    };
+    if let Ok(mut pending) = pending.lock() {
+        *pending = Some((std::time::Instant::now(), latch_held));
+    }
+}
+
+/// PLAN-1134（T-04）：在**绘制边界**结账上一枚输入（无待结账则空操作）。
+pub fn settle_input_draw_sample() {
+    let (Some(samples), Some(pending)) = (INPUT_DRAW_SAMPLES.get(), INPUT_DRAW_PENDING.get())
+    else {
+        return;
+    };
+    let Some((started, latch_held)) = pending.lock().ok().and_then(|mut p| p.take()) else {
+        return;
+    };
+    if let Ok(mut samples) = samples.lock() {
+        samples.push((started.elapsed(), latch_held));
+    }
+}
+
+/// PLAN-1134（T-04）：取走已采样的时延（毫秒, 门闩是否保持）。
+pub fn take_input_draw_samples() -> Vec<(f64, bool)> {
+    INPUT_DRAW_SAMPLES
+        .get()
+        .and_then(|samples| samples.lock().ok().map(|mut s| std::mem::take(&mut *s)))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(d, latch)| (d.as_secs_f64() * 1000.0, latch))
+        .collect()
+}
+
 fn host() -> &'static RwLock<NodeDesktopHost> {
     HOST.get_or_init(|| RwLock::new(NodeDesktopHost::new()))
 }
@@ -714,6 +895,28 @@ fn push_script_pen(
             PackageEventInput::Pen { x, y, phase },
             true,
         );
+    }
+}
+
+/// 按消息名点击：取当前帧动作表里第一个消息相同且可用的 target。
+fn push_script_click_message(id: i32, instance: usize, message: &str) {
+    let resolved = host()
+        .write()
+        .unwrap()
+        .get(id)
+        .and_then(|session| session.package_frame(instance))
+        .map(|frame| (frame.revision, frame.action_rows().iter()
+            .find(|row| row.message == message && !row.disabled)
+            .map(|row| row.target)));
+    match resolved {
+        Some((revision, Some(target))) => {
+            queue_package_event(id, instance, revision, target, PackageEventInput::Activation, true);
+        }
+        Some((revision, None)) => {
+            // 命中不到：记进诊断（不静默吞），脚本作者据此把步距拉开。
+            eprintln!("ace.desktop.script: no enabled action `{message}` yet (revision {revision})");
+        }
+        None => {}
     }
 }
 
@@ -1503,6 +1706,11 @@ pub enum ScriptStep {
         target: usize,
     },
     ClickPage { instance: usize, target: usize },
+    /// PLAN-1134（T-04，AC-04）：按**消息名**点击当前帧里第一个该消息的可用动作。
+    /// 目标编号会随帧变化（打开对话框、行数变化都会重排），脚本要驱动
+    /// "选中行 → 结束进程 → 确认/取消"这类多帧流程时只能用消息名定位。
+    ClickMessage { instance: usize, message: String },
+
     /// PLAN-120（T-15）：受检编辑器内容变化（目标=编辑器 `oninput` 的受检
     /// 事件编号；不带文本载荷——处理器读注册表）。与 Iced 编辑器 `on_change`
     /// 发的是同一条消息。
@@ -2457,6 +2665,15 @@ fn on_widget_stack<T: Send>(
     })
 }
 
+/// PLAN-1134（T-02）：引擎借用仍在时也可调用的在途标记写入（owner 回收用）。
+fn set_package_worker_pending(session: Option<i32>, instance: usize, pending: bool) {
+    if let Some(session) = session {
+        if let Some(front) = host().write().unwrap().get(session) {
+            front.package_workers_pending[instance] = pending;
+        }
+    }
+}
+
 impl NodeDesktopBridge {
     /// 装载：投影 view 形状（文本叶/按钮目标）+ 文本叶 AV 真值（静态观察面）
     /// + states-only 引擎挂载（keyed 实例、世代纪律；无 model/msg 的 Hello 类
@@ -2519,8 +2736,12 @@ impl NodeDesktopBridge {
                     let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
                         return Err("checked backend requires a live desktop package".into());
                     };
-                    let spec = crate::back_proxy::SessionSpec { app_id: "checked-desktop".into(), back_entry };
-                    engine.set_file_backend(spec, source.parent().unwrap_or(std::path::Path::new(".")));
+                    // PLAN-1134（T-03）：split 下同一 `checked-desktop` 会话在
+                    // 回环代理上运行，这里不挂进程内会话。
+                    if super::ace_state_bridge::checked_back_split_base().is_none() {
+                        let spec = crate::back_proxy::SessionSpec { app_id: "checked-desktop".into(), back_entry };
+                        engine.set_file_backend(spec, source.parent().unwrap_or(std::path::Path::new(".")));
+                    }
                 }
                 return Ok(bridge);
             }
@@ -2836,9 +3057,14 @@ impl NodeDesktopBridge {
             let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
                 return Err("checked backend requires a desktop package".into());
             };
-            engine.set_app_backend(crate::back_proxy::SessionSpec {
-                app_id: "checked-desktop".into(), back_entry,
-            });
+            // PLAN-1134（T-03）：split 拓扑不挂进程内会话——启动器已把同一
+            // `checked-desktop` 会话跑在受检 back proxy 上，provider 走真实
+            // 回环 HTTP（`AUTO_UI_CHECKED_BACK_SPLIT` 是唯一开关）。
+            if super::ace_state_bridge::checked_back_split_base().is_none() {
+                engine.set_app_backend(crate::back_proxy::SessionSpec {
+                    app_id: "checked-desktop".into(), back_entry,
+                });
+            }
         }
         Ok(bridge)
     }
@@ -3452,6 +3678,13 @@ impl NodeDesktopBridge {
 
     /// 受控事件步：注入到期脚本 → AV poll → AV 重放 dispatch → 差量 apply。
     pub fn step(&mut self) -> StepOutcome {
+        UI_STEP_ENTERED.fetch_add(1, Ordering::Relaxed);
+        let outcome = self.step_inner();
+        UI_STEP_EXITED.fetch_add(1, Ordering::Relaxed);
+        outcome
+    }
+
+    fn step_inner(&mut self) -> StepOutcome {
         self.tick_no += 1;
         self.run_due_script();
         // PLAN-110（Q8）：取一条已到达的流事件；它占用这一步的派发位。
@@ -3461,7 +3694,15 @@ impl NodeDesktopBridge {
         // PLAN-108（T-03c M2）：收取在途 Http 派发（不阻塞）；完成/迟到
         // 落账或丢弃（世代核对——卸载后迟到结果隔离）。
         if let Some(BridgeEngine::Component(engine)) = self.engine.as_mut() {
-            for completion in engine.poll_http_completions() {
+            // PLAN-1134（T-02）：每拍先续一段已让出的长计算，再收 Http 完成
+            // ——两者同一结算面（让出点零提交，完成才 diff/apply）。
+            let completions = engine
+                .pump_slice_completions()
+                .into_iter()
+                .chain(engine.poll_http_completions());
+            let mut completions: Vec<_> = completions.collect();
+            completions.sort_by_key(|completion| completion.generation);
+            for completion in completions {
                 let Some(instance) = self.identities.iter().position(|id| id == &completion.identity) else {
                     continue;
                 };
@@ -3673,13 +3914,24 @@ impl NodeDesktopBridge {
         let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
             unreachable!("package lane has a package engine");
         };
-        if let Some((instance, message, result)) = engine.poll_http_update() {
-            // PLAN-110：该次 HTTP 更新可能夹带子→父根转发，统一重放。
+        // PLAN-1134（T-02，D-1134-03）：实例 owner 的结果先回写——在途期间提交的
+        // 独立输入在这里提前出帧；失败/超时/取消进错误面（终态已入包车道台账）。
+        // 已退出的 owner 先回收：最后一帧发布时该实例即不再在途。
+        loop {
+            for instance in engine.reap_http_owners() {
+                set_package_worker_pending(self.session, instance, false);
+            }
+            let Some((instance, message, terminal, result)) = engine.poll_http_progress() else {
+                break;
+            };
+            // 实例已换代/卸载的迟到帧不再发布（台账已记 `Closed`）。
+            if terminal == EventTerminal::Closed {
+                continue;
+            }
+            // PLAN-110：该次更新可能夹带子→父根转发，统一重放（master 侧语义，
+            // 与 owner 的提前出帧并存：转发重放优先发布它自己的终态）。
             let replay = engine.replay_root_forwards(instance);
-            self.set_package_worker_pending(instance, false);
             self.errors.extend(replay.errors);
-            // PLAN-110：子级派发只产生了转发时，帧由根重放发布——同步完成的
-            // 重放发布它的终态；HTTP 重放在途则等它自己的 worker 完成再发布。
             if replay.replayed > 0 && result.is_ok() {
                 return match replay.states {
                     Some(states) => self.publish_package_frame(instance, &message, states),
@@ -3694,8 +3946,9 @@ impl NodeDesktopBridge {
                 }
             };
         }
-        let ready = |instance: usize| self.identities.get(instance)
-            .is_some_and(|identity| !engine.http_pending(identity));
+        // 实例 owner 在途期间同实例的事件入队、由 owner 在挂起段之间执行（超限
+        // `Overloaded`，均入台账），所以这里不再按在途状态拦输入。
+        let ready = |_: usize| true;
         if ready(0) {
             if let Some(message) = self.pending_shortcuts.pop_front() {
                 return self.dispatch_typed(0, &message, &[]);
@@ -3927,11 +4180,7 @@ impl NodeDesktopBridge {
     }
 
     fn set_package_worker_pending(&self, instance: usize, pending: bool) {
-        if let Some(session) = self.session {
-            if let Some(front) = host().write().unwrap().get(session) {
-                front.package_workers_pending[instance] = pending;
-            }
-        }
+        set_package_worker_pending(self.session, instance, pending);
     }
 
     /// Dispatch a typed host event to its current lane using the normal AV and frame path.
@@ -4230,7 +4479,18 @@ impl NodeDesktopBridge {
             .map(|(_, s)| s.clone())
             .collect();
         for step in due {
+            // PLAN-1134（T-04）：脚本步 = 真实输入注入点；同时记门闩状态
+            //（该实例此刻是否有在途 Http 请求）。
+            mark_input_injected(self.package_http_in_flight());
             match step {
+                ScriptStep::ClickMessage { instance, message } => {
+                    // 在当前帧的动作表里按消息名取 target（子部件消息也在表里，
+                    // 派发沿用 target 的既有路由）；多帧流程的目标编号会重排，
+                    // 所以脚本只能靠消息名定位。
+                    if let Some(session) = self.session {
+                        push_script_click_message(session, instance, &message);
+                    }
+                }
                 ScriptStep::Click { instance, target } => {
                     if let Some(session) = self.session {
                         push_script_click(session, instance, target);
@@ -4396,6 +4656,27 @@ impl NodeDesktopBridge {
             || self.routes.as_deref().and_then(DesktopRoutes::page)
                 .is_some_and(Self::package_http_in_flight)
     }
+
+    /// PLAN-1134（T-02）：包车道事件台账（序号、消息、终态），仅当前引擎。
+    pub fn package_event_log(&self) -> Vec<(u64, String, String)> {
+        self.package_event_ledger().into_iter().map(|(seq, msg, terminal, _)| (seq, msg, terminal)).collect()
+    }
+
+    /// PLAN-1134（AC-01）：同上，另带 `latched`（派发时该实例已有请求在途）——
+    /// `latched=true` 且终态 `Ok` 即"门闩释放前提交"的直接证据。
+    pub fn package_event_ledger(&self) -> Vec<(u64, String, String, bool)> {
+        self.package_event_rows().into_iter().map(|row| (row.seq, row.msg, row.terminal, row.latched)).collect()
+    }
+
+    /// PLAN-1134（AC-01）：台账行（含实例标识、门闩状态与派发/结算时刻）。
+    pub fn package_event_rows(&self) -> Vec<crate::ui::ace_package_bridge::LedgerRow> {
+        match &self.engine {
+            Some(BridgeEngine::Package(engine)) => engine.event_rows_snapshot(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 宿主侧全部证据（JSON 面；exe/test 消费）。
 
     /// PLAN-110（Q8）：订阅后端的 `~Stream` 端点。**流事件只在显式路由时派发**：
     /// `变体=根消息`（T-04 R-07——自动匹配记录载荷 handler 是不安全的：把记录
@@ -4629,6 +4910,11 @@ impl NodeDesktopBridge {
                 "instance": i, "msg": m, "states": st,
             })).collect::<Vec<_>>(),
             "errors": self.errors,
+            // PLAN-1134（AC-01）：包车道事件台账——`latched` = 派发时该实例已有请求在途。
+            "package_events": self.package_event_rows().iter().map(|row| serde_json::json!({
+                "seq": row.seq, "instance": row.identity, "msg": row.msg, "terminal": row.terminal,
+                "latched": row.latched, "dispatched_ms": row.dispatched_ms, "settled_ms": row.settled_ms,
+            })).collect::<Vec<_>>(),
             "sessions": sessions,
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),
             "streams": self.stream_evidence(),
@@ -5057,7 +5343,7 @@ impl Component for AceNodeDesktopWindow {
     }
 
     fn tick_interval_ms(&self) -> Option<u32> {
-        Some(20)
+        Some(tick_interval_override_ms().unwrap_or(20))
     }
 
     fn tick_msg(&self) -> Option<Self::Msg> {
@@ -5065,7 +5351,15 @@ impl Component for AceNodeDesktopWindow {
     }
 
     fn view(&self) -> View<Self::Msg> {
+        let _view_scope = ViewScope::enter();
         NODE_DESKTOP_FRAMES.fetch_add(1, Ordering::Relaxed);
+        // PLAN-1134（T-04，AC-04）：真实绘制边界——把上一枚输入结账。
+        settle_input_draw_sample();
+        if let Some(slot) = UI_LAST_DRAW.get() {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(std::time::Instant::now());
+            }
+        }
         let mounted = with_bridge(|bridge| {
             bridge.routes.as_ref().map(|routes| {
                 (routes.outlet_after(), routes.page_session(), routes.error().map(str::to_owned))
@@ -5345,7 +5639,27 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     instances: usize,
     access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
 ) -> Result<(), String> {
-    let mut bridge = NodeDesktopBridge::load(src, path, instances)?;
+    let bridge = NodeDesktopBridge::load(src, path, instances)?;
+    run_node_desktop_window(bridge, access)
+}
+
+/// PLAN-1134（T-03，G-01）：**产品多单元**入口——`auto run` 对带兄弟单元的
+/// 工程走 `load_app`（入口 + `src/front` 兄弟单元 + store 预处理 + 后端契约），
+/// 而不是单源 `load`。单文件源仍走 `load`；两条路都不静默回退旧 VM。
+pub(crate) fn run_ace_node_desktop_app_ui_with_access(
+    app_at: &std::path::Path,
+    instances: usize,
+    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+) -> Result<(), String> {
+    let bridge = NodeDesktopBridge::load_app(app_at, instances, &|source| source.to_string())?;
+    run_node_desktop_window(bridge, access)
+}
+
+/// 装载完成后的公共收尾：打开会话、跑真窗、关闭。
+fn run_node_desktop_window(
+    mut bridge: NodeDesktopBridge,
+    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+) -> Result<(), String> {
     match access {
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,

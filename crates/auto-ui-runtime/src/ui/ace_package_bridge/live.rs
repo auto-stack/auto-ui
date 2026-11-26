@@ -1,8 +1,12 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ace_av::age_package::live_session::{WidgetProgram, WidgetSession, WidgetStoreLease, WidgetStoreOwner};
+use ace_av::age_package::live_session::{
+    ParkedStep, ParkedWidgetEvent, WidgetProgram, WidgetSession, WidgetStoreLease,
+    WidgetStoreOwner, PARKED,
+};
 use ace_core::source::age_package::{
     compile_age_package_widget_runtime, AgePackageCompilation, AgePackageComponent,
     AgePackageDescription, AgeWidgetProperty, AgeWidgetRefs, TODO_SERVICE_BINDING,
@@ -50,6 +54,52 @@ pub(super) struct LiveBindings<'a> {
     pub directory: Option<&'a FileDirectoryBinding>,
     pub mutation: Option<&'a FileMutationBinding>,
     pub open: Option<&'a FileOpenBinding>,
+}
+
+/// PLAN-1134（T-02）：交给实例 owner 的一个事件（同实例已有事件在途时到达）。
+#[derive(Clone)]
+pub(super) struct OwnedEvent {
+    pub instance: Vec<usize>,
+    pub message: String,
+    pub args: Vec<AceStateValue>,
+    /// 桥侧事件台账里本事件的序号（结算终态用）。
+    pub seq: u64,
+    /// PLAN-110：键入先写回的 `(字段, 全文)`（owner 排队时不丢）。
+    pub input: Option<(String, String)>,
+    /// PLAN-110（Q8）：记录载荷（字段按声明序）。
+    pub record: Option<Vec<ace_av::age_component::ComponentFieldValue>>,
+}
+
+/// PLAN-1134（T-02）：实例 owner 产出的一项结果（每项对应一个事件的终态）。
+pub(super) enum OwnerProgress {
+    /// 事件已提交并建帧（可能在另一个事件仍在途期间）。
+    Committed {
+        message: String,
+        seq: u64,
+        frame: PackageFrame,
+        /// 挂起期间被并发改写、本事件零提交的字段（空 = 无冲突）。
+        conflicts: Vec<String>,
+    },
+    Failed {
+        message: String,
+        seq: u64,
+        error: String,
+    },
+    /// owner 即将退出（最后一项结果之后）：桥侧据此在同一次轮询里回收线程，
+    /// 让"最后一帧已发布"与"该实例不再在途"同时成立。
+    Exit,
+}
+
+type OwnerQueue = Arc<Mutex<VecDeque<OwnedEvent>>>;
+type OwnerOutbox = Arc<Mutex<VecDeque<OwnerProgress>>>;
+
+pub(super) struct OwnerHandle {
+    pub queue: OwnerQueue,
+    pub outbox: OwnerOutbox,
+    /// 当前**忙**（挂起等 HTTP、或正在执行段）的事件数：非零 = owner 不会很快退出，
+    /// 桥侧不必等它的退出标记。
+    pub parked: Arc<AtomicUsize>,
+    pub worker: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
 // A mount owns all of its AV cells and arena handles. Its shared program is
@@ -229,7 +279,7 @@ impl LivePackage {
             let frame = if self.uses_http() {
                 session.with_http_worker(
                     Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
-                    Arc::new(AtomicBool::new(false)), Duration::from_secs(30), start,
+                    Arc::new(AtomicBool::new(false)), crate::ui::ace_state_bridge::checked_http_timeout(), start,
                 )?
             } else {
                 start()?
@@ -241,7 +291,7 @@ impl LivePackage {
                 viewport,
                 &limits,
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
-                Duration::from_secs(30),
+                crate::ui::ace_state_bridge::checked_http_timeout(),
             )?;
             session.set_widget_host(Arc::clone(&widget_host));
             let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
@@ -364,7 +414,7 @@ impl LivePackage {
         let result = match http {
             Some((cancel, backend)) => session.with_http_worker(
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
-                cancel, Duration::from_secs(30), update,
+                cancel, crate::ui::ace_state_bridge::checked_http_timeout(), update,
             ),
             None => update(),
         };
@@ -388,6 +438,190 @@ impl LivePackage {
             .lock()
             .map(|mut forwards| forwards.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    /// PLAN-1134（T-02）：**实例 owner 循环**。只要该实例有事件在 HTTP 上在途，本线程
+    /// 就拥有它的状态：新到的事件进队列，由本线程在挂起事件的段之间执行并立即建帧
+    /// 交回 UI——"等待期间可提交独立输入"。锁的粒度是**一轮**：一轮内先跑完本轮取到的
+    /// 全部排队事件、再把每个挂起事件推进一段，然后才释放 widget 互斥锁去等 HTTP；
+    /// 所以一轮里排队事件多（或 handler 慢）时，锁会一直持有到这一轮结束（见
+    /// D-1134-01）。续跑事件按 [`WidgetSession::resume_parked_event`] 只提交自己的
+    /// 字段增量。同实例的事件不并发：后到者排队（不按消息合并——同消息的两次点击
+    /// 是两个意图）。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_owner(
+        self: &Arc<Self>,
+        mount: Arc<Mutex<MountedWidget>>,
+        backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
+        cancel: Arc<AtomicBool>,
+        timeout: Duration,
+        first_revision: u64,
+        queue: OwnerQueue,
+        outbox: OwnerOutbox,
+        parked_count: Arc<AtomicUsize>,
+        file: Option<Arc<FileSession>>,
+        directory: Option<FileDirectoryBinding>,
+        mutation: Option<FileMutationBinding>,
+        open: Option<FileOpenBinding>,
+    ) -> Result<(), String> {
+        let bindings = LiveBindings {
+            file: file.as_deref(),
+            directory: directory.as_ref(),
+            mutation: mutation.as_ref(),
+            open: open.as_ref(),
+        };
+        let push = |outbox: &OwnerOutbox, progress: OwnerProgress| {
+            outbox.lock().unwrap_or_else(|error| error.into_inner()).push_back(progress);
+            // PLAN-1134（D-1134-07）：owner 交出结果即唤醒空闲宿主，不必等下一拍
+            // 计时器才发现（包车道的完成发生在 owner 线程上，UI 线程无从轮询）。
+            crate::ui::ace_node_desktop::notify_backend_completion();
+        };
+        let mut parked: Vec<(ParkedWidgetEvent, OwnedEvent, u64)> = Vec::new();
+        let mut next_revision = first_revision;
+        // 在途请求归属于发起它的 provider：owner 全程复用同一个（挂起帧续跑时不能换）。
+        let provider: Arc<Mutex<dyn ace_av::component_event_sessions::HttpProvider>> = Arc::new(Mutex::new(
+            crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend.clone()),
+        ));
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                for (event, _, seq) in parked.drain(..) {
+                    push(&outbox, OwnerProgress::Failed {
+                        message: event.message,
+                        seq,
+                        error: "cancelled: the instance released its owner".into(),
+                    });
+                }
+                for event in queue.lock().unwrap_or_else(|error| error.into_inner()).drain(..) {
+                    push(&outbox, OwnerProgress::Failed {
+                        message: event.message,
+                        seq: event.seq,
+                        error: "cancelled: the instance released its owner".into(),
+                    });
+                }
+                push(&outbox, OwnerProgress::Exit);
+                return Ok(());
+            }
+            parked.retain_mut(|(event, _, seq)| {
+                if event.started.elapsed() >= timeout {
+                    push(&outbox, OwnerProgress::Failed {
+                        message: event.message.clone(),
+                        seq: *seq,
+                        error: "http.client: checked widget operation timed out".into(),
+                    });
+                    false
+                } else {
+                    true
+                }
+            });
+            let queued: Vec<OwnedEvent> = {
+                let mut queue = queue.lock().unwrap_or_else(|error| error.into_inner());
+                queue.drain(..).collect()
+            };
+            if queued.is_empty() && parked.is_empty() {
+                push(&outbox, OwnerProgress::Exit);
+                return Ok(());
+            }
+            {
+                let mut mounted = mount
+                    .lock()
+                    .map_err(|_| "checked widget mount is unavailable".to_string())?;
+                // 正在执行段：桥侧据此知道 owner 不会很快退出（长 handler 期间不空等）。
+                parked_count.fetch_add(1, Ordering::Relaxed);
+                let MountedWidget { session, file_dialog } = &mut *mounted;
+                session.set_viewport_width(viewport_width());
+                let limits = frame_limits();
+                let parked = &mut parked;
+                let next_revision = &mut next_revision;
+                let outbox = &outbox;
+                session.with_http_worker_owner(Arc::clone(&provider), cancel.clone(), timeout, || {
+                    for event in queued {
+                        *next_revision += 1;
+                        let revision = *next_revision;
+                        let live = LiveEvent {
+                            instance: &event.instance,
+                            message: &event.message,
+                            args: &event.args,
+                            input: event.input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
+                            record: event.record.as_deref(),
+                        };
+                        let outcome = session.routed_transaction(&limits, || {
+                            self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
+                        });
+                        match outcome {
+                            Ok(frame) => push(outbox, OwnerProgress::Committed {
+                                message: event.message,
+                                seq: event.seq,
+                                frame,
+                                conflicts: Vec::new(),
+                            }),
+                            Err(error) if error == PARKED => {
+                                match session.take_parked(&event.message) {
+                                    Some(event_parked) => parked.push((event_parked, event.clone(), event.seq)),
+                                    None => push(outbox, OwnerProgress::Failed {
+                                        message: event.message,
+                                        seq: event.seq,
+                                        error: "ace.desktop.widget-parked: handler parked without a frame".into(),
+                                    }),
+                                }
+                            }
+                            Err(error) => push(outbox, OwnerProgress::Failed {
+                                message: event.message,
+                                seq: event.seq,
+                                error,
+                            }),
+                        }
+                    }
+                    // One segment per parked event (round-robin): a segment either completes
+                    // the event or parks it again. The segment re-enters the event's own
+                    // dispatch path (root or child instance); `execute` resumes from the frame.
+                    for (mut parked_event, owned, seq) in std::mem::take(parked) {
+                        let resumed = session.resume_parked_event(&mut parked_event, &limits, || {
+                            let args = owned.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
+                            if owned.instance.is_empty() {
+                                session.dispatch(&owned.message, &args, &limits)
+                            } else {
+                                session.dispatch_child(&owned.instance, &owned.message, &args, &limits)
+                            }
+                        });
+                        let message = owned.message.clone();
+                        match resumed {
+                            Ok(ParkedStep::Parked) => parked.push((parked_event, owned, seq)),
+                            Ok(ParkedStep::Done { conflicts }) => {
+                                *next_revision += 1;
+                                let revision = *next_revision;
+                                let tail = session.routed_transaction(&limits, || {
+                                    self.update_session(session, file_dialog, revision, None, bindings, &limits)
+                                });
+                                match tail {
+                                    Ok(frame) => push(outbox, OwnerProgress::Committed {
+                                        message,
+                                        seq,
+                                        frame,
+                                        conflicts,
+                                    }),
+                                    Err(error) => push(outbox, OwnerProgress::Failed {
+                                        message,
+                                        seq,
+                                        error,
+                                    }),
+                                }
+                            }
+                            Err(error) => push(outbox, OwnerProgress::Failed {
+                                message,
+                                seq,
+                                error,
+                            }),
+                        }
+                    }
+                });
+            }
+            // 段结束：忙计数回到"挂起事件数"。
+            parked_count.store(parked.len(), Ordering::Relaxed);
+            let waiting = !parked.is_empty() || !queue.lock().unwrap_or_else(|error| error.into_inner()).is_empty();
+            if waiting {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     fn update_session(

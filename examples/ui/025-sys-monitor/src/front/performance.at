@@ -2,6 +2,7 @@
 // Displays mini rail selector, big SVG area curves, per-core sparklines, and system hardware specifications.
 
 use sys_store: SysStore
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 widget PerformanceView {
     msg {
@@ -138,7 +139,7 @@ widget PerformanceView {
                                     col (style: "p-2 rounded border bg-muted/20 gap-1") {
                                         row (style: "items-center justify-between") {
                                             text core.name { style: "text-[11px] text-muted-foreground" }
-                                            text f"${core} %" { style: "text-xs font-mono font-semibold" }
+                                            text f"${core.usage} %" { style: "text-xs font-mono font-semibold" }
                                         }
                                         row (style: "w-full h-1.5 rounded-full bg-muted overflow-hidden") {
                                             span (style: "h-full bg-[#2563eb] block rounded-full w-full") {}

@@ -1,5 +1,6 @@
 // details_users.at — Details view（用户页已退役，PLAN-684）。
 use sys_store: SysStore
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 widget DetailsUsersView {
     msg {

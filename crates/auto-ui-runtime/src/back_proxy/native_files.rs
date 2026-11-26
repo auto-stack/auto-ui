@@ -85,6 +85,14 @@ impl FileBackendSession {
             headers: vec![("content-type".into(), "application/json".into())],
             body: body.as_bytes().to_vec(),
         };
+        // PLAN-1134（T-03/AC-02）：进程内请求先过授权门——与 split 代理对同一
+        // 请求的判定同一条规则、同一状态码（此前 `file-session-` 键被
+        // `route_request` 整体跳过，merged 的拒绝只能落到 VM 门的 `false`）。
+        if let Some((status, body)) = self.sys_kill_policy_reply(&req, &path) {
+            // 与 split 的传输失败同文（状态码 + 响应体，含稳定码
+            // `sys.kill.permission_denied`）——调用方据此可辨"授权拒绝"。
+            return Err(format!("HTTP {status}: {body:.200}"));
+        }
         match route_request(&self.shared, &req) {
             ProxyReply::Response { status, body, .. } if (200..300).contains(&status) => {
                 if let Ok(uri) = serde_json::from_slice::<&str>(&body) {

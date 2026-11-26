@@ -5008,9 +5008,14 @@ pub fn prepare_store_units(
                 .iter()
                 .filter_map(|d| type_decl_name(d).map(str::to_string))
                 .collect();
+            let imported = imported_names(&unit.source);
             let missing: Vec<&String> = store_types
                 .iter()
-                .filter(|d| type_decl_name(d).is_some_and(|n| !own.iter().any(|o| o == n)))
+                .filter(|d| {
+                    type_decl_name(d).is_some_and(|n| {
+                        !own.iter().any(|o| o == n) && !imported.iter().any(|i| i == n)
+                    })
+                })
                 .collect();
             if missing.is_empty() {
                 continue;
@@ -5037,12 +5042,15 @@ pub fn prepare_store_units(
                 .filter_map(|d| type_decl_name(d).map(str::to_string))
                 .collect();
             let declared_src = declared.join("\n");
+            // 已从兄弟单元 `use` 进来的名字不再注入（显式导入 + 注入同名声会报
+            // `source.module-duplicate-declaration`/`-import`；025 的 `SegRow` 实证）。
+            let imported_here = imported_names(&unit.source);
             let mut missing: Vec<String> = Vec::new();
             // store 单元在消费单元被整块内联（含 `msg` 载荷类型）：它引用的记录
             // 类型必须在消费单元里也存在（PLAN-119 既有规则）。
             for decl in &store_types {
                 let Some(name) = type_decl_name(decl) else { continue };
-                if declared.iter().any(|d| d == name) {
+                if declared.iter().any(|d| d == name) || imported_here.iter().any(|i| i == name) {
                     continue;
                 }
                 if !missing.iter().any(|m| *m == *decl) {
@@ -5054,6 +5062,9 @@ pub fn prepare_store_units(
             // `chat_sidebar` 的 `[]Contact` 参数与视图站点，store 的 model/msg 里
             // 没有它——由引用侧定型才能补齐。
             for name in undeclared_type_names(&unit.source, &declared_src) {
+                if imported_here.iter().any(|i| i == &name) {
+                    continue;
+                }
                 let Some((_, decl)) = package_types.iter().find(|(n, _)| *n == name) else {
                     continue;
                 };
@@ -5376,6 +5387,32 @@ fn section_text(src: &str, kw: &str) -> String {
 /// `style` 声明或注释夹在两条 `use` 之间时（017 的 app：`use stylekit…`、
 /// `style main_shell…`、`use themes…`），这里仍落在全部导入之后——包面要求
 /// 导入先于声明，插早了会让后一条 `use` 报 `module-import-order`。
+
+/// PLAN-1134/PLAN-110 交叉：单元**显式 `use` 进来的名字**（`use types: ProcInfo,
+/// DiskInfo` → 两者）。类型注入据此跳过已被导入的名字——否则显式导入 + 注入
+/// 同一类型会让包面报 `source.module-duplicate-import`（025 的 `DiskInfo` 实证）。
+fn imported_names(src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let Some(rest) = line.trim().strip_prefix("use ") else { continue };
+        let Some((_, list)) = rest.split_once(':') else { continue };
+        for item in list.trim_end_matches(';').split(',') {
+            let item = item.trim();
+            let name = item
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .rsplit("::")
+                .next()
+                .unwrap_or("");
+            if !name.is_empty() && name.chars().next().is_some_and(char::is_alphabetic) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 fn after_imports_before_decls(src: &str) -> usize {
     let mut at = after_leading_uses(src);
     let mut offset = 0usize;

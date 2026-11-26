@@ -2259,27 +2259,37 @@ fn checked_package_http_completion_belongs_to_the_current_mount() {
         window.on(NodeDesktopMsg::PackageClick { session, instance: 0, revision: initial_revision, target });
     }
     reply_tx.send(r#"{"label":"新相册"}"#).unwrap();
+    // PLAN-1134（T-02/D-1134-03）：实例 owner 让**在途期间到达的输入先出帧**（AC-01），
+    // 所以这里先看到的非 Idle 步可能是 `Pick`；`Load` 的完成随后结算并带着新标签。
     let started = Instant::now();
+    let mut seen_in_flight_input = false;
     let outcome = loop {
         let outcome = bridge.step();
-        if outcome != StepOutcome::Idle || started.elapsed() >= timeout {
-            break outcome;
+        if started.elapsed() >= timeout {
+            panic!("the completion never published: {outcome:?}");
+        }
+        match &outcome {
+            StepOutcome::Idle => {}
+            StepOutcome::Dispatched { instance: 0, msg, states } if msg == "Pick" => {
+                seen_in_flight_input = true;
+                // owner 在挂起段之间跑这条输入：它看到的是**完成前**的标签。
+                assert!(
+                    states.contains(&("chosen".into(), "waiting".into())),
+                    "the in-flight input sees the pre-completion state: {states:?}"
+                );
+            }
+            other => break other.clone(),
         }
         std::thread::sleep(Duration::from_millis(5));
     };
     assert!(matches!(&outcome, StepOutcome::Dispatched { instance: 0, msg, states }
         if msg == "Load" && states.contains(&("label".into(), "新相册".into()))), "{outcome:?}");
-    assert_eq!(revision(), initial_revision + 1);
-    let started = Instant::now();
-    let outcome = loop {
-        let outcome = bridge.step();
-        if outcome != StepOutcome::Idle || started.elapsed() >= timeout {
-            break outcome;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    assert!(matches!(&outcome, StepOutcome::Dispatched { instance: 0, msg, states }
-        if msg == "Pick" && states.contains(&("chosen".into(), "新相册".into()))), "{outcome:?}");
+    assert!(seen_in_flight_input, "the queued input publishes before the completion (owner)");
+    // owner 下每个已发布的帧都推进一步 revision（在途输入、过期点击、完成各一帧），
+    // 所以这里只要求"完成之后 revision 前进了"，不再钉"恰好 +1"。
+    assert!(revision() > initial_revision, "the completion publishes a frame");
+    // 旧语义把上一条 `Pick` 延到完成之后（于是它看到新标签）；owner 让它在完成前
+    // 就发布（上面已断言 chosen=="waiting"），这里只核台账与迟到隔离。
     assert_eq!(bridge.dispatch_log.len(), 2);
     assert_eq!(host_session_stats(session).unwrap().stale_rejected, 1);
     bridge.close_session().unwrap();
