@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-111
-status: drafting
+status: executing
 feature_name: U04 RealWorld 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-20
+updated_at: 2026-11-26
 plan_revision: 1
-current_step: 0
+current_step: 2
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -40,7 +40,9 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
-实际 HTTP、路由、认证与数据端口；保已知故障码和原流程。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
+实际 HTTP、路由、认证与数据端口；保已知故障码和原流程。
+
+2026-11-25 用户以 `/goal 实现计划111` 授权现有合同内的执行、复审、有限修复和合入。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
 ## 5. 实施与交付边界
 
@@ -74,10 +76,15 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 当前 harness 如提供任务面板，开工时登记以下任务 ID。各目标按实际接口推进，阶段复核与最终复审分别覆盖对应结果。
 
-- [ ] T-01 固定原项目、依赖与验收矩阵
+- [x] T-01 固定原项目、依赖与验收矩阵
+  - 2026-11-25 完成：源、依赖、两端入口与原 oracle 冻结，三端原样首阻断实测，逐行矩阵与证据见 §9 T-01 收据。首阻断落在 PLAN-121 在途的受检路由 Store 写面（两条 AV 入口与 A2Vue 同根），后续处置见 §10。
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
+  - 2026-11-25 部分完成：原 Rust 后端在隔离端口经真实 HTTP 按 `db.at` 独立预期验收 35/35（认证失败码、token 签发与失效、匿名写拒绝、列表/详情/评论/收藏/删除、停机拒绝、重载回种子态、端口释放），证据见 §9。两端 Store 装配（T-01 的 A1/A2/A3）尚未接通：该写面正由 PLAN-121 在途修改，待 §10 Q1 裁定。
+  - 2026-11-25 续（121 落主后快进复验）：A2Vue 与 AV `--project` 越过 Store 装配后的 `back/api.at` `meta` 参数签名已接通（auto-ui `08dc7b53`，3 条永久回归）；原运行模式基线取得（playwright 13/15）。两条路由入口现同停在「一个单元只能绑定一个 Store」，023 的 App 绑定两个，待 §10 Q2 裁定。
+  - 2026-11-26 续（Q2 选 1 后）：多 Store 在 AGE 绑定/内联与两端宿主落地（AutoLang `53ec642fa`、`8608968ee`；AutoUI `910a297e`、`85f20cbb`），`str` 路径参数与 PUT 端点接通。原样 023 的两条路由入口已越过 Store 装配与 `back/api.at` 全部 15 个端点的绑定，现停在 Store 的记录型字段，待 §10 Q3 裁定。
+  - 2026-11-26 完成（Q3 选 1 实施后）：记录型字段（`3638a5590` 等）、软关键字 `tag`（`cd362e241`）与 Store 依赖闭包（`deb36919c`）落地。原样 023 两端运行接口接通：AV `--project` 退出 0、路由 `/` 无诊断、1 帧、对真实后端发出 `GET /api/user` ×2 与 `GET /api/articles` ×4；A2Vue 七个路由页全部写出、无诊断页，`vue-tsc && vite build` 退出 0。T-03/T-06 的真实窗口、交互与逐行验收另计。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -95,6 +102,174 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 2026-11-20 stage: new，拆分后的草案，实施及产品验证待执行。
 
+2026-11-25 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 1 | from: drafting | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down} | commit: 基面（尚无代码改动，见下）| next: work
+
+授权：`/goal 实现计划111`，按 auto-plan-goal 一揽子授予本链 work/review/有限修复/merge；不授予改验收、范围或未裁定的共享写面。
+
+2026-11-25 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-01 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-111-dev`（AutoUI、AutoLang）| base_commit: AutoUI `c2923b0da528f0a02b0007b509a5929044488c18`、AutoLang `3cca8d352a875fff8d8529bb15be95844fe8e64e` | code_commit: 同基面（本步零代码改动）| dependency_revisions: AutoWeb `0cfc7c78446650631d244a9ea442d28635072958`、AutoDown `456c86ac886f9781e56f6153ce9aa41cd59e5c8e`（均 detached）、auto CLI `D:/autostack/auto-man/target/debug/auto.exe` | task_ids: T-01 | evidence: `D:/autostack/plan-artifacts/plan-111/`（`t01-source-freeze.txt`、`probes/*.log`）| next_responsible_role: work（T-02）
+
+**T-01 冻结矩阵（2026-11-25 核，原源零改动）**
+
+| 项 | 固定值 |
+|---|---|
+| 原项目源 | `examples/ui/023-realworld/` 42 个 tracked 文件，tree `a386fd16ad77a59f906b79c2cf40e668fe767618`；逐文件 SHA256 前 16 位在 `t01-source-freeze.txt`。要点：`pac.at` `826C8B756DC9CAAC`、`src/front/app.at` `9E45D757FFA41A13`（与 980 W1 冻结值一致）、`auth_store.at` `4C7CF169C12BFD79`、`article_store.at` `08518F6F651FC38E`、`back/api.at` `4C3311A1DD14717D`、`back/db.at` `AEE03706ED6F4B51` |
+| 实际使用组件 | `dep stylekit`（`input_field`）、`dep themes`（`Auto, Solarized`）；两个跨页共享 Store（`AuthStore`、`ArticleStore`，显式模块名 `use x: X`）；七个 hash 路由页；`router.push`、`router.param`、`design { theme, mode }`；`input`/`textarea` 的 `value` + `oninput`；`for`、`if/else`、`f"…"`、带参 `onclick`、记录型 model 字段（`User`/`Article`）与 `[]Article`/`[]Comment`/`[]str` |
+| 后端与权限 | 原 `api: "rust"`、`back_port: 8023`，15 个 `#[api]` 端点委托 `db.at` 应用内存态（2 用户、3 文章、3 评论）。原认证合同（`db.at`）：邮箱或密码错均返回空 User（id=0）；登录/注册签发单调 token `tok-<n>`，再登录使旧 token 失效；`current_user` 对空/未知/失效 token 返回 id=0；`create_article` 的作者取自 bearer，匿名或无效 token 返回空 Article；`get_article` 未命中为 `None`；`get_profile` 未命中为空 User |
+| 原 oracle（独立预期） | `tests/acceptance.atd` `D24A76FDDBC6F94E` 的 T1–T14（feed 3 篇、标签过滤、详情+评论、注册、登录、设置页与登出、未登录守卫、无实质错误、新建/编辑/删除文章、发评论、收藏数 +1、资料页）；`tests/smoke.spec.ts` `EE2E335C405AB3A7`；`tests/test_023_vm.py` `FE4BCB362CFB9F09`（R1 feed 种子、P-037 换肤保会话）；后端数据预期取自 `db.at` 种子与各函数注释，不取自被测输出 |
+| 原运行模式 | Vue：`auto gen` + `auto run`（Rust 后端 :8023 + Vue dev）；VM：`auto run --render=vm` + MCP 断言 |
+| AV 端入口 | `target/debug/examples/ace_node_desktop_window.exe --source src/front/app.at --evidence <json>`（组件面）；`--project src/front/app.at`（路由包面）|
+| A2Vue 端入口 | `AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool> RUST_MIN_STACK=67108864 auto.exe build --render vue --gen-only`（PAC 根），后续 `pnpm install --offline` + `pnpm run build` + 真实浏览器 |
+| 工具与环境 | Windows x64、rustc 1.98.0、Node 25.2.1、pnpm 11.6.0。本树 debug（`--locked --offline -j2`，11m35s，构建期间机器上有他会话 cargo/rustc）：宿主 SHA256 `6695a7d925ad8854…28c584b6557ebe`、`auto-ui-tool.exe` `938939f9c761f0dd…92fc56becf`。运行前移除 `PYTHONPATH`/`PYO3_PYTHON`（PLAN-113 实证的环境卫生要求）|
+| 主检出预检 | auto-ui 主检出仅 `docs/plans/README.md` 未提交（文档面）；AutoLang 主检出干净 |
+
+**三端原样首阻断（均在挂载路由或 Store 之前停住）**
+
+| # | 入口 | 退出 | 首阻断 | 归属 |
+|---|---|---|---|---|
+| A1 | AV `--source` | 4（<1s）| `source.age.component-unsupported: multiple store declarations per node are not wired yet (S1)` @1606–5518：App 同时 `use auth_store: AuthStore` 与 `use article_store: ArticleStore` | AV 组件面多 Store 接线 |
+| A2 | AV `--project` | 4（0.48s）| `source.age.store-import: an AGE unit may bind one Store` @177–208：同一 App 单元绑定两个 Store | AutoLang AGE Store 导入 / 受检路由 Store |
+| A3 | A2Vue | 1（2.04s）| `src/front/app.at: source.age.component-unsupported: model has no field `store`. Declare the store in the same package unit.` | 跨单元 Store 的路由装配 |
+| 对照 | `--source --prep-only` 单元探针 | 0 | `auth_store`、`article_store`、`pages/home`、`pages/login` 各自单独通过预处理 | 说明阻断在装配层，不在各单元语法 |
+
+A2Vue 的 A3 与 PLAN-121 T-01 对原 021 量到的是同一条诊断；A1/A2 是同一事实（一个应用挂两个共享 Store）在两个 AV 入口上的表现。日志 `probes/av-source.log`、`av-project.log`、`vue-gen.log`、`tr-*.log`。本轮没有新增永久用例；没有运行产品交互。
+
+2026-11-25 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（原后端真实 HTTP；Store 装配待裁定）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-111-dev`（AutoUI、AutoLang）| base_commit: AutoUI `c2923b0d`、AutoLang `3cca8d352` | code_commit: 无（两仓工作树干净，本步零代码改动）| dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a` | task_ids: T-02（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/back/`（`verify_back.py`、`verify-back.log`、`build-back.log`、`gen.log`）、`probes/cmp121-*` | blockers: §10 Q1（受检路由 Store 写面由 PLAN-121 在途持有）| next_responsible_role: user（Q1），随后 work
+
+**原后端真实 HTTP（V-03「真实业务端点/失败码/认证」的服务侧）**
+
+- 被测对象：原项目经 `auto gen`（本树 `auto-ui-tool`）生成 `rust-workspace/023-realworld-220a7392-back`，`cargo build -j2`（dev，3m26s，生成工作区无锁文件，按原 `auto run` 流程允许解析索引）。依赖走同组兄弟树 `auto-lang`。产物 `app-023-realworld-220a7392-back.exe` SHA256 前 16 位 `79ece7e7d56a2916`。生成物全部在被忽略目录；`auto gen` 另生成的 `deps/` 符号链接已删除，两仓工作树复查无链接、`git status` 干净。
+- 运行：隔离实例监听 `127.0.0.1:18123`（`AUTO_HTTP_PORT`），`python verify_back.py <exe> 18123`，退出 0，**35/35，4.08s**。预期全部取自冻结 `db.at`，未参考被测输出。
+- 覆盖：种子列表 3 篇及顺序/收藏数/作者；详情命中与未命中 404；评论按 slug；登录错密码/未知邮箱返回 id=0；成功登录签发 `tok-1`、再登录 `tok-2` 且旧 token 失效；`current_user` 对无 token/未知 token 返回 id=0；注册重复邮箱与空字段拒绝、成功为 id=3；`create_article` 匿名与无效 token 返回空 Article 且不落库，有效 token 时作者取自 bearer；更新保持 slug 与作者；收藏 0→1→0 与种子 42→43；评论新增 id=4 后删除；删除文章 true/false；资料页命中与未命中；关注/取关；**停机后请求失败、重启后回到种子态、退出后端口释放**。
+- 边界：这证明的是原后端的真实服务合同，不是 AV/Iced 或 A2Vue 窗口对它的消费；后者随 T-03/T-06。
+
+**在途 121 对照（只读，仅作方向判断）**
+
+- 121 的 `auto-ui-tool.exe`（其树 19:30 的中间产物，含未提交改动）对原样 023 做 A2Vue 生成：**越过 A3**，改为在 `src/back/api.at` 报 `source.age.back-api: unsupported checked signature for current_user`。即 121 的路由 Store 接通后，023 还剩一条自身残墙：受检后端签名里的服务端注入参数 `current_user(meta str)`。日志 `probes/cmp121-vue-gen.log`。
+- 121 的宿主 exe 当时正被其会话重建（`Device or resource busy`），AV 两入口未取得对照，不作结论。
+
+本轮测试面：无新增永久用例；未运行统一门。已跑：本树工具构建 11m35s（准备）、三端基线各 1 次（<1s / 0.48s / 2.04s）、后端构建 3m26s（准备）、后端验收 35/35（4.08s）、121 对照 1 次（1.96s，对照方产物非本计划）。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 2 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 无（基面 AutoUI `c2923b0d` / AutoLang `3cca8d352`）| next: user
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 3 | from: user | to: user | status: executing | outcome: waiting | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 无 | next: user（§10 Q1 未裁定；PLAN-121 仍未落主，`plan-121-dev` 领先 master 9 个提交）
+
+2026-11-25 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（快进复验 + `meta` 签名接通 + 原运行模式基线）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-111-dev`（AutoUI、AutoLang）| base_commit: AutoUI `8b692ec7`、AutoLang `5c0ac8a89`（快进后）| code_commit: AutoUI `08dc7b53`（auto-lang 无改动）| dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a` | task_ids: T-02（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{build-02,ff-*,b2-*}.{log,json}`、`back/{meta_probe.py,meta-probe.log,orig-playwright.log,orig-vite.log}` | blockers: §10 Q2 | next_responsible_role: user（Q2），随后 work
+
+**快进复验（工具重建 9m20s；宿主 SHA256 前 16 位 `0699f9353f0b3d19`、工具 `6c3ecd4ad32c2dbf`）**
+
+| 入口 | 修 `meta` 前 | 修 `meta` 后 |
+|---|---|---|
+| AV `--source` | 退出 4：`multiple store declarations per node are not wired yet (S1)`（1.11s）| 未重跑，规则未变 |
+| AV `--project` | 退出 4：`source.age.back-api … unsupported checked signature for current_user`（0.23s）| 退出 4：`source.age.store-import: an AGE unit may bind one Store`（0.32s）|
+| A2Vue | 退出 1：同一 `back-api` 诊断（1.66s）| 退出 1：`source.age.store-import: an AGE unit may bind one Store`（1.07s）|
+
+**`meta` 参数签名（auto-ui `08dc7b53`，`crates/auto-ui-runtime/src/ui/ace_back_api.rs`）**
+
+- 事实：`pub fn current_user(meta str)` 的 `meta` 由 `ApiContract` 规划为 `ParamSource::Meta`、必填；`write_binding` 的参数匹配不收 `Meta`，整条端点被判 `unsupported checked signature`。
+- 原合同实测（真实后端）：原 Vue 客户端把 `meta` 当 GET 查询键 / POST 请求体字段发送，后端只读 `Authorization` 头。`GET /api/user?meta=Bearer%20tok-1` 得 id=0；POST 带 `meta` 体的 `create_article` 得空 Article。即原应用在原运行模式下会话恢复与发布本就不通。
+- 改动：`Meta` 来源的 `str` 参数按 Query/Body 同路承载（查询键或体字段），与原 Vue 客户端一致；非 `str` 的 `meta` 仍拒；带默认值参数的既有闸门不动。修前反例即上表的两次实跑拒绝。
+- 永久回归：`plan111_meta_argument_travels_as_query_key_on_get`、`plan111_meta_argument_travels_as_body_field_after_the_path_slug_on_post`（断言生成绑定里的参数位、`payload` 字段与 Http 调用形态）、`plan111_meta_argument_with_a_non_text_type_is_still_unsupported`（反例）。
+
+**原运行模式基线（原 Vue 生成 + 原后端 + 原 playwright，真实 Chromium）**
+
+- 运行：`auto gen`（本树工具）→ `pnpm install --offline`（13.6s）→ 后端 `127.0.0.1:18123`、vite dev `127.0.0.1:13123`（`AUTO_HTTP_PROXY` 指向后端）→ `tests/` 的 `npx playwright test`（`RW_URL`）。生成物与 `node_modules` 全在被忽略目录；运行后无残留进程，工作树干净。
+- 结果：**13 通过 / 2 失败，56.7s**。失败为 T9（新建文章后 feed 未出现）与 T10（编辑已有文章后标题未更新到详情）。T9 与上面的 `meta` 实测同因（后端忽略体里的 `meta`，`create_article` 返回空 Article）；T10 的编辑页未带出原文（页面输入框绑定的是本地字段而非 Store）。两条都是原源/原生成链在原运行模式下的既有结果，不是本计划引入。
+- 用途：作为后续 AV/Iced 与 A2Vue 的原行为对拍基线——两端在 T9/T10 上若同样失败，是保持原样；其余 T1–T8、T11–T14 应通过。
+
+本轮测试面：`cargo test -p auto-ui-runtime --features ace-bridge --lib plan111_` 3/3（准备 6m51s，执行 0.02s）；新例 3 个，单例耗时未逐个计时（整批 0.02s，远低于 10s 线）；原 playwright 13/15（56.7s，既有套件，非新增）；工具重建 9m20s + 1m11s、`meta` 探针 <1s。未运行统一门。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 4 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `08dc7b53`（auto-lang 无提交）| next: user
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（多 Store 落地；记录型字段待裁定）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `8b692ec7`、AutoLang `5c0ac8a89` | code_commit: AutoLang `53ec642fa`、`8608968ee`；AutoUI `08dc7b53`、`910a297e`、`85f20cbb` | task_ids: T-02（进行中）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{c1,c2,c3}-*.{log,json}` | blockers: §10 Q3 | next_responsible_role: user（Q3），随后 work
+
+**多 Store（Q2 选 1 授权范围内）**
+
+- AGE 绑定与内联（AutoLang `53ec642fa`，`age_component.rs` / `cst/frontdoor.rs` / `packages/binding.rs` / `av/age_package/live_session*`）：一个单元可 `use` 多个 Store；各 Store 字段仍加 `st_` 前缀并入单元；`.store.<字段>` 与 `<Store>.<字段>` 按字段归属路由（两个 Store 同名字段具名拒）；多 Store 单元里消息带 Store 名（`St_<Store>_<Msg>`），未写 Store 名的 `store.<Msg>()` 路由到唯一声明它的 Store，几个 Store 都声明则具名拒；单 Store 单元保持 `St_<Msg>` 不变。`imported_store` 改为 `imported_stores` 集合；AV 会话按 Store 各持一份租约，子件按 (module, name) 从根镜像。Store 单元引用另一个 Store 不再当模块符号解析。
+- 两端宿主（AutoUI `910a297e`）：Iced 每个挂载点持有并关闭全部 Store 租约；A2Vue 视图把绑定的各 Store 合成一个路由 Store（值为各 Store 值的数组，成员不变时保持数组身份），页面与外壳继续共享应用持有的状态。
+- 回归：新增 `crates/core/tests/cases/plan111_multi_store.rs` 8 例（两 Store 绑定与同名消息限定；跨 Store 读取正例 + 未知字段反例；未限定调用到达唯一属主 + 无属主反例；同名消息未限定调用拒；同名字段拒；未知 `.store` 字段拒；重复绑定拒；单 Store 名字不变），0.14s。核心 conformance 994/994（3.37s）、AV lib 39/39（2.28s）、AutoUI `plan124_routes` 10/10（7.27s，已备 provider）。
+
+**后端绑定余墙（AutoUI，本仓入口）**
+
+- `str` 路径参数：`write_binding` 原只收 Query/Body，`/api/articles/:slug/…` 整族被拒；现拼进 URL。
+- PUT：绑定方法表、AV 后端分派（`back_proxy/native_files.rs`）、A2Vue 降级（AutoLang `8608968ee`，a2x-ts）三处补 `put-json`；Vue 视图对带 JSON 体的 PUT 与 POST 同路。
+- 路径文本编码：两端后端路径校验原只放行 `[A-Za-z0-9_-]`，023 的资料页路由参数是带空格的用户名；绑定按原文拼路径，宿主边界对段做百分号编码。
+- 回归：`plan111_text_path_parameters_are_spelt_into_the_url`、`plan111_put_endpoints_send_the_body_without_a_query`；原 `meta int` 反例随路径参数放行而不再成立，改为 `List<int>` 形（`plan111_a_parameter_outside_the_checked_shapes_is_still_unsupported`）。`plan111_` 5/5（0.02s）。
+
+**原样 023 逐墙推进（两端同源）**
+
+| 步 | AV `--project` | A2Vue |
+|---|---|---|
+| 121 落主后 | `an AGE unit may bind one Store` | 同 |
+| 多 Store 后 | `back-api: unsupported checked signature for create_comment` | 同 |
+| `str` 路径参数后 | `unsupported checked signature for update_article` | 同 |
+| PUT 后 | `` `model` field `st_me` has type `User`, which this slice cannot hold yet `` | 同 |
+
+剩余的记录型字段（`auth_store.me: User`、`article_store.current_article: Article`、`viewed_profile: User`、`articles: []Article`、`comments: []Comment`）不在 Q2 的授权内，见 §10 Q3。AV `--source` 组件面本轮未重跑，其 `multiple store declarations per node` 来自 AutoUI 预处理，随 Q3 之后一并核。
+
+本轮测试面：新增永久用例 11 个（AutoLang 8、AutoUI 3），均单测级（整批 0.02–0.14s，单例未逐个计时，均远低于 10s）；既有套件：核心 conformance 994/994、AV lib 39/39、`plan124_routes` 10/10；工具重建 1m57s + 43.9s + 1m32s、provider 准备各 1 次；原样 023 入口 6 次（0.3–1.6s）。未运行统一门。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 5 | from: user | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `8608968ee` / AutoUI `85f20cbb` | next: user
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-02（完成）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `6ba7d900`、AutoLang `3b61084e4` | code_commit: AutoLang `cd362e241`、`deb36919c`；AutoUI 无代码改动 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；工具 `auto-ui-tool.exe`、宿主 `ace_node_desktop_window.exe`（本树 debug，重新构建）| task_ids: T-02 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/{e3,e4}-av-project.{json,log}`、`e3-vue-gen.log`、`e4-vue-gen.log`、`e4-vue-build.log` | blockers: 无 | next_responsible_role: work（T-03）
+
+**软关键字 `tag`（AutoLang `cd362e241`）**
+
+- 023 首页 `for tag in .tags { button tag { onclick: .SetTag(tag) } }` 有两处断言：循环值位（`age-view-for-value`，ident 或 `tag`）与表达式原子（`atom-expr` 的 `r-tag`，只开两个 AGE 面）；两条投影路径（token 游走 `walk_expr_context` 与 CST `enter_atom`）同步放行，其它面仍按关键字拒，语句关键字仍不能当循环值名。
+- 冻结指纹具名重基线：`age-component` `2f6c5964…→c6c772be…`、`age-package` `1e44f49f…→0cb64dad…`；其余 13 邻居逐字节不变（`p981_grammar_ids_match_the_recorded_frozen_values` 全绿）。嵌入文法数据重新生成（`experimental/ace/aac/syntax/syntax_grammar_data.at`，只有 `age-package` 与 `aac` 两面变化，`aac1046_grammar_data_identity_binding` 通过）。
+- 永久用例：语法面 `p111_a_view_loop_value_may_be_spelled_with_the_soft_keyword_tag`（两 AGE 面）、`p111_a_hard_keyword_still_cannot_name_a_view_loop_value`；投影面 `plan111_a_view_loop_value_may_be_spelled_tag`、`plan111_a_hard_keyword_still_cannot_name_a_view_loop_value`（`crates/core/tests/cases/plan111_view_loop_soft_keyword.rs`）。
+
+**Store 依赖闭包（AutoLang `deb36919c`）**
+
+- `ComponentStore.imports` 记录 Store 单元自己的 `use` 边；绑定 Store 的单元沿边求闭包，页面因此同时绑定 `ArticleStore` 与 `AuthStore`（023 首页的 `ArticleStore.Init()` 限定拼写本就假设两店都在）。闭包里缺依赖 Store 的声明时仍具名拒。
+- 永久用例：`plan111_a_page_that_binds_a_store_also_binds_the_stores_it_reads`（描述面与 live runtime 两面核 `imported_stores` 与 `st_me` 镜像字段）、`plan111_a_missing_dependency_store_is_still_refused`。
+
+**原样 023 推进（Q3 后）**
+
+| 步 | AV `--project` | A2Vue |
+|---|---|---|
+| Q3 记录型字段后（08:22） | 退出 0；路由 `/` 诊断 `no local named AuthStore` | 4 个诊断页（home / article_detail / editor / profile） |
+| Store 闭包后（08:35） | 退出 0；路由 `/` 无错，1 帧，`GET /api/user` ×2、`GET /api/articles` ×4 | 7 页全部写出、无诊断页；`vue-tsc` + `vite build` 退出 0（10.2s，dist 9 个 chunk） |
+
+本轮测试面：AutoLang 核心 conformance 1003/1003（3.97s）、syntax-grammar 50/50（1.18s）、AV lib 39/39（2.68s）；AV conformance 整包 1639/1660（248.6s，21 红全在既有环境族——python prepared lane、C provider、内存门/性能，与被改面无关）。AutoUI `plan111_` 5/5（0.01s，`--features ace-bridge`）；`plan124_routes` 串行 10/10（22.9s；并行两轮 7/10、8/10，失败单例单跑均过——provider 安装竞争，既有波动族）。新增永久用例 6 个（AutoLang），单例均 <0.1s。工具重建：宿主 4m15s + 工具 1m40s；A2Vue 生成 <10s、`pnpm run build` 10.2s；AV 探针 3.0s。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 6 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `cd362e241`、`deb36919c` | next: work（T-03）
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
+
+**Q3（2026-11-26，已裁定：选 1）**——023 的 Store 带记录型字段，受检模型当前只放行 121 加的可选记录（`?T`）；是否授权 111 把必填记录和记录列表纳入受检模型？
+
+- 事实：两端现在同报 `` `model` field `st_me` has type `User`, which this slice cannot hold yet ``（`age_component.rs::model_type` / `lambda_value_fn` 只认 int/bool/str/`[]T` 列表和可选记录）。023 的两个 Store 共 5 个记录型字段：`me User`、`viewed_profile User`、`current_article Article`（必填，带记录字面量初值），`articles []Article`、`comments []Comment`（记录列表）。原 Vue 生成里这些字段就是以记录字面量初值持有、之后整体替换成接口返回值（`stores/useAuthStore.ts`、`useArticleStore.ts`）。写面在 AutoLang 受检模型（`field_ann`、所有权与快照布局 `StoreLayout`）和两端运行时的值模型，没有在途计划持有。
+- 可选：
+  1. **授权 111 纳入**：必填记录字段以作者写的记录字面量为初值、整体可替换；记录列表按既有 `[]T` 语义；两端运行时的 Store 值编解码同步支持。正反回归，111 排在 121 之后合入。原源不动。
+  2. **改原源**：把字段改成 `?User`/`[]` 等（违反原源零改动）。
+  3. **AV/A2Vue 记具名缺口，只交后端与原运行模式收据**：要改 AC-02/AC-03。
+- 建议：选 1。这是多 Store 之后的同一条链（023 的状态本来就是记录），且 121 的可选记录已经铺好一半的值模型。
+- 解除条件：你给出 Q3 的选项。选 1 时下一轮从 `model_type` / `field_ann` 与 AV `StoreLayout` 起步。
+- 用户授权原文：「授权 111 纳入：必填记录以作者写的字面量为初值、整体可替换，记录列表沿用 []T 语义，两端运行时的 Store 值编解码同步支持，带正反回归。原源不动。」
+- 实施记录（2026-11-26）：必填记录、记录列表与整体替换已进受检模型，两端描述面与 live runtime 同源消费（AutoLang `3638a5590`、`6846bcdf5`、`3b61084e4`）；正反用例 `plan111_store_holds_required_records_and_record_lists`、`plan111_a_store_record_name_without_an_import_binds_the_unique_public_declaration`、`plan111_a_store_handler_reads_a_record_field_of_another_store`、`plan111_an_optional_record_result_replaces_a_required_record_field`。原源零改动。
+
+**Q1（2026-11-25，待裁定）——023 的三端首阻断都落在 PLAN-121 在途持有的「受检路由 Store」写面，怎么推进？**
+
+- 事实：023 的 App 同时挂 `AuthStore` 与 `ArticleStore`，七个路由页跨页共用。主线基面上 AV `--source` 报 `multiple store declarations per node are not wired yet (S1)`，AV `--project` 报 `an AGE unit may bind one Store`，A2Vue 报 `model has no field store`（与 121 对原 021 量到的同一条诊断）。PLAN-121 r2 的 T-10～T-12 正是「Iced/A2Vue 两端按应用挂载 Store、路由页共用、离页释放」，其 8 个提交在 `plan-121-dev`，尚未落主。本计划 §4 与 README 交付表约定的是「复用审定版本并用原 023 重验」；auto-plan-work 也规定共享写面由其他计划维护时消费其交付版本。
+- 可选：
+  1. **等 121 交付**：121 落主后把 `ui-111` 两仓快进、用原 023 复验，只补 023 特有的残墙。本计划在此之前保持 `executing`，不写共享面。
+  2. **授权 111 直接基于 121 的未合入分支**：把 `plan-121-dev` 合进 `plan-111-dev`（两仓）现在就续跑，111 排在 121 之后合入并自行解冲突。最快，但 121 后续改动会让 111 反复重基。
+  3. **111 自己在主线上实现**多 Store / 跨单元 Store 装配：与 121 的在途工作正面重叠，不建议。
+- 已知后续：用 121 的中间产物对照，Store 接通后 023 的 A2Vue 还会停在 `back/api.at` 的 `current_user(meta str)`（受检后端签名里的服务端注入参数）。这是 023 自有残墙，归 AutoLang `source.age.back-api`，届时按 §5 另行定位 owner 与最小复现。AV 组件面 handler 里对后端 API 函数的调用与 PLAN-110 在途的「受检 handler 内 HTTP」相邻。
+- 建议：选 1。121 当天仍在活跃提交，等待成本低且不产生重复实现。
+- 解除条件：你给出 Q1 的选项。选 1 时另需 121 落主；选 2 时下一轮直接续跑 T-02。
+
+**Q1（2026-11-25，已关闭：选 1）** 用户确认 121 已完成归档并要求继续。`ui-111` 两仓快进到 AutoUI `8b692ec7` / AutoLang `5c0ac8a89`，023 源哈希复验不变。
+
+**Q2（2026-11-25，已裁定：选 1）**——023 的 App 绑定两个共享 Store，而受检 AGE 与两端宿主只支持「一个应用一个 Store」；是否授权 111 在 auto-lang 共享写面上把它扩成多 Store？**
+
+- 事实：121 交付后，AV `--project` 与 A2Vue 都报 `source.age.store-import: an AGE unit may bind one Store`（`cst/frontdoor.rs` 导入循环里第二条 Store 直接拒）；AV `--source` 组件面仍是 `multiple store declarations per node are not wired yet (S1)`。这不只是一处检查：现行实现把 Store **内联**进单元——字段加前缀、`.store.<字段>` 改写成前缀字段、`store.<Msg>()` 改写成前缀消息（`inline_store_decl` 对 `len() > 1` 同样具名拒），`ImportedStore` 是单值，121 新增的 Iced 应用挂载所有权和 A2Vue 的 `AutoStoreContext` 也都按单个 Store 设计。023 还跨 Store 引用（`article_store.at` 里 `AuthStore.me.token`）。110/115/120 均未持有该写面。
+- 可选：
+  1. **授权 111 实现多 Store**（121 r2 的同一种授权）：AGE 绑定与内联支持一个单元绑定多个 Store（`.store.<字段>` 按字段归属路由，`Store名.<字段>` 跨 Store 读取），Iced 应用挂载所有权与 A2Vue 上下文按 Store 集合持有，永久正反回归，111 排在 121 之后合入。原源零改动。
+  2. **改原源把两个 Store 合并成一个**：实现量最小，但违反「原项目源零改动」，且 README/后续读者看到的不再是原 023。
+  3. **111 只交后端与原运行模式收据，AV/A2Vue 记具名缺口**：要改 AC-02/AC-03。
+- 建议：选 1。没有其他计划持有这条写面，023 是现行设施覆盖不到的真实形态（认证态与业务态分 Store）。
+- 解除条件：你给出 Q2 的选项。选 1 时下一轮从 `frontdoor.rs` 的绑定循环与 `inline_store_decl` 起步，先出最小复现与正反用例。
+- 用户授权原文：「授权 111 实现多 Store：和 121 r2 是同一种授权。AGE 绑定与内联支持一个单元绑定多个 Store，两端宿主按 Store 集合持有，带正反回归，111 排在 121 之后合入。原源不动。」
