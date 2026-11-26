@@ -378,6 +378,8 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 
 **2026-11-26 R-15 阻塞（默认分支自身不绿）**：干净 master `fd99b73d` + `auto-lang a26751ced` 上，master 自己的 `plan124_routes` **9/10 失败**，全部 `source.syntax: expected fn, found widget`（已按仓库要求 prep + `ACE_NODE_DESKTOP_PREPARED_RUSTC`）；raw plan124 夹具的 `route_candidates` 同错。即默认分支的包前门/路由 lane 与当前 auto-lang 依赖不匹配，不是 019 特例。A 的 T-09 需要先有绿灯基座：给出匹配的 auto-lang revision，或由 PLAN-121/auto-lang owner 修复根 `widget` 壳解析。
 
+**2026-11-26 R-15 已解（用户要求在本计划修复）**：根因是 `outlet` 仍是 `RESERVED_KEYWORDS`，而 PLAN-1068 已把裸标签改成上下文名；`age-element-bare` 的 outlet 分支用 `name(token: "ident")` 永远匹配不到 keyword token。修法：改用 `r-outlet` 字面量并重新生成 grammar data（auto-lang `428f4486a`）。master `plan124_routes` **1/10 → 8/10**；019 可装载并挂载 `/`。剩余：`/watch/1` 的 `list_videos` 调用形（`expected list, found variant`）、`ui980_install` 环境失败、outlet 渲染断言 `Gallery banner`。T-09 继续。
+
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
 2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
@@ -697,3 +699,13 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 40 | from: user | t
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 41 | from: user | to: user | status: executing | outcome: waiting（R-15 同一阻塞，连续第 3 轮） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd99b73d | next: user
 
 - 本轮仍由目标循环唤起，不是用户答复；§10 无绿灯 `auto-lang` revision 或 owner 结论。未做阶段工作、未跑检查、未改实现。按目标规则，R-15 已连续 3 轮（第 14/15/16 轮）无解，目标标记 blocked。
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r2 | checkpoint: **R-15 根因已修复**——`outlet` 保留字与 PLAN-1068 上下文裸标签冲突；语法修好后 019 可装载 | outcome: pass（进行中；T-09 未完成） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix`（WIP） | base_commit: `master 413361c9` | code_commit: `e4c13014`（WIP） | dependency_revisions: `auto-lang 428f4486a`（a26751ced + outlet 语法修复） | task_ids: T-09 | next_responsible_role: work
+
+- **根因**：PLAN-1068 把裸标签（`spacer`/`divider`/`sep`/`outlet`）改成上下文名（`token: "ident"`），但 `outlet` 仍在 `RESERVED_KEYWORDS` 里，词法上永远是 keyword token；`age-element-bare` 的 `name(of: "age-bare-outlet")` 因此永远匹配不到。带 `routes` 或 `outlet` 的根 widget 壳于是被包前门按模块恢复，报 `expected fn, found widget`。最小复现：只含 `outlet` 的 widget 失败，`spacer`/`divider`/`sep` 成功。
+- **修复**（auto-lang `428f4486a`）：把 `age-route-outlet-props` 与 `age-element-bare` 的 outlet 分支改用既有的 `r-outlet` keyword 字面量，并重新生成 `syntax_grammar_data.at`；`outlet`/`spacer`/`divider`/`sep` 四个探针全 OK。
+- **验证**：master 自己的 `plan124_routes` 从 **1/10 → 8/10**；剩余 2 个为 `ui980_install refused: -100`（宿主安装/环境）与 `native_front_routes_mount_the_checked_page_in_the_authored_outlet`（`Gallery banner` 未渲染，outlet 渲染面）。019 `--project` 经 `load_app` 装载成功，`/` 页挂载（406 UI 帧，真实 `/api/videos`、`/api/categories`），点击卡片进入 `/watch/1`。
+- **019 下一阻断**：`/watch/1` 页编译 `source.type-mismatch: expected list, found variant @watch.at 174:22`——prep 已把 `.video` 归一成 `[]Video` 并改写 `.video[0].category`，但 `list_videos(...)` 的调用形/合同返回在当前包面被判成 variant。需对齐合同返回形（旧 G4 内联合同的 0/1 列表形）与 prep 的 `?T` 归一。
+- **WIP 状态**：`plan-115-fix @ e4c13014` 带 PLAN-115 prep 端口（`P115_NO_STORE_INLINE`/`P115_NO_PREP` 诊断开关、legacy 内联合同模块）；未交付、未复审。旧 `plan-115-dev @ d39ae47e`、`plan-115-integ @ 90009f9d` 保留。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 42 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: e4c13014 | next: work
