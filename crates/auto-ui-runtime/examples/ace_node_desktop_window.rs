@@ -477,6 +477,16 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
         };
         let action = fields.next().unwrap_or("");
         let step = match action {
+            // PLAN-1134（AC-04）：按消息名点击——目标编号随帧重排时用它驱动多帧流程。
+            "clickmsg" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let message = fields.collect::<Vec<_>>().join(":");
+                if message.is_empty() {
+                    eprintln!("ace_node_desktop_window: clickmsg needs a message name");
+                    std::process::exit(2);
+                }
+                ScriptStep::ClickMessage { instance, message }
+            }
             "click" | "pageclick" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);

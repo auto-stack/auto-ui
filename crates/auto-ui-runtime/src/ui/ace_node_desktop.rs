@@ -897,6 +897,28 @@ fn push_script_pen(
     }
 }
 
+/// 按消息名点击：取当前帧动作表里第一个消息相同且可用的 target。
+fn push_script_click_message(id: i32, instance: usize, message: &str) {
+    let resolved = host()
+        .write()
+        .unwrap()
+        .get(id)
+        .and_then(|session| session.package_frame(instance))
+        .map(|frame| (frame.revision, frame.action_rows().iter()
+            .find(|row| row.message == message && !row.disabled)
+            .map(|row| row.target)));
+    match resolved {
+        Some((revision, Some(target))) => {
+            queue_package_event(id, instance, revision, target, PackageEventInput::Activation, true);
+        }
+        Some((revision, None)) => {
+            // 命中不到：记进诊断（不静默吞），脚本作者据此把步距拉开。
+            eprintln!("ace.desktop.script: no enabled action `{message}` yet (revision {revision})");
+        }
+        None => {}
+    }
+}
+
 fn push_script_click(id: i32, instance: usize, target: usize) {
     let revision = host().write().unwrap().get(id)
         .and_then(|session| session.package_frame(instance))
@@ -1461,6 +1483,10 @@ pub enum ScriptStep {
         target: usize,
     },
     ClickPage { instance: usize, target: usize },
+    /// PLAN-1134（T-04，AC-04）：按**消息名**点击当前帧里第一个该消息的可用动作。
+    /// 目标编号会随帧变化（打开对话框、行数变化都会重排），脚本要驱动
+    /// "选中行 → 结束进程 → 确认/取消"这类多帧流程时只能用消息名定位。
+    ClickMessage { instance: usize, message: String },
     Navigate { path: String },
     /// PLAN-118：canvas tap 脚本步（逻辑坐标 → 场景 hit_test → onhit 载荷）。
     Tap {
@@ -4116,6 +4142,14 @@ impl NodeDesktopBridge {
             //（该实例此刻是否有在途 Http 请求）。
             mark_input_injected(self.package_http_in_flight());
             match step {
+                ScriptStep::ClickMessage { instance, message } => {
+                    // 在当前帧的动作表里按消息名取 target（子部件消息也在表里，
+                    // 派发沿用 target 的既有路由）；多帧流程的目标编号会重排，
+                    // 所以脚本只能靠消息名定位。
+                    if let Some(session) = self.session {
+                        push_script_click_message(session, instance, &message);
+                    }
+                }
                 ScriptStep::Click { instance, target } => {
                     if let Some(session) = self.session {
                         push_script_click(session, instance, target);
