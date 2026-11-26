@@ -250,7 +250,8 @@ widget App {{\n\
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// T-04 R-03a：被帧路由跳过的纯转发把作者字面量带到目标消息。
+/// T-04 R-03a：被帧路由跳过的纯转发把作者字面量带到目标消息；字面量种类经
+/// 桥路由原样保留（`"42"` 仍是文本、`7` 仍是整数）。
 #[test]
 fn a_skipped_pass_through_carries_its_literal_to_the_target_message() {
     ui980::require_prepared();
@@ -261,13 +262,18 @@ fn a_skipped_pass_through_carries_its_literal_to_the_target_message() {
                 "app.at",
                 "use child: Child\n\
 widget App {\n\
-    msg { Asked(str) }\n\
-    model { var last str = \"\" }\n\
-    on { .Asked(text) -> { .last = text } }\n\
+    msg { Asked(str), Counted(int) }\n\
+    model { var last str = \"\"\n\
+            var num int = 0 }\n\
+    on {\n\
+        .Asked(text) -> { .last = text }\n\
+        .Counted(value) -> { .num = value }\n\
+    }\n\
     view {\n\
         col {\n\
-            Child(on_ask: .Asked)\n\
+            Child(on_ask: .Asked, on_count: .Counted)\n\
             text .last { }\n\
+            text .num { }\n\
         }\n\
     }\n\
 }\n"
@@ -275,10 +281,13 @@ widget App {\n\
             ),
             (
                 "child.at",
-                "widget Child (on_ask: msg) {\n\
-    msg { Ask }\n\
-    view { button \"ask\" { onclick: .Ask } }\n\
-    on { .Ask -> { on_ask(\"status?\") } }\n\
+                "widget Child (on_ask: msg, on_count: msg) {\n\
+    msg { Ask, Count }\n\
+    view { col { button \"ask\" { onclick: .Ask }\n                button \"count\" { onclick: .Count } } }\n\
+    on {\n\
+        .Ask -> { on_ask(\"42\") }\n\
+        .Count -> { on_count(7) }\n\
+    }\n\
 }\n"
                 .to_owned(),
             ),
@@ -289,9 +298,14 @@ widget App {\n\
     bridge.install_script(vec![(1, ScriptStep::Click { instance: 0, target: 0 })]);
     step_until("states live", &mut bridge, |bridge| !bridge.dispatch_log.is_empty());
     assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
-    assert_eq!(state(&bridge, "last"), "Str(\"status?\")");
+    assert_eq!(state(&bridge, "last"), "Str(\"42\")");
     assert_eq!(bridge.dispatch_log.len(), 1, "{:?}", bridge.dispatch_log);
     assert_eq!(bridge.dispatch_log[0].1, "Asked");
+    bridge.install_script(vec![(2, ScriptStep::Click { instance: 0, target: 1 })]);
+    step_until("count dispatched", &mut bridge, |bridge| bridge.dispatch_log.len() >= 2);
+    assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
+    assert_eq!(state(&bridge, "num"), "Int(7)");
+    assert_eq!(bridge.dispatch_log[1].1, "Counted");
     bridge.close_session().unwrap();
     std::fs::remove_dir_all(&root).ok();
 }
