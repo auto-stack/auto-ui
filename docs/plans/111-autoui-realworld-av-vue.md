@@ -354,6 +354,8 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review |
 
 结论：分支相对默认分支**不新增任何红**；默认分支当前无法装载原样 023，ff 落地不可能得到「main known-good」。按 merge 契约记 `blocked`（publication-only），保留交付候选与工作树，默认分支恢复绿后重跑受影响组再落地。plan-artifacts 与工作树均未清理。
 
+**阻塞根因定位（交 owner，本轮只诊断不实现）**：master `1298d46f9`（PLAN-1054 Phases 1-3，携带 PLAN-1068 T-12）把 AGE 裸标签从硬 keyword token（`spacer-tok`/`divider-tok`/`sep-tok`/`outlet-tok`）改成槽位限定的 contextual name（`name(age-bare-*) { spelling: …, token: "ident", role: "bare-tag", profiles: [age-component, age-package] }`）。改后 `age-element-tag` 槽位不再接受这组名字，`source.age.slot: expected \`outlet\` at the declared \`bare-tag\` slot` 命中所有裸标签（`spacer`/`divider`/`sep`/`outlet`），连带 023 的 App 外壳与 `plan124`/`plan111` 夹具。回退点即该提交的两条规则面（文法槽位 + 投影的 `bare-tag` 角色判定）；属 PLAN-1054/1068 的写面，本计划不改。
+
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | to: merge | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `16e19637`、AutoLang `a409487f9`（交付候选，未落地）| next: 默认分支恢复后重试 T-05
 
 ## 10. 待澄清事项
