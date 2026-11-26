@@ -637,3 +637,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 35 | from: work | t
 - **状态**：`plan-115-integ @ d22ea4ca` 仅为 WIP；`plan-115-dev @ d39ae47e` 与 `plan-115-pre-rebase` 保留；T-05 未交付。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 36 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d22ea4ca | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: 证明旧 PLAN-115 prep 与新 auto-lang 包前门不兼容 → **needs_replan** | outcome: needs_replan | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-integ`（WIP） | base_commit: `master fd99b73d` | code_commit: `90009f9d`（WIP，不交付） | dependency_revisions: `auto-lang a26751ced` | task_ids: T-02/T-05/T-06（集成） | next_responsible_role: new（有界修订）
+
+- **关键实验**：恢复 master 原有的 `route_candidates` 入口与 `front_package_units_with` 的 prep 调用后，**plan124 夹具（无 store）也失败**于 `expected fn, found widget`；而同一构建的 019 亦同。说明失败不是 019 的跨单元 store 特有，而是**旧 PLAN-115 prep 变换后的源**不再被 `auto-lang a26751ced` 的新包前门接受（新前门把入口当模块投影/要求新语法）。此前在 `plan-115-dev`（auto-lang 3cca8d352）上 prep 是成立的。
+- **含义**：A 集成不是"把旧 prep 搬过去"就能完成；需要按新包前门重写 prep（只做作者别名/`use` 归一与必要语法改写，且不破坏根 widget 形），并重新核 T-02 的 G1–G7、T-05 的落地与 T-06 的 A2Vue 车道。验收标准不变，但执行设计与依赖版本（`auto-lang a26751ced`）需要写进计划。
+- **WIP 状态**：`plan-115-integ @ 90009f9d`（master + 实验性 prep/路由诊断），不交付；`plan-115-dev @ d39ae47e`、`plan-115-pre-rebase` 保留。T-05 未勾。
+- **建议修订范围（new）**：① 依赖固定 `auto-lang a26751ced`；② T-02 拆成"新前门 prep/路由适配"（含根 widget 壳、跨单元 store、载荷 push、合同单元）与"AV 媒体/控件移植"；③ T-05 的落地路线改为新前门通过后一次落地；④ T-06 的 G5/G6 以 PLAN-121 为基座，只保留 master 未覆盖项；⑤ 保留 T-01/T-03/T-04 的既有结论与证据（不重开已闭合项）。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 37 | from: work | to: new | status: executing | outcome: needs_replan | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 90009f9d | next: new
