@@ -569,3 +569,30 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | t
 - 上述 `real_u03_apps_load_through_desktop_bridge` 红（组件面拒 `[]Note` 模型字段）在撤回本轮 prep 改动后同红，未区分是否由本计划 T-13/T-14 前序改动带入，留待下次复审前定性。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | to: work | status: executing | outcome: partial，T-14 宿主通道与多级模块导入已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `0b137d20`、AutoLang `ce3776584` | next: work，T-14 元素字段写
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 元素字段写与 store 委托载荷 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `0b137d20`、AutoLang `ce3776584` | code_commit: AutoUI `bc3e5a31`、AutoLang `ba60dfd33` | task_ids: T-14 | next_responsible_role: work，T-14 事件载荷（EditorCtx 坐标）
+
+- **元素字段写（prep）**：受检包面没有 `.字段[下标].成员 = 值` 的 place 链，041 的 13 处元素字段写因此停在 `no local named tabs` + `numeric receiver has no method set`。store prep 现按**整元素替换**重写：`.字段.set(下标, 记录 { 被写字段: 新值, 其余字段: .字段[下标].其他字段 })`，字段表与声明序取本单元的 `type R { … }`（`normalize_store_model` 合成）。只对已知记录元素触发；条件里的字段**读**（`if .tabs[k].dirty`）不动。
+- **字面量形参替换（语言）**：store 调用展开 `subst_params_expr` 不下钻 `ArrayLit`/`ObjectLit`/`CtorNamed`，`.tabs.push(TabsRow { … k … })` 展开后仍带形参名 → `no local named k`。补三条递归分支后，最小夹具（`.tabs.push(TabsRow {key:…, dirty: k == 0})`、`.cur = [0, k][1].to_string()`）都过编译。
+- **store 委托载荷（语言）**：legacy widget 无 `msg` 块时，`.Msg(i) -> { store.Msg(i) }` 的载荷由投影期合成；非赋值体缺省 `str` → 展开后的 store 体用字符串下标（8–12 条 `source.index-type`）。导入 store 后新增 `bind_store_delegation_payloads`：按 store 的 `msg` 声明回填这些消息的载荷拼写（作者形参注解优先）。041 的 `TabActivate/SrcChanged/CursorMoved/CloseTab/RemoveAt/TreeToggle/TreeSelect/EditorCtx` 由此拿到声明类型。
+- **动态行操作（语言）**：bps `tree_util` 的 `stack.pop()` 在 `List`（Dyn 元素）上落进只服务 `List<int>` 的 stdlib HOF graft（`source.hof-elem-domain` + `graft missed`）——现与记录元素同走 LIST_REMOVE。Dyn 上的文本谓词（`contains`/`starts_with`/`ends_with`，`nd.label.contains(kw)`）先物化为文本视图再进文本方法车道。
+- **原样 041（Iced `--project`）**：12 条 `source.index-type` → 8 条 `expected f32, found i32`。下一条是右键菜单坐标载荷：store 声明 `EditorCtx(float, float)`，视图回调 `oncontextmenu: .EditorCtx` 提供的是整数坐标，回填后消息载荷为 `float`，调用位未见 i32→f32 适配。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| core conformance `plan120_` / `plan981_grammar_scope` | 13/13 / 4/4。 | 0.12 s / 0.64 s |
+| core `plan116_store_import` / `plan105_component_entries` | 11/11 / 28/28。 | 0.74 s / 0.24 s |
+| av conformance `plan120_widget_host` | 4/4。 | 0.06 s |
+| auto-ui-runtime lib `ace_source_prep`（含新增 1 例） | 50/51：新增的 `p120_element_field_write_becomes_a_whole_element_set` 通过；`real_u03_apps_load_through_desktop_bridge` 仍是上一轮已定性的既有红（撤回本轮 prep hunk 亦红）。 | 5.74 s |
+| 041 Iced `--project` | 由 12 条 index-type 推进到 8 条 `expected f32, found i32`（见上）。 | 进程 ~5 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_element_field_write_becomes_a_whole_element_set` | 字面/形参下标的元素字段写归一为整元素 `.set`；嵌套 `if` 体内同样归一；条件里的字段读不动。 | 5.74 s 档 |
+
+**边界与未做**：
+- 元素字段写归一只在 store prep 面（`is_pure_store` 单元）；widget 根 handler 里的同形写仍走语言面拒绝（041 不涉及）。
+- 事件载荷的可空/浮点适配（`oncontextmenu` 的整数坐标 → `float` 形参）尚未做，是 041 当前下一条阻断。
+- V-09 的 Node/A2X-TS 面、真实 Iced 上的 `code_editor` 元素实例键仍待 T-14 后半段。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: partial，T-14 元素字段写与 store 委托载荷已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `bc3e5a31`、AutoLang `ba60dfd33` | next: work，T-14 事件载荷（EditorCtx 坐标）
