@@ -644,3 +644,27 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 19 | from: work | t
 | 041 Iced `--project` | 编译通过；live 车道 MIR 从 `handler_0_26` 推进到 `handler_0_28`（`Dyn → List`）。 | 进程 ~6 s |
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 20 | from: work | to: work | status: executing | outcome: partial，MIR 动态列表等价已落，`Dyn → List` 为下一接缝 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `8baae39bc` | next: work，T-14 `Dyn → List` 物化（MIR `handler_0_28`）
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 041 在 Iced live 车道挂载成功 | outcome: milestone | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `5f70eefa`、AutoLang `8baae39bc` | code_commit: AutoUI `ffc814a9`、AutoLang `37f175335` | task_ids: T-14 | next_responsible_role: work，T-14 V-09 A2X-TS 面与 `code_editor` 元素实例键（T-15）
+
+**041 在受检 Iced 桌面车道跑起来了**：整包编译 → live 会话承载共享 Store → 宿主通道在入口前挂好 → 首帧带真模型（43 个元素标签、31 个状态字段：`st_active_key=tab-main`、`st_tab_count=2`、`st_title_active=main.at`），`exit=0`。证据 `t14i-041-frames.json`（8 s hold；store `.Init` 走 `fs.tree`+json，2.5 s 不够）。
+
+- **`Dyn` → 列表字段的物化（语言）**：`coerce_assigned_list` 对 `Dyn` 值走 `coerce_dynamic`（→`DynCast`→MIR `DYN_TAKE`）。`json.to_value(…)` 的 `Dyn` 写进列表字段此前只有类型检查放行、MIR 侧是一次 `Dyn` 移进 `List<Dyn>` 槽（`mir.move-type`）。
+- **宿主通道先于入口（语言+UI）**：新增 `WidgetProgram::open_with_viewport_host`——入口与 `Init` 在 `open` 内执行，`Env.get(…)` 这类内建必须已经能路由；旧的“先 open 再 `set_widget_host`”报 `widget.host: no host provider attached`。UI live 挂载的非路由分支改用它。
+- **共享 store 的模型拷贝按布局比对（语言）**：prep 把同一份 `type R { … }` 复制进每个单元，同名记录在两个单元里是两个名义类型（`t_rec_t3_<unit>_R`）。`copy_model_fields` 是**值搬运**，现按“同字段名/序/形状 + 动态元素列表规则”放行；拒绝消息点名字段并渲染两侧类型（诊断从 “incompatible checked field types” 变成可定位的 `st_tabs: list of record … {key: Str, …}`）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `ace-av-core` lib | 84/84。 | 0.09 s |
+| core conformance `plan11` / `plan12` / `plan120_` | 52/52 / 16/16 / 15/15。 | 0.5 s / 0.1 s / 0.1 s |
+| av conformance `plan120_widget_host` | 4/4。 | 0.05 s |
+| av conformance `plan981_age_package_av` | 69/71——仅剩上一轮已定性的两红（`p107` 异构 append、`p122` 无守卫 `Process.exit`）。 | 0.36 s |
+| 041 Iced `--project`（8 s hold，CWD=示例目录） | `exit=0`，1 实例 1 帧，43 labels / 31 states。 | 进程 ~10 s |
+
+**边界与未做**：
+- 本轮只证到**挂载首帧**；输入驱动（点击/文件对话框/编辑器内建随交互）未验。
+- 元素整替代换构造的记录仍按单元副本定型（`t_rec_t3_<unit>_TabsRow`），语义靠“布局等价拷贝”兜住；真正的名义同一性（包级类型表）未做。
+- 上一轮的合同冲突仍开放：`p122`（无守卫的主动 legacy 宿主调用必须拒）vs 041 的 `.ActQuit -> { Process.exit(0) }`。
+- T-14 剩余：V-09 的 Node/A2X-TS 面、真实 Iced `code_editor` 元素实例键（T-15）。T-15 本体（TreeView/FileDialog 动态行、Vue 菜单/弹层）与 T-02+ 未动。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 21 | from: work | to: work | status: executing | outcome: milestone，041 Iced 车道挂载成功 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `37f175335` | next: work，T-14 V-09 A2X-TS 面
