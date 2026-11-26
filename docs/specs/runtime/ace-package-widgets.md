@@ -326,3 +326,31 @@ transition is in flight, it is re-queued at the head of the queue rather than
 dropped. On the A2Vue lane, store composables subscribe via `EventSource` to a
 backend `~Stream` endpoint whenever the store's handlers match that stream's
 enum variants.
+
+## 受检包面宿主的异步与唤醒（PLAN-1134）
+
+> Source: PLAN-1134 (delivered 2026-11-27; worktree `plan-1134-dev` in both repos,
+> review in the plan's §9). Verified behaviour and named boundaries only.
+
+- **Entry**: `NodeDesktopBridge::load_app` (entry + sibling units + store
+  preparation) is the product entry for a multi-unit app with a checked backend;
+  `auto run` with `AUTO_UI_ENGINE=ace` routes to it when the entry has `.at`
+  siblings, keeps the single-source `load` otherwise, and refuses by name in
+  both cases instead of falling back to the legacy VM.
+- **Instance owner and non-blocking dispatch**: a package whose program uses
+  HTTP gets one owner thread per instance. Events that arrive while a request is
+  in flight queue (cap 16, beyond that `Overloaded`) and the owner runs them
+  between the segments of the parked event, publishing a frame immediately;
+  order of execution is dispatch order. `Dropped`/`Overloaded`/`Cancelled`/
+  `Closed`/`Conflict` all settle in the package event ledger (seq, message,
+  terminal, `latched`, dispatch/settle time) — no silent drops.
+- **Completion wake**: the provider job thread and the owner both call
+  `notify_backend_completion()` when a result lands; the iced side turns it into
+  a `BackendWake` and runs one step (settle + redraw) instead of waiting for the
+  timer. `AUTO_UI_TICK_INTERVAL_MS` is the acceptance seam (default 20 ms = the
+  production value): a settle far inside that period proves the wake carried it.
+- **Acceptance entry**: `ace_node_desktop_window --project <app.at>` accepts
+  script steps `click` (by frame target), `clickmsg` (by message name, for
+  multi-frame flows), `send`, `type`, `close/reopen/late`; the evidence JSON
+  carries `package_events`, `package_actions`, `view_ms`, `backend_wakes`,
+  `input_to_draw_ms` and `wm_null_probe` (with per-probe latencies).
