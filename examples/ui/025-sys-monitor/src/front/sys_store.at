@@ -213,7 +213,7 @@ store SysStore {
 
         .ConfirmKill -> {
             if .kill_target > 0 {
-                kill_process(.kill_target)
+                let killed = kill_process(.kill_target).await
                 .kill_dialog_open = false
                 .kill_target = 0
                 .kill_target_name = ""
@@ -330,7 +330,7 @@ store SysStore {
         }
 
         .Refresh -> {
-            let snap = system_snapshot()
+            let snap = system_snapshot().await
             if snap == nil || snap.summary == nil || snap.summary.cpu < 0.0 {
                 .backend_ok = "false"
             } else {

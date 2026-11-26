@@ -304,10 +304,23 @@ fn write_binding(
     let name = &endpoint.fn_name;
     let unsupported = || format!("unsupported checked signature for `{name}`");
     let method = endpoint.method.as_str();
+    // PLAN-1134（T-02/T-03）：服务端声明 `T`、`~T` 或 `Future<T>` 都生成
+    // **同一个单层 `~T`** UI 客户端（调用方 `.await`；旧 parser 把 `~T` 记成
+    // `Future<T>` 拼写）。
+    let trimmed = endpoint.response_decl.trim();
+    let response_decl = if let Some(rest) = trimmed.strip_prefix('~') {
+        rest.trim()
+    } else if let Some(inner) = trimmed
+        .strip_prefix("Future<")
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        inner.trim()
+    } else {
+        trimmed
+    };
     if !identifier(name)
         || !matches!(method, "GET" | "POST" | "DELETE")
         || endpoint.response != ResponseKind::Json
-        || endpoint.is_async
     {
         return Err(unsupported());
     }
@@ -369,7 +382,7 @@ fn write_binding(
     }) {
         return Err(unsupported());
     }
-    let result = JsonType::parse(&endpoint.response_decl, types).ok_or_else(unsupported)?;
+    let result = JsonType::parse(response_decl, types).ok_or_else(unsupported)?;
     result.record_names(records);
     if method != "POST" {
         literal.push('?');
@@ -380,7 +393,14 @@ fn write_binding(
     let path = path.join(" + ");
     let params = params.join(", ");
     let fields = fields.join(", ");
-    writeln!(source, "pub fn {name}({params}) {} {{", result.spelling()).unwrap();
+    // PLAN-1134（T-02）：UI 客户端声明 `~T`——调用方显式 `.await`，服务内部
+    // 用原始声明类型。运行时值仍在客户端体内由 `Http` 车道挂起/续跑产出。
+    writeln!(
+        source,
+        "pub fn {name}({params}) ~{} {{",
+        result.spelling()
+    )
+    .unwrap();
     writeln!(source, "    let url = {path}").unwrap();
     if fields.is_empty() {
         writeln!(source, "    let payload = \"{{}}\"").unwrap();
@@ -414,4 +434,70 @@ fn write_binding(
         writeln!(source, "    return {value}\n}}").unwrap();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod plan1134_tests {
+    use super::*;
+
+    fn unit(id: &str, source: &str) -> PackageModuleInput {
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }
+    }
+
+    /// PLAN-1134（T-02/T-03）：the generated UI client declares `~T` even when
+    /// the service declared a plain `T`. 025's real contract is the fixture.
+    #[test]
+    fn p1134_generated_clients_declare_deferred_results() {
+        let app_at = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/ui/025-sys-monitor/src/front/app.at");
+        let store_path = app_at.parent().expect("front dir").join("sys_store.at");
+        let store = std::fs::read_to_string(&store_path).expect("read 025 sys_store.at");
+        let mut units = vec![unit("sys_store", &store)];
+        append_contract(&app_at, &mut units, BackendTarget::Scoped)
+            .expect("the 025 contract must append");
+        let generated = &units.last().expect("appended back::api unit").source;
+        assert!(
+            generated.contains("pub fn system_snapshot() ~Snapshot {"),
+            "the client must declare `~Snapshot`: {generated}"
+        );
+        assert!(
+            generated.contains("pub fn kill_process(arg0 int) ~bool {"),
+            "the client must declare `~bool`: {generated}"
+        );
+    }
+
+    /// PLAN-1134（T-02）：a service that already declares `~T` yields the same
+    /// single-layer `~T` client (never `~~T` and never a plain `T`).
+    #[test]
+    fn p1134_deferred_service_declaration_keeps_one_deferred_layer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let proj = dir.path();
+        std::fs::create_dir_all(proj.join("src/back")).unwrap();
+        std::fs::create_dir_all(proj.join("src/front")).unwrap();
+        std::fs::write(
+            proj.join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/snap\")]\npub fn snap() ~int {\n    return 1\n}\n",
+        )
+        .unwrap();
+        let app_at = proj.join("src/front/app.at");
+        let consumer = "use back.api: snap\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let v = snap().await\n        }\n    }\n}\n";
+        let mut units = vec![unit("app", consumer)];
+        append_contract(&app_at, &mut units, BackendTarget::Scoped)
+            .expect("a `~T` service declaration must append");
+        let generated = &units.last().expect("appended back::api unit").source;
+        assert!(
+            generated.contains("pub fn snap() ~int {"),
+            "exactly one deferred layer: {generated}"
+        );
+        assert!(
+            !generated.contains("~~int"),
+            "never a doubled deferred layer: {generated}"
+        );
+    }
 }
