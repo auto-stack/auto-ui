@@ -134,7 +134,8 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-02，移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体运行时、`View::Video.controls`、控件条与回归；在新 delivery commit 上重跑 `av/r9` 的 ctl/s1/s2 场景并重新绑定证据。
   - 不带走旧 G5 的 SFC 生成器；旧 `d39ae47e` 证据保留为历史。
   - 2026-11-26 完成（`plan-115-fix @ f6333936`）：`av/r18` ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5→`time=5.97s`、暂停→`playing=false`（暂停前 581/后 3 媒体帧）、静音→`muted=true`；UI 帧 2123、`errors: []`。s1 真实→真实 `/watch/12`（BigBuckBunny 3 + WhatCar 3）；s2 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 3，`unrecognized file format -17`）。`plan115_` **14/14**（含 stale fill-height 单测修复：hint 改为 `build_column_with_fill` 参数，不再走 thread-local）。
-  - **遗留**：`P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 仍为 env 开关（新车道默认行为），T-05 落地前清成默认或用配置位收口；G-1/G-2 仍未解锁。
+  - **遗留**：`P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 已清成默认（新车道不再需要 env；旧内联路径改为 `P115_LEGACY_PREP=1` 显式 opt-in，组件面 prep 保持自己的 store 内联）。G-1/G-2 仍未解锁。
+  - 2026-11-26 默认化验证：无任何 env 下 019 AV ctl 四条命令全 `Ok`（1969 UI 帧、`errors: []`）；A2Vue 生成 exit 0 且无 `duplicate declaration Video`；`plan115_` 14/14。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -758,3 +759,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 46 | from: work | t
 - **遗留**：生成仍依赖两个 prep env 开关；G-1/G-2 未解锁；T-04 复审、T-05 落地待做。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 47 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 8524b617 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: 新车道 prep 默认化——无 env 下 AV/A2Vue 全绿 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `c34650d3` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-10 清理、T-06 复验 | next_responsible_role: review（T-04）
+
+- **改动**：`legacy_prep()` 改为 `P115_LEGACY_PREP=1` 显式 opt-in；默认走 master 的共享 store + `append_contract` + 原生 `?T`，合同/`?T` 内联不再默认发生。组件面 prep 的 store 内联保持原语义（`plan115_component_face_inlines_a_store_whose_handlers_use_let_if` 恢复绿）。
+- **无 env 验证**：019 AV ctl——播放→`playing=true`、seek 5→`5.99s`、暂停→`playing=false`、静音→`muted=true`，UI 帧 1969、`errors: []`；A2Vue 生成 exit 0（无 `duplicate Video`）；`plan115_` **14/14**。
+- **下一步**：T-04 独立复审受影响项（新前端 AV 证据 `av/r18`+`av/r20`、A2Vue 10/10、默认化 diff），再 T-05 落地。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 48 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c34650d3 | next: review
