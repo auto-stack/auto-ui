@@ -596,3 +596,30 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | t
 - V-09 的 Node/A2X-TS 面、真实 Iced 上的 `code_editor` 元素实例键仍待 T-14 后半段。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: partial，T-14 元素字段写与 store 委托载荷已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | next: work，T-14 事件载荷（EditorCtx 坐标）
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 浮点上下文/动态行/共享 store 车道 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | code_commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | task_ids: T-14 | next_responsible_role: work，T-14 元素整替身的记录类型同一性（MIR `mir.move-type`）
+
+- **浮点上下文的整数初值（语言）**：`var ctx_x float = 0` / `.fx = 1` / `f(0)` 三种位的整数字面量按期望浮点类型物化（与整数注解的 `retag_integer_literal` 同律）。041 的 8 条 `expected f32, found i32` 由此清空。
+- **动态列表边界统一（语言）**：新增 `expect_vt` 作为**所有类型相等位**的统一入口——`Dyn` 与 `List<T>` 可相遇（`json.to_value(fs.tree(…))` 进 `[]str`/`List<str>` 字段、无类型 `list` 字段进 `List<str>` 形参），两侧都带元素且都不是 `Dyn` 时仍须相等。此前只挡了赋值位，plan118 的子件属性绑定用例因此翻红（`plan11` 52/52 复位）。
+- **共享 store 委托不再算域外（语言）**：`store.Msg(…)` / `.store.Msg(…)` 是受检 store 消息调用，`inline_store_decl` 会展开成 store 体语句。旧判据把它当域外调用 → 每个委托 handler 记 `body_foreign` → **Iced live 车道拒铸转移**（`cannot emit a checked widget transition for handler CloseTab`），于是 041 掉进无状态重放道并被 `shared Stores require a live widget session for events` 挡下。修正后 041 走到 live 车道。
+- **诊断（语言/UI）**：widget-runtime 转移诊断补上失败阶段（channel calls / check function / model transition）；`AUTO_UI_PACKAGE_DIAG` 追加 `[package-lane] … live=…` 与 live 准备回落的 `[widget-runtime]` 诊断。这两条把“共享 store 需要 live 会话”从表象还原成“live 准备静默回落”的成因。
+- **041 位置**：上一轮 12 条 `source.index-type` → 本轮 8 条 `f32/i32` → 10 条 `expected list` → **整包编译通过**；live 车道被选中后停在 widget-runtime MIR 校验：`runtime_handler_0_26` 的 `mir.move-type: move from type 23 into type 24`（元素整替代换构造的 `TabsRow` 记录与字段元素类型不是同一 type id）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| core conformance `plan120_`（含新增 `plan120_dynamic_rows` 2 例） | 15/15。 | 0.11 s |
+| core conformance `plan11` / `plan12`（store/包面/组件面全组） | 52/52 / 16/16。 | 0.52 s / 0.11 s |
+| av conformance `plan120_widget_host` | 4/4。 | 0.09 s |
+| 041 Iced `--project` | 编译通过；`[package-lane] … live=false` 已改为 live 尝试，停在上述 MIR 校验。 | 进程 ~6 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_integer_literals_take_the_float_context` | 浮点字段的整数初值/赋值在两个包入口都过。 | 0.11 s 档 |
+| `p120_host_filled_rows_reach_list_fields` | `json.to_value(fs.tree(…))`（`Dyn`）写进 `[]str` / `List<str>` 字段，两个包入口都过。 | 0.11 s 档 |
+
+**边界与未做**：
+- 动态列表边界是**放宽**：`Dyn` 与任意 `List<T>` 可相遇，运行期元素仍由 VM 动态解释；两侧都非 `Dyn` 的不同元素列表继续拒。
+- `mir.move-type` 的根因未定：元素整替代换里的 `TabsRow { … }` 与 `List<TabsRow>` 元素位拿到不同 type id（`.tabs.set` 的实参类型由 `CtorNamed` 的模块内名字定型，字段位的元素类型由模型记录定型）。
+- V-09 的 Node/A2X-TS 面、真实 Iced `code_editor` 元素实例键、T-15 控件与 Vue 菜单/弹层仍待。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 19 | from: work | to: work | status: executing | outcome: partial，T-14 浮点/动态行/共享 store 车道已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | next: work，T-14 元素整替身的记录类型同一性（MIR `mir.move-type`）
