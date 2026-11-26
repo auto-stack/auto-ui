@@ -251,6 +251,8 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to
 
 未决前 T-05 不合入；本轮不擅自修改 AC-09。
 
+2026-11-26 用户答复：**先暂停**，稍后换 agent 再决策 FileDialog 方向。本轮在此停下；工作树与提交保持可续，T-05 不合入。
+
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
 
 2026-11-25 stage: new | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass | changed_tasks: 新增 T-09 至 T-15，T-02 改为依赖上游阶段 | changed_acceptance: AC-06 至 AC-10，SD-01 至 SD-05，V-06 至 V-11 | next: work，T-09
@@ -896,3 +898,5 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review |
 
 - **SD-02/SD-03/SD-04 已落**：AutoLang `f97269198` 记录 `actions` 的 contextual 拼写/成员规则/嵌入语法数据重生范围（SD-02），并在 m2-autoui 记录 `widget.editor/1`、`widget.host/1` 的唯一目录、执行与 Node 面（SD-04）；AutoUI `01e5d884` 记录显式 list 字面量归一、宿主填充动态列表与非路由应用按包绑定 Store（SD-03）。五条 SD 增量至此齐。
 - **仍待**：FileDialog 的宿主协议与回调证据（见 §10 待裁定）、`plan120_a2vue` 的 10 s 上限、`64d749f0`/`8dd923175`/`01e5d884`/`f97269198` 的受影响面复核。计划保持 `executing`。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | to: user | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `01e5d884`、AutoLang `f97269198` | next: user。用户要求先暂停，FileDialog 方向（实现 fd_command 协议 / 收窄 AC-09 记 hold / 改写 041）待换 agent 决策；两树 clean，T-05 不合入。
