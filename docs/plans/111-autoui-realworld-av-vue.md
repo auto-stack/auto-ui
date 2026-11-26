@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -94,7 +94,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - 2026-11-26 完成：本轮复核 = pass（AV 阶段 / AC-02+AC-04；Plan 仍 `executing`，不授最终 reviewed）。独立重跑：源冻结 41/41（按 `t01-source-freeze.txt` 逐文件 SHA256+尺寸在 `ui-111/auto-ui` 工作树复算）；核心 conformance 1003/1003（4.10s）、syntax-grammar 50/50（1.01s）、AV lib 39/39（2.37s）、a2x-ts 44/44；AutoUI `plan124_routes` 串行 10/10（6.47s）、`plan111_package_text_input` 1/1（0.24s）、`plan111` 6/6、`ace_node_desktop` 11/11（1 例 `ignored`，需先按注释跑 `ace_hello_window --prep-only --provider p980_nd_bytelen`；未准备时该例按 `PREPARATION_REQUIRED` 报错，是前置而非回归）。证据对证：`e4` 路由 `/` 页面挂载 0 错误、`e7` 标签点击、`e8` 详情转移、`e44` 登录成功/失败码/关闭→重开与 `exit 0` 一致。临时代码扫描：两仓 16 个 plan-111 提交的生产路径无 `dbg!/todo!/println!/eprintln!` 新增，`unwrap()` 只在测试；相对入口修复用 `unwrap_or_else` 兜底。规范增量：Q3 记录已写明语义与用例，但尚无 `docs/specs` 文本落地（见 F1）。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
   - 2026-11-26 尝试（blocked，publication-only）：两仓已 rebase 到当前 `master` 并保持干净——AutoUI 6 提交（`08dc7b53→f92e4c25`、`910a297e→daf35bae`、`85f20cbb→a020d724`、`6ba7d900→793cc15b`、`74bfcb8c→650fa029`、`dce4b39d→16e19637`，`git range-diff` 全 `=`），AutoLang 12 提交（11 个 `=` 映射 + `a409487f9` 文法基线重算：新冻结 ID AgeComponent `e68bdc32…`/AgePackage `9562eff2…`，`plan981` 253/253、`aac1046_grammar_data_identity_binding` 1/1 通过）。落地前验证发现**默认分支自带的红**：在未改动的 `D:/autostack/auto-lang`（master `7c00ee1b3`）上 `plan104_bare_tags` 4 红、`plan106_entry_if_chain` 1 红、`plan979_component_profile` 1 红，与 rebase 后分支的 6 红完全同集（`source.age.slot: expected \`outlet\` at the declared \`bare-tag\` slot`）；同一原因使 `plan124_routes` 9/10 与 `plan111_package_text_input` 失败，原样 023 的 `--project` 装载失败（`source.syntax: expected fn, found widget`）。该回归由其他计划在途修复（plan-115 记录同一「等一对绿的 auto-lang」状态），本计划不重复实现、不绕过：暂不 ff 落地，保留两个交付候选与工作树，等默认分支恢复后重跑受影响组再落地。
 - [ ] T-06 实跑 A2Vue
@@ -367,6 +367,30 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | 
 - 回滚后工作树干净（`a409487f9`），`plan981_grammar_scope` 4/4、`aac1046_grammar_data_identity_binding` 1/1 仍绿，交付候选未受影响。
 
 **决策点（需用户裁定，§10 Q4）**：① 等 PLAN-1054/1068 owner 修槽位（本计划保持 executing，工作树与证据保留）；② 授权 111 接管该写面（需明确 owner 变更与 AC-04 复审口径）；③ 改交付基线到上一次绿的 master（不推荐，等于把已审实现落在旧基面上）。
+
+2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（完成：两仓已 ff 落主并在主检出复验）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（保留给 T-06）| branch: `plan-111-dev`（两仓）| base_commit: 落地前 `master`：AutoUI `a15fd4d1`、AutoLang `fa24e7286` | delivery_commit: AutoUI `a1d65278`、AutoLang `8fd9a357e`，两仓 `master` tip 与交付提交相等 | canonical_spec: `docs/specs/ace-migration/m2-age.md` §10（已在主检出核对存在）| task_ids: T-05 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/m2..m6-*`（含主检出上的登录复验）| blockers: 无 | next_responsible_role: work（T-06）
+
+**Q4 解除与落地（2026-11-26）**
+
+- 默认分支已由 owner 修复：AutoLang `bb690f003`（outlet 改为 AGE 上下文裸标签）+ `f20b108bf`（裸标签不吞下一 entry、恢复拒绝码）。在未改动的 master 检出上 `plan104_bare_tags` 5/5、`plan106_entry_if_chain` 5/5、`plan979_component_profile` 30/30 转绿，Q4 的 ① 生效。
+- 两仓 rebase 到当时 master 并解冲突（均为结构合并，语义双侧保留）：AutoLang `age_component.rs`（PLAN-110 members 重写 + 本计划的 `node.stores.clear()`）、`live_session.rs`（每 Store 一条 lease 的 `Vec` 字段 + PLAN-110 的 `queue_root_forwards`）、`children.rs`（PLAN-110 的 input setter 回写 + 本计划的 `for fields in &child.store`）；AutoUI `ace_back_api.rs`（PLAN-115 r2 的 legacy 转发 stub + 本计划的 meta 参数用例）、`ace_source_prep.rs`（PLAN-110 的 `plan110_tests` + 本计划的 `plan111_tests` 注册）。
+- 落地后新冻结文法 ID（合并修复 + `tag` 规则）：AgeComponent `cc512467bd84957b37f7c54788b689dd0ab2178aa3dfae028fecf41a401dd117`、AgePackage `e3b2bd1a5aaf08e1fd5dc78f5dfb26319459280fd051e33a2c69716c19cfdeee`；嵌入数据按合并文法重新生成，`plan981_grammar_scope` 4/4、`aac1046_grammar_data_identity_binding` 1/1。
+- 另修一处 master 回归：`95646c42`（PLAN-115 R-02）删掉了 `type | pagetype` 别名，页 typing 脚本失效；AutoUI `a1d65278` 恢复该别名，原样 023 的登录复现在主检出重新成立。
+
+**落地提交（主检出）**：AutoUI 7 个（`48679f15` meta、`5b4f3882` routed Store 集合、`f0d423bc` PUT+路径文本、`2733604c` 路径文本拼接、`b9b14e31` 相对入口、`dfa81c09` 文本输入回归+丢弃派发入证据、`a1d65278` pagetype 别名）；AutoLang 13 个（`c8014ac85` 多 Store、`5105ef421` a2x-ts put_json、`6d2f8725f` 必填记录、`66b16e580` 未导入记录名、`23a28fca9` 跨 Store 用例、`7fb99240a` 可选结果替换、`7c6c30cd4` Http.put_json、`991c4a025` 单 Store 绑定、`dc7cd8123` 软关键字 tag、`f5cce5abd` 传递 Store 闭包、`7ba67c2a1` 规范增量、`8a94fc04a`/`8fd9a357e` 语法基线重算）。与 T-04 复审基线的差异只有：rebase 冲突合并（上列）、两次文法基线重算、pagetype 别名恢复、以及一处提交信息修正（原始提交里 PowerShell 反引号转义损坏）；已审的产品语义与用例全部保留，未改 AC。
+
+**落地后复验（主检出，非工作树）**
+
+| 检查 | 命令/位置 | 结果 |
+|---|---|---|
+| 语言核心 | `D:/autostack/auto-lang/experimental/ace`：`cargo test -p ace-core --test conformance` | 1003/1003（3.93s） |
+| 规范增量 | `docs/specs/ace-migration/m2-age.md` | §10 已落主 |
+| 原样 023 AV 登录 | `D:/autostack/auto-ui` 主检出构建 `ace_node_desktop_window`（2m29s）+ 023 `--project` 脚本登录 | `POST /api/users/login` → `/`→`/login`→`/`，0 错误，`exit 0`（`m6-main-login.json`） |
+| 交付面门 | 工作树（与 master 同提交）：`plan124_routes` 10/10（6.79s）、`plan111_package_text_input` 1/1（0.20s）、`plan111` 6/6、`ace_node_desktop` 11/11（1 ignored，先跑 `p980_nd_bytelen` prep）、语法 52/52、AV lib 45/45、a2x-ts 44/44 | 全绿 |
+
+未做项：统一批量门（`cargo t all`）不在本阶段范围；发布/部署产物未重建（仅调试/测试构建）。工作树按计划保留给 T-06，`plan-artifacts` 保留。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 13 | from: merge | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 两仓 master 已含交付提交 | next: work（T-06 A2Vue 真实浏览器）
 
 2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（阻塞第 3 轮；槽位链已读到具体冲突）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净：`16e19637` / `a409487f9`）| base_commit: master `7c00ee1b3` | delivery_commit: 未落地 | task_ids: T-05 | evidence: 本轮 master 复跑（`plan104_bare_tags` 仍 4 红）、文法/解析器只读定位（`grammars/auto-source.at` 213/321–324/1951–1962、`syntax-runtime/src/parse/mod.rs` 的 `ctx_name_matches_token`）| blockers: 默认分支 `bare-tag` 槽位回归（owner: PLAN-1054/1068）| next_responsible_role: user（Q4）
 
