@@ -2787,10 +2787,28 @@ impl NodeDesktopBridge {
     ) -> Result<Self, String> {
         let mut units = super::ace_source_prep::prepare_store_units(units);
         // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
-        // 里做这一步；这里的整应用此前没有做，声明的包一个都不被提供。
-        let entry_source = units[0].source.clone();
-        let nodes = super::ace_route::route_candidates(&units[0], &units)?;
-        super::ace_widget_packages::append_widget_packages(app_at, &entry_source, &nodes, &mut units)?;
+        // 里做这一步；这里的整应用此前只看入口单元。
+        // PLAN-1146：`use { package: … }` 可以声明在任一兄弟单元里（015 的
+        // `editor.at` 导入 `tag_input`），逐个应用单元收集；解析不出候选的
+        // 单元（纯 store）没有视图，跳过。
+        let importers: Vec<(std::path::PathBuf, String, Vec<ace_core::source::age_component::ComponentNode>)> = units
+            .iter()
+            .filter(|unit| unit.package == "app")
+            .filter_map(|unit| {
+                let nodes = super::ace_route::route_candidates(unit, &units).ok()?;
+                let path = paths
+                    .get(&format!("app::{}", unit.id))
+                    .cloned()
+                    .unwrap_or_else(|| app_at.to_path_buf());
+                Some((path, unit.source.clone(), nodes))
+            })
+            .collect();
+        let mut package_paths = BTreeMap::new();
+        for (path, source, nodes) in &importers {
+            let appended =
+                super::ace_widget_packages::append_widget_packages(path, source, nodes, &mut units)?;
+            package_paths.extend(appended);
+        }
         let backend = match super::ace_back_api::append_contract(
             app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
         )? {
