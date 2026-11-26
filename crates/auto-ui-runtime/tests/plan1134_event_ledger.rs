@@ -81,3 +81,73 @@ fn event_log_is_bounded() {
     assert_eq!(log.back().unwrap().seq, 299);
     assert_eq!(log.front().unwrap().seq, 44, "oldest records are evicted");
 }
+
+/// PLAN-1134（T-02，§5 回收/终态）：卸载把该实例的**在途**事件结算为
+/// `closed`（不是通用丢弃），且晚回包随后零发布。
+#[test]
+fn unmount_settles_in_flight_events_as_closed() {
+    use auto_ui_runtime::ui::ace_state_bridge::EventTerminal;
+
+    // 永不完成的 provider：事件保持 InFlight，好让卸载结算它。
+    struct Parked;
+    impl ace_av::component_event_sessions::HttpProvider for Parked {
+        fn http_start(&mut self, _v: &str, _u: &str, _b: Option<&str>) -> u64 {
+            1
+        }
+        fn http_poll(
+            &mut self,
+            _j: u64,
+        ) -> Option<Result<String, ace_av::component_event_sessions::HttpFailure>> {
+            None
+        }
+    }
+    const SRC: &str = "node Probe {\n    model {\n        value int = 0\n    }\n    msg Msg { Load }\n    on {\n        .Load -> {\n            var r = Http.post_json(\"http://127.0.0.1:7092/a\", \"q=1\")\n            .value = 1\n        }\n    }\n    view {\n        text \"x\" {}\n    }\n}\n";
+    let mut e = AceStateEngine::new(SRC, "plan1134.closed", AceAlias::Accept).expect("compile");
+    e.set_http_provider(std::sync::Arc::new(std::sync::Mutex::new(Parked)));
+    e.mount("a", Vec::new()).unwrap();
+    assert_eq!(e.dispatch("a", "Load").unwrap(), DispatchOutcome::InFlight);
+    let seq = e.event_log().back().unwrap().seq;
+    assert_eq!(e.event_log().back().unwrap().terminal, EventTerminal::InFlight);
+    e.unmount("a");
+    assert_eq!(
+        e.event_record(seq).unwrap().terminal,
+        EventTerminal::Closed,
+        "unmount must settle the in-flight event as `closed`"
+    );
+    assert!(
+        e.poll_http_completions().is_empty(),
+        "a closed instance publishes nothing afterwards"
+    );
+}
+
+/// PLAN-1134（T-02，§5 终态）：调用方放弃等待 → 该事件以 `cancelled` 结束、
+/// 零发布（服务端实际终态不回滚）。
+#[test]
+fn cancelling_a_pending_event_records_the_cancelled_terminal() {
+    use auto_ui_runtime::ui::ace_state_bridge::EventTerminal;
+
+    struct Parked;
+    impl ace_av::component_event_sessions::HttpProvider for Parked {
+        fn http_start(&mut self, _v: &str, _u: &str, _b: Option<&str>) -> u64 {
+            1
+        }
+        fn http_poll(
+            &mut self,
+            _j: u64,
+        ) -> Option<Result<String, ace_av::component_event_sessions::HttpFailure>> {
+            None
+        }
+    }
+    const SRC: &str = "node Probe {\n    model {\n        value int = 0\n    }\n    msg Msg { Load }\n    on {\n        .Load -> {\n            var r = Http.post_json(\"http://127.0.0.1:7093/a\", \"q=1\")\n            .value = 1\n        }\n    }\n    view {\n        text \"x\" {}\n    }\n}\n";
+    let mut e = AceStateEngine::new(SRC, "plan1134.cancelled", AceAlias::Accept).expect("compile");
+    e.set_http_provider(std::sync::Arc::new(std::sync::Mutex::new(Parked)));
+    e.mount("a", Vec::new()).unwrap();
+    assert_eq!(e.dispatch("a", "Load").unwrap(), DispatchOutcome::InFlight);
+    let cancelled = e.cancel_events("a");
+    assert_eq!(cancelled.len(), 1, "the pending event is cancelled");
+    assert_eq!(
+        e.event_record(cancelled[0]).unwrap().terminal,
+        EventTerminal::Cancelled
+    );
+    assert!(e.poll_http_completions().is_empty(), "cancelled publishes nothing");
+}

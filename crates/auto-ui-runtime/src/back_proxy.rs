@@ -37,6 +37,24 @@ use auto_lang_core::vm::task::AutoTask;
 use auto_lang_core::vm::virt_memory::VirtualFlash;
 use auto_web::http_server::{match_route, ApiArgBindError};
 
+/// PLAN-1134（T-03）：最近一次在**会话线程**上执行请求的线程 id（进程级，
+/// 单后端应用足够）。拓扑判据的真实见证面——merged 的进程内调用同样落在
+/// 会话线程上，因此"服务线程 ≠ UI 事件线程"的对照在两路都成立。
+static SERVICE_THREAD: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+fn record_service_thread(_app_id: &str) {
+    let slot = SERVICE_THREAD.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut slot) = slot.lock() {
+        *slot = Some(format!("{:?}", std::thread::current().id()));
+    }
+}
+
+/// 最近一次请求执行所在的会话线程 id（尚无请求时 `None`）。
+pub fn last_service_thread_id() -> Option<String> {
+    SERVICE_THREAD.get()?.lock().ok()?.clone()
+}
+
 /// Default listening port (`AUTO_GALLERY_PROXY_PORT` can override; binding conflicts fall back to
 /// +1..+10 mirroring the MCP 9247 precedent, then to an OS-assigned port when the whole range is
 /// unavailable, e.g. swallowed by a Windows Hyper-V dynamic exclusion range).
@@ -205,6 +223,7 @@ struct ProxyShared {
     native_photos: std::sync::Mutex<HashMap<String, NativePhotoState>>,
     /// PLAN-112 T-02：按 app 登记的结束进程授权策略（`SysKillPolicy`）；空表=无门。
     sys_kill_policies: std::sync::Mutex<HashMap<String, SysKillPolicy>>,
+
 }
 
 /// PLAN-658 T-03: 一个 app 的原生 media 服务面（惰性索引 + 绝对 URL base）。
@@ -1888,6 +1907,10 @@ impl SessionRuntime {
     }
 
     fn handle_request(&mut self, req: &ProxyRequest) -> ProxyReply {
+        // PLAN-1134（T-03）：拓扑见证——本函数恒在**会话线程**上执行，把该
+        // 线程 id 记进 shared（merged 的进程内调用同样经此，故 merged 也有
+        // 服务侧线程 id 可对照 UI 线程）。
+        record_service_thread(&self.app_id);
         // PLAN-712 r2 T-15 诊断：请求对账面（method/path + 路由/参数绑定
         // 结果——018 章节路由错配与前端取数空化的实机观测通道）。
         eprintln!(

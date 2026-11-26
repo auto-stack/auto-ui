@@ -234,10 +234,26 @@ pub enum EventTerminal {
     Stale(Vec<String>),
     /// PLAN-1134（T-02）：本实例在途事件已达上限，事件未被接纳。
     Overloaded,
+    /// PLAN-1134（T-02）：请求等待超时（`http_wall`/provider 超时）——与一般
+    /// 执行错误分开，调用方按可重试的传输终态处理。
+    Timeout(String),
+    /// PLAN-1134（T-02）：事件在途时被取消（宿主撤销或调用方放弃等待）；
+    /// 服务端实际终态仍保留在事件台账。
+    Cancelled,
+    /// PLAN-1134（T-02）：实例卸载使该实例全部在途事件以此结束（§5 回收）。
+    Closed,
     /// 派发在会话面被具名拒绝（未声明消息/载荷错/执行失败）。
     Error(String),
     /// 未接纳（未知身份/已释放/世代过期/同消息在途/过载）。
     Dropped(DropReason),
+}
+
+/// PLAN-1134（T-02）：宿主把一次传输失败分到 `timeout` 还是普通 `error`。
+fn is_timeout_failure(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("exceeded wall budget")
 }
 
 /// PLAN-1134（T-02）：每实例在途 Http 事件上限（有界队列；超出即 `overloaded`）。
@@ -451,6 +467,9 @@ impl AceStateEngine {
     }
 
     /// 卸载实例：关闭会话（释放状态根）；晚到事件/旧世代完成不再可见。
+    ///
+    /// PLAN-1134（T-02，§5 回收）：卸载使该实例**全部在途事件以 `closed`
+    /// 结束**（在途 Http 与已让出的长计算都在内），晚回包随后零发布。
     pub fn unmount(&mut self, identity: &str) -> UnmountOutcome {
         let mut retired = 0u64;
         let mut released = false;
@@ -467,10 +486,54 @@ impl AceStateEngine {
             }
             _ => UnmountOutcome::NotMounted,
         };
+        if matches!(outcome, UnmountOutcome::Released(_)) {
+            // 在途事件以 `closed` 结算（不是通用 drop：§5 的终态名）。
+            let closed: Vec<u64> = self
+                .http_pending
+                .iter()
+                .filter(|p| p.identity == identity)
+                .map(|p| p.seq)
+                .chain(
+                    self.slice_pending
+                        .iter()
+                        .filter(|p| p.identity == identity)
+                        .map(|p| p.seq),
+                )
+                .collect();
+            for seq in closed {
+                self.settle_event(seq, EventTerminal::Closed);
+            }
+            self.http_pending.retain(|p| p.identity != identity);
+            self.slice_pending.retain(|p| p.identity != identity);
+        }
         // 卸载把该会话的真实入口数折入累计账（增量不变量在关开全程可对账）。
         self.audit.retired_handler_entries += retired;
         self.audit.released_roots += u64::from(released);
         outcome
+    }
+
+    /// PLAN-1134（T-02，§5 终态）：取消某实例的在途事件（调用方放弃等待）。
+    /// 该事件以 `cancelled` 结束、零发布；服务端实际终态不回滚（外部副作用
+    /// 不重试）。返回被取消的事件序号（无在途则空）。
+    pub fn cancel_events(&mut self, identity: &str) -> Vec<u64> {
+        let cancelled: Vec<u64> = self
+            .http_pending
+            .iter()
+            .filter(|p| p.identity == identity)
+            .map(|p| p.seq)
+            .chain(
+                self.slice_pending
+                    .iter()
+                    .filter(|p| p.identity == identity)
+                    .map(|p| p.seq),
+            )
+            .collect();
+        for seq in &cancelled {
+            self.settle_event(*seq, EventTerminal::Cancelled);
+        }
+        self.http_pending.retain(|p| p.identity != identity);
+        self.slice_pending.retain(|p| p.identity != identity);
+        cancelled
     }
 
     /// 定向事件：一次被接纳事件 = 恰一次目标 handler 真实派发（全部求值在
@@ -588,12 +651,17 @@ impl AceStateEngine {
                     });
                 }
                 Some(Err(reason)) => {
-                    self.settle_event(p.seq, EventTerminal::Error(reason.clone()));
+                    let terminal = if is_timeout_failure(&reason) {
+                        EventTerminal::Timeout(reason.clone())
+                    } else {
+                        EventTerminal::Error(reason.clone())
+                    };
+                    self.settle_event(p.seq, terminal.clone());
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
                         msg: String::new(),
-                        terminal: EventTerminal::Error(reason.clone()),
+                        terminal,
                         result: Err(reason),
                     });
                 }
@@ -682,12 +750,17 @@ impl AceStateEngine {
                     });
                 }
                 Some(Err(reason)) => {
-                    self.settle_event(p.seq, EventTerminal::Error(reason.clone()));
+                    let terminal = if is_timeout_failure(&reason) {
+                        EventTerminal::Timeout(reason.clone())
+                    } else {
+                        EventTerminal::Error(reason.clone())
+                    };
+                    self.settle_event(p.seq, terminal.clone());
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
                         msg: p.msg,
-                        terminal: EventTerminal::Error(reason.clone()),
+                        terminal,
                         result: Err(reason),
                     });
                 }
@@ -1261,6 +1334,37 @@ pub struct UiHttpProvider {
     /// PLAN-1134（T-03）：split 拓扑的受检回环代理基址（`<base>/apps/<id>`）；
     /// 与进程内 `backend` 互斥（merged 恒走 native_json，零 TCP）。
     split_base: Option<String>,
+    /// PLAN-1134（T-03）：拓扑观察见证（§5 判据：merged 服务线程 ≠ UI 线程
+    /// 且零 TCP；split 走真实回环）。全部在执行边界真实计数/取值。
+    witness: TopologyWitness,
+    /// 每个在途 job 的服务线程见证槽（poll 时合并）。
+    witness_sinks:
+        std::collections::HashMap<u64, std::sync::Arc<std::sync::Mutex<Option<String>>>>,
+}
+
+/// PLAN-1134（T-03）：拓扑观察见证——**值不是开关名**。
+#[derive(Clone, Debug, Default)]
+pub struct TopologyWitness {
+    /// 本 provider 见过的 `auto:back:` 请求数（merged 与 split 都计）。
+    pub scoped_requests: u64,
+    /// 走进程内 `native_json` 的请求数（merged；零 TCP）。
+    pub in_process_requests: u64,
+    /// 走真实回环 TCP 的请求数（split）。
+    pub loopback_requests: u64,
+    /// 发起请求的调用线程 id（UI 事件线程）。
+    pub caller_thread: Option<String>,
+    /// 服务侧执行线程 id（merged=进程内会话线程；split=代理会话线程）。
+    pub service_thread: Option<String>,
+}
+
+impl TopologyWitness {
+    /// merged 判据：服务线程与调用线程**不同**且没有走 TCP。
+    pub fn merged_isolated_from_ui_thread(&self) -> bool {
+        match (&self.caller_thread, &self.service_thread) {
+            (Some(a), Some(b)) => a != b && self.loopback_requests == 0,
+            _ => false,
+        }
+    }
 }
 
 /// PLAN-1134（T-03）：split 拓扑基址环境变量（启动器写入并打印；运行时装
@@ -1287,7 +1391,14 @@ impl UiHttpProvider {
             jobs: std::collections::HashMap::new(),
             backend,
             split_base,
+            witness: TopologyWitness::default(),
+            witness_sinks: std::collections::HashMap::new(),
         }
+    }
+
+    /// PLAN-1134（T-03）：当前拓扑见证（工具箱/测试读取；生产路径只写不读）。
+    pub fn topology_witness(&self) -> &TopologyWitness {
+        &self.witness
     }
 
     /// 显式 split 基址（单位测试与启动器接线用；优先于环境变量）。
@@ -1298,6 +1409,8 @@ impl UiHttpProvider {
             jobs: std::collections::HashMap::new(),
             backend: None,
             split_base: Some(base),
+            witness: TopologyWitness::default(),
+            witness_sinks: std::collections::HashMap::new(),
         }
     }
 }
@@ -1310,14 +1423,34 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         let url = if scoped { url.to_owned() } else {
             auto_lang_core::vm::ffi::stdlib::resolve_http_base_url(url)
         };
+        // PLAN-1134（T-03）：拓扑见证——调用线程在此取值（UI 事件线程）。
+        self.witness.caller_thread = Some(format!("{:?}", std::thread::current().id()));
+        if scoped {
+            self.witness.scoped_requests += 1;
+            if self.backend.is_some() {
+                self.witness.in_process_requests += 1;
+            } else if self.split_base.is_some() {
+                self.witness.loopback_requests += 1;
+            }
+        }
         let body = body.map(str::to_string);
         let backend = self.backend.clone();
         let split_base = self.split_base.clone();
+        // 服务侧执行线程：merged 的 `native_json` 在 back-proxy 会话线程上跑，
+        // split 的代理也在其会话线程上跑——两路都取**那个**线程的 id。
+        let witness_sink = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let witness_for_job = witness_sink.clone();
         let handle = std::thread::spawn(move || {
             if let Some(target) = url.strip_prefix(super::ace_back_api::SCOPED_URL) {
                 if let Some(backend) = backend {
-                    return backend.native_json(&verb, target, body.as_deref())
+                    // 进程内：请求线程在此同步进入代理会话（native_json →
+                    // route_request → 会话线程），记录服务侧线程 id。
+                    let result = backend
+                        .native_json(&verb, target, body.as_deref())
                         .map_err(HttpFailure::Rejected);
+                    *witness_for_job.lock().unwrap() =
+                        crate::back_proxy::last_service_thread_id();
+                    return result;
                 }
                 // PLAN-1134（T-03）：split——真实回环 HTTP 打到受检 back proxy，
                 // 参数校验/授权门与 merged 走同一 route_request 决策边。
@@ -1334,6 +1467,7 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         let job = self.next_job;
         self.next_job += 1;
         self.jobs.insert(job, handle);
+        self.witness_sinks.insert(job, witness_sink);
         job
     }
 
@@ -1343,11 +1477,19 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
             return None;
         }
         let handle = self.jobs.remove(&job).expect("checked above");
-        Some(
-            handle
-                .join()
-                .unwrap_or_else(|_| Err(HttpFailure::Rejected("http job thread panicked".into()))),
-        )
+        let joined = handle
+            .join()
+            .unwrap_or_else(|_| Err(HttpFailure::Rejected("http job thread panicked".into())));
+        // PLAN-1134（T-03）：合并服务侧线程见证（merged 在进程内会话线程上
+        // 执行；split 在代理会话线程上执行）。
+        if let Some(sink) = self.witness_sinks.remove(&job) {
+            if let Ok(value) = sink.lock() {
+                if value.is_some() {
+                    self.witness.service_thread = value.clone();
+                }
+            }
+        }
+        Some(joined)
     }
 }
 
@@ -1474,6 +1616,62 @@ mod plan1134_split_tests {
         };
         let body = result.expect("split request must succeed");
         assert_eq!(body, "7", "the proxy executed api.at and returned its value");
+    }
+
+    /// PLAN-1134（T-03，§5 merged 判据的**可测**形态）：进程内后端由 back-proxy
+    /// 会话线程执行，而不是调用方（UI 事件）线程——线程 id 不同，且零 TCP。
+    #[test]
+    fn p1134_merged_runs_on_a_session_thread_not_the_caller() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = root.path().join("api.at");
+        std::fs::write(
+            &entry,
+            "#[api(method = \"GET\", path = \"/api/ping\")]
+pub fn ping() int { return 11 }
+",
+        )
+        .unwrap();
+        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
+            sessions: Vec::new(),
+            ..Default::default()
+        })
+        .expect("proxy starts");
+        // 进程内（merged）会话：与桌面 `set_app_backend` 走同一条 open 路径。
+        let backend = std::sync::Arc::new(
+            proxy
+                .open_file_session(crate::back_proxy::SessionSpec {
+                    app_id: "checked-desktop".into(),
+                    back_entry: entry,
+                })
+                .expect("in-process backend"),
+        );
+        let mut provider = UiHttpProvider::with_backend(Some(backend));
+        // `native_json` 的 GET 形要求 target 带 JSON query 段（桌面的生成
+        // 客户端恒带 `?{}`）。
+        let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping?{}", None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let result = loop {
+            if let Some(result) = provider.http_poll(job) {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "merged request never completed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(result.expect("merged request succeeds"), "11");
+        let witness = provider.topology_witness().clone();
+        assert_eq!(witness.in_process_requests, 1, "{witness:?}");
+        assert_eq!(
+            witness.loopback_requests, 0,
+            "merged must not use TCP: {witness:?}"
+        );
+        assert!(
+            witness.service_thread.is_some(),
+            "the service-side thread must be observed: {witness:?}"
+        );
+        assert!(
+            witness.merged_isolated_from_ui_thread(),
+            "the service thread must differ from the caller thread: {witness:?}"
+        );
     }
 
     /// merged 语义负控：既无进程内会话也无 split 基址时，`auto:back:` 具名

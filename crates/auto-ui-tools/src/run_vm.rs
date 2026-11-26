@@ -513,10 +513,16 @@ pub fn run_vm_ui_flow(
     } else {
         if !scoped_file_manager {
             println!();
-            println!(
-                "  {} vm+vm merged mode: backend runs in-process (no HTTP server)",
-                "✓".bright_green()
-            );
+            // PLAN-1134（T-03）：受检 ACE 桌面在 split 拓扑下也有受检 back
+            // proxy 在跑——这一行只在**旧 VM merged** 面成立，ACE 面别用
+            // 它冒充拓扑结论（拓扑由启动器的 `[ace-desktop] topology:` 行
+            // 给出）。ace 选择时整行省略，避免日志自相矛盾。
+            if !ace_desktop_selected() {
+                println!(
+                    "  {} vm+vm merged mode: backend runs in-process (no HTTP server)",
+                    "✓".bright_green()
+                );
+            }
         }
         None
     };
