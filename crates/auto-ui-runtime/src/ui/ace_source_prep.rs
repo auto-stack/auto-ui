@@ -4160,6 +4160,359 @@ fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String 
 /// 2. **宿主服务仿真**：handler 里的 `storage.get/set` 改写成 store 的模型字段，与
 ///    组件面 prep 同一映射（`.__st_<key>`；内存态、不落盘，是 AV 车道既有合同）。
 ///
+/// PLAN-1146（015 的 `NoteRow`）：`view fn Name(p: T, …) { … }` 是视图片段，
+/// 在调用点内联——形参名换成调用点的实参表达式；片段里没被形参覆盖的名字
+/// （如调用方的循环变量）保持原样，由调用点的词法位置解析。只认独占一行的
+/// 调用 `Name(key: expr, …)`；推不出的形状原样留着，诊断仍由 AGE 给出。
+fn inline_view_fns(src: &str) -> String {
+    let mut out = src.to_string();
+    // 片段里还可以调用别的片段；有界迭代，推不动即停。
+    for _ in 0..8 {
+        let Some(next) = inline_view_fn_decls(&out) else {
+            break;
+        };
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+
+struct ViewFnDecl {
+    start: usize,
+    end: usize,
+    name: String,
+    params: Vec<String>,
+    body: String,
+}
+
+fn view_fn_param_name(param: &str) -> Option<&str> {
+    let name = param.split(':').next()?.trim();
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    (!name.is_empty()
+        && !first.is_ascii_digit()
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some(name)
+}
+
+/// 顶层 `view fn` 声明（行首起）；任一处形状推不出即整体放弃（`None`）。
+fn view_fn_decls(src: &str) -> Option<Vec<ViewFnDecl>> {
+    let mut decls = Vec::new();
+    let mut base = 0usize;
+    while let Some(off) = line_initial(src, base, "view fn ") {
+        let head = base + off;
+        let after = head + "view fn ".len();
+        let name_len = src[after..].find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+        let name = &src[after..after + name_len];
+        if name.is_empty() {
+            return None;
+        }
+        let between = &src[after + name_len..];
+        let paren_off = between.find('(')?;
+        if !between[..paren_off].chars().all(char::is_whitespace) {
+            return None;
+        }
+        let open = after + name_len + paren_off;
+        let close = scan_paren_group(src, open)?;
+        let brace_off = src[close + 1..].find('{')?;
+        if !src[close + 1..close + 1 + brace_off]
+            .chars()
+            .all(char::is_whitespace)
+        {
+            return None;
+        }
+        let brace = close + 1 + brace_off;
+        let end = scan_balanced(src, brace)?;
+        let params: Vec<String> = src[open + 1..close]
+            .split(',')
+            .filter(|part| !part.trim().is_empty())
+            .map(|part| view_fn_param_name(part).map(str::to_string))
+            .collect::<Option<Vec<String>>>()?;
+        decls.push(ViewFnDecl {
+            start: head,
+            end,
+            name: name.to_string(),
+            params,
+            body: src[brace + 1..end].to_string(),
+        });
+        base = end + 1;
+    }
+    Some(decls)
+}
+
+/// 从 `from` 起找第一个**行首**（只允许空白前导）的 `kw`。
+fn line_initial(src: &str, from: usize, kw: &str) -> Option<usize> {
+    let mut at = from;
+    while let Some(off) = src[at..].find(kw) {
+        let hit = at + off;
+        let line_start = src[..hit].rfind('\n').map_or(0, |p| p + 1);
+        if src[line_start..hit].chars().all(char::is_whitespace) {
+            return Some(hit);
+        }
+        at = hit + kw.len();
+    }
+    None
+}
+
+/// 按顶层逗号切分（括号/方括号/花括号深度为零且不在字符串里）。
+fn split_view_fn_args(args: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut start = 0usize;
+    let bytes = args.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => {
+                    parts.push(args[start..i].to_string());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    parts.push(args[start..].to_string());
+    parts
+}
+
+/// 实参 → 形参位。`key: expr` 按名对位，裸表达式按位；每个形参都必须有
+/// 恰一个实参，否则 `None`。
+fn view_fn_args(args: &str, params: &[String]) -> Option<Vec<String>> {
+    let mut bound: Vec<Option<String>> = vec![None; params.len()];
+    for (index, part) in split_view_fn_args(args).into_iter().enumerate() {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        let named = part
+            .split_once(':')
+            .filter(|(key, _)| params.iter().any(|p| p == key.trim()))
+            .map(|(key, value)| {
+                (
+                    params.iter().position(|p| p == key.trim()).unwrap(),
+                    value.trim().to_string(),
+                )
+            });
+        let (slot, value) = named.unwrap_or((index, part.to_string()));
+        if slot >= params.len() || bound[slot].is_some() {
+            return None;
+        }
+        bound[slot] = Some(value);
+    }
+    bound.into_iter().collect()
+}
+
+/// 把片段体里的形参名换成 `(实参)`：跳过字符串字面量与行注释，不碰成员
+/// 访问点之后的名字（`.note` 不是形参）。
+fn substitute_view_fn_params(body: &str, args: &[(String, String)]) -> String {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(body.len());
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(bytes.len());
+            out.push_str(&body[start..i]);
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") {
+            let end = body[i..].find('\n').map_or(body.len(), |p| i + p);
+            out.push_str(&body[i..end]);
+            i = end;
+            continue;
+        }
+        let ch = body[i..].chars().next().unwrap();
+        if is_ident(ch) && !ch.is_ascii_digit() {
+            let start = i;
+            i += ch.len_utf8();
+            while i < body.len() && body[i..].chars().next().is_some_and(is_ident) {
+                i += body[i..].chars().next().unwrap().len_utf8();
+            }
+            let word = &body[start..i];
+            // 属性键位的名字（行首、后随 `:`）不是值引用：`active: active`
+            // 只替换右侧。
+            let is_key = body[i..].trim_start().starts_with(':')
+                && body[..start]
+                    .rfind('\n')
+                    .is_none_or(|p| body[p + 1..start].chars().all(char::is_whitespace));
+            let before_ok = !is_key
+                && body[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !is_ident(c) && c != '.');
+            let hit = before_ok
+                .then(|| args.iter().find(|(name, _)| name == word))
+                .flatten();
+            match hit {
+                Some((_, value)) => out.push_str(&format!("({value})")),
+                None => out.push_str(word),
+            }
+            continue;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 片段体按调用点的缩进重排：去掉公共缩进（片段首行的缩进），后续各行
+/// 加上调用点的缩进，片段内部的相对层级保持不变。
+fn reindent_view_fn_body(body: &str, indent: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let common = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let pad = indent.to_string();
+    let mut out: Vec<String> = Vec::new();
+    for line in lines {
+        let lead = line.len() - line.trim_start().len();
+        let content = &line[common.min(lead)..];
+        if content.trim().is_empty() {
+            continue;
+        }
+        if out.is_empty() {
+            out.push(content.to_string());
+        } else {
+            out.push(format!("{pad}{content}"));
+        }
+    }
+    out.join("\n")
+}
+
+fn expand_view_fn_calls(text: &str, decl: &ViewFnDecl) -> String {
+    let pat = format!("{}(", decl.name);
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while let Some(off) = text[i..].find(&pat) {
+        let at = i + off;
+        let line_start = text[..at].rfind('\n').map_or(0, |p| p + 1);
+        let indent = &text[line_start..at];
+        let standalone = indent.chars().all(char::is_whitespace)
+            && text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        let Some(close) = scan_paren_group(text, at + pat.len() - 1).filter(|_| standalone) else {
+            out.push_str(&text[i..at + pat.len()]);
+            i = at + pat.len();
+            continue;
+        };
+        let rest = text[close + 1..]
+            .split('\n')
+            .next()
+            .unwrap_or("")
+            .trim_end();
+        let Some(args) = view_fn_args(&text[at + pat.len()..close], &decl.params)
+            .filter(|_| rest.is_empty())
+        else {
+            out.push_str(&text[i..at + pat.len()]);
+            i = at + pat.len();
+            continue;
+        };
+        let pairs: Vec<(String, String)> =
+            decl.params.iter().cloned().zip(args).collect();
+        let body = reindent_view_fn_body(
+            &substitute_view_fn_params(&decl.body, &pairs),
+            indent,
+        );
+        out.push_str(&text[i..at]);
+        out.push_str(&body);
+        i = close + 1;
+    }
+    out.push_str(&text[i..]);
+    out
+}
+
+fn inline_view_fn_decls(src: &str) -> Option<String> {
+    let decls = view_fn_decls(src)?;
+    if decls.is_empty() {
+        return Some(src.to_string());
+    }
+    let mut text = String::with_capacity(src.len());
+    let mut last = 0usize;
+    for decl in &decls {
+        text.push_str(&src[last..decl.start]);
+        last = decl.end + 1;
+    }
+    text.push_str(&src[last..]);
+    for decl in &decls {
+        text = expand_view_fn_calls(&text, decl);
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod view_fn_tests {
+    use super::inline_view_fns;
+
+    const SRC: &str = "widget NavTree() {\n    view {\n        for k in .store.ids {\n            NoteRow(note: .store.notes[k], active: k == .store.active_id)\n        }\n    }\n}\n\nview fn NoteRow(note: Note, active: bool) {\n    row {\n        // note-row 是稳定钩子类\n        active: active\n        onclick: .SelectNote(k)\n        text note.title { style: \"note\" }\n        text \"note\"\n    }\n}\n";
+
+    #[test]
+    fn plan1146_view_fn_is_inlined_at_the_call_site() {
+        let out = inline_view_fns(SRC);
+        assert!(!out.contains("view fn"), "{out}");
+        assert!(!out.contains("NoteRow"), "{out}");
+        assert!(out.contains("for k in .store.ids {"), "{out}");
+        assert!(
+            out.contains(
+                "            row {\n                // note-row 是稳定钩子类\n                active: (k == .store.active_id)\n                onclick: .SelectNote(k)\n                text (.store.notes[k]).title { style: \"note\" }\n                text \"note\"\n            }\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn plan1146_a_call_missing_an_argument_is_left_for_age_to_reject() {
+        let out = inline_view_fns(&SRC.replace(", active: k == .store.active_id", ""));
+        assert!(out.contains("NoteRow(note: .store.notes[k])"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_a_malformed_declaration_leaves_the_unit_untouched() {
+        let bad = "view fn NoteRow(note Note) {\n    row {}\n}\n";
+        assert_eq!(inline_view_fns(bad), bad);
+        let commented = "// view fn NoteRow(note: Note) {\nwidget A {}\n";
+        assert_eq!(inline_view_fns(commented), commented);
+    }
+
+    #[test]
+    fn plan1146_a_call_with_trailing_tokens_is_not_expanded() {
+        let out = inline_view_fns(&SRC.replace(
+            "active: k == .store.active_id)\n",
+            "active: true) row {}\n",
+        ));
+        assert!(
+            out.contains("NoteRow(note: .store.notes[k], active: true) row {}"),
+            "{out}"
+        );
+    }
+}
+
 /// 只处理恰含一个 store、没有 widget/node 声明、带 `model {` 块的单元；storage
 /// 改写另要求每个 `storage.` 调用的键都是字符串字面量。推不出的形状原样留着，
 /// 诊断仍由 AGE 给出。
@@ -4176,6 +4529,8 @@ pub fn prepare_store_units(
     let mut out: Vec<ace_core::source::packages::PackageModuleInput> = units
         .into_iter()
         .map(|mut unit| {
+            // PLAN-1146：`view fn` 视图片段在调用点内联（纯 store 单元无此声明，空转）。
+            unit.source = inline_view_fns(&unit.source);
             if is_pure_store(&unit.source) {
                 // PLAN-119：AGE 面 store handler 语句文法没有 `return`/`break`
                 // （038 MinesweeperStore 真实依赖）——先做控制转移兼容改写，
