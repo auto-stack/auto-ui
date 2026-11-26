@@ -372,6 +372,9 @@ impl LivePackage {
         };
         let push = |outbox: &OwnerOutbox, progress: OwnerProgress| {
             outbox.lock().unwrap_or_else(|error| error.into_inner()).push_back(progress);
+            // PLAN-1134（D-1134-07）：owner 交出结果即唤醒空闲宿主，不必等下一拍
+            // 计时器才发现（包车道的完成发生在 owner 线程上，UI 线程无从轮询）。
+            crate::ui::ace_node_desktop::notify_backend_completion();
         };
         let mut parked: Vec<(ParkedWidgetEvent, OwnedEvent, u64)> = Vec::new();
         let mut next_revision = first_revision;

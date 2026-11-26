@@ -1494,6 +1494,8 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         let witness_sink = std::sync::Arc::new(std::sync::Mutex::new(None));
         let witness_for_job = witness_sink.clone();
         let handle = std::thread::spawn(move || {
+            // PLAN-1134（D-1134-07）：请求落地即显式唤醒空闲宿主，不管这一趟
+            // 成功、失败还是被拒（唤醒只表示"有结果可收"，不表示成功）。
             if let Some(target) = url.strip_prefix(super::ace_back_api::SCOPED_URL) {
                 // PLAN-1134（T-04）：确定性门闩保持（默认 0 = 旧行为）。
                 let hold = latch_hold();
@@ -1508,6 +1510,7 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
                     if !hold.is_zero() {
                         std::thread::sleep(hold);
                     }
+                    crate::ui::ace_node_desktop::notify_backend_completion();
                     return result;
                 }
                 // PLAN-1134（T-03）：split——真实回环 HTTP 打到受检 back proxy，
@@ -1518,13 +1521,17 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
                     if !hold.is_zero() {
                         std::thread::sleep(hold);
                     }
+                    crate::ui::ace_node_desktop::notify_backend_completion();
                     return result;
                 }
+                crate::ui::ace_node_desktop::notify_backend_completion();
                 return Err(HttpFailure::Rejected(
                     "checked backend session unavailable".into(),
                 ));
             }
-            plain_http_request(&verb, &url, body.as_deref())
+            let result = plain_http_request(&verb, &url, body.as_deref());
+            crate::ui::ace_node_desktop::notify_backend_completion();
+            result
         });
         let job = self.next_job;
         self.next_job += 1;
@@ -1678,6 +1685,46 @@ mod plan1134_split_tests {
         };
         let body = result.expect("split request must succeed");
         assert_eq!(body, "7", "the proxy executed api.at and returned its value");
+    }
+
+    /// PLAN-1134（D-1134-07）：在途请求落地时 provider 发出**显式唤醒**——
+    /// 测试期间一次都不 poll、不 step，宿主仍然知道"有结果可收"；随后的
+    /// 一次 poll 立刻取到结果，说明唤醒对应真实可收的完成，不是空信号。
+    #[test]
+    fn p1134_provider_completion_wakes_the_idle_host_without_a_poll() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = root.path().join("api.at");
+        std::fs::write(
+            &entry,
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 11 }\n",
+        )
+        .unwrap();
+        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
+            sessions: vec![crate::back_proxy::SessionSpec {
+                app_id: "wake-test".into(),
+                back_entry: entry,
+            }],
+            ..Default::default()
+        })
+        .expect("checked back proxy starts");
+        let mut provider = UiHttpProvider::with_split_base(format!(
+            "http://127.0.0.1:{}/apps/wake-test",
+            proxy.port
+        ));
+        let baseline = crate::ui::ace_node_desktop::backend_wake_count();
+        let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping", None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while crate::ui::ace_node_desktop::backend_wake_count() == baseline {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the completion never woke the host (the request landed but nobody was told)"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let result = provider
+            .http_poll(job)
+            .expect("the woke host collects the finished job in one poll");
+        assert_eq!(result.expect("the request succeeds"), "11");
     }
 
     /// PLAN-1134（T-03，§5 merged 判据的**可测**形态）：进程内后端由 back-proxy

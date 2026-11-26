@@ -530,6 +530,45 @@ pub fn ms_since_last_draw() -> Option<f64> {
         .map(|at| at.elapsed().as_secs_f64() * 1000.0)
 }
 
+// ---------------------------------------------------------------------------
+// PLAN-1134（D-1134-07）：后端完成唤醒
+// ---------------------------------------------------------------------------
+
+/// 完成信号（`notify_one` 会在无等待者时留一个许可，不会丢；多枚完成合并成一次唤醒）。
+static BACKEND_WAKE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
+    std::sync::OnceLock::new();
+/// 累计唤醒次数（证据面；空闲宿主据此与 `frames_rendered` 对账）。
+pub static BACKEND_WAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 唤醒源的共享句柄（iced 订阅持有一个）。
+pub fn backend_wake_handle() -> std::sync::Arc<tokio::sync::Notify> {
+    BACKEND_WAKE
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Notify::new()))
+        .clone()
+}
+
+/// 一次在途请求/事件落地：显式叫醒空闲宿主（不依赖下一次 `step()` 轮询）。
+/// 任意线程可调；无人订阅时只是计数。
+pub fn notify_backend_completion() {
+    BACKEND_WAKES.fetch_add(1, Ordering::Relaxed);
+    backend_wake_handle().notify_one();
+}
+
+/// 已发出的唤醒次数（证据 JSON 用）。
+pub fn backend_wake_count() -> u64 {
+    BACKEND_WAKES.load(Ordering::Relaxed)
+}
+
+/// 验收 seam：`AUTO_UI_TICK_INTERVAL_MS` 覆盖桌面宿主的步进周期（默认 20 ms =
+/// 生产值）。把周期调大后，"完成 → 呈现"若仍远快于该周期，就只可能来自完成
+/// 唤醒而不是计时器步进（D-1134-07 的关闭证据）。
+pub fn tick_interval_override_ms() -> Option<u32> {
+    std::env::var("AUTO_UI_TICK_INTERVAL_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|ms| *ms > 0)
+}
+
 /// PLAN-1134（T-04）：在**输入注入点**记时刻与门闩状态（`latch_held` =
 /// 该实例此刻有在途 Http 请求）。
 pub fn mark_input_injected(latch_held: bool) {
@@ -4604,7 +4643,7 @@ impl Component for AceNodeDesktopWindow {
     }
 
     fn tick_interval_ms(&self) -> Option<u32> {
-        Some(20)
+        Some(tick_interval_override_ms().unwrap_or(20))
     }
 
     fn tick_msg(&self) -> Option<Self::Msg> {

@@ -285,6 +285,21 @@ fn main() {
         }
         let mut json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
             .unwrap_or_else(|| serde_json::json!({"error": "bridge gone"}));
+        // PLAN-1134（D-1134-07）：完成唤醒计数与步进周期——"空闲 → 完成 → 呈现"的
+        // 证据面（周期被 `AUTO_UI_TICK_INTERVAL_MS` 调大时，远快于周期的结算只能
+        // 来自完成唤醒，而不是计时器步进）。
+        if let Some(object) = json.as_object_mut() {
+            object.insert(
+                "backend_wakes".into(),
+                serde_json::json!(auto_ui_runtime::ui::ace_node_desktop::backend_wake_count()),
+            );
+            object.insert(
+                "tick_interval_ms".into(),
+                serde_json::json!(
+                    auto_ui_runtime::ui::ace_node_desktop::tick_interval_override_ms().unwrap_or(20)
+                ),
+            );
+        }
         // PLAN-1134（T-04，AC-04）：把输入到绘制样本一并落进证据 JSON。
         if auto_ui_runtime::ui::ace_node_desktop::input_draw_sampling_on() {
             let raw = auto_ui_runtime::ui::ace_node_desktop::take_input_draw_samples();
