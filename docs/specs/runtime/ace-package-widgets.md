@@ -145,3 +145,27 @@ Checked desktop package sessions use a 64 MiB slot budget. The ordinary AV
 runtime keeps its own default budget. When the checked AV host has no native
 open-file dialog effect, the player treats the empty result as cancellation.
 Vue keeps the browser's local file picker.
+
+## Checked package forwarding, input binding, and SSE streams (PLAN-110)
+
+For checked packages that use HTTP, child-to-parent root forwards queued during
+a child dispatch or worker completion are drained by `LivePackage` and replayed
+through `PackageStateEngine` against the root instance, publishing the final
+root frame without intermediate child frames. Skipped pass-through unit handlers
+preserve their authored constant literal payloads when routed directly.
+
+Checked `input` controls with `value: .field` carry their bound field name in
+`PackageAction` and write the typed text back through `dispatch_input` before
+running `oninput` (allowing `oninput` handlers that take no text parameter).
+Plain HTTP write calls (`POST`/`PUT`/`PATCH`) send `application/json` content
+type for request bodies, while empty `GET` requests keep the plain content type.
+
+When a backend declares `~Stream` endpoints, the desktop host opens one HTTP/1.1
+SSE reader thread per endpoint and queues parsed events into `StreamHub`. Events
+are dispatched **only** when explicitly mapped via `--stream-route
+Variant=RootMessage`; unmapped variants are skipped without dispatching and
+counted in `streams[].skipped`. If a stream event arrives while an HTTP
+transition is in flight, it is re-queued at the head of the queue rather than
+dropped. On the A2Vue lane, store composables subscribe via `EventSource` to a
+backend `~Stream` endpoint whenever the store's handlers match that stream's
+enum variants.
