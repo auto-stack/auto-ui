@@ -351,6 +351,8 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **R-14**：`plan-115-dev` 相对 `master` 领先 24 / 落后 137（merge-base `ca15c3a9`）；master 41 个改动文件里 16 个与本计划重叠。`git rebase master` 在 1/24（`c8533eaa`）即冲突：`ace_back_api.rs` 7 处、`ace_node_desktop.rs` 4 处、`ace_route_desktop.rs` 3 处；已 abort，分支保持 `d39ae47e`，备份分支 `plan-115-pre-rebase`。
 - **集成策略**：不逐提交 replay；从 master 建集成分支，对 `ca15c3a9..d39ae47e` 的最终树差量做一次三方合并，保留双方改动，解决上述三文件冲突；跑 `plan115_` 16/16、`--features ace-bridge` check、两个例程构建，并对 back-api/route/desktop/media 受影响路径定向复验；形成单个 delivery commit 并记录 old→new 映射，再复审受影响项后落地。G-1/G-2 继续由 T-07 承接。
 
+**2026-11-26 集成尝试结果（R-14 升级为阻塞，需要决定）**：`git merge --squash d39ae47e` 于 master 产生 **9 文件 / 39 处冲突**（`ace_back_api` 8、`ace_node_desktop` 6、`checked_widget_view.js` 6、`ace_route_desktop` 5、`ace_package_sfc` 4、`checked_widgets` 4、`ace_route` 4、`widgets` 1、窗口例程 1），已丢弃合并态、分支回到 `d39ae47e`。冲突不是文本性的：master 的 `9be7364f`/`f05f4c27`/`d3a00b83`/`cf777b58` 已落主一套 A2Vue 路由架构（`routed_store_owner.js`、路由激活/恢复、outlet/effects/focus），与本计划 G5/G6 的路由 lane（navigate 钩子、路由参数、跨单元 store 回退、合同内联）并行；`ace_route.rs` 的 `route_candidates`/`route_syntax` 签名也被 master 改成 `Result`。需先决定：**A（推荐）** 以 PLAN-121 路由架构为准，把 AV 媒体/控件与 T-02 修正重落到其上，G5/G6 只保留 master 未覆盖部分；**B** 由 PLAN-115 取代 PLAN-121 的路由实现（需其 owner 同意并影响其交付）。在决定前 T-05 无法安全落地。
+
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
 2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
@@ -597,3 +599,16 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 31 | from: review |
 - **未做**：未 rebase 成功、未 ff-only、未落主、未归档、未清理；T-05 未勾。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 32 | from: merge | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r1 | checkpoint: R-14 集成尝试——squash 合并产生 9 文件 39 处冲突，核心是 master 已落主的 PLAN-121 A2Vue 路由架构 | outcome: **blocked** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | base_commit: `d39ae47e` | code_commit: 无（实现未变） | dependency_revisions: `auto-lang 3cca8d352` | task_ids: T-05 | next_responsible_role: user（架构/优先级决定）
+
+- **尝试**：从 `master` 建 `plan-115-land`，`git merge --squash d39ae47e`（单次最终树三方合并）。冲突 **9 文件 / 39 处**：`ace_node_desktop_window.rs` 1、`ace_back_api.rs` 8、`ace_node_desktop.rs` 6、`ace_node_desktop/widgets.rs` 1、`ace_package_sfc.rs` 4、`checked_widget_view.js` 6、`checked_widgets.rs` 4、`ace_route.rs` 4、`ace_route_desktop.rs` 5。已 `reset --hard` 丢弃合并态、切回 `plan-115-dev`（`d39ae47e`，干净），删除临时分支；`plan-115-pre-rebase` 仍在。
+- **性质**：不是文本冲突。master 在 `ca15c3a9` 之后有 4 个 A2Vue 路由提交（`9be7364f`、`f05f4c27`、`d3a00b83`、`cf777b58`，含 `routed_store_owner.js`、路由激活/恢复、outlet/effects/focus 重构），与本计划的 G5/G6 路由 lane（`ace_package_sfc.rs`、`checked_widget_view.js`、`checked_widgets.rs` 的路由命令/参数/navigate 钩子）是**两套并行的路由实现**。`ace_route.rs` 的 `route_candidates`/`route_syntax` 已被 master 改签名（返回 `Result`），本计划的跨单元 store 回退/文本通道需要适配。`checked_widget_view.js` 的 transition 一边有 `effects`/`outlet`/`routedStore`，另一边有 `focus`/`navigations`，必须设计级合并。
+- **为什么停**：继续机械合并会把 master 的 PLAN-121 改动覆盖或静默丢弃，且 39 处冲突跨 back-api 合同内联、路由表、桌面桥三块；需要先决定"PLAN-115 的 G5 路由 lane 是适配到 PLAN-121 之上，还是由 PLAN-121 取代"，再重做 T-05/T-06 的集成与复验。这属于设计/优先级决定，不应由实现单方面拍板。
+- **已完成、不受影响**：T-01/T-02/T-03/T-06 的实现与 `d39ae47e` 的复审结论保留；原生控件（R-02/R-11）证据与 16/16 回归不受影响；G-1/G-2 仍由 T-07 承接。
+- **建议解阻**（二选一，需用户/计划 owner 定）：
+  - **A. 适配 PLAN-121**（推荐）：以 master 的路由架构为准，把本计划的 AV 媒体/控件与 T-02 prep 修正重新落到 PLAN-121 之上；G5/G6 只保留 master 未覆盖的部分，重跑 A2Vue 原验收并复审。
+  - **B. 由 PLAN-115 取代 PLAN-121 的路由实现**：需要把 PLAN-121 的路由提交回退/迁移，影响其已交付结果，须其 owner 同意。
+- **未做**：未落地、未归档、未清理；T-05 未勾。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 33 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: user
