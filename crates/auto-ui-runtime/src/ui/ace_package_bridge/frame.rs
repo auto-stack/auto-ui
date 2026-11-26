@@ -375,7 +375,17 @@ impl PackageFrame {
                 && !action.source.key.eq_ignore_ascii_case("onfocus")
                 && !action.source.key.eq_ignore_ascii_case("onblur")
                 && input.matches_surface(action)
-                && action.source.key.eq_ignore_ascii_case("oninput") == matches!(input, PackageEventInput::Text(_))
+                // `input`/`textarea` 的 oninput 只收文本；受检编辑器的 oninput
+                // 是内容变化（不带载荷，处理器读注册表）。
+                && match input {
+                    PackageEventInput::Text(_) => {
+                        action.source.key.eq_ignore_ascii_case("oninput")
+                    }
+                    PackageEventInput::EditorChange => {
+                        action.source.key.eq_ignore_ascii_case("oninput")
+                    }
+                    _ => !action.source.key.eq_ignore_ascii_case("oninput"),
+                }
                 && match input {
                     PackageEventInput::Pen { .. } => {
                         action.source.key.to_ascii_lowercase().starts_with("onpen")

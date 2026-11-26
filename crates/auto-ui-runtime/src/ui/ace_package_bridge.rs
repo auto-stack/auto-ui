@@ -49,6 +49,10 @@ use todo_service::TodoTab;
 pub(crate) enum PackageEventInput {
     Activation,
     Text(String),
+    /// PLAN-120（T-15）：受检编辑器内容变化。`oninput` 的 AGE 语义是"内容
+    /// 变了"，处理器经 `code_editor_text(key)` 读注册表——不带文本载荷（带
+    /// 的话会和 `.SrcChanged(i)` 这类按循环键绑参的 handler 冲突）。
+    EditorChange,
     Pointer { x: f32, y: f32 },
     /// PLAN-118：canvas 笔事件（onpenstart/move/end，携带逻辑坐标）。
     Pen { x: f32, y: f32, phase: PenPhase },
@@ -108,6 +112,9 @@ impl PackageEventInput {
             }
             Self::Hit(id) if action.source.key.eq_ignore_ascii_case("onhit") => {
                 vec![AceStateValue::Str(id)]
+            }
+            Self::EditorChange if action.source.key.eq_ignore_ascii_case("oninput") => {
+                action.source.args.iter().map(AceStateValue::from).collect()
             }
             Self::Text(text) => {
                 let position = action.input_value.ok_or_else(refused)?;

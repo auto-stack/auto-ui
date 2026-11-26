@@ -333,3 +333,46 @@ fn iced_menubar_dismiss_only_closes() {
     assert_eq!(count(session), 0);
     with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
 }
+/// PLAN-120（T-15，复审 F1）：受检编辑器的内容变化必须真的到达 `oninput`。
+/// 这里发的是 Iced 编辑器 `on_change` 发出的同一条消息
+/// （`NodeDesktopMsg::PackageEditorChange`），目标取帧里 `oninput` 的受检事件
+/// 编号——不是绕过控件的 `send`。
+#[test]
+fn iced_editor_change_reaches_the_oninput_handler() {
+    let _serial = SERIAL.lock();
+    let app = app("", "")
+        .replace(
+            "    view {\n        col {\n            text \"count\"\n        }\n    }\n",
+            "    view {\n        col {\n            code_editor (key: \"t1\", lang: \"auto\") {\n                content: \"x\"\n                oninput: .Inc\n            }\n        }\n    }\n",
+        );
+    let (mut window, session) = mount(vec![unit("app", &app), unit("tally", TALLY)]);
+    let evidence = with_bridge(|bridge| bridge.evidence()).unwrap();
+    let row = evidence["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == session)
+        .unwrap();
+    // `package_actions` 按实例分组（数组的数组）。
+    let actions: Vec<_> = row["package_actions"]
+        .as_array()
+        .expect("package actions")
+        .iter()
+        .flat_map(|instance| instance.as_array().cloned().unwrap_or_default())
+        .collect();
+    let target = actions
+        .iter()
+        .find(|action| action["key"].as_str() == Some("oninput"))
+        .unwrap_or_else(|| panic!("the editor's oninput target: {actions:?}"))["target"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(count(session), 0);
+    auto_ui_runtime::ui::ace_node_desktop::push_editor_change(0, target);
+    window.on(NodeDesktopMsg::BridgeTick);
+    assert_eq!(
+        count(session),
+        1,
+        "the editor's on_change must dispatch the authored oninput handler"
+    );
+    with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
+}

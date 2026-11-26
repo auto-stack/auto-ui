@@ -272,6 +272,13 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
         };
         let action = fields.next().unwrap_or("");
         let step = match action {
+            // PLAN-120（T-15）：受检编辑器的内容变化（同 Iced 编辑器的
+            // `on_change`）：tick:edit:实例:目标。
+            "edit" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                ScriptStep::Edit { instance, target }
+            }
             "click" | "pageclick" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);

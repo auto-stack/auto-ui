@@ -716,6 +716,27 @@ fn push_script_pen(
     }
 }
 
+/// PLAN-120（T-15）：脚本步的受检编辑器内容变化——与 Iced 编辑器
+/// `on_change` 发出的 `PackageEditorChange` 同一条队列事件。
+fn push_script_editor_change(id: i32, instance: usize, target: usize) {
+    let revision = host().write().unwrap().get(id)
+        .and_then(|session| session.package_frame(instance))
+        .map(|frame| frame.revision);
+    if let Some(revision) = revision {
+        queue_package_event(id, instance, revision, target, PackageEventInput::EditorChange, true);
+    }
+}
+
+/// PLAN-120（T-15）：受检编辑器的内容变化（CPU 测试/宿主观察面）——与 Iced
+/// 编辑器 `on_change`、脚本步 `edit` 同一条队列事件；目标取帧里 `oninput` 的
+/// 受检事件编号。
+pub fn push_editor_change(instance: usize, target: usize) {
+    let current = host().read().ok().and_then(|host| host.current);
+    if let Some(id) = current {
+        push_script_editor_change(id, instance, target);
+    }
+}
+
 fn push_script_click(id: i32, instance: usize, target: usize) {
     let revision = host().write().unwrap().get(id)
         .and_then(|session| session.package_frame(instance))
@@ -734,6 +755,9 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
             // PLAN-120：任一受检点击都收起该实例打开的菜单。
             crate::ui::ace_node_desktop::package_view::menubar_close_instance(session, instance);
             push_package_event(session, instance, revision, target, PackageEventInput::Activation);
+        }
+        NodeDesktopMsg::PackageEditorChange { session, instance, revision, target } => {
+            push_package_event(session, instance, revision, target, PackageEventInput::EditorChange);
         }
         NodeDesktopMsg::PackagePointer { session, instance, revision, target, x, y } => {
             push_package_event(session, instance, revision, target, PackageEventInput::Pointer { x, y });
@@ -1282,6 +1306,10 @@ pub enum ScriptStep {
         target: usize,
     },
     ClickPage { instance: usize, target: usize },
+    /// PLAN-120（T-15）：受检编辑器内容变化（目标=编辑器 `oninput` 的受检
+    /// 事件编号；不带文本载荷——处理器读注册表）。与 Iced 编辑器 `on_change`
+    /// 发的是同一条消息。
+    Edit { instance: usize, target: usize },
     Navigate { path: String },
     /// PLAN-118：canvas tap 脚本步（逻辑坐标 → 场景 hit_test → onhit 载荷）。
     Tap {
@@ -3941,6 +3969,11 @@ impl NodeDesktopBridge {
                         queue_current_event(instance, target, true);
                     }
                 }
+                ScriptStep::Edit { instance, target } => {
+                    if let Some(session) = self.session {
+                        push_script_editor_change(session, instance, target);
+                    }
+                }
                 ScriptStep::ClickPage { instance, target } => {
                     if let Some(session) = self.routes.as_ref().and_then(|routes| routes.page_session()) {
                         push_script_click(session, instance, target);
@@ -4068,7 +4101,7 @@ impl NodeDesktopBridge {
             .filter(|(_, step)| {
                 matches!(
                     step,
-                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::TypeText { .. }
+                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::Edit { .. } | ScriptStep::TypeText { .. }
                         | ScriptStep::TypePageText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
                 )
             })
@@ -4278,6 +4311,8 @@ pub enum NodeDesktopMsg {
         arg: Option<AceStateValue>,
     },
     PackageClick { session: i32, instance: usize, revision: u64, target: usize },
+    /// PLAN-120（T-15）：受检编辑器内容变化（`oninput` 目标；不带文本载荷）。
+    PackageEditorChange { session: i32, instance: usize, revision: u64, target: usize },
     /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
     MenubarAction { session: i32, instance: usize, revision: u64, menu: Vec<usize>, target: Option<usize> },
     PackagePointer {
@@ -4457,6 +4492,7 @@ impl Component for AceNodeDesktopWindow {
                 with_bridge(|b| b.step());
             }
             message @ (NodeDesktopMsg::PackageClick { .. }
+            | NodeDesktopMsg::PackageEditorChange { .. }
             | NodeDesktopMsg::PackagePointer { .. }
             | NodeDesktopMsg::PackageHit { .. }
             | NodeDesktopMsg::PackagePen { .. }

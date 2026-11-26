@@ -658,7 +658,7 @@ impl FrameView<'_> {
         }
         let control = self.frame.control(path);
         if let Some(target) = control.and_then(|control| control.input) {
-            editor = editor.on_change(NodeDesktopMsg::PackageClick {
+            editor = editor.on_change(NodeDesktopMsg::PackageEditorChange {
                 session,
                 instance,
                 revision,
