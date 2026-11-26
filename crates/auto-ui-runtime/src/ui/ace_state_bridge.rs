@@ -757,6 +757,14 @@ impl AceStateEngine {
                             .unwrap_or(EventTerminal::Ok)
                     };
                     self.settle_event(p.seq, terminal.clone());
+                    // PLAN-1134（T-02，§5）：`stale` 的**可合并读**由框架按最新
+                    // 意图重发一次——同键、同实例、当前世代；旧结果零发布。
+                    // 重发本身是一次新事件（新序号、新台账行），失败只记该行。
+                    if matches!(terminal, EventTerminal::Stale(_)) {
+                        let identity = p.identity.clone();
+                        let msg = p.msg.clone();
+                        let _ = self.dispatch_impl(&identity, msg, None);
+                    }
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
