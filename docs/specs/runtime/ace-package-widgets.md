@@ -123,9 +123,20 @@ authored command stream is authoritative: the host does not sample the parent
 commands from that prop.
 
 A2Vue emits the same control tags into the checked application SFC: the
-editor and alert dialog as element literals, the menubar items, and the
-`TreeView`/`FileDialog` component slots, under one application-level Store
-binding. Browser interaction of these controls belongs to the A2Vue
+editor and alert dialog as element literals, the menubar family (`menubar`,
+`menubar-menu`, `menubar-trigger`, `menubar-content`, `menubar-item`,
+`menubar-checkbox-item`, `menubar-separator`, `menubar-label`), `toolbar`,
+`badge`, `popover`, and the `TreeView`/`FileDialog` component slots, under one
+application-level Store binding. The generated project also installs the
+browser face of `widget.host/1` (`src/lib/widgetHost.ts`,
+`globalThis.__a2xWidgetHost`) with a virtual project tree over
+`__AUTO_UI_FILES`; `code_editor` elements mount CodeMirror and register with
+`editorBridge` (`globalThis.__a2xEditorHost`). `text` cells resolve
+`${.field}` templates against the owner model at render time, matching the
+Aura view builder. The FileDialog mailbox is driven in the browser by the
+generated view's `pumpFileDialogs` (100 ms), with the same projection schema
+as the Iced host; `accepted`/`cancelled`/`error` reach the parent through the
+same site channel. These browser behaviors are verified by the A2Vue
 acceptance gate (V-04).
 
 ## Chart geometry and interaction
