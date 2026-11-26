@@ -1003,3 +1003,14 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | t
 - 落主前复跑：`--lib p120_` 21/21、`plan120_a2vue` 1/1（0.04 s）、缺档 skip、gated 9.27 s；AutoLang 侧 46/46 与 1019/1019 在复核轮已复跑。
 - `plan120_a2vue` 在无准备档时按约定 skip（批量回归需先跑 `p120_a2vue_prepare`），T-08 记录该前提。
 - 计划状态置 `reviewed`；交付 tip `5f24fb63`，待 T-08 落主/归档/清理。
+
+## 11. 交付收据（T-08）
+
+- `completion_kind: delivered`
+- **prepared**：终审 pass（`5f24fb63`，rebase 前 `e2a79464`）；规范差量：AutoUI `docs/specs/runtime/ace-package-widgets.md`、AutoLang `docs/specs/ace-migration/m2-autoui.md`。
+- **landed**：AutoUI `master` = `c803bf93`（`git merge --ff-only plan-120-dev`，线性；rebase 后 `range-diff` 全 7 段 `=`）；AutoLang `master` = `920e5ec58`（ff）。
+- **canonical_verified**：`ace-package-widgets.md` blob `7a83ac32…`、`m2-autoui.md` blob `17886004…`（含 SD-04 浏览器面、SD-05 A2Vue 补充与具名 hold）。
+- **archived**：`docs/plans/archived/120-autoui-auto-edit-av-vue.md`（本文件，随本文提交落主）。
+- **cleaned**：工作树与分支移除、`plan-artifacts/plan-120/` 折叠后删除、registry 刷新——见清理收据提交。
+- 落主前复跑：`--lib p120_` 21/21（0.51 s）、`plan120_a2vue` 1/1（0.04 s）/缺档 0.00 s skip、gated 浏览器 9.27 s；AutoLang `ace-av --lib` 46/46、`core conformance` 1019/1019（复核轮）。
+- 前提记录：`plan120_a2vue` 在无 `target/p120-a2vue` 准备档时按约定 skip；批量回归需先跑 `cargo run -p auto-ui-runtime --features ace-bridge --example p120_a2vue_prepare`。
