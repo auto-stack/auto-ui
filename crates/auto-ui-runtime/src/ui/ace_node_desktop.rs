@@ -731,6 +731,8 @@ fn push_script_click(id: i32, instance: usize, target: usize) {
 pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
     match message {
         NodeDesktopMsg::PackageClick { session, instance, revision, target } => {
+            // PLAN-120：任一受检点击都收起该实例打开的菜单。
+            crate::ui::ace_node_desktop::package_view::menubar_close_instance(session, instance);
             push_package_event(session, instance, revision, target, PackageEventInput::Activation);
         }
         NodeDesktopMsg::PackagePointer { session, instance, revision, target, x, y } => {
@@ -2542,6 +2544,11 @@ impl NodeDesktopBridge {
         paths: RouteModulePaths,
     ) -> Result<Self, String> {
         let mut units = super::ace_source_prep::prepare_store_units(units);
+        // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
+        // 里做这一步；这里的整应用此前没有做，声明的包一个都不被提供。
+        let entry_source = units[0].source.clone();
+        let nodes = super::ace_route::route_candidates(&units[0], &units)?;
+        super::ace_widget_packages::append_widget_packages(app_at, &entry_source, &nodes, &mut units)?;
         let backend = super::ace_back_api::append_contract(
             app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
         )?;
@@ -3841,6 +3848,10 @@ impl NodeDesktopBridge {
 
     /// 关闭当前 session（AV `ui_close`）；后续 apply/poll 具名拒、late 事件丢弃。
     pub fn close_session(&mut self) -> Result<(), String> {
+        // PLAN-120：会话关闭即释放其 menubar 开合状态。
+        if let Some(session) = self.session {
+            crate::ui::ace_node_desktop::package_view::menubar_release_session(session);
+        }
         self.close_lane(true)
     }
 
@@ -4252,6 +4263,8 @@ pub enum NodeDesktopMsg {
         arg: Option<AceStateValue>,
     },
     PackageClick { session: i32, instance: usize, revision: u64, target: usize },
+    /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
+    MenubarAction { session: i32, instance: usize, revision: u64, menu: Vec<usize>, target: Option<usize> },
     PackagePointer {
         session: i32,
         instance: usize,
@@ -4437,6 +4450,14 @@ impl Component for AceNodeDesktopWindow {
             | NodeDesktopMsg::PackageFocus { .. }
             | NodeDesktopMsg::PackageMedia { .. }) => {
                 queue_package_message(message);
+            }
+            // PLAN-120：menubar 的开合只改宿主侧状态，只对当前会话生效。
+            NodeDesktopMsg::MenubarAction { session, instance, menu, target, .. } => {
+                with_bridge(|bridge| {
+                    if bridge.session == Some(session) {
+                        package_view::menubar_toggle(session, instance, &menu, target);
+                    }
+                });
             }
             NodeDesktopMsg::PackageShortcut { session, message } => {
                 with_bridge(|bridge| {

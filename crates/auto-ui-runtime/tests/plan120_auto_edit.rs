@@ -7,6 +7,7 @@ use auto_ui_runtime::ui::ace_node_desktop::{
     install_bridge, with_bridge, AceNodeDesktopWindow, NodeDesktopBridge, NodeDesktopMsg,
 };
 use auto_ui_runtime::ui::iced::ComponentIced;
+use auto_ui_runtime::ui::view::PopoverAnchor;
 use auto_ui_runtime::ui::{Component, View};
 
 fn unit(id: &str, source: &str) -> PackageModuleInput {
@@ -41,6 +42,10 @@ const ACTIONS: &str = r#"    actions {
     }
 "#;
 
+/// 桥是进程级的（`install_bridge`），用例必须串行——并行时彼此读到对方的会话。
+/// 每个用例开头持有它到结束。
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn mount(units: Vec<PackageModuleInput>) -> (AceNodeDesktopWindow, i64) {
     assert!(std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_some());
     let mut bridge = NodeDesktopBridge::load_package(units, "fixture::app", 1).expect("actions package");
@@ -65,6 +70,7 @@ fn press(window: &mut AceNodeDesktopWindow, key: &str) {
 
 #[test]
 fn iced_action_shortcuts_dispatch_to_the_same_handler_as_clicks() {
+    let _serial = SERIAL.lock();
     let (mut window, session) = mount(vec![unit("app", &app("", ACTIONS)), unit("tally", TALLY)]);
     assert_eq!(count(session), 0);
     press(&mut window, "Ctrl+n");
@@ -77,6 +83,7 @@ fn iced_action_shortcuts_dispatch_to_the_same_handler_as_clicks() {
 /// 没有注册表时快捷键表为空——未声明 `actions` 的应用行为不变。
 #[test]
 fn iced_app_without_actions_has_no_shortcuts() {
+    let _serial = SERIAL.lock();
     let (window, _session) = mount(vec![unit("app", &app("", "")), unit("tally", TALLY)]);
     assert!(window.key_bindings().is_empty(), "{:?}", window.key_bindings());
     with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
@@ -85,6 +92,7 @@ fn iced_app_without_actions_has_no_shortcuts() {
 /// `bind` 与 `actions` 声明同一键时以 `bind` 为准。
 #[test]
 fn iced_bind_wins_over_an_action_on_the_same_key() {
+    let _serial = SERIAL.lock();
     let bind = "    bind { \"Ctrl+n\" -> .Add }\n";
     let (mut window, session) = mount(vec![unit("app", &app(bind, ACTIONS)), unit("tally", TALLY)]);
     press(&mut window, "Ctrl+n");
@@ -95,6 +103,7 @@ fn iced_bind_wins_over_an_action_on_the_same_key() {
 /// 视图里的按钮与快捷键到达同一 handler。
 #[test]
 fn iced_view_button_and_shortcut_reach_one_handler() {
+    let _serial = SERIAL.lock();
     let app = app("", ACTIONS).replace(
         "            text \"count\"\n",
         "            button (text: \"Add\") { onclick: .Add }\n",
@@ -168,6 +177,7 @@ fn tooled() -> (AceNodeDesktopWindow, i64) {
 /// 空的 `toolbar {}` 按注册表合成按钮，点击派发到该动作的 handler。
 #[test]
 fn iced_empty_toolbar_synthesizes_the_registered_buttons() {
+    let _serial = SERIAL.lock();
     let (mut window, session) = tooled();
     let add = find_button(&window.view(), "Add").expect("the synthesized Add button");
     assert!(matches!(button_state(&window.view(), "Inc"), Some((_, true))), "Inc is disabled at count 0");
@@ -186,6 +196,7 @@ fn iced_empty_toolbar_synthesizes_the_registered_buttons() {
 /// `enabled_if` 为假时快捷键与按钮都不派发，为真后恢复。
 #[test]
 fn iced_disabled_action_dispatches_neither_by_key_nor_by_button() {
+    let _serial = SERIAL.lock();
     let (mut window, session) = tooled();
     assert!(window.key_bindings().contains_key("Ctrl+n"), "the disabled action keeps its binding");
     assert!(window.key_message("Ctrl+n").is_none(), "Ctrl+n does not dispatch at count 0");
@@ -201,6 +212,7 @@ fn iced_disabled_action_dispatches_neither_by_key_nor_by_button() {
 /// 应用级 Store，不引入路由器；调用方传入的 prep 源即使丢了 `use` 行也一样。
 #[test]
 fn non_routed_app_that_imports_a_store_owns_an_application_store() {
+    let _serial = SERIAL.lock();
     use auto_ui_runtime::ui::ace_package_sfc::{generate_linked_front_sfc, same_package_store_import};
 
     let fixture = tempfile::tempdir().unwrap();
@@ -242,4 +254,82 @@ fn non_routed_app_that_imports_a_store_owns_an_application_store() {
     let plain = front.join("plain.at");
     std::fs::write(&plain, "widget Plain { view { text \"x\" {} } }").unwrap();
     assert!(same_package_store_import(&plain).is_none());
+}
+
+fn menubar_app() -> String {
+    app("", "").replace("            text \"count\"\n", "            text \"count\"\n            row {\n                menubar {\n                    menubar-menu (value: \"file\") {\n                        menubar-trigger \"File\"\n                        menubar-content {\n                            menubar-item (title: \"Add\") { onclick: .Add }\n                            menubar-separator\n                            menubar-checkbox-item (title: \"Inc\", checked: true) { onclick: .Inc }\n                        }\n                    }\n                }\n            }\n")
+}
+
+/// 第一个弹层：`(面板内容, 是否打开, 触发器消息, 点外部消息)`。
+fn popover(
+    view: &View<NodeDesktopMsg>,
+) -> Option<(&View<NodeDesktopMsg>, bool, NodeDesktopMsg, Option<NodeDesktopMsg>)> {
+    match view {
+        View::Popover { anchor, content, open, on_dismiss, .. } => {
+            let PopoverAnchor::Widget(anchor) = anchor else { return None };
+            let View::Button { onclick: trigger, .. } = anchor.as_ref() else { return None };
+            Some((content.as_ref(), *open, trigger.clone(), on_dismiss.clone()))
+        }
+        View::Column { children, .. } | View::Row { children, .. } => {
+            children.iter().find_map(|child| popover(child))
+        }
+        View::Container { child, .. } | View::Scrollable { child, .. } | View::FocusTarget { child, .. } => {
+            popover(child)
+        }
+        View::MouseArea { content, .. } => popover(content),
+        _ => None,
+    }
+}
+
+/// 第一个弹层的开合。
+fn menu_open(view: &View<NodeDesktopMsg>) -> bool {
+    popover(view).map(|menu| menu.1).unwrap_or(false)
+}
+
+/// 触发器切换开合；条目、分隔线、勾选条目都在弹层里；点击条目派发并收起。
+#[test]
+fn iced_menubar_trigger_toggles_and_items_dispatch() {
+    let _serial = SERIAL.lock();
+    let (mut window, session) = mount(vec![unit("app", &menubar_app()), unit("tally", TALLY)]);
+    let trigger = {
+        let view = window.view();
+        let (content, open, trigger, _) = popover(&view).expect("the authored menubar menu");
+        assert!(!open, "a menu starts closed");
+        assert!(find_button(content, "Add").is_some(), "the Add item is in the menu");
+        assert!(has_text(content, "────"), "the separator is drawn");
+        assert!(find_button(content, "✓ Inc").is_some(), "a checked item carries its tick");
+        trigger
+    };
+    window.on(trigger.clone());
+    assert!(menu_open(&window.view()), "the trigger opens its menu");
+    window.on(trigger.clone());
+    assert!(!menu_open(&window.view()), "the trigger closes it again");
+    window.on(trigger);
+    assert_eq!(count(session), 0);
+    let add = find_button(popover(&window.view()).expect("the menu").0, "Add").expect("the Add item");
+    window.on(add);
+    window.on(NodeDesktopMsg::BridgeTick);
+    assert_eq!(count(session), 10);
+    assert!(!menu_open(&window.view()), "picking an item closes the menu");
+    let inc =
+        find_button(popover(&window.view()).expect("the menu").0, "✓ Inc").expect("the checked item");
+    window.on(inc);
+    window.on(NodeDesktopMsg::BridgeTick);
+    assert_eq!(count(session), 11);
+    with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
+}
+
+/// 点外部（弹层的 on_dismiss）只收起，不派发任何 handler。
+#[test]
+fn iced_menubar_dismiss_only_closes() {
+    let _serial = SERIAL.lock();
+    let (mut window, session) = mount(vec![unit("app", &menubar_app()), unit("tally", TALLY)]);
+    window.on(popover(&window.view()).expect("the menu").2);
+    assert!(menu_open(&window.view()));
+    let dismiss = popover(&window.view()).expect("the open menu").3.expect("the popover dismisses");
+    assert!(matches!(dismiss, NodeDesktopMsg::MenubarAction { target: Some(_), .. }));
+    window.on(dismiss);
+    assert!(!menu_open(&window.view()), "an outside click closes the menu");
+    assert_eq!(count(session), 0);
+    with_bridge(|bridge| bridge.close_session()).unwrap().unwrap();
 }

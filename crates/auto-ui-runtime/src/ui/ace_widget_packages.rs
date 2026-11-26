@@ -134,6 +134,24 @@ pub(super) fn append_widget_packages(
     }
     while let Some(request) = pending.pop_front() {
         let name = &request.name;
+        // PLAN-120：只有清单、没有控件源的包是被显式声明过的空包（041 的
+        // `official`）。它不提供控件，但要让包名可用，这样未落进它的标签
+        // 按普通元素处理，而不是报“缺少包”。
+        let has_sources = std::fs::read_dir(&request.directory)
+            .map_err(|error| format!("ace.widget.package: {name}: {error}"))?
+            .filter_map(|entry| entry.ok())
+            .any(|entry| {
+                let path = entry.path();
+                path.extension().is_some_and(|ext| ext == "at")
+                    && path.file_name().is_some_and(|file| file != "package.at")
+            });
+        if !has_sources {
+            let version = project_package_version(&request.directory).unwrap_or_else(|| "0.0.0".into());
+            if !units.iter().any(|unit| unit.package == *name) {
+                units.push(PackageModuleInput::component_manifest(name.clone(), version));
+            }
+            continue;
+        }
         let package = registry
             .load_package(&request.directory, Path::new("."))
             .map_err(|error| format!("ace.widget.package: {name}: {error}"))?;
