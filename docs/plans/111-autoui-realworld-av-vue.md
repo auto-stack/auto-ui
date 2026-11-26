@@ -96,6 +96,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 完成：本轮复核 = pass（AV 阶段 / AC-02+AC-04；Plan 仍 `executing`，不授最终 reviewed）。独立重跑：源冻结 41/41（按 `t01-source-freeze.txt` 逐文件 SHA256+尺寸在 `ui-111/auto-ui` 工作树复算）；核心 conformance 1003/1003（4.10s）、syntax-grammar 50/50（1.01s）、AV lib 39/39（2.37s）、a2x-ts 44/44；AutoUI `plan124_routes` 串行 10/10（6.47s）、`plan111_package_text_input` 1/1（0.24s）、`plan111` 6/6、`ace_node_desktop` 11/11（1 例 `ignored`，需先按注释跑 `ace_hello_window --prep-only --provider p980_nd_bytelen`；未准备时该例按 `PREPARATION_REQUIRED` 报错，是前置而非回归）。证据对证：`e4` 路由 `/` 页面挂载 0 错误、`e7` 标签点击、`e8` 详情转移、`e44` 登录成功/失败码/关闭→重开与 `exit 0` 一致。临时代码扫描：两仓 16 个 plan-111 提交的生产路径无 `dbg!/todo!/println!/eprintln!` 新增，`unwrap()` 只在测试；相对入口修复用 `unwrap_or_else` 兜底。规范增量：Q3 记录已写明语义与用例，但尚无 `docs/specs` 文本落地（见 F1）。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
+  - 2026-11-26 尝试（blocked，publication-only）：两仓已 rebase 到当前 `master` 并保持干净——AutoUI 6 提交（`08dc7b53→f92e4c25`、`910a297e→daf35bae`、`85f20cbb→a020d724`、`6ba7d900→793cc15b`、`74bfcb8c→650fa029`、`dce4b39d→16e19637`，`git range-diff` 全 `=`），AutoLang 12 提交（11 个 `=` 映射 + `a409487f9` 文法基线重算：新冻结 ID AgeComponent `e68bdc32…`/AgePackage `9562eff2…`，`plan981` 253/253、`aac1046_grammar_data_identity_binding` 1/1 通过）。落地前验证发现**默认分支自带的红**：在未改动的 `D:/autostack/auto-lang`（master `7c00ee1b3`）上 `plan104_bare_tags` 4 红、`plan106_entry_if_chain` 1 红、`plan979_component_profile` 1 红，与 rebase 后分支的 6 红完全同集（`source.age.slot: expected \`outlet\` at the declared \`bare-tag\` slot`）；同一原因使 `plan124_routes` 9/10 与 `plan111_package_text_input` 失败，原样 023 的 `--project` 装载失败（`source.syntax: expected fn, found widget`）。该回归由其他计划在途修复（plan-115 记录同一「等一对绿的 auto-lang」状态），本计划不重复实现、不绕过：暂不 ff 落地，保留两个交付候选与工作树，等默认分支恢复后重跑受影响组再落地。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
@@ -331,6 +332,29 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 9 | from: work | to
 **裁决**：AV 阶段 `pass`（AC-02 与 AC-04 的 AV 行）；AC-03 留待 T-06，Plan 保持 `executing`。下一步 T-05（merge，AV 收据落主）。F1 已在同一轮以 `ef15dc039` 关闭（规范文本落在 `plan-111-dev`，随 T-05 落主）；F2 交 T-07；F3 记为收据要求。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `ef15dc039`（规范增量） | next: merge（T-05）
+
+2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（rebase 完成；落地被默认分支自带红阻塞）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（两仓 rebase 后干净，wt-guard 双 clean）| branch: `plan-111-dev`（两仓）| base_commit: 落地基面 `D:/autostack/auto-ui` master `b6f6f0e9` 侧 / `D:/autostack/auto-lang` master `7c00ee1b3` | delivery_commit: AutoUI `16e19637`、AutoLang `a409487f9` | task_ids: T-05（blocked）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/m1-av-rebased-project.json`（装载失败）、本轮两仓测试输出 | blockers: 默认分支 `bare-tag` 回归（owner: 在途计划，plan-115 同状态）| next_responsible_role: user/其他计划修复默认分支，随后本计划 merge 重试
+
+**rebase 映射与等价证明（本轮）**
+
+| 仓 | reviewed 提交 → rebased 提交 | 证明 |
+|---|---|---|
+| AutoUI | `08dc7b53→f92e4c25`、`910a297e→daf35bae`、`85f20cbb→a020d724`、`6ba7d900→793cc15b`、`74bfcb8c→650fa029`、`dce4b39d→16e19637` | `git range-diff master..211d0ae3 master..HEAD` 六条全 `=` |
+| AutoLang | 11 条：`53ec642fa→aecaae24c`、`8608968ee→2f87e3613`、`f33af8ad2→219ae59cb`、`e390eb19f→7d6760638`、`cce240694→aa95a6e0b`、`3638a5590→897dc059b`、`6846bcdf5→e8a3f14b3`、`3b61084e4→d45d7e5aa`、`cd362e241→9e514045a`、`deb36919c→1deb79ce7`、`ef15dc039→37e4bacaa` + 新增 `a409487f9` | `git range-diff`：1–8 与 10–11 全 `=`；`cd362e241` 的提交信息在原始提交里已被 PowerShell 反引号转义损坏（`for tag`→FF、`tag`→TAB），rebase 时修正为干净文本；嵌入文法数据按 rebase 后的合并文法重新生成（stdout 重定向、LF、无 BOM），并新增 `a409487f9` 重算两条 AGE 冻结 ID |
+
+**默认分支自带红（阻塞证据，非本计划引入）**
+
+| 组 | 未改动的 master 检出 | rebase 后分支 |
+|---|---|---|
+| `ace-core` conformance | `plan104_bare_tags` 4 红、`plan106_entry_if_chain` 1 红、`plan979_component_profile` 1 红（共 6） | 997 通过 / 同 6 红 |
+| `plan124_routes`（AutoUI，串行） | 依赖同一条 `bare-tag`/`outlet` 投影 | 1 通过 / 9 红 |
+| `plan111_package_text_input` | 同上（夹具含 `outlet`） | 0/1 |
+| 原样 023 `--project` | 同上 | 装载失败 `source.syntax: expected fn, found widget`（`m1-av-rebased-project.json`） |
+| `ace-syntax-grammar` / `ace-av --lib` / `plan981` / `aac1046` identity | — | 52/52、39/39、253/253、1/1 全绿 |
+
+结论：分支相对默认分支**不新增任何红**；默认分支当前无法装载原样 023，ff 落地不可能得到「main known-good」。按 merge 契约记 `blocked`（publication-only），保留交付候选与工作树，默认分支恢复绿后重跑受影响组再落地。plan-artifacts 与工作树均未清理。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | to: merge | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `16e19637`、AutoLang `a409487f9`（交付候选，未落地）| next: 默认分支恢复后重试 T-05
 
 ## 10. 待澄清事项
 
