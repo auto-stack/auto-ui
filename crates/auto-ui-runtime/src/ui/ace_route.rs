@@ -65,14 +65,21 @@ pub(super) fn front_package_units_with(
     // （`use stylekit.styles: caption_text`）落成本地 `style` 声明并空白化导入行；
     // **不**内联 store/helper（多单元编译不允许重复 store）。
     let root = super::ace_source_prep::project_root_of(app);
-    let unit = |id: String, source: String| PackageModuleInput {
-        package: "app".into(),
-        version: "1.0.0".into(),
-        id,
-        source: super::ace_widget_packages::normalize_legacy_json_import(
-            super::ace_source_prep::prepare_package_source(&root, &rewrite(&source)),
-        ),
-        provider: None,
+    let unit = |id: String, source: String| {
+        let is_store = id == "video_store";
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id,
+            source: super::ace_widget_packages::normalize_legacy_json_import(
+                if std::env::var("P115_NO_PREP").is_ok() || is_store {
+                    rewrite(&source)
+                } else {
+                    super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
+                },
+            ),
+            provider: None,
+        }
     };
     let mut paths = BTreeMap::from([("app::app".to_string(), app.to_path_buf())]);
     let mut units = vec![unit("app".into(), source.into())];
@@ -82,6 +89,15 @@ pub(super) fn front_package_units_with(
                 .map_err(|error| format!("ace.route.module: {}: {error}", module.display()))?;
             units.push(unit(id.into(), source));
             paths.insert(format!("app::{id}"), module.clone());
+        }
+    }
+    if let Ok(dir) = std::env::var("P115_DUMP_UNITS") {
+        let _ = std::fs::create_dir_all(&dir);
+        for unit in &units {
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("{}.at", unit.id)),
+                &unit.source,
+            );
         }
     }
     Ok((units, paths))

@@ -2741,9 +2741,14 @@ impl NodeDesktopBridge {
         paths: RouteModulePaths,
     ) -> Result<Self, String> {
         let mut units = super::ace_source_prep::prepare_store_units(units);
-        let backend = super::ace_back_api::append_contract(
+        let backend = match super::ace_back_api::append_contract(
             app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
-        )?;
+        )? {
+            Some(path) => Some(path),
+            // PLAN-115 r2：合同已被 prep 内联（`use back.api` 被空白化），
+            // `append_contract` 看不到导入；仍按工程入口挂上受检后端会话。
+            None => super::ace_back_api_legacy::back_api_entry(app_at),
+        };
         let mut bridge = Self::load_prepared_package_paths(units, "app::app", instances, paths)?;
         if let Some(back_entry) = backend {
             let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {

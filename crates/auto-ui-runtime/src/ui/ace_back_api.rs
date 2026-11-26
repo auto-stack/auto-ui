@@ -410,3 +410,13 @@ fn write_binding(
     }
     Ok(())
 }
+
+/// PLAN-115 r2 integration: the PLAN-115 prep carries its own contract inliner;
+/// master builds a `back::api` unit through `append_contract`. This stub keeps the
+/// prep call-site compiling while the inline path is disabled.
+pub(super) fn contract_source(
+    api_at: &Path,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<String, String> {
+    super::ace_back_api_legacy::contract_source(api_at, names)
+}
