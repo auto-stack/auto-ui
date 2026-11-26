@@ -502,6 +502,9 @@ const checkedDomEvents = {
   onblur: 'onBlur',
   onkeydown: 'onKeydown',
   oninput: 'onInput',
+  // PLAN-120（T-15）：受检编辑器光标/选区变化——无载荷事件，处理器经
+  // code_editor_cursor_* / selection_len 读回；textarea 以 select 事件近似。
+  oncursor: 'onSelect',
   onchange: 'onChange',
   onenter: 'onKeydown',
   onload: 'onLoad',
@@ -655,6 +658,14 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'dialog-title': 'text-lg font-semibold',
     'dialog-description': 'text-sm text-muted-foreground',
     'dialog-footer': 'flex justify-end gap-2',
+    // PLAN-120（T-06）：声明式 menubar 族与 toolbar——与 Iced 受检面同族。
+    menubar: 'flex items-center gap-1',
+    toolbar: 'flex items-center gap-1',
+    'menubar-content': 'absolute left-0 z-50 mt-1 min-w-48 rounded-md border bg-background p-1 shadow-md',
+    'menubar-item': 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-accent text-left',
+    'menubar-checkbox-item': 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-accent text-left',
+    'menubar-label': 'px-2 py-1 text-xs font-medium text-muted-foreground',
+    badge: 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs',
   };
   const buttonClasses = tag === 'button' && properties.get('variant') === 'outline'
     ? 'inline-flex items-center justify-center rounded-md border border-input bg-background px-3 py-1 text-sm hover:bg-accent'
@@ -702,6 +713,101 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     return glyph === null ? null : h(glyph, { ...props, 'aria-hidden': 'true' });
   }
   if (tag === 'codeblock') return h('pre', props, [h('code', properties.get('code') ?? '')]);
+  // PLAN-120（T-06）：声明式 menubar 族（SD-05 两端同族）。菜单的开关态由
+  // <details>/<summary> 承担（menu 元素在 render 里合成），这里只渲染触发器
+  // 之外的条目；条目点击经通用 click 派发，外层点击关闭由 render 负责。
+  if (tag === 'menubar') return h('div', { ...props, role: 'menubar' }, children);
+  if (tag === 'toolbar') return h('div', { ...props, role: 'toolbar' }, children);
+  if (tag === 'menubar-trigger') {
+    return h('button', { ...props, type: 'button', 'aria-haspopup': 'menu' }, children);
+  }
+  if (tag === 'menubar-content') return h('div', { ...props, role: 'menu' }, children);
+  if (tag === 'menubar-separator') return h('hr', { ...props, role: 'separator' });
+  if (tag === 'menubar-label') return h('div', { ...props, role: 'presentation' }, children);
+  if (tag === 'menubar-item' || tag === 'menubar-checkbox-item') {
+    const title = properties.get('title');
+    const shortcut = properties.get('shortcut');
+    const icon = properties.get('icon');
+    const glyph = icon ? checkedWidgetIcon(icon) : null;
+    const checked = tag === 'menubar-checkbox-item' && properties.get('checked') === 'true';
+    const parts = [
+      tag === 'menubar-checkbox-item'
+        ? h('span', { class: 'w-4 text-xs', 'aria-hidden': 'true' }, checked ? '✓' : '')
+        : (glyph === null ? null : h(glyph, { class: 'size-4', 'aria-hidden': 'true' })),
+      h('span', { class: 'flex-1 truncate text-left' }, title ?? (children.length === 0 ? '' : children)),
+      shortcut === undefined ? null : h('span', { class: 'ml-auto text-xs text-muted-foreground' }, shortcut),
+    ].filter(part => part !== null);
+    return h('button', {
+      ...props,
+      type: 'button',
+      role: tag === 'menubar-checkbox-item' ? 'menuitemcheckbox' : 'menuitem',
+      'aria-checked': tag === 'menubar-checkbox-item' ? String(checked) : undefined,
+      disabled: properties.get('disabled') === 'true' || properties.get('enabled') === 'false' || click === null,
+    }, parts);
+  }
+  if (tag === 'badge') return h('span', props, children);
+  // PLAN-120（T-15/T-06）：受检 `code_editor` 的 Vue 面——CodeMirror 实例按
+  // DSL `key` 注册进 editorBridge，`code_editor_*` 内建（natives B 层）按键
+  // 寻址；`content` 变化同步回编辑器，键入/选区变化派发 oninput/oncursor。
+  if (tag === 'code_editor' || tag === 'code-editor') {
+    const editorHost = globalThis.__a2xEditorHost;
+    if (editorHost === undefined) {
+      throw new Error('ace.widget.editor: editor host is unavailable (code_editor needs the generated editorBridge)');
+    }
+    const key = properties.get('key') ?? '';
+    const content = String(properties.get('content') ?? '');
+    let view = null;
+    let syncing = false;
+    const emit = property => {
+      for (const callback of listeners.get(property) ?? []) {
+        callback({
+          currentTarget: { value: view === null ? content : view.state.doc.toString() },
+          target: null,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+      }
+    };
+    const apply = text => {
+      if (view === null || view.state.doc.toString() === text) return;
+      syncing = true;
+      try {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+      } finally {
+        syncing = false;
+      }
+    };
+    return h('div', {
+      ...props,
+      class: [...(props.class ?? []), 'w-full min-h-0 overflow-hidden'].filter(Boolean),
+      onVnodeMounted: ({ el }) => {
+        view = new editorHost.EditorView({
+          parent: el,
+          state: editorHost.EditorState.create({
+            doc: content,
+            extensions: [
+              editorHost.history(),
+              editorHost.keymap.of(editorHost.defaultKeymap),
+              editorHost.EditorView.lineWrapping,
+              editorHost.EditorView.updateListener.of(update => {
+                if (update.docChanged && !syncing) emit('onInput');
+                if (update.selectionSet) emit('onSelect');
+              }),
+            ],
+          }),
+        });
+        editorHost.registerEditor(key, view);
+        el.__a2xEditor = view;
+      },
+      onVnodeUpdated: () => apply(String(element.properties.get('content') ?? '')),
+      onVnodeBeforeUnmount: ({ el }) => {
+        editorHost.unregisterEditor(key, view);
+        view?.destroy();
+        view = null;
+        delete el.__a2xEditor;
+      },
+    }, children);
+  }
   if (tag === 'separator') return h('hr', props);
   if (tag === 'spacer') return h('div', { ...props, 'aria-hidden': 'true' });
   if (tag === 'checkbox') {
@@ -783,6 +889,36 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
         onKeydown: event => { if (event.key === 'Escape') close?.run(event); },
       }, children),
     ]);
+  }
+  if (tag === 'popover') {
+    if (properties.get('open') !== 'true') return null;
+    const popX = Number(properties.get('x') ?? 0);
+    const popY = Number(properties.get('y') ?? 0);
+    return h('div', {
+      ...props,
+      class: [...(props.class ?? []), 'fixed z-50'].filter(Boolean),
+      style: {
+        ...(props.style ?? {}),
+        left: `${Number.isFinite(popX) ? popX : 0}px`,
+        top: `${Number.isFinite(popY) ? popY : 0}px`,
+      },
+      onVnodeMounted: ({ el }) => {
+        const doc = el.ownerDocument;
+        const onDown = event => {
+          if (!el.contains(event.target)) close?.run(event);
+        };
+        const onKey = event => {
+          if (event.key === 'Escape') close?.run(event);
+        };
+        doc.addEventListener('mousedown', onDown, true);
+        doc.addEventListener('keydown', onKey, true);
+        el.__a2xDismiss = () => {
+          doc.removeEventListener('mousedown', onDown, true);
+          doc.removeEventListener('keydown', onKey, true);
+        };
+      },
+      onVnodeBeforeUnmount: ({ el }) => el.__a2xDismiss?.(),
+    }, children);
   }
   if (tag === 'alert-dialog' || tag === 'dialog') {
     const dialog = tag === 'dialog';
@@ -1158,6 +1294,30 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         if (element.tag === 'slot' && suppliedSlot !== null) {
           return h(Fragment, { key: path }, render(suppliedSlot.items, suppliedSlot.owner, path, suppliedSlot.outer));
         }
+        // PLAN-120（T-06）：menubar 的菜单壳——<details>/<summary> 承担开关态
+        // （无额外响应式状态，点击外部/条目后由原生 details 关闭）。触发器只
+        // 取标题；条目走通用 render，onclick 派发与 disabled 语义不变。
+        if (element.tag === 'menubar-menu') {
+          const trigger = element.children.find(child => child.tag === 'menubar-trigger');
+          const rest = element.children.filter(child => child !== trigger);
+          const label = trigger === undefined
+            ? ''
+            : (trigger.properties.get('text') ?? trigger.children.filter(child => typeof child === 'string').join(' '));
+          return h('details', { key: path, class: 'relative inline-block' }, [
+            h('summary', {
+              class: 'list-none cursor-pointer select-none rounded px-2 py-1 text-sm hover:bg-accent',
+              role: 'menuitem',
+              'aria-haspopup': 'menu',
+            }, label),
+            h('div', {
+              class: 'absolute left-0 z-50 mt-1 min-w-48',
+              onClick: event => {
+                const details = event.currentTarget.closest('details');
+                if (details !== null && event.target.closest('[role^="menuitem"]') !== null) details.open = false;
+              },
+            }, render(rest, owner, path, suppliedSlot)),
+          ]);
+        }
         const site = owner.definition.sites[element.site];
         if (site !== undefined && site.tag === element.tag) {
           const inputs = site.props.map(prop => prop.get !== undefined
@@ -1188,7 +1348,9 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             (element.tag === 'input' && (kind === 'onchange' || kind === 'onenter')));
           const pointerMove = element.tag === 'mouse-area' && kind === 'onmousemove' && event.types.length === 0;
           const action = checkedWidgetAction(owner, event, acceptsInputValue,
-            pointerMove ? ['f32', 'f32'] : event.types);
+            pointerMove || (kind === 'oncontextmenu' && event.types.length === 0)
+              ? ['f32', 'f32']
+              : event.types);
           if (isCheckedImageSurface(element.tag) && (kind === 'onpan' || kind === 'onwheel')) {
             const enabled = () => active && current === frame && element.properties.get('disabled') !== 'true';
             const run = values => {
@@ -1220,6 +1382,16 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             } };
             continue;
           }
+          // PLAN-120（T-06）：`popover` 的 `ondismiss`（点击外部 / Esc）与
+          // 对话框的 `onclose` 同一条关闭臂。
+          if (element.tag === 'popover' && kind === 'ondismiss') {
+            close = { run: domEvent => {
+              if (!active || current !== frame || element.properties.get('disabled') === 'true') return;
+              domEvent.stopPropagation();
+              dispatch(frame, action);
+            } };
+            continue;
+          }
           const { property, key, flags } = checkedDomBinding(kind);
           let clickActivation = null;
           if (property === 'onClick' && click === null) {
@@ -1241,6 +1413,18 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
                 domEvent.stopPropagation();
                 dispatch(frame, { ...action, values });
               }
+              return;
+            }
+            // PLAN-120（T-15）：`oncontextmenu` 携带 (x, y) 两个数值载荷（编辑器
+            // 右键菜单的坐标锚）；坐标取相对元素左上角，与 AV/桌面面同语义。
+            if (kind === 'oncontextmenu' && event.types.length === 2) {
+              const rect = domEvent.currentTarget.getBoundingClientRect();
+              domEvent.preventDefault();
+              domEvent.stopPropagation();
+              dispatch(frame, {
+                ...action,
+                values: [domEvent.clientX - rect.left, domEvent.clientY - rect.top],
+              });
               return;
             }
             if (kind === 'onmouseleave') pointerSamples.delete(domEvent.currentTarget);

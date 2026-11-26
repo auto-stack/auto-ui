@@ -304,7 +304,12 @@ pub struct VueDependencyUsage {
 impl VueDependencyUsage {
     pub fn detect(corpus: &str) -> Self {
         Self {
-            code_editor: corpus.contains("@/components/CodeEditor"),
+            // PLAN-120：受检 SFC 不发射 `@/components/CodeEditor` 组件，而经
+            // `a2x_widget_host_call("auto.widget.editor.*")` 调编辑器内建；
+            // editorBridge/natives 的 B 层与 codemirror 依赖必须同源出现，
+            // 否则生成工程 `vite build` 会因缺 `./editorBridge` 直接失败。
+            code_editor: corpus.contains("@/components/CodeEditor")
+                || corpus.contains("auto.widget.editor."),
             toast: corpus.contains("'vue-sonner'"),
             button: corpus.contains("@/components/ui/button'"),
             drawer: corpus.contains("@/components/ui/drawer'"),
@@ -532,7 +537,9 @@ fn generate_editor_bridge() -> String {
 // analogue of the vm's key-addressed editor builtins). Semantics mirror
 // the vm builds: cursor line/col are 0-based, fold line numbers are
 // 1-based, fold_hidden_count is the number of lines hidden by folds.
-import { EditorView } from '@codemirror/view'
+import { EditorView, keymap } from '@codemirror/view'
+import { EditorState } from '@codemirror/state'
+import { history, defaultKeymap } from '@codemirror/commands'
 import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language'
 import { undo, redo, selectAll } from '@codemirror/commands'
 
@@ -639,8 +646,133 @@ export function codeEditorFoldHiddenCount(key: string): number {
     0,
   )
 }
+// PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
+// 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
+;(globalThis as any).__a2xEditorHost = {
+  EditorView,
+  EditorState,
+  keymap,
+  history,
+  defaultKeymap,
+  registerEditor,
+  unregisterEditor,
+}
 "#
     .to_string()
+}
+
+/// PLAN-120（T-06，SD-04 delta）：A2Vue 浏览器面的 `widget.host/1` provider。
+///
+/// 受检运行时经 `globalThis.__a2xWidgetHost` 调宿主内建（a2x-ts
+/// `runtime/widget_scope.js`）；桌面面由 Rust `UiWidgetHostProvider` 落在真实
+/// 文件系统上，浏览器面没有文件系统，这里给一个虚拟工程树：
+/// - 宿主页可在挂载前注入 `globalThis.__AUTO_UI_ENV`（Record<string,string>）
+///   与 `globalThis.__AUTO_UI_FILES`（path → text）；
+/// - 缺省行为对齐桌面 provider：`Env.get` 未命中返回 `""`、`File.read_text`
+///   读不到返回 `""`、`File.write_text` 恒成功（失败经后续读回观察）；
+/// - `fs.tree` 的 JSON 形状与 av-core `fs_tree_json` 一致（id=相对路径、
+///   `kind`/`icon`/`is_leaf`/`badge`、目录优先排序、跳过点文件与构建目录）；
+/// - `Process.exit` 记录 `__AUTO_UI_EXIT`，浏览器不能真退出。
+fn generate_widget_host_ts() -> String {
+    r#"// widgetHost.ts — generated (PLAN-120): browser face of widget.host/1.
+// The checked runtime resolves host builtins via globalThis.__a2xWidgetHost
+// (a2x-ts runtime/widget_scope.js). The desktop lane uses the Rust
+// UiWidgetHostProvider over the real filesystem; the browser lane has no
+// filesystem, so this provider exposes a virtual project tree.
+// A host page may inject globalThis.__AUTO_UI_ENV (Record<string,string>) and
+// globalThis.__AUTO_UI_FILES (path -> text) before the app mounts. Missing
+// entries behave like the desktop provider: Env.get -> "", File.read_text -> "".
+const widgetHostEnv: Record<string, string> = {
+  AUTO_PROJECT_DIR: '/project',
+  ...((globalThis as any).__AUTO_UI_ENV as Record<string, string> | undefined ?? {}),
+}
+const widgetHostFiles = new Map<string, string>(
+  Object.entries((globalThis as any).__AUTO_UI_FILES as Record<string, string> | undefined ?? {}),
+)
+function widgetHostJoin(a: string, b: string): string {
+  if (b === '') return a
+  if (b.startsWith('/')) return b
+  return a.endsWith('/') ? a + b : a + '/' + b
+}
+function widgetHostSkip(name: string): boolean {
+  return name.startsWith('.') || ['target', 'build', 'node_modules', 'gen', 'dist', '__pycache__'].includes(name)
+}
+function widgetHostTree(root: string, maxDepth: number): string {
+  const depth = Math.max(1, Math.min(8, Math.trunc(maxDepth) || 4))
+  const prefix = root.endsWith('/') ? root : root + '/'
+  type Node = { name: string; children: Map<string, Node> }
+  const top: Node = { name: '', children: new Map() }
+  const put = (rel: string, name: string) => {
+    const parts = rel.split('/').filter(part => part !== '')
+    let cursor = top
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (widgetHostSkip(part)) return
+      let next = cursor.children.get(part)
+      if (next === undefined) {
+        next = { name: part, children: new Map() }
+        cursor.children.set(part, next)
+      }
+      cursor = next
+    }
+  }
+  for (const path of widgetHostFiles.keys()) {
+    if (path.startsWith(prefix)) put(path.slice(prefix.length), path)
+  }
+  const render = (node: Node, level: number): string => {
+    const entries = Array.from(node.children.values()).sort((a, b) =>
+      (a.children.size === 0 ? 1 : 0) - (b.children.size === 0 ? 1 : 0) ||
+      a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+    const parts: string[] = []
+    for (const entry of entries) {
+      const dir = entry.children.size !== 0
+      const rel = node.name === '' ? entry.name : node.name + '/' + entry.name
+      const children = dir && level < depth ? `[${render(entry, level + 1)}]` : '[]'
+      const kind = dir ? 'dir' : 'file'
+      const icon = dir ? 'folder' : 'file-text'
+      const leaf = dir ? 'false' : 'true'
+      parts.push(`{"id":${JSON.stringify(rel)},"label":${JSON.stringify(entry.name)},"children":${children},"kind":"${kind}","icon":"${icon}","is_leaf":${leaf},"badge":""}`)
+    }
+    return parts.join(',')
+  }
+  const body = render(top, 1)
+  return body === '' ? '[]' : `[${body}]`
+}
+const widgetHost = {
+  env_get: (name: string) => widgetHostEnv[name] ?? '',
+  fs_join: widgetHostJoin,
+  fs_tree: (root: string, maxDepth = 4) => widgetHostTree(String(root), Number(maxDepth)),
+  file_exists: (path: string) => widgetHostFiles.has(String(path)),
+  file_read_text: (path: string) => widgetHostFiles.get(String(path)) ?? '',
+  file_write_text: (path: string, content: string) => {
+    widgetHostFiles.set(String(path), String(content))
+    return 0
+  },
+  process_exit: (code: number) => {
+    ;(globalThis as any).__AUTO_UI_EXIT = code
+    return 0
+  },
+}
+if ((globalThis as any).__a2xWidgetHost === undefined) {
+  ;(globalThis as any).__a2xWidgetHost = widgetHost
+}
+export {}
+"#
+    .to_string()
+}
+
+fn ensure_widget_host(output_path: &Path) -> Result<(), String> {
+    let path = output_path.join("src").join("lib").join("widgetHost.ts");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create lib dir: {}", e))?;
+    }
+    let generated = generate_widget_host_ts();
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(generated.as_str()) {
+        return Ok(());
+    }
+    std::fs::write(&path, generated)
+        .map_err(|e| format!("Failed to write widgetHost.ts: {}", e))?;
+    Ok(())
 }
 
 // Template generators
@@ -1620,6 +1752,7 @@ fn generate_main_ts(
     };
     let base = format!(
         r#"import {{ createApp }} from 'vue'
+import './lib/widgetHost'
 import App from './App.vue'
 import './assets/index.css'{autodown_css}{style_imports}
 import 'prismjs/themes/prism-tomorrow.css'
@@ -2729,6 +2862,8 @@ fn write_project_files(
     // deps are no longer declared).
     sync_code_editor_shell(output_path, usage)?;
     ensure_editor_bridge(output_path, usage)?;
+    // PLAN-120（T-06）：受检运行时在浏览器面的 widget.host/1 provider。
+    ensure_widget_host(output_path)?;
 
     // vite.config.ts
     let vite_config = generate_vite_config(vite_npm_deps);
