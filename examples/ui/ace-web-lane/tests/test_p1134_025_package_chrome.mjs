@@ -98,7 +98,7 @@ async function main() {
   }
   const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
   const dir = spec.dir;
-  const delayMs = spec.delay_ms ?? 900;
+  let delayMs = spec.delay_ms ?? 120;
   const killStatus = spec.kill_status ?? 403;
   const expected = spec.expected || [];
   if (!dir || !fs.existsSync(path.join(dir, 'component.sfc'))) {
@@ -137,12 +137,21 @@ async function main() {
 `,
   );
 
-  const state = { pending: 0, snapshot_requests: 0, aborted: 0, killed: [] };
+  const state = { pending: 0, snapshot_requests: 0, snapshot_served: 0, aborted: 0, killed: [], paths: [] };
   const server = http.createServer((req, res) => {
-    const url = (req.url || '/').split('?')[0];
+    const raw = req.url || '/';
+    const url = raw.split('?')[0];
+    if (state.paths.length < 40) state.paths.push(`${req.method} ${raw}`);
     if (url === '/vue.js') {
       res.writeHead(200, { 'Content-Type': 'text/javascript' });
       res.end(vueSource);
+      return;
+    }
+    // 验收控制位：`GET /control/delay/<ms>` 把下一次请求的扣留时长改成该值。
+    if (url.startsWith('/control/delay/')) {
+      delayMs = Number(url.slice('/control/delay/'.length)) || 0;
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(String(delayMs));
       return;
     }
     if (url.startsWith('/stub/')) {
@@ -164,6 +173,7 @@ async function main() {
           const body = JSON.stringify(snapshotBody());
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(body);
+          state.snapshot_served += 1;
           state.pending -= 1;
         }, delayMs);
         return;
@@ -234,44 +244,89 @@ async function main() {
       );
       process.exit(1);
     }
-    // 等首个快照请求进入在途（桩后端扣住 delay_ms）。
-    await page.waitForTimeout(150);
     report.timings.mounted_ms = Date.now() - started;
-    const pendingBeforeClick = state.pending;
-    if (pendingBeforeClick < 1) {
-      console.error(`expected a snapshot request in flight before the click (pending=${pendingBeforeClick})`);
+
+    // ② 真实 HTTP 落地：首帧的快照（桩后端 delay 120 ms）把进程行交给受检客户端。
+    const expectLanded = async (label) => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const text = await page.evaluate(() => {
+          const el = document.querySelector('#app');
+          return el ? `${el.innerText}
+${el.textContent}` : '';
+        });
+        const missing = expected.filter((e) => !text.includes(e));
+        if (!missing.length) return text;
+        await page.waitForTimeout(100);
+      }
+      const text = await page.evaluate(() => {
+        const el = document.querySelector('#app');
+        return el ? `${el.innerText}
+${el.textContent}` : '';
+      });
+      console.error(
+        `${label}: missing expected text: ${JSON.stringify(expected.filter((e) => !text.includes(e)))}` +
+          `
+--- state ---
+${JSON.stringify(state)}` +
+          `
+--- console ---
+${JSON.stringify(consoleAll.slice(0, 12))}` +
+          `
+--- pageerrors ---
+${JSON.stringify(pageErrors)}` +
+          `
+--- body ---
+${text.slice(0, 1200)}`,
+      );
+      process.exit(1);
+    };
+    await expectLanded("after mount");
+
+    // ③ 请求在途时交互照常：把下一次读取扣住 900 ms，点表头触发一次读，再切「性能」。
+    await fetch(`${"http://127.0.0.1:"}${port}/control/delay/900`);
+    await page.getByRole('button', { name: /名称|CPU %/ }).first().click({ timeout: 5000 });
+    const pendingDeadline = Date.now() + 3000;
+    while (state.pending < 1 && Date.now() < pendingDeadline) {
+      await page.waitForTimeout(20);
+    }
+    if (state.pending < 1) {
+      console.error(`expected the sort read to be in flight before the tab click (${JSON.stringify(state)})`);
       process.exit(1);
     }
-    // ③ 在途期间交互：点「性能」。
-    const tab = page.getByText('性能', { exact: true }).first();
-    await tab.click({ timeout: 5000 });
+    const pendingBeforeTab = state.pending;
+    await page.getByRole('button', { name: /性能/ }).first().click({ timeout: 5000 });
     await page.waitForFunction(
       () => (document.querySelector('#app')?.innerText || '').includes('CPU 使用率实时曲线'),
       { timeout: 5000 },
     );
     const pendingDuringInteraction = state.pending;
     report.timings.tab_switch_ms = Date.now() - started;
+    report.timings.pending_before_tab = pendingBeforeTab;
     report.timings.pending_during_interaction = pendingDuringInteraction;
+    if (pendingDuringInteraction < 1) {
+      console.error('the interaction did not happen while the request was in flight');
+      process.exit(1);
+    }
 
-    // ④ 迟到结果落地：进程行出现（在「性能」页签下仍然能读到 store 的进程行
-    //    属于渲染面；这里改成切回「进程」再读，同时确认页签没有被结果改回）。
-    await page.waitForTimeout(delayMs + 600);
+    // ④ 迟到结果受版本约束：放行后数据落地，但页签仍是「性能」（没有被结果改回）。
+    await page.waitForTimeout(1200);
     const bodyAfter = await page.evaluate(() => document.querySelector('#app')?.innerText || '');
     if (!bodyAfter.includes('CPU 使用率实时曲线')) {
       console.error('the late snapshot pushed the app off the performance tab');
       process.exit(1);
     }
-    await page.getByText('进程', { exact: true }).first().click({ timeout: 5000 });
-    await page.waitForTimeout(300);
-    const bodyProcesses = await page.evaluate(() => document.querySelector('#app')?.innerText || '');
-    const missing = expected.filter((e) => !bodyProcesses.includes(e));
-    if (missing.length) {
-      console.error(`missing expected text: ${JSON.stringify(missing)}\n--- body ---\n${bodyProcesses.slice(0, 2000)}`);
-      process.exit(1);
-    }
+    await fetch(`${"http://127.0.0.1:"}${port}/control/delay/120`);
+    await page.getByRole('button', { name: /进程/ }).first().click({ timeout: 5000 });
+    await expectLanded("after the late reply");
 
-    // ⑤ 卸载取消：等下一次快照在途，然后关页。
-    await page.waitForFunction(() => true, { timeout: 1000 });
+    // ⑤ 卸载取消：再扣住一次读取，然后在请求在途时关页。
+    await fetch(`${"http://127.0.0.1:"}${port}/control/delay/900`);
+    await page.getByRole('button', { name: /名称|CPU %/ }).first().click({ timeout: 5000 });
+    const closeDeadline = Date.now() + 3000;
+    while (state.pending < 1 && Date.now() < closeDeadline) {
+      await page.waitForTimeout(20);
+    }
     const pendingBeforeClose = state.pending;
     await page.close();
     await new Promise((resolve) => setTimeout(resolve, 300));
