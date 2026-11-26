@@ -1,29 +1,29 @@
 # PLAN-095 实施证据
 
-实施分支 `codex/ui-095-task-progress-dialog`，基线 `a44c68cb13c7a138ac0ea2ade37a49802f33c452`。依赖与工具版本见 [decisions.md](decisions.md)。原始产物根：`D:/autostack/plan-artifacts/plan-095/`（`gate/final/`、`regress-*.log`、`test-*.log`）。
+实施分支 `codex/ui-095-task-progress-dialog`，基线 `a44c68cb13c7a138ac0ea2ade37a49802f33c452`。依赖与工具版本见 [decisions.md](decisions.md)。合同 r3（仅 Windows 两门验收）。修复轮 1 的最终门原始产物：`D:/autostack/plan-artifacts/plan-095/repair-r1/final/`，对应提交 `9a67141f`；更早的轮次在 `gate/`。
 
 ## 工具与源码身份
 
 | 对象 | SHA256 |
 | --- | --- |
-| `auto-ui-tool.exe`（本工作树 debug，`--features ace-vue`） | `ae31f6eebf5aac57a2a1c19710eba605ea4a096aac95563a037f771558b5b930` |
+| `auto-ui-tool.exe`（本工作树 debug，`--features ace-vue`，当次运行二进制） | `fd0a5370391ed04e8eba548531ed780633501929628a20ddd4c9722e0a7c5f1e`；同源码重建的哈希不稳定，证据按源码提交与依赖提交识别 |
 | `auto.exe`（auto-man debug） | `eddb2cce50fd8afe08cd26959c2fe52e090eb833b5c8b9a3f27538b28d947fcf` |
-| `verify_task_progress_dialog.py` | `44b9ed7d66b378177decff78139e761b00907fb275c8b1476307b937396dd46e` |
-| `task_progress.at` | `2f8664db0afafb7bc7005bb6d7f6fadbb89f2cd70d1cc5b4feaca9f851de95a2` |
+| `verify_task_progress_dialog.py` | `f7ea1e756d9a70741b1f4ed30919608fb11b6bf227a59d3cf36f974734e8bae3` |
+| `task_progress.at` | `2e3c09b85fd1ba83f516403ab274fc85515fbbde8bec3a142992ac9b8c54b288` |
 | `task_progress_model.at` | `e6da161d399654dbe6ba47c12efab10ab3ca52cfb8dcd9c4996718ed40a02f47` |
-| 示例 `app.at` | `084262fa4f734341a352e4e30d968709c1bb9ef43bec30d7f8d2c69ef5569b58` |
+| 示例 `app.at` | `e12b24b5f76d7a31a074982636f26f8616e185dde11077c55344bae11d93859a` |
 | `virtual_list.rs` | `e48db472b4cec60be62c73f85162a3a3e49725d7a259167275a31a463eaac50d` |
 | `virtual_rows.rs` | `a1d8c2f16cf2317c5255badc19ddca197c72b94cd531ac5ef6eaff149dfeda1b` |
 | `tags_panels.rs` | `d2fa82de60d7bfbd74fff7ecba7f543a636ff12cc2d3a1c437078216d51d4534` |
-| `task_progress_dialog_component.rs` | `815862bd48d6eef1189a7df123df349881101b2ea589ecc80ebbcb63274ce5f2` |
+| `task_progress_dialog_component.rs` | `63c5a29a0bc6c0a4b0e9a47d955126fdc03e85305de47ebc70123bacec25979c` |
 
 ## 四门矩阵
 
 | 门 | 结果 | 说明 |
 | --- | --- | --- |
-| Windows native VM | pass，18/18 | `auto run -r vm`，自有窗口与实时 autoui MCP 树 |
-| Windows Vue | pass，17/17 | vite 预览（源码绑定收据）+ Playwright MCP 0.0.86 + Chrome，视口 420×560 |
-| Linux native | not_run | 无 VMware runner；runner 只为 Windows 准备 |
+| Windows native VM | pass，19/19 | `auto run -r vm`，自有窗口与实时 autoui MCP 树 |
+| Windows Vue | pass，18/18 | vite 预览（源码绑定收据）+ Playwright MCP 0.0.86 + Chrome，视口 420×560 |
+| Linux native | not_run | 无 VMware runner；r3 起不是交付前置，转债务跟踪 |
 | Linux Vue | not_run | 同上 |
 
 缺任何必需门时不能汇总为跨平台通过。
@@ -34,46 +34,47 @@
 
 | native 用例 | 结果 | 墙时 | 启动 | 动作 | 清理 |
 | --- | --- | --- | --- | --- | --- |
-| both-instances | pass | 2.300 | 1.291 | 0.618 | 0.390 |
-| cannot-cancel | pass | 2.374 | 1.223 | 0.724 | 0.426 |
-| config-error | pass | 3.054 | 1.253 | 1.410 | 0.390 |
-| empty-task | pass | 2.712 | 1.687 | 0.489 | 0.535 |
-| finish-failed | pass | 6.140 | 1.945 | 3.631 | 0.563 |
-| hide-reopen | pass | 3.351 | 1.280 | 1.627 | 0.442 |
-| indeterminate | pass | 4.492 | 1.715 | 2.255 | 0.522 |
-| indeterminate-cancel | pass | 2.736 | 1.898 | 0.417 | 0.421 |
-| late-reject | pass | 5.043 | 1.196 | 3.382 | 0.464 |
-| negative-control | pass | 2.351 | 1.489 | 0.419 | 0.443 |
-| progress-cancel | pass | 5.120 | 1.936 | 2.650 | 0.533 |
-| reject-cancel | pass | 2.899 | 1.735 | 0.772 | 0.391 |
-| remount-pending | pass | 2.326 | 1.195 | 0.730 | 0.401 |
-| reopen-app | pass | 5.348 | 1.407 / 1.260 | 0.621 / 0.409 | 1.225 / 0.426 |
-| scroll-results | pass | 5.366 | 1.182 | 3.767 | 0.415 |
-| system-tree | pass | 4.715 | 1.193 | 3.090 | 0.431 |
-| visual-dark | pass | 3.875 | 1.186 | 2.287 | 0.401 |
-| visual-light | pass | 3.883 | 1.262 | 2.203 | 0.418 |
+| both-instances | pass | 3.576 | 1.187 | 2.024 | 0.364 |
+| cancelling-state | pass | 5.437 | 1.186 | 3.891 | 0.359 |
+| cannot-cancel | pass | 4.081 | 1.210 | 2.603 | 0.268 |
+| config-error | pass | 4.344 | 1.330 | 2.647 | 0.367 |
+| empty-task | pass | 3.225 | 1.497 | 1.380 | 0.347 |
+| finish-failed | pass | 7.574 | 1.197 | 5.854 | 0.523 |
+| hide-reopen | pass | 3.598 | 1.270 | 1.998 | 0.329 |
+| indeterminate | pass | 4.259 | 1.177 | 2.700 | 0.382 |
+| indeterminate-cancel | pass | 2.584 | 1.204 | 1.013 | 0.367 |
+| late-reject | pass | 5.584 | 1.306 | 3.915 | 0.363 |
+| negative-control | pass | 2.039 | 1.217 | 0.478 | 0.344 |
+| progress-cancel | pass | 6.012 | 1.217 | 4.425 | 0.370 |
+| reject-cancel | pass | 4.158 | 1.276 | 2.504 | 0.378 |
+| remount-pending | pass | 5.322 | 1.202 | 3.778 | 0.341 |
+| reopen-app | pass | 5.382 | 1.210 / 1.525 | 0.658 / 0.408 | 1.226 / 0.355 |
+| scroll-results | pass | 7.369 | 1.273 | 5.688 | 0.406 |
+| system-tree | pass | 6.025 | 2.479 | 3.161 | 0.385 |
+| visual-dark | pass | 5.042 | 1.319 | 3.280 | 0.442 |
+| visual-light | pass | 4.833 | 1.219 | 3.323 | 0.291 |
 
 | vue 用例 | 结果 | 墙时 | 启动 | 动作 | 清理 |
 | --- | --- | --- | --- | --- | --- |
-| both-instances | pass | 3.620 | 0.882 | 2.298 | 0.439 |
-| cannot-cancel | pass | 1.841 | 0.518 | 0.974 | 0.348 |
-| config-error | pass | 3.379 | 0.616 | 2.391 | 0.371 |
-| empty-task | pass | 1.508 | 0.517 | 0.631 | 0.360 |
-| finish-failed | pass | 4.651 | 0.769 | 3.454 | 0.428 |
-| focus | pass | 1.526 | 0.542 | 0.637 | 0.346 |
-| hide-reopen | pass | 2.616 | 0.554 | 1.642 | 0.420 |
-| indeterminate | pass | 3.215 | 0.679 | 2.185 | 0.350 |
-| indeterminate-cancel | pass | 2.175 | 0.672 | 1.159 | 0.343 |
-| late-reject | pass | 4.591 | 0.796 | 3.414 | 0.380 |
+| both-instances | pass | 3.250 | 0.608 | 2.321 | 0.320 |
+| cancelling-state | pass | 3.918 | 0.529 | 3.067 | 0.321 |
+| cannot-cancel | pass | 1.803 | 0.517 | 0.960 | 0.325 |
+| config-error | pass | 3.306 | 0.599 | 2.382 | 0.324 |
+| empty-task | pass | 1.466 | 0.565 | 0.615 | 0.285 |
+| finish-failed | pass | 4.347 | 0.517 | 3.487 | 0.342 |
+| focus | pass | 1.446 | 0.511 | 0.615 | 0.320 |
+| hide-reopen | pass | 2.492 | 0.530 | 1.607 | 0.355 |
+| indeterminate | pass | 2.998 | 0.513 | 2.197 | 0.287 |
+| indeterminate-cancel | pass | 2.019 | 0.523 | 1.166 | 0.330 |
+| late-reject | pass | 4.261 | 0.548 | 3.393 | 0.320 |
 | missing-mcp | not_run | – | – | – | – |
-| progress-cancel | pass | 3.959 | 0.573 | 3.071 | 0.314 |
-| reject-cancel | pass | 3.332 | 0.753 | 2.210 | 0.368 |
-| remount-pending | pass | 2.142 | 0.553 | 1.192 | 0.396 |
-| reopen-app | pass | 3.602 | 0.529 / 0.572 | 1.163 / 0.597 | 0.388 / 0.352 |
-| scroll-results | pass | 2.788 | 0.684 | 1.650 | 0.453 |
-| visual-dark | pass | 3.539 | 0.606 | 2.545 | 0.387 |
-| visual-light | pass | 2.901 | 0.555 | 1.932 | 0.413 |
-
+| progress-cancel | pass | 4.070 | 0.696 | 3.042 | 0.331 |
+| reject-cancel | pass | 3.115 | 0.524 | 2.288 | 0.303 |
+| remount-pending | pass | 4.042 | 0.563 | 3.097 | 0.382 |
+| reopen-app | pass | 3.377 | 0.514 / 0.537 | 1.151 / 0.586 | 0.279 / 0.309 |
+| scroll-results | pass | 3.278 | 0.644 | 2.375 | 0.258 |
+| visual-dark | pass | 3.476 | 0.609 | 2.520 | 0.338 |
+| visual-light | pass | 2.790 | 0.507 | 1.989 | 0.294 |
 
 ## case → AC
 
@@ -93,6 +94,8 @@
 | cannot-cancel | X-03 / AC-02、06 | 不可中断说明、禁用控件不触达 owner |
 | visual-light、visual-dark | X-03 / AC-06 | 两个主题的真实截图 |
 | focus（Vue） | X-05 / AC-02、04 | 打开即焦点在取消、Tab 留在模态内 |
+| cancelling-state | §5 任务状态 / AC-02、03 | owner 发布 `cancelling`，显示“正在取消”并保持锁定，随后确认停止 |
+| 焦点与页面输入（并入 finish-failed、cannot-cancel、hide-reopen、progress-cancel） | AC-02、03、04 | 终态焦点在“关闭”；不可取消时焦点不落在被阻挡的页面控件上；隐藏期间页面控件可操作；关闭后焦点回到页面（Vue） |
 | system-tree（native） | X-07 / AC-04、06 | 真实 Windows UIA 树：角色、名称、焦点、边界，Invoke 到达 owner；底层按钮在树中为禁用 |
 | negative-control（native） | X-06 / AC-04、06 | 不存在节点与模态下层控件被 MCP 明确拒绝，清理仍成立 |
 | reopen-app | X-02、X-06 / AC-04、06 | 页面自有退出控件正常退出、端口拒绝连接与可重绑、新进程从初始状态服务同一控件 |
@@ -101,7 +104,7 @@
 
 | 范围 | 结果 | 时间 |
 | --- | --- | --- |
-| `task_progress_dialog_component`（9 个新用例） | 9/9 | 合计 1.115 秒，单用例 0.075–0.970 秒 |
+| `task_progress_dialog_component`（11 个新用例） | 11/11 | 见 `repair-r1/model-final.log`，单用例均小于 1.1 秒 |
 | `virtual_list` 单元测试（串行） | 25/25（含新增 1 个） | <0.1 秒 |
 | prompt_dialog、tag_input、file_dialog、pagination、command_palette、color_picker 定向回归 | 34/34 | 合计 4.7 秒，进程墙时 18 秒 |
 | Vue 类型检查 `vue-tsc --noEmit` | 退出 0 | – |
@@ -147,3 +150,14 @@
 ## 待沉淀
 
 merge 阶段落 `docs/specs/ui/task-progress-dialog.md`，正文见 [spec-delta-proposal.md](spec-delta-proposal.md)。
+
+## 修复轮 1（独立复审 F-01…F-04 之后）
+
+| 发现 | 修复 | 受影响复验 |
+| --- | --- | --- |
+| F-01 | 新增“缺依赖具名失败”和“同名控件按名拒绝”两个模型用例；组件经两种生成器编译 | 模型 11/11 |
+| F-02 | 页脚改为同一个按钮（运行中取消、终态关闭），终态焦点保留；示例在接受取消请求时发布 `cancelling`；重建用例必须在待决锁可见时断言；两个后端补终态焦点、不可取消时的焦点、隐藏期间页面可操作、关闭后焦点回页面 | `finish-failed`、`cannot-cancel`、`hide-reopen`、`progress-cancel`、`remount-pending`、新增 `cancelling-state` |
+| F-03 | 除隐藏变体外，每次启动都清掉隐藏/显示阈值；`progress-cancel` 断言 trace 无 `hidden;` | `progress-cancel`、`hide-reopen` |
+| F-04 | 决策、README、规范提案同步到 r3 与实现，补 `cancelPending`、重建后的实例身份、原生焦点与可访问性限制；证据按源码提交识别 | 文档核对 |
+
+原生焦点证据读应用自身 UIA 树的 `HasKeyboardFocus`：验证机桌面不交互，系统级前台焦点属于另一个进程。
