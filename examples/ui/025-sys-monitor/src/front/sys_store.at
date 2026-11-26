@@ -2,7 +2,7 @@
 // Holds all monitor state, sliding windows, sorting, tabs, and API calls.
 
 use back.api: system_snapshot, kill_process
-use fmt: n1, rate, str_gt
+use fmt: n1, rate, str_gt, name_key
 use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 store SysStore {
@@ -273,6 +273,7 @@ store SysStore {
                 var bNet float = 0.0
                 var bPid = 0
                 var bName = ""
+                var bNameKey = 0
                 var idx = 0
                 for q in remaining {
                     var take = false
@@ -300,8 +301,15 @@ store SysStore {
                             else { if q.net_kbs < bNet { take = true } }
                         }
                         if .sortColumn == "name" {
-                            if .sortDir == "desc" { if str_gt(q.name, bName) { take = true } }
-                            else { if str_gt(bName, q.name) { take = true } }
+                            // PLAN-1134：原生序键先定序；只有前两字符相同的名字
+                            // 才回落到逐字符 `str_gt`（顺序等价，见 fmt.name_key）。
+                            if q.nameKey != bNameKey {
+                                if .sortDir == "desc" { if q.nameKey > bNameKey { take = true } }
+                                else { if q.nameKey < bNameKey { take = true } }
+                            } else {
+                                if .sortDir == "desc" { if str_gt(q.name, bName) { take = true } }
+                                else { if str_gt(bName, q.name) { take = true } }
+                            }
                         }
                     }
                     if take {
@@ -312,6 +320,7 @@ store SysStore {
                         bNet = q.net_kbs
                         bPid = q.pid
                         bName = q.name
+                        bNameKey = q.nameKey
                         first = false
                     }
                     idx = idx + 1
@@ -351,7 +360,7 @@ store SysStore {
 
                 var filled []ProcInfo = []
                 for raw in snap.procs {
-                    filled.push(ProcInfo { pid: raw.pid, name: raw.name, cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
+                    filled.push(ProcInfo { pid: raw.pid, name: raw.name, nameKey: name_key(raw.name), cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
                 }
                 .procs = filled
                 var diskRows []DiskInfo = []

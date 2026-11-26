@@ -18,6 +18,8 @@ pub type SysSummary {
 pub type ProcInfo {
     pid int
     name str
+    // PLAN-1134：名称的原生序键（见 fmt.name_key）；排序快路径用。
+    nameKey int
     cpu float
     mem_mb int
     disk_kbs float

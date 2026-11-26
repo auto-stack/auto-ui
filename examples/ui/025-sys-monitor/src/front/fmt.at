@@ -63,20 +63,65 @@ pub fn n2(x float) str {
     return cut
 }
 
-/// 名称排序用的字典序比较（AGE 面没有 Str 的 `>`，用码点逐位比较）。
-pub fn str_gt(a str, b str) bool {
-    var i = 0
-    var n = a.len()
-    if b.len() < n {
-        n = b.len()
+// PLAN-1134（AC-04 旧 VM 对照回归修复）：名称排序的**原生序键**。
+//
+// 迁移把名称比较从原生 `>` 换成逐字符的 `str_gt`（受检 AGE 面没有 Str 的序
+// 比较），而 `str_gt` 的每字符循环让旧 VM 的排序/每个 Tick 撞 1000 万步预算。
+// 这里只用**两面语义一致的原子**（`substr`/`==`/`len`）：可打印 ASCII 按码点
+// 顺序列表查秩（ASCII 1..95、非 ASCII 96、缺位 0），键 = 前三个字符的秩
+// （97 进制）。各位数字都随码点单调（缺位 < ASCII < 非 ASCII），所以键序与
+// 字典序一致；"前三个字符相同"的名字键相等，回落到 `str_gt`。
+pub fn ascii_rank(c str) int {
+    // 一次原生 `split` 代替 95 次循环比较：c 在表里恰出现一次时首段长度即秩。
+    var table str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var parts = table.split(c)
+    if parts.len() == 2 {
+        return parts[0].len() + 1
     }
+    return 96
+}
+
+pub fn name_key(s str) int {
+    var n = s.len()
+    var k = 0
+    if n > 0 {
+        k = ascii_rank(s.substr(0, 1))
+    }
+    var k1 = 0
+    if n > 1 {
+        k1 = ascii_rank(s.substr(1, 1))
+    }
+    var k2 = 0
+    if n > 2 {
+        k2 = ascii_rank(s.substr(2, 1))
+    }
+    return (k * 97 + k1) * 97 + k2
+}
+
+/// 名称排序用的字典序比较（受检 AGE 面没有 Str 的 `>`；旧 VM 有但不能两面通用）。
+// PLAN-1134（AC-04 旧 VM 对照回归修复）：只用两面语义一致的原子逐位比秩。
+// 此前写作 `a.char_at(i).to_codepoint()`——旧 VM 的 `char_at` 直接返回 int，
+// 对 int 调 `to_codepoint()` 静默得 None，于是比较恒假、退化成按长度。
+// 局限：同位的两个非 ASCII 字符秩相同（都记 96），视为相等继续后移——非 ASCII
+// 名称之间的先后不在本比较的保证内（ASCII 名称完全等同于码点字典序）。
+pub fn str_gt(a str, b str) bool {
+    if a == b {
+        return false
+    }
+    var la = a.len()
+    var lb = b.len()
+    var n = la
+    if lb < n {
+        n = lb
+    }
+    var i = 0
     while i < n {
-        let ca = a.char_at(i).to_codepoint()
-        let cb = b.char_at(i).to_codepoint()
+        var ca = ascii_rank(a.substr(i, 1))
+        var cb = ascii_rank(b.substr(i, 1))
         if ca != cb {
             return ca > cb
         }
         i = i + 1
     }
-    return a.len() > b.len()
+    return la > lb
 }
