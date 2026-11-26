@@ -731,6 +731,30 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       }
     },
   });
+  // PLAN-115（019 A2Vue）：`video` 是 HTML `<video>`，由 src/controls/paused/
+  // muted/volume/rate/position 驱动；媒体事件不回传模型。
+  if (tag === 'video') {
+    const src = properties.get('src');
+    const paused = properties.get('paused') === 'true';
+    const muted = properties.get('muted') === 'true';
+    const controls = properties.get('controls') !== 'false';
+    const volume = Number(properties.get('volume') ?? '1');
+    const rate = Number(properties.get('rate') ?? '1');
+    const position = Number(properties.get('position') ?? '0');
+    return h('video', {
+      ...props,
+      src: src ?? undefined,
+      controls,
+      muted,
+      autoplay: !paused,
+      onVnodeMounted: ({ el }) => {
+        if (Number.isFinite(volume)) el.volume = Math.min(1, Math.max(0, volume));
+        if (Number.isFinite(rate) && rate > 0) el.playbackRate = rate;
+        if (Number.isFinite(position) && position > 0) el.currentTime = position;
+        if (!paused && typeof el.play === 'function') el.play().catch(() => {});
+      },
+    }, children);
+  }
   if (isCheckedImageSurface(tag)) return checkedImageNode(properties, props, path);
   if (tag === 'outlet' && aceRouting?.outlet) {
     return h(aceRouting.outlet, props, { default: ({ Component, route }) => Component
