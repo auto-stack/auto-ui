@@ -235,7 +235,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 
 2026-11-25 stage: work | plan_id: PLAN-120 | plan_revision: r1 | outcome: blocked | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-120-dev` | code_commit: AutoUI `d43ce8561ef2cc2f59cd98a32bfc9550bf85e38c`，AutoLang 无改动 | task_ids: T-02 | blockers: §10 待用户决定的上游阶段 | next_responsible_role: user。AC-01 有证据，AC-02/03 未通过，T-03 至 T-08 未执行。保留冻结工作树与回放材料。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 1 | from: work | to: work | status: archived | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user
+stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 1 | from: work | to: work | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user
 
 同轮补充（第 5 项定位，未改代码）：临时探针按 `front_package_units` 同形装配 5 个单元并逐阶段求诊。原始 `app.at` 经包级投影与整包编译均越过 Store 绑定，停在 `st_tabs` 的 `list` 类型诊断，与 Iced 端一致。`vue.rs` 非路由分支交给 `generate_linked_front_sfc` 的是 `prepare_vue_component_source` 之后的源（041 为 15474 字节、`store` 声明 0 行），对它做单单元与包级投影都报 `model has no field store`。即该诊断来自传入源丢了 store 单元，不是绑定能力缺失。接通需要让非路由 lane 改用原始源并走 121 只为路由外壳准备的 live 路径（`prepare_page`、应用级 Store 上下文），且 041 被 `list` 模型挡在整包编译之前，只能用合成夹具验证。曾在该 lane 试过“单单元失败后按包投影”的半成品，因无法端到端验证且会改变既有回落顺序，已撤销，分支保持 `d43ce856`。探针日志 `t02-sfc-diag-build.log` `F00E6CF8607E84FD`，对照生成 `t02-a2vue-bind.log` `ED2AC30F3014C7EB`。撤销后按 `d43ce856` 重建的两件调试工具哈希为窗口 `7B3F338C492A3CEB`、工具 `9A5376D7C4D77208`，与上文跑出证据的二进制不同（本机构建不可复现，哈希只标识当时实际运行的文件）；后续轮次以新二进制重跑并重新绑定。
 
@@ -253,7 +253,7 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 
 待用户决定：是否授权在 PLAN-120 内增加上述上游阶段（需经 `auto-plan-new` 做合同修订，会扩大语言与宿主改动面），以及第 5 项由本计划还是 115 承接。未获决定前不修改 AutoLang 语法或宿主控件面。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to: work | status: archived | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user。本轮未做阶段工作、未跑检查；§10 仍无对上游缺口承接方式的选择（等待第 1 轮）。
+stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user。本轮未做阶段工作、未跑检查；§10 仍无对上游缺口承接方式的选择（等待第 1 轮）。
 
 2026-11-25 用户决定：在 PLAN-120 内增加上游阶段承接 §10 第 1–5 项（经 auto-plan-new 修订合同后实施）。
 
@@ -269,13 +269,13 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to
 
 2026-11-26 用户选择**方向 B**（先做 30–60 分钟可行性探针，通过即实现受检 `fd_command` 宿主协议）。探针通过：AutoLang 子件状态读写 API 的单测首先转绿；随后实现与 041 实窗 Confirm/Cancel 证据见 §9 第 34 轮（AutoLang `bc982c59e`、AutoUI `e8290530`）。SD-05 已补宿主 pump 合同。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: archived | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
+stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
 
 2026-11-25 stage: new | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass | changed_tasks: 新增 T-09 至 T-15，T-02 改为依赖上游阶段 | changed_acceptance: AC-06 至 AC-10，SD-01 至 SD-05，V-06 至 V-11 | next: work，T-09
 
 目标、原验收与仓库集合不变。§5 上游阶段表的机制为提案，由 T-09 逐项确认；所有新增用例均未执行。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 3 | from: new | to: work | status: archived | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: work，T-09
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 3 | from: new | to: work | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: work，T-09
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-09 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | code_commit: AutoUI `d43ce856`、AutoLang `5c0ac8a89`（本轮无代码改动） | task_ids: T-09 | next_responsible_role: work，T-10
 
@@ -287,7 +287,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 3 | from: new | to:
 - **非路由 Store**：Vue 组件面 prep 抹掉全部 `use` 行，store 块的内联以两组投影探测通过为条件，失败即静默丢弃，041 属于这种。非路由 lane 相对路由外壳缺 `prepare_page`、Store 属主前缀和内嵌来源。`vue.rs` 的入口门在生成器之前就放走了只导入 Store 的应用。外壳模式会引入 `vue-router` 与 `RouterView`，而 `plan124_ace_vue_routes` 断言非路由应用不含 `RouterView`，“装 Outlet”与“持有 Store”须拆成两个标志。既有测试里没有非路由 Store 应用的浏览器用例，也没有非路由生成物的逐字节对照，V-11 需新建；回归守卫为 `plan114_widget_packages`、`plan117_*`、`plan124_ace_vue_routes` 与 `plan118_paint_linked_front_sfc_produces_checked_app`。
 - **`tree_nodes`**：`normalize_store_model` 可承接 `tabs` 与 `tree_expanded`。`tree_nodes` 是嵌套记录且初值之后由 `json.to_value(fs.tree(...))` 整体替换，是否需要 AGE 侧支持待 T-13 用最小夹具判定。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 4 | from: work | to: work | status: archived | outcome: pass，T-09 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: work，T-10
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 4 | from: work | to: work | status: executing | outcome: pass，T-09 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: work，T-10
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-10 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoLang `5c0ac8a89`、AutoUI `d43ce856` | code_commit: AutoLang `b799f648b` | task_ids: T-10 | next_responsible_role: work，T-13、T-11
 
@@ -316,7 +316,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 4 | from: work | to
 
 日志在 `D:/autostack/plan-artifacts/plan-120/t10-*`。用例首版有两处自身错误（Rust 续行吞掉缩进、校验器的引号与偏移），均已修正，不涉及被测行为。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 5 | from: work | to: work | status: archived | outcome: pass，T-10 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoLang `b799f648b`、AutoUI `d43ce856` | next: work，T-13
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 5 | from: work | to: work | status: executing | outcome: pass，T-10 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoLang `b799f648b`、AutoUI `d43ce856` | next: work，T-13
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-13 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `d43ce856` | code_commit: AutoUI `9e77f8a2` | task_ids: T-13 | next_responsible_role: work，T-14
 
@@ -340,7 +340,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 5 | from: work | to
 
 日志在 `D:/autostack/plan-artifacts/plan-120/t13-*`，原样 041 的 Iced 日志 `F608D883CAD47AAE`。实现过程中有三处自身错误（配平起点多算一层、同键判断、类型片段残留空格），由新增用例暴露后修正。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 6 | from: work | to: work | status: archived | outcome: pass，T-13 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9e77f8a2`、AutoLang `b799f648b` | next: work，T-14
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 6 | from: work | to: work | status: executing | outcome: pass，T-13 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9e77f8a2`、AutoLang `b799f648b` | next: work，T-14
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-11 快捷键 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `9e77f8a2` | code_commit: AutoUI `4e44720a` | task_ids: T-11、T-12 | next_responsible_role: work，T-11 工具栏与 `enabled_if`
 
@@ -368,7 +368,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 6 | from: work | to
 
 用例首版有三处期望写错（快捷键大小写、`bind` 的语法），是对照既有规则修正的，不涉及被测行为。日志在 `D:/autostack/plan-artifacts/plan-120/t11-*`。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 7 | from: work | to: work | status: archived | outcome: partial，T-11 快捷键已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `4e44720a`、AutoLang `b799f648b` | next: work，T-11 工具栏与 `enabled_if`，随后 T-12、T-14、T-15
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 7 | from: work | to: work | status: executing | outcome: partial，T-11 快捷键已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `4e44720a`、AutoLang `b799f648b` | next: work，T-11 工具栏与 `enabled_if`，随后 T-12、T-14、T-15
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-11 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `4e44720a` | code_commit: AutoUI `953cb7a1` | task_ids: T-11 | next_responsible_role: work，T-12
 
@@ -396,7 +396,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 7 | from: work | to
 
 用例首版有一处用了不支持的消息相等比较，改为读按钮的禁用标志；另有一处把受检会话的装载期状态当成当前状态，由用例暴露后改读真值。日志在 `D:/autostack/plan-artifacts/plan-120/t11b-*`。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 8 | from: work | to: work | status: archived | outcome: pass，T-11 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `953cb7a1`、AutoLang `b799f648b` | next: work，T-12
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 8 | from: work | to: work | status: executing | outcome: pass，T-11 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `953cb7a1`、AutoLang `b799f648b` | next: work，T-12
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-12 动作部分 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `953cb7a1` | code_commit: AutoUI `dd0e3c3e` | task_ids: T-12 | next_responsible_role: work，T-12 非路由 Store
 
@@ -421,7 +421,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 8 | from: work | to
 
 夹具的页面文本改了两次才用对 AGE 的插值写法（`f"…${.store.count}"`），页面须显式消费同包 Store 才能通过路由准入。浏览器断言未因此放宽。夹具与脚本在 `D:/autostack/plan-artifacts/plan-120/t12-vue` 与 `t12-browser.mjs`。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 9 | from: work | to: work | status: archived | outcome: partial，T-12 动作部分已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `dd0e3c3e`、AutoLang `b799f648b` | next: work，T-12 非路由 Store
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 9 | from: work | to: work | status: executing | outcome: partial，T-12 动作部分已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `dd0e3c3e`、AutoLang `b799f648b` | next: work，T-12 非路由 Store
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-12 非路由 Store | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `dd0e3c3e` | code_commit: AutoUI `6a2fe275` | task_ids: T-12 | next_responsible_role: work，T-14、T-15
 
@@ -462,7 +462,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 9 | from: work | to
 - 无路由且不导入 Store 的普通应用仍走旧的非受检生成器，那里的空 `toolbar` 仍是未知元素。
 - 规范增量 SD-01 至 SD-05 的文本尚未落到 `docs/specs/`，归 T-02 收尾时一并写入。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 10 | from: work | to: work | status: archived | outcome: pass，T-12 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `6a2fe275`、AutoLang `b799f648b` | next: work，T-14
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 10 | from: work | to: work | status: executing | outcome: pass，T-12 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `6a2fe275`、AutoLang `b799f648b` | next: work，T-14
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 `tree_nodes` 类型 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `6a2fe275` | code_commit: AutoUI `83e53344` | task_ids: T-14、T-15 | next_responsible_role: work，T-14
 
@@ -500,7 +500,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 10 | from: work | t
 
 实现中初值清空一度作用在类型自带的 `[]` 上，由新增用例暴露后修正。枚举脚本在 `D:/autostack/plan-artifacts/plan-120/enum-041.py`。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 11 | from: work | to: work | status: archived | outcome: partial，T-14 越过 `tree_nodes` 类型 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `83e53344`、AutoLang `b799f648b` | next: work，T-14
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 11 | from: work | to: work | status: executing | outcome: partial，T-14 越过 `tree_nodes` 类型 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `83e53344`、AutoLang `b799f648b` | next: work，T-14
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 `Tick` | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | base_commit: AutoUI `83e53344` | code_commit: AutoUI `86804527` | task_ids: T-14、T-15 | next_responsible_role: work，T-15
 
@@ -522,21 +522,21 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 11 | from: work | t
 
 日志在 `D:/autostack/plan-artifacts/plan-120/t14b-*`。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 12 | from: work | to: work | status: archived | outcome: partial，T-14 越过 `Tick` | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: work，T-15
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 12 | from: work | to: work | status: executing | outcome: partial，T-14 越过 `Tick` | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: work，T-15
 
 2026-11-26 原样 041 在两端停在 `menubar-menu`（§9 第 12 轮）。继续之前需要用户在三选一中定方向：(1) 按原路线继续，由 T-15 实现 menubar 族、TreeView、FileDialog 的受检控件，随后做 T-14 的内建与宿主读回通道；(2) 先让已独立验证的 T-10 至 T-13 走复审与合入，并修订计划把交付拆成两段；(3) 授权改写 041 去用受检栈已有的写法。未获答复前不动控件面。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 13 | from: work | to: work | status: archived | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 1 轮）。
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 13 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 1 轮）。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 14 | from: work | to: work | status: archived | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 2 轮）。
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 14 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。本轮未做阶段工作、未跑检查；§10 的方向选择尚无答复（等待第 2 轮）。
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | outcome: blocked | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-120-dev` | code_commit: AutoUI `86804527`、AutoLang `b799f648b` | task_ids: T-14、T-15 | blockers: §10 的交付方向三选一连续三轮等待无答复 | next_responsible_role: user。AC-01、AC-06 至 AC-10 中已有证据的见 §9；AC-02、AC-03 未通过，T-02 至 T-08 未执行。保留冻结工作树与回放材料。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 15 | from: work | to: user | status: archived | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。第 3 个连续等待轮，按目标流程标为 blocked。
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 15 | from: work | to: user | status: executing | outcome: blocked | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: user。第 3 个连续等待轮，按目标流程标为 blocked。
 
 2026-11-26 用户决定按原路线继续（选项 1）：由 T-15 实现 menubar 族、TreeView、FileDialog 的受检控件，随后做 T-14 的内建与宿主读回通道；保持原样 041，需多轮会话，期间不合入。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | to: work | status: archived | outcome: pass，方向已定 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: work，T-15
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | to: work | status: executing | outcome: pass，方向已定 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: work，T-15
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass（T-15 部分完成，T-15 未收尾） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-120-dev` | code_commit: AutoUI `21b2983c`、AutoLang `679d80f90` | task_ids: T-15（menubar 族）；T-14 未动
 
@@ -604,7 +604,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | t
 - `p120_diag --closure` 仍不装配包控件，用于语言面诊断；包面 blocker 枚举用 `AUTO_UI_PACKAGE_DIAG_DIR` 导出当前车道单元。
 - 上述 `real_u03_apps_load_through_desktop_bridge` 红（组件面拒 `[]Note` 模型字段）在撤回本轮 prep 改动后同红，未区分是否由本计划 T-13/T-14 前序改动带入，留待下次复审前定性。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | to: work | status: archived | outcome: partial，T-14 宿主通道与多级模块导入已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `0b137d20`、AutoLang `ce3776584` | next: work，T-14 元素字段写
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | to: work | status: executing | outcome: partial，T-14 宿主通道与多级模块导入已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `0b137d20`、AutoLang `ce3776584` | next: work，T-14 元素字段写
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 元素字段写与 store 委托载荷 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `0b137d20`、AutoLang `ce3776584` | code_commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | task_ids: T-14 | next_responsible_role: work，T-14 事件载荷（EditorCtx 坐标）
 
@@ -631,7 +631,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | t
 - 事件载荷的可空/浮点适配（`oncontextmenu` 的整数坐标 → `float` 形参）尚未做，是 041 当前下一条阻断。
 - V-09 的 Node/A2X-TS 面、真实 Iced 上的 `code_editor` 元素实例键仍待 T-14 后半段。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | to: work | status: archived | outcome: partial，T-14 元素字段写与 store 委托载荷已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | next: work，T-14 事件载荷（EditorCtx 坐标）
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: partial，T-14 元素字段写与 store 委托载荷已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | next: work，T-14 事件载荷（EditorCtx 坐标）
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 浮点上下文/动态行/共享 store 车道 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | code_commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | task_ids: T-14 | next_responsible_role: work，T-14 元素整替身的记录类型同一性（MIR `mir.move-type`）
 
@@ -658,7 +658,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | t
 - `mir.move-type` 的根因未定：元素整替代换里的 `TabsRow { … }` 与 `List<TabsRow>` 元素位拿到不同 type id（`.tabs.set` 的实参类型由 `CtorNamed` 的模块内名字定型，字段位的元素类型由模型记录定型）。
 - V-09 的 Node/A2X-TS 面、真实 Iced `code_editor` 元素实例键、T-15 控件与 Vue 菜单/弹层仍待。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 19 | from: work | to: work | status: archived | outcome: partial，T-14 浮点/动态行/共享 store 车道已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | next: work，T-14 元素整替身的记录类型同一性（MIR `mir.move-type`）
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 19 | from: work | to: work | status: executing | outcome: partial，T-14 浮点/动态行/共享 store 车道已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | next: work，T-14 元素整替身的记录类型同一性（MIR `mir.move-type`）
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 MIR 动态列表等价与下一接缝 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `5f70eefa`、AutoLang `25fe0111a` | code_commit: AutoUI `5f70eefa`（无改动）、AutoLang `8baae39bc` | task_ids: T-14 | next_responsible_role: work，T-14 `Dyn → List` 物化（MIR `handler_0_28`）
 
@@ -679,7 +679,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 19 | from: work | t
 | av conformance 全量 | 1637/1664（22 条唯一失败，定性见上）。 | 656 s |
 | 041 Iced `--project` | 编译通过；live 车道 MIR 从 `handler_0_26` 推进到 `handler_0_28`（`Dyn → List`）。 | 进程 ~6 s |
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 20 | from: work | to: work | status: archived | outcome: partial，MIR 动态列表等价已落，`Dyn → List` 为下一接缝 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `8baae39bc` | next: work，T-14 `Dyn → List` 物化（MIR `handler_0_28`）
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 20 | from: work | to: work | status: executing | outcome: partial，MIR 动态列表等价已落，`Dyn → List` 为下一接缝 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `5f70eefa`、AutoLang `8baae39bc` | next: work，T-14 `Dyn → List` 物化（MIR `handler_0_28`）
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 041 在 Iced live 车道挂载成功 | outcome: milestone | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `5f70eefa`、AutoLang `8baae39bc` | code_commit: AutoUI `ffc814a9`、AutoLang `37f175335` | task_ids: T-14 | next_responsible_role: work，T-14 V-09 A2X-TS 面与 `code_editor` 元素实例键（T-15）
 
@@ -703,7 +703,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 20 | from: work | t
 - 上一轮的合同冲突仍开放：`p122`（无守卫的主动 legacy 宿主调用必须拒）vs 041 的 `.ActQuit -> { Process.exit(0) }`。
 - T-14 剩余：V-09 的 Node/A2X-TS 面、真实 Iced `code_editor` 元素实例键（T-15）。T-15 本体（TreeView/FileDialog 动态行、Vue 菜单/弹层）与 T-02+ 未动。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 21 | from: work | to: work | status: archived | outcome: milestone，041 Iced 车道挂载成功 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `37f175335` | next: work，T-14 V-09 A2X-TS 面
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 21 | from: work | to: work | status: executing | outcome: milestone，041 Iced 车道挂载成功 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `37f175335` | next: work，T-14 V-09 A2X-TS 面
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 V-09 Node 面 | outcome: pass，V-09 双面已验 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `ffc814a9`、AutoLang `37f175335` | code_commit: AutoUI `ffc814a9`（无改动）、AutoLang `fc82b4a1e` | task_ids: T-14 | next_responsible_role: work，T-15 V-10 受检 Iced 控件交互
 
@@ -724,7 +724,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 21 | from: work | t
 - **真实 Iced 编辑器实例键（代码面核对，交互级证据留给 V-10）**：渲染侧 `widget_key` 取元素 `key` 属性（041 是 `t.key`，值即 `tab-main` 这类），`code_editor::storage_key` 包裹后建实例；宿主 provider 的 `editor_key` 对 AGE 键做**同一个** `storage_key` 变换。即 `code_editor_text("tab-main")` 与渲染出来的编辑器是同一注册表条目。键推导一致，但“输入 → `oninput` → Store → 内建读回”的端到端时序要真交互才能证，属 V-10（T-15）。
 - **下一阶段**：T-15 / V-10——编辑器输入派发 `oninput` 并更新 Store、menubar 项与 alert/confirm 按钮派发到原 handler、TreeView 节点点击打开对应项、卸载后迟到输入被丢弃；跑 V-10 与 121 NavigationMenu 回归。此外 §9 上一轮的两条既有红（`p107` 异构 append、`p122` 无守卫 `Process.exit`）与 041 `.ActQuit` 的合同冲突仍开放待裁定。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 22 | from: work | to: work | status: archived | outcome: pass，T-14 V-09 双面（AV + Node）已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `fc82b4a1e` | next: work，T-15 V-10 受检 Iced 控件交互
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 22 | from: work | to: work | status: executing | outcome: pass，T-14 V-09 双面（AV + Node）已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `fc82b4a1e` | next: work，T-15 V-10 受检 Iced 控件交互
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 V-10 受检 Iced 控件交互 | outcome: pass，V-10 四项有脚本证据 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `ffc814a9`、AutoLang `fc82b4a1e` | code_commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15 | next_responsible_role: work，T-15 剩余（Vue menubar/alert-dialog、FileDialog、TreeView 动态行）与 §9 既有红
 
@@ -751,7 +751,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 22 | from: work | t
 - **边界**：脚本注入走的是 typed 事件队列（与真实鼠标/键盘同一入口），不是设备级注入；编辑器"输入 → oninput"用 `SrcChanged` 消息复现，未打真实按键。
 - **下一阶段**：T-15 剩余——A2Vue 面的 menubar/alert-dialog、FileDialog 动态行、TreeView 动态行渲染；以及 §9 仍开放的合同冲突（`p122` 无守卫 `Process.exit` vs 041 `.ActQuit`）。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 23 | from: work | to: work | status: archived | outcome: pass，T-15 V-10 四项已验 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e` | next: work，T-15 剩余（Vue menubar/alert-dialog、FileDialog、TreeView 动态行）
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 23 | from: work | to: work | status: executing | outcome: pass，T-15 V-10 四项已验 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e` | next: work，T-15 剩余（Vue menubar/alert-dialog、FileDialog、TreeView 动态行）
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 A2Vue 生成面 + T-14/T-15 关闭 | outcome: pass，T-14、T-15 关闭 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `9b9565f3`、AutoLang `fc82b4a1e` | code_commit: AutoUI `68152acb`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15、T-14 | next_responsible_role: work，T-02 Gallery `code-editor` 页与 T-03 实窗运行
 
@@ -766,7 +766,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 23 | from: work | t
 | `plan124_routes`（串行） | 10/10。 | 6.8 s |
 | `plan120_auto_edit`（上一轮同树状态） | 9/9。 | 0.57 s |
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 24 | from: work | to: work | status: archived | outcome: pass，T-14 与 T-15 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `68152acb`、AutoLang `fc82b4a1e` | next: work，T-02 Gallery `code-editor` 页
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 24 | from: work | to: work | status: executing | outcome: pass，T-14 与 T-15 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `68152acb`、AutoLang `fc82b4a1e` | next: work，T-02 Gallery `code-editor` 页
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 受检帧编辑器 + 脚本文本载荷 | outcome: pass（部分：编辑器进帧，保存文本仍待） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `68152acb`、AutoLang `fc82b4a1e` | code_commit: AutoUI `434a4058`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15 | next_responsible_role: work，T-15 剩余（编辑器文本首建回写）
 
@@ -789,7 +789,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 24 | from: work | t
 | `plan124_routes`（串行） | 10/10。 | 6.9 s |
 | 原样 041 窗口（保存/取消脚本） | exit 0；`errors` 首轮 1（编辑器缺失）→ 修后 0。 | ~14 s/轮 |
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 26 | from: work | to: work | status: archived | outcome: pass（部分），T-15 重开至编辑器文本回写 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `434a4058`、AutoLang `fc82b4a1e` | next: work，T-15 编辑器文本首建回写
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 26 | from: work | to: work | status: executing | outcome: pass（部分），T-15 重开至编辑器文本回写 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `434a4058`、AutoLang `fc82b4a1e` | next: work，T-15 编辑器文本首建回写
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 编辑器文本回写 + T-03 关闭 | outcome: pass，V-03 三臂齐 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `434a4058`、AutoLang `fc82b4a1e` | code_commit: AutoUI `ce76da5d`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15、T-03 | next_responsible_role: work，T-02 收口与 T-04 复核准备
 
@@ -813,7 +813,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 26 | from: work | t
 
 - **剩余**：T-02（运行接口收口）、T-04 独立复核、T-05 合入、T-06..T-08（A2Vue 实跑/复核/合入与双面收据）；§9 两条既有红（`p107`、`p122`）与 `.ActQuit` 合同冲突仍开放。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 27 | from: work | to: work | status: archived | outcome: pass，V-03 三臂与 T-03 关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `fc82b4a1e` | next: work，T-02 收口
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 27 | from: work | to: work | status: executing | outcome: pass，V-03 三臂与 T-03 关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `fc82b4a1e` | next: work，T-02 收口
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-02 接口矩阵 + 关单 | outcome: pass，T-02 关闭 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `ce76da5d`、AutoLang `fc82b4a1e` | code_commit: AutoUI `ce76da5d`（无改动）、AutoLang `944d3b056` | task_ids: T-02 | next_responsible_role: review，T-04 独立复核 AV 阶段
 
@@ -835,7 +835,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 27 | from: work | t
 - **任务**：T-02 关闭；AC-03 的浏览器档明确留给 T-06，不在本轮假装覆盖。
 - **下一步交给复核**：T-04（AV 阶段独立复核）可按上表逐项抽验，冻结来源与运行命令都在 T-03 条目里。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 28 | from: work | to: review | status: archived | outcome: pass，T-02 关闭、矩阵可复核 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `944d3b056` | next: review，T-04 独立复核 AV 阶段
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 28 | from: work | to: review | status: executing | outcome: pass，T-02 关闭、矩阵可复核 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `944d3b056` | next: review，T-04 独立复核 AV 阶段
 
 2026-11-26 stage: review | review_scope: AV-phase (internal) | reviewer_identity: 独立复核代理（独立上下文；非执行会话自评，执行者为本会话 lead） | plan_id: PLAN-120 | plan_revision: r2 | outcome: needs_fix → 已修复并复验 pass（phase） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | reviewed_commit: AutoUI `6a0214d0` / AutoLang `76d12b5fe`（复核时 `ce76da5d` / `944d3b056`） | base_commit: AutoUI `ce76da5d`、AutoLang `944d3b056` | pending_closeout_gates: SD-01/SD-05 规范增量未写、V-04/V-05 浏览器档、`p107`/`p122` 既有红
 
@@ -865,7 +865,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 28 | from: work | t
 
 - **下一步**：T-04 的 AV 阶段可判 pass（F1/N2 已关，N4 记为待办）；进 T-05 交付收据前需补 SD-01/SD-05 两条规范增量；T-06 的 A2Vue 浏览器档单独排。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review | to: work | status: archived | outcome: 复核 needs_fix → 阻断项已修并复验 pass（phase） | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | next: work，SD-01/SD-05 规范增量与 N4
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review | to: work | status: executing | outcome: 复核 needs_fix → 阻断项已修并复验 pass（phase） | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | next: work，SD-01/SD-05 规范增量与 N4
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: SD-01/SD-05 与 N4 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | code_commit: AutoUI `5f195225`、`58fc1c8a`、AutoLang `ca55e907a` | task_ids: SD-01、SD-05、N4 | next_responsible_role: review，T-04 收口与 T-05 准备
 
@@ -915,7 +915,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review |
 - **SD-02/SD-03/SD-04 已落**：AutoLang `f97269198` 记录 `actions` 的 contextual 拼写/成员规则/嵌入语法数据重生范围（SD-02），并在 m2-autoui 记录 `widget.editor/1`、`widget.host/1` 的唯一目录、执行与 Node 面（SD-04）；AutoUI `01e5d884` 记录显式 list 字面量归一、宿主填充动态列表与非路由应用按包绑定 Store（SD-03）。五条 SD 增量至此齐。
 - **仍待**：FileDialog 的宿主协议与回调证据（见 §10 待裁定）、`plan120_a2vue` 的 10 s 上限、`64d749f0`/`8dd923175`/`01e5d884`/`f97269198` 的受影响面复核。计划保持 `executing`。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | to: user | status: archived | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `01e5d884`、AutoLang `f97269198` | next: user。用户要求先暂停，FileDialog 方向（实现 fd_command 协议 / 收窄 AC-09 记 hold / 改写 041）待换 agent 决策；两树 clean，T-05 不合入。
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | to: user | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `01e5d884`、AutoLang `f97269198` | next: user。用户要求先暂停，FileDialog 方向（实现 fd_command 协议 / 收窄 AC-09 记 hold / 改写 041）待换 agent 决策；两树 clean，T-05 不合入。
 
 2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: FileDialog 方向决策材料 | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `01e5d884`、AutoLang `f97269198` | next: user
 
