@@ -124,9 +124,10 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 已冻结，原入口、独立预期、构建版本与两端实测首阻断见 §9。
-- [ ] T-02 接通本计划的具体运行接口
+- [x] T-02 接通本计划的具体运行接口
   - work，AC-02/03，依赖 T-09 至 T-15。按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
   - 2026-11-25 AutoUI 侧包面 prep 的 store 自调用内联缺陷已修并提交（§9）。其余首阻断由下列上游阶段承接。
+  - 2026-11-26 关闭：T-09 至 T-15 全部落地，接口与控件逐项有正反用例（矩阵见 §9 第 28 轮）；AC-02 的实窗部分由 T-03 的四轮运行覆盖，AC-03 的浏览器档仍归 T-06。
 
 ### 上游阶段
 
@@ -782,3 +783,25 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 26 | from: work | t
 - **剩余**：T-02（运行接口收口）、T-04 独立复核、T-05 合入、T-06..T-08（A2Vue 实跑/复核/合入与双面收据）；§9 两条既有红（`p107`、`p122`）与 `.ActQuit` 合同冲突仍开放。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 27 | from: work | to: work | status: executing | outcome: pass，V-03 三臂与 T-03 关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `fc82b4a1e` | next: work，T-02 收口
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-02 接口矩阵 + 关单 | outcome: pass，T-02 关闭 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `ce76da5d`、AutoLang `fc82b4a1e` | code_commit: AutoUI `ce76da5d`（无改动）、AutoLang `944d3b056` | task_ids: T-02 | next_responsible_role: review，T-04 独立复核 AV 阶段
+
+**新增反面用例（AutoLang `944d3b056`）**：AC-02 要求“接口与控件各有正反”。编辑器内建的正向齐（宿主附着读写、撤销走宿主、无宿主 fail-closed），反面此前只是搭 041 保存时**偶然**撞到。现在 `FakeWidgetHost` 可对 `t1` 之外的键严格：读/写 `missing` 都必须以 `no editor registered for key` 具名失败，不能静默返回空串或 `false`——041 的 `.WriteActive`“失败保旧”正依赖这个区别。
+
+**验收矩阵（接口/控件 → 证据）**
+| 项 | 判据 | 证据 |
+|---|---|---|
+| V-06 语法 | 两个包编译入口接受原样 `actions {}`；三类反例具名拒 | `ace-core` `plan120_` 15/15 |
+| V-07 三源触发 | 快捷键/工具栏/点击同一 handler；`enabled_if` 假不派发；无 `actions` 不变 | Iced：`plan120_auto_edit` 9/9；Chromium：T-12 收据 |
+| V-08 list 归一 | `tabs`/`tree_expanded` 归一后受检编译 | `plan11` 52/52 |
+| V-09 编辑器内建 | 宿主是唯一状态源；无宿主 fail-closed；**未知键具名拒** | AV `plan120_widget_host` 5/5；Node `ts_widget_host` 3/3 |
+| V-10 控件交互 | 编辑器输入→Store、对话框按钮、菜单项、树节点、迟到输入丢弃 | 041 脚本四轮（`dispatch_log`）+ `plan120_auto_edit` 9/9 + `plan124_routes` 10/10 |
+| V-03 实窗 | 打开/操作/保存/取消/失败保旧/关闭 | 041 四轮 `exit=0`、`errors=0`；源 SHA-256 已冻结（T-03 条目） |
+| V-11 非路由 Store | 应用级 Store 所有权、同名隔离、卸载重挂、旧事件拒 | T-12 收据 + `plan120_a2vue` 1/1（生成面） |
+| V-04 A2Vue 实跑 | 生成/冷构建/真实浏览器 | 待 T-06（浏览器档在 `AUTO_UI_ACE_WEB_E2E` 门后） |
+| V-05 A2Vue 复核 | 逐行核收据 | 待 T-07 |
+
+- **任务**：T-02 关闭；AC-03 的浏览器档明确留给 T-06，不在本轮假装覆盖。
+- **下一步交给复核**：T-04（AV 阶段独立复核）可按上表逐项抽验，冻结来源与运行命令都在 T-03 条目里。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 28 | from: work | to: review | status: executing | outcome: pass，T-02 关闭、矩阵可复核 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ce76da5d`、AutoLang `944d3b056` | next: review，T-04 独立复核 AV 阶段
