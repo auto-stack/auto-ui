@@ -4526,6 +4526,10 @@ pub fn prepare_store_units(
         .filter(|u| is_pure_store(&u.source))
         .flat_map(|u| store_refresh_handlers(&u.source))
         .collect();
+    let sibling_records: Vec<(String, Vec<String>)> = units
+        .iter()
+        .flat_map(|unit| record_field_names(&unit.source))
+        .collect();
     let mut out: Vec<ace_core::source::packages::PackageModuleInput> = units
         .into_iter()
         .map(|mut unit| {
@@ -4542,7 +4546,7 @@ pub fn prepare_store_units(
                 unit.source = normalize_store_model(&unit.source);
                 // PLAN-119：元素所有权写法归一（整元素读/view-escape、索引写入、
                 // `.pop`——038 的真实写法，AGE 包面各有受检等价形）。
-                unit.source = normalize_store_element_ownership(&unit.source);
+                unit.source = normalize_store_element_ownership(&unit.source, &sibling_records);
                 // PLAN-115（019 真语料）：store handler 内的 `let x = if .f == "lit" { "a" }
                 // else { .f }` 在受检面投影成引用 `self` 的形态，而 store 内联只重写
                 // `AssignLocal`/语句级 `if`——该形因此留下未绑定的 `self`
@@ -5195,7 +5199,7 @@ fn rewrite_package_text_conversions(src: &str) -> String {
 /// 3. `R.pop()` → `R.remove(R.len() - 1)`（remove 返回 owned 元素，等同栈顶）。
 ///
 /// 未识别的形态原样保留，诊断仍由 AGE 给出。
-fn normalize_store_element_ownership(src: &str) -> String {
+fn normalize_store_element_ownership(src: &str, sibling_records: &[(String, Vec<String>)]) -> String {
     let Some(on_open) = find_section_open(src, "on") else {
         return src.to_string();
     };
@@ -5212,7 +5216,15 @@ fn normalize_store_element_ownership(src: &str) -> String {
     }
     // PLAN-120（T-14）：元素字段写（`.tabs[i].dirty = true`）要重建成整元素写，
     // 需要记录类型的字段表与声明序。
-    let record_fields = record_field_names(src);
+    // PLAN-1146（015）：记录类型可以声明在兄弟单元里（`types.at` 的
+    // `Note`）；本单元查不到的字段表落到兄弟单元的声明上。
+    let own_records = record_field_names(src);
+    let mut record_fields = own_records;
+    for record in sibling_records {
+        if !record_fields.iter().any(|(name, _)| name == &record.0) {
+            record_fields.push(record.clone());
+        }
+    }
     let mut rebuilt = String::new();
     for (head, body) in arms {
         let stmts = split_stmts(&body);
