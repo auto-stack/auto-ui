@@ -110,9 +110,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
   - [2026-11-26] 独立子代理两轮：首轮 needs_fix（R-01 常量转发丢字面量种类；R-02–R-05 收尾项），R-01 修复并补回归/真窗证据后增量复审 **pass**（R-06–R-09 为非阻断残余，已折入 T-08）。
-- [ ] T-08 正式交付与归档
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
-  - [2026-11-26] 规范已随交付提交落主；归档、收据与组清理进行中（完成前保持未勾选）。
+  - [2026-11-26] 规范随交付落主；计划已归档；四仓工作树、已合入分支、诊断对与 `plan-artifacts/plan-110/` 全部清理（见 §9 cleaned 收据）。
 
 ## 9. 复审记录
 
@@ -998,6 +998,13 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 
 - 在实际归档位置复查：frontmatter `status: archived` / `completion_kind: delivered` / `current_step: 8`；8 条相对链接（4 条 auto-lang 归档件、017 源、`examples-ownership`、plans README、106 归档件）逐条存在；auto-lang 规范中的归档链接 `../../../../auto-ui/docs/plans/archived/110-autoui-chat-av-vue.md` 现指向实际文件。`docs/plans/README.md` 的 U04 行与“当前执行顺序”同步更新。
 - T-05、T-07 勾选；T-08 待组清理完成后勾选。
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: cleaned | outcome: pass | completion_kind: delivered | delivery_commit: auto-ui `37f44b380acbbc96b095bd8063ada27be05bcea4` / auto-lang `0546fe13799846f24a49b3161b0a6299c2f0716b` | archive_commit: `44b2f455` | archive_path: `docs/plans/archived/110-autoui-chat-av-vue.md` | next: done
+
+- **清理前复核**：两仓 `wt-guard` clean；两个工作树无未提交改动；`37f44b38`、`0546fe137` 均为各自 master 祖先。移除 `ui-110/{auto-ui,auto-lang,auto-web,auto-down}` 四个工作树（auto-web/auto-down 是只读兄弟）、已合入的 `plan-110-dev` 两支（`git branch -d` 一次成功），以及本轮新建的 `diag-p110-master` 诊断对（含 auto-web/auto-down）；`wt/worktree prune` 后组目录与诊断目录删空。共享 node_modules 目标完好（删除前先摘除 3 个 junction）。
+- **计划材料**：折入本页后删除整个 `D:/autostack/plan-artifacts/plan-110/`——1033 文件、87,897,568 字节（0.08 GiB）、65 目录；无具名未解决问题持有（`av-r01` 的瞬时预载失败与干净重跑已记在本页）。`.retention/policy.json` 登记 `auto-ui/PLAN-110` 为 `deleted-at-merge`、剩余 0 字节。
+- **部署观察（landing ≠ deployment）**：本计划只改源码级 runtime/宿主与两份规范，未重建 release/打包产物，也未重启任何生产服务。主检出 `auto-ui-tool.exe` 仍是 2026-11-25 的构建（最终 A2Vue 驱动 `p110_a2vue_prepare` 不经它），调试宿主与测试产物随工作树删除。若后续发布产物需要，应作为独立的发布批次执行并单独记账。
+- **批量回归 due check（auto-lang）**：`docs/plans/.last-batch-regression.json` 的 `covered_commit` 为 `11a572478`（2026-11-26T01:30Z，PLAN-1140）。此后本计划（ID 110，10 的倍数）落主，窗口内命中触发条件 → **批次门到期**。本轮不并发运行：regress 要求主检出单实例且无其他重任务，当前机器有其他计划的 cargo 作业；已交回 `/auto-plan:regress` 在主检出空闲时执行一次完整 `cargo t all`，红例按既有归因规则分派修复计划。
+- T-08 勾选，计划关闭：`status: archived`、`completion_kind: delivered`、任务 8/8。
 
 
 ## 10. 待澄清事项
