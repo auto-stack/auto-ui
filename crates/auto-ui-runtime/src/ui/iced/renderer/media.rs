@@ -344,14 +344,14 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
         let Some(host) = host else {
             return surface.into();
         };
-        // PLAN-115：原生控件条（播放/暂停、进度、时间、静音）。视频区占满剩余高度，
-        // 控件条按内容收缩。
+        // PLAN-115：原生控件条（播放/暂停、进度、时间、静音）。控件条放在视频面
+        // **之前**（顶部）：定高 `overflow-hidden` 播放器容器会裁掉追加在视频面
+        // 下方的行（R-11：真实窗口里控件条被布局但从不 draw）。视频面占剩余高度。
         let bar: iced::Element<'static, M> =
             crate::ui::iced::video_controls::VideoControlsBar::new(&host).into();
-        let mut player = iced::widget::column![surface, bar]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .spacing(0);
+        let mut player =
+            crate::ui::iced::video_controls::player_with_controls(surface.into(), bar);
+        player = player.width(Length::Fill).height(Length::Fill).spacing(0);
         if let Some(style) = style.as_ref() {
             let is = IcedStyle::from_style(style);
             if let Some(ref w) = is.width {

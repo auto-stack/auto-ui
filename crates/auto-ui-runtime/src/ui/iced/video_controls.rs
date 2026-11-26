@@ -66,11 +66,13 @@ where
         .spacing(10)
         .align_y(iced::alignment::Vertical::Center);
         let content: Element<'a, Message> = iced::widget::column![
-            iced::widget::progress_bar(0.0..=1.0, Self::fraction(snapshot)),
+            iced::widget::progress_bar(0.0..=1.0, Self::fraction(snapshot)).girth(6.0),
             bar,
         ]
         .spacing(4)
-        .padding([6, 10])
+        // 顶部留白：受检包常在播放器左上角叠作者标签（如 019 的分类 chip），
+        // 控件条放在视频区顶部时让出这一行，避免图标/时间被作者覆盖层压住。
+        .padding(iced::Padding::new(6.0).top(44.0).horizontal(10.0))
         .into();
         Self {
             content,
@@ -250,6 +252,19 @@ where
     }
 }
 
+/// PLAN-115：视频面 + 控件条的宿主布局。
+///
+/// 控件条放在视频面**之前**（顶部）：受检包里的播放器容器常是定高
+/// `overflow-hidden`，把控件条追加在视频面下方会让它落在容器的绘制裁剪之外
+/// （R-11：真实窗口里控件条被布局、`update` 被调用，但 `draw` 从不发生）。
+/// 放在行首则控件条必然落在容器可见区域；视频面占剩余高度。
+pub(crate) fn player_with_controls<'a, Message: 'a>(
+    surface: Element<'a, Message>,
+    bar: Element<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    iced::widget::column![bar, surface].spacing(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +355,35 @@ mod tests {
         let play = ui.find("▶").expect("play icon").bounds();
         click(&mut ui, play.x + 300.0, play.y - 6.0);
         assert_eq!(bridge.take_pending(), vec![VideoHostCommand::Seek(0.0)]);
+    }
+
+    /// R-11 回归：定高播放器容器里的控件条必须落在可见区域内。视频面在控件条
+    /// **之后**（Fill 剩余高度），因此控件条不能被视频面推到容器底部之外。
+    #[test]
+    fn plan115_control_bar_fits_above_a_short_video_surface() {
+        let (bar, _bridge) = bar(100.0);
+        let surface: Element<'static, ()> = iced::widget::space::horizontal()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        // 真实窗口里播放器列高 384（视频 317.2 + 条 66.8），但可绘制视口只有 290
+        // （实测 `VideoUplink` draw viewport）。用 384 高的容器模拟 player、按 290
+        // 断言可见性：控件条若在视频面之后就会落在 317..384，断言失败。
+        let player = player_with_controls(surface, bar.into())
+            .width(400.0)
+            .height(384.0);
+        let mut ui = iced_test::simulator(
+            iced::widget::container(player).width(400.0).height(384.0),
+        );
+        let play = ui.find("▶").expect("play icon").bounds();
+        let time = ui.find("00:00 / 01:40").expect("time label").bounds();
+        assert!(
+            play.y + play.height <= 290.0,
+            "control bar must stay inside the player container, got {play:?}"
+        );
+        assert!(
+            time.y + time.height <= 290.0,
+            "time label must stay inside the player container, got {time:?}"
+        );
     }
 }

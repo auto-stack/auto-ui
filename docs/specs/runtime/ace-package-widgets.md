@@ -45,19 +45,6 @@ a choice and after a new page mount. The Vue page keeps those states in its
 mounted controls. A sidebar used as a preview occupies a viewport inside its
 page, so it does not capture the shell's navigation.
 
-The literal `/navigationmenu` page uses the authored menu, trigger, content
-and links. Arrow keys move between top-level controls and into open content.
-Escape closes the content and restores focus to its trigger. Closed content
-leaves the focus order. Iced keeps the menu state in the routed page session
-and rejects actions from a released session. A2Vue uses the registered Vue
-NavigationMenu controls and preserves each `href`. Activating a same-page
-fragment in a Vue hash-routed app keeps the current route and updates the
-fragment. Leaving the page releases the mounted controls in both hosts.
-
-Checked Iced `input` and `textarea` controls submit text through the active
-page session and frame revision. Multiline editor buffers belong to their
-native widget trees and are released with those widgets.
-
 Native editors have distinct keys per page session, widget instance and
 source element. Closing a page releases those native editors and its public
 ImageSurface tickets. Checked local image references resolve within the
@@ -135,6 +122,89 @@ Restoring the same source starts a fresh load.
 A `progress` control with `onseek`
 sends a seek fraction. The display-only control shows its current value
 relative to its declared maximum.
+
+A video control without an authored `key` owns one media runtime. The runtime
+is created when the control is first prepared for rendering and released, in
+the engine's documented teardown order, when the last widget state that drew
+to it is dropped, as on closing the session. A page that replaces another
+page at the same tree position keeps that widget state and therefore its
+runtime; the engine is then reused for the new source. A control
+with a `key` shares one runtime with every mount of the same key in the
+session and keeps it across mounts; that runtime is not released when the
+session closes. In the Vue checked widget view a `video` control is the HTML
+`video` element driven by `src`, `controls`, `paused`, `muted`, `volume`,
+`rate`, `position` and its label; media events are not reported back to the
+model there.
+
+On the Iced host, a `video` control with `controls` renders a host control bar
+above the video surface, at the top of the video area: play/pause, a clickable
+progress track, the elapsed and total time, and a mute toggle. The bar's
+commands drive the media engine
+directly. They are applied after the authored downlink of the frame and do not
+overwrite the applied authored values, so a later change of the authored
+`paused`, `position` or `muted` still takes over through the ordinary
+difference. The displayed time and progress come from the engine snapshot
+published during rendering and can lag one view rebuild. The channel is keyed
+by the authored `key`, otherwise by the source, and is dropped lazily when a
+later lookup finds no control referencing it. A click on the track seeks to the
+clicked fraction of the declared duration; an unknown duration seeks to zero.
+Two controls without an authored `key` that share one source share that
+channel: the first prepared control consumes the commands and the displayed
+snapshot follows the last publisher. An authored `key` separates them.
+
+The host environment variable `AUTO_MEDIA_ORIGIN_MAP` (`from=to;from=to`,
+opt-in) rewrites the origin of a `video` source on the checked package view
+of the Iced host: a source that starts with `from` is served from `to` with
+the rest of the path. Without the variable sources are unchanged. The same
+variable also applies to `video` on the component-face renderer, which
+predates this behavior.
+
+## Fill-height child in a fixed centered column (PLAN-115)
+
+The Iced host has a scroll fallback for a fixed-height column with
+`justify-center` or `justify-end` and `overflow-hidden`: the content goes
+into a scrollable that shrinks to its content, so short content is centered
+vertically and long content scrolls. The fallback assumes that no child of
+the column has a fill height (`h-full`); a fill-height child resolves to zero
+height inside the shrinking scroll content. When the column has a fill-height
+child, such as `<video class="w-full h-full">`, the fallback is not applied:
+the fixed-height container gives its height to the child directly and the
+column is not scrollable. The decision looks only at the
+column's own direct children and is not carried over to another column.
+
+## Checked widget views on a route (PLAN-115)
+
+A checked widget view carries route commands and route parameters. A route
+command handler gets a navigation hook that runs from the committed root
+model after the handler's own work; route parameters seed the root model
+before `Init`. This replaces the earlier `sfc-widget-route` boundary, under
+which a checked widget view with route commands or parameters was rejected.
+On the Vue host an entry that imports a shared store takes the checked
+widget lane, because the plain Vue lane compiles handler bodies with a
+replay scenario that a shared-store consumer does not admit.
+
+A `use back.api` contract can be inlined into its consumer units instead of
+forming a `back::api` package unit. Such a view then has no backend session.
+Its `auto:back:` requests go to the project's own backend at the widget
+origin through the same path and query validation, same-origin only. When a
+backend session is provided, the request goes to that session.
+
+## Source normalizations before the checked compile (PLAN-115)
+
+AutoUI normalizes authored front sources before the checked compile. The AGE
+language is not changed by them.
+- An optional model field `var x ?T = None` becomes a list of `T`. `x == None`
+  and `x != None` become length tests, a field read `x.f` becomes `x[0].f`,
+  and `.len()` stays on the list. An endpoint returning `?T` is materialized
+  as a zero- or one-element list; its null check compares the JSON text with
+  `"null"`. An endpoint returning a list of records is materialized element
+  by element from the decoded JSON.
+- A store handler's `let x = if <cond> { "<literal>" } else { <value> }`
+  becomes a typed local followed by a statement-level `if`. A by-value read of
+  a string field or a string payload in a store handler is cloned.
+- A `button` whose label is a bare identifier becomes an interpolated label.
+- Store model fields written as bracket lists are typed as `List<T>` for the
+  package face.
 
 Closing a session releases its model and event bindings. A scripted click
 can survive a model update when its action structure still matches. Pointer
