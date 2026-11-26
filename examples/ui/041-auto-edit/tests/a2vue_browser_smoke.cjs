@@ -101,7 +101,7 @@ async function waitForServer(url, deadlineMs) {
       const summary = details.querySelector('summary');
       summary.click();
       const opened = details.open;
-      const item = details.querySelector('[role="menuitem"]');
+      const item = details.querySelector('[role="menu"] [role="menuitem"]');
       item.click();
       const afterItem = details.open;
       summary.click();
