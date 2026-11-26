@@ -14,7 +14,10 @@ use ace_core::source::age_component::{ComponentClassPart, ComponentNode, Compone
 use ace_core::source::packages::PackageModuleInput;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use super::ace_route::{front_package_units, package_candidates, prepare_page, route_candidates, RouteSource, RouteTable};
+use super::ace_route::{
+    front_package_units, package_candidates, prepare_non_routed_page, prepare_page,
+    route_candidates, RouteSource, RouteTable,
+};
 pub use super::ace_route::front_route_modules;
 use super::ace_svg;
 use ace_core::source::age_package::{FILE_LIST_BINDING, FILE_MUTATE_BINDING, FILE_OPEN_BINDING, WIDGET_CONTEXT_BINDING};
@@ -252,7 +255,7 @@ fn non_routed_store_product(
     let app_name = candidates.first().ok_or("no AGE node candidate in the entry module")?.name.name.clone();
     let widget_paths = append_widget_packages(app_at, &raw, &candidates, &mut scoped)?;
     let candidates = route_candidates(&scoped[0], &scoped)?;
-    let mut context = prepare_page(&scoped[0].source, &candidates, None)?;
+    let mut context = prepare_non_routed_page(&scoped[0].source, &candidates)?;
     // 没有路由器：外壳只持有应用级 Store，不装 Outlet。
     context.router = false;
     scoped[0].source = context.source.clone();

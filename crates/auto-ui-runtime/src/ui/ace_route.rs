@@ -570,6 +570,66 @@ pub(super) fn prepare_page(
     candidates: &[ComponentNode],
     native_params: Option<&BTreeMap<String, String>>,
 ) -> Result<RouteSource, String> {
+    prepare_page_with_mode(source, candidates, native_params, true)
+}
+
+pub(super) fn prepare_non_routed_page(
+    source: &str,
+    candidates: &[ComponentNode],
+) -> Result<RouteSource, String> {
+    prepare_page_with_mode(source, candidates, None, false)
+}
+
+fn find_handler_span(source: &str, msg: &str) -> Option<std::ops::Range<usize>> {
+    let bare = format!(".{msg} ->");
+    let pos = source.find(&bare).or_else(|| {
+        let with_params = format!(".{msg}(");
+        let start = source.find(&with_params)?;
+        let bytes = source.as_bytes();
+        let mut paren_depth = 0i32;
+        let mut idx = start + with_params.len() - 1;
+        while idx < bytes.len() {
+            match bytes[idx] {
+                b'(' => paren_depth += 1,
+                b')' => {
+                    paren_depth -= 1;
+                    if paren_depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        source[idx..].find("->").map(|_| start)
+    })?;
+    let brace_rel = source[pos..].find('{')?;
+    let open = pos + brace_rel;
+    let bytes = source.as_bytes();
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < bytes.len() {
+        match bytes[k] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    Some(pos..(k + 1).min(source.len()))
+}
+
+fn prepare_page_with_mode(
+    source: &str,
+    candidates: &[ComponentNode],
+    native_params: Option<&BTreeMap<String, String>>,
+    routed: bool,
+) -> Result<RouteSource, String> {
     use ace_core::source::ast::{Arg, ExprKind};
 
     let widget = page_widget(candidates)
@@ -589,31 +649,8 @@ pub(super) fn prepare_page(
         // 原源**必然可能偏移**）——handler 体一律按 `.msg ->` 文本定位
         // （花括号配平），不信任解析 span。
         let mut span = handler.span.start as usize..handler.span.end as usize;
-        {
-            let needle = format!(".{} ->", handler.msg);
-            if let Some(pos) = source.find(&needle) {
-                if let Some(brace_rel) = source[pos..].find('{') {
-                    let open = pos + brace_rel;
-                    let bytes = source.as_bytes();
-                    let mut depth = 0i32;
-                    let mut k = open;
-                    while k < bytes.len() {
-                        match bytes[k] {
-                            b'{' => depth += 1,
-                            b'}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        k += 1;
-                    }
-                    // 从 `.msg` 起（含 `->`）——下游 split_once("->") 依赖它。
-                    span = pos..(k + 1).min(source.len());
-                }
-            }
+        if let Some(found) = find_handler_span(source, &handler.msg) {
+            span = found;
         }
         if native_params.is_none() && handler.params.is_empty() {
             use ace_core::source::age_component::ComponentStmt;
@@ -640,7 +677,7 @@ pub(super) fn prepare_page(
                 legacy_only = true;
                 commands.insert(handler.msg.clone(), command);
                 replacements.push((span, format!(".{} -> {{}}", handler.msg)));
-            } else {
+            } else if routed {
                 return Err(format!("ace.route.handler: handler {:?} contains a call outside the checked route commands (body: {body:?})", handler.msg));
             }
         }

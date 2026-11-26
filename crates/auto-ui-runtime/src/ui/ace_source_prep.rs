@@ -1164,9 +1164,22 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
                 }
             }
         }
-        // 导入行等长空白化（保持后续字节偏移）。
-        out.push_str(&" ".repeat(body.len()));
-        out.push_str(nl);
+        // PLAN-120（T-14）：只有**整行都是样式导入**时才空白化（样式表按
+        // 本单元内联，导入行消失）。函数/常量导入（041 的
+        // `use bps.navigation.filetree.tree_util: toggle_id`）留给包面按模块
+        // 单元绑定——包面装配会把该模块作为单元追加，空白化会让调用失去绑定。
+        let all_styles = !items.trim().is_empty()
+            && items
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .all(|item| styles.iter().any(|(n, _)| n == item));
+        if all_styles {
+            out.push_str(&" ".repeat(body.len()));
+            out.push_str(nl);
+        } else {
+            out.push_str(line);
+        }
     }
     for (name, lit) in styles {
         out.push_str(&format!("style {name} = {lit}\n"));

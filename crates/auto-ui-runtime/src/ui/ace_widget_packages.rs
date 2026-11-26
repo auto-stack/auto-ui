@@ -200,9 +200,16 @@ fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>)
             if !import.reexport && !syntax.referenced.contains(import.bound_name()) {
                 continue;
             }
-            let [package, module, _] = import.path.as_slice() else {
+            // PLAN-120（T-14）：模块路径可多于两段（041 的
+            // `use bps.navigation.filetree.tree_util: toggle_id`）——首段是包名，
+            // 末段是符号，中间各段拼成点分模块 id（与 VM use 扫描器同义）。
+            let Some((package, tail)) = import.path.split_first() else {
                 continue;
             };
+            if tail.len() < 2 {
+                continue;
+            }
+            let module = tail[..tail.len() - 1].join(".");
             let key = (package.clone(), module.clone());
             if known.contains(&key) {
                 continue;

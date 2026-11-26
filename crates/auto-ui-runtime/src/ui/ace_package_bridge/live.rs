@@ -111,7 +111,45 @@ impl LivePackage {
             {
                 return Ok(None)
             }
-            Err(diagnostics) => return Err(super::package_diagnostic(&diagnostics)),
+            Err(diagnostics) => {
+                // PLAN-120（T-14）：受检包面诊断只有首条会被用户看到；blocker
+                // 枚举需要单元归属与全部诊断。`AUTO_UI_PACKAGE_DIAG=1` 时把
+                // 单元表与每条诊断按单元切片打到 stderr（默认零输出）。
+                if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
+                    for (index, unit) in units.iter().enumerate() {
+                        eprintln!(
+                            "[package-diag] unit {index} {}::{} bytes={}",
+                            unit.package,
+                            unit.id,
+                            unit.source.len()
+                        );
+                    }
+                    for diagnostic in &diagnostics {
+                        eprintln!(
+                            "[package-diag] {}: {} @{}..{}",
+                            diagnostic.code,
+                            diagnostic.message,
+                            diagnostic.span.start,
+                            diagnostic.span.end
+                        );
+                        for unit in units {
+                            let len = unit.source.len();
+                            if diagnostic.span.end > len {
+                                continue;
+                            }
+                            let slice = unit
+                                .source
+                                .get(diagnostic.span.start..diagnostic.span.end)
+                                .unwrap_or("<non-boundary>");
+                            eprintln!(
+                                "[package-diag]   {}::{} => {:?}",
+                                unit.package, unit.id, slice
+                            );
+                        }
+                    }
+                }
+                return Err(super::package_diagnostic(&diagnostics));
+            }
         };
         let root = compiled
             .description
@@ -151,6 +189,9 @@ impl LivePackage {
     ) -> Result<(Arc<Mutex<MountedWidget>>, Option<Arc<WidgetStoreLease>>, PackageFrame), String> {
         let limits = frame_limits();
         let viewport = viewport_width();
+        // PLAN-120 (T-14)：控件内建读回通道（进程级共享 provider；会话创建后、
+        // 首次派发前注入，装载期 handler 也能读编辑器/控制台）。
+        let widget_host = crate::ui::ace_widget_host::UiWidgetHostProvider::shared();
         let restore = |session: &WidgetSession| {
             for (message, value) in super::preferences::restore(preferences) {
                 session.dispatch(message, &[ace_av::age_component::ComponentFieldValue::Str(value)], &limits)?;
@@ -159,6 +200,7 @@ impl LivePackage {
         };
         let (session, frame) = if let Some((owner, instance)) = store {
             let session = self.program.link_routed(generation, viewport, owner, instance)?;
+            session.set_widget_host(Arc::clone(&widget_host));
             let start = || session.start_routed(&limits, || restore(&session));
             let frame = if self.uses_http() {
                 session.with_http_worker(
@@ -177,10 +219,12 @@ impl LivePackage {
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
                 Duration::from_secs(30),
             )?;
+            session.set_widget_host(Arc::clone(&widget_host));
             let frame = session.transaction(|| restore(&session))?;
             (session, frame)
         } else {
             let session = self.program.open_with_viewport(generation, viewport, &limits)?;
+            session.set_widget_host(Arc::clone(&widget_host));
             let frame = session.transaction(|| restore(&session))?;
             (session, frame)
         };

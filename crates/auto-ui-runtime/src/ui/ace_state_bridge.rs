@@ -239,6 +239,10 @@ pub struct AceStateEngine {
     /// 具名 fail-closed）。`SyncSession` 已 Send/Sync，派发可上 worker。
     http_provider:
         Option<std::sync::Arc<std::sync::Mutex<dyn ace_av::component_event_sessions::HttpProvider>>>,
+    /// PLAN-120 (T-14)：受检控件宿主读回通道（UI 桥注入；None=控件内建在
+    /// 执行点具名 fail-closed）。
+    widget_host_provider:
+        Option<std::sync::Arc<std::sync::Mutex<dyn ace_av::component_event_sessions::WidgetHostProvider>>>,
     /// PLAN-108：本程序含 Http 效应（派发整体路由 worker 线程）。
     program_has_http: bool,
     /// PLAN-108：本程序含 `.Tick` handler + `interval` model 字段——组件面
@@ -276,6 +280,7 @@ impl AceStateEngine {
             program_has_http,
             tick_interval_ms,
             http_provider: None,
+            widget_host_provider: None,
             http_pending: Vec::new(),
             slots: Vec::new(),
             force_replay: false,
@@ -350,6 +355,11 @@ impl AceStateEngine {
         // PLAN-108：Http provider 随会话（worker 派发时随会话上 worker 线程）。
         if let Some(provider) = self.http_provider.clone() {
             session.set_http_provider(provider);
+        }
+        // PLAN-120 (T-14)：控件内建读回通道随会话（编辑器/控制台为进程级
+        // 注册表，同一 provider 实例在各会话共享）。
+        if let Some(provider) = self.widget_host_provider.clone() {
+            session.set_widget_host_provider(provider);
         }
         let generation = session.generation();
         self.audit.init_runs += session.audit().init_runs;
@@ -453,6 +463,24 @@ impl AceStateEngine {
             if slot.live {
                 if let Some(session) = slot.session.as_mut() {
                     session.0.set_http_provider(provider.clone());
+                }
+            }
+        }
+    }
+
+    /// PLAN-120 (T-14)：注入受检控件宿主读回通道（UI 桥开窗时调用）；
+    /// 已挂载的存活会话即时补注。
+    pub fn set_widget_host_provider(
+        &mut self,
+        provider: std::sync::Arc<
+            std::sync::Mutex<dyn ace_av::component_event_sessions::WidgetHostProvider>,
+        >,
+    ) {
+        self.widget_host_provider = Some(provider.clone());
+        for slot in self.slots.iter_mut() {
+            if slot.live {
+                if let Some(session) = slot.session.as_mut() {
+                    session.0.set_widget_host_provider(provider.clone());
                 }
             }
         }
@@ -742,6 +770,9 @@ impl AceStateEngine {
         let mut rebuilt = program.open_session(&target)?;
         if let Some(provider) = self.http_provider.clone() {
             rebuilt.set_http_provider(provider);
+        }
+        if let Some(provider) = self.widget_host_provider.clone() {
+            rebuilt.set_widget_host_provider(provider);
         }
         self.audit.links += 1;
         // 状态根替换（旧会话关闭——重建道的可观察事实就是身份更换）。

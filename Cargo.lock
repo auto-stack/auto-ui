@@ -1279,6 +1279,7 @@ dependencies = [
  "ace-a2x-ts",
  "ace-abi",
  "ace-av",
+ "ace-av-core",
  "ace-core",
  "ace-foreign-contract",
  "ace-source-query",

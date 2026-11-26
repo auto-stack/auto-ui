@@ -2370,6 +2370,8 @@ impl NodeDesktopBridge {
                 e.set_http_provider(std::sync::Arc::new(std::sync::Mutex::new(
                     super::ace_state_bridge::UiHttpProvider::new(),
                 )));
+                // PLAN-120 (T-14)：控件内建（编辑器/控制台/文件）读回通道。
+                e.set_widget_host_provider(super::ace_widget_host::UiWidgetHostProvider::shared());
                 engine = Some(BridgeEngine::Component(e));
             }
             Err(e) if e.contains("requires at least one") => {

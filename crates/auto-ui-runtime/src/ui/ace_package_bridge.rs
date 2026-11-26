@@ -1176,8 +1176,33 @@ fn compile_package(
 ) -> Result<AgePackageCompilation, String> {
     let caps = [PACKAGES_CAPABILITY.to_string()];
     let scenario = ComponentScenario { instances, ops };
-    compile_age_package_with_scenario(units, entry, alias, &caps, &scenario)
-        .map_err(|diagnostics| package_diagnostic(&diagnostics))
+    match compile_age_package_with_scenario(units, entry, alias, &caps, &scenario) {
+        Ok(compiled) => Ok(compiled),
+        Err(diagnostics) => {
+            // PLAN-120（T-14）：blocker 枚举需要全部诊断与**当前车道**的单元源。
+            // `AUTO_UI_PACKAGE_DIAG_DIR=<dir>` 时把每个单元写到该目录并把全部
+            // 诊断打到 stderr（默认零输出；诊断字符串只报首条不变）。
+            if let Some(dir) = std::env::var_os("AUTO_UI_PACKAGE_DIAG_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                for (index, unit) in units.iter().enumerate() {
+                    let name = format!(
+                        "{index:02}-{}-{}.at",
+                        unit.package.replace(':', "_"),
+                        unit.id.replace([':', '.'], "_")
+                    );
+                    let _ = std::fs::write(dir.join(name), &unit.source);
+                }
+                for diagnostic in &diagnostics {
+                    eprintln!(
+                        "[package-diag] {}: {} @{:?}",
+                        diagnostic.code, diagnostic.message, diagnostic.span
+                    );
+                }
+            }
+            Err(package_diagnostic(&diagnostics))
+        }
+    }
 }
 
 fn package_diagnostic(diagnostics: &[ace_core::atom_text::Diagnostic]) -> String {
