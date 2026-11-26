@@ -1,0 +1,14 @@
+name: "task-progress-demo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "TaskProgressDialog 任务进度"
+window: "420x560"
+
+dep task_progress {
+    path: "../../packages/task-progress"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

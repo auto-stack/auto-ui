@@ -45,6 +45,7 @@ pub mod present;
 pub mod widget;
 
 pub use contract::{MediaContract, VideoContractDown, VideoContractEvent};
+pub use widget::{host_channel, send_host_command, VideoHostBridge, VideoHostCommand, VideoSnapshot};
 pub use engine::{MpvEngine, MpvEventInfo, MpvUnavailable};
 pub use frame::FrameBuffer;
 pub use loader::{MpvApi, MpvLoadError, MpvSymbols};

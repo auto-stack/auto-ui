@@ -293,6 +293,10 @@ pub struct AceStateEngine {
     alias: LegacyWidgetAlias,
     program: ComponentEventSessionProgram,
     slots: Vec<AceStateSlot>,
+    /// PLAN-110：控件宿主通道（编辑器/媒体等宿主效应），随 attach 下发给每个会话。
+    widget_host_provider: Option<
+        std::sync::Arc<std::sync::Mutex<dyn ace_av::component_event_sessions::WidgetHostProvider>>,
+    >,
     /// PLAN-1134（T-02）：事件台账（序号 → 终态；有界）。
     event_log: std::collections::VecDeque<EventRecord>,
     /// PLAN-1134（T-02）：下一个事件序号（单调，含被拒绝者）。
@@ -359,6 +363,7 @@ impl AceStateEngine {
             slice_pending: Vec::new(),
             slice_steps: None,
             slots: Vec::new(),
+            widget_host_provider: None,
             event_log: std::collections::VecDeque::new(),
             next_event_seq: 0,
             force_replay: false,
@@ -591,6 +596,23 @@ impl AceStateEngine {
     /// PLAN-108：本程序的 Tick 合成间隔（None=无 .Tick/interval）。
     pub fn tick_interval_ms(&self) -> Option<u32> {
         self.tick_interval_ms
+    }
+
+    /// PLAN-110：把控件宿主通道转给每个 live 会话（编辑器/媒体等宿主效应）。
+    pub fn set_widget_host_provider(
+        &mut self,
+        provider: std::sync::Arc<
+            std::sync::Mutex<dyn ace_av::component_event_sessions::WidgetHostProvider>,
+        >,
+    ) {
+        self.widget_host_provider = Some(provider.clone());
+        for slot in self.slots.iter_mut() {
+            if slot.live {
+                if let Some(session) = slot.session.as_mut() {
+                    session.0.set_widget_host_provider(provider.clone());
+                }
+            }
+        }
     }
 
     pub fn set_http_provider(

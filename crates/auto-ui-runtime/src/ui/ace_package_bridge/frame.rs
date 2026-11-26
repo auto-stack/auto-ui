@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ace_av::age_component::ComponentFieldValue;
 use ace_av::age_package::{WidgetElement, WidgetEvent, WidgetViewItem};
 use ace_av::age_package::live_session::{WidgetFocusRequest, WidgetNavigationRequest};
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePackageDescription, AgeWidgetProperty, AgeWidgetRef, AgeWidgetRefs,
+    ForwardLiteral,
 };
 
 use crate::ui::ace_vue_script::channel_pascal;
@@ -122,6 +124,11 @@ pub(crate) struct PackageControl {
     pub context_menu: Option<usize>,
     pub double_click: Option<usize>,
     pub input: Option<usize>,
+    /// PLAN-120（T-15）：`oncursor` 的受检事件目标（编辑器光标/选区变化）。
+    pub cursor: Option<usize>,
+    /// PLAN-120：这个 `oninput` 属于受检编辑器（内容变化），不是文本控件的
+    /// 键入——只有它接受 `EditorChange`。
+    pub editor_change: bool,
     editor_focus: Option<String>,
     pub submit: Option<usize>,
     pub on_focus: bool,
@@ -154,6 +161,10 @@ pub struct PackageAction {
     pub(super) message: String,
     pub(super) anchor: ace_core::atom_text::Span,
     pub(super) input_value: Option<usize>,
+    /// PLAN-120：`oninput` 属于受检编辑器（接受 `EditorChange`）而非文本控件。
+    editor_change: bool,
+    /// PLAN-110：`input (value: .field)` 绑定的模型字段；键入全文先写回它。
+    pub(super) value_field: Option<String>,
     disabled: bool,
     queued_control: Option<String>,
 }
@@ -373,7 +384,18 @@ impl PackageFrame {
                 && !action.source.key.eq_ignore_ascii_case("onfocus")
                 && !action.source.key.eq_ignore_ascii_case("onblur")
                 && input.matches_surface(action)
-                && action.source.key.eq_ignore_ascii_case("oninput") == matches!(input, PackageEventInput::Text(_))
+                // `input`/`textarea` 的 oninput 只收文本；受检编辑器的 oninput
+                // 是内容变化（不带载荷，处理器读注册表）。
+                && match input {
+                    PackageEventInput::Text(_) => {
+                        action.source.key.eq_ignore_ascii_case("oninput")
+                    }
+                    PackageEventInput::EditorChange => {
+                        action.editor_change
+                            && action.source.key.eq_ignore_ascii_case("oninput")
+                    }
+                    _ => !action.source.key.eq_ignore_ascii_case("oninput"),
+                }
                 && match input {
                     PackageEventInput::Pen { .. } => {
                         action.source.key.to_ascii_lowercase().starts_with("onpen")
@@ -633,7 +655,7 @@ impl ViewBindings<'_> {
                 if path.is_empty() || self.live_children {
                     continue;
                 }
-                let (node, message, instance) = self.route(&timer.message)?;
+                let (node, message, instance, _) = self.route(&timer.message)?;
                 let component = &self.description.components[node];
                 if !component.messages.iter().any(|row| row.name == message && row.payload.is_empty()) {
                     return Err(format!("ace.desktop.widget-timer: '{message}' must take no payload"));
@@ -840,7 +862,9 @@ impl ViewBindings<'_> {
     }
 
     fn action(&mut self, event: &WidgetEvent, disabled: bool) -> Result<usize, String> {
-        let (node, message, instance) = self.route(&event.message)?;
+        let (node, message, instance, carried) = self.route(&event.message)?;
+        let forwarded = (!carried.is_empty()).then(|| WidgetEvent { args: carried, ..event.clone() });
+        let event = forwarded.as_ref().unwrap_or(event);
         let target = self.actions.len();
         self.actions.push(PackageAction {
             source: event.clone(),
@@ -849,6 +873,8 @@ impl ViewBindings<'_> {
             message,
             anchor: self.description.components[node].head_span,
             input_value: event.input_text,
+            editor_change: false,
+            value_field: None,
             disabled,
             queued_control: None,
         });
@@ -861,14 +887,30 @@ impl ViewBindings<'_> {
             let name = event.key.to_ascii_lowercase();
             let mut parts = name.split('.');
             match parts.next() {
-                Some("oninput") if matches!(element.tag.as_str(), "input" | "textarea") && name == "oninput" => {
-                    control.input = Some(self.editor_action(event, true)?);
+                Some("oninput")
+                    if matches!(
+                        element.tag.as_str(),
+                        "input" | "textarea" | "code_editor" | "code-editor"
+                    ) && name == "oninput" =>
+                {
+                    let editor = matches!(element.tag.as_str(), "code_editor" | "code-editor");
+                    let target = self.editor_action(event, true)?;
+                    self.actions[target].editor_change = editor;
+                    self.actions[target].value_field = bound_field(element);
+                    control.input = Some(target);
                     if element.tag == "input" {
                         control.editor_focus = Some(crate::ui::view::fallback_input_id(
                             property(element, "placeholder").unwrap_or_default(), None,
                             property(element, "type") == Some("password"),
                         ));
                     }
+                }
+                // PLAN-120（T-15）：编辑器光标/选区变化——事件不带载荷，处理
+                // 器经 `code_editor_cursor_*`/`selection_len` 读回。
+                Some("oncursor")
+                    if matches!(element.tag.as_str(), "code_editor" | "code-editor") =>
+                {
+                    control.cursor = Some(self.action(event, false)?);
                 }
                 Some("onenter") if element.tag == "input" && name == "onenter" => {
                     control.submit = Some(self.editor_action(event, false)?);
@@ -953,17 +995,28 @@ impl ViewBindings<'_> {
         self.queued_actions.entry(key).and_modify(|previous| *previous = None).or_insert(Some(target));
     }
 
-    fn route(&self, message: &str) -> Result<(usize, String, Vec<usize>), String> {
+    /// Resolve an event to `(component, message, instance path, forwarded payload)`.
+    ///
+    /// PLAN-110: a unit handler whose body only calls a channel is a pass-through.
+    /// A live stateful component still runs that handler itself (the verified code
+    /// delivers the channel call); a pass-through skipped here keeps the author's
+    /// constant payload as the event payload instead of dropping it.
+    fn route(&self, message: &str) -> Result<(usize, String, Vec<usize>, Vec<ComponentFieldValue>), String> {
         let mut message = message;
+        let mut carried = Vec::new();
         for (node, site, position) in self.nodes.iter().rev() {
             let component = &self.description.components[*node];
             let forward = component.handler_forwards.get(message);
-            if forward.is_none() && component
-                .handler_msgs
-                .iter()
-                .any(|handler| handler == message)
-            {
-                return Ok((*node, message.to_owned(), position.clone()));
+            let handled = component.handler_msgs.iter().any(|handler| handler == message);
+            let literals = forward.map(|(_, literals)| literals.as_slice()).unwrap_or_default();
+            let stateful = forward.is_none()
+                || component.handler_msgs.len() != component.handler_forwards.len()
+                || !component.fields.is_empty();
+            if handled && (forward.is_none() || (self.live_children && stateful && !literals.is_empty())) {
+                return Ok((*node, message.to_owned(), position.clone(), carried));
+            }
+            if !literals.is_empty() {
+                carried = literals.iter().map(forwarded_literal).collect();
             }
             message = site
                 .and_then(|site| {
@@ -975,7 +1028,7 @@ impl ViewBindings<'_> {
                             return None;
                         };
                         let matches = match forward {
-                            Some(channel) => name == channel,
+                            Some((channel, _)) => name == channel,
                             None => channel_pascal(name) == message,
                         };
                         matches.then_some(target.as_str())
@@ -992,6 +1045,21 @@ impl ViewBindings<'_> {
             "ace.desktop.widget-event-route: unresolved callback `{message}`"
         ))
     }
+}
+
+/// PLAN-110: a constant payload of a unit handler keeps the author's literal kind
+/// (`"42"` stays a string; it is not re-inferred from its text).
+fn forwarded_literal(literal: &ForwardLiteral) -> ComponentFieldValue {
+    match literal {
+        ForwardLiteral::Str(text) => ComponentFieldValue::Str(text.clone()),
+        ForwardLiteral::Int(value) => ComponentFieldValue::Int(*value),
+        ForwardLiteral::Bool(value) => ComponentFieldValue::Bool(*value),
+    }
+}
+
+/// PLAN-110：`input (value: .field)` 绑定的模型字段；键入全文先写回它。
+fn bound_field(element: &WidgetElement) -> Option<String> {
+    (element.tag == "input").then(|| element.value_field.clone()).flatten()
 }
 
 fn property<'a>(element: &'a WidgetElement, name: &str) -> Option<&'a str> {

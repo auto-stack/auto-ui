@@ -40,8 +40,9 @@ use crate::ui::ace_state_bridge::{
 use crate::ui::{Component, View};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use ace_av::age_component::ComponentFieldValue;
 
 use ace_av::age_component::InitialValue as EngineInitialValue;
 use ace_av::age_component::{
@@ -919,6 +920,27 @@ fn push_script_click_message(id: i32, instance: usize, message: &str) {
     }
 }
 
+/// PLAN-120（T-15）：脚本步的受检编辑器内容变化——与 Iced 编辑器
+/// `on_change` 发出的 `PackageEditorChange` 同一条队列事件。
+fn push_script_editor_change(id: i32, instance: usize, target: usize) {
+    let revision = host().write().unwrap().get(id)
+        .and_then(|session| session.package_frame(instance))
+        .map(|frame| frame.revision);
+    if let Some(revision) = revision {
+        queue_package_event(id, instance, revision, target, PackageEventInput::EditorChange, true);
+    }
+}
+
+/// PLAN-120（T-15）：受检编辑器的内容变化（CPU 测试/宿主观察面）——与 Iced
+/// 编辑器 `on_change`、脚本步 `edit` 同一条队列事件；目标取帧里 `oninput` 的
+/// 受检事件编号。
+pub fn push_editor_change(instance: usize, target: usize) {
+    let current = host().read().ok().and_then(|host| host.current);
+    if let Some(id) = current {
+        push_script_editor_change(id, instance, target);
+    }
+}
+
 fn push_script_click(id: i32, instance: usize, target: usize) {
     let revision = host().write().unwrap().get(id)
         .and_then(|session| session.package_frame(instance))
@@ -934,7 +956,12 @@ fn push_script_click(id: i32, instance: usize, target: usize) {
 pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
     match message {
         NodeDesktopMsg::PackageClick { session, instance, revision, target } => {
+            // PLAN-120：任一受检点击都收起该实例打开的菜单。
+            crate::ui::ace_node_desktop::package_view::menubar_close_instance(session, instance);
             push_package_event(session, instance, revision, target, PackageEventInput::Activation);
+        }
+        NodeDesktopMsg::PackageEditorChange { session, instance, revision, target } => {
+            push_package_event(session, instance, revision, target, PackageEventInput::EditorChange);
         }
         NodeDesktopMsg::PackagePointer { session, instance, revision, target, x, y } => {
             push_package_event(session, instance, revision, target, PackageEventInput::Pointer { x, y });
@@ -1462,6 +1489,202 @@ pub struct InputSpec {
     pub numeric: bool,
 }
 
+/// PLAN-110（Q8）：宿主流订阅（SSE）在读线程与桥之间共享的状态。
+#[derive(Default)]
+pub struct StreamHub {
+    stop: AtomicBool,
+    queue: Mutex<VecDeque<(usize, String, serde_json::Value)>>,
+    status: Mutex<Vec<StreamStatus>>,
+}
+
+/// One subscribed endpoint's observation (evidence for "the stream is connected").
+#[derive(Debug)]
+pub struct StreamStatus {
+    pub path: String,
+    pub connected: AtomicBool,
+    pub events: AtomicUsize,
+    /// T-04 R-07：收到但没有显式路由、因此未派发的事件数。
+    pub skipped: AtomicUsize,
+    pub reconnects: AtomicUsize,
+    pub last_error: Mutex<String>,
+}
+
+impl StreamStatus {
+    fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            connected: AtomicBool::new(false),
+            events: AtomicUsize::new(0),
+            skipped: AtomicUsize::new(0),
+            reconnects: AtomicUsize::new(0),
+            last_error: Mutex::new(String::new()),
+        }
+    }
+}
+
+/// A stream variant routed to the root message whose record payload carries it.
+#[derive(Clone)]
+struct StreamRoute {
+    endpoint: usize,
+    tag: String,
+    message: String,
+    fields: Vec<String>,
+}
+
+fn stream_origin(origin: &str) -> Option<(String, u16)> {
+    let rest = origin.trim_end_matches('/').strip_prefix("http://")?;
+    let (host, port) = match rest.rfind(':') {
+        Some(at) => (rest[..at].to_owned(), rest[at + 1..].parse().ok()?),
+        None => (rest.to_owned(), 80),
+    };
+    Some((host, port))
+}
+
+/// Refill the body buffer; `Ok(false)` means the read timed out (the caller re-checks the stop flag).
+fn refill_body(reader: &mut std::io::BufReader<std::net::TcpStream>, body: &mut Vec<u8>, chunked: bool) -> std::io::Result<bool> {
+    use std::io::{BufRead, Read};
+    if !chunked {
+        let mut line = Vec::new();
+        return match reader.read_until(b'\n', &mut line) {
+            Ok(0) => Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed")),
+            Ok(_) => {
+                body.extend_from_slice(&line);
+                Ok(true)
+            }
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    let mut size = String::new();
+    // A zero-size chunk ends a chunked body; an idle read times out first.
+    match reader.read_line(&mut size) {
+        Ok(0) => return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed")),
+        Ok(_) => {}
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let length = usize::from_str_radix(size.trim().split(';').next().unwrap_or(""), 16)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if length == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream ended"));
+    }
+    let mut data = vec![0u8; length + 2];
+    reader.read_exact(&mut data)?;
+    data.truncate(length);
+    body.extend_from_slice(&data);
+    Ok(true)
+}
+
+/// Read one SSE connection to its end; every complete event's data goes to `on_event`.
+fn read_event_stream(
+    stream: std::net::TcpStream,
+    stop: &AtomicBool,
+    mut on_event: impl FnMut(&str),
+) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader, Read};
+    stream.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    if !line.contains(" 200 ") {
+        return Err(std::io::Error::new(std::io::ErrorKind::Other, format!("stream refused: {}", line.trim())));
+    }
+    let mut chunked = false;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed in its head"));
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            chunked = true;
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    let mut body = Vec::new();
+    let mut scanned = 0usize;
+    let mut data: Vec<String> = Vec::new();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let Some(end) = body[scanned..].iter().position(|&byte| byte == b'\n') else {
+            if !refill_body(&mut reader, &mut body, chunked)? {
+                continue;
+            }
+            if body.len() == scanned && !chunked {
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed"));
+            }
+            continue;
+        };
+        let text = String::from_utf8_lossy(&body[scanned..scanned + end]).trim_end_matches('\r').to_owned();
+        scanned += end + 1;
+        if text.is_empty() {
+            if !data.is_empty() {
+                on_event(&data.join("\n"));
+                data.clear();
+            }
+        } else if let Some(value) = text.strip_prefix("data:") {
+            data.push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+        }
+    }
+}
+
+/// One endpoint reader: connects, reads until the stream ends, reconnects until stopped.
+fn spawn_stream_reader(hub: Arc<StreamHub>, endpoint: usize, origin: &str, path: &str, discriminator: String) {
+    let Some((host, port)) = stream_origin(origin) else { return };
+    let path = path.to_owned();
+    std::thread::Builder::new()
+        .name("ace-stream".into())
+        .spawn(move || loop {
+            if hub.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
+            );
+            let outcome = std::net::TcpStream::connect((host.as_str(), port))
+                .map_err(std::io::Error::from)
+                .and_then(|mut stream| {
+                    stream.set_nodelay(true)?;
+                    {
+                        use std::io::Write;
+                        stream.write_all(request.as_bytes())?;
+                    }
+                    hub.status.lock().map(|status| status[endpoint].connected.store(true, Ordering::Relaxed)).map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "stream status unavailable"))?;
+                    let _ = stream.set_write_timeout(None);
+                    read_event_stream(stream, &hub.stop, |data| {
+                        let (Ok(event), Some(tag)) = (
+                            serde_json::from_str::<serde_json::Value>(data),
+                            serde_json::from_str::<serde_json::Value>(data).ok().and_then(|event| event.get(&discriminator)?.as_str().map(str::to_owned)),
+                        ) else { return };
+                        if let (Ok(mut queue), Ok(status)) = (hub.queue.lock(), hub.status.lock()) {
+                            queue.push_back((endpoint, tag, event));
+                            status[endpoint].events.fetch_add(1, Ordering::Relaxed);
+                        }
+                    })
+                });
+            if let Ok(status) = hub.status.lock() {
+                status[endpoint].connected.store(false, Ordering::Relaxed);
+                if let (Err(error), Ok(mut slot)) = (&outcome, status[endpoint].last_error.lock()) {
+                    *slot = error.to_string();
+                }
+            }
+            for _ in 0..10 {
+                if hub.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if let Ok(status) = hub.status.lock() {
+                status[endpoint].reconnects.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+        .ok();
+}
+
 /// 一步的结果（测试/证据消费）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepOutcome {
@@ -1487,6 +1710,11 @@ pub enum ScriptStep {
     /// 目标编号会随帧变化（打开对话框、行数变化都会重排），脚本要驱动
     /// "选中行 → 结束进程 → 确认/取消"这类多帧流程时只能用消息名定位。
     ClickMessage { instance: usize, message: String },
+
+    /// PLAN-120（T-15）：受检编辑器内容变化（目标=编辑器 `oninput` 的受检
+    /// 事件编号；不带文本载荷——处理器读注册表）。与 Iced 编辑器 `on_change`
+    /// 发的是同一条消息。
+    Edit { instance: usize, target: usize },
     Navigate { path: String },
     /// PLAN-118：canvas tap 脚本步（逻辑坐标 → 场景 hit_test → onhit 载荷）。
     Tap {
@@ -1523,13 +1751,23 @@ pub enum ScriptStep {
     Reopen,
     /// 向最近关闭的 session 定向晚到事件（世代纪律反例靶）。
     LateClick,
+    /// PLAN-115：操作 `<video controls>` 的原生控件条（playpause / seek / mute）——
+    /// 与真实点击同一条通道（`VideoHostBridge` → GPU 准备阶段应用到引擎）。
+    /// 只在 `mpv-widget` 构建里存在（控件条依赖该 feature 的运行时通道）。
+    #[cfg(feature = "mpv-widget")]
+    Media {
+        command: crate::ui::mpv::VideoHostCommand,
+    },
 }
 
 /// A scripted event's one numeric payload.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum SendValue {
     Int(i64),
     Float(f64),
+    /// PLAN-120（T-15）：文本载荷（`TreeSelect(str)`/`TreeToggle(str)` 这类
+    /// 树节点消息）——脚本里非数值的值位一律按文本理解。
+    Text(String),
 }
 
 fn route_navigation(request: &ace_av::age_package::live_session::WidgetNavigationRequest) -> RouteNavigation {
@@ -1566,6 +1804,9 @@ pub struct NodeDesktopBridge {
     pub errors: Vec<String>,
     script: Vec<(usize, ScriptStep)>,
     tick_no: usize,
+    /// PLAN-110（Q8）：宿主流订阅（SSE）——读线程共享态与「变体 → 根消息」路由。
+    streams: Option<Arc<StreamHub>>,
+    stream_routes: Vec<StreamRoute>,
     /// PLAN-104：装载时的 view 树（条件可见性求值用；叶序与 texts 一致）。
     view_items: Vec<ace_core::source::age_component::ComponentViewItem>,
     widget_initial_bools: std::collections::BTreeMap<String, bool>,
@@ -1580,6 +1821,8 @@ pub struct NodeDesktopBridge {
     route_button_spans: Vec<usize>,
     package_route_handlers: Option<RouteHandlers>,
     shortcuts: std::collections::BTreeMap<String, String>,
+    /// PLAN-120：`actions` 注册表（工具栏合成与 `enabled_if` 的来源）。
+    actions: super::ace_actions::Registry,
     pending_shortcuts: VecDeque<String>,
     route_requests: VecDeque<RouteNavigation>,
     route_activation: Option<(usize, PackageQueuedAction)>,
@@ -2457,7 +2700,13 @@ impl NodeDesktopBridge {
             if candidates.first().is_some_and(|node| node.members.iter().any(|row| row.role == "route")) {
                 let app = std::path::Path::new(path);
                 let (units, paths) = front_package_units(app, package_src, &front_route_modules(app)?)?;
-                return Self::load_front_package(app, units, instances, paths);
+                return Self::load_front_package(
+                    app,
+                    units,
+                    instances,
+                    paths,
+                    &(str::to_string as fn(&str) -> String),
+                );
             }
             if candidates.iter().any(|node| !node.package_imports.is_empty())
                 || candidates.first().is_some_and(|node| node.members.iter().any(|row| {
@@ -2586,6 +2835,8 @@ impl NodeDesktopBridge {
                 e.set_http_provider(std::sync::Arc::new(std::sync::Mutex::new(
                     super::ace_state_bridge::UiHttpProvider::new(),
                 )));
+                // PLAN-120 (T-14)：控件内建（编辑器/控制台/文件）读回通道。
+                e.set_widget_host_provider(super::ace_widget_host::UiWidgetHostProvider::shared());
                 engine = Some(BridgeEngine::Component(e));
             }
             Err(e) if e.contains("requires at least one") => {
@@ -2697,6 +2948,8 @@ impl NodeDesktopBridge {
             errors: Vec::new(),
             script: Vec::new(),
             tick_no: 0,
+            streams: None,
+            stream_routes: Vec::new(),
             view_items: node.view.tree.clone(),
             widget_initial_bools: widgets::initial_bools(&node.fields),
             public_assets: None,
@@ -2707,6 +2960,7 @@ impl NodeDesktopBridge {
             route_button_spans: Vec::new(),
             package_route_handlers: None,
             shortcuts: Default::default(),
+            actions: Default::default(),
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,
@@ -2748,7 +3002,7 @@ impl NodeDesktopBridge {
             let modules = front_route_modules(app_at)?;
             let (units, paths) =
                 super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
-            Self::load_front_package(app_at, units, instances, paths)
+            Self::load_front_package(app_at, units, instances, paths, rewrite)
         })
     }
 
@@ -2757,11 +3011,47 @@ impl NodeDesktopBridge {
         units: Vec<PackageModuleInput>,
         instances: usize,
         paths: RouteModulePaths,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Self, String> {
         let mut units = super::ace_source_prep::prepare_store_units(units);
-        let backend = super::ace_back_api::append_contract(
+        // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
+        // 里做这一步；这里的整应用此前只看入口单元。
+        // PLAN-1146：`use { package: … }` 可以声明在任一兄弟单元里（015 的
+        // `editor.at` 导入 `tag_input`），逐个应用单元收集；解析不出候选的
+        // 单元（纯 store）没有视图，跳过。
+        let importers: Vec<(std::path::PathBuf, String, Vec<ace_core::source::age_component::ComponentNode>)> = units
+            .iter()
+            .filter(|unit| unit.package == "app")
+            .filter_map(|unit| {
+                let nodes = super::ace_route::route_candidates(unit, &units).ok()?;
+                let path = paths
+                    .get(&format!("app::{}", unit.id))
+                    .cloned()
+                    .unwrap_or_else(|| app_at.to_path_buf());
+                Some((path, unit.source.clone(), nodes))
+            })
+            .collect();
+        let mut package_paths = BTreeMap::new();
+        for (path, source, nodes) in &importers {
+            let appended =
+                super::ace_widget_packages::append_widget_packages(path, source, nodes, &mut units)?;
+            package_paths.extend(appended);
+        }
+        let backend = match super::ace_back_api::append_contract(
             app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
-        )?;
+        )? {
+            Some(path) => {
+                // PLAN-1146（015）：生成的后端绑定也是一个单元，宿主的地址改写
+                // （`--back-origin` 把 `auto:back:` 前缀换成真实后端）同样作用到它。
+                if let Some(binding) = units.last_mut() {
+                    binding.source = rewrite(&binding.source);
+                }
+                Some(path)
+            }
+            // PLAN-115 r2：合同已被 prep 内联（`use back.api` 被空白化），
+            // `append_contract` 看不到导入；仍按工程入口挂上受检后端会话。
+            None => super::ace_back_api_legacy::back_api_entry(app_at),
+        };
         let mut bridge = Self::load_prepared_package_paths(units, "app::app", instances, paths)?;
         if let Some(back_entry) = backend {
             let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
@@ -2917,6 +3207,8 @@ impl NodeDesktopBridge {
             errors: Vec::new(),
             script: Vec::new(),
             tick_no: 0,
+            streams: None,
+            stream_routes: Vec::new(),
             view_items: node.view.tree.clone(),
             widget_initial_bools: widgets::initial_bools(&node.fields),
             public_assets: None,
@@ -2927,11 +3219,36 @@ impl NodeDesktopBridge {
             route_button_spans: Vec::new(),
             package_route_handlers: None,
             shortcuts: if checked { super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages) } else { Default::default() },
+            actions: node.members.iter()
+                .filter(|row| row.role == "actions")
+                .find_map(|row| row.text.as_deref())
+                .map(super::ace_actions::parse)
+                .unwrap_or_default(),
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
         })
+    }
+
+    /// PLAN-120：按当前根状态判断动作是否可派发（`enabled_if` 为假或读不到
+    /// 字段时为否）。字段按合并根状态匹配：`.store.x` 与 `x` 同义，导入的
+    /// store 字段在状态里以 `st_` 前缀出现。
+    pub(super) fn action_enabled(&self, handler: &str) -> bool {
+        let field = |name: &str| -> Option<super::ace_condition::Value> {
+            let name = name.trim_start_matches("store.").trim_start_matches('.');
+            // 受检会话的 `last_states` 在装载时为空，读当前真值。
+            self.states(0)?
+                .iter()
+                .find(|(key, _)| key == name || *key == format!("st_{name}") || key.strip_prefix("st_") == Some(name))
+                .and_then(|(_, value)| match value {
+                    AceStateValue::Int(value) => Some(super::ace_condition::Value::Int(*value)),
+                    AceStateValue::Bool(value) => Some(super::ace_condition::Value::Bool(*value)),
+                    AceStateValue::Str(value) => Some(super::ace_condition::Value::Str(value.clone())),
+                    AceStateValue::F32(_) => None,
+                })
+        };
+        super::ace_condition::action_enabled(&self.actions, handler, &field)
     }
 
     pub(super) fn set_source_assets(&mut self, source: &std::path::Path) {
@@ -3370,6 +3687,10 @@ impl NodeDesktopBridge {
     fn step_inner(&mut self) -> StepOutcome {
         self.tick_no += 1;
         self.run_due_script();
+        // PLAN-110（Q8）：取一条已到达的流事件；它占用这一步的派发位。
+        if let Some(outcome) = self.pump_streams() {
+            return outcome;
+        }
         // PLAN-108（T-03c M2）：收取在途 Http 派发（不阻塞）；完成/迟到
         // 落账或丢弃（世代核对——卸载后迟到结果隔离）。
         if let Some(BridgeEngine::Component(engine)) = self.engine.as_mut() {
@@ -3607,6 +3928,16 @@ impl NodeDesktopBridge {
             if terminal == EventTerminal::Closed {
                 continue;
             }
+            // PLAN-110：该次更新可能夹带子→父根转发，统一重放（master 侧语义，
+            // 与 owner 的提前出帧并存：转发重放优先发布它自己的终态）。
+            let replay = engine.replay_root_forwards(instance);
+            self.errors.extend(replay.errors);
+            if replay.replayed > 0 && result.is_ok() {
+                return match replay.states {
+                    Some(states) => self.publish_package_frame(instance, &message, states),
+                    None => StepOutcome::Idle,
+                };
+            }
             return match result {
                 Ok(states) => self.publish_package_frame(instance, &message, states),
                 Err(error) => {
@@ -3751,7 +4082,13 @@ impl NodeDesktopBridge {
                 self.set_package_worker_pending(instance, true);
                 StepOutcome::Idle
             }
-            Ok((_, DispatchOutcome::Dropped(reason))) => StepOutcome::DispatchRefused(format!("{reason:?}")),
+            Ok((_, DispatchOutcome::Dropped(reason))) => {
+                // PLAN-111：拒绝原因要留在证据里（此前只返回 StepOutcome，脚本/验收
+                // 只能看到"事件被消费但无效果"）。
+                let message = format!("{reason:?}");
+                self.errors.push(message.clone());
+                StepOutcome::DispatchRefused(message)
+            }
             Err(error) => {
                 self.errors.push(error.clone());
                 StepOutcome::DispatchRefused(error)
@@ -4062,6 +4399,10 @@ impl NodeDesktopBridge {
 
     /// 关闭当前 session（AV `ui_close`）；后续 apply/poll 具名拒、late 事件丢弃。
     pub fn close_session(&mut self) -> Result<(), String> {
+        // PLAN-120：会话关闭即释放其 menubar 开合状态。
+        if let Some(session) = self.session {
+            crate::ui::ace_node_desktop::package_view::menubar_release_session(session);
+        }
         self.close_lane(true)
     }
 
@@ -4157,6 +4498,18 @@ impl NodeDesktopBridge {
                         queue_current_event(instance, target, true);
                     }
                 }
+                ScriptStep::Edit { instance, target } => {
+                    if let Some(session) = self.session {
+                        push_script_editor_change(session, instance, target);
+                    }
+                }
+                #[cfg(feature = "mpv-widget")]
+                ScriptStep::Media { command } => {
+                    if !crate::ui::mpv::send_host_command(command) {
+                        self.errors
+                            .push(format!("media {command:?}: no video control is mounted"));
+                    }
+                }
                 ScriptStep::ClickPage { instance, target } => {
                     if let Some(session) = self.routes.as_ref().and_then(|routes| routes.page_session()) {
                         push_script_click(session, instance, target);
@@ -4198,10 +4551,20 @@ impl NodeDesktopBridge {
                     }
                 }
                 ScriptStep::Send { instance, message, value } => {
-                    let args = vec![match value {
-                        SendValue::Int(value) => AceStateValue::Int(value as i32),
-                        SendValue::Float(value) => AceStateValue::F32(value as f32),
-                    }];
+                    // PLAN-120（T-15）：unit 消息（`msg` 里没有载荷）不塞实参——
+                    // 否则派发在入口处以 `entry expects 0 args` 具名拒。脚本语法
+                    // 仍要求写出数值位，对 0 元消息直接忽略。
+                    let unit_message = matches!(&self.engine, Some(BridgeEngine::Package(engine))
+                        if engine.message_arity(&message) == Some(0));
+                    let args = if unit_message {
+                        Vec::new()
+                    } else {
+                        vec![match value {
+                            SendValue::Int(value) => AceStateValue::Int(value as i32),
+                            SendValue::Float(value) => AceStateValue::F32(value as f32),
+                            SendValue::Text(value) => AceStateValue::Str(value.clone()),
+                        }]
+                    };
                     // A checked package view only reads its revisioned queue.
                     if let (true, Some(session)) = (self.has_checked_package_view(), self.session) {
                         push_script_package_event(session, instance, message, args);
@@ -4274,7 +4637,7 @@ impl NodeDesktopBridge {
             .filter(|(_, step)| {
                 matches!(
                     step,
-                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::TypeText { .. }
+                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::Edit { .. } | ScriptStep::TypeText { .. }
                         | ScriptStep::TypePageText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
                 )
             })
@@ -4314,6 +4677,125 @@ impl NodeDesktopBridge {
     }
 
     /// 宿主侧全部证据（JSON 面；exe/test 消费）。
+
+    /// PLAN-110（Q8）：订阅后端的 `~Stream` 端点。**流事件只在显式路由时派发**：
+    /// `变体=根消息`（T-04 R-07——自动匹配记录载荷 handler 是不安全的：把记录
+    /// push 进 json 动态列表的 handler 会让会话此后每次过渡都 trap，017 的
+    /// `NewMessage` 正是如此）。目标带记录载荷时按字段派发，否则是单元消息；
+    /// 没有路由的变体计入 `skipped`，不派发、不记错。
+    pub fn subscribe_streams(
+        &mut self,
+        origin: &str,
+        endpoints: &[auto_ui_compiler::aura::StreamEndpoint],
+        overrides: &[(String, String)],
+    ) {
+        let Some(BridgeEngine::Package(engine)) = &self.engine else {
+            self.errors.push("ace.desktop.stream: streams need the checked package lane".into());
+            return;
+        };
+        let messages = self.identities.first().map(|identity| engine.payload_messages(identity)).unwrap_or_default();
+        let hub = StreamHub {
+            status: Mutex::new(endpoints.iter().map(|endpoint| StreamStatus::new(&endpoint.path)).collect()),
+            ..StreamHub::default()
+        };
+        let mut routes = Vec::new();
+        for (index, endpoint) in endpoints.iter().enumerate() {
+            for (tag, action) in &endpoint.variants {
+                let Some(target) = overrides
+                    .iter()
+                    .find(|(variant, _)| variant == action || variant == tag)
+                    .map(|(_, message)| message.clone())
+                else {
+                    continue;
+                };
+                let fields = messages
+                    .iter()
+                    .find(|(message, _)| *message == target)
+                    .map(|(_, fields)| fields.clone())
+                    .unwrap_or_default();
+                routes.push(StreamRoute { endpoint: index, tag: tag.clone(), message: target, fields });
+            }
+        }
+        let hub = Arc::new(hub);
+        for (index, endpoint) in endpoints.iter().enumerate() {
+            spawn_stream_reader(hub.clone(), index, origin, &endpoint.path, endpoint.discriminator.clone());
+        }
+        self.streams = Some(hub);
+        self.stream_routes = routes;
+    }
+
+    /// Deliver the next queued stream event to its root message, when the lane is free.
+    fn pump_streams(&mut self) -> Option<StepOutcome> {
+        let hub = self.streams.clone()?;
+        let (endpoint, tag, data) = hub.queue.lock().ok()?.pop_front()?;
+        let Some(route) = self
+            .stream_routes
+            .iter()
+            .find(|route| route.endpoint == endpoint && route.tag == tag)
+            .cloned()
+        else {
+            hub.status.lock().ok()?[endpoint].skipped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        if self.session.is_none() {
+            hub.queue.lock().ok()?.push_front((endpoint, tag, data));
+            return None;
+        }
+        let fields: Result<Vec<ComponentFieldValue>, String> = route
+            .fields
+            .iter()
+            .map(|field| stream_field(field, &data))
+            .collect::<Result<_, _>>();
+        let dispatch = fields.and_then(|fields| {
+            let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+                return Err("ace.desktop.stream: streams need the checked package lane".to_owned());
+            };
+            let identity = &self.identities[0];
+            if route.fields.is_empty() {
+                engine.dispatch(identity, &route.message)
+            } else {
+                engine.dispatch_root_record(identity, &route.message, &fields)
+            }
+        });
+        match dispatch {
+            Ok(DispatchOutcome::Delivered(states)) => Some(self.publish_package_frame(0, &route.message, states)),
+            Ok(DispatchOutcome::InFlight) => {
+                self.set_package_worker_pending(0, true);
+                Some(StepOutcome::Idle)
+            }
+            // T-04 R-01：上一条事件的过渡还在途——事件放回队首，等 worker 完成后再派，
+            // 不消耗、不静默丢弃。
+            Ok(DispatchOutcome::Dropped(DropReason::HttpBusy)) => {
+                if let Ok(mut queue) = hub.queue.lock() {
+                    queue.push_front((endpoint, tag, data));
+                }
+                None
+            }
+            Ok(DispatchOutcome::Dropped(reason)) => {
+                let error = format!("ace.desktop.stream: event `{tag}` to `{}` was dropped: {reason:?}", route.message);
+                self.errors.push(error.clone());
+                Some(StepOutcome::DispatchRefused(error))
+            }
+            Err(error) => {
+                self.errors.push(error.clone());
+                Some(StepOutcome::DispatchRefused(error))
+            }
+        }
+    }
+
+    fn stream_evidence(&self) -> serde_json::Value {
+        let Some(hub) = &self.streams else { return serde_json::Value::Null };
+        let Ok(status) = hub.status.lock() else { return serde_json::Value::Null };
+        serde_json::Value::Array(status.iter().map(|status| serde_json::json!({
+            "path": status.path,
+            "connected": status.connected.load(Ordering::Relaxed),
+            "events": status.events.load(Ordering::Relaxed),
+            "skipped": status.skipped.load(Ordering::Relaxed),
+            "reconnects": status.reconnects.load(Ordering::Relaxed),
+            "last_error": status.last_error.lock().map(|slot| slot.clone()).unwrap_or_default(),
+        })).collect())
+    }
+
     pub fn evidence(&self) -> serde_json::Value {
         let sessions = host()
             .read()
@@ -4435,9 +4917,135 @@ impl NodeDesktopBridge {
             })).collect::<Vec<_>>(),
             "sessions": sessions,
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),
+            "streams": self.stream_evidence(),
             "routes": self.routes.as_ref().map(|routes| routes.evidence()),
             "sqlite_bridge": self.sqlite_bridge.as_ref().map(|b| b.evidence()),
         })
+    }
+}
+
+/// PLAN-110（Q8）：流事件的一个字段（按载荷记录的声明序取值）。
+fn stream_field(field: &str, data: &serde_json::Value) -> Result<ComponentFieldValue, String> {
+    let value = data.get(field).ok_or_else(|| format!("ace.desktop.stream: event has no field `{field}`"))?;
+    Ok(match value {
+        serde_json::Value::Null => return Err(format!("ace.desktop.stream: field `{field}` is null")),
+        serde_json::Value::Bool(value) => ComponentFieldValue::Bool(*value),
+        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => ComponentFieldValue::Int(
+            number.as_i64().and_then(|value| i32::try_from(value).ok()).ok_or_else(|| format!("ace.desktop.stream: field `{field}` is out of int range"))?,
+        ),
+        serde_json::Value::Number(number) => ComponentFieldValue::F32(number.as_f64().unwrap_or_default() as f32),
+        serde_json::Value::String(value) => ComponentFieldValue::Str(value.clone()),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            return Err(format!("ace.desktop.stream: field `{field}` is not a scalar"))
+        }
+    })
+}
+
+/// PLAN-110（Q8）：宿主 SSE 读取与流事件字段化的回归（回环 mock，不依赖后端）。
+#[cfg(test)]
+mod plan110_stream_tests {
+    use super::{read_event_stream, stream_field, StreamStatus};
+    use ace_av::age_component::ComponentFieldValue;
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicBool;
+
+    /// 回环 mock：读走整份请求头后回固定响应，再关闭连接（与真实服务端同序）。
+    fn serve(reply: Vec<u8>) -> std::net::TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let client = std::net::TcpStream::connect(listener.local_addr().expect("bound address")).expect("client");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("one connection");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                if stream.read_exact(&mut byte).is_err() {
+                    break;
+                }
+                head.push(byte[0]);
+            }
+            stream.write_all(&reply).expect("reply");
+            stream.shutdown(std::net::Shutdown::Both).ok();
+        });
+        client
+    }
+
+    fn request(mut stream: std::net::TcpStream) -> std::net::TcpStream {
+        stream.write_all(b"GET /api/stream HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        stream
+    }
+
+    fn read(client: std::net::TcpStream) -> (std::io::Result<()>, Vec<String>) {
+        let stop = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let ended = read_event_stream(client, &stop, |data| events.push(data.to_owned()));
+        (ended, events)
+    }
+
+    #[test]
+    fn reader_delivers_events_from_a_plain_body_and_stops_at_eof() {
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".to_vec();
+        reply.extend_from_slice(b"data: {\"event\":\"Typing\",\"name\":\"Ann\"}\r\n\r\n");
+        reply.extend_from_slice(b": keepalive\r\n");
+        reply.extend_from_slice(b"data: {\"event\":\"Typing\",\r\ndata: \"name\":\"Bo\"}\n\n");
+        let (ended, events) = read(request(serve(reply)));
+        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof, "a closed stream ends the reader; events {events:?}");
+        assert_eq!(
+            events,
+            [
+                "{\"event\":\"Typing\",\"name\":\"Ann\"}".to_owned(),
+                // 注释行被跳过；多行 data 以换行拼接。
+                "{\"event\":\"Typing\",\n\"name\":\"Bo\"}".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn reader_delivers_events_from_a_chunked_body() {
+        let body = "data: {\"event\":\"NewMessage\",\"text\":\"hi\"}\n\n";
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            body.len(),
+            body
+        );
+        let (ended, events) = read(request(serve(reply.into_bytes())));
+        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(events, ["{\"event\":\"NewMessage\",\"text\":\"hi\"}"]);
+    }
+
+    #[test]
+    fn reader_refuses_a_non_200_response() {
+        let (ended, events) = read(request(serve(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec())));
+        let refused = ended.unwrap_err().to_string();
+        assert!(refused.contains("stream refused: HTTP/1.1 404"), "{refused}");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn stream_fields_follow_the_record_declaration_order() {
+        let data: serde_json::Value = serde_json::from_str(
+            "{\"event\":\"NewMessage\",\"id\":7,\"sender\":\"Ann\",\"text\":\"hi\",\"mine\":true,\"ratio\":1.5}",
+        )
+        .expect("event");
+        let fields = ["id", "sender", "text", "mine", "ratio", "missing", "event"]
+            .iter()
+            .map(|field| stream_field(field, &data))
+            .collect::<Vec<_>>();
+        assert_eq!(fields[0], Ok(ComponentFieldValue::Int(7)));
+        assert_eq!(fields[1], Ok(ComponentFieldValue::Str("Ann".into())));
+        assert_eq!(fields[2], Ok(ComponentFieldValue::Str("hi".into())));
+        assert_eq!(fields[3], Ok(ComponentFieldValue::Bool(true)));
+        assert!(matches!(fields[4], Ok(ComponentFieldValue::F32(_))));
+        assert!(fields[5].as_ref().unwrap_err().contains("no field `missing`"));
+        assert!(StreamStatus::new("/api/stream").path == "/api/stream");
+    }
+}
+
+impl Drop for NodeDesktopBridge {
+    fn drop(&mut self) {
+        // PLAN-110（Q8）：读线程随桥停止（它们只持有共享态，不碰会话）。
+        if let Some(hub) = &self.streams {
+            hub.stop.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -4508,6 +5116,10 @@ pub enum NodeDesktopMsg {
         arg: Option<AceStateValue>,
     },
     PackageClick { session: i32, instance: usize, revision: u64, target: usize },
+    /// PLAN-120（T-15）：受检编辑器内容变化（`oninput` 目标；不带文本载荷）。
+    PackageEditorChange { session: i32, instance: usize, revision: u64, target: usize },
+    /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
+    MenubarAction { session: i32, instance: usize, revision: u64, menu: Vec<usize>, target: Option<usize> },
     PackagePointer {
         session: i32,
         instance: usize,
@@ -4600,10 +5212,12 @@ impl Component for AceNodeDesktopWindow {
             })
         })
         .flatten()
-        .or_else(|| with_bridge(|bridge| Some(NodeDesktopMsg::PackageShortcut {
-            session: bridge.session?,
-            message: bridge.shortcuts.get(key)?.clone(),
-        })).flatten())
+        .or_else(|| with_bridge(|bridge| {
+            let session = bridge.session?;
+            let message = bridge.shortcuts.get(key)?.clone();
+            // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
+            bridge.action_enabled(&message).then(|| NodeDesktopMsg::PackageShortcut { session, message })
+        }).flatten())
     }
 
     #[cfg(windows)]
@@ -4683,6 +5297,7 @@ impl Component for AceNodeDesktopWindow {
                 with_bridge(|b| b.step());
             }
             message @ (NodeDesktopMsg::PackageClick { .. }
+            | NodeDesktopMsg::PackageEditorChange { .. }
             | NodeDesktopMsg::PackagePointer { .. }
             | NodeDesktopMsg::PackageHit { .. }
             | NodeDesktopMsg::PackagePen { .. }
@@ -4691,6 +5306,14 @@ impl Component for AceNodeDesktopWindow {
             | NodeDesktopMsg::PackageFocus { .. }
             | NodeDesktopMsg::PackageMedia { .. }) => {
                 queue_package_message(message);
+            }
+            // PLAN-120：menubar 的开合只改宿主侧状态，只对当前会话生效。
+            NodeDesktopMsg::MenubarAction { session, instance, menu, target, .. } => {
+                with_bridge(|bridge| {
+                    if bridge.session == Some(session) {
+                        package_view::menubar_toggle(session, instance, &menu, target);
+                    }
+                });
             }
             NodeDesktopMsg::PackageShortcut { session, message } => {
                 with_bridge(|bridge| {
@@ -4896,16 +5519,17 @@ fn render_host_frame(
         widget_instances, widget_values, package_frames, package_images,
     } = frame;
     if widget_tree.is_none() && !package_frames.is_empty() {
+let actions = with_bridge(|bridge| bridge.actions.clone()).unwrap_or_default();
         if let [frame] = package_frames.as_slice() {
             if (!routed || outlet.is_some()) && package_view::owns_viewport(frame) {
                 let page = outlet.as_ref().map(|(_, page)| page);
-                return package_view::view(id, 0, frame, package_images.as_deref(), page, routed, dialogs);
+                return package_view::view(id, 0, frame, package_images.as_deref(), page, routed, dialogs, &actions);
             }
         }
         let views = package_frames.iter().enumerate()
             .map(|(index, frame)| {
                 let page = if index == 0 { outlet.take().map(|(_, page)| page) } else { None };
-                package_view::view(id, index, frame, package_images.as_deref(), page.as_ref(), routed, dialogs)
+                package_view::view(id, index, frame, package_images.as_deref(), page.as_ref(), routed, dialogs, &actions)
             });
         let content = View::col().children(views).build();
         return if routed { content } else { View::scrollable(content).build() };

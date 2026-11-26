@@ -159,8 +159,9 @@ fn clamp_usize(v: f64, n: usize) -> usize {
 use std::cell::{Cell, RefCell};
 
 thread_local! {
-    /// 当前构建栈上的 pane 作用域 key 栈（最内层在末尾）。
-    static SCOPE_STACK: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// 当前构建栈上的 pane 作用域栈（最内层在末尾）。`true` = 可认领的可滚动
+    /// pane；`false` = 模态覆盖层边界（PLAN-095：覆盖层内容不认领祖先 pane）。
+    static SCOPE_STACK: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
     /// 本帧 pane 序号（文档序稳定 → 跨帧同名；最外层视图构建开始时归零）。
     static SCOPE_SEQ: Cell<u32> = const { Cell::new(0) };
     /// 视图构建嵌套深度（子件 builder 复用同一线程：只有最外层归零序号）。
@@ -207,7 +208,7 @@ pub fn push_scope() -> String {
         n
     });
     let key = format!("vlist_{seq}");
-    SCOPE_STACK.with(|st| st.borrow_mut().push(key.clone()));
+    SCOPE_STACK.with(|st| st.borrow_mut().push((key.clone(), true)));
     key
 }
 
@@ -218,9 +219,22 @@ pub fn pop_scope() {
     });
 }
 
-/// 当前最内层 pane 作用域 key。
+/// 模态覆盖层边界（dialog / alert-dialog / dropdown-menu 内容根）。覆盖层
+/// 不随祖先页面 pane 滚动，而循环标记仍按页面坐标测量：直接位于覆盖层内的
+/// 循环若认领祖先 pane，几何会把整段内容算成零行（PLAN-095 实证：可滚动
+/// 页面上的进度对话框在首次重绘后正文消失）。边界只遮蔽继承的 pane；
+/// 覆盖层自身的可滚动 pane 仍经 [`push_scope`] 进入新的可认领作用域。
+pub fn push_overlay_boundary() {
+    SCOPE_STACK.with(|st| st.borrow_mut().push((String::new(), false)));
+}
+
+/// 当前最内层可认领 pane 作用域 key（覆盖层边界之下为 `None`）。
 pub fn current_scope() -> Option<String> {
-    SCOPE_STACK.with(|st| st.borrow().last().cloned())
+    SCOPE_STACK.with(|st| {
+        st.borrow()
+            .last()
+            .and_then(|(key, claimable)| claimable.then(|| key.clone()))
+    })
 }
 
 /// 本帧认领一个 pane 的窗口化循环位（`try_virtual_for` 在真正进入窗口化/
@@ -973,6 +987,36 @@ pub fn env_geometry_override() -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PLAN-095：模态覆盖层边界遮蔽继承的 pane 作用域；覆盖层自身的
+    /// 可滚动 pane 仍进入新的可认领作用域，离开后恢复祖先 pane。
+    #[test]
+    fn overlay_boundary_masks_the_inherited_pane_scope() {
+        let _frame = enter_build_frame();
+        let _pane = ScopePopGuard;
+        push_scope();
+        assert_eq!(current_scope().as_deref(), Some("vlist_0"));
+        push_overlay_boundary();
+        let _boundary = ScopePopGuard;
+        assert_eq!(current_scope(), None, "overlay content must not claim the page pane");
+        push_scope();
+        let _overlay_pane = ScopePopGuard;
+        assert_eq!(current_scope().as_deref(), Some("vlist_1"), "the overlay's own scrollable pane stays claimable");
+        drop(_overlay_pane);
+        assert_eq!(current_scope(), None);
+        drop(_boundary);
+        assert_eq!(current_scope().as_deref(), Some("vlist_0"));
+        drop(_pane);
+        assert_eq!(current_scope(), None);
+    }
+
+    struct ScopePopGuard;
+
+    impl Drop for ScopePopGuard {
+        fn drop(&mut self) {
+            pop_scope();
+        }
+    }
 
     #[test]
     fn visible_range_top_of_list() {

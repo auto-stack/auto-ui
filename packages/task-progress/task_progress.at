@@ -1,0 +1,329 @@
+// task_progress.at — TaskProgressDialog 受控任务进度对话框（PLAN-095）。
+//
+// 合同要点（与 docs/plans/095-task-progress-dialog.md §5 一致）：
+// * 应用任务 owner 持有 taskId/runId、snapshotRevision、状态和结果；组件
+//   只显示受控快照，持有焦点、取消锁与防重复请求状态。
+// * 发出 cancelRequested 不等于任务已取消。应用用 state=cancelling/
+//   cancelled 等新快照确认接受；rejected 反馈解除锁并显示原因。
+// * 每次合法手势至多一条请求：{instanceToken, seq, taskId, runId,
+//   baseRevision}。迟到反馈先核对 instanceToken、当前任务与活动请求。
+// * 进度更新不重置取消锁；新 task/run、隐藏重开或终态使旧动作失效。
+// * 具名配置错误经 error(str) 在每次配置变化时恰好一次通知，由正常
+//   Tick 派发（native 子组件 Init 内 emit 不派发），并阻止相关动作。
+
+use auto.json
+use task_progress_model: tp_state_terminal, tp_config_code, tp_config_message, tp_results_code
+
+widget TaskProgressDialog (open: bool = false, taskId: str = "", runId: str = "", snapshotRevision: int = 0, title: str = "", currentStep: str = "", state: str = "running", mode: str = "determinate", completed: int = 0, total: int = 0, succeeded: int = 0, failed: int = 0, skipped: int = 0, results: List = [], canCancel: bool = true, cancelPending: bool = false, response: str = "") {
+    msg { Tick, Action(str), Cancel(str), Close(str), "cancelRequested"(str), "closeRequested"(str), "error"(str) }
+
+    model {
+        var interval int = 50
+        var instance_token str = ""
+        var seq int = 0
+        var session int = 0
+        var target_task str = ""
+        var target_run str = ""
+        var target_revision int = -1
+        var binding str = ""
+        var bindings List = []
+        var action_key str = ""
+        var cancel_locked bool = false
+        var cancel_seq int = 0
+        var awaiting bool = false
+        var close_locked bool = false
+        var terminal_seen bool = false
+        var rejection str = ""
+        var seen_response str = ""
+        var config_code str = ""
+        var config_message str = ""
+        var results_code str = ""
+        var validated_revision int = -1
+        var validated_count int = -1
+        var result_count int = 0
+        var result_lines List = []
+    }
+
+    computed {
+        heading => if .title == "" { "任务进度" } else { .title }
+        is_terminal => .state == "succeeded" || .state == "failed" || .state == "cancelled"
+        // determinate：total=0 的运行中空任务显示 0%，成功的空任务显示 100%。
+        // 不嵌套 if 表达式：Vue 生成器对嵌套分支会产出 undefined。
+        percent => if .total > 0 { .completed * 100.0 / .total } else if .state == "succeeded" { 100.0 } else { 0.0 }
+        percent_int => if .total > 0 { .completed * 100 / .total } else if .state == "succeeded" { 100 } else { 0 }
+        percent_label => "" + .percent_int + "%"
+        count_label => if .mode == "indeterminate" { "" + .completed + " 项已完成，总量未知" } else { "" + .completed + "/" + .total + " 完成" }
+        tally_label => "" + .succeeded + " 成功、" + .failed + " 失败" + (if .skipped > 0 { "、" + .skipped + " 跳过" } else { "" })
+        state_label => if .state == "running" { "正在处理" } else if .state == "cancelling" { "正在取消" } else if .state == "succeeded" { "任务已成功" } else if .state == "failed" { "任务失败" } else if .state == "cancelled" { "已取消" } else { "" }
+        valid => .config_code == ""
+        cancel_visible => .is_terminal == false
+        cancel_locked_now => .cancel_locked || .cancelPending
+        cancel_caption => if .state == "cancelling" { "正在取消" } else if .cancel_locked_now { "已请求取消，等待任务响应" } else { "取消任务" }
+        // 取反一律写成 `== false`：前导 `!` 会吞掉后面的 `&&` / `||` 整体（原生实测）。
+        cancel_disabled => .open == false || .valid == false || .canCancel == false || .is_terminal || .cancel_locked_now
+        close_visible => .is_terminal
+        // Escape 与遮罩走同一个 onclose：非终态不得关闭运行中的任务。
+        close_disabled => .open == false || .valid == false || .is_terminal == false || .close_locked
+        // 页脚始终是同一个按钮：运行中为取消，终态为关闭。节点身份不变，
+        // 终态切换时焦点留在按钮上，不需要重新定位。
+        action_caption => if .is_terminal { "关闭" } else { .cancel_caption }
+        action_disabled => if .is_terminal { .close_disabled } else { .cancel_disabled }
+    }
+
+    view {
+        for action_binding in .bindings key: action_binding {
+            dialog (open: .open, onclose: .Close(action_binding), closeOnOutside: false) {
+                dialog-content (showCloseButton: false, portalToTheme: true, style: "w-96 max-w-full p-4 gap-2 rounded-md") {
+                    dialog-header (style: "gap-2") {
+                        dialog-title .heading
+                    }
+                    col (style: "gap-2 max-h-72 overflow-y-auto text-sm") {
+                        if .currentStep != "" {
+                            text .currentStep { style: "text-muted-foreground" }
+                        }
+                        if .valid == false {
+                            text .config_message { style: "font-medium text-destructive" }
+                        }
+                        if .mode == "indeterminate" {
+                            col (style: "h-2 w-full animate-pulse rounded bg-primary") {}
+                            text "正在处理…" { style: "text-muted-foreground" }
+                        } else if .valid {
+                            progress (value: .percent, max: 100.0) {}
+                        }
+                        text f"${.count_label}" { style: "font-medium" }
+                        if .mode == "determinate" {
+                            text .percent_label { style: "text-muted-foreground" }
+                        }
+                        text .tally_label { style: "text-muted-foreground" }
+                        // 状态行同时作为对话框的可访问描述（Vue 的 DialogDescription）。
+                        dialog-description .state_label { style: "text-sm text-muted-foreground" }
+                        if .canCancel == false && .is_terminal == false {
+                            text "当前任务不可中断" { style: "text-muted-foreground" }
+                        }
+                        if .rejection != "" {
+                            text f"取消被拒绝：${.rejection}" { style: "text-destructive" }
+                        }
+                        if .valid {
+                            text f"最近 ${.result_count} 项结果" { style: "font-medium" }
+                            // 每条明细一行文字：标签、状态词和错误详情同时可读，不只靠颜色。
+                            // 行文本由组件在明细变化时拼好，视图每行只有一个文本节点。
+                            col (style: "max-h-40 gap-1 overflow-y-auto") {
+                                for line in .result_lines key: line.id {
+                                    text line.text { style: "text-xs" }
+                                }
+                            }
+                        }
+                    }
+                    dialog-footer (style: "gap-2") {
+                        button .action_caption {
+                            onclick: .Action(action_binding)
+                            disabled: .action_disabled
+                            style: if .is_terminal { "h-8 rounded-md bg-primary text-primary-foreground" } else { "h-8 rounded-md" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    on {
+        // ── 定时器：实例身份、具名配置错误、反馈确认与动作绑定 ──────────
+        .Tick -> {
+            if .instance_token == "" {
+                .instance_token = str.uuid()
+            }
+
+            // 新 task/run 使旧 run 的锁、反馈与终态记录全部失效。
+            if .taskId != .target_task || .runId != .target_run {
+                .target_task = .taskId
+                .target_run = .runId
+                .target_revision = .snapshotRevision
+                .terminal_seen = false
+                .cancel_locked = false
+                .awaiting = false
+                .cancel_seq = 0
+                .rejection = ""
+                .seen_response = .response
+                .results_code = ""
+                .validated_revision = -1
+                .result_lines = []
+            }
+
+            // 明细属于快照：修订或条数变化时才重跑完整校验，普通重绘只做
+            // 两次比较。校验保持线性（重复检测用已见 id 串的子串查找）。
+            var count int = .results.len()
+            if .snapshotRevision != .validated_revision || count != .validated_count {
+                .validated_revision = .snapshotRevision
+                .validated_count = count
+                try {
+                    var walked int = 0
+                    for r in .results {
+                        walked = walked + 1
+                    }
+                    count = walked
+                    .validated_count = count
+                    .results_code = tp_results_code(.results)
+                    var lines List = []
+                    for r in .results {
+                        var word str = "等待"
+                        if r.state == "succeeded" {
+                            word = "成功"
+                        } else if r.state == "failed" {
+                            word = "失败"
+                        } else if r.state == "skipped" {
+                            word = "跳过"
+                        } else if r.state == "running" {
+                            word = "进行中"
+                        }
+                        var detail str = ""
+                        if r.message != "" {
+                            detail = "：" + r.message
+                        }
+                        lines.push({id: r.id, text: r.label + "　" + word + detail})
+                    }
+                    .result_lines = lines
+                } catch {
+                    .results_code = "invalid-results"
+                }
+            }
+            if .result_count != count {
+                .result_count = count
+            }
+
+            // 隐藏的对话框不展示配置；打开时非法配置才通知，每次变化恰好一次。
+            var code str = ""
+            if !.open {
+                if .terminal_seen != tp_state_terminal(.state) {
+                    .terminal_seen = tp_state_terminal(.state)
+                }
+            } else if .snapshotRevision < .target_revision {
+                code = "stale-snapshot"
+            } else {
+                // 同 run 的修订只前进；旧快照不覆盖已记录的修订。
+                if .target_revision != .snapshotRevision {
+                    .target_revision = .snapshotRevision
+                }
+                code = tp_config_code(.mode, .state, .completed, .total, .succeeded, .failed, .skipped)
+                if code == "" && tp_state_terminal(.state) && .terminal_seen == false {
+                    .terminal_seen = true
+                }
+                if code == "" && tp_state_terminal(.state) == false && .terminal_seen {
+                    code = "state-regression"
+                }
+                if code == "" {
+                    code = .results_code
+                }
+            }
+            var message str = tp_config_message(code)
+            if code != .config_code || message != .config_message {
+                .config_code = code
+                .config_message = message
+                if code != "" {
+                    ."error"(json.stringify({code: code, message: message}))
+                }
+            }
+
+            // 终态没有待决的取消：本地锁随任务结束释放，Close 成为唯一动作。
+            if tp_state_terminal(.state) && (.cancel_locked || .awaiting) {
+                .cancel_locked = false
+                .awaiting = false
+            }
+
+            // 反馈只结算当前实例、当前任务的活动取消请求。任务离开 running
+            // 后到达的拒绝不会重新启用取消。
+            if .response != "" && .response != .seen_response {
+                .seen_response = .response
+                try {
+                    let feedback = json.parse(.response)
+                    if feedback.instanceToken == .instance_token && feedback.taskId == .target_task && feedback.runId == .target_run && feedback.seq == .cancel_seq {
+                        if feedback.status == "rejected" && .awaiting && .state == "running" {
+                            .awaiting = false
+                            .cancel_locked = false
+                            .rejection = feedback.message
+                        }
+                    }
+                } catch {
+                    // 畸形反馈不结算当前请求。
+                }
+            }
+
+            if !.open {
+                if .binding != "" {
+                    .bindings = []
+                    .binding = ""
+                    .action_key = ""
+                }
+                if .close_locked {
+                    .close_locked = false
+                }
+            } else {
+                // 任务身份与可取消性任一变化（含同修订的内容变化）都换新绑定；
+                // 进度、明细与任务状态的变化不换绑定：状态在动作消费时重新校验，
+                // 终态切换瞬间排队的合法关闭不应被当作旧动作丢弃。
+                let key str = .taskId + "|" + .runId + "|" + (if .canCancel { "1" } else { "0" })
+                if .binding == "" || key != .action_key {
+                    if .binding == "" {
+                        .session = .session + 1
+                    }
+                    .action_key = key
+                    .binding = str.uuid()
+                    .bindings = [.binding]
+                }
+            }
+        }
+
+        // 页脚按钮：按当前任务状态执行取消或关闭，两边的锁与校验相同。
+        .Action(action_binding) -> {
+            if action_binding == .binding {
+                if .is_terminal {
+                    if .close_disabled == false {
+                        .close_locked = true
+                        .seq = .seq + 1
+                        ."closeRequested"(json.stringify({
+                            instanceToken: .instance_token, seq: .seq, taskId: .target_task, runId: .target_run,
+                            baseRevision: .target_revision
+                        }))
+                    }
+                } else {
+                    if .cancel_disabled == false {
+                        .cancel_locked = true
+                        .awaiting = true
+                        .cancel_seq = .cancel_seq + 1
+                        .seq = .seq + 1
+                        .rejection = ""
+                        ."cancelRequested"(json.stringify({
+                            instanceToken: .instance_token, seq: .seq, taskId: .target_task, runId: .target_run,
+                            baseRevision: .target_revision
+                        }))
+                    }
+                }
+            }
+        }
+
+        .Cancel(action_binding) -> {
+            if action_binding == .binding && !.cancel_disabled {
+                // 先上锁再通知应用；应用以新快照确认，组件不自行制造已取消。
+                .cancel_locked = true
+                .awaiting = true
+                .cancel_seq = .cancel_seq + 1
+                .seq = .seq + 1
+                .rejection = ""
+                ."cancelRequested"(json.stringify({
+                    instanceToken: .instance_token, seq: .seq, taskId: .target_task, runId: .target_run,
+                    baseRevision: .target_revision
+                }))
+            }
+        }
+
+        .Close(action_binding) -> {
+            if action_binding == .binding && !.close_disabled {
+                .close_locked = true
+                .seq = .seq + 1
+                ."closeRequested"(json.stringify({
+                    instanceToken: .instance_token, seq: .seq, taskId: .target_task, runId: .target_run,
+                    baseRevision: .target_revision
+                }))
+            }
+        }
+    }
+}

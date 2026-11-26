@@ -304,7 +304,12 @@ pub struct VueDependencyUsage {
 impl VueDependencyUsage {
     pub fn detect(corpus: &str) -> Self {
         Self {
-            code_editor: corpus.contains("@/components/CodeEditor"),
+            // PLAN-120：受检 SFC 不发射 `@/components/CodeEditor` 组件，而经
+            // `a2x_widget_host_call("auto.widget.editor.*")` 调编辑器内建；
+            // editorBridge/natives 的 B 层与 codemirror 依赖必须同源出现，
+            // 否则生成工程 `vite build` 会因缺 `./editorBridge` 直接失败。
+            code_editor: corpus.contains("@/components/CodeEditor")
+                || corpus.contains("auto.widget.editor."),
             toast: corpus.contains("'vue-sonner'"),
             button: corpus.contains("@/components/ui/button'"),
             drawer: corpus.contains("@/components/ui/drawer'"),
@@ -532,7 +537,9 @@ fn generate_editor_bridge() -> String {
 // analogue of the vm's key-addressed editor builtins). Semantics mirror
 // the vm builds: cursor line/col are 0-based, fold line numbers are
 // 1-based, fold_hidden_count is the number of lines hidden by folds.
-import { EditorView } from '@codemirror/view'
+import { EditorView, keymap } from '@codemirror/view'
+import { EditorState } from '@codemirror/state'
+import { history, defaultKeymap } from '@codemirror/commands'
 import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language'
 import { undo, redo, selectAll } from '@codemirror/commands'
 
@@ -639,8 +646,134 @@ export function codeEditorFoldHiddenCount(key: string): number {
     0,
   )
 }
+// PLAN-120（T-06）：受检 `code_editor` 元素经该全局取 CodeMirror 原语——
+// 生成的 checked 视图不静态依赖 @codemirror/*，未用编辑器的工程不装这些包。
+;(globalThis as any).__a2xEditorHost = {
+  EditorView,
+  EditorState,
+  keymap,
+  history,
+  defaultKeymap,
+  registerEditor,
+  unregisterEditor,
+}
 "#
     .to_string()
+}
+
+/// PLAN-120（T-06，SD-04 delta）：A2Vue 浏览器面的 `widget.host/1` provider。
+///
+/// 受检运行时经 `globalThis.__a2xWidgetHost` 调宿主内建（a2x-ts
+/// `runtime/widget_scope.js`）；桌面面由 Rust `UiWidgetHostProvider` 落在真实
+/// 文件系统上，浏览器面没有文件系统，这里给一个虚拟工程树：
+/// - 宿主页可在挂载前注入 `globalThis.__AUTO_UI_ENV`（Record<string,string>）
+///   与 `globalThis.__AUTO_UI_FILES`（path → text）；
+/// - 缺省行为对齐桌面 provider：`Env.get` 未命中返回 `""`、`File.read_text`
+///   读不到返回 `""`、`File.write_text` 恒成功（失败经后续读回观察）；
+/// - `fs.tree` 的 JSON 形状与 av-core `fs_tree_json` 一致（id=相对路径、
+///   `kind`/`icon`/`is_leaf`/`badge`、目录优先排序、跳过点文件与构建目录）；
+/// - `Process.exit` 记录 `__AUTO_UI_EXIT`，浏览器不能真退出。
+fn generate_widget_host_ts() -> String {
+    r#"// widgetHost.ts — generated (PLAN-120): browser face of widget.host/1.
+// The checked runtime resolves host builtins via globalThis.__a2xWidgetHost
+// (a2x-ts runtime/widget_scope.js). The desktop lane uses the Rust
+// UiWidgetHostProvider over the real filesystem; the browser lane has no
+// filesystem, so this provider exposes a virtual project tree.
+// A host page may inject globalThis.__AUTO_UI_ENV (Record<string,string>) and
+// globalThis.__AUTO_UI_FILES (path -> text) before the app mounts. Missing
+// entries behave like the desktop provider: Env.get -> "", File.read_text -> "".
+const widgetHostEnv: Record<string, string> = {
+  AUTO_PROJECT_DIR: '/project',
+  ...((globalThis as any).__AUTO_UI_ENV as Record<string, string> | undefined ?? {}),
+}
+const widgetHostFiles = new Map<string, string>(
+  Object.entries((globalThis as any).__AUTO_UI_FILES as Record<string, string> | undefined ?? {}),
+)
+function widgetHostJoin(a: string, b: string): string {
+  if (b === '') return a
+  if (b.startsWith('/')) return b
+  return a.endsWith('/') ? a + b : a + '/' + b
+}
+function widgetHostSkip(name: string): boolean {
+  return name.startsWith('.') || ['target', 'build', 'node_modules', 'gen', 'dist', '__pycache__'].includes(name)
+}
+function widgetHostTree(root: string, maxDepth: number): string {
+  const depth = Math.max(1, Math.min(8, Math.trunc(maxDepth) || 4))
+  const prefix = root.endsWith('/') ? root : root + '/'
+  type Node = { name: string; children: Map<string, Node> }
+  const top: Node = { name: '', children: new Map() }
+  const put = (rel: string) => {
+    const parts = rel.split('/').filter(part => part !== '')
+    let cursor = top
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (widgetHostSkip(part)) return
+      let next = cursor.children.get(part)
+      if (next === undefined) {
+        next = { name: part, children: new Map() }
+        cursor.children.set(part, next)
+      }
+      cursor = next
+    }
+  }
+  for (const path of widgetHostFiles.keys()) {
+    if (path.startsWith(prefix)) put(path.slice(prefix.length))
+  }
+  const render = (node: Node, level: number, base: string): string => {
+    const entries = Array.from(node.children.values()).sort((a, b) =>
+      (a.children.size === 0 ? 1 : 0) - (b.children.size === 0 ? 1 : 0) ||
+      a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+    const parts: string[] = []
+    for (const entry of entries) {
+      const dir = entry.children.size !== 0
+      // 相对根的全路径：递归时带上祖先前缀（只拼当前层会丢层级）。
+      const rel = base === '' ? entry.name : base + '/' + entry.name
+      const children = dir && level < depth ? `[${render(entry, level + 1, rel)}]` : '[]'
+      const kind = dir ? 'dir' : 'file'
+      const icon = dir ? 'folder' : 'file-text'
+      const leaf = dir ? 'false' : 'true'
+      parts.push(`{"id":${JSON.stringify(rel)},"label":${JSON.stringify(entry.name)},"children":${children},"kind":"${kind}","icon":"${icon}","is_leaf":${leaf},"badge":""}`)
+    }
+    return parts.join(',')
+  }
+  const body = render(top, 1, '')
+  return body === '' ? '[]' : `[${body}]`
+}
+const widgetHost = {
+  env_get: (name: string) => widgetHostEnv[name] ?? '',
+  fs_join: widgetHostJoin,
+  fs_tree: (root: string, maxDepth = 4) => widgetHostTree(String(root), Number(maxDepth)),
+  file_exists: (path: string) => widgetHostFiles.has(String(path)),
+  file_read_text: (path: string) => widgetHostFiles.get(String(path)) ?? '',
+  file_write_text: (path: string, content: string) => {
+    widgetHostFiles.set(String(path), String(content))
+    return 0
+  },
+  process_exit: (code: number) => {
+    ;(globalThis as any).__AUTO_UI_EXIT = code
+    return 0
+  },
+}
+if ((globalThis as any).__a2xWidgetHost === undefined) {
+  ;(globalThis as any).__a2xWidgetHost = widgetHost
+}
+export {}
+"#
+    .to_string()
+}
+
+fn ensure_widget_host(output_path: &Path) -> Result<(), String> {
+    let path = output_path.join("src").join("lib").join("widgetHost.ts");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create lib dir: {}", e))?;
+    }
+    let generated = generate_widget_host_ts();
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(generated.as_str()) {
+        return Ok(());
+    }
+    std::fs::write(&path, generated)
+        .map_err(|e| format!("Failed to write widgetHost.ts: {}", e))?;
+    Ok(())
 }
 
 // Template generators
@@ -1620,6 +1753,7 @@ fn generate_main_ts(
     };
     let base = format!(
         r#"import {{ createApp }} from 'vue'
+import './lib/widgetHost'
 import App from './App.vue'
 import './assets/index.css'{autodown_css}{style_imports}
 import 'prismjs/themes/prism-tomorrow.css'
@@ -2729,6 +2863,8 @@ fn write_project_files(
     // deps are no longer declared).
     sync_code_editor_shell(output_path, usage)?;
     ensure_editor_bridge(output_path, usage)?;
+    // PLAN-120（T-06）：受检运行时在浏览器面的 widget.host/1 provider。
+    ensure_widget_host(output_path)?;
 
     // vite.config.ts
     let vite_config = generate_vite_config(vite_npm_deps);
@@ -5567,6 +5703,11 @@ export default router
             .map_err(|e: String| Box::<dyn std::error::Error>::from(e))?;
         ensure_editor_bridge(&self.output_dir, &usage)
             .map_err(|e: String| Box::<dyn std::error::Error>::from(e))?;
+        // PLAN-120（T-06）：main.ts 的 `./lib/widgetHost` 导入与文件同源发射；
+        // 既有工程的自愈/再生路径也必须补写，否则旧工程再生成后构建报
+        // "Could not resolve './lib/widgetHost'"。
+        ensure_widget_host(&self.output_dir)
+            .map_err(|e: String| Box::<dyn std::error::Error>::from(e))?;
         Ok(())
     }
 
@@ -8313,6 +8454,9 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
                     || auto_ui_dialect::preferences::is_preference_binding(&item.key)
             })
         });
+        // PLAN-120：入口导入同包 Store 的无路由应用在这里先不接管——已能经普通
+        // lane 生成的应用保持原样；接管的时机在 `ace_vue_sfcs` 里那条 lane 报错
+        // 或派生不出 handler 之后。
         if !is_routed && !imports_package && !has_timers && !has_host_bindings
             && !auto_ui_runtime::ui::ace_package_sfc::has_linked_front(&source)
         {
@@ -8455,6 +8599,8 @@ fn ace_vue_sfcs(
     // host 成员）走**包面 SFC 生成器**——逐 widget 组件 lane 派生不出包面
     // handler（paint 的 21 个 handler 全在包面检查函数里）。生成件自包含
     // （子 widget 站点/通道已内联），故单件即根 App.vue。
+    // PLAN-120：入口是否以 `use <unit>: <Store>` 导入同目录的纯 store 单元。
+    let imports_store = auto_ui_runtime::ui::ace_package_sfc::same_package_store_import(at_path).is_some();
     #[cfg(feature = "ace-vue")]
     if let Some(root) = project_root_of(at_path) {
         if let Ok(prepared) =
@@ -8467,7 +8613,11 @@ fn ace_vue_sfcs(
                 .source
                 .lines()
                 .any(|line| line.trim_start().starts_with("store "));
-            if has_store_decl
+            // PLAN-120：入口以 `use <unit>: <Store>` 导入同目录的纯 store 单元、而
+            // prep 又没能内联该 store 时，同样必须走包面 SFC——组件面看不到
+            // `.store.*`，逐 widget lane 全班缺席。
+            let package_face = has_store_decl || imports_store;
+            if package_face
                 || auto_ui_runtime::ui::ace_package_sfc::linked_front_imports_packages(
                     &prepared.source,
                 )
@@ -8477,7 +8627,7 @@ fn ace_vue_sfcs(
                 // declarations per node" 实证）。
                 // PLAN-119：store 类应用把 store 单元作为包模块一起交上去（与 AV
                 // `--package` 同形：`app::app` + `app::<store_module>`）。
-                let store_modules: Vec<std::path::PathBuf> = if has_store_decl {
+                let store_modules: Vec<std::path::PathBuf> = if package_face {
                     content
                         .lines()
                         .filter_map(|line| {
@@ -8491,6 +8641,14 @@ fn ace_vue_sfcs(
                         })
                         .filter(|path| path.is_file())
                         .collect()
+                } else if imports_store {
+                    // PLAN-120：别名写法 `use store: <Store>` 不带模块名，把同目录的
+                    // 单元一并交上去，由包绑定按声明定位。
+                    fs::read_dir(at_path.parent().unwrap_or(at_path)).ok()
+                        .into_iter().flatten()
+                        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                        .filter(|path| path != at_path && path.extension().is_some_and(|ext| ext == "at"))
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -8498,7 +8656,7 @@ fn ace_vue_sfcs(
                 // 独立包模块（跨单元导入由 unit 绑定解析）。若 entry 交 prep 后的
                 // 同源形，包面会在同一 node 上看到两条 store 声明
                 // （`multiple store declarations per node`）。
-                let entry_source: &str = if has_store_decl {
+                let entry_source: &str = if package_face {
                     content
                 } else {
                     prepared.source.as_str()
@@ -8568,6 +8726,23 @@ fn ace_vue_sfcs(
             .map(|w| format!("{}[{}]", w.name, w.absent.join("/")))
             .collect();
         if !absent_detail.is_empty() {
+            // PLAN-120：入口导入同包 Store 的无路由应用由受检视图持有应用级
+            // Store；它本来就不在普通 lane 的能力内，不算静默回落。
+            if imports_store {
+                let store_modules: Vec<std::path::PathBuf> = fs::read_dir(at_path.parent().unwrap_or(at_path))
+                    .map_err(|e| auto_val::AutoError::from(format!("read front dir: {e}")))?
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .filter(|path| path != at_path && path.extension().is_some_and(|ext| ext == "at"))
+                    .collect();
+                if let Some(sfc) = auto_ui_runtime::ui::ace_package_sfc::non_routed_store_front(at_path, &store_modules)
+                    .map_err(|e| auto_val::AutoError::from(format!("ace.vue-lane-error: AUTO_UI_ACE_VUE=1 应用级 Store 生成失败：{e}")))?
+                {
+                    return Ok(Some(AceVueProducts {
+                        widgets: vec![(sfc.app_name, sfc.app)],
+                        rt: sfc.runtime_mjs.unwrap_or_default(),
+                    }));
+                }
+            }
             return Err(format!(
                 "ace.vue-lane-unsupported: AUTO_UI_ACE_VUE=1 要求 {} 的全部 widget                  handler 可由 ACE lane 派生；缺席={}（本键下旧道 fallback 禁用，不静默回落）",
                 at_path.display(),

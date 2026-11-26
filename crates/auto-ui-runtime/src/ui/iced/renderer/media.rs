@@ -220,6 +220,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
     on_media_error: Option<crate::ui::view::MediaEventHandler<M>>,
     media_key: Option<String>,
     style: Option<Style>,
+    controls: bool,
 ) -> iced::Element<'static, M> {
     use iced::Length;
 
@@ -274,6 +275,11 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
         // 面板/桌面 chrome 等非 app 视图构建，键只落 key 串本身）。
         // PLAN-053 基线修复：改经 projection 只读访问器（本模块裸引私有
         // static 在 mpv-widget 下 E0425，master cfe325d4 实况）。
+        // PLAN-115：宿主通道的稳定键（作者 `key:`，否则片源）。
+        let channel_key = match media_key.as_deref() {
+            Some(key) => format!("key:{key}"),
+            None => format!("src:{src}"),
+        };
         let runtime_key = media_key.map(|k| {
             let ns = crate::ui::iced::renderer::projection::current_media_view_scope().unwrap_or(0);
             crate::ui::mpv::widget::stable_runtime_key(ns, &k)
@@ -298,6 +304,10 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             height: 0,
         })
         .with_runtime_key(runtime_key);
+        // PLAN-115：`<video controls>` 的宿主通道（控件条 ↔ GPU 准备阶段）。按稳定键取
+        // （作者 `key:`，否则片源）：视图每帧重建，通道必须跨帧是同一个对象。
+        let host = controls.then(|| crate::ui::mpv::widget::host_channel(&channel_key));
+        let program = program.with_host_bridge(host.clone());
         let shader = iced::widget::shader::Shader::new(program)
             .width(Length::Fill)
             .height(Length::Fill);
@@ -331,7 +341,27 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
                 surface = surface.height(iced_length(h));
             }
         }
-        return surface.into();
+        let Some(host) = host else {
+            return surface.into();
+        };
+        // PLAN-115：原生控件条（播放/暂停、进度、时间、静音）。控件条放在视频面
+        // **之前**（顶部）：定高 `overflow-hidden` 播放器容器会裁掉追加在视频面
+        // 下方的行（R-11：真实窗口里控件条被布局但从不 draw）。视频面占剩余高度。
+        let bar: iced::Element<'static, M> =
+            crate::ui::iced::video_controls::VideoControlsBar::new(&host).into();
+        let mut player =
+            crate::ui::iced::video_controls::player_with_controls(surface.into(), bar);
+        player = player.width(Length::Fill).height(Length::Fill).spacing(0);
+        if let Some(style) = style.as_ref() {
+            let is = IcedStyle::from_style(style);
+            if let Some(ref w) = is.width {
+                player = player.width(iced_length(w));
+            }
+            if let Some(ref h) = is.height {
+                player = player.height(iced_length(h));
+            }
+        }
+        return player.into();
     }
 
     #[cfg(not(feature = "mpv-widget"))]
@@ -350,6 +380,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             on_play_state,
             on_ended,
             on_media_error,
+            controls,
         );
         // 诚实占位：说明本后端没接上原生播放，而不是留一块黑。
         let text = if label.is_empty() {

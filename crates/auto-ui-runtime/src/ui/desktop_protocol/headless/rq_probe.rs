@@ -529,6 +529,7 @@ fn corpus() -> Vec<Case> {
             on_media_error: None,
             media_key: None,
             style: None,
+            controls: false,
         },
         note: "媒体引擎缺席 → 降级面（非真实解码帧）",
     });
@@ -1853,6 +1854,7 @@ fn rq_probe_t05_media_poster_frame_crosses_the_wire() {
         on_media_error: None,
         media_key: None,
         style: None,
+        controls: false,
     };
 
     // ① 记录面：海报帧必须以 Image 原语过线，且上传字节与发布帧**完全相同**。

@@ -11,6 +11,8 @@ use crate::ui::view::{PopoverAnchor, PopoverPlacement};
 use crate::ui::{Style, View};
 
 use super::{package_images::{PackageImages, SurfaceCallbacks}, AceStateValue, MediaKey, NodeDesktopMsg, PackageFrame};
+use crate::ui::ace_actions::{Registry, ToolbarItem};
+use crate::ui::ace_condition::{self, Value};
 use std::sync::Arc;
 
 pub(super) fn view(
@@ -21,6 +23,7 @@ pub(super) fn view(
     outlet: Option<&View<NodeDesktopMsg>>,
     routed: bool,
     dialogs: &mut Vec<View<NodeDesktopMsg>>,
+    actions: &Registry,
 ) -> View<NodeDesktopMsg> {
     let mut context = FrameView {
         session,
@@ -29,6 +32,7 @@ pub(super) fn view(
         images,
         routed,
         dialogs,
+        actions,
     };
     let mut builder = View::col()
         .children(context.items(&frame.view, &mut Vec::new(), outlet))
@@ -77,9 +81,127 @@ struct FrameView<'a> {
     images: Option<&'a PackageImages>,
     routed: bool,
     dialogs: &'a mut Vec<View<NodeDesktopMsg>>,
+    actions: &'a Registry,
 }
 
 impl FrameView<'_> {
+    /// PLAN-120：`enabled_if` 的字段读，取本帧的合并根状态。`.store.x` 与 `x`
+    /// 同义；导入的 store 字段在状态里带 `st_` 前缀。
+    fn condition_field(&self, name: &str) -> Option<Value> {
+        let name = name.trim_start_matches("store.").trim_start_matches('.');
+        self.frame.states().iter()
+            .find(|(key, _)| key == name || *key == format!("st_{name}") || key.strip_prefix("st_") == Some(name))
+            .and_then(|(_, value)| match value {
+                AceStateValue::Int(value) => Some(Value::Int(*value)),
+                AceStateValue::Bool(value) => Some(Value::Bool(*value)),
+                AceStateValue::Str(value) => Some(Value::Str(value.clone())),
+                AceStateValue::F32(_) => None,
+            })
+    }
+
+    /// PLAN-120：`menubar-menu` = 触发器 + 弹层条目。触发器切换本菜单的开合，
+    /// 弹层锚在触发器下方；点外部收起，任一受检点击也收起。
+    fn menubar_menu(
+        &mut self,
+        element: &WidgetElement,
+        path: &mut Vec<usize>,
+        _style: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
+        let mut trigger: Option<&WidgetElement> = None;
+        let mut content: Option<(usize, &WidgetElement)> = None;
+        for (slot, child) in element.children.iter().enumerate() {
+            if let WidgetViewItem::Element(child) = child {
+                match child.tag.as_str() {
+                    "menubar-trigger" if trigger.is_none() => trigger = Some(child),
+                    "menubar-content" if content.is_none() => content = Some((slot, child)),
+                    _ => {}
+                }
+            }
+        }
+        let label = trigger
+            .and_then(|child| {
+                child.label.clone()
+                    .or_else(|| prop(child, "text").map(str::to_string))
+                    .or_else(|| first_text(&child.children).map(str::to_string))
+            })
+            .unwrap_or_default();
+        let menu = path.to_vec();
+        let trigger_view = View::Button {
+            label,
+            onclick: self.menubar_action(&menu, None),
+            style: Style::parse("px-2 py-1").ok(),
+            on_right_click: None,
+            content: None,
+            disabled: false,
+            keyboard: None,
+        };
+        let Some((content_slot, content_element)) = content else {
+            return trigger_view;
+        };
+        path.push(content_slot);
+        let items = self.items(&content_element.children, path, None);
+        path.pop();
+        let content = View::col().spacing(2).children(items).build();
+        let menu_key = menu.clone();
+        View::Popover {
+            anchor: PopoverAnchor::Widget(Box::new(trigger_view)),
+            content: Box::new(content),
+            placement: PopoverPlacement::BottomStart,
+            open: menubar_is_open(self.session, self.instance, &menu),
+            on_dismiss: Some(self.menubar_action(&menu_key, Some(0))),
+        }
+    }
+
+    fn menubar_action(&self, menu: &[usize], target: Option<usize>) -> NodeDesktopMsg {
+        NodeDesktopMsg::MenubarAction {
+            session: self.session,
+            instance: self.instance,
+            revision: self.frame.revision,
+            menu: menu.to_vec(),
+            target,
+        }
+    }
+
+    /// PLAN-120：空的 `toolbar {}` 占位按注册表合成按钮。每个按钮派发它所指
+    /// 动作的 handler，`enabled_if` 为假或读不到时禁用。
+    fn toolbar(&self, style: Option<Style>) -> View<NodeDesktopMsg> {
+        let mut buttons = Vec::new();
+        for item in &self.actions.toolbar {
+            match item {
+                ToolbarItem::Separator => buttons.push(View::text("│")),
+                ToolbarItem::Action(id) => {
+                    let Some(action) = self.actions.actions.iter().find(|action| action.id == *id) else {
+                        buttons.push(View::text(format!("ace.actions: unknown action `{id}`")));
+                        continue;
+                    };
+                    let enabled = ace_condition::action_enabled(&self.actions, &action.handler, &|name| self.condition_field(name));
+                    let onclick = enabled.then(|| NodeDesktopMsg::PackageShortcut {
+                        session: self.session,
+                        message: action.handler.clone(),
+                    });
+                    let mut content = Vec::new();
+                    if !action.icon.is_empty() {
+                        content.push(View::Image {
+                            src: format!("lucide:{}", action.icon),
+                            style: Style::parse("w-4 h-4").ok(),
+                        });
+                    }
+                    let _ = style;
+                    buttons.push(View::Button {
+                        label: if action.title.is_empty() { action.id.clone() } else { action.title.clone() },
+                        onclick: onclick.unwrap_or(NodeDesktopMsg::BridgeTick),
+                        style: Style::parse("px-2 py-1").ok(),
+                        on_right_click: None,
+                        content: (!content.is_empty()).then(|| Box::new(View::row().spacing(6).children(content).build())),
+                        disabled: !enabled,
+                        keyboard: None,
+                    });
+                }
+            }
+        }
+        View::row().spacing(4).children(buttons).build()
+    }
+
     fn items(
         &mut self,
         items: &[WidgetViewItem],
@@ -135,6 +257,27 @@ impl FrameView<'_> {
         if element.tag == "outlet" {
             return outlet.cloned().unwrap_or_else(View::empty);
         }
+        // PLAN-120：没有子元素的 `toolbar` 是注册表工具栏的占位。
+        if element.tag == "toolbar" && element.children.is_empty() {
+            return self.toolbar(style);
+        }
+        // PLAN-120：声明式 menubar 组件族。触发器开合菜单，条目经弹层呈现；
+        // 任一受检点击或点外部都会收起（宿主侧开合表，见 `menubar_*`）。
+        if element.tag == "menubar-menu" {
+            return self.menubar_menu(element, path, style);
+        }
+        if matches!(element.tag.as_str(), "menubar" | "menubar-content") {
+            let builder = if element.tag == "menubar" { View::row() } else { View::col() };
+            let content = builder.spacing(2).children(self.items(&element.children, path, None)).build();
+            let container = View::container(content);
+            return match style {
+                Some(style) => container.with_style(style).build(),
+                None => container.build(),
+            };
+        }
+        if element.tag == "menubar-separator" {
+            return View::text("────");
+        }
         if element.tag == "svg" {
             return match ace_svg::checked_document(element) {
                 Ok(document) => View::Image {
@@ -154,6 +297,13 @@ impl FrameView<'_> {
         }
         if element.tag == "textarea" {
             return self.textarea(element, path, style);
+        }
+        // PLAN-120（T-15）：受检帧的编辑器控件。身份取元素 `key`（循环键或
+        // `key` 属性），与宿主内建共用 `code_editor::storage_key`——
+        // `code_editor_text("tab-main")` 读的就是这一台；变更/光标事件按受检
+        // 事件目标派发（`oninput`/`oncursor` 都不带载荷，处理器读注册表）。
+        if matches!(element.tag.as_str(), "code_editor" | "code-editor") {
+            return self.code_editor(element, path, style);
         }
         if element.tag == "video" {
             return self.video(element, path, style);
@@ -184,7 +334,9 @@ impl FrameView<'_> {
             });
             return View::empty();
         }
-        let label = element.label.as_deref().or_else(|| prop(element, "text"));
+        let label = element.label.as_deref()
+            .or_else(|| prop(element, "text"))
+            .or_else(|| prop(element, "title").filter(|_| element.tag.starts_with("menubar-")));
         let link = self.routed.then(|| self.frame.link(path)).flatten();
         let click = link.or_else(|| self.frame.click(path)).map(|target| self.action(target));
         let control = self.frame.control(path);
@@ -198,7 +350,10 @@ impl FrameView<'_> {
                 style,
             };
         }
-        if matches!(element.tag.as_str(), "button" | "alert-dialog-action" | "alert-dialog-cancel")
+        // PLAN-120：menubar 条目是按钮；勾选条目按 `checked` 前置对勾。
+        let checked_item = element.tag == "menubar-checkbox-item";
+        if matches!(element.tag.as_str(), "button" | "alert-dialog-action" | "alert-dialog-cancel"
+            | "menubar-item" | "menubar-checkbox-item")
             || link.is_some()
         {
             if let Some(onclick) = click {
@@ -206,6 +361,11 @@ impl FrameView<'_> {
                 let label = label.or_else(|| first_text(&element.children))
                     .filter(|label| !label.is_empty()).or(icon)
                     .or_else(|| prop(element, "aria-label")).unwrap_or_default();
+                let label = if checked_item && prop(element, "checked") == Some("true") {
+                    format!("✓ {label}")
+                } else {
+                    label.to_owned()
+                };
                 if let Some(icon) = icon {
                     children.insert(0, View::Image {
                         src: format!("lucide:{icon}"),
@@ -461,6 +621,61 @@ impl FrameView<'_> {
         self.focusable(input.build(), path, None)
     }
 
+    /// PLAN-120（T-15）：受检帧里的代码编辑器（见 `element()` 的分支）。
+    fn code_editor(
+        &self,
+        element: &WidgetElement,
+        path: &[usize],
+        style: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
+        let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
+        let key = element
+            .identity_key()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ace-editor-{session}-{instance}-{path:?}"));
+        let value = prop(element, "content")
+            .or_else(|| prop(element, "value"))
+            .unwrap_or_default()
+            .to_owned();
+        let lang = prop(element, "lang").unwrap_or("none").to_owned();
+        // PLAN-120（T-15）：把元素正文在首建时写进注册表——视图 `value` 只在
+        // 渲染回写时同步，而 041 的保存（`code_editor_text`）可能早于那次回写。
+        // 建/种子都幂等：`code_editor` 对已存在键只跑 apply_config，
+        // `code_editor_set_text` 按 `last_external` 去重、不覆盖用户编辑。
+        if !value.is_empty() {
+            let sk = crate::ui::code_editor::storage_key(&key);
+            crate::ui::code_editor::ensure_font_system_call();
+            let config = crate::ui::code_editor::CodeEditorConfig {
+                lang: lang.clone(),
+                ..crate::ui::code_editor::CodeEditorConfig::default()
+            };
+            crate::ui::code_editor::code_editor(&sk, &config);
+            crate::ui::code_editor::code_editor_set_text(&sk, &value);
+        }
+        let mut editor = View::code_editor(key.clone()).value(value).lang(lang);
+        if let Some(style) = style {
+            editor = editor.with_style(style);
+        }
+        let control = self.frame.control(path);
+        if let Some(target) = control.and_then(|control| control.input) {
+            editor = editor.on_change(NodeDesktopMsg::PackageEditorChange {
+                session,
+                instance,
+                revision,
+                target,
+            });
+        }
+        if let Some(target) = control.and_then(|control| control.cursor) {
+            editor = editor.on_cursor(NodeDesktopMsg::PackageClick {
+                session,
+                instance,
+                revision,
+                target,
+            });
+        }
+        self.focusable(editor.build(), path, None)
+    }
+
     fn textarea(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
         let (session, instance, revision) = (self.session, self.instance, self.frame.revision);
         let mut textarea = View::textarea(prop(element, "placeholder").unwrap_or_default())
@@ -483,7 +698,9 @@ impl FrameView<'_> {
     fn video(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
         let flag = |key: &str| prop(element, key) == Some("true");
         View::Video {
-            src: prop(element, "src").unwrap_or_default().to_owned(),
+            // PLAN-115 (G7): the same resource map as the component-face renderer
+            // (`AUTO_MEDIA_ORIGIN_MAP`).
+            src: super::widgets::map_media_origin(prop(element, "src").unwrap_or_default().to_owned()),
             paused: prop(element, "paused").map_or(true, |value| value == "true"),
             position: number(element, "position"),
             volume: number(element, "volume").unwrap_or(100.0).round().clamp(0.0, 100.0) as i32,
@@ -512,6 +729,8 @@ impl FrameView<'_> {
             on_media_error: self.report(path, MediaKey::MediaError),
             media_key: prop(element, "key").filter(|key| !key.is_empty()).map(str::to_owned),
             style,
+            // PLAN-115：`controls` → 原生控件条（浏览器 `<video controls>` 的对应物）。
+            controls: flag("controls"),
         }
     }
 
@@ -743,6 +962,50 @@ fn style(element: &WidgetElement) -> Option<Style> {
                 _ => return None,
             };
             Style::parse(default).ok()
+        }
+    }
+}
+
+/// PLAN-120：menubar 的开合表（宿主侧，对应旧 VM 的 `MENUBAR_OPEN`）。
+/// 键为 `(会话, 实例, menubar-menu 的元素路径)`。
+type MenubarKey = (i32, usize, Vec<usize>);
+static MENUBAR_OPEN: std::sync::Mutex<Option<std::collections::BTreeSet<MenubarKey>>> =
+    std::sync::Mutex::new(None);
+
+pub(super) fn menubar_is_open(session: i32, instance: usize, menu: &[usize]) -> bool {
+    MENUBAR_OPEN
+        .lock()
+        .ok()
+        .and_then(|open| open.as_ref().map(|open| open.contains(&(session, instance, menu.to_vec()))))
+        .unwrap_or(false)
+}
+
+/// PLAN-120：切换或收起一个菜单；`target` 为 `None` 时切换，否则收起。
+pub(super) fn menubar_toggle(session: i32, instance: usize, menu: &[usize], target: Option<usize>) {
+    let Ok(mut guard) = MENUBAR_OPEN.lock() else { return };
+    let open = guard.get_or_insert_with(std::collections::BTreeSet::new);
+    let key = (session, instance, menu.to_vec());
+    if target.is_some() {
+        open.remove(&key);
+    } else if !open.remove(&key) {
+        open.insert(key);
+    }
+}
+
+/// PLAN-120：一个实例上的任一受检点击收起其全部菜单。
+pub(super) fn menubar_close_instance(session: i32, instance: usize) {
+    if let Ok(mut guard) = MENUBAR_OPEN.lock() {
+        if let Some(open) = guard.as_mut() {
+            open.retain(|(owner, owner_instance, _)| !(*owner == session && *owner_instance == instance));
+        }
+    }
+}
+
+/// PLAN-120：会话关闭时释放其全部菜单。
+pub(super) fn menubar_release_session(session: i32) {
+    if let Ok(mut guard) = MENUBAR_OPEN.lock() {
+        if let Some(open) = guard.as_mut() {
+            open.retain(|(owner, _, _)| *owner != session);
         }
     }
 }

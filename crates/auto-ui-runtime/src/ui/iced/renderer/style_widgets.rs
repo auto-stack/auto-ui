@@ -846,6 +846,7 @@ fn apply_column_style<M: Clone + Debug + 'static>(
     style: Option<&Style>,
     widget_id: Option<String>,
     hover: Option<crate::ui::iced::hover_area::HoverFlag>,
+    fill_height_child: bool,
 ) -> iced::Element<'static, M> {
     let iced_style = style.map(|s| IcedStyle::from_style(s));
     // PLAN-002 B：hover 变体类 → 第二套已构建样式（merged_with_variant
@@ -947,9 +948,15 @@ fn apply_column_style<M: Clone + Debug + 'static>(
             && iced_style.as_ref().map_or(false, |is| {
                 matches!(is.overflow_y, Some(IcedOverflow::Hidden))
             });
+        // PLAN-115（019 播放器列 `justify-center … overflow-hidden`）：本兜底把内容包进
+        // Shrink 高度的 Scrollable，而滚动内容的高度上限是无穷——Fill 高度的子项
+        // （`<video class="w-full h-full">`）在其中恒解析为 0 高，被列的视口过滤跳过
+        // 绘制。列确有 Fill 高度子项时（投影层置位 `note_fill_height_child`）不套这层
+        // 兜底：外层定高容器会直接把高度给到子项，且 CSS 的 overflow-hidden 本就不滚动。
+        // 无此类子项的列保持既有语义（短内容居中、长内容滚动）。
+        let overflow_fallback = overflow_fallback && !fill_height_child;
         let inner: iced::Element<'static, M> = if overflow_fallback {
-            let col_el: iced::Element<'static, M> = col.into();
-            let sc = iced::widget::scrollable(col_el)
+            let sc = iced::widget::scrollable(col)
                 .width(iced::Length::Fill)
                 .height(iced::Length::Shrink);
             sc.into()
@@ -1776,12 +1783,24 @@ fn p122_native_row_wrap_keeps_trailing_controls_in_view() {
 /// Fill spacers (mirroring build_row's spacer emulation; Center/End keep the
 /// container-wrap path inside apply_column_style).
 pub(crate) fn build_column<M: Clone + Debug + 'static>(
+    children: Vec<iced::Element<'static, M>>,
+    spacing: u16,
+    padding: u16,
+    style: Option<&Style>,
+    widget_id: Option<String>,
+    hover: Option<crate::ui::iced::hover_area::HoverFlag>,
+) -> iced::Element<'static, M> {
+    build_column_with_fill(children, spacing, padding, style, widget_id, hover, false)
+}
+
+pub(crate) fn build_column_with_fill<M: Clone + Debug + 'static>(
     mut children: Vec<iced::Element<'static, M>>,
     spacing: u16,
     padding: u16,
     style: Option<&Style>,
     widget_id: Option<String>,
     hover: Option<crate::ui::iced::hover_area::HoverFlag>,
+    fill_height_child: bool,
 ) -> iced::Element<'static, M> {
     let eff_spacing = effective_spacing(spacing, style, false);
     let iced_style = style.map(|s| IcedStyle::from_style(s));
@@ -1847,7 +1866,7 @@ pub(crate) fn build_column<M: Clone + Debug + 'static>(
     // 外层 Shrink 解析为 min(N, N) = N,Shrink 封顶完全失效。max-h 现在统一由
     // build_scrollable 的 cap 分支处理(CSS max-height 语义)。
     apply_side_borders(
-        apply_column_style(col_widget, padding, style, widget_id, hover),
+        apply_column_style(col_widget, padding, style, widget_id, hover, fill_height_child),
         iced_style.as_ref(),
     )
 }
@@ -3192,7 +3211,7 @@ pub(super) fn build_grid<M: Clone + Debug + 'static>(
 ) -> iced::Element<'static, M> {
     let cols = cols.max(1);
     if cells.is_empty() {
-        return apply_column_style(column([]), 0, style, widget_id, None);
+        return apply_column_style(column([]), 0, style, widget_id, None, false);
     }
 
     let equal_tracks = !cells.iter().any(|(_, spec)| spec.explicit_width);
@@ -3229,7 +3248,7 @@ pub(super) fn build_grid<M: Clone + Debug + 'static>(
         let col_widget = column(rows)
             .spacing(gap as f32)
             .align_x(iced::Alignment::Center);
-        return apply_column_style(col_widget, 0, style, widget_id, None);
+        return apply_column_style(col_widget, 0, style, widget_id, None, false);
     }
 
     // Equal-track mode: CSS auto-placement via the shared pure placer.
@@ -3273,7 +3292,7 @@ pub(super) fn build_grid<M: Clone + Debug + 'static>(
         rows.push(row_b.into());
     }
     let col_widget = column(rows).spacing(gap_f).align_x(iced::Alignment::Center);
-    apply_column_style(col_widget, 0, style, widget_id, None)
+    apply_column_style(col_widget, 0, style, widget_id, None, false)
 }
 
 // NOTE: Textarea shape is NOT extracted into a shared builder. iced's

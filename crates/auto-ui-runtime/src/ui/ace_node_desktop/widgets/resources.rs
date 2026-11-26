@@ -67,7 +67,10 @@ impl Drop for PublicImages {
 }
 
 fn widget_key(session: i32, instance: usize, element: &ComponentViewElement) -> String {
-    format!("ace-page/{session}/{instance}/{}", element.span.start)
+    literal(element, "key")
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("ace-page/{session}/{instance}/{}", element.span.start))
 }
 
 pub(super) fn release_editors(session: i32, instances: usize, items: &[ComponentViewItem]) {
@@ -87,9 +90,10 @@ pub(super) fn release_editors(session: i32, instances: usize, items: &[Component
             #[cfg(feature = "code-editor")]
             "code_editor" | "code-editor" => {
                 for instance in 0..instances {
-                    crate::ui::code_editor::code_editor_dispose(&widget_key(
+                    let sk = crate::ui::code_editor::storage_key(&widget_key(
                         session, instance, element,
                     ));
+                    crate::ui::code_editor::code_editor_dispose(&sk);
                 }
             }
             _ => {}

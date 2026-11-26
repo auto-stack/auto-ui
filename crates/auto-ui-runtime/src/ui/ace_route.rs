@@ -65,14 +65,23 @@ pub(super) fn front_package_units_with(
     // （`use stylekit.styles: caption_text`）落成本地 `style` 声明并空白化导入行；
     // **不**内联 store/helper（多单元编译不允许重复 store）。
     let root = super::ace_source_prep::project_root_of(app);
-    let unit = |id: String, source: String| PackageModuleInput {
-        package: "app".into(),
-        version: "1.0.0".into(),
-        id,
-        source: super::ace_widget_packages::normalize_legacy_json_import(
-            super::ace_source_prep::prepare_package_source(&root, &rewrite(&source)),
-        ),
-        provider: None,
+    let unit = |id: String, source: String| {
+        // PLAN-115 r2：纯 store 单元（只有 `store` 声明、没有 widget）由
+        // `prepare_store_units` 处理；包面 prep 在消费单元上运行，避免把
+        // store 声明/合同符号重复内联到声明单元本身。
+        let is_store_unit = !source.contains("widget ")
+            && source.lines().any(|line| line.trim_start().starts_with("store "));
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id,
+            source: super::ace_widget_packages::normalize_legacy_json_import(if is_store_unit {
+                rewrite(&source)
+            } else {
+                super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
+            }),
+            provider: None,
+        }
     };
     let mut paths = BTreeMap::from([("app::app".to_string(), app.to_path_buf())]);
     let mut units = vec![unit("app".into(), source.into())];
@@ -559,6 +568,9 @@ pub(super) struct RouteSource {
     pub legacy_only: bool,
     pub commands: BTreeMap<String, RouteAction>,
     pub has_init: bool,
+    /// PLAN-120：是否接入 Vue Router。导入同包 Store 的无路由应用持有应用级
+    /// Store 但没有路由器，此时为假。
+    pub router: bool,
     pub web_params: BTreeMap<String, (String, String)>,
 }
 
@@ -566,6 +578,66 @@ pub(super) fn prepare_page(
     source: &str,
     candidates: &[ComponentNode],
     native_params: Option<&BTreeMap<String, String>>,
+) -> Result<RouteSource, String> {
+    prepare_page_with_mode(source, candidates, native_params, true)
+}
+
+pub(super) fn prepare_non_routed_page(
+    source: &str,
+    candidates: &[ComponentNode],
+) -> Result<RouteSource, String> {
+    prepare_page_with_mode(source, candidates, None, false)
+}
+
+fn find_handler_span(source: &str, msg: &str) -> Option<std::ops::Range<usize>> {
+    let bare = format!(".{msg} ->");
+    let pos = source.find(&bare).or_else(|| {
+        let with_params = format!(".{msg}(");
+        let start = source.find(&with_params)?;
+        let bytes = source.as_bytes();
+        let mut paren_depth = 0i32;
+        let mut idx = start + with_params.len() - 1;
+        while idx < bytes.len() {
+            match bytes[idx] {
+                b'(' => paren_depth += 1,
+                b')' => {
+                    paren_depth -= 1;
+                    if paren_depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        source[idx..].find("->").map(|_| start)
+    })?;
+    let brace_rel = source[pos..].find('{')?;
+    let open = pos + brace_rel;
+    let bytes = source.as_bytes();
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < bytes.len() {
+        match bytes[k] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    Some(pos..(k + 1).min(source.len()))
+}
+
+fn prepare_page_with_mode(
+    source: &str,
+    candidates: &[ComponentNode],
+    native_params: Option<&BTreeMap<String, String>>,
+    routed: bool,
 ) -> Result<RouteSource, String> {
     use ace_core::source::ast::{Arg, ExprKind};
 
@@ -586,31 +658,8 @@ pub(super) fn prepare_page(
         // 原源**必然可能偏移**）——handler 体一律按 `.msg ->` 文本定位
         // （花括号配平），不信任解析 span。
         let mut span = handler.span.start as usize..handler.span.end as usize;
-        {
-            let needle = format!(".{} ->", handler.msg);
-            if let Some(pos) = source.find(&needle) {
-                if let Some(brace_rel) = source[pos..].find('{') {
-                    let open = pos + brace_rel;
-                    let bytes = source.as_bytes();
-                    let mut depth = 0i32;
-                    let mut k = open;
-                    while k < bytes.len() {
-                        match bytes[k] {
-                            b'{' => depth += 1,
-                            b'}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        k += 1;
-                    }
-                    // 从 `.msg` 起（含 `->`）——下游 split_once("->") 依赖它。
-                    span = pos..(k + 1).min(source.len());
-                }
-            }
+        if let Some(found) = find_handler_span(source, &handler.msg) {
+            span = found;
         }
         if native_params.is_none() && handler.params.is_empty() {
             use ace_core::source::age_component::ComponentStmt;
@@ -637,7 +686,7 @@ pub(super) fn prepare_page(
                 legacy_only = true;
                 commands.insert(handler.msg.clone(), command);
                 replacements.push((span, format!(".{} -> {{}}", handler.msg)));
-            } else {
+            } else if routed {
                 return Err(format!("ace.route.handler: handler {:?} contains a call outside the checked route commands (body: {body:?})", handler.msg));
             }
         }
@@ -819,6 +868,7 @@ pub(super) fn prepare_page(
         legacy_only,
         commands,
         has_init: initialize,
+        router: true,
         web_params,
     })
 }

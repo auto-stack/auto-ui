@@ -1,6 +1,6 @@
 //! Bind declared backend functions to the checked widget HTTP lane.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -98,7 +98,9 @@ pub(super) fn append_contract(
         }
         write_binding(&mut bindings, endpoint, &api.types, &mut records, target).map_err(&error)?;
     }
-    write_records(&mut bindings, &api.types, records).map_err(&error)?;
+    let written = write_records(&mut bindings, &api.types, records).map_err(&error)?;
+    let shapes = backend_record_shapes(&api.types, &written).map_err(&error)?;
+    share_record_declarations(units, &shapes);
     units.push(PackageModuleInput {
         package: PACKAGE.into(),
         version: "1.0.0".into(),
@@ -233,7 +235,7 @@ fn write_records(
     source: &mut String,
     records: &[ApiType],
     mut pending: BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<BTreeSet<String>, String> {
     let mut written = BTreeSet::new();
     while let Some(name) = pending.pop_first() {
         if !written.insert(name.clone()) {
@@ -246,7 +248,150 @@ fn write_records(
         }
         writeln!(source, "}}").unwrap();
     }
-    Ok(())
+    Ok(written)
+}
+
+/// PLAN-1146（015）：记录类型的**同一性**。消费单元各自带着一份 `type Note { … }`
+/// 副本时，`.notes = list_notes()` 两侧是两个同名异身的记录（`expected list,
+/// found list`）。后端单元已经导出同名记录：已经从 `back.api` 导入其它名字、且
+/// 自己的副本与后端记录**逐字段同构**（字段名同序；类型只差 `str`/`Str`、
+/// `[]T`/`List<T>` 这类同义拼写）的单元改为导入它，并去掉副本。不同构的副本、
+/// 没有导入后端的单元都不动。
+fn share_record_declarations(
+    units: &mut [PackageModuleInput],
+    shapes: &BTreeMap<String, Vec<(String, String)>>,
+) {
+    let prefix = format!("use {PACKAGE}.{MODULE}: ");
+    for unit in units.iter_mut() {
+        if unit.package == PACKAGE {
+            continue;
+        }
+        let mut lines: Vec<String> = unit.source.split_inclusive('\n').map(str::to_string).collect();
+        let Some(import_at) = lines.iter().position(|line| line.starts_with(&prefix)) else {
+            continue;
+        };
+        fn bare(line: &str) -> &str {
+            line.trim_end_matches(['\r', '\n']).trim_end()
+        }
+        // PLAN-1134（025 实证）：单元已经**从别的模块**导入同名类型时不动它——
+        // 否则"删掉本地副本 + 加进 back.api 导入"会与该 `use` 构成
+        // `source.module-duplicate-import`（025 的 `DiskInfo`：`types` 与
+        // `back.api` 两侧同名记录）。
+        let imported_elsewhere: Vec<String> = lines
+            .iter()
+            .filter(|line| line.trim_start().starts_with("use ") && !line.starts_with(&prefix))
+            .flat_map(|line| {
+                line.trim()
+                    .split_once(':')
+                    .map(|(_, list)| {
+                        list.split(',').map(|name| name.trim().to_string()).collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut shared: Vec<String> = Vec::new();
+        for (record, shape) in shapes {
+            if imported_elsewhere.iter().any(|name| name == record) {
+                continue;
+            }
+            let Some(start) = lines
+                .iter()
+                .position(|line| bare(line) == format!("type {record} {{"))
+            else {
+                continue;
+            };
+            let Some(end) = (start + 1..lines.len()).find(|&k| bare(&lines[k]) == "}") else {
+                continue;
+            };
+            if declared_shape(&lines[start + 1..end]) != *shape {
+                continue;
+            }
+            lines.drain(start..=end);
+            shared.push(record.clone());
+        }
+        if shared.is_empty() {
+            continue;
+        }
+        let import = lines[import_at].clone();
+        let tail = if import.ends_with('\n') { "\n" } else { "" };
+        let mut names: Vec<String> = import[prefix.len()..]
+            .trim_end_matches(['\r', '\n'])
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        for record in shared {
+            if !names.contains(&record) {
+                names.push(record);
+            }
+        }
+        lines[import_at] = format!("{prefix}{}{tail}", names.join(", "));
+        unit.source = lines.concat();
+    }
+}
+
+/// `type R { … }` 体内的 `(字段名, 归一化类型)` 序列；注释与空行不计。
+fn declared_shape(body: &[String]) -> Vec<(String, String)> {
+    body.iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next()?;
+            let ty = parts.next().unwrap_or("");
+            Some((name.to_string(), normalize_declared_type(ty)))
+        })
+        .collect()
+}
+
+/// 声明文本的类型名归一：`str`/`Str`/`String` → `str`，`int`/`i32` → `int`，
+/// `float`/`f32`/`f64` → `float`，`[]T`/`List<T>` → `list<T>`，`?T` → `opt<T>`；
+/// 其余原样。
+fn normalize_declared_type(ty: &str) -> String {
+    let ty = ty.trim();
+    if let Some(inner) = ty.strip_prefix('?') {
+        return format!("opt<{}>", normalize_declared_type(inner));
+    }
+    if let Some(inner) = ty.strip_prefix("[]") {
+        return format!("list<{}>", normalize_declared_type(inner));
+    }
+    if let Some(inner) = ty.strip_prefix("List<").and_then(|rest| rest.strip_suffix('>')) {
+        return format!("list<{}>", normalize_declared_type(inner));
+    }
+    match ty {
+        "str" | "Str" | "String" => "str".to_string(),
+        "int" | "i32" => "int".to_string(),
+        "float" | "f32" | "f64" => "float".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_json_type(ty: &JsonType) -> String {
+    match ty {
+        JsonType::Int => "int".to_string(),
+        JsonType::Float => "float".to_string(),
+        JsonType::Bool => "bool".to_string(),
+        JsonType::Text => "str".to_string(),
+        JsonType::Record(name) => name.clone(),
+        JsonType::List(inner) => format!("list<{}>", normalize_json_type(inner)),
+        JsonType::Optional(inner) => format!("opt<{}>", normalize_json_type(inner)),
+    }
+}
+
+/// 后端写出的各记录的 `(字段名, 归一化类型)` 序列。
+fn backend_record_shapes(
+    api: &[ApiType],
+    written: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<(String, String)>>, String> {
+    let mut shapes = BTreeMap::new();
+    for name in written {
+        let shape = record_fields(api, name)?
+            .into_iter()
+            .map(|(field, ty)| (field.to_string(), normalize_json_type(&ty)))
+            .collect();
+        shapes.insert(name.clone(), shape);
+    }
+    Ok(shapes)
 }
 
 struct JsonDecoder<'a> {
@@ -327,52 +472,90 @@ fn write_binding(
     // PLAN-1134（T-02/T-03）：服务端声明 `T`、`~T` 或 `Future<T>` 都生成
     // **同一个单层 `~T`** UI 客户端（调用方 `.await`；旧 parser 把 `~T` 记成
     // `Future<T>` 拼写）。
-    let trimmed = endpoint.response_decl.trim();
-    let response_decl = if let Some(rest) = trimmed.strip_prefix('~') {
+    let trimmed_resp = endpoint.response_decl.trim();
+    let response_decl = if let Some(rest) = trimmed_resp.strip_prefix('~') {
         rest.trim()
-    } else if let Some(inner) = trimmed
+    } else if let Some(inner) = trimmed_resp
         .strip_prefix("Future<")
         .and_then(|rest| rest.strip_suffix('>'))
     {
         inner.trim()
     } else {
-        trimmed
+        trimmed_resp
     };
     if !identifier(name)
-        || !matches!(method, "GET" | "POST" | "DELETE")
+        || !matches!(method, "GET" | "POST" | "PUT" | "DELETE" | "PATCH")
         || endpoint.response != ResponseKind::Json
     {
         return Err(unsupported());
     }
     let mut params = Vec::new();
     let mut fields = Vec::new();
+    // GET/DELETE carry their non-path parameters as a query string, unless one
+    // of them cannot be spelt there (see `payload_form` below).
+    let query_only = matches!(method, "GET" | "DELETE");
+    let mut as_query = query_only;
+    let mut query: Vec<(String, String)> = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
         // PLAN-1134（T-03）：结构化请求体——记录形参按**它自己的类型**进客户端
         // 签名，JSON 体按服务端绑定器的既约形状 `{ <param>: <record> }` 投递
         // （后端 `bind_api_args_by_name` 按形参名取值，不认"整个体就是记录"）。
-        // 嵌套可选/递归记录仍由 `record_fields` 具名拒；路径位记录不成形。
-        if let Some(JsonType::Record(name)) = JsonType::parse(&param.declared_ty, types)
+        // 递归/自引用记录在生成前具名拒；GET/DELETE 上的记录退回 payload 形。
+        if let Some(JsonType::Record(record)) = JsonType::parse(&param.declared_ty, types)
             .filter(|_| param.source == ParamSource::Body && param.required)
         {
-            request_record_is_finite(types, &name, &mut Vec::new()).map_err(|_| unsupported())?;
-            params.push(format!("arg{index} {name}"));
-            records.insert(name.clone());
-        } else {
-            let ty = match (param.declared_ty.as_str(), param.required, param.source) {
-                ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
-                    "int"
-                }
-                ("str" | "String", true, ParamSource::Query | ParamSource::Body) => "str",
-                ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
-                _ => return Err(unsupported()),
-            };
-            params.push(format!("arg{index} {ty}"));
+            request_record_is_finite(types, &record, &mut Vec::new()).map_err(|_| unsupported())?;
+            params.push(format!("arg{index} {record}"));
+            records.insert(record.clone());
+            if !identifier(&param.name) {
+                return Err(unsupported());
+            }
+            fields.push(format!("{}: arg{index}", param.name));
+            if query_only {
+                as_query = false;
+            }
+            continue;
         }
+        // A `meta str` argument is the request-metadata convention the server
+        // injects. The original Vue client sends it as a query key or body
+        // field and never as a header, so the checked binding carries it the
+        // same way and leaves its interpretation to the endpoint. A `str` path
+        // parameter (`/api/articles/:slug`) is spelt into the URL.
+        let ty = match (param.declared_ty.as_str(), param.required, param.source) {
+            ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
+                "int"
+            }
+            (
+                "str" | "String",
+                true,
+                ParamSource::Path | ParamSource::Query | ParamSource::Body | ParamSource::Meta,
+            ) => "str",
+            ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
+            // A required text-list body field (`tags []str`) is carried as a
+            // checked text list and serialised as one JSON array field.
+            ("[]str" | "List<str>", true, ParamSource::Body) => "List<Str>",
+            _ => return Err(unsupported()),
+        };
+        // The checked profile can only spell `int` and text in a query string. A
+        // bool or list parameter on GET/DELETE keeps the earlier JSON-payload
+        // form instead, so an app that referenced such an endpoint still loads
+        // (013's `remove_completed(done bool)`); that request is no more broken
+        // than it was.
+        if query_only && param.source != ParamSource::Path && matches!(ty, "bool" | "List<Str>") {
+            as_query = false;
+        }
+        params.push(format!("arg{index} {ty}"));
         if param.source != ParamSource::Path {
             if !identifier(&param.name) {
                 return Err(unsupported());
             }
             fields.push(format!("{}: arg{index}", param.name));
+            let value = if ty == "int" {
+                format!("arg{index}.to_string()")
+            } else {
+                format!("arg{index}")
+            };
+            query.push((param.name.clone(), value));
         }
     }
     let mut literal = format!("{}/api", target.prefix());
@@ -395,7 +578,13 @@ fn write_binding(
             path_parameters.insert(index);
             literal.push('/');
             path.push(format!("{literal:?}"));
-            path.push(format!("arg{index}.to_string()"));
+            // A text parameter is already URL text; an int is spelt.
+            let declared = endpoint.params[index].declared_ty.trim();
+            path.push(if matches!(declared, "int" | "i32") {
+                format!("arg{index}.to_string()")
+            } else {
+                format!("arg{index}")
+            });
             literal.clear();
         } else {
             if segment.is_empty()
@@ -416,39 +605,58 @@ fn write_binding(
     }
     let result = JsonType::parse(response_decl, types).ok_or_else(unsupported)?;
     result.record_names(records);
-    if method != "POST" {
+    // PLAN-1146 (015 `search_notes(query str)`): a parameterised GET used to
+    // append its JSON payload after `?`, which no real backend parses. The
+    // parameters now travel as `?name=value&name=value`. The checked profile
+    // has no URL encoding, so values are spelt as they are.
+    if query_only && (query.is_empty() || !as_query) {
         literal.push('?');
     }
     if !literal.is_empty() {
         path.push(format!("{literal:?}"));
+    }
+    for (position, (key, value)) in query.iter().enumerate() {
+        if !as_query {
+            break;
+        }
+        let separator = if position == 0 { '?' } else { '&' };
+        path.push(format!("{:?} + {value}", format!("{separator}{key}=")));
     }
     let path = path.join(" + ");
     let params = params.join(", ");
     let fields = fields.join(", ");
     // PLAN-1134（T-02）：UI 客户端声明 `~T`——调用方显式 `.await`，服务内部
     // 用原始声明类型。运行时值仍在客户端体内由 `Http` 车道挂起/续跑产出。
-    writeln!(
-        source,
-        "pub fn {name}({params}) ~{} {{",
-        result.spelling()
-    )
-    .unwrap();
+    writeln!(source, "pub fn {name}({params}) ~{} {{", result.spelling()).unwrap();
     writeln!(source, "    let url = {path}").unwrap();
-    if fields.is_empty() {
-        writeln!(source, "    let payload = \"{{}}\"").unwrap();
-    } else {
-        writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
+    if !as_query {
+        if fields.is_empty() {
+            writeln!(source, "    let payload = \"{{}}\"").unwrap();
+        } else {
+            writeln!(source, "    let payload = json.stringify({{{fields}}})").unwrap();
+        }
     }
+    let url = if as_query { "url" } else { "url + payload" };
     match method {
-        "GET" => writeln!(source, "    let wire = Http.get_json(url + payload)").unwrap(),
+        "GET" => writeln!(source, "    let wire = Http.get_json({url})").unwrap(),
         "POST" => writeln!(
             source,
             "    let wire = json.parse(Http.post_json(url, payload))"
         )
         .unwrap(),
+        "PUT" => writeln!(
+            source,
+            "    let wire = json.parse(Http.put_json(url, payload))"
+        )
+        .unwrap(),
+        "PATCH" => writeln!(
+            source,
+            "    let wire = json.parse(Http.patch_json(url, payload))"
+        )
+        .unwrap(),
         "DELETE" => writeln!(
             source,
-            "    let wire = json.parse(Http.delete(url + payload))"
+            "    let wire = json.parse(Http.delete({url}))"
         )
         .unwrap(),
         _ => unreachable!(),
@@ -466,6 +674,346 @@ fn write_binding(
         writeln!(source, "    return {value}\n}}").unwrap();
     }
     Ok(())
+}
+
+/// PLAN-115 r2 integration: the PLAN-115 prep carries its own contract inliner;
+/// master builds a `back::api` unit through `append_contract`. This stub keeps the
+/// prep call-site compiling while the inline path is disabled.
+pub(super) fn contract_source(
+    api_at: &Path,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<String, String> {
+    super::ace_back_api_legacy::contract_source(api_at, names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bindings(source: &str, names: &[&str]) -> String {
+        let ast = auto_lang_core::Parser::from(source).parse().expect("parse back/api.at");
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let mut out = String::new();
+        let mut records = BTreeSet::new();
+        for name in names {
+            write_binding(
+                &mut out,
+                contract
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| endpoint.fn_name == *name)
+                    .expect("declared endpoint"),
+                &api.types,
+                &mut records,
+                BackendTarget::Scoped,
+            )
+            .expect("supported checked signature");
+        }
+        out
+    }
+
+    const META_API: &str = r#"
+pub type User = { id: int }
+#[api(method = "GET", path = "/api/user")]
+pub fn current_user(meta str) User {
+    return User { id: 0 }
+}
+#[api(method = "POST", path = "/api/articles")]
+pub fn create_article(slug str, meta str) User {
+    return User { id: 0 }
+}
+#[api(method = "GET", path = "/api/profiles/:username")]
+pub fn get_profile(username str, meta List<int>) User {
+    return User { id: 0 }
+}
+"#;
+
+    #[test]
+    fn plan111_meta_argument_travels_as_query_key_on_get() {
+        let out = bindings(META_API, &["current_user"]);
+        assert!(out.contains("pub fn current_user(arg0 str) User {"), "{out}");
+        // PLAN-1146: a GET carries its parameters as a query string, never as
+        // a JSON payload appended after `?`.
+        assert!(out.contains("let url = \"auto:back:/api/user\" + \"?meta=\" + arg0"), "{out}");
+        assert!(!out.contains("json.stringify({meta: arg0})"), "{out}");
+        assert!(out.contains("Http.get_json(url)"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_a_parameterised_get_builds_a_query_string() {
+        let out = bindings(
+            r#"
+pub type Note = { id int }
+#[api(method = "GET", path = "/api/notes/search")]
+pub fn search_notes(query str) []Note {
+    return []
+}
+#[api(method = "GET", path = "/api/notes")]
+pub fn list_notes() []Note {
+    return []
+}
+#[api(method = "DELETE", path = "/api/notes/:id")]
+pub fn delete_note(id int) bool {
+    return true
+}
+"#,
+            &["search_notes", "list_notes", "delete_note"],
+        );
+        let search = out.split("pub fn list_notes").next().unwrap();
+        assert!(
+            search.contains("let url = \"auto:back:/api/notes/search\" + \"?query=\" + arg0"),
+            "{search}"
+        );
+        assert!(search.contains("Http.get_json(url)") && !search.contains("payload"), "{search}");
+        let list = out.split("pub fn list_notes").nth(1).unwrap();
+        let list = list.split("pub fn delete_note").next().unwrap();
+        assert!(list.contains("let url = \"auto:back:/api/notes?\""), "{list}");
+        let delete = out.split("pub fn delete_note").nth(1).unwrap();
+        assert!(
+            delete.contains("let url = \"auto:back:/api/notes/\" + arg0.to_string()"),
+            "{delete}"
+        );
+        assert!(delete.contains("Http.delete(url)"), "{delete}");
+    }
+
+    #[test]
+    fn plan111_meta_argument_travels_as_body_field_after_the_path_slug_on_post() {
+        let out = bindings(META_API, &["create_article"]);
+        assert!(out.contains("pub fn create_article(arg0 str, arg1 str) User {"), "{out}");
+        assert!(
+            out.contains("let payload = json.stringify({slug: arg0, meta: arg1})"),
+            "{out}"
+        );
+        assert!(out.contains("Http.post_json(url, payload)"), "{out}");
+    }
+
+   #[test]
+    fn plan111_text_path_parameters_are_spelt_into_the_url() {
+        let out = bindings(
+            r#"
+pub type Comment = { id: int }
+#[api(method = "POST", path = "/api/articles/:slug/comments")]
+pub fn create_comment(slug str, body str, author str) Comment {
+    return Comment { id: 0 }
+}
+#[api(method = "GET", path = "/api/profiles/:username")]
+pub fn get_profile(username str) Comment {
+    return Comment { id: 0 }
+}
+"#,
+            &["create_comment", "get_profile"],
+        );
+        let create = out.split("pub fn get_profile").next().unwrap();
+        assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0 + \"/comments\""), "{create}");
+        assert!(create.contains("let payload = json.stringify({body: arg1, author: arg2})"), "{create}");
+        let profile = out.split("pub fn get_profile").nth(1).unwrap();
+        assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0 + \"?\""), "{profile}");
+        assert!(profile.contains("Http.get_json(url)"), "{profile}");
+    }
+
+    #[test]
+    fn plan111_put_endpoints_send_the_body_without_a_query() {
+        let out = bindings(
+            r#"
+pub type Article = { id: int }
+#[api(method = "PUT", path = "/api/articles/:slug")]
+pub fn update_article(slug str, title str, description str, body str) Article {
+    return Article { id: 0 }
+}
+"#,
+            &["update_article"],
+        );
+        assert!(out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"), "{out}");
+        assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##), "{out}");
+        assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
+        assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_consumers_import_an_isomorphic_backend_record_and_keep_their_own_otherwise() {
+        let mut units = vec![
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "same".into(),
+                source: format!(
+                    "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    title str\n}}\nstore S {{\n}}\n"
+                ),
+                provider: None,
+            },
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "different".into(),
+                source: format!(
+                    "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n"
+                ),
+                provider: None,
+            },
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "no-import".into(),
+                source: "type Note {\n    id int\n    title Str\n}\n".into(),
+                provider: None,
+            },
+        ];
+        let shapes = BTreeMap::from([(
+            "Note".to_string(),
+            vec![
+                ("id".to_string(), "int".to_string()),
+                ("title".to_string(), "str".to_string()),
+            ],
+        )]);
+        share_record_declarations(&mut units, &shapes);
+        assert_eq!(
+            units[0].source,
+            format!("use {PACKAGE}.{MODULE}: list_notes, Note\nstore S {{\n}}\n")
+        );
+        // 字段不同构：保留自己的副本。
+        assert_eq!(
+            units[1].source,
+            format!("use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n")
+        );
+        // 没有从后端导入：原样。
+        assert_eq!(units[2].source, "type Note {\n    id int\n    title Str\n}\n");
+    }
+
+    #[test]
+    fn plan1146_declared_type_spellings_are_normalised() {
+        assert_eq!(normalize_declared_type("Str"), "str");
+        assert_eq!(normalize_declared_type("String"), "str");
+        assert_eq!(normalize_declared_type("i32"), "int");
+        assert_eq!(normalize_declared_type("[]str"), "list<str>");
+        assert_eq!(normalize_declared_type("List<Str>"), "list<str>");
+        assert_eq!(normalize_declared_type("?Note"), "opt<Note>");
+        assert_eq!(
+            declared_shape(&[
+                "    id int".to_string(),
+                "    // x".to_string(),
+                "    tags []str".to_string(),
+            ]),
+            vec![
+                ("id".to_string(), "int".to_string()),
+                ("tags".to_string(), "list<str>".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan1146_patch_endpoints_and_text_list_bodies_are_bound() {
+        let out = bindings(
+            r#"
+pub type Note = { id: int }
+#[api(method = "PATCH", path = "/api/notes/:id/pin")]
+pub fn toggle_pin(id int) ?Note {
+    return Note { id: 0 }
+}
+#[api(method = "PUT", path = "/api/notes/:id/tags")]
+pub fn update_tags(id int, tags []str) ?Note {
+    return Note { id: 0 }
+}
+"#,
+            &["toggle_pin", "update_tags"],
+        );
+        let pin = out.split("pub fn update_tags").next().unwrap();
+        assert!(pin.contains("let wire = json.parse(Http.patch_json(url, payload))"), "{pin}");
+        assert!(pin.contains("if wire == nil { return None }"), "{pin}");
+        assert!(
+            out.contains("pub fn update_tags(arg0 int, arg1 List<Str>) ?Note {"),
+            "{out}"
+        );
+        assert!(out.contains("let payload = json.stringify({tags: arg1})"), "{out}");
+        assert!(out.contains("Http.put_json(url, payload)"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_a_text_list_outside_the_body_is_still_unsupported() {
+        let ast = auto_lang_core::Parser::from(
+            r#"
+pub type Note = { id: int }
+#[api(method = "GET", path = "/api/notes/search")]
+pub fn search_notes(query []str) []Note {
+    return []
+}
+"#,
+        )
+        .parse()
+        .unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let err = write_binding(
+            &mut String::new(),
+            &contract.endpoints[0],
+            &api.types,
+            &mut BTreeSet::new(),
+            BackendTarget::Scoped,
+        )
+        .unwrap_err();
+        assert_eq!(err, "unsupported checked signature for `search_notes`");
+    }
+
+    #[test]
+    fn plan1146_a_bool_parameter_keeps_the_payload_form_on_get_and_delete() {
+        let api = r#"
+pub type Note = { id int }
+#[api(method = "GET", path = "/api/notes")]
+pub fn list_notes(pinned bool) []Note {
+    return []
+}
+#[api(method = "DELETE", path = "/api/notes/completed")]
+pub fn remove_completed(done bool) bool {
+    return true
+}
+#[api(method = "POST", path = "/api/notes")]
+pub fn find_notes(pinned bool) []Note {
+    return []
+}
+"#;
+        let ast = auto_lang_core::Parser::from(api).parse().unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let bind = |name: &str| {
+            let mut out = String::new();
+            write_binding(
+                &mut out,
+                contract.endpoints.iter().find(|e| e.fn_name == name).unwrap(),
+                &api.types,
+                &mut BTreeSet::new(),
+                BackendTarget::Scoped,
+            )
+            .unwrap();
+            out
+        };
+        // A bool cannot be spelt into a query string: the binding keeps the
+        // earlier JSON-payload form so the app still loads (013 does this).
+        let get = bind("list_notes");
+        assert!(get.contains("let url = \"auto:back:/api/notes?\""), "{get}");
+        assert!(get.contains("let payload = json.stringify({pinned: arg0})"), "{get}");
+        assert!(get.contains("Http.get_json(url + payload)"), "{get}");
+        let delete = bind("remove_completed");
+        assert!(delete.contains("Http.delete(url + payload)"), "{delete}");
+        let post = bind("find_notes");
+        assert!(post.contains("let payload = json.stringify({pinned: arg0})"), "{post}");
+        assert!(post.contains("Http.post_json(url, payload)"), "{post}");
+    }
+
+    #[test]
+    fn plan111_a_parameter_outside_the_checked_shapes_is_still_unsupported() {
+        let ast = auto_lang_core::Parser::from(META_API).parse().unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let err = write_binding(
+            &mut String::new(),
+            &contract.endpoints[2],
+            &api.types,
+            &mut BTreeSet::new(),
+            BackendTarget::Scoped,
+        )
+        .unwrap_err();
+        assert_eq!(err, "unsupported checked signature for `get_profile`");
+    }
 }
 
 #[cfg(test)]

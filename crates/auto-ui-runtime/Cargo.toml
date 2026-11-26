@@ -17,7 +17,7 @@ default = ["ui-iced"]
 # 剥除这些 optional path 行并把本 feature 改写为空（autodown-core 同型先例）。
 # PLAN-1119：+autodown——外壳网络文档只读视图复用既有 autodown 渲染面
 # （V-05 冻结命令 `--features ace-bridge` 单 feature 即含文档渲染）。
-ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-a2x-ts", "dep:ase-m0", "autodown"]
+ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-a2x-ts", "dep:ase-m0", "autodown"]
 ui = ["auto-ui-compiler/ui"]
 # PLAN-018（Design52 D）：稳定UI基线（解释器/image-pipeline/code-editor/
 # 剪贴板/对话框/native-dock/clipboard + iced后端依赖）恒在——deps非optional、
@@ -97,6 +97,9 @@ sha2 = "0.10"
 # PLAN-980 B-STATE：ACE 状态执行桥消费组件面（场景脱糖→共享 verify→AV）与
 # scheduler 一次性执行入口（异步宿主）。经组内兄弟树解析（../auto-lang）。
 ace-av = { path = "../../../auto-lang/experimental/ace/crates/av", optional = true }
+# PLAN-120 T-14：受检控件宿主读回通道（`WidgetHostProvider` 契约与 HostError；
+# ace-av 已传递依赖本 crate，直连只为在 provider 实现侧命名 trait）。
+ace-av-core = { path = "../../../auto-lang/experimental/ace/crates/av-core", optional = true }
 # PLAN-1118 AutoScape 外壳：严格 `app://` 地址解析单一语法源（ase-m0 crate
 # 经组内兄弟树解析；仅解析面消费，不触碰其 headless run 面）。
 ase-m0 = { path = "../../../auto-lang/experimental/ase-m0", optional = true }

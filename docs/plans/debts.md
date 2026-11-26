@@ -255,3 +255,10 @@
 - **现状**：`crates/auto-ui-runtime/src/ui/iced/renderer/projection.rs` 的 MCP 同步块在 `view_dirty` 时每脏帧重建整棵 AURA 快照 + state（313 行时约 100KB）。T-09 后实测：025 消息泵最坏 `WM_NULL` RTT 默认 631ms、`P530_NOMCP=1` 378ms——约占最坏帧 40%。
 - **责任方**为 AutoUI runtime（MCP 快照同步）。
 - **关闭条件**：改成按需（有 MCP 客户端请求才重建）或 500ms 限流（与既有「至多 500ms 陈旧」契约一致），保留 `P530_NOMCP=1` 诊断开关；用例覆盖无客户端/静止零重建与快照新鲜度 ≤500ms；025 最坏 RTT 复测记录在案。
+
+## DEBT-013 TaskProgressDialog 的 Linux 平台验收
+
+- **来源**为 PLAN-095 r3。用户于 2026-11-26 决定只以 Windows Native VM 与 Windows Vue 两门验收，Linux 两门转债务跟踪。
+- **状态**为待补验。Linux native 与 Linux Vue 均记录为 `not_run`；`tests/product/verify_task_progress_dialog.py` 目前只为 Windows 准备，非 Windows 主机记 `not_run`。
+- **责任方**为 AutoUI 统一 Linux 开发与验收。
+- **关闭条件**为在 VMware 的目标自制发行版上（不走 WSL/WSLg）为 runner 补齐 Linux 的窗口归属、MCP 工具二进制和浏览器 MCP 接入，运行 PLAN-095 §6 的 Linux 适用用例：真实窗口或浏览器、MCP 操作、应用读回、失败清理、退出重开，单用例不超过 10 秒，并记录工具和源码版本。在此之前不声称 TaskProgressDialog 已在 Linux 上验证。

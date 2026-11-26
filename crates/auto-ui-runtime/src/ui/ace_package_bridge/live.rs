@@ -16,7 +16,7 @@ use ace_core::source::packages::PACKAGES_CAPABILITY;
 use auto_lang_core::file_session::FileSession;
 
 use super::{
-    file_open, frame, frame_limits, AceStateValue, FileDirectoryBinding, FileMutationBinding, FileOpenBinding,
+    file_open, frame, frame_limits, AceStateValue, CheckedFileDialogIo, FileDirectoryBinding, FileMutationBinding, FileOpenBinding,
     LegacyWidgetAlias, PackageFrame, PackageModuleInput,
 };
 
@@ -27,14 +27,25 @@ pub(super) struct LivePackage {
     root: usize,
     timers: usize,
     live_children: bool,
+    /// PLAN-110：子→父转发进来的根消息（桥排空后按 checked dispatch 重放）。
+    root_forwards: std::sync::Mutex<Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)>>,
 }
 
-pub(super) struct MountedWidget(WidgetSession);
+pub(super) struct MountedWidget {
+    session: WidgetSession,
+    /// PLAN-120: the FileDialog host mailbox for this mount (one model per
+    /// rendered package-widget instance).
+    file_dialog: CheckedFileDialogIo,
+}
 
 pub(super) struct LiveEvent<'a> {
     pub instance: &'a [usize],
     pub message: &'a str,
     pub args: &'a [AceStateValue],
+    /// PLAN-110：键入先写回 `value: .field` 绑定的（字段, 全文），再派发。
+    pub input: Option<(&'a str, &'a str)>,
+    /// PLAN-110（Q8）：记录载荷（字段按声明序），经 `dispatch_fields` 派发。
+    pub record: Option<&'a [ace_av::age_component::ComponentFieldValue]>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +64,10 @@ pub(super) struct OwnedEvent {
     pub args: Vec<AceStateValue>,
     /// 桥侧事件台账里本事件的序号（结算终态用）。
     pub seq: u64,
+    /// PLAN-110：键入先写回的 `(字段, 全文)`（owner 排队时不丢）。
+    pub input: Option<(String, String)>,
+    /// PLAN-110（Q8）：记录载荷（字段按声明序）。
+    pub record: Option<Vec<ace_av::age_component::ComponentFieldValue>>,
 }
 
 /// PLAN-1134（T-02）：实例 owner 产出的一项结果（每项对应一个事件的终态）。
@@ -112,7 +127,7 @@ impl LivePackage {
         };
         let has_todo_service = component.members.iter()
             .any(|row| row.role == "bind" && row.name == TODO_SERVICE_BINDING);
-        let has_shared_store = component.imported_store.is_some();
+        let has_shared_store = !component.imported_stores.is_empty();
         let mut needs_current_models = has_todo_service || has_shared_store ||
             component.emits_outbound || component.has_watches || component.requests_focus
             || component.requests_navigation || uses_context(component);
@@ -147,7 +162,7 @@ impl LivePackage {
             units,
             entry,
             alias,
-            &[PACKAGES_CAPABILITY.into()],
+            &[PACKAGES_CAPABILITY.into(), "av.text.scan/1".into()],
         ) {
             Ok(compiled) => compiled,
             Err(diagnostics)
@@ -155,9 +170,58 @@ impl LivePackage {
                     diagnostic.code.starts_with("source.age.widget-runtime-")
                 }) =>
             {
+                if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
+                    for diagnostic in &diagnostics {
+                        eprintln!(
+                            "[widget-runtime] {}: {} @{}..{}",
+                            diagnostic.code,
+                            diagnostic.message,
+                            diagnostic.span.start,
+                            diagnostic.span.end
+                        );
+                    }
+                }
                 return Ok(None)
             }
-            Err(diagnostics) => return Err(super::package_diagnostic(&diagnostics)),
+            Err(diagnostics) => {
+                // PLAN-120（T-14）：受检包面诊断只有首条会被用户看到；blocker
+                // 枚举需要单元归属与全部诊断。`AUTO_UI_PACKAGE_DIAG=1` 时把
+                // 单元表与每条诊断按单元切片打到 stderr（默认零输出）。
+                if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
+                    for (index, unit) in units.iter().enumerate() {
+                        eprintln!(
+                            "[package-diag] unit {index} {}::{} bytes={}",
+                            unit.package,
+                            unit.id,
+                            unit.source.len()
+                        );
+                    }
+                    for diagnostic in &diagnostics {
+                        eprintln!(
+                            "[package-diag] {}: {} @{}..{}",
+                            diagnostic.code,
+                            diagnostic.message,
+                            diagnostic.span.start,
+                            diagnostic.span.end
+                        );
+                        for unit in units {
+                            let len = unit.source.len();
+                            if diagnostic.span.end > len {
+                                continue;
+                            }
+                            let slice = unit
+                                .source
+                                .get(diagnostic.span.start..diagnostic.span.end)
+                                .unwrap_or("<non-boundary>");
+                            eprintln!(
+                                "[package-diag]   {}::{} => {:?}",
+                                unit.package, unit.id, slice
+                            );
+                        }
+                    }
+                }
+                return Err(super::package_diagnostic(&diagnostics));
+            }
         };
         let root = compiled
             .description
@@ -184,6 +248,7 @@ impl LivePackage {
             root,
             timers,
             live_children,
+            root_forwards: Default::default(),
         }))
     }
 
@@ -194,18 +259,23 @@ impl LivePackage {
         backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
         store: Option<(&WidgetStoreOwner, &str)>,
         bindings: LiveBindings<'_>,
-    ) -> Result<(Arc<Mutex<MountedWidget>>, Option<Arc<WidgetStoreLease>>, PackageFrame), String> {
+    ) -> Result<(Arc<Mutex<MountedWidget>>, Vec<Arc<WidgetStoreLease>>, PackageFrame), String> {
         let limits = frame_limits();
         let viewport = viewport_width();
-        let restore = |session: &WidgetSession| {
+        // PLAN-120 (T-14)：控件内建读回通道（进程级共享 provider；会话创建后、
+        // 首次派发前注入，装载期 handler 也能读编辑器/控制台）。
+        let widget_host = crate::ui::ace_widget_host::UiWidgetHostProvider::shared();
+        let mut file_dialog = CheckedFileDialogIo::default();
+        let restore = |session: &WidgetSession, file_dialog: &mut CheckedFileDialogIo| {
             for (message, value) in super::preferences::restore(preferences) {
                 session.dispatch(message, &[ace_av::age_component::ComponentFieldValue::Str(value)], &limits)?;
             }
-            self.update_session(session, 1, None, bindings, &limits)
+            self.update_session(session, file_dialog, 1, None, bindings, &limits)
         };
         let (session, frame) = if let Some((owner, instance)) = store {
             let session = self.program.link_routed(generation, viewport, owner, instance)?;
-            let start = || session.start_routed(&limits, || restore(&session));
+            session.set_widget_host(Arc::clone(&widget_host));
+            let mut start = || session.start_routed(&limits, || restore(&session, &mut file_dialog));
             let frame = if self.uses_http() {
                 session.with_http_worker(
                     Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
@@ -223,15 +293,23 @@ impl LivePackage {
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
                 crate::ui::ace_state_bridge::checked_http_timeout(),
             )?;
-            let frame = session.transaction(|| restore(&session))?;
+            session.set_widget_host(Arc::clone(&widget_host));
+            let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
             (session, frame)
         } else {
-            let session = self.program.open_with_viewport(generation, viewport, &limits)?;
-            let frame = session.transaction(|| restore(&session))?;
+            // PLAN-120（T-14）：入口/初始化执行期就读控件内建的 app（041 的
+            // store `.Init` 读 `Env.get(…)`）必须**在 start 之前**挂好通道。
+            let session = self.program.open_with_viewport_host(
+                generation,
+                viewport,
+                &limits,
+                Arc::clone(&widget_host),
+            )?;
+            let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
             (session, frame)
         };
-        let lease = session.store_lease();
-        Ok((Arc::new(Mutex::new(MountedWidget(session))), lease, frame))
+        let leases = session.store_leases();
+        Ok((Arc::new(Mutex::new(MountedWidget { session, file_dialog })), leases, frame))
     }
 
     pub(super) fn refresh_store(
@@ -240,15 +318,16 @@ impl LivePackage {
         revision: u64,
         bindings: LiveBindings<'_>,
     ) -> Result<Option<PackageFrame>, String> {
-        let mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
-        let session = &mounted.0;
+        let mut mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
+        let MountedWidget { session, file_dialog } = &mut *mounted;
+        let session: &WidgetSession = session;
         if !session.routed_store_changed()? {
             return Ok(None);
         }
         let limits = frame_limits();
         session.set_viewport_width(viewport_width());
         session.routed_transaction(&limits, || {
-            self.update_session(session, revision, None, bindings, &limits)
+            self.update_session(session, file_dialog, revision, None, bindings, &limits)
         }).map(Some)
     }
 
@@ -306,7 +385,7 @@ impl LivePackage {
         value: ace_av::age_package::live_session::HostInput,
     ) -> Result<PackageFrame, String> {
         let mounted = mount.lock().map_err(|_| "checked widget mount is unavailable")?;
-        let session = &mounted.0;
+        let session = &mounted.session;
         let limits = frame_limits();
         session.routed_transaction(&limits, || {
             session.todo_service_reply(message, value, &limits)?;
@@ -322,22 +401,43 @@ impl LivePackage {
         bindings: LiveBindings<'_>,
         http: Option<(Arc<AtomicBool>, Option<Arc<crate::back_proxy::FileBackendSession>>)>,
     ) -> Result<PackageFrame, String> {
-        let mounted = mount
+        let mut mounted = mount
             .lock()
             .map_err(|_| "checked widget mount is unavailable")?;
-        let session = &mounted.0;
+        let MountedWidget { session, file_dialog } = &mut *mounted;
+        let session: &WidgetSession = session;
         session.set_viewport_width(viewport_width());
         let limits = frame_limits();
         let update = || session.routed_transaction(&limits, || {
-            self.update_session(session, revision, event, bindings, &limits)
+            self.update_session(session, file_dialog, revision, event, bindings, &limits)
         });
-        match http {
+        let result = match http {
             Some((cancel, backend)) => session.with_http_worker(
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
                 cancel, crate::ui::ace_state_bridge::checked_http_timeout(), update,
             ),
             None => update(),
+        };
+        if result.is_ok() {
+            if let Ok(mut forwards) = self.root_forwards.lock() {
+                forwards.extend(session.take_root_forwards());
+            }
         }
+        result
+    }
+
+    /// PLAN-110（Q8）：根消息及其记录载荷字段（声明序）。
+    pub(super) fn payload_messages(&self) -> Vec<(String, Vec<String>)> {
+        self.program.payload_messages()
+    }
+
+    pub(super) fn take_root_forwards(
+        &self,
+    ) -> Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)> {
+        self.root_forwards
+            .lock()
+            .map(|mut forwards| forwards.drain(..).collect())
+            .unwrap_or_default()
     }
 
     /// PLAN-1134（T-02）：**实例 owner 循环**。只要该实例有事件在 HTTP 上在途，本线程
@@ -422,12 +522,12 @@ impl LivePackage {
                 return Ok(());
             }
             {
-                let mounted = mount
+                let mut mounted = mount
                     .lock()
                     .map_err(|_| "checked widget mount is unavailable".to_string())?;
                 // 正在执行段：桥侧据此知道 owner 不会很快退出（长 handler 期间不空等）。
                 parked_count.fetch_add(1, Ordering::Relaxed);
-                let session = &mounted.0;
+                let MountedWidget { session, file_dialog } = &mut *mounted;
                 session.set_viewport_width(viewport_width());
                 let limits = frame_limits();
                 let parked = &mut parked;
@@ -441,9 +541,11 @@ impl LivePackage {
                             instance: &event.instance,
                             message: &event.message,
                             args: &event.args,
+                            input: event.input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
+                            record: event.record.as_deref(),
                         };
                         let outcome = session.routed_transaction(&limits, || {
-                            self.update_session(session, revision, Some(live), bindings, &limits)
+                            self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
                         });
                         match outcome {
                             Ok(frame) => push(outbox, OwnerProgress::Committed {
@@ -488,7 +590,7 @@ impl LivePackage {
                                 *next_revision += 1;
                                 let revision = *next_revision;
                                 let tail = session.routed_transaction(&limits, || {
-                                    self.update_session(session, revision, None, bindings, &limits)
+                                    self.update_session(session, file_dialog, revision, None, bindings, &limits)
                                 });
                                 match tail {
                                     Ok(frame) => push(outbox, OwnerProgress::Committed {
@@ -525,6 +627,7 @@ impl LivePackage {
     fn update_session(
         &self,
         session: &WidgetSession,
+        file_dialog: &mut CheckedFileDialogIo,
         revision: u64,
         event: Option<LiveEvent<'_>>,
         bindings: LiveBindings<'_>,
@@ -533,16 +636,23 @@ impl LivePackage {
         let LiveBindings { file, directory, mutation, open } = bindings;
         if let Some(event) = event {
             let args = event.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
-            if event.instance.is_empty() {
-                if mutation.is_some_and(|binding| binding.reply_name() == event.message)
-                    || directory.is_some_and(|binding| binding.reply_name() == event.message)
-                {
-                    return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
-                }
-                session.dispatch(event.message, &args, limits)?;
-            } else {
-                session.dispatch_child(event.instance, event.message, &args, limits)?;
+            if event.instance.is_empty()
+                && (mutation.is_some_and(|binding| binding.reply_name() == event.message)
+                    || directory.is_some_and(|binding| binding.reply_name() == event.message))
+            {
+                return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
             }
+            if let Some(fields) = event.record {
+                session.dispatch_fields(event.message, fields, limits)?;
+            } else {
+                session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
+            }
+        }
+        // PLAN-120: drive the FileDialog host mailbox (fd_command → model →
+        // fd_view/fd_event) before composing the frame, so the child's next
+        // Tick and this frame see the same instance state.
+        if file_dialog.pump(session) {
+            log::trace!("ace.desktop.file-dialog: mailbox changed");
         }
         let current = states(session)?;
         if let Some(binding) = mutation {

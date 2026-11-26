@@ -14,7 +14,10 @@ use ace_core::source::age_component::{ComponentClassPart, ComponentNode, Compone
 use ace_core::source::packages::PackageModuleInput;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use super::ace_route::{front_package_units, package_candidates, prepare_page, route_candidates, RouteSource, RouteTable};
+use super::ace_route::{
+    front_package_units, package_candidates, prepare_non_routed_page, prepare_page,
+    route_candidates, RouteSource, RouteTable,
+};
 pub use super::ace_route::front_route_modules;
 use super::ace_svg;
 use ace_core::source::age_package::{FILE_LIST_BINDING, FILE_MUTATE_BINDING, FILE_OPEN_BINDING, WIDGET_CONTEXT_BINDING};
@@ -62,7 +65,6 @@ pub fn generate_package_front_sfc(
     // （model 形态 / 控制转移 / 元素所有权 / 自调用内联），否则包面看不到该
     // store 声明（"model has no field `store`" 实证）。
     let mut units = super::ace_source_prep::prepare_store_units(units);
-    p119_dump_units("after_prepare", &units);
         back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
         // PLAN-119：单单元 inspection 看不见**跨单元 store 导入**（`.store.*` 会报
     // `model has no field store`）。该类源改走**包面投影**（与 AV `load_app`
@@ -73,12 +75,30 @@ pub fn generate_package_front_sfc(
     let candidates = match package_candidates(source) {
         Ok(candidates) => candidates,
         Err(error) => {
-            let entry = units
-                .iter()
-                .find(|unit| format!("{}::{}", unit.package, unit.id) == "app::app")
-                .ok_or_else(|| format!("{error}; entry module `app::app` is not in the package"))?;
-            crate::ui::ace_route::route_candidates(entry, &units)
-                .map_err(|package| format!("{error}; package: {package}"))?
+            // master（PLAN-1146 系）：先按单源 prep + `List<T>` 拼写归一重试一次。
+            let root = app_at
+                .ancestors()
+                .find(|path| path.join("pac.at").is_file())
+                .unwrap_or_else(|| app_at.parent().unwrap_or(app_at));
+            let prepared = super::ace_source_prep::prepare_component_source(root, source)
+                .map_err(|prep| format!("{error}; prep: {prep}"))?;
+            let package_ready = p119_package_list_spelling(&prepared.source);
+            match package_candidates(&package_ready) {
+                Ok(candidates) => candidates,
+                // PLAN-1134（T-03/V-05）：单源 prep 无法凭空造出**跨单元 store**，
+                // 025 这类 `use sys_store: …` + `.store.*` 的源要改走包面投影
+                // （与 AV `load_app` 同一条 `project_age_package_unit`）。
+                Err(retry) => {
+                    let entry = units
+                        .iter()
+                        .find(|unit| format!("{}::{}", unit.package, unit.id) == "app::app")
+                        .ok_or_else(|| {
+                            format!("{error}; retry: {retry}; entry module `app::app` is not in the package")
+                        })?;
+                    crate::ui::ace_route::route_candidates(entry, &units)
+                        .map_err(|package| format!("{error}; retry: {retry}; package: {package}"))?
+                }
+            }
         }
     };
         let root = candidates.first().ok_or("no AGE node candidate in the entry module")?;
@@ -106,7 +126,7 @@ struct PackageSfc {
     source: String,
     uses_runtime: bool,
     uses_routed_store: bool,
-    embedded_store_module: Option<String>,
+    embedded_store_modules: Vec<String>,
     embedded_widget_modules: BTreeSet<String>,
 }
 
@@ -123,34 +143,6 @@ pub fn generate_routed_front_sfc(
         .map_err(|error| format!("{}: {error}", app_at.display()))
 }
 
-/// Generate an app with an authored component package and no route outlet.
-fn p119_store_count(label: &str, units: &[ace_core::source::packages::PackageModuleInput]) {
-    let n: usize = units
-        .iter()
-        .map(|u| u.source.matches("store MinesweeperStore").count())
-        .sum();
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("D:/autostack/plan-artifacts/plan-119/store-count.log")
-    {
-        let _ = writeln!(f, "stage={label} store_decls={n} units={}", units.len());
-    }
-}
-fn p119_dump_units(label: &str, units: &[ace_core::source::packages::PackageModuleInput]) {
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("D:/autostack/plan-artifacts/plan-119/units.log")
-    {
-        for u in units {
-            let stores = u.source.lines().filter(|l| l.trim_start().starts_with("store ")).count();
-            let _ = writeln!(f, "{label} unit={} store_lines={stores} len={}", u.id, u.source.len());
-        }
-    }
-}
 /// PLAN-119：inspection 用**包面拼写**——`[]T` 列表字段改为 `List<T>`
 /// （包面 view 无法观察方括号列表字段：`package view cannot observe bracket
 /// list model field`）。
@@ -172,7 +164,130 @@ fn p119_package_list_spelling(src: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+/// PLAN-120：入口是否以 `use <模块>: <Store>` 导入同目录下的纯 store 单元；
+/// 是则返回该单元的路径。
+pub fn same_package_store_import(app_at: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(app_at).ok()?;
+    let front = app_at.parent()?;
+    for line in raw.lines() {
+        let Some((module, name)) = line.trim().strip_prefix("use ").and_then(|rest| rest.split_once(':')) else {
+            continue;
+        };
+        let (module, name) = (module.trim(), name.trim());
+        if module.is_empty() || name.is_empty() || module.starts_with('{') || !is_store_name(name) {
+            continue;
+        }
+        let declared = format!("store {name}");
+        let declares = |path: &Path| {
+            std::fs::read_to_string(path).is_ok_and(|source| {
+                source.lines().any(|line| line.trim_start().starts_with(&declared))
+            })
+        };
+        // `use store: <Store>` 是旧式别名：在同目录的单元里找该声明；显式模块名
+        // 只看 `<模块>.at`。
+        let path = if module == "store" {
+            std::fs::read_dir(front).ok()?.filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .find(|path| path != app_at && path.extension().is_some_and(|ext| ext == "at") && declares(path))?
+        } else {
+            let path = front.join(format!("{module}.at"));
+            declares(&path).then_some(path)?
+        };
+        return Some(path);
+    }
+    None
+}
+
+fn is_store_name(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// PLAN-120：无路由、入口导入同包 Store 的应用按路由外壳同一条 live 路径生成：
+/// 原始源装配包单元，`prepare_page` 后由受检视图持有应用级 Store。
+fn non_routed_store_product(
+    app_at: &Path,
+    modules: &[PathBuf],
+    store_path: PathBuf,
+) -> Result<RoutedPackageSfc, String> {
+    let raw = std::fs::read_to_string(app_at).map_err(|error| format!("{}: {error}", app_at.display()))?;
+    // 调用方给的模块表不一定含 store 单元（别名写法 `use store: <Store>` 推不出
+    // 文件名）；缺了就带上同目录的全部单元。
+    let owns_modules = modules.iter().any(|path| {
+        path.canonicalize().ok().zip(store_path.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+    });
+    let siblings: Vec<PathBuf> = std::fs::read_dir(app_at.parent().unwrap_or(app_at)).ok()
+        .into_iter().flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path != app_at && path.extension().is_some_and(|ext| ext == "at"))
+        .collect();
+    let modules: &[PathBuf] = if owns_modules { modules } else { &siblings };
+    let (mut scoped, _) = front_package_units(app_at, &raw, modules)?;
+    scoped = super::ace_source_prep::prepare_store_units(scoped);
+    let candidates = route_candidates(&scoped[0], &scoped)?;
+    let app_name = candidates.first().ok_or("no AGE node candidate in the entry module")?.name.name.clone();
+    let widget_paths = append_widget_packages(app_at, &raw, &candidates, &mut scoped)?;
+    let candidates = route_candidates(&scoped[0], &scoped)?;
+    let mut context = prepare_non_routed_page(&scoped[0].source, &candidates)?;
+    // 没有路由器：外壳只持有应用级 Store，不装 Outlet。
+    context.router = false;
+    scoped[0].source = context.source.clone();
+    let sfc = generate_package_sfc_leaf(&scoped, "app::app", Some(context), true)
+        .map_err(|error| format!("{}: {error}", app_at.display()))?;
+    if !sfc.uses_routed_store {
+        return Err(format!(
+            "{}: source.age.store-runtime: the imported Store did not become the application owner",
+            app_at.display()
+        ));
+    }
+    let embedded_widget_sources = widget_paths.into_iter()
+        .filter_map(|(module, path)| sfc.embedded_widget_modules.contains(&module).then_some(path))
+        .collect();
+    let embedded_store_sources = store_path.canonicalize().ok().into_iter().collect();
+    Ok(RoutedPackageSfc {
+        app: sfc.source.replacen(
+            "<script setup>\n",
+            concat!("<script setup>\n", include_str!("ace_package_sfc/routed_store_owner.js"), "\n"),
+            1,
+        ),
+        app_name,
+        pages: BTreeMap::new(),
+        paths: Vec::new(),
+        runtime_mjs: sfc.uses_runtime.then(|| {
+            ace_a2x_ts::script_runtime_body(ace_a2x_ts::ScriptLang::JavaScript, &[])
+        }),
+        embedded_widget_sources,
+        embedded_store_sources,
+    })
+}
+
 pub fn generate_linked_front_sfc(
+    app_at: &Path,
+    source: &str,
+    modules: &[PathBuf],
+) -> Result<Option<RoutedPackageSfc>, String> {
+    // PLAN-120：既有路径优先，已能生成的应用保持原样；`Ok(None)` 表示交给
+    // 后面的普通 lane，同样不改道。只有它报错、而入口导入了同包 Store 时才落到
+    // 应用级 Store 的 live 路径——调用方传入的 Vue 组件面 prep 源抹掉了 `use`
+    // 行并可能丢弃 store 块，对它做单单元 inspection 只会得到 `model has no
+    // field store`。
+    let legacy = linked_front_legacy(app_at, source, modules);
+    if legacy.is_err() {
+        if let Some(store) = same_package_store_import(app_at) {
+            return non_routed_store_product(app_at, modules, store).map(Some);
+        }
+    }
+    legacy
+}
+
+/// PLAN-120：普通 lane 也派生不出 handler 时，由应用级 Store 的 live 路径接管。
+/// 入口未导入同包 Store 时返回 `None`。
+pub fn non_routed_store_front(app_at: &Path, modules: &[PathBuf]) -> Result<Option<RoutedPackageSfc>, String> {
+    match same_package_store_import(app_at) {
+        Some(store) => non_routed_store_product(app_at, modules, store).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn linked_front_legacy(
     app_at: &Path,
     source: &str,
     modules: &[PathBuf],
@@ -194,26 +309,8 @@ pub fn generate_linked_front_sfc(
                 .unwrap_or_else(|| app_at.parent().unwrap_or(app_at));
             let prepared = super::ace_source_prep::prepare_component_source(root, source)
                 .map_err(|prep| format!("{error}; prep: {prep}"))?;
-            let stores = prepared
-                .source
-                .lines()
-                .filter(|line| line.trim_start().starts_with("store "))
-                .count();
             let package_ready = p119_package_list_spelling(&prepared.source);
             let probe = package_candidates(&package_ready);
-            let _ = std::fs::write(
-                "D:/autostack/plan-artifacts/plan-119/fallback.log",
-                format!(
-                    "len={} store_lines={stores} candidates={:?} first_stores={:?}",
-                    prepared.source.len(),
-                    probe.as_ref().map(|n| n.len()),
-                    probe
-                        .as_ref()
-                        .ok()
-                        .and_then(|n| n.first())
-                        .map(|node| node.stores.len())
-                ),
-            );
             probe?
         }
     };
@@ -223,11 +320,8 @@ pub fn generate_linked_front_sfc(
     // （model 形态 / 控制转移 / 元素所有权 / 自调用内联），否则包面看不到该
     // store 声明（"model has no field `store`" 实证）。
     let mut units = super::ace_source_prep::prepare_store_units(units);
-    p119_dump_units("after_prepare", &units);
     back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
-    p119_store_count("after_units", &units);
     let widget_paths = append_widget_packages(app_at, source, &candidates, &mut units)?;
-    p119_store_count("after_widget_packages", &units);
     let checked_host = checked_host_members(&root.members);
     if widget_paths.is_empty() && !checked_host {
         return Ok(None);
@@ -306,9 +400,9 @@ fn generate_routed_package_sfcs_with_paths(
     )?;
     let mut uses_runtime = app.uses_runtime;
     let mut uses_routed_store = app.uses_routed_store;
-    let store_path = |sfc: &PackageSfc| sfc.embedded_store_module.as_ref()
-        .and_then(|module| paths_by_module.get(module)).and_then(|path| path.canonicalize().ok());
-    let mut embedded_store_sources: BTreeSet<_> = store_path(&app).into_iter().collect();
+    let store_paths = |sfc: &PackageSfc| sfc.embedded_store_modules.iter()
+        .filter_map(|module| paths_by_module.get(module)).filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>();
+    let mut embedded_store_sources: BTreeSet<_> = store_paths(&app).into_iter().collect();
     let mut pages = std::collections::BTreeMap::new();
     let mut paths = Vec::new();
     for route in table.routes() {
@@ -323,7 +417,7 @@ fn generate_routed_package_sfcs_with_paths(
             Ok((sfc, sources)) => {
                 uses_runtime |= sfc.uses_runtime;
                 uses_routed_store |= sfc.uses_routed_store;
-                embedded_store_sources.extend(store_path(&sfc));
+                embedded_store_sources.extend(store_paths(&sfc));
                 embedded_widget_sources.extend(sources);
                 pages.insert(route.module.clone(), sfc.source);
                 route.module.clone()
@@ -425,7 +519,7 @@ fn generate_package_sfc_leaf(
         .find(|component| component.module == entry && component.name == node.name.name)
         .ok_or_else(|| "package declares no component".to_string())?;
     let routed_live = route.is_some()
-        && (entry_component.imported_store.is_some() || entry_component.requests_navigation);
+        && (!entry_component.imported_stores.is_empty() || entry_component.requests_navigation);
     if routed_live || compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
         if route.as_ref().is_some_and(|page| page.legacy_only) {
             return Err("source.age.sfc-widget-route: route command requires legacy replay".into());
@@ -782,7 +876,7 @@ fn generate_package_sfc_leaf(
         source,
         uses_runtime: !has_lists && !runtime_imports.is_empty(),
         uses_routed_store: false,
-        embedded_store_module: None,
+        embedded_store_modules: Vec::new(),
         embedded_widget_modules: BTreeSet::new(),
     })
 }

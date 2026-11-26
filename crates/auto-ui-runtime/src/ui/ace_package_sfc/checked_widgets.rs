@@ -68,7 +68,9 @@ pub(super) fn generate_compiled(
         .iter()
         .find(|runtime| compiled.description.components[runtime.node].module == entry)
         .map_or(root.node, |runtime| runtime.node);
-    let routed_store = route.and_then(|_| compiled.description.components[root_index].imported_store.as_ref());
+    let routed_stores: Vec<_> = route
+        .map(|_| compiled.description.components[root_index].imported_stores.clone())
+        .unwrap_or_default();
     let file_directory = directory_binding(&compiled, &view, root_index)?;
     let file_mutation = FileMutationBinding::from_component(&compiled.description.components[root_index])?;
     let file_open = FileOpenBinding::from_component(&compiled.description.components[root_index])?;
@@ -91,7 +93,10 @@ pub(super) fn generate_compiled(
         if scoped_backend { imports.push("fetchFileBackend"); }
         writeln!(script, "import {{ {} }} from '@/lib/file-browser'", imports.join(", ")).unwrap();
     }
-    if shell {
+    let routed = route.is_some_and(|route| route.router);
+    if !routed {
+        // 无路由应用：持有应用级 Store，不引入路由器。
+    } else if shell {
         script.push_str("import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'\n");
     } else if route.is_some() {
         script.push_str("import { RouterLink, useRoute, useRouter } from 'vue-router'\n");
@@ -115,15 +120,20 @@ pub(super) fn generate_compiled(
     } else {
         script.push_str("const aceAppearance = null, aceAppearancePalettes = null;\n");
     }
-    let routing = route.map_or_else(|| "null".to_string(), |route| format!(
+    let routing = route.filter(|route| route.router).map_or_else(|| "null".to_string(), |route| format!(
         "{{ link: RouterLink, outlet: {}, router: useRouter(), params: useRoute().params, fields: {} }}",
         if shell { "RouterView" } else { "null" },
         serde_json::to_string(&route.web_params).expect("route parameters"),
     ));
     writeln!(script, "const aceRouting = {routing};").unwrap();
-    let store = routed_store.map(|store| (&store.module, &store.name, &store.fields));
-    writeln!(script, "const aceRoutedStoreBinding = {};", serde_json::to_string(&store).unwrap()).unwrap();
-    let store_scope = match (routed_store.is_some(), shell) {
+    let stores = (!routed_stores.is_empty()).then(|| {
+        routed_stores
+            .iter()
+            .map(|store| (&store.module, &store.name, &store.fields))
+            .collect::<Vec<_>>()
+    });
+    writeln!(script, "const aceRoutedStoreBinding = {};", serde_json::to_string(&stores).unwrap()).unwrap();
+    let store_scope = match (route.is_some(), shell) {
         (true, true) => "aceUseRoutedStore",
         (true, false) => "inject(Symbol.for('auto.checked-routed-stores'), null)",
         (false, _) => "null",
@@ -220,9 +230,30 @@ pub(super) fn generate_compiled(
     let component = compiled.entry_node().ok_or("missing shortcut owner")?;
     let shortcuts = crate::ui::ace_shortcuts::widget_shortcuts(&component.members, &component.messages);
     let shortcuts = serde_json::to_string(&shortcuts).map_err(|error| error.to_string())?;
+    // PLAN-120：`actions` 注册表；`enabled_if` 编译成结构树交给运行时求值。
+    let actions = crate::ui::ace_actions::parse(
+        &component.members.iter()
+            .filter(|row| row.role == "actions")
+            .filter_map(|row| row.text.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let actions = serde_json::to_string(&serde_json::json!({
+        "actions": actions.actions.iter().map(|action| serde_json::json!({
+            "id": action.id,
+            "handler": action.handler,
+            "title": action.title,
+            "icon": action.icon,
+            "enabled": action.enabled_if.as_deref().and_then(crate::ui::ace_condition::compile),
+        })).collect::<Vec<_>>(),
+        "toolbar": actions.toolbar.iter().map(|item| match item {
+            crate::ui::ace_actions::ToolbarItem::Action(id) => serde_json::json!({ "kind": "action", "id": id }),
+            crate::ui::ace_actions::ToolbarItem::Separator => serde_json::json!({ "kind": "sep" }),
+        }).collect::<Vec<_>>(),
+    })).map_err(|error| error.to_string())?;
     writeln!(
         script,
-        "\nreturn createCheckedWidgetView({root_index}, {file_directory}, {file_mutation}, {preferences}, {file_open}, {file_backend}, {shortcuts});\n}})();"
+        "\nreturn createCheckedWidgetView({root_index}, {file_directory}, {file_mutation}, {preferences}, {file_open}, {file_backend}, {shortcuts}, {actions});\n}})();"
     )
     .unwrap();
     if let Some(appearance) = appearance {
@@ -244,12 +275,16 @@ pub(super) fn generate_compiled(
         .map(|runtime| &compiled.description.components[runtime.node].module)
         .filter(|module| !other_modules.contains(module))
         .cloned().collect();
-    let embedded_store_module = routed_store.filter(|store| {
-        !compiled.description.components.iter().any(|component| component.module == store.module)
-    }).map(|store| store.module.clone());
+    let embedded_store_modules = routed_stores
+        .iter()
+        .filter(|store| {
+            !compiled.description.components.iter().any(|component| component.module == store.module)
+        })
+        .map(|store| store.module.clone())
+        .collect::<Vec<_>>();
     Ok(PackageSfc {
-        source, uses_runtime: false, uses_routed_store: routed_store.is_some(),
-        embedded_widget_modules, embedded_store_module,
+        source, uses_runtime: false, uses_routed_store: !routed_stores.is_empty(),
+        embedded_widget_modules, embedded_store_modules,
     })
 }
 
@@ -519,7 +554,7 @@ fn write_components(
             }
             for (message, channel) in &declaration.handler_forwards {
                 if let Some(target) = site.properties.iter().find_map(|prop| match prop {
-                    AgeWidgetProperty::Message { name, target, .. } if name == channel => Some(target),
+                    AgeWidgetProperty::Message { name, target, .. } if name == &channel.0 => Some(target),
                     _ => None,
                 }) {
                     channels.insert(message.clone(), target);

@@ -65,6 +65,84 @@ canonical front public directory. An unresolved or out-of-root reference
 shows the missing-image state. ImageSurface consumes a media ticket for a
 public raster. The Vue product copies public files into its build.
 
+## Checked editor, menubar, dialog, tree and file-dialog controls (PLAN-120)
+
+A checked `code_editor` (also accepted as `code-editor`) owns one native
+editor per source element. Its identity is the element key (`key` attribute
+or loop key) passed through `code_editor::storage_key`; the `code_editor_*`
+builtins address the same registry entry, so a handler reads back the text of
+the editor the frame rendered. `content` seeds the registry text on each
+build, deduplicated against the last external value: re-pushing the same
+content leaves a live edit alone, while a changed content or a new
+`code_editor_set_text` value replaces the buffer. A content change delivers
+the element's `oninput` target as an editor-change input; only editor elements
+accept that input kind, and an ordinary click on the same target stays a
+stale action. Cursor changes deliver `oncursor` without payload. A missing
+editor key makes `code_editor_text` fail by name (`no editor registered for
+key`) instead of returning empty text; `code_editor_set_text` may create the
+instance before the element is built, which is how a new tab seeds its
+buffer. Closing the session discards late input.
+
+The declarative `menubar` family renders as a trigger button and a popover of
+its items. The trigger toggles its own menu; an outside press closes the menu
+whose popover dismisses, and any checked click (including an editor cursor
+change, which is routed as a click) closes every menu of the instance.
+`menubar-item` and `menubar-checkbox-item` are buttons (the checkbox item
+prefixes its tick from the current evaluated `checked` value);
+`menubar-separator` draws a separator. An item click dispatches its authored
+`onclick` through the checked event target.
+
+`alert-dialog` and `dialog` render as modals over the window. An alert dialog
+does not dismiss on an outside press; a `dialog` closes through its `onclose`
+target on an outside press unless `closeOnOutside: false`, while Escape still
+publishes `onclose` in both cases. `alert-dialog-action` and
+`alert-dialog-cancel` are buttons that dispatch their `onclick`; the
+remaining dialog content stays in place.
+
+The `TreeView` and `FileDialog` package components mount as child widget
+instances. The parent supplies their declared props: `nodes`, `expanded`,
+`selected` and `on_toggle`/`on_select` for TreeView; `open`, `selectionMode`,
+`defaultFileName`, `initialDirectory` and `onaccepted`/`oncancelled`/`onerror`
+for FileDialog. A row or chevron click and a dialog key or button dispatch the
+package's authored handler; its outbound result reaches the parent handler
+named by the event property. Removing the instance discards events from the
+released child session.
+
+The checked FileDialog keeps the package's own mailbox contract: the component
+writes `fd_command` JSON from its authored handlers and reads `fd_view`/
+`fd_event` back. The Iced host owns one dialog model per mounted instance,
+parses each new `fd_command`, and writes the projection and one pending
+terminal event into the instance's model before the next composition; the
+package's timer tick then delivers `accepted`/`cancelled`/`error` as its
+declared outbound event. A remounted instance starts a fresh model and a
+released instance discards its mailbox. The host reads and writes those
+modeled scalar fields through the checked session's child-instance state
+access; that access is a host capability, not a language surface. The package's
+authored command stream is authoritative: the host does not sample the parent
+`open` prop itself, because the package's own tick derives open and cancel
+commands from that prop.
+
+A2Vue emits the same control tags into the checked application SFC: the
+editor and alert dialog as element literals, the menubar family (`menubar`,
+`menubar-menu`, `menubar-trigger`, `menubar-content`, `menubar-item`,
+`menubar-checkbox-item`, `menubar-separator`, `menubar-label`), `toolbar`,
+`badge`, `popover`, and the `TreeView`/`FileDialog` component slots, under one
+application-level Store binding. The generated project also installs the
+browser face of `widget.host/1` (`src/lib/widgetHost.ts`,
+`globalThis.__a2xWidgetHost`) with a virtual project tree over
+`__AUTO_UI_FILES`; `code_editor` elements mount CodeMirror and register with
+`editorBridge` (`globalThis.__a2xEditorHost`). `text` cells and string children
+resolve `${.model.field}` templates (dot paths, `st_`-prefixed store fields)
+against the owner model at render time; unresolved paths render empty and
+loop-variable forms are not expanded (narrower than Aura's full resolver).
+The FileDialog mailbox is driven in the browser by the generated view's
+`pumpFileDialogs` (100 ms) with the Iced host's read-path projection schema;
+`accepted`/`cancelled` reach the parent through the same site channel, while
+the overwrite-confirmation and invalid-command error arms remain desktop-only
+(named hold). Menubar menus close on item activation, an outside press and
+Escape. The V-04 gate asserts mount, menubar dismissal, save-dialog confirm
+(files written through the virtual host) and cancel.
+
 ## Chart geometry and interaction
 
 Checked package views can render SVG chart geometry built from the current
@@ -136,6 +214,84 @@ A `progress` control with `onseek`
 sends a seek fraction. The display-only control shows its current value
 relative to its declared maximum.
 
+A video control without an authored `key` owns one media runtime. The runtime
+is created when the control is first prepared for rendering and released, in
+the engine's documented teardown order, when the last widget state that drew
+to it is dropped, as on closing the session. A page that replaces another
+page at the same tree position keeps that widget state and therefore its
+runtime; the engine is then reused for the new source. A control
+with a `key` shares one runtime with every mount of the same key in the
+session and keeps it across mounts; that runtime is not released when the
+session closes. In the Vue checked widget view a `video` control is the HTML
+`video` element driven by `src`, `controls`, `paused`, `muted`, `volume`,
+`rate`, `position` and its label; media events are not reported back to the
+model there.
+
+On the Iced host, a `video` control with `controls` renders a host control bar
+above the video surface, at the top of the video area: play/pause, a clickable
+progress track, the elapsed and total time, and a mute toggle. The bar's
+commands drive the media engine
+directly. They are applied after the authored downlink of the frame and do not
+overwrite the applied authored values, so a later change of the authored
+`paused`, `position` or `muted` still takes over through the ordinary
+difference. The displayed time and progress come from the engine snapshot
+published during rendering and can lag one view rebuild. The channel is keyed
+by the authored `key`, otherwise by the source, and is dropped lazily when a
+later lookup finds no control referencing it. A click on the track seeks to the
+clicked fraction of the declared duration; an unknown duration seeks to zero.
+Two controls without an authored `key` that share one source share that
+channel: the first prepared control consumes the commands and the displayed
+snapshot follows the last publisher. An authored `key` separates them.
+
+The host environment variable `AUTO_MEDIA_ORIGIN_MAP` (`from=to;from=to`,
+opt-in) rewrites the origin of a `video` source on the checked package view
+of the Iced host: a source that starts with `from` is served from `to` with
+the rest of the path. Without the variable sources are unchanged. The same
+variable also applies to `video` on the component-face renderer, which
+predates this behavior.
+
+## Fill-height child in a fixed centered column (PLAN-115)
+
+The Iced host has a scroll fallback for a fixed-height column with
+`justify-center` or `justify-end` and `overflow-hidden`: the content goes
+into a scrollable that shrinks to its content, so short content is centered
+vertically and long content scrolls. The fallback assumes that no child of
+the column has a fill height (`h-full`); a fill-height child resolves to zero
+height inside the shrinking scroll content. When the column has a fill-height
+child, such as `<video class="w-full h-full">`, the fallback is not applied:
+the fixed-height container gives its height to the child directly and the
+column is not scrollable. The decision looks only at the
+column's own direct children and is not carried over to another column.
+
+## Checked widget views on a route (PLAN-115)
+
+A checked widget view carries route commands and route parameters. A route
+command handler gets a navigation hook that runs from the committed root
+model after the handler's own work; route parameters seed the root model
+before `Init`. This replaces the earlier `sfc-widget-route` boundary, under
+which a checked widget view with route commands or parameters was rejected.
+On the Vue host an entry that imports a shared store takes the checked
+widget lane, because the plain Vue lane compiles handler bodies with a
+replay scenario that a shared-store consumer does not admit.
+
+A `use back.api` contract forms a `back::api` package unit and the checked
+package view runs with that backend session. Its `auto:back:` requests go to
+the session through the same path and query validation, same-origin only.
+
+## Source normalizations before the checked compile (PLAN-115)
+
+AutoUI normalizes authored front sources before the checked compile. The AGE
+language is not changed by them.
+- An optional model field `var x ?T = None` stays optional and is checked
+  natively; `x == None` / `x != None` and field reads on a narrowed optional
+  are accepted without rewriting it into a list.
+- A store handler's `let x = if <cond> { "<literal>" } else { <value> }`
+  becomes a typed local followed by a statement-level `if`. A by-value read of
+  a string field or a string payload in a store handler is cloned.
+- A `button` whose label is a bare identifier becomes an interpolated label.
+- Store model fields written as bracket lists are typed as `List<T>` for the
+  package face.
+
 Closing a session releases its model and event bindings. A scripted click
 can survive a model update when its action structure still matches. Pointer
 actions are validated against their captured frame revision and current
@@ -145,3 +301,56 @@ Checked desktop package sessions use a 64 MiB slot budget. The ordinary AV
 runtime keeps its own default budget. When the checked AV host has no native
 open-file dialog effect, the player treats the empty result as cancellation.
 Vue keeps the browser's local file picker.
+
+## Checked package forwarding, input binding, and SSE streams (PLAN-110)
+
+For checked packages that use HTTP, child-to-parent root forwards queued during
+a child dispatch or worker completion are drained by `LivePackage` and replayed
+through `PackageStateEngine` against the root instance, publishing the final
+root frame without intermediate child frames. Skipped pass-through unit handlers
+preserve their authored constant literal payloads and literal kinds (`"42"`
+stays text, `7` stays an integer, `true` stays a boolean) when routed directly.
+
+Checked `input` controls with `value: .field` carry their bound field name in
+`PackageAction` and write the typed text back through `dispatch_input` before
+running `oninput` (allowing `oninput` handlers that take no text parameter).
+Plain HTTP write calls (`POST`/`PUT`/`PATCH`) send `application/json` content
+type for request bodies, while empty `GET` requests keep the plain content type.
+
+When a backend declares `~Stream` endpoints, the desktop host opens one HTTP/1.1
+SSE reader thread per endpoint and queues parsed events into `StreamHub`. Events
+are dispatched **only** when explicitly mapped via `--stream-route
+Variant=RootMessage`; unmapped variants are skipped without dispatching and
+counted in `streams[].skipped`. If a stream event arrives while an HTTP
+transition is in flight, it is re-queued at the head of the queue rather than
+dropped. On the A2Vue lane, store composables subscribe via `EventSource` to a
+backend `~Stream` endpoint whenever the store's handlers match that stream's
+enum variants.
+
+## 受检包面宿主的异步与唤醒（PLAN-1134）
+
+> Source: PLAN-1134 (delivered 2026-11-27; worktree `plan-1134-dev` in both repos,
+> review in the plan's §9). Verified behaviour and named boundaries only.
+
+- **Entry**: `NodeDesktopBridge::load_app` (entry + sibling units + store
+  preparation) is the product entry for a multi-unit app with a checked backend;
+  `auto run` with `AUTO_UI_ENGINE=ace` routes to it when the entry has `.at`
+  siblings, keeps the single-source `load` otherwise, and refuses by name in
+  both cases instead of falling back to the legacy VM.
+- **Instance owner and non-blocking dispatch**: a package whose program uses
+  HTTP gets one owner thread per instance. Events that arrive while a request is
+  in flight queue (cap 16, beyond that `Overloaded`) and the owner runs them
+  between the segments of the parked event, publishing a frame immediately;
+  order of execution is dispatch order. `Dropped`/`Overloaded`/`Cancelled`/
+  `Closed`/`Conflict` all settle in the package event ledger (seq, message,
+  terminal, `latched`, dispatch/settle time) — no silent drops.
+- **Completion wake**: the provider job thread and the owner both call
+  `notify_backend_completion()` when a result lands; the iced side turns it into
+  a `BackendWake` and runs one step (settle + redraw) instead of waiting for the
+  timer. `AUTO_UI_TICK_INTERVAL_MS` is the acceptance seam (default 20 ms = the
+  production value): a settle far inside that period proves the wake carried it.
+- **Acceptance entry**: `ace_node_desktop_window --project <app.at>` accepts
+  script steps `click` (by frame target), `clickmsg` (by message name, for
+  multi-frame flows), `send`, `type`, `close/reopen/late`; the evidence JSON
+  carries `package_events`, `package_actions`, `view_ms`, `backend_wakes`,
+  `input_to_draw_ms` and `wm_null_probe` (with per-probe latencies).

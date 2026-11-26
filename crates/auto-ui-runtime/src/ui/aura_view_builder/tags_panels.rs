@@ -2593,6 +2593,8 @@ impl<'a> AuraViewBuilder<'a> {
         bindings: &Bindings,
         family: ModalDialogFamily,
     ) -> View<DynamicMessage> {
+        // 覆盖层内容不认领祖先 pane 的窗口（memo 命中路径不构建，无需边界）。
+        let _overlay = self.enter_overlay_scope();
         let gate = self.memo_gate_begin(
             Self::MEMO_SITE_DIALOG_FAMILY,
             props,
@@ -2640,6 +2642,8 @@ impl<'a> AuraViewBuilder<'a> {
         bindings: &Bindings,
         family: ModalDialogFamily,
     ) -> View<DynamicMessage> {
+        // 覆盖层内容不认领祖先 pane 的窗口（memo 命中路径不构建，无需边界）。
+        let _overlay = self.enter_overlay_scope();
         let gate = self.memo_gate_begin(
             Self::MEMO_SITE_DIALOG_FAMILY,
             props,

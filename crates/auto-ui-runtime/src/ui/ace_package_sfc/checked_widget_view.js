@@ -1,3 +1,234 @@
+// ---- PLAN-120（T-06，G5）：浏览器面 FileDialog 宿主泵 ---------------------
+// 桌面面由 Rust `CheckedFileDialogIo` 驱动（宿主读子件 model 的
+// `fd_command`/`fd_view`/`fd_event` 邮箱）；Vue 面没有 VmBridge，这里对同一
+// 组邮箱做最小实现：虚拟工程树（`__AUTO_UI_FILES`）+ 保存/打开模式的
+// confirm/cancel/name/navigate/enter/toggle。投影字段与 DialogModel 的
+// camelCase 投影一致，子件 Tick 按原协议消费。
+function fileDialogState() {
+  return {
+    session: 0,
+    active: false,
+    loading: false,
+    dir: '/project',
+    pathInput: '/project',
+    home: '/project',
+    name: '',
+    mode: 'openFile',
+    config: null,
+    selected: new Set(),
+    page: 0,
+    pageCount: 1,
+    overwrite: null,
+    error: null,
+  };
+}
+
+function fileDialogListing(dir) {
+  const files = globalThis.__AUTO_UI_FILES ?? {};
+  const prefix = dir.endsWith('/') ? dir : dir + '/';
+  const dirs = new Map();
+  const rows = [];
+  for (const [path, text] of Object.entries(files)) {
+    if (!path.startsWith(prefix)) continue;
+    const rel = path.slice(prefix.length);
+    const cut = rel.indexOf('/');
+    if (cut !== -1) {
+      const name = rel.slice(0, cut);
+      dirs.set(name, { id: prefix + name, name, path: prefix + name, isDir: true, size: 0, sizeLabel: '', selected: false });
+      continue;
+    }
+    const size = String(text).length;
+    rows.push({ id: path, name: rel, path, isDir: false, size, sizeLabel: `${size} B`, selected: false });
+  }
+  return [...dirs.values()].sort((a, b) => a.name.localeCompare(b.name))
+    .concat(rows.sort((a, b) => a.name.localeCompare(b.name)));
+}
+
+function fileDialogResolve(state) {
+  if (state.mode === 'saveFile' || state.mode === 'saveFileMulti') {
+    const raw = String(state.name).trim() || 'untitled.at';
+    const dir = state.dir.endsWith('/') ? state.dir : state.dir + '/';
+    return { path: dir + raw, name: raw };
+  }
+  const first = [...state.selected][0];
+  return first === undefined ? null : { path: first, name: first.split('/').pop() };
+}
+
+function fileDialogApply(state, command) {
+  const op = command === null || typeof command !== 'object' ? null : command.op;
+  if (op === 'open') {
+    const config = command.config ?? {};
+    state.config = config;
+    state.session = command.seq ?? 0;
+    state.active = true;
+    state.mode = config.selectionMode ?? 'openFile';
+    state.dir = String(config.initialDirectory ?? '/project') || '/project';
+    state.home = state.dir;
+    state.pathInput = state.dir;
+    state.name = String(config.defaultFileName ?? '');
+    state.selected.clear();
+    state.overwrite = null;
+    state.error = null;
+    return null;
+  }
+  if (op === 'cancel' || op === 'requestClose') {
+    if (!state.active) return null;
+    state.active = false;
+    return { kind: 'cancelled', payload: '' };
+  }
+  if (op === 'confirm') {
+    if (!state.active) return null;
+    const file = fileDialogResolve(state);
+    if (file === null) {
+      state.error = { code: 'file-dialog.selection', message: 'select a file first', recoverable: true };
+      return null;
+    }
+    state.active = false;
+    return {
+      kind: 'accepted',
+      payload: JSON.stringify({ files: [{ path: file.path, name: file.name, size: 0 }] }),
+    };
+  }
+  if (!state.active) return null;
+  if (op === 'name' || op === 'saveName') {
+    state.name = String(command.value ?? '');
+    return null;
+  }
+  if (op === 'input') {
+    state.pathInput = String(command.value ?? '');
+    state.dir = state.pathInput;
+    return null;
+  }
+  if (op === 'navigate') {
+    state.dir = String(command.path ?? state.dir) || '/';
+    state.pathInput = state.dir;
+    state.selected.clear();
+    return null;
+  }
+  if (op === 'up') {
+    state.dir = state.dir.replace(/\/[^/]+$/, '') || '/';
+    state.pathInput = state.dir;
+    return null;
+  }
+  if (op === 'home') {
+    state.dir = state.home;
+    state.pathInput = state.home;
+    return null;
+  }
+  if (op === 'toggle') {
+    const id = String(command.id ?? '');
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+    return null;
+  }
+  if (op === 'enter') {
+    const row = fileDialogListing(state.dir).find(entry => entry.id === command.id);
+    if (row !== undefined && row.isDir) {
+      state.dir = row.id;
+      state.pathInput = row.id;
+      state.selected.clear();
+    } else if (row !== undefined) {
+      state.selected.add(row.id);
+    }
+    return null;
+  }
+  if (op === 'clear') {
+    state.selected.clear();
+    return null;
+  }
+  if (op === 'refresh' || op === 'page' || op === 'filter' || op === 'hidden' || op === 'selectCurrent') {
+    if (op === 'page') state.page = Math.max(0, Number(command.index) || 0);
+    return null;
+  }
+  return null;
+}
+
+function fileDialogProjection(state) {
+  const rows = state.active ? fileDialogListing(state.dir).map(row => ({ ...row, selected: state.selected.has(row.id) })) : [];
+  const config = state.config ?? {};
+  return {
+    session: state.session,
+    active: state.active,
+    loading: state.loading,
+    currentDirectory: state.dir,
+    pathInput: state.pathInput,
+    parent: state.dir === '/' ? null : (state.dir.replace(/\/[^/]+$/, '') || '/'),
+    home: state.home,
+    roots: [state.home],
+    nameQuery: '',
+    activeFilterId: config.activeFilterId ?? '',
+    showHidden: Boolean(config.showHidden),
+    entries: rows,
+    totalEntries: rows.length,
+    visibleEntries: rows.length,
+    visibleFileCount: rows.filter(row => !row.isDir).length,
+    page: state.page,
+    pageCount: state.pageCount,
+    selectedCount: state.selected.size,
+    selectedPaths: [...state.selected],
+    canAccept: state.active && (state.mode !== 'saveFile' || String(state.name).trim() !== ''),
+    mode: state.mode,
+    saveName: state.name,
+    overwrite: state.overwrite,
+    error: state.error,
+  };
+}
+
+function pumpFileDialogs(frame, slots) {
+  if (frame === null || frame === undefined) return;
+  const text = value => (typeof value === 'string' ? value : a2x_str_utf8(value));
+  const owned = value => a2x_str_to_owned(a2x_str_lit(String(value)));
+  for (const context of frame.models.values()) {
+    const model = context.model;
+    if (model === null || typeof model !== 'object' || !('fd_command' in model) || !('fd_view' in model) || !('fd_event' in model)) {
+      continue;
+    }
+    let slot = context.fileDialogHost;
+    if (slot === undefined) {
+      // The render context is rebuilt while the child instance persists, so the
+      // slot lives in a path-keyed map (the dialog identity is its mount path).
+      const key = context.path ?? 'root';
+      slot = slots.get(key);
+      if (slot === undefined) {
+        slot = { lastCommand: '', state: fileDialogState() };
+        slots.set(key, slot);
+      }
+      context.fileDialogHost = slot;
+    }
+    let command = '';
+    try {
+      command = text(model.fd_command);
+    } catch {
+      command = '';
+    }
+    if (command !== '' && command !== slot.lastCommand) {
+      slot.lastCommand = command;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(command);
+      } catch {
+        parsed = null;
+      }
+      if (parsed !== null) {
+        try {
+          const event = fileDialogApply(slot.state, parsed);
+          if (event !== null) model.fd_event = owned(JSON.stringify(event));
+        } catch {
+          // A malformed host reply must not take the whole frame down.
+        }
+      }
+    }
+    const view = JSON.stringify(fileDialogProjection(slot.state));
+    let previous = '';
+    try {
+      previous = text(model.fd_view);
+    } catch {
+      previous = '';
+    }
+    if (previous !== view) model.fd_view = owned(view);
+  }
+}
+
 function checkedViewItems(tape) {
   const cells = tape.items;
   const root = { children: [] };
@@ -34,6 +265,8 @@ function checkedViewItems(tape) {
       current.loopKey = next();
     } else if (operation === 'property') {
       current.properties.set(next(), next());
+    } else if (operation === 'value-field') {
+      current.valueField = next();
     } else if (operation === 'label') {
       current.children.push(next());
     } else if (operation === 'image-surface-event') {
@@ -500,6 +733,9 @@ const checkedDomEvents = {
   onblur: 'onBlur',
   onkeydown: 'onKeydown',
   oninput: 'onInput',
+  // PLAN-120（T-15）：受检编辑器光标/选区变化——无载荷事件，处理器经
+  // code_editor_cursor_* / selection_len 读回；textarea 以 select 事件近似。
+  oncursor: 'onSelect',
   onchange: 'onChange',
   onenter: 'onKeydown',
   onload: 'onLoad',
@@ -618,7 +854,31 @@ function checkedWidgetIcon(name) {
 
 const suspendedModalInputFocus = new WeakSet();
 
-function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation) {
+// PLAN-120（T-06）：受检文本的 `${.field}` 插值——桌面面由 Aura 视图构建器
+// 解析（AuraTextContent::Interpolated）；Vue 面在渲染时按模型解析同一条
+// 文本模板，保证两端同字面。
+function checkedInterpolate(text, model) {
+  if (typeof text !== 'string' || !text.includes('${')) return text;
+  return text.replace(/\$\{([^}]*)\}/g, (_, expr) => {
+    let path = expr.trim();
+    if (path.startsWith('.')) path = path.slice(1);
+    if (path === '') return '';
+    let value = model;
+    for (const part of path.split('.')) {
+      if (value === null || typeof value !== 'object') return '';
+      if (part === 'store' && !Object.hasOwn(value, 'store')) continue;
+      value = Object.hasOwn(value, part) ? value[part] : value['st_' + part];
+      if (value === undefined) return '';
+    }
+    if (typeof value === 'object' && value !== null && 'value' in value) value = value.value;
+    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
+      return String(value);
+    }
+    return '';
+  });
+}
+
+function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
   if (focusMarker !== null) props['data-auto-checked-focus'] = focusMarker;
@@ -653,6 +913,14 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'dialog-title': 'text-lg font-semibold',
     'dialog-description': 'text-sm text-muted-foreground',
     'dialog-footer': 'flex justify-end gap-2',
+    // PLAN-120（T-06）：声明式 menubar 族与 toolbar——与 Iced 受检面同族。
+    menubar: 'flex items-center gap-1',
+    toolbar: 'flex items-center gap-1',
+    'menubar-content': 'absolute left-0 z-50 mt-1 min-w-48 rounded-md border bg-background p-1 shadow-md',
+    'menubar-item': 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-accent text-left',
+    'menubar-checkbox-item': 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-accent text-left',
+    'menubar-label': 'px-2 py-1 text-xs font-medium text-muted-foreground',
+    badge: 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs',
   };
   const buttonClasses = tag === 'button' && properties.get('variant') === 'outline'
     ? 'inline-flex items-center justify-center rounded-md border border-input bg-background px-3 py-1 text-sm hover:bg-accent'
@@ -671,8 +939,11 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
   }
   for (const [property, callbacks] of listeners) props[property] = callbacks;
-  const label = properties.get('text');
+  const label = checkedInterpolate(properties.get('text'), model);
   if (label !== undefined && children.length === 0) children = [label];
+  // 视图文本也可能以 child 字符串进入（tape 的 text cell），与 `text` 属性
+  // 同一条 `${…}` 模板解析。
+  children = children.map(child => typeof child === 'string' ? checkedInterpolate(child, model) : child);
   if (tag === 'button' && properties.has('icon')) {
     const icon = properties.get('icon');
     const glyph = checkedWidgetIcon(icon);
@@ -700,6 +971,103 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     return glyph === null ? null : h(glyph, { ...props, 'aria-hidden': 'true' });
   }
   if (tag === 'codeblock') return h('pre', props, [h('code', properties.get('code') ?? '')]);
+  // PLAN-120（T-06）：声明式 menubar 族（SD-05 两端同族）。菜单的开关态由
+  // <details>/<summary> 承担（menu 元素在 render 里合成），这里只渲染触发器
+  // 之外的条目；条目点击经通用 click 派发，外层点击关闭由 render 负责。
+  if (tag === 'menubar') return h('div', { ...props, role: 'menubar' }, children);
+  if (tag === 'toolbar') return h('div', { ...props, role: 'toolbar' }, children);
+  if (tag === 'menubar-trigger') {
+    return h('button', { ...props, type: 'button', 'aria-haspopup': 'menu' }, children);
+  }
+  if (tag === 'menubar-content') return h('div', { ...props, role: 'menu' }, children);
+  if (tag === 'menubar-separator') return h('hr', { ...props, role: 'separator' });
+  if (tag === 'menubar-label') return h('div', { ...props, role: 'presentation' }, children);
+  if (tag === 'menubar-item' || tag === 'menubar-checkbox-item') {
+    const title = properties.get('title');
+    const shortcut = properties.get('shortcut');
+    const icon = properties.get('icon');
+    const glyph = icon ? checkedWidgetIcon(icon) : null;
+    const checked = tag === 'menubar-checkbox-item' && properties.get('checked') === 'true';
+    const parts = [
+      tag === 'menubar-checkbox-item'
+        ? h('span', { class: 'w-4 text-xs', 'aria-hidden': 'true' }, checked ? '✓' : '')
+        : (glyph === null ? null : h(glyph, { class: 'size-4', 'aria-hidden': 'true' })),
+      h('span', { class: 'flex-1 truncate text-left' }, title ?? (children.length === 0 ? '' : children)),
+      shortcut === undefined ? null : h('span', { class: 'ml-auto text-xs text-muted-foreground' }, shortcut),
+    ].filter(part => part !== null);
+    return h('button', {
+      ...props,
+      type: 'button',
+      role: tag === 'menubar-checkbox-item' ? 'menuitemcheckbox' : 'menuitem',
+      'aria-checked': tag === 'menubar-checkbox-item' ? String(checked) : undefined,
+      disabled: properties.get('disabled') === 'true' || properties.get('enabled') === 'false' || click === null,
+    }, parts);
+  }
+  if (tag === 'badge') return h('span', props, children);
+  // PLAN-120（T-15/T-06）：受检 `code_editor` 的 Vue 面——CodeMirror 实例按
+  // DSL `key` 注册进 editorBridge，`code_editor_*` 内建（natives B 层）按键
+  // 寻址；`content` 变化同步回编辑器，键入/选区变化派发 oninput/oncursor。
+  if (tag === 'code_editor' || tag === 'code-editor') {
+    const editorHost = globalThis.__a2xEditorHost;
+    if (editorHost === undefined) {
+      throw new Error('ace.widget.editor: editor host is unavailable (code_editor needs the generated editorBridge)');
+    }
+    const key = properties.get('key') ?? '';
+    const content = String(properties.get('content') ?? '');
+    // PLAN-120（T-06）：EditorView 的实例存活在 DOM 节点上（`el.__a2xEditor`）。
+    // 渲染期闭包每次渲染都是新的，不能把实例存在闭包里，否则更新/卸载钩子
+    // 拿到的是 null（内容同步丢失、CM 泄漏、editorBridge 残留）。
+    const emit = (property, view) => {
+      for (const callback of listeners.get(property) ?? []) {
+        callback({
+          currentTarget: { value: view.state.doc.toString() },
+          target: null,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+      }
+    };
+    const syncContent = (el, text) => {
+      const view = el.__a2xEditor;
+      if (view === undefined || view.state.doc.toString() === text) return;
+      el.__a2xEditorSyncing = true;
+      try {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+      } finally {
+        el.__a2xEditorSyncing = false;
+      }
+    };
+    return h('div', {
+      ...props,
+      class: [...(props.class ?? []), 'w-full min-h-0 overflow-hidden'].filter(Boolean),
+      onVnodeMounted: ({ el }) => {
+        const view = new editorHost.EditorView({
+          parent: el,
+          state: editorHost.EditorState.create({
+            doc: content,
+            extensions: [
+              editorHost.history(),
+              editorHost.keymap.of(editorHost.defaultKeymap),
+              editorHost.EditorView.lineWrapping,
+              editorHost.EditorView.updateListener.of(update => {
+                if (update.docChanged && el.__a2xEditorSyncing !== true) emit('onInput', update.view);
+                if (update.selectionSet) emit('onSelect', update.view);
+              }),
+            ],
+          }),
+        });
+        el.__a2xEditor = view;
+        editorHost.registerEditor(key, view);
+      },
+      onVnodeUpdated: ({ el }) => syncContent(el, String(element.properties.get('content') ?? '')),
+      onVnodeBeforeUnmount: ({ el }) => {
+        const view = el.__a2xEditor;
+        editorHost.unregisterEditor(key, view);
+        view?.destroy();
+        delete el.__a2xEditor;
+      },
+    }, children);
+  }
   if (tag === 'separator') return h('hr', props);
   if (tag === 'spacer') return h('div', { ...props, 'aria-hidden': 'true' });
   if (tag === 'checkbox') {
@@ -731,6 +1099,30 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       }
     },
   });
+  // PLAN-115（019 A2Vue）：`video` 是 HTML `<video>`，由 src/controls/paused/
+  // muted/volume/rate/position 驱动；媒体事件不回传模型。
+  if (tag === 'video') {
+    const src = properties.get('src');
+    const paused = properties.get('paused') === 'true';
+    const muted = properties.get('muted') === 'true';
+    const controls = properties.get('controls') !== 'false';
+    const volume = Number(properties.get('volume') ?? '1');
+    const rate = Number(properties.get('rate') ?? '1');
+    const position = Number(properties.get('position') ?? '0');
+    return h('video', {
+      ...props,
+      src: src ?? undefined,
+      controls,
+      muted,
+      autoplay: !paused,
+      onVnodeMounted: ({ el }) => {
+        if (Number.isFinite(volume)) el.volume = Math.min(1, Math.max(0, volume));
+        if (Number.isFinite(rate) && rate > 0) el.playbackRate = rate;
+        if (Number.isFinite(position) && position > 0) el.currentTime = position;
+        if (!paused && typeof el.play === 'function') el.play().catch(() => {});
+      },
+    }, children);
+  }
   if (isCheckedImageSurface(tag)) return checkedImageNode(properties, props, path);
   if (tag === 'outlet' && aceRouting?.outlet) {
     return h(aceRouting.outlet, props, { default: ({ Component, route }) => Component
@@ -757,6 +1149,36 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
         onKeydown: event => { if (event.key === 'Escape') close?.run(event); },
       }, children),
     ]);
+  }
+  if (tag === 'popover') {
+    if (properties.get('open') !== 'true') return null;
+    const popX = Number(properties.get('x') ?? 0);
+    const popY = Number(properties.get('y') ?? 0);
+    return h('div', {
+      ...props,
+      class: [...(props.class ?? []), 'fixed z-50'].filter(Boolean),
+      style: {
+        ...(props.style ?? {}),
+        left: `${Number.isFinite(popX) ? popX : 0}px`,
+        top: `${Number.isFinite(popY) ? popY : 0}px`,
+      },
+      onVnodeMounted: ({ el }) => {
+        const doc = el.ownerDocument;
+        const onDown = event => {
+          if (!el.contains(event.target)) close?.run(event);
+        };
+        const onKey = event => {
+          if (event.key === 'Escape') close?.run(event);
+        };
+        doc.addEventListener('mousedown', onDown, true);
+        doc.addEventListener('keydown', onKey, true);
+        el.__a2xDismiss = () => {
+          doc.removeEventListener('mousedown', onDown, true);
+          doc.removeEventListener('keydown', onKey, true);
+        };
+      },
+      onVnodeBeforeUnmount: ({ el }) => el.__a2xDismiss?.(),
+    }, children);
   }
   if (tag === 'alert-dialog' || tag === 'dialog') {
     const dialog = tag === 'dialog';
@@ -813,10 +1235,13 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
 function checkedBackendTarget(pathAndQuery, post) {
   const separator = pathAndQuery.indexOf('?');
   const path = separator === -1 ? pathAndQuery : pathAndQuery.slice(0, separator);
-  if (!/^\/api(?:\/[a-zA-Z0-9_-]+)+$/.test(path) || post !== (separator === -1)) {
+  // A checked binding spells a path parameter's text as it is; encode it.
+  const encoded = /^\/api(?:\/.+)+$/.test(path)
+    ? path.split('/').map(segment => encodeURIComponent(segment)).join('/') : '';
+  if (encoded === '' || post !== (separator === -1)) {
     throw new A2xTrap('Fail', 'http.client: invalid backend request');
   }
-  if (post) return path;
+  if (post) return encoded;
   const json = pathAndQuery.slice(separator + 1);
   if (new TextEncoder().encode(json).length > _jsonMaxText) {
     throw new A2xTrap('Budget', 'http.client: JSON request exceeds the text limit');
@@ -842,7 +1267,7 @@ function checkedBackendTarget(pathAndQuery, post) {
 
 async function requestWidgetJson(request, signal, fileBackend) {
   const method = typeof request === 'string' ? 'GET' : request.method ?? 'POST';
-  const post = method === 'POST';
+  const post = method === 'POST' || method === 'PUT';
   const url = typeof request === 'string' ? request : request.url;
   const scoped = url.startsWith('auto:back:');
   const app = url.startsWith('auto:app:');
@@ -907,12 +1332,107 @@ async function requestWidgetJson(request, signal, fileBackend) {
   }
 }
 
-function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}) {
-  const storeBinding = aceRoutedStoreBinding;
-  const storeFields = storeBinding?.[2] ?? [];
-  const routedStore = storeBinding === null ? null : aceRoutedStoreScope?.(
-    JSON.stringify(storeBinding.slice(0, 2)), JSON.stringify(storeFields));
-  if (routedStore === undefined) throw new Error('ace.widget.store: missing application owner');
+function combineRoutedStores(stores) {
+  let last = null;
+  let lastParts = null;
+  return {
+    read() {
+      const parts = stores.map(store => store.read());
+      if (last !== null && parts.every((part, index) => part === lastParts[index])) return last;
+      lastParts = parts;
+      last = parts;
+      return last;
+    },
+    subscribe(callback) {
+      const stops = stores.map(store => store.subscribe(callback));
+      return () => stops.forEach(stop => stop());
+    },
+    commit(base, next, equals) {
+      let committed = true;
+      stores.forEach((store, index) => {
+        if (!store.commit(base === null ? null : base[index], next[index], equals)) committed = false;
+      });
+      return committed;
+    },
+  };
+}
+
+function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}, actions = null) {
+  // PLAN-120：`actions` 注册表。条件树由 Rust 侧同一解析器编译；读不到的字段
+  // 或认不出的式子按禁用处理。
+  const actionRegistry = actions ?? { actions: [], toolbar: [] };
+  function conditionValue(node, model) {
+    switch (node.kind) {
+      case 'field': {
+        // 导入的 store 字段在模型里带 `st_` 前缀。
+        if (Object.hasOwn(model, node.name)) return model[node.name];
+        return Object.hasOwn(model, `st_${node.name}`) ? model[`st_${node.name}`] : undefined;
+      }
+      case 'int': return node.value;
+      case 'bool': return node.value;
+      case 'not': return !conditionOk(node.operand, model);
+      case 'and': return conditionOk(node.left, model) && conditionOk(node.right, model);
+      case 'or': return conditionOk(node.left, model) || conditionOk(node.right, model);
+      case 'compare': {
+        const left = conditionValue(node.left, model);
+        const right = conditionValue(node.right, model);
+        if ((typeof left !== 'number' && typeof left !== 'boolean') ||
+            (typeof right !== 'number' && typeof right !== 'boolean')) return null;
+        switch (node.op) {
+          case '==': return left === right;
+          case '!=': return left !== right;
+          case '>': return left > right;
+          case '>=': return left >= right;
+          case '<': return left < right;
+          case '<=': return left <= right;
+          default: return null;
+        }
+      }
+      default: return null;
+  }
+  }
+  function conditionOk(node, model) {
+    const value = conditionValue(node, model);
+    return value === true || (typeof value === 'number' && value !== 0);
+  }
+  function actionEnabled(handler, model) {
+    return actionRegistry.actions.filter(action => action.handler === handler)
+      .every(action => action.enabled === null || conditionOk(action.enabled, model));
+  }
+  // 空的 `toolbar` 占位：按注册表合成一行按钮，点击派发该动作的 handler。
+  function actionToolbar(owner) {
+    return actionRegistry.toolbar.map(item => {
+      if (item.kind === 'sep') return h('span', { class: 'text-border', 'aria-hidden': 'true' }, '|');
+      const action = actionRegistry.actions.find(entry => entry.id === item.id);
+      if (action === undefined) {
+        return h('span', { role: 'alert' }, `ace.actions: unknown action \`${item.id}\``);
+      }
+      const glyph = action.icon ? checkedWidgetIcon(action.icon) : null;
+      return h('button', {
+        type: 'button',
+        disabled: !actionEnabled(action.handler, owner.model),
+        class: 'px-2 py-1',
+        onClick: () => {
+          if (!actionEnabled(action.handler, owner.model)) return;
+          dispatch(current, checkedWidgetAction(owner, { message: action.handler, types: [], values: [] }));
+        },
+      }, [glyph === null ? null : h(glyph, { class: 'size-4', 'aria-hidden': 'true' }),
+          action.title === '' ? action.id : action.title].filter(part => part !== null));
+    });
+  }
+  // A root may bind several Stores (PLAN-111). They behave as one routed Store
+  // whose value is the array of each Store's value; the array keeps its
+  // identity while no member changed, so the base comparisons below hold.
+  const storeBindings = aceRoutedStoreBinding;
+  const routedStores = storeBindings === null ? null : storeBindings.map(binding => {
+    const store = aceRoutedStoreScope?.(
+      JSON.stringify(binding.slice(0, 2)), JSON.stringify(binding[2]));
+    if (store === undefined) throw new Error('ace.widget.store: missing application owner');
+    return { fields: binding[2], store };
+  });
+  const storeFields = routedStores?.flatMap(entry => entry.fields) ?? [];
+  const fieldSlots = routedStores?.flatMap((entry, at) => entry.fields.map(field => [field, at])) ?? [];
+  const routedStore = routedStores === null ? null : combineRoutedStores(routedStores.map(entry => entry.store));
   const rendered = shallowRef(null);
   const appearance = aceAppearance === null ? null : shallowRef(null);
   const requestIssue = shallowRef(null);
@@ -925,6 +1445,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   let savedPreferences = [];
   let active = true;
   let mounted = false;
+  let fileDialogPump = null;
+  // PLAN-120（T-06）：对话框槽按视图实例隔离（同一页两个同名应用不共享
+  // 选择/命令状态）；卸载时随视图清空（见 onBeforeUnmount）。
+  const fileDialogSlots = new Map();
   const scheduled = new Map();
   const focusScopeKey = Symbol.for('auto.checked-widget-focus-scope');
   const focusScope = globalThis[focusScopeKey] = (globalThis[focusScopeKey] ?? 0) + 1;
@@ -935,7 +1459,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   let mutationRequest = null;
   let initActionsScheduled = false;
   let initActionBudget = null;
-  let outletReady = !(routedStore && aceRouting.outlet && aceComponents[root].handlers.Init?.suspends);
+  // PLAN-120：持有应用级 Store 的无路由外壳没有路由对象。
+  let outletReady = !(routedStore && aceRouting?.outlet && aceComponents[root].handlers.Init?.suspends);
   const pendingHttp = new Set();
   const hasHttp = Object.values(aceComponents).some(component =>
     Object.values(component.handlers).some(handler => handler.suspends));
@@ -943,9 +1468,12 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function installRoutedStore(model, data) {
     if (data === null) return model;
-    return { ...model, ...Object.fromEntries(storeFields.map((field, index) => [
-      field, restoreStoreData(data[index]),
-    ])) };
+    const installed = {};
+    fieldSlots.forEach(([field, at], index) => {
+      const value = data[at];
+      if (value !== null) installed[field] = restoreStoreData(value[routedStores[at].fields.indexOf(field)]);
+    });
+    return { ...model, ...installed };
   }
 
   function draw(changes = new Map(), effects = widgetEffects(), storeBase = routedStore?.read() ?? null) {
@@ -1029,8 +1557,50 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
         const occurrence = siteOccurrences.get(element.site) ?? 0;
         siteOccurrences.set(element.site, occurrence + 1);
         const path = parentPath + JSON.stringify([element.site, key ?? occurrence]);
+        if (element.tag === 'toolbar' && element.children.length === 0) {
+          return h('div', { key: path, class: 'flex items-center gap-1' }, actionToolbar(owner));
+        }
         if (element.tag === 'slot' && suppliedSlot !== null) {
           return h(Fragment, { key: path }, render(suppliedSlot.items, suppliedSlot.owner, path, suppliedSlot.outer));
+        }
+        // PLAN-120（T-06）：menubar 的菜单壳——<details>/<summary> 承担开关态
+        // （无额外响应式状态，点击外部/条目后由原生 details 关闭）。触发器只
+        // 取标题；条目走通用 render，onclick 派发与 disabled 语义不变。
+        if (element.tag === 'menubar-menu') {
+          const trigger = element.children.find(child => child.tag === 'menubar-trigger');
+          const rest = element.children.filter(child => child !== trigger);
+          const label = trigger === undefined
+            ? ''
+            : (trigger.properties.get('text') ?? trigger.children.filter(child => typeof child === 'string').join(' '));
+          return h('details', {
+            key: path,
+            class: 'relative inline-block ace-menubar-menu',
+            onVnodeMounted: ({ el }) => {
+              const doc = el.ownerDocument;
+              const closeIfOutside = event => {
+                if (el.open && !el.contains(event.target)) el.open = false;
+              };
+              const closeOnEscape = event => {
+                if (event.key === 'Escape') el.open = false;
+              };
+              doc.addEventListener('mousedown', closeIfOutside, true);
+              doc.addEventListener('keydown', closeOnEscape, true);
+              el.__a2xMenuDismiss = () => {
+                doc.removeEventListener('mousedown', closeIfOutside, true);
+                doc.removeEventListener('keydown', closeOnEscape, true);
+              };
+            },
+            onVnodeBeforeUnmount: ({ el }) => el.__a2xMenuDismiss?.(),
+          }, [
+            h('summary', {
+              class: 'list-none cursor-pointer select-none rounded px-2 py-1 text-sm hover:bg-accent',
+              role: 'menuitem',
+              'aria-haspopup': 'menu',
+            }, label),
+            h('div', {
+              class: 'absolute left-0 z-50 mt-1 min-w-48',
+            }, render(rest, owner, path, suppliedSlot)),
+          ]);
         }
         const site = owner.definition.sites[element.site];
         if (site !== undefined && site.tag === element.tag) {
@@ -1062,7 +1632,9 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             (element.tag === 'input' && (kind === 'onchange' || kind === 'onenter')));
           const pointerMove = element.tag === 'mouse-area' && kind === 'onmousemove' && event.types.length === 0;
           const action = checkedWidgetAction(owner, event, acceptsInputValue,
-            pointerMove ? ['f32', 'f32'] : event.types);
+            pointerMove || (kind === 'oncontextmenu' && event.types.length === 0)
+              ? ['f32', 'f32']
+              : event.types);
           if (isCheckedImageSurface(element.tag) && (kind === 'onpan' || kind === 'onwheel')) {
             const enabled = () => active && current === frame && element.properties.get('disabled') !== 'true';
             const run = values => {
@@ -1094,6 +1666,16 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             } };
             continue;
           }
+          // PLAN-120（T-06）：`popover` 的 `ondismiss`（点击外部 / Esc）与
+          // 对话框的 `onclose` 同一条关闭臂。
+          if (element.tag === 'popover' && kind === 'ondismiss') {
+            close = { run: domEvent => {
+              if (!active || current !== frame || element.properties.get('disabled') === 'true') return;
+              domEvent.stopPropagation();
+              dispatch(frame, action);
+            } };
+            continue;
+          }
           const { property, key, flags } = checkedDomBinding(kind);
           let clickActivation = null;
           if (property === 'onClick' && click === null) {
@@ -1117,11 +1699,28 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
               }
               return;
             }
+            // PLAN-120（T-15）：`oncontextmenu` 携带 (x, y) 两个数值载荷（编辑器
+            // 右键菜单的坐标锚）；坐标取相对元素左上角，与 AV/桌面面同语义。
+            if (kind === 'oncontextmenu' && event.types.length === 2) {
+              const rect = domEvent.currentTarget.getBoundingClientRect();
+              domEvent.preventDefault();
+              domEvent.stopPropagation();
+              dispatch(frame, {
+                ...action,
+                values: [domEvent.clientX - rect.left, domEvent.clientY - rect.top],
+              });
+              return;
+            }
             if (kind === 'onmouseleave') pointerSamples.delete(domEvent.currentTarget);
             if (property === 'onClick' || flags.has('stop') || kind === 'onmouseenter' || kind === 'onmouseleave') {
               domEvent.stopPropagation();
             }
             if (flags.has('prevent')) domEvent.preventDefault();
+            // PLAN-110：`input (value: .field)` 的绑定字段随视图带出；宿主键入先
+            // 回写模型字段，handler 读到的才是最新值。
+            if (element.valueField !== undefined && typeof domEvent.currentTarget.value === 'string') {
+              owner.model[element.valueField] = widgetScalar('str', domEvent.currentTarget.value);
+            }
             if (action.inputValue !== null) {
               const values = action.values.slice();
               values[action.inputValue] = domEvent.currentTarget.value;
@@ -1129,11 +1728,17 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             } else {
               dispatch(frame, action, null, clickActivation?.duplicate === false ? clickActivation.key : null);
             }
+            // PLAN-120（T-06）：事件派发会 stopPropagation，menubar 的包裹层
+            // 收不到这次点击——条目激活后在这里关闭所属 <details> 菜单。
+            if (property === 'onClick') {
+              const details = domEvent.currentTarget?.closest?.('details.ace-menubar-menu');
+              if (details !== undefined && details !== null) details.open = false;
+            }
           });
           listeners.set(property, callbacks);
         }
         return nativeWidgetNode(element, render(element.children, owner, path, suppliedSlot), click, close, listeners,
-          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation);
+          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation, owner.model);
       });
     }
 
@@ -1249,7 +1854,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       return typeof value === 'boolean' ? String(value) : a2x_str_utf8(value);
     });
     if (routedStore !== null) {
-      const next = storeFields.map(field => storeData(model[field]));
+      const next = routedStores.map(entry => entry.fields.map(field => storeData(model[field])));
       if (!routedStore.commit(frame.storeBase, next, sameWidgetValue)) return false;
       frame.storeBase = routedStore.read();
     }
@@ -1574,7 +2179,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function parkWidgetHttp(transition, request) {
     const validRequest = typeof request === 'string' || (typeof request?.url === 'string' &&
-      (request.method === 'DELETE' || ((request.method === undefined || request.method === 'POST') &&
+      (request.method === 'DELETE' || (['PUT', undefined, 'POST'].includes(request.method) &&
         typeof request.json === 'string')));
     if (!validRequest) {
       throw new Error('ace.widget.http: invalid request');
@@ -1655,6 +2260,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     if (event.defaultPrevented || event.repeat || event.isComposing || event.metaKey || current === null) return;
     const key = (event.ctrlKey ? 'Ctrl+' : '') + (event.altKey ? 'Alt+' : '') + event.key;
     if (!Object.hasOwn(shortcuts, key)) return;
+    // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
+    if (!actionEnabled(shortcuts[key], current.models.get('root').model)) return;
     if (key === 'Escape' && document.querySelector('dialog:modal')) return;
     if (key === event.key && key !== 'Escape' && key !== 'Tab' && event.target instanceof Element &&
         event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
@@ -1673,6 +2280,10 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     if (current.effects.navigation.length !== 0) void nextTick(() => applyFrameNavigation(current));
     if (hasShortcuts) window.addEventListener('keydown', onShortcut);
     reconcileTimers(current.timerOwners);
+    // PLAN-120（T-06）：FileDialog 子件的宿主泵（见 pumpFileDialogs）。
+    fileDialogPump = setInterval(() => {
+      if (active && current !== null) pumpFileDialogs(current, fileDialogSlots);
+    }, 100);
     if (fileDirectory !== null) {
       const model = current.models.get('root').model;
       const path = pendingDirectoryPath('root', model);
@@ -1685,6 +2296,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   onBeforeUnmount(() => {
     if (hasShortcuts) window.removeEventListener('keydown', onShortcut);
     active = false;
+    if (fileDialogPump !== null) clearInterval(fileDialogPump);
+    fileDialogSlots.clear();
     if (stopRouteFocus !== null) {
       stopRouteFocus();
       delete router[routeFocusKey];

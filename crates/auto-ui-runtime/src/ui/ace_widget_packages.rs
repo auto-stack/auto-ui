@@ -21,13 +21,238 @@ use auto_ui_compiler::{
 
 /// Prepare legacy widget modules for the checked AGE package compiler.
 pub(super) fn normalize_package_module_placeholders(src: &str) -> String {
+    // PLAN-1146：对象字面量里用作键的保留字（TagInput 载荷的 `tag: …`）改写成
+    // 字符串键——AGE 文法的 `object-key` 收 ident 与字符串字面量，而保留字不是
+    // ident；两形的键与值语义相同，线上 JSON 键名不变。放在链首：后面每一步
+    // 都要先把源解析出来。
+    let src = &quote_reserved_object_keys(src);
     let normalized = normalize_legacy_json_import(normalize_event_placeholders(src, true));
     // PLAN-118：依赖包模块的 canvas 场景合成名与 str/Str 注解同样归一
     // （app 走 prep 同一 pass；088 包的模块 fn 以 `str` 声明返回/局部）。
     let normalized = crate::ui::ace_source_prep::normalize_package_text_surface(&normalized);
-    crate::ui::ace_source_prep::normalize_package_scene_bindings(&normalized)
+    let normalized = crate::ui::ace_source_prep::normalize_package_scene_bindings(&normalized);
+    // PLAN-1146（`packages/tag-input`）：局部列表存入模型字段后同一 handler 还要读的，
+    // 先逐元素拷贝一份再存（受检面的转移语义不变）。
+    crate::ui::ace_source_prep::copy_reused_list_stores(&normalized)
 }
 
+/// AGE 文法的保留字（`auto-source.at` 的 `literal` token，按字母序）。它们不能
+/// 作 ident，因此不能作对象字面量的裸键。
+const RESERVED_OBJECT_KEYS: &[&str] = &[
+    "alias", "as", "await", "bool", "break", "byte", "catch", "const", "continue", "copy", "dep",
+    "double", "else", "enum", "ext", "false", "finally", "float", "fn", "for", "go", "grid", "has",
+    "hold", "if", "impl", "in", "int", "is", "let", "link", "loop", "mod", "move", "mut", "nil",
+    "null", "outlet", "pac", "pub", "reply", "return", "routes", "shared", "spawn", "spec",
+    "static", "super", "tag", "take", "task", "to", "true", "try", "type", "uint", "union", "use",
+    "var", "view", "while", "with", "yield",
+];
+
+/// 把对象字面量**顶层**的保留字键改写成字符串键：`{ tag: x }` → `{ "tag": x }`。
+///
+/// 只认对象字面量的开花括号（前一个非空白字符是 `( = , : [ ? & |` 之一，或前一个
+/// 词是 `return`，或位于源首）；块花括号（`if c { … }`、`fn f() { … }`）不满足。
+/// 字符串字面量与行注释原样跳过；嵌套在值里的对象字面量不递归。不是保留字的键
+/// 与已经是字符串的键不动。
+pub(super) fn quote_reserved_object_keys(src: &str) -> String {
+    if !src.contains('{') {
+        return src.to_string();
+    }
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                // An escape steps over the escaped character (it may be multi-byte).
+                i += if bytes[i] == b'\\' {
+                    1 + src[i + 1..].chars().next().map_or(0, char::len_utf8)
+                } else {
+                    src[i..].chars().next().map_or(1, char::len_utf8)
+                };
+            }
+            i = (i + 1).min(bytes.len());
+            out.push_str(&src[start..i]);
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") {
+            let end = src[i..].find('\n').map_or(src.len(), |p| i + p);
+            out.push_str(&src[i..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'{' && opens_object_literal(src, i) {
+            if let Some(end) = object_literal_end(src, i) {
+                out.push('{');
+                out.push_str(&quote_top_level_keys(&src[i + 1..end]));
+                out.push('}');
+                i = end + 1;
+                continue;
+            }
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn opens_object_literal(src: &str, open: usize) -> bool {
+    let before = src[..open].trim_end();
+    match before.chars().next_back() {
+        None => true,
+        Some(c) => {
+            matches!(c, '(' | '=' | ',' | ':' | '[' | '?' | '&' | '|') || before.ends_with("return")
+        }
+    }
+}
+
+/// 从 `open`（指向 `{`）找配平的 `}`；跳过字符串字面量（含转义）与行注释。
+fn object_literal_end(src: &str, open: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    // An escape steps over the escaped character (it may be multi-byte).
+                    i += if bytes[i] == b'\\' {
+                        1 + src[i + 1..].chars().next().map_or(0, char::len_utf8)
+                    } else {
+                        src[i..].chars().next().map_or(1, char::len_utf8)
+                    };
+                }
+            }
+            b'/' if bytes[i..].starts_with(b"//") => {
+                i += src[i..].find('\n').unwrap_or(src.len() - i);
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 对象字面量体内深度为零的各个 `key: value` 段：段首的保留字键加引号。
+fn quote_top_level_keys(inner: &str) -> String {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(inner.len());
+    let mut depth = 0i32;
+    let mut at_field_start = true;
+    let mut i = 0usize;
+    while i < inner.len() {
+        let ch = inner[i..].chars().next().unwrap();
+        if ch == '"' {
+            let start = i;
+            i += 1;
+            while i < inner.len() && !inner[i..].starts_with('"') {
+                i += if inner[i..].starts_with('\\') {
+                    1 + inner[i + 1..].chars().next().map_or(0, char::len_utf8)
+                } else {
+                    inner[i..].chars().next().map_or(1, char::len_utf8)
+                };
+            }
+            i = (i + 1).min(inner.len());
+            out.push_str(&inner[start..i]);
+            continue;
+        }
+        if inner[i..].starts_with("//") {
+            let end = inner[i..].find('\n').map_or(inner.len(), |p| i + p);
+            out.push_str(&inner[i..end]);
+            i = end;
+            continue;
+        }
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if at_field_start && depth == 0 && !ch.is_whitespace() {
+            at_field_start = false;
+            if is_ident(ch) && !ch.is_ascii_digit() {
+                let start = i;
+                let mut j = i + ch.len_utf8();
+                while inner[j..].chars().next().is_some_and(is_ident) {
+                    j += inner[j..].chars().next().unwrap().len_utf8();
+                }
+                let word = &inner[start..j];
+                let key = inner[j..].trim_start().starts_with(':');
+                if key && RESERVED_OBJECT_KEYS.contains(&word) {
+                    out.push('"');
+                    out.push_str(word);
+                    out.push('"');
+                } else {
+                    out.push_str(word);
+                }
+                i = j;
+                continue;
+            }
+        }
+        if depth == 0 && ch == ',' {
+            at_field_start = true;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+#[cfg(test)]
+mod reserved_key_tests {
+    use super::quote_reserved_object_keys;
+
+    #[test]
+    fn plan1146_reserved_keys_in_object_literals_are_quoted() {
+        let src = "let wire = json.stringify({\n    seq: .seq, action: \"add\", tag: clean,\n    tags: arr\n})\n";
+        assert_eq!(
+            quote_reserved_object_keys(src),
+            "let wire = json.stringify({\n    seq: .seq, action: \"add\", \"tag\": clean,\n    tags: arr\n})\n"
+        );
+        assert_eq!(
+            quote_reserved_object_keys("emit({type: 1, \"tag\": 2, view: 3})"),
+            "emit({\"type\": 1, \"tag\": 2, \"view\": 3})"
+        );
+    }
+
+    #[test]
+    fn plan1146_blocks_strings_and_plain_keys_are_untouched() {
+        let src = "if tag == 1 { let type = 2 }\nlet s = \"tag: 1\"\n// tag: x\nlet r = { tags: 1, tagx: 2 }\n";
+        assert_eq!(quote_reserved_object_keys(src), src);
+        // 嵌套在值里的对象字面量不递归（保守）。
+        let nested = "let r = { a: { tag: 1 }, b: 2 }\n";
+        assert_eq!(quote_reserved_object_keys(nested), nested);
+    }
+
+    #[test]
+    fn plan1146_keys_inside_nested_values_are_not_touched() {
+        let src = "let r = { a: f(tag, { type: 1 }), tag: 2 }\n";
+        assert_eq!(
+            quote_reserved_object_keys(src),
+            "let r = { a: f(tag, { type: 1 }), \"tag\": 2 }\n"
+        );
+    }
+
+    #[test]
+    fn plan1146_an_escaped_multibyte_character_inside_a_string_is_skipped_whole() {
+        // 029 的真实源：字符串里反斜杠后跟多字节字符；按 2 字节前进会切在字符中间。
+        let src = "let s = \"a\\全b: 1\"\nlet r = { tag: 2 }\n";
+        assert_eq!(
+            quote_reserved_object_keys(src),
+            "let s = \"a\\全b: 1\"\nlet r = { \"tag\": 2 }\n"
+        );
+    }
+}
 /// PLAN-118：VM 轨组件包的模块 `fn` 不写 `pub`（VM 包面不区分可见性），而
 /// AGE 包面要求跨模块导入符号必须 public（`source.module-private`）。装配依赖
 /// 包模块时做**可见性提升**：只改顶层 `fn` 声明为 `pub fn`，不动嵌套 fn、
@@ -134,6 +359,24 @@ pub(super) fn append_widget_packages(
     }
     while let Some(request) = pending.pop_front() {
         let name = &request.name;
+        // PLAN-120：只有清单、没有控件源的包是被显式声明过的空包（041 的
+        // `official`）。它不提供控件，但要让包名可用，这样未落进它的标签
+        // 按普通元素处理，而不是报“缺少包”。
+        let has_sources = std::fs::read_dir(&request.directory)
+            .map_err(|error| format!("ace.widget.package: {name}: {error}"))?
+            .filter_map(|entry| entry.ok())
+            .any(|entry| {
+                let path = entry.path();
+                path.extension().is_some_and(|ext| ext == "at")
+                    && path.file_name().is_some_and(|file| file != "package.at")
+            });
+        if !has_sources {
+            let version = project_package_version(&request.directory).unwrap_or_else(|| "0.0.0".into());
+            if !units.iter().any(|unit| unit.package == *name) {
+                units.push(PackageModuleInput::component_manifest(name.clone(), version));
+            }
+            continue;
+        }
         let package = registry
             .load_package(&request.directory, Path::new("."))
             .map_err(|error| format!("ace.widget.package: {name}: {error}"))?;
@@ -182,9 +425,16 @@ fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>)
             if !import.reexport && !syntax.referenced.contains(import.bound_name()) {
                 continue;
             }
-            let [package, module, _] = import.path.as_slice() else {
+            // PLAN-120（T-14）：模块路径可多于两段（041 的
+            // `use bps.navigation.filetree.tree_util: toggle_id`）——首段是包名，
+            // 末段是符号，中间各段拼成点分模块 id（与 VM use 扫描器同义）。
+            let Some((package, tail)) = import.path.split_first() else {
                 continue;
             };
+            if tail.len() < 2 {
+                continue;
+            }
+            let module = tail[..tail.len() - 1].join(".");
             let key = (package.clone(), module.clone());
             if known.contains(&key) {
                 continue;

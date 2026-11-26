@@ -18,6 +18,9 @@ pub mod seek_area;
 // pending 事件,按 View::Video 携带的 on* handler 合成宿主消息）。
 #[cfg(feature = "mpv-widget")]
 pub mod video_uplink;
+// PLAN-115：`<video controls>` 的原生控件条（依赖 mpv 运行时通道）。
+#[cfg(feature = "mpv-widget")]
+pub mod video_controls;
 // PLAN-002 B: 布局件 hover 态 widget(row/col/div 的 `hover:` 变体类消费;
 // 共享标志 + request_redraw,无 view 重建)。
 pub mod focus_target;

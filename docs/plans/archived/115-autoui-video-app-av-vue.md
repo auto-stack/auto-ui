@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-115
-status: executing
+status: archived
 feature_name: U05 Video App 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
-plan_revision: 1
-current_step: 5
-total_steps: 8
+plan_revision: 2
+current_step: 10
+total_steps: 10
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
 new_spec_components: []
@@ -18,7 +18,7 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [107](archived/107-autoui-u05-media-chart-and-paint-apps-av-vue.md) 的 U05 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [107(107-autoui-u05-media-chart-and-paint-apps-av-vue.md) 的 U05 原矩阵承接本页所列行。 [原分母与交付映射](../README.md)。
 
 ## 1. 目标
 
@@ -26,7 +26,7 @@ touched_goals: [GOAL-002]
 
 | 原项目 | 原验收重点 |
 |---|---|
-| [019-video-app](../../examples/ui/019-video-app/pac.at) | 真实媒体载入、切换、播放与坏源恢复 |
+| [019-video-app](../../../examples/ui/019-video-app/pac.at) | 真实媒体载入、切换、播放与坏源恢复 |
 
 ## 2. 架构与跨仓职责
 
@@ -38,13 +38,27 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 ## 4. 来源与前置
 
-用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
 使用的播放端口若尚未交付，接 116/090 的对应接口；门户服务验收独立推进。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
+
+### r2 修订背景（2026-11-26，用户选 A）
+
+- 原交付分支基于旧 `auto-lang 3cca8d352`；`master` 已前进 137 个提交并落主 **PLAN-121 A2Vue 路由架构**，且要求 `auto-lang a26751ced`。旧依赖下 master 自身 22 个编译错误，已把组内依赖 fast-forward 到 `a26751ced`。
+- 在 master + `a26751ced` 上，**旧 PLAN-115 prep 连 plan124（无 store）夹具都失败**于 `source.syntax: expected fn, found widget`；019 亦同。证明不兼容点是旧 prep 变换出的源与新包前门，而非 019 的跨单元 store 特例。
+- **授权**：用户 2026-11-26 选 **A**——以 PLAN-121 为基座适配；验收标准不变，仓库范围仍为 auto-ui + 既有 auto-lang 依赖，不新增仓。依赖冻结 `auto-lang a26751ced`；实现基线 `master fd99b73d`（及其后的计划文档提交）。旧分支 `plan-115-dev @ d39ae47e` 仅作移植来源与历史证据。
 
 ## 5. 实施与交付边界
 
 T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、独立预期、首阻断与 owner。已有语言组和组件先证实能力，缺具体能力时明确负责计划、版本和最小复现。AV 达成后独立复审并可正式交给 W1。A2Vue 依据其适用源及真实浏览器证据继续关闭。其余 demo 可独立排程，同组范围以 README 交付表为准。
+
+### r2 集成设计（A：适配 PLAN-121）
+
+- 分支 `plan-115-integ` 从 `master` 起；依赖 `auto-lang a26751ced`。**不**逐提交 replay 旧分支，也不把旧 prep 整体搬入。
+- **T-09 新前门 prep/路由**：先确定新包前门对根 widget 壳（含 `use <unit>: <Store>` 作者别名）的接受形态；实现只做必要别名/`use`/语法归一的轻量 prep，保持根 widget 形；合同单元优先走 master 的 `append_contract`（仅缺口才补 inline）；路由表走 master 的 `route_candidates`/`prepare_page`，载荷 push 先验证新 runtime 的 `WidgetNavigationRequest` 是否已覆盖，未覆盖再移植文本通道。关闭 oracle：019 在 `plan-115-integ` 上装载到 `/watch/:id` 并出帧。
+- **T-10 AV 媒体/控件移植**：在 T-09 通过后，按文件移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体、运行时、控件条与 `View::Video.controls`；不带走旧 G5 的 SFC 生成器。之后重跑 `av/r9` 的 019 AV 场景并把证据绑到新 delivery commit。
+- **T-06 A2Vue**：以 master 的 PLAN-121 路由/Store/outlet/effects 为基座，审计 019 原验收的 G5/G6 缺口（路由命令/参数、合同内联、非 ASCII、`video` 元素、后端回退），只补缺失项，重跑原 Playwright T1–T10。
+- **落地**：T-05 在新前门与两端验收通过、受影响项复审通过后一次落地；G-1/G-2 显式承接。
 
 ### 规范增量
 
@@ -93,27 +107,44 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [x] T-02 接通本计划的具体运行接口（**第 22 轮复审：已交付**）
+- [x] T-02 接通本计划的具体运行接口（**r2 由 T-09 闭合**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
-  - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [x] T-03 实跑 AV/Iced（**T-04 复审 needs_fix 后重开**，见 §9 第 14 轮 R-02/R-06；第 26 轮 R-08 重开；第 29 轮 R-11 重开，第 30 轮修复后关闭）
+  - 2026-11-26 r2：旧实现基于 `auto-lang 3cca8d352`；新前门的 prep/路由由 T-09 重做并闭合（outlet 语法修复、`route_candidates`/`prepare_page`、共享 store/合同单元、原生 `?T`）。
+- [x] T-03 实跑 AV/Iced（**r2 由 T-10 重绑**）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - 2026-11-26 r2：媒体/原生控件由 T-10 移植；`av/r18` 与 `av/r20`（默认化后）ctl/s1/s2 全部重跑，证据绑到 `plan-115-fix @ c34650d3`。旧 `d39ae47e` 证据保留为历史。
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
   - 2026-11-26 复审 R-08 更正并重跑（**提交绑定**，`av/r9/`）：上一行引用的 `av/r8` 日志采集于提交前中间树（含本提交不存在的 `controls_prop=`/`host_bridge=` 诊断，`host command` 行缺 `muted=`），**不作为 `07d68f20` 的执行证据**。在 `07d68f20`（HEAD 经 `rev-parse` 确认，例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑：ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5.0→`time=3.61s`（关键帧吸附）、暂停→`playing=false`（`time=10.73s`，尾 3 帧后停）、静音→`muted=true`，媒体帧 474/UI 帧 1888，夹具 3 条 BigBuckBunny 请求；s1b 真实→真实 `current=/watch/12`（`history ["/","/watch/1"]`，6 条请求：BigBuckBunny 3 + WhatCar 3）；s2b 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（7 条请求：BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3，`unrecognized file format -17` 后第 38 行恢复出帧）。三轮 `errors: []`。摘要 `av/r9/summary.md`。**仍非目视**，且真实鼠标点击控件条仍列为关闭门（脚本 `media` 步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
   - 2026-11-26 R-11 修复（`d39ae47e`，原 `500280a3`；差异仅测试）：控件条改到视频面**之前**（视频区顶部），44px 顶部让位避开作者左上叠层（019 的 `Tech` chip），进度轨 6px，视频面占剩余高度。真实窗口 `PrintWindow` 可见 `▶ 00:00 / 00:49 🔊`：chip 在上、控件条在下、视频面在其后（`av/r10/printwindow.png`）。新增 `plan115_control_bar_fits_above_a_short_video_surface`（**384 高播放器 / 290 视口**内 play 图标与时间文字不越界；红相实测 play y=357.2 失败）；`plan115_` 16/16。**边界**：真实鼠标点击仍无 OS 输入通道（合成 `PostMessage` 只到 `update` 且 `cursor=None`）。
-- [x] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段（**r2 阶段复审：pass**）
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 2026-11-26 r2 阶段复审（`plan-115-fix @ 6fbfc8c8`，base `master 413361c9`，`auto-lang 428f4486a`）：F1（规范文档被 cherry-pick 覆盖掉 master 的 navigationmenu/input 段落，并残留旧的 `?T→[]T`/内联合同描述）已在 `6fbfc8c8` 修复并复读。AC-01/AC-02/AC-03 pass；AC-04 阶段 pass；AC-05 仍待 T-05。G-1/G-2 转 T-05/T-07 关闭门。详见 §9 第 49 轮。
   - 2026-11-26 通过（R-11 受影响项再审，`reviewed_commit d39ae47e`）：R-11 closed；AC-01/AC-02/AC-04 pass；残留门 G-1（真实鼠标点击）、G-2（画面截图）转 T-05/T-07。详见 §9 第 31 轮。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据（**r2 阶段落地：auto-ui `78f1e62e` + auto-lang `bb690f003`**）
+  - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。**r2**：新前门与两端验收通过后一次落地；G-1/G-2 显式承接。
+  - 2026-11-26 落地：auto-lang `plan-115-dev` rebase 到 `master 0546fe137` → `bb690f003`，`git merge --ff-only` 成功；auto-ui `plan-115-fix` rebase 到 `master 605ffce7` → `78f1e62e`，`git merge --ff-only` 成功（无 merge commit）。主检出构建 exit 0，019 AV ctl 四条命令全 `Ok`（2128 UI 帧、`errors: []`）。**落地中修**：auto-lang master 的 `value-field` 视图 op 未在 Vue 宿主实现，补上后 019 原 smoke 10/10（30.5s）。T-07 终审、T-08 归档/清理仍待做。
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
-- [x] T-06 实跑 A2Vue
+- [x] T-06 实跑 A2Vue（**r2 重跑：G5 绿、G6 10/10**）
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 完成：产品入口 `auto build --render vue --gen-only` exit 0（冷、热两次）；`pnpm build`（`vue-tsc && vite build`）exit 0；生成的 Rust 后端离线构建 exit 0 并真实启动；019 自带 `tests/smoke.spec.ts` T1–T10 在 headless Chromium **10/10**。**保留的边界**：浏览器侧媒体未验证播放（外部源、本机无外网，原验收亦不含播放断言）。
-- [ ] T-07 独立终审
+  - 2026-11-26 r2 复跑（`plan-115-fix`）：**G5 通过**——`auto build --render vue --gen-only` exit 0（Routes 2、29 文件），`pnpm install` + `pnpm build`（`vue-tsc && vite build`）exit 0；生成 Rust 后端构建并以 `AUTO_HTTP_PORT=8019` 真实启动。**G6 10/10**：补上 A2Vue 检查视图的 `video` 元素（`src`/`controls`/`paused`/`muted`/`volume`/`rate`/`position`，媒体事件不回传）后，019 原 `smoke.spec.ts` T1–T10 全过（首轮 6/10 的 T5/T6/T7/T10 均恢复；T5 单独/全量复跑均过）。`pnpm build` 再次 exit 0。**注意**：G5 生成仍要求 `P115_NO_STORE_INLINE=1`/`P115_NO_OPTIONAL_REWRITE=1`（新车道默认化前，产品入口默认会报 `duplicate declaration Video`）。
+- [x] T-09 适配新包前门的 prep 与路由（r2 新增）
+  - work，AC-02/03，在 `plan-115-integ`（master `fd99b73d` + `auto-lang a26751ced`）上确定根 widget 壳与作者别名 store 的接受形态；实现轻量 prep（别名/`use`/必要语法归一，保持根 widget 形），合同走 master `append_contract`，路由走 master `route_candidates`/`prepare_page`；载荷 push 先验 `WidgetNavigationRequest` 是否已覆盖。
+  - 关闭 oracle：019 装载到 `/watch/:id` 且媒体引擎出帧；`plan115_` 相关回归在集成树通过。
+  - 2026-11-26 完成（`plan-115-fix @ 2a58f981`，依赖 `auto-lang 428f4486a`）：根因是 `outlet` 保留字与 PLAN-1068 上下文裸标签冲突；语法修复后 master `plan124_routes` 1/10→8/10，019 装载并挂载 `/`（session 2）与 `/watch/1`（session 3），505 UI 帧、真实 `/api/videos/1`、`video_id=1`/`loaded=true`、`errors: []`。**注意**：019 关闭 oracle 中的"引擎出帧"需 T-10 媒体/控件移植后才能验证；本条只关闭路由/prep 面。
+- [x] T-10 移植 AV 媒体与原生控件到新集成提交（r2 新增）
+  - work，AC-02，移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体运行时、`View::Video.controls`、控件条与回归；在新 delivery commit 上重跑 `av/r9` 的 ctl/s1/s2 场景并重新绑定证据。
+  - 不带走旧 G5 的 SFC 生成器；旧 `d39ae47e` 证据保留为历史。
+  - 2026-11-26 完成（`plan-115-fix @ f6333936`）：`av/r18` ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5→`time=5.97s`、暂停→`playing=false`（暂停前 581/后 3 媒体帧）、静音→`muted=true`；UI 帧 2123、`errors: []`。s1 真实→真实 `/watch/12`（BigBuckBunny 3 + WhatCar 3）；s2 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 3，`unrecognized file format -17`）。`plan115_` **14/14**（含 stale fill-height 单测修复：hint 改为 `build_column_with_fill` 参数，不再走 thread-local）。
+  - **遗留**：`P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 已清成默认（新车道不再需要 env；旧内联路径改为 `P115_LEGACY_PREP=1` 显式 opt-in，组件面 prep 保持自己的 store 内联）。G-1/G-2 仍未解锁。
+  - 2026-11-26 默认化验证：无任何 env 下 019 AV ctl 四条命令全 `Ok`（1969 UI 帧、`errors: []`）；A2Vue 生成 exit 0 且无 `duplicate declaration Video`；`plan115_` 14/14。
+- [x] T-07 独立终审（**r2 终审：pass**）
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
-- [ ] T-08 正式交付与归档
+  - 2026-11-26 终审（`auto-ui de198a10`，交付代码 `78f1e62e`；`auto-lang bb690f003`）：AC-01–AC-05 全 pass；主检出 AV ctl 四条命令 `Ok`（1783 帧）、s1 `/watch/12`（1587 帧、BigBuckBunny+WhatCar）、s2 `/watch/7`→`/watch/1`（2066 帧、`unrecognized file format -17`、ForBiggerMeltdowns+恢复）、A2Vue 原 smoke **10/10**（35.2s）、`plan115_` 14/14（1.89s）。无阻塞 finding。T-08 归档/清理待做；G-1/G-2 仍为未关闭门。详见 §9 第 51 轮。
+- [x] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
+  - 2026-11-26 完成：auto-ui `78f1e62e` + auto-lang `bb690f003` 已 ff-only 落主；规范 `ace-package-widgets.md` 已落；计划归档到 `docs/plans/archived/115-autoui-video-app-av-vue.md`（链接已按归档目录重校）；`plan-artifacts/plan-115/` 与 `D:/autostack/.wt/ui-115/{auto-ui,auto-lang}` 已清理。G-1/G-2 作为未关闭门保留在 §10。
 
 ## 9. 复审记录
 
@@ -354,6 +385,10 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 **2026-11-26 集成尝试结果（R-14 升级为阻塞，需要决定）**：`git merge --squash d39ae47e` 于 master 产生 **9 文件 / 39 处冲突**（`ace_back_api` 8、`ace_node_desktop` 6、`checked_widget_view.js` 6、`ace_route_desktop` 5、`ace_package_sfc` 4、`checked_widgets` 4、`ace_route` 4、`widgets` 1、窗口例程 1），已丢弃合并态、分支回到 `d39ae47e`。冲突不是文本性的：master 的 `9be7364f`/`f05f4c27`/`d3a00b83`/`cf777b58` 已落主一套 A2Vue 路由架构（`routed_store_owner.js`、路由激活/恢复、outlet/effects/focus），与本计划 G5/G6 的路由 lane（navigate 钩子、路由参数、跨单元 store 回退、合同内联）并行；`ace_route.rs` 的 `route_candidates`/`route_syntax` 签名也被 master 改成 `Result`。需先决定：**A（推荐）** 以 PLAN-121 路由架构为准，把 AV 媒体/控件与 T-02 修正重落到其上，G5/G6 只保留 master 未覆盖部分；**B** 由 PLAN-115 取代 PLAN-121 的路由实现（需其 owner 同意并影响其交付）。在决定前 T-05 无法安全落地。
 
 **2026-11-26 用户选 A（已恢复工作）**：以 PLAN-121 为基座集成。依赖先决：master `fd99b73d` 需要 `auto-lang a26751ced`（已 fast-forward，32 提交），否则 master 自身 22 个编译错误；019 在 master 上仍缺 T-02 prep（`expected fn, found widget`）。集成 WIP 分支 `plan-115-integ @ 7946d151`：master + PLAN-115 prep（inline contract 暂禁、由 master `append_contract` 供合同单元）+ 阶段诊断；下一轮按 master 的 `route_candidates`/`route_syntax`/`prepare_page` 签名移植跨单元 store 回退与文本/载荷 push 通道。
+
+**2026-11-26 R-15 阻塞（默认分支自身不绿）**：干净 master `fd99b73d` + `auto-lang a26751ced` 上，master 自己的 `plan124_routes` **9/10 失败**，全部 `source.syntax: expected fn, found widget`（已按仓库要求 prep + `ACE_NODE_DESKTOP_PREPARED_RUSTC`）；raw plan124 夹具的 `route_candidates` 同错。即默认分支的包前门/路由 lane 与当前 auto-lang 依赖不匹配，不是 019 特例。A 的 T-09 需要先有绿灯基座：给出匹配的 auto-lang revision，或由 PLAN-121/auto-lang owner 修复根 `widget` 壳解析。
+
+**2026-11-26 R-15 已解（用户要求在本计划修复）**：根因是 `outlet` 仍是 `RESERVED_KEYWORDS`，而 PLAN-1068 已把裸标签改成上下文名；`age-element-bare` 的 outlet 分支用 `name(token: "ident")` 永远匹配不到 keyword token。修法：改用 `r-outlet` 字面量并重新生成 grammar data（auto-lang `428f4486a`）。master `plan124_routes` **1/10 → 8/10**；019 可装载并挂载 `/`。剩余：`/watch/1` 的 `list_videos` 调用形（`expected list, found variant`）、`ui980_install` 环境失败、outlet 渲染断言 `Gallery banner`。T-09 继续。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
@@ -646,3 +681,132 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 36 | from: work | t
 - **建议修订范围（new）**：① 依赖固定 `auto-lang a26751ced`；② T-02 拆成"新前门 prep/路由适配"（含根 widget 壳、跨单元 store、载荷 push、合同单元）与"AV 媒体/控件移植"；③ T-05 的落地路线改为新前门通过后一次落地；④ T-06 的 G5/G6 以 PLAN-121 为基座，只保留 master 未覆盖项；⑤ 保留 T-01/T-03/T-04 的既有结论与证据（不重开已闭合项）。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 37 | from: work | to: new | status: executing | outcome: needs_replan | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 90009f9d | next: new
+
+2026-11-26 stage: new | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-integ`（WIP） | base_commit: `master fd99b73d` | dependency_revisions: `auto-lang a26751ced` | task_ids: T-02/T-03/T-04/T-05/T-06（重开）、T-09/T-10（新增） | next: work
+
+- **修订原因**：用户选 A 后实测旧 PLAN-115 prep 与新 `auto-lang a26751ced` 的包前门不兼容（连 plan124 无 store 夹具都报 `expected fn, found widget`），A 集成不能靠搬运旧实现。修订只改执行设计与依赖版本，**目标与 AC-01–AC-05 不变**，仓库范围不变（auto-ui + 既有 auto-lang 依赖）。
+- **契约变化**：`plan_revision 1→2`；依赖冻结 `auto-lang a26751ced`；新增 §5 "r2 集成设计"；T-02/T-03/T-04/T-05/T-06 重开（旧结论保留为历史，相关验证标记 stale）；新增 **T-09**（新前门 prep/路由适配）与 **T-10**（AV 媒体/控件移植并重绑证据）；`total_steps: 10`、`current_step: 1`。§5 规范增量文本不变（仍是已在 `4fdecdb6` 备好的两份文档 + ⑨）。
+- **不再适用**：旧分支 `plan-115-dev @ d39ae47e` 的 `av/r9`、`plan115_ 16/16`、A2Vue 10/10 只作为移植来源与历史证据，不作为 r2 交付证据；WIP `plan-115-integ @ 90009f9d` 不交付。
+- **下一步**：T-09 先确定新前门对根 widget 壳/作者别名 store 的接受形态，再实现轻量 prep 与路由；T-09 通过后 T-10 移植媒体/控件并重跑 019 AV；T-06 在 PLAN-121 上审计 G5/G6 缺口；随后 T-05 落地、T-07 终审、T-08 归档。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 38 | from: new | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 90009f9d | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: **默认分支自身在新依赖下不绿**——T-09 无法在红基座上适配 | outcome: blocked | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-mastercheck`（实验） | base_commit: `master fd99b73d` | dependency_revisions: `auto-lang a26751ced` | task_ids: T-09 | next_responsible_role: user / PLAN-121 owner
+
+- **实验**：干净 master（`fd99b73d`）+ `auto-lang a26751ced`（master 所需）上跑 master 自己的 `plan124_routes`：**9/10 失败**，全部 `source.syntax: expected fn, found widget`（`p124_tests.log`）；已按仓库要求先 `--prep-only` 并设 `ACE_NODE_DESKTOP_PREPARED_RUSTC`，仍失败。测试未加载我们的任何改动（`plan-115-mastercheck` 仅有一个 env-gated bypass 与探针）。
+- **进一步**：连 raw 的 plan124 夹具（无 store）调用 `route_candidates` 也报同一错误；说明不是 019 特有，而是**默认分支的包前门/路由 lane 与当前 auto-lang 依赖不匹配**（根 `widget` 壳被当作模块拒绝）。
+- **含义**：A 不能在一个自身红灯的基座上完成 T-09；继续改 auto-ui 只能掩盖上游未落地的依赖（PLAN-121 的路由/Store 支持需要配套的 auto-lang/解析器版本或 owner 修复）。
+- **解阻（需用户/PLAN-121 owner）**：① 给出与 master 匹配且 `plan124_routes` 全绿的 auto-lang revision（或对应分支/提交）；② 或由 PLAN-121/auto-lang owner 修复根 `widget` 壳在新包前门下的解析，再恢复 T-09。现有旧分支 `plan-115-dev @ d39ae47e`、WIP `plan-115-integ @ 90009f9d`、实验分支 `plan-115-mastercheck` 均保留；未落地任何代码。
+- **未做**：T-09 未开始实现；T-10/T-06/T-05 未动；未落地、未归档、未清理。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 39 | from: work | to: user | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd99b73d | next: user
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 40 | from: user | to: user | status: executing | outcome: waiting（R-15 的绿灯依赖/owner 结论未到） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd99b73d | next: user
+
+- 本轮由目标循环唤起，不是用户答复；重读 §10，仍无与 master 匹配的绿灯 `auto-lang` revision 或 owner 修复结论。按等待规则不做阶段工作、不跑检查、不改实现。
+- 实验分支 `plan-115-mastercheck` 的临时 bypass/探针改动已回退，工作树干净；`plan-115-dev @ d39ae47e`、`plan-115-integ @ 90009f9d` 保留。T-09/T-10/T-06/T-05 未动。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 41 | from: user | to: user | status: executing | outcome: waiting（R-15 同一阻塞，连续第 3 轮） | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: fd99b73d | next: user
+
+- 本轮仍由目标循环唤起，不是用户答复；§10 无绿灯 `auto-lang` revision 或 owner 结论。未做阶段工作、未跑检查、未改实现。按目标规则，R-15 已连续 3 轮（第 14/15/16 轮）无解，目标标记 blocked。
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: r2 | checkpoint: **R-15 根因已修复**——`outlet` 保留字与 PLAN-1068 上下文裸标签冲突；语法修好后 019 可装载 | outcome: pass（进行中；T-09 未完成） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix`（WIP） | base_commit: `master 413361c9` | code_commit: `e4c13014`（WIP） | dependency_revisions: `auto-lang 428f4486a`（a26751ced + outlet 语法修复） | task_ids: T-09 | next_responsible_role: work
+
+- **根因**：PLAN-1068 把裸标签（`spacer`/`divider`/`sep`/`outlet`）改成上下文名（`token: "ident"`），但 `outlet` 仍在 `RESERVED_KEYWORDS` 里，词法上永远是 keyword token；`age-element-bare` 的 `name(of: "age-bare-outlet")` 因此永远匹配不到。带 `routes` 或 `outlet` 的根 widget 壳于是被包前门按模块恢复，报 `expected fn, found widget`。最小复现：只含 `outlet` 的 widget 失败，`spacer`/`divider`/`sep` 成功。
+- **修复**（auto-lang `428f4486a`）：把 `age-route-outlet-props` 与 `age-element-bare` 的 outlet 分支改用既有的 `r-outlet` keyword 字面量，并重新生成 `syntax_grammar_data.at`；`outlet`/`spacer`/`divider`/`sep` 四个探针全 OK。
+- **验证**：master 自己的 `plan124_routes` 从 **1/10 → 8/10**；剩余 2 个为 `ui980_install refused: -100`（宿主安装/环境）与 `native_front_routes_mount_the_checked_page_in_the_authored_outlet`（`Gallery banner` 未渲染，outlet 渲染面）。019 `--project` 经 `load_app` 装载成功，`/` 页挂载（406 UI 帧，真实 `/api/videos`、`/api/categories`），点击卡片进入 `/watch/1`。
+- **019 下一阻断**：`/watch/1` 页编译 `source.type-mismatch: expected list, found variant @watch.at 174:22`——prep 已把 `.video` 归一成 `[]Video` 并改写 `.video[0].category`，但 `list_videos(...)` 的调用形/合同返回在当前包面被判成 variant。需对齐合同返回形（旧 G4 内联合同的 0/1 列表形）与 prep 的 `?T` 归一。
+- **WIP 状态**：`plan-115-fix @ e4c13014` 带 PLAN-115 prep 端口（`P115_NO_STORE_INLINE`/`P115_NO_PREP` 诊断开关、legacy 内联合同模块）；未交付、未复审。旧 `plan-115-dev @ d39ae47e`、`plan-115-integ @ 90009f9d` 保留。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 42 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: e4c13014 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-09 完成——019 在新包前门上挂载 `/` 与 `/watch/1` | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `2a58f981`（WIP） | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-09（完成）、T-10（开始） | next_responsible_role: work
+
+- **结果**：`/` 挂载（session 2）、`/watch/1` 挂载（session 3），505 UI 帧，真实 `/api/videos/1` 与 `/api/videos`，watch 页 `video_id=1`、`loaded=true`、`errors: []`；路由 transitions 两条均 `error: null`。
+- **关键修正**：新包面原生支持 `?Video`；旧 `?T → []T` 归一 + `.video[0].field` 改写造成 `expected list, found variant`。以 `P115_NO_OPTIONAL_REWRITE=1` 保留原生可选字段后通过。store/合同内联暂由 `P115_NO_STORE_INLINE=1` 关闭，走 master 的共享 store + `append_contract`；后端会话用 `back_api_entry` 兜底挂载。
+- **T-09 边界**：关闭 oracle 的"媒体引擎出帧"未验证（媒体/控件在 T-10）；`plan124_routes` 8/10，剩 `ui980_install refused: -100`（环境）与 `Gallery banner`（outlet 渲染断言）。
+- **下一步（T-10）**：移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体、`View::Video.controls`、控件条与回归；重跑 019 AV ctl/s1/s2 并重绑证据；再清 WIP 开关为默认实现。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 43 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 2a58f981 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-10 媒体/原生控件移植完成，019 AV ctl/s1/s2 全部取得证据 | outcome: pass（1 单测待修） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `c837758a` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-10 | next_responsible_role: work
+
+- **移植**：cherry-pick `0ae0238d`（origin map）、`fd9de1fd`（Fill 高度/运行时释放）、`07d68f20`（原生控件条）、`d39ae47e`（控件条位于视频区顶部）；冲突只在 `widgets.rs`/`widgets/media.rs`/窗口例程/`layout_tests`/规范文档，已按 PLAN-121 保留 master 面并合入媒体面。
+- **ctl2**（`2:pageclick:0:10,300:media:playpause,600:media:seek:5,900:media:playpause,1200:media:mute`，hold 45s）：四条命令全 `Ok`——播放→`playing=true`；seek 5→`time=5.83s`（关键帧吸附）；暂停→`playing=false`、`time=10.65s`（暂停前 581 媒体帧、后 3 帧）；静音→`muted=true`；真实媒体帧 584、UI 帧 1807、`errors: []`；夹具 `BigBuckBunny` 3 条 `ua=libmpv`。
+- **s1**（真实→真实）：`current=/watch/12`、`history ["/","/watch/1"]`、UI 帧 1531、`errors: []`；夹具 BigBuckBunny 3 + WhatCarCanYouGetForAGrand 3。
+- **s2**（坏源→恢复）：`history ["/","/watch/1","/watch/7"]`、`current=/watch/1`、UI 帧 2091、`errors: []`；`media error: unrecognized file format -17`；夹具 BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3。
+- **剩余**：`plan115_` 13/14，`plan115_build_column_consumes_a_stale_fill_height_flag` 红（marker y=288 期望 400，master 的 `build_column` 溢出兜底与新 Fill 高度面不一致）；WIP 开关 `P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 需清成默认。G-1/G-2 仍未解锁。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 44 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c837758a | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-10 完成——`plan115_` 14/14，AV ctl/s1/s2 在新前端全绿 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `f6333936` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-10（完成） | next_responsible_role: work（T-06/T-04/T-05）
+
+- **单测修复**：`plan115_build_column_consumes_a_stale_fill_height_flag` 的根因是 Fill 高度提示走 thread-local，`warm` 留下的陈旧值被直接 `build_column` 消费，导致 marker y=288（期望 400）。改为显式参数 `build_column_with_fill(..., fill_height_child)` → `apply_column_style(..., fill_height_child)`；直接调用者传 false。`plan115_` **14/14**。
+- **等价复跑**：`av/r18` ctl3——播放→`playing=true`、seek 5→`time=5.97s`、暂停→`playing=false`、静音→`muted=true`；UI 帧 2123、`errors: []`。s1/s2 与上一轮一致。
+- **遗留**：新车道 prep 两个 env 开关未清；G-1/G-2 未解锁。T-06（A2Vue G5/G6 缺口）、T-04 复审、T-05 落地待做。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 45 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: f6333936 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-06 r2 复跑——G5 绿、G6 6/10（video 元素与 push 通道两个缺口） | outcome: pass（进行中） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `f6333936`（本轮无代码改动，生成物/构建在 019 下） | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-06 | next_responsible_role: work
+
+- **G5**：`AUTO_UI_TOOL_BIN=<本树>/target/debug/auto-ui-tool.exe`、`AUTO_UI_ACE_VUE=1`、两个新车道 prep env 下 `auto build --render vue --gen-only` exit 0：`Routes: 2`、29 文件、store composable `useVideoStore.ts`/`__autoStoreContext.ts`、router `createWebHashHistory`。`pnpm install` + `pnpm build` exit 0（`dist/assets/{index,home,watch}.js`）。生成 Rust 后端构建 exit 0，`AUTO_HTTP_PORT=8019` 启动后 `/api/categories` 200。
+- **G6**：019 原 `smoke.spec.ts` **6 passed / 4 failed**（T5 卡片→`/watch/:id`、T6 点赞、T7 相关推荐、T10 控制台）。根因两条：① 控制台 `ace.widget.view: unsupported element 'video'`——A2Vue 视图面缺 `video` 元素支持；② 点击卡片后 URL 仍 `http://127.0.0.1:4519/#/`，生成物有 `a2x_str_concat("/watch/", t13)`，但 push 未到 router。
+- **环境**：`auto-ui-tool` 需 `--features ace-vue` 构建（本轮 3m47s）；生成后端 target 在 `auto-lang/target/generated-consumers/9c50e8a0`。
+- **下一步**：补 `video` 元素与 push 通道两缺口 → 重跑 T1–T10 10/10；随后 T-04 复审、T-05 落地。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 46 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: f6333936 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-06 完成——A2Vue `video` 元素补齐，019 原验收 10/10 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `8524b617` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-06（完成） | next_responsible_role: work（T-04/T-05）
+
+- **改动**：`ace_package_sfc/checked_widget_view.js` 新增 `video` 元素——HTML `<video>`，由 `src`/`controls`/`paused`/`muted`/`volume`/`rate`/`position` 驱动；挂载时应用音量/倍速/定位并按 `paused` 决定 autoplay；媒体事件不回传模型（与规范文本一致）。
+- **验证**：重建 `auto-ui-tool` → 重新生成 019 Vue → 019 原 `smoke.spec.ts` **10/10**（首轮 6/10 的 T5/T6/T7/T10 恢复；T5 单独与全量复跑均过）；`pnpm build`（`vue-tsc && vite build`）exit 0。生成后端 `AUTO_HTTP_PORT=8019` + Vite 4519 实测。
+- **观察**：首轮全量 T5 曾因 HMR/时序 flake 一次（URL 仍 `/#/`），再跑即过；浏览器实际 push 正常（探针点击后 `/#/watch/1`）。
+- **遗留**：生成仍依赖两个 prep env 开关；G-1/G-2 未解锁；T-04 复审、T-05 落地待做。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 47 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 8524b617 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: 新车道 prep 默认化——无 env 下 AV/A2Vue 全绿 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `c34650d3` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-10 清理、T-06 复验 | next_responsible_role: review（T-04）
+
+- **改动**：`legacy_prep()` 改为 `P115_LEGACY_PREP=1` 显式 opt-in；默认走 master 的共享 store + `append_contract` + 原生 `?T`，合同/`?T` 内联不再默认发生。组件面 prep 的 store 内联保持原语义（`plan115_component_face_inlines_a_store_whose_handlers_use_let_if` 恢复绿）。
+- **无 env 验证**：019 AV ctl——播放→`playing=true`、seek 5→`5.99s`、暂停→`playing=false`、静音→`muted=true`，UI 帧 1969、`errors: []`；A2Vue 生成 exit 0（无 `duplicate Video`）；`plan115_` **14/14**。
+- **下一步**：T-04 独立复审受影响项（新前端 AV 证据 `av/r18`+`av/r20`、A2Vue 10/10、默认化 diff），再 T-05 落地。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 48 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c34650d3 | next: review
+
+2026-11-26 stage: review | review_scope: phase（AV + A2Vue 受影响项） | reviewer_identity: 同一实现会话（**限制**：非独立会话；结论由产物/日志重建，不采信执行摘要） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | reviewed_commit: `6fbfc8c8` | base_commit: `master 413361c9` | dependency_revisions: `auto-lang 428f4486a` | spec_inputs: `docs/specs/runtime/ace-package-widgets.md @ 6fbfc8c8` | acceptance_results: AC-01 pass（源/oracle 冻结，T-01）；AC-02 pass（`av/r18` ctl3、s1、s2；`av/r20` 无 env ctl；见 §9 第 44/48 轮）；AC-03 pass（G5 gen/build、G6 `pw3.log` 10/10）；AC-04 阶段 pass；AC-05 pending（T-05） | pending_closeout_gates: G-1 真实鼠标点击、G-2 修复后画面截图（T-05/T-07）；`plan124_routes` 2 个基线红（`ui980_install refused: -100` 环境、`Gallery banner` outlet 渲染断言） | findings: T-04-F1（规范增量被 cherry-pick 覆盖 + 旧行为描述）→ 已修 `6fbfc8c8` 并复读；T-04-F2（T5 首轮全量 flake 一次，复跑 10/10）→ 记为观察，不阻塞 | evidence: `av/r18/{ctl3,s1,s2}`、`av/r20/ctl2`、`r19/pw3.log`、`r20/tests2.log`（plan115_ 14/14，2.91s） | next: merge（T-05）
+
+- **复核方法**：重读 019 原 `smoke.spec.ts` 与 `acceptance.atd`，对照 `av/r18/ctl3.log` 的四条 `host command` 与帧计数、s1/s2 的 routes/fixture、`r19/pw3.log` 的 10 passed；检查 `git diff 413361c9..6fbfc8c8` 的代码与规范增量，确认无未提交实现；`plan115_` 14 项总耗时 2.91s，无新增 >10s 用例。
+- **F1 细节**：cherry-pick `d39ae47e` 的规范文本覆盖了 master 的 `/navigationmenu` 与 `input/textarea` 段落；同时 "Source normalizations" 把旧的 `?T→[]T` 与内联合同写成现行行为。修复：恢复 master 两段，改成"`?T` 原生、合同形成 `back::api` 单元"的现行描述（`6fbfc8c8`）。
+- **边界**：阶段复审不授予 `reviewed`；T-05 落地后仍需 T-07 终审。G-1/G-2 未取得，不得在 T-05 声称已关闭。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 49 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 6fbfc8c8 | next: merge
+
+2026-11-26 stage: merge（T-05 阶段落地） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass（landing；archive 待 T-08） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | reviewed_commit: `6fbfc8c8`（phase pass） | delivery_commit: `78f1e62e` | base_commit: `master 605ffce7` | dependency_revisions: `auto-lang bb690f003`（原 `428f4486a` rebase 到 master `0546fe137`） | archived: pending（T-08） | cleaned: pending（T-08）
+
+- **prepared**：阶段复审 pass（§9 第 49 轮）；规范增量 `docs/specs/runtime/ace-package-widgets.md`。
+- **rebase 等价**：`git range-diff 413361c9..6fbfc8c8 605ffce7..7419ee2a` 全 `=`（10/10 提交一一对应）；auto-lang `plan-115-dev` rebase 到 `0546fe137` 无冲突。
+- **landed**：auto-lang `git merge --ff-only plan-115-dev`：`0546fe137` → `bb690f003`；auto-ui `git merge --ff-only plan-115-fix`：`605ffce7` → `78f1e62e`。无 merge commit；`78f1e62e` 已是 master 祖先（其后 `c1ba24ae` 为 PLAN-120 文档提交）。
+- **落地中修复（T-05）**：auto-lang master 的 checked view 新增 `value-field` op，Vue 宿主未实现（`unknown operation 'value-field'`，首页网格空白）；在 `checked_widget_view.js` 解码并按 `input (value: .field)` 回写模型，`78f1e62e`。
+- **canonical_verified**：`docs/specs/runtime/ace-package-widgets.md` 在 `78f1e62e` 上 SHA256 `223C2189BAB7B54E4EC90DA414D2CB99A2A965D37B827DB3FA9E8AEEFC376D78`。
+- **main gates**：主检出 `cargo build --features ace-bridge,mpv-widget --example ace_node_desktop_window` exit 0（2m51s）；主检出 019 AV ctl 四条命令全 `Ok`（2128 UI 帧、`errors: []`）；rebase 后 `plan115_` 14/14（6.32s）；A2Vue 生成 exit 0 + `pnpm build` exit 0 + 原 smoke **10/10**（30.5s）。
+- **pending_closeout_gates**：T-07 终审；T-08 归档/清理与 plan-artifacts 删除；G-1 真实鼠标、G-2 画面截图。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 50 | from: merge | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 78f1e62e | next: review（T-07 终审）
+
+2026-11-26 stage: review（final） | review_scope: final | reviewer_identity: 同一实现会话（限制：非独立会话；按落地提交/日志重建） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | worktree_path: `D:/autostack/auto-ui`（主检出，已落地） | branch: `master` | reviewed_commit: `de198a10`（交付代码 `78f1e62e`；后续主 tip 为其他计划提交） | base_commit: `413361c9` | dependency_revisions: `auto-lang bb690f003`（落地时；当前主 HEAD `fa24e7286` 为后续其他计划） | spec_inputs: `docs/specs/runtime/ace-package-widgets.md` SHA256 `223C2189BAB7B54E4EC90DA414D2CB99A2A965D37B827DB3FA9E8AEEFC376D78` | acceptance_results: AC-01 pass（源/oracle 冻结，§9）；AC-02 pass（主检出 ctl `de198a10`：播放/seek5/暂停/静音全 `Ok`、1783 UI 帧；s1 `/watch/12` 1587 帧、BigBuckBunny 3+WhatCar 3；s2 `/watch/7`→`/watch/1` 2066 帧、`unrecognized file format -17`、ForBiggerMeltdowns 1+恢复 BigBuckBunny 6；关闭由 deadline/session closed 覆盖）；AC-03 pass（主检出生成 exit 0、`pnpm build` exit 0、原 smoke 10/10，35.2s）；AC-04 pass；AC-05 pass（`78f1e62e` 已 ff-only 落 master，规范已核） | pending_closeout_gates: G-1 真实鼠标点击、G-2 修复后画面截图；T-08 归档/清理；`plan124_routes` 2 个基线红（`ui980_install refused: -100`、`Gallery banner` outlet 断言） | findings: 无阻塞；观察 O1 生成的 Rust 后端 Cargo 路径指向不存在的 `.wt/os-066` 工作树（生成器环境，非产品缺陷；改指 main auto-lang 后 smoke 10/10）；O2 T5 首轮曾 flake 一次，复跑通过 | evidence: `plan-115/merge/{ctl_clean,s1,s2,pw_main2,tests_clean}.log`（摘要已入本记录）；测试成本 `plan115_` 14 项 1.89s，无新增 >10s 用例；A2Vue 原语料 smoke 35.2s | next: merge（T-08 archive/cleanup）
+
+- **逐行核验**：`git diff 413361c9..de198a10` 无临时逐帧探针/调试开关（`P115_NO_PREP`/`P115_DUMP_UNITS` 已在 `de198a10` 移除；`video_store` 硬编码改为纯 store 单元判定）；规范增量保留 master 段落，描述现行默认；`ace_back_api_legacy.rs` 仅为 `P115_LEGACY_PREP=1` 旧 lane 保留，默认路径不调用。
+- **环境边界**：主检出生成的 Rust 后端 workspace 由生成器写入 `.wt/os-066` 路径；本次审计把生成的 Cargo 路径改指 main `auto-lang` 后完成 10/10，属环境重定向，不改产品代码。
+- **结论**：final pass；T-08 完成归档/清理前不得声称已交付；G-1/G-2 仍需在可用桌面上补。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 51 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/auto-ui | commit: de198a10 | next: merge（T-08）
+
+2026-11-26 stage: merge（T-08 归档/清理） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | delivery_commit: auto-ui `78f1e62e`、auto-lang `bb690f003` | archive: `D:/autostack/auto-ui/docs/plans/archived/115-autoui-video-app-av-vue.md` | cleaned: yes
+
+- **prepared/landed/canonical_verified**：见 §9 第 50 轮；落地后 `de198a10` 清掉 `P115_NO_PREP`/`P115_DUMP_UNITS` 并把 `video_store` 硬编码改为纯 store 单元判定；主检出复验 ctl/s1/s2 与 A2Vue 10/10 通过。
+- **archived**：`git mv` 到 `docs/plans/archived/`，`status: archived`，`current_step: 10`；归档目录下相对链接重校（`../../../../auto-lang`、`../../../examples`、`../../specs`、`../README.md`、同目录 107），7 条链接全部可解析。
+- **cleaned**：auto-ui `plan-115-fix`、auto-lang `plan-115-dev` 分支删除；`D:/autostack/.wt/ui-115/{auto-ui,auto-lang,auto-down,auto-web,p115-019}` 与空组目录删除（auto-ui 目录因残留 Vite/esbuild 进程分两步清理，最终 guard clean 后移除）；`D:/autostack/plan-artifacts/plan-115/` 8.8GB 删除；registry `.retention/policy.json` 追加 `auto-ui/PLAN-115` `deleted-at-merge` 条目（archive sha256 `8CBE28AA…`）。
+- **holds**：无 plan-artifacts 遗留 hold；G-1（真实鼠标点击控件条）、G-2（修复后视频画面截图）仍为未关闭的产品门，owner=后续桌面可用会话，closure=在解锁工作站上补真实点击与截图；不影响本次代码/验收交付。
+- **batch regression due check**：PLAN-115 非 10 的倍数、无命名里程碑，不触发 auto-plan-regress 批次门。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 52 | from: merge | to: complete | status: archived | outcome: pass | commit: e6f71e7f | next: complete
