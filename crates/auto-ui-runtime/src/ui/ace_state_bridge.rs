@@ -243,6 +243,14 @@ pub enum EventTerminal {
 /// PLAN-1134（T-02）：每实例在途 Http 事件上限（有界队列；超出即 `overloaded`）。
 pub const EVENT_INFLIGHT_CAP: usize = 8;
 
+/// PLAN-1134（T-02）：一个已让出的事件（每拍继续一小段）。
+#[derive(Clone, Debug)]
+struct SlicePending {
+    identity: String,
+    generation: u64,
+    seq: u64,
+}
+
 /// PLAN-1134（T-02）：事件台账的一行（序号 + 归属 + 终态）。
 #[derive(Clone, Debug)]
 pub struct EventRecord {
@@ -294,6 +302,10 @@ pub struct AceStateEngine {
     tick_interval_ms: Option<u32>,
     /// PLAN-108：在途 Http 派发（每 identity 至多一个）。
     http_pending: Vec<HttpPending>,
+    /// PLAN-1134（T-02）：已让出、等待下一拍继续的长计算事件。
+    slice_pending: Vec<SlicePending>,
+    /// PLAN-1134（T-02）：每执行段步数预算（None = 不限）。
+    slice_steps: Option<u64>,
 }
 
 /// 组件面单场景实例上限（256^i 打包编码的可区分域；面级常量）。
@@ -324,6 +336,8 @@ impl AceStateEngine {
             tick_interval_ms,
             http_provider: None,
             http_pending: Vec::new(),
+            slice_pending: Vec::new(),
+            slice_steps: None,
             slots: Vec::new(),
             event_log: std::collections::VecDeque::new(),
             next_event_seq: 0,
@@ -400,6 +414,7 @@ impl AceStateEngine {
         if let Some(provider) = self.http_provider.clone() {
             session.set_http_provider(provider);
         }
+        session.set_slice_steps(self.slice_steps);
         let generation = session.generation();
         self.audit.init_runs += session.audit().init_runs;
         let states = session
@@ -523,6 +538,86 @@ impl AceStateEngine {
                 }
             }
         }
+    }
+
+    /// PLAN-1134（T-02）：继续已让出的长计算（每拍一段）。返回本拍结算完的
+    /// 完成项；仍是让出态的留在队列等下一拍——**UI 每拍只花一个预算段**。
+    pub fn pump_slice_completions(&mut self) -> Vec<HttpCompletion> {
+        let pending = std::mem::take(&mut self.slice_pending);
+        let mut out = Vec::new();
+        let mut still = Vec::new();
+        for p in pending {
+            let accepted = matches!(
+                self.slot(&p.identity),
+                Some(slot) if slot.live && slot.generation == p.generation
+            );
+            if !accepted {
+                self.settle_event(p.seq, EventTerminal::Dropped(DropReason::InstanceReleased));
+                out.push(HttpCompletion {
+                    identity: p.identity,
+                    generation: p.generation,
+                    msg: String::new(),
+                    terminal: EventTerminal::Dropped(DropReason::InstanceReleased),
+                    result: Err("dropped: instance released before the sliced run completed"
+                        .to_string()),
+                });
+                continue;
+            }
+            let resumed = {
+                let slot = self.slot_mut(&p.identity).expect("checked above");
+                let session = slot.session.as_mut().expect("live slot holds a session");
+                session.0.resume_slice()
+            };
+            match resumed {
+                None => still.push(p),
+                Some(Ok(states)) => {
+                    let states: Vec<(String, AceStateValue)> = states
+                        .iter()
+                        .map(|(n, v)| (n.clone(), AceStateValue::from(v)))
+                        .collect();
+                    let slot = self.slot_mut(&p.identity).unwrap();
+                    slot.states = states.clone();
+                    self.audit.events_delivered += 1;
+                    self.settle_event(p.seq, EventTerminal::Ok);
+                    out.push(HttpCompletion {
+                        identity: p.identity,
+                        generation: p.generation,
+                        msg: String::new(),
+                        terminal: EventTerminal::Ok,
+                        result: Ok(states),
+                    });
+                }
+                Some(Err(reason)) => {
+                    self.settle_event(p.seq, EventTerminal::Error(reason.clone()));
+                    out.push(HttpCompletion {
+                        identity: p.identity,
+                        generation: p.generation,
+                        msg: String::new(),
+                        terminal: EventTerminal::Error(reason.clone()),
+                        result: Err(reason),
+                    });
+                }
+            }
+        }
+        self.slice_pending = still;
+        out
+    }
+
+    /// PLAN-1134（T-02）：设置每执行段步数预算（`None` = 一次跑完，旧语义）。
+    pub fn set_slice_steps(&mut self, steps: Option<u64>) {
+        self.slice_steps = steps;
+        for slot in self.slots.iter_mut() {
+            if slot.live {
+                if let Some(session) = slot.session.as_mut() {
+                    session.0.set_slice_steps(steps);
+                }
+            }
+        }
+    }
+
+    /// PLAN-1134（T-02）：是否还有已让出待继续的长计算。
+    pub fn has_pending_slices(&self) -> bool {
+        !self.slice_pending.is_empty()
     }
 
     /// PLAN-108（T-03c M3）：收取在途 Http 挂起派发——provider job 完成时
@@ -704,6 +799,17 @@ impl AceStateEngine {
                     });
                     return Ok(DispatchOutcome::InFlight);
                 }
+                Ok(ace_av::component_event_sessions::DispatchState::Sliced) => {
+                    // PLAN-1134（T-02）：长计算用完本拍预算——本拍不阻塞，
+                    // 下一拍经 `resume_slice` 继续（让出点零提交）。
+                    let generation = slot.generation;
+                    self.slice_pending.push(SlicePending {
+                        identity: identity.to_string(),
+                        generation,
+                        seq,
+                    });
+                    return Ok(DispatchOutcome::InFlight);
+                }
                 Ok(ace_av::component_event_sessions::DispatchState::Settled) => {
                     let states: Vec<(String, AceStateValue)> = {
                         let session = slot.session.as_mut().expect("live slot holds a session");
@@ -720,6 +826,46 @@ impl AceStateEngine {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        if self.slice_steps.is_some() {
+            // PLAN-1134（T-02）：无 Http 的长计算也走状态派发，好让步数预算
+            // 段的让出可见（让出点零提交，桥记 `InFlight` 并在下一拍继续）。
+            let (result, generation) = {
+                let slot = self.slot_mut(identity).expect("live checked above");
+                let generation = slot.generation;
+                let session = slot.session.as_mut().expect("live slot holds a session");
+                (session.0.dispatch_state(&msg, &payload).map(|(_, state)| state), generation)
+            };
+            return match result {
+                Ok(ace_av::component_event_sessions::DispatchState::Sliced) => {
+                    self.slice_pending.push(SlicePending {
+                        identity: identity.to_string(),
+                        generation,
+                        seq,
+                    });
+                    Ok(DispatchOutcome::InFlight)
+                }
+                Ok(ace_av::component_event_sessions::DispatchState::Settled) => {
+                    let states: Vec<(String, AceStateValue)> = {
+                        let slot = self.slot_mut(identity).unwrap();
+                        let session = slot.session.as_mut().expect("live slot holds a session");
+                        session
+                            .0
+                            .last_committed_states()
+                            .iter()
+                            .map(|(n, v)| (n.clone(), AceStateValue::from(v)))
+                            .collect()
+                    };
+                    self.audit.events_delivered += 1;
+                    self.slot_mut(identity).unwrap().states = states.clone();
+                    Ok(DispatchOutcome::Delivered(states))
+                }
+                // Http 挂起在无 provider 的派发里不可能出现；具名拒绝。
+                Ok(ace_av::component_event_sessions::DispatchState::SuspendedHttp) => Err(
+                    "http.client: the handler suspended without a provider lane".to_string()
+                ),
+                Err(e) => Err(e),
+            };
         }
         let result = {
             let slot = self.slot_mut(identity).expect("live checked above");
