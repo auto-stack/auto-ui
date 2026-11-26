@@ -166,7 +166,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
   - 2026-11-26 前置进展：`Process.exit` 的退出码现在由窗口壳观测并以真实进程退出（`64d749f0`），041 的 `.ActQuit` 两轮实测 `app_exit_code=0`/`exit=0`（无脏 tab 与脏 tab+`QuitDiscard`）；`p107`/`p122` 按 r2 合同重新裁定后转绿（`8dd923175`）：无注解 `List` 为动态列表、有注解列表仍拒异构 append；`Process.exit` 属已声明 `widget.host/1` 内建，未登记调用仍拒。
-  - 仍待收口：① FileDialog 的 `fd_command`/`fd_view` 宿主协议在受检车道未实现，AC-09 的 FileDialog 回调尚无经对话框的真实派发证据（T-03 的保存/取消是直接发 store 消息）；② 新增用例 `p120_auto_edit_a2vue_product_renders_the_checked_controls` 实测 27.58 s，超 10 s 上限，需在 T-06 改成 <=10 s 的日用例或把 041 生成移到显式准备档；③ SD-02/03/04 规范增量仍未写；④ `64d749f0`/`8dd923175` 是复核后的新代码，需按受影响面再复核。
+  - 仍待收口：① FileDialog 的 `fd_command`/`fd_view` 宿主协议在受检车道未实现，AC-09 的 FileDialog 回调尚无经对话框的真实派发证据（T-03 的保存/取消是直接发 store 消息）；② 新增用例 `p120_auto_edit_a2vue_product_renders_the_checked_controls` 实测 27.58 s，超 10 s 上限，需在 T-06 改成 <=10 s 的日用例或把 041 生成移到显式准备档；③ `64d749f0`/`01e5d884`/`8dd923175`/`f97269198` 是复核后的新代码/规范，需按受影响面再复核。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
@@ -242,6 +242,14 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 2 | from: work | to: work | status: executing | outcome: waiting | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: user。本轮未做阶段工作、未跑检查；§10 仍无对上游缺口承接方式的选择（等待第 1 轮）。
 
 2026-11-25 用户决定：在 PLAN-120 内增加上游阶段承接 §10 第 1–5 项（经 auto-plan-new 修订合同后实施）。
+
+2026-11-26 T-05 收口出现一项**合同级缺口**，需用户决定：AC-09 与 §5 的 `FileDialog` 行要求“按原事件派发并影响实际状态”，但受检车道目前只渲染 FileDialog 的视图；该包靠 `fd_command`/`fd_view` JSON 协议对宿主轮询，受检帧没有这条协议的消费者，Confirm/Cancel 等按钮只改子实例字段，`accepted`/`cancelled`/`error` 不会经对话框回流。T-03 的保存/取消证据是直接发 store 消息，绕过了对话框。可选：
+
+1. **收窄 AC-09 的 FileDialog 行**（推荐若要保持本轮范围）：受检 FileDialog 的交付面记为“挂载原视图 + authored 按钮派发到包 handler”；文件接受/取消/错误由 store 的 `SaveAccepted`/`SaveCancelled`/`SaveError` 臂覆盖；`fd_command` 宿主协议列为后继计划/具名 hold。需经 `auto-plan-new` 修订接受标准。
+2. **在 PLAN-120 内实现受检 `fd_command` 宿主协议**：需要 AutoLang live session 暴露子实例字段读写（或在包侧换成 `file:list`/`file:mutate` 绑定），再由 AutoUI pump 驱动 `DialogModel`；多轮、改动面大于原 r2 的上游阶段。
+3. **改写 041 的 FileDialog** 去用新 file-binding 组件：会改冻结源，违反 §1/§3 的原样约束，不推荐。
+
+未决前 T-05 不合入；本轮不擅自修改 AC-09。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r1 | round: 3 | from: work | to: new | status: executing | outcome: pass | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `d43ce856` | next: new，r2 合同修订
 
@@ -886,4 +894,5 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review |
 | `ace-av conformance` `p107_...` / `p122_...` | 各 1/1。 | 0.18 s / 0.05 s |
 | 041 实窗退出两轮 | `exit=0`、`app_exit_code=0`、`errors` 未出现。 | 每轮约 6–8 s hold |
 
-- **仍待**：FileDialog 的宿主协议与回调证据、`plan120_a2vue` 的 10 s 上限、SD-02/03/04、`64d749f0`/`8dd923175` 的受影响面复核。计划保持 `executing`。
+- **SD-02/SD-03/SD-04 已落**：AutoLang `f97269198` 记录 `actions` 的 contextual 拼写/成员规则/嵌入语法数据重生范围（SD-02），并在 m2-autoui 记录 `widget.editor/1`、`widget.host/1` 的唯一目录、执行与 Node 面（SD-04）；AutoUI `01e5d884` 记录显式 list 字面量归一、宿主填充动态列表与非路由应用按包绑定 Store（SD-03）。五条 SD 增量至此齐。
+- **仍待**：FileDialog 的宿主协议与回调证据（见 §10 待裁定）、`plan120_a2vue` 的 10 s 上限、`64d749f0`/`8dd923175`/`01e5d884`/`f97269198` 的受影响面复核。计划保持 `executing`。
