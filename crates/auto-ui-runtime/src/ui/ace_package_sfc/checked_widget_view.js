@@ -174,9 +174,7 @@ function fileDialogProjection(state) {
   };
 }
 
-const fileDialogSlots = new Map();
-
-function pumpFileDialogs(frame) {
+function pumpFileDialogs(frame, slots) {
   if (frame === null || frame === undefined) return;
   const text = value => (typeof value === 'string' ? value : a2x_str_utf8(value));
   const owned = value => a2x_str_to_owned(a2x_str_lit(String(value)));
@@ -190,10 +188,10 @@ function pumpFileDialogs(frame) {
       // The render context is rebuilt while the child instance persists, so the
       // slot lives in a path-keyed map (the dialog identity is its mount path).
       const key = context.path ?? 'root';
-      slot = fileDialogSlots.get(key);
+      slot = slots.get(key);
       if (slot === undefined) {
         slot = { lastCommand: '', state: fileDialogState() };
-        fileDialogSlots.set(key, slot);
+        slots.set(key, slot);
       }
       context.fileDialogHost = slot;
     }
@@ -1016,32 +1014,34 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
     const key = properties.get('key') ?? '';
     const content = String(properties.get('content') ?? '');
-    let view = null;
-    let syncing = false;
-    const emit = property => {
+    // PLAN-120（T-06）：EditorView 的实例存活在 DOM 节点上（`el.__a2xEditor`）。
+    // 渲染期闭包每次渲染都是新的，不能把实例存在闭包里，否则更新/卸载钩子
+    // 拿到的是 null（内容同步丢失、CM 泄漏、editorBridge 残留）。
+    const emit = (property, view) => {
       for (const callback of listeners.get(property) ?? []) {
         callback({
-          currentTarget: { value: view === null ? content : view.state.doc.toString() },
+          currentTarget: { value: view.state.doc.toString() },
           target: null,
           preventDefault() {},
           stopPropagation() {},
         });
       }
     };
-    const apply = text => {
-      if (view === null || view.state.doc.toString() === text) return;
-      syncing = true;
+    const syncContent = (el, text) => {
+      const view = el.__a2xEditor;
+      if (view === undefined || view.state.doc.toString() === text) return;
+      el.__a2xEditorSyncing = true;
       try {
         view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
       } finally {
-        syncing = false;
+        el.__a2xEditorSyncing = false;
       }
     };
     return h('div', {
       ...props,
       class: [...(props.class ?? []), 'w-full min-h-0 overflow-hidden'].filter(Boolean),
       onVnodeMounted: ({ el }) => {
-        view = new editorHost.EditorView({
+        const view = new editorHost.EditorView({
           parent: el,
           state: editorHost.EditorState.create({
             doc: content,
@@ -1050,20 +1050,20 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
               editorHost.keymap.of(editorHost.defaultKeymap),
               editorHost.EditorView.lineWrapping,
               editorHost.EditorView.updateListener.of(update => {
-                if (update.docChanged && !syncing) emit('onInput');
-                if (update.selectionSet) emit('onSelect');
+                if (update.docChanged && el.__a2xEditorSyncing !== true) emit('onInput', update.view);
+                if (update.selectionSet) emit('onSelect', update.view);
               }),
             ],
           }),
         });
-        editorHost.registerEditor(key, view);
         el.__a2xEditor = view;
+        editorHost.registerEditor(key, view);
       },
-      onVnodeUpdated: () => apply(String(element.properties.get('content') ?? '')),
+      onVnodeUpdated: ({ el }) => syncContent(el, String(element.properties.get('content') ?? '')),
       onVnodeBeforeUnmount: ({ el }) => {
+        const view = el.__a2xEditor;
         editorHost.unregisterEditor(key, view);
         view?.destroy();
-        view = null;
         delete el.__a2xEditor;
       },
     }, children);
@@ -1441,6 +1441,9 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
   let active = true;
   let mounted = false;
   let fileDialogPump = null;
+  // PLAN-120（T-06）：对话框槽按视图实例隔离（同一页两个同名应用不共享
+  // 选择/命令状态）；卸载时随视图清空（见 onBeforeUnmount）。
+  const fileDialogSlots = new Map();
   const scheduled = new Map();
   const focusScopeKey = Symbol.for('auto.checked-widget-focus-scope');
   const focusScope = globalThis[focusScopeKey] = (globalThis[focusScopeKey] ?? 0) + 1;
@@ -1564,7 +1567,26 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           const label = trigger === undefined
             ? ''
             : (trigger.properties.get('text') ?? trigger.children.filter(child => typeof child === 'string').join(' '));
-          return h('details', { key: path, class: 'relative inline-block' }, [
+          return h('details', {
+            key: path,
+            class: 'relative inline-block ace-menubar-menu',
+            onVnodeMounted: ({ el }) => {
+              const doc = el.ownerDocument;
+              const closeIfOutside = event => {
+                if (el.open && !el.contains(event.target)) el.open = false;
+              };
+              const closeOnEscape = event => {
+                if (event.key === 'Escape') el.open = false;
+              };
+              doc.addEventListener('mousedown', closeIfOutside, true);
+              doc.addEventListener('keydown', closeOnEscape, true);
+              el.__a2xMenuDismiss = () => {
+                doc.removeEventListener('mousedown', closeIfOutside, true);
+                doc.removeEventListener('keydown', closeOnEscape, true);
+              };
+            },
+            onVnodeBeforeUnmount: ({ el }) => el.__a2xMenuDismiss?.(),
+          }, [
             h('summary', {
               class: 'list-none cursor-pointer select-none rounded px-2 py-1 text-sm hover:bg-accent',
               role: 'menuitem',
@@ -1572,10 +1594,6 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             }, label),
             h('div', {
               class: 'absolute left-0 z-50 mt-1 min-w-48',
-              onClick: event => {
-                const details = event.currentTarget.closest('details');
-                if (details !== null && event.target.closest('[role^="menuitem"]') !== null) details.open = false;
-              },
             }, render(rest, owner, path, suppliedSlot)),
           ]);
         }
@@ -1704,6 +1722,12 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
               dispatch(frame, { ...action, values });
             } else {
               dispatch(frame, action, null, clickActivation?.duplicate === false ? clickActivation.key : null);
+            }
+            // PLAN-120（T-06）：事件派发会 stopPropagation，menubar 的包裹层
+            // 收不到这次点击——条目激活后在这里关闭所属 <details> 菜单。
+            if (property === 'onClick') {
+              const details = domEvent.currentTarget?.closest?.('details.ace-menubar-menu');
+              if (details !== undefined && details !== null) details.open = false;
             }
           });
           listeners.set(property, callbacks);
@@ -2253,7 +2277,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     reconcileTimers(current.timerOwners);
     // PLAN-120（T-06）：FileDialog 子件的宿主泵（见 pumpFileDialogs）。
     fileDialogPump = setInterval(() => {
-      if (active && current !== null) pumpFileDialogs(current);
+      if (active && current !== null) pumpFileDialogs(current, fileDialogSlots);
     }, 100);
     if (fileDirectory !== null) {
       const model = current.models.get('root').model;

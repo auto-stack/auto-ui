@@ -702,7 +702,7 @@ function widgetHostTree(root: string, maxDepth: number): string {
   const prefix = root.endsWith('/') ? root : root + '/'
   type Node = { name: string; children: Map<string, Node> }
   const top: Node = { name: '', children: new Map() }
-  const put = (rel: string, name: string) => {
+  const put = (rel: string) => {
     const parts = rel.split('/').filter(part => part !== '')
     let cursor = top
     for (let i = 0; i < parts.length; i++) {
@@ -717,17 +717,18 @@ function widgetHostTree(root: string, maxDepth: number): string {
     }
   }
   for (const path of widgetHostFiles.keys()) {
-    if (path.startsWith(prefix)) put(path.slice(prefix.length), path)
+    if (path.startsWith(prefix)) put(path.slice(prefix.length))
   }
-  const render = (node: Node, level: number): string => {
+  const render = (node: Node, level: number, base: string): string => {
     const entries = Array.from(node.children.values()).sort((a, b) =>
       (a.children.size === 0 ? 1 : 0) - (b.children.size === 0 ? 1 : 0) ||
       a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
     const parts: string[] = []
     for (const entry of entries) {
       const dir = entry.children.size !== 0
-      const rel = node.name === '' ? entry.name : node.name + '/' + entry.name
-      const children = dir && level < depth ? `[${render(entry, level + 1)}]` : '[]'
+      // 相对根的全路径：递归时带上祖先前缀（只拼当前层会丢层级）。
+      const rel = base === '' ? entry.name : base + '/' + entry.name
+      const children = dir && level < depth ? `[${render(entry, level + 1, rel)}]` : '[]'
       const kind = dir ? 'dir' : 'file'
       const icon = dir ? 'folder' : 'file-text'
       const leaf = dir ? 'false' : 'true'
@@ -735,7 +736,7 @@ function widgetHostTree(root: string, maxDepth: number): string {
     }
     return parts.join(',')
   }
-  const body = render(top, 1)
+  const body = render(top, 1, '')
   return body === '' ? '[]' : `[${body}]`
 }
 const widgetHost = {
@@ -5701,6 +5702,11 @@ export default router
         sync_code_editor_shell(&self.output_dir, &usage)
             .map_err(|e: String| Box::<dyn std::error::Error>::from(e))?;
         ensure_editor_bridge(&self.output_dir, &usage)
+            .map_err(|e: String| Box::<dyn std::error::Error>::from(e))?;
+        // PLAN-120（T-06）：main.ts 的 `./lib/widgetHost` 导入与文件同源发射；
+        // 既有工程的自愈/再生路径也必须补写，否则旧工程再生成后构建报
+        // "Could not resolve './lib/widgetHost'"。
+        ensure_widget_host(&self.output_dir)
             .map_err(|e: String| Box::<dyn std::error::Error>::from(e))?;
         Ok(())
     }

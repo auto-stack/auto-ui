@@ -131,13 +131,17 @@ application-level Store binding. The generated project also installs the
 browser face of `widget.host/1` (`src/lib/widgetHost.ts`,
 `globalThis.__a2xWidgetHost`) with a virtual project tree over
 `__AUTO_UI_FILES`; `code_editor` elements mount CodeMirror and register with
-`editorBridge` (`globalThis.__a2xEditorHost`). `text` cells resolve
-`${.field}` templates against the owner model at render time, matching the
-Aura view builder. The FileDialog mailbox is driven in the browser by the
-generated view's `pumpFileDialogs` (100 ms), with the same projection schema
-as the Iced host; `accepted`/`cancelled`/`error` reach the parent through the
-same site channel. These browser behaviors are verified by the A2Vue
-acceptance gate (V-04).
+`editorBridge` (`globalThis.__a2xEditorHost`). `text` cells and string children
+resolve `${.model.field}` templates (dot paths, `st_`-prefixed store fields)
+against the owner model at render time; unresolved paths render empty and
+loop-variable forms are not expanded (narrower than Aura's full resolver).
+The FileDialog mailbox is driven in the browser by the generated view's
+`pumpFileDialogs` (100 ms) with the Iced host's read-path projection schema;
+`accepted`/`cancelled` reach the parent through the same site channel, while
+the overwrite-confirmation and invalid-command error arms remain desktop-only
+(named hold). Menubar menus close on item activation, an outside press and
+Escape. The V-04 gate asserts mount, menubar dismissal, save-dialog confirm
+(files written through the virtual host) and cancel.
 
 ## Chart geometry and interaction
 
