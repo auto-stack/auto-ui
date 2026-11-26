@@ -314,14 +314,22 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
             }
             // B-AV U01：键入事件——tick:type:实例:目标:文本（文本=余段，
             // 不含逗号；中文可用）。
-            "type" => {
+            "type" | "pagetype" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let text = fields.collect::<Vec<_>>().join(":");
-                ScriptStep::TypeText {
-                    instance,
-                    target,
-                    text,
+                if action == "pagetype" {
+                    ScriptStep::TypePageText {
+                        instance,
+                        target,
+                        text,
+                    }
+                } else {
+                    ScriptStep::TypeText {
+                        instance,
+                        target,
+                        text,
+                    }
                 }
             }
             // PLAN-118：画布 tap——tick:tap:实例:目标:x:y（场景 hit_test
