@@ -347,6 +347,10 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 12 | from: work | t
 - **A-1/A-2/A-3（非阻塞打磨，T-07 终审可一并处理）**：规范中 `the declared duration` 应写引擎报告的时长（`contract.rs:391`）；`An authored key separates them` 应限定为**不同** `key`；可补一句 seek 可能落到最近关键帧（r9 实测 5.0→3.61s）。
 - **R-11 后的实现边界**：控件条总高 80.8（顶 44 + 轨 6 + 间距 4 + 行 20.8 + 底 6），使 019 可见视频面由 290 降到约 209（页面可滚动）；44px 顶部让位是为 019 分类 chip 的启发式，**不是**对任意高度作者叠层的保证；短于 80.8 的播放器（如 `h-16`）没有下界用例，图标行会被裁；轨道 6px 的命中区偏窄。均为已记录边界，不阻塞本阶段。
 
+§10 补充（2026-11-26，T-05 集成阻塞 R-14）：
+- **R-14**：`plan-115-dev` 相对 `master` 领先 24 / 落后 137（merge-base `ca15c3a9`）；master 41 个改动文件里 16 个与本计划重叠。`git rebase master` 在 1/24（`c8533eaa`）即冲突：`ace_back_api.rs` 7 处、`ace_node_desktop.rs` 4 处、`ace_route_desktop.rs` 3 处；已 abort，分支保持 `d39ae47e`，备份分支 `plan-115-pre-rebase`。
+- **集成策略**：不逐提交 replay；从 master 建集成分支，对 `ca15c3a9..d39ae47e` 的最终树差量做一次三方合并，保留双方改动，解决上述三文件冲突；跑 `plan115_` 16/16、`--features ace-bridge` check、两个例程构建，并对 back-api/route/desktop/media 受影响路径定向复验；形成单个 delivery commit 并记录 old→new 映射，再复审受影响项后落地。G-1/G-2 继续由 T-07 承接。
+
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 13 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 3d404cc1 | next: review
 
 2026-11-26 stage: review | review_scope: phase（AV 阶段 T-01–T-03，AC-01/AC-02/AC-04） | reviewer_identity: 独立复审代理（与实现会话分离的上下文；只读，未改任何仓）| plan_id: PLAN-115 | plan_revision: r1 | **outcome: needs_fix** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `auto-ui 3d404cc11b2db3e974aab9097f5fbdd13ce91f4d` | base_commit: `396d5578`（T-01 `9a3ecb24`） | dependency_revisions: `auto-lang 3cca8d352`（status 空） | spec_inputs: `docs/specs/runtime/ace-route-page-loading.md`、`native-codegen-semantics.md`；Plan 未声明规范组件 | next: work（修复轮 1/3）
@@ -583,3 +587,13 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 30 | from: work | t
 - **G-1 定位**：环境性残留门（不是 finding）——锁屏下窗口拿不到 OS 光标，`hit` 用标准 `cursor.position_over`；本计划所有窗口运行都用 `--script`，从未用 OS 级输入。关闭条件：解锁 + 窗口前台 + 真实鼠标点击 ▶，出现 `host command TogglePause` 且持续出帧。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 31 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: merge
+
+2026-11-26 stage: merge | plan_id: PLAN-115 | plan_revision: r1 | outcome: **needs_fix（未落地）** | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-dev` | reviewed_commit: `d39ae47e` | delivery_commit: 无 | canonical_specs: 未落主 | archive: 未做 | cleanup: 未做 | findings: **R-14（高，集成阻塞）** 默认分支已与实现分支大幅分歧，无法 ff-only 落地 | next: work（集成分支/提交）
+
+- **基线**：`plan-115-dev` 相对 `master` **领先 24 / 落后 137**，merge-base `ca15c3a9`（本计划会话起点）。master 自基点改了 41 个文件，其中 **16 个**与本计划重叠：`ace_back_api.rs`、`ace_node_desktop.rs`、`ace_node_desktop/package_view.rs`、`ace_node_desktop/widgets.rs`、`ace_package_sfc.rs`、`checked_widget_view.js`、`checked_widgets.rs`、`ace_route.rs`、`ace_route_desktop.rs`、`examples/ace_node_desktop_window.rs`、`iced/renderer/{mod,projection}.rs`、`ui/view.rs`、`auto-ui-tools/src/vue.rs`、`docs/specs/runtime/{ace-package-widgets,ace-route-page-loading}.md`。
+- **尝试**：在 worktree `git rebase master`，第 1/24 个提交 `c8533eaa` 即在 `ace_back_api.rs`（7 处）、`ace_node_desktop.rs`（4 处）、`ace_route_desktop.rs`（3 处）冲突；`ace_back_api.rs` 冲突块最大 167..458。**已 `git rebase --abort`**，分支恢复 `d39ae47e`、工作树干净；备份分支 `plan-115-pre-rebase` 指向同一提交。
+- **为什么不在本轮硬解**：冲突跨 back-api 合同内联、路由 lane、桌面桥三块，与其它计划已落主的改动重叠；逐提交重放 24 个提交需要设计级合并与受影响复验，且会改写 `reviewed_commit` 绑定。按 merge 技能"冲突触及代码/规范时刷新受影响验证"的要求，应作为 work 的集成任务处理，再对受影响项复审。
+- **建议集成路径（下一轮 work）**：不逐提交 replay；从 `master` 建集成分支，把 `ca15c3a9..d39ae47e` 的**最终树差量**做一次三方合并（保留 master 的 41 文件改动与我们的 35 文件改动），解决上列冲突；跑 `plan115_` 16/16 + `--features ace-bridge` check + 两个例程构建，并对受影响路径（back-api/route/desktop/media）做定向复验；形成单个 delivery commit，记录 old→new 映射，再复审受影响项后落地。
+- **未做**：未 rebase 成功、未 ff-only、未落主、未归档、未清理；T-05 未勾。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r1 | round: 32 | from: merge | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: d39ae47e | next: work
