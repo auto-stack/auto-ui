@@ -45,6 +45,19 @@ a choice and after a new page mount. The Vue page keeps those states in its
 mounted controls. A sidebar used as a preview occupies a viewport inside its
 page, so it does not capture the shell's navigation.
 
+The literal `/navigationmenu` page uses the authored menu, trigger, content
+and links. Arrow keys move between top-level controls and into open content.
+Escape closes the content and restores focus to its trigger. Closed content
+leaves the focus order. Iced keeps the menu state in the routed page session
+and rejects actions from a released session. A2Vue uses the registered Vue
+NavigationMenu controls and preserves each `href`. Activating a same-page
+fragment in a Vue hash-routed app keeps the current route and updates the
+fragment. Leaving the page releases the mounted controls in both hosts.
+
+Checked Iced `input` and `textarea` controls submit text through the active
+page session and frame revision. Multiline editor buffers belong to their
+native widget trees and are released with those widgets.
+
 Native editors have distinct keys per page session, widget instance and
 source element. Closing a page releases those native editors and its public
 ImageSurface tickets. Checked local image references resolve within the
@@ -183,22 +196,17 @@ On the Vue host an entry that imports a shared store takes the checked
 widget lane, because the plain Vue lane compiles handler bodies with a
 replay scenario that a shared-store consumer does not admit.
 
-A `use back.api` contract can be inlined into its consumer units instead of
-forming a `back::api` package unit. Such a view then has no backend session.
-Its `auto:back:` requests go to the project's own backend at the widget
-origin through the same path and query validation, same-origin only. When a
-backend session is provided, the request goes to that session.
+A `use back.api` contract forms a `back::api` package unit and the checked
+package view runs with that backend session. Its `auto:back:` requests go to
+the session through the same path and query validation, same-origin only.
 
 ## Source normalizations before the checked compile (PLAN-115)
 
 AutoUI normalizes authored front sources before the checked compile. The AGE
 language is not changed by them.
-- An optional model field `var x ?T = None` becomes a list of `T`. `x == None`
-  and `x != None` become length tests, a field read `x.f` becomes `x[0].f`,
-  and `.len()` stays on the list. An endpoint returning `?T` is materialized
-  as a zero- or one-element list; its null check compares the JSON text with
-  `"null"`. An endpoint returning a list of records is materialized element
-  by element from the decoded JSON.
+- An optional model field `var x ?T = None` stays optional and is checked
+  natively; `x == None` / `x != None` and field reads on a narrowed optional
+  are accepted without rewriting it into a list.
 - A store handler's `let x = if <cond> { "<literal>" } else { <value> }`
   becomes a typed local followed by a statement-level `if`. A by-value read of
   a string field or a string payload in a store handler is cloned.
