@@ -98,6 +98,10 @@ pub enum DropReason {
     StaleGeneration,
     /// PLAN-108：同实例已有 Http 派发worker在途（重入拒绝；完成后再派）。
     HttpBusy,
+    /// PLAN-1134（T-02，§5 按键）：同键的在途**读**被新读取代——旧事件以
+    /// `superseded` 丢弃、零发布（新读接管该键）。与 `HttpBusy` 的区别：
+    /// `HttpBusy` 是键不同但实例忙，`Superseded` 是同键自我取代。
+    Superseded,
     /// PLAN-1134（T-02）：本实例在途事件已达 `EVENT_INFLIGHT_CAP`（过载）。
     Overloaded,
 }
@@ -671,6 +675,18 @@ impl AceStateEngine {
         out
     }
 
+    /// PLAN-1134（T-02，§5 按键）：该消息是否为**写**（源级赋值过模型字段）。
+    /// 写按键串行（先到者执行，后到者 `HttpBusy`）；读才允许同键取代。
+    fn handler_writes_model(&self, identity: &str, msg: &str) -> bool {
+        let Some(slot) = self.slot(identity) else {
+            return true;
+        };
+        let Some(session) = slot.session.as_ref() else {
+            return true;
+        };
+        session.0.handler_assigns(msg)
+    }
+
     /// PLAN-1134（T-02）：设置每执行段步数预算（`None` = 一次跑完，旧语义）。
     pub fn set_slice_steps(&mut self, steps: Option<u64>) {
         self.slice_steps = steps;
@@ -835,12 +851,27 @@ impl AceStateEngine {
         // handler 体尾）；真实请求在 provider job 线程。同 msg 重入=pending
         // 门忽略（对齐 VM 轨 T-04）。
         if self.program_has_http && self.http_provider.is_some() {
-            if self
+            // PLAN-1134（T-02，§5 按键）：**读按请求键合并**——同键在途时新读
+            // 取代旧者，旧者以 `superseded` 结束且零发布。读 = 不写字段的
+            // handler（写集为空）；写按键串行仍走 `HttpBusy` 拒绝（不叠写）。
+            let same_key: Vec<usize> = self
                 .http_pending
                 .iter()
-                .any(|p| p.identity == identity && p.msg == msg)
-            {
-                return Ok(DispatchOutcome::Dropped(DropReason::HttpBusy));
+                .enumerate()
+                .filter(|(_, p)| p.identity == identity && p.msg == msg)
+                .map(|(i, _)| i)
+                .collect();
+            if !same_key.is_empty() {
+                if self.handler_writes_model(identity, &msg) {
+                    return Ok(DispatchOutcome::Dropped(DropReason::HttpBusy));
+                }
+                let mut superseded = Vec::new();
+                for index in same_key.into_iter().rev() {
+                    superseded.push(self.http_pending.remove(index).seq);
+                }
+                for seq in superseded {
+                    self.settle_event(seq, EventTerminal::Dropped(DropReason::Superseded));
+                }
             }
             // PLAN-1134（T-02）：有界在途队列——每实例上限固定，满了即
             // `overloaded`（入队立即返回，不阻塞 UI）。
