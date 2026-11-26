@@ -29,7 +29,7 @@ from verify_tag_input import (
 )
 
 PLAN = "PLAN-095"
-REVISION = 2
+REVISION = 3
 REPOSITORY = Path(__file__).resolve().parents[2]
 PREVIEW_RECEIPT = "task-progress-preview.json"
 ACTION_LIMIT = 15.0
