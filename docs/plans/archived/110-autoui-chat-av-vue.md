@@ -1,15 +1,16 @@
 ---
 plan_id: PLAN-110
-status: executing
+status: archived
+completion_kind: delivered
 feature_name: U04 Chat 双端交付
 author: [Codex]
 created_at: 2026-11-20
-updated_at: 2026-11-25
+updated_at: 2026-11-26
 plan_revision: 2
-current_step: 5
+current_step: 8
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
-supersedes_spec_components: []
+supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md, docs/specs/ace-migration/m2-autoui.md]
 new_spec_components: []
 touched_goals: [GOAL-002]
 ---
@@ -18,7 +19,7 @@ touched_goals: [GOAL-002]
 
 ## 0. 变更摘要
 
-2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [106](106-autoui-u04-service-and-data-apps-av-vue.md) 的 U04 原矩阵承接本页所列行。 [原分母与交付映射](README.md)。
+2026-11-20 用户批准按 demo 和共用接口拆分 AutoUI 106–108。从 [106](106-autoui-u04-service-and-data-apps-av-vue.md) 的 U04 原矩阵承接本页所列行。 [原分母与交付映射](../README.md)。
 
 ## 1. 目标
 
@@ -26,7 +27,7 @@ touched_goals: [GOAL-002]
 
 | 原项目 | 原验收重点 |
 |---|---|
-| [017-chat](../../examples/ui/017-chat/pac.at) | 真实消息端点、异步返回、取消或断连后的恢复 |
+| [017-chat](../../../examples/ui/017-chat/pac.at) | 真实消息端点、异步返回、取消或断连后的恢复 |
 
 ## 2. 架构与跨仓职责
 
@@ -38,7 +39,7 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 ## 4. 来源与前置
 
-用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
+用户本轮批准拆分计划。规划基面 auto-ui master 448ed614f388c1ee16c68d2ac7cd0da46c73d4bd。原合同、正负例与 Widgets 归属依据 [1071 W1 冻结](../../../../auto-lang/docs/plans/archive/1071-autoui-w1-av.md)、[980 基础](../../../../auto-lang/docs/plans/archive/980-ace-m2-autoui.md)、[981 基础](../../../../auto-lang/docs/plans/archive/981-ace-m2-age.md) 与 [示例归属](../../specs/ui/examples-ownership.md)。Vue 接 [1072 正式交付](../../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)，按原 SDK、Schema 和源身份复用。
 
 **授权（2026-11-24）**：用户 `/goal 完成计划110` = /auto-plan-goal 全链授权（work→review→bounded repair→merge，含建组工作树与落主后归档清理）；不授权改目标/验收/范围/仓集/预算。实际工具版本、两端入口与首阻断见 §9 T-01 收据。
 
@@ -57,6 +58,11 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 ### 规范增量
 
 本计划拆分本身只迁交付归属。实际实现若调整共享语义或组件合同，在 T-01 正式定位 owner、对应规范及 AC 后由实现计划提出增量。
+
+**merge 落定的增量（2026-11-26，T-07 逐句复核）**：
+
+- `docs/specs/runtime/ace-package-widgets.md`：新增 §“Checked package forwarding, input binding, and SSE streams (PLAN-110)”——根转发排空/按根实例重放并只发布终态帧、被跳过的纯转发保留作者常量字面量与其种类、`input (value: .field)` 的 `value_field` 先于 handler 回写、写动词 JSON 内容类型（空 GET 不变）、每个 `~Stream` 端点一个读线程与显式 `--stream-route` 派发/`skipped`、HTTP 在途时的事件重排队。
+- `docs/specs/ace-migration/m2-autoui.md`：§14 W1 U04 AV 接收行与具名差异（显式路由要求、D1、D4、R-09）、§15 A2Vue 接收行与 T13 原源缺口、末尾包面通道/输入回写/记录流派发面。
 
 ## 6. 测试设计
 
@@ -95,15 +101,18 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
   - [2026-11-26] 独立子代理复审三轮：第 1 次 needs_fix（R-01 流事件在途丢失、R-03 无永久回归），修复后第 2 次 phase pass（提出 R-07），R-07 缓解后增量复审 phase pass。通过时提交 auto-ui `bb800037` / auto-lang `217240a31`。
-- [ ] T-05 交付 AV 收据
+- [x] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
+  - [2026-11-26] 两仓 `--ff-only` 落主：auto-lang `0546fe137`、auto-ui `37f44b38`（重基到 master 后）。W1 交接行落在 auto-lang `docs/specs/ace-migration/m2-autoui.md` §14/§15。
 - [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - [2026-11-25] `plan-110-dev@085784fa`：站点生成 + vite 冷构建 + 真浏览器 18/18（T1–T12、T8 与 T6/T7/T9）；T13 搜索过滤在原源里没有实现（见 §10 Q6/R-01）。证据 `plan-artifacts/plan-110/a2vue-02/`。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
+  - [2026-11-26] 独立子代理两轮：首轮 needs_fix（R-01 常量转发丢字面量种类；R-02–R-05 收尾项），R-01 修复并补回归/真窗证据后增量复审 **pass**（R-06–R-09 为非阻断残余，已折入 T-08）。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
+  - [2026-11-26] 规范已随交付提交落主；归档、收据与组清理进行中（完成前保持未勾选）。
 
 ## 9. 复审记录
 
@@ -121,7 +130,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 | 实际使用组件 | `dep stylekit`（`caption_text`）、`dep themes`（`Auto, Solarized`）；`store ChatStore`（6 model 字段、7 handler）；`use chat_store/chat_sidebar/message_thread/composer`；`timer`、`computed`、`design { theme, mode }`；`Http.get_json/post`、`json.from_value`、`try/catch`；视图 `for`、`if`、`f"…"`、`onclick:` 带参、`oninput` lambda、`onenter` |
 | 原 oracle（独立预期） | ①`acceptance.atd` T1–T13：首屏 ≥5 条含 Alice/Bob；双向气泡；发送后右侧新气泡；空不发；发后清空；T6/T7/T9 = **SSE**（EventSource `/api/stream`、跨标签 NewMessage 与 Typing）；T10 联系人；T11 Emoji；T12 Bot Reply；T13 搜索过滤。②`vm-smoke.mjs` A–F：seed、type 回写、Send/Enter 闭环、timer、主题 2x2 往返保草稿。③后端数据独立预期（`db.at`）：4 联系人、5 条 seed、`nextid=5`，`create_message` 置 `mine:true`，bot 按 `contact_id` 回四种固定文本。④源内自述（PLAN-043 注释）：**VM/AV 轨无 SSE 源**，Typing 面保留 handler 而无源，消息走 HTTP——SSE 真流属 A2Vue 端；A2Vue T8 把 EventSource/网络错误排除在"实质错误"之外，原 oracle **没有**显式重连用例，断连恢复按 V-03/V-04 的"取消或断连后旧回写不落、重试恢复"补验，不借用原 T 编号 |
 | 原运行模式 | Vue：`auto gen` + `auto run`（Vue dev :3000 + Axum :8080，`api: "rust"`）；VM：`auto run --render=vm` + MCP 断言 |
-| AV 端入口 | `ace_node_desktop_window.exe --source src/front/app.at --evidence <json>`（prep=`prepare_component_source`→`NodeDesktopBridge::load`）；原项目无 widget 级 `use { package }` 导入 |
+| AV 端入口 | `ace_node_desktop_window.exe --source src/front/app.at --evidence <json>`（prep=`prepare_component_source`→`NodeDesktopBridge::load`）；原项目无 widget 级 `use { package }` 导入。**2026-11-26 更正**：017 的实际产品入口是 `ace_node_desktop_window.exe --project src/front/app.at --back-origin <origin> [--stream-route …]`（见 §9 第 4 段的入口再勘定与第 10 段的 `--project` 更正） |
 | A2Vue 端入口 | `AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool> RUST_MIN_STACK=67108864 auto.exe build --render vue --gen-only`，后续 `pnpm install --offline` + `pnpm run build` + Playwright 真浏览器 |
 | 工具身份（本树 debug，`--locked --offline -j4`） | `target/debug/examples/ace_node_desktop_window.exe` SHA256 `20eba680…e094f8a`（2m55s）；`auto-ui-tool.exe`（`--features ace-vue`）`1fb79f15…0a211`（5m22s）；诊断例程 `p110_diag.exe` |
 | 环境 | Windows x64、rustc 1.98.0、Node 25.2.1 / pnpm 11.6.0；构建期间机器上有他会话 cargo/rustc 在跑，本计划全程 `-j4`（首次宿主构建中 `auto-lang-core` 的 rustc 无诊断退出，重试即过）|
@@ -925,6 +934,70 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: Q9 裁定——选 1，auto-lang 写面授权按现状合入；AV 阶段合入开工（rebase） | outcome: waiting | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang} | reviewed_commit: auto-ui bb800037 / auto-lang 217240a31 | blockers: 无（等 rebase 完成后继续）| next: merge
 
 - 用户裁定 Q9 选 1，已记入 §4。下一步：先 rebase auto-lang（被依赖方）再 rebase auto-ui，解冲突后对受影响面重新验证与复审，记录 old→new 映射与 `git range-diff` 等价证明，再做 `--ff-only` 合入与固定组门。
+
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: prepared——重基到当前 master、交付身份、规范增量与固定组门 | outcome: pass | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev×2 | base_commit: auto-ui master f844dd28 / auto-lang master 7c00ee1b3 | delivery_commit: auto-ui `3a747565a7f8176a2a25fb67b38be8e11cbb2d48` / auto-lang `ac107761e322ead5b13baedcff85f2020c3a831f` | dependency_revisions: auto-web 0cfc7c7 / auto-down 456c86ac（只读兄弟，= master）| task_ids: T-05 | evidence: `D:/autostack/plan-artifacts/plan-110/merge-final/` | blockers: 无 | next_responsible_role: review（T-07）
+
+- **重基与映射（两轮）**：①对 121 交付面适配：auto-lang 20 条 `git range-diff` 全等，auto-ui 15 条中 10 条全等、5 条按 master 的 `LivePackage`/`LiveBindings`/`routed_transaction`/`BackendTarget` API 改写（`d6feef03`/`e2b8e7e0`/`ebf42251`/`0e0a2e3e`/`08a2f81e`；`merge-final/auto-ui-rebase.log`）。②落到当前 master（文档面分别超前 4 / 1 条）：auto-lang `1587ace89→ac107761`、auto-ui `6f784871→3a747565`，两仓 `git range-diff` **全等**（17/17、23/23），且 `git diff <旧tip> <新tip> -- crates experimental Cargo.toml Cargo.lock` 为空——代码/依赖/配置逐字未变，本轮先前的构建与验收证据按同一代码树复用。auto-lang 重基后另有三条：`a80b5f645`（121 适配）、`e1fdfe5bd`（重基产生的重复 If 臂与 tape 残桩清理）、`1587ace89`（PARAMS-B：`.field` 先查 model/computed/input 字段再查视图局部）。
+- **规范增量（merge 落主件，T-07 逐句复核）**：auto-ui `docs/specs/runtime/ace-package-widgets.md`（+24 行，§“Checked package forwarding, input binding, and SSE streams (PLAN-110)”）；auto-lang `docs/specs/ace-migration/m2-autoui.md`（+32 行，§14 W1 U04 AV 接收、§15 A2Vue 接收、末尾包面通道/输入回写/记录流派发）。只写已交付行为与具名差异，不改目标/验收/AC。
+- **固定组门（auto-lang，最终代码树）**：`cargo t ace-source ace-syntax ace-av ace-lowering --prepare-only`（577 s，exit 0，source_state `7f45a31c…`，选择 `FAA5C06757F2BF7C`）→ `--run-prepared`（74.6 s，结果 `8F67AE796C7C4150`）。ace-syntax **164/164 PASS**、ace-lowering **9/9 PASS**；ace-source **1092/1100**（8 红）、ace-av **1807/1822**（15 红）。
+- **红例归因（均非本计划引入）**：ace-source 8 红（`plan104_bare_tags`×4、`plan106_entry_if_chain`×1、`plan979_component_profile`×1、`plan981_grammar_scope`×2）在**干净 master 对**（auto-ui f844dd28 + auto-lang 7c00ee1b3）整包 ace-core conformance 复现同样 8 条（978 passed / 8 failed，`master-core-full.log` `AE75E8D6DB06BDBD`）；ace-av 15 红全在既知环境族（`c_provider_1125`×8、`py_lane_probe_1094`×7）。上一轮门（07:46）的两条 `plan981_age_package_av` 红（`p107_chart_tick_updates_checked_mutable_locals`、`p107_sparse_widget_rows_keep_optional_text_and_missing_numeric_keys`）已由 `1587ace89` 修好，本轮无复现。
+- **auto-ui 受影响套件（同一代码树；`ui-gate/` `F1334C1DE6400B46`、`ui-gate-serial/` `42081DAA76F88C15`）**：
+
+  | 目标 | 结果 | 耗时 |
+  |---|---|---|
+  | `--lib plan110` | 15 passed | 构建 32.8 s / 用例 0.05 s |
+  | `--test plan110_av_lane`（串行）| 4 passed | 1.39 s |
+  | `--test plan110_sse_wiring` | 3 passed | 0.19 s |
+  | `--test plan116_av_app_http` | 5 passed | 0.21 s |
+  | `--test plan116_av_app_host`（串行）| 5 passed | 1.01 s |
+  | `--test plan124_routes`（串行）| 1 passed / 9 failed | 1.72 s |
+  | `--test plan114_widget_packages`（串行）| 58 passed / 3 failed | 146.2 s |
+  | `--test ace_node_desktop`（串行，已备 ui980 + F0）| 11 passed / 1 ignored | 0.72 s |
+
+  `plan110_av_lane` 与 `plan116_av_app_host` 并行时因既知 `ui980_install refused: -100`（provider 首装无锁，PLAN-120 已记录）分别红 1 / 4 条，`--test-threads=1` 复跑即全绿。`plan124_routes` 的 9 红与 `plan114_widget_packages` 的 3 红在**干净 master 对**上逐条同 ID 复现（`master-baseline/` `CB1792D09F91D0D7`、`DCA4AE65F46D022B`）：即 R-06 的两条既知红加一条 `authored_source_paths_supply_only_the_referenced_package_modules`，均为 master 既有，非本计划引入。
+- **AV 真窗复验（017 原样源、真实 Rust 后端、最终代码树；`av-final/` `0C31494FDED00F65`）**：宿主 `ace_node_desktop_window --project examples/ui/017-chat/src/front/app.at --back-origin http://127.0.0.1:8080 --stream-route "Typing=St_Typing,NewMessage=St_RefreshMessages"`；后端 `auto service --server rust` 自主检出启动（首启 160 s 编译，后续 2 s）。
+
+  | 用例（tick:动作） | 后端消息 | 证据 |
+  |---|---|---|
+  | `3:type:0:16:typed-final,4:click:0:18` | 5→6 `typed-final`；`SendMessage` 派发；零错误 | `typed-final.json` |
+  | `1:click:0:18,3:click:0:18`（空草稿两次） | 6→6（T4） | `empty-twice.json` |
+  | `1:type:0:16:clear-check,3:click:0:18,5:click:0:18,7:click:0:18` | +1（T5） | `clear-check.json` |
+  | `1:click:0:6,3:click:0:18`（Emoji） | +1 `😀`（T11） | `emoji.json` |
+  | `1:click:0:14`（快捷 chip） | +1 `Hello! 👋` | `quick-chip.json` |
+  | `1:click:0:2`（选联系人） | 不变；`st_active_contact_id` alice→**bob**（T10） | `select-contact.json` |
+  | `1:click:0:3,4:click:0:5`（Bot Reply） | +1 AutoBot 原文本（T12） | `bot-reply.json` |
+  | `1:click:0:14,150:close` | +1；`closed: true`、`late_dropped 0`、106 帧 | `close-after-send.json` |
+  | `1:click:0:14,12:close`（在途） | 0；`closed: true`、applies 0 | `close-inflight.json` |
+  | 外部 POST typing + message（窗口零操作） | +1 `push-final`；`streams events 2, skipped 0`；派发 `St_Typing`+`St_RefreshMessages`；显示 `Erin is typing…` 与推送消息（T6/T7/T9） | `sse-both.json` |
+  | 不带 `--stream-route` 的键入发送 | +1；`events 2, skipped 2`；零错误（R-07 安全默认） | `no-route.json` |
+  | 运行中杀后端再 `150:type,170:click` | 不变；1 条具名 `http.client: connect … (os error 10061)`；399 帧、会话存活、`late_dropped 0`；流重连 3 次 | `disconnect.json` |
+  | 重启后端后 `3:type:0:16:recovered-msg,4:click:0:18` | 5→6 `recovered-msg`（重试恢复） | `recovery2.json` |
+
+  说明：批量脚本内首次 recovery 曾以 `project load failed: … os error 2` 退出 4（宿主预载期的瞬时失败，与 HTTP/语义无关），单独重跑得到上表干净结果（`recovery-run.log` `F53838F437693B82`）；其余 12 例一次通过、`errors: []`。T6 仍以推送触发的刷新呈现（D1，机制同 Q8 选项 3），未改为追加记录。
+- **A2Vue 复验（同一最终代码树；`a2vue-final/`）**：`p110_a2vue_prepare` 生成 326 ms + vite 冷构建 6.878 s（总 7.69 s，exit 0）；四件 SFC + `useChatStore.ts` 与 116 同构。真 Chrome/Playwright 对真实后端 **13/13**（T1/T2/T3/T4/T5/T10/T11/T12、后端持久化、4 联系人、零页面错误）；跨标签 SSE **5/5**（T7 两标签各建 `/api/stream`、T6 跨标签 `NewMessage`、T9 跨标签 typing、第二条消息不丢、零错误）。T13 仍按 Q6 记为原源既有缺口。
+- **本轮测试面与耗时（debug 增量，`--locked --offline`）**：见上两张表与固定组门；新增用例均为既有 `plan110_*`/`plan110_tests`/`plan110_http_tests`/`plan110_sse_wiring`/ace-av `plan110_*` 集，未新增用例；单例均 <1.5 s（`plan110_av_lane` 4 例合计 1.39 s，T-04 复审逐例 <0.3 s）。工具：宿主 `ace_node_desktop_window.exe` 由本树 10:31 重建（`C284955A146423DE` 前 16 位），`p110_a2vue_prepare.exe` 同一代码树。占用与等待：固定组门准备 577 s、执行 74.6 s；UI 套件各目标前均做占用检查，期间机器上有 PLAN-115/120/111 的 cargo 作业，串行复跑用于区分 race 与真红。环境：Windows x64、rustc 1.98.0、Node 25.2.1 / pnpm 11.6.0、真实后端 `auto service --server rust`（127.0.0.1:8080）。
+2026-11-26 stage: review | review_scope: final（T-07，AC-04，首轮）| reviewer_identity: 独立子代理上下文（只读；未暴露模型/会话 ID）| plan_id: PLAN-110 | plan_revision: r2 | outcome: needs_fix | worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev×2 | reviewed_commit: auto-ui `3a747565` / auto-lang `ac107761e` | base_commit: auto-ui master f844dd28 / auto-lang master 7c00ee1b3 | spec_inputs: 两份规范增量（auto-ui `docs/specs/runtime/ace-package-widgets.md`、auto-lang `docs/specs/ace-migration/m2-autoui.md`）| acceptance_results: AC-01 pass、AC-02（017）pass、AC-03 pass（T13 原源缺口）、AC-04 needs_fix、AC-05 pending（未落主）| findings: R-01（阻断：常量转发的字面量种类丢失）、R-02（规范增量未登记）、R-03（“纯空白”无最终证据）、R-04（T-01 AV 入口行过期）、R-05（保留的计划驱动待决定）| next: work（R-01 修复；R-02–R-05 折入 T-08）
+
+- 复审复核了重基适配（auto-ui 5 条 `!` 与 auto-lang 3 条后置提交）为行为保持，AC-01 的源哈希逐条重算一致，017 示例 `git diff master..HEAD` 为空；门禁红例逐条与干净 master 对同 ID（ace-source 8、plan124 9、plan114 3）或既知环境族（C provider 8、python 7）对齐。
+- 阻断项 R-01：`handler_forwards` 只存文本，`children.rs`/`frame.rs` 按文本回推类型（`"42"`→Int、`"true"`→Bool），合法的无状态转发会被入口准入拒绝；规范句“保留作者常量字面量”因此不实。
+
+2026-11-26 stage: work | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: T-07 R-01 修复——常量转发保留作者字面量种类；R-02–R-05 折入 T-08 | outcome: pass（交增量复审）| worktree_path: D:/autostack/.wt/ui-110/{auto-ui,auto-lang}（均干净）| branch: plan-110-dev×2 | base_commit: auto-ui master a0782454 / auto-lang master 7c00ee1b3 | delivery_commit: auto-ui `b3626090f400bd0ee10c10c7ddec2bd523cda037`（重基到 master a0782454 后）/ auto-lang `357f393b10fadeb1eff22209386d70dce0cd3714` | task_ids: T-05/T-07 | evidence: `D:/autostack/plan-artifacts/plan-110/merge-final/{r01,r01-*,av-r01}/` | blockers: 无 | next_responsible_role: review（增量复审 R-01）
+
+- **R-01 闭环**：core 新增 `ForwardLiteral { Str, Int, Bool }`；`unit_callback_literal` 按 AST 字面量构造它，`AgePackageComponent::handler_forwards`、`children.rs` 的常量投递与 auto-ui `frame.rs` 的 `route()` 逐层保留种类，不再按文本回推。
+- **永久回归**：ace-av `plan110_forwarded_constants_keep_the_authors_literal_kind`（`"42"`/`7`/`true` 三型各一，判据为渲染文本与派发成功）；`plan110_empty_draft_guard_blocks_the_child_channel_call` 增纯空白（`"   "`）反例。ace-av `--lib` **45/45**（4.59 s，新增 1 条）、`plan110_` 过滤 **6/6**（0.19 s）。auto-ui `--lib plan110` 15/15、`plan110_av_lane` 串行 4/4（1.29 s）、`plan116_av_app_http` 5/5（0.64 s）、`plan116_av_app_host` 5/5（0.45 s）。
+- **修复后真窗复验（`av-r01/`）**：typed-final +1、quick-chip +1 `Hello! 👋`、bot-reply +1 AutoBot 原文本、sse-both `events 2 skipped 0` 且派发 `St_Typing`+`St_RefreshMessages`、显示推送消息与 typing——全部 `errors: []`。
+- **R-02–R-05**：§5 规范增量与 frontmatter `supersedes_spec_components` 已登记两份规范；纯空白由上述永久反例覆盖（真窗脚本的 argv 会 trim 文本，无法表达纯空白）；T-01 矩阵的 AV 入口行已加 2026-11-26 更正（`--project`）；`p110_a2vue_prepare` 保留为 A2Vue 车道驱动（与主线既有 `p118_diag`/`p119_diag` 同类），`p110_diag` 已删。
+- **观察（非本计划引入）**：连续启动真窗时偶发 `project load failed: ace.app.source: … (os error 2)`（首轮验收的 recovery 也命中过一次）；同一二进制在“后端先就绪 + 数秒 lead-in”下稳定通过。归为受检包预载的瞬时失败，未在本计划处理，记录备查。
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: landed + canonical_verified | outcome: pass | delivery_commit: auto-ui `37f44b380acbbc96b095bd8063ada27be05bcea4` / auto-lang `0546fe13799846f24a49b3161b0a6299c2f0716b` | base: auto-ui master `7ef92154` / auto-lang master `7c00ee1b3`
+
+- **落主**：两仓 `git merge --ff-only plan-110-dev`，无 merge commit；落主后主线指针即为上述提交（auto-ui 随后收到他计划的文档提交 `e84c4e13`，已核 docs-only 且本计划提交是其祖先）。末次重基 auto-ui `50709c37→37f44b38`（master 文档面又超前 1 条），`git range-diff` 逐条全等，`git diff <旧tip> <新tip> -- crates Cargo.toml Cargo.lock examples` 为空——代码/依赖/配置与全部验证证据同一棵树。
+- **规范源核验（主检出，逐字节与交付提交相同）**：auto-ui `docs/specs/runtime/ace-package-widgets.md` blob `19b5e6e20c1383423e5a37d1e58ffaf1d97cabb4`、SHA-256 `67606FF1C5390B1394D7FEBEC34B4585DF7A4A8B5514B5B0F81E0921FF97E885`；auto-lang `docs/specs/ace-migration/m2-autoui.md` blob `dd121862378bd3f0a6a73c0899236707c6c54737`、SHA-256 `311033557561DB84C9DDD849EFEA6CA43F8555DE0E6823D3C3456391501E562F`。
+- **下游登记**：W1 交接（auto-lang `m2-autoui` §14/§15）随交付落主；T13 原源缺口、D1、D4、R-09、显式 `--stream-route` 要求与按 `skipped` 核对已写入该规范。
+
+2026-11-26 stage: merge | plan_id: PLAN-110 | plan_revision: r2 | checkpoint: archived | completion_kind: delivered | archive_path: `docs/plans/archived/110-autoui-chat-av-vue.md` | outcome: pass（归档与链接核验；清理待执行）
+
+- 在实际归档位置复查：frontmatter `status: archived` / `completion_kind: delivered` / `current_step: 8`；8 条相对链接（4 条 auto-lang 归档件、017 源、`examples-ownership`、plans README、106 归档件）逐条存在；auto-lang 规范中的归档链接 `../../../../auto-ui/docs/plans/archived/110-autoui-chat-av-vue.md` 现指向实际文件。`docs/plans/README.md` 的 U04 行与“当前执行顺序”同步更新。
+- T-05、T-07 勾选；T-08 待组清理完成后勾选。
 
 
 ## 10. 待澄清事项
