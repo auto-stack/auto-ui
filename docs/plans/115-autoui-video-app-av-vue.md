@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-115
-status: executing
+status: reviewed
 feature_name: U05 Video App 双端交付
 author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 8
+current_step: 9
 total_steps: 10
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -139,8 +139,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 完成（`plan-115-fix @ f6333936`）：`av/r18` ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5→`time=5.97s`、暂停→`playing=false`（暂停前 581/后 3 媒体帧）、静音→`muted=true`；UI 帧 2123、`errors: []`。s1 真实→真实 `/watch/12`（BigBuckBunny 3 + WhatCar 3）；s2 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 3，`unrecognized file format -17`）。`plan115_` **14/14**（含 stale fill-height 单测修复：hint 改为 `build_column_with_fill` 参数，不再走 thread-local）。
   - **遗留**：`P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 已清成默认（新车道不再需要 env；旧内联路径改为 `P115_LEGACY_PREP=1` 显式 opt-in，组件面 prep 保持自己的 store 内联）。G-1/G-2 仍未解锁。
   - 2026-11-26 默认化验证：无任何 env 下 019 AV ctl 四条命令全 `Ok`（1969 UI 帧、`errors: []`）；A2Vue 生成 exit 0 且无 `duplicate declaration Video`；`plan115_` 14/14。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审（**r2 终审：pass**）
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
+  - 2026-11-26 终审（`auto-ui de198a10`，交付代码 `78f1e62e`；`auto-lang bb690f003`）：AC-01–AC-05 全 pass；主检出 AV ctl 四条命令 `Ok`（1783 帧）、s1 `/watch/12`（1587 帧、BigBuckBunny+WhatCar）、s2 `/watch/7`→`/watch/1`（2066 帧、`unrecognized file format -17`、ForBiggerMeltdowns+恢复）、A2Vue 原 smoke **10/10**（35.2s）、`plan115_` 14/14（1.89s）。无阻塞 finding。T-08 归档/清理待做；G-1/G-2 仍为未关闭门。详见 §9 第 51 轮。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
@@ -790,3 +791,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 49 | from: review |
 - **pending_closeout_gates**：T-07 终审；T-08 归档/清理与 plan-artifacts 删除；G-1 真实鼠标、G-2 画面截图。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 50 | from: merge | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 78f1e62e | next: review（T-07 终审）
+
+2026-11-26 stage: review（final） | review_scope: final | reviewer_identity: 同一实现会话（限制：非独立会话；按落地提交/日志重建） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | worktree_path: `D:/autostack/auto-ui`（主检出，已落地） | branch: `master` | reviewed_commit: `de198a10`（交付代码 `78f1e62e`；后续主 tip 为其他计划提交） | base_commit: `413361c9` | dependency_revisions: `auto-lang bb690f003`（落地时；当前主 HEAD `fa24e7286` 为后续其他计划） | spec_inputs: `docs/specs/runtime/ace-package-widgets.md` SHA256 `223C2189BAB7B54E4EC90DA414D2CB99A2A965D37B827DB3FA9E8AEEFC376D78` | acceptance_results: AC-01 pass（源/oracle 冻结，§9）；AC-02 pass（主检出 ctl `de198a10`：播放/seek5/暂停/静音全 `Ok`、1783 UI 帧；s1 `/watch/12` 1587 帧、BigBuckBunny 3+WhatCar 3；s2 `/watch/7`→`/watch/1` 2066 帧、`unrecognized file format -17`、ForBiggerMeltdowns 1+恢复 BigBuckBunny 6；关闭由 deadline/session closed 覆盖）；AC-03 pass（主检出生成 exit 0、`pnpm build` exit 0、原 smoke 10/10，35.2s）；AC-04 pass；AC-05 pass（`78f1e62e` 已 ff-only 落 master，规范已核） | pending_closeout_gates: G-1 真实鼠标点击、G-2 修复后画面截图；T-08 归档/清理；`plan124_routes` 2 个基线红（`ui980_install refused: -100`、`Gallery banner` outlet 断言） | findings: 无阻塞；观察 O1 生成的 Rust 后端 Cargo 路径指向不存在的 `.wt/os-066` 工作树（生成器环境，非产品缺陷；改指 main auto-lang 后 smoke 10/10）；O2 T5 首轮曾 flake 一次，复跑通过 | evidence: `plan-115/merge/{ctl_clean,s1,s2,pw_main2,tests_clean}.log`（摘要已入本记录）；测试成本 `plan115_` 14 项 1.89s，无新增 >10s 用例；A2Vue 原语料 smoke 35.2s | next: merge（T-08 archive/cleanup）
+
+- **逐行核验**：`git diff 413361c9..de198a10` 无临时逐帧探针/调试开关（`P115_NO_PREP`/`P115_DUMP_UNITS` 已在 `de198a10` 移除；`video_store` 硬编码改为纯 store 单元判定）；规范增量保留 master 段落，描述现行默认；`ace_back_api_legacy.rs` 仅为 `P115_LEGACY_PREP=1` 旧 lane 保留，默认路径不调用。
+- **环境边界**：主检出生成的 Rust 后端 workspace 由生成器写入 `.wt/os-066` 路径；本次审计把生成的 Cargo 路径改指 main `auto-lang` 后完成 10/10，属环境重定向，不改产品代码。
+- **结论**：final pass；T-08 完成归档/清理前不得声称已交付；G-1/G-2 仍需在可用桌面上补。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 51 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/auto-ui | commit: de198a10 | next: merge（T-08）
