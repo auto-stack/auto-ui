@@ -30,7 +30,10 @@ pub(super) fn normalize_package_module_placeholders(src: &str) -> String {
     // PLAN-118：依赖包模块的 canvas 场景合成名与 str/Str 注解同样归一
     // （app 走 prep 同一 pass；088 包的模块 fn 以 `str` 声明返回/局部）。
     let normalized = crate::ui::ace_source_prep::normalize_package_text_surface(&normalized);
-    crate::ui::ace_source_prep::normalize_package_scene_bindings(&normalized)
+    let normalized = crate::ui::ace_source_prep::normalize_package_scene_bindings(&normalized);
+    // PLAN-1146（`packages/tag-input`）：局部列表存入模型字段后同一 handler 还要读的，
+    // 先逐元素拷贝一份再存（受检面的转移语义不变）。
+    crate::ui::ace_source_prep::copy_reused_list_stores(&normalized)
 }
 
 /// AGE 文法的保留字（`auto-source.at` 的 `literal` token，按字母序）。它们不能

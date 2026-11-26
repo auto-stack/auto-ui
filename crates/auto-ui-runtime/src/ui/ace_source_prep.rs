@@ -4711,6 +4711,183 @@ mod field_read_local_tests {
     }
 }
 
+/// PLAN-1146（`packages/tag-input`）：handler 里 `.字段 = <局部列表>` 之后同一
+/// handler 还要读取这个局部列表的，改成先逐元素拷贝一份再存。
+///
+/// 受检面把「局部列表存入模型字段」当作**转移**（PLAN-107：重叠的两次转移必须报
+/// use-after-move，这条规则不动）；VM 作者语义里局部列表是引用，存完还会用
+/// （`.last_tags = arr` 之后 `json.stringify({ tags: arr })`）。只认 `on {` 的
+/// handler 体**顶层**（不进嵌套块）里形如 `.字段 = 局部` 的语句：局部须在本
+/// handler 里以无类型的 `List` 声明，且在同一 handler 后续语句的字符串之外再出现。
+/// 不满足的形状原样留着。
+pub(crate) fn copy_reused_list_stores(src: &str) -> String {
+    let Some(on_open) = find_section_open(src, "on") else {
+        return src.to_string();
+    };
+    let Some(on_close) = scan_balanced(src, on_open) else {
+        return src.to_string();
+    };
+    let Some(arms) = split_handler_arms(&src[on_open + 1..on_close]) else {
+        return src.to_string();
+    };
+    let mut changed = false;
+    let mut rebuilt = String::new();
+    for (head, body) in &arms {
+        let out = copy_reused_list_stores_in_arm(&body, &mut changed);
+        rebuilt.push_str(&format!("{head} -> {{\n{}}}\n", out));
+    }
+    if !changed {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + rebuilt.len());
+    out.push_str(&src[..=on_open]);
+    out.push('\n');
+    out.push_str(&rebuilt);
+    out.push_str(&src[on_close..]);
+    restore_newlines(out, src)
+}
+
+fn copy_reused_list_stores_in_arm(body: &str, changed: &mut bool) -> String {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let stmts = split_stmts(body);
+    let mut locals: Vec<String> = Vec::new();
+    for st in &stmts {
+        let t = st.trim();
+        let Some(rest) = t.strip_prefix("var ").or_else(|| t.strip_prefix("let ")) else {
+            continue;
+        };
+        if let Some((name, tail)) = rest.split_once(char::is_whitespace) {
+            if tail.starts_with("List") && !name.is_empty() && name.chars().all(is_ident)
+                && !locals.iter().any(|l| l == name)
+            {
+                locals.push(name.to_string());
+            }
+        }
+    }
+    if locals.is_empty() {
+        return body.to_string();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(stmts.len() + 4);
+    for (i, st) in stmts.iter().enumerate() {
+        let t = st.trim();
+        // `.字段 = 局部`（右侧恰是局部名本身）。
+        let store = t.strip_prefix('.').and_then(|rest| rest.split_once('=')).and_then(|(field, value)| {
+            let (field, value) = (field.trim(), value.trim());
+            (!field.is_empty()
+                && field.chars().all(is_ident)
+                && locals.iter().any(|l| l == value))
+                .then(|| (field.to_string(), value.to_string()))
+        });
+        if let Some((field, local)) = store {
+            if stmts[i + 1..].iter().any(|later| mentions_ident_outside_strings(later, &local)) {
+                let indent = &st[..st.len() - st.trim_start().len()];
+                out.push(format!("{indent}var __p1146_{local} List = []"));
+                out.push(format!("{indent}for __p1146_e in {local} {{"));
+                out.push(format!("{indent}    __p1146_{local}.push(__p1146_e)"));
+                out.push(format!("{indent}}}"));
+                out.push(format!("{indent}.{field} = __p1146_{local}"));
+                *changed = true;
+                continue;
+            }
+        }
+        out.push(st.clone());
+    }
+    out.join("\n")
+}
+
+/// 文本（字符串字面量与行注释之外）是否出现整词 `name`。
+fn mentions_ident_outside_strings(text: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut in_str = false;
+    let mut in_comment = false;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    let mut prev_is_slash = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            in_comment = false;
+            prev_is_slash = false;
+            i += 1;
+            continue;
+        }
+        if in_comment {
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            prev_is_slash = false;
+            i += 1;
+            continue;
+        }
+        if c == '/' {
+            if prev_is_slash {
+                in_comment = true;
+            }
+            prev_is_slash = true;
+            i += 1;
+            continue;
+        }
+        prev_is_slash = false;
+        if is_ident(c) && !c.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < chars.len() && is_ident(chars[i]) {
+                i += 1;
+            }
+            if chars[start..i].iter().collect::<String>() == name {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod reused_list_store_tests {
+    use super::copy_reused_list_stores;
+
+    const SRC: &str = "widget T (tags: List = []) {\n    model { var last_tags List = [] }\n    msg { Add }\n    on {\n        .Add -> {\n            var arr List = []\n            for tg in .tags {\n                arr.push(tg)\n            }\n            .last_tags = arr\n            emit(json.stringify({ tags: arr }))\n        }\n    }\n}\n";
+
+    #[test]
+    fn plan1146_a_local_list_read_after_its_store_is_copied_first() {
+        let out = copy_reused_list_stores(SRC);
+        assert!(out.contains("var __p1146_arr List = []"), "{out}");
+        assert!(out.contains("for __p1146_e in arr {"), "{out}");
+        assert!(out.contains("__p1146_arr.push(__p1146_e)"), "{out}");
+        assert!(out.contains(".last_tags = __p1146_arr"), "{out}");
+        assert!(out.contains("emit(json.stringify({ tags: arr }))"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_a_local_list_not_read_again_keeps_the_transfer() {
+        // PLAN-107：转移语义保持——存入后不再读取的局部列表不拷贝。
+        let src = SRC.replace("            emit(json.stringify({ tags: arr }))\n", "");
+        assert_eq!(copy_reused_list_stores(&src), src);
+        // 字符串与注释里的同名词不算读取；右侧带成员访问的也不是纯局部。
+        let only_text = SRC.replace("emit(json.stringify({ tags: arr }))", "emit(\"arr\") // arr\n");
+        assert_eq!(copy_reused_list_stores(&only_text), only_text);
+        let member = SRC.replace(".last_tags = arr", ".last_tags = arr.len()");
+        assert_eq!(copy_reused_list_stores(&member), member);
+        assert!(copy_reused_list_stores("widget T {\n    model { var a int = 0 }\n    view { text \"x\" {} }\n}\n")
+            .ends_with("}\n"));
+    }
+}
+
 /// AV 包面：对**纯 store 单元**做装载前归一（PLAN-112，025 真语料）。
 ///
 /// 受检 AGE 对 store 的要求比 VM 前端严，宿主在交给 AGE 之前把作者源里 VM 允许的
