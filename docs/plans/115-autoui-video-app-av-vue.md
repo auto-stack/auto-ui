@@ -132,6 +132,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [ ] T-10 移植 AV 媒体与原生控件到新集成提交（r2 新增）
   - work，AC-02，移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体运行时、`View::Video.controls`、控件条与回归；在新 delivery commit 上重跑 `av/r9` 的 ctl/s1/s2 场景并重新绑定证据。
   - 不带走旧 G5 的 SFC 生成器；旧 `d39ae47e` 证据保留为历史。
+  - 2026-11-26 移植完成（`plan-115-fix`，cherry-pick 四个媒体提交）：`av/r18` ctl2 四条命令全 `Ok`——播放→`playing=true`、seek 5→`time=5.83s`、暂停→`playing=false`（暂停前 581 媒体帧、后 3 帧）、静音→`muted=true`，UI 帧 1807、`errors: []`；s1 真实→真实 `/watch/12`（BigBuckBunny 3 + WhatCar 3）；s2 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 3，`unrecognized file format -17`）。**剩余**：`plan115_` 14 项中 1 项布局单测红（`plan115_build_column_consumes_a_stale_fill_height_flag`，marker y=288 期望 400），以及把 `P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 清成新车道默认。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -719,3 +720,13 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 42 | from: work | t
 - **下一步（T-10）**：移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体、`View::Video.controls`、控件条与回归；重跑 019 AV ctl/s1/s2 并重绑证据；再清 WIP 开关为默认实现。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 43 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 2a58f981 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-10 媒体/原生控件移植完成，019 AV ctl/s1/s2 全部取得证据 | outcome: pass（1 单测待修） | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `c837758a` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-10 | next_responsible_role: work
+
+- **移植**：cherry-pick `0ae0238d`（origin map）、`fd9de1fd`（Fill 高度/运行时释放）、`07d68f20`（原生控件条）、`d39ae47e`（控件条位于视频区顶部）；冲突只在 `widgets.rs`/`widgets/media.rs`/窗口例程/`layout_tests`/规范文档，已按 PLAN-121 保留 master 面并合入媒体面。
+- **ctl2**（`2:pageclick:0:10,300:media:playpause,600:media:seek:5,900:media:playpause,1200:media:mute`，hold 45s）：四条命令全 `Ok`——播放→`playing=true`；seek 5→`time=5.83s`（关键帧吸附）；暂停→`playing=false`、`time=10.65s`（暂停前 581 媒体帧、后 3 帧）；静音→`muted=true`；真实媒体帧 584、UI 帧 1807、`errors: []`；夹具 `BigBuckBunny` 3 条 `ua=libmpv`。
+- **s1**（真实→真实）：`current=/watch/12`、`history ["/","/watch/1"]`、UI 帧 1531、`errors: []`；夹具 BigBuckBunny 3 + WhatCarCanYouGetForAGrand 3。
+- **s2**（坏源→恢复）：`history ["/","/watch/1","/watch/7"]`、`current=/watch/1`、UI 帧 2091、`errors: []`；`media error: unrecognized file format -17`；夹具 BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3。
+- **剩余**：`plan115_` 13/14，`plan115_build_column_consumes_a_stale_fill_height_flag` 红（marker y=288 期望 400，master 的 `build_column` 溢出兜底与新 Fill 高度面不一致）；WIP 开关 `P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 需清成默认。G-1/G-2 仍未解锁。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 44 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c837758a | next: work
