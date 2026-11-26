@@ -668,3 +668,24 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 20 | from: work | t
 - T-14 剩余：V-09 的 Node/A2X-TS 面、真实 Iced `code_editor` 元素实例键（T-15）。T-15 本体（TreeView/FileDialog 动态行、Vue 菜单/弹层）与 T-02+ 未动。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 21 | from: work | to: work | status: executing | outcome: milestone，041 Iced 车道挂载成功 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `37f175335` | next: work，T-14 V-09 A2X-TS 面
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 V-09 Node 面 | outcome: pass，V-09 双面已验 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `ffc814a9`、AutoLang `37f175335` | code_commit: AutoUI `ffc814a9`（无改动）、AutoLang `fc82b4a1e` | task_ids: T-14 | next_responsible_role: work，T-15 V-10 受检 Iced 控件交互
+
+**V-09 的双面都成立了**：
+- **AV 面**（既有 4 例，`av/tests/cases/plan120_widget_host.rs`）：set→read 同一宿主状态、全选/折叠/撤销走宿主、无 provider 时具名拒。
+- **Node 面（本轮新增，`a2x-ts/tests/ts_widget_host.rs`，3 例）**：
+  - `p120_checked_ts_editor_builtins_drive_one_host_editor`：`globalThis.__a2xWidgetHost` 注入一台桩编辑器，`set-text` → `text` 读回 `hello`，`select-all` 后 `selection-len == 5`，`undo` 回到上一版；
+  - `p120_checked_ts_editor_builtin_without_a_host_fails_closed`：无宿主时抛具名 `A2xTrap`（detail 点名缺失 provider），不静默成功；
+  - `p120_checked_package_handler_fragment_emits_widget_host_calls`：受检包 handler 的 TS 片段里五个编辑器内建全部发射成 `a2x_widget_host_call("auto.widget.editor.*")`——把**发射面**（不只是运行时）钉住。
+- **未登记函数的对照**仍由 core 的 `p120_unknown_function_is_still_named_rejected` 覆盖（编译期先拒，不进入 lowering）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `ace-a2x-ts` 全量（含新增 3 例） | 47/47。 | 1.1 s |
+| core conformance `plan120_` / `plan11` / `plan12`（上一轮同树状态） | 15/15 / 52/52 / 16/16。 | 0.7 s |
+| `ace-av-core` lib / `ace-av` `plan120_widget_host` | 84/84 / 4/4。 | 0.1 s |
+
+- **真实 Iced 编辑器实例键（代码面核对，交互级证据留给 V-10）**：渲染侧 `widget_key` 取元素 `key` 属性（041 是 `t.key`，值即 `tab-main` 这类），`code_editor::storage_key` 包裹后建实例；宿主 provider 的 `editor_key` 对 AGE 键做**同一个** `storage_key` 变换。即 `code_editor_text("tab-main")` 与渲染出来的编辑器是同一注册表条目。键推导一致，但“输入 → `oninput` → Store → 内建读回”的端到端时序要真交互才能证，属 V-10（T-15）。
+- **下一阶段**：T-15 / V-10——编辑器输入派发 `oninput` 并更新 Store、menubar 项与 alert/confirm 按钮派发到原 handler、TreeView 节点点击打开对应项、卸载后迟到输入被丢弃；跑 V-10 与 121 NavigationMenu 回归。此外 §9 上一轮的两条既有红（`p107` 异构 append、`p122` 无守卫 `Process.exit`）与 041 `.ActQuit` 的合同冲突仍开放待裁定。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 22 | from: work | to: work | status: executing | outcome: pass，T-14 V-09 双面（AV + Node）已验证 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `ffc814a9`、AutoLang `fc82b4a1e` | next: work，T-15 V-10 受检 Iced 控件交互
