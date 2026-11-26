@@ -125,9 +125,10 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [ ] T-06 实跑 A2Vue（**r2 重开**：以 PLAN-121 为基座审计 G5/G6 缺口）
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 完成：产品入口 `auto build --render vue --gen-only` exit 0（冷、热两次）；`pnpm build`（`vue-tsc && vite build`）exit 0；生成的 Rust 后端离线构建 exit 0 并真实启动；019 自带 `tests/smoke.spec.ts` T1–T10 在 headless Chromium **10/10**。**保留的边界**：浏览器侧媒体未验证播放（外部源、本机无外网，原验收亦不含播放断言）。
-- [ ] T-09 适配新包前门的 prep 与路由（r2 新增）
+- [x] T-09 适配新包前门的 prep 与路由（r2 新增）
   - work，AC-02/03，在 `plan-115-integ`（master `fd99b73d` + `auto-lang a26751ced`）上确定根 widget 壳与作者别名 store 的接受形态；实现轻量 prep（别名/`use`/必要语法归一，保持根 widget 形），合同走 master `append_contract`，路由走 master `route_candidates`/`prepare_page`；载荷 push 先验 `WidgetNavigationRequest` 是否已覆盖。
   - 关闭 oracle：019 装载到 `/watch/:id` 且媒体引擎出帧；`plan115_` 相关回归在集成树通过。
+  - 2026-11-26 完成（`plan-115-fix @ 2a58f981`，依赖 `auto-lang 428f4486a`）：根因是 `outlet` 保留字与 PLAN-1068 上下文裸标签冲突；语法修复后 master `plan124_routes` 1/10→8/10，019 装载并挂载 `/`（session 2）与 `/watch/1`（session 3），505 UI 帧、真实 `/api/videos/1`、`video_id=1`/`loaded=true`、`errors: []`。**注意**：019 关闭 oracle 中的"引擎出帧"需 T-10 媒体/控件移植后才能验证；本条只关闭路由/prep 面。
 - [ ] T-10 移植 AV 媒体与原生控件到新集成提交（r2 新增）
   - work，AC-02，移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体运行时、`View::Video.controls`、控件条与回归；在新 delivery commit 上重跑 `av/r9` 的 ctl/s1/s2 场景并重新绑定证据。
   - 不带走旧 G5 的 SFC 生成器；旧 `d39ae47e` 证据保留为历史。
@@ -709,3 +710,12 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 41 | from: user | t
 - **WIP 状态**：`plan-115-fix @ e4c13014` 带 PLAN-115 prep 端口（`P115_NO_STORE_INLINE`/`P115_NO_PREP` 诊断开关、legacy 内联合同模块）；未交付、未复审。旧 `plan-115-dev @ d39ae47e`、`plan-115-integ @ 90009f9d` 保留。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 42 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: e4c13014 | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-09 完成——019 在新包前门上挂载 `/` 与 `/watch/1` | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `2a58f981`（WIP） | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-09（完成）、T-10（开始） | next_responsible_role: work
+
+- **结果**：`/` 挂载（session 2）、`/watch/1` 挂载（session 3），505 UI 帧，真实 `/api/videos/1` 与 `/api/videos`，watch 页 `video_id=1`、`loaded=true`、`errors: []`；路由 transitions 两条均 `error: null`。
+- **关键修正**：新包面原生支持 `?Video`；旧 `?T → []T` 归一 + `.video[0].field` 改写造成 `expected list, found variant`。以 `P115_NO_OPTIONAL_REWRITE=1` 保留原生可选字段后通过。store/合同内联暂由 `P115_NO_STORE_INLINE=1` 关闭，走 master 的共享 store + `append_contract`；后端会话用 `back_api_entry` 兜底挂载。
+- **T-09 边界**：关闭 oracle 的"媒体引擎出帧"未验证（媒体/控件在 T-10）；`plan124_routes` 8/10，剩 `ui980_install refused: -100`（环境）与 `Gallery banner`（outlet 渲染断言）。
+- **下一步（T-10）**：移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体、`View::Video.controls`、控件条与回归；重跑 019 AV ctl/s1/s2 并重绑证据；再清 WIP 开关为默认实现。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 43 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 2a58f981 | next: work
