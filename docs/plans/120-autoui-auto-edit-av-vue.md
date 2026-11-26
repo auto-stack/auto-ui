@@ -570,7 +570,7 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | t
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | to: work | status: executing | outcome: partial，T-14 宿主通道与多级模块导入已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `0b137d20`、AutoLang `ce3776584` | next: work，T-14 元素字段写
 
-2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 元素字段写与 store 委托载荷 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `0b137d20`、AutoLang `ce3776584` | code_commit: AutoUI `bc3e5a31`、AutoLang `ba60dfd33` | task_ids: T-14 | next_responsible_role: work，T-14 事件载荷（EditorCtx 坐标）
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 元素字段写与 store 委托载荷 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `0b137d20`、AutoLang `ce3776584` | code_commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | task_ids: T-14 | next_responsible_role: work，T-14 事件载荷（EditorCtx 坐标）
 
 - **元素字段写（prep）**：受检包面没有 `.字段[下标].成员 = 值` 的 place 链，041 的 13 处元素字段写因此停在 `no local named tabs` + `numeric receiver has no method set`。store prep 现按**整元素替换**重写：`.字段.set(下标, 记录 { 被写字段: 新值, 其余字段: .字段[下标].其他字段 })`，字段表与声明序取本单元的 `type R { … }`（`normalize_store_model` 合成）。只对已知记录元素触发；条件里的字段**读**（`if .tabs[k].dirty`）不动。
 - **字面量形参替换（语言）**：store 调用展开 `subst_params_expr` 不下钻 `ArrayLit`/`ObjectLit`/`CtorNamed`，`.tabs.push(TabsRow { … k … })` 展开后仍带形参名 → `no local named k`。补三条递归分支后，最小夹具（`.tabs.push(TabsRow {key:…, dirty: k == 0})`、`.cur = [0, k][1].to_string()`）都过编译。
@@ -595,4 +595,4 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | t
 - 事件载荷的可空/浮点适配（`oncontextmenu` 的整数坐标 → `float` 形参）尚未做，是 041 当前下一条阻断。
 - V-09 的 Node/A2X-TS 面、真实 Iced 上的 `code_editor` 元素实例键仍待 T-14 后半段。
 
-stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: partial，T-14 元素字段写与 store 委托载荷已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `bc3e5a31`、AutoLang `ba60dfd33` | next: work，T-14 事件载荷（EditorCtx 坐标）
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 18 | from: work | to: work | status: executing | outcome: partial，T-14 元素字段写与 store 委托载荷已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `30ed90af`、AutoLang `ba60dfd33` | next: work，T-14 事件载荷（EditorCtx 坐标）
