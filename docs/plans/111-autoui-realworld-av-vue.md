@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 8
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -100,8 +100,11 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 进行中（生成/构建/后端已通；真实浏览器被 A2Vue 运行时双释放挡住）：`AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool（13:56 重建 2m48s）> RUST_MIN_STACK=67108864 auto build --render vue --gen-only` 退出 0，写出 App + 7 个路由页、无诊断（`t06-gen.log`）；`pnpm install --force --offline`（7.3s）+ `pnpm run build`（`vue-tsc && vite build`，1.98s，7 页 chunk + index，`t06-build.log`）；后端 `auto service --server rust -B 18123` 在主检出布局下 release 构建 5m12s 后 `AUTO_SERVICE_READY`，`GET /api/articles` 返回 3 篇种子（React / TypeScript,tRPC,API / CSS,Web,Design）。真实浏览器（Playwright 1.63 + Chrome，`t06-browser.mjs` 静态服务 dist + `/api` 代理）在首屏渲染即崩：`A2xTrap: double free on Str#2`，栈为 `a2x_fn_p3_appm3_app___age_p_hidden_runtime_view_0_fragment_0` → `a2x_rec_free_t4_backm3_api_User` → `a2x_str_free`（`t06-devprobe.log`，vite dev 未压缩栈）。生成代码定位：`gen/front/vue/src/App.vue:2498` `l3___agg_effect_0 = t43["st_me"]`（**借用的 Store 字段**），`:2929` 的 `finally` 却按拥有临时量 `a2x_rec_free_t4_backm3_api_User(l3___agg_effect_0)` 释放，与模型 `a2x_rec_free_..._model` 里对 `st_me` 的释放重叠 → 双释放。属 A2Vue 视图降级的所有权分类（Store 字段读被当作 owned 临时量），在 AC-03 范围内、本计划待修；修好后重启后端与预构建再跑同一驱动。证据：`D:/autostack/plan-artifacts/plan-111/probes/t06-*.{log,mjs}`（含 `t06-devprobe.log` 栈与调试脚本）。
-- [ ] T-07 独立终审
+- [x] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
+  - 2026-11-26 完成：终审 = **pass**（AC-04；Plan 仍 `executing`，最终交付在 T-08）。复核基线 AutoUI `a1d65278`（= master）、AutoLang `cf8e53537`（领先 master `8fd9a357e` 3 个提交：`0e8ec1931` 记录按值、`cf8e53537` 借用读取、`187b9c8ee` 规范条款）。**两端差额**：AV 侧在 T-05 已落主并在主检出复验；A2Vue 侧在 T-06 通过（12/12）。**共享实现变更后的受影响复核**（本轮重跑，不引旧收据）：AutoLang core 1003/1003、AV lib 45/45、a2x-ts 45/45、语法 52/52；AutoUI `plan124_routes` 串行 10/10、`plan111_package_text_input` 1/1、`plan111` 6/6；AV 原样 023 `--project` 在**新基线**上重跑登录（`/`→`/login`→`/`，`exit 0`，0 错误）与详情（`/article/…`，真实 detail/comments GET，`exit 0`）。**可复跑输入**：源冻结 41/41（`t01-source-freeze.txt` 复算）；生成/构建/后端/浏览器的命令与证据在 §9 T-06 收据。**规范增量**：`docs/specs/ace-migration/m2-age.md` §10 已含「值语义与借用」条款（`187b9c8ee`）。**临时代码**：两仓工作树干净、`wt-guard` 双 clean；本轮只新增一处 spec 文本，无临时代码。
+  - 具名说明（不影响裁决）：① AV 标签点击的复跑证据帧未发布 `package_actions`（点击早于动作发布），标签过滤的判据沿用 T-03 的 `e7`（`st_active_tag=React`），本轮未新增反例；② Playwright 取自仓外可用安装（`D:/autostack/auto-calendar/tests/node_modules`，1.63），驱动脚本以参数接收该路径；③ `Update Settings (stage 2)` 是原 023 自带文案。以上均为复现输入/原源事实，不是缺陷。
+  - 交回：T-08 需落 AutoLang 3 个提交（`0e8ec1931`、`cf8e53537`、`187b9c8ee`）与 AutoUI（无在途改动），随后归档、清理与最终计数。
 - [ ] T-08 正式交付与归档
   - merge，AC-05，发布 A2Vue 和最终主线收据，沉淀适用规范，归档和校验组清理。
 
@@ -502,3 +505,18 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 16 | from: work | t
 说明：「Update Settings (stage 2)」是原 023 编辑器页自带的分阶段文案，原样保留，不属缺陷。工作树已清（junction 407 个、`deps/`），后端端口释放。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 17 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | next: review（T-07）
+
+2026-11-26 stage: review | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-07（终审 pass；等 T-08 落主与归档）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（AutoUI = master；AutoLang 领先 3 提交）| base_commit: AutoUI `a1d65278`、AutoLang `cf8e53537` | delivery_commit: T-08 落 AutoLang `cf8e53537`（含 `0e8ec1931`、`187b9c8ee`）| task_ids: T-07 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t07-av-{login,detail,tag2}.json`、T-06 的浏览器 12/12 日志 | blockers: 无 | next_responsible_role: merge（T-08）
+
+**终审新增复核（本轮）**
+
+| 面 | 结果 |
+|---|---|
+| AutoLang core conformance | 1003/1003（4.72s） |
+| AV lib / a2x-ts / 语法 | 45/45 · 45/45 · 52/52 |
+| AutoUI `plan124_routes` / 文本输入 / plan111 | 10/10（5.42s）· 1/1 · 6/6 |
+| AV 原样 023 登录（新基线） | `/`→`/login`→`/`，0 错误，`exit 0`（`t07-av-login.json`） |
+| AV 原样 023 详情（新基线） | `/article/understanding-react-server-components`，真实 detail+comments GET，`exit 0`（`t07-av-detail.json`） |
+| 源冻结 | 41/41 一致 |
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 18 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: merge（T-08）
