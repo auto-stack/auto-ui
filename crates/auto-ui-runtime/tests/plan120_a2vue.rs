@@ -53,7 +53,7 @@ fn p120_auto_edit_a2vue_product_renders_the_checked_controls() {
     // 提供给子件；组件局部 `useEditorStore` 式的声明不算数。
     assert!(
         app_source.contains(
-            "aceRoutedStoreBinding = [\"app::editor_store\",\"EditorStore\","
+            "aceRoutedStoreBinding = [[\"app::editor_store\",\"EditorStore\","
         ),
         "the generated app must bind the application-level editor_store"
     );
