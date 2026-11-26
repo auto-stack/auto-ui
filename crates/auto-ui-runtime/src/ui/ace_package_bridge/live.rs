@@ -109,6 +109,17 @@ impl LivePackage {
                     diagnostic.code.starts_with("source.age.widget-runtime-")
                 }) =>
             {
+                if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
+                    for diagnostic in &diagnostics {
+                        eprintln!(
+                            "[widget-runtime] {}: {} @{}..{}",
+                            diagnostic.code,
+                            diagnostic.message,
+                            diagnostic.span.start,
+                            diagnostic.span.end
+                        );
+                    }
+                }
                 return Ok(None)
             }
             Err(diagnostics) => {

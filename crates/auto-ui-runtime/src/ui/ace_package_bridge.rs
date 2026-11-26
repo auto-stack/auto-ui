@@ -298,6 +298,14 @@ impl PackageStateEngine {
         if todo_reply.is_some() && live_package.is_none() {
             return Err("ace.desktop.todo-binding: a checked live entry view is required".into());
         }
+        // PLAN-120（T-14）：车道归属（live 会话 vs 无状态重放）决定共享 Store
+        // 能否承载；诊断开关打开时把这条事实打出来（默认零输出）。
+        if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
+            eprintln!(
+                "[package-lane] entry={entry} root={entry_node} entry_view={has_entry_view} checked={checked_views} live={}",
+                live_package.is_some()
+            );
+        }
         let startup_handlers = if checked_views && live_package.is_none() {
             Self::initial_widget_handlers(&compiled, entry_node)?
         } else {
@@ -495,6 +503,7 @@ impl PackageStateEngine {
             file_backend,
             owns_file_backend: self.file_backend.is_some(),
         };
+
         if let Some(live) = &self.live_package {
             let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));
             let (mount, store_lease, frame) = live.mount(
