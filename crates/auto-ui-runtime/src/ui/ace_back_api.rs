@@ -300,7 +300,7 @@ fn write_binding(
     let unsupported = || format!("unsupported checked signature for `{name}`");
     let method = endpoint.method.as_str();
     if !identifier(name)
-        || !matches!(method, "GET" | "POST" | "PUT" | "DELETE")
+        || !matches!(method, "GET" | "POST" | "PUT" | "DELETE" | "PATCH")
         || endpoint.response != ResponseKind::Json
         || endpoint.is_async
     {
@@ -324,6 +324,9 @@ fn write_binding(
                 ParamSource::Path | ParamSource::Query | ParamSource::Body | ParamSource::Meta,
             ) => "str",
             ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
+            // A required text-list body field (`tags []str`) is carried as a
+            // checked text list and serialised as one JSON array field.
+            ("[]str" | "List<str>", true, ParamSource::Body) => "List<Str>",
             _ => return Err(unsupported()),
         };
         params.push(format!("arg{index} {ty}"));
@@ -407,6 +410,11 @@ fn write_binding(
         "PUT" => writeln!(
             source,
             "    let wire = json.parse(Http.put_json(url, payload))"
+        )
+        .unwrap(),
+        "PATCH" => writeln!(
+            source,
+            "    let wire = json.parse(Http.patch_json(url, payload))"
         )
         .unwrap(),
         "DELETE" => writeln!(
@@ -543,6 +551,59 @@ pub fn update_article(slug str, title str, description str, body str) Article {
         assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##), "{out}");
         assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
         assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_patch_endpoints_and_text_list_bodies_are_bound() {
+        let out = bindings(
+            r#"
+pub type Note = { id: int }
+#[api(method = "PATCH", path = "/api/notes/:id/pin")]
+pub fn toggle_pin(id int) ?Note {
+    return Note { id: 0 }
+}
+#[api(method = "PUT", path = "/api/notes/:id/tags")]
+pub fn update_tags(id int, tags []str) ?Note {
+    return Note { id: 0 }
+}
+"#,
+            &["toggle_pin", "update_tags"],
+        );
+        let pin = out.split("pub fn update_tags").next().unwrap();
+        assert!(pin.contains("let wire = json.parse(Http.patch_json(url, payload))"), "{pin}");
+        assert!(pin.contains("if wire == nil { return None }"), "{pin}");
+        assert!(
+            out.contains("pub fn update_tags(arg0 int, arg1 List<Str>) ?Note {"),
+            "{out}"
+        );
+        assert!(out.contains("let payload = json.stringify({tags: arg1})"), "{out}");
+        assert!(out.contains("Http.put_json(url, payload)"), "{out}");
+    }
+
+    #[test]
+    fn plan1146_a_text_list_outside_the_body_is_still_unsupported() {
+        let ast = auto_lang_core::Parser::from(
+            r#"
+pub type Note = { id: int }
+#[api(method = "GET", path = "/api/notes/search")]
+pub fn search_notes(query []str) []Note {
+    return []
+}
+"#,
+        )
+        .parse()
+        .unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let err = write_binding(
+            &mut String::new(),
+            &contract.endpoints[0],
+            &api.types,
+            &mut BTreeSet::new(),
+            BackendTarget::Scoped,
+        )
+        .unwrap_err();
+        assert_eq!(err, "unsupported checked signature for `search_notes`");
     }
 
     #[test]
