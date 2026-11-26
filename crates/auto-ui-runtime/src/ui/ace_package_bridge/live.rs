@@ -23,6 +23,8 @@ pub(super) struct LivePackage {
     root: usize,
     timers: usize,
     live_children: bool,
+    /// PLAN-110：子→父转发进来的根消息（桥排空后按 checked dispatch 重放）。
+    root_forwards: std::sync::Mutex<Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)>>,
 }
 
 pub(super) struct MountedWidget {
@@ -36,6 +38,10 @@ pub(super) struct LiveEvent<'a> {
     pub instance: &'a [usize],
     pub message: &'a str,
     pub args: &'a [AceStateValue],
+    /// PLAN-110：键入先写回 `value: .field` 绑定的（字段, 全文），再派发。
+    pub input: Option<(&'a str, &'a str)>,
+    /// PLAN-110（Q8）：记录载荷（字段按声明序），经 `dispatch_fields` 派发。
+    pub record: Option<&'a [ace_av::age_component::ComponentFieldValue]>,
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +77,7 @@ impl LivePackage {
         };
         let has_todo_service = component.members.iter()
             .any(|row| row.role == "bind" && row.name == TODO_SERVICE_BINDING);
-        let has_shared_store = component.imported_store.is_some();
+        let has_shared_store = !component.imported_stores.is_empty();
         let mut needs_current_models = has_todo_service || has_shared_store ||
             component.emits_outbound || component.has_watches || component.requests_focus
             || component.requests_navigation || uses_context(component);
@@ -106,7 +112,7 @@ impl LivePackage {
             units,
             entry,
             alias,
-            &[PACKAGES_CAPABILITY.into()],
+            &[PACKAGES_CAPABILITY.into(), "av.text.scan/1".into()],
         ) {
             Ok(compiled) => compiled,
             Err(diagnostics)
@@ -192,6 +198,7 @@ impl LivePackage {
             root,
             timers,
             live_children,
+            root_forwards: Default::default(),
         }))
     }
 
@@ -202,7 +209,7 @@ impl LivePackage {
         backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
         store: Option<(&WidgetStoreOwner, &str)>,
         bindings: LiveBindings<'_>,
-    ) -> Result<(Arc<Mutex<MountedWidget>>, Option<Arc<WidgetStoreLease>>, PackageFrame), String> {
+    ) -> Result<(Arc<Mutex<MountedWidget>>, Vec<Arc<WidgetStoreLease>>, PackageFrame), String> {
         let limits = frame_limits();
         let viewport = viewport_width();
         // PLAN-120 (T-14)：控件内建读回通道（进程级共享 provider；会话创建后、
@@ -251,8 +258,8 @@ impl LivePackage {
             let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
             (session, frame)
         };
-        let lease = session.store_lease();
-        Ok((Arc::new(Mutex::new(MountedWidget { session, file_dialog })), lease, frame))
+        let leases = session.store_leases();
+        Ok((Arc::new(Mutex::new(MountedWidget { session, file_dialog })), leases, frame))
     }
 
     pub(super) fn refresh_store(
@@ -354,13 +361,33 @@ impl LivePackage {
         let update = || session.routed_transaction(&limits, || {
             self.update_session(session, file_dialog, revision, event, bindings, &limits)
         });
-        match http {
+        let result = match http {
             Some((cancel, backend)) => session.with_http_worker(
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
                 cancel, Duration::from_secs(30), update,
             ),
             None => update(),
+        };
+        if result.is_ok() {
+            if let Ok(mut forwards) = self.root_forwards.lock() {
+                forwards.extend(session.take_root_forwards());
+            }
         }
+        result
+    }
+
+    /// PLAN-110（Q8）：根消息及其记录载荷字段（声明序）。
+    pub(super) fn payload_messages(&self) -> Vec<(String, Vec<String>)> {
+        self.program.payload_messages()
+    }
+
+    pub(super) fn take_root_forwards(
+        &self,
+    ) -> Vec<(String, Vec<ace_av::age_component::ComponentFieldValue>)> {
+        self.root_forwards
+            .lock()
+            .map(|mut forwards| forwards.drain(..).collect())
+            .unwrap_or_default()
     }
 
     fn update_session(
@@ -375,15 +402,16 @@ impl LivePackage {
         let LiveBindings { file, directory, mutation, open } = bindings;
         if let Some(event) = event {
             let args = event.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
-            if event.instance.is_empty() {
-                if mutation.is_some_and(|binding| binding.reply_name() == event.message)
-                    || directory.is_some_and(|binding| binding.reply_name() == event.message)
-                {
-                    return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
-                }
-                session.dispatch(event.message, &args, limits)?;
+            if event.instance.is_empty()
+                && (mutation.is_some_and(|binding| binding.reply_name() == event.message)
+                    || directory.is_some_and(|binding| binding.reply_name() == event.message))
+            {
+                return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
+            }
+            if let Some(fields) = event.record {
+                session.dispatch_fields(event.message, fields, limits)?;
             } else {
-                session.dispatch_child(event.instance, event.message, &args, limits)?;
+                session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
             }
         }
         // PLAN-120: drive the FileDialog host mailbox (fd_command → model →

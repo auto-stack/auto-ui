@@ -625,6 +625,9 @@ impl Drop for MpvEngine {
     /// 先 `mpv_render_context_free()`，再 `mpv_terminate_destroy()`。
     /// 反序是 UB，故这个顺序无法由调用方改写。
     fn drop(&mut self) {
+        if crate::ui::sched_diag::media_diag() {
+            eprintln!("[p115 media] mpv engine dropped (terminate_destroy)");
+        }
         let sym = self.api.symbols;
 
         // 旧版（API < 1.105）才有「render 必须与 create 同线程」的约束

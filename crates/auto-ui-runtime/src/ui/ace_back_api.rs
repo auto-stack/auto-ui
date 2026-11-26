@@ -300,7 +300,7 @@ fn write_binding(
     let unsupported = || format!("unsupported checked signature for `{name}`");
     let method = endpoint.method.as_str();
     if !identifier(name)
-        || !matches!(method, "GET" | "POST" | "DELETE")
+        || !matches!(method, "GET" | "POST" | "PUT" | "DELETE")
         || endpoint.response != ResponseKind::Json
         || endpoint.is_async
     {
@@ -309,11 +309,20 @@ fn write_binding(
     let mut params = Vec::new();
     let mut fields = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
+        // A `meta str` argument is the request-metadata convention the server
+        // injects. The original Vue client sends it as a query key or body
+        // field and never as a header, so the checked binding carries it the
+        // same way and leaves its interpretation to the endpoint. A `str` path
+        // parameter (`/api/articles/:slug`) is spelt into the URL.
         let ty = match (param.declared_ty.as_str(), param.required, param.source) {
             ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
                 "int"
             }
-            ("str" | "String", true, ParamSource::Query | ParamSource::Body) => "str",
+            (
+                "str" | "String",
+                true,
+                ParamSource::Path | ParamSource::Query | ParamSource::Body | ParamSource::Meta,
+            ) => "str",
             ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
             _ => return Err(unsupported()),
         };
@@ -345,7 +354,13 @@ fn write_binding(
             path_parameters.insert(index);
             literal.push('/');
             path.push(format!("{literal:?}"));
-            path.push(format!("arg{index}.to_string()"));
+            // A text parameter is already URL text; an int is spelt.
+            let declared = endpoint.params[index].declared_ty.trim();
+            path.push(if matches!(declared, "int" | "i32") {
+                format!("arg{index}.to_string()")
+            } else {
+                format!("arg{index}")
+            });
             literal.clear();
         } else {
             if segment.is_empty()
@@ -366,7 +381,7 @@ fn write_binding(
     }
     let result = JsonType::parse(&endpoint.response_decl, types).ok_or_else(unsupported)?;
     result.record_names(records);
-    if method != "POST" {
+    if matches!(method, "GET" | "DELETE") {
         literal.push('?');
     }
     if !literal.is_empty() {
@@ -389,6 +404,11 @@ fn write_binding(
             "    let wire = json.parse(Http.post_json(url, payload))"
         )
         .unwrap(),
+        "PUT" => writeln!(
+            source,
+            "    let wire = json.parse(Http.put_json(url, payload))"
+        )
+        .unwrap(),
         "DELETE" => writeln!(
             source,
             "    let wire = json.parse(Http.delete(url + payload))"
@@ -409,4 +429,135 @@ fn write_binding(
         writeln!(source, "    return {value}\n}}").unwrap();
     }
     Ok(())
+}
+
+/// PLAN-115 r2 integration: the PLAN-115 prep carries its own contract inliner;
+/// master builds a `back::api` unit through `append_contract`. This stub keeps the
+/// prep call-site compiling while the inline path is disabled.
+pub(super) fn contract_source(
+    api_at: &Path,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<String, String> {
+    super::ace_back_api_legacy::contract_source(api_at, names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bindings(source: &str, names: &[&str]) -> String {
+        let ast = auto_lang_core::Parser::from(source).parse().expect("parse back/api.at");
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let mut out = String::new();
+        let mut records = BTreeSet::new();
+        for name in names {
+            write_binding(
+                &mut out,
+                contract
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| endpoint.fn_name == *name)
+                    .expect("declared endpoint"),
+                &api.types,
+                &mut records,
+                BackendTarget::Scoped,
+            )
+            .expect("supported checked signature");
+        }
+        out
+    }
+
+    const META_API: &str = r#"
+pub type User = { id: int }
+#[api(method = "GET", path = "/api/user")]
+pub fn current_user(meta str) User {
+    return User { id: 0 }
+}
+#[api(method = "POST", path = "/api/articles")]
+pub fn create_article(slug str, meta str) User {
+    return User { id: 0 }
+}
+#[api(method = "GET", path = "/api/profiles/:username")]
+pub fn get_profile(username str, meta List<int>) User {
+    return User { id: 0 }
+}
+"#;
+
+    #[test]
+    fn plan111_meta_argument_travels_as_query_key_on_get() {
+        let out = bindings(META_API, &["current_user"]);
+        assert!(out.contains("pub fn current_user(arg0 str) User {"), "{out}");
+        assert!(out.contains("let payload = json.stringify({meta: arg0})"), "{out}");
+        assert!(out.contains("Http.get_json(url + payload)"), "{out}");
+    }
+
+    #[test]
+    fn plan111_meta_argument_travels_as_body_field_after_the_path_slug_on_post() {
+        let out = bindings(META_API, &["create_article"]);
+        assert!(out.contains("pub fn create_article(arg0 str, arg1 str) User {"), "{out}");
+        assert!(
+            out.contains("let payload = json.stringify({slug: arg0, meta: arg1})"),
+            "{out}"
+        );
+        assert!(out.contains("Http.post_json(url, payload)"), "{out}");
+    }
+
+   #[test]
+    fn plan111_text_path_parameters_are_spelt_into_the_url() {
+        let out = bindings(
+            r#"
+pub type Comment = { id: int }
+#[api(method = "POST", path = "/api/articles/:slug/comments")]
+pub fn create_comment(slug str, body str, author str) Comment {
+    return Comment { id: 0 }
+}
+#[api(method = "GET", path = "/api/profiles/:username")]
+pub fn get_profile(username str) Comment {
+    return Comment { id: 0 }
+}
+"#,
+            &["create_comment", "get_profile"],
+        );
+        let create = out.split("pub fn get_profile").next().unwrap();
+        assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0 + \"/comments\""), "{create}");
+        assert!(create.contains("{body: arg1, author: arg2}"), "{create}");
+        let profile = out.split("pub fn get_profile").nth(1).unwrap();
+        assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0 + \"?\""), "{profile}");
+        assert!(profile.contains("Http.get_json(url + payload)"), "{profile}");
+    }
+
+    #[test]
+    fn plan111_put_endpoints_send_the_body_without_a_query() {
+        let out = bindings(
+            r#"
+pub type Article = { id: int }
+#[api(method = "PUT", path = "/api/articles/:slug")]
+pub fn update_article(slug str, title str, description str, body str) Article {
+    return Article { id: 0 }
+}
+"#,
+            &["update_article"],
+        );
+        assert!(out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"), "{out}");
+        assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##), "{out}");
+        assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
+        assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
+    }
+
+    #[test]
+    fn plan111_a_parameter_outside_the_checked_shapes_is_still_unsupported() {
+        let ast = auto_lang_core::Parser::from(META_API).parse().unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let err = write_binding(
+            &mut String::new(),
+            &contract.endpoints[2],
+            &api.types,
+            &mut BTreeSet::new(),
+            BackendTarget::Scoped,
+        )
+        .unwrap_err();
+        assert_eq!(err, "unsupported checked signature for `get_profile`");
+    }
 }

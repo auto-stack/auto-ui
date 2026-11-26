@@ -96,6 +96,7 @@ struct VideoRuntime {
 
 impl VideoRuntime {
     fn new() -> Self {
+        let probe = crate::ui::sched_diag::media_diag();
         match MpvEngine::new() {
             Ok(mut engine) => {
                 // **render context 必须在这里就建**（在第一次 `apply` 触发
@@ -104,6 +105,9 @@ impl VideoRuntime {
                 // 恒假、`render_sw_frame()` 恒报错 ⇒ 画面永远不动。
                 // （这个坑是 T-20 实机验证时用诊断打印抓到的：mpv 明明在播
                 //   time-pos 在走、duration 已解析，就是没有帧。）
+                if probe {
+                    eprintln!("[p115 media] mpv engine created (lib={:?})", super::loader::resolve_library());
+                }
                 if let Err(e) = engine.create_sw_render_context() {
                     return Self {
                         engine: None,
@@ -119,18 +123,26 @@ impl VideoRuntime {
                     pending: Vec::new(),
                 }
             }
-            Err(MpvUnavailable::NoLibrary) => Self {
+            Err(error @ MpvUnavailable::NoLibrary) => {
+                if probe {
+                    eprintln!("[p115 media] mpv engine unavailable: {error}");
+                }
+                Self {
                 engine: None,
                 contract: MediaContract::new(),
                 unavailable: Some("本后端没有 libmpv（未安装运行库），暂无视频解码能力".into()),
                 pending: Vec::new(),
-            },
-            Err(e) => Self {
+            }},
+            Err(e) => {
+                if probe {
+                    eprintln!("[p115 media] mpv engine failed: {e}");
+                }
+                Self {
                 engine: None,
                 contract: MediaContract::new(),
                 unavailable: Some(format!("libmpv 不可用：{e}")),
                 pending: Vec::new(),
-            },
+            }}
         }
     }
 }
@@ -138,6 +150,22 @@ impl VideoRuntime {
 thread_local! {
     /// 按 widget id 索引的运行时。引擎**只在这里**——见模块文档「非 Send 的 mpv 引擎放哪」。
     static RUNTIMES: RefCell<HashMap<u64, VideoRuntime>> = RefCell::new(HashMap::new());
+}
+
+thread_local! {
+    /// 活动控件状态 -> （运行时 id，是否稳定键）。PLAN-115（V-03 "会话退出后释放
+    /// 播放资源"）：`RUNTIMES` 原先没有任何释放路径——每挂载一个视频控件就建一个
+    /// mpv 引擎，页面切走、会话关闭后都留着。控件树状态被 iced 丢弃（卸载）时，
+    /// `VideoWidgetState::drop` 据此把不再被任何活动状态引用的非稳定键运行时移除
+    /// （引擎随之按正确顺序析构）；稳定键运行时按设计跨挂载共享，不在此释放。
+    static STATE_BINDINGS: RefCell<HashMap<u64, (u64, bool)>> = RefCell::new(HashMap::new());
+}
+
+/// 登记一次"该控件状态绘制到了该运行时"（幂等）。
+fn bind_state(state_id: u64, runtime_id: u64, stable: bool) {
+    STATE_BINDINGS.with(|bindings| {
+        bindings.borrow_mut().insert(state_id, (runtime_id, stable));
+    });
 }
 
 /// 取（或建）某 widget 的运行时。
@@ -176,6 +204,93 @@ pub(crate) fn drain_events_for_source(id: u64, source: Option<&str>) -> Vec<Vide
 
 // ───────────────────────── Program / Primitive / Pipeline ─────────────────────────
 
+/// PLAN-115（`<video controls>`）：宿主控件条发给引擎的命令。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoHostCommand {
+    TogglePause,
+    /// 绝对位置（秒）。
+    Seek(f64),
+    ToggleMute,
+}
+
+/// 宿主控件条的显示快照。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VideoSnapshot {
+    pub time: f64,
+    pub duration: f64,
+    pub playing: bool,
+    pub muted: bool,
+}
+
+/// 控件条与 GPU 准备阶段之间的通道：引擎只住在线程局部的运行时里，`prepare` 是唯一
+/// 拿得到它的地方——控件条把命令放进通道，`prepare` 消费并回写快照。
+#[derive(Debug, Default)]
+struct VideoHostShared {
+    pending: std::sync::Mutex<Vec<VideoHostCommand>>,
+    snapshot: std::sync::Mutex<VideoSnapshot>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VideoHostBridge(std::sync::Arc<VideoHostShared>);
+
+impl VideoHostBridge {
+    pub fn push(&self, command: VideoHostCommand) {
+        if let Ok(mut pending) = self.0.pending.lock() {
+            pending.push(command);
+        }
+    }
+
+    pub fn snapshot(&self) -> VideoSnapshot {
+        self.0.snapshot.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    pub(crate) fn take_pending(&self) -> Vec<VideoHostCommand> {
+        self.0.pending.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+    }
+
+    pub(crate) fn publish(&self, snapshot: VideoSnapshot) {
+        if let Ok(mut slot) = self.0.snapshot.lock() {
+            *slot = snapshot;
+        }
+    }
+}
+
+thread_local! {
+    /// 带控件的视频的宿主通道，按**稳定键**缓存（作者 `key:`，否则片源）。视图每帧
+    /// 重建：通道若随帧新建，推进第 N 帧通道的命令永远等不到下一次准备（第 N+1 帧
+    /// 已是另一条通道）——真实点击与脚本命令都会丢。这里保持同一个对象。
+    static HOST_CHANNELS: RefCell<std::collections::BTreeMap<String, VideoHostBridge>> =
+        RefCell::new(std::collections::BTreeMap::new());
+}
+
+/// 取（或建）某个键的宿主通道；顺带清掉只剩注册表自己引用的旧条目。
+pub fn host_channel(key: &str) -> VideoHostBridge {
+    HOST_CHANNELS.with(|channels| {
+        let mut channels = channels.borrow_mut();
+        channels.retain(|_, bridge| std::sync::Arc::strong_count(&bridge.0) > 1);
+        channels
+            .entry(key.to_string())
+            .or_insert_with(VideoHostBridge::default)
+            .clone()
+    })
+}
+
+/// 把一条宿主命令发给一个带控件的视频通道。返回 `false` = 当前没有带控件的视频
+/// （窗口脚本的 `media` 步骤用它报告"没有可操作的对象"）。
+pub fn send_host_command(command: VideoHostCommand) -> bool {
+    HOST_CHANNELS.with(|channels| {
+        let mut channels = channels.borrow_mut();
+        channels.retain(|_, bridge| std::sync::Arc::strong_count(&bridge.0) > 1);
+        match channels.values().next() {
+            Some(bridge) => {
+                bridge.push(command);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
 /// `.at` 侧对 `video` 声明的受控下行 + 目标尺寸（每帧由视图构建器给出）。
 #[derive(Debug, Clone, Default)]
 pub struct VideoWidgetProps {
@@ -193,6 +308,8 @@ pub struct VideoProgram {
     /// 稳定运行时键（`Some` = 跨挂载共享引擎，见 [`stable_runtime_key`]；
     /// `None` = 旧行为，运行时键 = 每实例分配的 state id）。
     runtime_key: Option<u64>,
+    /// PLAN-115：`<video controls>` 的宿主通道（`None` = 无控件）。
+    host: Option<VideoHostBridge>,
 }
 
 impl VideoProgram {
@@ -200,7 +317,14 @@ impl VideoProgram {
         Self {
             props,
             runtime_key: None,
+            host: None,
         }
+    }
+
+    /// PLAN-115：挂宿主控件通道（`render_video` 在 `controls` 为真时挂）。
+    pub fn with_host_bridge(mut self, host: Option<VideoHostBridge>) -> Self {
+        self.host = host;
+        self
     }
 
     /// 挂稳定运行时键（`render_video` 在解析 `key:` 属性后调用）。
@@ -237,6 +361,25 @@ impl Default for VideoWidgetState {
     }
 }
 
+impl Drop for VideoWidgetState {
+    fn drop(&mut self) {
+        // PLAN-115：控件卸载（iced 丢弃其树状态）→ 该状态对运行时的引用解除。
+        let released = STATE_BINDINGS.with(|bindings| {
+            let mut bindings = bindings.borrow_mut();
+            let Some((runtime_id, stable)) = bindings.remove(&self.id) else {
+                return None;
+            };
+            let still_used = bindings.values().any(|(id, _)| *id == runtime_id);
+            (!stable && !still_used).then_some(runtime_id)
+        });
+        if let Some(runtime_id) = released {
+            RUNTIMES.with(|runtimes| {
+                runtimes.borrow_mut().remove(&runtime_id);
+            });
+        }
+    }
+}
+
 impl<Message: 'static> shader::Program<Message> for VideoProgram {
     type State = VideoWidgetState;
     type Primitive = VideoPrimitive;
@@ -247,12 +390,15 @@ impl<Message: 'static> shader::Program<Message> for VideoProgram {
         _cursor: mouse::Cursor,
         _bounds: Rectangle,
     ) -> Self::Primitive {
+        let runtime_id = self.resolve_runtime_id(state.id);
+        bind_state(state.id, runtime_id, self.runtime_key.is_some());
         VideoPrimitive {
             // 稳定键优先（跨挂载共享引擎），缺省回落每实例 id（旧行为）。
-            id: self.resolve_runtime_id(state.id),
+            id: runtime_id,
             down: self.props.down.clone(),
             width: self.props.width,
             height: self.props.height,
+            host: self.host.clone(),
         }
     }
 }
@@ -264,6 +410,8 @@ pub struct VideoPrimitive {
     down: VideoContractDown,
     width: u32,
     height: u32,
+    /// PLAN-115：宿主控件通道（`None` = 无控件）。
+    host: Option<VideoHostBridge>,
 }
 
 impl VideoPrimitive {
@@ -302,10 +450,26 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
             };
             let previous_source = rt.contract.applied().src.clone();
             rt.contract.apply(engine, &self.down);
+            // PLAN-115：宿主控件命令——在下行之后应用，保证本帧的作者面值先落盘。
+            if let Some(host) = &self.host {
+                for command in host.take_pending() {
+                    let result = rt.contract.host_control(engine, command);
+                    if crate::ui::sched_diag::media_diag() {
+                        let snapshot = rt.contract.host_snapshot(engine);
+                        eprintln!(
+                            "[p115 media] host command {:?} -> {:?} (time={:.2}s duration={:.2}s playing={} muted={})",
+                            command, result, snapshot.time, snapshot.duration, snapshot.playing, snapshot.muted
+                        );
+                    }
+                }
+            }
             if previous_source != rt.contract.applied().src {
                 rt.pending.clear();
             }
             let events = rt.contract.poll(engine);
+            if let Some(host) = &self.host {
+                host.publish(rt.contract.host_snapshot(engine));
+            }
             if rt.contract.applied().src.as_deref() == Some("") {
                 engine.discard_frame();
                 pipeline.targets.remove(&self.id);
@@ -315,6 +479,10 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
             // 只在这帧真有新帧可渲染时才推进（`has_new_frame` 来自
             // ADVANCED_CONTROL，是 T-15 实测的生产形状）。
             if engine.has_new_frame() {
+                // PLAN-115 diagnostic (off by default): a decoded frame reached the surface.
+                if crate::ui::sched_diag::media_diag() {
+                    eprintln!("[p115 media] new frame presented");
+                }
                 let (gw, gh) = (w, h);
                 pipeline.ensure_target(device, queue, self.id, gw, gh);
                 if let Some(targets) = pipeline.targets.get_mut(&self.id) {
@@ -482,5 +650,69 @@ impl std::fmt::Debug for VideoPipeline {
             .field("targets", &self.targets.len())
             .field("targets_created", &self.targets_created)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_without_engine() -> VideoRuntime {
+        VideoRuntime {
+            engine: None,
+            contract: MediaContract::new(),
+            unavailable: None,
+            pending: Vec::new(),
+        }
+    }
+
+    fn runtime_exists(id: u64) -> bool {
+        RUNTIMES.with(|runtimes| runtimes.borrow().contains_key(&id))
+    }
+
+    /// PLAN-115（V-03 "会话退出后释放播放资源"）：`RUNTIMES` 原先没有任何释放路径。
+    /// 控件树状态被丢弃（卸载/会话关闭）时，不再被任何活动状态引用的非稳定键运行时
+    /// 必须移除（引擎随之析构）。
+    #[test]
+    fn plan115_dropped_widget_states_release_their_unshared_runtime() {
+        RUNTIMES.with(|runtimes| runtimes.borrow_mut().clear());
+        STATE_BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+
+        RUNTIMES.with(|runtimes| {
+            runtimes.borrow_mut().insert(7_001, runtime_without_engine());
+            runtimes.borrow_mut().insert(7_002, runtime_without_engine());
+        });
+        bind_state(1, 7_001, false);
+        bind_state(2, 7_001, false);
+        bind_state(3, 7_002, false);
+        assert!(runtime_exists(7_001) && runtime_exists(7_002));
+
+        // 仍被另一个活动状态引用：保留。
+        drop(VideoWidgetState { id: 1 });
+        assert!(runtime_exists(7_001), "a runtime still referenced by a live state must survive");
+
+        // 最后一个引用解除：移除。
+        drop(VideoWidgetState { id: 2 });
+        assert!(!runtime_exists(7_001), "the last dropped state must release the runtime");
+
+        // 从未登记过的状态：不影响任何运行时。
+        drop(VideoWidgetState { id: 99 });
+        assert!(runtime_exists(7_002));
+
+        drop(VideoWidgetState { id: 3 });
+        assert!(!runtime_exists(7_002));
+    }
+
+    /// 稳定键运行时按设计跨挂载共享，不随单个控件状态的丢弃而释放。
+    #[test]
+    fn plan115_stable_key_runtimes_survive_state_drops() {
+        RUNTIMES.with(|runtimes| runtimes.borrow_mut().clear());
+        STATE_BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+        RUNTIMES.with(|runtimes| {
+            runtimes.borrow_mut().insert(8_001, runtime_without_engine());
+        });
+        bind_state(11, 8_001, true);
+        drop(VideoWidgetState { id: 11 });
+        assert!(runtime_exists(8_001), "a stable-key runtime is shared across mounts");
     }
 }

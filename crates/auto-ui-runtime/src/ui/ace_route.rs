@@ -65,14 +65,23 @@ pub(super) fn front_package_units_with(
     // （`use stylekit.styles: caption_text`）落成本地 `style` 声明并空白化导入行；
     // **不**内联 store/helper（多单元编译不允许重复 store）。
     let root = super::ace_source_prep::project_root_of(app);
-    let unit = |id: String, source: String| PackageModuleInput {
-        package: "app".into(),
-        version: "1.0.0".into(),
-        id,
-        source: super::ace_widget_packages::normalize_legacy_json_import(
-            super::ace_source_prep::prepare_package_source(&root, &rewrite(&source)),
-        ),
-        provider: None,
+    let unit = |id: String, source: String| {
+        // PLAN-115 r2：纯 store 单元（只有 `store` 声明、没有 widget）由
+        // `prepare_store_units` 处理；包面 prep 在消费单元上运行，避免把
+        // store 声明/合同符号重复内联到声明单元本身。
+        let is_store_unit = !source.contains("widget ")
+            && source.lines().any(|line| line.trim_start().starts_with("store "));
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id,
+            source: super::ace_widget_packages::normalize_legacy_json_import(if is_store_unit {
+                rewrite(&source)
+            } else {
+                super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
+            }),
+            provider: None,
+        }
     };
     let mut paths = BTreeMap::from([("app::app".to_string(), app.to_path_buf())]);
     let mut units = vec![unit("app".into(), source.into())];

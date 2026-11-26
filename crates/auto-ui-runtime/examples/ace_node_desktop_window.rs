@@ -19,6 +19,8 @@ use auto_lang_core::file_session::FileWritePermissions;
 use auto_ui_runtime::ui::ace_node_desktop::{
     install_bridge, AceNodeDesktopWindow, NodeDesktopBridge, PenPhase, ScriptStep, SendValue,
 };
+#[cfg(feature = "mpv-widget")]
+use auto_ui_runtime::ui::mpv::VideoHostCommand;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -37,8 +39,12 @@ fn main() {
     let mut package_entry: Option<String> = None;
     // PLAN-116 T-03：多单元应用的产品路径入口，及其后端供给。
     let mut project_app: Option<String> = None;
+    let mut stream_routes: Vec<Option<String>> = Vec::new();
     let mut app_id: Option<String> = None;
     let mut media_root: Option<String> = None;
+    // PLAN-110：直接指向一个已运行的 HTTP 后端（不经过 back_proxy）——把源里
+    // `"/api/…"` 字面量前缀化为 `<origin>/api/…`，用于 AV 真实端点证据。
+    let mut back_origin: Option<String> = None;
     let mut file_root: Option<String> = None;
     let mut file_writes = FileWritePermissions::default();
     // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 opt-in；证据入 bridge evidence）。
@@ -55,8 +61,11 @@ fn main() {
             "--package" => package_spec = args.next(),
             "--entry" => package_entry = args.next(),
             "--project" => project_app = args.next(),
+            // PLAN-110（Q8）：`变体=根消息`，把一个流变体改派到指定的根消息（可重复）。
+            "--stream-route" => stream_routes.push(args.next()),
             "--app-id" => app_id = args.next(),
             "--media-root" => media_root = args.next(),
+            "--back-origin" => back_origin = args.next(),
             "--file-root" => file_root = Some(args.next().expect("--file-root <directory>")),
             "--sqlite-db" => sqlite_db = Some(args.next().expect("--sqlite-db <path>")),
             "--file-writes" => {
@@ -84,7 +93,14 @@ fn main() {
     // being answered for as long as the session is open.
     let mut media_proxy = None;
     let mut bridge = if let Some(app) = &project_app {
-        let rewrite: Box<dyn Fn(&str) -> String + Sync> = match (&media_root, &app_id) {
+        let rewrite: Box<dyn Fn(&str) -> String + Sync> = if let Some(origin) = &back_origin {
+            let origin = origin.trim_end_matches('/').to_string();
+            Box::new(move |source| {
+                source
+                    .replace("\"/api/", &format!("\"{origin}/api/"))
+                    .replace("'/api/", &format!("'{origin}/api/"))
+            })
+        } else { match (&media_root, &app_id) {
             (Some(root), Some(id)) => {
                 let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
                     lazy_sessions: false,
@@ -113,7 +129,7 @@ fn main() {
             }
             // A back end without a declared media root, or no back end at all.
             _ => Box::new(|source| source.to_string()),
-        };
+        }};
         match NodeDesktopBridge::load_app(std::path::Path::new(app), instances, rewrite.as_ref()) {
             Ok(b) => b,
             Err(e) => {
@@ -219,6 +235,21 @@ fn main() {
         eprintln!("ace_node_desktop_window: open failed: {e}");
         std::process::exit(5);
     }
+    let mut bridge = bridge;
+    // PLAN-110（Q8）：有真后端时订阅它的 `~Stream` 端点（SSE），事件按变体派发给根消息。
+    if let (Some(app), Some(origin)) = (&project_app, &back_origin) {
+        if let Some(root) = std::path::Path::new(app).ancestors().find(|p| p.join("pac.at").is_file()) {
+            let endpoints = auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(&root.to_string_lossy());
+            // 一条参数里可写多段（逗号分隔），也可重复给参数。
+            let overrides: Vec<(String, String)> = stream_routes
+                .iter()
+                .flatten()
+                .flat_map(|spec| spec.split(','))
+                .filter_map(|spec| spec.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())))
+                .collect();
+            bridge.subscribe_streams(origin.trim_end_matches('/'), &endpoints, &overrides);
+        }
+    }
     install_bridge(bridge);
 
     // Observe the window thread's progress and preserve the snapshot on timeout.
@@ -311,9 +342,17 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let text = fields.collect::<Vec<_>>().join(":");
                 if action == "pagetype" {
-                    ScriptStep::TypePageText { instance, target, text }
+                    ScriptStep::TypePageText {
+                        instance,
+                        target,
+                        text,
+                    }
                 } else {
-                    ScriptStep::TypeText { instance, target, text }
+                    ScriptStep::TypeText {
+                        instance,
+                        target,
+                        text,
+                    }
                 }
             }
             // PLAN-118：画布 tap——tick:tap:实例:目标:x:y（场景 hit_test
@@ -364,6 +403,26 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Send { instance, message, value }
             }
+            // PLAN-115: tick:media:<playpause|seek:<seconds>|mute> — operate the native
+            // <video controls> bar (same channel as a real click).
+            #[cfg(feature = "mpv-widget")]
+            "media" => {
+                let control = fields.next().unwrap_or("");
+                let seconds = fields.next();
+                let command = match control {
+                    "playpause" => VideoHostCommand::TogglePause,
+                    "mute" => VideoHostCommand::ToggleMute,
+                    "seek" => VideoHostCommand::Seek(seconds.unwrap_or("").parse().unwrap_or_else(|_| {
+                        eprintln!("ace_node_desktop_window: media seek needs a number of seconds");
+                        std::process::exit(2);
+                    })),
+                    other => {
+                        eprintln!("ace_node_desktop_window: unknown media action `{other}`");
+                        std::process::exit(2);
+                    }
+                };
+                ScriptStep::Media { command }
+            }
             "navigate" => ScriptStep::Navigate { path: fields.collect::<Vec<_>>().join(":") },
             "close" => ScriptStep::Close,
             "reopen" => ScriptStep::Reopen,
@@ -396,3 +455,4 @@ fn percent_decode(text: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+

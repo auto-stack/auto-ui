@@ -698,7 +698,9 @@ impl FrameView<'_> {
     fn video(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
         let flag = |key: &str| prop(element, key) == Some("true");
         View::Video {
-            src: prop(element, "src").unwrap_or_default().to_owned(),
+            // PLAN-115 (G7): the same resource map as the component-face renderer
+            // (`AUTO_MEDIA_ORIGIN_MAP`).
+            src: super::widgets::map_media_origin(prop(element, "src").unwrap_or_default().to_owned()),
             paused: prop(element, "paused").map_or(true, |value| value == "true"),
             position: number(element, "position"),
             volume: number(element, "volume").unwrap_or(100.0).round().clamp(0.0, 100.0) as i32,
@@ -727,6 +729,8 @@ impl FrameView<'_> {
             on_media_error: self.report(path, MediaKey::MediaError),
             media_key: prop(element, "key").filter(|key| !key.is_empty()).map(str::to_owned),
             style,
+            // PLAN-115：`controls` → 原生控件条（浏览器 `<video controls>` 的对应物）。
+            controls: flag("controls"),
         }
     }
 

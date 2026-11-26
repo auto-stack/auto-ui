@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ace_av::age_component::ComponentFieldValue;
 use ace_av::age_package::{WidgetElement, WidgetEvent, WidgetViewItem};
 use ace_av::age_package::live_session::{WidgetFocusRequest, WidgetNavigationRequest};
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePackageDescription, AgeWidgetProperty, AgeWidgetRef, AgeWidgetRefs,
+    ForwardLiteral,
 };
 
 use crate::ui::ace_vue_script::channel_pascal;
@@ -161,6 +163,8 @@ pub struct PackageAction {
     pub(super) input_value: Option<usize>,
     /// PLAN-120：`oninput` 属于受检编辑器（接受 `EditorChange`）而非文本控件。
     editor_change: bool,
+    /// PLAN-110：`input (value: .field)` 绑定的模型字段；键入全文先写回它。
+    pub(super) value_field: Option<String>,
     disabled: bool,
     queued_control: Option<String>,
 }
@@ -651,7 +655,7 @@ impl ViewBindings<'_> {
                 if path.is_empty() || self.live_children {
                     continue;
                 }
-                let (node, message, instance) = self.route(&timer.message)?;
+                let (node, message, instance, _) = self.route(&timer.message)?;
                 let component = &self.description.components[node];
                 if !component.messages.iter().any(|row| row.name == message && row.payload.is_empty()) {
                     return Err(format!("ace.desktop.widget-timer: '{message}' must take no payload"));
@@ -858,7 +862,9 @@ impl ViewBindings<'_> {
     }
 
     fn action(&mut self, event: &WidgetEvent, disabled: bool) -> Result<usize, String> {
-        let (node, message, instance) = self.route(&event.message)?;
+        let (node, message, instance, carried) = self.route(&event.message)?;
+        let forwarded = (!carried.is_empty()).then(|| WidgetEvent { args: carried, ..event.clone() });
+        let event = forwarded.as_ref().unwrap_or(event);
         let target = self.actions.len();
         self.actions.push(PackageAction {
             source: event.clone(),
@@ -868,6 +874,7 @@ impl ViewBindings<'_> {
             anchor: self.description.components[node].head_span,
             input_value: event.input_text,
             editor_change: false,
+            value_field: None,
             disabled,
             queued_control: None,
         });
@@ -889,6 +896,7 @@ impl ViewBindings<'_> {
                     let editor = matches!(element.tag.as_str(), "code_editor" | "code-editor");
                     let target = self.editor_action(event, true)?;
                     self.actions[target].editor_change = editor;
+                    self.actions[target].value_field = bound_field(element);
                     control.input = Some(target);
                     if element.tag == "input" {
                         control.editor_focus = Some(crate::ui::view::fallback_input_id(
@@ -987,17 +995,28 @@ impl ViewBindings<'_> {
         self.queued_actions.entry(key).and_modify(|previous| *previous = None).or_insert(Some(target));
     }
 
-    fn route(&self, message: &str) -> Result<(usize, String, Vec<usize>), String> {
+    /// Resolve an event to `(component, message, instance path, forwarded payload)`.
+    ///
+    /// PLAN-110: a unit handler whose body only calls a channel is a pass-through.
+    /// A live stateful component still runs that handler itself (the verified code
+    /// delivers the channel call); a pass-through skipped here keeps the author's
+    /// constant payload as the event payload instead of dropping it.
+    fn route(&self, message: &str) -> Result<(usize, String, Vec<usize>, Vec<ComponentFieldValue>), String> {
         let mut message = message;
+        let mut carried = Vec::new();
         for (node, site, position) in self.nodes.iter().rev() {
             let component = &self.description.components[*node];
             let forward = component.handler_forwards.get(message);
-            if forward.is_none() && component
-                .handler_msgs
-                .iter()
-                .any(|handler| handler == message)
-            {
-                return Ok((*node, message.to_owned(), position.clone()));
+            let handled = component.handler_msgs.iter().any(|handler| handler == message);
+            let literals = forward.map(|(_, literals)| literals.as_slice()).unwrap_or_default();
+            let stateful = forward.is_none()
+                || component.handler_msgs.len() != component.handler_forwards.len()
+                || !component.fields.is_empty();
+            if handled && (forward.is_none() || (self.live_children && stateful && !literals.is_empty())) {
+                return Ok((*node, message.to_owned(), position.clone(), carried));
+            }
+            if !literals.is_empty() {
+                carried = literals.iter().map(forwarded_literal).collect();
             }
             message = site
                 .and_then(|site| {
@@ -1009,7 +1028,7 @@ impl ViewBindings<'_> {
                             return None;
                         };
                         let matches = match forward {
-                            Some(channel) => name == channel,
+                            Some((channel, _)) => name == channel,
                             None => channel_pascal(name) == message,
                         };
                         matches.then_some(target.as_str())
@@ -1026,6 +1045,21 @@ impl ViewBindings<'_> {
             "ace.desktop.widget-event-route: unresolved callback `{message}`"
         ))
     }
+}
+
+/// PLAN-110: a constant payload of a unit handler keeps the author's literal kind
+/// (`"42"` stays a string; it is not re-inferred from its text).
+fn forwarded_literal(literal: &ForwardLiteral) -> ComponentFieldValue {
+    match literal {
+        ForwardLiteral::Str(text) => ComponentFieldValue::Str(text.clone()),
+        ForwardLiteral::Int(value) => ComponentFieldValue::Int(*value),
+        ForwardLiteral::Bool(value) => ComponentFieldValue::Bool(*value),
+    }
+}
+
+/// PLAN-110：`input (value: .field)` 绑定的模型字段；键入全文先写回它。
+fn bound_field(element: &WidgetElement) -> Option<String> {
+    (element.tag == "input").then(|| element.value_field.clone()).flatten()
 }
 
 fn property<'a>(element: &'a WidgetElement, name: &str) -> Option<&'a str> {

@@ -199,6 +199,84 @@ A `progress` control with `onseek`
 sends a seek fraction. The display-only control shows its current value
 relative to its declared maximum.
 
+A video control without an authored `key` owns one media runtime. The runtime
+is created when the control is first prepared for rendering and released, in
+the engine's documented teardown order, when the last widget state that drew
+to it is dropped, as on closing the session. A page that replaces another
+page at the same tree position keeps that widget state and therefore its
+runtime; the engine is then reused for the new source. A control
+with a `key` shares one runtime with every mount of the same key in the
+session and keeps it across mounts; that runtime is not released when the
+session closes. In the Vue checked widget view a `video` control is the HTML
+`video` element driven by `src`, `controls`, `paused`, `muted`, `volume`,
+`rate`, `position` and its label; media events are not reported back to the
+model there.
+
+On the Iced host, a `video` control with `controls` renders a host control bar
+above the video surface, at the top of the video area: play/pause, a clickable
+progress track, the elapsed and total time, and a mute toggle. The bar's
+commands drive the media engine
+directly. They are applied after the authored downlink of the frame and do not
+overwrite the applied authored values, so a later change of the authored
+`paused`, `position` or `muted` still takes over through the ordinary
+difference. The displayed time and progress come from the engine snapshot
+published during rendering and can lag one view rebuild. The channel is keyed
+by the authored `key`, otherwise by the source, and is dropped lazily when a
+later lookup finds no control referencing it. A click on the track seeks to the
+clicked fraction of the declared duration; an unknown duration seeks to zero.
+Two controls without an authored `key` that share one source share that
+channel: the first prepared control consumes the commands and the displayed
+snapshot follows the last publisher. An authored `key` separates them.
+
+The host environment variable `AUTO_MEDIA_ORIGIN_MAP` (`from=to;from=to`,
+opt-in) rewrites the origin of a `video` source on the checked package view
+of the Iced host: a source that starts with `from` is served from `to` with
+the rest of the path. Without the variable sources are unchanged. The same
+variable also applies to `video` on the component-face renderer, which
+predates this behavior.
+
+## Fill-height child in a fixed centered column (PLAN-115)
+
+The Iced host has a scroll fallback for a fixed-height column with
+`justify-center` or `justify-end` and `overflow-hidden`: the content goes
+into a scrollable that shrinks to its content, so short content is centered
+vertically and long content scrolls. The fallback assumes that no child of
+the column has a fill height (`h-full`); a fill-height child resolves to zero
+height inside the shrinking scroll content. When the column has a fill-height
+child, such as `<video class="w-full h-full">`, the fallback is not applied:
+the fixed-height container gives its height to the child directly and the
+column is not scrollable. The decision looks only at the
+column's own direct children and is not carried over to another column.
+
+## Checked widget views on a route (PLAN-115)
+
+A checked widget view carries route commands and route parameters. A route
+command handler gets a navigation hook that runs from the committed root
+model after the handler's own work; route parameters seed the root model
+before `Init`. This replaces the earlier `sfc-widget-route` boundary, under
+which a checked widget view with route commands or parameters was rejected.
+On the Vue host an entry that imports a shared store takes the checked
+widget lane, because the plain Vue lane compiles handler bodies with a
+replay scenario that a shared-store consumer does not admit.
+
+A `use back.api` contract forms a `back::api` package unit and the checked
+package view runs with that backend session. Its `auto:back:` requests go to
+the session through the same path and query validation, same-origin only.
+
+## Source normalizations before the checked compile (PLAN-115)
+
+AutoUI normalizes authored front sources before the checked compile. The AGE
+language is not changed by them.
+- An optional model field `var x ?T = None` stays optional and is checked
+  natively; `x == None` / `x != None` and field reads on a narrowed optional
+  are accepted without rewriting it into a list.
+- A store handler's `let x = if <cond> { "<literal>" } else { <value> }`
+  becomes a typed local followed by a statement-level `if`. A by-value read of
+  a string field or a string payload in a store handler is cloned.
+- A `button` whose label is a bare identifier becomes an interpolated label.
+- Store model fields written as bracket lists are typed as `List<T>` for the
+  package face.
+
 Closing a session releases its model and event bindings. A scripted click
 can survive a model update when its action structure still matches. Pointer
 actions are validated against their captured frame revision and current
@@ -208,3 +286,28 @@ Checked desktop package sessions use a 64 MiB slot budget. The ordinary AV
 runtime keeps its own default budget. When the checked AV host has no native
 open-file dialog effect, the player treats the empty result as cancellation.
 Vue keeps the browser's local file picker.
+
+## Checked package forwarding, input binding, and SSE streams (PLAN-110)
+
+For checked packages that use HTTP, child-to-parent root forwards queued during
+a child dispatch or worker completion are drained by `LivePackage` and replayed
+through `PackageStateEngine` against the root instance, publishing the final
+root frame without intermediate child frames. Skipped pass-through unit handlers
+preserve their authored constant literal payloads and literal kinds (`"42"`
+stays text, `7` stays an integer, `true` stays a boolean) when routed directly.
+
+Checked `input` controls with `value: .field` carry their bound field name in
+`PackageAction` and write the typed text back through `dispatch_input` before
+running `oninput` (allowing `oninput` handlers that take no text parameter).
+Plain HTTP write calls (`POST`/`PUT`/`PATCH`) send `application/json` content
+type for request bodies, while empty `GET` requests keep the plain content type.
+
+When a backend declares `~Stream` endpoints, the desktop host opens one HTTP/1.1
+SSE reader thread per endpoint and queues parsed events into `StreamHub`. Events
+are dispatched **only** when explicitly mapped via `--stream-route
+Variant=RootMessage`; unmapped variants are skipped without dispatching and
+counted in `streams[].skipped`. If a stream event arrives while an HTTP
+transition is in flight, it is re-queued at the head of the queue rather than
+dropped. On the A2Vue lane, store composables subscribe via `EventSource` to a
+backend `~Stream` endpoint whenever the store's handlers match that stream's
+enum variants.

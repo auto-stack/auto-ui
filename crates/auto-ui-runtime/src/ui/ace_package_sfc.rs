@@ -65,7 +65,6 @@ pub fn generate_package_front_sfc(
     // （model 形态 / 控制转移 / 元素所有权 / 自调用内联），否则包面看不到该
     // store 声明（"model has no field `store`" 实证）。
     let mut units = super::ace_source_prep::prepare_store_units(units);
-    p119_dump_units("after_prepare", &units);
         back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
         // PLAN-119：单单元 inspection 看不见**跨单元 store 导入**（`.store.*` 会报
     // `model has no field store`）。该类源改用组件面 prep 后的同源形做
@@ -79,26 +78,8 @@ pub fn generate_package_front_sfc(
                 .unwrap_or_else(|| app_at.parent().unwrap_or(app_at));
             let prepared = super::ace_source_prep::prepare_component_source(root, source)
                 .map_err(|prep| format!("{error}; prep: {prep}"))?;
-            let stores = prepared
-                .source
-                .lines()
-                .filter(|line| line.trim_start().starts_with("store "))
-                .count();
             let package_ready = p119_package_list_spelling(&prepared.source);
             let probe = package_candidates(&package_ready);
-            let _ = std::fs::write(
-                "D:/autostack/plan-artifacts/plan-119/fallback.log",
-                format!(
-                    "len={} store_lines={stores} candidates={:?} first_stores={:?}",
-                    prepared.source.len(),
-                    probe.as_ref().map(|n| n.len()),
-                    probe
-                        .as_ref()
-                        .ok()
-                        .and_then(|n| n.first())
-                        .map(|node| node.stores.len())
-                ),
-            );
             probe?
         }
     };
@@ -127,7 +108,7 @@ struct PackageSfc {
     source: String,
     uses_runtime: bool,
     uses_routed_store: bool,
-    embedded_store_module: Option<String>,
+    embedded_store_modules: Vec<String>,
     embedded_widget_modules: BTreeSet<String>,
 }
 
@@ -144,34 +125,6 @@ pub fn generate_routed_front_sfc(
         .map_err(|error| format!("{}: {error}", app_at.display()))
 }
 
-/// Generate an app with an authored component package and no route outlet.
-fn p119_store_count(label: &str, units: &[ace_core::source::packages::PackageModuleInput]) {
-    let n: usize = units
-        .iter()
-        .map(|u| u.source.matches("store MinesweeperStore").count())
-        .sum();
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("D:/autostack/plan-artifacts/plan-119/store-count.log")
-    {
-        let _ = writeln!(f, "stage={label} store_decls={n} units={}", units.len());
-    }
-}
-fn p119_dump_units(label: &str, units: &[ace_core::source::packages::PackageModuleInput]) {
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("D:/autostack/plan-artifacts/plan-119/units.log")
-    {
-        for u in units {
-            let stores = u.source.lines().filter(|l| l.trim_start().starts_with("store ")).count();
-            let _ = writeln!(f, "{label} unit={} store_lines={stores} len={}", u.id, u.source.len());
-        }
-    }
-}
 /// PLAN-119：inspection 用**包面拼写**——`[]T` 列表字段改为 `List<T>`
 /// （包面 view 无法观察方括号列表字段：`package view cannot observe bracket
 /// list model field`）。
@@ -338,26 +291,8 @@ fn linked_front_legacy(
                 .unwrap_or_else(|| app_at.parent().unwrap_or(app_at));
             let prepared = super::ace_source_prep::prepare_component_source(root, source)
                 .map_err(|prep| format!("{error}; prep: {prep}"))?;
-            let stores = prepared
-                .source
-                .lines()
-                .filter(|line| line.trim_start().starts_with("store "))
-                .count();
             let package_ready = p119_package_list_spelling(&prepared.source);
             let probe = package_candidates(&package_ready);
-            let _ = std::fs::write(
-                "D:/autostack/plan-artifacts/plan-119/fallback.log",
-                format!(
-                    "len={} store_lines={stores} candidates={:?} first_stores={:?}",
-                    prepared.source.len(),
-                    probe.as_ref().map(|n| n.len()),
-                    probe
-                        .as_ref()
-                        .ok()
-                        .and_then(|n| n.first())
-                        .map(|node| node.stores.len())
-                ),
-            );
             probe?
         }
     };
@@ -367,11 +302,8 @@ fn linked_front_legacy(
     // （model 形态 / 控制转移 / 元素所有权 / 自调用内联），否则包面看不到该
     // store 声明（"model has no field `store`" 实证）。
     let mut units = super::ace_source_prep::prepare_store_units(units);
-    p119_dump_units("after_prepare", &units);
     back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
-    p119_store_count("after_units", &units);
     let widget_paths = append_widget_packages(app_at, source, &candidates, &mut units)?;
-    p119_store_count("after_widget_packages", &units);
     let checked_host = checked_host_members(&root.members);
     if widget_paths.is_empty() && !checked_host {
         return Ok(None);
@@ -450,9 +382,9 @@ fn generate_routed_package_sfcs_with_paths(
     )?;
     let mut uses_runtime = app.uses_runtime;
     let mut uses_routed_store = app.uses_routed_store;
-    let store_path = |sfc: &PackageSfc| sfc.embedded_store_module.as_ref()
-        .and_then(|module| paths_by_module.get(module)).and_then(|path| path.canonicalize().ok());
-    let mut embedded_store_sources: BTreeSet<_> = store_path(&app).into_iter().collect();
+    let store_paths = |sfc: &PackageSfc| sfc.embedded_store_modules.iter()
+        .filter_map(|module| paths_by_module.get(module)).filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>();
+    let mut embedded_store_sources: BTreeSet<_> = store_paths(&app).into_iter().collect();
     let mut pages = std::collections::BTreeMap::new();
     let mut paths = Vec::new();
     for route in table.routes() {
@@ -467,7 +399,7 @@ fn generate_routed_package_sfcs_with_paths(
             Ok((sfc, sources)) => {
                 uses_runtime |= sfc.uses_runtime;
                 uses_routed_store |= sfc.uses_routed_store;
-                embedded_store_sources.extend(store_path(&sfc));
+                embedded_store_sources.extend(store_paths(&sfc));
                 embedded_widget_sources.extend(sources);
                 pages.insert(route.module.clone(), sfc.source);
                 route.module.clone()
@@ -556,7 +488,7 @@ fn generate_package_sfc_leaf(
         .find(|component| component.module == entry && component.name == node.name.name)
         .ok_or_else(|| "package declares no component".to_string())?;
     let routed_live = route.is_some()
-        && (entry_component.imported_store.is_some() || entry_component.requests_navigation);
+        && (!entry_component.imported_stores.is_empty() || entry_component.requests_navigation);
     if routed_live || compiled.first_widget_ref().is_some() || checked_host_members(&node.members) {
         if route.as_ref().is_some_and(|page| page.legacy_only) {
             return Err("source.age.sfc-widget-route: route command requires legacy replay".into());
@@ -909,7 +841,7 @@ fn generate_package_sfc_leaf(
         source,
         uses_runtime: !has_lists && !runtime_imports.is_empty(),
         uses_routed_store: false,
-        embedded_store_module: None,
+        embedded_store_modules: Vec::new(),
         embedded_widget_modules: BTreeSet::new(),
     })
 }

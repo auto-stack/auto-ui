@@ -58,7 +58,13 @@ pub fn pac_dep_roots(project_root: &Path) -> Vec<(String, PathBuf)> {
                 .unwrap_or("")
                 .trim();
             if !rel.is_empty() {
-                let root = project_root.join(rel);
+                // 相对工程根（宿主按相对 `--source` 调用时工程根可能是空串/单段）
+                // 直接逐段化简会把 `../stylekit` 的上级段弹空、静默吃成
+                // `stylekit`——先拼到当前目录再化简（PLAN-110 实证：依赖样式
+                // 在任何相对路径入口里都从未内联过）。绝对工程根不受影响
+                // （`Path::join` 遇绝对路径即替换）。
+                let base = std::env::current_dir().unwrap_or_default();
+                let root = base.join(project_root).join(rel);
                 out.push((name.clone(), normalize(root)));
             }
             pending = None;
@@ -1076,6 +1082,18 @@ fn rewrite_typed_list_field(line: &str) -> Option<String> {
 /// 文件所在目录。
 pub fn project_root_of(path: &Path) -> PathBuf {
     let start = if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) };
+    // PLAN-111（023 原样入口 `--project src/front/app.at`）：相对路径先落到绝对
+    // 路径，否则根会是空路径——`pac_dep_roots` 里 `normalize` 会把 `dep path` 的
+    // 前导 `..` 吃掉（`../stylekit` → `stylekit`），依赖样式静默内联失败，页面
+    // 在 `style: input_field` 处报未定义名。绝对入口没有这个问题。
+    let start = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(start))
+            .unwrap_or_else(|_| start.to_path_buf())
+    };
+    let start = start.as_path();
     let mut cursor = Some(start);
     while let Some(dir) = cursor {
         if dir.join("pac.at").is_file() {
@@ -1085,11 +1103,720 @@ pub fn project_root_of(path: &Path) -> PathBuf {
     }
     normalize(start.to_path_buf())
 }
+/// PLAN-115：前端单元发现（与真实装载入口同源：`src/front` + `src/front/pages/**`，
+/// 不含入口文件本身）。诊断与 A2Vue 产品 lane 传参共用。
+pub fn front_app_modules(app_at: &Path) -> Result<Vec<PathBuf>, String> {
+    super::ace_route::front_route_modules(app_at)
+}
+
+/// PLAN-115：一个工程入口的**全部前端单元**及各自的包面 prep 结果（入口单元在首位）。
+/// 诊断档用；与 `front_package_units_with` 的逐单元变换同源，只是不装配包。
+pub fn prepared_front_units(app_at: &Path) -> Result<Vec<(String, String)>, String> {
+    let root = project_root_of(app_at);
+    let entry_source = std::fs::read_to_string(app_at)
+        .map_err(|error| format!("{}: {error}", app_at.display()))?;
+    let mut units = vec![(
+        app_at
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("app")
+            .to_string(),
+        prepare_package_source(&root, &entry_source),
+    )];
+    for module in front_app_modules(app_at)? {
+        let source = std::fs::read_to_string(&module)
+            .map_err(|error| format!("{}: {error}", module.display()))?;
+        units.push((
+            module
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("unit")
+                .to_string(),
+            prepare_package_source(&root, &source),
+        ));
+    }
+    Ok(units)
+}
+
+/// PLAN-115：`?T` model 字段归一。
+///
+/// 受检包面的 model 字段**不能持有记录标量**（也没有 `?T`/`Dyn` 字段）：019 的 watch
+/// 页用 `var video ?Video = None` 表达"未加载/未找到"。记录**列表**是支持的，故这里
+/// 把 `?T` 归一成 0/1 元素列表 `[]T`（`ace_back_api` 的 `?T` 端点返回同一形状），并
+/// 改写消费点：
+/// * `.f != None` → `.f.len() != 0`、`.f == None` → `.f.len() == 0`；
+/// * `.f.<record field>` → `.f[0].<record field>`；
+/// * 其余裸 `.f`（赋值左侧除外）→ `.f[0]`。
+///
+/// 记录字段表取自原 `src/back/api.at`（与合同生成器同一来源）；找不到就原样保留（交给
+/// 检查器具名拒，不猜）。
+fn legacy_prep() -> bool {
+    // PLAN-115 r2：新包面自带共享 store、`append_contract` 合同单元与原生
+    // `?T`；旧 plan-115 分支的内联（store/类型/函数/合同、`?T→[]T`）只在
+    // `P115_LEGACY_PREP=1` 时启用，用于对照旧 lane。
+    std::env::var("P115_LEGACY_PREP").is_ok()
+}
+
+fn rewrite_optional_model_fields(project_root: &Path, src: &str) -> String {
+    if !legacy_prep() {
+        return src.to_string();
+    }
+    let types = back_api_records(project_root);
+    if types.is_empty() {
+        return src.to_string();
+    }
+    let mut rewritten: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        if let Some((name, record)) = optional_model_field(body) {
+            if let Some(fields) = types.get(&record) {
+                out.push_str(&format!("    var {name} []{record} = []\n"));
+                rewritten.push((name, record, fields.iter().map(|(f, _)| f.clone()).collect()));
+                continue;
+            }
+        }
+        out.push_str(body);
+        out.push_str(nl);
+    }
+    if rewritten.is_empty() {
+        return src.to_string();
+    }
+    for (name, _, fields) in &rewritten {
+        out = rewrite_optional_usages(&out, name, fields);
+    }
+    for (_, record, _) in &rewritten {
+        out = add_import_items(&out, "back.api", std::slice::from_ref(record));
+    }
+    out
+}
+
+/// `    var video ?Video = None` → `("video", "Video")`（行尾注释忽略）。
+fn optional_model_field(line: &str) -> Option<(String, String)> {
+    let code = line.split("//").next().unwrap_or(line).trim();
+    let rest = code.strip_prefix("var ")?;
+    let (name, rest) = rest.split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    let record = rest.strip_prefix('?')?;
+    let (record, rest) = record.split_once(char::is_whitespace)?;
+    if rest.trim() != "= None" {
+        return None;
+    }
+    let ident = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !text.starts_with(|c: char| c.is_ascii_digit())
+    };
+    (ident(name) && ident(record.trim())).then(|| (name.to_string(), record.trim().to_string()))
+}
+
+/// 逐个消费点改写（跳过字符串字面量与行注释）。
+fn rewrite_optional_usages(src: &str, name: &str, fields: &[String]) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    // 纯文本段只搬运；f-string 的 `${…}` 插值段回到"代码"语义继续改写（019 的
+    // `text f"${.video.views_fmt} views"` 就落在插值段里）。
+    let mut in_text = false;
+    let mut fstring = false;
+    let mut interp_depth = 0usize;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if in_text {
+            if fstring && byte == b'$' && bytes.get(i + 1) == Some(&b'{') {
+                out.push_str("${");
+                i += 2;
+                interp_depth = 1;
+                in_text = false;
+                continue;
+            }
+            // Carry text by character. Byte-wise `byte as char` split every non-ASCII
+            // character in a string literal into Latin-1 bytes (PLAN-115: the 019
+            // watch page's `❤️`/`▶` labels came out as mojibake).
+            let character = src[i..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+            out.push(character);
+            if byte == b'\\' && i + 1 < bytes.len() {
+                let escaped = src[i + 1..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+                out.push(escaped);
+                i += 1 + escaped.len_utf8();
+                continue;
+            }
+            if byte == b'"' {
+                in_text = false;
+                fstring = false;
+            }
+            i += character.len_utf8();
+            continue;
+        }
+        // 插值段内的字符串字面量按纯文本搬（不再嵌套插值）。
+        if interp_depth > 0 {
+            if byte == b'"' {
+                out.push('"');
+                i += 1;
+                let mut escaped = false;
+                while i < bytes.len() {
+                    let inner = src[i..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+                    out.push(inner);
+                    if inner == '\\' && !escaped {
+                        escaped = true;
+                        i += inner.len_utf8();
+                        continue;
+                    }
+                    if inner == '"' && !escaped {
+                        i += inner.len_utf8();
+                        break;
+                    }
+                    escaped = false;
+                    i += inner.len_utf8();
+                }
+                continue;
+            }
+            if byte == b'{' {
+                interp_depth += 1;
+            } else if byte == b'}' {
+                interp_depth -= 1;
+                out.push('}');
+                i += 1;
+                if interp_depth == 0 {
+                    // 回到 f-string 文本段。
+                    in_text = true;
+                    fstring = true;
+                }
+                continue;
+            }
+        }
+        if byte == b'"' {
+            in_text = true;
+            fstring = i > 0 && bytes[i - 1] == b'f';
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let end = src[i..].find('\n').map(|off| i + off).unwrap_or(bytes.len());
+            out.push_str(&src[i..end]);
+            i = end;
+            continue;
+        }
+        if byte == b'.' && src[i + 1..].starts_with(name) {
+            let after = i + 1 + name.len();
+            let boundary = src[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            if boundary {
+                let tail = src[after..].trim_start();
+                let consumed_spaces = src[after..].len() - tail.len();
+                if tail.starts_with("!= None") {
+                    out.push_str(&format!(".{name}.len() != 0"));
+                    i = after + consumed_spaces + "!= None".len();
+                    continue;
+                }
+                if tail.starts_with("== None") {
+                    out.push_str(&format!(".{name}.len() == 0"));
+                    i = after + consumed_spaces + "== None".len();
+                    continue;
+                }
+                let next = src[after..].chars().next();
+                // 赋值目标（`.f = …`）保持原样；比较运算（`==`/`!=`）已在上面处理。
+                if !matches!(next, Some('.')) && tail.starts_with('=') && !tail.starts_with("==") {
+                    out.push_str(&format!(".{name}"));
+                    i = after;
+                    continue;
+                }
+                if let Some('.') = next {
+                    // 归一后的字段是列表：`.f.len()` 作用在**列表本身**，不再下钻
+                    // 到 `[0]`（019 watch：`.video != None` 先归一成 `.video.len() != 0`，
+                    // 若再被当字段读改写成 `.video[0].len()`，运行期对记录调 `len()`
+                    // 即 `DynTypeMismatch`）。
+                    if tail.starts_with(".len()") {
+                        out.push_str(&format!(".{name}.len()"));
+                        i = after + ".len()".len();
+                        continue;
+                    }
+                    // 字段名要有词边界（`views` 不得命中 `views_fmt` 的前缀）。
+                    let member = |field: &String| {
+                        src[after + 1..].starts_with(field.as_str()).then(|| {
+                            src[after + 1 + field.len()..]
+                                .chars()
+                                .next()
+                                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+                        })
+                    };
+                    if let Some(field) = fields.iter().find(|field| member(field) == Some(true)) {
+                        out.push_str(&format!(".{name}[0].{field}"));
+                        i = after + 1 + field.len();
+                        continue;
+                    }
+                }
+                out.push_str(&format!(".{name}[0]"));
+                i = after;
+                continue;
+            }
+        }
+        let character = src[i..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+        out.push(character);
+        i += character.len_utf8();
+    }
+    out
+}
+
+/// 把 `items` 追加进 `use <module>: …` 的符号表：已有该导入行则合并缺项，没有则
+/// 在文件首行插入一行（`use` 位置无关）。
+fn add_import_items(src: &str, module: &str, items: &[String]) -> String {
+    for line in src.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("use ") else {
+            continue;
+        };
+        let Some((path, existing)) = rest.split_once(':') else {
+            continue;
+        };
+        if path.trim() != module {
+            continue;
+        }
+        let missing: Vec<&String> = items
+            .iter()
+            .filter(|item| !existing.split(',').any(|seen| seen.trim() == item.trim()))
+            .collect();
+        if missing.is_empty() {
+            return src.to_string();
+        }
+        let missing: Vec<&str> = missing.iter().map(|item| item.as_str()).collect();
+        let indent = &line[..line.len() - trimmed.len()];
+        let newline = if line.ends_with('\n') { "\n" } else { "" };
+        let body = trimmed.trim_end_matches(['\n', '\r']).trim_end();
+        let merged = if body.ends_with(':') {
+            format!("{indent}{body} {}", missing.join(", "))
+        } else {
+            format!("{indent}{body}, {}", missing.join(", "))
+        };
+        let replaced = format!("{merged}{newline}");
+        return src.replacen(line, &replaced, 1);
+    }
+    let mut out = format!("use {module}: {}\n", items.join(", "));
+    out.push_str(src);
+    out
+}
+
+/// `src/back/api.at` 里的记录类型 → 字段表（名 + 包面类型拼写）。
+fn back_api_records(project_root: &Path) -> std::collections::BTreeMap<String, Vec<(String, String)>> {
+    let mut records = std::collections::BTreeMap::new();
+    let Some(path) = ["src/back/api.at", "src/api.at"]
+        .into_iter()
+        .map(|rel| project_root.join(rel))
+        .find(|path| path.is_file())
+    else {
+        return records;
+    };
+    let Ok(source) = std::fs::read_to_string(&path) else {
+        return records;
+    };
+    let mut current: Option<String> = None;
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if current.is_none() {
+            let rest = trimmed
+                .strip_prefix("pub type ")
+                .or_else(|| trimmed.strip_prefix("type "));
+            if let Some(rest) = rest {
+                let name_end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                let name = rest[..name_end].to_string();
+                // 记录声明两种拼写：`type T {` 与 `type T = {`（019 用后者）。
+                let tail = rest[name_end..].trim_start();
+                let tail = tail.strip_prefix('=').map(str::trim_start).unwrap_or(tail);
+                if tail.starts_with('{') {
+                    current = Some(name);
+                    fields = Vec::new();
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with('}') {
+            if let Some(name) = current.take() {
+                if !fields.is_empty() {
+                    records.insert(name, std::mem::take(&mut fields));
+                }
+            }
+            continue;
+        }
+        if let Some((field, ty)) = trimmed.trim_end_matches(',').split_once(':') {
+            let ty = ty.trim();
+            let spelled = match ty {
+                "int" | "i32" => Some("int"),
+                "str" | "String" | "Str" => Some("str"),
+                "bool" => Some("bool"),
+                "float" | "f32" | "f64" => Some("float"),
+                _ => None,
+            };
+            if let Some(spelled) = spelled {
+                let field = field.trim();
+                if !field.is_empty() {
+                    fields.push((field.to_string(), spelled.to_string()));
+                }
+            }
+        }
+    }
+    records
+}
+
+/// PLAN-115：`button <标识符> {`（动态标签）收成插值标签 `button f"${<标识符>}" {`。
+///
+/// 019 的分类 chip 用循环变量当标签（`for cat in … { button cat { … } }`）。受检视图
+/// 文法把裸标识符当类型词（`unknown type 'cat'`），而插值标签形在同位置可装载
+/// （探针 `probe/btn`：`button f"${cat}"` OK、`button .field` 需 self 上下文不适用）。
+/// 只改按钮标签，其它形态不动（不猜）。
+fn rewrite_bare_button_labels(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        let trimmed = body.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("button ") {
+            let candidate = rest.trim_end();
+            let label = candidate.strip_suffix('{').map(str::trim);
+            if let Some(label) = label {
+                let ident_ok = !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !label.starts_with(|c: char| c.is_ascii_digit());
+                if ident_ok {
+                    let indent = &body[..body.len() - trimmed.len()];
+                    out.push_str(&format!("{indent}button f\"${{{label}}}\" {{"));
+                    out.push_str(nl);
+                    continue;
+                }
+            }
+        }
+        out.push_str(body);
+        out.push_str(nl);
+    }
+    out
+}
+
+/// PLAN-115：把 `use back.api:` 的符号**内联**成同单元的类型与函数声明。
+///
+/// 独立 `back::api` 模块单元在包面模块文法里不收列表返回位（`[]T` / `List<T>` 两种
+/// 拼写都被拒），而同一形放在消费单元内可装载——故本计划把合同内联进每个消费单元。
+/// 导入行等长空白化；合同源（记录类型 + 绑定函数）追加到单元末尾。合同生成失败时
+/// **原样保留**导入行（让检查器报真正的导入/端点错误，而不是次生的未定义名）。
+fn inline_back_api_contract(project_root: &Path, src: &str) -> String {
+    if !legacy_prep() {
+        return src.to_string();
+    }
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut found = false;
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        if let Some(rest) = body.trim_start().strip_prefix("use ") {
+            if let Some((module, symbols)) = rest.split_once(':') {
+                if module.trim() == "back.api" {
+                    found = true;
+                    for symbol in symbols.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        names.insert(symbol.to_string());
+                    }
+                    out.push_str(&" ".repeat(body.len()));
+                    out.push_str(nl);
+                    continue;
+                }
+            }
+        }
+        out.push_str(body);
+        out.push_str(nl);
+    }
+    if !found || names.is_empty() {
+        return src.to_string();
+    }
+    let Some(api_at) = ["src/back/api.at", "src/api.at"]
+        .into_iter()
+        .map(|rel| project_root.join(rel))
+        .find(|path| path.is_file())
+    else {
+        return src.to_string();
+    };
+    let Ok(contract) = super::ace_back_api::contract_source(&api_at, &names) else {
+        return src.to_string();
+    };
+    out.push('\n');
+    out.push_str(&contract);
+    out
+}
+
+/// PLAN-115：store `on` handler 里对 owned 字段的两类**按值读**补 `.clone()`——
+/// `var x str = .<field>`（let-if 归一的"先取字段"）与调用实参里的裸 `.<field>`
+/// （019 `list_videos(filter_cat, .active_tab, .query)`）。AGE 包面的字段读是
+/// move；handler 返回后视图仍要读这些字段，MIR 校验报 `mir.use-after-move`
+/// （`read of moved slot __age_s_0_st_active_category`）。只收 `on {` 块内、
+/// 无括号的裸字段读（形参是借用，不在其列；带调用的实参原样保留，不猜）。
+fn clone_store_handler_field_reads(src: &str) -> String {
+    fn field_read(text: &str) -> bool {
+        text.strip_prefix('.')
+            .is_some_and(|field| {
+                !field.is_empty()
+                    && field
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !field.starts_with(|c: char| c.is_ascii_digit())
+            })
+    }
+    // 只对**已知是字符串**的字段与载荷形参加 `.clone()`（PLAN-115 复审 R-03：此前不分
+    // 类型，int 字段作调用实参也被加 `.clone()` ⇒ `numeric receiver has no method
+    // 'clone'`）。字符串名取自 model 的 `var <name> str|Str` 与 handler 头里的
+    // `<name> str` 形参；int/bool 等按值复制，本就不需要。
+    let ident = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !text.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let mut str_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut past_model = false;
+    for line in src.lines() {
+        let t = line.trim();
+        if t == "on {" {
+            past_model = true;
+        }
+        if past_model {
+            // handler 头 `.Msg(a str, b int) -> {`
+            if let Some((head, _)) = t.split_once("->") {
+                if let Some(open) = head.find('(') {
+                    if let Some(close) = head[open..].find(')') {
+                        for param in head[open + 1..open + close].split(',') {
+                            let mut parts = param.trim().split_whitespace();
+                            if let (Some(name), Some(ty), None) = (parts.next(), parts.next(), parts.next()) {
+                                if ident(name) && matches!(ty, "str" | "Str") {
+                                    str_names.insert(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // model 字段：`var <name> str|Str …`（单行 `model { var a str = "" }` 与多行块）。
+            for rest in t.split("var ").skip(1) {
+                let mut parts = rest.split_whitespace();
+                if let (Some(name), Some(ty)) = (parts.next(), parts.next()) {
+                    if ident(name) && matches!(ty, "str" | "Str") {
+                        str_names.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let str_member = |text: &str| field_read(text) && str_names.contains(text.trim_start_matches('.'));
+    // 载荷克隆只认**当前 handler** 头里声明为字符串的形参。此前按名字在全单元范围匹配
+    // （复审 R-07 的 `cxB`）：另一个 handler 的 int 载荷与某字符串载荷同名时也会被加
+    // `.clone()`（`numeric receiver has no method 'clone'`）。
+    let handler_params = |t: &str| -> Option<std::collections::BTreeSet<String>> {
+        let head = t.split_once("->")?.0.trim();
+        if !head.starts_with('.') {
+            return None;
+        }
+        let open = head.find('(')?;
+        let close = head[open..].find(')')?;
+        Some(
+            head[open + 1..open + close]
+                .split(',')
+                .filter_map(|param| {
+                    let mut parts = param.trim().split_whitespace();
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some(name), Some(ty), None) if ident(name) => Some((name.to_string(), ty)),
+                        _ => None,
+                    }
+                })
+                .filter(|(_, ty)| matches!(*ty, "str" | "Str"))
+                .map(|(name, _)| name)
+                .collect(),
+        )
+    };
+    let mut handler_str_params: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut out = String::with_capacity(src.len());
+    let mut on_depth = 0usize;
+    for line in src.split_inclusive('\n') {
+        let trimmed_end = line.trim_end_matches(['\n', '\r']);
+        let nl = &line[trimmed_end.len()..];
+        let t = trimmed_end.trim();
+        // 缩进前缀按**行首空白**取。此前用"原行长 − 两端去空白后的长度"，行尾有空白时
+        // 多算一个字符，前缀变成 `" ."`，再拼上以 `.` 开头的目标就是 `..field`
+        // （PLAN-115 复审 R-07：更早的步骤把单行 handler 拆行后留一个行尾空格）。
+        let indent = &trimmed_end[..trimmed_end.len() - trimmed_end.trim_start().len()];
+        let mut body = trimmed_end.to_string();
+        let mut depth = on_depth;
+        if on_depth == 0 && t == "on {" {
+            depth = 1;
+            body.push_str(nl);
+            out.push_str(&body);
+            on_depth = depth;
+            continue;
+        }
+        if on_depth > 0 && !t.starts_with("//") {
+            if let Some(params) = handler_params(t) {
+                handler_str_params = params;
+            }
+            // `var x str = .field`
+            if let Some((head, value)) = t.split_once(" str = ") {
+                let value = value.trim();
+                let param_is_str = handler_str_params.contains(value);
+                if head.starts_with("var ") && (str_member(value) || param_is_str) {
+                    body = format!("{}{} str = {}.clone()", indent, head, value);
+                }
+            }
+            // `.field = <moved param>`
+            if let Some((target, value)) = t.split_once(" = ") {
+                if handler_str_params.contains(value.trim())
+                    && target.strip_prefix('.').is_some_and(|f| field_read(&format!(".{f}")))
+                {
+                    body = format!("{}{} = {}.clone()", indent, target, value.trim());
+                }
+            }
+            // 调用实参 `f(a, .field)`
+            if !body.contains('"') {
+                if let (Some(open), Some(close)) = (t.find('('), t.rfind(')')) {
+                    if open < close {
+                        // 被调名 = `(` 之前紧邻的标识符（行可形如 `.videos = f(a)`）。
+                        let callee_start = t[..open]
+                            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .map(|pos| pos + 1)
+                            .unwrap_or(0);
+                        let callee = &t[callee_start..open];
+                        let is_ident = |text: &str| {
+                            !text.is_empty()
+                                && text
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                        };
+                        let args: Vec<&str> = t[open + 1..close].split(',').map(str::trim).collect();
+                        let (all_plain, touched) = args.iter().fold((true, false), |(ok, hit), arg| {
+                            (ok && is_ident(arg) && !arg.contains('('), hit || str_member(arg))
+                        });
+                        if touched && all_plain && is_ident(callee) && !callee.is_empty() {
+                            let args: Vec<String> = args
+                                .iter()
+                                .map(|arg| if str_member(arg) { format!("{arg}.clone()") } else { (*arg).to_string() })
+                                .collect();
+                            body = format!(
+                                "{}{}({})",
+                                indent,
+                                &t[..open],
+                                args.join(", ")
+                            );
+                        }
+                    }
+                }
+            }
+            depth = on_depth + t.matches('{').count().saturating_sub(t.matches('}').count());
+        }
+        out.push_str(&body);
+        out.push_str(nl);
+        on_depth = depth;
+    }
+    out
+}
+
+/// PLAN-115：store handler 的 `let x = if <cond> { "<lit>" } else { .<field> }` 归一。
+///
+/// 受检面把该 `let` 投影成引用 `self` 的形态，而 store 内联只重写 `AssignLocal` 与
+/// 语句级 `if`（`age_component::rewrite_store_stmts`）——于是 `self` 无人绑定，整个应用
+/// 报 `no local named self`（019 `video_store.at` 的 `filter_cat` 四处）。归一成语义等价
+/// 的两条语句：先取字段值，再按条件改成字面量。只收"字符串字面量 ↔ 字段读"这一形，
+/// 其它形态原样保留（不猜）。
+fn rewrite_store_let_if(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        let indent_len = body.len() - body.trim_start().len();
+        let indent = &body[..indent_len];
+        let trimmed = body.trim();
+        if let Some(rewritten) = parse_let_if_string_else_field(trimmed) {
+            let (name, cond, literal, else_expr) = rewritten;
+            out.push_str(&format!("{indent}var {name} str = {else_expr}\n"));
+            out.push_str(&format!("{indent}if {cond} {{\n"));
+            out.push_str(&format!("{indent}    {name} = \"{literal}\"\n"));
+            out.push_str(&format!("{indent}}}\n"));
+            let _ = nl;
+            continue;
+        }
+        out.push_str(body);
+        out.push_str(nl);
+    }
+    out
+}
+
+/// `let NAME = if COND { "LIT" } else { EXPR }` → `(NAME, COND, LIT, EXPR)`。
+/// `EXPR` 只收 `.field` 或裸标识符（其余原样保留，不猜）。
+fn parse_let_if_string_else_field(code: &str) -> Option<(String, String, String, String)> {
+    let rest = code.strip_prefix("let ")?;
+    let (name, rest) = rest.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let rest = rest.trim().strip_prefix("if ")?;
+    let (cond, rest) = rest.split_once('{')?;
+    let cond = cond.trim();
+    if cond.is_empty() {
+        return None;
+    }
+    let (then_part, rest) = rest.split_once('}')?;
+    let literal = then_part
+        .trim()
+        .strip_prefix('"')?
+        .strip_suffix('"')?
+        .to_string();
+    if literal.contains('"') {
+        return None;
+    }
+    let rest = rest.trim().strip_prefix("else")?.trim().strip_prefix('{')?;
+    let (else_part, tail) = rest.split_once('}')?;
+    if !tail.trim().is_empty() {
+        return None;
+    }
+    let else_expr = else_part.trim();
+    let ident_ok = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !text.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let valid = match else_expr.strip_prefix('.') {
+        Some(field) => ident_ok(field),
+        None => ident_ok(else_expr),
+    };
+    if !valid {
+        return None;
+    }
+    Some((
+        name.to_string(),
+        cond.to_string(),
+        literal,
+        else_expr.to_string(),
+    ))
+}
+
 pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
     let deps = pac_dep_roots(project_root);
     let mut styles: Vec<(String, String)> = Vec::new();
     // PLAN-116（R-14）：随 Store 导入一并带上的顶层 helper。
     let mut helpers: Vec<(String, String)> = Vec::new();
+    // PLAN-115：随 Store 导入一并带上的 `back.api` 符号。
+    let mut carried_api_items: Vec<String> = Vec::new();
     let mut out = String::with_capacity(src.len());
     for line in src.split_inclusive('\n') {
         let (body, nl) = match line.strip_suffix('\n') {
@@ -1111,19 +1838,54 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
         // `fn` 一并带到本单元（本单元已定义同名则跳过）。helper 是模块级纯函数，
         // 不引用 model 作用域，搬运安全。
         let last = module.rsplit('.').next().unwrap_or(module);
-        let local_unit = [
+        let mut line_module = module.to_string();
+        let mut local_unit = [
             format!("src/front/{last}.at"),
             format!("src/{last}.at"),
             format!("{last}.at"),
         ]
         .into_iter()
         .find_map(|rel| std::fs::read_to_string(project_root.join(rel)).ok());
+        // PLAN-115（019 真语料）：`use <alias>: <Store>` 的模块段是**作者侧别名**
+        // （VM 合并单元后按符号解析，别名任取），受检包面按**单元键**解析
+        // （`frontdoor.rs` 的 `unit_key(package, module)` → `scope.stores`），别名
+        // 与声明单元名不一致时 store 永不匹配，消费单元报
+        // `model has no field store`。这里只在别名**指向不到任何本地单元**时，按
+        // 导入的 store 类型名找到唯一声明它的兄弟单元，把模块段改写成该单元名
+        // （拼写归一，语义不变；找不到或不唯一则不猜、原样留给检查器具名拒）。
+        if local_unit.is_none() {
+            if let Some((stem, unit_src)) = front_unit_declaring_store(project_root, items, src) {
+                line_module = stem;
+                local_unit = Some(unit_src);
+            }
+        }
         if let Some(unit_src) = &local_unit {
             let imports_store = items.split(',').map(str::trim).filter(|s| !s.is_empty()).any(|item| {
                 let needle = format!("store {item} {{");
                 unit_src.lines().any(|l| l.trim() == needle)
             });
             if imports_store {
+                // PLAN-115：store 单元自己的 `use back.api:` 符号（函数与记录类型）
+                // 在 store 内联进本单元后仍被调用/引用——把它们一并带到本单元
+                // （019：home 页只用 `.store.*`，但内联后的 model 需要 `Video` 类型，
+                // store 的 Init 也需要 `list_videos`）。
+                for line in unit_src.lines() {
+                    let Some(rest) = line.trim_start().strip_prefix("use ") else {
+                        continue;
+                    };
+                    let Some((module, symbols)) = rest.split_once(':') else {
+                        continue;
+                    };
+                    if module.trim() != "back.api" {
+                        continue;
+                    }
+                    for symbol in symbols.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        let symbol = symbol.to_string();
+                        if !carried_api_items.contains(&symbol) {
+                            carried_api_items.push(symbol);
+                        }
+                    }
+                }
                 for (name, block) in top_level_fns(unit_src) {
                     if src.contains(&format!("fn {name}(")) || helpers.iter().any(|(n, _)| *n == name) {
                         continue;
@@ -1145,7 +1907,12 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             .iter()
             .find(|(n, _)| module == n || module.starts_with(&format!("{n}.")))
         else {
-            out.push_str(line);
+            if line_module != module {
+                out.push_str(&replace_use_module(body, module, &line_module));
+                out.push_str(nl);
+            } else {
+                out.push_str(line);
+            }
             continue;
         };
         let sub = if module.len() > dep_name.len() {
@@ -1184,6 +1951,9 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
     for (name, lit) in styles {
         out.push_str(&format!("style {name} = {lit}\n"));
     }
+    if !carried_api_items.is_empty() {
+        out = add_import_items(&out, "back.api", &carried_api_items);
+    }
     for (_, block) in helpers {
         out.push_str(&block);
         if !block.ends_with('\n') {
@@ -1191,8 +1961,108 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
         }
     }
     own_helper_results(&parenthesize_multiline_operands(&rewrite_vm_natives(
-        &out,
+        &inline_back_api_contract(
+            project_root,
+            &rewrite_optional_model_fields(project_root, &rewrite_bare_button_labels(&out)),
+        ),
     )))
+}
+
+/// PLAN-115：`use <alias>: <Store>` 的别名解析。在 `src/front` / `src` 下的兄弟单元里
+/// 找**唯一**一个顶层声明 `store <Store> {` 的单元，返回其文件词干与源；没有或不唯一
+/// 返回 `None`（不猜——交给检查器具名拒）。
+fn front_unit_declaring_store(
+    project_root: &Path,
+    items: &str,
+    own: &str,
+) -> Option<(String, String)> {
+    let wanted: Vec<&str> = items
+        .split(',')
+        .map(str::trim)
+        .filter(|item| {
+            !item.is_empty() && item.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut found: Option<(String, String)> = None;
+    let mut seen_dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut stack = vec![
+        (project_root.join("src/front"), 0usize),
+        (project_root.join("src"), 0usize),
+    ];
+    while let Some((dir, depth)) = stack.pop() {
+        // `src` 的递归会再走到 `src/front`（种子已含）——按规范化路径去重，
+        // 否则同一单元被扫两次会被当成"不唯一"。
+        let key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !seen_dirs.insert(key) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                let skip = matches!(
+                    path.file_name().and_then(|name| name.to_str()),
+                    Some("gen" | "node_modules" | "target")
+                );
+                if depth < 2 && !skip {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            if path.extension().and_then(|extension| extension.to_str()) != Some("at") {
+                continue;
+            }
+            let Ok(unit_src) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if unit_src == own {
+                continue;
+            }
+            let declares = wanted.iter().any(|name| {
+                let needle = format!("store {name} {{");
+                unit_src.lines().any(|line| line.trim() == needle)
+            });
+            if !declares {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if found.is_some() {
+                return None;
+            }
+            found = Some((stem.to_string(), unit_src));
+        }
+    }
+    found
+}
+
+/// 只改写 `use ` 之后紧邻的模块段（PLAN-115）；原段不在预期位置时原样返回。
+fn replace_use_module(body: &str, module: &str, replacement: &str) -> String {
+    if module.is_empty() {
+        return body.to_string();
+    }
+    let Some(pos) = body.find("use ") else {
+        return body.to_string();
+    };
+    let after = pos + "use ".len();
+    let trimmed = body[after..].trim_start();
+    let lead = body[after..].len() - trimmed.len();
+    if !trimmed.starts_with(module) {
+        return body.to_string();
+    }
+    let start = after + lead;
+    let mut out = String::with_capacity(body.len() + replacement.len());
+    out.push_str(&body[..start]);
+    out.push_str(replacement);
+    out.push_str(&body[start + module.len()..]);
+    out
 }
 
 /// prep 注入的 `file_basename` 实现（VM native 的纯文本等价物：路径的最后一段）。
@@ -1562,6 +2432,36 @@ fn top_level_fns(src: &str) -> Vec<(String, String)> {
     }
     names
 }
+/// PLAN-115 诊断：单个 store 单元的片断经模型归一后，在组件面探针上的结果
+/// （只读；`p115_diag store` 用它定位"跨单元 store 未被内联"的具体诊断）。
+/// 仅供诊断例程 `p115_diag store` 使用（`ace-bridge` feature 下可见），不是产品接口。
+#[cfg(feature = "ace-bridge")]
+#[doc(hidden)]
+pub fn probe_component_store(project_root: &Path, store_unit: &Path, type_name: &str) -> Result<(), String> {
+    let unit_src = std::fs::read_to_string(store_unit)
+        .map_err(|error| format!("{}: {error}", store_unit.display()))?;
+    let _ = project_root;
+    let block = extract_store_block(&unit_src, type_name)
+        .ok_or_else(|| format!("no store `{type_name}` block in {}", store_unit.display()))?;
+    let block = normalize_component_store_model(&block);
+    let block = rewrite_store_control_flow(&block).unwrap_or(block);
+    let block = rewrite_store_let_if(&block);
+    let probe = format!(
+        "{block}
+widget __StoreProbe {{
+    model {{ var __n int = 0 }}
+    view {{ text \"x\" {{}} }}
+}}
+"
+    );
+    if let Ok(out) = std::env::var("P115_STORE_PROBE_OUT") {
+        let _ = std::fs::write(out, &probe);
+    }
+    ace_core::source::age_component::project_component_candidates(&probe)
+        .map(|_| ())
+        .map_err(|diagnostics| diagnostics.into_iter().map(|d| format!("{}: {}", d.code, d.message)).collect::<Vec<_>>().join(", "))
+}
+
 /// 准备组件面源：内联依赖样式 + 空白化 `use` 行 + 类型化列表数据字段改写。
 pub fn prepare_component_source(
     project_root: &Path,
@@ -1697,7 +2597,13 @@ fn prepare_component_source_for_target(
                 format!("{last_seg}.at"),
             ] {
                 let file = project_root.join(&rel);
-                if let Ok(unit_src) = std::fs::read_to_string(&file) {
+                // PLAN-115（019 页单元 `use store: VideoStore`）：模块段是作者侧别名、
+                // 没有同名单元文件时，按 store 类型名找唯一声明它的兄弟单元（与包面
+                // prep 的别名归一同一规则；找不到或不唯一则不猜）。
+                let unit_src = std::fs::read_to_string(&file)
+                    .ok()
+                    .or_else(|| front_unit_declaring_store(project_root, items, src).map(|(_, s)| s));
+                if let Some(unit_src) = unit_src {
                     for item in items.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                         // 记录类型声明（`use types: Todo` → `type Todo { … }`）
                         // 内联：组件面单模块需要记录类型才可声明列表字段。
@@ -1791,6 +2697,10 @@ fn prepare_component_source_for_target(
                             // 两件都是内联门的必要条件，缺一则 `.store.*` 落回具名边界。
                             let block = normalize_component_store_model(&block);
                             let block = rewrite_store_control_flow(&block).unwrap_or(block);
+                            // PLAN-115（019 VideoStore）：`let X = if … {} else {}` 在组件面
+                            // 同样不被接受（探针报 `expected fn, found store`）——与包面
+                            // prep 的 `rewrite_store_let_if` 同一归一。
+                            let block = rewrite_store_let_if(&block);
                             // 只有该 store 片断在组件面**可解析**时才内联；含
                             // 组件面尚不支持的 `on` 语句（if/for/局部 var 等）时
                             // 放弃内联，保留具名 `.store` 边界（不制造语法错）。
@@ -2641,6 +3551,10 @@ fn collect_type_blocks(src: &str) -> Vec<String> {
                 if opened {
                     started = true;
                     let after = line.split_once('{').map(|(_, a)| a.trim()).unwrap_or("");
+                    // 单行声明 `type X { a str }`：同行收尾的 `}` 不属于字段文本
+                    // （PLAN-110：017 的 `TypingEvent`，原样会把 `name str }` 当字段，
+                    // 注入到别的单元即成多一个 `}` 的残块）。
+                    let after = after.trim_end_matches('}').trim();
                     if !after.is_empty() && !after.starts_with('}') {
                         body.push(after.to_string());
                     }
@@ -3252,6 +4166,13 @@ fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String 
 pub fn prepare_store_units(
     units: Vec<ace_core::source::packages::PackageModuleInput>,
 ) -> Vec<ace_core::source::packages::PackageModuleInput> {
+    // PLAN-110：无参 store handler 的整个函数体恰是 `.F = Http.get_json("U")` 时，
+    // 它就是「刷新 F」的受检入口（017 的 `RefreshMessages`）。
+    let refresh_handlers: Vec<(String, String, String)> = units
+        .iter()
+        .filter(|u| is_pure_store(&u.source))
+        .flat_map(|u| store_refresh_handlers(&u.source))
+        .collect();
     let mut out: Vec<ace_core::source::packages::PackageModuleInput> = units
         .into_iter()
         .map(|mut unit| {
@@ -3267,6 +4188,12 @@ pub fn prepare_store_units(
                 // PLAN-119：元素所有权写法归一（整元素读/view-escape、索引写入、
                 // `.pop`——038 的真实写法，AGE 包面各有受检等价形）。
                 unit.source = normalize_store_element_ownership(&unit.source);
+                // PLAN-115（019 真语料）：store handler 内的 `let x = if .f == "lit" { "a" }
+                // else { .f }` 在受检面投影成引用 `self` 的形态，而 store 内联只重写
+                // `AssignLocal`/语句级 `if`——该形因此留下未绑定的 `self`
+                // （`no local named self`）。归一成等价的"先取字段、再按条件改"两条语句。
+                unit.source = rewrite_store_let_if(&unit.source);
+                unit.source = clone_store_handler_field_reads(&unit.source);
                 if storage_keys_are_literals(&unit.source) {
                     let mut fields = Vec::new();
                     let out = rewrite_host_storage(&unit.source, &mut fields, None);
@@ -3283,23 +4210,96 @@ pub fn prepare_store_units(
     // []BoardRow`），而 AGE 的类型解析是**单单元**的（038 实证：
     // `source.module-symbol: unknown type BoardRow`）。把 store 单元里的
     // `type` 声明（去重后）插到每个非 store 单元的前导 `use` 行之后。
-    let store_types: Vec<String> = out
+    let mut store_types: Vec<String> = out
         .iter()
         .filter(|u| is_pure_store(&u.source))
         .flat_map(|u| collect_type_blocks(&u.source))
         .collect();
+    // PLAN-110：store 的 model / msg 引用、而 store 单元自己没有声明的记录类型
+    // （017 的 `Message` 在 types 单元、`TypingEvent` 在 store 单元）——从包内
+    // 声明它的单元取出，随 store 类型一并注入各单元。
+    let package_types: Vec<(String, String)> = out
+        .iter()
+        .flat_map(|u| collect_type_blocks(&u.source))
+        .filter_map(|d| type_decl_name(&d).map(|n| (n.to_string(), d.clone())))
+        .collect();
+    for u in out.iter().filter(|u| is_pure_store(&u.source)) {
+        let own: String = collect_type_blocks(&u.source).concat();
+        for name in undeclared_type_names(
+            &format!("{}\n{}", section_text(&u.source, "model"), section_text(&u.source, "msg")),
+            &own,
+        ) {
+            if let Some((_, decl)) = package_types.iter().find(|(n, _)| *n == name) {
+                if !store_types.contains(decl) {
+                    store_types.push(decl.clone());
+                }
+            }
+        }
+    }
+    // PLAN-110：非 store 单元的包面源形——顶层 `use` 提升、列表参数 `[]T` →
+    // `List<T>`、零参内联 lambda 事件、跨 store 刷新改调 store handler。
+    for unit in out.iter_mut().filter(|u| !is_pure_store(&u.source)) {
+        unit.source = hoist_top_level_imports(&unit.source);
+        unit.source = rewrite_package_list_params(&unit.source);
+        unit.source = rewrite_inline_lambda_events(&unit.source);
+        unit.source = rewrite_store_refresh_calls(&unit.source, &refresh_handlers);
+    }
     if !store_types.is_empty() {
+        // PLAN-110：store 单元自身引用包内他单元的类型时，同样先补齐。
+        for unit in out.iter_mut().filter(|u| is_pure_store(&u.source)) {
+            let own: Vec<String> = collect_type_blocks(&unit.source)
+                .iter()
+                .filter_map(|d| type_decl_name(d).map(str::to_string))
+                .collect();
+            let missing: Vec<&String> = store_types
+                .iter()
+                .filter(|d| type_decl_name(d).is_some_and(|n| !own.iter().any(|o| o == n)))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let at = after_imports_before_decls(&unit.source);
+            let mut rebuilt = String::with_capacity(unit.source.len() + 64 * missing.len());
+            rebuilt.push_str(&unit.source[..at]);
+            for decl in missing {
+                rebuilt.push_str(decl);
+                if !decl.ends_with('\n') {
+                    rebuilt.push('\n');
+                }
+            }
+            rebuilt.push_str(&unit.source[at..]);
+            unit.source = rebuilt;
+        }
         for unit in out.iter_mut().filter(|u| !is_pure_store(&u.source)) {
+            // 「已声明」只认真正的 `type X` 声明。旧判定是「单元里任何位置出现过该
+            // 名字」——参数类型 `List<Contact>`、字段引用都会命中，于是类型被跳过、
+            // 单元里根本没有它（PLAN-110 实证：017 的 `chat_sidebar` 缺 `type Contact`，
+            // 整包入口报 `unknown type Contact`）。
+            let declared: Vec<String> = collect_type_blocks(&unit.source)
+                .iter()
+                .filter_map(|d| type_decl_name(d).map(str::to_string))
+                .collect();
+            let declared_src = declared.join("\n");
             let mut missing: Vec<String> = Vec::new();
+            // store 单元在消费单元被整块内联（含 `msg` 载荷类型）：它引用的记录
+            // 类型必须在消费单元里也存在（PLAN-119 既有规则）。
             for decl in &store_types {
                 let Some(name) = type_decl_name(decl) else { continue };
-                if unit
-                    .source
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .any(|w| w == name)
-                {
+                if declared.iter().any(|d| d == name) {
                     continue;
                 }
+                if !missing.iter().any(|m| *m == *decl) {
+                    missing.push(decl.clone());
+                }
+            }
+            // 单元里**实际引用**、却未在包内任何声明中出现的记录类型：按引用注入，
+            // 而不是把整包类型一律灌进每个单元。017 的 `Contact` 只出现在
+            // `chat_sidebar` 的 `[]Contact` 参数与视图站点，store 的 model/msg 里
+            // 没有它——由引用侧定型才能补齐。
+            for name in undeclared_type_names(&unit.source, &declared_src) {
+                let Some((_, decl)) = package_types.iter().find(|(n, _)| *n == name) else {
+                    continue;
+                };
                 if !missing.iter().any(|m| *m == *decl) {
                     missing.push(decl.clone());
                 }
@@ -3307,7 +4307,7 @@ pub fn prepare_store_units(
             if missing.is_empty() {
                 continue;
             }
-            let at = after_leading_uses(&unit.source);
+            let at = after_imports_before_decls(&unit.source);
             let mut rebuilt = String::with_capacity(unit.source.len() + 64 * missing.len());
             rebuilt.push_str(&unit.source[..at]);
             for decl in &missing {
@@ -3362,6 +4362,294 @@ fn has_tick_handler(src: &str) -> bool {
         }
     }
     false
+}
+
+const LINE_FEED: &str = "\n";
+
+/// 无参 store handler 里整个函数体恰为 `.F = Http.get_json("U")` 的：
+/// `(字段, URL 字面量, handler 名)`。
+fn store_refresh_handlers(src: &str) -> Vec<(String, String, String)> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        let head = t.strip_suffix("-> {").map(str::trim);
+        if let Some(name) = head.and_then(|h| h.strip_prefix('.')).filter(|n| is_ident(n)) {
+            let indent = lines[i].len() - lines[i].trim_start().len();
+            let body: Vec<&str> = lines[i + 1..]
+                .iter()
+                .take_while(|l| l.trim() != "}" || l.len() - l.trim_start().len() > indent)
+                .map(|l| l.trim())
+                .collect();
+            let text = body.join(LINE_FEED);
+            // 必须是**唯一**的一条语句，字段名是裸标识符。
+            if let Some(rest) = text.strip_prefix('.') {
+                if let Some((field, url)) = rest.split_once(" = Http.get_json(") {
+                    if is_ident(field) {
+                        out.push((field.to_string(), url.trim().trim_end_matches(')').to_string(), name.to_string()));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// widget handler 里整行的 `store.F = Http.get_json("U")`，若某 store 恰有函数体
+/// 为 `.F = Http.get_json("U")` 的无参 handler `H`，改成 `store.H()`。包面 handler
+/// 文法不收「先取局部再跨 store 写」（整项回退成 `expected fn, found widget`），
+/// 而调用 store handler 是受检形（PLAN-110：017 的 `SendMessage` 之后的刷新）。
+/// 没有对应 handler 的行原样留着，交给后面的拆句。
+fn rewrite_store_refresh_calls(src: &str, handlers: &[(String, String, String)]) -> String {
+    if handlers.is_empty() || !src.contains("Http.get_json(") {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len());
+    let line_ending = |l: &str| l.trim_end_matches(['\r', '\n']).len();
+    for line in src.split_inclusive(LINE_FEED) {
+        let trimmed = &line[..line_ending(line)];
+        let indent = &trimmed[..trimmed.len() - trimmed.trim_start().len()];
+        let replaced = trimmed
+            .trim_start()
+            .strip_prefix("store.")
+            .and_then(|rest| rest.split_once(" = Http.get_json("))
+            .and_then(|(field, rest)| rest.strip_suffix(')').map(|u| (field, u.trim())))
+            .and_then(|(field, url)| {
+                handlers
+                    .iter()
+                    .find(|(f, u, _)| f == field && u == url)
+                    .map(|(_, _, h)| format!("{indent}store.{h}()"))
+            });
+        match replaced {
+            Some(r) => {
+                out.push_str(&r);
+                out.push_str(&line[trimmed.len()..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// 顶层 `use` 行按原序提到单元最前。包面要求导入先于一切声明（`style` 也算），
+/// 作者把 `style X = …` 夹在两条 `use` 之间时（017 的 app）会报
+/// `module-import-order`。
+fn hoist_top_level_imports(src: &str) -> String {
+    let mut depth: i32 = 0;
+    let mut imports: Vec<&str> = Vec::new();
+    let mut rest = String::with_capacity(src.len());
+    let mut moved = false;
+    for line in src.split_inclusive(LINE_FEED) {
+        let t = line.trim_start();
+        let top = depth == 0;
+        let opens = line.matches('{').count() as i32;
+        let closes = line.matches('}').count() as i32;
+        if top && t.starts_with("use ") {
+            imports.push(line);
+            moved |= !rest.trim().is_empty();
+        } else {
+            rest.push_str(line);
+        }
+        depth += opens - closes;
+    }
+    if !moved {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len());
+    for import in imports {
+        out.push_str(import);
+    }
+    out.push_str(&rest);
+    out
+}
+
+/// 视图里的零参内联 lambda 事件绑定 `oninput: () => { <体> }`：包面视图不执行
+/// 内联事件体（`widget-view-unsupported`），改成合成无参消息——绑定写
+/// `. __p110_<事件><序号>`（实际不留空格），widget 的 `msg` 加该名，`on` 加一臂
+/// 执行原体（与作者在同一文件里的 `onclick: .DoSend` + handler 写法一致；
+/// PLAN-110：017 的 `composer` `oninput: () => { on_typing("You") }`）。
+/// 体里带花括号的 lambda 不动；只处理单元里的首个 widget，且它已有 `on` 块。
+fn rewrite_inline_lambda_events(src: &str) -> String {
+    if !src.contains("() => {") {
+        return src.to_string();
+    }
+    /// `at` 起（或其后）首个 `{` 的配平 `}` 下标。
+    fn block_close(text: &str, at: usize) -> Option<usize> {
+        let open = at + text[at..].find('{')?;
+        let end = balanced_end(&text[open + 1..], '{', '}')?;
+        Some(open + 1 + end)
+    }
+    /// 含 `pos` 的那一行的行首下标。
+    fn line_start(text: &str, pos: usize) -> usize {
+        text[..pos].rfind(LINE_FEED).map(|i| i + 1).unwrap_or(pos)
+    }
+    let widget_at = match src.lines().position(|l| l.trim_start().starts_with("widget ")) {
+        Some(i) => src.match_indices(LINE_FEED).nth(i).map(|(j, _)| j + LINE_FEED.len()).unwrap_or(0),
+        None => return src.to_string(),
+    };
+    let mut names: Vec<(String, String)> = Vec::new();
+    let mut offset = 0usize;
+    let mut out = String::with_capacity(src.len() + 128);
+    for line in src.split_inclusive(LINE_FEED) {
+        let start = offset;
+        offset += line.len();
+        let body = line.trim_end_matches(['\r', '\n']);
+        let hit = (start > widget_at)
+            .then(|| body.trim_start())
+            .and_then(|t| t.split_once(": () => {"))
+            .and_then(|(k, rest)| rest.strip_suffix('}').map(|b| (k.trim(), b.trim())))
+            .filter(|(k, b)| is_ident(k) && !b.is_empty() && !b.contains('{') && !b.contains('}'))
+            .map(|(k, b)| {
+                let name = format!("__p110_{k}{}", names.len() + 1);
+                names.push((name.clone(), b.to_string()));
+                let indent = &body[..body.len() - body.trim_start().len()];
+                format!("{indent}{k}: .{name}")
+            });
+        match hit {
+            Some(r) => {
+                out.push_str(&r);
+                out.push_str(&line[body.len()..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    if names.is_empty() {
+        return src.to_string();
+    }
+    let msg_at = match out[widget_at..].find("msg {") {
+        Some(i) => widget_at + i,
+        None => return src.to_string(),
+    };
+    let Some(close) = block_close(&out, msg_at) else {
+        return src.to_string();
+    };
+    let single_line = !out[msg_at..=close].contains(LINE_FEED);
+    // 单行 `msg { A, B }`：逗号接在最后一个名字之后、空格与 `}` 之前。
+    let mut insert = String::new();
+    for (name, _) in &names {
+        if single_line {
+            insert.push_str(", ");
+            insert.push_str(name);
+        } else {
+            insert.push_str("        ");
+            insert.push_str(name);
+            insert.push_str(LINE_FEED);
+        }
+    }
+    let content_end = msg_at + out[msg_at..close].trim_end().len();
+    let at = if single_line { content_end } else { line_start(&out, close) };
+    out.insert_str(at, &insert);
+    let on_line = format!("{LINE_FEED}    on {{");
+    let on_at = match out[widget_at..].find(&on_line) {
+        Some(i) => widget_at + i + LINE_FEED.len(),
+        None => return src.to_string(),
+    };
+    let Some(close) = block_close(&out, on_at) else {
+        return src.to_string();
+    };
+    let mut arms = String::new();
+    for (name, body) in &names {
+        arms.push_str(&format!(
+            "        .{name} -> {{{LF}            {body}{LF}        }}{LF}",
+            LF = LINE_FEED
+        ));
+    }
+    out.insert_str(line_start(&out, close), &arms);
+    out
+}
+
+/// widget 签名里的列表参数 `name: []T` → `name: List<T>`（只动 `widget X(…)`
+/// 的参数表，即 `widget <Name>(` 到首个 `) {` 之间）。
+fn rewrite_package_list_params(src: &str) -> String {
+    if !src.contains("([]") && !src.contains(": []") {
+        return src.to_string();
+    }
+    let mut out = src.to_string();
+    let mut from = 0usize;
+    while let Some(at) = out[from..].find("widget ").map(|i| i + from) {
+        let Some(open) = out[at..].find('(').map(|i| i + at) else { break };
+        let Some(close) = out[open..].find(") {").map(|i| i + open) else { break };
+        let params = &out[open + 1..close];
+        if params.contains("[]") {
+            let rewritten = params
+                .split(',')
+                .map(|part| match part.split_once("[]") {
+                    Some((head, elem)) => format!("{head}List<{}>", elem.trim_end()),
+                    None => part.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            out.replace_range(open + 1..close, &rewritten);
+        }
+        from = open + 1;
+        if from >= out.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// 顶层 `kw { … }` 区块的内部文本（花括号配平；首个命中）。
+fn section_text(src: &str, kw: &str) -> String {
+    let key = format!("\n    {kw} {{");
+    let Some(at) = src.find(&key) else { return String::new() };
+    let open = at + key.len() - 1;
+    let bytes = src.as_bytes();
+    let (mut depth, mut i) = (0i32, open);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return src[open + 1..i].to_string();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    String::new()
+}
+
+/// 首个顶层声明（`widget` / `store` / `type` / `fn` / `node` / `component`）之前
+/// **最后一条** `use` 行之后的位置。与 [`after_leading_uses`] 的差别：作者把
+/// `style` 声明或注释夹在两条 `use` 之间时（017 的 app：`use stylekit…`、
+/// `style main_shell…`、`use themes…`），这里仍落在全部导入之后——包面要求
+/// 导入先于声明，插早了会让后一条 `use` 报 `module-import-order`。
+fn after_imports_before_decls(src: &str) -> usize {
+    let mut at = after_leading_uses(src);
+    let mut offset = 0usize;
+    for line in src.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let t = line.trim_start();
+        if t.starts_with("use ") {
+            at = offset;
+        } else if ["widget ", "store ", "type ", "fn ", "node ", "component "]
+            .iter()
+            .any(|k| t.starts_with(k) || t.strip_prefix("pub ").is_some_and(|r| r.starts_with(k)))
+        {
+            break;
+        }
+    }
+    at.min(src.len())
+}
+
+/// 文本里出现、且在 `declared_src` 里没有声明的首字母大写标识符。
+fn undeclared_type_names(text: &str, declared_src: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if word.starts_with(|c: char| c.is_ascii_uppercase())
+            && !names.iter().any(|n| n == word)
+            && !declared_src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == word)
+        {
+            names.push(word.to_string());
+        }
+    }
+    names
 }
 
 /// `type <Name> {` 的声明名。
@@ -3913,7 +5201,7 @@ fn rewrite_pop_to_remove(stmt: &str) -> String {
 
 /// 顶层声明行（去缩进后以 `store `/`widget `/`node ` 起头）里恰有一个 store、
 /// 没有 widget/node，且带 `model {` 块。
-fn is_pure_store(src: &str) -> bool {
+pub(super) fn is_pure_store(src: &str) -> bool {
     let mut stores = 0;
     for line in src.lines() {
         let t = line.trim_start();
@@ -4238,6 +5526,17 @@ fn row_type_name(field: &str) -> Option<String> {
 /// 无类型空列表字段的元素类型：`(元素类型词, 合成的记录类型声明)`。全部元素表达式
 /// 必须同构——都是标量且类型一致，或都是键序与字段类型一致的字面量。
 fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)> {
+    // PLAN-110：同一字段既按 push 点定型、又被 `Http.get_json` 整表赋值时，静态元素
+    // 类型与 HTTP 的 Dyn 返回值冲突（包面报 `expected list, found Dyn`，017 的
+    // `contacts`/`messages`）。保持无类型空列表 = 动态列表，赋值与视图都按 Dyn 走。
+    let http_assigned = src.lines().any(|line| {
+        let t = line.trim();
+        t.starts_with(&format!(".{field} = Http.get_json("))
+            || t.starts_with(&format!("store.{field} = Http.get_json("))
+    });
+    if http_assigned {
+        return None;
+    }
     let exprs = element_exprs(src, field);
     if exprs.is_empty() {
         return None;
@@ -6428,6 +7727,203 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// PLAN-115（019 `video_store.at`）：store handler 里的 `let x = if … {} else {}`
+    /// 在组件面同样不被接受——探针不过 ⇒ store 块不内联 ⇒ 入口报
+    /// `model has no field store`，路由表的回退 inspection 永远拿不到 route 行。
+    /// 组件面内联走与包面 prep 同一个 `rewrite_store_let_if`。
+    #[test]
+    fn plan115_component_face_inlines_a_store_whose_handlers_use_let_if() {
+        let root = std::env::temp_dir().join(format!(
+            "p115-let-if-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("src/front")).unwrap();
+        std::fs::write(root.join("pac.at"), "name: \"app\"\nversion: \"1.0.0\"\n").unwrap();
+        std::fs::write(
+            root.join("src/front/video_store.at"),
+            "store VideoStore {\n\
+             \x20   model { var active_category str = \"All\" }\n\
+             \x20   msg { Pick }\n\
+             \x20   on { .Pick -> {\n\
+             \x20       let filter_cat = if .active_category == \"All\" { \"\" } else { .active_category }\n\
+             \x20       .active_category = filter_cat\n\
+             \x20   } }\n\
+             }\n",
+        )
+        .unwrap();
+        let entry = "use video_store: VideoStore\n\
+            widget App {\n\
+            \x20   model { var n int = 0 }\n\
+            \x20   view { text .store.active_category { } }\n\
+            \x20   on { .Init -> { store.Pick() } }\n\
+            }\n";
+        let prepared = prepare_component_source(&root, entry).expect("prepare");
+        assert!(
+            prepared.source.contains("store VideoStore {"),
+            "store block must be inlined: {}",
+            prepared.source
+        );
+        assert!(
+            !prepared.source.contains("let filter_cat = if"),
+            "let-if must be normalized on the component face: {}",
+            prepared.source
+        );
+        assert!(
+            prepared.source.contains("var filter_cat str"),
+            "let-if becomes a typed local plus a statement-level if: {}",
+            prepared.source
+        );
+        assert!(
+            ace_core::source::age_component::project_component_candidates(&prepared.source).is_ok(),
+            "inlined entry must pass the component face: {}",
+            prepared.source
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PLAN-115（019 `watch.at` 的 `?Video` 字段）：归一后的字段是列表——`.f.len()`
+    /// 作用在列表本身；成员读取要有词边界（`views` 不得吃掉 `views_fmt` 的前缀）。
+    #[test]
+    fn plan115_optional_usages_keep_len_on_the_list_and_match_whole_fields() {
+        let src = "if .video.len() != 0 {\n\
+            \x20   let a str = .video.views_fmt\n\
+            \x20   let b int = .video.views\n\
+            \x20   let c = .video != None\n\
+            }\n";
+        let out = rewrite_optional_usages(src, "video", &["views".to_string(), "views_fmt".to_string()]);
+        assert!(out.contains("if .video.len() != 0 {"), "{out}");
+        assert!(out.contains("let a str = .video[0].views_fmt"), "{out}");
+        assert!(out.contains("let b int = .video[0].views\n"), "{out}");
+        assert!(out.contains("let c = .video.len() != 0"), "{out}");
+    }
+
+    /// PLAN-115 复审 R-07：归一链里更早的步骤会把单行 handler 拆行并留下**行尾空白**
+    /// （` .field = c `）。缩进前缀此前按"原行长 − 两端去空白后的长度"取，行尾空白让
+    /// 它多算一个字符 ⇒ `..field = c.clone()`，store 单元因此被拒、导入落空，而 AGE
+    /// 只在入口 handler 上报 `model has no field store`。
+    #[test]
+    fn plan115_store_handler_clone_keeps_the_indent_on_lines_with_trailing_whitespace() {
+        let src = "store VideoStore {
+                model { var name str = \"\" }
+                msg { Set(str) }
+                on {
+                .Set(c str) -> {
+              var local str = c
+              .name = c 
+                }
+                }
+            }
+";
+        let out = clone_store_handler_field_reads(src);
+        let line = |needle: &str| {
+            out.lines()
+                .find(|line| line.trim() == needle)
+                .unwrap_or_else(|| panic!("missing `{needle}` in:
+{out}"))
+        };
+        let name = line(".name = c.clone()");
+        // 缩进原样保留（与输入行相同的前导空白），且目标只有一个点。
+        let authored = src
+            .lines()
+            .find(|line| line.trim() == ".name = c")
+            .expect("authored line");
+        assert!(
+            name.starts_with(&authored[..authored.len() - authored.trim_start().len()]),
+            "indent must be the authored one: {name:?}"
+        );
+        assert!(line("var local str = c.clone()").starts_with(' '));
+        assert!(!out.contains(".."), "no doubled dot: {out}");
+    }
+
+    /// PLAN-115：文本段按**字符**搬运——带可选字段的单元里，字符串字面量中的非
+    /// ASCII（019 watch 的 `❤️`/`▶` 标签）曾按字节写出成 Latin-1 乱码（仅 watch.vue
+    /// 坏、首页与壳完好，因为只有它经过本改写）。
+    #[test]
+    fn plan115_optional_usages_keep_non_ascii_text_intact() {
+        let src = "button f\"❤️ ${.video.likes}\" { onclick: .Like }\n\
+            \x20   text f\"${.video.views_fmt} ▶ views\" {}\n\
+            \x20   // ❤️ ▶ 中文\n\
+            \x20   text \"a\\\"b 中\" {}\n";
+        let out = rewrite_optional_usages(src, "video", &["likes".to_string(), "views_fmt".to_string()]);
+        assert!(out.contains("button f\"❤️ ${.video[0].likes}\""), "{out}");
+        assert!(out.contains("text f\"${.video[0].views_fmt} ▶ views\" {}"), "{out}");
+        assert!(out.contains("// ❤️ ▶ 中文"), "{out}");
+        assert!(out.contains("text \"a\\\"b 中\" {}"), "{out}");
+        assert!(!out.contains('\u{fffd}'), "{out}");
+    }
+
+    /// PLAN-115（019 `video_store.at`）：store handler 内联成入口的 `St_*` 消息后，
+    /// AGE 包面对 owned 字段与载荷形参的按值读是 move，handler 返回后视图再读即
+    /// `mir.use-after-move`（`st_active_category`、`St_SetCategory` 的 `c`）。
+    #[test]
+    fn plan115_store_handler_value_reads_of_owned_fields_clone() {
+        let src = "store VideoStore {
+                model { var active_category str = \"All\" var active_tab str = \"recommend\" var hits int = 0
+                    var query str = \"\" }
+                msg { Init, SetCategory(str), SetCount(int) }
+                on {
+                .Init -> {
+                    var filter_cat str = .active_category
+                    if .active_category == \"All\" {
+                        filter_cat = \"\"
+                    }
+                    .videos = list_videos(filter_cat, .active_tab, .query)
+                }
+                .SetCategory(c str) -> {
+                    .active_category = c
+                    var filter_cat str = c
+                    if c == \"All\" {
+                        filter_cat = \"\"
+                    }
+                }
+                .SetCount(n int) -> {
+                    .hits = p115_add(.hits, n)
+                    var local int = .hits
+                }
+                .Reset(c int) -> {
+                    .hits = c
+                }
+                .Bump -> { .hits = .hits + 1 }
+                }
+            }
+            pub fn list_videos(category str, tab str, q str) []Video {
+                let payload = json.stringify({ category: category, tab: tab, q: q })
+                return []
+            }
+";
+        let out = clone_store_handler_field_reads(src);
+        for expected in [
+            "var filter_cat str = .active_category.clone()",
+            "list_videos(filter_cat, .active_tab.clone(), .query.clone())",
+            ".active_category = c.clone()",
+            "var filter_cat str = c.clone()",
+        ] {
+            assert!(out.contains(expected), "missing `{expected}` in:
+{out}");
+        }
+        // 借用位与无关键不动的：比较、字面量赋值、非字符串运算、fn 体内的实参。
+        assert!(out.contains("if .active_category == \"All\" {") && out.contains("if c == \"All\" {"));
+        assert!(out.contains("filter_cat = \"\"") && out.contains(".Bump -> { .hits = .hits + 1 }"));
+        // PLAN-115 复审 R-03：int 字段与 int 形参**不得**被加 `.clone()`
+        // （`numeric receiver has no method 'clone'`）。
+        assert!(
+            out.contains(".hits = p115_add(.hits, n)")
+                && out.contains("var local int = .hits")
+                && out.contains(".hits = c
+"),
+            "non-string fields and parameters must be left alone (an int payload reusing a              string payload's name must not be cloned either):
+{out}"
+        );
+        assert!(
+            out.contains("json.stringify({ category: category, tab: tab, q: q })"),
+            "fn bodies are not store handlers"
+        );
+    }
+
     /// PLAN-116（R-20）：没有 pac 依赖的工程也要走完 prep——store helper 的搬运
     /// 与结果位归一不依赖样式依赖是否在位。
     fn dep_less_project(tag: &str) -> PathBuf {
@@ -6728,3 +8224,170 @@ mod tests {
 #[cfg(test)]
 #[path = "ace_source_prep_plan122_tests.rs"]
 mod plan122_tests;
+
+
+// PLAN-110（017-chat 包面入口的单元归一）。每例先给一个**反例/对照**，钉住
+// 「原样被拒或被错改」与「归一后成立」两边的差别。
+#[cfg(test)]
+mod plan110_tests {
+    use super::*;
+
+    fn unit(id: &str, source: &str) -> ace_core::source::packages::PackageModuleInput {
+        ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }
+    }
+
+    const WIDGET: &str = "widget W {\n    msg { A }\n    view { text \"x\" {} }\n    on { .A -> { .n = 1 } }\n}\n";
+
+    fn pkg_ok(source: &str) -> Result<usize, String> {
+        ace_core::source::packages::parse_package_source_age(
+            source,
+            &[ace_core::source::packages::PACKAGES_CAPABILITY.to_string()],
+            ace_core::source::cst::FrontBudget::WORK_OWNED_64MIB,
+            &ace_core::source::age_component::ComponentScenario { instances: 0, ops: Vec::new() },
+            0,
+        )
+        .map(|s| s.age_components.len())
+        .map_err(|ds| ds.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" | "))
+    }
+
+    /// 一行记录类型 `type X { a str }` 必须原样成块，不能多出 `}`。
+    #[test]
+    fn plan110_one_line_record_type_collects_whole() {
+        let blocks = collect_type_blocks("type Ev { name str }\n\nwidget W {}\n");
+        assert_eq!(blocks, vec!["type Ev {\n    name str\n}\n".to_string()]);
+        let blocks = collect_type_blocks("type Ev {\n    name str\n}\n");
+        assert_eq!(blocks, vec!["type Ev {\n    name str\n}\n".to_string()]);
+    }
+
+    /// 一行记录类型经注入进入口单元后，入口单元仍过包面语法。
+    #[test]
+    fn plan110_one_line_record_type_survives_injection() {
+        let app = "use probe_store: Probe\n\nwidget App {\n    msg { Init }\n    view { text .store.label {} }\n    on { .Init -> { store.Init() } }\n}\n";
+        let store = "type Ev { name str }\n\nstore Probe {\n    model {\n        var label str = \"\"\n    }\n\n    msg { Init }\n\n    on {\n        .Init -> { .label = \"a\" }\n    }\n}\n";
+        let units = prepare_store_units(vec![unit("app", app), unit("probe_store", store)]);
+        assert_eq!(units[1].source.matches("type Ev {").count(), 1, "{}", units[1].source);
+        assert!(!units[1].source.contains("str }\n}"), "{}", units[1].source);
+        let injected = collect_type_blocks(&units[0].source).concat();
+        assert!(injected.contains("type Ev {\n    name str\n}"), "{}", units[0].source);
+    }
+
+    /// widget 签名的列表参数：方括号形让包面整项回退，`List<T>` 被受理。
+    #[test]
+    fn plan110_bracket_list_params_become_list_spelling() {
+        let raw = "widget Child(items: []Row, on_go: msg) {\n    msg { Go }\n    view {\n        for r in .items {\n            text r.name {}\n        }\n    }\n    on { .Go -> { on_go() } }\n}\n";
+        assert!(rewrite_package_list_params(raw).contains("items: List<Row>, on_go: msg"));
+        assert_eq!(rewrite_package_list_params(WIDGET), WIDGET, "无列表参数的单元不动");
+        let prepared = prepare_store_units(vec![unit("child", raw)]).remove(0).source;
+        assert_eq!(pkg_ok(&prepared), Ok(1), "{prepared}");
+    }
+
+    /// 跨 store 的 HTTP 刷新行：恰是某无参 store handler 的整个函数体时改成调用它；
+    /// 没有对应 handler 时保留原行（交给拆句），不做猜测。
+    #[test]
+    fn plan110_widget_refresh_becomes_the_matching_store_handler_call() {
+        let store = "store S {\n    model {\n        var msgs List<Row> = []\n    }\n\n    msg { Refresh, Load }\n\n    on {\n        .Refresh -> {\n            .msgs = Http.get_json(\"/api/messages\")\n        }\n        .Load -> {\n            .loading = true\n            .msgs = Http.get_json(\"/api/other\")\n        }\n    }\n}\n";
+        let handlers = store_refresh_handlers(store);
+        assert_eq!(
+            handlers,
+            vec![("msgs".to_string(), "\"/api/messages\"".to_string(), "Refresh".to_string())],
+            "只有整个函数体恰为该赋值的**无参** handler 才算；体里多一句的不算"
+        );
+        let app = "widget App {\n    msg { Send }\n    on {\n        .Send -> {\n            store.Refresh()\n            store.msgs = Http.get_json(\"/api/messages\")\n            try { Http.post(\"/api/messages\", \"{}\") } catch { }\n        }\n    }\n    view { text \"x\" {} }\n}\n";
+        let out = rewrite_store_refresh_calls(app, &handlers);
+        assert_eq!(out.matches("store.Refresh()").count(), 2, "{out}");
+        assert!(!out.contains("Http.get_json"), "{out}");
+        let other = app.replace("/api/messages\")\n            try", "/api/other\")\n            try");
+        let out = rewrite_store_refresh_calls(&other, &handlers);
+        assert!(out.contains("store.msgs = Http.get_json(\"/api/other\")"), "URL 不同不改：{out}");
+        let same = rewrite_store_refresh_calls(app, &[]);
+        assert_eq!(same, app, "没有 store handler 时原样返回");
+    }
+
+    /// 顶层 `use` 提到最前：作者把 `style` 夹在两条 `use` 之间时包面报
+    /// `module-import-order`。已是导入在前的单元不动（返回原串）。
+    #[test]
+    fn plan110_top_level_imports_are_hoisted_in_order() {
+        let raw = "// lead\nuse a: A\nstyle x = \"p-1\"\n// mid\nuse b: B\n\nwidget W {}\n";
+        let out = hoist_top_level_imports(raw);
+        let (a, b, s) = (out.find("use a: A").unwrap(), out.find("use b: B").unwrap(), out.find("style x").unwrap());
+        assert!(a < b && b < s, "{out}");
+        assert_eq!(out.matches("use ").count(), 2, "{out}");
+        assert_eq!(hoist_top_level_imports("use a: A\n\nwidget W {}\n"), "use a: A\n\nwidget W {}\n");
+    }
+
+    /// 零参内联 lambda 事件绑定 → 合成无参消息 + handler。
+    #[test]
+    fn plan110_zero_arg_inline_lambda_becomes_a_named_message() {
+        let raw = "widget C(on_typing: msg) {\n    msg { DoSend }\n    model { var draft str = \"\" }\n    view {\n        input {\n            value: .draft\n            oninput: () => { on_typing(\"You\") }\n        }\n    }\n    on {\n        .DoSend -> { .draft = \"\" }\n    }\n}\n";
+        let out = rewrite_inline_lambda_events(raw);
+        assert!(out.contains("oninput: .__p110_oninput1"), "{out}");
+        assert!(out.contains("msg { DoSend, __p110_oninput1 }"), "{out}");
+        assert!(out.contains(".__p110_oninput1 -> {\n            on_typing(\"You\")\n        }\n"), "{out}");
+        // 带花括号的体、带参 lambda、没有 on 块：都不动。
+        let braced = "widget C {\n    msg { A }\n    view { input { oninput: () => { if true { nop() } } } }\n    on { .A -> { .n = 1 } }\n}\n";
+        assert_eq!(rewrite_inline_lambda_events(braced), braced);
+        let no_on = "widget C {\n    msg { A }\n    view { input { oninput: () => { nop() } } }\n}\n";
+        assert_eq!(rewrite_inline_lambda_events(no_on), no_on);
+    }
+
+    /// 既被 push 又被 `Http.get_json` 整表赋值的列表字段保持动态（不按 push 定型）。
+    #[test]
+    fn plan110_http_assigned_list_stays_dynamic() {
+        let http = "store S {\n    model {\n        var messages = []\n    }\n\n    msg { A(Message), Refresh }\n\n    on {\n        .A(m) -> {\n            .messages.push(m)\n        }\n        .Refresh -> {\n            .messages = Http.get_json(\"/api/messages\")\n        }\n    }\n}\n";
+        let units = prepare_store_units(vec![unit("s", http)]);
+        assert!(
+            units[0].source.contains("var messages = []"),
+            "HTTP 整表赋值 → 动态列表，不定型：{}",
+            units[0].source
+        );
+        let literal = "store S {\n    model {\n        var messages = []\n    }\n\n    msg { A }\n\n    on {\n        .A -> {\n            .messages.push(\"x\")\n        }\n    }\n}\n";
+        let units = prepare_store_units(vec![unit("s", literal)]);
+        assert!(
+            !units[0].source.contains("var messages = []"),
+            "无 HTTP 赋值时仍按字面量 push 定型：{}",
+            units[0].source
+        );
+    }
+
+    /// 类型注入的「已声明」只认真正的 `type X`：参数类型里出现名字不算。
+    #[test]
+    fn plan110_type_injection_judges_declared_not_mentioned() {
+        let store = "type Row {\n    id int\n}\n\nstore S {\n    model {\n        var rows List<Row> = []\n    }\n\n    msg { A }\n\n    on { .A -> { .rows = [] } }\n}\n";
+        let child = "widget Child(rows: []Row) {\n    view {\n        for r in .rows {\n            text \"t\" {}\n        }\n    }\n}\n";
+        let units = prepare_store_units(vec![unit("child", child), unit("s", store)]);
+        assert!(units[0].source.contains("type Row {"), "名字出现在参数类型里，仍要注入：{}", units[0].source);
+        let own = "type Row {\n    id int\n}\n\nwidget Child(rows: []Row) {\n    view { text \"t\" {} }\n}\n";
+        let units = prepare_store_units(vec![unit("child", own), unit("s", store)]);
+        assert_eq!(units[0].source.matches("type Row {").count(), 1, "自己已声明的不重复注入：{}", units[0].source);
+    }
+
+    /// 工程根是相对路径时，`../dep` 不能被化简成 `dep`。
+    #[test]
+    fn plan110_dep_roots_resolve_relative_project_root() {
+        let dir = std::env::current_dir().expect("cwd").join("target").join(format!("plan110_deps_{}", std::process::id()));
+        let app = dir.join("ui/chat");
+        let dep = dir.join("ui/stylekit/src/front");
+        std::fs::create_dir_all(&app).expect("mkdir app");
+        std::fs::create_dir_all(&dep).expect("mkdir dep");
+        std::fs::write(app.join("pac.at"), "dep stylekit {\n    path: \"../stylekit\"\n}\n").expect("pac");
+        std::fs::write(dep.join("styles.at"), "pub style cap = \"text-xs\"\n").expect("dep");
+        let cwd = std::env::current_dir().expect("cwd");
+        let rel = app.strip_prefix(&cwd).map(|p| p.to_path_buf()).unwrap_or_else(|_| app.clone());
+        let roots = pac_dep_roots(&rel);
+        assert_eq!(roots.len(), 1, "{roots:?}");
+        assert!(roots[0].1.is_absolute() && roots[0].1.ends_with("stylekit"), "{roots:?}");
+        assert!(module_file(&roots[0].1, "styles").is_some(), "依赖模块应可定位：{:?}", roots[0].1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+}
+/// PLAN-111 永久回归：相对入口的工程根与依赖样式内联。
+#[cfg(test)]
+#[path = "ace_source_prep_plan111_tests.rs"]
+mod plan111_tests;

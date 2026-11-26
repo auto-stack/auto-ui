@@ -34,6 +34,8 @@ function checkedViewItems(tape) {
       current.loopKey = next();
     } else if (operation === 'property') {
       current.properties.set(next(), next());
+    } else if (operation === 'value-field') {
+      current.valueField = next();
     } else if (operation === 'label') {
       current.children.push(next());
     } else if (operation === 'image-surface-event') {
@@ -731,6 +733,30 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       }
     },
   });
+  // PLAN-115（019 A2Vue）：`video` 是 HTML `<video>`，由 src/controls/paused/
+  // muted/volume/rate/position 驱动；媒体事件不回传模型。
+  if (tag === 'video') {
+    const src = properties.get('src');
+    const paused = properties.get('paused') === 'true';
+    const muted = properties.get('muted') === 'true';
+    const controls = properties.get('controls') !== 'false';
+    const volume = Number(properties.get('volume') ?? '1');
+    const rate = Number(properties.get('rate') ?? '1');
+    const position = Number(properties.get('position') ?? '0');
+    return h('video', {
+      ...props,
+      src: src ?? undefined,
+      controls,
+      muted,
+      autoplay: !paused,
+      onVnodeMounted: ({ el }) => {
+        if (Number.isFinite(volume)) el.volume = Math.min(1, Math.max(0, volume));
+        if (Number.isFinite(rate) && rate > 0) el.playbackRate = rate;
+        if (Number.isFinite(position) && position > 0) el.currentTime = position;
+        if (!paused && typeof el.play === 'function') el.play().catch(() => {});
+      },
+    }, children);
+  }
   if (isCheckedImageSurface(tag)) return checkedImageNode(properties, props, path);
   if (tag === 'outlet' && aceRouting?.outlet) {
     return h(aceRouting.outlet, props, { default: ({ Component, route }) => Component
@@ -808,10 +834,13 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
 function checkedBackendTarget(pathAndQuery, post) {
   const separator = pathAndQuery.indexOf('?');
   const path = separator === -1 ? pathAndQuery : pathAndQuery.slice(0, separator);
-  if (!/^\/api(?:\/[a-zA-Z0-9_-]+)+$/.test(path) || post !== (separator === -1)) {
+  // A checked binding spells a path parameter's text as it is; encode it.
+  const encoded = /^\/api(?:\/.+)+$/.test(path)
+    ? path.split('/').map(segment => encodeURIComponent(segment)).join('/') : '';
+  if (encoded === '' || post !== (separator === -1)) {
     throw new A2xTrap('Fail', 'http.client: invalid backend request');
   }
-  if (post) return path;
+  if (post) return encoded;
   const json = pathAndQuery.slice(separator + 1);
   if (new TextEncoder().encode(json).length > _jsonMaxText) {
     throw new A2xTrap('Budget', 'http.client: JSON request exceeds the text limit');
@@ -837,7 +866,7 @@ function checkedBackendTarget(pathAndQuery, post) {
 
 async function requestWidgetJson(request, signal, fileBackend) {
   const method = typeof request === 'string' ? 'GET' : request.method ?? 'POST';
-  const post = method === 'POST';
+  const post = method === 'POST' || method === 'PUT';
   const url = typeof request === 'string' ? request : request.url;
   const scoped = url.startsWith('auto:back:');
   const app = url.startsWith('auto:app:');
@@ -900,6 +929,31 @@ async function requestWidgetJson(request, signal, fileBackend) {
     if (signal.aborted || error instanceof A2xTrap) throw error;
     throw new A2xTrap('Fail', 'http.client: request failed');
   }
+}
+
+function combineRoutedStores(stores) {
+  let last = null;
+  let lastParts = null;
+  return {
+    read() {
+      const parts = stores.map(store => store.read());
+      if (last !== null && parts.every((part, index) => part === lastParts[index])) return last;
+      lastParts = parts;
+      last = parts;
+      return last;
+    },
+    subscribe(callback) {
+      const stops = stores.map(store => store.subscribe(callback));
+      return () => stops.forEach(stop => stop());
+    },
+    commit(base, next, equals) {
+      let committed = true;
+      stores.forEach((store, index) => {
+        if (!store.commit(base === null ? null : base[index], next[index], equals)) committed = false;
+      });
+      return committed;
+    },
+  };
 }
 
 function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences = [], fileOpen = null, fileBackend = null, shortcuts = {}, actions = null) {
@@ -965,11 +1019,19 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           action.title === '' ? action.id : action.title].filter(part => part !== null));
     });
   }
-  const storeBinding = aceRoutedStoreBinding;
-  const storeFields = storeBinding?.[2] ?? [];
-  const routedStore = storeBinding === null ? null : aceRoutedStoreScope?.(
-    JSON.stringify(storeBinding.slice(0, 2)), JSON.stringify(storeFields));
-  if (routedStore === undefined) throw new Error('ace.widget.store: missing application owner');
+  // A root may bind several Stores (PLAN-111). They behave as one routed Store
+  // whose value is the array of each Store's value; the array keeps its
+  // identity while no member changed, so the base comparisons below hold.
+  const storeBindings = aceRoutedStoreBinding;
+  const routedStores = storeBindings === null ? null : storeBindings.map(binding => {
+    const store = aceRoutedStoreScope?.(
+      JSON.stringify(binding.slice(0, 2)), JSON.stringify(binding[2]));
+    if (store === undefined) throw new Error('ace.widget.store: missing application owner');
+    return { fields: binding[2], store };
+  });
+  const storeFields = routedStores?.flatMap(entry => entry.fields) ?? [];
+  const fieldSlots = routedStores?.flatMap((entry, at) => entry.fields.map(field => [field, at])) ?? [];
+  const routedStore = routedStores === null ? null : combineRoutedStores(routedStores.map(entry => entry.store));
   const rendered = shallowRef(null);
   const appearance = aceAppearance === null ? null : shallowRef(null);
   const requestIssue = shallowRef(null);
@@ -1001,9 +1063,12 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function installRoutedStore(model, data) {
     if (data === null) return model;
-    return { ...model, ...Object.fromEntries(storeFields.map((field, index) => [
-      field, restoreStoreData(data[index]),
-    ])) };
+    const installed = {};
+    fieldSlots.forEach(([field, at], index) => {
+      const value = data[at];
+      if (value !== null) installed[field] = restoreStoreData(value[routedStores[at].fields.indexOf(field)]);
+    });
+    return { ...model, ...installed };
   }
 
   function draw(changes = new Map(), effects = widgetEffects(), storeBase = routedStore?.read() ?? null) {
@@ -1183,6 +1248,11 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
               domEvent.stopPropagation();
             }
             if (flags.has('prevent')) domEvent.preventDefault();
+            // PLAN-110：`input (value: .field)` 的绑定字段随视图带出；宿主键入先
+            // 回写模型字段，handler 读到的才是最新值。
+            if (element.valueField !== undefined && typeof domEvent.currentTarget.value === 'string') {
+              owner.model[element.valueField] = widgetScalar('str', domEvent.currentTarget.value);
+            }
             if (action.inputValue !== null) {
               const values = action.values.slice();
               values[action.inputValue] = domEvent.currentTarget.value;
@@ -1310,7 +1380,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       return typeof value === 'boolean' ? String(value) : a2x_str_utf8(value);
     });
     if (routedStore !== null) {
-      const next = storeFields.map(field => storeData(model[field]));
+      const next = routedStores.map(entry => entry.fields.map(field => storeData(model[field])));
       if (!routedStore.commit(frame.storeBase, next, sameWidgetValue)) return false;
       frame.storeBase = routedStore.read();
     }
@@ -1635,7 +1705,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
 
   function parkWidgetHttp(transition, request) {
     const validRequest = typeof request === 'string' || (typeof request?.url === 'string' &&
-      (request.method === 'DELETE' || ((request.method === undefined || request.method === 'POST') &&
+      (request.method === 'DELETE' || (['PUT', undefined, 'POST'].includes(request.method) &&
         typeof request.json === 'string')));
     if (!validRequest) {
       throw new Error('ace.widget.http: invalid request');

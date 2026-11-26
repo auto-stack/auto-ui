@@ -1478,6 +1478,35 @@ pub fn generate_sfcs_with_lane_product_stores(
             let mut store = auto_ui_compiler::aura::extract_store_from_decl(d)
                 .map_err(|e| format!("store extract: {e:?}"))?;
             store.api_imports = api_imports.clone();
+            // PLAN-110：后端的 `~Stream<T>` 端点在真实应用里由 store 的**变体
+            // handler** 消费（017：`NewMessage`/`Typing` 处理 SSE，但 store 没有
+            // `use back.api: stream`——VM 轨当年绕开该导入）。生成器的 SSE 门是
+            // 「api_imports 含端点函数名」，所以按「handler 名命中端点变体」把这
+            // 个端点挂上去；端点名不进 `@/lib/api` 的 import 列表（生成器把它
+            // 当作 SSE 消费面排除）。没有 back/api.at 或没有匹配 handler 时行为
+            // 不变。
+            if let Some(root) =
+                std::path::Path::new(path).ancestors().find(|p| p.join("pac.at").is_file())
+            {
+                let endpoints =
+                    auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(
+                        &root.to_string_lossy(),
+                    );
+                let handler_names: Vec<String> = store
+                    .handlers
+                    .keys()
+                    .map(|k| k.trim_start_matches('.').split('(').next().unwrap_or("").to_string())
+                    .collect();
+                for endpoint in &endpoints {
+                    let consumed = endpoint.variants.iter().any(|(_, action)| {
+                        handler_names.iter().any(|handler| handler == action)
+                    });
+                    if consumed && !store.api_imports.contains(&endpoint.fn_name) {
+                        store.api_imports.push(endpoint.fn_name.clone());
+                    }
+                }
+                store.stream_endpoints = endpoints;
+            }
             let (code, _) = auto_ui_compiler::ui_gen::VueGenerator::generate_store_composable_full(
                 &store,
                 &module_fns,

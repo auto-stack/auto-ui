@@ -7,7 +7,7 @@
 //! 首版边界（具名）：只观察 `int/i32` model 字段（`observe_age_package` 的
 //! 状态面即该域）；包面场景**无 initials 面**，非空 props 种子具名拒；
 //! Payload events are directed to the entry component and checked by the package front door.
-use ace_av::age_component::{ComponentScenario, InitialValue, LegacyWidgetAlias, ScenarioOp};
+use ace_av::age_component::{ComponentFieldValue, ComponentScenario, InitialValue, LegacyWidgetAlias, ScenarioOp};
 use ace_av::age_package::{ExecLimits, WidgetViewItem};
 use ace_core::atom_text::Span;
 use ace_core::source::age_component::ComponentNode;
@@ -119,12 +119,15 @@ impl PackageEventInput {
                 action.source.args.iter().map(AceStateValue::from).collect()
             }
             Self::Text(text) => {
-                let position = action.input_value.ok_or_else(refused)?;
                 let mut args: Vec<_> = action.source.args.iter().map(AceStateValue::from).collect();
-                if position == args.len() {
-                    args.push(AceStateValue::Str(text));
-                } else {
-                    *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
+                // PLAN-110：handler 不收文本时，键入全文只写 `value: .field` 绑定。
+                match action.input_value {
+                    Some(position) if position == args.len() => args.push(AceStateValue::Str(text)),
+                    Some(position) => {
+                        *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
+                    }
+                    None if action.value_field.is_some() => {}
+                    None => return Err(refused()),
                 }
                 args
             }
@@ -174,7 +177,7 @@ struct Slot {
     ops: Vec<ScenarioOp>,
     frame: Option<Arc<PackageFrame>>,
     widget: Option<Arc<Mutex<MountedWidget>>>,
-    store_lease: Option<Arc<WidgetStoreLease>>,
+    store_leases: Vec<Arc<WidgetStoreLease>>,
     initialized: BTreeSet<usize>,
     timer_due: Vec<Instant>,
     child_timer_due: BTreeMap<frame::ChildTimerKey, Instant>,
@@ -251,6 +254,16 @@ pub struct PackageStateEngine {
     todo_reply: Option<String>,
     todo_service: Option<(ServiceBinding, RealmId)>,
     todo_tabs: BTreeMap<String, TodoTab>,
+}
+
+/// The outcome of replaying child-to-parent root forwards drained by one update.
+#[derive(Default)]
+pub(crate) struct RootReplay {
+    pub replayed: usize,
+    /// The root states of the last replayed forward that completed synchronously;
+    /// `None` while a replayed HTTP transition is still in flight or was refused.
+    pub states: Option<Vec<(String, AceStateValue)>>,
+    pub errors: Vec<String>,
 }
 
 impl PackageStateEngine {
@@ -391,7 +404,7 @@ impl PackageStateEngine {
         let mutation = self.file_mutation.as_ref();
         let open = self.file_open.as_ref();
         self.slots.iter_mut().enumerate().filter_map(|(index, slot)| {
-            if slot.store_lease.is_none() || self.http_work.contains_key(&index) {
+            if slot.store_leases.is_empty() || self.http_work.contains_key(&index) {
                 return None;
             }
             let mount = slot.widget.as_deref()?;
@@ -517,7 +530,7 @@ impl PackageStateEngine {
             ops: Vec::new(), frame: None, initialized: BTreeSet::new(), timer_due: Vec::new(),
                 child_timer_due: BTreeMap::new(),
             widget: None,
-            store_lease: None,
+            store_leases: Vec::new(),
             file_session,
             file_backend,
             owns_file_backend: self.file_backend.is_some(),
@@ -525,7 +538,7 @@ impl PackageStateEngine {
 
         if let Some(live) = &self.live_package {
             let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));
-            let (mount, store_lease, frame) = live.mount(
+            let (mount, store_leases, frame) = live.mount(
                 generation, &self.preferences, slot.file_backend.clone(), store,
                 LiveBindings {
                     file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
@@ -534,7 +547,7 @@ impl PackageStateEngine {
             )?;
             slot.publish_frame(frame, Instant::now());
             slot.widget = Some(mount);
-            slot.store_lease = store_lease;
+            slot.store_leases = store_leases;
         } else if self.checked_views {
             slot.initialized = self.startup_handlers.clone();
             slot.ops.extend(self.startup_handlers.iter().copied().map(Self::init_op));
@@ -565,7 +578,7 @@ impl PackageStateEngine {
         self.todo_tabs.remove(identity);
         if let Some(i) = self.slot(identity) {
             let slot = &mut self.slots[i];
-            if let Some(lease) = slot.store_lease.take() {
+            for lease in slot.store_leases.drain(..) {
                 lease.close();
             }
             self.http_work.remove(&i);
@@ -965,9 +978,19 @@ impl PackageStateEngine {
             return Err("ace.desktop.widget-event-stale: view revision has changed".into());
         }
         let action = frame.enabled_action(target).ok_or("unknown or disabled checked view event target")?;
+        let binding = match &input {
+            PackageEventInput::Text(text) => action
+                .value_field
+                .as_deref()
+                .map(|field| (field.to_owned(), text.clone())),
+            _ => None,
+        };
+        let binding = binding.as_ref().map(|(field, text)| (field.as_str(), text.as_str()));
         let args = input.arguments(action)?;
         let index = self.slot(identity).expect("frame has a mounted slot");
-        let outcome = self.dispatch_checked(index, action.node, &action.instance, &action.message, &args, action.anchor)?;
+        let outcome = self.dispatch_checked_input(
+            index, action.node, &action.instance, &action.message, &args, action.anchor, binding, None,
+        )?;
         Ok((action.message.clone(), outcome))
     }
 
@@ -997,6 +1020,32 @@ impl PackageStateEngine {
     fn dispatch_checked(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)
         -> Result<DispatchOutcome, String>
     {
+        self.dispatch_checked_input(index, node, instance, message, args, anchor, None, None)
+    }
+
+    /// PLAN-110（Q8）：以记录载荷派发根消息（宿主流事件，如 SSE 的
+    /// `NewMessage(Message)`）；字段按 `payload_messages` 给出的声明序。
+    pub(crate) fn dispatch_root_record(
+        &mut self,
+        identity: &str,
+        message: &str,
+        fields: &[ComponentFieldValue],
+    ) -> Result<DispatchOutcome, String> {
+        let index = self.slot(identity).ok_or("checked view is not mounted")?;
+        self.dispatch_checked_input(
+            index, self.entry_node, &[], message, &[], Span { start: 0, end: 0 }, None, Some(fields),
+        )
+    }
+
+    /// PLAN-110（Q8）：带记录载荷入口的根消息及其字段（声明序）。
+    pub fn payload_messages(&self, _identity: &str) -> Vec<(String, Vec<String>)> {
+        self.live_package.as_ref().map(|live| live.payload_messages()).unwrap_or_default()
+    }
+
+    /// `input` is the (`value: .field` field, typed text) pair a text event writes first.
+    fn dispatch_checked_input(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>)
+        -> Result<DispatchOutcome, String>
+    {
         if node == self.entry_node && self.preferences.iter().any(|binding| binding.restore == message) {
             return Err("ace.desktop.storage-binding: only the storage host can restore preferences".into());
         }
@@ -1005,14 +1054,14 @@ impl PackageStateEngine {
         }
         if let Some(live) = &self.live_package {
             if live.uses_http() {
-                return self.start_http_update(index, LiveEvent { instance, message, args });
+                return self.start_http_update(index, LiveEvent { instance, message, args, input, record });
             }
             let slot = &mut self.slots[index];
             let mount = slot.widget.as_deref().ok_or("checked widget is not mounted")?;
             let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
             let revision = previous.revision + 1;
             let frame = live.update(
-                mount, revision, Some(LiveEvent { instance, message, args }),
+                mount, revision, Some(LiveEvent { instance, message, args, input, record }),
                 LiveBindings {
                     file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
                     mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
@@ -1021,7 +1070,13 @@ impl PackageStateEngine {
             let states = frame.states.clone();
             preferences::save_changes(&self.preferences, &previous.states, &states);
             slot.publish_frame(frame, Instant::now());
-            return Ok(DispatchOutcome::Delivered(states));
+            // PLAN-110：重放子→父转发进来的根消息（HTTP 过渡由 uses_http 分支走 worker）。
+            let replay = self.replay_root_forwards(index);
+            for error in &replay.errors {
+                log::warn!("PLAN-110 root forward refused: {error}");
+            }
+            // A replayed forward publishes the frame the root model moved to.
+            return Ok(replay.states.map_or(DispatchOutcome::Delivered(states), DispatchOutcome::Delivered));
         }
         let mut trial = self.slots[index].clone();
         let values: Vec<_> = args.iter().map(initial_of).collect();
@@ -1056,6 +1111,8 @@ impl PackageStateEngine {
         let instance = event.instance.to_vec();
         let args = event.args.to_vec();
         let message = event.message.to_owned();
+        let input = event.input.map(|(field, text)| (field.to_owned(), text.to_owned()));
+        let record = event.record.map(<[ComponentFieldValue]>::to_vec);
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_message = message.clone();
@@ -1065,7 +1122,13 @@ impl PackageStateEngine {
             .spawn(move || {
                 live.update(
                     &mount, revision,
-                    Some(LiveEvent { instance: &instance, message: &worker_message, args: &args }),
+                    Some(LiveEvent {
+                        instance: &instance,
+                        message: &worker_message,
+                        args: &args,
+                        input: input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
+                        record: record.as_deref(),
+                    }),
                     LiveBindings {
                         file: file.as_deref(), directory: directory.as_ref(),
                         mutation: mutation.as_ref(), open: open.as_ref(),
@@ -1084,6 +1147,38 @@ impl PackageStateEngine {
 
     pub(crate) fn http_pending(&self, identity: &str) -> bool {
         self.slot(identity).is_some_and(|index| self.http_work.contains_key(&index))
+    }
+
+    /// PLAN-110：排空子→父转发进来的根消息，并按 checked dispatch 重放。
+    pub(crate) fn replay_root_forwards(&mut self, index: usize) -> RootReplay {
+        let mut replay = RootReplay::default();
+        let Some(live) = self.live_package.clone() else { return replay };
+        let forwards = live.take_root_forwards();
+        if forwards.is_empty() {
+            return replay;
+        }
+        replay.replayed = forwards.len();
+        let entry_node = self.entry_node;
+        for (message, args) in forwards {
+            let values: Vec<AceStateValue> = args.iter().map(AceStateValue::from).collect();
+            match self.dispatch_checked(
+                index,
+                entry_node,
+                // A forwarded message targets the root, not the child site it came from.
+                &[],
+                &message,
+                &values,
+                Span { start: 0, end: 0 },
+            ) {
+                Ok(DispatchOutcome::Delivered(states)) => replay.states = Some(states),
+                Ok(_) => replay.states = None,
+                Err(error) => {
+                    replay.states = None;
+                    replay.errors.push(error);
+                }
+            }
+        }
+        replay
     }
 
     pub(crate) fn poll_http_update(
@@ -1202,7 +1297,7 @@ fn compile_package(
     instances: usize,
     ops: Vec<ScenarioOp>,
 ) -> Result<AgePackageCompilation, String> {
-    let caps = [PACKAGES_CAPABILITY.to_string()];
+    let caps = [PACKAGES_CAPABILITY.to_string(), "av.text.scan/1".to_string()];
     let scenario = ComponentScenario { instances, ops };
     match compile_age_package_with_scenario(units, entry, alias, &caps, &scenario) {
         Ok(compiled) => Ok(compiled),

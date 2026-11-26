@@ -1102,10 +1102,13 @@ fn plain_http_request(
         None => (authority, 80u16),
     };
     let body = body.unwrap_or("");
-    let content_type = if verb.ends_with("-json.v1") {
-        "application/json"
-    } else {
+    // `Http.post(url, body)` serializes the body as JSON on every lane (the Vue
+    // emitter sends `application/json` + `JSON.stringify`), so a write with a
+    // body is JSON here too; a JSON backend answers 415 to `text/plain`.
+    let content_type = if body.is_empty() && method == "GET" {
         "text/plain; charset=utf-8"
+    } else {
+        "application/json"
     };
     let mut stream = std::net::TcpStream::connect((host, port))
         .map_err(|e| HttpFailure::Request(format!("connect {host}:{port} failed: {e}")))?;
@@ -1146,3 +1149,60 @@ fn plain_http_request(
 }
 
 
+
+/// PLAN-110（017 真后端反例）：`Http.post(url, body)` 的请求体是 JSON，
+/// `text/plain` 会被 JSON 后端以 415 拒绝（源里的 `try/catch` 把它吞掉）。
+#[cfg(test)]
+mod plan110_http_tests {
+    use super::plain_http_request;
+    use std::io::{Read, Write};
+
+    /// 回环 mock：按 Content-Length 读走请求体，回一条固定响应。
+    fn serve(status_line: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let url = format!("http://{}/api/messages", listener.local_addr().expect("bound address"));
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("one request");
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).expect("timeout");
+            let mut raw = Vec::new();
+            let mut byte = [0u8; 1];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("request head");
+                raw.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse().ok())
+                .expect("content-length");
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("request body");
+            raw.extend_from_slice(&body);
+            stream.write_all(status_line.as_bytes()).expect("response");
+            String::from_utf8_lossy(&raw).into_owned()
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn write_body_is_sent_as_json() {
+        let (url, request) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let body = plain_http_request("auto.http.post.v1", &url, Some(r#"{"sender":"You","text":"hi"}"#))
+            .expect("2xx response body");
+        assert_eq!(body, "{}");
+        let request = request.join().expect("mock thread");
+        assert!(request.starts_with("POST /api/messages HTTP/1.1\r\n"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("\r\ncontent-type: application/json\r\n"), "{request}");
+        assert!(request.ends_with(r#"{"sender":"You","text":"hi"}"#), "{request}");
+    }
+
+    #[test]
+    fn empty_get_keeps_the_plain_content_type() {
+        let (url, request) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+        plain_http_request("auto.http.get-json.v1", &url, None).expect("2xx response body");
+        let request = request.join().expect("mock thread");
+        assert!(request.starts_with("GET /api/messages HTTP/1.1\r\n"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("\r\ncontent-type: text/plain; charset=utf-8\r\n"), "{request}");
+    }
+}

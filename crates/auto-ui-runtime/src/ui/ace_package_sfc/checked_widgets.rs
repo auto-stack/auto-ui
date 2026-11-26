@@ -55,7 +55,9 @@ pub(super) fn generate(
         .iter()
         .find(|runtime| compiled.description.components[runtime.node].module == entry)
         .map_or(root.node, |runtime| runtime.node);
-    let routed_store = route.and_then(|_| compiled.description.components[root_index].imported_store.as_ref());
+    let routed_stores: Vec<_> = route
+        .map(|_| compiled.description.components[root_index].imported_stores.clone())
+        .unwrap_or_default();
     let file_directory = directory_binding(&compiled, &view, root_index)?;
     let file_mutation = FileMutationBinding::from_component(&compiled.description.components[root_index])?;
     let file_open = FileOpenBinding::from_component(&compiled.description.components[root_index])?;
@@ -111,9 +113,14 @@ pub(super) fn generate(
         serde_json::to_string(&route.web_params).expect("route parameters"),
     ));
     writeln!(script, "const aceRouting = {routing};").unwrap();
-    let store = routed_store.map(|store| (&store.module, &store.name, &store.fields));
-    writeln!(script, "const aceRoutedStoreBinding = {};", serde_json::to_string(&store).unwrap()).unwrap();
-    let store_scope = match (routed_store.is_some(), shell) {
+    let stores = (!routed_stores.is_empty()).then(|| {
+        routed_stores
+            .iter()
+            .map(|store| (&store.module, &store.name, &store.fields))
+            .collect::<Vec<_>>()
+    });
+    writeln!(script, "const aceRoutedStoreBinding = {};", serde_json::to_string(&stores).unwrap()).unwrap();
+    let store_scope = match (route.is_some(), shell) {
         (true, true) => "aceUseRoutedStore",
         (true, false) => "inject(Symbol.for('auto.checked-routed-stores'), null)",
         (false, _) => "null",
@@ -255,12 +262,16 @@ pub(super) fn generate(
         .map(|runtime| &compiled.description.components[runtime.node].module)
         .filter(|module| !other_modules.contains(module))
         .cloned().collect();
-    let embedded_store_module = routed_store.filter(|store| {
-        !compiled.description.components.iter().any(|component| component.module == store.module)
-    }).map(|store| store.module.clone());
+    let embedded_store_modules = routed_stores
+        .iter()
+        .filter(|store| {
+            !compiled.description.components.iter().any(|component| component.module == store.module)
+        })
+        .map(|store| store.module.clone())
+        .collect::<Vec<_>>();
     Ok(PackageSfc {
-        source, uses_runtime: false, uses_routed_store: routed_store.is_some(),
-        embedded_widget_modules, embedded_store_module,
+        source, uses_runtime: false, uses_routed_store: !routed_stores.is_empty(),
+        embedded_widget_modules, embedded_store_modules,
     })
 }
 
@@ -530,7 +541,7 @@ fn write_components(
             }
             for (message, channel) in &declaration.handler_forwards {
                 if let Some(target) = site.properties.iter().find_map(|prop| match prop {
-                    AgeWidgetProperty::Message { name, target, .. } if name == channel => Some(target),
+                    AgeWidgetProperty::Message { name, target, .. } if name == &channel.0 => Some(target),
                     _ => None,
                 }) {
                     channels.insert(message.clone(), target);

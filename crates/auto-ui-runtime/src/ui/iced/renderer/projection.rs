@@ -1378,7 +1378,24 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 }
                 // Plan 490 G4：同 Row（PLAN-002 B：右键 + hover 同包装点）。
                 let hover = layout_hover_flag(style.as_ref());
-                let base = build_column(els, spacing, padding, style.as_ref(), None, hover.clone());
+                // PLAN-115：子项样式在转成 iced Element 后即丢失——先算有没有
+                // `h-full` 子项，供 `build_column_with_fill` 的 overflow 兜底定高。
+                let fill_height_child = flow_idx.iter().any(|i| {
+                    extract_view_style(&children[*i]).is_some_and(|s| {
+                        s.classes
+                            .iter()
+                            .any(|c| matches!(c, StyleClass::Height(SizeValue::Full)))
+                    })
+                });
+                let base = build_column_with_fill(
+                    els,
+                    spacing,
+                    padding,
+                    style.as_ref(),
+                    None,
+                    hover.clone(),
+                    fill_height_child,
+                );
                 let el: iced::Element<'static, M> = if abs_idx.is_empty() {
                     base
                 } else {
@@ -3665,6 +3682,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 on_media_error,
                 media_key,
                 style,
+                controls,
             } => project_widget(|| {
                 // PLAN-721 T-19：build-time trace——T-19 定案最后一轴。同一
                 // binding 的两次相邻构建烤出相反 paused（TogglePlay 写 false
@@ -3694,6 +3712,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     on_media_error,
                     media_key,
                     style,
+                    controls,
                 )
             }),
         }

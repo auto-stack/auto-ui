@@ -809,6 +809,7 @@ impl Component for MediaStreamView {
             on_media_error: None,
             media_key: None,
             style: None,
+            controls: false,
         }
     }
 
@@ -1723,6 +1724,7 @@ fn rq_wire_media_poster_frame_crosses_the_wire() {
         on_media_error: None,
         media_key: None,
         style: None,
+        controls: false,
     };
     let mut cell = WireCell::start(
         "poster",

@@ -1284,6 +1284,9 @@ pub enum View<M: Clone + Debug> {
         /// `None` = 旧行为（每元素实例独立引擎）。
         media_key: Option<String>,
         style: Option<Style>,
+        /// PLAN-115：作者声明 `controls`（浏览器 `<video controls>` 的原生对应物）。
+        /// 为真时 Iced 宿主渲染原生控件条（播放/暂停、进度、时间、静音）。
+        controls: bool,
     },
 
     /// Plan 497: per-window live thumbnail — renders the host-side snapshot
@@ -3152,6 +3155,7 @@ impl<M: Clone + Debug> View<M> {
                 on_media_error,
                 media_key,
                 style,
+                controls,
             } => View::Video {
                 src,
                 paused,
@@ -3179,6 +3183,7 @@ impl<M: Clone + Debug> View<M> {
                 }),
                 media_key,
                 style,
+                controls,
             },
             View::ImageSurface {
                 src,
