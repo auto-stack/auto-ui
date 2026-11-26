@@ -623,7 +623,31 @@ function checkedWidgetIcon(name) {
 
 const suspendedModalInputFocus = new WeakSet();
 
-function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation) {
+// PLAN-120（T-06）：受检文本的 `${.field}` 插值——桌面面由 Aura 视图构建器
+// 解析（AuraTextContent::Interpolated）；Vue 面在渲染时按模型解析同一条
+// 文本模板，保证两端同字面。
+function checkedInterpolate(text, model) {
+  if (typeof text !== 'string' || !text.includes('${')) return text;
+  return text.replace(/\$\{([^}]*)\}/g, (_, expr) => {
+    let path = expr.trim();
+    if (path.startsWith('.')) path = path.slice(1);
+    if (path === '') return '';
+    let value = model;
+    for (const part of path.split('.')) {
+      if (value === null || typeof value !== 'object') return '';
+      if (part === 'store' && !Object.hasOwn(value, 'store')) continue;
+      value = Object.hasOwn(value, part) ? value[part] : value['st_' + part];
+      if (value === undefined) return '';
+    }
+    if (typeof value === 'object' && value !== null && 'value' in value) value = value.value;
+    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
+      return String(value);
+    }
+    return '';
+  });
+}
+
+function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
   if (focusMarker !== null) props['data-auto-checked-focus'] = focusMarker;
@@ -684,8 +708,11 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
   }
   for (const [property, callbacks] of listeners) props[property] = callbacks;
-  const label = properties.get('text');
+  const label = checkedInterpolate(properties.get('text'), model);
   if (label !== undefined && children.length === 0) children = [label];
+  // 视图文本也可能以 child 字符串进入（tape 的 text cell），与 `text` 属性
+  // 同一条 `${…}` 模板解析。
+  children = children.map(child => typeof child === 'string' ? checkedInterpolate(child, model) : child);
   if (tag === 'button' && properties.has('icon')) {
     const icon = properties.get('icon');
     const glyph = checkedWidgetIcon(icon);
@@ -1448,7 +1475,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           listeners.set(property, callbacks);
         }
         return nativeWidgetNode(element, render(element.children, owner, path, suppliedSlot), click, close, listeners,
-          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation);
+          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation, owner.model);
       });
     }
 
