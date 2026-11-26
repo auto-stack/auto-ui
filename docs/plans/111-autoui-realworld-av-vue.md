@@ -99,6 +99,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 尝试（blocked，publication-only）：两仓已 rebase 到当前 `master` 并保持干净——AutoUI 6 提交（`08dc7b53→f92e4c25`、`910a297e→daf35bae`、`85f20cbb→a020d724`、`6ba7d900→793cc15b`、`74bfcb8c→650fa029`、`dce4b39d→16e19637`，`git range-diff` 全 `=`），AutoLang 12 提交（11 个 `=` 映射 + `a409487f9` 文法基线重算：新冻结 ID AgeComponent `e68bdc32…`/AgePackage `9562eff2…`，`plan981` 253/253、`aac1046_grammar_data_identity_binding` 1/1 通过）。落地前验证发现**默认分支自带的红**：在未改动的 `D:/autostack/auto-lang`（master `7c00ee1b3`）上 `plan104_bare_tags` 4 红、`plan106_entry_if_chain` 1 红、`plan979_component_profile` 1 红，与 rebase 后分支的 6 红完全同集（`source.age.slot: expected \`outlet\` at the declared \`bare-tag\` slot`）；同一原因使 `plan124_routes` 9/10 与 `plan111_package_text_input` 失败，原样 023 的 `--project` 装载失败（`source.syntax: expected fn, found widget`）。该回归由其他计划在途修复（plan-115 记录同一「等一对绿的 auto-lang」状态），本计划不重复实现、不绕过：暂不 ff 落地，保留两个交付候选与工作树，等默认分支恢复后重跑受影响组再落地。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
+  - 2026-11-26 进行中（生成/构建/后端已通；真实浏览器被 A2Vue 运行时双释放挡住）：`AUTO_UI_ACE_VUE=1 AUTO_UI_TOOL_BIN=<本树 auto-ui-tool（13:56 重建 2m48s）> RUST_MIN_STACK=67108864 auto build --render vue --gen-only` 退出 0，写出 App + 7 个路由页、无诊断（`t06-gen.log`）；`pnpm install --force --offline`（7.3s）+ `pnpm run build`（`vue-tsc && vite build`，1.98s，7 页 chunk + index，`t06-build.log`）；后端 `auto service --server rust -B 18123` 在主检出布局下 release 构建 5m12s 后 `AUTO_SERVICE_READY`，`GET /api/articles` 返回 3 篇种子（React / TypeScript,tRPC,API / CSS,Web,Design）。真实浏览器（Playwright 1.63 + Chrome，`t06-browser.mjs` 静态服务 dist + `/api` 代理）在首屏渲染即崩：`A2xTrap: double free on Str#2`，栈为 `a2x_fn_p3_appm3_app___age_p_hidden_runtime_view_0_fragment_0` → `a2x_rec_free_t4_backm3_api_User` → `a2x_str_free`（`t06-devprobe.log`，vite dev 未压缩栈）。生成代码定位：`gen/front/vue/src/App.vue:2498` `l3___agg_effect_0 = t43["st_me"]`（**借用的 Store 字段**），`:2929` 的 `finally` 却按拥有临时量 `a2x_rec_free_t4_backm3_api_User(l3___agg_effect_0)` 释放，与模型 `a2x_rec_free_..._model` 里对 `st_me` 的释放重叠 → 双释放。属 A2Vue 视图降级的所有权分类（Store 字段读被当作 owned 临时量），在 AC-03 范围内、本计划待修；修好后重启后端与预构建再跑同一驱动。证据：`D:/autostack/plan-artifacts/plan-111/probes/t06-*.{log,mjs}`（含 `t06-devprobe.log` 栈与调试脚本）。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -444,3 +445,13 @@ T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台
 - 建议：选 1。没有其他计划持有这条写面，023 是现行设施覆盖不到的真实形态（认证态与业务态分 Store）。
 - 解除条件：你给出 Q2 的选项。选 1 时下一轮从 `frontdoor.rs` 的绑定循环与 `inline_store_decl` 起步，先出最小复现与正反用例。
 - 用户授权原文：「授权 111 实现多 Store：和 121 r2 是同一种授权。AGE 绑定与内联支持一个单元绑定多个 Store，两端宿主按 Store 集合持有，带正反回归，111 排在 121 之后合入。原源不动。」
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-06（生成/构建/后端通过；真实浏览器被 A2Vue 双释放挡住）| outcome: pass（阶段推进，未完成）| worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净，= master tip）| branch: `plan-111-dev` | base_commit: AutoUI `a1d65278`、AutoLang `8fd9a357e`（= master）| delivery_commit: 未落地（T-06 后统一）| task_ids: T-06 | evidence: `D:/autostack/plan-artifacts/plan-111/probes/t06-{gen,install-force,build,backend-main,devprobe}.log`、`t06-browser.mjs`、`t06-debug.mjs`、`t06-devprobe.mjs` | blockers: A2Vue 视图降级把 Store 字段读当 owned（无既有 owner 计划持有，本计划 T-06 内修）| next_responsible_role: work（T-06 续：修低层所有权分类）
+
+**T-06 现状与下一步**
+
+- 已过：原样 023 的 A2Vue 生成（无诊断页）、`vue-tsc && vite build`、原 Rust 后端 release 构建与真实端点（3 篇种子）、Playwright 已完成脚手架（静态 dist + `/api` 代理 + T1/T2/T3/登录成功/失败/设置登出/未登录守卫/坏路由恢复 9 项断言）。浏览器在首屏即报双释放，故上述断言尚未执行。
+- 待修：`a2x-ts` 视图降级对 `.store.<字段>` 读取的所有权分类——当前生成 `l3___agg_effect_0 = t43["st_me"]` 后按拥有量释放；需按借用（或 clone 后释放）处理，覆盖 User/Article 记录与 Str 字段，并加正反用例（模板：023 的 nav 读 `.store.me.username`）。
+- 修好后：重启 `auto service --server rust -B 18123`（release 缓存已在主检出布局下，约秒级）+ `vite build`（秒级）+ `node t06-browser.mjs <dist> 18123 <playwright>`，全绿后写 T-06 收据并进 T-07 终审。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 14 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前 | next: work（T-06 修 A2Vue 双释放）
