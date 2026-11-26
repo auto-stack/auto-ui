@@ -637,9 +637,22 @@ impl FrameView<'_> {
             .or_else(|| prop(element, "value"))
             .unwrap_or_default()
             .to_owned();
-        let mut editor = View::code_editor(key.clone())
-            .value(value)
-            .lang(prop(element, "lang").unwrap_or("none"));
+        let lang = prop(element, "lang").unwrap_or("none").to_owned();
+        // PLAN-120（T-15）：把元素正文在首建时写进注册表——视图 `value` 只在
+        // 渲染回写时同步，而 041 的保存（`code_editor_text`）可能早于那次回写。
+        // 建/种子都幂等：`code_editor` 对已存在键只跑 apply_config，
+        // `code_editor_set_text` 按 `last_external` 去重、不覆盖用户编辑。
+        if !value.is_empty() {
+            let sk = crate::ui::code_editor::storage_key(&key);
+            crate::ui::code_editor::ensure_font_system_call();
+            let config = crate::ui::code_editor::CodeEditorConfig {
+                lang: lang.clone(),
+                ..crate::ui::code_editor::CodeEditorConfig::default()
+            };
+            crate::ui::code_editor::code_editor(&sk, &config);
+            crate::ui::code_editor::code_editor_set_text(&sk, &value);
+        }
+        let mut editor = View::code_editor(key.clone()).value(value).lang(lang);
         if let Some(style) = style {
             editor = editor.with_style(style);
         }
