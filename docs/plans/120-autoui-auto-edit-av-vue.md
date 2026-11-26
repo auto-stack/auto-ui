@@ -148,6 +148,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [ ] T-14 接通编辑器内建
   - work，AC-08，依赖 T-09、T-13。在受检 AGE 登记所需内建，新增读取控件实时状态的宿主通道（T-09 判定），并承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与动态行类型。
   - 2026-11-26 `tree_nodes` 的类型与阻断链第 1 条 `Tick` 已越过。其余内建与宿主读回通道未做；原样 041 现在停在 `menubar-menu`，归 T-15，见 §9。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
+  - 2026-11-26 控件内建目录、MIR 准入/执行与宿主读回通道已接，V-09 的 AV 面有 4 例证据；原样 041 越过编辑器内建与 `toggle_id`，停在 `.字段[下标].成员 = 值` 的元素字段写（§9 第 17 轮）。V-09 的 Node 面与真实 Iced 编辑器实例键仍待做。
 - [ ] T-15 接通受检 Iced 控件
   - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
 - [ ] T-03 实跑 AV/Iced
@@ -527,3 +528,44 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | t
   - `-p auto-ui-compiler --test vue_theme_container::theme_widget_projects_vars_to_container_root` 在分支 HEAD `21b2983c` 上（未含本轮 compiler 改动）即失败（`t15-theme-at-head.log`）：产物是 `applyTheme(n, dark_mode.value, …, __autoThemeRoot.value)`，断言要的是 `(__autoThemeRoot.value ?? document.documentElement)`。是 T-12 的 lane 改动带入还是主线既有，**未区分**。
   - `-p auto-ui-runtime` 不带 `--features ace-bridge` 时 lib 编不过（`ase_gallery.rs` 引用被 feature 门控的 `ace_route` / `ase_browser_shell`，3 处）。与本计划无关，但意味着工具必须带 feature 构建。
 - **未做 / 下一步**：按上面的依赖，先做 T-14——编辑器内建（041 在 Iced 上的下一条仍是 `unknown function 'code_editor_cursor_line'`）、`fs.tree` / `json.to_value` 与动态行类型、带载荷的 store 委托；随后回到 T-15 的 TreeView、FileDialog、Vue 面 menubar、alert-dialog。期间不合入。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-14 控件宿主通道与多级模块导入 | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `e948e2c6`、AutoLang `679d80f90` | code_commit: AutoUI `0b137d20`、AutoLang `ce3776584` | task_ids: T-14 | next_responsible_role: work，T-14 元素字段写
+
+- **语言面（AutoLang）**：新增 `core/src/source/widget_host_ops.rs`（`widget.editor/1` 13 个 `code_editor_*`、`widget.host/1` 的 `console_*`、`fs.tree/join`、`File.exists/read_text/write_text`、`Env.get`、`Process.exit`）作为唯一目录；`av-core/src/widget_host.rs` 镜像为 MIR 准入 + 宿主 trait（23 个方法）+ 派发。源面接受裸名与 `fs.`/`File.`/`Env.`/`Process.` 点号形；包绑定层与 handler 调用检查不再把它们当外来调用。`adapter` 的 intrinsic type id 对 `auto.widget.*` 用全名（此前末段都是 `v1`，同模块两个内建即撞 id）。内建执行经 `WidgetHostProvider`，缺席时在调用点具名拒绝。
+- **`json.to_value` / 动态行**：`json.to_value(<text>)` 走 `json.parse`；动态记录投影（`for` 元素上取字段）在受检执行面按对象字段读，`List`/`list` 显式字面量与宿主填充字段的归一沿用 T-13/T-14 前一轮。041 的 `tree_nodes` 类型与 `Tick` 已在上一轮越过。
+- **多级包模块导入**：`use bps.navigation.filetree.tree_util: toggle_id` 此前被解析成模块导入后丢掉符号表，报 `unknown function toggle_id`。语法 `age-use-module-item` 允许点分余段（`use-seg`，age-component 面同开），投影把首两段与其后各段按源序拼成模块路径；包绑定 `resolve_path` 认 4 段以上（首段包名、末段符号、中间各段拼点分模块 id）；`valid_module_id` 与 `module_symbol` 接受/转义点号。嵌入语法数据重生，两条 AGE 指纹重冻（age-component `ae804413…`、age-package `206af65f…`，其余 13 个冻结 profile 不变）。
+- **UI 面（AutoUI）**：`ace_widget_host.rs` 的 `UiWidgetHostProvider` 以进程级共享实例实现 trait（编辑器用既有 `CODE_EDITORS` 注册表，控制台用 `ui_console`）；组件会话与包会话在**首次派发前**注入（`set_widget_host_provider` / `set_widget_host`），卸载沿用既有会话生命周期。包装配把声明依赖的多级模块作为单元追加（`bps` 的单元 id `navigation.filetree.tree_util`）；包面 prep 只在**整行都是样式**时空白化依赖导入行，函数导入保留给模块单元绑定。
+- **原样 041（Iced `--project`）**：本轮由 `unknown function 'code_editor_cursor_line'` 推进——先越过编辑内建（语言面登记后停在 `unknown function 'toggle_id'`），多级模块导入修好后越过 `toggle_id`，下一条是元素字段写的 place 链：`source.undefined: no local named tabs in scope` + `source.unsupported: numeric receiver has no method set`（同址还带 `source.index-type`）。用最小夹具复现：store 里 `.tabs[0].dirty = true` 即三连诊断，去掉循环仍在，故与循环下标无关，属 `.字段[下标].成员 = 值` 的 place 链在受检包面未接线（prep 的元素所有权归一只覆盖整元素 `= { … }` 写入）。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| AutoLang `cargo check`（core/lowering/av-core/av/a2x-core/a2x-ts） | 0 错误。 | 32.02 s |
+| AutoUI `cargo check -p auto-ui-runtime --features ace-bridge,code-editor --lib` | 0 错误（276 警告）。 | 23.62 s / 6.76 s（增量） |
+| core conformance `plan120_`（新增 8 例，合计 13 例） | 13/13。 | 0.10 s |
+| core `plan981_grammar_scope`（重冻后） | 4/4。 | 0.46 s |
+| core `plan116_store_import` / `plan105_component_entries` | 11/11 / 28/28。 | 0.47 s / 0.21 s |
+| `ace-syntax-grammar`（parser 全量） | 48/48。 | 1.08 s |
+| `aac-syntax` `aac1046_grammar_data_identity_binding` | 1/1。 | 0.28 s |
+| av conformance `plan120_widget_host`（新增 4 例） | 4/4。 | 0.07 s |
+| auto-ui-runtime lib `ace_source_prep` | 49/50：`real_u03_apps_load_through_desktop_bridge` 红；把本轮 prep 改动单独撤回后**同红**，非本改动引入。 | 5.30 s |
+
+| 新增用例 | 受验行为 | 实测 |
+|---|---|---|
+| `p120_editor_and_host_builtins_are_admitted_in_both_entries` | 13 个编辑器内建 + 点号宿主内建在两个 AGE 入口都过编译。 | 0.10 s 档 |
+| `p120_unknown_function_is_still_named_rejected` | 未登记函数仍具名拒绝并点名。 | 同上 |
+| `p120_widget_host_arity_mismatch_is_named_rejected` / `..._type_mismatch_...` | 参数个数/类型不匹配给 `source.widget-host-argument`。 | 同上 |
+| `p120_a_shadowing_local_still_wins_over_the_host_catalog` | 局部遮蔽时不抢名。 | 同上 |
+| `p120_deep_package_module_import_binds_the_package_function` | 4 段模块路径绑定到目标单元函数。 | 同上 |
+| `p120_deep_package_module_import_needs_the_module_unit` / `..._needs_the_declared_package` | 缺单元/包名不符仍具名拒绝。 | 同上 |
+| `p120_editor_builtins_execute_against_the_attached_host` | handler 里 set_text → text 读到同一宿主状态。 | 0.07 s 档 |
+| `p120_editor_reads_and_context_actions_hit_the_attached_state` | select_all / fold 状态来自宿主。 | 同上 |
+| `p120_undo_is_dispatched_to_the_host_and_restores_its_text` | undo 走宿主实现并恢复原文本。 | 同上 |
+| `p120_widget_host_builtins_fail_closed_without_a_provider` | 无 provider 时具名拒绝。 | 同上 |
+
+**边界与未做**：
+- V-09 的 **Node/A2X-TS 面**未跑：`a2x-ts` 的 `a2x_widget_host_call` 发射与运行时已接，但还没有 Node 用例，也没有 `__a2xWidgetHost` 的浏览器注入。
+- 真实 Iced 上的 `code_editor` 元素仍未在受检渲染路径注册实例（T-15），所以上述 AV 证据用注入的 fake provider 与进程级编辑器注册表验执行面；`code_editor_*` 对真实窗口的实例键（`key: t.key` 动态键）随 T-15 的控件渲染一起收口。
+- `p120_diag --closure` 仍不装配包控件，用于语言面诊断；包面 blocker 枚举用 `AUTO_UI_PACKAGE_DIAG_DIR` 导出当前车道单元。
+- 上述 `real_u03_apps_load_through_desktop_bridge` 红（组件面拒 `[]Note` 模型字段）在撤回本轮 prep 改动后同红，未区分是否由本计划 T-13/T-14 前序改动带入，留待下次复审前定性。
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 17 | from: work | to: work | status: executing | outcome: partial，T-14 宿主通道与多级模块导入已落 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `0b137d20`、AutoLang `ce3776584` | next: work，T-14 元素字段写
