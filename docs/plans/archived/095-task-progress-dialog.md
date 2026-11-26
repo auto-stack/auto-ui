@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-14
 updated_at: 2026-11-26
 plan_revision: 3
-current_step: 7
+current_step: 8
 total_steps: 8
 supersedes_spec_components: []
 new_spec_components: [docs/specs/ui/task-progress-dialog.md]
@@ -17,7 +17,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-补齐组件库路线 CL-05 的实施合同；组合确定/不确定进度、当前步骤、成功/失败/跳过计数、结果明细、取消请求与终态关闭。任务启动、执行、传输中断、回滚和重试由应用负责。见[持续跟踪 strategy](../../design/autoui/component-library-extension-strategy.md)。当前为 r3：独立最终复审通过，交付提交已落主，7/8；归档与清理待主检出导航文件的未提交改动处理完毕（2026-11-26）：T-01…04、T-06 完成，Windows Native VM 与 Windows Vue 两门通过；Linux 两门 not_run，T-05 的四门要求与 T-07/T-08 待 §10 的范围决定。
+补齐组件库路线 CL-05 的实施合同；组合确定/不确定进度、当前步骤、成功/失败/跳过计数、结果明细、取消请求与终态关闭。任务启动、执行、传输中断、回滚和重试由应用负责。见[持续跟踪 strategy](../../design/autoui/component-library-extension-strategy.md)。当前为 r3，已归档，8/8：交付提交 `0423857c` 已落主，Windows Native VM 与 Windows Vue 通过独立复审，Linux 两门转 DEBT-013（2026-11-26）：T-01…04、T-06 完成，Windows Native VM 与 Windows Vue 两门通过；Linux 两门 not_run，T-05 的四门要求与 T-07/T-08 待 §10 的范围决定。
 
 ## 1. 目标
 
@@ -183,7 +183,7 @@ native采用 `auto run -r vm`，保留应用声明的真实后端（不能把`--
 | AC-05 | work | 普通消费者的输入校验、acceptedRecords、失败记录和停止启动后续项可直接读回；Reader 适配映射仅是文档，不标成 Reader 导入已验收。 | T-04,T-05；[x] 页面读回与断言见 `progress-cancel`、`late-reject`；Reader 仅文档（提交 `55c8dd78`） |
 | AC-06 | work | X-01/03/06/07、移根、必要公共/消费者回归及真实截图通过；中文/暗色/窄窗可用，Q-01若影响本组件则闭环；README/待沉淀Spec与证据齐 | T-05,T-06；[x] 截图、UIA、负控、兄弟回归 34/34、README 与证据齐；Linux 视觉与清理门随债务跟踪（r3） |
 | AC-07 | review | 独立上下文逐项验证AC-01…06及SD-01/02，绑定Plan r3和实际实现提交/工作树摘要，结论pass且 Windows 两门无空缺 | T-07；[x] `9fa669dc`（变基后 `f9f7e984`），独立最终复审第 3 轮通过 |
-| AC-08 | merge | 评审后交付落主，SD-01/02沉淀canonical Spec且内容核验；归档/路线链接/交付及清理收据完整，登记 Linux 两门债务，不把未运行平台标为支持 | T-08；[ ] |
+| AC-08 | merge | 评审后交付落主，SD-01/02沉淀canonical Spec且内容核验；归档/路线链接/交付及清理收据完整，登记 Linux 两门债务，不把未运行平台标为支持 | T-08；[x] 交付、规范、归档与清理见 §9 |
 
 ## 8. 执行步骤
 
@@ -196,7 +196,7 @@ native采用 `auto run -r vm`，保留应用声明的真实后端（不能把`--
 | T-05 | work | T-03,T-04 | 新增`crates/auto-ui-tools/tests/task_progress_dialog_component.rs`、`tests/product/verify_task_progress_dialog.py`及必要隔离数据 | 运行§6两条产品命令/定向cargo目标；Windows 两门、必需case/分层MCP/输入桥/负控、失败清理/退出重开与必要旧消费者回归（Linux 两门转债务，r3） | AC-01…06；[x] Windows native 18/18、Windows Vue 17/17、模型 9/9、兄弟回归 34/34（提交 `03364841`）；Linux 两门 not_run 转债务（r3） |
 | T-06 | work | T-05 | 新包README、普通示例说明、`docs/reviews/plan095/`证据与待沉淀SD；更新strategy实施事实 | case→AC、版本/截图/读回可追溯；受影响Q-01闭环；canonical Spec暂不冒称已交付 | AC-06；[x] `70431221`，README、decisions/evidence、规范增量提案齐；strategy 状态行因主检出有他人未提交改写，留到合并阶段按当时版本更新 |
 | T-07 | review | T-01…06 | 同一实施树，独立上下文最终评审与修复后的受影响复验 | AC-01…06逐项验收并核对SD；pass绑定精确实现revision，Windows 两门无空缺（r3） | AC-07；[x] 独立复审通过，报告 `review-t07/repair-r3/review.md` SHA256 `8a8412f1…eadf60a5` |
-| T-08 | merge | T-07 pass | 合并/交付、`docs/specs/ui/task-progress-dialog.md`沉淀、Plan归档及strategy状态/链接更新、实施树清理 | 核验落主内容与评审等价、Spec字节/规则、交付与清理收据；不写specs.json/index.json/legacy ledger | AC-08；[ ] |
+| T-08 | merge | T-07 pass | 合并/交付、`docs/specs/ui/task-progress-dialog.md`沉淀、Plan归档及strategy状态/链接更新、实施树清理 | 核验落主内容与评审等价、Spec字节/规则、交付与清理收据；不写specs.json/index.json/legacy ledger | AC-08；[x] 交付 `0423857c`、规范 `f7e4a909…`、DEBT-013、归档 `15047c2f` 与清理见 §9 |
 
 任务只保留本表一份当前进度；每项完成写实际证据，不预先勾选评审/合并。必要平台缺口留在对应AC，不能把产品正确性转给merge阶段兜底。
 
@@ -327,6 +327,14 @@ native采用 `auto run -r vm`，保留应用声明的真实后端（不能把`--
 - 2026-11-26：用户决定（会话回复）：选择方案 1，授权把主检出上 `docs/plans/README.md`、`docs/design/autoui/component-library-extension-strategy.md`、`docs/design/README.md` 的未提交改动保存到一个具名的本地 Git stash，归档提交后恢复。目标当前处于暂停状态，尚未执行暂存、归档或清理。
 
 - 2026-11-26：stage: merge | merge_key: PLAN-095:r3 | checkpoint: archived | outcome: pass | archive: `docs/plans/archived/095-task-progress-dialog.md`。用户授权后，把主检出上他人的三份未提交文档改动保存到具名本地 Git stash `plan-095-archive-hold`（`8abee79426e52aabe426417ed8ca38560f31e0cd`），归档提交后恢复。计划以 `git mv` 移入归档目录，状态改为 `archived`，文内 7 处相对链接按新位置修正；`docs/plans/README.md` 的两处链接和 strategy 的 CL-05 行改为指向归档。T-08 的清理部分仍待完成，完成后再记 `cleaned`。
+
+- 2026-11-26：stage: merge | merge_key: PLAN-095:r3 | checkpoint: archived | outcome: pass。归档提交 `15047c2f`。归档文件内 8 处相对链接、`docs/plans/README.md` 中 2 处和 strategy CL-05 行的链接均指向归档并解析成功。恢复 stash 时 `docs/plans/README.md` 第 5 行有一处冲突：保留了对方较新的措辞，只把其中 095 的链接改为归档路径；三份他人改动已恢复为未提交状态，stash 已删除。README 与 strategy 中另有若干早已归档计划的旧链接未指向归档目录，不属于本计划改动，对应的修正应在对方未提交的改动里。
+
+- 2026-11-26：stage: merge | merge_key: PLAN-095:r3 | checkpoint: cleaned | outcome: pass。实施树内 Vue 工程的 360 个 pnpm 重解析点逐个摘除后 `wt-guard.ps1` 报告 clean；`git worktree remove` 移除 `D:/autostack/.wt/ui-095/auto-ui`，分支 `codex/ui-095-task-progress-dialog` 在确认已合入后删除；组内 auto-lang、auto-web、auto-down 三个固定依赖树移除，空组目录删除。`D:/autostack/plan-artifacts/plan-095/` 在收据折入本文件后删除（2867 个文件，60797966 字节，无重解析点），登记 `scopes.plan-095` 为 `deleted-at-merge`，无保留事项。
+
+  交付后检查：主检出没有 release 版 `auto-ui-tool.exe`；debug 版 `target/debug/auto-ui-tool.exe` 构建时间早于本次交付，未包含本计划的运行时改动。发布构建和重启不在本次授权范围，未运行。
+
+- 2026-11-26：stage: goal | plan_id: PLAN-095 | plan_revision: r3 | from: merge | to: done | status: archived | outcome: pass | commit: `0423857cfcbcaf970661fa6bb1b6d848c26c33a3`。T-08/AC-08 完成，计划 8/8。交付提交 `0423857c`，规范 `docs/specs/ui/task-progress-dialog.md`（SHA256 `f7e4a909ac2be2188f78db87cbc556333d402a188f04caf2c24f36ee14862f1e`），归档 `docs/plans/archived/095-task-progress-dialog.md`，实施树、依赖树、分支和 plan-artifacts 范围均已清理。遗留由 DEBT-013（Linux 两门）跟踪。
 
 ## 10. 待澄清事项
 
