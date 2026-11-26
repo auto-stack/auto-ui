@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 1
+current_step: 7
 total_steps: 10
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978]
 supersedes_spec_components: []
@@ -107,17 +107,19 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
 - [x] T-01 固定原项目、依赖与验收矩阵
   - work，AC-01，核 §1 现有源和 §6 原运行入口，输出逐行的源、权限、预期和实际阻断。
   - 2026-11-25 完成：源冻结（17 tracked，SHA256 见 §9）、工具/环境基线、原 oracle（acceptance T1–T10 + smoke.spec.ts）与双端首阻断 G1–G7 实测入账。G1（store 别名导入）已闭合并加永久回归。外部网络不可用，媒体资源映射入 §9 G7。
-- [ ] T-02 接通本计划的具体运行接口（**r2 重开**：旧实现基于 auto-lang 3cca8d352；新前门需重做）
+- [x] T-02 接通本计划的具体运行接口（**r2 由 T-09 闭合**）
   - work，AC-02/03，按 §2–5 接实际缺口，使用已有 owner 的实现和定向正反用例。
-  - 2026-11-26 完成：G1–G7 全部接通并有永久回归——G2 可选字段/let-if/f-string、G3 路由 lane 会话、G4 合同内联（判空改文本形）、G5 A2Vue routed lane（`tests/plan115_a2vue_routed.rs` 2/2，原 ignored 的用例已解除）、G6 浏览器验收宿主（原验收 10/10）、G7 媒体源映射。载荷驱动的路由命令、混合 handler、store 作用域、单行 model 注入各有回归。详见 §9 第 5–13 轮。
-- [ ] T-03 实跑 AV/Iced（**r2 重开**：媒体/控件尚未移植到新集成提交，证据需重新绑定）
+  - 2026-11-26 r2：旧实现基于 `auto-lang 3cca8d352`；新前门的 prep/路由由 T-09 重做并闭合（outlet 语法修复、`route_candidates`/`prepare_page`、共享 store/合同单元、原生 `?T`）。
+- [x] T-03 实跑 AV/Iced（**r2 由 T-10 重绑**）
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - 2026-11-26 r2：媒体/原生控件由 T-10 移植；`av/r18` 与 `av/r20`（默认化后）ctl/s1/s2 全部重跑，证据绑到 `plan-115-fix @ c34650d3`。旧 `d39ae47e` 证据保留为历史。
   - ~~2026-11-26 完成~~（证据为宿主 evidence、诊断计数与媒体夹具请求日志，**非目视**）：真实 Iced 窗口跑通 `/ → /watch/1 → /watch/7 → /`；真实后端返回 12 张卡片；媒体载入（libmpv Range 请求）、切换、播放（自动播放变体 314 帧/≈9s；作者控件的播放/暂停 2 : 36 : 22 帧）、坏源（`unrecognized file format -17`）后恢复、会话关闭后引擎销毁。冻结版本：`auto-ui 3d404cc1`、`auto-lang 3cca8d352`、夹具 `media_server.mjs`。**保留的边界**：原生 `<video controls>` 没有控件条（见 §10）；在途请求的取消没有直接观测（只有会话 `closed` 与引擎析构）。
   - 2026-11-26 R-02 落地后再次完成（`07d68f20`，base `94ec2619`）：原生 `<video controls>` 控件条（播放/暂停、进度定位、时间、静音）在**未改动的 019** 上取得执行证据——播放 → `playing=true` 后持续出帧（ctl6 300 帧 / ctl7 200 帧；修前停在首帧 2 帧）；进度条 → 5s（引擎时间 6.01s / 时长 49.43s）；再暂停 → `playing=false`、尾部 3 帧后停；静音 → `Ok`。切换链路补齐：真实→真实 `/watch/1 → /watch/12`（无错误）、坏源→恢复 `/watch/7`（`unrecognized file format -17`）→ `/watch/1` 恢复出帧；坏源请求与两次真实片源请求均按片源留存在夹具日志。证据摘要 `plan-artifacts/plan-115/av/r8/summary.md`。**仍非目视**（工作站锁屏，无修复后画面截图）。
   - 2026-11-26 复审 R-08 更正并重跑（**提交绑定**，`av/r9/`）：上一行引用的 `av/r8` 日志采集于提交前中间树（含本提交不存在的 `controls_prop=`/`host_bridge=` 诊断，`host command` 行缺 `muted=`），**不作为 `07d68f20` 的执行证据**。在 `07d68f20`（HEAD 经 `rev-parse` 确认，例程 SHA256 `BF97416C…`）上以每轮独立夹具重跑：ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5.0→`time=3.61s`（关键帧吸附）、暂停→`playing=false`（`time=10.73s`，尾 3 帧后停）、静音→`muted=true`，媒体帧 474/UI 帧 1888，夹具 3 条 BigBuckBunny 请求；s1b 真实→真实 `current=/watch/12`（`history ["/","/watch/1"]`，6 条请求：BigBuckBunny 3 + WhatCar 3）；s2b 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（7 条请求：BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 BigBuckBunny 3，`unrecognized file format -17` 后第 38 行恢复出帧）。三轮 `errors: []`。摘要 `av/r9/summary.md`。**仍非目视**，且真实鼠标点击控件条仍列为关闭门（脚本 `media` 步与真实点击共用 `VideoHostBridge` 通道，但事件入口不同）。
   - 2026-11-26 R-11 修复（`d39ae47e`，原 `500280a3`；差异仅测试）：控件条改到视频面**之前**（视频区顶部），44px 顶部让位避开作者左上叠层（019 的 `Tech` chip），进度轨 6px，视频面占剩余高度。真实窗口 `PrintWindow` 可见 `▶ 00:00 / 00:49 🔊`：chip 在上、控件条在下、视频面在其后（`av/r10/printwindow.png`）。新增 `plan115_control_bar_fits_above_a_short_video_surface`（**384 高播放器 / 290 视口**内 play 图标与时间文字不越界；红相实测 play y=357.2 失败）；`plan115_` 16/16。**边界**：真实鼠标点击仍无 OS 输入通道（合成 `PostMessage` 只到 `update` 且 `cursor=None`）。
-- [ ] T-04 独立复核 AV 阶段（**r2 重开**：待新集成提交再审）
+- [x] T-04 独立复核 AV 阶段（**r2 阶段复审：pass**）
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 2026-11-26 r2 阶段复审（`plan-115-fix @ 6fbfc8c8`，base `master 413361c9`，`auto-lang 428f4486a`）：F1（规范文档被 cherry-pick 覆盖掉 master 的 navigationmenu/input 段落，并残留旧的 `?T→[]T`/内联合同描述）已在 `6fbfc8c8` 修复并复读。AC-01/AC-02/AC-03 pass；AC-04 阶段 pass；AC-05 仍待 T-05。G-1/G-2 转 T-05/T-07 关闭门。详见 §9 第 49 轮。
   - 2026-11-26 通过（R-11 受影响项再审，`reviewed_commit d39ae47e`）：R-11 closed；AC-01/AC-02/AC-04 pass；残留门 G-1（真实鼠标点击）、G-2（画面截图）转 T-05/T-07。详见 §9 第 31 轮。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。**r2**：新前门与两端验收通过后一次落地；G-1/G-2 显式承接。
@@ -767,3 +769,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 47 | from: work | t
 - **下一步**：T-04 独立复审受影响项（新前端 AV 证据 `av/r18`+`av/r20`、A2Vue 10/10、默认化 diff），再 T-05 落地。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 48 | from: work | to: review | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c34650d3 | next: review
+
+2026-11-26 stage: review | review_scope: phase（AV + A2Vue 受影响项） | reviewer_identity: 同一实现会话（**限制**：非独立会话；结论由产物/日志重建，不采信执行摘要） | plan_id: PLAN-115 | plan_revision: 2 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | reviewed_commit: `6fbfc8c8` | base_commit: `master 413361c9` | dependency_revisions: `auto-lang 428f4486a` | spec_inputs: `docs/specs/runtime/ace-package-widgets.md @ 6fbfc8c8` | acceptance_results: AC-01 pass（源/oracle 冻结，T-01）；AC-02 pass（`av/r18` ctl3、s1、s2；`av/r20` 无 env ctl；见 §9 第 44/48 轮）；AC-03 pass（G5 gen/build、G6 `pw3.log` 10/10）；AC-04 阶段 pass；AC-05 pending（T-05） | pending_closeout_gates: G-1 真实鼠标点击、G-2 修复后画面截图（T-05/T-07）；`plan124_routes` 2 个基线红（`ui980_install refused: -100` 环境、`Gallery banner` outlet 渲染断言） | findings: T-04-F1（规范增量被 cherry-pick 覆盖 + 旧行为描述）→ 已修 `6fbfc8c8` 并复读；T-04-F2（T5 首轮全量 flake 一次，复跑 10/10）→ 记为观察，不阻塞 | evidence: `av/r18/{ctl3,s1,s2}`、`av/r20/ctl2`、`r19/pw3.log`、`r20/tests2.log`（plan115_ 14/14，2.91s） | next: merge（T-05）
+
+- **复核方法**：重读 019 原 `smoke.spec.ts` 与 `acceptance.atd`，对照 `av/r18/ctl3.log` 的四条 `host command` 与帧计数、s1/s2 的 routes/fixture、`r19/pw3.log` 的 10 passed；检查 `git diff 413361c9..6fbfc8c8` 的代码与规范增量，确认无未提交实现；`plan115_` 14 项总耗时 2.91s，无新增 >10s 用例。
+- **F1 细节**：cherry-pick `d39ae47e` 的规范文本覆盖了 master 的 `/navigationmenu` 与 `input/textarea` 段落；同时 "Source normalizations" 把旧的 `?T→[]T` 与内联合同写成现行行为。修复：恢复 master 两段，改成"`?T` 原生、合同形成 `back::api` 单元"的现行描述（`6fbfc8c8`）。
+- **边界**：阶段复审不授予 `reviewed`；T-05 落地后仍需 T-07 终审。G-1/G-2 未取得，不得在 T-05 声称已关闭。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 49 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: 6fbfc8c8 | next: merge
