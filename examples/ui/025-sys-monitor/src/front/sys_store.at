@@ -2,7 +2,8 @@
 // Holds all monitor state, sliding windows, sorting, tabs, and API calls.
 
 use back.api: system_snapshot, kill_process
-use fmt: n1, rate
+use fmt: n1, rate, str_gt
+use types: ProcInfo, DiskInfo, CoreInfo
 
 store SysStore {
     model {
@@ -47,7 +48,7 @@ store SysStore {
         var procsView []ProcInfo = []
         var disks []DiskInfo = []
         var cores []CoreInfo = []
-        var users []UserInfo = []
+        var users []str = []
 
         // ---- Sliding Windows (30 points) ----
         var cpuHist []float = []
@@ -110,24 +111,24 @@ store SysStore {
     on {
         .Init -> {
             // ---- Configuration Restoration (sysmon.* with dash.* fallback) ----
-            var sp = storage.get("sysmon.speed")
-            if sp == "" { sp = storage.get("dash.speed") }
+            var sp = storage.get("sysmon.speed").clone()
+            if sp == "" { sp = storage.get("dash.speed").clone() }
             if sp == "fast" { .speedDiv = 1 }
             if sp == "normal" { .speedDiv = 4 }
             if sp == "slow" { .speedDiv = 10 }
 
-            var scol = storage.get("sysmon.sort_column")
-            if scol == "" { scol = storage.get("dash.sort_column") }
+            var scol = storage.get("sysmon.sort_column").clone()
+            if scol == "" { scol = storage.get("dash.sort_column").clone() }
             if scol != "" { .sortColumn = scol }
 
-            var sdir = storage.get("sysmon.sort_dir")
-            if sdir == "" { sdir = storage.get("dash.sort_dir") }
+            var sdir = storage.get("sysmon.sort_dir").clone()
+            if sdir == "" { sdir = storage.get("dash.sort_dir").clone() }
             if sdir != "" { .sortDir = sdir }
 
-            var atab = storage.get("sysmon.active_tab")
+            var atab = storage.get("sysmon.active_tab").clone()
             if atab != "" { .active_tab = atab }
 
-            var ptab = storage.get("sysmon.perf_tab")
+            var ptab = storage.get("sysmon.perf_tab").clone()
             if ptab != "" { .perf_tab = ptab }
 
             // ---- Initialize 30-point sliding windows with zero ----
@@ -299,8 +300,8 @@ store SysStore {
                             else { if q.net_kbs < bNet { take = true } }
                         }
                         if .sortColumn == "name" {
-                            if .sortDir == "desc" { if q.name > bName { take = true } }
-                            else { if q.name < bName { take = true } }
+                            if .sortDir == "desc" { if str_gt(q.name, bName) { take = true } }
+                            else { if str_gt(bName, q.name) { take = true } }
                         }
                     }
                     if take {
@@ -348,14 +349,23 @@ store SysStore {
                 .hostname = snap.summary.hostname
                 .uptimeS = snap.summary.uptime_s
 
-                .procs = snap.procs
                 var filled []ProcInfo = []
                 for raw in snap.procs {
                     filled.push(ProcInfo { pid: raw.pid, name: raw.name, cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
                 }
                 .procs = filled
-                .disks = snap.disks
-                .cores = snap.cores
+                var diskRows []DiskInfo = []
+                for rawDisk in snap.disks {
+                    diskRows.push(DiskInfo { name: rawDisk.name, mount: rawDisk.mount, total_mb: rawDisk.total_mb, avail_mb: rawDisk.avail_mb })
+                }
+                .disks = diskRows
+                var coreRows []CoreInfo = []
+                var coreIdx = 0
+                while coreIdx < snap.cores.len() {
+                    coreRows.push(CoreInfo { name: f"core ${coreIdx}", usage: snap.cores[coreIdx] })
+                    coreIdx = coreIdx + 1
+                }
+                .cores = coreRows
                 .users = snap.users
 
                 // Format labels
