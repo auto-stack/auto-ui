@@ -511,3 +511,19 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | t
   - AutoUI `--test plan120_auto_edit` 9/9，连跑三次（`t15-p120iced.log`）；新增 2 例：`iced_menubar_trigger_toggles_and_items_dispatch`、`iced_menubar_dismiss_only_closes`。
 - **查到但未在本计划修的既有问题（1 条）**：`install_ui980_lane` 的「查 HOOKS_INSTALLED → 安装」没有加锁，同一测试二进制并行时两个用例同时首装，后者得 `ui980_install refused: -100`。与本轮改动无关（按代码即可复现成因），但并行跑 `plan114_widget_packages` 会红 14 例、`plan124_routes` 2 例、`plan116_av_app_host` 1 例。串行（`-- --test-threads=1`）时：`plan124_routes` 10/10、`plan116_av_app_host` 5/5、`plan114_widget_packages` 59/61（`t15-*-serial.log`），剩 2 例即既有红（`desktop_package_button_delivers_the_authored_id_from_current_instance_state`、`desktop_package_routes_typed_node_ids_to_the_selected_instance`）。本计划自己的用例已用进程级互斥量串行（桥是进程级的，9 例并行时互相读到对方会话）。
 - **未做 / 下一步**：Vue 受检视图的 menubar 族、TreeView、FileDialog、alert-dialog（T-15 余项）；编辑器内建与宿主读回通道（T-14）。期间不合入。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass（T-15 余项的阻断已定位，未实现） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-120-dev` | code_commit: AutoUI `e948e2c6`、AutoLang `679d80f90` | task_ids: T-15（TreeView / FileDialog / Vue 面）、T-14
+
+- **做了什么（小）**：生成道（`auto-ui-compiler`）对只有清单的组件包此前报 S003 `package load failed`，`--strict` 因此失败；现按显式空包跳过，与受检宿主同一口径（`e948e2c6`，单测 `manifest_only_package_is_recognized`）。`-p auto-ui-compiler` lib 1177 通过、0 失败。
+- **TreeView / FileDialog 在受检车道上的真实阻断（探针逐例实测，`t15_probe.py`）**：两个包都能装配并进入编译，卡在同一类问题上——**受检 AGE 没有「记录列表」这一类型**。
+  - store 模型 `var tree_nodes list = [ {…记录…} ]` → `source.age.component-unsupported: model field st_tree_nodes has type list, which this slice cannot hold yet`
+  - store handler 里赋值 `.tree_nodes = [ {…记录…} ]` → `source.age.store-import: … expected expression, found '['`
+  - 视图属性位直接写记录列表 `TreeView (nodes: [ {…} ])` → `source.age.view-list: a literal view property list requires homogeneous text (or integer) values`
+  - FileDialog 包内 `for filter in .filters { filter.id }`（`filters: List = []`）→ `file_dialog::file_dialog:100:72: 'id' projects through records only (element type Str)`
+  - TreeView 包（`tree_view_util.at`）本身就是动态记录的写法（`nd.children` / `nd.id`、向 `List` push 匿名记录），与 FileDialog 同因。
+- **依赖判定**：按 §8，T-15 本就「依赖 T-14」，T-14 明文承接 `tree_nodes` 所需的 `fs.tree`、`json.to_value` 与**动态行类型**。所以 TreeView / FileDialog 在 Iced 与 Vue 两面都要等 T-14 的动态行类型落地才能实现；用户要求的「先做三组控件」里，只有 menubar 族不依赖它，已做完。这不是绕得开的顺序问题，探针里 041 形态的 store 一写 `fs.tree` 就停在 `no local named fs`。
+- **Vue 车道（A2Vue 严格生成）原样 041 的当前位置**：越过空包之后停在 `ace.route.handler: handler "CloseTab" contains a call outside the checked route commands (body: "store.CloseTab(i)")`（`t15-041-a2vue.log`）。成因：带载荷的 store 委托是「非头参数调用语句」，语言侧标 `body_foreign`，非路由 lane 接管时走的页面 prep 只认受检路由命令。同样归 T-14（编辑器 / 宿主通道）一并处理，或单列。构建工具须带 `--features ace-bridge,ace-vue`（只带 ace-bridge 时生成道拒绝：`ace.vue-lane-unavailable`）。
+- **既有、未在本计划修（2 条，均在本轮改动之前就红）**：
+  - `-p auto-ui-compiler --test vue_theme_container::theme_widget_projects_vars_to_container_root` 在分支 HEAD `21b2983c` 上（未含本轮 compiler 改动）即失败（`t15-theme-at-head.log`）：产物是 `applyTheme(n, dark_mode.value, …, __autoThemeRoot.value)`，断言要的是 `(__autoThemeRoot.value ?? document.documentElement)`。是 T-12 的 lane 改动带入还是主线既有，**未区分**。
+  - `-p auto-ui-runtime` 不带 `--features ace-bridge` 时 lib 编不过（`ase_gallery.rs` 引用被 feature 门控的 `ace_route` / `ase_browser_shell`，3 处）。与本计划无关，但意味着工具必须带 feature 构建。
+- **未做 / 下一步**：按上面的依赖，先做 T-14——编辑器内建（041 在 Iced 上的下一条仍是 `unknown function 'code_editor_cursor_line'`）、`fs.tree` / `json.to_value` 与动态行类型、带载荷的 store 委托；随后回到 T-15 的 TreeView、FileDialog、Vue 面 menubar、alert-dialog。期间不合入。
