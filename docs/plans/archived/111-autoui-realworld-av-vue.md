@@ -544,3 +544,14 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 18 | from: review |
 | AC-05 可消费版本与交接 | 两仓 master 已含交付；规范增量为 `m2-age.md` §10（多 Store/记录字段/值语义与借用）；本计划归档 |
 
 **交付计数**：任务 8/8；两端各一套证据（AV 探针 + A2Vue 浏览器矩阵）；新增永久用例 18 个（AutoLang 15：core/av/a2x-ts 各文件；AutoUI 3：`plan111_multi_store` 之外的 `ace_source_prep_plan111_tests`、`plan111_package_text_input`、meta 参数 3 例）；规范增量 1 节（§10，含 6 条语义 + 值语义条款）。
+
+2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: 清理完成（T-08 cleaned）| outcome: pass | worktree_path: 已删除 `D:/autostack/.wt/ui-111/{auto-ui,auto-lang,auto-web,auto-down}`（组目录为空）| branch: `plan-111-dev` 两仓已删（AutoUI 曾 `a1d65278`、AutoLang `673881e9d`）| delivery_commit: AutoUI `a1d65278`、AutoLang `673881e9d`（master tip）| task_ids: T-01..T-08（8/8）| evidence: `D:/autostack/plan-artifacts/plan-111/` 已删除（151 个文件、6,950,989 字节；摘要折入本计划 §9/§11）| blockers: 无 | next_responsible_role: W1
+
+**清理收据（2026-11-26）**
+
+- 工作树：四个全部移除（两主仓 + 钉版本的 auto-web `0cfc7c7` / auto-down `456c86a`），移除前 `wt-guard` 逐仓 clean；`D:/autostack/.wt/ui-111` 为空。
+- 分支：两仓 `plan-111-dev` 删除（其提交已在 master）。
+- 证据：`plan-artifacts/plan-111/` 整域删除（151 文件 / 6.95 MB），无具名 hold；保留登记已写入 `.retention/policy.json`（`plan-111`，`deleted-at-merge`，`archive_sha256 7cc37392…`）。
+- 归档：`docs/plans/archived/111-autoui-realworld-av-vue.md`（本文件，SHA256 `7cc373922bb0fd801e23edf16214f1abcdabf46fb49dbe419ba166fa2d067f14`，前一字节数 89,063 为写入本条前的快照；归档文件随后按本条更新）。
+- 主检出末次核对：AutoUI master `acecf441`（含本次归档）、AutoLang master `673881e9d`；`ace-core` conformance 1003/1003、`ace-a2x-ts` 45/45、`docs/specs/ace-migration/m2-age.md` §10 在位。
+- 任务面板：T-01..T-08 全勾，计划 `status: archived`。
