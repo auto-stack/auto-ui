@@ -28,17 +28,3 @@ RUST_MIN_STACK = "16777216"
 # 按需提交；64 位地址空间无压力；测试线程另有 RUST_MIN_STACK 档）。
 [target.'cfg(windows)']
 rustflags = ["-C", "link-args=/STACK:536870912"]
-
-# 2026-11-26 链接内存治理（fix-linkmem）：改用 LLVM 的 rust-lld（MSVC 兼容
-# lld-link 模式；sysroot 自带，无需额外安装）。MSVC link.exe 在 debug=2 时
-# 单次链接峰值 8~11GB，rust-lld 的符号解析与 PDB 写入显著更省。
-# 注意：linker 只放 triple 表，rustflags 继续留在上面的 cfg(windows) 表——
-# cargo 会把两个表的 rustflags 同时追加（实测 cfg 在后），把 /STACK 复制
-# 进本表会产生两条 /STACK 参数。
-[target.x86_64-pc-windows-msvc]
-linker = "rust-lld.exe"
-
-# 并发上限：20 逻辑核默认会同时链接 20 个测试/示例二进制，链接峰值叠加才是
-# 打满内存的直接原因；与 auto-lang/auto-man/auto-os 的 jobs=12 对齐。
-[build]
-jobs = 12

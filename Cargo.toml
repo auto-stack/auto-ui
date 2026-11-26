@@ -38,15 +38,3 @@ iced_widget = { path = "crates/patches/iced_widget" }
 # PLAN-098 T-03（DEBT-008 形态②根修）：uncaptured wgpu 错误非 panic 化 +
 # screenshot 零尺寸早退 + 等待有界化——补丁语义=良性降级，见补丁 README。
 iced_wgpu = { path = "crates/patches/iced_wgpu" }
-# 2026-11-26 链接内存治理（fix-linkmem）：dev/test 只保留行号表（panic 回溯
-# 仍有文件:行），单次链接与 .pdb 体积大幅下降——实测旧档 auto_ui_tool.pdb
-# 1.38GB、link.exe 峰值 8~11GB。需要完整变量调试时临时覆盖
-# CARGO_PROFILE_DEV_DEBUG=2（仅对 workspace 成员生效）。
-[profile.dev]
-debug = "line-tables-only"
-
-# 非 workspace 成员（第三方 crate 与跨仓 path 依赖 auto-lang/iced/wgpu/naga）
-# 连行号表也不保留；与 auto-lang Cargo.toml 的同一裁定对齐。回溯穿过依赖帧
-# 时只丢文件:行（panic 位置本已编译进二进制）。
-[profile.dev.package."*"]
-debug = false
