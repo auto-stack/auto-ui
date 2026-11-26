@@ -1101,8 +1101,15 @@ pub fn prepared_front_units(app_at: &Path) -> Result<Vec<(String, String)>, Stri
 ///
 /// 记录字段表取自原 `src/back/api.at`（与合同生成器同一来源）；找不到就原样保留（交给
 /// 检查器具名拒，不猜）。
+fn legacy_prep() -> bool {
+    // PLAN-115 r2：新包面自带共享 store、`append_contract` 合同单元与原生
+    // `?T`；旧 plan-115 分支的内联（store/类型/函数/合同、`?T→[]T`）只在
+    // `P115_LEGACY_PREP=1` 时启用，用于对照旧 lane。
+    std::env::var("P115_LEGACY_PREP").is_ok()
+}
+
 fn rewrite_optional_model_fields(project_root: &Path, src: &str) -> String {
-    if std::env::var("P115_NO_OPTIONAL_REWRITE").is_ok() {
+    if !legacy_prep() {
         return src.to_string();
     }
     let types = back_api_records(project_root);
@@ -1456,7 +1463,7 @@ fn rewrite_bare_button_labels(src: &str) -> String {
 /// 导入行等长空白化；合同源（记录类型 + 绑定函数）追加到单元末尾。合同生成失败时
 /// **原样保留**导入行（让检查器报真正的导入/端点错误，而不是次生的未定义名）。
 fn inline_back_api_contract(project_root: &Path, src: &str) -> String {
-    if std::env::var("P115_NO_STORE_INLINE").is_ok() {
+    if !legacy_prep() {
         return src.to_string();
     }
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -2520,7 +2527,7 @@ fn prepare_component_source_for_target(
         }
         // 工程本地单元（`src/front/<unit>.at`）里的 store 声明：按导入的成员名
         // 找 `store <Member> { … }` 并整块前置内联。
-        if !handled && std::env::var("P115_NO_STORE_INLINE").is_err() {
+        if !handled {
             let last_seg = module.rsplit('.').next().unwrap_or(module);
             for rel in [
                 format!("src/front/{last_seg}.at"),
@@ -2638,8 +2645,7 @@ fn prepare_component_source_for_target(
                             let probe = format!(
                                 "{block}\nwidget __StoreProbe {{\n    model {{ var __n int = 0 }}\n    view {{ text \"x\" {{}} }}\n}}\n"
                             );
-                            if std::env::var("P115_NO_STORE_INLINE").is_err()
-                                && ace_core::source::age_component::project_component_stores(&probe)
+                            if ace_core::source::age_component::project_component_stores(&probe)
                                 .map(|s| !s.is_empty())
                                 .unwrap_or(false)
                                 && ace_core::source::age_component::project_component_candidates(
