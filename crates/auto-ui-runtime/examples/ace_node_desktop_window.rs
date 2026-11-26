@@ -80,6 +80,10 @@ fn main() {
         }
     }
     let evidence_path = evidence_path.expect("--evidence <out.json> is required");
+    // PLAN-1134（T-04，AC-04）：输入到绘制采样（验收入口显式开启）。
+    if std::env::var("PLAN1134_AC04_SAMPLING").as_deref() == Ok("1") {
+        auto_ui_runtime::ui::ace_node_desktop::enable_input_draw_sampling();
+    }
     // The back proxy outlives the window: the program's media requests keep
     // being answered for as long as the session is open.
     let mut media_proxy = None;
@@ -242,8 +246,37 @@ fn main() {
             }
             std::thread::sleep(Duration::from_millis(40));
         };
-        let json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
+        let mut json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
             .unwrap_or_else(|| serde_json::json!({"error": "bridge gone"}));
+        // PLAN-1134（T-04，AC-04）：把输入到绘制样本一并落进证据 JSON。
+        if auto_ui_runtime::ui::ace_node_desktop::input_draw_sampling_on() {
+            let raw = auto_ui_runtime::ui::ace_node_desktop::take_input_draw_samples();
+            let mut latched: Vec<f64> =
+                raw.iter().filter(|(_, latch)| *latch).map(|(ms, _)| *ms).collect();
+            let all: Vec<f64> = raw.iter().map(|(ms, _)| *ms).collect();
+            latched.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p95_of = |values: &[f64]| -> Option<f64> {
+                if values.is_empty() {
+                    return None;
+                }
+                let index = ((values.len() as f64) * 0.95).ceil() as usize;
+                values.get(index.saturating_sub(1)).copied()
+            };
+            if let Some(object) = json.as_object_mut() {
+                object.insert(
+                    "input_to_draw_ms".into(),
+                    serde_json::json!({
+                        "samples_all": all,
+                        "samples_latched": latched,
+                        "count_all": raw.len(),
+                        "count_latched": latched.len(),
+                        "p95_latched": p95_of(&latched),
+                        "max_latched": latched.last().copied(),
+                        "p95_all": p95_of(&all),
+                    }),
+                );
+            }
+        }
         if let Err(error) = std::fs::write(&evidence_path, serde_json::to_string_pretty(&json).unwrap()) {
             eprintln!("ace_node_desktop_window: writing evidence `{evidence_path}` failed: {error}");
             std::process::exit(8);

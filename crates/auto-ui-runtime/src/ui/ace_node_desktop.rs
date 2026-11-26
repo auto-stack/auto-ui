@@ -468,6 +468,65 @@ static HOST: OnceLock<RwLock<NodeDesktopHost>> = OnceLock::new();
 /// 窗口渲染帧计数（真实渲染观察面）。
 pub static NODE_DESKTOP_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
+/// PLAN-1134（T-04，AC-04）：输入到绘制的采样口。`SampleKind::Input` 在**输入
+/// 注入点**记时刻，`SampleKind::Draw` 在 `view()`（真实绘制边界）把上一枚输入
+/// 的时延结账入表。只由测试/验收入口开启（生产路径零开销）。
+pub static INPUT_DRAW_SAMPLES: std::sync::OnceLock<
+    std::sync::Mutex<Vec<(std::time::Duration, bool)>>,
+> = std::sync::OnceLock::new();
+/// 最近一次注入输入的时刻与当时的门闩状态（`None` = 没有待结账输入）。
+/// 门闩 = 该实例有在途 Http 请求（AC-04 要求"门闩期间"的真实输入）。
+pub static INPUT_DRAW_PENDING: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+> = std::sync::OnceLock::new();
+
+/// PLAN-1134（T-04）：打开采样口（验收入口调用；同进程幂等）。
+pub fn enable_input_draw_sampling() {
+    let _ = INPUT_DRAW_SAMPLES.set(std::sync::Mutex::new(Vec::new()));
+    let _ = INPUT_DRAW_PENDING.set(std::sync::Mutex::new(None));
+}
+
+/// 采样口是否开启。
+pub fn input_draw_sampling_on() -> bool {
+    INPUT_DRAW_SAMPLES.get().is_some()
+}
+
+/// PLAN-1134（T-04）：在**输入注入点**记时刻与门闩状态（`latch_held` =
+/// 该实例此刻有在途 Http 请求）。
+pub fn mark_input_injected(latch_held: bool) {
+    let Some(pending) = INPUT_DRAW_PENDING.get() else {
+        return;
+    };
+    if let Ok(mut pending) = pending.lock() {
+        *pending = Some((std::time::Instant::now(), latch_held));
+    }
+}
+
+/// PLAN-1134（T-04）：在**绘制边界**结账上一枚输入（无待结账则空操作）。
+pub fn settle_input_draw_sample() {
+    let (Some(samples), Some(pending)) = (INPUT_DRAW_SAMPLES.get(), INPUT_DRAW_PENDING.get())
+    else {
+        return;
+    };
+    let Some((started, latch_held)) = pending.lock().ok().and_then(|mut p| p.take()) else {
+        return;
+    };
+    if let Ok(mut samples) = samples.lock() {
+        samples.push((started.elapsed(), latch_held));
+    }
+}
+
+/// PLAN-1134（T-04）：取走已采样的时延（毫秒, 门闩是否保持）。
+pub fn take_input_draw_samples() -> Vec<(f64, bool)> {
+    INPUT_DRAW_SAMPLES
+        .get()
+        .and_then(|samples| samples.lock().ok().map(|mut s| std::mem::take(&mut *s)))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(d, latch)| (d.as_secs_f64() * 1000.0, latch))
+        .collect()
+}
+
 fn host() -> &'static RwLock<NodeDesktopHost> {
     HOST.get_or_init(|| RwLock::new(NodeDesktopHost::new()))
 }
@@ -3906,6 +3965,9 @@ impl NodeDesktopBridge {
             .map(|(_, s)| s.clone())
             .collect();
         for step in due {
+            // PLAN-1134（T-04）：脚本步 = 真实输入注入点；同时记门闩状态
+            //（该实例此刻是否有在途 Http 请求）。
+            mark_input_injected(self.package_http_in_flight());
             match step {
                 ScriptStep::Click { instance, target } => {
                     if let Some(session) = self.session {
@@ -4462,6 +4524,8 @@ impl Component for AceNodeDesktopWindow {
 
     fn view(&self) -> View<Self::Msg> {
         NODE_DESKTOP_FRAMES.fetch_add(1, Ordering::Relaxed);
+        // PLAN-1134（T-04，AC-04）：真实绘制边界——把上一枚输入结账。
+        settle_input_draw_sample();
         let mounted = with_bridge(|bridge| {
             bridge.routes.as_ref().map(|routes| {
                 (routes.outlet_after(), routes.page_session(), routes.error().map(str::to_owned))
