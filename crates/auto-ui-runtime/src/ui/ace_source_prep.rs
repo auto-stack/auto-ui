@@ -1045,6 +1045,18 @@ fn rewrite_typed_list_field(line: &str) -> Option<String> {
 /// 文件所在目录。
 pub fn project_root_of(path: &Path) -> PathBuf {
     let start = if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) };
+    // PLAN-111（023 原样入口 `--project src/front/app.at`）：相对路径先落到绝对
+    // 路径，否则根会是空路径——`pac_dep_roots` 里 `normalize` 会把 `dep path` 的
+    // 前导 `..` 吃掉（`../stylekit` → `stylekit`），依赖样式静默内联失败，页面
+    // 在 `style: input_field` 处报未定义名。绝对入口没有这个问题。
+    let start = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(start))
+            .unwrap_or_else(|_| start.to_path_buf())
+    };
+    let start = start.as_path();
     let mut cursor = Some(start);
     while let Some(dir) = cursor {
         if dir.join("pac.at").is_file() {
@@ -7914,3 +7926,7 @@ mod plan110_tests {
     }
 
 }
+/// PLAN-111 永久回归：相对入口的工程根与依赖样式内联。
+#[cfg(test)]
+#[path = "ace_source_prep_plan111_tests.rs"]
+mod plan111_tests;
