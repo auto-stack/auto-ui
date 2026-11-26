@@ -1,6 +1,6 @@
 //! Bind declared backend functions to the checked widget HTTP lane.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -99,7 +99,8 @@ pub(super) fn append_contract(
         write_binding(&mut bindings, endpoint, &api.types, &mut records, target).map_err(&error)?;
     }
     let written = write_records(&mut bindings, &api.types, records).map_err(&error)?;
-    share_record_declarations(units, &written);
+    let shapes = backend_record_shapes(&api.types, &written).map_err(&error)?;
+share_record_declarations(units, &shapes);
     units.push(PackageModuleInput {
         package: PACKAGE.into(),
         version: "1.0.0".into(),
@@ -227,9 +228,14 @@ fn write_records(
 
 /// PLAN-1146（015）：记录类型的**同一性**。消费单元各自带着一份 `type Note { … }`
 /// 副本时，`.notes = list_notes()` 两侧是两个同名异身的记录（`expected list,
-/// found list`）。后端单元已经导出同名记录：已经从 `back.api` 导入其它名字的
-/// 单元改为导入它，并去掉自己的副本；没有导入后端的单元不动。
-fn share_record_declarations(units: &mut [PackageModuleInput], records: &BTreeSet<String>) {
+/// found list`）。后端单元已经导出同名记录：已经从 `back.api` 导入其它名字、且
+/// 自己的副本与后端记录**逐字段同构**（字段名同序；类型只差 `str`/`Str`、
+/// `[]T`/`List<T>` 这类同义拼写）的单元改为导入它，并去掉副本。不同构的副本、
+/// 没有导入后端的单元都不动。
+fn share_record_declarations(
+    units: &mut [PackageModuleInput],
+    shapes: &BTreeMap<String, Vec<(String, String)>>,
+) {
     let prefix = format!("use {PACKAGE}.{MODULE}: ");
     for unit in units.iter_mut() {
         if unit.package == PACKAGE {
@@ -243,7 +249,7 @@ fn share_record_declarations(units: &mut [PackageModuleInput], records: &BTreeSe
             line.trim_end_matches(['\r', '\n']).trim_end()
         }
         let mut shared: Vec<String> = Vec::new();
-        for record in records {
+        for (record, shape) in shapes {
             let Some(start) = lines
                 .iter()
                 .position(|line| bare(line) == format!("type {record} {{"))
@@ -253,6 +259,9 @@ fn share_record_declarations(units: &mut [PackageModuleInput], records: &BTreeSe
             let Some(end) = (start + 1..lines.len()).find(|&k| bare(&lines[k]) == "}") else {
                 continue;
             };
+            if declared_shape(&lines[start + 1..end]) != *shape {
+                continue;
+            }
             lines.drain(start..=end);
             shared.push(record.clone());
         }
@@ -275,6 +284,69 @@ fn share_record_declarations(units: &mut [PackageModuleInput], records: &BTreeSe
         lines[import_at] = format!("{prefix}{}{tail}", names.join(", "));
         unit.source = lines.concat();
     }
+}
+
+/// `type R { … }` 体内的 `(字段名, 归一化类型)` 序列；注释与空行不计。
+fn declared_shape(body: &[String]) -> Vec<(String, String)> {
+    body.iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next()?;
+            let ty = parts.next().unwrap_or("");
+            Some((name.to_string(), normalize_declared_type(ty)))
+        })
+        .collect()
+}
+
+/// 声明文本的类型名归一：`str`/`Str`/`String` → `str`，`int`/`i32` → `int`，
+/// `float`/`f32`/`f64` → `float`，`[]T`/`List<T>` → `list<T>`，`?T` → `opt<T>`；
+/// 其余原样。
+fn normalize_declared_type(ty: &str) -> String {
+    let ty = ty.trim();
+    if let Some(inner) = ty.strip_prefix('?') {
+        return format!("opt<{}>", normalize_declared_type(inner));
+    }
+    if let Some(inner) = ty.strip_prefix("[]") {
+        return format!("list<{}>", normalize_declared_type(inner));
+    }
+    if let Some(inner) = ty.strip_prefix("List<").and_then(|rest| rest.strip_suffix('>')) {
+        return format!("list<{}>", normalize_declared_type(inner));
+    }
+    match ty {
+        "str" | "Str" | "String" => "str".to_string(),
+        "int" | "i32" => "int".to_string(),
+        "float" | "f32" | "f64" => "float".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_json_type(ty: &JsonType) -> String {
+    match ty {
+        JsonType::Int => "int".to_string(),
+        JsonType::Bool => "bool".to_string(),
+        JsonType::Text => "str".to_string(),
+        JsonType::Record(name) => name.clone(),
+        JsonType::List(inner) => format!("list<{}>", normalize_json_type(inner)),
+        JsonType::Optional(inner) => format!("opt<{}>", normalize_json_type(inner)),
+    }
+}
+
+/// 后端写出的各记录的 `(字段名, 归一化类型)` 序列。
+fn backend_record_shapes(
+    api: &[ApiType],
+    written: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<(String, String)>>, String> {
+    let mut shapes = BTreeMap::new();
+    for name in written {
+        let shape = record_fields(api, name)?
+            .into_iter()
+            .map(|(field, ty)| (field.to_string(), normalize_json_type(&ty)))
+            .collect();
+        shapes.insert(name.clone(), shape);
+    }
+    Ok(shapes)
 }
 
 struct JsonDecoder<'a> {
@@ -607,33 +679,74 @@ pub fn update_article(slug str, title str, description str, body str) Article {
     }
 
     #[test]
-    fn plan1146_consumers_import_the_backend_record_instead_of_a_copy() {
+    fn plan1146_consumers_import_an_isomorphic_backend_record_and_keep_their_own_otherwise() {
         let mut units = vec![
             PackageModuleInput {
                 package: "app".into(),
                 version: "1.0.0".into(),
-                id: "store".into(),
+                id: "same".into(),
                 source: format!(
-                    "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n}}\nstore S {{\n}}\n"
+                    "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    title str\n}}\nstore S {{\n}}\n"
                 ),
                 provider: None,
             },
             PackageModuleInput {
                 package: "app".into(),
                 version: "1.0.0".into(),
-                id: "other".into(),
-                source: "type Note {\n    id int\n}\n".into(),
+                id: "different".into(),
+                source: format!(
+                    "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n"
+                ),
+                provider: None,
+            },
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "no-import".into(),
+                source: "type Note {\n    id int\n    title Str\n}\n".into(),
                 provider: None,
             },
         ];
-        let records = BTreeSet::from(["Note".to_string(), "Folder".to_string()]);
-        share_record_declarations(&mut units, &records);
+        let shapes = BTreeMap::from([(
+            "Note".to_string(),
+            vec![
+                ("id".to_string(), "int".to_string()),
+                ("title".to_string(), "str".to_string()),
+            ],
+        )]);
+        share_record_declarations(&mut units, &shapes);
         assert_eq!(
             units[0].source,
             format!("use {PACKAGE}.{MODULE}: list_notes, Note\nstore S {{\n}}\n")
         );
-        // 没有从后端导入的单元保持原样。
-        assert_eq!(units[1].source, "type Note {\n    id int\n}\n");
+        // 字段不同构：保留自己的副本。
+        assert_eq!(
+            units[1].source,
+            format!("use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n")
+        );
+        // 没有从后端导入：原样。
+        assert_eq!(units[2].source, "type Note {\n    id int\n    title Str\n}\n");
+    }
+
+    #[test]
+    fn plan1146_declared_type_spellings_are_normalised() {
+        assert_eq!(normalize_declared_type("Str"), "str");
+        assert_eq!(normalize_declared_type("String"), "str");
+        assert_eq!(normalize_declared_type("i32"), "int");
+        assert_eq!(normalize_declared_type("[]str"), "list<str>");
+        assert_eq!(normalize_declared_type("List<Str>"), "list<str>");
+        assert_eq!(normalize_declared_type("?Note"), "opt<Note>");
+        assert_eq!(
+            declared_shape(&[
+                "    id int".to_string(),
+                "    // x".to_string(),
+                "    tags []str".to_string(),
+            ]),
+            vec![
+                ("id".to_string(), "int".to_string()),
+                ("tags".to_string(), "list<str>".to_string()),
+            ]
+        );
     }
 
     #[test]

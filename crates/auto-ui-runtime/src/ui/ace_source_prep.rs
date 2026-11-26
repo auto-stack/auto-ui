@@ -4724,7 +4724,7 @@ pub fn prepare_store_units(
                         int_fields.push(name.clone());
                     }
                 }
-                unit.source = rewrite_int_text_concat(&unit.source, &int_fields);
+unit.source = rewrite_int_text_concat(&unit.source, &int_fields);
                 // PLAN-115（019 真语料）：store handler 内的 `let x = if .f == "lit" { "a" }
                 // else { .f }` 在受检面投影成引用 `self` 的形态，而 store 内联只重写
                 // `AssignLocal`/语句级 `if`——该形因此留下未绑定的 `self`
