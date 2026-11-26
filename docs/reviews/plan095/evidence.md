@@ -6,7 +6,7 @@
 
 | 对象 | SHA256 |
 | --- | --- |
-| `auto-ui-tool.exe`（本工作树 debug，`--features ace-vue`，当次运行二进制） | `3dc5adc82c7192f788e3c6b0ac3e2a4bc88df45396a0b370f5eb7b25e03702f2`；同源码重建的哈希不稳定，证据按源码提交与依赖提交识别 |
+| `auto-ui-tool.exe`（本工作树 debug，`--features ace-vue`，当次运行二进制） | `96f6756d338edbad6a6b5bb915117ebed42fd0767669c433f88899469dc03787`；同源码重建的哈希不稳定，证据按源码提交与依赖提交识别 |
 | `auto.exe`（auto-man debug） | `eddb2cce50fd8afe08cd26959c2fe52e090eb833b5c8b9a3f27538b28d947fcf` |
 | `verify_task_progress_dialog.py` | `7d9ac5f10b616b9ad454653ccd6d18e611cca1d3598e543f5e547b7ad551cdaa` |
 | `task_progress.at` | `2e3c09b85fd1ba83f516403ab274fc85515fbbde8bec3a142992ac9b8c54b288` |

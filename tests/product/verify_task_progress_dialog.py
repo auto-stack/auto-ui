@@ -918,7 +918,9 @@ def case_cannot_cancel(session):
     session.out_dir.joinpath("disabled-press.json").write_text(
         json.dumps({"refused_by_provider": refused_by_provider}), encoding="utf-8")
     session.screenshot("cannot-cancel.png")
-    return ["non-interruptible-notice", "cancel-disabled", "focus-stays-in-dialog", "no-request-from-disabled",
+    return ["non-interruptible-notice", "cancel-disabled",
+            "dialog-container-holds-focus" if session.backend == "vue" else "focus-taken-off-the-page",
+            "no-request-from-disabled",
             "disabled-press-refused" if refused_by_provider else "disabled-press-ignored"]
 
 
