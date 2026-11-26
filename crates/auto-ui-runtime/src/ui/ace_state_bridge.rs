@@ -223,6 +223,8 @@ pub enum EventTerminal {
     Ok,
     /// Http 效应挂起在途（完成经 `poll_http_completions` 结算）。
     InFlight,
+    /// PLAN-1134（T-02）：续跑时同字段被并发写——冲突字段零提交（并发者胜出）。
+    Conflict(Vec<String>),
     /// 派发在会话面被具名拒绝（未声明消息/载荷错/执行失败）。
     Error(String),
     /// 未接纳（未知身份/已释放/世代过期/同消息在途）。
@@ -537,10 +539,12 @@ impl AceStateEngine {
                 });
                 continue;
             }
-            let resumed = {
+            let (resumed, conflict) = {
                 let slot = self.slot_mut(&p.identity).expect("checked above");
                 let session = slot.session.as_mut().expect("live slot holds a session");
-                session.0.resume_http()
+                let resumed = session.0.resume_http();
+                let conflict = session.0.take_conflict();
+                (resumed, conflict)
             };
             match resumed {
                 None => still.push(p),
@@ -552,7 +556,12 @@ impl AceStateEngine {
                     let slot = self.slot_mut(&p.identity).unwrap();
                     slot.states = states.clone();
                     self.audit.events_delivered += 1;
-                    self.settle_event(p.seq, EventTerminal::Ok);
+                    self.settle_event(
+                        p.seq,
+                        conflict
+                            .map(EventTerminal::Conflict)
+                            .unwrap_or(EventTerminal::Ok),
+                    );
                     out.push(HttpCompletion {
                         identity: p.identity,
                         generation: p.generation,
