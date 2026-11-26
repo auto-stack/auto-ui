@@ -5,6 +5,7 @@ use ace_av::age_package::{WidgetElement, WidgetEvent, WidgetViewItem};
 use ace_av::age_package::live_session::{WidgetFocusRequest, WidgetNavigationRequest};
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePackageDescription, AgeWidgetProperty, AgeWidgetRef, AgeWidgetRefs,
+    ForwardLiteral,
 };
 
 use crate::ui::ace_vue_script::channel_pascal;
@@ -982,7 +983,7 @@ impl ViewBindings<'_> {
                 return Ok((*node, message.to_owned(), position.clone(), carried));
             }
             if !literals.is_empty() {
-                carried = literals.iter().map(|text| forwarded_literal(text)).collect();
+                carried = literals.iter().map(forwarded_literal).collect();
             }
             message = site
                 .and_then(|site| {
@@ -1013,16 +1014,13 @@ impl ViewBindings<'_> {
     }
 }
 
-/// A constant payload of a unit handler, spelled the way the package runtime reads it.
-fn forwarded_literal(text: &str) -> ComponentFieldValue {
-    if text == "true" {
-        ComponentFieldValue::Bool(true)
-    } else if text == "false" {
-        ComponentFieldValue::Bool(false)
-    } else if let Ok(value) = text.parse::<i32>() {
-        ComponentFieldValue::Int(value)
-    } else {
-        ComponentFieldValue::Str(text.to_owned())
+/// PLAN-110: a constant payload of a unit handler keeps the author's literal kind
+/// (`"42"` stays a string; it is not re-inferred from its text).
+fn forwarded_literal(literal: &ForwardLiteral) -> ComponentFieldValue {
+    match literal {
+        ForwardLiteral::Str(text) => ComponentFieldValue::Str(text.clone()),
+        ForwardLiteral::Int(value) => ComponentFieldValue::Int(*value),
+        ForwardLiteral::Bool(value) => ComponentFieldValue::Bool(*value),
     }
 }
 

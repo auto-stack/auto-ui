@@ -152,7 +152,8 @@ For checked packages that use HTTP, child-to-parent root forwards queued during
 a child dispatch or worker completion are drained by `LivePackage` and replayed
 through `PackageStateEngine` against the root instance, publishing the final
 root frame without intermediate child frames. Skipped pass-through unit handlers
-preserve their authored constant literal payloads when routed directly.
+preserve their authored constant literal payloads and literal kinds (`"42"`
+stays text, `7` stays an integer, `true` stays a boolean) when routed directly.
 
 Checked `input` controls with `value: .field` carry their bound field name in
 `PackageAction` and write the typed text back through `dispatch_input` before
