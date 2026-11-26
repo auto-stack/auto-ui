@@ -1102,6 +1102,9 @@ pub fn prepared_front_units(app_at: &Path) -> Result<Vec<(String, String)>, Stri
 /// 记录字段表取自原 `src/back/api.at`（与合同生成器同一来源）；找不到就原样保留（交给
 /// 检查器具名拒，不猜）。
 fn rewrite_optional_model_fields(project_root: &Path, src: &str) -> String {
+    if std::env::var("P115_NO_OPTIONAL_REWRITE").is_ok() {
+        return src.to_string();
+    }
     let types = back_api_records(project_root);
     if types.is_empty() {
         return src.to_string();
