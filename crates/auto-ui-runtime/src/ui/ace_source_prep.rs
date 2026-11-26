@@ -3567,11 +3567,14 @@ fn normalize_store_element_ownership(src: &str) -> String {
     if elem_types.is_empty() {
         return src.to_string();
     }
+    // PLAN-120（T-14）：元素字段写（`.tabs[i].dirty = true`）要重建成整元素写，
+    // 需要记录类型的字段表与声明序。
+    let record_fields = record_field_names(src);
     let mut rebuilt = String::new();
     for (head, body) in arms {
         let stmts = split_stmts(&body);
         let mut subs: Vec<(String, String)> = Vec::new();
-        let out_stmts = ownership_stmt_list(&stmts, &elem_types, &mut subs);
+        let out_stmts = ownership_stmt_list(&stmts, &elem_types, &record_fields, &mut subs);
         rebuilt.push_str(&format!("{head} -> {{\n{}\n}}\n", out_stmts.join("\n")));
     }
     let mut out = String::with_capacity(src.len() + rebuilt.len());
@@ -3586,6 +3589,7 @@ fn normalize_store_element_ownership(src: &str) -> String {
 fn ownership_stmt_list(
     stmts: &[String],
     elems: &[(String, String)],
+    records: &[(String, Vec<String>)],
     subs: &mut Vec<(String, String)>,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -3601,22 +3605,25 @@ fn ownership_stmt_list(
             let then_out = ownership_stmt_list(
                 &split_stmts(&form.then_body),
                 elems,
+                records,
                 &mut inner_subs,
             );
             let else_out = form.else_body.as_deref().map(|e| {
                 let mut else_subs = subs.clone();
-                ownership_stmt_list(&split_stmts(e), elems, &mut else_subs)
+                ownership_stmt_list(&split_stmts(e), elems, records, &mut else_subs)
             });
             let mut rebuilt = format!("{} {} {{\n{}\n}}", form.kw, form.cond, then_out.join("\n"));
             if let Some(e) = else_out {
                 rebuilt.push_str(&format!(" else {{\n{}\n}}", e.join("\n")));
             }
             let rebuilt = apply_element_substitutions(&rebuilt, subs);
-            out.push(rewrite_pop_to_remove(&rewrite_element_writes(&rebuilt, elems)));
+            out.push(rewrite_pop_to_remove(&rewrite_element_writes(
+                &rebuilt, elems, records,
+            )));
             continue;
         }
         let st = apply_element_substitutions(&st, subs);
-        let st = rewrite_element_writes(&st, elems);
+        let st = rewrite_element_writes(&st, elems, records);
         let st = rewrite_pop_to_remove(&st);
         out.push(st);
     }
@@ -3713,7 +3720,11 @@ fn apply_element_substitutions(stmt: &str, subs: &[(String, String)]) -> String 
 }
 
 /// `.<list>[<idx>] = { … }` → `.<list>.set(<idx>, <Elem> { … })`。
-fn rewrite_element_writes(stmt: &str, elems: &[(String, String)]) -> String {
+fn rewrite_element_writes(
+    stmt: &str,
+    elems: &[(String, String)],
+    records: &[(String, Vec<String>)],
+) -> String {
     let mut out = stmt.to_string();
     for (field, elem) in elems {
         let mut from = 0usize;
@@ -3740,6 +3751,133 @@ fn rewrite_element_writes(stmt: &str, elems: &[(String, String)]) -> String {
             let replacement = format!(".{field}.set({idx}, {elem} {literal})");
             out.replace_range(at..=brace_close, &replacement);
             from = at + replacement.len();
+        }
+    }
+    rewrite_element_field_writes(&out, elems, records)
+}
+
+/// PLAN-120（T-14）：`.字段[下标].成员 = 值` → `.字段.set(下标, 记录 { … })`。
+///
+/// 受检包面的 place 链只覆盖到整元素写（`xs[i] = v` / `xs[i] = { … }`）；
+/// 元素字段写（041 的 `.tabs[i].dirty = true`）按记录值语义展开成整元素替换：
+/// 其余字段从当前元素读回，被写字段取新值。记录字段表来自本单元的
+/// `type R { … }` 声明（`normalize_store_model` 合成），声明序即字面量序。
+fn rewrite_element_field_writes(
+    stmt: &str,
+    elems: &[(String, String)],
+    records: &[(String, Vec<String>)],
+) -> String {
+    let mut out = stmt.to_string();
+    for (field, elem) in elems {
+        let Some((_, names)) = records.iter().find(|(name, _)| name == elem) else {
+            continue;
+        };
+        let mut from = 0usize;
+        while let Some(rel) = out[from..].find(&format!(".{field}[")) {
+            let at = from + rel;
+            let open = at + field.len() + 2;
+            let bytes = out.as_bytes();
+            // `open` 指向 `[` 之后：深度从 1 起算，配对到本步自己的 `]`。
+            let mut depth = 1i32;
+            let mut close = None;
+            let mut k = open;
+            while k < bytes.len() {
+                match bytes[k] {
+                    b'[' => depth += 1,
+                    b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(k);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            let Some(close) = close else { break };
+            let idx = out[open..close].trim().to_string();
+            let rest = out[close + 1..].trim_start();
+            let Some(member_rest) = rest.strip_prefix('.') else {
+                from = close + 1;
+                continue;
+            };
+            let member: String = member_rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let after_member = &member_rest[member.len()..];
+            let after_member = after_member.trim_start();
+            let Some(value_rest) = after_member.strip_prefix('=') else {
+                from = close + 1;
+                continue;
+            };
+            if value_rest.starts_with('=') || value_rest.starts_with('>') {
+                from = close + 1;
+                continue;
+            }
+            if member.is_empty() || !names.iter().any(|name| *name == member) {
+                from = close + 1;
+                continue;
+            }
+            let value = value_rest.trim().trim_end_matches(';').trim().to_string();
+            if value.is_empty() || value.contains("//") {
+                from = close + 1;
+                continue;
+            }
+            let literal = names
+                .iter()
+                .map(|name| {
+                    if *name == member {
+                        format!("{name}: {value}")
+                    } else {
+                        format!("{name}: .{field}[{idx}].{name}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let replacement = format!(".{field}.set({idx}, {elem} {{ {literal} }})");
+            out.replace_range(at..out.len(), &replacement);
+            from = at + replacement.len();
+            break;
+        }
+    }
+    out
+}
+
+/// PLAN-120（T-14）：`type R { f T … }` 的字段名（声明序）。
+fn record_field_names(src: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for block in collect_type_blocks(src) {
+        let Some(name) = type_decl_name(&block) else {
+            continue;
+        };
+        let mut fields: Vec<String> = Vec::new();
+        let mut depth = 0i32;
+        for line in block.lines() {
+            for ch in line.chars() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if depth <= 0 {
+                continue;
+            }
+            let t = line.trim();
+            if t.is_empty() || t.starts_with("//") || t.contains('{') || t.contains('}') {
+                continue;
+            }
+            let Some(first) = t.split_whitespace().next() else {
+                continue;
+            };
+            if !fields.iter().any(|field| field == first) {
+                fields.push(first.to_string());
+            }
+        }
+        if !fields.is_empty() {
+            out.push((name.to_string(), fields));
         }
     }
     out
@@ -6266,8 +6404,7 @@ mod tests {
     }
 
     #[test]
-    fn style_with_trailing_comment_strips_comment() {
-        let root = std::env::temp_dir().join(format!(
+    fn style_with_trailing_comment_strips_comment() {        let root = std::env::temp_dir().join(format!(
             "p116-style-comment-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -6549,6 +6686,40 @@ mod tests {
         assert!(
             prepared.contains(".__desktop_cmd = \"log\tinfo\t[music-scan] scan initiated (GET /api/media/scan)\n\""),
             "a multi-line assignment must stay untouched:\n{prepared}"
+        );
+    }
+
+    /// PLAN-120（T-14）：store handler 里的元素字段写（`.tabs[i].dirty = true`）
+    /// 归一成受检包面支持的整元素替换——其余字段从当前元素读回，其余记录
+    /// 值与写值同源。
+    #[test]
+    fn p120_element_field_write_becomes_a_whole_element_set() {
+        let src = "type TabsRow {\n    key str\n    title str\n    dirty bool\n}\n\nstore S {\n    model {\n        var tabs List<TabsRow> = [\n            {key: \"a\", title: \"A\", dirty: false},\n        ]\n    }\n    msg { Go, Toggle(int) }\n    on {\n        .Go -> {\n            .tabs[0].dirty = true\n        }\n        .Toggle(k) -> {\n            if .tabs[k].dirty {\n                .tabs[k].dirty = false\n            }\n        }\n    }\n}\n";
+        let units = prepare_store_units(vec![package_unit("st", src)]);
+        let out = units[0].source.clone();
+        println!("--- rewritten store ---\n{out}");
+        let elems = model_list_element_types(&out);
+        let records = record_field_names(&out);
+        println!("--- elems={elems:?} records={records:?}");
+        println!(
+            "--- direct=[{}]",
+            rewrite_element_field_writes(".tabs[0].dirty = true", &elems, &records)
+        );
+        assert!(
+            out.contains(
+                ".tabs.set(0, TabsRow { key: .tabs[0].key, title: .tabs[0].title, dirty: true })"
+            ),
+            "element field write must become a whole-element set:\n{out}"
+        );
+        assert!(
+            out.contains(
+                ".tabs.set(k, TabsRow { key: .tabs[k].key, title: .tabs[k].title, dirty: false })"
+            ),
+            "the same rewrite must apply inside a nested if:\n{out}"
+        );
+        assert!(
+            out.contains("if .tabs[k].dirty {"),
+            "a field read in a condition must stay untouched:\n{out}"
         );
     }
 }
