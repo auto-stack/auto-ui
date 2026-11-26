@@ -3674,6 +3674,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 on_media_error,
                 media_key,
                 style,
+                controls,
             } => project_widget(|| {
                 // PLAN-721 T-19：build-time trace——T-19 定案最后一轴。同一
                 // binding 的两次相邻构建烤出相反 paused（TogglePlay 写 false
@@ -3703,6 +3704,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     on_media_error,
                     media_key,
                     style,
+                    controls,
                 )
             }),
         }

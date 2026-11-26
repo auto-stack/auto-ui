@@ -38,6 +38,7 @@
 use std::ops::RangeInclusive;
 
 use super::engine::{MpvEngine, MpvEventInfo};
+use super::widget::{VideoHostCommand, VideoSnapshot};
 use super::loader::{end_file_reason, event_id};
 
 /// §2.3 的**受控下行**：`.at` 作者写的状态值，逐字段对应 `video` 元素收到的 prop。
@@ -357,6 +358,40 @@ impl MediaContract {
             self.applied.paused = applied_paused_before;
         }
         ops
+    }
+
+    /// PLAN-115（`<video controls>`）：宿主控件直接驱动引擎。**不**改 `applied`——下行是
+    /// 差量写入，作者面的值没变，下一帧 `apply` 就不会把宿主的操作写回去；作者面的值
+    /// 一旦变化，差量照常生效并接管（作者状态优先于宿主覆盖）。
+    pub fn host_control(&mut self, engine: &MpvEngine, command: VideoHostCommand) -> Result<(), String> {
+        match command {
+            VideoHostCommand::TogglePause => {
+                let paused = engine.get_flag("pause").unwrap_or(self.applied.paused);
+                engine.set_flag("pause", !paused)
+            }
+            VideoHostCommand::ToggleMute => {
+                let muted = engine.get_flag("mute").unwrap_or(self.applied.muted);
+                engine.set_flag("mute", !muted)
+            }
+            VideoHostCommand::Seek(seconds) => {
+                engine.set_f64("time-pos", seconds.max(0.0))?;
+                // 与作者面 seek 同样的两笔账：在途旧帧作废、允许立刻回灌一次时间。
+                self.last_seek_target = Some(seconds.max(0.0));
+                self.generation = self.generation.wrapping_add(1);
+                self.last_time_update = None;
+                Ok(())
+            }
+        }
+    }
+
+    /// 宿主控件条的显示快照（直接读引擎实态，不走 4 Hz 的事件回灌）。
+    pub fn host_snapshot(&self, engine: &MpvEngine) -> VideoSnapshot {
+        VideoSnapshot {
+            time: engine.get_f64("time-pos").unwrap_or(0.0).max(0.0),
+            duration: engine.get_f64("duration").unwrap_or(0.0).max(0.0),
+            playing: engine.get_flag("pause").is_some_and(|paused| !paused),
+            muted: engine.get_flag("mute").unwrap_or(self.applied.muted),
+        }
     }
 
     /// **上行回灌**：抽一次 mpv 状态与事件，产出契约事件。

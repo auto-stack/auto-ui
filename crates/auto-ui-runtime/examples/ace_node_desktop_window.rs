@@ -19,6 +19,8 @@ use auto_lang_core::file_session::FileWritePermissions;
 use auto_ui_runtime::ui::ace_node_desktop::{
     install_bridge, AceNodeDesktopWindow, NodeDesktopBridge, PenPhase, ScriptStep, SendValue,
 };
+#[cfg(feature = "mpv-widget")]
+use auto_ui_runtime::ui::mpv::VideoHostCommand;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -312,14 +314,14 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
             }
             // B-AV U01：键入事件——tick:type:实例:目标:文本（文本=余段，
             // 不含逗号；中文可用）。
-            "type" | "pagetype" => {
+            "type" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let text = fields.collect::<Vec<_>>().join(":");
-                if action == "pagetype" {
-                    ScriptStep::TypePageText { instance, target, text }
-                } else {
-                    ScriptStep::TypeText { instance, target, text }
+                ScriptStep::TypeText {
+                    instance,
+                    target,
+                    text,
                 }
             }
             // PLAN-118：画布 tap——tick:tap:实例:目标:x:y（场景 hit_test
@@ -367,6 +369,26 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Send { instance, message, value }
             }
+            // PLAN-115: tick:media:<playpause|seek:<seconds>|mute> — operate the native
+            // <video controls> bar (same channel as a real click).
+            #[cfg(feature = "mpv-widget")]
+            "media" => {
+                let control = fields.next().unwrap_or("");
+                let seconds = fields.next();
+                let command = match control {
+                    "playpause" => VideoHostCommand::TogglePause,
+                    "mute" => VideoHostCommand::ToggleMute,
+                    "seek" => VideoHostCommand::Seek(seconds.unwrap_or("").parse().unwrap_or_else(|_| {
+                        eprintln!("ace_node_desktop_window: media seek needs a number of seconds");
+                        std::process::exit(2);
+                    })),
+                    other => {
+                        eprintln!("ace_node_desktop_window: unknown media action `{other}`");
+                        std::process::exit(2);
+                    }
+                };
+                ScriptStep::Media { command }
+            }
             "navigate" => ScriptStep::Navigate { path: fields.collect::<Vec<_>>().join(":") },
             "close" => ScriptStep::Close,
             "reopen" => ScriptStep::Reopen,
@@ -380,3 +402,4 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
     }
     out
 }
+

@@ -142,6 +142,8 @@ impl Renderer<'_> {
             .round()
             .clamp(0.0, 100.0) as i32;
         let muted = eval_bool_expr(el, "muted", self.values, false);
+        // PLAN-115：`controls`（浏览器 `<video controls>` 的原生对应物）。
+        let controls = eval_bool_expr(el, "controls", self.values, false);
         let rate = expression(el, "rate")
             .and_then(|expr| eval_number_expr(expr, self.values))
             .filter(|r| *r > 0.0)
@@ -225,6 +227,7 @@ impl Renderer<'_> {
             on_media_error,
             media_key,
             style: Some(parsed),
+            controls,
         }
     }
 }

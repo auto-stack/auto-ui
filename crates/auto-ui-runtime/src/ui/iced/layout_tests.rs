@@ -4352,3 +4352,113 @@ fn p748_t10_editor_wrapper_padding_in_layout() {
         sy
     );
 }
+
+/// PLAN-115（019 播放器列）：定高 + `justify-center` + `overflow-hidden` 的列里，Fill 高度
+/// 的子项（`<video class="w-full h-full">`）必须拿到列高。
+///
+/// 修前该列命中 overflow 兜底，内容被包进 Shrink 高度的 Scrollable，Fill 高度子项解析为
+/// 0 高——真实窗口里 019 的视频因此 911×0、从不被绘制。以视频下方的标记文字的 y 反推
+/// 视频高度：视频 288 高 ⇒ 标记紧随其后（y ≈ 288）；视频 0 高 ⇒ 标记被垂直居中。
+#[test]
+fn plan115_fill_height_child_gets_the_column_height_in_an_overflow_hidden_column() {
+    let video = View::Video {
+        src: "https://example.invalid/sample.mp4".to_string(),
+        paused: true,
+        position: None,
+        volume: 100,
+        muted: false,
+        rate: 1.0,
+        label: "sample".to_string(),
+        on_time_update: None,
+        on_loaded_metadata: None,
+        on_play_state: None,
+        on_ended: None,
+        on_media_error: None,
+        media_key: None,
+        style: Style::parse("w-full h-full").ok(),
+        controls: false,
+    };
+    let build = |style: &str| View::Column {
+        children: vec![video.clone(), styled_view("P115-MARK")],
+        spacing: 0,
+        padding: 0,
+        style: Style::parse(style).ok(),
+        onclick: None,
+        on_right_click: None,
+    };
+    let marker_y = |view: View<()>| {
+        // 与 `view_iced` 同一口径：先重写视口单位，再走完整 `View → into_iced`。
+        let mut view = view;
+        crate::ui::iced::renderer::rewrite_viewport_units(&mut view);
+        let mut ui = simulator(view.into_iced());
+        bounds_of(&mut ui, "P115-MARK").1
+    };
+
+    let fixed = marker_y(build("h-72 items-center justify-center"));
+    let overflow = marker_y(build("h-72 items-center justify-center overflow-hidden"));
+    // 对照：没有 overflow-hidden 时视频拿到列高减去标记自身的高度，标记紧随其后。
+    assert!(
+        fixed > 250.0 && fixed < 288.0,
+        "control: the marker must sit right below the video (y={fixed:.1})"
+    );
+    assert!(
+        (overflow - fixed).abs() < 2.0,
+        "with overflow-hidden the Fill-height child must still take the column height (marker y={overflow:.1} vs control {fixed:.1}; before the fix the video was 0px tall and the marker was centered)"
+    );
+}
+
+/// PLAN-115 复审 R-01：`h-full` 子项的标记不得泄漏到后面的列。
+///
+/// 投影层在每次 `build_column` 之前置位"本列有 Fill 高度子项"，但动态视图路径
+/// （`devtools.rs` 的 `render_dynamic_view_inner`）直接调用 `build_column`、从不置位。
+/// `build_column` 因此必须**每次**都取走并复位：修前只在包裹分支内读取，一个带 `h-full`
+/// 子项、自身不触发包裹的列会留下 `true`，下一个直接调用的定高 `justify-center
+/// overflow-hidden` 列（没有 `h-full` 子项）消费到它、失去 PLAN-642 的滚动兜底，超出列高
+/// 的内容被 iced 压成 0 高。
+#[test]
+fn plan115_build_column_consumes_a_stale_fill_height_flag() {
+    use crate::ui::iced::renderer::build_column;
+
+    // 1) 一个带 `h-full` 子项、自身不包裹的投影列——旧实现在此之后留下陈旧的 `true`。
+    let leaky = View::<()>::Column {
+        children: vec![View::Video {
+            src: "https://example.invalid/sample.mp4".to_string(),
+            paused: true,
+            position: None,
+            volume: 100,
+            muted: false,
+            rate: 1.0,
+            label: "sample".to_string(),
+            on_time_update: None,
+            on_loaded_metadata: None,
+            on_play_state: None,
+            on_ended: None,
+            on_media_error: None,
+            media_key: None,
+            style: Style::parse("w-full h-full").ok(),
+            controls: false,
+        }],
+        spacing: 0,
+        padding: 0,
+        style: Style::parse("h-20").ok(),
+        onclick: None,
+        on_right_click: None,
+    };
+    let mut warm = simulator(leaky.into_iced());
+    warm.simulate([]);
+
+    // 2) 直接调用方（动态视图路径同形）：定高、居中、overflow-hidden、内容高出列高。
+    let space: iced::Element<'static, ()> = iced::widget::Space::new()
+        .width(iced::Length::Fixed(100.0))
+        .height(iced::Length::Fixed(400.0))
+        .into();
+    let marker: iced::Element<'static, ()> = iced::widget::text("P115-DIRECT").into();
+    let style = Style::parse("h-72 items-center justify-center overflow-hidden").unwrap();
+    let mut ui = simulator(build_column(vec![space, marker], 0, 0, Some(&style), None, None));
+    let y = bounds_of(&mut ui, "P115-DIRECT").1;
+    // 有兜底：内容保持自然尺寸，标记落在 400；陈旧标记被消费则内容被压成 0 高。
+    assert!(
+        (y - 400.0).abs() < 2.0,
+        "a stale fill-height flag must not disable the overflow fallback of a directly built column (marker y={y:.1})"
+    );
+}

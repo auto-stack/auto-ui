@@ -204,6 +204,93 @@ pub(crate) fn drain_events_for_source(id: u64, source: Option<&str>) -> Vec<Vide
 
 // ───────────────────────── Program / Primitive / Pipeline ─────────────────────────
 
+/// PLAN-115（`<video controls>`）：宿主控件条发给引擎的命令。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoHostCommand {
+    TogglePause,
+    /// 绝对位置（秒）。
+    Seek(f64),
+    ToggleMute,
+}
+
+/// 宿主控件条的显示快照。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VideoSnapshot {
+    pub time: f64,
+    pub duration: f64,
+    pub playing: bool,
+    pub muted: bool,
+}
+
+/// 控件条与 GPU 准备阶段之间的通道：引擎只住在线程局部的运行时里，`prepare` 是唯一
+/// 拿得到它的地方——控件条把命令放进通道，`prepare` 消费并回写快照。
+#[derive(Debug, Default)]
+struct VideoHostShared {
+    pending: std::sync::Mutex<Vec<VideoHostCommand>>,
+    snapshot: std::sync::Mutex<VideoSnapshot>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VideoHostBridge(std::sync::Arc<VideoHostShared>);
+
+impl VideoHostBridge {
+    pub fn push(&self, command: VideoHostCommand) {
+        if let Ok(mut pending) = self.0.pending.lock() {
+            pending.push(command);
+        }
+    }
+
+    pub fn snapshot(&self) -> VideoSnapshot {
+        self.0.snapshot.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    pub(crate) fn take_pending(&self) -> Vec<VideoHostCommand> {
+        self.0.pending.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+    }
+
+    pub(crate) fn publish(&self, snapshot: VideoSnapshot) {
+        if let Ok(mut slot) = self.0.snapshot.lock() {
+            *slot = snapshot;
+        }
+    }
+}
+
+thread_local! {
+    /// 带控件的视频的宿主通道，按**稳定键**缓存（作者 `key:`，否则片源）。视图每帧
+    /// 重建：通道若随帧新建，推进第 N 帧通道的命令永远等不到下一次准备（第 N+1 帧
+    /// 已是另一条通道）——真实点击与脚本命令都会丢。这里保持同一个对象。
+    static HOST_CHANNELS: RefCell<std::collections::BTreeMap<String, VideoHostBridge>> =
+        RefCell::new(std::collections::BTreeMap::new());
+}
+
+/// 取（或建）某个键的宿主通道；顺带清掉只剩注册表自己引用的旧条目。
+pub fn host_channel(key: &str) -> VideoHostBridge {
+    HOST_CHANNELS.with(|channels| {
+        let mut channels = channels.borrow_mut();
+        channels.retain(|_, bridge| std::sync::Arc::strong_count(&bridge.0) > 1);
+        channels
+            .entry(key.to_string())
+            .or_insert_with(VideoHostBridge::default)
+            .clone()
+    })
+}
+
+/// 把一条宿主命令发给一个带控件的视频通道。返回 `false` = 当前没有带控件的视频
+/// （窗口脚本的 `media` 步骤用它报告"没有可操作的对象"）。
+pub fn send_host_command(command: VideoHostCommand) -> bool {
+    HOST_CHANNELS.with(|channels| {
+        let mut channels = channels.borrow_mut();
+        channels.retain(|_, bridge| std::sync::Arc::strong_count(&bridge.0) > 1);
+        match channels.values().next() {
+            Some(bridge) => {
+                bridge.push(command);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
 /// `.at` 侧对 `video` 声明的受控下行 + 目标尺寸（每帧由视图构建器给出）。
 #[derive(Debug, Clone, Default)]
 pub struct VideoWidgetProps {
@@ -221,6 +308,8 @@ pub struct VideoProgram {
     /// 稳定运行时键（`Some` = 跨挂载共享引擎，见 [`stable_runtime_key`]；
     /// `None` = 旧行为，运行时键 = 每实例分配的 state id）。
     runtime_key: Option<u64>,
+    /// PLAN-115：`<video controls>` 的宿主通道（`None` = 无控件）。
+    host: Option<VideoHostBridge>,
 }
 
 impl VideoProgram {
@@ -228,7 +317,14 @@ impl VideoProgram {
         Self {
             props,
             runtime_key: None,
+            host: None,
         }
+    }
+
+    /// PLAN-115：挂宿主控件通道（`render_video` 在 `controls` 为真时挂）。
+    pub fn with_host_bridge(mut self, host: Option<VideoHostBridge>) -> Self {
+        self.host = host;
+        self
     }
 
     /// 挂稳定运行时键（`render_video` 在解析 `key:` 属性后调用）。
@@ -294,10 +390,6 @@ impl<Message: 'static> shader::Program<Message> for VideoProgram {
         _cursor: mouse::Cursor,
         _bounds: Rectangle,
     ) -> Self::Primitive {
-        // PLAN-115 diagnostic (off by default).
-        if crate::ui::sched_diag::media_diag() {
-            eprintln!("[p115 media] shader draw bounds={_bounds:?} src={:?}", self.props.down.src);
-        }
         let runtime_id = self.resolve_runtime_id(state.id);
         bind_state(state.id, runtime_id, self.runtime_key.is_some());
         VideoPrimitive {
@@ -306,6 +398,7 @@ impl<Message: 'static> shader::Program<Message> for VideoProgram {
             down: self.props.down.clone(),
             width: self.props.width,
             height: self.props.height,
+            host: self.host.clone(),
         }
     }
 }
@@ -317,6 +410,8 @@ pub struct VideoPrimitive {
     down: VideoContractDown,
     width: u32,
     height: u32,
+    /// PLAN-115：宿主控件通道（`None` = 无控件）。
+    host: Option<VideoHostBridge>,
 }
 
 impl VideoPrimitive {
@@ -337,10 +432,6 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
         bounds: &Rectangle,
         _viewport: &Viewport,
     ) {
-        // PLAN-115 diagnostic (off by default).
-        if crate::ui::sched_diag::media_diag() {
-            eprintln!("[p115 media] gpu prepare id={} bounds={bounds:?}", self.id);
-        }
         // 尺寸以 bounds 为准（布局最终说了算），props 只作兜底。
         let (mut w, mut h) = self.target_size();
         if bounds.width >= 1.0 && bounds.height >= 1.0 {
@@ -359,10 +450,26 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
             };
             let previous_source = rt.contract.applied().src.clone();
             rt.contract.apply(engine, &self.down);
+            // PLAN-115：宿主控件命令——在下行之后应用，保证本帧的作者面值先落盘。
+            if let Some(host) = &self.host {
+                for command in host.take_pending() {
+                    let result = rt.contract.host_control(engine, command);
+                    if crate::ui::sched_diag::media_diag() {
+                        let snapshot = rt.contract.host_snapshot(engine);
+                        eprintln!(
+                            "[p115 media] host command {:?} -> {:?} (time={:.2}s duration={:.2}s playing={} muted={})",
+                            command, result, snapshot.time, snapshot.duration, snapshot.playing, snapshot.muted
+                        );
+                    }
+                }
+            }
             if previous_source != rt.contract.applied().src {
                 rt.pending.clear();
             }
             let events = rt.contract.poll(engine);
+            if let Some(host) = &self.host {
+                host.publish(rt.contract.host_snapshot(engine));
+            }
             if rt.contract.applied().src.as_deref() == Some("") {
                 engine.discard_frame();
                 pipeline.targets.remove(&self.id);

@@ -995,6 +995,7 @@ impl<'a> AuraViewBuilder<'a> {
             }),
             media_key,
             style,
+            controls: false,
         }
     }
 

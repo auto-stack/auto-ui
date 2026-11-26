@@ -481,17 +481,6 @@ impl FrameView<'_> {
     /// A controlled `<video>`: the downlink is its evaluated properties, and
     /// each uplink goes to the checked event the element bound.
     fn video(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
-        // PLAN-115 diagnostic (off by default): the evaluated source the host loads.
-        if crate::ui::sched_diag::media_diag() {
-            eprintln!(
-                "[p115 media] session={} instance={} path={:?} src={:?} paused_prop={:?}",
-                self.session,
-                self.instance,
-                path,
-                prop(element, "src"),
-                prop(element, "paused")
-            );
-        }
         let flag = |key: &str| prop(element, key) == Some("true");
         View::Video {
             // PLAN-115 (G7): the same resource map as the component-face renderer
@@ -525,6 +514,8 @@ impl FrameView<'_> {
             on_media_error: self.report(path, MediaKey::MediaError),
             media_key: prop(element, "key").filter(|key| !key.is_empty()).map(str::to_owned),
             style,
+            // PLAN-115：`controls` → 原生控件条（浏览器 `<video controls>` 的对应物）。
+            controls: flag("controls"),
         }
     }
 

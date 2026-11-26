@@ -1513,6 +1513,13 @@ pub enum ScriptStep {
     Reopen,
     /// 向最近关闭的 session 定向晚到事件（世代纪律反例靶）。
     LateClick,
+    /// PLAN-115：操作 `<video controls>` 的原生控件条（playpause / seek / mute）——
+    /// 与真实点击同一条通道（`VideoHostBridge` → GPU 准备阶段应用到引擎）。
+    /// 只在 `mpv-widget` 构建里存在（控件条依赖该 feature 的运行时通道）。
+    #[cfg(feature = "mpv-widget")]
+    Media {
+        command: crate::ui::mpv::VideoHostCommand,
+    },
 }
 
 /// A scripted event's one numeric payload.
@@ -4119,6 +4126,13 @@ impl NodeDesktopBridge {
                         push_script_click(session, instance, target);
                     } else {
                         queue_current_event(instance, target, true);
+                    }
+                }
+                #[cfg(feature = "mpv-widget")]
+                ScriptStep::Media { command } => {
+                    if !crate::ui::mpv::send_host_command(command) {
+                        self.errors
+                            .push(format!("media {command:?}: no video control is mounted"));
                     }
                 }
                 ScriptStep::ClickPage { instance, target } => {

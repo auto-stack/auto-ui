@@ -2256,6 +2256,7 @@ mod tests {
             on_media_error: None,
             media_key: None,
             style: Some(style),
+            controls: false,
         };
         let scan = scan_native_view(&view);
         match judge(&scan, &coverage) {

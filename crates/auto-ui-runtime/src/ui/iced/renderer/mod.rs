@@ -2031,6 +2031,7 @@ fn convert_view_messages(view: AbstractView<DynamicMessage>) -> AbstractView<Ice
             on_media_error,
             media_key,
             style,
+            controls,
         } => AbstractView::Video {
             src,
             paused,
@@ -2062,6 +2063,7 @@ fn convert_view_messages(view: AbstractView<DynamicMessage>) -> AbstractView<Ice
             }),
             media_key,
             style,
+            controls,
         },
 
         // Plan 319: recurse into Grid cells. MUST be explicit — the `_ => Empty`
