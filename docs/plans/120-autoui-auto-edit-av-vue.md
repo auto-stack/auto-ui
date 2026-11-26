@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-20
 updated_at: 2026-11-26
 plan_revision: 2
-current_step: 10
+current_step: 11
 total_steps: 15
 depends_on: [auto-lang/PLAN-980, auto-lang/PLAN-981, auto-lang/PLAN-1071, auto-lang/PLAN-1072, auto-lang/PLAN-976, auto-lang/PLAN-978, PLAN-085]
 supersedes_spec_components: []
@@ -160,10 +160,13 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [x] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
   - 2026-11-26 关闭：原样 041 在受检 Iced 车道实窗运行（实例 0，`exit=0`，`errors=0`），一次脚本走完 编辑→关闭确认→取消→新建→树节点打开→切换→关闭，`applies=11`、`polled=6`、`closed=true`；保存/取消/失败保旧三臂分别实测（§9 第 25、27 轮）。冻结来源（SHA-256）：`app.at` `183f9e05…d9f96d62`（17655 B）、`editor_store.at` `bc0866f9…c59b6d15554`（22228 B）、`console_panel.at` `54a4e93a…526d426b4`（1583 B）、`ctx_menu.at` `aa452216…d7f1f48`（1691 B）、`status_bar.at` `7bae0381…ed6d6ac073`（2389 B）。运行命令：`ace_node_desktop_window.exe --project examples/ui/041-auto-edit/src/front/app.at --instances 1 --hold-ms N --min-frames 1 --script … --evidence …`（CWD = 示例目录，`AUTO_PROJECT_DIR` 指向它）。
-- [ ] T-04 独立复核 AV 阶段
+- [x] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
+  - 2026-11-26 独立复核（独立上下文代理，只读）判 AV 阶段 pass：F1/N2/N3/N4 全关，`--lib p120_` 19/19 复跑，SD-01/SD-05 与代码逐条对证。三条规范措辞过度（`actions` 词元范围、toolbar 空行/style、编辑器种子与菜单/弹窗语义）已在 `ae32f6515`/`6a1f951b` 收紧。复核同时点名 T-05 的收口门（见下）。
 - [ ] T-05 交付 AV 收据
   - merge，AC-05，已审 AV 实现与证据按真实 owner 合入，向 W1 提交实际行。A2Vue 后续使用同组工作树。
+  - 2026-11-26 前置进展：`Process.exit` 的退出码现在由窗口壳观测并以真实进程退出（`64d749f0`），041 的 `.ActQuit` 两轮实测 `app_exit_code=0`/`exit=0`（无脏 tab 与脏 tab+`QuitDiscard`）；`p107`/`p122` 按 r2 合同重新裁定后转绿（`8dd923175`）：无注解 `List` 为动态列表、有注解列表仍拒异构 append；`Process.exit` 属已声明 `widget.host/1` 内建，未登记调用仍拒。
+  - 仍待收口：① FileDialog 的 `fd_command`/`fd_view` 宿主协议在受检车道未实现，AC-09 的 FileDialog 回调尚无经对话框的真实派发证据（T-03 的保存/取消是直接发 store 消息）；② 新增用例 `p120_auto_edit_a2vue_product_renders_the_checked_controls` 实测 27.58 s，超 10 s 上限，需在 T-06 改成 <=10 s 的日用例或把 041 生成移到显式准备档；③ SD-02/03/04 规范增量仍未写；④ `64d749f0`/`8dd923175` 是复核后的新代码，需按受影响面再复核。
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
 - [ ] T-07 独立终审
@@ -851,3 +854,36 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 29 | from: review |
 
 **边界**：本轮只补规范与永久用例，不改运行时行为；既有 Iced/浏览器证据按 §9 第 28–29 轮不变。SD-02（grammar-contract）、SD-03（component-and-store-instances）、SD-04（editor builtins）仍无独立文本，review 未把它们列为 T-05 前的门；按 T-08「沉淀适用规范」随 A2Vue/终审排。
 - **下一步**：T-04 复核可收口（F1/N2/N4 全关，SD-01/SD-05 已落），随后 T-05 交付 AV 收据；计划保持 `executing`。
+
+2026-11-26 stage: review | review_scope: phase (AV) | reviewer_identity: 独立上下文复核代理（只读 Explore；非执行会话） | reviewer_limitations: 只读复核，未做设备级输入注入 | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass（AV 阶段），T-04 关闭 | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | reviewed_commit: AutoUI `58fc1c8a`、AutoLang `ca55e907a` | base_commit: AutoUI `02bbca7c`、AutoLang `76d12b5fe` | acceptance_results: AC-02/AC-04 的 AV 面 pass；AC-09 的 FileDialog 行 partial（无经对话框的真实回调证据） | pending_closeout_gates: FileDialog `fd_command` 宿主协议/回调证据、`plan120_a2vue` 27.58 s 超 10 s、SD-02/SD-03/SD-04 未写、复核后的新代码需再复核 | findings: 无阻断；SD-01/SD-05 六处措辞过度已修正 | next: work，T-05 收口前置
+
+| 复核项 | 运行/检查 | 实际结果 |
+|---|---|---|
+| 工作树与提交 | `git status --short`、`git rev-parse HEAD` | 两树 clean；AutoUI `58fc1c8a`、AutoLang `ca55e907a`；三个被审提交均在 HEAD |
+| N4 生产用例 | `--lib p120_production_widget_host` | 2/2，0.55 s；真实 `CODE_EDITORS` 注册表 + `UiWidgetHostProvider::new()`，未知键断言错误变体、点名键与 `no editor registered for key` |
+| N4 全组 | `--lib p120_` | 19/19，0.55 s（与计划记录一致） |
+| SD-01 语法/校验/触发 | 读 `auto-source.at`、`cst/project.rs`、`ace_actions/ace_shortcuts/ace_condition/package_view`；跑 AutoLang `plan120_` | 16/16，0.21 s；逐条有代码支撑 |
+| SD-05 编辑器/菜单/弹窗 | 读 `package_view.rs`、`frame.rs`、`ace_widget_host.rs`、`plan120_auto_edit.rs`、`plan120_a2vue.rs`；跑 A2Vue 用例 | 编辑器/点击/光标/迟到的输入有代码与正反用例；菜单/弹窗语义有代码；A2Vue 仅生成面 |
+| A2Vue 生成用例 | `--test plan120_a2vue` | 1/1，27.58 s（超 10 s 上限） |
+| 既有红复现 | `ace-av conformance` 两条 p107/p122 | 2 failed，0.12 s；与计划登记一致 |
+
+**复核结论与措辞修正**（AutoLang `ae32f6515`、AutoUI `6a1f951b`）：`actions` 成员体只接纳列出的词元（布尔关键字不在内）；校验按作者书写形 `action (`/首个 `toolbar {` 扫描；`toolbar` 空行不合成按钮且不应用元素 style；`Alt+F4` 归一保留但 Iced 命名键通道不含 F4；编辑器 `content` 每次构建重推、按 `last_external` 去重；菜单外点只收起该弹层、任意受检点击收起全部；弹窗 Escape 仍走 `onclose`；A2Vue 用例改钉应用级 `aceRoutedStoreBinding`+`provideRoutedStore`，不再接受组件局部 store。
+
+**T-05 收口的真实缺口**：① `FileDialog` 包用 `fd_command`/`fd_view` JSON 协议对宿主，受检车道没有消费者；其 Confirm/Cancel 等按钮只改子实例状态，`"accepted"/"cancelled"/"error"` 不会经对话框回流，AC-09 的 FileDialog 行缺真实证据。② `plan120_a2vue` 生成 041 两遍，实测 27.58 s，违反 10 s 新用例上限。③ SD-02/03/04 仍无文本。④ `64d749f0`/`8dd923175` 是本次复核之后的新代码，需按受影响面再复核。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-05 收口前置（退出可观测与旧红裁定） | outcome: partial | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `6a1f951b`、AutoLang `ae32f6515` | code_commit: AutoUI `64d749f0`、AutoLang `8dd923175` | task_ids: T-05（前置） | next_responsible_role: review，新代码受影响面复核
+
+- **可观测退出（AutoUI `64d749f0`）**：`Process.exit` 的退出码从 provider 实例字段改为进程级 `REQUESTED_EXIT`，新增 `requested_exit_code()`；窗口壳（`ace_node_desktop_window`）在观察循环中读到请求后写证据 `app_exit_code` 并以该码真实退出。此前 `exit_code()` 无任何调用方，041 `.ActQuit` 只是记日志。
+- **041 两轮实测**（原样源，`AUTO_PROJECT_DIR` 指向示例目录，prepared rustc 与已准备 provider）：
+  - 无脏 tab：`3:send:0:ActQuit:0` → `exit=0`、`app_exit_code=0`、`st_console="quit\nworkspace: …"`、`st_tab_count=2`（`t05-quit.json`）。
+  - 脏 tab：`3:edit:0:34,5:send:0:ActQuit:0,7:send:0:QuitDiscard:0` → `exit=0`、`app_exit_code=0`、`st_edits=1`、`st_quit_confirm_open=true`（编辑后 `ActQuit` 进确认，`QuitDiscard` 才退出；`t05-quit-dirty.json`）。
+- **旧红裁定（AutoLang `8dd923175`）**：`p107` 的反面控制改用 `List<float>`——无注解 `List` 是动态列表（元素 `Dyn`），有注解列表仍拒异构 append；`p122` 的反面控制改用未登记调用 `legacy_host_call()`——`Process.exit` 属已声明 `widget.host/1` 内建，不再是“未登记主动 legacy 调用”。两条均转绿，规则意图保留。
+- **新增永久用例（AutoUI `64d749f0`）**：`p120_process_exit_is_observable_to_the_window_shell` 钉住 provider → `requested_exit_code()` 的观测面。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `--lib p120_`（新增 1 例，合计 20 例，串行） | 20/20。 | 0.65 s（增量构建 1m33 s） |
+| `ace-av conformance` `p107_...` / `p122_...` | 各 1/1。 | 0.18 s / 0.05 s |
+| 041 实窗退出两轮 | `exit=0`、`app_exit_code=0`、`errors` 未出现。 | 每轮约 6–8 s hold |
+
+- **仍待**：FileDialog 的宿主协议与回调证据、`plan120_a2vue` 的 10 s 上限、SD-02/03/04、`64d749f0`/`8dd923175` 的受影响面复核。计划保持 `executing`。
