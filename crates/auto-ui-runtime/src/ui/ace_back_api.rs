@@ -209,6 +209,26 @@ fn record_fields<'a>(
         .collect()
 }
 
+/// PLAN-1134（T-03）：请求体的记录必须是**有限**的——递归/自引用记录在请求
+/// 侧无法安全物化成 JSON 形参（响应侧 `JsonDecoder` 同判，本节在生成前拒绝）。
+fn request_record_is_finite(
+    records: &[ApiType],
+    name: &str,
+    stack: &mut Vec<String>,
+) -> Result<(), String> {
+    if stack.iter().any(|seen| seen == name) {
+        return Err(format!("recursive checked backend record `{name}`"));
+    }
+    stack.push(name.to_string());
+    for (_, ty) in record_fields(records, name)? {
+        if let JsonType::Record(inner) = ty {
+            request_record_is_finite(records, &inner, stack)?;
+        }
+    }
+    stack.pop();
+    Ok(())
+}
+
 fn write_records(
     source: &mut String,
     records: &[ApiType],
@@ -327,15 +347,27 @@ fn write_binding(
     let mut params = Vec::new();
     let mut fields = Vec::new();
     for (index, param) in endpoint.params.iter().enumerate() {
-        let ty = match (param.declared_ty.as_str(), param.required, param.source) {
-            ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
-                "int"
-            }
-            ("str" | "String", true, ParamSource::Query | ParamSource::Body) => "str",
-            ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
-            _ => return Err(unsupported()),
-        };
-        params.push(format!("arg{index} {ty}"));
+        // PLAN-1134（T-03）：结构化请求体——记录形参按**它自己的类型**进客户端
+        // 签名，JSON 体按服务端绑定器的既约形状 `{ <param>: <record> }` 投递
+        // （后端 `bind_api_args_by_name` 按形参名取值，不认"整个体就是记录"）。
+        // 嵌套可选/递归记录仍由 `record_fields` 具名拒；路径位记录不成形。
+        if let Some(JsonType::Record(name)) = JsonType::parse(&param.declared_ty, types)
+            .filter(|_| param.source == ParamSource::Body && param.required)
+        {
+            request_record_is_finite(types, &name, &mut Vec::new()).map_err(|_| unsupported())?;
+            params.push(format!("arg{index} {name}"));
+            records.insert(name.clone());
+        } else {
+            let ty = match (param.declared_ty.as_str(), param.required, param.source) {
+                ("int" | "i32", true, ParamSource::Path | ParamSource::Query | ParamSource::Body) => {
+                    "int"
+                }
+                ("str" | "String", true, ParamSource::Query | ParamSource::Body) => "str",
+                ("bool", true, ParamSource::Query | ParamSource::Body) => "bool",
+                _ => return Err(unsupported()),
+            };
+            params.push(format!("arg{index} {ty}"));
+        }
         if param.source != ParamSource::Path {
             if !identifier(&param.name) {
                 return Err(unsupported());
@@ -498,6 +530,74 @@ mod plan1134_tests {
         assert!(
             !generated.contains("~~int"),
             "never a doubled deferred layer: {generated}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod plan1134_structured_body_tests {
+    use super::*;
+
+    fn unit(id: &str, source: &str) -> PackageModuleInput {
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }
+    }
+
+    fn project(api: &str, consumer: &str) -> Result<String, String> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src/front")).unwrap();
+        std::fs::write(dir.path().join("src/back/api.at"), api).unwrap();
+        let app_at = dir.path().join("src/front/app.at");
+        std::fs::write(&app_at, consumer).unwrap();
+        let mut units = vec![unit("app", consumer)];
+        append_contract(&app_at, &mut units, BackendTarget::Scoped)?;
+        Ok(units.last().expect("appended").source.clone())
+    }
+
+    /// PLAN-1134（T-03）：结构化请求——记录形参按自己的类型进客户端签名，
+    /// JSON 体按服务端绑定器的既约形状 `{ <param>: <record> }` 投递。
+    #[test]
+    fn record_parameter_rides_its_parameter_name() {
+        let api = concat!(
+            "pub type Query { start int, limit int }\n",
+            "#[api(method = \"POST\", path = \"/api/window\")]\n",
+            "pub fn query_window(q Query) int {\n    return q.start\n}\n",
+        );
+        let consumer = "use back.api: query_window, Query\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = query_window(Query { start: 0, limit: 10 }).await\n        }\n    }\n}\n";
+        let generated = project(api, consumer).expect("a record body must be accepted");
+        assert!(
+            generated.contains("pub fn query_window(arg0 Query) ~int {"),
+            "the client takes the record by value: {generated}"
+        );
+        assert!(
+            generated.contains("let payload = json.stringify({q: arg0})"),
+            "the record rides its parameter name (the server binder reads by name): {generated}"
+        );
+        assert!(
+            generated.contains("pub type Query {"),
+            "the record type is emitted for the caller: {generated}"
+        );
+    }
+
+    /// 记录形参与标量形参可以并存（都按形参名进体）；递归记录仍具名拒。
+    #[test]
+    fn recursive_record_shapes_stay_rejected() {
+        let api = concat!(
+            "pub type Node { name str, next Node }\n",
+            "#[api(method = \"POST\", path = \"/api/node\")]\n",
+            "pub fn save(n Node) int {\n    return 1\n}\n",
+        );
+        let error = project(api, "use back.api: save, Node\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = save(Node { name: \"a\", next: .seed }).await\n        }\n    }\n}\n")
+            .expect_err("a recursive record stays unsupported");
+        assert!(
+            error.contains("unsupported") || error.contains("recursive") || error.contains("source."),
+            "{error}"
         );
     }
 }

@@ -1358,3 +1358,56 @@ mod plan1134_split_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod plan1134_structured_transport_tests {
+    use super::*;
+    use ace_av::component_event_sessions::HttpProvider;
+
+    /// PLAN-1134（T-03/V-02）：结构化请求体经 split 回环传输到受检后端，
+    /// 服务的记录形参在真实 `api.at` 执行里被绑定（不是只生成文本）。
+    #[test]
+    fn p1134_record_body_reaches_the_loopback_backend() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = root.path().join("api.at");
+        std::fs::write(
+            &entry,
+            concat!(
+                "pub type Query { start int, limit int }\n",
+                "#[api(method = \"POST\", path = \"/api/window\")]\n",
+                "pub fn query_window(q Query) int {\n    return q.start + q.limit\n}\n",
+            ),
+        )
+        .unwrap();
+        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
+            sessions: vec![crate::back_proxy::SessionSpec {
+                app_id: "structured".into(),
+                back_entry: entry,
+            }],
+            ..Default::default()
+        })
+        .expect("checked back proxy starts");
+        let mut provider = UiHttpProvider::with_split_base(format!(
+            "http://127.0.0.1:{}/apps/structured",
+            proxy.port
+        ));
+        let job = provider.http_start(
+            "auto.http.post-json.v1",
+            "auto:back:/api/window",
+            Some(r#"{"q":{"start":4,"limit":6}}"#),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let result = loop {
+            if let Some(result) = provider.http_poll(job) {
+                break result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "structured request never completed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let body = result.expect("the structured body must be accepted");
+        assert_eq!(body, "10", "the record parameter was bound from the JSON body");
+    }
+}
