@@ -87,6 +87,7 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 完成（Q3 选 1 实施后）：记录型字段（`3638a5590` 等）、软关键字 `tag`（`cd362e241`）与 Store 依赖闭包（`deb36919c`）落地。原样 023 两端运行接口接通：AV `--project` 退出 0、路由 `/` 无诊断、1 帧、对真实后端发出 `GET /api/user` ×2 与 `GET /api/articles` ×4；A2Vue 七个路由页全部写出、无诊断页，`vue-tsc && vite build` 退出 0。T-03/T-06 的真实窗口、交互与逐行验收另计。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
+  - 2026-11-26 部分完成：真实窗口装载/渲染/关闭、标签过滤点击、详情路由、登录失败码、关闭→重开（重新 Init）均在原样 023 上通过（证据 `probes/{e4,e7,e8,e14..e23}-av-*.json`）。沿途修掉一个真实缺陷：相对入口 `--project src/front/app.at` 让依赖样式静默不内联，登录页在 `style: input_field` 处运行时报未定义名（AutoUI `74bfcb8c`，相对/绝对入口同一工程根 + 依赖样式内联的永久回归，红→绿已复现）。剩余：登录**成功**后的 UI 路径需真实键入（脚本 `pagetype` 只派发 oninput 消息、不写 `value:` 绑定，模型 `password` 不变；029 先例用真实 SendInput），以及可复核来源冻结与证据打包。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -233,6 +234,32 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 5 | from: user | to
 本轮测试面：AutoLang 核心 conformance 1003/1003（3.97s）、syntax-grammar 50/50（1.18s）、AV lib 39/39（2.68s）；AV conformance 整包 1639/1660（248.6s，21 红全在既有环境族——python prepared lane、C provider、内存门/性能，与被改面无关）。AutoUI `plan111_` 5/5（0.01s，`--features ace-bridge`）；`plan124_routes` 串行 10/10（22.9s；并行两轮 7/10、8/10，失败单例单跑均过——provider 安装竞争，既有波动族）。新增永久用例 6 个（AutoLang），单例均 <0.1s。工具重建：宿主 4m15s + 工具 1m40s；A2Vue 生成 <10s、`pnpm run build` 10.2s；AV 探针 3.0s。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 6 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `cd362e241`、`deb36919c` | next: work（T-03）
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-03（部分：真实窗口/操作/关闭；登录成功 UI 路径待真实键入）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `6ba7d900`、AutoLang `3b61084e4` | code_commit: AutoUI `74bfcb8c`；AutoLang 本轮无代码改动 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；宿主 `ace_node_desktop_window.exe`（本树 debug）| task_ids: T-03（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{e4-av-project,e7-av-tagclick,e8-av-nav,e14-av-rel-login,e16..e19-av-login-*,e22-av-reopen,e23-av-reopen}.{json,log}`、`page-unit-{abs,rel,before}.at` | blockers: 无（真实键入注入为 T-03 续的具体下一步）| next_responsible_role: work（T-03 续）
+
+**AV 真实窗口（原样 023，V-03 前半）**
+
+| 场景 | 命令要点（`--project src/front/app.at`） | 结果 |
+|---|---|---|
+| 装载与关闭 | `--min-frames 5/12 --hold-ms 2500` | 退出 0；7–19 帧；0 错误；`GET /api/user` ×2、`GET /api/articles` ×4 |
+| 标签过滤点击 | `--script '4:pageclick:0:7'`（SetTag「React」） | `st_active_tag` 由 `""` 变 `React`（页面动作表 16 项：ClearTag ×1、OpenArticle ×6、SetTag ×9） |
+| 详情路由 | `--script '4:pageclick:0:7,8:navigate:/article/understanding-react-server-components,14:close'` | 退出 0；`/` → `/article/understanding-react-server-components`；`GET /api/articles/<slug>` + `/comments` 各 2 次 |
+| 登录失败码 | `--script '2:navigate:/login,6:pageclick:0:2'`（默认口令非种子口令） | 退出 0；`POST /api/users/login`；页面 `error = "email or password is invalid"` |
+| 关闭→重开（重新加载） | `--script '2:navigate:/login,6:pageclick:0:2,10:close,12:reopen,22:close'` | 退出 0；`/` → `/login` → `/`；重开后重发 `GET /api/user` + `GET /api/articles`（Init 重跑），0 错误 |
+
+**相对入口缺陷（AutoUI `74bfcb8c`，本计划内修复）**
+
+- 现象：`--project src/front/app.at`（§4 冻结入口）下，登录页路由编译报 `source.undefined: app::login:29:28: no local named input_field in scope`；同一命令改用绝对路径即消失（`page-unit-abs.at` 2245 字节含 `style input_field = …`，相对路径 2169 字节缺该声明）。
+- 根因：`project_root_of` 对相对入口返回相对根，`pac_dep_roots` 的 `normalize` 丢掉 `dep path` 前导 `..`（`../stylekit` → `stylekit`），依赖样式静默不内联。
+- 修复与回归：入口先落绝对路径再向上找 `pac.at`；新增 `ace_source_prep_plan111_tests.rs` 钉住「相对/绝对入口同一工程根 + 相对入口内联依赖样式」。去掉修复后该用例转红（`got "target\p111-rel-…\app"`），恢复后转绿。
+
+**来源冻结复核（T-03 的「冻结可复核来源」）**
+
+- 按 T-01 的 41 条 `path|SHA256 前 16|字节` 复算原样 023：**41/41 一致**（`probes/e24-source-freeze-check.txt`）；本轮所有 AV 运行都使用这组源，`git status` 下 `examples/ui/023-realworld` 无改动。
+
+本轮测试面：AutoUI `plan122_tests` 15/15（5.47s）、`plan111` 6/6（0.03s，含本轮新增 1 例）、`plan124_routes` 串行 10/10（5.57s）。新增永久用例 1 个（<0.01s）。AV 探针 3.0–9.8s 共 11 次。宿主重建 1m04s + 1m16s。运行前需物化 pac deps（`auto build --gen-only` 重建 `deps/` junction），跑完已删除以保持工作树干净。未运行统一门。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 7 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `74bfcb8c` | next: work（T-03 续：真实键入登录成功路径）
 
 ## 10. 待澄清事项
 
