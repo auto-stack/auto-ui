@@ -129,10 +129,11 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - work，AC-02/03，在 `plan-115-integ`（master `fd99b73d` + `auto-lang a26751ced`）上确定根 widget 壳与作者别名 store 的接受形态；实现轻量 prep（别名/`use`/必要语法归一，保持根 widget 形），合同走 master `append_contract`，路由走 master `route_candidates`/`prepare_page`；载荷 push 先验 `WidgetNavigationRequest` 是否已覆盖。
   - 关闭 oracle：019 装载到 `/watch/:id` 且媒体引擎出帧；`plan115_` 相关回归在集成树通过。
   - 2026-11-26 完成（`plan-115-fix @ 2a58f981`，依赖 `auto-lang 428f4486a`）：根因是 `outlet` 保留字与 PLAN-1068 上下文裸标签冲突；语法修复后 master `plan124_routes` 1/10→8/10，019 装载并挂载 `/`（session 2）与 `/watch/1`（session 3），505 UI 帧、真实 `/api/videos/1`、`video_id=1`/`loaded=true`、`errors: []`。**注意**：019 关闭 oracle 中的"引擎出帧"需 T-10 媒体/控件移植后才能验证；本条只关闭路由/prep 面。
-- [ ] T-10 移植 AV 媒体与原生控件到新集成提交（r2 新增）
+- [x] T-10 移植 AV 媒体与原生控件到新集成提交（r2 新增）
   - work，AC-02，移植 `0ae0238d`/`fd9de1fd`/`07d68f20`/`d39ae47e` 的媒体运行时、`View::Video.controls`、控件条与回归；在新 delivery commit 上重跑 `av/r9` 的 ctl/s1/s2 场景并重新绑定证据。
   - 不带走旧 G5 的 SFC 生成器；旧 `d39ae47e` 证据保留为历史。
-  - 2026-11-26 移植完成（`plan-115-fix`，cherry-pick 四个媒体提交）：`av/r18` ctl2 四条命令全 `Ok`——播放→`playing=true`、seek 5→`time=5.83s`、暂停→`playing=false`（暂停前 581 媒体帧、后 3 帧）、静音→`muted=true`，UI 帧 1807、`errors: []`；s1 真实→真实 `/watch/12`（BigBuckBunny 3 + WhatCar 3）；s2 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 3，`unrecognized file format -17`）。**剩余**：`plan115_` 14 项中 1 项布局单测红（`plan115_build_column_consumes_a_stale_fill_height_flag`，marker y=288 期望 400），以及把 `P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 清成新车道默认。
+  - 2026-11-26 完成（`plan-115-fix @ f6333936`）：`av/r18` ctl3 四条命令全 `Ok`——播放→`playing=true`、seek 5→`time=5.97s`、暂停→`playing=false`（暂停前 581/后 3 媒体帧）、静音→`muted=true`；UI 帧 2123、`errors: []`。s1 真实→真实 `/watch/12`（BigBuckBunny 3 + WhatCar 3）；s2 坏源→恢复 `history ["/","/watch/1","/watch/7"]`、`current=/watch/1`（BigBuckBunny 3 + ForBiggerMeltdowns 1 + 恢复 3，`unrecognized file format -17`）。`plan115_` **14/14**（含 stale fill-height 单测修复：hint 改为 `build_column_with_fill` 参数，不再走 thread-local）。
+  - **遗留**：`P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 仍为 env 开关（新车道默认行为），T-05 落地前清成默认或用配置位收口；G-1/G-2 仍未解锁。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -730,3 +731,11 @@ stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 43 | from: work | t
 - **剩余**：`plan115_` 13/14，`plan115_build_column_consumes_a_stale_fill_height_flag` 红（marker y=288 期望 400，master 的 `build_column` 溢出兜底与新 Fill 高度面不一致）；WIP 开关 `P115_NO_STORE_INLINE`/`P115_NO_OPTIONAL_REWRITE` 需清成默认。G-1/G-2 仍未解锁。
 
 stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 44 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: c837758a | next: work
+
+2026-11-26 stage: work | plan_id: PLAN-115 | plan_revision: 2 | checkpoint: T-10 完成——`plan115_` 14/14，AV ctl/s1/s2 在新前端全绿 | outcome: pass | worktree_path: `D:/autostack/.wt/ui-115/auto-ui` | branch: `plan-115-fix` | base_commit: `master 413361c9` | code_commit: `f6333936` | dependency_revisions: `auto-lang 428f4486a` | task_ids: T-10（完成） | next_responsible_role: work（T-06/T-04/T-05）
+
+- **单测修复**：`plan115_build_column_consumes_a_stale_fill_height_flag` 的根因是 Fill 高度提示走 thread-local，`warm` 留下的陈旧值被直接 `build_column` 消费，导致 marker y=288（期望 400）。改为显式参数 `build_column_with_fill(..., fill_height_child)` → `apply_column_style(..., fill_height_child)`；直接调用者传 false。`plan115_` **14/14**。
+- **等价复跑**：`av/r18` ctl3——播放→`playing=true`、seek 5→`time=5.97s`、暂停→`playing=false`、静音→`muted=true`；UI 帧 2123、`errors: []`。s1/s2 与上一轮一致。
+- **遗留**：新车道 prep 两个 env 开关未清；G-1/G-2 未解锁。T-06（A2Vue G5/G6 缺口）、T-04 复审、T-05 落地待做。
+
+stage: goal | plan_id: PLAN-115 | plan_revision: r2 | round: 45 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-115/auto-ui | commit: f6333936 | next: work
