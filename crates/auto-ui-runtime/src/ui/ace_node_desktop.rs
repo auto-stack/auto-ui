@@ -4723,7 +4723,27 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     instances: usize,
     access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
 ) -> Result<(), String> {
-    let mut bridge = NodeDesktopBridge::load(src, path, instances)?;
+    let bridge = NodeDesktopBridge::load(src, path, instances)?;
+    run_node_desktop_window(bridge, access)
+}
+
+/// PLAN-1134（T-03，G-01）：**产品多单元**入口——`auto run` 对带兄弟单元的
+/// 工程走 `load_app`（入口 + `src/front` 兄弟单元 + store 预处理 + 后端契约），
+/// 而不是单源 `load`。单文件源仍走 `load`；两条路都不静默回退旧 VM。
+pub(crate) fn run_ace_node_desktop_app_ui_with_access(
+    app_at: &std::path::Path,
+    instances: usize,
+    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+) -> Result<(), String> {
+    let bridge = NodeDesktopBridge::load_app(app_at, instances, &|source| source.to_string())?;
+    run_node_desktop_window(bridge, access)
+}
+
+/// 装载完成后的公共收尾：打开会话、跑真窗、关闭。
+fn run_node_desktop_window(
+    mut bridge: NodeDesktopBridge,
+    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+) -> Result<(), String> {
     match access {
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,

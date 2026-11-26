@@ -75,15 +75,42 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
     // 自己的测试/exe）不受影响。
     if ace_desktop_selected() {
         let path = path.unwrap_or("ui.at");
-        let access = desktop_file_manager_access(Path::new(path))?;
+        let entry = Path::new(path);
+        let access = desktop_file_manager_access(entry)?;
+        let access = access
+            .as_ref()
+            .map(|(root, writes)| (root.as_path(), *writes));
+        // PLAN-1134（T-03，G-01）：带兄弟单元的工程走产品多单元路径
+        //（`load_app`：入口 + 兄弟单元 + store 预处理 + 后端契约）。单文件
+        // 源保持原单源入口；两条路都按具名拒绝出面源，不静默回退旧 VM。
+        if has_sibling_units(entry) {
+            return auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(entry, access)
+                .map_err(|error| format!("ace node desktop app lane: {error}").into());
+        }
         return auto_ui_runtime::run_ace_node_desktop_entry_with_access(
             code,
             path,
-            access.as_ref().map(|(root, writes)| (root.as_path(), *writes)),
+            access,
         )
         .map_err(|error| format!("ace node desktop lane: {error}").into());
     }
     auto_ui_runtime::run_file_dynamic_ui(code, path)
+}
+
+/// 入口同目录是否还有别的 `.at` 单元（产品多单元工程的判据）。
+fn has_sibling_units(entry: &Path) -> bool {
+    let Some(directory) = entry.parent() else {
+        return false;
+    };
+    let own = entry.file_name();
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return false;
+    };
+    entries.flatten().any(|item| {
+        let candidate = item.path();
+        candidate.file_name() != own
+            && candidate.extension().is_some_and(|extension| extension == "at")
+    })
 }
 
 fn ace_desktop_selected() -> bool {
@@ -664,5 +691,38 @@ backtrace:
     match result {
         Ok(_) => Ok(FlowEnd::Completed),
         Err(e) => Err(format!("VM UI error: {}", e).into()),
+    }
+}
+
+#[cfg(test)]
+mod plan1134_launcher_tests {
+    use super::has_sibling_units;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("plan1134-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn single_file_entry_keeps_the_single_source_lane() {
+        let dir = scratch("single");
+        let entry = dir.join("app.at");
+        std::fs::write(&entry, "widget App { view { text \"x\" {} } }\n").unwrap();
+        assert!(!has_sibling_units(&entry));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sibling_units_route_to_the_product_multi_unit_lane() {
+        let dir = scratch("multi");
+        let entry = dir.join("app.at");
+        std::fs::write(&entry, "widget App { view { text \"x\" {} } }\n").unwrap();
+        std::fs::write(dir.join("store.at"), "store S { model { var n int = 0 } }\n").unwrap();
+        assert!(has_sibling_units(&entry));
+        std::fs::write(dir.join("notes.txt"), "ignored").unwrap();
+        assert!(has_sibling_units(&entry), "non-.at siblings must not matter");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
