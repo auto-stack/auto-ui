@@ -484,6 +484,7 @@ pub static INPUT_DRAW_PENDING: std::sync::OnceLock<
 pub fn enable_input_draw_sampling() {
     let _ = INPUT_DRAW_SAMPLES.set(std::sync::Mutex::new(Vec::new()));
     let _ = INPUT_DRAW_PENDING.set(std::sync::Mutex::new(None));
+    let _ = UI_LAST_DRAW.set(std::sync::Mutex::new(None));
 }
 
 /// 采样口是否开启。
@@ -498,6 +499,28 @@ pub static SAMPLING_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync
 /// PLAN-1134（T-04）：采样窗口起点（无采样时 `None`）。
 pub fn sampling_started() -> Option<std::time::Instant> {
     SAMPLING_STARTED.get().copied()
+}
+
+/// PLAN-1134（T-04）：UI 线程停顿定位——`step()` 进/出计数与最近一次建帧时刻。
+/// `WM_NULL` 超时的瞬间读这组值：`step_in_progress=true` = 卡在我们的事件步
+/// 里；`false` 且距上次建帧很久 = 卡在 iced/winit/GPU 一侧。
+pub static UI_STEP_ENTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_STEP_EXITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static UI_LAST_DRAW: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+
+/// `step()` 是否正在执行（进/出计数不等）。
+pub fn ui_step_in_progress() -> bool {
+    UI_STEP_ENTERED.load(Ordering::Relaxed) != UI_STEP_EXITED.load(Ordering::Relaxed)
+}
+
+/// 距最近一次建帧的毫秒数（尚未建帧 = `None`）。
+pub fn ms_since_last_draw() -> Option<f64> {
+    UI_LAST_DRAW
+        .get()?
+        .lock()
+        .ok()?
+        .map(|at| at.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// PLAN-1134（T-04）：在**输入注入点**记时刻与门闩状态（`latch_held` =
@@ -3214,6 +3237,13 @@ impl NodeDesktopBridge {
 
     /// 受控事件步：注入到期脚本 → AV poll → AV 重放 dispatch → 差量 apply。
     pub fn step(&mut self) -> StepOutcome {
+        UI_STEP_ENTERED.fetch_add(1, Ordering::Relaxed);
+        let outcome = self.step_inner();
+        UI_STEP_EXITED.fetch_add(1, Ordering::Relaxed);
+        outcome
+    }
+
+    fn step_inner(&mut self) -> StepOutcome {
         self.tick_no += 1;
         self.run_due_script();
         // PLAN-108（T-03c M2）：收取在途 Http 派发（不阻塞）；完成/迟到
@@ -4563,6 +4593,11 @@ impl Component for AceNodeDesktopWindow {
         NODE_DESKTOP_FRAMES.fetch_add(1, Ordering::Relaxed);
         // PLAN-1134（T-04，AC-04）：真实绘制边界——把上一枚输入结账。
         settle_input_draw_sample();
+        if let Some(slot) = UI_LAST_DRAW.get() {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(std::time::Instant::now());
+            }
+        }
         let mounted = with_bridge(|bridge| {
             bridge.routes.as_ref().map(|routes| {
                 (routes.outlet_after(), routes.page_session(), routes.error().map(str::to_owned))
