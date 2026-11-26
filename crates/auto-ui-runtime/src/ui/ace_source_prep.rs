@@ -4175,34 +4175,14 @@ fn bind_vue_widget_storage(mut source: String, fields: StorageFields) -> String 
     source
 }
 
-/// AV 包面：对**纯 store 单元**做装载前归一（PLAN-112，025 真语料）。
-///
-/// 受检 AGE 对 store 的要求比 VM 前端严，宿主在交给 AGE 之前把作者源里 VM 允许的
-/// 形状改成受检面收的形状：
-///
-/// 1. **model 形态**（[`normalize_store_model`]）：`var xs []T = …` → `List<T>`（包面
-///    视图观察不了方括号列表字段）；`var xs = []`（无类型空列表）不是状态，按全部
-///    push 点推断元素类型，元素是同构记录字面量时合成一个记录类型声明。
-/// 2. **宿主服务仿真**：handler 里的 `storage.get/set` 改写成 store 的模型字段，与
-///    组件面 prep 同一映射（`.__st_<key>`；内存态、不落盘，是 AV 车道既有合同）。
-///
 /// PLAN-1146（015 的 `NoteRow`）：`view fn Name(p: T, …) { … }` 是视图片段，
 /// 在调用点内联——形参名换成调用点的实参表达式；片段里没被形参覆盖的名字
 /// （如调用方的循环变量）保持原样，由调用点的词法位置解析。只认独占一行的
 /// 调用 `Name(key: expr, …)`；推不出的形状原样留着，诊断仍由 AGE 给出。
 fn inline_view_fns(src: &str) -> String {
-    let mut out = src.to_string();
-    // 片段里还可以调用别的片段；有界迭代，推不动即停。
-    for _ in 0..8 {
-        let Some(next) = inline_view_fn_decls(&out) else {
-            break;
-        };
-        if next == out {
-            break;
-        }
-        out = next;
-    }
-    out
+    // 一轮里摘除全部声明并逐个展开调用；声明排在调用方之后的片段，其体内对
+    // 排在前面的片段的调用也在同一轮展开完，不需要再迭代。
+    inline_view_fn_decls(src).unwrap_or_else(|| src.to_string())
 }
 
 struct ViewFnDecl {
@@ -4377,12 +4357,13 @@ fn substitute_view_fn_params(body: &str, args: &[(String, String)]) -> String {
                 i += body[i..].chars().next().unwrap().len_utf8();
             }
             let word = &body[start..i];
-            // 属性键位的名字（行首、后随 `:`）不是值引用：`active: active`
-            // 只替换右侧。
+            // 属性键位的名字不是值引用：`active: active` 只替换右侧。键位 = 名字后随
+            // `:`，且位于行首，或紧跟在 `{` / `,` 之后（单行写 `row { active: x }`）。
             let is_key = body[i..].trim_start().starts_with(':')
-                && body[..start]
-                    .rfind('\n')
-                    .is_none_or(|p| body[p + 1..start].chars().all(char::is_whitespace));
+                && (body[..start].trim_end().ends_with(['{', ','])
+                    || body[..start]
+                        .rfind('\n')
+                        .is_none_or(|p| body[p + 1..start].chars().all(char::is_whitespace)));
             let before_ok = !is_key
                 && body[..start]
                     .chars()
@@ -4508,6 +4489,15 @@ mod view_fn_tests {
             out.contains(
                 "            row {\n                // note-row 是稳定钩子类\n                active: (k == .store.active_id)\n                onclick: .SelectNote(k)\n                text (.store.notes[k]).title { style: \"note\" }\n                text \"note\"\n            }\n"
             ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn plan1146_an_attribute_key_on_a_single_line_is_not_substituted() {
+        let out = inline_view_fns(&SRC.replace("active: active", "row { active: active }"));
+        assert!(
+            out.contains("                row { active: (k == .store.active_id) }"),
             "{out}"
         );
     }
@@ -4723,6 +4713,17 @@ mod field_read_local_tests {
 /// 只处理恰含一个 store、没有 widget/node 声明、带 `model {` 块的单元；storage
 /// 改写另要求每个 `storage.` 调用的键都是字符串字面量。推不出的形状原样留着，
 /// 诊断仍由 AGE 给出。
+/// AV 包面：对**纯 store 单元**做装载前归一（PLAN-112，025 真语料）。
+///
+/// 受检 AGE 对 store 的要求比 VM 前端严，宿主在交给 AGE 之前把作者源里 VM 允许的
+/// 形状改成受检面收的形状：
+///
+/// 1. **model 形态**（[`normalize_store_model`]）：`var xs []T = …` → `List<T>`（包面
+///    视图观察不了方括号列表字段）；`var xs = []`（无类型空列表）不是状态，按全部
+///    push 点推断元素类型，元素是同构记录字面量时合成一个记录类型声明。
+/// 2. **宿主服务仿真**：handler 里的 `storage.get/set` 改写成 store 的模型字段，与
+///    组件面 prep 同一映射（`.__st_<key>`；内存态、不落盘，是 AV 车道既有合同）。
+///
 pub fn prepare_store_units(
     units: Vec<ace_core::source::packages::PackageModuleInput>,
 ) -> Vec<ace_core::source::packages::PackageModuleInput> {
@@ -4765,7 +4766,7 @@ pub fn prepare_store_units(
                         int_fields.push(name.clone());
                     }
                 }
-unit.source = rewrite_int_text_concat(&unit.source, &int_fields);
+                unit.source = rewrite_int_text_concat(&unit.source, &int_fields);
                 // PLAN-115（019 真语料）：store handler 内的 `let x = if .f == "lit" { "a" }
                 // else { .f }` 在受检面投影成引用 `self` 的形态，而 store 内联只重写
                 // `AssignLocal`/语句级 `if`——该形因此留下未绑定的 `self`

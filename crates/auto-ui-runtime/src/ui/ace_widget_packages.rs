@@ -250,8 +250,6 @@ mod reserved_key_tests {
         );
     }
 }
-
-
 /// PLAN-118：VM 轨组件包的模块 `fn` 不写 `pub`（VM 包面不区分可见性），而
 /// AGE 包面要求跨模块导入符号必须 public（`source.module-private`）。装配依赖
 /// 包模块时做**可见性提升**：只改顶层 `fn` 声明为 `pub fn`，不动嵌套 fn、

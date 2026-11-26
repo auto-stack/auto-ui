@@ -100,7 +100,7 @@ pub(super) fn append_contract(
     }
     let written = write_records(&mut bindings, &api.types, records).map_err(&error)?;
     let shapes = backend_record_shapes(&api.types, &written).map_err(&error)?;
-share_record_declarations(units, &shapes);
+    share_record_declarations(units, &shapes);
     units.push(PackageModuleInput {
         package: PACKAGE.into(),
         version: "1.0.0".into(),
