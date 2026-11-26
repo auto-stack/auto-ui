@@ -173,6 +173,7 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
 - [ ] T-06 实跑 A2Vue
   - work，AC-03，运行 V-04 的原项目、生成、冷构建和真实浏览器，逐行核适用既有收据。
   - 2026-11-26 10 s 上限已解：041 的生成移入显式准备档 `cargo run -p auto-ui-runtime --features ace-bridge --example p120_a2vue_prepare`（两遍生成 + 逐字节确定性核对，写 `target/p120-a2vue/{app.sfc,manifest.json}`，源文件 SHA-256 绑定）；日用例只读产物并复核源哈希与产物哈希，实测 **0.04 s**（`52c014da`）。冷构建与真实浏览器档仍未做。
+  - 2026-11-26 浏览器档探针（首次实跑，证据 `plan-120/a2vue-browser-lane.json`）：`generate_linked_front_sfc` 产物 3.4 MB，Vite 6.4.6 冷构建 **1.86 s / 800 KB bundle 成功**；Chromium（ms-playwright chromium-1248）挂载失败。三个具名缺口：**G1 生成闸**——`auto.exe build --render vue` 在项目上下文阶段报 `ace.route.handler: handler "CloseTab" contains a call outside the checked route commands (body: "store.CloseTab(i)")`（041 无 `routes`，仍走 routed prep）；**G2 host provider**——`A2xTrap: widget.host: provider is unavailable for auto.widget.env.get.v1`，`globalThis.__a2xWidgetHost` 仅 a2x-ts 测试注入、AutoUI shell 未装；**G3 元素族**——补 stub provider 后报 `ace.widget.view: unsupported element 'menubar-trigger'`，`checked_widget_view.js` 无 menubar 族（toolbar 等亦缺）。→ 需要按 AC-03 的范围决定「补实现」还是「收窄/具名 hold」，见 §10 决策记录。
 - [ ] T-07 独立终审
   - review，AC-04，核两端差额、原验收和可复跑输入。共享实现变更后复核受影响的已交结果。
 - [ ] T-08 正式交付与归档
@@ -941,3 +942,21 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 33 | from: work | t
 - 新增显式准备档 `crates/auto-ui-runtime/examples/p120_a2vue_prepare.rs`：对原样 041 生成两遍并逐字节核对，写 `app.sfc` + `manifest.json`（每个源文件 SHA-256、产物 SHA-256、`identical`）。日用例 `plan120_a2vue` 改为只读该 source-bound 产物：源哈希不一致或产物哈希不符即失败，并提示重跑准备档。
 - 实测：准备档一次 28.67 s（含增量构建；生成本身约 23 s），日用例 **0.04 s**（墙钟 1.17 s 含测试进程启动），满足 ≤10 s；确定性断言移到准备档（不一致即准备失败）。`--lib p120_` 不受影响（21/21）。
 - 仍开放：T-06 的冷构建与真实浏览器档（V-04），以及 T-07/T-08。
+
+2026-11-26 T-06 浏览器档探针出现三个**具名缺口**，需用户决定 AC-03 的 A2Vue 面范围（证据 `plan-120/a2vue-browser-lane.json`）：
+
+1. **G1 生成闸**：`auto.exe build --render vue --strict --gen-only` 在项目上下文阶段拒绝 041——`ace.route.handler: handler "CloseTab" contains a call outside the checked route commands (body: "store.CloseTab(i)")`。041 没有 `routes`，却仍走 routed prep（`prepare_page`，`routed=true`）；`prepare_non_routed_page` 已存在但项目上下文/路由规划路径没用它。修法：项目上下文按「有无 `routes`」选 prep，或让 routed prep 在无路由时放行 store 委托调用。
+2. **G2 浏览器 host provider**：`generate_linked_front_sfc` 产物冷构建成功（Vite 6.4.6，1.86 s，800 KB），但 Chromium 挂载即 `A2xTrap: widget.host: provider is unavailable for auto.widget.env.get.v1`。a2x-ts 运行时读 `globalThis.__a2xWidgetHost`，全仓只有 a2x-ts 测试注入 mock，AutoUI 生成的 SFC/shell 未装。需要一份浏览器面合同：`Env.get`、`fs.tree`/`fs.join`、`File.exists/read_text/write_text`、`Process.exit` 在浏览器各是什么语义（虚拟工程树？只读？写入落哪里？），再由生成的 Vue shell 统一安装。
+3. **G3 元素族**：补 stub provider 后渲染到 `menubar-trigger` 即 `ace.widget.view: unsupported element 'menubar-trigger'`；`checked_widget_view.js` 元素表没有 menubar 族，`toolbar` 等也不在表内——SD-05 的两端一致语义在 Vue 面尚未实现。
+
+可选方向：
+- **A. 补齐三项**（推荐若要 AC-03 对 041 的真实浏览器面成立）：G1 是小修；G2 需先定浏览器 host provider 合同（SD-04 delta）并在生成的 shell 安装；G3 补 menubar/toolbar 元素族与两端语义对齐。工作量约 1–2 轮，改动面主要在 AutoUI Vue 面与 SD-04/SD-05。
+- **B. 收窄 AC-03 的浏览器行**：041 的 A2Vue 档只要求「生成 + 冷构建 + 非 host 内建控制件挂载」，041 的真实浏览器交互记为具名 hold（桌面 A2Vue/AV 证据保持），menubar/host provider 列后继计划。需经 `auto-plan-new` 修订接受标准。
+- **C. 改写 041 去避开 host 内建与 menubar**：改冻结源，违反 §1/§3，不推荐。
+
+未决前 T-06 不勾选；不擅自改 SD-04/SD-05 或 041。
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-06 浏览器档探针 | outcome: waiting | worktree_path: `D:/autostack/.wt/ui-120/auto-ui` | branch: `plan-120-dev` | code_commit: `52c014da`（+ 探针在 `plan-artifacts`） | task_ids: T-06 | next_responsible_role: user，A2Vue 面方向
+
+- 已做：10 s 上限解除（日用例 0.04 s，准备档显式化）；浏览器档首次实跑：冷构建成功、Chromium 挂载失败，定位 G1/G2/G3 三个具名缺口，证据 `plan-120/a2vue-browser-lane.json`（含 scratch scaffold 路径与三处错误原文）。
+- 本轮未改产品代码（探针仅在 `plan-artifacts` 的 scratch 工程）；T-05 已合入（AutoUI `74048017`/`merge 80b3c96a`，AutoLang `dd290b527`/`merge ad02fc2f8`），T-06 待方向。
