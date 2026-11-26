@@ -66,18 +66,20 @@ pub(super) fn front_package_units_with(
     // **不**内联 store/helper（多单元编译不允许重复 store）。
     let root = super::ace_source_prep::project_root_of(app);
     let unit = |id: String, source: String| {
-        let is_store = id == "video_store";
+        // PLAN-115 r2：纯 store 单元（只有 `store` 声明、没有 widget）由
+        // `prepare_store_units` 处理；包面 prep 在消费单元上运行，避免把
+        // store 声明/合同符号重复内联到声明单元本身。
+        let is_store_unit = !source.contains("widget ")
+            && source.lines().any(|line| line.trim_start().starts_with("store "));
         PackageModuleInput {
             package: "app".into(),
             version: "1.0.0".into(),
             id,
-            source: super::ace_widget_packages::normalize_legacy_json_import(
-                if std::env::var("P115_NO_PREP").is_ok() || is_store {
-                    rewrite(&source)
-                } else {
-                    super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
-                },
-            ),
+            source: super::ace_widget_packages::normalize_legacy_json_import(if is_store_unit {
+                rewrite(&source)
+            } else {
+                super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
+            }),
             provider: None,
         }
     };
@@ -89,15 +91,6 @@ pub(super) fn front_package_units_with(
                 .map_err(|error| format!("ace.route.module: {}: {error}", module.display()))?;
             units.push(unit(id.into(), source));
             paths.insert(format!("app::{id}"), module.clone());
-        }
-    }
-    if let Ok(dir) = std::env::var("P115_DUMP_UNITS") {
-        let _ = std::fs::create_dir_all(&dir);
-        for unit in &units {
-            let _ = std::fs::write(
-                std::path::Path::new(&dir).join(format!("{}.at", unit.id)),
-                &unit.source,
-            );
         }
     }
     Ok((units, paths))
