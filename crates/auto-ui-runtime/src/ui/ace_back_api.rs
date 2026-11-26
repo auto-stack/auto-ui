@@ -456,6 +456,12 @@ fn write_binding(
             ("[]str" | "List<str>", true, ParamSource::Body) => "List<Str>",
             _ => return Err(unsupported()),
         };
+        // A GET/DELETE carries its parameters as a query string, where the checked
+        // profile can only spell `int` and text. A bool or list parameter stays a
+        // named rejection on those methods rather than an uncompilable binding.
+        if matches!(method, "GET" | "DELETE") && matches!(ty, "bool" | "List<Str>") {
+            return Err(unsupported());
+        }
         params.push(format!("arg{index} {ty}"));
         if param.source != ParamSource::Path {
             if !identifier(&param.name) {
@@ -862,6 +868,49 @@ pub fn search_notes(query []str) []Note {
         )
         .unwrap_err();
         assert_eq!(err, "unsupported checked signature for `search_notes`");
+    }
+
+    #[test]
+    fn plan1146_a_bool_query_parameter_is_rejected_instead_of_mispelt() {
+        let api = r#"
+pub type Note = { id int }
+#[api(method = "GET", path = "/api/notes")]
+pub fn list_notes(pinned bool) []Note {
+    return []
+}
+#[api(method = "POST", path = "/api/notes")]
+pub fn find_notes(pinned bool) []Note {
+    return []
+}
+"#;
+        let ast = auto_lang_core::Parser::from(api).parse().unwrap();
+        let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+        let contract = ApiContract::build(&api);
+        let bind = |name: &str| {
+            write_binding(
+                &mut String::new(),
+                contract.endpoints.iter().find(|e| e.fn_name == name).unwrap(),
+                &api.types,
+                &mut BTreeSet::new(),
+                BackendTarget::Scoped,
+            )
+        };
+        assert_eq!(
+            bind("list_notes").unwrap_err(),
+            "unsupported checked signature for `list_notes`"
+        );
+        // A body parameter keeps its JSON spelling on the other methods.
+        let mut post = String::new();
+        write_binding(
+            &mut post,
+            contract.endpoints.iter().find(|e| e.fn_name == "find_notes").unwrap(),
+            &api.types,
+            &mut BTreeSet::new(),
+            BackendTarget::Scoped,
+        )
+        .unwrap();
+        assert!(post.contains("let payload = json.stringify({pinned: arg0})"), "{post}");
+        assert!(post.contains("Http.post_json(url, payload)"), "{post}");
     }
 
     #[test]

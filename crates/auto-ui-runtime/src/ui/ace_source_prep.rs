@@ -4718,7 +4718,7 @@ mod field_read_local_tests {
 /// use-after-move，这条规则不动）；VM 作者语义里局部列表是引用，存完还会用
 /// （`.last_tags = arr` 之后 `json.stringify({ tags: arr })`）。只认 `on {` 的
 /// handler 体**顶层**（不进嵌套块）里形如 `.字段 = 局部` 的语句：局部须在本
-/// handler 里以无类型的 `List` 声明，且在同一 handler 后续语句的字符串之外再出现。
+/// handler 里以 `List` 或 `List<…>` 声明，且在同一 handler 后续语句的字符串之外再出现。
 /// 不满足的形状原样留着。
 pub(crate) fn copy_reused_list_stores(src: &str) -> String {
     let Some(on_open) = find_section_open(src, "on") else {
