@@ -234,8 +234,14 @@ impl LivePackage {
             let frame = session.transaction(|| restore(&session))?;
             (session, frame)
         } else {
-            let session = self.program.open_with_viewport(generation, viewport, &limits)?;
-            session.set_widget_host(Arc::clone(&widget_host));
+            // PLAN-120（T-14）：入口/初始化执行期就读控件内建的 app（041 的
+            // store `.Init` 读 `Env.get(…)`）必须**在 start 之前**挂好通道。
+            let session = self.program.open_with_viewport_host(
+                generation,
+                viewport,
+                &limits,
+                Arc::clone(&widget_host),
+            )?;
             let frame = session.transaction(|| restore(&session))?;
             (session, frame)
         };
