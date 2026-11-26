@@ -324,13 +324,13 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 9 | from: work | to
 
 **发现（交回工作/合并阶段，不在复核内修）**
 
-- **F1（needs_fix，owner: merge/T-05 前由 work 落文）**：§5「规范增量」要求实现计划在 T-01 定位 owner/规范/AC 后提出增量。Q3 记录写明了语义与正反用例，但**没有**对应 `docs/specs` 文本或明示「以代码+用例为源」。收口条件：在 T-05 合入前把受检模型增量（必填记录/记录列表/整体替换/未导入记录名/软关键字 `tag`/传递 Store 闭包）写进 `docs/specs/ace-migration/` 的相应 owner 节，或取得 W1「无需规范文本」的裁定并在本计划记明。
+- **F1（已关闭，2026-11-26）**：§5「规范增量」要求实现计划在 T-01 定位 owner/规范/AC 后提出增量。原缺口是 Q3 只写了语义与用例、没有 `docs/specs` 文本。收口：AutoLang 工作树 `ef15dc039` 在 `docs/specs/ace-migration/m2-age.md` 新增 §10「023 RealWorld 的 Store 记录字段与多 Store（AutoUI PLAN-111）」，逐条记多 Store 绑定与属主路由、传递依赖绑定、必填记录字面量初值与可选结果替换、记录列表、未导入记录名、软关键字 `tag` 与两端同源，并挂永久用例。该文件随 `plan-111-dev` 在 T-05 落主。
 - **F2（口径已定，交 T-07 复核）**：单脚本「登录成功后再 `close`」使页 lane 的键入 worker 停在 `worker_pending=true`、后续 `pageclick` 不被消费（`polled=1`、`exit 6`）。本轮按「脚本收尾口径」接受：关闭证据由独立脚本（`e44-av-reopen`，`exit 0`）承担；若 T-07 要求单脚本内成立，则按宿主 lane 调度另立计划（复现方法见 `e37/e40/e41/e42`）。
 - **F3（文档，owner: work/T-05 收据）**：`ace_node_desktop` 套件的 1 例依赖 `p980_nd_bytelen` 预置 provider；未预置时按 `PREPARATION_REQUIRED` 报错。后续收据在引用该套件时须同时记录预置命令。
 
-**裁决**：AV 阶段 `pass`（AC-02 与 AC-04 的 AV 行）；AC-03 留待 T-06，Plan 保持 `executing`。下一步 T-05（merge，AV 收据落主），F1 为 T-05 的合入前置。
+**裁决**：AV 阶段 `pass`（AC-02 与 AC-04 的 AV 行）；AC-03 留待 T-06，Plan 保持 `executing`。下一步 T-05（merge，AV 收据落主）。F1 已在同一轮以 `ef15dc039` 关闭（规范文本落在 `plan-111-dev`，随 T-05 落主）；F2 交 T-07；F3 记为收据要求。
 
-stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: 同前（本轮零代码） | next: merge（T-05，F1 为前置）
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 10 | from: review | to: merge | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoLang `ef15dc039`（规范增量） | next: merge（T-05）
 
 ## 10. 待澄清事项
 
