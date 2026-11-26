@@ -368,6 +368,13 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 11 | from: merge | 
 
 **决策点（需用户裁定，§10 Q4）**：① 等 PLAN-1054/1068 owner 修槽位（本计划保持 executing，工作树与证据保留）；② 授权 111 接管该写面（需明确 owner 变更与 AC-04 复审口径）；③ 改交付基线到上一次绿的 master（不推荐，等于把已审实现落在旧基面上）。
 
+2026-11-26 stage: merge | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-05（阻塞第 3 轮；槽位链已读到具体冲突）| outcome: blocked | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}`（干净：`16e19637` / `a409487f9`）| base_commit: master `7c00ee1b3` | delivery_commit: 未落地 | task_ids: T-05 | evidence: 本轮 master 复跑（`plan104_bare_tags` 仍 4 红）、文法/解析器只读定位（`grammars/auto-source.at` 213/321–324/1951–1962、`syntax-runtime/src/parse/mod.rs` 的 `ctx_name_matches_token`）| blockers: 默认分支 `bare-tag` 槽位回归（owner: PLAN-1054/1068）| next_responsible_role: user（Q4）
+
+**槽位链定位（只读，交 owner）**
+
+- `grammars/auto-source.at:213` 的 `r-outlet { literal: "outlet" }` 无 profile 限制 → `outlet` 在所有面都词法成 `r-outlet`；而 `:324` 的 `name(age-bare-outlet) { spelling: "outlet", token: "ident", … }` 声明的是 `ident`。`ctx_name_matches_token`（`syntax-runtime/src/parse/mod.rs`）要求 `spec.token == tok.token`，两者永不相等 → 槽位名恒不匹配（这是 `outlet` 那条诊断的直接来源）。`spacer`/`divider`/`sep` 是 `ident`，不受这一条影响，但仍报同一 hint，说明还有第二处：`age-element-block-tag`（`:1951`）的首个 alternative 是 `age-element-tag()`（普通 ident），会先以普通元素名消费 `spacer`，`name(of: "age-bare-*")` 的槽位路径拿不到它，失败尝试留下 hint。
+- 修法属 1054/1068 写面（二选一：把 `r-outlet` 限制出 AGE 面或把 name 声明改成 `token: "r-outlet"`；并把 `age-bare-*` 的槽位 alternative 排到 `age-element-tag()` 之前，或让 `age-element-tag` 排除四个裸标签拼写）。本计划不改。
+
 ## 10. 待澄清事项
 
 T-01 确定实际工具版本、运行参数和原样入口，逐条核原平台与目标条件。具体阻断记录到本计划及对应生产方。
