@@ -87,7 +87,9 @@ T-01 对本计划范围冻结每条来源、两端、原运行模式、资源、
   - 2026-11-26 完成（Q3 选 1 实施后）：记录型字段（`3638a5590` 等）、软关键字 `tag`（`cd362e241`）与 Store 依赖闭包（`deb36919c`）落地。原样 023 两端运行接口接通：AV `--project` 退出 0、路由 `/` 无诊断、1 帧、对真实后端发出 `GET /api/user` ×2 与 `GET /api/articles` ×4；A2Vue 七个路由页全部写出、无诊断页，`vue-tsc && vite build` 退出 0。T-03/T-06 的真实窗口、交互与逐行验收另计。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
-  - 2026-11-26 部分完成：真实窗口装载/渲染/关闭、标签过滤点击、详情路由、登录失败码、关闭→重开（重新 Init）均在原样 023 上通过（证据 `probes/{e4,e7,e8,e14..e23}-av-*.json`）。沿途修掉一个真实缺陷：相对入口 `--project src/front/app.at` 让依赖样式静默不内联，登录页在 `style: input_field` 处运行时报未定义名（AutoUI `74bfcb8c`，相对/绝对入口同一工程根 + 依赖样式内联的永久回归，红→绿已复现）。剩余：登录**成功**后的 UI 路径需真实键入（脚本 `pagetype` 只派发 oninput 消息、不写 `value:` 绑定，模型 `password` 不变；029 先例用真实 SendInput），以及可复核来源冻结与证据打包。
+  - 2026-11-26 部分完成：真实窗口装载/渲染/关闭、标签过滤点击、详情路由、登录失败码、关闭→重开（重新 Init）均在原样 023 上通过（证据 `probes/{e4,e7,e8,e14..e23}-av-*.json`）。沿途修掉一个真实缺陷：相对入口 `--project src/front/app.at` 让依赖样式静默不内联，登录页在 `style: input_field` 处运行时报未定义名（AutoUI `74bfcb8c`，相对/绝对入口同一工程根 + 依赖样式内联的永久回归，红→绿已复现）。
+  - 2026-11-26 续（登录成功路径）：脚本键入种子口令后提交，`POST /api/users/login` 成功并把路由推回 `/`（`e34-av-noclose-trace.json`：键入派发 `__age_p_hidden_text_input_1 [Str("sarah-secret")]` → 帧 `password="sarah-secret"` → `Submit` 派发 → `/` → `/login` → `/`）。同一条界面的受检包面文本输入已加永久用例 `plan111_package_text_input.rs`（普通拼写 + 023 登录页括号属性块形态；0.22s），并让引擎丢弃的派发原因进入证据 `errors`（`dce4b39d`）。
+  - 剩余（T-03 收尾/T-04 输入面）：同一脚本里若在登录成功后追加 `close`，页 lane 在键入派发（InFlight worker）后不再被步进，键入结果不发布、后续 `pageclick` 不派发（`e33/e35/e36` 稳定复现，exit 6，`polled=1`；去掉 `close` 的同脚本稳定通过）。这是宿主 lane 调度/脚本结算的具名缺口，需在 T-04 前定明是修宿主还是收紧脚本用法；另需把证据打包为 W1 可复核来源。
 - [ ] T-04 独立复核 AV 阶段
   - review，AC-04，按实际入口与冻结版本核原行为、反例、资源和完整 AV 行。
 - [ ] T-05 交付 AV 收据
@@ -260,6 +262,24 @@ stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 6 | from: work | to
 本轮测试面：AutoUI `plan122_tests` 15/15（5.47s）、`plan111` 6/6（0.03s，含本轮新增 1 例）、`plan124_routes` 串行 10/10（5.57s）。新增永久用例 1 个（<0.01s）。AV 探针 3.0–9.8s 共 11 次。宿主重建 1m04s + 1m16s。运行前需物化 pac deps（`auto build --gen-only` 重建 `deps/` junction），跑完已删除以保持工作树干净。未运行统一门。
 
 stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 7 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `74bfcb8c` | next: work（T-03 续：真实键入登录成功路径）
+
+2026-11-26 stage: work | plan_id: PLAN-111 | plan_revision: r1 | checkpoint: T-03（登录成功路径打通；脚本收尾的 lane 调度待定）| outcome: pass | worktree_path: `D:/autostack/.wt/ui-111/{auto-ui,auto-lang}` | branch: `plan-111-dev`（两仓）| base_commit: AutoUI `74bfcb8c`、AutoLang `3b61084e4` | code_commit: AutoUI `dce4b39d`；AutoLang 本轮无代码改动 | dependency_revisions: AutoWeb `0cfc7c7`、AutoDown `456c86a`；auto CLI `D:/autostack/auto-man/target/debug/auto.exe`；宿主 `ace_node_desktop_window.exe`（本树 debug）| task_ids: T-03（部分）| evidence: `D:/autostack/plan-artifacts/plan-111/probes/{e26,e27,e29,e32,e33,e34,e35,e36}-av-*.{json,log}`、`e25-desktop.png`、`e25-login-window.png` | blockers: 无（lane 调度缺口为 T-03 收尾/ T-04 的具体项）| next_responsible_role: work（T-03 收尾）
+
+**登录成功路径（原样 023，V-03「真实登录或会话」）**
+
+- 命令：`ace_node_desktop_window.exe --project src/front/app.at --evidence <json> --min-frames 20 --hold-ms 4000 --script '2:navigate:/login,4:pagetype:0:1:sarah-secret,8:pageclick:0:2'`，退出 0。
+- 派发链（`e34-av-noclose-trace.json` 的 trace + `dispatch_log`）：`pagetype` → `__age_p_hidden_text_input_1 [Str("sarah-secret")]` → 帧 `password="sarah-secret"`；`pageclick` → `Submit` → `POST /api/users/login`；路由 `/` → `/login` → `/`（只有 `st_me.id != 0` 才会 push 回首页）。
+- 失败码对照：默认口令（`password`）而非种子口令（`sarah-secret`）提交 → 页面 `error = "email or password is invalid"`，不导航（`e27-av-login-failure.json`）。
+- 键入面永久用例：`crates/auto-ui-runtime/tests/plan111_package_text_input.rs`（普通拼写 + 023 登录页括号属性块/空回调体两种形态，1 例两段，0.22s）。仓库内 `pagetype` 首次被钉住（此前无任何用例覆盖）。
+
+**脚本收尾的具名缺口（T-03 收尾 / T-04）**
+
+- 现象：同一登录脚本若追加 `close`（`…,8:pageclick:0:2,12/30/40:close`），页 lane 在键入派发返回 `InFlight` 后不再被步进：worker 结果不发布（无 `publish` 帧）、后续 `pageclick` 不派发，`script_settled` 永假 → `exit 6`、`polled=1`。去掉 `close` 的同脚本稳定通过（`e34`）。三次重复稳定复现（`e33/e35/e36`），非随机。
+- 影响面：脚本/验收面的「操作后关闭」组合；产品单击/键入本身已在 `e34` 与 `e16/e19` 验证。下一轮先定明是宿主 lane 调度缺陷还是脚本结算口径（`consumed_events` 随页会话更替丢计）需要修。
+
+本轮测试面：AutoUI `plan111_package_text_input` 1/1（0.22s，新增）、`plan111` 6/6（0.01s）、`plan124_routes` 串行 10/10（4.60s）。AV 探针 8 次（3–9 s）。宿主重建 35 s、42 s、44 s。工作树两仓干净；生成的 `deps/` junction 每次跑完即删。未运行统一门。
+
+stage: goal | plan_id: PLAN-111 | plan_revision: r1 | round: 8 | from: work | to: work | status: executing | outcome: pass | worktree: D:/autostack/.wt/ui-111/{auto-ui,auto-lang} | commit: AutoUI `dce4b39d` | next: work（T-03 收尾）
 
 ## 10. 待澄清事项
 
