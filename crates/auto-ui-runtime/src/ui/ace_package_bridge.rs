@@ -222,6 +222,9 @@ pub struct PackageStateEngine {
     event_anchor: Span,
     alias: LegacyWidgetAlias,
     message_spans: BTreeMap<String, Span>,
+    /// PLAN-120（T-15）：消息的载荷元数——脚本化 `send` 对 unit 消息不能塞
+    /// 一个多余的实参（派发会被具名拒：`entry expects 0 args`）。
+    message_arities: BTreeMap<String, usize>,
     slots: Vec<Slot>,
     next_generation: u64,
     checked_views: bool,
@@ -319,6 +322,8 @@ impl PackageStateEngine {
             alias,
             message_spans: component.messages.iter()
                 .map(|message| (message.name.clone(), message.span)).collect(),
+            message_arities: component.messages.iter()
+                .map(|message| (message.name.clone(), message.payload.len())).collect(),
             slots: Vec::new(),
             next_generation: 1,
             checked_views,
@@ -364,6 +369,11 @@ impl PackageStateEngine {
 
     pub(super) fn set_routed_store_owner(&mut self, owner: Option<Arc<WidgetStoreOwner>>) {
         self.routed_store_owner = owner;
+    }
+
+    /// PLAN-120（T-15）：`msg` 声明的载荷元数（脚本化 `send` 用）。
+    pub(super) fn message_arity(&self, message: &str) -> Option<usize> {
+        self.message_arities.get(message).copied()
     }
 
     pub(super) fn refresh_routed_stores(&mut self) -> Vec<(usize, Result<Arc<PackageFrame>, String>)> {

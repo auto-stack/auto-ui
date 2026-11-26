@@ -328,13 +328,12 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                     eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
                     std::process::exit(2);
                 };
+                // PLAN-120（T-15）：数值位解析不出数时按**文本载荷**理解
+                // （树节点消息是 `str`；`send:0:TreeSelect:src/main.at`）。
                 let value = match number.parse::<f64>() {
                     Ok(value) if number.contains('.') => SendValue::Float(value),
                     Ok(value) => SendValue::Int(value as i64),
-                    Err(_) => {
-                        eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
-                        std::process::exit(2);
-                    }
+                    Err(_) => SendValue::Text(number.to_owned()),
                 };
                 ScriptStep::Send { instance, message, value }
             }

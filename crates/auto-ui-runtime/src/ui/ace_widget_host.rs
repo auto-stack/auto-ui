@@ -65,6 +65,11 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         {
             let sk = Self::editor_key(key);
             if crate::ui::code_editor::code_editor_text(&sk).is_none() {
+                // PLAN-120（T-15）：内建可能在编辑器**元素尚未构建**时就
+                // 触达注册表（041 的 `.ActNew` 先 set_text、视图后渲染）。
+                // 缺省字体源是幂等安装（与 iced 后端同装时先装者生效，双栈
+                // 整形等价）——不安装会 panic「backend init missing」。
+                crate::ui::code_editor::ensure_font_system_call();
                 crate::ui::code_editor::code_editor(
                     &sk,
                     &crate::ui::code_editor::CodeEditorConfig::default(),

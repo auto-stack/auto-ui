@@ -1321,10 +1321,13 @@ pub enum ScriptStep {
 }
 
 /// A scripted event's one numeric payload.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum SendValue {
     Int(i64),
     Float(f64),
+    /// PLAN-120（T-15）：文本载荷（`TreeSelect(str)`/`TreeToggle(str)` 这类
+    /// 树节点消息）——脚本里非数值的值位一律按文本理解。
+    Text(String),
 }
 
 fn route_navigation(request: &ace_av::age_package::live_session::WidgetNavigationRequest) -> RouteNavigation {
@@ -3979,10 +3982,20 @@ impl NodeDesktopBridge {
                     }
                 }
                 ScriptStep::Send { instance, message, value } => {
-                    let args = vec![match value {
-                        SendValue::Int(value) => AceStateValue::Int(value as i32),
-                        SendValue::Float(value) => AceStateValue::F32(value as f32),
-                    }];
+                    // PLAN-120（T-15）：unit 消息（`msg` 里没有载荷）不塞实参——
+                    // 否则派发在入口处以 `entry expects 0 args` 具名拒。脚本语法
+                    // 仍要求写出数值位，对 0 元消息直接忽略。
+                    let unit_message = matches!(&self.engine, Some(BridgeEngine::Package(engine))
+                        if engine.message_arity(&message) == Some(0));
+                    let args = if unit_message {
+                        Vec::new()
+                    } else {
+                        vec![match value {
+                            SendValue::Int(value) => AceStateValue::Int(value as i32),
+                            SendValue::Float(value) => AceStateValue::F32(value as f32),
+                            SendValue::Text(value) => AceStateValue::Str(value.clone()),
+                        }]
+                    };
                     // A checked package view only reads its revisioned queue.
                     if let (true, Some(session)) = (self.has_checked_package_view(), self.session) {
                         push_script_package_event(session, instance, message, args);
