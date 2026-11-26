@@ -150,9 +150,10 @@ AutoUI 定向入口为 `cargo test --locked --offline -p auto-ui-runtime --featu
   - 2026-11-26 `tree_nodes` 的类型与阻断链第 1 条 `Tick` 已越过。其余内建与宿主读回通道未做；原样 041 现在停在 `menubar-menu`，归 T-15，见 §9。跑 V-09 的 AV 与 Node 两面，并确认 Gallery `code-editor` 页越过 `unknown function`。
   - 2026-11-26 控件内建目录、MIR 准入/执行与宿主读回通道已接，V-09 的 AV 面有 4 例证据；原样 041 越过编辑器内建与 `toggle_id`，停在 `.字段[下标].成员 = 值` 的元素字段写（§9 第 17 轮）。V-09 的 Node 面与真实 Iced 编辑器实例键仍待做。
   - 2026-11-26 关闭：V-09 双面齐（AV 4 例、Node 3 例，含无宿主 fail-closed 与发射面断言）；元素字段写归一、浮点上下文、动态列表边界/物化、共享 store 的 live 挂载均落；原样 041 在受检 Iced 车道挂载并出帧。实例键两侧同用 `code_editor::storage_key`。证据见 §9 第 18–23 轮。
-- [x] T-15 接通受检 Iced 控件
+- [ ] T-15 接通受检 Iced 控件
   - work，AC-09，依赖 T-14。编辑器、menubar 族、alert-dialog、TreeView、FileDialog 接到受检帧。跑 V-10 与受影响的 121 NavigationMenu 回归。
   - 2026-11-26 关闭：V-10 的四项判据在**原样 041** 上取得脚本证据（编辑器输入→Store、对话框按钮、菜单项、树节点打开，另加卸载后迟到输入 `late_dropped=1`）；`plan120_auto_edit` 9/9（快捷键/menubar/工具栏），`plan124_routes` 10/10（NavigationMenu SFC 回归）；A2Vue 生成面 pin 住五类控件与应用级 Store 绑定（`plan120_a2vue` 1/1）。见 §9 第 23–24 轮。
+  - 2026-11-26 **重开**：V-03 的保存观测暴露受检帧里根本没有编辑器——`package_view` 没有 `code_editor` 分支，元素退化成普通容器，`code_editor_text("tab-main")` 找不到实例，`oninput`/`oncursor` 也未进控制表（只认 `input`/`textarea`）。已补：帧按元素 `key` 建编辑器（与宿主内建同 `storage_key`）、`content` 进值、`oninput`/`oncursor` 走受检事件目标，控制表新增 `cursor`。原样 041 实测元素已建（`key="tab-main"`、`lang="auto"`、真实正文、`input=34`/`cursor=35`）。**剩余**：编辑器注册表文本仍只在渲染回写时同步，观测窗内保存写出空文本——需让帧的首帧就绪后再观测，或把视图 `value` 在首建时写进注册表。
 - [ ] T-03 实跑 AV/Iced
   - work，AC-02，运行 V-03 真实窗口、操作和关闭，冻结可供 W1 复核的来源。
 - [ ] T-04 独立复核 AV 阶段
@@ -733,3 +734,26 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 23 | from: work | t
 | `plan120_auto_edit`（上一轮同树状态） | 9/9。 | 0.57 s |
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 24 | from: work | to: work | status: executing | outcome: pass，T-14 与 T-15 已关闭 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `68152acb`、AutoLang `fc82b4a1e` | next: work，T-02 Gallery `code-editor` 页
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | checkpoint: T-15 受检帧编辑器 + 脚本文本载荷 | outcome: pass（部分：编辑器进帧，保存文本仍待） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | branch: `plan-120-dev` | base_commit: AutoUI `68152acb`、AutoLang `fc82b4a1e` | code_commit: AutoUI `434a4058`、AutoLang `fc82b4a1e`（无改动） | task_ids: T-15 | next_responsible_role: work，T-15 剩余（编辑器文本首建回写）
+
+**发现并修掉的真正缺口**：V-03 的“保存”观测做不出来——`package_view`（受检帧的视图构建器）**没有 `code_editor` 分支**，041 的编辑器退化成普通容器。链条证据：
+- `code_editor_text("tab-main")` 报 `no editor registered for key "tab-main"`；
+- 控制表只对 `input`/`textarea` 认 `oninput`，编辑器的事件目标根本不存在；
+- 旧 `ace_node_desktop::widgets::Renderer` 的探针一次都没触发——受检包面根本不走那条构建器。
+
+**已补（AutoUI `434a4058`）**：
+- `package_view` 新增编辑器分支：身份取元素 `key`（循环键或 `key` 属性，与宿主内建同用 `code_editor::storage_key`）、`content` 进值、`oninput`/`oncursor` 派发到受检事件目标（`PackageClick`，不带载荷——处理器读注册表）；控制表新增 `cursor`。
+- 脚本值位支持 `:`（JSON 载荷）与 `%XX` 转义。
+- 原样 041 实测：元素已建，`key="tab-main"`、`lang="auto"`、`content` 是真实正文、`input=34`/`cursor=35` 已绑。
+- `ActSave` → `st_save_open=true`/`st_save_default_name=untitled.at`；`SaveCancelled` → 关闭并上屏 `save: cancelled`。
+
+**剩余（已写进计划 T-15 的重开条目）**：编辑器注册表文本只在渲染回写时同步，观测窗内 `SaveAccepted` 写出空文本——需首帧就绪后再观测，或把视图 `value` 在首建时写进注册表。
+
+| 验证 | 结果 | 耗时 |
+|---|---|---|
+| `plan120_auto_edit`（串行） | 9/9。 | 0.58 s |
+| `plan124_routes`（串行） | 10/10。 | 6.9 s |
+| 原样 041 窗口（保存/取消脚本） | exit 0；`errors` 首轮 1（编辑器缺失）→ 修后 0。 | ~14 s/轮 |
+
+stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 26 | from: work | to: work | status: executing | outcome: pass（部分），T-15 重开至编辑器文本回写 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang}` | commit: AutoUI `434a4058`、AutoLang `fc82b4a1e` | next: work，T-15 编辑器文本首建回写
