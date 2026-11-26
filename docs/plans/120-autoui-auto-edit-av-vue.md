@@ -500,3 +500,14 @@ stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 15 | from: work | t
 2026-11-26 用户决定按原路线继续（选项 1）：由 T-15 实现 menubar 族、TreeView、FileDialog 的受检控件，随后做 T-14 的内建与宿主读回通道；保持原样 041，需多轮会话，期间不合入。
 
 stage: goal | plan_id: PLAN-120 | plan_revision: r2 | round: 16 | from: user | to: work | status: executing | outcome: pass，方向已定 | worktree: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | commit: AutoUI `86804527`、AutoLang `b799f648b` | next: work，T-15
+
+2026-11-26 stage: work | plan_id: PLAN-120 | plan_revision: r2 | outcome: pass（T-15 部分完成，T-15 未收尾） | worktree_path: `D:/autostack/.wt/ui-120/{auto-ui,auto-lang,auto-web,auto-down}` | branch: `plan-120-dev` | code_commit: AutoUI `21b2983c`、AutoLang `679d80f90` | task_ids: T-15（menubar 族）；T-14 未动
+
+- **做了什么**：menubar 族在受检 Iced 上渲染并派发。`menubar-menu` = 触发器按钮 + 弹层（`menubar-content` 的条目）；触发器切换，点外部收起，任一受检点击收起该实例全部菜单（宿主侧开合表，会话关闭时释放）。`menubar-item` / `menubar-checkbox-item` 是按钮（后者按 `checked` 前置对勾），`menubar-separator` 画成分隔线。整应用 `--project` 车道此前从不调用 `append_widget_packages`，现已补上；只有清单没有控件源的包（041 的 `official`）按显式空包放行。
+- **上游语法（AutoLang）**：041 把 `menubar-separator` 写成无 label、无体的带连字符标签。带连字符的元素规则要求有尾，于是落到表达式读法、绑成 `menubar - separator`。新增「只有标签名的带连字符元素」；同时复合元素的 label 起始行受限——否则无体的 label 会把下一行的 `menubar-item` 读成 `menubar - item`。两个 AGE 面的语法 ID 重冻（age-package `adc210f5…`、age-component `2c4f3070…`）。
+- **原样 041 的下一条诊断**：`source.module-symbol: unknown function 'code_editor_cursor_line'`（`t15-041.log`）——整个 menubar 块已越过，停在编辑器内建（T-14）。
+- **证据**（`D:/autostack/plan-artifacts/plan-120/`）：
+  - AutoLang `ace-core --test conformance` 全量 991/991（`t15-core-full.log`，重冻前；重冻后 `plan981_grammar_scope` 4/4、`plan120_` 5/5，`t15-plan981_grammar_scope.log`、`t15-plan120_.log`）；`aac1046_grammar_data_identity_binding` 1/1（`t15-aac1046.log`）；`ace-syntax-grammar` 全绿（`t15-syntax-grammar.log`）。新增回归 `plan120_actions_member::p120_bare_hyphenated_tags_project_as_elements`。
+  - AutoUI `--test plan120_auto_edit` 9/9，连跑三次（`t15-p120iced.log`）；新增 2 例：`iced_menubar_trigger_toggles_and_items_dispatch`、`iced_menubar_dismiss_only_closes`。
+- **查到但未在本计划修的既有问题（1 条）**：`install_ui980_lane` 的「查 HOOKS_INSTALLED → 安装」没有加锁，同一测试二进制并行时两个用例同时首装，后者得 `ui980_install refused: -100`。与本轮改动无关（按代码即可复现成因），但并行跑 `plan114_widget_packages` 会红 14 例、`plan124_routes` 2 例、`plan116_av_app_host` 1 例。串行（`-- --test-threads=1`）时：`plan124_routes` 10/10、`plan116_av_app_host` 5/5、`plan114_widget_packages` 59/61（`t15-*-serial.log`），剩 2 例即既有红（`desktop_package_button_delivers_the_authored_id_from_current_instance_state`、`desktop_package_routes_typed_node_ids_to_the_selected_instance`）。本计划自己的用例已用进程级互斥量串行（桥是进程级的，9 例并行时互相读到对方会话）。
+- **未做 / 下一步**：Vue 受检视图的 menubar 族、TreeView、FileDialog、alert-dialog（T-15 余项）；编辑器内建与宿主读回通道（T-14）。期间不合入。
