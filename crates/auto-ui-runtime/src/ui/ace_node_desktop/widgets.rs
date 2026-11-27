@@ -351,6 +351,32 @@ pub(super) fn view(
         .build()
 }
 
+/// PLAN-131：渲染一遍后文本游标还剩多少个未消费的 AV 文本。
+///
+/// 渲染器按视图顺序共享一个文本游标：每个文本叶必须恰好消费一次（渲染、只取标签、
+/// 或整棵子树被跳过时消费）。返回 `(提供的文本数, 剩余数)`；剩余数非零
+/// 说明有文本没有被任何分支消费，其后的文字就会错位。
+pub(super) fn text_cursor_leftover(
+    tree: &[ComponentViewItem],
+    texts: &[String],
+    values: &[(String, AceStateValue)],
+    state: &State,
+) -> (usize, usize) {
+    let renderer = Renderer {
+        session: 0,
+        instance: 0,
+        texts: texts.iter(),
+        values,
+        state,
+        targets: Vec::new(),
+        panel_close: None,
+    };
+    let mut renderer = renderer;
+    renderer.items(tree);
+    let remaining = renderer.texts.len();
+    (texts.len(), remaining)
+}
+
 pub(super) const KEYS: &[&str] = &[
     "Tab",
     "Shift+Tab",
@@ -1305,7 +1331,13 @@ impl Renderer<'_> {
                             self.skip_text_leaves(&cond.then_items);
                             out.extend(self.items(&cond.else_items));
                         }
-                        Err(err) => out.push(View::text(err)),
+                        Err(err) => {
+                            // 条件求值失败时两个分支都不渲染，但都要消费各自的文本叶，
+                            // 否则其后的文字错位（PLAN-131）。
+                            self.skip_text_leaves(&cond.then_items);
+                            self.skip_text_leaves(&cond.else_items);
+                            out.push(View::text(err));
+                        }
                     }
                 }
                 ComponentViewItem::Element(el) => {
@@ -1714,6 +1746,15 @@ impl Renderer<'_> {
                 parts.push(text.to_owned());
             }
         }
+        // PLAN-131：`label()` 取标签而不渲染子节点，所以它必须把整棵子树的文本叶
+        // 都消费掉（直接叶与 `text` 子项已在上面消费，这里补上更深的嵌套）。
+        for item in &element.items {
+            if let ComponentViewItem::Element(nested) = item {
+                if !matches!(nested.tag.as_str(), "text" | "input") {
+                    self.skip_text_leaves(&nested.items);
+                }
+            }
+        }
         parts.join(" ")
     }
 
@@ -1794,12 +1835,14 @@ impl Renderer<'_> {
             .or_else(|| field.and_then(|name| self.state.bindings.get(name)).copied())
             .or_else(|| self.state.disclosure.get(&key).copied())
             .unwrap_or_else(|| flag(el, "open"));
-        let mut view = View::col().spacing(8);
-        // PLAN-131 P7：触发器与内容可能嵌在分组容器里（如 sidebar 的 sidebar_group），递归找。
-        let mut parts = Vec::new();
-        Self::collect_tag(&el.items, "collapsible-trigger", &mut parts);
-        Self::collect_tag(&el.items, "collapsible-content", &mut parts);
-        for child in parts {
+        // PLAN-131 P7：触发器与内容可能嵌在分组容器里（如 sidebar 的 sidebar_group），递归找；
+        // 容器里其余的子项（分组标签等）照常渲染，不丢也不漏消费。
+        let mut triggers = Vec::new();
+        let mut contents = Vec::new();
+        let mut others: Vec<ComponentViewItem> = Vec::new();
+        Self::collapsible_parts(&el.items, &mut triggers, &mut contents, &mut others);
+        let mut view = View::col().spacing(8).children(self.items(&others));
+        for child in triggers.iter().chain(contents.iter()) {
             match child.tag.as_str() {
                 "collapsible-trigger" => {
                     let label = self.label(child);
@@ -1833,6 +1876,37 @@ impl Renderer<'_> {
             }
         }
         view.build()
+    }
+
+    /// 拆出折叠部件：触发器、内容，以及容器里不属于这两者的子项。
+    fn collapsible_parts<'a>(
+        items: &'a [ComponentViewItem],
+        triggers: &mut Vec<&'a ComponentViewElement>,
+        contents: &mut Vec<&'a ComponentViewElement>,
+        others: &mut Vec<ComponentViewItem>,
+    ) {
+        fn has_parts(items: &[ComponentViewItem]) -> bool {
+            items.iter().any(|item| match item {
+                ComponentViewItem::Element(element) => {
+                    matches!(element.tag.as_str(), "collapsible-trigger" | "collapsible-content")
+                        || has_parts(&element.items)
+                }
+                _ => false,
+            })
+        }
+        for item in items {
+            match item {
+                ComponentViewItem::Element(element) => match element.tag.as_str() {
+                    "collapsible-trigger" => triggers.push(element),
+                    "collapsible-content" => contents.push(element),
+                    _ if has_parts(&element.items) => {
+                        Self::collapsible_parts(&element.items, triggers, contents, others)
+                    }
+                    _ => others.push(item.clone()),
+                },
+                _ => others.push(item.clone()),
+            }
+        }
     }
 
     fn pagination(&mut self, el: &ComponentViewElement, key: usize) -> WidgetView {
@@ -2985,4 +3059,113 @@ widget Preview {
             "AFTER takes t1; the hidden button's leaf consumes t2, so LAST falls back to its literal"
         );
     }
+
+    /// PLAN-131：文本游标收尾断言。渲染一遍后提供的 AV 文本必须全部被消费——
+    /// 每个文本叶恰好消费一次，否则其后的文字错位。对仓库内的每个示例源做一遍。
+    fn text_leaf_count(items: &[ComponentViewItem]) -> usize {
+        items
+            .iter()
+            .map(|item| match item {
+                ComponentViewItem::Text(_) => 1,
+                ComponentViewItem::Element(element) => {
+                    usize::from(element.tag == "text" && element.label.is_some())
+                        + text_leaf_count(&element.items)
+                }
+                ComponentViewItem::Cond(cond) => {
+                    text_leaf_count(&cond.then_items) + text_leaf_count(&cond.else_items)
+                }
+                ComponentViewItem::For(each) => text_leaf_count(&each.items),
+                ComponentViewItem::Entry(_) => 0,
+            })
+            .sum()
+    }
+
+    fn contains_for(items: &[ComponentViewItem]) -> bool {
+        items.iter().any(|item| match item {
+            ComponentViewItem::For(_) => true,
+            ComponentViewItem::Element(element) => contains_for(&element.items),
+            ComponentViewItem::Cond(cond) => {
+                contains_for(&cond.then_items) || contains_for(&cond.else_items)
+            }
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn every_provided_text_is_consumed_once_on_the_example_sources() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+        let mut checked = 0;
+        let mut skipped_for = 0;
+        let mut offenders = Vec::new();
+        let mut sources: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
+            .expect("examples/ui exists")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("src/front/app.at"))
+            .filter(|path| path.is_file())
+            .collect();
+        sources.sort();
+        for path in sources {
+            let Ok(source) = std::fs::read_to_string(&path) else { continue };
+            let Ok(nodes) = project_component_candidates(&source) else { continue };
+            let tree = &nodes[0].view.tree;
+            if contains_for(tree) {
+                // `for` 的行数取决于数据，静态算不出叶数。
+                skipped_for += 1;
+                continue;
+            }
+            let leaves = text_leaf_count(tree);
+            let tokens: Vec<String> = (0..leaves).map(|index| format!("t{index}")).collect();
+            let state = State::new(BTreeMap::new());
+            let (provided, leftover) = text_cursor_leftover(tree, &tokens, &[], &state);
+            checked += 1;
+            if provided != leftover && leftover != 0 {
+                offenders.push(format!(
+                    "{}: provided {provided}, leftover {leftover}",
+                    path.display()
+                ));
+            }
+        }
+        assert!(checked >= 10, "expected to check the example sources, checked {checked}, skipped for loops {skipped_for}");
+        assert!(
+            offenders.is_empty(),
+            "{} source(s) leave AV texts unconsumed:\n{}",
+            offenders.len(),
+            offenders.join("\n")
+        );
+    }
+
+    /// PLAN-131：折叠部件所在的容器里，不属于触发器/内容的子项照常渲染并被消费。
+    #[test]
+    fn collapsible_keeps_the_group_label_around_its_parts() {
+        let source = r#"widget Preview {
+    view {
+        col {
+            collapsible (open: "true") {
+                sidebar-group {
+                    sidebar_group_label (text: "General") {}
+                    collapsible-trigger { text "Toggle" }
+                    collapsible-content { text "Body" }
+                }
+            }
+            text "AFTER"
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked collapsible view");
+        let tree = &nodes[0].view.tree;
+        let state = State::new(BTreeMap::new());
+        let tokens = vec!["t0".to_owned(), "t1".to_owned()];
+        let (provided, leftover) = text_cursor_leftover(tree, &tokens, &[], &state);
+        assert_eq!((provided, leftover), (2, 0), "every provided text is consumed");
+        let View::Column { children, .. } = view(1, 0, tree, &tokens, &[], &state) else {
+            panic!("expected frame column")
+        };
+        let View::Column { children: inner, .. } = &children[0] else { panic!("expected the page column") };
+        let mut texts = Vec::new();
+        texts_of(inner, &mut texts);
+        // 触发器的文字成了按钮标签（t0），内容里的文字取下一个 token（t1）。
+        assert_eq!(texts, vec!["General".to_owned(), "t1".to_owned(), "AFTER".to_owned()]);
+        assert!(matches!(control_action(tree, &[], &[], &state, 0), Some(Action::Collapsible { open: false, .. })));
+    }
 }
+

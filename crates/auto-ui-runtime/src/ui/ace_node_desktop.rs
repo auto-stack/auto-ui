@@ -4705,6 +4705,14 @@ impl NodeDesktopBridge {
                             "polled": s.polled,
                             "late_dropped": s.late_dropped,
                             "stale_rejected": s.stale_rejected,
+                            // PLAN-131：文本游标收尾——渲染一遍后还有多少 AV 文本没被消费。
+                            "text_cursor": s.widget_tree.as_deref().and_then(|tree| {
+                                let state = s.widget_instances.first()?;
+                                let texts = s.texts.first().map(Vec::as_slice).unwrap_or_default();
+                                let values = s.widget_values.first().map(AsRef::as_ref).unwrap_or_default();
+                                let (provided, leftover) = widgets::text_cursor_leftover(tree, texts, values, state);
+                                Some(serde_json::json!({"provided": provided, "leftover": leftover}))
+                            }),
                             "texts": s.texts,
                             "labels": s.labels,
                             "states": s.states,
