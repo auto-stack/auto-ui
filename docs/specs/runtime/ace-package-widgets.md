@@ -389,4 +389,4 @@ handler toggles only the host-side binding in `widget_state.bindings`; the
 component lane has no model-field write-back (only the package lane writes typed
 input back). A handler whose body calls a foreign function such as `toast()` is
 not compiled into the AV lane, so its button reports
-`no \`on <handler>\` handler is declared`.
+`no `on <handler>` handler is declared`.
