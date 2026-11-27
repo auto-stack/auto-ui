@@ -60,6 +60,23 @@ pub enum Action {
         key: usize,
         page: u32,
     },
+    /// PLAN-131 P2：单值开关（checkbox / switch / toggle）。`checked` 是切换后的状态。
+    Toggle {
+        key: usize,
+        checked: bool,
+    },
+    /// PLAN-131 P2：单选组（radiogroup）。`index` 是按原源顺序的项序号。
+    Radio {
+        key: usize,
+        index: usize,
+    },
+    /// PLAN-131 P2：按钮组（togglegroup）。`pressed` 是该项按下后的状态。
+    ToggleGroup {
+        key: usize,
+        item: usize,
+        pressed: bool,
+        multiple: bool,
+    },
     Slide {
         key: usize,
         value: f32,
@@ -81,6 +98,9 @@ pub(super) struct State {
     inputs: BTreeMap<usize, String>,
     selected: BTreeMap<usize, usize>,
     bindings: BTreeMap<String, bool>,
+    /// PLAN-131 P2：单值开关（按元素 span）与单选组选中项（按组 span）。
+    checks: BTreeMap<usize, bool>,
+    radios: BTreeMap<usize, usize>,
     pages: BTreeMap<usize, u32>,
     slider: BTreeMap<usize, f32>,
     scroll: BTreeMap<usize, ScrollMetrics>,
@@ -99,6 +119,8 @@ impl State {
             inputs: BTreeMap::new(),
             selected: BTreeMap::new(),
             bindings,
+            checks: BTreeMap::new(),
+            radios: BTreeMap::new(),
             pages: BTreeMap::new(),
             slider: BTreeMap::new(),
             scroll: BTreeMap::new(),
@@ -175,6 +197,26 @@ impl State {
                     self.disclosure.insert(key, open);
                 }
             }
+            Action::Toggle { key, checked } => {
+                self.checks.insert(key, checked);
+                self.focus = Some(key);
+            }
+            Action::Radio { key, index } => {
+                self.radios.insert(key, index);
+                self.focus = Some(key);
+            }
+            Action::ToggleGroup { key, item, pressed, multiple } => {
+                let pressed_items = self.expanded.entry(key).or_default();
+                if pressed {
+                    if !multiple {
+                        pressed_items.clear();
+                    }
+                    pressed_items.insert(item);
+                } else {
+                    pressed_items.remove(&item);
+                }
+                self.focus = Some(key);
+            }
             Action::Page { key, page } => {
                 self.pages.insert(key, page);
             }
@@ -202,6 +244,8 @@ impl State {
             "expanded": self.expanded,
             "disclosure": self.disclosure,
             "bindings": self.bindings,
+            "checks": self.checks,
+            "radios": self.radios,
             "pages": self.pages,
             "slider": self.slider,
             "carousel": self.carousel.positions(),
@@ -703,6 +747,147 @@ impl Renderer<'_> {
         }
     }
 
+    /// PLAN-131 P2：单值开关的当前状态——已写过的状态优先，其次 `checked` 字面量。
+    fn toggle_state(&self, el: &ComponentViewElement, key: usize) -> bool {
+        self.state
+            .checks
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| flag(el, "checked"))
+    }
+
+    fn toggle_control(
+        &mut self,
+        el: &ComponentViewElement,
+        key: usize,
+        classes: &str,
+        switch_look: bool,
+    ) -> WidgetView {
+        let checked = self.toggle_state(el, key);
+        let disabled = flag(el, "disabled");
+        let label = self.label(el);
+        let action = (!disabled).then_some(Action::Toggle { key, checked: !checked });
+        self.targets.push(Control {
+            key,
+            label: label.clone(),
+            parent: None,
+            target: Target::Button {
+                action: action.clone(),
+                expanded: None,
+                selected: Some(checked),
+            },
+        });
+        if switch_look {
+            let glyph = if checked { "◉" } else { "○" };
+            let text = if label.is_empty() { glyph.to_owned() } else { format!("{glyph} {label}") };
+            self.button_view(key, text, classes, action)
+        } else if el.tag == "toggle" {
+            let text = if checked { format!("[{label}]") } else { label };
+            self.button_view(key, text, classes, action)
+        } else {
+            let (session, instance) = (self.session, self.instance);
+            View::Checkbox {
+                is_checked: checked,
+                label,
+                on_toggle: action.map(|action| NodeDesktopMsg::Widget { session, instance, action }),
+                style: Some(Style::parse(classes).unwrap_or_default()),
+            }
+        }
+    }
+
+    /// 收集 `items` 里（递归）指定标签的元素，保持原源顺序。
+    fn collect_tag<'a>(
+        items: &'a [ComponentViewItem],
+        tag: &str,
+        out: &mut Vec<&'a ComponentViewElement>,
+    ) {
+        for item in items {
+            match item {
+                ComponentViewItem::Element(element) => {
+                    if element.tag == tag {
+                        out.push(element);
+                    }
+                    Self::collect_tag(&element.items, tag, out);
+                }
+                ComponentViewItem::Cond(condition) => {
+                    Self::collect_tag(&condition.then_items, tag, out);
+                    Self::collect_tag(&condition.else_items, tag, out);
+                }
+                ComponentViewItem::For(each) => Self::collect_tag(&each.items, tag, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn radiogroup(&mut self, el: &ComponentViewElement, key: usize) -> WidgetView {
+        let mut items = Vec::new();
+        Self::collect_tag(&el.items, "radioitem", &mut items);
+        let default = literal(el, "default").map(str::to_owned);
+        let selected = self.state.radios.get(&key).copied().or_else(|| {
+            default.as_ref().and_then(|value| {
+                items
+                    .iter()
+                    .position(|item| literal(item, "value") == Some(value.as_str()))
+            })
+        });
+        let disabled = flag(el, "disabled");
+        let mut views = Vec::new();
+        for (index, item) in items.into_iter().enumerate() {
+            let item_key = item.span.start;
+            let value = literal(item, "value").unwrap_or_default().to_owned();
+            let on_select =
+                (!(disabled || flag(item, "disabled"))).then_some(Action::Radio { key, index });
+            self.targets.push(Control {
+                key: item_key,
+                label: value,
+                parent: Some(key),
+                target: Target::Button {
+                    action: on_select.clone(),
+                    expanded: None,
+                    selected: Some(selected == Some(index)),
+                },
+            });
+            let (session, instance) = (self.session, self.instance);
+            views.push(View::Radio {
+                label: String::new(),
+                is_selected: selected == Some(index),
+                on_select: on_select.map(|action| NodeDesktopMsg::Widget { session, instance, action }),
+                style: None,
+            });
+        }
+        View::col().spacing(4).children(views).build()
+    }
+
+    fn togglegroup(&mut self, el: &ComponentViewElement, key: usize, classes: &str) -> WidgetView {
+        let mut items = Vec::new();
+        Self::collect_tag(&el.items, "togglegroup-item", &mut items);
+        let multiple = literal(el, "type") == Some("multiple");
+        let mut views = Vec::new();
+        for (index, item) in items.into_iter().enumerate() {
+            let item_key = item.span.start;
+            let pressed = self
+                .state
+                .expanded
+                .get(&key)
+                .is_some_and(|items| items.contains(&index));
+            let action = Action::ToggleGroup { key, item: index, pressed: !pressed, multiple };
+            let label = self.label(item);
+            self.targets.push(Control {
+                key: item_key,
+                label: label.clone(),
+                parent: Some(key),
+                target: Target::Button {
+                    action: Some(action.clone()),
+                    expanded: None,
+                    selected: Some(pressed),
+                },
+            });
+            let text = if pressed { format!("[{label}]") } else { label };
+            views.push(self.button_view(item_key, text, classes, Some(action)));
+        }
+        View::row().spacing(4).children(views).build()
+    }
+
     pub(super) fn display(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::StrLit(value) => Some(value.clone()),
@@ -897,6 +1082,14 @@ impl Renderer<'_> {
                     .child(View::text(format!("{value} / {max}")))
                     .build()
             }
+            // PLAN-131 P2：开关族——checkbox / switch / toggle 单值，radiogroup 单选组，
+            // togglegroup 单/多选组。状态进 `widget_state.checks` / `widget_state.radios`
+            // / `widget_state.expanded`，每个可操作项都注册脚本可派发 target。
+            "checkbox" => self.toggle_control(el, key, classes, false),
+            "switch" => self.toggle_control(el, key, classes, true),
+            "toggle" => self.toggle_control(el, key, classes, false),
+            "radiogroup" => self.radiogroup(el, key),
+            "togglegroup" => self.togglegroup(el, key, classes),
             "slider" => {
                 let min = self.number(el, "min", 0.0);
                 let max = self.number(el, "max", 100.0).max(min);
@@ -1717,5 +1910,192 @@ widget Preview {
         state.apply(accessibility_action(7, tree, &[], &[], &state, collapse).unwrap());
         let queued = request(Request::Increment, opened.nodes[1].0);
         assert!(accessibility_action(7, tree, &[], &[], &state, queued).is_none());
+    }
+/// PLAN-131 P2：checkbox 的初始态、点击派发、禁用拒绝与重绘。
+    #[test]
+    fn checkbox_toggle_state_dispatches_and_marks_disabled() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "cb") {
+            row {
+                checkbox (id: "terms1") {}
+                checkbox (id: "terms2", checked: "true") {}
+                checkbox (id: "terms3", disabled: "true") {}
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked checkbox view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
+            panic!("expected frame column");
+        };
+        let View::Container { child, .. } = &children[0] else {
+            panic!("expected preview card container");
+        };
+        let View::Column { children: card, .. } = &**child else {
+            panic!("expected card column");
+        };
+        let View::Row { children: boxes, .. } = &card[0] else {
+            panic!("expected checkbox row");
+        };
+        let action_of = |view: &View<NodeDesktopMsg>| match view {
+            View::Checkbox {
+                on_toggle: Some(NodeDesktopMsg::Widget { action, .. }),
+                ..
+            } => Some(action.clone()),
+            _ => None,
+        };
+        assert!(matches!(&boxes[0], View::Checkbox { is_checked: false, .. }));
+        assert!(matches!(&boxes[1], View::Checkbox { is_checked: true, .. }));
+        assert!(matches!(&boxes[2], View::Checkbox { is_checked: false, .. }));
+        assert!(
+            action_of(&boxes[2]).is_none(),
+            "disabled checkbox must not dispatch"
+        );
+        let action = action_of(&boxes[0]).expect("enabled checkbox dispatches");
+        let Action::Toggle { key, checked } = action else {
+            panic!("expected a toggle action");
+        };
+        assert!(checked, "the action carries the flipped state");
+        state.apply(action);
+        let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
+            panic!("expected frame column after the toggle");
+        };
+        let View::Container { child, .. } = &children[0] else { panic!("expected card") };
+        let View::Column { children: card, .. } = &**child else { panic!("expected card column") };
+        let View::Row { children: boxes, .. } = &card[0] else { panic!("expected row") };
+        assert!(matches!(&boxes[0], View::Checkbox { is_checked: true, .. }));
+        assert_eq!(state.checks.get(&key), Some(&true));
+        assert_eq!(state.focus, Some(key));
+    }
+
+    /// PLAN-131 P2：switch 与 toggle 的可见状态跟随点击。
+    #[test]
+    fn switch_and_toggle_show_their_pressed_state() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "toggles") {
+            row {
+                switch (id: "airplane") {}
+                toggle (aria-label: "Toggle bold") { text "B" }
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked toggle view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let controls = |state: &State| -> Vec<View<NodeDesktopMsg>> {
+            let View::Column { children, .. } = view(1, 0, tree, &[], &[], state) else {
+                panic!("expected frame column");
+            };
+            let View::Container { child, .. } = &children[0] else { panic!("expected card") };
+            let View::Column { children: card, .. } = &**child else { panic!("expected card column") };
+            let View::Row { children: controls, .. } = &card[0] else { panic!("expected row") };
+            controls.clone()
+        };
+        let labels = |state: &State| {
+            controls(state)
+                .iter()
+                .map(|view| match view {
+                    View::Button { label, .. } => label.clone(),
+                    other => panic!("expected buttons for switch and toggle, got {other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&state), vec!["○".to_owned(), "B".to_owned()]);
+        let mut actions = Vec::new();
+        for control in controls(&state) {
+            let View::Button {
+                onclick: NodeDesktopMsg::Widget { action, .. },
+                ..
+            } = &control
+            else {
+                panic!("expected a dispatching button");
+            };
+            actions.push(action.clone());
+        }
+        for action in actions {
+            state.apply(action);
+        }
+        assert_eq!(labels(&state), vec!["◉".to_owned(), "[B]".to_owned()]);
+    }
+
+    /// PLAN-131 P2：radiogroup 互斥、togglegroup 多选。
+    #[test]
+    fn radiogroup_is_exclusive_and_togglegroup_honours_its_mode() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "groups") {
+            col {
+                radiogroup (default: "option-one") {
+                    radioitem (value: "option-one") {}
+                    radioitem (value: "option-two") {}
+                }
+                togglegroup (type: "multiple") {
+                    togglegroup-item (value: "bold") { text "B" }
+                    togglegroup-item (value: "italic") { text "I" }
+                }
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked group view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let groups = |state: &State| -> (Vec<View<NodeDesktopMsg>>, Vec<View<NodeDesktopMsg>>) {
+            let View::Column { children, .. } = view(1, 0, tree, &[], &[], state) else {
+                panic!("expected frame column");
+            };
+            let View::Container { child, .. } = &children[0] else { panic!("expected card") };
+            let View::Column { children: card, .. } = &**child else { panic!("expected card column") };
+            let View::Column { children: inner, .. } = &card[0] else { panic!("expected inner column") };
+            let View::Column { children: radios, .. } = &inner[0] else { panic!("expected radio column") };
+            let View::Row { children: group, .. } = &inner[1] else { panic!("expected toggle group row") };
+            (radios.clone(), group.clone())
+        };
+        let selections = |state: &State| {
+            let (radios, group) = groups(state);
+            let radio_state = radios
+                .iter()
+                .map(|view| matches!(view, View::Radio { is_selected: true, .. }))
+                .collect::<Vec<_>>();
+            let group_state = group
+                .iter()
+                .map(|view| matches!(view, View::Button { label, .. } if label.starts_with('[')))
+                .collect::<Vec<_>>();
+            (radio_state, group_state)
+        };
+        assert_eq!(selections(&state), (vec![true, false], vec![false, false]));
+
+        let (radios, _) = groups(&state);
+        let View::Radio {
+            on_select: Some(NodeDesktopMsg::Widget { action, .. }),
+            ..
+        } = &radios[1]
+        else {
+            panic!("expected a dispatching radio");
+        };
+        state.apply(action.clone());
+        assert_eq!(selections(&state), (vec![false, true], vec![false, false]));
+
+        let (_, group) = groups(&state);
+        let mut actions = Vec::new();
+        for item in group {
+            let View::Button {
+                onclick: NodeDesktopMsg::Widget { action, .. },
+                ..
+            } = &item
+            else {
+                panic!("expected a dispatching toggle item");
+            };
+            actions.push(action.clone());
+        }
+        for action in actions {
+            state.apply(action);
+        }
+        assert_eq!(selections(&state), (vec![false, true], vec![true, true]));
     }
 }
