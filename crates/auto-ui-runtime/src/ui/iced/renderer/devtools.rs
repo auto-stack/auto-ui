@@ -5161,7 +5161,7 @@ where
                 }
                 _ => None,
             });
-            iced::Subscription::batch(vec![tick, win, c.keyboard_subscription()])
+            iced::Subscription::batch(vec![tick, win, c.keyboard_subscription(), c.wake_subscription()])
         })
         .window(iced::window::Settings {
             size: seed,
@@ -5207,7 +5207,7 @@ where
             ),
             _ => None,
         });
-        iced::Subscription::batch(vec![tick, win, c.keyboard_subscription()])
+        iced::Subscription::batch(vec![tick, win, c.keyboard_subscription(), c.wake_subscription()])
     })
     .window(iced::window::Settings {
         size: seed,
@@ -5261,6 +5261,9 @@ enum TickWrapMsg<M: Clone + Debug> {
     /// 假值 → 分屏矩形投影 px 类几何全错(021 T-07 右面板错位蓝屏的定界
     /// 根因,evidence/022/t00-decision.md §3)。
     WindowResized(f32, f32),
+    /// PLAN-1134（D-1134-07）：后端完成唤醒——在途请求/包车道 owner 落地时
+    /// 由工作线程发出，空闲宿主据此立刻走一拍并重绘，不必等计时器。
+    BackendWake,
 }
 
 /// run_app 的内部组件包装(DevToolsWrapper 同款手法,不动 VM 轨)。
@@ -5345,6 +5348,31 @@ impl<C: Component + 'static> TickWrap<C>
 where
     C::Msg: Clone + Debug + Send + 'static,
 {
+    /// PLAN-1134（D-1134-07）：完成唤醒订阅。没有完成时这条流一直空转在
+    /// `notified().await` 上（不占 CPU）；一有完成就叫醒事件循环。
+    fn wake_subscription(&self) -> iced::Subscription<TickWrapMsg<C::Msg>> {
+        #[cfg(feature = "ace-bridge")]
+        {
+            iced::Subscription::run_with(0u64, |_| {
+                use iced_futures::futures::stream::StreamExt;
+                let notify = crate::ui::ace_node_desktop::backend_wake_handle();
+                iced_futures::futures::stream::unfold((), move |_| {
+                    let notify = notify.clone();
+                    async move {
+                        notify.notified().await;
+                        Some(((), ()))
+                    }
+                })
+                .map(|_| TickWrapMsg::<C::Msg>::BackendWake)
+                .boxed()
+            })
+        }
+        #[cfg(not(feature = "ace-bridge"))]
+        {
+            iced::Subscription::none()
+        }
+    }
+
     fn keyboard_subscription(&self) -> iced::Subscription<TickWrapMsg<C::Msg>> {
         if self.inner.key_bindings().is_empty() {
             return iced::Subscription::none();
@@ -5387,6 +5415,13 @@ where
             }
             TickWrapMsg::Key(key) => {
                 if let Some(message) = self.inner.key_message(&key) {
+                    self.inner.on(message);
+                }
+            }
+            // PLAN-1134（D-1134-07）：完成唤醒 = 立刻走一拍（结算 + 重绘），
+            // 不等计时器；没有计时器的组件只重绘。
+            TickWrapMsg::BackendWake => {
+                if let Some(message) = self.inner.tick_msg() {
                     self.inner.on(message);
                 }
             }

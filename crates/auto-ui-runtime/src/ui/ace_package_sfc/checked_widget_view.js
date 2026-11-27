@@ -1219,6 +1219,11 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'alert-dialog-description': 'p', 'alert-dialog-footer': 'div',
     'dialog-content': 'div', 'dialog-header': 'div', 'dialog-title': 'h2',
     'dialog-description': 'p', 'dialog-footer': 'div',
+    // PLAN-1134（V-05）：025 这类应用在受检包面里用到的其余原语——`badge` 是
+    // shadcn 的徽标（文本经 `text:` 属性进来），`svg`/`path`/`line` 是页面内联
+    // 图表的 SVG 原语（属性名保持原样：viewBox/d/stroke/…）。
+    badge: 'span',
+    svg: 'svg', path: 'path', line: 'line',
   };
   if (Object.hasOwn(native, tag)) return h(native[tag], props, children);
   if (/^(div|span|p|strong|em|small|h[1-6]|section|article|header|aside|main|table|thead|tbody|tr|th|td|ul|ol|li)$/.test(tag)) {

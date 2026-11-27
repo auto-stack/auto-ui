@@ -2,7 +2,8 @@
 // Holds all monitor state, sliding windows, sorting, tabs, and API calls.
 
 use back.api: system_snapshot, kill_process
-use fmt: n1, rate
+use fmt: n1, rate, str_gt, name_key, name_key2
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 store SysStore {
     model {
@@ -33,8 +34,8 @@ store SysStore {
         var mem_lit int = 0
         var cpu_color str = "bg-green-500"
         var mem_color str = "bg-green-500"
-        var cpu_segs = []
-        var mem_segs = []
+        var cpu_segs []SegRow = []
+        var mem_segs []SegRow = []
         var diskLabel str = "0 KB/s"
         var netLabel str = "0 KB/s"
         var netSent_s str = "0.0"
@@ -47,7 +48,7 @@ store SysStore {
         var procsView []ProcInfo = []
         var disks []DiskInfo = []
         var cores []CoreInfo = []
-        var users []UserInfo = []
+        var users []str = []
 
         // ---- Sliding Windows (30 points) ----
         var cpuHist []float = []
@@ -110,24 +111,24 @@ store SysStore {
     on {
         .Init -> {
             // ---- Configuration Restoration (sysmon.* with dash.* fallback) ----
-            var sp = storage.get("sysmon.speed")
-            if sp == "" { sp = storage.get("dash.speed") }
+            var sp = storage.get("sysmon.speed").clone()
+            if sp == "" { sp = storage.get("dash.speed").clone() }
             if sp == "fast" { .speedDiv = 1 }
             if sp == "normal" { .speedDiv = 4 }
             if sp == "slow" { .speedDiv = 10 }
 
-            var scol = storage.get("sysmon.sort_column")
-            if scol == "" { scol = storage.get("dash.sort_column") }
+            var scol = storage.get("sysmon.sort_column").clone()
+            if scol == "" { scol = storage.get("dash.sort_column").clone() }
             if scol != "" { .sortColumn = scol }
 
-            var sdir = storage.get("sysmon.sort_dir")
-            if sdir == "" { sdir = storage.get("dash.sort_dir") }
+            var sdir = storage.get("sysmon.sort_dir").clone()
+            if sdir == "" { sdir = storage.get("dash.sort_dir").clone() }
             if sdir != "" { .sortDir = sdir }
 
-            var atab = storage.get("sysmon.active_tab")
+            var atab = storage.get("sysmon.active_tab").clone()
             if atab != "" { .active_tab = atab }
 
-            var ptab = storage.get("sysmon.perf_tab")
+            var ptab = storage.get("sysmon.perf_tab").clone()
             if ptab != "" { .perf_tab = ptab }
 
             // ---- Initialize 30-point sliding windows with zero ----
@@ -212,12 +213,15 @@ store SysStore {
 
         .ConfirmKill -> {
             if .kill_target > 0 {
-                kill_process(.kill_target)
+                // 命令目标在第一个等待点前读入局部量（§5 命令目标捕获）：等待
+                // 期间别的事件可以改 `.kill_target`，本事件仍只作用于确认时的目标。
+                var target = .kill_target
                 .kill_dialog_open = false
                 .kill_target = 0
                 .kill_target_name = ""
                 .selected_pid = 0
                 .selected_proc_name = ""
+                let killed = kill_process(target).await
                 .Refresh()
             }
         }
@@ -257,79 +261,128 @@ store SysStore {
             if .sortColumn == "net" { .netH = f"网络${arrow}" }
             if .sortColumn == "pid" { .pidH = f"PID${arrow}" }
 
-            var remaining []ProcInfo = []
-            for p in .procs { remaining.push(p) }
+            // PLAN-1134（D-1134-05）：按当前列排出前 120 行。原先的逐轮选择排序是
+            // O(行数 × 120)，受检 AGE 面每次迭代都很贵（真窗实测名称列 645 ms、每次
+            // 刷新都跑到，实例锁被占 ⇒ UI 停顿 = D-1134-01）。这里改为**自底向上稳定
+            // 归并**：只对行下标排序，键按当前列预抽取成基本类型（名称列另取两个整型
+            // 序键），记录只在最后复制选中的行。归并稳定 ⇒ 同值取先出现者，与原先
+            // 严格选择排序的输出逐项一致（`plan1134_apply_sort` 以 130 行 6 列 × 升降
+            // 序对拍）。两面只用基本类型、列表下标读写与 `int`/`float` 比较。
+            var byName = .sortColumn == "name"
+            var useFloat = .sortColumn == "cpu" || .sortColumn == "disk" || .sortColumn == "net"
+            // 未知列（持久化偏好里可能有任意字符串）：不排序、按原顺序取前 120
+            // ——与改动前的选择排序在同一情形下的退化行为一致，不读空键表。
+            var sortable = useFloat || byName || .sortColumn == "mem" || .sortColumn == "pid"
+            var desc = .sortDir == "desc"
+            var kf []float = []
+            var ki []int = []
+            var ki2 []int = []
+            var kName []str = []
+            var total = .procs.len()
+            var src []int = []
+            var t = 0
+            while t < total {
+                src.push(t)
+                if useFloat {
+                    if .sortColumn == "cpu" { kf.push(.procs[t].cpu) }
+                    if .sortColumn == "disk" { kf.push(.procs[t].disk_kbs) }
+                    if .sortColumn == "net" { kf.push(.procs[t].net_kbs) }
+                } else if byName {
+                    ki.push(.procs[t].nameKey)
+                    ki2.push(.procs[t].nameKey2)
+                    kName.push(.procs[t].name.clone())
+                } else {
+                    if .sortColumn == "mem" { ki.push(.procs[t].mem_mb) }
+                    if .sortColumn == "pid" { ki.push(.procs[t].pid) }
+                }
+                t = t + 1
+            }
+            // 归并：每轮把长度 width 的有序段两两合并，稳定（相等时取左段）。
+            var width = 1
+            while sortable && width < total {
+                var dst []int = []
+                var lo = 0
+                while lo < total {
+                    var mid = lo + width
+                    if mid > total { mid = total }
+                    var hi = mid + width
+                    if hi > total { hi = total }
+                    var i = lo
+                    var j = mid
+                    while i < mid || j < hi {
+                        var takeRight = false
+                        if i < mid {
+                            if j < hi {
+                                var a = src[i]
+                                var b = src[j]
+                                if useFloat {
+                                    if desc {
+                                        if kf[b] > kf[a] { takeRight = true }
+                                    } else {
+                                        if kf[b] < kf[a] { takeRight = true }
+                                    }
+                                } else if byName {
+                                    // 名称列：键 1 → 键 2 → 逐字符 `str_gt`（都相等则取左段）。
+                                    var ka = ki[a]
+                                    var kb = ki[b]
+                                    if desc {
+                                        if kb > ka { takeRight = true }
+                                        else {
+                                            if kb == ka {
+                                                var k2a = ki2[a]
+                                                var k2b = ki2[b]
+                                                if k2b > k2a { takeRight = true }
+                                                else { if k2b == k2a { if str_gt(kName[b], kName[a]) { takeRight = true } } }
+                                            }
+                                        }
+                                    } else {
+                                        if kb < ka { takeRight = true }
+                                        else {
+                                            if kb == ka {
+                                                var k2a = ki2[a]
+                                                var k2b = ki2[b]
+                                                if k2b < k2a { takeRight = true }
+                                                else { if k2b == k2a { if str_gt(kName[a], kName[b]) { takeRight = true } } }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if desc {
+                                        if ki[b] > ki[a] { takeRight = true }
+                                    } else {
+                                        if ki[b] < ki[a] { takeRight = true }
+                                    }
+                                }
+                            }
+                        } else {
+                            takeRight = true
+                        }
+                        if takeRight {
+                            dst.push(src[j])
+                            j = j + 1
+                        } else {
+                            dst.push(src[i])
+                            i = i + 1
+                        }
+                    }
+                    lo = hi
+                }
+                src = dst
+                width = width * 2
+            }
             var out []ProcInfo = []
-            var n = remaining.len()
+            var n = total
             if n > 120 { n = 120 }
             var k = 0
             while k < n {
-                var bi = 0
-                var first = true
-                var bCpu float = 0.0
-                var bMem = 0
-                var bDisk float = 0.0
-                var bNet float = 0.0
-                var bPid = 0
-                var bName = ""
-                var idx = 0
-                for q in remaining {
-                    var take = false
-                    if first {
-                        take = true
-                    } else {
-                        if .sortColumn == "cpu" {
-                            if .sortDir == "desc" { if q.cpu > bCpu { take = true } }
-                            else { if q.cpu < bCpu { take = true } }
-                        }
-                        if .sortColumn == "mem" {
-                            if .sortDir == "desc" { if q.mem_mb > bMem { take = true } }
-                            else { if q.mem_mb < bMem { take = true } }
-                        }
-                        if .sortColumn == "pid" {
-                            if .sortDir == "desc" { if q.pid > bPid { take = true } }
-                            else { if q.pid < bPid { take = true } }
-                        }
-                        if .sortColumn == "disk" {
-                            if .sortDir == "desc" { if q.disk_kbs > bDisk { take = true } }
-                            else { if q.disk_kbs < bDisk { take = true } }
-                        }
-                        if .sortColumn == "net" {
-                            if .sortDir == "desc" { if q.net_kbs > bNet { take = true } }
-                            else { if q.net_kbs < bNet { take = true } }
-                        }
-                        if .sortColumn == "name" {
-                            if .sortDir == "desc" { if q.name > bName { take = true } }
-                            else { if q.name < bName { take = true } }
-                        }
-                    }
-                    if take {
-                        bi = idx
-                        bCpu = q.cpu
-                        bMem = q.mem_mb
-                        bDisk = q.disk_kbs
-                        bNet = q.net_kbs
-                        bPid = q.pid
-                        bName = q.name
-                        first = false
-                    }
-                    idx = idx + 1
-                }
-                out.push(remaining[bi])
-                var r2 []ProcInfo = []
-                var j = 0
-                for q in remaining {
-                    if j != bi { r2.push(q) }
-                    j = j + 1
-                }
-                remaining = r2
+                out.push(.procs[src[k]])
                 k = k + 1
             }
             .procsView = out
         }
 
         .Refresh -> {
-            let snap = system_snapshot()
+            let snap = system_snapshot().await
             if snap == nil || snap.summary == nil || snap.summary.cpu < 0.0 {
                 .backend_ok = "false"
             } else {
@@ -348,14 +401,23 @@ store SysStore {
                 .hostname = snap.summary.hostname
                 .uptimeS = snap.summary.uptime_s
 
-                .procs = snap.procs
                 var filled []ProcInfo = []
                 for raw in snap.procs {
-                    filled.push(ProcInfo { pid: raw.pid, name: raw.name, cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
+                    filled.push(ProcInfo { pid: raw.pid, name: raw.name, nameKey: name_key(raw.name), nameKey2: name_key2(raw.name), cpu: raw.cpu, mem_mb: raw.mem_mb, disk_kbs: raw.disk_kbs, net_kbs: raw.net_kbs, status: raw.status, cpu_s: n1(raw.cpu), mem_s: f"${raw.mem_mb}MB", disk_s: rate(raw.disk_kbs), net_s: rate(raw.net_kbs) })
                 }
                 .procs = filled
-                .disks = snap.disks
-                .cores = snap.cores
+                var diskRows []DiskInfo = []
+                for rawDisk in snap.disks {
+                    diskRows.push(DiskInfo { name: rawDisk.name, mount: rawDisk.mount, total_mb: rawDisk.total_mb, avail_mb: rawDisk.avail_mb })
+                }
+                .disks = diskRows
+                var coreRows []CoreInfo = []
+                var coreIdx = 0
+                while coreIdx < snap.cores.len() {
+                    coreRows.push(CoreInfo { name: f"core ${coreIdx}", usage: snap.cores[coreIdx] })
+                    coreIdx = coreIdx + 1
+                }
+                .cores = coreRows
                 .users = snap.users
 
                 // Format labels

@@ -67,11 +67,15 @@ pub fn generate_package_front_sfc(
     let mut units = super::ace_source_prep::prepare_store_units(units);
         back_api::append_contract(app_at, &mut units, back_api::BackendTarget::Scoped)?;
         // PLAN-119：单单元 inspection 看不见**跨单元 store 导入**（`.store.*` 会报
-    // `model has no field store`）。该类源改用组件面 prep 后的同源形做
-    // inspection（store 片断内联），units 仍按原始源 + store 模块装配。
+    // `model has no field store`）。该类源改走**包面投影**（与 AV `load_app`
+    // 同一条 `project_age_package_unit`：带 store 导入解析），不再对单源做
+    // 组件面 prep 后重试——单源 prep 无法凭空造出跨单元 store。
+    // PLAN-1134（T-03/V-05）：025 迁到 `List<T>`/显式类型后单源 prep 不再能
+    // 内联 store，故此处直接用包面 candidates。
     let candidates = match package_candidates(source) {
         Ok(candidates) => candidates,
         Err(error) => {
+            // master（PLAN-1146 系）：先按单源 prep + `List<T>` 拼写归一重试一次。
             let root = app_at
                 .ancestors()
                 .find(|path| path.join("pac.at").is_file())
@@ -79,8 +83,22 @@ pub fn generate_package_front_sfc(
             let prepared = super::ace_source_prep::prepare_component_source(root, source)
                 .map_err(|prep| format!("{error}; prep: {prep}"))?;
             let package_ready = p119_package_list_spelling(&prepared.source);
-            let probe = package_candidates(&package_ready);
-            probe?
+            match package_candidates(&package_ready) {
+                Ok(candidates) => candidates,
+                // PLAN-1134（T-03/V-05）：单源 prep 无法凭空造出**跨单元 store**，
+                // 025 这类 `use sys_store: …` + `.store.*` 的源要改走包面投影
+                // （与 AV `load_app` 同一条 `project_age_package_unit`）。
+                Err(retry) => {
+                    let entry = units
+                        .iter()
+                        .find(|unit| format!("{}::{}", unit.package, unit.id) == "app::app")
+                        .ok_or_else(|| {
+                            format!("{error}; retry: {retry}; entry module `app::app` is not in the package")
+                        })?;
+                    crate::ui::ace_route::route_candidates(entry, &units)
+                        .map_err(|package| format!("{error}; retry: {retry}; package: {package}"))?
+                }
+            }
         }
     };
         let root = candidates.first().ok_or("no AGE node candidate in the entry module")?;
@@ -466,22 +484,35 @@ fn generate_package_sfc_leaf(
 ) -> Result<PackageSfc, String> {
     // 受检描述：字段/初值/处理器赋值（同名一次编译）。
     let caps = package_caps();
-    let compiled = ace_core::source::age_package::compile_age_package_with_scenario(
-        units,
-        entry,
-        ace_av::age_component::LegacyWidgetAlias::Accept,
-        &caps,
-        &ace_av::age_component::ComponentScenario {
-            instances: 1,
-            ops: Vec::new(),
-        },
-    )
-    .map_err(|ds| {
-        ds.iter()
-            .map(|d| format!("{}: {}", d.code, d.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
+    let alias = ace_av::age_component::LegacyWidgetAlias::Accept;
+    let diagnostics = |ds: Vec<ace_core::atom_text::Diagnostic>| {
+        ds.iter().map(|d| format!("{}: {}", d.code, d.message)).collect::<Vec<_>>().join("; ")
+    };
+    // PLAN-1134（复审 R2）：widget-runtime 模式是带场景模式的**超集**（同一份描述与
+    // 受检模块，外加 widget 运行时入口），所以先按它编译一次——下面走受检 widget 分支
+    // 时直接复用，不必把整个包再编译第二遍（025 实测 14.8 s → 约一半）。它失败时回退
+    // 到带场景模式，后续路径与此前逐字节一致。
+    let runtime_compiled = ace_core::source::age_package::compile_age_package_widget_runtime(
+        units, entry, alias, &caps,
+    ).ok();
+    let scenario_compiled;
+    let compiled: &ace_core::source::age_package::AgePackageCompilation = match &runtime_compiled {
+        Some(compiled) => compiled,
+        None => {
+            scenario_compiled = ace_core::source::age_package::compile_age_package_with_scenario(
+                units,
+                entry,
+                alias,
+                &caps,
+                &ace_av::age_component::ComponentScenario {
+                    instances: 1,
+                    ops: Vec::new(),
+                },
+            )
+            .map_err(&diagnostics)?;
+            &scenario_compiled
+        }
+    };
     let node = compiled.entry_node()
         .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
     let entry_component = compiled.description.components.iter()
@@ -499,9 +530,13 @@ fn generate_package_sfc_leaf(
                 .expect("validated route entry").source = source.clone();
             live_units
         });
-        return checked_widgets::generate(
-            live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell,
-        );
+        // 单元没有替换、且 widget-runtime 编译可用：复用它；否则按原路重新编译。
+        return match (&runtime_compiled, live_units.as_deref()) {
+            (Some(compiled), None) => checked_widgets::generate_compiled(units, entry, compiled, route.as_ref(), shell),
+            _ => checked_widgets::generate(
+                live_units.as_deref().unwrap_or(units), entry, &caps, route.as_ref(), shell,
+            ),
+        };
     }
     if !shell && route.as_ref().is_some_and(|page| {
         page.commands.is_empty() && page.web_params.is_empty()

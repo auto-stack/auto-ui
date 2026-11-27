@@ -432,3 +432,4 @@ display-only receipts, and why the `Cancel` and `Continue` buttons of
 `alert-dialog` do not dispatch: the page clears `show` in the same handler as
 the toast call, so once opened there the dialog cannot be closed again. Closing
 it needs the language side to admit `toast` as a host operation.
+

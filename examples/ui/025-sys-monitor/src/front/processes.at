@@ -1,6 +1,7 @@
 // src/front/processes.at — Process list. PLAN-684：去选中横幅；右键结束；
 // 紧凑表 + 1 位小数显示串；名称窄列。
 use sys_store: SysStore
+use types: ProcInfo, DiskInfo, CoreInfo, SegRow
 
 widget ProcessesView {
     msg {

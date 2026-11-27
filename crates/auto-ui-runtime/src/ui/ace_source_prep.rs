@@ -5076,7 +5076,7 @@ pub fn prepare_store_units(
         // PLAN-131 T-20：store 单元原生导入的成员名（随 store 内联进入消费单元）。
         let mut store_imported: Vec<String> = Vec::new();
         for unit in out.iter().filter(|u| is_pure_store(&u.source)) {
-            for name in imported_type_names(&unit.source) {
+            for name in imported_names(&unit.source) {
                 if !store_imported.contains(&name) {
                     store_imported.push(name);
                 }
@@ -5089,13 +5089,12 @@ pub fn prepare_store_units(
                 .filter_map(|d| type_decl_name(d).map(str::to_string))
                 .collect();
             // PLAN-131 T-20：store 单元原生导入的记录类型同样不注入。
-            let imported = imported_type_names(&unit.source);
+            let imported = imported_names(&unit.source);
             let missing: Vec<&String> = store_types
                 .iter()
                 .filter(|d| {
                     type_decl_name(d).is_some_and(|n| {
-                        !own.iter().any(|o| o == n)
-                            && !imported.iter().any(|i| i == &n.to_string())
+                        !own.iter().any(|o| o == n) && !imported.iter().any(|i| i == n)
                     })
                 })
                 .collect();
@@ -5124,13 +5123,16 @@ pub fn prepare_store_units(
                 .filter_map(|d| type_decl_name(d).map(str::to_string))
                 .collect();
             let declared_src = declared.join("\n");
+            // 已从兄弟单元 `use` 进来的名字不再注入（显式导入 + 注入同名声会报
+            // `source.module-duplicate-declaration`/`-import`；025 的 `SegRow` 实证）。
+            let imported_here = imported_names(&unit.source);
             let mut missing: Vec<String> = Vec::new();
-            // PLAN-131 T-20：单元经 `use <module>: <Name>` 原生导入的记录类型也算
-            // 「已有」——注入一份局部声明会与导入符号同名，包面装载期报
-            // `source.module-duplicate-declaration`（013 的 `use types: Todo, TodoCompletion`）。
-            // store 单元被整块内联进消费单元时带着自己的导入，所以 store 单元原生
-            // 导入的名字同样算「已有」。
-            let mut imported = imported_type_names(&unit.source);
+            // PLAN-131 T-20：单元自己导入的名字由上面 `imported_here`/`imported_names`
+            // 覆盖；这里补的是 master 的规则没有的那一半——store 单元被整块内联进
+            // 消费单元时带着自己的导入，所以 store 单元原生导入的记录类型也算「已有」
+            //（013 的 `use types: Todo, TodoCompletion`：注入局部 `type Todo` 会与
+            // 带进来的导入同名，包面报 `source.module-duplicate-declaration`）。
+            let mut imported = imported_names(&unit.source);
             for name in &store_imported {
                 if !imported.contains(name) {
                     imported.push(name.clone());
@@ -5140,7 +5142,7 @@ pub fn prepare_store_units(
             // 类型必须在消费单元里也存在（PLAN-119 既有规则）。
             for decl in &store_types {
                 let Some(name) = type_decl_name(decl) else { continue };
-                if declared.iter().any(|d| d == name) || imported.iter().any(|n| n == &name) {
+                if declared.iter().any(|d| d == name) || imported.iter().any(|i| i == name) {
                     continue;
                 }
                 if !missing.iter().any(|m| *m == *decl) {
@@ -5152,6 +5154,9 @@ pub fn prepare_store_units(
             // `chat_sidebar` 的 `[]Contact` 参数与视图站点，store 的 model/msg 里
             // 没有它——由引用侧定型才能补齐。
             for name in undeclared_type_names(&unit.source, &declared_src) {
+                if imported_here.iter().any(|i| i == &name) {
+                    continue;
+                }
                 let Some((_, decl)) = package_types.iter().find(|(n, _)| *n == name) else {
                     continue;
                 };
@@ -5477,32 +5482,30 @@ fn section_text(src: &str, kw: &str) -> String {
 /// `style` 声明或注释夹在两条 `use` 之间时（017 的 app：`use stylekit…`、
 /// `style main_shell…`、`use themes…`），这里仍落在全部导入之后——包面要求
 /// 导入先于声明，插早了会让后一条 `use` 报 `module-import-order`。
-/// PLAN-131 T-20：单元经 `use <module>: a, b` 导入的成员名（整行一条、逗号分隔；
-/// `use { package: … }` 包导入与无成员的 `use <module>` 不在其中）。
-fn imported_type_names(src: &str) -> Vec<String> {
-    src.lines()
-        .filter_map(|line| {
-            let t = line.trim_start();
-            if !t.starts_with("use ") || t.starts_with("use {") {
-                return None;
+
+/// PLAN-1134/PLAN-110 交叉：单元**显式 `use` 进来的名字**（`use types: ProcInfo,
+/// DiskInfo` → 两者）。类型注入据此跳过已被导入的名字——否则显式导入 + 注入
+/// 同一类型会让包面报 `source.module-duplicate-import`（025 的 `DiskInfo` 实证）。
+fn imported_names(src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let Some(rest) = line.trim().strip_prefix("use ") else { continue };
+        let Some((_, list)) = rest.split_once(':') else { continue };
+        for item in list.trim_end_matches(';').split(',') {
+            let item = item.trim();
+            let name = item
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .rsplit("::")
+                .next()
+                .unwrap_or("");
+            if !name.is_empty() && name.chars().next().is_some_and(char::is_alphabetic) {
+                names.push(name.to_string());
             }
-            let (_, items) = t[4..].split_once(':')?;
-            Some(
-                items
-                    .split(',')
-                    .map(|item| item.trim())
-                    .filter(|item| !item.is_empty())
-                    .map(|item| {
-                        item.split(|c: char| c.is_whitespace() || c == '<')
-                            .next()
-                            .unwrap_or("")
-                            .to_string()
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .flatten()
-        .collect()
+        }
+    }
+    names
 }
 
 fn after_imports_before_decls(src: &str) -> usize {

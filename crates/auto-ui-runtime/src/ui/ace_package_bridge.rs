@@ -20,18 +20,20 @@ use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use crate::ui::ace_state_bridge::{initial_of, AceStateValue, DispatchOutcome, DropReason};
 use crate::back_proxy::{FileBackendSession, SessionSpec};
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
-use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex}};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex}};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod frame;
 mod live;
+
+use live::{OwnedEvent, OwnerHandle, OwnerProgress};
+use crate::ui::ace_state_bridge::{EventRecord, EventTerminal};
+mod file_dialog_io;
 mod scene;
 pub(crate) mod file_directory;
 pub(crate) mod file_mutation;
 pub(crate) mod file_open;
-mod file_dialog_io;
 pub(crate) mod preferences;
 mod todo_service;
 pub use frame::{PackageAction, PackageFrame};
@@ -50,11 +52,10 @@ use todo_service::TodoTab;
 #[derive(Debug)]
 pub(crate) enum PackageEventInput {
     Activation,
-    Text(String),
     /// PLAN-120（T-15）：受检编辑器内容变化。`oninput` 的 AGE 语义是"内容
-    /// 变了"，处理器经 `code_editor_text(key)` 读注册表——不带文本载荷（带
-    /// 的话会和 `.SrcChanged(i)` 这类按循环键绑参的 handler 冲突）。
+    /// 变了"，处理器经 `code_editor_text(key)` 读注册表——不带文本载荷。
     EditorChange,
+    Text(String),
     Pointer { x: f32, y: f32 },
     /// PLAN-118：canvas 笔事件（onpenstart/move/end，携带逻辑坐标）。
     Pen { x: f32, y: f32, phase: PenPhase },
@@ -115,19 +116,13 @@ impl PackageEventInput {
             Self::Hit(id) if action.source.key.eq_ignore_ascii_case("onhit") => {
                 vec![AceStateValue::Str(id)]
             }
-            Self::EditorChange if action.source.key.eq_ignore_ascii_case("oninput") => {
-                action.source.args.iter().map(AceStateValue::from).collect()
-            }
             Self::Text(text) => {
+                let position = action.input_value.ok_or_else(refused)?;
                 let mut args: Vec<_> = action.source.args.iter().map(AceStateValue::from).collect();
-                // PLAN-110：handler 不收文本时，键入全文只写 `value: .field` 绑定。
-                match action.input_value {
-                    Some(position) if position == args.len() => args.push(AceStateValue::Str(text)),
-                    Some(position) => {
-                        *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
-                    }
-                    None if action.value_field.is_some() => {}
-                    None => return Err(refused()),
+                if position == args.len() {
+                    args.push(AceStateValue::Str(text));
+                } else {
+                    *args.get_mut(position).ok_or_else(refused)? = AceStateValue::Str(text);
                 }
                 args
             }
@@ -207,18 +202,46 @@ struct PackageTimer {
     message: String,
 }
 
+/// PLAN-1134（T-02）：一个实例的在途工作 = 它的 owner 线程 + 待处理队列。
 struct PackageHttpWork {
     generation: u64,
-    message: String,
     cancel: Arc<AtomicBool>,
-    worker: Option<JoinHandle<Result<PackageFrame, String>>>,
+    owner: OwnerHandle,
 }
 
 impl Drop for PackageHttpWork {
     fn drop(&mut self) {
+        // 卸载/释放 owner：线程在下一轮把排队与挂起的事件结算为 `Cancelled` 后退出。
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
+
+/// PLAN-1134（AC-01）：台账行的时间与门闩状态（见 [`PackageStateEngine::event_rows_snapshot`]）。
+/// PLAN-1134（AC-01）：包车道台账的一行（见 [`PackageStateEngine::event_rows_snapshot`]）。
+pub struct LedgerRow {
+    pub seq: u64,
+    pub identity: String,
+    pub msg: String,
+    pub terminal: String,
+    /// 派发时该实例已有请求在途。
+    pub latched: bool,
+    pub dispatched_ms: u128,
+    /// 未结算为 `None`。
+    pub settled_ms: Option<u128>,
+}
+
+#[derive(Clone, Copy)]
+struct EventMeta {
+    latched: bool,
+    dispatched_ms: u128,
+    settled_ms: Option<u128>,
+}
+
+/// PLAN-1134（T-02）：单个实例 owner 的待处理事件上限（超出 = `Overloaded`，不接纳）。
+const OWNER_QUEUE_CAP: usize = 16;
+
+/// PLAN-1134（T-02）：包车道事件台账上限（与组件车道同值）。
+const OWNER_EVENT_LOG_CAP: usize = 256;
 
 #[derive(Default)]
 pub(super) struct PackageSnapshot {
@@ -234,15 +257,22 @@ pub struct PackageStateEngine {
     event_anchor: Span,
     alias: LegacyWidgetAlias,
     message_spans: BTreeMap<String, Span>,
-    /// PLAN-120（T-15）：消息的载荷元数——脚本化 `send` 对 unit 消息不能塞
-    /// 一个多余的实参（派发会被具名拒：`entry expects 0 args`）。
-    message_arities: BTreeMap<String, usize>,
     slots: Vec<Slot>,
     next_generation: u64,
     checked_views: bool,
     startup_handlers: BTreeSet<usize>,
     live_package: Option<Arc<LivePackage>>,
     http_work: BTreeMap<usize, PackageHttpWork>,
+    /// PLAN-1134（T-02）：包车道事件台账（含 `Dropped(HttpBusy/Overloaded/Superseded)`）。
+    event_log: VecDeque<EventRecord>,
+    /// PLAN-1134（T-02）：owner 已回收、尚未发布的结果（实例下标、世代、结果）。
+    pending_progress: VecDeque<(usize, u64, OwnerProgress)>,
+    next_event_seq: u64,
+    current_event_seq: Option<u64>,
+    /// PLAN-1134（AC-01）：派发时该实例已有请求在途的事件序号（台账配对的门闩状态）。
+    event_meta: BTreeMap<u64, EventMeta>,
+    /// 台账时间的零点（引擎创建时刻）。
+    created: Instant,
     timers: Vec<PackageTimer>,
     file_directory: Option<FileDirectoryBinding>,
     file_mutation: Option<FileMutationBinding>,
@@ -254,6 +284,8 @@ pub struct PackageStateEngine {
     todo_reply: Option<String>,
     todo_service: Option<(ServiceBinding, RealmId)>,
     todo_tabs: BTreeMap<String, TodoTab>,
+    /// PLAN-120（T-15）：`msg` 声明的载荷元数（脚本化 `send` / 流事件用）。
+    message_arities: BTreeMap<String, usize>,
 }
 
 /// The outcome of replaying child-to-parent root forwards drained by one update.
@@ -267,6 +299,61 @@ pub(crate) struct RootReplay {
 }
 
 impl PackageStateEngine {
+    /// PLAN-110：排空子→父转发进来的根消息，并按 checked dispatch 重放。
+    pub(crate) fn replay_root_forwards(&mut self, index: usize) -> RootReplay {
+        let mut replay = RootReplay::default();
+        let Some(live) = self.live_package.clone() else { return replay };
+        let forwards = live.take_root_forwards();
+        if forwards.is_empty() {
+            return replay;
+        }
+        replay.replayed = forwards.len();
+        let entry_node = self.entry_node;
+        for (message, args) in forwards {
+            let values: Vec<AceStateValue> = args.iter().map(AceStateValue::from).collect();
+            match self.dispatch_checked(
+                index,
+                entry_node,
+                // A forwarded message targets the root, not the child site it came from.
+                &[],
+                &message,
+                &values,
+                Span { start: 0, end: 0 },
+            ) {
+                Ok(DispatchOutcome::Delivered(states)) => replay.states = Some(states),
+                Ok(_) => replay.states = None,
+                Err(error) => {
+                    replay.states = None;
+                    replay.errors.push(error);
+                }
+            }
+        }
+        replay
+    }
+
+    /// PLAN-120（T-15）：`msg` 声明的载荷元数（脚本化 `send` 用）。
+    pub(super) fn message_arity(&self, message: &str) -> Option<usize> {
+        self.message_arities.get(message).copied()
+    }
+
+    /// PLAN-110（Q8）：可带记录载荷的根消息（流事件的路由面）。
+    pub fn payload_messages(&self, _identity: &str) -> Vec<(String, Vec<String>)> {
+        self.live_package.as_ref().map(|live| live.payload_messages()).unwrap_or_default()
+    }
+
+    /// PLAN-110：按记录字段派发一条根消息（流事件的目标带载荷时用）。
+    pub(crate) fn dispatch_root_record(
+        &mut self,
+        identity: &str,
+        message: &str,
+        fields: &[ComponentFieldValue],
+    ) -> Result<DispatchOutcome, String> {
+        let index = self.slot(identity).ok_or("checked view is not mounted")?;
+        self.dispatch_checked_input(
+            index, self.entry_node, &[], message, &[], Span { start: 0, end: 0 }, None, Some(fields),
+        )
+    }
+
     /// 以一次试验编译（1 实例、零 op）校验工程形状；错误带具名诊断码。
     pub fn new(
         units: Vec<PackageModuleInput>,
@@ -323,14 +410,6 @@ impl PackageStateEngine {
         if todo_reply.is_some() && live_package.is_none() {
             return Err("ace.desktop.todo-binding: a checked live entry view is required".into());
         }
-        // PLAN-120（T-14）：车道归属（live 会话 vs 无状态重放）决定共享 Store
-        // 能否承载；诊断开关打开时把这条事实打出来（默认零输出）。
-        if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
-            eprintln!(
-                "[package-lane] entry={entry} root={entry_node} entry_view={has_entry_view} checked={checked_views} live={}",
-                live_package.is_some()
-            );
-        }
         let startup_handlers = if checked_views && live_package.is_none() {
             Self::initial_widget_handlers(&compiled, entry_node)?
         } else {
@@ -352,6 +431,12 @@ impl PackageStateEngine {
             startup_handlers,
             live_package,
             http_work: BTreeMap::new(),
+            event_log: VecDeque::new(),
+            pending_progress: VecDeque::new(),
+            next_event_seq: 1,
+            current_event_seq: None,
+            event_meta: BTreeMap::new(),
+            created: Instant::now(),
             timers,
             file_directory,
             file_mutation,
@@ -391,11 +476,6 @@ impl PackageStateEngine {
 
     pub(super) fn set_routed_store_owner(&mut self, owner: Option<Arc<WidgetStoreOwner>>) {
         self.routed_store_owner = owner;
-    }
-
-    /// PLAN-120（T-15）：`msg` 声明的载荷元数（脚本化 `send` 用）。
-    pub(super) fn message_arity(&self, message: &str) -> Option<usize> {
-        self.message_arities.get(message).copied()
     }
 
     pub(super) fn refresh_routed_stores(&mut self) -> Vec<(usize, Result<Arc<PackageFrame>, String>)> {
@@ -535,7 +615,6 @@ impl PackageStateEngine {
             file_backend,
             owns_file_backend: self.file_backend.is_some(),
         };
-
         if let Some(live) = &self.live_package {
             let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));
             let (mount, store_leases, frame) = live.mount(
@@ -577,6 +656,7 @@ impl PackageStateEngine {
     pub(crate) fn unmount(&mut self, identity: &str) {
         self.todo_tabs.remove(identity);
         if let Some(i) = self.slot(identity) {
+            self.settle_terminal(identity, |terminal| matches!(terminal, EventTerminal::InFlight), |_record| EventTerminal::Closed);
             let slot = &mut self.slots[i];
             for lease in slot.store_leases.drain(..) {
                 lease.close();
@@ -978,19 +1058,9 @@ impl PackageStateEngine {
             return Err("ace.desktop.widget-event-stale: view revision has changed".into());
         }
         let action = frame.enabled_action(target).ok_or("unknown or disabled checked view event target")?;
-        let binding = match &input {
-            PackageEventInput::Text(text) => action
-                .value_field
-                .as_deref()
-                .map(|field| (field.to_owned(), text.clone())),
-            _ => None,
-        };
-        let binding = binding.as_ref().map(|(field, text)| (field.as_str(), text.as_str()));
         let args = input.arguments(action)?;
         let index = self.slot(identity).expect("frame has a mounted slot");
-        let outcome = self.dispatch_checked_input(
-            index, action.node, &action.instance, &action.message, &args, action.anchor, binding, None,
-        )?;
+        let outcome = self.dispatch_checked(index, action.node, &action.instance, &action.message, &args, action.anchor)?;
         Ok((action.message.clone(), outcome))
     }
 
@@ -1017,33 +1087,58 @@ impl PackageStateEngine {
         Ok((action.message.clone(), outcome))
     }
 
+    /// PLAN-1134（T-02）：派发入口统一记账；终态先按本次返回值登记，在途项由
+    /// `poll_http_progress` / 卸载时结算。
     fn dispatch_checked(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)
         -> Result<DispatchOutcome, String>
     {
         self.dispatch_checked_input(index, node, instance, message, args, anchor, None, None)
     }
 
-    /// PLAN-110（Q8）：以记录载荷派发根消息（宿主流事件，如 SSE 的
-    /// `NewMessage(Message)`）；字段按 `payload_messages` 给出的声明序。
-    pub(crate) fn dispatch_root_record(
-        &mut self,
-        identity: &str,
-        message: &str,
-        fields: &[ComponentFieldValue],
-    ) -> Result<DispatchOutcome, String> {
-        let index = self.slot(identity).ok_or("checked view is not mounted")?;
-        self.dispatch_checked_input(
-            index, self.entry_node, &[], message, &[], Span { start: 0, end: 0 }, None, Some(fields),
-        )
-    }
-
-    /// PLAN-110（Q8）：带记录载荷入口的根消息及其字段（声明序）。
-    pub fn payload_messages(&self, _identity: &str) -> Vec<(String, Vec<String>)> {
-        self.live_package.as_ref().map(|live| live.payload_messages()).unwrap_or_default()
-    }
-
-    /// `input` is the (`value: .field` field, typed text) pair a text event writes first.
     fn dispatch_checked_input(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>)
+        -> Result<DispatchOutcome, String>
+    {
+        let (identity, generation) = (self.slots[index].identity.clone(), self.slots[index].generation);
+        let seq = self.next_event_seq;
+        self.next_event_seq += 1;
+        self.current_event_seq = Some(seq);
+        self.event_meta.insert(seq, EventMeta { latched: self.http_work.contains_key(&index), dispatched_ms: self.elapsed_ms(), settled_ms: None });
+        let result = self.dispatch_checked_inner(index, node, instance, message, args, anchor, input, record);
+        self.current_event_seq = None;
+        let terminal = match &result {
+            Ok(DispatchOutcome::Delivered(_)) => EventTerminal::Ok,
+            Ok(DispatchOutcome::InFlight) => EventTerminal::InFlight,
+            Ok(DispatchOutcome::Dropped(reason)) => EventTerminal::Dropped(reason.clone()),
+            Err(error) => EventTerminal::Error(error.clone()),
+        };
+        self.push_event(seq, identity, generation, message, terminal);
+        result
+    }
+
+    fn push_event(&mut self, seq: u64, identity: String, generation: u64, msg: &str, terminal: EventTerminal) {
+        self.event_log.push_back(EventRecord { seq, identity, generation, msg: msg.to_owned(), terminal });
+        while self.event_log.len() > OWNER_EVENT_LOG_CAP {
+            if let Some(dropped) = self.event_log.pop_front() {
+                self.event_meta.remove(&dropped.seq);
+            }
+        }
+    }
+
+    /// PLAN-1134（T-02）：按条件改写台账里已登记项的终态（仅尚未结算的项）。
+    fn settle_terminal(&mut self, identity: &str, keep: impl Fn(&EventTerminal) -> bool, replace: impl Fn(&EventRecord) -> EventTerminal) {
+        let now = self.elapsed_ms();
+        for record in self.event_log.iter_mut().filter(|record| record.identity == identity && keep(&record.terminal)) {
+            let next = replace(record);
+            if next != record.terminal {
+                record.terminal = next;
+                if let Some(meta) = self.event_meta.get_mut(&record.seq) {
+                    meta.settled_ms = Some(now);
+                }
+            }
+        }
+    }
+
+    fn dispatch_checked_inner(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>)
         -> Result<DispatchOutcome, String>
     {
         if node == self.entry_node && self.preferences.iter().any(|binding| binding.restore == message) {
@@ -1070,13 +1165,7 @@ impl PackageStateEngine {
             let states = frame.states.clone();
             preferences::save_changes(&self.preferences, &previous.states, &states);
             slot.publish_frame(frame, Instant::now());
-            // PLAN-110：重放子→父转发进来的根消息（HTTP 过渡由 uses_http 分支走 worker）。
-            let replay = self.replay_root_forwards(index);
-            for error in &replay.errors {
-                log::warn!("PLAN-110 root forward refused: {error}");
-            }
-            // A replayed forward publishes the frame the root model moved to.
-            return Ok(replay.states.map_or(DispatchOutcome::Delivered(states), DispatchOutcome::Delivered));
+            return Ok(DispatchOutcome::Delivered(states));
         }
         let mut trial = self.slots[index].clone();
         let values: Vec<_> = args.iter().map(initial_of).collect();
@@ -1095,114 +1184,232 @@ impl PackageStateEngine {
         Ok(DispatchOutcome::Delivered(states))
     }
 
+    /// PLAN-1134（T-02）：`uses_http` 包的每个事件都交给该实例的 owner：首个事件
+    /// 起 owner 线程；在途期间后到的事件**入队**（超出上限 = `Overloaded`，不按消息
+    /// 合并——同消息的两次点击是两个意图），由 owner 在挂起事件的段之间执行并提前建帧。
     fn start_http_update(&mut self, index: usize, event: LiveEvent<'_>) -> Result<DispatchOutcome, String> {
+        let seq = self.current_event_seq.unwrap_or(0);
         if self.http_work.contains_key(&index) {
-            return Ok(DispatchOutcome::Dropped(DropReason::HttpBusy));
+            let queue = Arc::clone(&self.http_work[&index].owner.queue);
+            let owned = {
+                let queue = queue.lock().unwrap_or_else(|error| error.into_inner());
+                if queue.len() >= OWNER_QUEUE_CAP {
+                    return Ok(DispatchOutcome::Dropped(DropReason::Overloaded));
+                }
+                OwnedEvent {
+                    instance: event.instance.to_vec(), message: event.message.to_owned(), args: event.args.to_vec(), seq,
+                    input: event.input.map(|(field, text)| (field.to_owned(), text.to_owned())),
+                    record: event.record.map(<[ComponentFieldValue]>::to_vec),
+                }
+            };
+            queue.lock().unwrap_or_else(|error| error.into_inner()).push_back(owned);
+            return Ok(DispatchOutcome::InFlight);
         }
+        let owned = OwnedEvent {
+            instance: event.instance.to_vec(), message: event.message.to_owned(), args: event.args.to_vec(), seq,
+            input: event.input.map(|(field, text)| (field.to_owned(), text.to_owned())),
+            record: event.record.map(<[ComponentFieldValue]>::to_vec),
+        };
+        self.spawn_owner(index, vec![owned])?;
+        Ok(DispatchOutcome::InFlight)
+    }
+
+    /// 为实例起一个 owner 线程，`initial` 是它开工前的队列内容（回收时转交的残留
+    /// 事件走同一入口）。
+    fn spawn_owner(&mut self, index: usize, initial: Vec<OwnedEvent>) -> Result<(), String> {
         let live = Arc::clone(self.live_package.as_ref().expect("HTTP requires a live package"));
         let slot = &self.slots[index];
         let mount = slot.widget.clone().ok_or("checked widget is not mounted")?;
         let revision = slot.frame.as_ref().ok_or("missing checked widget frame")?.revision + 1;
         let file = slot.file_session.clone();
-        let backend = slot.file_backend.clone();
         let directory = self.file_directory.clone();
         let mutation = self.file_mutation.clone();
         let open = self.file_open.clone();
-        let instance = event.instance.to_vec();
-        let args = event.args.to_vec();
-        let message = event.message.to_owned();
-        let input = event.input.map(|(field, text)| (field.to_owned(), text.to_owned()));
-        let record = event.record.map(<[ComponentFieldValue]>::to_vec);
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        let worker_message = message.clone();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        // `initial` 在**派发线程**上、起线程之前入队：执行顺序 = 派发顺序。若留到线程
+        // 里再压，线程启动前派发的后续事件会排到它前面（复审 R1 的形态：先派的
+        // `Reload` 后执行，覆盖了后派的 `Bump`，且没有并发可言、不报 `Conflict`）。
+        queue.lock().unwrap_or_else(|error| error.into_inner()).extend(initial);
+        let outbox = Arc::new(Mutex::new(VecDeque::new()));
+        let owner_queue = Arc::clone(&queue);
+        let owner_outbox = Arc::clone(&outbox);
+        let parked = Arc::new(AtomicUsize::new(0));
+        let owner_parked = Arc::clone(&parked);
+        let owner_backend = slot.file_backend.clone();
+        let first_revision = revision + 1;
+        let generation = slot.generation;
         let worker = std::thread::Builder::new()
-            .name("ace-package-http".into())
+            .name("ace-package-owner".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                live.update(
-                    &mount, revision,
-                    Some(LiveEvent {
-                        instance: &instance,
-                        message: &worker_message,
-                        args: &args,
-                        input: input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
-                        record: record.as_deref(),
-                    }),
-                    LiveBindings {
-                        file: file.as_deref(), directory: directory.as_ref(),
-                        mutation: mutation.as_ref(), open: open.as_ref(),
-                    }, Some((worker_cancel, backend)),
+                live.run_owner(
+                    mount, owner_backend, worker_cancel, crate::ui::ace_state_bridge::checked_http_timeout(), first_revision, owner_queue, owner_outbox,
+                    owner_parked, file, directory, mutation, open,
                 )
             })
-            .map_err(|error| format!("start checked package HTTP worker: {error}"))?;
-        self.http_work.insert(index, PackageHttpWork {
-            generation: slot.generation,
-            message,
-            cancel,
-            worker: Some(worker),
-        });
-        Ok(DispatchOutcome::InFlight)
+            .map_err(|error| format!("start checked package owner thread: {error}"))?;
+        self.http_work.insert(index, PackageHttpWork { generation, cancel, owner: OwnerHandle { queue, outbox, parked, worker: Some(worker) } });
+        Ok(())
     }
 
     pub(crate) fn http_pending(&self, identity: &str) -> bool {
         self.slot(identity).is_some_and(|index| self.http_work.contains_key(&index))
     }
 
-    /// PLAN-110：排空子→父转发进来的根消息，并按 checked dispatch 重放。
-    pub(crate) fn replay_root_forwards(&mut self, index: usize) -> RootReplay {
-        let mut replay = RootReplay::default();
-        let Some(live) = self.live_package.clone() else { return replay };
-        let forwards = live.take_root_forwards();
-        if forwards.is_empty() {
-            return replay;
-        }
-        replay.replayed = forwards.len();
-        let entry_node = self.entry_node;
-        for (message, args) in forwards {
-            let values: Vec<AceStateValue> = args.iter().map(AceStateValue::from).collect();
-            match self.dispatch_checked(
-                index,
-                entry_node,
-                // A forwarded message targets the root, not the child site it came from.
-                &[],
-                &message,
-                &values,
-                Span { start: 0, end: 0 },
-            ) {
-                Ok(DispatchOutcome::Delivered(states)) => replay.states = Some(states),
-                Ok(_) => replay.states = None,
-                Err(error) => {
-                    replay.states = None;
-                    replay.errors.push(error);
-                }
+    /// PLAN-1134（T-02）：取走一项 owner 结果——事件终态 + （提交时）提前发布的帧。
+    /// 帧只在实例仍是同一世代时发布；终态总能进台账。
+    ///
+    /// 取到的是**最后一项**时（队列为空），就地等 owner 压入退出标记并回收它，再返回
+    /// 这一项：结果不会因先回收而丢失，且"最后一帧已发布"与"该实例不再在途"同时成立。
+    pub(crate) fn poll_http_progress(
+        &mut self,
+    ) -> Option<(usize, String, EventTerminal, Result<Vec<(String, AceStateValue)>, String>)> {
+        loop {
+            if let Some((index, generation, progress)) = self.pending_progress.pop_front() {
+                return self.publish_progress(index, generation, progress);
             }
+            let index = self.http_work.iter()
+                .find(|(_, work)| !work.owner.outbox.lock().unwrap_or_else(|error| error.into_inner()).is_empty())
+                .map(|(&index, _)| index)?;
+            let progress = self.http_work[&index].owner.outbox.lock().unwrap_or_else(|error| error.into_inner()).pop_front()?;
+            if matches!(progress, OwnerProgress::Exit) {
+                self.reap_owner(index);
+                continue;
+            }
+            let generation = if self.owner_settled(index) {
+                self.reap_owner(index)
+            } else {
+                self.http_work[&index].generation
+            };
+            return self.publish_progress(index, generation, progress);
         }
-        replay
     }
 
-    pub(crate) fn poll_http_update(
-        &mut self,
-    ) -> Option<(usize, String, Result<Vec<(String, AceStateValue)>, String>)> {
-        let index = self.http_work.iter()
-            .find(|(_, work)| work.worker.as_ref().is_some_and(|worker| worker.is_finished()))
-            .map(|(&index, _)| index)?;
-        let mut work = self.http_work.remove(&index).expect("finished worker");
-        let slot = &mut self.slots[index];
-        if !slot.live || slot.generation != work.generation {
-            return None;
+    /// owner 是否已到最后一项结果之后。只有在它**不忙**（无挂起事件、队列空、没有
+    /// 正在执行的段）时才等它的退出标记——那之后它几微秒内就会退出；上限 50ms，
+    /// 低于宿主消息探针的阈值，长 handler 执行期间不会在这里空等。
+    fn owner_settled(&self, index: usize) -> bool {
+        let work = &self.http_work[&index];
+        let (outbox, queue) = (&work.owner.outbox, &work.owner.queue);
+        if outbox.lock().unwrap_or_else(|error| error.into_inner()).front().is_some_and(|progress| matches!(progress, OwnerProgress::Exit)) {
+            return true;
         }
-        let result = work.worker.take().expect("finished worker").join()
-            .map_err(|_| "checked package HTTP worker panicked".to_string())
-            .and_then(|frame| frame)
-            .map(|frame| {
-                let previous = slot.frame.as_ref().expect("live HTTP worker has a published frame");
-                preferences::save_changes(&self.preferences, &previous.states, &frame.states);
-                let states = frame.states.clone();
-                slot.publish_frame(frame, Instant::now());
-                states
-            });
-        Some((index, std::mem::take(&mut work.message), result))
+        let deadline = Instant::now() + Duration::from_millis(50);
+        loop {
+            if work.owner.parked.load(Ordering::Relaxed) > 0
+                || !queue.lock().unwrap_or_else(|error| error.into_inner()).is_empty()
+            {
+                // owner 还活着（忙、或有新事件）：不算 settled。
+                return false;
+            }
+            let front_is_exit = outbox.lock().unwrap_or_else(|error| error.into_inner()).front()
+                .is_some_and(|progress| matches!(progress, OwnerProgress::Exit));
+            // 只有退出标记（或线程已结束）算 settled：发件箱里的其它结果不算。
+            if front_is_exit || work.owner.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// 回收一个 owner 线程：残留的结果转入待发布队列（退出标记除外），线程崩溃时
+    /// 把它名下未结算的事件记为错误。返回该实例的世代。
+    fn reap_owner(&mut self, index: usize) -> u64 {
+        let mut work = self.http_work.remove(&index).expect("live owner");
+        let generation = work.generation;
+        let identity = self.slots[index].identity.clone();
+        // 竞态补全：owner 最后一次清空队列之后、回收之前入队的事件，转交给新 owner
+        // （台账序号不变，终态照常结算）——否则它们会停在一个再没人读的队列里。
+        let leftover_queue: Vec<OwnedEvent> = work.owner.queue.lock().unwrap_or_else(|error| error.into_inner()).drain(..).collect();
+        let leftover: Vec<OwnerProgress> = work.owner.outbox.lock().unwrap_or_else(|error| error.into_inner()).drain(..).collect();
+        self.pending_progress.extend(leftover.into_iter()
+            .filter(|progress| !matches!(progress, OwnerProgress::Exit))
+            .map(|progress| (index, generation, progress)));
+        if work.owner.worker.take().is_some_and(|worker| worker.join().is_err()) {
+            let error = "checked package owner thread panicked".to_string();
+            self.settle_terminal(&identity, |terminal| matches!(terminal, EventTerminal::InFlight), |_| EventTerminal::Error(error.clone()));
+        }
+        if !leftover_queue.is_empty() {
+            if self.slots[index].live && self.spawn_owner(index, leftover_queue).is_err() {
+                let error = "checked package owner could not be restarted for queued events".to_string();
+                self.settle_terminal(&identity, |terminal| matches!(terminal, EventTerminal::InFlight), |_| EventTerminal::Error(error.clone()));
+            }
+        }
+        generation
+    }
+
+    /// 发布一项 owner 结果（事件终态 + 提交时的帧）。帧只在实例仍是同一世代时发布；
+    /// 终态总能进台账。
+    fn publish_progress(
+        &mut self,
+        index: usize,
+        generation: u64,
+        progress: OwnerProgress,
+    ) -> Option<(usize, String, EventTerminal, Result<Vec<(String, AceStateValue)>, String>)> {
+        let slot = &mut self.slots[index];
+        let identity = slot.identity.clone();
+        let (message, seq, terminal, result) = match progress {
+            OwnerProgress::Exit => unreachable!("the exit marker is handled by the caller"),
+            OwnerProgress::Committed { message, seq, frame, conflicts } => {
+                let terminal = if conflicts.is_empty() { EventTerminal::Ok } else { EventTerminal::Conflict(conflicts) };
+                if !slot.live || slot.generation != generation {
+                    let states = frame.states.clone();
+                    (message, seq, EventTerminal::Closed, Ok(states))
+                } else {
+                    let previous_states = slot.frame.as_ref().map(|previous| previous.states.clone());
+                    if let Some(previous) = &previous_states {
+                        preferences::save_changes(&self.preferences, previous, &frame.states);
+                    }
+                    let states = frame.states.clone();
+                    slot.publish_frame(frame, Instant::now());
+                    (message, seq, terminal, Ok(states))
+                }
+            }
+            OwnerProgress::Failed { message, seq, error } => {
+                let terminal = if error.contains("timed out") { EventTerminal::Timeout(error.clone()) } else if error.starts_with("cancelled") { EventTerminal::Cancelled } else { EventTerminal::Error(error.clone()) };
+                (message, seq, terminal, Err(error))
+            }
+        };
+        self.settle_terminal(&identity, |current| matches!(current, EventTerminal::InFlight), |record| if record.seq == seq { terminal.clone() } else { record.terminal.clone() });
+        Some((index, message, terminal, result))
+    }
+
+    /// PLAN-1134（T-02）：回收已退出的 owner 线程（未带退出标记就结束的那类，如线程
+    /// 崩溃），返回因此不再在途的实例。残留结果转入待发布队列，不丢。
+    pub(crate) fn reap_http_owners(&mut self) -> Vec<usize> {
+        let finished: Vec<usize> = self.http_work.iter()
+            .filter(|(_, work)| work.owner.worker.as_ref().is_some_and(|worker| worker.is_finished()))
+            .map(|(&index, _)| index).collect();
+        for &index in &finished {
+            self.reap_owner(index);
+        }
+        finished
+    }
+
+    fn elapsed_ms(&self) -> u128 {
+        self.created.elapsed().as_millis()
+    }
+
+    /// PLAN-1134（AC-01）：台账行（含实例标识、门闩状态与时间）。台账是引擎级的，
+    /// 多实例的行交错排列。
+    pub(crate) fn event_rows_snapshot(&self) -> Vec<LedgerRow> {
+        self.event_log.iter().map(|record| {
+            let meta = self.event_meta.get(&record.seq).copied().unwrap_or(EventMeta { latched: false, dispatched_ms: 0, settled_ms: None });
+            LedgerRow {
+                seq: record.seq,
+                identity: record.identity.clone(),
+                msg: record.msg.clone(),
+                terminal: format!("{:?}", record.terminal),
+                latched: meta.latched,
+                dispatched_ms: meta.dispatched_ms,
+                settled_ms: meta.settled_ms,
+            }
+        }).collect()
     }
 
     fn dispatch_event(
@@ -1297,35 +1504,10 @@ fn compile_package(
     instances: usize,
     ops: Vec<ScenarioOp>,
 ) -> Result<AgePackageCompilation, String> {
-    let caps = [PACKAGES_CAPABILITY.to_string(), "av.text.scan/1".to_string()];
+    let caps = [PACKAGES_CAPABILITY.to_string()];
     let scenario = ComponentScenario { instances, ops };
-    match compile_age_package_with_scenario(units, entry, alias, &caps, &scenario) {
-        Ok(compiled) => Ok(compiled),
-        Err(diagnostics) => {
-            // PLAN-120（T-14）：blocker 枚举需要全部诊断与**当前车道**的单元源。
-            // `AUTO_UI_PACKAGE_DIAG_DIR=<dir>` 时把每个单元写到该目录并把全部
-            // 诊断打到 stderr（默认零输出；诊断字符串只报首条不变）。
-            if let Some(dir) = std::env::var_os("AUTO_UI_PACKAGE_DIAG_DIR") {
-                let dir = std::path::PathBuf::from(dir);
-                let _ = std::fs::create_dir_all(&dir);
-                for (index, unit) in units.iter().enumerate() {
-                    let name = format!(
-                        "{index:02}-{}-{}.at",
-                        unit.package.replace(':', "_"),
-                        unit.id.replace([':', '.'], "_")
-                    );
-                    let _ = std::fs::write(dir.join(name), &unit.source);
-                }
-                for diagnostic in &diagnostics {
-                    eprintln!(
-                        "[package-diag] {}: {} @{:?}",
-                        diagnostic.code, diagnostic.message, diagnostic.span
-                    );
-                }
-            }
-            Err(package_diagnostic(&diagnostics))
-        }
-    }
+    compile_age_package_with_scenario(units, entry, alias, &caps, &scenario)
+        .map_err(|diagnostics| package_diagnostic(&diagnostics))
 }
 
 fn package_diagnostic(diagnostics: &[ace_core::atom_text::Diagnostic]) -> String {

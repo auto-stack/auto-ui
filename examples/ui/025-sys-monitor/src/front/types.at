@@ -1,5 +1,5 @@
 // types.at — PLAN-684：ProcInfo 显示串字段（1 位小数，store 回填）。
-type SysSummary {
+pub type SysSummary {
     cpu float
     cpu_count int
     cpu_brand str
@@ -15,9 +15,13 @@ type SysSummary {
     uptime_s int
 }
 
-type ProcInfo {
+pub type ProcInfo {
     pid int
     name str
+    // PLAN-1134：名称的原生序键（见 fmt.name_key）；排序快路径用。
+    nameKey int
+    // PLAN-1134（D-1134-05）：第 5–8 个字符的序键（见 fmt.name_key2）。
+    nameKey2 int
     cpu float
     mem_mb int
     disk_kbs float
@@ -29,28 +33,33 @@ type ProcInfo {
     net_s str
 }
 
-type DiskInfo {
+pub type DiskInfo {
     name str
     mount str
-    total_gb float
-    used_gb float
+    total_mb int
+    avail_mb int
 }
 
-type CoreInfo {
+pub type CoreInfo {
     name str
     usage float
 }
 
-type UserInfo {
+pub type UserInfo {
     name str
     proc_count int
     mem_mb int
 }
 
-type Snapshot {
+pub type Snapshot {
     summary ?SysSummary
     procs []ProcInfo
     disks []DiskInfo
     cores []CoreInfo
     users []UserInfo
+}
+
+pub type SegRow {
+    st str
+    color str
 }

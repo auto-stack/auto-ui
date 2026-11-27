@@ -19,8 +19,6 @@ use auto_lang_core::file_session::FileWritePermissions;
 use auto_ui_runtime::ui::ace_node_desktop::{
     install_bridge, AceNodeDesktopWindow, NodeDesktopBridge, PenPhase, ScriptStep, SendValue,
 };
-#[cfg(feature = "mpv-widget")]
-use auto_ui_runtime::ui::mpv::VideoHostCommand;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -39,12 +37,8 @@ fn main() {
     let mut package_entry: Option<String> = None;
     // PLAN-116 T-03：多单元应用的产品路径入口，及其后端供给。
     let mut project_app: Option<String> = None;
-    let mut stream_routes: Vec<Option<String>> = Vec::new();
     let mut app_id: Option<String> = None;
     let mut media_root: Option<String> = None;
-    // PLAN-110：直接指向一个已运行的 HTTP 后端（不经过 back_proxy）——把源里
-    // `"/api/…"` 字面量前缀化为 `<origin>/api/…`，用于 AV 真实端点证据。
-    let mut back_origin: Option<String> = None;
     let mut file_root: Option<String> = None;
     let mut file_writes = FileWritePermissions::default();
     // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 opt-in；证据入 bridge evidence）。
@@ -61,11 +55,8 @@ fn main() {
             "--package" => package_spec = args.next(),
             "--entry" => package_entry = args.next(),
             "--project" => project_app = args.next(),
-            // PLAN-110（Q8）：`变体=根消息`，把一个流变体改派到指定的根消息（可重复）。
-            "--stream-route" => stream_routes.push(args.next()),
             "--app-id" => app_id = args.next(),
             "--media-root" => media_root = args.next(),
-            "--back-origin" => back_origin = args.next(),
             "--file-root" => file_root = Some(args.next().expect("--file-root <directory>")),
             "--sqlite-db" => sqlite_db = Some(args.next().expect("--sqlite-db <path>")),
             "--file-writes" => {
@@ -89,22 +80,47 @@ fn main() {
         }
     }
     let evidence_path = evidence_path.expect("--evidence <out.json> is required");
+    // PLAN-1134（T-04，AC-04）：输入到绘制采样（验收入口显式开启）。
+    let mut wm_null_probe = None;
+    if std::env::var("PLAN1134_AC04_SAMPLING").as_deref() == Ok("1") {
+        auto_ui_runtime::ui::ace_node_desktop::enable_input_draw_sampling();
+        wm_null_probe = Some(spawn_wm_null_probe());
+    }
+    // PLAN-1134（T-04，AC-04）：split 拓扑——起受检 back proxy 并发布回环基址，
+    // 桌面桥据此不挂进程内会话（与启动器 `prepare_checked_back_topology` 同一
+    // 开关；验收 example 不经 auto-ui-tools，故在此就位）。
+    let mut _split_proxy = None;
+    if std::env::var("AUTO_UI_BACK_TOPOLOGY").as_deref() == Ok("split") {
+        let project = project_app
+            .as_ref()
+            .and_then(|app| std::path::Path::new(app).parent().and_then(|front| front.parent()))
+            .expect("split topology needs a project directory above the entry");
+        let api = auto_lang_core::config::resolve_back_api(project)
+            .expect("split topology requires src/back/api.at");
+        let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
+            sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
+                app_id: "checked-desktop".into(),
+                back_entry: api,
+            }],
+            ..Default::default()
+        })
+        .expect("checked back proxy starts");
+        let base = format!("http://127.0.0.1:{}/apps/checked-desktop", proxy.port);
+        std::env::set_var(
+            auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+            &base,
+        );
+        eprintln!("[ace-desktop] topology: split (loopback {base})");
+        _split_proxy = Some(proxy);
+    } else {
+        std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
+        eprintln!("[ace-desktop] topology: merged (in-process backend, zero TCP)");
+    }
     // The back proxy outlives the window: the program's media requests keep
     // being answered for as long as the session is open.
     let mut media_proxy = None;
     let mut bridge = if let Some(app) = &project_app {
-        let rewrite: Box<dyn Fn(&str) -> String + Sync> = if let Some(origin) = &back_origin {
-            let origin = origin.trim_end_matches('/').to_string();
-            Box::new(move |source| {
-                source
-                    .replace("\"/api/", &format!("\"{origin}/api/"))
-                    .replace("'/api/", &format!("'{origin}/api/"))
-                    // PLAN-1146: an app whose calls go through the generated checked
-                    // backend binding addresses it as `auto:back:`; point that at the
-                    // real backend too.
-                    .replace("\"auto:back:/api/", &format!("\"{origin}/api/"))
-            })
-        } else { match (&media_root, &app_id) {
+        let rewrite: Box<dyn Fn(&str) -> String + Sync> = match (&media_root, &app_id) {
             (Some(root), Some(id)) => {
                 let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
                     lazy_sessions: false,
@@ -133,7 +149,7 @@ fn main() {
             }
             // A back end without a declared media root, or no back end at all.
             _ => Box::new(|source| source.to_string()),
-        }};
+        };
         match NodeDesktopBridge::load_app(std::path::Path::new(app), instances, rewrite.as_ref()) {
             Ok(b) => b,
             Err(e) => {
@@ -239,34 +255,12 @@ fn main() {
         eprintln!("ace_node_desktop_window: open failed: {e}");
         std::process::exit(5);
     }
-    let mut bridge = bridge;
-    // PLAN-110（Q8）：有真后端时订阅它的 `~Stream` 端点（SSE），事件按变体派发给根消息。
-    if let (Some(app), Some(origin)) = (&project_app, &back_origin) {
-        if let Some(root) = std::path::Path::new(app).ancestors().find(|p| p.join("pac.at").is_file()) {
-            let endpoints = auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(&root.to_string_lossy());
-            // 一条参数里可写多段（逗号分隔），也可重复给参数。
-            let overrides: Vec<(String, String)> = stream_routes
-                .iter()
-                .flatten()
-                .flat_map(|spec| spec.split(','))
-                .filter_map(|spec| spec.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())))
-                .collect();
-            bridge.subscribe_streams(origin.trim_end_matches('/'), &endpoints, &overrides);
-        }
-    }
     install_bridge(bridge);
 
     // Observe the window thread's progress and preserve the snapshot on timeout.
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_millis(hold_ms.max(1000));
-        let (completed, app_exit) = loop {
-            // PLAN-120（T-05）：受检 `Process.exit` 的退出请求——provider 记录
-            // 了应用请求的退出码；窗口宿主在此把它变成真实的进程退出，否则
-            // 041 的 `.ActQuit` 只是记一条日志（T-01「退出进程结束」无观测）。
-            let requested = auto_ui_runtime::ui::ace_widget_host::requested_exit_code();
-            if let Some(code) = requested {
-                break (true, Some(code));
-            }
+        let completed = loop {
             let settled = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|bridge| {
                 bridge.script_settled()
             })
@@ -274,32 +268,99 @@ fn main() {
             let frames =
                 auto_ui_runtime::ui::ace_node_desktop::NODE_DESKTOP_FRAMES.load(Ordering::Relaxed);
             if settled && frames >= min_frames {
-                break (true, None);
+                break true;
             }
             if Instant::now() >= deadline {
                 eprintln!(
                     "ace_node_desktop_window: deadline reached (frames={frames}/{min_frames}, script_settled={settled})"
                 );
-                break (false, None);
+                break false;
             }
             std::thread::sleep(Duration::from_millis(40));
         };
+        // PLAN-1134（T-04）：最后一个输入被消费后，它那一帧的绘制结账还在路上
+        // ——多等几拍再取证据，免得末样本被截掉。
+        if completed {
+            std::thread::sleep(Duration::from_millis(750));
+        }
         let mut json = auto_ui_runtime::ui::ace_node_desktop::with_bridge(|b| b.evidence())
             .unwrap_or_else(|| serde_json::json!({"error": "bridge gone"}));
-        if let Some(code) = app_exit {
+        // PLAN-1134（D-1134-07）：完成唤醒计数与步进周期——"空闲 → 完成 → 呈现"的
+        // 证据面（周期被 `AUTO_UI_TICK_INTERVAL_MS` 调大时，远快于周期的结算只能
+        // 来自完成唤醒，而不是计时器步进）。
+        if let Some(object) = json.as_object_mut() {
+            object.insert(
+                "backend_wakes".into(),
+                serde_json::json!(auto_ui_runtime::ui::ace_node_desktop::backend_wake_count()),
+            );
+            let (views, view_micros, view_max) =
+                auto_ui_runtime::ui::ace_node_desktop::ui_view_stats();
+            object.insert(
+                "view_ms".into(),
+                serde_json::json!({
+                    "count": views,
+                    "avg": if views == 0 { 0.0 } else { view_micros as f64 / 1000.0 / views as f64 },
+                    "max": view_max as f64 / 1000.0,
+                }),
+            );
+            object.insert(
+                "tick_interval_ms".into(),
+                serde_json::json!(
+                    auto_ui_runtime::ui::ace_node_desktop::tick_interval_override_ms().unwrap_or(20)
+                ),
+            );
+        }
+        // PLAN-1134（T-04，AC-04）：把输入到绘制样本一并落进证据 JSON。
+        if auto_ui_runtime::ui::ace_node_desktop::input_draw_sampling_on() {
+            let raw = auto_ui_runtime::ui::ace_node_desktop::take_input_draw_samples();
+            let mut latched: Vec<f64> =
+                raw.iter().filter(|(_, latch)| *latch).map(|(ms, _)| *ms).collect();
+            let all: Vec<f64> = raw.iter().map(|(ms, _)| *ms).collect();
+            latched.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p95_of = |values: &[f64]| -> Option<f64> {
+                if values.is_empty() {
+                    return None;
+                }
+                let index = ((values.len() as f64) * 0.95).ceil() as usize;
+                values.get(index.saturating_sub(1)).copied()
+            };
+            if let Some(probe) = &wm_null_probe {
+                let stats = probe.lock().unwrap();
+                if let Some(object) = json.as_object_mut() {
+                    object.insert(
+                        "wm_null_probe".into(),
+                        serde_json::json!({
+                            "timeout_ms": WM_NULL_TIMEOUT_MS,
+                            "sent": stats.sent,
+                            "timeouts": stats.timeouts,
+                            "max_ms": stats.max_ms,
+                            "timeout_offsets_ms": stats.timeout_offsets_ms,
+                            "timeout_diagnostics": stats.timeout_diagnostics,
+                            "latencies_ms": stats.latencies_ms,
+                        }),
+                    );
+                }
+            }
             if let Some(object) = json.as_object_mut() {
-                object.insert("app_exit_code".into(), serde_json::json!(code));
+                object.insert(
+                    "input_to_draw_ms".into(),
+                    serde_json::json!({
+                        "samples_all": all,
+                        "samples_latched": latched,
+                        "count_all": raw.len(),
+                        "count_latched": latched.len(),
+                        "p95_latched": p95_of(&latched),
+                        "max_latched": latched.last().copied(),
+                        "p95_all": p95_of(&all),
+                    }),
+                );
             }
         }
         if let Err(error) = std::fs::write(&evidence_path, serde_json::to_string_pretty(&json).unwrap()) {
             eprintln!("ace_node_desktop_window: writing evidence `{evidence_path}` failed: {error}");
             std::process::exit(8);
         }
-        std::process::exit(match (completed, app_exit) {
-            (true, Some(code)) => code,
-            (true, None) => 0,
-            (false, _) => 6,
-        });
+        std::process::exit(if completed { 0 } else { 6 });
     });
 
     match auto_ui_runtime::ui::iced::run_app::<AceNodeDesktopWindow>() {
@@ -307,6 +368,103 @@ fn main() {
         Err(e) => eprintln!("ace_node_desktop_window: window run failed: {e:?}"),
     }
     std::process::exit(7);
+}
+
+/// PLAN-1134（T-04，AC-04）：`WM_NULL` 探测——跨线程向宿主窗发 `WM_NULL`
+/// （`SendMessageTimeoutW`，超时 250 ms）。消息泵若被在途工作卡住，探测即超时；
+/// 判据 = **零超时**。
+const WM_NULL_TIMEOUT_MS: u32 = 250;
+
+#[derive(Default)]
+struct WmNullProbe {
+    sent: u32,
+    timeouts: u32,
+    max_ms: f64,
+    /// 每次超时相对**采样窗口起点**的毫秒偏移（负 = 首个输入之前，即窗口
+    /// 启动阶段；`None` = 采样尚未开始）。判据只认窗口内的超时。
+    timeout_offsets_ms: Vec<Option<f64>>,
+    /// 每次超时瞬间的 UI 线程定位（偏移毫秒、是否在 `step()` 内、距上次建帧毫秒）。
+    timeout_diagnostics: Vec<(Option<f64>, bool, bool, Option<f64>)>,
+    /// 每次探测的往返毫秒（D-1134-01 判据辅助：看清是"偶发长尾"还是"普遍慢"）。
+    latencies_ms: Vec<f64>,
+}
+
+#[cfg(windows)]
+fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SendMessageTimeoutW, SMTO_BLOCK,
+        WM_NULL,
+    };
+    static PROBE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static FOUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    PROBE_PID.store(std::process::id(), Ordering::SeqCst);
+    unsafe extern "system" fn find_own_window(hwnd: HWND, _: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == PROBE_PID.load(Ordering::SeqCst) && IsWindowVisible(hwnd).as_bool() {
+                FOUND.store(hwnd.0 as isize, Ordering::SeqCst);
+                return windows::Win32::Foundation::BOOL(0);
+            }
+        }
+        windows::Win32::Foundation::BOOL(1)
+    }
+    let stats = std::sync::Arc::new(std::sync::Mutex::new(WmNullProbe::default()));
+    let sink = stats.clone();
+    std::thread::spawn(move || {
+        // 等窗口出现（最多 120 s）。
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while FOUND.load(Ordering::SeqCst) == 0 {
+            if Instant::now() >= deadline {
+                return;
+            }
+            unsafe {
+                let _ = EnumWindows(Some(find_own_window), LPARAM(0));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let hwnd = HWND(FOUND.load(Ordering::SeqCst) as *mut _);
+        loop {
+            let started = Instant::now();
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    hwnd,
+                    WM_NULL,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                    SMTO_BLOCK,
+                    WM_NULL_TIMEOUT_MS,
+                    None,
+                );
+            }
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let mut guard = sink.lock().unwrap();
+            guard.sent += 1;
+            guard.latencies_ms.push(ms);
+            if ms >= WM_NULL_TIMEOUT_MS as f64 {
+                guard.timeouts += 1;
+                let offset = auto_ui_runtime::ui::ace_node_desktop::sampling_started()
+                    .map(|started| started.elapsed().as_secs_f64() * 1000.0);
+                let in_step = auto_ui_runtime::ui::ace_node_desktop::ui_step_in_progress();
+                let in_view = auto_ui_runtime::ui::ace_node_desktop::ui_view_in_progress();
+                let since_draw = auto_ui_runtime::ui::ace_node_desktop::ms_since_last_draw();
+                guard.timeout_offsets_ms.push(offset);
+                guard.timeout_diagnostics.push((offset, in_step, in_view, since_draw));
+            }
+            if ms > guard.max_ms {
+                guard.max_ms = ms;
+            }
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    });
+    stats
+}
+
+#[cfg(not(windows))]
+fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
+    std::sync::Arc::new(std::sync::Mutex::new(WmNullProbe::default()))
 }
 
 fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
@@ -323,12 +481,15 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
         };
         let action = fields.next().unwrap_or("");
         let step = match action {
-            // PLAN-120（T-15）：受检编辑器的内容变化（同 Iced 编辑器的
-            // `on_change`）：tick:edit:实例:目标。
-            "edit" => {
+            // PLAN-1134（AC-04）：按消息名点击——目标编号随帧重排时用它驱动多帧流程。
+            "clickmsg" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-                let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-                ScriptStep::Edit { instance, target }
+                let message = fields.collect::<Vec<_>>().join(":");
+                if message.is_empty() {
+                    eprintln!("ace_node_desktop_window: clickmsg needs a message name");
+                    std::process::exit(2);
+                }
+                ScriptStep::ClickMessage { instance, message }
             }
             "click" | "pageclick" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -346,17 +507,9 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let text = fields.collect::<Vec<_>>().join(":");
                 if action == "pagetype" {
-                    ScriptStep::TypePageText {
-                        instance,
-                        target,
-                        text,
-                    }
+                    ScriptStep::TypePageText { instance, target, text }
                 } else {
-                    ScriptStep::TypeText {
-                        instance,
-                        target,
-                        text,
-                    }
+                    ScriptStep::TypeText { instance, target, text }
                 }
             }
             // PLAN-118：画布 tap——tick:tap:实例:目标:x:y（场景 hit_test
@@ -390,42 +543,19 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
             "send" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let message = fields.next().unwrap_or("").to_owned();
-                // 值位可以含 `:`（JSON 载荷），所以余下各段重新拼回。
-                let payload: Vec<&str> = fields.collect();
-                if payload.is_empty() {
-                    eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a value");
+                let Some(number) = fields.next() else {
+                    eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
                     std::process::exit(2);
-                }
-                let payload = payload.join(":");
-                // PLAN-120（T-15）：数值位解析不出数时按**文本载荷**理解
-                // （树节点消息是 `str`；`send:0:TreeSelect:src/main.at`）；
-                // `%XX` 转义可承载 JSON（`send:0:SaveAccepted:%7B…%7D`）。
-                let value = match payload.parse::<f64>() {
-                    Ok(value) if payload.contains('.') => SendValue::Float(value),
-                    Ok(value) => SendValue::Int(value as i64),
-                    Err(_) => SendValue::Text(percent_decode(&payload)),
                 };
-                ScriptStep::Send { instance, message, value }
-            }
-            // PLAN-115: tick:media:<playpause|seek:<seconds>|mute> — operate the native
-            // <video controls> bar (same channel as a real click).
-            #[cfg(feature = "mpv-widget")]
-            "media" => {
-                let control = fields.next().unwrap_or("");
-                let seconds = fields.next();
-                let command = match control {
-                    "playpause" => VideoHostCommand::TogglePause,
-                    "mute" => VideoHostCommand::ToggleMute,
-                    "seek" => VideoHostCommand::Seek(seconds.unwrap_or("").parse().unwrap_or_else(|_| {
-                        eprintln!("ace_node_desktop_window: media seek needs a number of seconds");
-                        std::process::exit(2);
-                    })),
-                    other => {
-                        eprintln!("ace_node_desktop_window: unknown media action `{other}`");
+                let value = match number.parse::<f64>() {
+                    Ok(value) if number.contains('.') => SendValue::Float(value),
+                    Ok(value) => SendValue::Int(value as i64),
+                    Err(_) => {
+                        eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
                         std::process::exit(2);
                     }
                 };
-                ScriptStep::Media { command }
+                ScriptStep::Send { instance, message, value }
             }
             // PLAN-131：按序号激活 widget tree 控件——tick:control:实例:序号。
             "control" => {
@@ -459,23 +589,3 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
     }
     out
 }
-/// PLAN-120（T-15）：脚本值位的 `%XX` 转义解码（UTF-8 字节序列）。
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
