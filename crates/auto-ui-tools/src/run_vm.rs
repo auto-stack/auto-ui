@@ -112,6 +112,11 @@ fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
     match topology.as_str() {
         "" | "merged" => {
             std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
+            // PLAN-1135：相册的有序窗口读按受检会话的应用身份登记在进程内共享态上。
+            // 根沿 `resolve_root(None)`（`AUTO_PHOTO_ROOT`）；照片字节仍由前端相对地址
+            // 所解析到的那个服务供，所以 URL 前缀取同一个解析。
+            let base = auto_lang_core::vm::ffi::stdlib::resolve_http_base_url("");
+            auto_ui_runtime::back_proxy::register_checked_photos("checked-desktop", None, &base);
             println!("  [ace-desktop] topology: merged (in-process backend, zero TCP)");
             Ok(())
         }
@@ -133,6 +138,11 @@ fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
                     sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
                         app_id: "checked-desktop".into(),
                         back_entry: api,
+                    }],
+                    // PLAN-1135：相册窗口读与照片字节走同一个代理、同一个应用身份。
+                    native_photos: vec![auto_ui_runtime::back_proxy::NativePhotoApp {
+                        app_id: "checked-desktop".into(),
+                        photo_root: None,
                     }],
                     ..Default::default()
                 },
@@ -823,6 +833,75 @@ pub fn ping() int { return 7 }
         match saved {
             Some(value) => std::env::set_var("AUTO_UI_BACK_TOPOLOGY", value),
             None => std::env::remove_var("AUTO_UI_BACK_TOPOLOGY"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// PLAN-1135（T-02）：启动器登记的照片根在两种拓扑下都能应答窗口读。
+    #[test]
+    fn photo_window_reads_are_registered_in_both_topologies() {
+        let dir = scratch("photos");
+        std::fs::create_dir_all(dir.join("src/front")).unwrap();
+        std::fs::create_dir_all(dir.join("src/back")).unwrap();
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(dir.join("only.png"), png).unwrap();
+        std::fs::write(
+            dir.join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]
+pub fn ping() int { return 7 }
+",
+        )
+        .unwrap();
+        let entry = dir.join("src/front/app.at");
+        std::fs::write(&entry, "widget App { view { text \"x\" {} } }
+").unwrap();
+        let saved = (
+            std::env::var("AUTO_UI_BACK_TOPOLOGY").ok(),
+            std::env::var("AUTO_PHOTO_ROOT").ok(),
+        );
+        std::env::set_var("AUTO_PHOTO_ROOT", &dir);
+        let body = r#"{"req":{"query":{"dir":"","search":"","sort":"mtime_desc"},"start":0,"limit":12,"snapshot":""}}"#;
+
+        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "split");
+        super::prepare_checked_back_topology(&entry).expect("split topology must start");
+        let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
+            .expect("split base is published");
+        let mut stream = std::net::TcpStream::connect((("127.0.0.1"), base.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap())).expect("connect the loopback proxy");
+        write!(stream, "POST /apps/checked-desktop/api/photos/window HTTP/1.1
+Host: 127.0.0.1
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}", body.len()).unwrap();
+        use std::io::{Read, Write};
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        assert!(raw.contains("\"status\":\"ok\"") && raw.contains("\"total\":1") && raw.contains("only"), "split answers the window: {raw}");
+
+        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "merged");
+        super::prepare_checked_back_topology(&entry).expect("merged topology must start");
+        let session = auto_ui_runtime::back_proxy::open_checked_file_session(auto_ui_runtime::back_proxy::SessionSpec {
+            app_id: "checked-desktop".into(),
+            back_entry: dir.join("src/back/api.at"),
+        })
+        .expect("the in-process session opens");
+        let merged = auto_ui_runtime::back_proxy::native_json_for_tests(&session, "auto.http.post-json.v1", "/api/photos/window", Some(body)).expect("merged answers the window");
+        assert!(merged.contains("\"status\":\"ok\"") && merged.contains("\"total\":1"), "{merged}");
+
+        match &saved.0 {
+            Some(value) => std::env::set_var("AUTO_UI_BACK_TOPOLOGY", value),
+            None => std::env::remove_var("AUTO_UI_BACK_TOPOLOGY"),
+        }
+        match &saved.1 {
+            Some(value) => std::env::set_var("AUTO_PHOTO_ROOT", value),
+            None => std::env::remove_var("AUTO_PHOTO_ROOT"),
         }
         std::fs::remove_dir_all(&dir).ok();
     }

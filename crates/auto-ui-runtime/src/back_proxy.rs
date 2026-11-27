@@ -615,6 +615,18 @@ impl RunningProxy {
     }
 }
 
+/// PLAN-1135：经进程内会话发一次受检后端请求（启动器自检用；生产路径是
+/// `UiHttpProvider` 调同一个 `native_json`）。
+#[cfg(feature = "ace-bridge")]
+pub fn native_json_for_tests(
+    session: &FileBackendSession,
+    verb: &str,
+    target: &str,
+    body: Option<&str>,
+) -> Result<String, String> {
+    session.native_json(verb, target, body)
+}
+
 fn file_nonce() -> std::io::Result<String> {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce)
