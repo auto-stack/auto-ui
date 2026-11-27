@@ -4710,8 +4710,16 @@ impl NodeDesktopBridge {
                                 let state = s.widget_instances.first()?;
                                 let texts = s.texts.first().map(Vec::as_slice).unwrap_or_default();
                                 let values = s.widget_values.first().map(AsRef::as_ref).unwrap_or_default();
-                                let (provided, leftover) = widgets::text_cursor_leftover(tree, texts, values, state);
-                                Some(serde_json::json!({"provided": provided, "leftover": leftover}))
+                                let (provided, taken, calls) = widgets::text_cursor_report(tree, texts, values, state);
+                                let leaves = widgets::text_leaf_count(tree);
+                                // ok：少消费（taken < leaves）与重复消费（calls > leaves）都判失败；
+                                // 含 `for` 的页面数不出叶数，只判“不剩”。
+                                let ok = leaves.map(|leaves| calls == leaves && taken == leaves)
+                                    .unwrap_or(taken == provided);
+                                Some(serde_json::json!({
+                                    "provided": provided, "taken": taken, "calls": calls,
+                                    "leaves": leaves, "ok": ok,
+                                }))
                             }),
                             "texts": s.texts,
                             "labels": s.labels,

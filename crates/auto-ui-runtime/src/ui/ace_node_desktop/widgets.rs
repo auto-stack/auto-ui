@@ -339,7 +339,7 @@ pub(super) fn view(
     let mut renderer = Renderer {
         session,
         instance,
-        texts: texts.iter(),
+        texts: CountingTexts::new(texts),
         values,
         state,
         targets: Vec::new(),
@@ -351,30 +351,55 @@ pub(super) fn view(
         .build()
 }
 
-/// PLAN-131：渲染一遍后文本游标还剩多少个未消费的 AV 文本。
-///
-/// 渲染器按视图顺序共享一个文本游标：每个文本叶必须恰好消费一次（渲染、只取标签、
-/// 或整棵子树被跳过时消费）。返回 `(提供的文本数, 剩余数)`；剩余数非零
-/// 说明有文本没有被任何分支消费，其后的文字就会错位。
-pub(super) fn text_cursor_leftover(
+/// PLAN-131：渲染一遍后文本游标的收尾报告：提供的文本数、成功取到的个数、
+/// `next()` 的调用次数。少消费时剩余 > 0；重复消费时调用次数 > 文本叶数。
+pub(super) fn text_cursor_report(
     tree: &[ComponentViewItem],
     texts: &[String],
     values: &[(String, AceStateValue)],
     state: &State,
-) -> (usize, usize) {
-    let renderer = Renderer {
+) -> (usize, usize, usize) {
+    let mut renderer = Renderer {
         session: 0,
         instance: 0,
-        texts: texts.iter(),
+        texts: CountingTexts::new(texts),
         values,
         state,
         targets: Vec::new(),
         panel_close: None,
     };
-    let mut renderer = renderer;
     renderer.items(tree);
-    let remaining = renderer.texts.len();
-    (texts.len(), remaining)
+    let taken = texts.len() - renderer.texts.len();
+    (texts.len(), taken, renderer.texts.calls())
+}
+
+/// PLAN-131：按 `items()`/`skip_text_leaves` 的口径数一个视图树里的 AV 文本叶。
+/// 含 `for` 循环时行数取决于数据，返回 `None`。
+pub(super) fn text_leaf_count(tree: &[ComponentViewItem]) -> Option<usize> {
+    fn walk(items: &[ComponentViewItem], total: &mut usize, saw_for: &mut bool) {
+        for item in items {
+            match item {
+                ComponentViewItem::Text(_) => *total += 1,
+                ComponentViewItem::Element(element) => {
+                    if element.tag == "text" && element.label.is_some() {
+                        *total += 1;
+                    } else if element.tag != "input" {
+                        walk(&element.items, total, saw_for);
+                    }
+                }
+                ComponentViewItem::Cond(cond) => {
+                    walk(&cond.then_items, total, saw_for);
+                    walk(&cond.else_items, total, saw_for);
+                }
+                ComponentViewItem::For(_) => *saw_for = true,
+                ComponentViewItem::Entry(_) => {}
+            }
+        }
+    }
+    let mut total = 0;
+    let mut saw_for = false;
+    walk(tree, &mut total, &mut saw_for);
+    (!saw_for).then_some(total)
 }
 
 pub(super) const KEYS: &[&str] = &[
@@ -547,7 +572,7 @@ fn controls(
     let mut renderer = Renderer {
         session: 0,
         instance: 0,
-        texts: texts.iter(),
+        texts: CountingTexts::new(texts),
         values,
         state,
         targets: Vec::new(),
@@ -764,10 +789,38 @@ impl Control {
     }
 }
 
+/// PLAN-131：计数用的文本游标。`calls()` 记录 `next()` 被调用的次数——重复消费
+/// 时迭代器已空，成功取到的个数看不出来，但调用次数会多出来。
+#[derive(Clone)]
+pub(super) struct CountingTexts<'a>(std::slice::Iter<'a, String>, usize);
+
+impl<'a> CountingTexts<'a> {
+    pub(super) fn new(texts: &'a [String]) -> Self {
+        Self(texts.iter(), 0)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn calls(&self) -> usize {
+        self.1
+    }
+}
+
+impl<'a> Iterator for CountingTexts<'a> {
+    type Item = &'a String;
+
+    fn next(&mut self) -> Option<&'a String> {
+        self.1 += 1;
+        self.0.next()
+    }
+}
+
 struct Renderer<'a> {
     session: i32,
     instance: usize,
-    texts: std::slice::Iter<'a, String>,
+    texts: CountingTexts<'a>,
     values: &'a [(String, AceStateValue)],
     state: &'a State,
     targets: Vec<Control>,
@@ -2951,6 +3004,9 @@ widget Preview {
         let key = keys[0];
         let state = State::new(BTreeMap::new()).bind_buttons(Arc::new(BTreeMap::from([(key, 0)])));
         let tokens = vec!["t0".to_owned(), "t1".to_owned()];
+        // 两个文本叶（子节点的 “plus” 与页尾的 “after”）：各取一次，不能重复消费。
+        let (provided, taken, calls) = text_cursor_report(tree, &tokens, &[], &state);
+        assert_eq!((provided, taken, calls), (2, 2, 2), "no leaf is consumed twice");
         let View::Column { children, .. } = view(1, 0, tree, &tokens, &[], &state) else {
             panic!("expected frame column")
         };
@@ -3060,8 +3116,9 @@ widget Preview {
         );
     }
 
-    /// PLAN-131：文本游标收尾断言。渲染一遍后提供的 AV 文本必须全部被消费——
-    /// 每个文本叶恰好消费一次，否则其后的文字错位。对仓库内的每个示例源做一遍。
+    /// PLAN-131：文本游标收尾断言。渲染一遍后每个文本叶必须**恰好**取到一个文本：
+    /// 少取（taken < leaves）与重复取（calls > leaves）都让其后的文字错位。对仓库内
+    /// 每个不含 `for` 的示例源做一遍。
     fn text_leaf_count(items: &[ComponentViewItem]) -> usize {
         items
             .iter()
@@ -3116,11 +3173,11 @@ widget Preview {
             let leaves = text_leaf_count(tree);
             let tokens: Vec<String> = (0..leaves).map(|index| format!("t{index}")).collect();
             let state = State::new(BTreeMap::new());
-            let (provided, leftover) = text_cursor_leftover(tree, &tokens, &[], &state);
+            let (provided, taken, calls) = text_cursor_report(tree, &tokens, &[], &state);
             checked += 1;
-            if provided != leftover && leftover != 0 {
+            if taken != leaves || calls != leaves || provided != leaves {
                 offenders.push(format!(
-                    "{}: provided {provided}, leftover {leftover}",
+                    "{}: provided {provided}, taken {taken}, calls {calls}, leaves {leaves}",
                     path.display()
                 ));
             }
@@ -3154,17 +3211,22 @@ widget Preview {
         let nodes = project_component_candidates(source).expect("checked collapsible view");
         let tree = &nodes[0].view.tree;
         let state = State::new(BTreeMap::new());
-        let tokens = vec!["t0".to_owned(), "t1".to_owned()];
-        let (provided, leftover) = text_cursor_leftover(tree, &tokens, &[], &state);
-        assert_eq!((provided, leftover), (2, 0), "every provided text is consumed");
+        // 三个文本叶：触发器的 “Toggle”、内容里的 “Body”、页尾的 “AFTER”。
+        let tokens = vec!["t0".to_owned(), "t1".to_owned(), "t2".to_owned()];
+        let (provided, taken, calls) = text_cursor_report(tree, &tokens, &[], &state);
+        assert_eq!((provided, taken, calls), (3, 3, 3), "each leaf takes its own token exactly once");
         let View::Column { children, .. } = view(1, 0, tree, &tokens, &[], &state) else {
             panic!("expected frame column")
         };
         let View::Column { children: inner, .. } = &children[0] else { panic!("expected the page column") };
         let mut texts = Vec::new();
         texts_of(inner, &mut texts);
-        // 触发器的文字成了按钮标签（t0），内容里的文字取下一个 token（t1）。
-        assert_eq!(texts, vec!["General".to_owned(), "t1".to_owned(), "AFTER".to_owned()]);
+        // 组标签取自 `text:` 字面量（不占叶）；触发器拿 t0 作按钮标签，内容拿 t1，页尾拿 t2。
+        assert_eq!(
+            texts,
+            vec!["General".to_owned(), "t1".to_owned(), "t2".to_owned()],
+            "the group label is literal; the content and the trailing text keep their own tokens"
+        );
         assert!(matches!(control_action(tree, &[], &[], &state, 0), Some(Action::Collapsible { open: false, .. })));
     }
 }

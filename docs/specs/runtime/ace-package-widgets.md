@@ -338,10 +338,15 @@ The renderer walks the view with one shared text cursor: the AV texts are
 consumed in view order, one per text leaf. Every text leaf is consumed exactly
 once per render — rendered, read as a label (reading a label consumes the whole
 subtree), or skipped with its subtree; a view condition that cannot be evaluated
-consumes both branches. The session evidence reports the outcome as
-`text_cursor: {provided, leftover}`; `leftover` must be `0`, and the unit test
-`every_provided_text_is_consumed_once_on_the_example_sources` asserts it on the
-in-repo example sources. The label of a
+consumes both branches. The cursor counts its `next()` calls, so a leaf taken
+twice shows up even though the exhausted iterator hides it. The session evidence
+reports `text_cursor: {provided, taken, calls, leaves, ok}`, where `ok` means
+`taken == calls == leaves`: fewer calls mean an unconsumed leaf, more calls mean
+a leaf taken twice, and both shift the texts that follow. Pages whose view
+contains a `for` loop report `leaves: null`, because the row count depends on
+data; for them only `taken == provided` is checked. The unit test
+`every_provided_text_is_consumed_once_on_the_example_sources` asserts the exact
+count on the in-repo example sources. The label of a
 control is its bare label or its `text:` literal, whichever the page uses; a
 `text:` bound to a field renders blank. A `button` (and any element rendered as
 a dispatching button) whose text sits in its children renders those children as
