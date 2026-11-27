@@ -1133,6 +1133,58 @@ mod plan1134_structured_body_tests {
         );
     }
 
+    /// PLAN-1135（T-02 / V-01）：相册窗口端点的生成客户端——嵌套记录请求体按形参名
+    /// 投递，响应是带记录数组的结构化结果，调用方 `.await` 一层。
+    #[test]
+    fn plan1135_photo_window_client_posts_the_nested_record_by_parameter_name() {
+        let api = concat!(
+            "pub type PhotoQuery { dir str, search str, sort str }
+",
+            "pub type PhotoWindowRequest { query PhotoQuery, start int, limit int, snapshot str }
+",
+            "pub type PhotoItem { id str, title str, sort_key int }
+",
+            "pub type PhotoWindow { status str, start int, items []PhotoItem, total int, has_more bool, snapshot str }
+",
+            "#[api(method = \"POST\", path = \"/api/photos/window\")]
+",
+            "pub fn photo_window(req PhotoWindowRequest) PhotoWindow {
+",
+            "    return {status: \"unavailable\", start: 0, items: [], total: 0, has_more: false, snapshot: \"\"}
+",
+            "}
+",
+        );
+        let consumer = "use back.api: photo_window, PhotoWindowRequest, PhotoQuery
+widget Probe {
+    view {
+        text \"x\" {
+        }
+    }
+    on {
+        .Go -> {
+            let w = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: \"\", search: \"\", sort: \"mtime_desc\" }, start: 0, limit: 12, snapshot: \"\" }).await
+        }
+    }
+}
+";
+        let generated = project(api, consumer).expect("the gallery window contract must be accepted");
+        for expected in [
+            "pub fn photo_window(arg0 PhotoWindowRequest) ~PhotoWindow {",
+            "let payload = json.stringify({req: arg0})",
+            "/api/photos/window",
+            "pub type PhotoWindowRequest {",
+            "pub type PhotoWindow {",
+        ] {
+            assert!(generated.contains(expected), "missing `{expected}` in:
+{generated}");
+        }
+        assert!(
+            !generated.contains("~~PhotoWindow"),
+            "the client stays a single layer: {generated}"
+        );
+    }
+
     /// 记录形参与标量形参可以并存（都按形参名进体）；递归记录仍具名拒。
     #[test]
     fn recursive_record_shapes_stay_rejected() {
