@@ -1696,12 +1696,25 @@ fn project_view_shape(
                         });
                     }
                 } else if el.tag == "button" {
+                    // PLAN-131：`button (text: "…")` 的文字来自 `text:` 字面量。
                     let label = el
                         .label
                         .as_ref()
                         .and_then(|e| match &e.kind {
                             ExprKind::StrLit(s) => Some(s.clone()),
                             _ => None,
+                        })
+                        .or_else(|| {
+                            el.items.iter().find_map(|item| match item {
+                                ComponentViewItem::Entry(entry) if entry.key == "text" => match &entry.value {
+                                    ace_core::source::age_component::ComponentEntryValue::Expr(expr) => match &expr.kind {
+                                        ExprKind::StrLit(s) => Some(s.clone()),
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
                         })
                         .unwrap_or_default();
                     let mut msg = None;
