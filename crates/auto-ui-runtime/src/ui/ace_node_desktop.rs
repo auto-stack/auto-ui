@@ -3127,7 +3127,7 @@ impl NodeDesktopBridge {
                     AceStateValue::Int(value) => Some(super::ace_condition::Value::Int(*value)),
                     AceStateValue::Bool(value) => Some(super::ace_condition::Value::Bool(*value)),
                     AceStateValue::Str(value) => Some(super::ace_condition::Value::Str(value.clone())),
-                    AceStateValue::F32(_) => None,
+                    AceStateValue::F32(_) | AceStateValue::F64(_) => None,
                 })
         };
         super::ace_condition::action_enabled(&self.actions, handler, &field)
@@ -3538,6 +3538,11 @@ impl NodeDesktopBridge {
             // PLAN-981 F32 消费同窗：呈现=Rust 32 Display（可往返、与地区无关）；
             // 宿主显示模型只有 str 车道，故 F32 以格式化串提交（值语义仍在引擎）。
             AceStateValue::F32(v) => {
+                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+            }
+            // PLAN-131 T-18：f64 同走显示车道（宿主显示模型只有 str 车道），
+            // 值语义仍在引擎里按 f64 执行。
+            AceStateValue::F64(v) => {
                 format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
             }
         };
@@ -4964,6 +4969,10 @@ fn state_json(value: &AceStateValue) -> serde_json::Value {
         AceStateValue::F32(v) => serde_json::Number::from_f64(*v as f64)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
+        // PLAN-131 T-18：f64 状态按原值进 JSON（不经 f32 中转）。
+        AceStateValue::F64(v) => serde_json::Number::from_f64(*v)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
     }
 }
 
@@ -4974,6 +4983,7 @@ fn state_display(v: &AceStateValue) -> String {
         AceStateValue::Bool(b) => b.to_string(),
         AceStateValue::Str(s) => s.clone(),
         AceStateValue::F32(f) => format!("{f}"),
+        AceStateValue::F64(f) => format!("{f}"),
     }
 }
 

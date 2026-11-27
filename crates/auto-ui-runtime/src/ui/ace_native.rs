@@ -56,6 +56,7 @@ fn initials_of(states: &[(String, AceStateValue)]) -> ace_av::age_component::Com
                     AceStateValue::Bool(b) => InitialValue::Bool(*b),
                     AceStateValue::Str(s) => InitialValue::Str(s.clone()),
                     AceStateValue::F32(f) => InitialValue::Float(*f),
+                    AceStateValue::F64(f) => InitialValue::Double(*f),
                 };
                 Some((n.clone(), iv))
             })
