@@ -32,7 +32,7 @@ use auto.json
 widget AssetPicker (records: List = [], folders: List = [], query: str = "", querySeq: int = 0, resultQueryId: str = "", total: int = 0, selection: str = "", revision: int = 0, loading: bool = false, errorMessage: str = "", viewMode: str = "grid", open: bool = false, title: str = "选择资源", pending: bool = false, confirmation: str = "") {
     msg {
         Init, Tick, Close, RequestClose, Confirm,
-        OnChildQuery(str), OnChildSelection(str), OnChildPreview(str),
+        OnChildQuery(str), OnChildSelection(str), OnChildPreview(str), OnChildRange(str),
         "queryRequested"(str), "selectionRequested"(str), "previewRequested"(str),
         "confirmRequested"(str), "cancelled"
     }
@@ -81,7 +81,8 @@ widget AssetPicker (records: List = [], folders: List = [], query: str = "", que
                             viewMode: .viewMode, locked: .confirm_lock || .pending,
                             onqueryRequested: .OnChildQuery($event),
                             onselectionRequested: .OnChildSelection($event),
-                            onpreviewRequested: .OnChildPreview($event)
+                            onpreviewRequested: .OnChildPreview($event),
+                            onrangeRequested: .OnChildRange($event)
                         ) {}
                     }
                     // ---- 确认栏（固定可达；窄窗不挤出）----
@@ -211,6 +212,10 @@ widget AssetPicker (records: List = [], folders: List = [], query: str = "", que
                 ."previewRequested"(ev)
             } catch {
             }
+        }
+        // PLAN-1135：对话框形态不走窗口化（子件缺省 itemCount < 0 时不发）；收下即可，
+        // 受检面要求每条对外消息有消费者。
+        .OnChildRange(ev str) -> {
         }
         // query/selection 镜像同步（Init/Tick 共用臂）。
         .AbSync -> {

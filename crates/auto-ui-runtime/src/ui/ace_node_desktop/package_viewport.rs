@@ -3,7 +3,7 @@
 //! 声明了 `"widget:viewport"` 的受检子件指定一个 handler 接收宿主算出的可见
 //! 条目区间。受检车道量不到普通格子的矩形，所以由子件在自己的滚动容器上
 //! 用三个作者属性声明几何：`row-height`（每行占的高，像素，必填）、
-//! `viewport-cols`（每行条目数，缺省 1）、`list-top`（滚动内容顶到第一行的
+//! `viewport-cols`（每行条目数；不写则宿主按窗口宽推导）、`list-top`（滚动内容顶到第一行的
 //! 距离，缺省 0）。
 //!
 //! 每帧投影器为每个带绑定的已挂载子件找到那个滚动容器（按子件位置走到它的
@@ -36,7 +36,7 @@ pub struct ViewportTarget {
     pub controller: String,
     /// Pixels per row of items.
     pub pitch: f32,
-    /// Items per row.
+    /// Items per row; 0 means the host derives it from the window width.
     pub cols: usize,
     /// Pixels between the scroll content top and the first row.
     pub list_top: f32,
@@ -115,7 +115,7 @@ pub(super) fn resolve(frame: &PackageFrame) -> Vec<(Vec<usize>, ViewportTarget)>
         let cols = prop(scroll, VIEWPORT_COLS)
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|cols| *cols > 0)
-            .unwrap_or(1);
+            .unwrap_or(0);
         let list_top = prop(scroll, LIST_TOP)
             .and_then(|value| value.trim().parse::<f32>().ok())
             .filter(|top| top.is_finite() && *top >= 0.0)
@@ -243,6 +243,22 @@ pub fn visible_range(
     Some((first * cols, last * cols))
 }
 
+/// Items per row. A widget that names none follows the responsive grid classes,
+/// which switch on the window width (Tailwind `sm` and `lg`).
+fn columns(declared: usize) -> usize {
+    if declared > 0 {
+        return declared;
+    }
+    let width = crate::ui::style::theme::window_width();
+    if width >= 1024.0 {
+        3
+    } else if width >= 640.0 {
+        2
+    } else {
+        1
+    }
+}
+
 /// One read-back from the renderer: deliver every changed range.
 pub fn measured(json: &str) {
     let Ok(map) = serde_json::from_str::<ScrollStateMap>(json) else {
@@ -278,7 +294,7 @@ pub fn measured(json: &str) {
             entry.viewport[3],
             entry.content[1],
             target.pitch,
-            target.cols,
+            columns(target.cols),
             target.list_top,
         ) else {
             continue;
@@ -375,6 +391,26 @@ mod tests {
             visible_range(900.0, 300.0, 1_000.0, 100.0, 1, 0.0),
             Some((9, 10))
         );
+    }
+
+    /// A widget that names no column count follows the grid's breakpoints.
+    #[test]
+    fn plan1135_columns_follow_the_window_width_unless_declared() {
+        use super::columns;
+        use crate::ui::style::theme;
+        let restore = theme::window_width();
+        struct Restore(f32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                theme::set_window_width(self.0);
+            }
+        }
+        let _restore = Restore(restore);
+        for (width, expected) in [(500.0, 1), (640.0, 2), (1023.0, 2), (1024.0, 3), (1920.0, 3)] {
+            theme::set_window_width(width);
+            assert_eq!(columns(0), expected, "window width {width}");
+        }
+        assert_eq!(columns(4), 4, "a declared count wins");
     }
 
     #[test]
