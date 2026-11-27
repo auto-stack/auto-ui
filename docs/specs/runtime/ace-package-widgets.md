@@ -326,3 +326,59 @@ transition is in flight, it is re-queued at the head of the queue rather than
 dropped. On the A2Vue lane, store composables subscribe via `EventSource` to a
 backend `~Stream` endpoint whenever the store's handlers match that stream's
 enum variants.
+
+## Gallery control projections and script activation (PLAN-131)
+
+The checked AGE component view projects the gallery control families that the
+Windows AV/Iced window needs for the W1 gallery pages. Each projection renders a
+real control, registers a control for keyboard, pointer and script access, and
+records its state in the window evidence under `widget_state`.
+
+- **Toggle family**: `checkbox`, `switch` and `toggle` keep one boolean per
+  element in `widget_state.checks`. `radiogroup` keeps the selected item index
+  per group in `widget_state.radios` (its `default` value selects the initial
+  item). `togglegroup` keeps the pressed item indexes per group in
+  `widget_state.expanded`; `type: "multiple"` keeps every pressed item, any
+  other mode keeps one. A `disabled` control still occupies its index but has no
+  action.
+- **Overlay family**: `dialog`, `alert-dialog`, `sheet`, `hovercard`, `tooltip`,
+  `dropdown-menu` and `context-menu` roots render their `*-trigger` as a button
+  that opens or closes the overlay (`widget_state.overlays`, keyed by the root
+  span) and mount the `*-content` children only while it is open. The page tag
+  `hovercard` matches children named `hover-card-*`. `popover`, `drawer`,
+  `dropdown-menu` and `datepicker` keep using the native panel primitive and
+  record `widget_state.disclosure` instead.
+- **Selection family**: `select` keeps the native pick list and registers one
+  control that advances the selection to the next option, wrapping around;
+  options are counted recursively because pages nest them in `select-group` or
+  `scroll`. The selected index is reported in `widget_state.selected`. `calendar`
+  renders a static month grid.
+- **Input family**: `input` and `textarea` register an input control; typed text
+  lives in `widget_state.inputs`, keyed by the element span.
+- **Navigation**: `tabs` renders each `tabs-trigger` as a control that selects
+  its panel (`widget_state.pages`, keyed by the `tabs` root) and mounts only the
+  active `tabs-content`. `collapsible` finds its trigger and content even when a
+  page nests them inside a group container.
+- **Display family**: `badge`, `alert`, `card` and its parts, `skeleton`,
+  `avatar-fallback` and `aspect-ratio` render as styled containers and have no
+  action. An element of any tag whose `onclick` is an authored event button
+  renders as a dispatching button.
+
+Two script steps of `ace_node_desktop_window` drive these controls through the
+same `State::apply` path as a keyboard or pointer activation, so a replay does
+not inject operating-system input:
+
+- `tick:control:instance:index` applies the action of the `index`-th control in
+  source order. A disabled control or one without an action records
+  `script control <instance>:<index> has no dispatching target` and leaves the
+  state unchanged.
+- `tick:typecontrol:instance:index:text` writes `text` into the `index`-th input
+  control. A control that is not an input records
+  `script typecontrol <instance>:<index> is not an input control`.
+
+Named limits: an `onclick` on a tag other than `button` (for example
+`command-item` or `sidebar_menu_button`) is not collected as an authored event
+button, so its element has no action. A control bound with `open: .field`
+updates the host-side binding in `widget_state.bindings` and does not write the
+field back to the AV model. Pages with an authored `button` and no media or SVG
+content still render through the text fallback instead of the control view.
