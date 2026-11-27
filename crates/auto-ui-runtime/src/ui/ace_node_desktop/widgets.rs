@@ -881,6 +881,15 @@ impl Renderer<'_> {
         view.build()
     }
 
+    /// PLAN-131：`open: .field` 绑定字段的实时模型值（有则优先于宿主本地状态）。
+    fn bound_bool(&self, el: &ComponentViewElement, name: &str) -> Option<bool> {
+        let field = expression(el, name).and_then(self_field)?;
+        self.values.iter().find(|(key, _)| key == field).map(|(_, value)| {
+            matches!(value, AceStateValue::Bool(true))
+                || matches!(value, AceStateValue::Str(v) if v == "true")
+        })
+    }
+
     /// PLAN-131 P3：浮层根——触发器是可派发按钮，内容只在打开时渲染。
     fn overlay(
         &mut self,
@@ -889,16 +898,26 @@ impl Renderer<'_> {
         trigger_tag: &str,
         content_tag: &str,
     ) -> WidgetView {
-        let open = self
-            .state
-            .overlays
-            .get(&key)
-            .copied()
+        let bound = self.bound_bool(el, "open");
+        let open = bound
+            .or_else(|| self.state.overlays.get(&key).copied())
             .unwrap_or_else(|| flag(el, "open"));
         let mut view = View::col().spacing(8);
         for child in element_children(el) {
             if child.tag == trigger_tag {
                 let mut buttons = Vec::new();
+                Self::collect_tag(&child.items, "button", &mut buttons);
+                // 触发器带 authored 按钮时按原样渲染，由按钮派发模型处理器，
+                // 浮层随绑定的模型字段开合。
+                if buttons
+                    .iter()
+                    .any(|button| self.state.button_targets.contains_key(&button.span.start))
+                {
+                    view = view.children(self.items(std::slice::from_ref(
+                        &ComponentViewItem::Element(child.clone()),
+                    )));
+                    continue;
+                }
                 Self::collect_tag(&child.items, "button", &mut buttons);
                 let mut label = self.label(child);
                 if label.is_empty() {
@@ -1647,10 +1666,11 @@ impl Renderer<'_> {
 
     fn collapsible(&mut self, el: &ComponentViewElement, key: usize) -> WidgetView {
         let field = expression(el, "open").and_then(self_field);
-        let open = field
-            .and_then(|name| self.state.bindings.get(name))
-            .or_else(|| self.state.disclosure.get(&key))
-            .copied()
+        // PLAN-131：绑定的模型字段有实时值时以它为准（触发器派发 authored 处理器）。
+        let open = self
+            .bound_bool(el, "open")
+            .or_else(|| field.and_then(|name| self.state.bindings.get(name)).copied())
+            .or_else(|| self.state.disclosure.get(&key).copied())
             .unwrap_or_else(|| flag(el, "open"));
         let mut view = View::col().spacing(8);
         // PLAN-131 P7：触发器与内容可能嵌在分组容器里（如 sidebar 的 sidebar_group），递归找。
@@ -1661,11 +1681,14 @@ impl Renderer<'_> {
             match child.tag.as_str() {
                 "collapsible-trigger" => {
                     let label = self.label(child);
-                    let action = (!flag(el, "disabled")).then(|| Action::Collapsible {
-                        key,
-                        field: field.map(str::to_owned),
-                        open: !open,
-                    });
+                    let action = match self.state.button_targets.get(&child.span.start) {
+                        Some(target) => Some(Action::DispatchButton(*target)),
+                        None => (!flag(el, "disabled")).then(|| Action::Collapsible {
+                            key,
+                            field: field.map(str::to_owned),
+                            open: !open,
+                        }),
+                    };
                     view = view.child(self.button(
                         child.span.start,
                         label,

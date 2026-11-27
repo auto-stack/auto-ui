@@ -1616,6 +1616,8 @@ pub struct NodeDesktopBridge {
     routes: Option<Box<DesktopRoutes>>,
     route_actions: std::collections::BTreeMap<usize, RouteAction>,
     route_button_spans: Vec<usize>,
+    /// PLAN-131：`control` 步里走 AV 事件队列的次数（settle 要等这些事件被取走）。
+    control_events: usize,
     package_route_handlers: Option<RouteHandlers>,
     shortcuts: std::collections::BTreeMap<String, String>,
     /// PLAN-120：`actions` 注册表（工具栏合成与 `enabled_if` 的来源）。
@@ -1706,7 +1708,7 @@ fn project_view_shape(
                     let mut payload = None;
                     for sub in &el.items {
                         if let ComponentViewItem::Entry(entry) = sub {
-                            if entry.is_event && entry.key == "onclick" {
+                            if entry.is_event && entry.key.eq_ignore_ascii_case("onclick") {
                                 if let Some((name, args)) = entry.message_call() {
                                     // PLAN-113（026 真语料）：循环体内带载荷的
                                     // 按钮/复选框（表格删除行 `.DeleteRow(i)`）——
@@ -1748,7 +1750,7 @@ fn project_view_shape(
                     let mut payload = None;
                     for sub in &el.items {
                         if let ComponentViewItem::Entry(entry) = sub {
-                            if entry.is_event && entry.key == "onclick" {
+                            if entry.is_event && entry.key.eq_ignore_ascii_case("onclick") {
                                 if let Some((name, args)) = entry.message_call() {
                                     // PLAN-113（026 真语料）：循环体内带载荷的
                                     // 按钮/复选框（表格删除行 `.DeleteRow(i)`）——
@@ -1787,6 +1789,68 @@ fn project_view_shape(
                         shape.button_spans.push(el.span.start);
                     }
                 } else {
+                    // PLAN-131：任意标签上的 authored `onclick`（`command-item`、
+                    // `sidebar_menu_button`、`collapsible-trigger`…）同为可点击事件目标；
+                    // 键名不分大小写（画廊页写 `onClick`）。
+                    let mut msg = None;
+                    let mut payload = None;
+                    for sub in &el.items {
+                        if let ComponentViewItem::Entry(entry) = sub {
+                            if entry.is_event && entry.key.eq_ignore_ascii_case("onclick") {
+                                if let Some((name, args)) = entry.message_call() {
+                                    if in_loop && !args.is_empty() {
+                                        continue;
+                                    }
+                                    msg = Some(name.name.clone());
+                                    payload = Some(args.iter().map(ButtonPayload::from_arg)
+                                        .collect::<Result<Vec<_>, _>>()?);
+                                    continue;
+                                }
+                                if let ace_core::source::age_component::ComponentEntryValue::Expr(
+                                    expr,
+                                ) = &entry.value
+                                {
+                                    if let ExprKind::Field { base, name } = &expr.kind {
+                                        if matches!(&base.kind, ExprKind::Var(v) if v.name == "self")
+                                        {
+                                            msg = Some(name.name.clone());
+                                            payload = None;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(msg) = msg {
+                        let label = el
+                            .label
+                            .as_ref()
+                            .and_then(|e| match &e.kind {
+                                ExprKind::StrLit(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .or_else(|| {
+                                el.items.iter().find_map(|item| match item {
+                                    ComponentViewItem::Entry(entry)
+                                        if entry.key == "text" =>
+                                    {
+                                        match &entry.value {
+                                            ace_core::source::age_component::ComponentEntryValue::Expr(
+                                                expr,
+                                            ) => match &expr.kind {
+                                                ExprKind::StrLit(s) => Some(s.clone()),
+                                                _ => None,
+                                            },
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or_else(|| el.tag.clone());
+                        shape.buttons.push(ButtonSpec { label, msg, payload });
+                        shape.button_spans.push(el.span.start);
+                    }
                     project_view_shape(&el.items, shape, in_loop)?;
                 }
             }
@@ -2742,6 +2806,7 @@ impl NodeDesktopBridge {
             routes: None,
             route_actions: Default::default(),
             route_button_spans: Vec::new(),
+            control_events: 0,
             package_route_handlers: None,
             shortcuts: Default::default(),
             actions: Default::default(),
@@ -2996,6 +3061,7 @@ impl NodeDesktopBridge {
             routes: None,
             route_actions: Default::default(),
             route_button_spans: Vec::new(),
+            control_events: 0,
             package_route_handlers: None,
             shortcuts: if checked { super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages) } else { Default::default() },
             actions: node.members.iter()
@@ -3300,14 +3366,14 @@ impl NodeDesktopBridge {
                     s.package_images = Some(Arc::new(package_images::PackageImages::new(self.public_assets.clone())));
                 }
                 s.publish_focus(focus);
-                let has_authored_buttons = self.buttons.len() > self.route_button_spans.len();
+                // PLAN-131：带 authored 按钮的预览页也走控件视图——按钮在控件树里
+                // 按 `button_targets` 派发，不再退回文本转储。
                 let flat_widget_view = s.package_frames.is_empty()
                     && self.inputs.is_empty()
                     && (widgets::contains_media(&self.view_items)
                         || (unsupported_widget_condition(&self.view_items, false).is_none()
                             && (widgets::contains_svg(&self.view_items)
-                                || (!has_authored_buttons
-                                    && widgets::contains_preview(&self.view_items)))));
+                                || widgets::contains_preview(&self.view_items))));
                 // Literal menu pages use the native widget adapter for focus and
                 // disclosure, with their checked package session still mounted.
                 if self.routes.is_none() && (self.literal_navigation_menu || flat_widget_view) {
@@ -4348,6 +4414,12 @@ impl NodeDesktopBridge {
                         widgets::control_action(tree, texts, values, state, index)
                     });
                     match found {
+                        Some(widgets::Action::DispatchButton(target)) => {
+                            if let Some(session) = self.session {
+                                queue_session_event(session, instance, target, true);
+                                self.control_events += 1;
+                            }
+                        }
                         Some(action) => {
                             if let Some(session) = self.session {
                                 let mut host = host().write().unwrap();
@@ -4446,7 +4518,8 @@ impl NodeDesktopBridge {
                         | ScriptStep::TypePageText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
                 )
             })
-            .count();
+            .count()
+            + self.control_events;
         self.script_done()
             && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
