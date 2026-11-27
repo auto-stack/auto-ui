@@ -24,6 +24,7 @@ const CONTROLLER_PREFIX: &str = "p1135v-";
 const ROW_HEIGHT: &str = "row-height";
 const VIEWPORT_COLS: &str = "viewport-cols";
 const LIST_TOP: &str = "list-top";
+const ITEM_COUNT: &str = "item-count";
 
 /// One mounted child that waits for its visible range.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +41,8 @@ pub struct ViewportTarget {
     pub cols: usize,
     /// Pixels between the scroll content top and the first row.
     pub list_top: f32,
+    /// Items in the logical page; 0 when the widget does not say.
+    pub count: usize,
 }
 
 static PUBLISHED: Mutex<Option<HashMap<(i32, usize), Vec<ViewportTarget>>>> = Mutex::new(None);
@@ -121,6 +124,9 @@ pub(super) fn resolve(frame: &PackageFrame) -> Vec<(Vec<usize>, ViewportTarget)>
             .and_then(|value| value.trim().parse::<f32>().ok())
             .filter(|top| top.is_finite() && *top >= 0.0)
             .unwrap_or(0.0);
+        let count = prop(scroll, ITEM_COUNT)
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
         resolved.push((
             std::mem::take(&mut path),
             ViewportTarget {
@@ -139,6 +145,7 @@ pub(super) fn resolve(frame: &PackageFrame) -> Vec<(Vec<usize>, ViewportTarget)>
                 pitch,
                 cols,
                 list_top,
+                count,
             },
         ));
     }
@@ -300,6 +307,14 @@ pub fn measured(json: &str) {
         ) else {
             continue;
         };
+        // The scroll height of a partly loaded page says nothing about where the
+        // page ends; the widget's declared length does.
+        let end = if target.count > 0 {
+            end.min(target.count)
+        } else {
+            end
+        };
+        let start = start.min(end);
         if diag() {
             eprintln!("[P1135] range {target:?} entry={entry:?} -> {start}..{end}");
         }

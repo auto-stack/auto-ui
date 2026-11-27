@@ -499,6 +499,9 @@ function checkedWidgetAction(context, event, acceptsInputValue = false, typesOve
       if (owner.definition.contextHandler === message) {
         throw new Error('ace.widget.context: only the host can deliver widget context');
       }
+      if (owner.definition.viewportHandler === message) {
+        throw new Error('ace.widget.viewport: only the host can deliver the widget viewport');
+      }
       const handler = owner.definition.handlers[message];
       const implicitInputValue = acceptsInputValue && handler.types.length !== 0;
       const inputValue = event.inputText ?? (implicitInputValue ? 0 : null);
@@ -513,6 +516,95 @@ function checkedWidgetAction(context, event, acceptsInputValue = false, typesOve
     message = owner.channels[message];
   }
   throw new Error(`ace.widget.event: no checked receiver for '${event.message}'`);
+}
+
+// PLAN-1135: a widget that binds "widget:viewport" marks its scroll container with
+// `row-height` (pixels per row of items, required), `viewport-cols` (items per row;
+// absent means the grid's own breakpoints) and `list-top` (pixels between the scroll
+// content top and the first row). The host reads the scroll geometry and delivers the
+// visible item range to the bound handler as one str whenever the range moves or the
+// widget's frame changes (a widget cannot send from a watch).
+function checkedViewportColumns(declared) {
+  if (Number.isInteger(declared) && declared > 0) return declared;
+  const width = globalThis.innerWidth ?? 0;
+  return width >= 1024 ? 3 : width >= 640 ? 2 : 1;
+}
+
+function checkedVisibleRange(offset, viewportH, contentH, pitch, cols, listTop) {
+  if (!(Number.isFinite(pitch) && pitch > 0 && Number.isFinite(offset) &&
+      Number.isFinite(viewportH) && viewportH > 0 && cols > 0)) return null;
+  const first = Math.max(0, Math.floor((offset - listTop) / pitch));
+  const contentRows = Math.max(0, Math.ceil((contentH - listTop) / pitch));
+  const last = Math.min(Math.max(first, Math.ceil((offset + viewportH - listTop) / pitch)), contentRows);
+  return [Math.min(first, last) * cols, last * cols];
+}
+
+function checkedViewportHooks(frame, owner, element, dispatch, currentFrame) {
+  const message = owner.definition.viewportHandler;
+  const style = element.properties.get('style') ?? '';
+  if (message === null || !/\boverflow-(?:auto|y-auto)\b/.test(style)) return null;
+  const handler = owner.definition.handlers[message];
+  if (handler === undefined || handler.types.length !== 1 || widgetScalarType(handler.types[0]) !== 'str') {
+    throw new Error(`ace.widget.viewport: '${message}' must take one str`);
+  }
+  const pitch = Number(element.properties.get('row-height'));
+  if (!(Number.isFinite(pitch) && pitch > 0)) {
+    throw new Error('ace.widget.viewport: the scroll container needs a positive row-height');
+  }
+  const declared = Number(element.properties.get('viewport-cols'));
+  const listTop = Number(element.properties.get('list-top') ?? 0) || 0;
+  // The widget's logical length; the scroll height of a partly loaded page would
+  // otherwise read as one row too many.
+  const count = Number(element.properties.get('item-count') ?? 0) || 0;
+  return {
+    onVnodeMounted: ({ el }) => {
+      const link = el.__a2xViewport = {
+        frame: null, action: null, last: null, fed: null, observer: null,
+        // The frame the last delivery left behind is the one to compare against.
+        report: () => {
+          if (link.frame === null || link.frame !== currentFrame()) return;
+          const cols = checkedViewportColumns(declared);
+          const range = checkedVisibleRange(el.scrollTop, el.clientHeight, el.scrollHeight, pitch, cols, listTop);
+          if (range === null) return;
+          if (count > 0) range[1] = Math.min(range[1], count);
+          range[0] = Math.min(range[0], range[1]);
+          const payload = JSON.stringify({
+            start: range[0], end: range[1], offset: el.scrollTop,
+            viewportH: el.clientHeight, contentH: el.scrollHeight, cols,
+          });
+          if (payload === link.last && link.frame === link.fed) return;
+          link.last = payload;
+          dispatch(link.frame, { ...link.action, values: [payload] });
+          link.fed = currentFrame();
+        },
+      };
+      const retarget = () => {
+        link.frame = currentFrame();
+        link.action = { path: owner.path, handler, types: ['str'], values: null, inputValue: null };
+      };
+      link.retarget = retarget;
+      el.addEventListener('scroll', link.report, { passive: true });
+      link.observer = new ResizeObserver(() => link.report());
+      link.observer.observe(el);
+      retarget();
+      link.report();
+    },
+    // A redraw rebinds the hook; keep following the widget's current frame.
+    onVnodeUpdated: ({ el }) => {
+      const link = el.__a2xViewport;
+      if (link === undefined) return;
+      link.retarget();
+      queueMicrotask(link.report);
+    },
+    onVnodeBeforeUnmount: ({ el }) => {
+      const link = el.__a2xViewport;
+      if (link === undefined) return;
+      el.removeEventListener('scroll', link.report);
+      link.observer?.disconnect();
+      link.frame = null;
+      delete el.__a2xViewport;
+    },
+  };
 }
 
 function checkedSvgNode(element) {
@@ -878,7 +970,7 @@ function checkedInterpolate(text, model) {
   });
 }
 
-function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model) {
+function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model, viewport = null) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
   if (focusMarker !== null) props['data-auto-checked-focus'] = focusMarker;
@@ -939,6 +1031,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
   }
   for (const [property, callbacks] of listeners) props[property] = callbacks;
+  if (viewport !== null) Object.assign(props, viewport);
   const label = checkedInterpolate(properties.get('text'), model);
   if (label !== undefined && children.length === 0) children = [label];
   // 视图文本也可能以 child 字符串进入（tape 的 text cell），与 `text` 属性
@@ -1489,7 +1582,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       if (definition.init !== null) {
         if (frame.models.has(path)) throw new Error('ace.widget.view: duplicate instance key');
         const previous = current?.models.get(path);
-        if (definition.contextHandler !== null) {
+        if (definition.contextHandler !== null || definition.viewportHandler !== null) {
           mountNamespace ??= globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
           context.mountToken = previous?.mountToken ?? `vue-${mountNamespace}-${nextMountToken++}`;
         }
@@ -1738,7 +1831,8 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           listeners.set(property, callbacks);
         }
         return nativeWidgetNode(element, render(element.children, owner, path, suppliedSlot), click, close, listeners,
-          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation, owner.model);
+          registerFocusTarget(frame, owner, element.properties.get('id')), path, activation, owner.model,
+              checkedViewportHooks(frame, owner, element, dispatch, () => current));
       });
     }
 

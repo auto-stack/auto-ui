@@ -33,6 +33,8 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         var vp_raw str = ""
         var vp_req str = ""
         var vp_focus int = -1
+        // The range on screen when a key asked for an unloaded position.
+        var vp_held str = ""
     }
     computed {
         config_error => cv_invalid(.items, .columns, .viewMode)
@@ -88,7 +90,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                         }
                     }
                 }
-                col (class: "flex-1 min-h-0 min-w-0 w-full overflow-auto", row-height: .row_pitch, list-top: "8") {
+                col (class: "flex-1 min-h-0 min-w-0 w-full overflow-auto", row-height: .row_pitch, list-top: "8", item-count: .itemCount.str()) {
                     grid (style: if .viewMode == "list" { "grid grid-cols-1 gap-1 w-full p-2" } else { "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 w-full p-2" }) {
                         // PLAN-1135: positions before and after the loaded window.
                         if .itemCount >= 0 {
@@ -311,6 +313,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                         if key != .vp_req {
                             .vp_req = key
                             .vp_focus = target
+                            .vp_held = .vp_raw
                             ."rangeRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId, baseRevision: .revision, start: lo, end: hi, itemCount: .itemCount}))
                         }
                     }
@@ -350,6 +353,15 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         // made here rather than in a helper (see Move for why).
         .Viewport(payload str) -> {
             .vp_raw = payload
+            // Rows that arrived are on the page by the time a delivery runs.
+            .WindowFocus()
+            // A key asked for a position that was not loaded. Until the viewport
+            // actually moves, asking for the visible range again would displace
+            // that request; once it moves, follow it again.
+            if .vp_held != "" {
+                if payload == .vp_held { return }
+                .vp_held = ""
+            }
             if .itemCount >= 0 && payload != "" {
                 try {
                     let v = json.parse(payload)
