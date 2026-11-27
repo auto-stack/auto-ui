@@ -427,6 +427,15 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Media { command }
             }
+            // PLAN-131：按序号激活 widget tree 控件——tick:control:实例:序号。
+            "control" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let Some(index) = fields.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("ace_node_desktop_window: control needs an index: tick:control:instance:index");
+                    std::process::exit(2);
+                };
+                ScriptStep::Control { instance, index }
+            }
             "navigate" => ScriptStep::Navigate { path: fields.collect::<Vec<_>>().join(":") },
             "close" => ScriptStep::Close,
             "reopen" => ScriptStep::Reopen,

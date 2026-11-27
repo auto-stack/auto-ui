@@ -363,14 +363,14 @@ pub(super) const KEYS: &[&str] = &[
     "Escape",
 ];
 
-struct Control {
+pub(super) struct Control {
     key: usize,
     label: String,
     target: Target,
     parent: Option<usize>,
 }
 
-enum Target {
+pub(super) enum Target {
     Button {
         action: Option<Action>,
         expanded: Option<bool>,
@@ -476,6 +476,20 @@ pub(super) fn keyboard_action(
                 value,
             })
         }
+        _ => None,
+    }
+}
+
+/// PLAN-131：第 `index` 个控件的可派发动作（脚本 `control` 步用；与键盘同一条路径）。
+pub(super) fn control_action(
+    tree: &[ComponentViewItem],
+    texts: &[String],
+    values: &[(String, AceStateValue)],
+    state: &State,
+    index: usize,
+) -> Option<Action> {
+    match &controls(tree, texts, values, state).get(index)?.target {
+        Target::Button { action: Some(action), .. } => Some(action.clone()),
         _ => None,
     }
 }
@@ -1165,9 +1179,10 @@ impl Renderer<'_> {
             "checkbox" => self.toggle_control(el, key, classes, false),
             "switch" => self.toggle_control(el, key, classes, true),
             "toggle" => self.toggle_control(el, key, classes, false),
-            "dialog" | "alert-dialog" | "sheet" | "drawer" | "popover" | "hover-card" | "tooltip"
-            | "dropdown-menu" | "context-menu" => {
-                let tag = el.tag.clone();
+            "dialog" | "alert-dialog" | "sheet" | "drawer" | "popover" | "hover-card" | "hovercard"
+            | "tooltip" | "dropdown-menu" | "context-menu" => {
+                // 页面写 `hovercard`，子标签却是 `hover-card-*`
+                let tag = if el.tag == "hovercard" { "hover-card".to_owned() } else { el.tag.clone() };
                 self.overlay(el, key, &format!("{tag}-trigger"), &format!("{tag}-content"))
             }
             "radiogroup" => self.radiogroup(el, key),
@@ -2179,5 +2194,91 @@ widget Preview {
             state.apply(action);
         }
         assert_eq!(selections(&state), (vec![false, true], vec![true, true]));
+    }
+
+    /// PLAN-131 P3：浮层触发器派发开合，内容只在打开时挂载并贡献控件。
+    #[test]
+    fn overlay_trigger_toggles_and_gates_its_content_targets() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "d") {
+            dialog {
+                dialog-trigger "Open"
+                dialog-content {
+                    button "Inside" {}
+                }
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked overlay view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let action_at = |state: &State, index: usize| {
+            control_action(tree, &[], &[], state, index)
+        };
+        // 关闭时只有触发器一个可派发控件；内容里的按钮不挂载。
+        assert!(action_at(&state, 0).is_some());
+        assert!(action_at(&state, 1).is_none());
+        state.apply(action_at(&state, 0).expect("trigger dispatches"));
+        let Some(key) = state.overlays.keys().next().copied() else {
+            panic!("the overlay records its open state");
+        };
+        assert_eq!(state.overlays.get(&key), Some(&true));
+        // 打开后内容挂载：触发器变成关闭动作，内容按钮成为第二个控件。
+        let Action::Overlay { open: false, .. } = action_at(&state, 0).expect("trigger now closes") else {
+            panic!("expected a close action");
+        };
+        assert!(action_at(&state, 1).is_none(), "plain buttons without targets do not dispatch");
+        state.apply(Action::Overlay { key, open: false });
+        assert_eq!(state.overlays.get(&key), Some(&false));
+    }
+
+    /// PLAN-131 P3：页面写 `hovercard`，子标签是 `hover-card-*`。
+    #[test]
+    fn hovercard_root_matches_its_hyphenated_children() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "h") {
+            hovercard {
+                hover-card-trigger { avatar-fallback "SC" }
+                hover-card-content { h4 "@shadcn" }
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked hovercard view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let action = control_action(tree, &[], &[], &state, 0).expect("hovercard trigger dispatches");
+        state.apply(action);
+        assert!(state.overlays.values().any(|open| *open));
+    }
+
+    /// PLAN-131：`control` 脚本步按序号取到的动作与键盘同源，禁用项具名拒绝。
+    #[test]
+    fn control_action_follows_source_order_and_skips_disabled_items() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "cb") {
+            row {
+                checkbox (id: "a") {}
+                checkbox (id: "b", disabled: "true") {}
+                checkbox (id: "c") {}
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked checkbox view");
+        let tree = &nodes[0].view.tree;
+        let state = State::new(BTreeMap::new());
+        let first = control_action(tree, &[], &[], &state, 0).expect("first checkbox");
+        // 禁用项仍占一个序号，但没有可派发动作——脚本步据此具名拒绝。
+        assert!(control_action(tree, &[], &[], &state, 1).is_none());
+        let second = control_action(tree, &[], &[], &state, 2).expect("third checkbox");
+        let (Action::Toggle { key: a, .. }, Action::Toggle { key: b, .. }) = (first, second) else {
+            panic!("expected toggle actions");
+        };
+        assert_ne!(a, b, "the disabled checkbox contributes no control");
     }
 }
