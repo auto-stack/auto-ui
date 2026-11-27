@@ -1655,6 +1655,22 @@ fn is_event_lambda(
     )
 }
 
+/// PLAN-131 T-22（复审 B1）：子树里的 lambda 总数（与 auto-lang `view_lambda_entries`
+/// 的遍历同一口径：Entry lambda 计 1，元素/循环/条件两支都下探）。
+fn count_event_lambdas(items: &[ace_core::source::age_component::ComponentViewItem]) -> usize {
+    use ace_core::source::age_component::ComponentViewItem as V;
+    items
+        .iter()
+        .map(|sub| match sub {
+            V::Entry(_) => usize::from(is_event_lambda(sub)),
+            V::Element(e) => count_event_lambdas(&e.items),
+            V::For(f) => count_event_lambdas(&f.items),
+            V::Cond(c) => count_event_lambdas(&c.then_items) + count_event_lambdas(&c.else_items),
+            V::Text(_) => 0,
+        })
+        .sum()
+}
+
 fn project_view_shape(
     items: &[ace_core::source::age_component::ComponentViewItem],
     shape: &mut ViewShape,
@@ -1680,7 +1696,14 @@ fn project_view_shape(
                 // PLAN-131 T-22：本元素的直接 lambda 占一段连续序号（先于嵌套元素里的，
                 // 与 auto-lang `view_lambda_entries` 的遍历序一致）。
                 let lambda_base = *lambdas;
-                *lambdas += el.items.iter().filter(|sub| is_event_lambda(sub)).count();
+                let direct = el.items.iter().filter(|sub| is_event_lambda(sub)).count();
+                *lambdas += direct;
+                // auto-lang 会下探每种元素；宿主的 `text`/`input`/`button`/`checkbox`
+                // 四个分支不下探，它们子树里其余的 lambda（总数减去直接子项）在这里
+                // 一次计入。
+                if matches!(el.tag.as_str(), "text" | "input" | "button" | "checkbox") {
+                    *lambdas += count_event_lambdas(&el.items).saturating_sub(direct);
+                }
                 if el.tag == "text" {
                     shape.text_leaf_count += usize::from(el.label.is_some());
                 } else if el.tag == "input" {
@@ -1717,9 +1740,8 @@ fn project_view_shape(
                     } else if let Some(field) = field {
                         // PLAN-131 T-22：`input (value: .field) { oninput: () => {…} }`——
                         // 入口 lambda 在事件车道上是隐藏 handler（auto-lang
-                        // `view_lambda_message`，序号＝视图遍历序）；键入文本作为 str
-                        // 载荷送达，lambda 无参不绑定。字段可为任意标量状态（003 的
-                        // double 字段）。
+                        // `view_lambda_message`，序号＝视图遍历序）；键入文本按绑定字段的
+                        // 类型解析后作为载荷，隐藏 handler 先把它写进字段再跑 lambda 体。
                         let pos = el
                             .items
                             .iter()
@@ -2742,9 +2764,14 @@ impl NodeDesktopBridge {
                     match kind {
                         Some(AceStateValue::Int(_)) => spec.numeric = true,
                         Some(AceStateValue::Str(_)) => {}
-                        // PLAN-131 T-22：入口 lambda 输入可绑定任意数值字段（键入文本作为
-                        // str 载荷送达 lambda，字段本身不由这条车道回写）。
-                        Some(AceStateValue::F64(_) | AceStateValue::F32(_)) => {}
+                        // PLAN-131 T-22：入口 lambda 输入可绑定数值字段（键入值按
+                        // 字段类型解析后作为隐藏 handler 的载荷）。带名消息的输入保持
+                        // 原规则（复审 S2）。
+                        Some(AceStateValue::F64(_) | AceStateValue::F32(_))
+                            if spec
+                                .msg
+                                .starts_with(ace_core::source::age_component::VIEW_LAMBDA_MSG_PREFIX) => {}
+                        Some(AceStateValue::Bool(_)) => {}
                         _ => {
                             return Err(format!(
                                 "input target binds field `{}` which is not a live str/int state",
@@ -2781,7 +2808,12 @@ impl NodeDesktopBridge {
                 .first()
                 .and_then(|id| engine.read_texts(id).ok())
                 .filter(|texts| {
-                    texts.len() == shape.text_leaf_count || texts.len() == node.view.texts.len()
+                    // PLAN-131 T-22（复审 B3）：主视图带循环体叶时（叶数 > 投影叶数）
+                    // 仍走下面的场景回退去展开循环行；只有"多出的叶全部来自命名
+                    // 视图"时才复用会话文本。
+                    texts.len() == shape.text_leaf_count
+                        || (texts.len() == node.view.texts.len()
+                            && shape.text_leaf_count <= node.view.texts.len())
                 }),
             _ => None,
         };
@@ -3808,21 +3840,38 @@ impl NodeDesktopBridge {
             };
             let (_, _, text) = self.pending_texts.remove(pos).unwrap();
             // PLAN-131 T-22：入口 lambda 输入——键入文本按**绑定字段的类型**解析后
-            // 作为载荷送达（隐藏 handler 先把它写进字段再跑 lambda 体）。double
-            // 字段按 f64 解析；解析失败是具名拒绝。
+            // 作为载荷送达（隐藏 handler 先把它写进字段再跑 lambda 体）。解析失败是
+            // 具名拒绝，字段与事件状态都不变。带名消息的输入保持原规则（复审 S2）。
+            let entry_lambda = spec
+                .msg
+                .starts_with(ace_core::source::age_component::VIEW_LAMBDA_MSG_PREFIX);
             let field_kind = self
                 .last_states
                 .first()
                 .and_then(|row| row.iter().find(|(n, _)| *n == spec.field))
-                .map(|(_, v)| v.clone());
-            let arg = if let Some(AceStateValue::F64(_)) = field_kind {
-                match text.trim().parse::<f64>() {
-                    Ok(v) if v.is_finite() => AceStateValue::F64(v),
-                    _ => {
-                        let msg = format!("invalid numeric input for `{}`: {text:?}", spec.field);
-                        self.errors.push(msg.clone());
-                        return StepOutcome::DispatchRefused(msg);
-                    }
+                .map(|(_, v)| v.clone())
+                .filter(|_| entry_lambda);
+            let refuse = |this: &mut Self, what: &str| {
+                let msg = format!("invalid {what} input for `{}`: {text:?}", spec.field);
+                this.errors.push(msg.clone());
+                StepOutcome::DispatchRefused(msg)
+            };
+            let arg = if let Some(kind) = field_kind {
+                match kind {
+                    AceStateValue::F64(_) => match text.trim().parse::<f64>() {
+                        Ok(v) if v.is_finite() => AceStateValue::F64(v),
+                        _ => return refuse(self, "numeric"),
+                    },
+                    AceStateValue::F32(_) => match text.trim().parse::<f32>() {
+                        Ok(v) if v.is_finite() => AceStateValue::F32(v),
+                        _ => return refuse(self, "numeric"),
+                    },
+                    AceStateValue::Bool(_) => match text.trim() {
+                        "true" | "1" => AceStateValue::Bool(true),
+                        "false" | "0" => AceStateValue::Bool(false),
+                        _ => return refuse(self, "boolean"),
+                    },
+                    _ => AceStateValue::Str(text),
                 }
             } else if spec.numeric {
                 match text.trim().parse::<i32>() {
@@ -4919,6 +4968,81 @@ fn stream_field(field: &str, data: &serde_json::Value) -> Result<ComponentFieldV
 /// PLAN-110（Q8）：宿主 SSE 读取与流事件字段化的回归（回环 mock，不依赖后端）。
 #[cfg(test)]
 mod plan110_stream_tests {
+    /// PLAN-131 T-22（复审 B1）：宿主给入口 lambda 的编号必须与 auto-lang
+    /// `view_lambda_entries` 的序一致——两仓是两套遍历（宿主的
+    /// `text`/`input`/`button`/`checkbox` 分支不下探）。对每个源断言：宿主数出的
+    /// lambda 总数等于 auto-lang 的条数；对 003 断言两个输入框依次映射到 0、1。
+    #[test]
+    fn plan131_entry_lambda_numbering_matches_the_language_side() {
+        use super::{project_view_shape, ViewShape};
+        use ace_core::source::age_component::{project_component_candidates, view_lambda_entries};
+        use std::path::Path;
+        let ui_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+        // 嵌套形状：`button` 里再放一个带 lambda 的输入框，后面跟普通输入框。
+        let nested = "widget App {
+    model { var n int = 0
+ var q str = \"\"
+ var b str = \"\" }
+    view {
+        col {
+            button \"b\" {
+                onclick: () => { .n = 1 }
+                input (value: .q) { oninput: () => { .n = 2 } }
+            }
+            if .n > 0 {
+                input (value: .b) { oninput: () => { .n = 3 } }
+            } else {
+                input (value: .b) { oninput: () => { .n = 4 } }
+            }
+            text \"x\" {}
+            input (value: .q) { oninput: () => { .n = 5 } }
+        }
+    }
+}
+";
+        let mut sources = vec![
+            ("nested", nested.to_string()),
+            ("003", std::fs::read_to_string(ui_root.join("003-converter/src/front/app.at")).unwrap()),
+            ("010", std::fs::read_to_string(ui_root.join("010-contact-form/src/front/app.at")).unwrap()),
+        ];
+        let gallery = Path::new("D:/autostack/auto-os/widgets-gallery/src/front/pages");
+        for name in ["dialog.at", "tabs.at", "form.at", "menubar.at"] {
+            if let Ok(src) = std::fs::read_to_string(gallery.join(name)) {
+                sources.push((name, src));
+            }
+        }
+        for (name, src) in &sources {
+            let node = project_component_candidates(src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let node = &node[0];
+            let expected = view_lambda_entries(node).len();
+            let mut shape = ViewShape::default();
+            project_view_shape(&node.view.tree, &mut shape, false, &mut 0)
+                .expect("view shape");
+            let mut counted = 0usize;
+            project_view_shape(&node.view.tree, &mut ViewShape::default(), false, &mut counted)
+                .expect("view shape");
+            assert_eq!(counted, expected, "{name}: lambda total");
+            if *name == "003" {
+                let msgs: Vec<&str> = shape.inputs.iter().map(|i| i.msg.as_str()).collect();
+                assert_eq!(msgs, ["__age_view_lambda_0", "__age_view_lambda_1"], "each 003 input maps to its own lambda");
+                assert_eq!(shape.inputs[0].field, "celsius");
+                assert_eq!(shape.inputs[1].field, "fahrenheit");
+            }
+            if *name == "nested" {
+                let fields: Vec<&str> = shape.inputs.iter().map(|i| i.field.as_str()).collect();
+                let msgs: Vec<&str> = shape.inputs.iter().map(|i| i.msg.as_str()).collect();
+                // `button` 分支不下探：嵌在按钮里的输入框不是键入目标（与复审前一致），
+                // 但它的 lambda 占一个序号——后面的输入框必须顺延而不是前移。
+                assert_eq!(fields, ["b", "b", "q"], "nested: inputs found");
+                assert_eq!(
+                    msgs,
+                    ["__age_view_lambda_2", "__age_view_lambda_3", "__age_view_lambda_4"],
+                    "nested: each input maps to its own lambda"
+                );
+            }
+        }
+    }
+
     use super::{read_event_stream, stream_field, StreamStatus};
     use ace_av::age_component::ComponentFieldValue;
     use std::io::{Read, Write};
