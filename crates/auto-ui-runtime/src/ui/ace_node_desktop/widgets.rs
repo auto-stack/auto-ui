@@ -779,6 +779,53 @@ impl Renderer<'_> {
         self.button_view(key, label, classes, action)
     }
 
+    /// PLAN-131：子节点作为按钮内容渲染的按钮。标签只“看”不消费（裸标签或 `text:`
+    /// 字面量），子节点经 `items()` 消费文本叶——每个文本叶恰好消费一次。
+    fn button_with_children(
+        &mut self,
+        el: &ComponentViewElement,
+        key: usize,
+        classes: &str,
+        action: Option<Action>,
+        expanded: Option<bool>,
+        selected: Option<bool>,
+    ) -> WidgetView {
+        let label = el
+            .label
+            .as_ref()
+            .and_then(|expr| self.display(expr))
+            .or_else(|| literal(el, "text").map(str::to_owned))
+            .unwrap_or_default();
+        self.targets.push(Control {
+            key,
+            label: label.clone(),
+            parent: None,
+            target: Target::Button { action: action.clone(), expanded, selected },
+        });
+        let mut children = self.items(&el.items);
+        let content = match children.len() {
+            0 => None,
+            1 => children.pop().map(Box::new),
+            _ => Some(Box::new(View::col().spacing(4).children(children).build())),
+        };
+        let classes = if self.state.focus == Some(key) {
+            format!("{classes} border-2 border-blue-700")
+        } else {
+            classes.to_owned()
+        };
+        View::Button {
+            disabled: action.is_none(),
+            label,
+            onclick: action
+                .map(|action| self.action(action))
+                .unwrap_or(NodeDesktopMsg::BridgeTick),
+            on_right_click: None,
+            style: Some(Style::parse(&classes).unwrap_or_default()),
+            content,
+            keyboard: None,
+        }
+    }
+
     fn button_view(&self, key: usize, label: String, classes: &str, action: Option<Action>) -> WidgetView {
         let classes = if self.state.focus == Some(key) {
             format!("{classes} border-2 border-blue-700")
@@ -823,7 +870,10 @@ impl Renderer<'_> {
         {
             Self::collect_tag(&content.items, "select-item", &mut items);
         }
-        let options = items.len();
+        let options = items
+            .iter()
+            .filter(|item| literal(item, "text").is_some())
+            .count();
         let current = self.state.selected.get(&key).copied();
         let next = current.map_or(0, |index| (index + 1) % options.max(1));
         // 零选项也占一个序号（无动作），后续控件的序号不因此前移。
@@ -1061,12 +1111,12 @@ impl Renderer<'_> {
             })
         });
         let disabled = flag(el, "disabled");
-        let mut views = Vec::new();
-        for (index, item) in items.into_iter().enumerate() {
+        // 先按原源顺序登记全部单选项，再按页面写法渲染（选项与它的文字常成对嵌在行里）。
+        let mut radios = BTreeMap::new();
+        for (index, item) in items.iter().enumerate() {
             let item_key = item.span.start;
             let value = literal(item, "value").unwrap_or_default().to_owned();
-            // 单选项自己不带文字：画廊把文字放在同级 `label (text: "…", for: <id>)` 里，
-            // 由默认分支画出；这里若再取一次会重复显示。
+            let is_selected = selected == Some(index);
             let on_select =
                 (!(disabled || flag(item, "disabled"))).then_some(Action::Radio { key, index });
             self.targets.push(Control {
@@ -1076,18 +1126,68 @@ impl Renderer<'_> {
                 target: Target::Button {
                     action: on_select.clone(),
                     expanded: None,
-                    selected: Some(selected == Some(index)),
+                    selected: Some(is_selected),
                 },
             });
             let (session, instance) = (self.session, self.instance);
-            views.push(View::Radio {
-                label: String::new(),
-                is_selected: selected == Some(index),
-                on_select: on_select.map(|action| NodeDesktopMsg::Widget { session, instance, action }),
-                style: None,
-            });
+            let message = on_select.map(|action| NodeDesktopMsg::Widget { session, instance, action });
+            radios.insert(item_key, (is_selected, message));
         }
+        let views = self.radiogroup_views(&el.items, &radios);
         View::col().spacing(4).children(views).build()
+    }
+
+    /// 单选组的渲染：`radioitem` 换成单选控件，含单选项的容器按行/列摆，其余照常渲染。
+    fn radiogroup_views(
+        &mut self,
+        items: &[ComponentViewItem],
+        radios: &BTreeMap<usize, (bool, Option<NodeDesktopMsg>)>,
+    ) -> Vec<WidgetView> {
+        fn has_radio(items: &[ComponentViewItem]) -> bool {
+            items.iter().any(|item| match item {
+                ComponentViewItem::Element(element) => {
+                    element.tag == "radioitem" || has_radio(&element.items)
+                }
+                _ => false,
+            })
+        }
+        let mut out = Vec::new();
+        let mut run: Vec<ComponentViewItem> = Vec::new();
+        for item in items {
+            match item {
+                ComponentViewItem::Element(element) if element.tag == "radioitem" => {
+                    if !run.is_empty() {
+                        out.extend(self.items(&run));
+                        run.clear();
+                    }
+                    let (is_selected, message) = radios.get(&element.span.start).cloned().unwrap_or_default();
+                    out.push(View::Radio {
+                        label: String::new(),
+                        is_selected,
+                        on_select: message,
+                        style: None,
+                    });
+                }
+                ComponentViewItem::Element(element) if has_radio(&element.items) => {
+                    if !run.is_empty() {
+                        out.extend(self.items(&run));
+                        run.clear();
+                    }
+                    let inner = self.radiogroup_views(&element.items, radios);
+                    let style = Style::parse(&style(element)).unwrap_or_default();
+                    out.push(if element.tag == "row" {
+                        View::row().spacing(8).with_style(style).children(inner).build()
+                    } else {
+                        View::col().spacing(8).with_style(style).children(inner).build()
+                    });
+                }
+                other => run.push(other.clone()),
+            }
+        }
+        if !run.is_empty() {
+            out.extend(self.items(&run));
+        }
+        out
     }
 
     fn togglegroup(&mut self, el: &ComponentViewElement, key: usize, classes: &str) -> WidgetView {
@@ -1438,10 +1538,7 @@ impl Renderer<'_> {
                 style: Some(parsed),
                 selectable: flag(el, "selectable"),
             },
-            "button" => {
-                let label = self.label(el);
-                self.button(key, label, classes, None, None, None)
-            }
+            "button" => self.button_with_children(el, key, classes, None, None, None),
             "square" => {
                 let mut children = self.items(&el.items);
                 if children.is_empty() {
@@ -1484,15 +1581,7 @@ impl Renderer<'_> {
             _ if self.state.button_targets.contains_key(&key) => {
                 // PLAN-131 P4：带 authored onclick 的任意标签（如 command-item）按派发按钮渲染。
                 let target = self.state.button_targets[&key];
-                // 子节点随后会经 `items()` 消费文本叶：这里只“看”标签，不动文本游标。
-                let label = self.label_peek(el);
-                let button = self.button(key, label, classes, Some(Action::DispatchButton(target)), None, None);
-                let children = self.items(&el.items);
-                if children.is_empty() {
-                    button
-                } else {
-                    View::row().spacing(6).child(button).children(children).build()
-                }
+                self.button_with_children(el, key, classes, Some(Action::DispatchButton(target)), None, None)
             }
             _ => {
                 let mut children = self.items(&el.items);
@@ -1592,25 +1681,6 @@ impl Renderer<'_> {
             Some(label) => self.texts.next().cloned().or_else(|| self.display(label)),
             None => expression(element, "text").and_then(|value| self.display(value)),
         }
-    }
-
-    /// PLAN-131：不消费文本游标的标签——裸标签、`text:` 字面量或第一个文本叶的字面量。
-    fn label_peek(&self, element: &ComponentViewElement) -> String {
-        if let Some(value) = element.label.as_ref().and_then(|expr| self.display(expr)) {
-            return value;
-        }
-        literal(element, "text")
-            .map(str::to_owned)
-            .or_else(|| {
-                element.items.iter().find_map(|item| match item {
-                    ComponentViewItem::Text(leaf) => self.display(&leaf.expr),
-                    ComponentViewItem::Element(text) if text.tag == "text" => {
-                        text.label.as_ref().and_then(|expr| self.display(expr))
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_default()
     }
 
     fn label(&mut self, element: &ComponentViewElement) -> String {
@@ -2811,13 +2881,108 @@ widget Preview {
             panic!("expected frame column")
         };
         let View::Column { children: inner, .. } = &children[0] else { panic!("expected inner column") };
-        let View::Row { children: parts, .. } = &inner[0] else { panic!("expected button and children") };
+        let View::Button { label, onclick, content, .. } = &inner[0] else { panic!("expected one button") };
         assert!(
-            matches!(&parts[0], View::Button { label, onclick: NodeDesktopMsg::Widget { action: Action::DispatchButton(0), .. }, .. } if label == "plus"),
-            "the button label is read without consuming the child's leaf"
+            matches!(onclick, NodeDesktopMsg::Widget { action: Action::DispatchButton(0), .. }),
+            "the button dispatches the authored handler"
         );
+        assert_eq!(label, "", "a child-only element adds no second copy of its text");
+        let mut inside = Vec::new();
+        texts_of(content.as_deref().map(std::slice::from_ref).unwrap_or_default(), &mut inside);
+        assert_eq!(inside, vec!["t0".to_owned()], "the child text is the button content");
         let mut texts = Vec::new();
         texts_of(inner, &mut texts);
-        assert_eq!(texts, vec!["t0".to_owned(), "t1".to_owned()], "child then trailing text stay aligned");
+        assert_eq!(texts, vec!["t1".to_owned()], "the trailing text takes the token after the child's");
+    }
+
+    /// PLAN-131 复审 R3-01：单选项与它的文字成对嵌在行里时，文字各出现一次。
+    #[test]
+    fn radiogroup_renders_the_option_labels_nested_beside_each_item() {
+        let source = r#"widget Preview {
+    view {
+        radiogroup (default: "one") {
+            row {
+                radioitem (value: "one", id: "one") {}
+                label (text: "Option One", for: "one") {}
+            }
+            row {
+                radioitem (value: "two", id: "two") {}
+                label (text: "Option Two", for: "two") {}
+            }
+        }
+        text "AFTER"
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked radiogroup view");
+        let tree = &nodes[0].view.tree;
+        let state = State::new(BTreeMap::new());
+        let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
+            panic!("expected frame column")
+        };
+        fn count_radios(views: &[View<NodeDesktopMsg>], radios: &mut usize, all_selected: &mut usize) {
+            for view in views {
+                match view {
+                    View::Radio { is_selected, .. } => {
+                        *radios += 1;
+                        if *is_selected {
+                            *all_selected += 1;
+                        }
+                    }
+                    View::Column { children, .. } | View::Row { children, .. } => count_radios(children, radios, all_selected),
+                    _ => {}
+                }
+            }
+        }
+        let mut radios = 0;
+        let mut all_selected = 0;
+        count_radios(&children, &mut radios, &mut all_selected);
+        assert_eq!(all_selected, 1, "exactly the default item is selected");
+        let mut texts = Vec::new();
+        texts_of(&children, &mut texts);
+        assert_eq!(radios, 2);
+        assert_eq!(
+            texts,
+            vec!["Option One".to_owned(), "Option Two".to_owned(), "AFTER".to_owned()]
+        );
+        assert_eq!(controls(tree, &[], &[], &state).len(), 2, "both items are controls");
+    }
+
+    /// PLAN-131 复审 R3-02/R3-04：按钮里的嵌套文字是按钮内容；跳过的按钮同样消费它的叶。
+    #[test]
+    fn nested_button_text_is_content_and_stays_aligned_when_skipped() {
+        let source = r#"widget Preview {
+    view {
+        col {
+            button (variant: "ghost") { row { text "Name" icon (name: "arrow") {} } }
+            text "AFTER"
+            dialog {
+                dialog-trigger "Open"
+                dialog-content {
+                    button (variant: "ghost") { text "HIDDEN" }
+                }
+            }
+            text "LAST"
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked button view");
+        let tree = &nodes[0].view.tree;
+        let state = State::new(BTreeMap::new());
+        let tokens = vec!["t0".to_owned(), "t1".to_owned(), "t2".to_owned()];
+        let View::Column { children, .. } = view(1, 0, tree, &tokens, &[], &state) else {
+            panic!("expected frame column")
+        };
+        let View::Column { children: inner, .. } = &children[0] else { panic!("expected the page column") };
+        let View::Button { content, .. } = &inner[0] else { panic!("expected the sort button") };
+        let mut inside = Vec::new();
+        texts_of(content.as_deref().map(std::slice::from_ref).unwrap_or_default(), &mut inside);
+        assert_eq!(inside, vec!["t0".to_owned()], "the nested text is the button content");
+        let mut texts = Vec::new();
+        texts_of(inner, &mut texts);
+        assert_eq!(
+            texts,
+            vec!["t1".to_owned(), "LAST".to_owned()],
+            "AFTER takes t1; the hidden button's leaf consumes t2, so LAST falls back to its literal"
+        );
     }
 }

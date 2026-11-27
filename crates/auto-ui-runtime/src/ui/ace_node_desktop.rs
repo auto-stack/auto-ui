@@ -1704,18 +1704,7 @@ fn project_view_shape(
                             ExprKind::StrLit(s) => Some(s.clone()),
                             _ => None,
                         })
-                        .or_else(|| {
-                            el.items.iter().find_map(|item| match item {
-                                ComponentViewItem::Entry(entry) if entry.key == "text" => match &entry.value {
-                                    ace_core::source::age_component::ComponentEntryValue::Expr(expr) => match &expr.kind {
-                                        ExprKind::StrLit(s) => Some(s.clone()),
-                                        _ => None,
-                                    },
-                                    _ => None,
-                                },
-                                _ => None,
-                            })
-                        })
+                        .or_else(|| first_text_literal(&el.items))
                         .unwrap_or_default();
                     let mut msg = None;
                     let mut payload = None;
@@ -1870,6 +1859,41 @@ fn project_view_shape(
         }
     }
     Ok(())
+}
+
+/// PLAN-131：子树里第一个可显示的文字（`text: "…"` 字面量或裸文本叶），只看不消费。
+fn first_text_literal(items: &[ace_core::source::age_component::ComponentViewItem]) -> Option<String> {
+    use ace_core::source::age_component::{ComponentEntryValue, ComponentViewItem};
+    use ace_core::source::ast::ExprKind;
+    for item in items {
+        match item {
+            ComponentViewItem::Text(leaf) => {
+                if let ExprKind::StrLit(value) = &leaf.expr.kind {
+                    return Some(value.clone());
+                }
+            }
+            ComponentViewItem::Element(element) => {
+                let own = element.items.iter().find_map(|sub| match sub {
+                    ComponentViewItem::Entry(entry) if entry.key == "text" => match &entry.value {
+                        ComponentEntryValue::Expr(expr) => match &expr.kind {
+                            ExprKind::StrLit(value) => Some(value.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                if own.is_some() {
+                    return own;
+                }
+                if let Some(found) = first_text_literal(&element.items) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// PLAN-104：循环体**模板叶**展开（010 `for i, f in .faqs { span f.q … }`）。

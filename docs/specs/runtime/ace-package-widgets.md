@@ -333,10 +333,14 @@ The checked AGE component view projects the gallery control families that the
 Windows AV/Iced window needs for the W1 gallery pages. Each projection renders a
 real control, registers a control for keyboard, pointer and script access, and
 records its state in the window evidence under `widget_state`. The label of a
-control is its bare label, its `text:` literal or the literal of its first text
-leaf, whichever the page uses. A `radiogroup` item carries no text of its own
-(the page puts it in a sibling `label (text:, for:)`); `select`, `slider` and
-`progress` use fixed labels.
+control is its bare label or its `text:` literal, whichever the page uses; a
+`text:` bound to a field renders blank. A `button` (and any element rendered as
+a dispatching button) whose text sits in its children renders those children as
+the button's content instead of a separate label, so the text is shown once. A
+`radiogroup` item carries no text of its own: the group keeps the page's own
+structure and replaces each `radioitem` with a radio, so the `label (text:, for:)`
+beside it is what the user reads. `select`, `slider` and `progress` use fixed
+labels.
 
 - **Toggle family**: `checkbox`, `switch` and `toggle` keep one boolean per
   element in `widget_state.checks`. `radiogroup` keeps the selected item index
@@ -355,13 +359,14 @@ leaf, whichever the page uses. A `radiogroup` item carries no text of its own
   children named `hover-card-*`. A literal panel (`popover`, `sheet`, `drawer`,
   `dropdown-menu`, `datepicker`) keeps the native panel primitive and records
   `widget_state.disclosure`. Content that is not mounted still consumes its text
-  leaves, so the texts after it stay aligned; a `for` loop inside unmounted
-  content is the exception, because its row count is not known there.
+  leaves, including the leaves inside a `button`, so the texts after it stay
+  aligned; a `for` loop inside unmounted content is the exception, because its
+  row count is not known there.
 - **Selection family**: `select` keeps the native pick list and registers one
   control that advances the selection to the next option, wrapping around.
   Options are collected recursively, because pages nest them in `select-group`
-  or `scroll`, from the first `select-content` child; the pick list and the
-  control count the same options. A `select` with no option still occupies its
+  or `scroll`, from the first `select-content` child; only items with a literal
+  `text:` are listed, and the pick list and the control count the same options. A `select` with no option still occupies its
   index without an action. The selected index is reported in
   `widget_state.selected`. `calendar` renders a static month grid (a fixed
   "November 2026", 30 days) and is display only.
@@ -378,9 +383,9 @@ leaf, whichever the page uses. A `radiogroup` item carries no text of its own
 
 An authored `onclick` on any element, in any letter case, is collected as an
 event button and dispatched through the AV event queue. An element without its
-own arm renders as a dispatching button followed by its children; the button
-label is read without consuming the children's text leaves. A tag with its own
-arm (`button`, `checkbox`) dispatches through that arm. A page with an authored
+own arm renders as one dispatching button whose children are its content; its
+event-button label is the first literal text found in it. A tag with its own arm
+(`button`, `checkbox`) dispatches through that arm. A page with an authored
 button and a preview card renders through the control view. When an overlay or a
 collapsible binds `open: .field`, the control reads the field's live model
 value. If its trigger (the trigger itself or a button inside it) also carries an

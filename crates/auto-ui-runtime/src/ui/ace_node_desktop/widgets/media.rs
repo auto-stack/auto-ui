@@ -94,7 +94,8 @@ impl Renderer<'_> {
                         if el.label.is_some() {
                             let _ = self.texts.next();
                         }
-                    } else if !matches!(el.tag.as_str(), "input" | "button") {
+                    } else if el.tag != "input" {
+                        // 按钮现在把子节点渲染成内容，跳过时同样下探（PLAN-131）。
                         self.skip_text_leaves(&el.items);
                     }
                 }
