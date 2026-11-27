@@ -64,7 +64,8 @@ const PANE: &str = r#"widget PaneGrid {
     }
     view {
         text f"tok:${.token}" {}
-        col (id: .token + "-viewport", style: "overflow-auto h-40") {
+        text f"vp:${.vp}" {}
+        col (id: .token + "-viewport", style: "overflow-auto h-40", row-height: "100", viewport-cols: "3") {
             grid (style: "grid grid-cols-3 gap-1") {
                 col (style: "h-24") { text "a" {} }
                 col (style: "h-24") { text "b" {} }
@@ -120,4 +121,88 @@ fn plan1135_authored_element_properties_reach_the_composed_frame() {
             .any(|(key, value)| key == "style" && value.contains("overflow-auto"))),
         "the style property travels with it: {found:?}"
     );
+
+    // The frame names the mounted child that waits for its visible range.
+    let viewports =
+        current_session(|session| session.package_frame(0).unwrap().viewports.clone()).unwrap();
+    assert_eq!(viewports.len(), 1, "{viewports:?}");
+    assert_eq!(
+        viewports[0].position,
+        vec![0],
+        "the child is the root's first element"
+    );
+    assert_eq!(viewports[0].handler, "Viewport");
+    let scroll = found
+        .iter()
+        .find(|(tag, _)| tag == "col")
+        .expect("the scroll container")
+        .1
+        .clone();
+    assert!(
+        scroll.contains(&("row-height".to_string(), "100".to_string())),
+        "{scroll:?}"
+    );
+}
+
+fn texts(items: &[WidgetViewItem], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            WidgetViewItem::Text(text) => out.push(text.clone()),
+            WidgetViewItem::Element(element) => texts(&element.children, out),
+            WidgetViewItem::Timer(_) => {}
+        }
+    }
+}
+
+/// The host delivers a range to the child's handler through the child event
+/// path, and the child's view shows what it received.
+#[test]
+fn plan1135_host_delivers_the_visible_range_to_the_child() {
+    let mut bridge = NodeDesktopBridge::load_package(units(), "app::app", 1).unwrap();
+    ui980::require_prepared();
+    bridge.open().unwrap();
+    let _window = AceNodeDesktopWindow::default();
+    let read = || {
+        current_session(|session| {
+            let frame = session.package_frame(0).unwrap();
+            let mut out = Vec::new();
+            texts(&frame.view, &mut out);
+            (frame.revision, out)
+        })
+        .unwrap()
+    };
+    let (before, texts) = read();
+    assert!(
+        texts.contains(&"vp:".to_string()),
+        "nothing delivered yet: {texts:?}"
+    );
+
+    let (node, position) = {
+        let viewports =
+            current_session(|session| session.package_frame(0).unwrap().viewports.clone()).unwrap();
+        (viewports[0].node, viewports[0].position.clone())
+    };
+    bridge
+        .dispatch_child_viewport(0, node, &position, "Viewport", r#"{"start":3,"end":9}"#)
+        .expect("the child accepts the range");
+    // The delivery is synchronous; a step only drains queued work.
+    bridge.step();
+
+    let (after, texts) = read();
+    assert!(
+        after > before,
+        "the delivery published a new frame: {before} -> {after}"
+    );
+    assert!(
+        texts.contains(&"vp:{\"start\":3,\"end\":9}".to_string()),
+        "the child's view shows the delivered range: {texts:?}"
+    );
+
+    // An unknown position or handler is refused, not dropped silently.
+    assert!(bridge
+        .dispatch_child_viewport(0, node, &[7], "Viewport", "{}")
+        .is_err());
+    assert!(bridge
+        .dispatch_child_viewport(0, node, &position, "NoSuchHandler", "{}")
+        .is_err());
 }

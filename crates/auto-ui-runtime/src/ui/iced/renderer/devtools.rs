@@ -5264,6 +5264,8 @@ enum TickWrapMsg<M: Clone + Debug> {
     /// PLAN-1134（D-1134-07）：后端完成唤醒——在途请求/包车道 owner 落地时
     /// 由工作线程发出，空闲宿主据此立刻走一拍并重绘，不必等计时器。
     BackendWake,
+    /// PLAN-1135: the scroll geometry of the last frame, read by an iced operation.
+    ViewportMeasured(String),
 }
 
 /// run_app 的内部组件包装(DevToolsWrapper 同款手法,不动 VM 轨)。
@@ -5446,6 +5448,9 @@ where
             // 同线程,下一拍 api.mux_window_* 即真值。退化尺寸(Windows 开窗
             // /过渡态 winit 会发 Resized(0,0))拒收——0 会把投影 px 全归零
             // (分屏面板全蓝实录),保号上次真值。
+            TickWrapMsg::ViewportMeasured(json) => {
+                crate::ui::ace_node_desktop::package_viewport::measured(&json);
+            }
             TickWrapMsg::WindowResized(w, h) => {
                 if w >= 1.0 && h >= 1.0 {
                     crate::ui::style::theme::set_window_width(w);
@@ -5453,6 +5458,11 @@ where
                 }
             }
         }
+        // PLAN-1135: a frame that has viewport children asks for the scroll geometry.
+        let viewport = crate::ui::ace_node_desktop::package_viewport::take_measure_request().then(|| {
+            iced::advanced::widget::operate(crate::ui::iced::scroll_state_reader::ScrollStateReader::new())
+                .map(|map| TickWrapMsg::ViewportMeasured(serde_json::to_string(&map).unwrap_or_default()))
+        }).unwrap_or_else(iced::Task::none);
         let focus = self.inner.take_focus_request().map_or_else(iced::Task::none, |request| {
             iced::advanced::widget::operate(request.operation())
                 .chain(iced_runtime::task::effect(iced_runtime::Action::Window(
@@ -5463,10 +5473,10 @@ where
         if let Some(window) = self.accessible_window {
             let tree = self.inner.native_accessibility_tree().unwrap_or_else(window_accessibility_root);
             if super::native_accessibility::set_typed_tree(window, tree) {
-                return iced::Task::batch([focus, super::native_accessibility::publish_typed(window)]);
+                return iced::Task::batch([focus, viewport, super::native_accessibility::publish_typed(window)]);
             }
         }
-        focus
+        iced::Task::batch([focus, viewport])
     }
 }
 

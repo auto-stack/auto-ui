@@ -33,6 +33,7 @@ pub(super) fn view(
         routed,
         dialogs,
         actions,
+        viewports: super::package_viewport::resolve(frame),
     };
     let mut builder = View::col()
         .children(context.items(&frame.view, &mut Vec::new(), outlet))
@@ -40,6 +41,7 @@ pub(super) fn view(
     if let Some(images) = images {
         images.finish_frame(instance, frame.revision);
     }
+    super::package_viewport::publish(session, instance, context.viewports.clone());
     if owns_viewport(frame) {
         let style = if routed && outlet.is_some() {
             "w-full h-full bg-background text-foreground"
@@ -82,6 +84,8 @@ struct FrameView<'a> {
     routed: bool,
     dialogs: &'a mut Vec<View<NodeDesktopMsg>>,
     actions: &'a Registry,
+    /// PLAN-1135: viewport children and the frame path of their scroll container.
+    viewports: Vec<(Vec<usize>, super::package_viewport::ViewportTarget)>,
 }
 
 impl FrameView<'_> {
@@ -215,7 +219,11 @@ impl FrameView<'_> {
                 WidgetViewItem::Text(text) => Some(View::text(text.clone())),
                 WidgetViewItem::Element(element) => {
                     path.push(slot);
-                    let rendered = self.element(element, path, outlet);
+                    let viewport = self.viewports.iter().find(|(at, _)| at == path).map(|(_, target)| target.controller.clone());
+                    let mut rendered = self.element(element, path, outlet);
+                    if let Some(controller) = viewport {
+                        super::package_viewport::name_scrollable(&mut rendered, &controller);
+                    }
                     path.pop();
                     Some(rendered)
                 }

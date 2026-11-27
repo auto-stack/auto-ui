@@ -12,6 +12,15 @@ use crate::ui::ace_vue_script::channel_pascal;
 
 use super::{AceStateValue, PackageEventInput};
 
+/// PLAN-1135: one mounted child that waits for its visible item range.
+/// `position` is the child instance's path in the composed frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageViewport {
+    pub position: Vec<usize>,
+    pub node: usize,
+    pub handler: String,
+}
+
 /// A rendered package and the events offered by that exact revision.
 #[derive(Debug)]
 pub struct PackageFrame {
@@ -19,6 +28,8 @@ pub struct PackageFrame {
     /// The fingerprint of the frame's events (see [`PackageFrame::structure`]).
     pub(super) structure: u64,
     pub view: Vec<WidgetViewItem>,
+    /// PLAN-1135: mounted children of this frame that bind "widget:viewport".
+    pub viewports: Vec<PackageViewport>,
     pub(super) states: Vec<(String, AceStateValue)>,
     pub(super) mounted: BTreeSet<usize>,
     pub(super) timer_enabled: Vec<bool>,
@@ -582,6 +593,7 @@ pub(super) fn assemble(
     frame.walk(&view, &mut Vec::new())?;
     let structure = structure_of(&frame.actions, frame.destinations.len());
     Ok(PackageFrame {
+        viewports: Vec::new(),
         revision,
         structure,
         view,

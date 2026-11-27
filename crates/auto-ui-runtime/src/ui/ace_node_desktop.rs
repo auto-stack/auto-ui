@@ -55,6 +55,7 @@ use ace_core::source::packages::PackageModuleInput;
 mod widgets;
 mod package_images;
 mod package_view;
+pub(crate) mod package_viewport;
 pub use widgets::Action as WidgetAction;
 
 /// PLAN-980 ④-A #2b：桥的后端面——组件面单源引擎 / AGE 包闭包引擎。
@@ -4194,6 +4195,28 @@ impl NodeDesktopBridge {
             return StepOutcome::LaneError("typed event refused: no current display lane".into());
         }
         self.dispatch_event(instance, msg, Some(args))
+    }
+
+    /// PLAN-1135: deliver a host-computed visible range to a child's viewport handler.
+    /// It takes the child event path an instance owner also uses.
+    pub fn dispatch_child_viewport(&mut self, instance: usize, node: usize, position: &[usize], handler: &str, payload: &str) -> Result<(), String> {
+        if !self.can_dispatch_to_current_lane() {
+            return Err("no current display lane".into());
+        }
+        let identity = self.identities.get(instance).ok_or_else(|| format!("unknown instance {instance}"))?;
+        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+            return Err("the viewport seam needs the package lane".into());
+        };
+        match engine.dispatch_child_message(identity, node, position, handler, payload)? {
+            // Like a click: the frame the delivery produced goes to the host session.
+            DispatchOutcome::Delivered(states) => {
+                self.publish_package_frame(instance, handler, states);
+            }
+            // An instance owner publishes the frame when the event settles.
+            DispatchOutcome::InFlight => {}
+            DispatchOutcome::Dropped(reason) => return Err(format!("viewport delivery dropped: {reason:?}")),
+        }
+        Ok(())
     }
 
     /// Grant a directory to one mounted checked widget instance.

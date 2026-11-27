@@ -360,6 +360,14 @@ impl LivePackage {
                 frame.set_scene(path, scene);
             }
         }
+        // PLAN-1135: the children that wait for a visible range.
+        frame.viewports = session.child_instances().into_iter().filter_map(|child| {
+            child.viewport_handler.map(|handler| crate::ui::ace_package_bridge::PackageViewport {
+                position: child.position,
+                node: child.node,
+                handler,
+            })
+        }).collect();
         frame.focus_requests = session.take_focus_requests();
         frame.navigation_requests = session.take_navigation_requests();
         if self.live_children {
