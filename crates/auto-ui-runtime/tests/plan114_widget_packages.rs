@@ -255,14 +255,21 @@ fn p107_chart_child_uses_the_parent_record_list_type() {
     engine.dispatch("chart", "Toggle").unwrap();
     assert_eq!(label(&engine), "13");
 
+    // PLAN-131 T-16（用户裁定）：AGE 面的文本插值**显示** bool（`true`/`false`）。
+    // 此前这里断言“布尔字段不能进插值”（`source.fstr-arg`），该负控随裁定退休；
+    // 同一调用点在 A2X（SFC）与 AV 两条后端上都必须显示，而不是落到后端的
+    // `unsupported-expr`。
     let conflicting = root.replace("v: 13", "v: true");
-    let incompatible = [unit("app", "main", &conflicting), unit("official", "chart_label", child)];
-    let error = generate_package_sfc(&incompatible, "app::main")
-        .expect_err("the chart label cannot interpolate a Boolean field");
-    assert!(
-        error.contains("source.fstr-arg") && error.contains("found `bool`"),
-        "{error}"
-    );
+    let compatible = vec![unit("app", "main", &conflicting), unit("official", "chart_label", child)];
+    let sfc = generate_package_sfc(&compatible, "app::main")
+        .expect("the AGE faces display a bool in a text position");
+    assert!(sfc.contains("a2x_str_display_bool"), "bool display reaches the SFC: {sfc}");
+    let mut engine = PackageStateEngine::new(compatible, "app::main", LegacyWidgetAlias::Accept)
+        .expect("AV displays the bool at the second call site");
+    engine.mount("chart", vec![]).unwrap();
+    assert_eq!(label(&engine), "7");
+    engine.dispatch("chart", "Toggle").unwrap();
+    assert_eq!(label(&engine), "true");
 }
 
 #[test]

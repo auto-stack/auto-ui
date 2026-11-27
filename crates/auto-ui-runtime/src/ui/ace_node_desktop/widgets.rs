@@ -2164,7 +2164,7 @@ widget Layout {
         let nodes = project_component_candidates(source).expect("checked text view");
         let tree = &nodes[0].view.tree;
         let mut shape = ViewShape::default();
-        project_view_shape(tree, &mut shape, false).unwrap();
+        project_view_shape(tree, &mut shape, false, &mut 0).unwrap();
         assert_eq!(shape.text_leaf_count, 1);
         let mut visible = Vec::new();
         mark_leaf_visibility(tree, &[], true, &mut visible).unwrap();

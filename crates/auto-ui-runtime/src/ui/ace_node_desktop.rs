@@ -1640,10 +1640,26 @@ struct ViewShape {
     button_spans: Vec<usize>,
 }
 
+/// PLAN-131 T-22：事件位上的内联 lambda（`oninput: () => {…}`，语句面完整）。
+fn is_event_lambda(
+    item: &ace_core::source::age_component::ComponentViewItem,
+) -> bool {
+    matches!(
+        item,
+        ace_core::source::age_component::ComponentViewItem::Entry(entry)
+            if entry.is_event
+                && matches!(
+                    entry.value,
+                    ace_core::source::age_component::ComponentEntryValue::Lambda { foreign: false, .. }
+                )
+    )
+}
+
 fn project_view_shape(
     items: &[ace_core::source::age_component::ComponentViewItem],
     shape: &mut ViewShape,
     in_loop: bool,
+    lambdas: &mut usize,
 ) -> Result<(), String> {
     use ace_core::source::age_component::ComponentViewItem;
     use ace_core::source::ast::ExprKind;
@@ -1654,13 +1670,17 @@ fn project_view_shape(
             // PLAN-104：条件两支的叶都计入（与 AV flat 观察的平铺序一致）；
             // 可见性在 `mark_leaf_visibility` 按实例状态求值。
             ComponentViewItem::Cond(c) => {
-                project_view_shape(&c.then_items, shape, in_loop)?;
-                project_view_shape(&c.else_items, shape, in_loop)?;
+                project_view_shape(&c.then_items, shape, in_loop, lambdas)?;
+                project_view_shape(&c.else_items, shape, in_loop, lambdas)?;
             }
             ComponentViewItem::For(f) => {
-                project_view_shape(&f.items, shape, true)?;
+                project_view_shape(&f.items, shape, true, lambdas)?;
             }
             ComponentViewItem::Element(el) => {
+                // PLAN-131 T-22：本元素的直接 lambda 占一段连续序号（先于嵌套元素里的，
+                // 与 auto-lang `view_lambda_entries` 的遍历序一致）。
+                let lambda_base = *lambdas;
+                *lambdas += el.items.iter().filter(|sub| is_event_lambda(sub)).count();
                 if el.tag == "text" {
                     shape.text_leaf_count += usize::from(el.label.is_some());
                 } else if el.tag == "input" {
@@ -1688,12 +1708,27 @@ fn project_view_shape(
                             }
                         }
                     }
-                    if let (Some(field), Some(msg)) = (field, msg) {
+                    if let (Some(field), Some(msg)) = (field.clone(), msg) {
                         shape.inputs.push(InputSpec {
                             field,
                             msg,
                             numeric: false,
                         });
+                    } else if let Some(field) = field {
+                        // PLAN-131 T-22：`input (value: .field) { oninput: () => {…} }`——
+                        // 入口 lambda 在事件车道上是隐藏 handler（auto-lang
+                        // `view_lambda_message`，序号＝视图遍历序）；键入文本作为 str
+                        // 载荷送达，lambda 无参不绑定。字段可为任意标量状态（003 的
+                        // double 字段）。
+                        let pos = el
+                            .items
+                            .iter()
+                            .filter(|sub| is_event_lambda(sub))
+                            .position(|sub| matches!(sub, ComponentViewItem::Entry(entry) if entry.key.eq_ignore_ascii_case("oninput")));
+                        if let Some(pos) = pos {
+                            let msg = ace_core::source::age_component::view_lambda_message(lambda_base + pos);
+                            shape.inputs.push(InputSpec { field, msg, numeric: false });
+                        }
                     }
                 } else if el.tag == "button" {
                     // PLAN-131：`button (text: "…")` 的文字来自 `text:` 字面量。
@@ -1853,7 +1888,7 @@ fn project_view_shape(
                         shape.buttons.push(ButtonSpec { label, msg, payload });
                         shape.button_spans.push(el.span.start);
                     }
-                    project_view_shape(&el.items, shape, in_loop)?;
+                    project_view_shape(&el.items, shape, in_loop, lambdas)?;
                 }
             }
         }
@@ -2666,7 +2701,7 @@ impl NodeDesktopBridge {
         // 不进 `view.texts`（投影只收集模块作用域叶）。全例只有循环体文本时，
         // 本 harness 走 states-only 面（无文本叶可观察），列表渲染归后续刀。
         let mut shape = ViewShape::default();
-        project_view_shape(&node.view.tree, &mut shape, false)?;
+        project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
 
         // 文本叶 AV 真值。两段面（B-NATIVE-I 有界决定）：
         // ① 免驱动 full 车道（带 model 的源，含 on-handler 场景面）；
@@ -2707,6 +2742,9 @@ impl NodeDesktopBridge {
                     match kind {
                         Some(AceStateValue::Int(_)) => spec.numeric = true,
                         Some(AceStateValue::Str(_)) => {}
+                        // PLAN-131 T-22：入口 lambda 输入可绑定任意数值字段（键入文本作为
+                        // str 载荷送达 lambda，字段本身不由这条车道回写）。
+                        Some(AceStateValue::F64(_) | AceStateValue::F32(_)) => {}
                         _ => {
                             return Err(format!(
                                 "input target binds field `{}` which is not a live str/int state",
@@ -2734,13 +2772,22 @@ impl NodeDesktopBridge {
             Err(e) => return Err(e),
         }
 
-        let session_texts = match engine.as_mut() {
+        // PLAN-131 T-20：事件程序的文本叶函数覆盖全部视图（含 `view <name>` 命名
+        // 视图——013 的 `view mini`），而 `shape` 只数主视图。叶数等于投影叶数时
+        // 同样复用会话文本并采纳观测叶数（与下方场景回退同一口径），不再落到
+        // 场景车道。
+        let mut session_texts = match engine.as_mut() {
             Some(BridgeEngine::Component(engine)) if !node.view.texts.is_empty() => identities
                 .first()
                 .and_then(|id| engine.read_texts(id).ok())
-                .filter(|texts| texts.len() == shape.text_leaf_count),
+                .filter(|texts| {
+                    texts.len() == shape.text_leaf_count || texts.len() == node.view.texts.len()
+                }),
             _ => None,
         };
+        if let Some(texts) = &session_texts {
+            shape.text_leaf_count = texts.len();
+        }
         // Reuse the live checked program and its initial state for text leaves.
         // Preserve the observation fallback for static and legacy sources.
         let per_node_texts = if let Some(texts) = session_texts {
@@ -3017,7 +3064,7 @@ impl NodeDesktopBridge {
         let checked = engine.has_checked_view();
         let mut shape = ViewShape::default();
         if !checked {
-        project_view_shape(&node.view.tree, &mut shape, false)?;
+        project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
         let rejected_condition = if shape.inputs.is_empty() {
             unsupported_widget_condition(&node.view.tree, false)
         } else {
@@ -3415,7 +3462,8 @@ impl NodeDesktopBridge {
                 // disclosure, with their checked package session still mounted.
                 if self.routes.is_none() && (self.literal_navigation_menu || flat_widget_view) {
                     let mut shape = ViewShape::default();
-                    project_view_shape(&self.view_items, &mut shape, false).expect("view shape was checked during load");
+                    project_view_shape(&self.view_items, &mut shape, false, &mut 0)
+                        .expect("view shape was checked during load");
                     let bindings = Arc::new(
                         shape
                             .button_spans
@@ -3759,7 +3807,24 @@ impl NodeDesktopBridge {
                 return StepOutcome::LaneError(msg);
             };
             let (_, _, text) = self.pending_texts.remove(pos).unwrap();
-            let arg = if spec.numeric {
+            // PLAN-131 T-22：入口 lambda 输入——键入文本按**绑定字段的类型**解析后
+            // 作为载荷送达（隐藏 handler 先把它写进字段再跑 lambda 体）。double
+            // 字段按 f64 解析；解析失败是具名拒绝。
+            let field_kind = self
+                .last_states
+                .first()
+                .and_then(|row| row.iter().find(|(n, _)| *n == spec.field))
+                .map(|(_, v)| v.clone());
+            let arg = if let Some(AceStateValue::F64(_)) = field_kind {
+                match text.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() => AceStateValue::F64(v),
+                    _ => {
+                        let msg = format!("invalid numeric input for `{}`: {text:?}", spec.field);
+                        self.errors.push(msg.clone());
+                        return StepOutcome::DispatchRefused(msg);
+                    }
+                }
+            } else if spec.numeric {
                 match text.trim().parse::<i32>() {
                     Ok(v) => AceStateValue::Int(v),
                     Err(_) => {

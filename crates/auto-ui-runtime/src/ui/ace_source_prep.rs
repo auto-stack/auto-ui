@@ -2687,7 +2687,12 @@ fn prepare_component_source_for_target(
                                                 if let Some(tb) =
                                                     extract_unit_type(&dep_src, dep_item)
                                                 {
-                                                    type_blocks.push(tb);
+                                                    // PLAN-131 T-20：与上方 `use <unit>: <Record>`
+                                                    // 路径同一改写——collections 域的记录文本字段
+                                                    // 用 owned `Str`（`a013-one-importer` 的 store
+                                                    // 依赖类型只走这一条路，原样 `str` 被
+                                                    // `verify.field-borrow` 拒）。
+                                                    type_blocks.push(rewrite_record_text_fields(&tb));
                                                 }
                                             }
                                         }
@@ -2871,7 +2876,7 @@ fn prepare_component_source_for_target(
             .iter()
             .map(|s| format!("style {} = {}", s.name, s.literal))
             .collect();
-        decls.extend(type_blocks.iter().cloned());
+        decls.extend(dedupe_type_blocks(type_blocks.iter().cloned().collect()));
         decls.extend(fn_blocks.iter().cloned());
         decls.extend(store_blocks.iter().cloned());
         let mut lines: Vec<String> = out.split_inclusive('\n').map(|s| s.to_string()).collect();
@@ -3534,6 +3539,52 @@ fn mb_rule(on: &str) -> bool {
 
 /// 从单元源码收集**所有**记录类型声明块（支持 `type X { … }` 与
 /// `pub type X = { … }`），统一重排为组件面可吃的 `type X { … }`。
+/// PLAN-131 T-20：前置内联的记录类型按**类型名**去重（同名只留一块）。同一
+/// 记录会经两条路进 `type_blocks`——store 单元依赖的内联与内存后端改写
+/// 前置的块——两块文本不同（`text str` 与改写后的 `text Str`、空格与冒号
+/// 字段形），按整块文本比较去不掉，装载期报 `source.duplicate`。同名多块时
+/// 保留**已做 owned 文本改写**的那块（组件面/collections 域要求），否则留首个。
+fn dedupe_type_blocks(blocks: Vec<String>) -> Vec<String> {
+    let name_of = |block: &str| -> String {
+        block
+            .lines()
+            .find_map(|l| {
+                let t = l.trim_start();
+                t.strip_prefix("pub ")
+                    .unwrap_or(t)
+                    .strip_prefix("type ")
+                    .map(|rest| {
+                        rest.split(|c: char| c.is_whitespace() || c == '{' || c == '=')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    })
+            })
+            .unwrap_or_default()
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for block in blocks {
+        let name = name_of(&block);
+        if name.is_empty() {
+            out.push((String::new(), block));
+            continue;
+        }
+        match out.iter().position(|(n, _)| *n == name) {
+            None => out.push((name, block)),
+            Some(i) => {
+                let rewritten = rewrite_record_text_fields(&block) == block;
+                let kept_rewritten =
+                    rewrite_record_text_fields(&out[i].1) == out[i].1;
+                if rewritten && !kept_rewritten {
+                    out[i].1 = block;
+                }
+            }
+        }
+    }
+    out.into_iter().map(|(_, b)| b).collect()
+}
+
 fn collect_type_blocks(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     let lines: Vec<&str> = src.lines().collect();
@@ -3613,6 +3664,9 @@ fn collect_type_blocks(src: &str) -> Vec<String> {
     out
 }
 
+/// PLAN-131 T-20：内存后端所在分支的轨道守卫（013 store 的原文拼写）。
+const MEM_BACKEND_TRACK_GUARD: &str = "Env.track() == \"vm\" || Env.track() == \"vue\"";
+
 fn inline_memory_backend(app_root: &Path, store_src: &str) -> Option<String> {
     // 默认关闭：该内联会改写 store 单元，其他例子（015 等）尚未验证；用
     // `P105_MEM_BACKEND=1` 打开（013 走这条路线）。
@@ -3630,17 +3684,27 @@ fn inline_memory_backend(app_root: &Path, store_src: &str) -> Option<String> {
     let api_src = read("src/back/api.at").or_else(|| read("src/api.at"))?;
     let db_src = read("src/back/db.at").or_else(|| read("src/db.at"))?;
     // 列表字段与元素类型（store model 的第一条 `var <name> []<Elem> = …`）。
-    let (list_field, elem) = store_src.lines().find_map(|l| {
+    // PLAN-131 T-20：同一字段的 `List<<Elem>>` 拼写同样命中——013 的 store
+    // 自 1111 起写作 `var todos List<Todo> = []`，只认 `[]T` 时整段改写静默
+    // 跳过，api 调用原样留在 handler 里。
+    let (list_field, elem, list_spelling) = store_src.lines().find_map(|l| {
         let t = l.trim();
         let rest = t.strip_prefix("var ")?;
         let (name, ty) = rest.split_once(char::is_whitespace)?;
-        let el = ty.trim().strip_prefix("[]")?;
+        let ty = ty.trim();
+        let generic = ty.strip_prefix("List<");
+        let el = ty.strip_prefix("[]").or(generic)?;
         let el = el
-            .split(|c: char| c.is_whitespace() || c == '=')
+            .split(|c: char| c.is_whitespace() || c == '=' || c == '>')
             .next()?
             .trim()
             .to_string();
-        Some((name.trim().to_string(), el.trim().to_string()))
+        let list_spelling = if generic.is_some() {
+            format!("List<{el}>")
+        } else {
+            format!("[]{el}")
+        };
+        Some((name.trim().to_string(), el, list_spelling))
     })?;
     // db 种子：`List<Todo>.new([ … ])` 里的条目与 `var nextid int = N`。
     let seeds = {
@@ -3666,6 +3730,13 @@ fn inline_memory_backend(app_root: &Path, store_src: &str) -> Option<String> {
             }
         })
         .unwrap_or(0);
+    // PLAN-131 T-20：1112 起 store 的内存后端分支包在
+    // `if Env.track() == "vm" || Env.track() == "vue" { … } else { <服务请求> }`
+    // 里，下面的 api→列表改写只落在前一条分支。内存后端就是那条分支的后端：
+    // 守卫定为 `true`，另一条分支（`store.RequestTodo(…)` 服务路径）随之不选。
+    // 其他守卫拼写不改写，仍由装载期的 `no local named Env` 具名拒绝。
+    let store_with_track = store_src.replace(MEM_BACKEND_TRACK_GUARD, "true");
+    let store_src: &str = &store_with_track;
     let mut out = String::with_capacity(store_src.len() + 512);
     // 后端单元里的记录类型（`pub type Todo = { … }`）前置进来——组件面单模块
     // 需要自带的记录声明。
@@ -3681,9 +3752,9 @@ fn inline_memory_backend(app_root: &Path, store_src: &str) -> Option<String> {
         let t = body.trim_start();
         let indent = &body[..body.len() - t.len()];
         // 模型：种子与自增初值。
-        if t == format!("var {list_field} []{elem} = []") {
+        if t == format!("var {list_field} {list_spelling} = []") {
             out.push_str(&format!(
-                "{indent}var {list_field} []{elem} = [{}]{nl}",
+                "{indent}var {list_field} {list_spelling} = [{}]{nl}",
                 seeds.join(", ")
             ));
             continue;
@@ -5002,15 +5073,31 @@ pub fn prepare_store_units(
         unit.source = rewrite_store_refresh_calls(&unit.source, &refresh_handlers);
     }
     if !store_types.is_empty() {
+        // PLAN-131 T-20：store 单元原生导入的成员名（随 store 内联进入消费单元）。
+        let mut store_imported: Vec<String> = Vec::new();
+        for unit in out.iter().filter(|u| is_pure_store(&u.source)) {
+            for name in imported_type_names(&unit.source) {
+                if !store_imported.contains(&name) {
+                    store_imported.push(name);
+                }
+            }
+        }
         // PLAN-110：store 单元自身引用包内他单元的类型时，同样先补齐。
         for unit in out.iter_mut().filter(|u| is_pure_store(&u.source)) {
             let own: Vec<String> = collect_type_blocks(&unit.source)
                 .iter()
                 .filter_map(|d| type_decl_name(d).map(str::to_string))
                 .collect();
+            // PLAN-131 T-20：store 单元原生导入的记录类型同样不注入。
+            let imported = imported_type_names(&unit.source);
             let missing: Vec<&String> = store_types
                 .iter()
-                .filter(|d| type_decl_name(d).is_some_and(|n| !own.iter().any(|o| o == n)))
+                .filter(|d| {
+                    type_decl_name(d).is_some_and(|n| {
+                        !own.iter().any(|o| o == n)
+                            && !imported.iter().any(|i| i == &n.to_string())
+                    })
+                })
                 .collect();
             if missing.is_empty() {
                 continue;
@@ -5038,11 +5125,22 @@ pub fn prepare_store_units(
                 .collect();
             let declared_src = declared.join("\n");
             let mut missing: Vec<String> = Vec::new();
+            // PLAN-131 T-20：单元经 `use <module>: <Name>` 原生导入的记录类型也算
+            // 「已有」——注入一份局部声明会与导入符号同名，包面装载期报
+            // `source.module-duplicate-declaration`（013 的 `use types: Todo, TodoCompletion`）。
+            // store 单元被整块内联进消费单元时带着自己的导入，所以 store 单元原生
+            // 导入的名字同样算「已有」。
+            let mut imported = imported_type_names(&unit.source);
+            for name in &store_imported {
+                if !imported.contains(name) {
+                    imported.push(name.clone());
+                }
+            }
             // store 单元在消费单元被整块内联（含 `msg` 载荷类型）：它引用的记录
             // 类型必须在消费单元里也存在（PLAN-119 既有规则）。
             for decl in &store_types {
                 let Some(name) = type_decl_name(decl) else { continue };
-                if declared.iter().any(|d| d == name) {
+                if declared.iter().any(|d| d == name) || imported.iter().any(|n| n == &name) {
                     continue;
                 }
                 if !missing.iter().any(|m| *m == *decl) {
@@ -5057,6 +5155,9 @@ pub fn prepare_store_units(
                 let Some((_, decl)) = package_types.iter().find(|(n, _)| *n == name) else {
                     continue;
                 };
+                if imported.iter().any(|n| n == &name) {
+                    continue;
+                }
                 if !missing.iter().any(|m| *m == *decl) {
                     missing.push(decl.clone());
                 }
@@ -5376,6 +5477,34 @@ fn section_text(src: &str, kw: &str) -> String {
 /// `style` 声明或注释夹在两条 `use` 之间时（017 的 app：`use stylekit…`、
 /// `style main_shell…`、`use themes…`），这里仍落在全部导入之后——包面要求
 /// 导入先于声明，插早了会让后一条 `use` 报 `module-import-order`。
+/// PLAN-131 T-20：单元经 `use <module>: a, b` 导入的成员名（整行一条、逗号分隔；
+/// `use { package: … }` 包导入与无成员的 `use <module>` 不在其中）。
+fn imported_type_names(src: &str) -> Vec<String> {
+    src.lines()
+        .filter_map(|line| {
+            let t = line.trim_start();
+            if !t.starts_with("use ") || t.starts_with("use {") {
+                return None;
+            }
+            let (_, items) = t[4..].split_once(':')?;
+            Some(
+                items
+                    .split(',')
+                    .map(|item| item.trim())
+                    .filter(|item| !item.is_empty())
+                    .map(|item| {
+                        item.split(|c: char| c.is_whitespace() || c == '<')
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
 fn after_imports_before_decls(src: &str) -> usize {
     let mut at = after_leading_uses(src);
     let mut offset = 0usize;
@@ -8164,6 +8293,116 @@ mod tests {
             }
         }
         std::env::remove_var("P105_MEM_BACKEND");
+    }
+
+    /// PLAN-131 T-20：内存后端改写认 `List<<Elem>>` 拼写。013 的 store 自 1111 起
+    /// 写作 `var todos List<Todo> = []`，只认 `[]T` 时整段改写静默跳过——种子与
+    /// api 调用改写都不发生，装载期在第一条 `create_todo(…)` 上具名拒。
+    /// 判据：种子进初值、api 调用被改写、轨道守卫定为内存后端所在分支、同一记录
+    /// 只前置一块，并且准备后源经真实桥装载成功。
+    #[test]
+    fn plan131_memory_backend_accepts_the_list_generic_spelling() {
+        let _env_guard = mem_backend_env_lock().lock().unwrap();
+        std::env::set_var("P105_MEM_BACKEND", "1");
+        let ui_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui");
+        let app_root = ui_root.join("013-todo");
+        let path = app_root.join("src/front/app.at");
+        let src = std::fs::read_to_string(&path).expect("app source");
+        let prepared = prepare_component_source(&app_root, &src).expect("prepare").source;
+        std::env::remove_var("P105_MEM_BACKEND");
+        // 种子进了初值（db.at 的四条），自增初值跟着落位。内联后的 store 片段把
+        // `List<Todo>` 归一成 `[]Todo`，这里认归一后的拼写。
+        assert!(
+            prepared.contains(
+                "var todos []Todo = [Todo { id: 0, text: \"Learn Auto Language\", done: true }"
+            ),
+            "the db seeds must reach the list initial value"
+        );
+        assert!(prepared.contains("var next_id int = 4"));
+        // api 调用全部改写成列表操作，不再留在 handler 里。
+        for call in ["create_todo(", "update_todo(", "delete_todo(", "remove_completed(", "= list_todos()"] {
+            assert!(!prepared.contains(call), "`{call}` must be rewritten into list operations");
+        }
+        // 轨道守卫：内存后端分支被选中。
+        assert!(!prepared.contains("Env.track()"), "the track guard is decided for the memory backend");
+        // 同一记录只前置一块。
+        assert_eq!(prepared.matches("type Todo {").count(), 1, "{}", &prepared[..1200]);
+        assert_eq!(prepared.matches("type TodoCompletion {").count(), 1);
+        // 真实桥装载（事件车道）。`Init` / `ToggleAll` 的状态读回见
+        // `tests/plan131_013_todo_component_lane.rs`。
+        crate::ui::ace_node_desktop::NodeDesktopBridge::load(
+            &prepared,
+            path.to_str().unwrap(),
+            1,
+        )
+        .unwrap_or_else(|e| panic!("013 must load through the AV bridge: {e}"));
+    }
+
+    /// PLAN-131 T-20：前置内联的记录类型按名去重；同名多块时保留已做 owned 文本
+    /// 改写的那块。
+    #[test]
+    fn plan131_dedupe_type_blocks_keeps_one_rewritten_block_per_name() {
+        let raw = "type Todo {\n    id int\n    text str\n}\n";
+        let rewritten = "type Todo {\n    id: int\n    text Str\n}\n";
+        let other = "pub type Note {\n    n int\n}\n";
+        let out = dedupe_type_blocks(vec![
+            raw.to_string(),
+            other.to_string(),
+            rewritten.to_string(),
+            other.to_string(),
+        ]);
+        assert_eq!(out, vec![rewritten, other]);
+        // 只有原样块时保留首个；无类型名的块原样保留。
+        let out = dedupe_type_blocks(vec![raw.to_string(), raw.to_string(), "not a type".to_string()]);
+        assert_eq!(out, vec![raw, "not a type"]);
+    }
+
+    /// PLAN-131 T-20：包面 prep 不给**原生导入**的记录类型再注入一份局部声明。
+    /// 两个导入者指向同一个 `types` 模块（`a013-two-importers` 最小例）：注入的
+    /// 局部 `type Todo` 与导入符号同名，装载期报 `source.module-duplicate-declaration`。
+    #[test]
+    fn plan131_package_prep_does_not_inject_natively_imported_types() {
+        use ace_core::source::packages::PackageModuleInput;
+        let unit = |id: &str, source: &str| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.to_string(),
+            provider: None,
+        };
+        let units = vec![
+            unit("app", "use store: TodoStore\nuse list: TodoList\nuse types: Todo\n\nwidget App {\n    model { var input str = \"\" }\n    view { text .input }\n}\n"),
+            unit("list", "use store: TodoStore\n\nwidget TodoList {\n    model { var filter str = \"all\" }\n    view { text .filter }\n}\n"),
+            unit("store", "use types: Todo\n\nstore TodoStore {\n    model {\n        var todos List<Todo> = []\n    }\n    msg { Init }\n    on { .Init -> { .todos = .todos } }\n}\n"),
+            unit("types", "pub type Todo {\n    id int\n    text str\n    done bool\n}\n"),
+        ];
+        let out = prepare_store_units(units);
+        let count = |haystack: &str, needle: &str| haystack.matches(needle).count();
+        // `types` 单元自己声明 `Todo`；其余单元都不该再得到一份局部声明——
+        // `app` 自己导入它，`list` 经 store 的导入拿到它。
+        for u in out.iter().filter(|u| u.id != "types") {
+            assert_eq!(count(&u.source, "type Todo {"), 0, "unit `{}` must not gain a local `Todo`", u.id);
+        }
+        assert_eq!(count(&out.iter().find(|u| u.id == "types").unwrap().source, "type Todo {"), 1);
+        // 对照：没有任何单元原生导入该记录时，消费单元仍按既有规则得到一份
+        //（store 字段在消费单元被整块内联，AGE 的类型解析是单单元的）。
+        let unimported = vec![
+            unit("app", "widget App {\n    model { var input str = \"\" }\n    view { text .input }\n}\n"),
+            unit("store", "type Todo {\n    id int\n}\nstore TodoStore {\n    model {\n        var todos List<Todo> = []\n    }\n    msg { Init }\n    on { .Init -> { .todos = .todos } }\n}\n"),
+        ];
+        let unimported = prepare_store_units(unimported);
+        let app = unimported.iter().find(|u| u.id == "app").unwrap();
+        assert_eq!(count(&app.source, "type Todo {"), 1, "{}", &app.source);
+    }
+
+    /// PLAN-131 T-20：事件程序的文本叶覆盖命名视图（`view mini`），桥不再因叶数
+    /// 不等于主视图叶数而退回场景车道——场景车道在带 List 字段的记录上具名拒
+    /// （`source.list-value-context`），此前整例装载失败。
+    #[test]
+    fn plan131_bridge_reuses_session_texts_for_named_views() {
+        let src = "type Row {\n    id int\n    name Str\n    done bool\n}\ntype Reply {\n    status int\n    rows List<Row>\n}\nwidget App {\n    msg { Count, Done(Reply) }\n    model { var total int = 0\n var rows []Row = [Row { id: 1, name: \"a\", done: false }, Row { id: 2, name: \"b\", done: true }] }\n    view {\n        text .total {}\n    }\n    view mini {\n        text .total {}\n        text \"mini\"\n    }\n    on {\n        .Count -> {\n            .total = .rows.len()\n        }\n        .Done(r) -> {\n            .total = r.status\n        }\n    }\n}\n";
+        crate::ui::ace_node_desktop::NodeDesktopBridge::load(src, "plan131_named_views.at", 1)
+            .unwrap_or_else(|e| panic!("named-view leaves must come from the live session: {e}"));
     }
     #[test]
     fn sfc_generation_prepares_entry_source() {
