@@ -257,6 +257,7 @@ impl State {
             "disclosure": self.disclosure,
             "bindings": self.bindings,
             "checks": self.checks,
+            "selected": self.selected,
             "radios": self.radios,
             "overlays": self.overlays,
             "pages": self.pages,
@@ -774,6 +775,76 @@ impl Renderer<'_> {
         }
     }
 
+    /// PLAN-131 P4：`select` 保留原生下拉，同时登记一个脚本/键盘可派发的控件
+    /// （每次激活把选中项推进到下一项，循环）。
+    fn select_control(&mut self, el: &ComponentViewElement, key: usize, parsed: Style) -> WidgetView {
+        let view = self.native_select(el, parsed);
+        let options = element_children(el)
+            .find(|child| matches!(child.tag.as_str(), "select-content" | "select_content"))
+            .into_iter()
+            .flat_map(element_children)
+            .count();
+        if options > 0 {
+            let current = self.state.selected.get(&key).copied();
+            let next = current.map_or(0, |index| (index + 1) % options);
+            let label = format!("select → option {next}");
+            self.targets.push(Control {
+                key,
+                label,
+                parent: None,
+                target: Target::Button {
+                    action: (!flag(el, "disabled")).then_some(Action::Select { key, index: next }),
+                    expanded: None,
+                    selected: None,
+                },
+            });
+        }
+        view
+    }
+
+    /// PLAN-131 P7：标签页。触发器按原源顺序成为可派发控件，只挂载激活的面板。
+    fn tabs(&mut self, el: &ComponentViewElement, key: usize) -> WidgetView {
+        let mut triggers = Vec::new();
+        Self::collect_tag(&el.items, "tabs-trigger", &mut triggers);
+        let mut panels = Vec::new();
+        Self::collect_tag(&el.items, "tabs-content", &mut panels);
+        let default = literal(el, "default").map(str::to_owned);
+        let active = self.state.pages.get(&key).copied().map(|page| page as usize).or_else(|| {
+            default.as_ref().and_then(|value| {
+                triggers.iter().position(|trigger| literal(trigger, "value") == Some(value.as_str()))
+            })
+        }).unwrap_or(0);
+        let mut bar = View::row().spacing(4);
+        for (index, trigger) in triggers.iter().enumerate() {
+            let trigger_key = trigger.span.start;
+            let label = self.label(trigger);
+            self.targets.push(Control {
+                key: trigger_key,
+                label: label.clone(),
+                parent: Some(key),
+                target: Target::Button {
+                    action: Some(Action::Page { key, page: index as u32 }),
+                    expanded: None,
+                    selected: Some(index == active),
+                },
+            });
+            let style = if index == active {
+                "rounded-md bg-slate-800 text-white px-3 py-1.5"
+            } else {
+                "rounded-md px-3 py-1.5"
+            };
+            bar = bar.child(self.button_view(trigger_key, label, style, Some(Action::Page { key, page: index as u32 })));
+        }
+        let panel_targets = self.targets.len();
+        let mut view = View::col().spacing(8).child(bar.build());
+        if let Some(panel) = panels.get(active).or_else(|| panels.first()) {
+            view = view.child(View::container(View::col().spacing(6).children(self.items(&panel.items)).build()).padding(8).build());
+        } else {
+            self.targets.truncate(panel_targets);
+        }
+        view.build()
+    }
+
     /// PLAN-131 P3：浮层根——触发器是可派发按钮，内容只在打开时渲染。
     fn overlay(
         &mut self,
@@ -1111,7 +1182,43 @@ impl Renderer<'_> {
                 let action = (!flag(el, "disabled")).then_some(Action::Focus(key));
                 self.button(key, label, classes, action, None, None)
             }
-            "select" => self.native_select(el, parsed),
+            "select" => self.select_control(el, key, parsed),
+            // PLAN-131 P7：标签页——触发器切换面板。
+            "tabs" => self.tabs(el, key),
+            // PLAN-131 P1：静态展示族（只画出来，不派发）。
+            "badge" => {
+                let label = self.label(el);
+                View::container(View::text(label))
+                    .with_style(native_style(&format!("rounded-full border px-2.5 py-0.5 text-xs {classes}")))
+                    .build()
+            }
+            "alert" | "card" => View::container(View::col().spacing(8).children(self.items(&el.items)).build())
+                .padding(if el.tag == "card" { 16 } else { 12 })
+                .with_style(native_style(&format!("rounded-lg border bg-card {classes}")))
+                .build(),
+            "skeleton" => View::container(View::empty())
+                .with_style(native_style(&format!("h-5 w-48 rounded-md bg-slate-200 {classes}")))
+                .build(),
+            "avatar-fallback" => {
+                let label = self.label(el);
+                View::container(View::text(label)).center_x().center_y()
+                    .with_style(native_style("rounded-full w-10 h-10 bg-slate-200 text-sm"))
+                    .build()
+            }
+            "card-header" | "card-content" | "card-footer" | "alert-title" | "alert-description" => {
+                View::col().spacing(6).children(self.items(&el.items)).build()
+            }
+            "card-title" => View::text_styled(self.label(el), "font-semibold"),
+            "card-description" => View::text_styled(self.label(el), "text-sm text-slate-500"),
+            "breadcrumb" | "breadcrumb-list" => View::row().spacing(6).children(self.items(&el.items)).build(),
+            "breadcrumb-item" => {
+                let mut row = View::row().spacing(6).children(self.items(&el.items)).build();
+                let _ = &mut row;
+                row
+            }
+            "aspect-ratio" => View::container(View::col().children(self.items(&el.items)).build())
+                .with_style(native_style(&format!("relative w-full overflow-hidden {classes}")))
+                .build(),
             "image" | "imagesurface" | "image-surface" | "image_surface" => self.native_image(el, parsed),
             "autodown_editor" | "autodown-editor" | "code_editor" | "code-editor" => {
                 self.native_editor(el, parsed)
@@ -1279,6 +1386,12 @@ impl Renderer<'_> {
             }
             "codeblock" => {
                 View::text_styled(literal(el, "code").unwrap_or_default(), "text-sm font-mono")
+            }
+            _ if self.state.button_targets.contains_key(&key) => {
+                // PLAN-131 P4：带 authored onclick 的任意标签（如 command-item）按派发按钮渲染。
+                let target = self.state.button_targets[&key];
+                let label = self.label(el);
+                self.button(key, label, classes, Some(Action::DispatchButton(target)), None, None)
             }
             _ => {
                 let mut children = self.items(&el.items);
