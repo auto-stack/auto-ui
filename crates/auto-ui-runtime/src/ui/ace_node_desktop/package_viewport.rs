@@ -43,7 +43,8 @@ pub struct ViewportTarget {
 }
 
 static PUBLISHED: Mutex<Option<HashMap<(i32, usize), Vec<ViewportTarget>>>> = Mutex::new(None);
-static SENT: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// Per target: the payload last delivered and the frame revision it produced.
+static SENT: Mutex<Option<HashMap<String, (String, u64)>>> = Mutex::new(None);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn prop<'a>(element: &'a WidgetElement, key: &str) -> Option<&'a str> {
@@ -311,13 +312,21 @@ pub fn measured(json: &str) {
         })
         .to_string();
         let key = format!("{session}:{instance}:{}", target.controller);
-        {
-            let mut sent = SENT.lock().unwrap_or_else(|error| error.into_inner());
-            let sent = sent.get_or_insert_with(HashMap::new);
-            if sent.get(&key) == Some(&payload) {
-                continue;
-            }
-            sent.insert(key.clone(), payload.clone());
+        // Deliver when the range moved, or when the child's frame changed since
+        // the last delivery: a widget cannot send from a watch, so it relies on
+        // hearing the range again once the window it asked for has arrived.
+        let revision = with_bridge(|bridge| bridge.package_revision(instance)).flatten();
+        let known = {
+            let sent = SENT.lock().unwrap_or_else(|error| error.into_inner());
+            sent.as_ref().and_then(|sent| sent.get(&key).cloned())
+        };
+        let repeat = match (known, revision) {
+            (Some((last, after)), Some(current)) => last == payload && current == after,
+            (None, Some(_)) => false,
+            (_, None) => true,
+        };
+        if repeat {
+            continue;
         }
         let delivered = match with_bridge(|bridge| {
             bridge.dispatch_child_viewport(
@@ -328,7 +337,13 @@ pub fn measured(json: &str) {
                 &payload,
             )
         }) {
-            Some(Ok(())) => true,
+            // Remember the frame the delivery produced, so it does not feed itself.
+            Some(Ok(after)) => {
+                let mut sent = SENT.lock().unwrap_or_else(|error| error.into_inner());
+                sent.get_or_insert_with(HashMap::new)
+                    .insert(key.clone(), (payload.clone(), after));
+                true
+            }
             Some(Err(error)) => {
                 if diag() {
                     eprintln!("[P1135] delivery refused: {error}");
@@ -344,6 +359,12 @@ pub fn measured(json: &str) {
         if !delivered {
             // The session is gone or left the package lane: stop reporting it.
             retired.push((session, instance, target.controller));
+            SENT.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_mut()
+                .map(|sent| {
+                    sent.remove(&key);
+                });
         }
     }
     if !retired.is_empty() {
@@ -406,7 +427,13 @@ mod tests {
             }
         }
         let _restore = Restore(restore);
-        for (width, expected) in [(500.0, 1), (640.0, 2), (1023.0, 2), (1024.0, 3), (1920.0, 3)] {
+        for (width, expected) in [
+            (500.0, 1),
+            (640.0, 2),
+            (1023.0, 2),
+            (1024.0, 3),
+            (1920.0, 3),
+        ] {
             theme::set_window_width(width);
             assert_eq!(columns(0), expected, "window width {width}");
         }

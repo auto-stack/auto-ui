@@ -45,7 +45,7 @@ const PAGE: &str = r#"widget App {
 "#;
 
 const PANE: &str = r#"widget PaneGrid {
-    msg { HostContext(str, int), Viewport(str) }
+    msg { HostContext(str, int), Viewport(str), Ping }
     bind {
         "widget:context" -> .HostContext
         "widget:viewport" -> .Viewport
@@ -61,10 +61,12 @@ const PANE: &str = r#"widget PaneGrid {
             .width = width
         }
         .Viewport(payload str) -> { .vp = payload }
+        .Ping -> { .width = .width }
     }
     view {
         text f"tok:${.token}" {}
         text f"vp:${.vp}" {}
+        button (text: "Ping", onclick: .Ping) {}
         col (id: .token + "-viewport", style: "overflow-auto h-40", row-height: "100", viewport-cols: "3") {
             grid (style: "grid grid-cols-3 gap-1") {
                 col (style: "h-24") { text "a" {} }
@@ -205,4 +207,121 @@ fn plan1135_host_delivers_the_visible_range_to_the_child() {
     assert!(bridge
         .dispatch_child_viewport(0, node, &position, "NoSuchHandler", "{}")
         .is_err());
+}
+
+/// The renderer's read-back reaches the child, and only a changed range or a
+/// changed frame makes the host deliver again.
+#[test]
+fn plan1135_geometry_readback_reaches_the_child_and_repeats_only_on_change() {
+    use auto_ui_runtime::ui::ace_node_desktop::{
+        install_bridge, with_bridge, NodeDesktopBridge, NodeDesktopMsg,
+    };
+    use auto_ui_runtime::ui::Component;
+
+    let mut bridge = NodeDesktopBridge::load_package(units(), "app::app", 1).unwrap();
+    ui980::require_prepared();
+    bridge.open().unwrap();
+    // The host reaches the bridge through the process cell, as a real window does.
+    install_bridge(bridge);
+    let _window = AceNodeDesktopWindow::default();
+    let viewports =
+        current_session(|session| session.package_frame(0).unwrap().viewports.clone()).unwrap();
+    let position = viewports[0].position.clone();
+    // The projector names the child's scroll container after its position.
+    assert_eq!(viewports[0].handler, "Viewport");
+
+    let geometry = |offset: f32| {
+        format!(
+            r#"{{"scroll_ctl_p1135v-{}":{{"viewport":[0.0,0.0,600.0,300.0],"offset":[0.0,{offset}],"content":[600.0,3000.0]}}}}"#,
+            position
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("-")
+        )
+    };
+    let read = || {
+        current_session(|session| {
+            let frame = session.package_frame(0).unwrap();
+            let mut out = Vec::new();
+            texts(&frame.view, &mut out);
+            (frame.revision, out)
+        })
+        .unwrap()
+    };
+    let vp = |texts: &[String]| {
+        texts
+            .iter()
+            .find(|text| text.starts_with("vp:"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let viewport_events = || {
+        with_bridge(|bridge| {
+            bridge.evidence()["package_events"]
+                .as_array()
+                .map(|events| {
+                    events
+                        .iter()
+                        .filter(|event| event["msg"] == "Viewport")
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+    };
+
+    // No projector runs headless, so the frame's viewport target is registered here.
+    NodeDesktopBridge::publish_viewport_targets(0);
+
+    // First read-back: three rows of 100 px are visible at offset 0.
+    NodeDesktopBridge::deliver_viewport_geometry(&geometry(0.0));
+    let (first, texts) = read();
+    assert!(
+        vp(&texts).contains("\"start\":0,\"end\":9"),
+        "{}",
+        vp(&texts)
+    );
+
+    // The same geometry on an unchanged frame is not delivered again.
+    NodeDesktopBridge::deliver_viewport_geometry(&geometry(0.0));
+    assert_eq!(read().0, first, "no self-feeding delivery");
+    assert_eq!(viewport_events(), 1);
+
+    // Another event changes the child's frame: the range is delivered again.
+    let target = current_session(|session| {
+        let frame = session.package_frame(0).unwrap();
+        frame
+            .actions()
+            .iter()
+            .enumerate()
+            .find(|(_, action)| action.source.message == "Ping")
+            .unwrap()
+            .0
+    })
+    .unwrap();
+    let mut window = AceNodeDesktopWindow::default();
+    window.on(current_session(|session| NodeDesktopMsg::PackageClick {
+        session: session.id,
+        instance: 0,
+        revision: read().0,
+        target,
+    })
+    .unwrap());
+    with_bridge(|bridge| bridge.step());
+    let after_ping = read().0;
+    assert!(after_ping > first);
+    NodeDesktopBridge::deliver_viewport_geometry(&geometry(0.0));
+    assert!(
+        read().0 > after_ping,
+        "a changed frame hears the range again"
+    );
+    assert_eq!(viewport_events(), 2);
+
+    // A scrolled range is delivered at once.
+    with_bridge(|bridge| bridge.step());
+    NodeDesktopBridge::deliver_viewport_geometry(&geometry(500.0));
+    let (_, texts) = read();
+    assert!(vp(&texts).contains("\"start\":15"), "{}", vp(&texts));
+    assert_eq!(viewport_events(), 3);
 }

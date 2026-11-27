@@ -4199,7 +4199,7 @@ impl NodeDesktopBridge {
 
     /// PLAN-1135: deliver a host-computed visible range to a child's viewport handler.
     /// It takes the child event path an instance owner also uses.
-    pub fn dispatch_child_viewport(&mut self, instance: usize, node: usize, position: &[usize], handler: &str, payload: &str) -> Result<(), String> {
+    pub fn dispatch_child_viewport(&mut self, instance: usize, node: usize, position: &[usize], handler: &str, payload: &str) -> Result<u64, String> {
         if !self.can_dispatch_to_current_lane() {
             return Err("no current display lane".into());
         }
@@ -4216,7 +4216,31 @@ impl NodeDesktopBridge {
             DispatchOutcome::InFlight => {}
             DispatchOutcome::Dropped(reason) => return Err(format!("viewport delivery dropped: {reason:?}")),
         }
-        Ok(())
+        // The revision the delivery left behind, for the caller's change detection.
+        Ok(self.package_revision(instance).unwrap_or(0))
+    }
+
+    /// PLAN-1135: register the viewport children of an instance's current frame.
+    /// The projector does this for every frame it builds; headless callers do it
+    /// themselves before feeding a read-back.
+    pub fn publish_viewport_targets(instance: usize) {
+        if let Some(Some((id, targets))) = current_session(|session| session.package_frame(instance).map(|frame| (session.id, package_viewport::resolve(frame)))) {
+            package_viewport::publish(id, instance, targets);
+        }
+    }
+
+    /// PLAN-1135: feed one scroll geometry read-back to the viewport children.
+    pub fn deliver_viewport_geometry(json: &str) {
+        package_viewport::measured(json);
+    }
+
+    /// The revision of an instance's current checked frame.
+    pub fn package_revision(&mut self, instance: usize) -> Option<u64> {
+        let identity = self.identities.get(instance)?;
+        match self.engine.as_ref()? {
+            BridgeEngine::Package(engine) => engine.package_frame(identity).map(|frame| frame.revision),
+            _ => None,
+        }
     }
 
     /// Grant a directory to one mounted checked widget instance.

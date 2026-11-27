@@ -5449,7 +5449,7 @@ where
             // /过渡态 winit 会发 Resized(0,0))拒收——0 会把投影 px 全归零
             // (分屏面板全蓝实录),保号上次真值。
             TickWrapMsg::ViewportMeasured(json) => {
-                crate::ui::ace_node_desktop::package_viewport::measured(&json);
+                crate::ui::ace_node_desktop::NodeDesktopBridge::deliver_viewport_geometry(&json);
             }
             TickWrapMsg::WindowResized(w, h) => {
                 if w >= 1.0 && h >= 1.0 {
