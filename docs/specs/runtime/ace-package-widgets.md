@@ -376,9 +376,17 @@ not inject operating-system input:
   control. A control that is not an input records
   `script typecontrol <instance>:<index> is not an input control`.
 
-Named limits: an `onclick` on a tag other than `button` (for example
-`command-item` or `sidebar_menu_button`) is not collected as an authored event
-button, so its element has no action. A control bound with `open: .field`
-updates the host-side binding in `widget_state.bindings` and does not write the
-field back to the AV model. Pages with an authored `button` and no media or SVG
-content still render through the text fallback instead of the control view.
+An authored `onclick` on any element, in any letter case, is collected as an
+event button; the element renders as a dispatching button and its handler runs
+through the AV event queue. A page with an authored button and a preview card
+renders through the control view. When an overlay or collapsible has
+`open: .field`, the control reads the field's live model value, and a trigger
+that carries an authored button dispatches that handler instead of toggling
+host-local state.
+
+Named limits: a control bound with `open: .field` whose trigger has no authored
+handler toggles only the host-side binding in `widget_state.bindings`; the
+component lane has no model-field write-back (only the package lane writes typed
+input back). A handler whose body calls a foreign function such as `toast()` is
+not compiled into the AV lane, so its button reports
+`no \`on <handler>\` handler is declared`.
