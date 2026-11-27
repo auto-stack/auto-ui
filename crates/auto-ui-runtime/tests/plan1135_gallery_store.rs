@@ -54,6 +54,9 @@ struct State {
     records: i32,
     status: String,
     found: i32,
+    found_title: String,
+    found_rev: String,
+    page_len: i32,
 }
 
 impl Store {
@@ -120,6 +123,9 @@ impl Store {
             records: int("records_count"),
             status: str_value("status"),
             found: int("found"),
+            found_title: str_value("found_title"),
+            found_rev: str_value("found_rev"),
+            page_len: int("page_len"),
         }
     }
 }
@@ -385,6 +391,52 @@ fn plan1135_gallery_store_maps_pages_and_finds_loaded_items() {
     store.send("Index", &[text("id-315")]);
     assert_eq!(store.state().found, 11);
     store.send("Index", &[text("id-3")]);
+    assert_eq!(store.state().found, -1);
+
+    // The page length is the result's share of this page.
+    assert_eq!(loaded.page_len, 50);
+    store.send("Page", &[int(200)]);
+    store.send("Range", &[int(0), int(1)]);
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[
+            int(store.state().want_seq),
+            text(&window("ok", 9_950, 50, 10_000, "v1.abc")),
+        ],
+    );
+    assert_eq!(store.state().page_len, 50, "the last full page");
+    store.send("Page", &[int(201)]);
+    store.send("Range", &[int(0), int(1)]);
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[
+            int(store.state().want_seq),
+            text(&window("ok", 10_000, 0, 10_000, "v1.abc")),
+        ],
+    );
+    assert_eq!(store.state().page_len, 0, "past the end");
+
+    // A photo outside the window is fetched on its own and reported the same way.
+    store.send("Page", &[int(1)]);
+    store.send("Index", &[text("id-400")]);
+    assert_eq!(store.state().found, -1);
+    store.send("Item", &[text(&window("ok", 400, 1, 10_000, "v1.abc"))]);
+    let own = store.state();
+    assert_eq!(
+        (own.found, own.found_title.as_str(), own.found_rev.as_str()),
+        (0, "Photo 400", "1790000400")
+    );
+    store.send("Item", &[text(&window("not_found", 0, 0, 10_000, ""))]);
+    assert_eq!(store.state().found, -1);
+    store.send("Item", &[text(&window("ok", 0, 2, 10_000, "v1.abc"))]);
+    assert_eq!(
+        store.state().found,
+        -1,
+        "only a one-item answer describes the photo"
+    );
+    store.send("Miss", &[]);
     assert_eq!(store.state().found, -1);
 
     // A huge range is capped at one response's worth.

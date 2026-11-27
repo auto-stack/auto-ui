@@ -37,6 +37,17 @@ store GalleryStore {
         var records []GalleryRecord = []
         var status str = "none"
         var found int = -1
+        // ---- the item the page asked for by id (Index / Item); `found` is its
+        // position in the loaded window, 0 for an item fetched on its own, -1 if absent ----
+        var found_title str = ""
+        var found_rev str = ""
+        var found_date str = ""
+        var found_meta str = ""
+        var found_thumb str = ""
+        var found_full str = ""
+        var found_key int = 0
+        // ---- how long the current page is (its share of the whole result) ----
+        var page_len int = 0
         // Readable counts (the page shows them; lists themselves are not read back).
         var items_count int = 0
         var records_count int = 0
@@ -59,6 +70,7 @@ store GalleryStore {
                 .items_count = 0
                 .records_count = 0
                 .total = 0
+                .page_len = 0
                 .offset = 0
                 .dir = dir
                 .search_q = search
@@ -75,6 +87,7 @@ store GalleryStore {
                 .items_count = 0
                 .records_count = 0
                 .total = 0
+                .page_len = 0
                 .offset = 0
                 .status = "none"
             }
@@ -142,6 +155,12 @@ store GalleryStore {
                         .offset = .want_start - (.page - 1) * .page_size
                         let total int = w.total
                         .total = total
+                        // The page holds at most `page_size` items and ends with the result.
+                        var page_base int = (.page - 1) * .page_size
+                        var page_len int = total - page_base
+                        if page_len > .page_size { page_len = .page_size }
+                        if page_len < 0 { page_len = 0 }
+                        .page_len = page_len
                         .snapshot = w.snapshot
                         .status = "ready"
                     } else {
@@ -165,9 +184,47 @@ store GalleryStore {
             .found = -1
             var i int = 0
             while i < .items.len() {
-                if .items[i].id == id { .found = i }
+                if .items[i].id == id {
+                    .found = i
+                    .found_title = .items[i].title
+                    .found_rev = .items[i].sort_key.str()
+                    .found_date = .items[i].date
+                    .found_meta = .items[i].meta
+                    .found_thumb = .items[i].thumb
+                    .found_full = .items[i].full
+                    .found_key = .items[i].sort_key
+                }
                 i = i + 1
             }
+        }
+        // A one-item window the page fetched for a photo outside the loaded one.
+        .Item(payload str) -> {
+            .found = -1
+            try {
+                let w = json.parse(payload)
+                let st str = w.status
+                if st == "ok" {
+                    var src = w.items ?? []
+                    if src.len() == 1 {
+                        let e = src[0]
+                        let key int = e.sort_key
+                        .found = 0
+                        .found_title = e.title
+                        .found_rev = key.str()
+                        .found_date = e.date
+                        .found_meta = e.size_str + " · " + e.date
+                        .found_thumb = e.thumb_url
+                        .found_full = e.full_url
+                        .found_key = key
+                    }
+                }
+            } catch {
+                .found = -1
+            }
+        }
+        // Forget the item looked up last.
+        .Miss -> {
+            .found = -1
         }
     }
 }

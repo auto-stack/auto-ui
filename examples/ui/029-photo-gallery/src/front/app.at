@@ -20,6 +20,11 @@
 
 use auto.json
 use std.json: json_is_valid
+// PLAN-1135: the windowed data source and its clients. Only the checked lanes
+// (Env.track() == "ace") use them; the old VM and Vue lanes keep reading the
+// whole directory through /api/photos/scan.
+use gallery_store: GalleryStore
+use back.api: photo_window, photo_neighbors, PhotoWindowRequest, PhotoNeighborsRequest, PhotoQuery
 use stylekit.styles: caption_text
 
 // PLAN-046 T-03：接入官方主题包（Auto/Solarized 两族；family 经
@@ -96,6 +101,12 @@ fn photo_gallery_directory_query(path str) Str {
         index = index + 1
     }
     return encoded
+}
+
+/// PLAN-1135: the service's sort key for the current order.
+fn photo_gallery_window_sort(direction str) str {
+    if direction == "desc" { return "mtime_desc" }
+    return "mtime_asc"
 }
 
 fn photo_gallery_record_index(records List, id str) int {
@@ -176,7 +187,9 @@ widget App {
         GalQuery(str), GalSel(str), GalPrev(str), GalApply, PublishQuery,
         // PLAN-117（U05 029 真语料）：AGE 面要求「handler 消息须已声明」——
         // 以下为 on 段引用的内部消息（仅声明，不改行为）。
-        OpenPhoto(str), PrevPhoto, NextPhoto, ApplyView(str), ViewEvent(str), BackToGrid, ToggleFav(str)
+        OpenPhoto(str), PrevPhoto, NextPhoto, ApplyView(str), ViewEvent(str), BackToGrid, ToggleFav(str),
+        // PLAN-1135: the windowed path (checked lanes only).
+        GalRange(str), GalWinQuery(str), GalWindow, GalWinPublish, GalWinItem, GalWinItemDone
     }
 
     bind {
@@ -234,6 +247,15 @@ widget App {
         var last_accepted_seq int = 0
         var view_list = []                  // 过滤+排序后的全量（当前语义域）
         var view_ids = []
+        // ---- PLAN-1135: windowed path state (checked lanes only) ----
+        var win bool = false
+        var win_view bool = false
+        var vr_start int = 0
+        var vr_end int = 0
+        var win_want_id str = ""
+        var win_after str = ""
+        var win_prev str = ""
+        var win_next str = ""
 
         // ---- 查看器 ----
         var cur_id str = ""
@@ -326,13 +348,19 @@ widget App {
 
                     // ---- 库面：官方 AssetBrowser（PLAN-091）----
                     AssetBrowser (
-                        records: .gal_records, folders: .gal_folders, query: .query,
+                        records: if .win_view { .store.records } else { .gal_records },
+                        // A windowed page tells the browser its logical length and where the
+                        // loaded window starts; -1 keeps the default (records are the page).
+                        itemCount: if .win_view { .store.page_len } else { -1 },
+                        itemOffset: if .win_view { .store.offset } else { 0 },
+                        folders: .gal_folders, query: .query,
                         querySeq: .querySeq, resultQueryId: .resultQueryId,
                         total: .total, selection: .selection, revision: .revision,
                         loading: .loading, errorMessage: .gal_error,
                         onqueryRequested: .GalQuery($event),
                         onselectionRequested: .GalSel($event),
-                        onpreviewRequested: .GalPrev($event)
+                        onpreviewRequested: .GalPrev($event),
+                        onrangeRequested: .GalRange($event)
                     ) {}
                 }
             } else {
@@ -417,6 +445,11 @@ widget App {
             // 初始 query 先于首次 scan 发布（浏览器 Tick 的 q_raw 守卫只在
             // query 变化时清 q_error——空串 query 会让 invalid_query 常驻）。
             .query = json.stringify({id: .qf_id, folderId: .qf_folder, text: .qf_text, kind: .qf_kind, page: .qf_page, pageSize: .qf_pageSize})
+            // The checked AGE faces fold this comparison; the old lanes read "vm"/"vue".
+            if Env.track() == "ace" {
+                .win = true
+                .win_view = true
+            }
         }
 
         .RestoreFavorites(value str) -> {
@@ -476,6 +509,9 @@ widget App {
                     })
                     i = i + 1
                 }
+                // The windowed path never keeps the whole directory: it only needs the
+                // sub folders and the honest "root missing" state from this scan.
+                if .win_view { plist = [] }
                 .photos = plist
                 if .dir == "" {
                     .scan_source_label = "后端实时扫描 · 根目录"
@@ -501,7 +537,16 @@ widget App {
             .qf_page = 1
             .selection = ""
             .PublishQuery()
-            .ReloadDir()
+            if .win {
+                .win_view = .album != "favorites"
+                if .win_view {
+                    .GalWinQuery(.dir)
+                } else {
+                    .ReloadDir()
+                }
+            } else {
+                .ReloadDir()
+            }
         }
 
         .ToggleSort -> {
@@ -512,7 +557,14 @@ widget App {
                 .sort_dir = "desc"
                 .sort_label = "最新 ↓"
             }
-            .GalApply()
+            if .win_view {
+                // A new order is a new query: new generation, no window yet.
+                .selection = ""
+                store.Query(.dir, .qf_text, photo_gallery_window_sort(.sort_dir))
+                .GalWinPublish()
+            } else {
+                .GalApply()
+            }
         }
 
         // ============================================================
@@ -564,7 +616,15 @@ widget App {
                         .PublishQuery()
                         .gal_error = ""
                         .loading = true
-                        if target_dir != .dir {
+                        if .win {
+                            // The favorites folder is a client-side list (D-1135-1).
+                            .win_view = .album != "favorites"
+                            if .win_view {
+                                .GalWinQuery(target_dir)
+                            } else {
+                                .ReloadDir()
+                            }
+                        } else if target_dir != .dir {
                             .dir = target_dir
                             .ReloadDir()
                         } else {
@@ -586,6 +646,10 @@ widget App {
 
         // 应用查询：分类树 + 过滤 + 排序 + 真实分页 + 发布（结果可信三件套）。
         .GalApply -> {
+            if .win_view {
+                .GalWinPublish()
+                return
+            }
             // 分类树（当前目录视角：全部/收藏/各子目录）
             var tabs List = []
             tabs.push({id: "all", label: "全部", children: []})
@@ -636,6 +700,23 @@ widget App {
 
         // 选择请求：在当前语义域定位真实身份（收藏夹里可能不在当前目录）。
         .GalSel(ev str) -> {
+            if .win {
+                try {
+                    let req = json.parse(ev)
+                    store.Index(req.id)
+                    if .store.found >= 0 {
+                        .selection = json.stringify({id: req.id, revision: .store.found_rev, label: .store.found_title})
+                        .status_label = "已选 " + .store.found_title
+                    } else {
+                        // The photo was evicted from the window: fetch it by id, then select.
+                        .win_want_id = req.id
+                        .win_after = "sel"
+                        .GalWinItem()
+                    }
+                } catch {
+                    .status_label = "选择请求解析失败"
+                }
+            } else {
             try {
                 let req = json.parse(ev)
                 let requested_id str = req.id
@@ -669,6 +750,7 @@ widget App {
             } catch {
                 .status_label = "选择请求解析失败"
             }
+            }
         }
 
         // 组件内预览（缩略图视口）仅观察；大图走「查看大图」→查看器。
@@ -690,7 +772,20 @@ widget App {
 
         // ---- 收藏选中：按照片 ID 更新收藏及持久化 ----
         .ToggleFavSelected -> {
-            if .selection != "" {
+            if .selection != "" && .win {
+                try {
+                    let s = json.parse(.selection)
+                    store.Index(s.id)
+                    if .store.found >= 0 {
+                        .ToggleFav(s.id)
+                    } else {
+                        .win_want_id = s.id
+                        .win_after = "fav"
+                        .GalWinItem()
+                    }
+                } catch {
+                }
+            } else if .selection != "" {
                 try {
                     let s = json.parse(.selection)
                     .ToggleFav(s.id)
@@ -700,6 +795,14 @@ widget App {
         }
 
         .OpenPhoto(pid) -> {
+            if .win {
+                if pid == "" { return }
+                // The viewer needs that photo's own record and its neighbours.
+                .win_want_id = pid
+                .win_after = "open"
+                .GalWinItem()
+                return
+            }
             var pos int = -1
             var n int = .view_ids.len()
             var i int = 0
@@ -763,6 +866,10 @@ widget App {
 
         // ---- 收藏：fav_records 是跨目录收藏状态的唯一来源 ----
         .ToggleFav(pid) -> {
+            if .win {
+                .WinToggleFav(pid)
+                return
+            }
             let photo_index = photo_gallery_record_index(.photos, pid)
             let favorite_index = photo_gallery_record_index(.fav_records, pid)
             if photo_index >= 0 || favorite_index >= 0 {
@@ -798,6 +905,177 @@ widget App {
                         .fav_label = "♡ 收藏"
                     }
                 }
+            }
+        }
+
+        // ============================================================
+        // PLAN-1135: the windowed path. The store decides what to request;
+        // this page sends it with the generated client and hands the answer back.
+        // ============================================================
+        // The browser reports the visible range of the current page.
+        .GalRange(ev str) -> {
+            if .win_view {
+                try {
+                    let request = json.parse(ev)
+                    .vr_start = request.start
+                    .vr_end = request.end
+                    store.Range(.vr_start, .vr_end)
+                    .GalWindow()
+                } catch {
+                }
+            }
+        }
+        // A changed query or directory on the windowed path.
+        .GalWinQuery(target_dir str) -> {
+            if target_dir != .dir {
+                .dir = target_dir
+                .ReloadDir()
+            }
+            store.Page(.qf_page)
+            store.Query(.dir, .qf_text, photo_gallery_window_sort(.sort_dir))
+            .selection = ""
+            // The page's length is unknown until the first answer, so the grid
+            // cannot ask yet: fetch the top of the page, the viewport takes over.
+            if .store.status != "ready" {
+                .vr_start = 0
+                .vr_end = 1
+                store.Range(0, 1)
+                .GalWindow()
+            } else {
+                .GalWinPublish()
+            }
+        }
+        // Send what the store asks for; a retired version is retried once without it.
+        .GalWindow -> {
+            var tries int = 0
+            while .store.need && tries < 2 {
+                tries = tries + 1
+                let seq int = .store.want_seq
+                store.Sent()
+                let request = PhotoWindowRequest { query: PhotoQuery { dir: .dir, search: .qf_text, sort: photo_gallery_window_sort(.sort_dir) }, start: .store.want_start, limit: .store.want_limit, snapshot: .store.want_snapshot }
+                try {
+                    let answer = photo_window(request).await
+                    store.Adopt(seq, json.stringify(answer))
+                } catch {
+                    store.Failed(seq)
+                }
+                if .store.status == "stale" {
+                    store.Range(.vr_start, .vr_end)
+                }
+            }
+            .GalWinPublish()
+        }
+        // Publish what the store holds in the page's own provider fields.
+        .GalWinPublish -> {
+            .total = .store.total
+            .resultQueryId = .qf_id
+            .gal_records = []
+            .loading = .store.status == "loading"
+            .gal_error = ""
+            if .store.status == "error" {
+                .gal_error = "gallery: 窗口读取失败，滚动或重新查询可重试"
+            }
+            .status_label = .total.str() + " 项内容 · 后端窗口"
+            if .qf_text != "" {
+                .status_label = .total.str() + " 项内容 · 搜索 “" + .qf_text + "” · 后端窗口"
+            }
+        }
+        // One photo outside the loaded window: its position, then that one item.
+        .GalWinItem -> {
+            .win_prev = ""
+            .win_next = ""
+            let key str = photo_gallery_window_sort(.sort_dir)
+            store.Miss()
+            try {
+                let around = photo_neighbors(PhotoNeighborsRequest { query: PhotoQuery { dir: .dir, search: .qf_text, sort: key }, id: .win_want_id }).await
+                let st str = around.status
+                if st == "ok" {
+                    .win_prev = around.prev
+                    .win_next = around.next
+                    let one = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: .dir, search: .qf_text, sort: key }, start: around.position, limit: 1, snapshot: "" }).await
+                    store.Item(json.stringify(one))
+                }
+            } catch {
+                store.Miss()
+            }
+            .GalWinItemDone()
+        }
+        // Continue what waiting for that photo: select, favorite or open it.
+        .GalWinItemDone -> {
+            if .store.found >= 0 {
+                if .win_after == "open" {
+                    .WinOpen()
+                } else if .win_after == "fav" {
+                    .WinToggleFav(.win_want_id)
+                } else if .win_after == "sel" {
+                    .selection = json.stringify({id: .win_want_id, revision: .store.found_rev, label: .store.found_title})
+                    .status_label = "已选 " + .store.found_title
+                }
+            } else {
+                if .win_after == "open" {
+                    .status_label = "这张照片已不在当前结果中"
+                } else {
+                    .status_label = "选择被拒绝：当前库中无此资源"
+                }
+            }
+            .win_after = ""
+        }
+        // Open the viewer from the item the store looked up.
+        .WinOpen -> {
+            .mode = "view"
+            .cur_id = .win_want_id
+            .prev_id = .win_prev
+            .next_id = .win_next
+            .cur_title = .store.found_title
+            .cur_full = .store.found_full
+            .cur_meta = .store.found_meta
+            .is_cur_fav = photo_gallery_record_index(.fav_records, .win_want_id) >= 0
+            .view_fit = "contain"
+            .view_zoom = 1.0
+            .view_ox = 0.0
+            .view_oy = 0.0
+            .view_rot = 0
+            .view_rev = .view_rev + 1
+            if .is_cur_fav {
+                .fav_label = "❤ 已收藏"
+            } else {
+                .fav_label = "♡ 收藏"
+            }
+        }
+        // Favorite the item the store looked up; favorites stay a client record.
+        .WinToggleFav(pid) -> {
+            if .store.found >= 0 {
+                let favorite_index = photo_gallery_record_index(.fav_records, pid)
+                if favorite_index < 0 {
+                    .fav_records.push({
+                        id: pid,
+                        title: .store.found_title,
+                        date: .store.found_date,
+                        meta: .store.found_meta,
+                        fav: true,
+                        thumb: .store.found_thumb,
+                        full: .store.found_full,
+                        sort_key: .store.found_key
+                    })
+                } else {
+                    var kept = []
+                    var index int = 0
+                    while index < .fav_records.len() {
+                        if index != favorite_index { kept.push(.fav_records[index]) }
+                        index = index + 1
+                    }
+                    .fav_records = kept
+                }
+                .fav_json = json.stringify(.fav_records)
+                if .mode == "view" && .cur_id == pid {
+                    if favorite_index < 0 {
+                        .fav_label = "❤ 已收藏"
+                    } else {
+                        .fav_label = "♡ 收藏"
+                    }
+                }
+                // In the favorites folder the list itself is what changed.
+                if .album == "favorites" { .GalApply() }
             }
         }
 
