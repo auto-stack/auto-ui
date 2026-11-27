@@ -816,9 +816,13 @@ impl Renderer<'_> {
     /// （每次激活把选中项推进到下一项，循环）。
     fn select_control(&mut self, el: &ComponentViewElement, key: usize, parsed: Style) -> WidgetView {
         let view = self.native_select(el, parsed);
-        // 选项常嵌在 select-group / scroll 里，递归计数。
+        // 与原生下拉同一口径：第一个 select-content 子树里的 select-item（递归）。
         let mut items = Vec::new();
-        Self::collect_tag(&el.items, "select-item", &mut items);
+        if let Some(content) = element_children(el)
+            .find(|child| matches!(child.tag.as_str(), "select-content" | "select_content"))
+        {
+            Self::collect_tag(&content.items, "select-item", &mut items);
+        }
         let options = items.len();
         let current = self.state.selected.get(&key).copied();
         let next = current.map_or(0, |index| (index + 1) % options.max(1));
@@ -1061,6 +1065,8 @@ impl Renderer<'_> {
         for (index, item) in items.into_iter().enumerate() {
             let item_key = item.span.start;
             let value = literal(item, "value").unwrap_or_default().to_owned();
+            // 单选项自己不带文字：画廊把文字放在同级 `label (text: "…", for: <id>)` 里，
+            // 由默认分支画出；这里若再取一次会重复显示。
             let on_select =
                 (!(disabled || flag(item, "disabled"))).then_some(Action::Radio { key, index });
             self.targets.push(Control {
@@ -1103,13 +1109,13 @@ impl Renderer<'_> {
                 .get(&key)
                 .map(|items| items.contains(&index))
                 .unwrap_or_else(|| initial == Some(index));
-            // 单选模式再按已按下的一项保持按下（不允许取消到空）。
-            let action = (!pressed || multiple).then_some(Action::ToggleGroup {
-                key,
-                item: index,
-                pressed: !pressed,
-                multiple,
-            });
+            // 单选模式再按已按下的一项保持按下（不允许取消到空）：动作仍是“按下”，
+            // 这样它不会因为无动作而被画成禁用。
+            let action = if pressed && !multiple {
+                Some(Action::ToggleGroup { key, item: index, pressed: true, multiple })
+            } else {
+                Some(Action::ToggleGroup { key, item: index, pressed: !pressed, multiple })
+            };
             let label = self.label(item);
             self.targets.push(Control {
                 key: item_key,
@@ -1478,7 +1484,8 @@ impl Renderer<'_> {
             _ if self.state.button_targets.contains_key(&key) => {
                 // PLAN-131 P4：带 authored onclick 的任意标签（如 command-item）按派发按钮渲染。
                 let target = self.state.button_targets[&key];
-                let label = self.label(el);
+                // 子节点随后会经 `items()` 消费文本叶：这里只“看”标签，不动文本游标。
+                let label = self.label_peek(el);
                 let button = self.button(key, label, classes, Some(Action::DispatchButton(target)), None, None);
                 let children = self.items(&el.items);
                 if children.is_empty() {
@@ -1585,6 +1592,25 @@ impl Renderer<'_> {
             Some(label) => self.texts.next().cloned().or_else(|| self.display(label)),
             None => expression(element, "text").and_then(|value| self.display(value)),
         }
+    }
+
+    /// PLAN-131：不消费文本游标的标签——裸标签、`text:` 字面量或第一个文本叶的字面量。
+    fn label_peek(&self, element: &ComponentViewElement) -> String {
+        if let Some(value) = element.label.as_ref().and_then(|expr| self.display(expr)) {
+            return value;
+        }
+        literal(element, "text")
+            .map(str::to_owned)
+            .or_else(|| {
+                element.items.iter().find_map(|item| match item {
+                    ComponentViewItem::Text(leaf) => self.display(&leaf.expr),
+                    ComponentViewItem::Element(text) if text.tag == "text" => {
+                        text.label.as_ref().and_then(|expr| self.display(expr))
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_default()
     }
 
     fn label(&mut self, element: &ComponentViewElement) -> String {
@@ -2646,8 +2672,11 @@ widget Preview {
         let nodes = project_component_candidates(source).expect("checked alignment view");
         let tree = &nodes[0].view.tree;
         let mut state = State::new(BTreeMap::new());
+        // 源里的文本叶依次是 SECRET-BODY、AFTER-OVERLAY、PANEL-A、PANEL-B、AFTER-TABS；
+        // 游标按消费顺序取 token，错位会直接体现在显示的 token 上。
+        let tokens: Vec<String> = (0..5).map(|i| format!("t{i}")).collect();
         let top_texts = |state: &State| {
-            let View::Column { children, .. } = view(1, 0, tree, &[], &[], state) else {
+            let View::Column { children, .. } = view(1, 0, tree, &tokens, &[], state) else {
                 panic!("expected frame column")
             };
             let mut texts = Vec::new();
@@ -2656,13 +2685,14 @@ widget Preview {
         };
         assert_eq!(
             top_texts(&state),
-            vec!["AFTER-OVERLAY".to_owned(), "PANEL-A".to_owned(), "AFTER-TABS".to_owned()]
+            vec!["t1".to_owned(), "t2".to_owned(), "t4".to_owned()],
+            "the closed overlay and the inactive panel consume their own leaves"
         );
         // 第二个控件是标签页的第二个触发器：切换后只挂载 PANEL-B。
         state.apply(control_action(tree, &[], &[], &state, 2).expect("second tab dispatches"));
         assert_eq!(
             top_texts(&state),
-            vec!["AFTER-OVERLAY".to_owned(), "PANEL-B".to_owned(), "AFTER-TABS".to_owned()]
+            vec!["t1".to_owned(), "t3".to_owned(), "t4".to_owned()]
         );
     }
 
@@ -2728,16 +2758,25 @@ widget Preview {
         let nodes = project_component_candidates(source).expect("checked group view");
         let tree = &nodes[0].view.tree;
         let mut state = State::new(BTreeMap::new());
-        assert!(matches!(
-            control_action(tree, &[], &[], &state, 1),
-            None | Some(Action::ToggleGroup { pressed: false, .. })
-        ));
+        assert!(
+            matches!(
+                control_action(tree, &[], &[], &state, 1),
+                Some(Action::ToggleGroup { pressed: true, multiple: false, item: 1, .. })
+            ),
+            "the item named by value: starts pressed and only re-presses"
+        );
         state.apply(
             control_action(tree, &[], &[], &state, 0).expect("the unpressed item dispatches"),
         );
         let group = state.expanded.values().next().expect("the group recorded a press");
         assert_eq!(group, &std::collections::BTreeSet::from([0]));
-        assert!(control_action(tree, &[], &[], &state, 0).is_none(), "re-pressing keeps it pressed");
+        // 再按已按下的一项：仍是“按下”动作（控件不会因无动作而被画成禁用），状态不变。
+        match control_action(tree, &[], &[], &state, 0) {
+            Some(Action::ToggleGroup { pressed: true, multiple: false, item: 0, .. }) => {}
+            other => panic!("re-pressing a single-mode item keeps it pressed, got {other:?}"),
+        }
+        state.apply(Action::ToggleGroup { key: 73, item: 0, pressed: true, multiple: false });
+        assert_eq!(state.expanded.values().next(), Some(&std::collections::BTreeSet::from([0])));
     }
 
     /// PLAN-131 复审 F-05：带 authored onclick 的元素保留子节点。
@@ -2747,6 +2786,7 @@ widget Preview {
     view {
         col {
             sidebar_group_action (onclick: .AddProject) { text "plus" }
+            text "after"
         }
     }
 }"#;
@@ -2766,14 +2806,18 @@ widget Preview {
         spans(tree, &mut keys);
         let key = keys[0];
         let state = State::new(BTreeMap::new()).bind_buttons(Arc::new(BTreeMap::from([(key, 0)])));
-        let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
+        let tokens = vec!["t0".to_owned(), "t1".to_owned()];
+        let View::Column { children, .. } = view(1, 0, tree, &tokens, &[], &state) else {
             panic!("expected frame column")
         };
         let View::Column { children: inner, .. } = &children[0] else { panic!("expected inner column") };
         let View::Row { children: parts, .. } = &inner[0] else { panic!("expected button and children") };
-        assert!(matches!(&parts[0], View::Button { onclick: NodeDesktopMsg::Widget { action: Action::DispatchButton(0), .. }, .. }));
+        assert!(
+            matches!(&parts[0], View::Button { label, onclick: NodeDesktopMsg::Widget { action: Action::DispatchButton(0), .. }, .. } if label == "plus"),
+            "the button label is read without consuming the child's leaf"
+        );
         let mut texts = Vec::new();
-        texts_of(&parts[1..], &mut texts);
-        assert_eq!(texts, vec!["plus".to_owned()]);
+        texts_of(inner, &mut texts);
+        assert_eq!(texts, vec!["t0".to_owned(), "t1".to_owned()], "child then trailing text stay aligned");
     }
 }

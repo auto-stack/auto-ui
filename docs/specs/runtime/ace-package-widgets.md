@@ -333,16 +333,20 @@ The checked AGE component view projects the gallery control families that the
 Windows AV/Iced window needs for the W1 gallery pages. Each projection renders a
 real control, registers a control for keyboard, pointer and script access, and
 records its state in the window evidence under `widget_state`. The label of a
-control is its bare label or its `text:` literal, whichever the page uses.
+control is its bare label, its `text:` literal or the literal of its first text
+leaf, whichever the page uses. A `radiogroup` item carries no text of its own
+(the page puts it in a sibling `label (text:, for:)`); `select`, `slider` and
+`progress` use fixed labels.
 
 - **Toggle family**: `checkbox`, `switch` and `toggle` keep one boolean per
   element in `widget_state.checks`. `radiogroup` keeps the selected item index
   per group in `widget_state.radios` (its `default` value selects the initial
   item). `togglegroup` keeps the pressed item indexes per group in
   `widget_state.expanded`; `type: "multiple"` keeps every pressed item, any
-  other mode keeps one and re-pressing the pressed item keeps it pressed. The
-  group's `value:` literal selects the item pressed before any interaction. A
-  `disabled` control still occupies its index but has no action.
+  other mode keeps one and re-pressing the pressed item keeps it pressed (that
+  item still carries a press action, so it does not look disabled). The group's
+  `value:` literal selects the item pressed before any interaction. A `disabled`
+  control still occupies its index but has no action.
 - **Overlay family**: an overlay root whose panel is not a literal native panel
   (`dialog`, `alert-dialog` with a bound `open:`, `hovercard`, `tooltip`,
   `context-menu`) renders its `*-trigger` as a button that opens or closes the
@@ -350,15 +354,17 @@ control is its bare label or its `text:` literal, whichever the page uses.
   `*-content` children only while it is open. The page tag `hovercard` matches
   children named `hover-card-*`. A literal panel (`popover`, `sheet`, `drawer`,
   `dropdown-menu`, `datepicker`) keeps the native panel primitive and records
-  `widget_state.disclosure`. Content that is not mounted still consumes its
-  text leaves, so the texts after it stay aligned.
+  `widget_state.disclosure`. Content that is not mounted still consumes its text
+  leaves, so the texts after it stay aligned; a `for` loop inside unmounted
+  content is the exception, because its row count is not known there.
 - **Selection family**: `select` keeps the native pick list and registers one
   control that advances the selection to the next option, wrapping around.
-  Options are collected recursively because pages nest them in `select-group`
-  or `scroll`; the pick list and the control count the same options. A `select`
-  with no option still occupies its index without an action. The selected index
-  is reported in `widget_state.selected`. `calendar` renders a static month grid
-  (a fixed "November 2026", 30 days) and is display only.
+  Options are collected recursively, because pages nest them in `select-group`
+  or `scroll`, from the first `select-content` child; the pick list and the
+  control count the same options. A `select` with no option still occupies its
+  index without an action. The selected index is reported in
+  `widget_state.selected`. `calendar` renders a static month grid (a fixed
+  "November 2026", 30 days) and is display only.
 - **Input family**: `input` and `textarea` register an input control; typed text
   lives in `widget_state.inputs`, keyed by the element span.
 - **Navigation**: `tabs` renders each `tabs-trigger` as a control that selects
@@ -372,21 +378,24 @@ control is its bare label or its `text:` literal, whichever the page uses.
 
 An authored `onclick` on any element, in any letter case, is collected as an
 event button and dispatched through the AV event queue. An element without its
-own arm renders as a dispatching button followed by its children; a tag with its
-own arm (`button`, `checkbox`) dispatches through that arm. A page with an
-authored button and a preview card renders through the control view. When an
-overlay or a collapsible binds `open: .field`, the control reads the field's live
-model value. If its trigger (the trigger itself or a button inside it) also
-carries an authored `onclick`, the trigger renders as authored and the overlay
-follows the model field; without a bound field an authored trigger stays a host
-toggle and its handler does not run.
+own arm renders as a dispatching button followed by its children; the button
+label is read without consuming the children's text leaves. A tag with its own
+arm (`button`, `checkbox`) dispatches through that arm. A page with an authored
+button and a preview card renders through the control view. When an overlay or a
+collapsible binds `open: .field`, the control reads the field's live model
+value. If its trigger (the trigger itself or a button inside it) also carries an
+authored `onclick`, the trigger renders as authored and the overlay follows the
+model field; without a bound field an authored trigger stays a host toggle and
+its handler does not run.
 
 Two script steps of `ace_node_desktop_window` drive these controls through the
 same `State::apply` path as a keyboard or pointer activation, so a replay does
 not inject operating-system input:
 
 - `tick:control:instance:index` applies the action of the `index`-th control in
-  source order. A disabled control or one without an action records
+  source order. Opening an overlay mounts its controls, so the indexes of the
+  controls after it shift; a script addresses content controls on a later tick.
+  A disabled control or one without an action records
   `script control <instance>:<index> has no dispatching target` and leaves the
   state unchanged. A control that dispatches an AV event settles only after the
   event is taken from the queue.
@@ -400,5 +409,7 @@ component lane has no model-field write-back (only the package lane writes typed
 input back). A handler whose body calls a foreign function such as `toast()` is
 not compiled into the AV lane, so its button reports that no `on <handler>`
 handler is declared. This is why the `toast` and `sonner` pages have
-display-only receipts and why the `Cancel` and `Continue` buttons of
-`alert-dialog` do not dispatch.
+display-only receipts, and why the `Cancel` and `Continue` buttons of
+`alert-dialog` do not dispatch: the page clears `show` in the same handler as
+the toast call, so once opened there the dialog cannot be closed again. Closing
+it needs the language side to admit `toast` as a host operation.
