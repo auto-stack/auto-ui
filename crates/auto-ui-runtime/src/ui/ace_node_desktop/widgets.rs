@@ -257,6 +257,7 @@ impl State {
             "disclosure": self.disclosure,
             "bindings": self.bindings,
             "checks": self.checks,
+            "inputs": self.inputs,
             "selected": self.selected,
             "radios": self.radios,
             "overlays": self.overlays,
@@ -372,6 +373,8 @@ pub(super) struct Control {
 }
 
 pub(super) enum Target {
+    /// PLAN-131 P5：可键入的输入控件（`typecontrol` 脚本步按序号定位）。
+    Input { key: usize },
     Button {
         action: Option<Action>,
         expanded: Option<bool>,
@@ -495,6 +498,20 @@ pub(super) fn control_action(
     }
 }
 
+/// PLAN-131 P5：第 `index` 个控件若是输入控件，返回它的键（`typecontrol` 脚本步用）。
+pub(super) fn control_input_key(
+    tree: &[ComponentViewItem],
+    texts: &[String],
+    values: &[(String, AceStateValue)],
+    state: &State,
+    index: usize,
+) -> Option<usize> {
+    match &controls(tree, texts, values, state).get(index)?.target {
+        Target::Input { key } => Some(*key),
+        _ => None,
+    }
+}
+
 fn controls(
     tree: &[ComponentViewItem],
     texts: &[String],
@@ -580,6 +597,7 @@ pub(super) fn accessibility_action(
     }
     match control.target {
         _ if request.action == Request::Focus => Some(Action::Focus(key)),
+        Target::Input { key } => Some(Action::Focus(key)),
         Target::Button { action, .. } => action,
         Target::NavigationMenu(control) => control.activate(key),
         Target::Slider {
@@ -615,6 +633,11 @@ impl Control {
         use accesskit::{Action as Request, AriaCurrent, Node, Role};
 
         let mut node = match &self.target {
+            Target::Input { .. } => {
+                let mut node = Node::new(Role::TextInput);
+                node.add_action(Request::Focus);
+                node
+            }
             Target::Button {
                 action,
                 expanded,
@@ -773,6 +796,20 @@ impl Renderer<'_> {
             content: None,
             keyboard: None,
         }
+    }
+
+    /// PLAN-131 P5：原生输入框/文本域，另登记一个脚本可键入的控件。
+    fn input_control(&mut self, el: &ComponentViewElement, key: usize, parsed: Style, area: bool) -> WidgetView {
+        let view = if area { self.native_textarea(el, parsed) } else { self.native_input(el, parsed) };
+        if !flag(el, "disabled") {
+            self.targets.push(Control {
+                key,
+                label: literal(el, "placeholder").unwrap_or_default().to_owned(),
+                parent: None,
+                target: Target::Input { key },
+            });
+        }
+        view
     }
 
     /// PLAN-131 P4：`select` 保留原生下拉，同时登记一个脚本/键盘可派发的控件
@@ -1157,8 +1194,8 @@ impl Renderer<'_> {
             return view;
         }
         match el.tag.as_str() {
-            "input" => self.native_input(el, parsed),
-            "textarea" => self.native_textarea(el, parsed),
+            "input" => self.input_control(el, key, parsed, false),
+            "textarea" => self.input_control(el, key, parsed, true),
             "icon" => self.native_icon(el, parsed),
             "avatar" if literal(el, "src").is_some() => self.native_image(
                 el,
@@ -1602,7 +1639,11 @@ impl Renderer<'_> {
             .copied()
             .unwrap_or_else(|| flag(el, "open"));
         let mut view = View::col().spacing(8);
-        for child in element_children(el) {
+        // PLAN-131 P7：触发器与内容可能嵌在分组容器里（如 sidebar 的 sidebar_group），递归找。
+        let mut parts = Vec::new();
+        Self::collect_tag(&el.items, "collapsible-trigger", &mut parts);
+        Self::collect_tag(&el.items, "collapsible-content", &mut parts);
+        for child in parts {
             match child.tag.as_str() {
                 "collapsible-trigger" => {
                     let label = self.label(child);
@@ -2393,5 +2434,57 @@ widget Preview {
             panic!("expected toggle actions");
         };
         assert_ne!(a, b, "the disabled checkbox contributes no control");
+    }
+
+    /// PLAN-131 P7：折叠触发器嵌在分组容器里时仍是可派发控件。
+    #[test]
+    fn collapsible_finds_a_trigger_nested_in_a_group() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "c") {
+            collapsible (open: "true") {
+                sidebar-group {
+                    collapsible-trigger { text "General" }
+                    collapsible-content { text "body" }
+                }
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked collapsible view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let action = control_action(tree, &[], &[], &state, 0).expect("nested trigger dispatches");
+        let Action::Collapsible { open, .. } = action else {
+            panic!("expected a collapsible action");
+        };
+        assert!(!open, "an open group closes on its trigger");
+        state.apply(Action::Collapsible { key: 0, field: None, open: false });
+        assert_eq!(state.disclosure.get(&0), Some(&false));
+    }
+
+    /// PLAN-131 P5：输入控件按序号可定位，键入进入实例状态。
+    #[test]
+    fn input_controls_are_addressable_and_record_typed_text() {
+        let source = r#"widget Preview {
+    view {
+        preview-card (id: "i") {
+            col {
+                input (placeholder: "Email") {}
+                input (placeholder: "Locked", disabled: "true") {}
+                textarea (placeholder: "Notes") {}
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(source).expect("checked input view");
+        let tree = &nodes[0].view.tree;
+        let mut state = State::new(BTreeMap::new());
+        let first = control_input_key(tree, &[], &[], &state, 0).expect("first input");
+        let second = control_input_key(tree, &[], &[], &state, 1).expect("textarea follows the disabled input");
+        assert_ne!(first, second);
+        assert!(control_input_key(tree, &[], &[], &state, 2).is_none(), "only two inputs are addressable");
+        state.apply(Action::Input { key: first, text: "ada".to_owned() });
+        assert_eq!(state.inputs.get(&first).map(String::as_str), Some("ada"));
     }
 }

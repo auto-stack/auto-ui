@@ -1546,6 +1546,8 @@ pub enum ScriptStep {
     /// PLAN-131：按序号激活 widget tree 上的第 N 个控件（与键盘/指针同一条
     /// 派发路径：取该控件的 `Action` 应用到实例状态）。
     Control { instance: usize, index: usize },
+    /// PLAN-131 P5：向第 N 个输入控件键入全文（与真实键入同一条 `Action::Input` 路径）。
+    TypeControl { instance: usize, index: usize, text: String },
     /// PLAN-115：操作 `<video controls>` 的原生控件条（playpause / seek / mute）——
     /// 与真实点击同一条通道（`VideoHostBridge` → GPU 准备阶段应用到引擎）。
     /// 只在 `mpv-widget` 构建里存在（控件条依赖该 feature 的运行时通道）。
@@ -4358,6 +4360,36 @@ impl NodeDesktopBridge {
                         }
                         None => self.errors.push(format!(
                             "script control {instance}:{index} has no dispatching target"
+                        )),
+                    }
+                }
+                ScriptStep::TypeControl { instance, index, text } => {
+                    let found = self.session.and_then(|session| {
+                        let host = host().read().ok()?;
+                        let target = host.sessions.iter().find(|entry| entry.id == session)?;
+                        let tree = target.widget_tree.as_deref()?;
+                        let state = target.widget_instances.get(instance)?;
+                        let texts = target.texts.get(instance).map(Vec::as_slice).unwrap_or_default();
+                        let values = target
+                            .widget_values
+                            .get(instance)
+                            .map(AsRef::as_ref)
+                            .unwrap_or_default();
+                        widgets::control_input_key(tree, texts, values, state, index)
+                    });
+                    match found {
+                        Some(key) => {
+                            if let Some(session) = self.session {
+                                let mut host = host().write().unwrap();
+                                if let Some(target) = host.sessions.iter_mut().find(|entry| entry.id == session) {
+                                    if let Some(state) = target.widget_instances.get_mut(instance) {
+                                        state.apply(widgets::Action::Input { key, text });
+                                    }
+                                }
+                            }
+                        }
+                        None => self.errors.push(format!(
+                            "script typecontrol {instance}:{index} is not an input control"
                         )),
                     }
                 }
