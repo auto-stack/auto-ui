@@ -816,11 +816,10 @@ impl Renderer<'_> {
     /// （每次激活把选中项推进到下一项，循环）。
     fn select_control(&mut self, el: &ComponentViewElement, key: usize, parsed: Style) -> WidgetView {
         let view = self.native_select(el, parsed);
-        let options = element_children(el)
-            .find(|child| matches!(child.tag.as_str(), "select-content" | "select_content"))
-            .into_iter()
-            .flat_map(element_children)
-            .count();
+        // 选项常嵌在 select-group / scroll 里，递归计数。
+        let mut items = Vec::new();
+        Self::collect_tag(&el.items, "select-item", &mut items);
+        let options = items.len();
         if options > 0 {
             let current = self.state.selected.get(&key).copied();
             let next = current.map_or(0, |index| (index + 1) % options);
@@ -1220,6 +1219,21 @@ impl Renderer<'_> {
                 self.button(key, label, classes, action, None, None)
             }
             "select" => self.select_control(el, key, parsed),
+            // PLAN-131 P4：日历——静态月网格（展示级）。
+            "calendar" => {
+                let mut grid = View::grid().cols(7).spacing(4);
+                for name in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] {
+                    grid = grid.child(View::text_styled(name, "text-xs text-slate-500"));
+                }
+                for day in 1..=30 {
+                    grid = grid.child(View::text(day.to_string()));
+                }
+                View::col()
+                    .spacing(6)
+                    .child(View::text_styled("November 2026", "font-semibold"))
+                    .child(grid.build())
+                    .build()
+            }
             // PLAN-131 P7：标签页——触发器切换面板。
             "tabs" => self.tabs(el, key),
             // PLAN-131 P1：静态展示族（只画出来，不派发）。
