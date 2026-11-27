@@ -70,6 +70,11 @@ pub enum Action {
         key: usize,
         index: usize,
     },
+    /// PLAN-131 P3：浮层（dialog/sheet/drawer/popover/hover-card/tooltip/*-menu）开合。
+    Overlay {
+        key: usize,
+        open: bool,
+    },
     /// PLAN-131 P2：按钮组（togglegroup）。`pressed` 是该项按下后的状态。
     ToggleGroup {
         key: usize,
@@ -101,6 +106,8 @@ pub(super) struct State {
     /// PLAN-131 P2：单值开关（按元素 span）与单选组选中项（按组 span）。
     checks: BTreeMap<usize, bool>,
     radios: BTreeMap<usize, usize>,
+    /// PLAN-131 P3：浮层开合（按浮层根元素 span）。
+    overlays: BTreeMap<usize, bool>,
     pages: BTreeMap<usize, u32>,
     slider: BTreeMap<usize, f32>,
     scroll: BTreeMap<usize, ScrollMetrics>,
@@ -121,6 +128,7 @@ impl State {
             bindings,
             checks: BTreeMap::new(),
             radios: BTreeMap::new(),
+            overlays: BTreeMap::new(),
             pages: BTreeMap::new(),
             slider: BTreeMap::new(),
             scroll: BTreeMap::new(),
@@ -197,6 +205,10 @@ impl State {
                     self.disclosure.insert(key, open);
                 }
             }
+            Action::Overlay { key, open } => {
+                self.overlays.insert(key, open);
+                self.focus = Some(key);
+            }
             Action::Toggle { key, checked } => {
                 self.checks.insert(key, checked);
                 self.focus = Some(key);
@@ -246,6 +258,7 @@ impl State {
             "bindings": self.bindings,
             "checks": self.checks,
             "radios": self.radios,
+            "overlays": self.overlays,
             "pages": self.pages,
             "slider": self.slider,
             "carousel": self.carousel.positions(),
@@ -747,6 +760,70 @@ impl Renderer<'_> {
         }
     }
 
+    /// PLAN-131 P3：浮层根——触发器是可派发按钮，内容只在打开时渲染。
+    fn overlay(
+        &mut self,
+        el: &ComponentViewElement,
+        key: usize,
+        trigger_tag: &str,
+        content_tag: &str,
+    ) -> WidgetView {
+        let open = self
+            .state
+            .overlays
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| flag(el, "open"));
+        let mut view = View::col().spacing(8);
+        for child in element_children(el) {
+            if child.tag == trigger_tag {
+                let mut buttons = Vec::new();
+                Self::collect_tag(&child.items, "button", &mut buttons);
+                let mut label = self.label(child);
+                if label.is_empty() {
+                    label = buttons
+                        .first()
+                        .and_then(|button| literal(button, "text"))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| trigger_tag.trim_end_matches("-trigger").to_owned());
+                }
+                let child_key = child.span.start;
+                self.targets.push(Control {
+                    key: child_key,
+                    label: label.clone(),
+                    parent: Some(key),
+                    target: Target::Button {
+                        action: Some(Action::Overlay { key, open: !open }),
+                        expanded: Some(open),
+                        selected: None,
+                    },
+                });
+                view = view.child(self.button_view(
+                    child_key,
+                    label,
+                    "rounded-md border border-border px-3 py-1.5",
+                    Some(Action::Overlay { key, open: !open }),
+                ));
+            } else if child.tag == content_tag {
+                let panel_targets = self.targets.len();
+                if open {
+                    let panel = self.items(&child.items);
+                    view = view.child(
+                        View::container(View::col().spacing(8).children(panel).build())
+                            .padding(12)
+                            .style("rounded-md border-2 border-blue-700 bg-background")
+                            .build(),
+                    );
+                } else {
+                    self.targets.truncate(panel_targets);
+                }
+            } else {
+                view = view.children(self.items(std::slice::from_ref(&ComponentViewItem::Element(child.clone()))));
+            }
+        }
+        view.build()
+    }
+
     /// PLAN-131 P2：单值开关的当前状态——已写过的状态优先，其次 `checked` 字面量。
     fn toggle_state(&self, el: &ComponentViewElement, key: usize) -> bool {
         self.state
@@ -1088,6 +1165,11 @@ impl Renderer<'_> {
             "checkbox" => self.toggle_control(el, key, classes, false),
             "switch" => self.toggle_control(el, key, classes, true),
             "toggle" => self.toggle_control(el, key, classes, false),
+            "dialog" | "alert-dialog" | "sheet" | "drawer" | "popover" | "hover-card" | "tooltip"
+            | "dropdown-menu" | "context-menu" => {
+                let tag = el.tag.clone();
+                self.overlay(el, key, &format!("{tag}-trigger"), &format!("{tag}-content"))
+            }
             "radiogroup" => self.radiogroup(el, key),
             "togglegroup" => self.togglegroup(el, key, classes),
             "slider" => {
