@@ -1,0 +1,173 @@
+// src/front/gallery_store.at — PLAN-1135: the gallery's windowed data source.
+//
+// A pure state machine: it never talks to the backend. The page feeds it the
+// range the viewport needs (`Range`) and hands it the service's answer
+// (`Adopt` / `Failed`); it tells the page whether a request is wanted and what
+// that request is (`need`, `want_start`, `want_limit`, `want_snapshot`,
+// `want_seq`). Only the checked lanes use it; the old VM and Vue lanes keep
+// reading the whole directory through `/api/photos/scan`.
+//
+// Rules (Design 61 §4, PLAN-1135 §5):
+// - A query or page change opens a new generation and forgets the dataset version.
+// - The first answer of a generation fixes the adopted snapshot; later requests carry it.
+// - A late answer (older `want_seq`) publishes nothing.
+// - `stale_snapshot` drops the adopted version; the next `Range` asks without one.
+// - A window is requested only when the loaded items do not already cover the
+//   visible range plus a 6-item margin, and never more than 64 items at once.
+
+use gallery_types: GalleryItem, GalleryRecord
+
+store GalleryStore {
+    model {
+        // ---- the query (a change opens a new generation) ----
+        var dir str = ""
+        var search_q str = ""
+        var sort_key str = "mtime_desc"
+        var page int = 1
+        var page_size int = 50
+        var generation int = 0
+
+        // ---- the adopted dataset version of this generation ----
+        var snapshot str = ""
+
+        // ---- the loaded window ----
+        var total int = 0
+        var offset int = 0
+        var items []GalleryItem = []
+        var records []GalleryRecord = []
+        var status str = "none"
+        var found int = -1
+        // Readable counts (the page shows them; lists themselves are not read back).
+        var items_count int = 0
+        var records_count int = 0
+
+        // ---- the request the page should send, when `need` is true ----
+        var need bool = false
+        var want_start int = 0
+        var want_limit int = 0
+        var want_snapshot str = ""
+        var want_seq int = 0
+        var seq int = 0
+    }
+    on {
+        .Query(dir str, search str, sort str) -> {
+            if dir != .dir || search != .search_q || sort != .sort_key {
+                .generation = .generation + 1
+                .snapshot = ""
+                .items = []
+                .records = []
+                .items_count = 0
+                .records_count = 0
+                .total = 0
+                .offset = 0
+                .dir = dir
+                .search_q = search
+                .sort_key = sort
+                .status = "none"
+            }
+            .need = false
+        }
+        .Page(page int) -> {
+            if page != .page {
+                .page = page
+                .items = []
+                .records = []
+                .items_count = 0
+                .records_count = 0
+                .total = 0
+                .offset = 0
+                .status = "none"
+            }
+            .need = false
+        }
+        // `start`/`end` are positions inside the current page.
+        .Range(start int, end int) -> {
+            .need = false
+            var lo int = start - 6
+            if lo < 0 { lo = 0 }
+            var hi int = end + 6
+            var covered bool = hi <= lo
+            if !covered {
+                covered = .offset <= lo && .offset + .items.len() >= hi
+            }
+            if !covered {
+                var limit int = hi - lo
+                if limit > 64 { limit = 64 }
+                .seq = .seq + 1
+                .want_seq = .seq
+                .want_start = (.page - 1) * .page_size + lo
+                .want_limit = limit
+                .want_snapshot = .snapshot
+                .need = true
+            }
+        }
+        .Sent -> {
+            .need = false
+            .status = "loading"
+        }
+        // The service's answer to request `seq`, as the generated client stringified it.
+        .Adopt(seq int, payload str) -> {
+            if seq == .want_seq {
+                try {
+                    let w = json.parse(payload)
+                    let st str = w.status
+                    if st == "stale_snapshot" {
+                        .snapshot = ""
+                        .status = "stale"
+                    } else if st == "ok" {
+                        var loaded []GalleryItem = []
+                        var rows []GalleryRecord = []
+                        // A parsed JSON array is a dynamic value; bound to a list it can be walked.
+                        var src = w.items ?? []
+                        var i int = 0
+                        while i < src.len() {
+                            let e = src[i]
+                            let key int = e.sort_key
+                            var meta str = e.size_str + " · " + e.date
+                            let wdt int = e.width
+                            let hgt int = e.height
+                            if wdt > 0 {
+                                meta = wdt.str() + "×" + hgt.str() + " · " + meta
+                            }
+                            let id str = e.id
+                            loaded.push({ id: id, title: e.title, date: e.date, meta: meta, thumb: e.thumb_url, full: e.full_url, sort_key: key })
+                            rows.push({ id: id, revision: key.str(), label: e.title, kind: "image", thumbnailUri: e.thumb_url, resourceRef: "photo:" + id })
+                            i = i + 1
+                        }
+                        // Counts first: assigning a list hands it over.
+                        .items_count = loaded.len()
+                        .records_count = rows.len()
+                        .items = loaded
+                        .records = rows
+                        .offset = .want_start - (.page - 1) * .page_size
+                        let total int = w.total
+                        .total = total
+                        .snapshot = w.snapshot
+                        .status = "ready"
+                    } else {
+                        .status = "error"
+                    }
+                } catch {
+                    // The old VM lane lands here for a malformed payload. On the checked
+                    // lanes a failed parse is a dispatch error instead; the page only
+                    // hands over `json.stringify` of a typed answer, so it cannot occur.
+                    .status = "error"
+                }
+            }
+        }
+        .Failed(seq int) -> {
+            if seq == .want_seq {
+                .status = "error"
+            }
+        }
+        // Where a photo sits in the loaded window; -1 when it is not loaded.
+        .Index(id str) -> {
+            .found = -1
+            var i int = 0
+            while i < .items.len() {
+                if .items[i].id == id { .found = i }
+                i = i + 1
+            }
+        }
+    }
+}
