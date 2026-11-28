@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 
 const GALLERY: &str = "examples/ui/029-photo-gallery";
 const COUNT: usize = 70;
+/// The fixture's subdirectory and the search text of the filter step.
+const SUBDIR: &str = "sub";
+const NEEDLE: &str = "旅行";
 const BASE_MTIME: u64 = 1_790_000_000;
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -82,7 +85,7 @@ fn page(ids: &[(&str, &str)]) -> String {
     // The real declarations plus the five messages the buttons below send.
     let messages = between(&app, "    msg {", "    bind {").replacen(
         "    msg {",
-        "    msg {\n        Go, Far, First, Last, Pick, Newest, Oldest, Refresh,",
+        "    msg {\n        Go, Far, First, Last, Pick, Newest, Oldest, Refresh, Find, All, Sub,",
         1,
     );
     let model = between(&app, "    model {", "    design {");
@@ -125,6 +128,9 @@ widget App {{
             button "newest" {{ onclick: .Newest }}
             button "oldest" {{ onclick: .Oldest }}
             button "refresh" {{ onclick: .Refresh }}
+            button "find" {{ onclick: .Find }}
+            button "all" {{ onclick: .All }}
+            button "sub" {{ onclick: .Sub }}
         }}
     }}
     on {{
@@ -153,6 +159,24 @@ widget App {{
         // its changed-query path).
         .Refresh -> {{
             .GalWinRefresh()
+        }}
+        // The changed-query path with a search text (the real page publishes
+        // the query from its toolbar).
+        .Find -> {{
+            .qf_text = "旅行"
+            .GalWinQuery("")
+        }}
+        .All -> {{
+            .qf_text = ""
+            .GalWinQuery("")
+        }}
+        // Another directory: the real page rescans for the folder tree, then
+        // the same changed-query path asks for the new directory's first range.
+        .Sub -> {{
+            .GalWinQuery("sub")
+        }}
+        .ReloadDir -> {{
+            .dirs = []
         }}
 {handlers}    }}
 }}
@@ -236,6 +260,14 @@ fn fixture(count: usize) -> PathBuf {
     std::fs::create_dir_all(&root).unwrap();
     for index in 1..=count {
         write_photo(&root.join(name_of(index)), mtime_of(index));
+    }
+    // A subdirectory of its own: three photos, two of them with one date.
+    std::fs::create_dir_all(root.join(SUBDIR)).unwrap();
+    for (index, mtime) in [(1, 5), (2, 5), (3, 9)] {
+        write_photo(
+            &root.join(SUBDIR).join(name_of(index + 200)),
+            BASE_MTIME + mtime,
+        );
     }
     root
 }
@@ -498,7 +530,21 @@ impl Page {
     }
 }
 
-fn exercise(kind: &str, count: usize) {
+/// A mounted page over the fixture, with its first window loaded and the
+/// version that generation adopted.
+struct Walk {
+    page: Page,
+    // Kept for the walk: its drop stops the loopback proxy of the split lane.
+    topology: Topology,
+    photos: PathBuf,
+    project: PathBuf,
+    expected: Vec<String>,
+    renewed: Vec<String>,
+    snapshot: String,
+    started: Instant,
+}
+
+fn open(kind: &str, count: usize) -> Walk {
     let photos = fixture(count);
     settle(&photos);
     let expected = expected_titles(false, count);
@@ -506,14 +552,14 @@ fn exercise(kind: &str, count: usize) {
     // the two ends of the order, where one neighbour is missing.
     let renewed = expected_titles(true, count);
     let project = project(&[
-        ("Pick", &photo_id(&expected[37])),
-        ("Newest", &photo_id(&renewed[0])),
+        ("Pick", &photo_id(expected[37].as_str())),
+        ("Newest", &photo_id(renewed[0].as_str())),
         (
             "Oldest",
             &photo_id(renewed.last().expect("the oldest photo")),
         ),
     ]);
-    let _topology = topology(
+    let topology = topology(
         kind,
         &photos.to_string_lossy(),
         &project.join("src/back/api.at"),
@@ -540,16 +586,59 @@ fn exercise(kind: &str, count: usize) {
     assert_eq!(page.number("st_page_len"), 50);
     let snapshot = page.text("st_snapshot");
     assert!(snapshot.starts_with('v'), "{kind}: {snapshot}");
+    Walk {
+        page,
+        topology,
+        photos,
+        project,
+        expected,
+        renewed,
+        snapshot,
+        started,
+    }
+}
+
+impl Drop for Walk {
+    fn drop(&mut self) {
+        eprintln!("[P1135-RT] done in {:?}", self.started.elapsed());
+        let _ = std::fs::remove_dir_all(&self.photos);
+        let _ = std::fs::remove_dir_all(&self.project);
+    }
+}
+
+/// One window, the items in it and one outside it: the first answer, the
+/// order and ties, a window further down the page under the same version,
+/// and a photo outside it fetched by its id.
+#[test]
+fn plan1135_gallery_page_reads_windows_in_process() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    walk_windows("merged", COUNT);
+}
+
+#[test]
+fn plan1135_gallery_page_reads_windows_over_loopback() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    walk_windows("split", COUNT);
+}
+
+fn walk_windows(kind: &str, count: usize) {
+    let mut walk = open(kind, count);
+    let Walk {
+        page,
+        expected,
+        snapshot,
+        ..
+    } = &mut walk;
     page.click("First");
     assert_eq!(
         page.text("st_found_title"),
-        expected[0],
+        expected[0].as_str(),
         "{kind}: newest first"
     );
     page.click("Last");
     assert_eq!(
         page.text("st_found_title"),
-        expected[6],
+        expected[6].as_str(),
         "{kind}: ties keep the listing order"
     );
 
@@ -563,21 +652,56 @@ fn exercise(kind: &str, count: usize) {
     );
     assert_eq!(
         page.text("st_snapshot"),
-        snapshot,
+        *snapshot,
         "{kind}: one version per generation"
     );
-    page.click("First");
-    assert_eq!(page.text("st_found_title"), expected[34]);
 
     // A photo outside the loaded window, by its stable id, straight into the viewer.
     page.click("Pick");
     assert_eq!(
         page.text("cur_title"),
-        expected[37],
+        expected[37].as_str(),
         "{kind}: the evicted photo is fetched by id"
     );
     assert_eq!(page.text("mode"), "view");
+}
 
+/// What makes the page read again under one lane: the directory changed, a
+/// search text came and went, another directory was opened.
+#[test]
+fn plan1135_gallery_page_follows_query_changes_in_process() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    walk_changes("merged", COUNT);
+}
+
+#[test]
+fn plan1135_gallery_page_follows_query_changes_over_loopback() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    walk_changes("split", COUNT);
+}
+
+fn walk_changes(kind: &str, count: usize) {
+    let mut walk = open(kind, count);
+    let Walk {
+        page,
+        photos,
+        renewed,
+        snapshot,
+        ..
+    } = &mut walk;
+    // Further down the page: the request carries the adopted version and lands
+    // at its absolute position.
+    page.click("Far");
+    assert_eq!(page.text("st_status"), "ready");
+    assert_eq!(
+        (page.number("st_items_count"), page.number("st_offset")),
+        (24, 34)
+    );
+    assert_eq!(
+        page.text("st_snapshot"),
+        *snapshot,
+        "{kind}: one version per generation"
+    );
     // The directory changed under the same query: the page reads the range it
     // shows again, and the answer carries the new version.
     write_photo(&photos.join("zzz_added.png"), BASE_MTIME + 500);
@@ -596,7 +720,7 @@ fn exercise(kind: &str, count: usize) {
     );
     assert_ne!(
         page.text("st_snapshot"),
-        snapshot,
+        *snapshot,
         "{kind}: a new version, not the retired one"
     );
     assert_eq!(
@@ -607,18 +731,18 @@ fn exercise(kind: &str, count: usize) {
     page.click("First");
     assert_eq!(
         page.text("st_found_title"),
-        renewed[34],
+        renewed[34].as_str(),
         "{kind}: the new order, one item later"
     );
     page.click("Last");
-    assert_eq!(page.text("st_found_title"), renewed[57]);
+    assert_eq!(page.text("st_found_title"), renewed[57].as_str());
 
     // The two ends of the order: the missing neighbour is an empty text, not a
     // null read through a text field.
     page.click("Newest");
     assert_eq!(
         page.text("cur_title"),
-        renewed[0],
+        renewed[0].as_str(),
         "{kind}: {:?}",
         page.bridge.package_event_log()
     );
@@ -630,7 +754,7 @@ fn exercise(kind: &str, count: usize) {
     page.click("Oldest");
     assert_eq!(
         page.text("cur_title"),
-        *renewed.last().expect("the oldest photo"),
+        renewed.last().expect("the oldest photo").as_str(),
         "{kind}: {:?}",
         page.bridge.package_event_log()
     );
@@ -640,21 +764,66 @@ fn exercise(kind: &str, count: usize) {
         "{kind}: nothing after the oldest"
     );
 
-    eprintln!("[P1135-RT] {kind}: done in {:?}", started.elapsed());
-    let _ = std::fs::remove_dir_all(&photos);
-    let _ = std::fs::remove_dir_all(&project);
-}
+    // A search text: a new generation under a new version, only the matches.
+    let before_filter = page.text("st_snapshot");
+    page.click("Find");
+    assert_eq!(
+        page.text("st_status"),
+        "ready",
+        "{kind}: {:?}",
+        page.bridge.package_event_log()
+    );
+    assert_eq!(
+        (page.number("st_total"), page.number("st_items_count")),
+        (10, 7),
+        "{kind}: the ten photos whose title carries the text"
+    );
+    assert_ne!(
+        page.text("st_snapshot"),
+        before_filter,
+        "{kind}: a filter is another query, so another version"
+    );
+    page.click("First");
+    assert!(
+        page.text("st_found_title").contains(NEEDLE),
+        "{kind}: only matches are loaded"
+    );
 
-#[test]
-fn plan1135_gallery_page_reads_windows_in_process() {
-    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    exercise("merged", COUNT);
-}
+    // The text cleared: the whole directory is back under its own version.
+    page.click("All");
+    assert_eq!(page.text("st_status"), "ready");
+    assert_eq!(
+        page.number("st_total"),
+        count as i64 + 1,
+        "{kind}: everything again"
+    );
 
-#[test]
-fn plan1135_gallery_page_reads_windows_over_loopback() {
-    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    exercise("split", COUNT);
+    // Another directory: its own result, in its own order.
+    page.click("Sub");
+    assert_eq!(
+        page.text("st_status"),
+        "ready",
+        "{kind}: {:?}",
+        page.bridge.package_event_log()
+    );
+    assert_eq!(
+        (page.number("st_total"), page.number("st_items_count")),
+        (3, 3),
+        "{kind}: the subdirectory's photos"
+    );
+    page.click("First");
+    let title = |index: usize| name_of(index).trim_end_matches(".png").to_string();
+    assert_eq!(
+        page.text("st_found_title"),
+        title(203),
+        "{kind}: the newest of the subdirectory first"
+    );
+    page.click("Last");
+    assert_eq!(
+        page.text("st_found_title"),
+        title(202),
+        "{kind}: the two same-date photos keep the listing order"
+    );
 }
 
 /// The same walk over a large directory: `P1135_SCALE=<count>` names the count
@@ -667,6 +836,8 @@ fn plan1135_gallery_page_holds_at_scale() {
         .parse()
         .expect("a photo count");
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    exercise("merged", count);
-    exercise("split", count);
+    for kind in ["merged", "split"] {
+        walk_windows(kind, count);
+        walk_changes(kind, count);
+    }
 }
