@@ -233,9 +233,11 @@ button { border: 0; background: none; padding: 0; font: inherit; text-align: inh
       }
       return null;
     };
-    // Wait for a settled page: no inconsistency and `accept(request)`.
+    // Wait for a settled page: no inconsistency and `accept(request)`. A
+    // reported (soft) step waits only as long as a request needs to arrive: a
+    // range request follows its trigger within a few frames.
     const settled = async (label, accept, after = () => true, soft = false, exact = false) => {
-      const deadline = Date.now() + 8000;
+      const deadline = Date.now() + (soft ? 1500 : 8000);
       let last = null;
       while (Date.now() < deadline) {
         const state = await page.evaluate(PROBE);
