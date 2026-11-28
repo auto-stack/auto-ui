@@ -224,7 +224,7 @@ fn write_photo(path: &Path, mtime: u64) {
     .unwrap();
 }
 
-fn fixture() -> PathBuf {
+fn fixture(count: usize) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "p1135-gallery-photos-{}-{}",
         std::process::id(),
@@ -234,7 +234,7 @@ fn fixture() -> PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    for index in 1..=COUNT {
+    for index in 1..=count {
         write_photo(&root.join(name_of(index)), mtime_of(index));
     }
     root
@@ -259,16 +259,49 @@ fn settle(dir: &Path) {
     panic!("the directory time never settled");
 }
 
-/// Expected order, computed here: mtime descending, then the listing's natural
-/// order of the file names (which for zero-padded numbers is plain order).
-fn expected_titles(extra: bool) -> Vec<String> {
-    let mut rows: Vec<(u64, String)> = (1..=COUNT)
+/// The service's tie-break, spelled the same way: runs of digits compare as
+/// numbers, the rest as lower-case text ("img_295" before "img_1146").
+fn natural_key(name: &str) -> Vec<(bool, u128, String)> {
+    let mut parts: Vec<(bool, u128, String)> = Vec::new();
+    let mut number = String::new();
+    let mut text = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_digit() {
+            if !text.is_empty() {
+                parts.push((false, 0, text.to_lowercase()));
+                text.clear();
+            }
+            number.push(ch);
+        } else {
+            if !number.is_empty() {
+                parts.push((true, number.parse().unwrap_or(u128::MAX), String::new()));
+                number.clear();
+            }
+            text.push(ch);
+        }
+    }
+    if !number.is_empty() {
+        parts.push((true, number.parse().unwrap_or(u128::MAX), String::new()));
+    }
+    if !text.is_empty() {
+        parts.push((false, 0, text.to_lowercase()));
+    }
+    parts
+}
+
+/// Expected order, computed here: mtime descending, then the names in the
+/// service's natural order.
+fn expected_titles(extra: bool, count: usize) -> Vec<String> {
+    let mut rows: Vec<(u64, String)> = (1..=count)
         .map(|index| (mtime_of(index), name_of(index)))
         .collect();
     if extra {
         rows.push((BASE_MTIME + 500, "zzz_added.png".to_string()));
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| natural_key(&a.1).cmp(&natural_key(&b.1)))
+    });
     rows.into_iter()
         .map(|(_, name)| name.trim_end_matches(".png").to_string())
         .collect()
@@ -465,13 +498,13 @@ impl Page {
     }
 }
 
-fn exercise(kind: &str) {
-    let photos = fixture();
+fn exercise(kind: &str, count: usize) {
+    let photos = fixture(count);
     settle(&photos);
-    let expected = expected_titles(false);
+    let expected = expected_titles(false, count);
     // A photo outside the first window (its position is 37 in the order), and
     // the two ends of the order, where one neighbour is missing.
-    let renewed = expected_titles(true);
+    let renewed = expected_titles(true, count);
     let project = project(&[
         ("Pick", &photo_id(&expected[37])),
         ("Newest", &photo_id(&renewed[0])),
@@ -503,7 +536,7 @@ fn exercise(kind: &str) {
         (7, 0),
         "{kind}: the top of the page plus the margin, not the page"
     );
-    assert_eq!(page.number("st_total"), COUNT as i64);
+    assert_eq!(page.number("st_total"), count as i64);
     assert_eq!(page.number("st_page_len"), 50);
     let snapshot = page.text("st_snapshot");
     assert!(snapshot.starts_with('v'), "{kind}: {snapshot}");
@@ -558,7 +591,7 @@ fn exercise(kind: &str) {
     );
     assert_eq!(
         page.number("st_total"),
-        COUNT as i64 + 1,
+        count as i64 + 1,
         "{kind}: the new version is adopted"
     );
     assert_ne!(
@@ -615,11 +648,25 @@ fn exercise(kind: &str) {
 #[test]
 fn plan1135_gallery_page_reads_windows_in_process() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    exercise("merged");
+    exercise("merged", COUNT);
 }
 
 #[test]
 fn plan1135_gallery_page_reads_windows_over_loopback() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    exercise("split");
+    exercise("split", COUNT);
+}
+
+/// The same walk over a large directory: `P1135_SCALE=<count>` names the count
+/// (the acceptance sizes are 1000 and 10000). Not part of the daily set.
+#[test]
+#[ignore = "scale run: set P1135_SCALE to the photo count"]
+fn plan1135_gallery_page_holds_at_scale() {
+    let count: usize = std::env::var("P1135_SCALE")
+        .expect("P1135_SCALE")
+        .parse()
+        .expect("a photo count");
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    exercise("merged", count);
+    exercise("split", count);
 }
