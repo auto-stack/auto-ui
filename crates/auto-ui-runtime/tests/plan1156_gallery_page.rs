@@ -29,6 +29,8 @@ struct Gallery {
     // Kept for the walk: its drop restores the split base of the environment.
     _topology: Topology,
     photos: std::path::PathBuf,
+    /// The number of the last request the browser asked for.
+    query_seq: i64,
 }
 
 impl Gallery {
@@ -53,6 +55,7 @@ impl Gallery {
         let page = Page::open(&project);
         Gallery {
             page,
+            query_seq: 100,
             _topology: topology,
             photos,
         }
@@ -168,6 +171,36 @@ impl Gallery {
                 .any(|(_, message, terminal)| message == action && terminal != "InFlight")
         });
         self.settle();
+    }
+
+    /// Type `text` into the page's input that sends `message`.
+    fn type_into(&mut self, message: &str, text: &str) {
+        let target = self.page.bridge.evidence()["sessions"]
+            .as_array()
+            .and_then(|sessions| sessions.last())
+            .and_then(|session| session["package_actions"][0].as_array())
+            .expect("the page's actions")
+            .iter()
+            .filter_map(|action| Some((action["message"].as_str()?, action["target"].as_u64()?)))
+            .find(|(name, _)| *name == message)
+            .expect("the input is an action")
+            .1;
+        self.page.bridge.install_script(vec![(
+            self.page.ticks + 1,
+            ScriptStep::TypeText {
+                instance: 0,
+                target: target as usize,
+                text: text.to_owned(),
+            },
+        )]);
+        let before = self.page.bridge.package_event_log().len();
+        self.until(|page| {
+            page.bridge
+                .package_event_log()
+                .get(before)
+                .is_some_and(|(_, _, terminal)| terminal != "InFlight")
+        });
+        self.run(40);
     }
 
     /// The page wants nothing and has no request in flight, and has been
@@ -415,4 +448,167 @@ fn p1156_the_original_gallery_selects_favorites_opens_and_steps() {
     assert!(gallery.page.text("fav_json").contains(&id));
     assert_eq!(gallery.page.text("load_error"), "");
     assert_eq!(gallery.page.text("gal_error"), "");
+}
+
+/// The browser's own search box and button filter the windowed source: a
+/// new query with a text, answered by the real service.
+#[test]
+fn p1156_the_original_gallery_filters_by_search_text() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.number("total"), COUNT as i64);
+
+    // Every seventh photo of the fixture is named `旅行_…`: 10 of 70.
+    gallery.type_into("SearchInput", NEEDLE);
+    gallery.press("DoSearch");
+    gallery.until(|page| {
+        page.text("st_search_q") == NEEDLE
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+    });
+    assert_eq!(gallery.page.number("total"), 10);
+    assert!(
+        gallery.page.text("status_label").contains(NEEDLE),
+        "{}",
+        gallery.page.text("status_label")
+    );
+
+    // The visible range again: the ten photos and the margin.
+    gallery.see(TOP, 10);
+    assert_eq!(gallery.page.number("st_items_count"), 10);
+    assert_eq!(gallery.page.text("load_error"), "");
+}
+
+impl Gallery {
+    /// The browser's own request for `folder`, as its contract spells it
+    /// (`seq`, `baseRevision`, `query`): the category tree's selection.
+    fn ask_folder(&mut self, folder: &str) {
+        // The browser numbers its requests; the page drops one that is not
+        // newer than the last request it accepted.
+        self.ask(folder, self.page.number("revision"));
+    }
+
+    /// The browser's request for `folder` at `revision` (a stale one is
+    /// refused by the page).
+    fn ask(&mut self, folder: &str, revision: i64) {
+        self.query_seq += 1;
+        self.page.bridge.dispatch_typed(
+            0,
+            "GalQuery",
+            &[AceStateValue::Str(format!(
+                r#"{{"seq":{},"baseRevision":{},"query":{{"folderId":"{folder}","text":"","kind":"","page":1,"pageSize":50}}}}"#,
+                self.query_seq, revision
+            ))],
+        );
+    }
+
+    /// Whether the mounted frame shows `text` (the bridge's own text read-back).
+    fn shows(&self, text: &str) -> bool {
+        self.page.bridge.evidence()["frames"]
+            .as_array()
+            .and_then(|frames| frames.last())
+            .and_then(|frame| frame["labels"].as_array())
+            .is_some_and(|labels| labels.iter().any(|label| label.as_str() == Some(text)))
+    }
+}
+
+/// The browser asking for a subdirectory (its category tree's request, as
+/// the browser's contract spells it) moves the windowed source there and
+/// back.
+#[test]
+fn p1156_the_original_gallery_changes_directory() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    assert_eq!(
+        gallery.page.text("scan_source_label"),
+        "后端实时扫描 · 根目录"
+    );
+    assert_eq!(gallery.page.text("st_dir"), "");
+
+    // The fixture's subdirectory holds three photos.
+    gallery.ask_folder("dir:sub");
+    gallery.until(|page| {
+        page.text("st_dir") == SUBDIR
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("st_items_count") == 3
+    });
+    assert_eq!(gallery.page.text("dir"), SUBDIR);
+    assert_eq!(gallery.page.number("total"), 3);
+    assert_eq!(gallery.page.text("scan_source_label"), "后端实时扫描 · sub");
+    assert_eq!(gallery.page.text("load_error"), "");
+    assert_eq!(gallery.page.text("gal_error"), "");
+
+    // A request of a retired revision is refused and publishes nothing:
+    // the subdirectory's answer stays on screen.
+    let before = gallery.page.text("st_snapshot");
+    gallery.ask("dir:sub", 1);
+    gallery.run(60);
+    assert_eq!(gallery.page.text("status_label"), "查询被拒绝：代次过期");
+    assert_eq!(
+        gallery.page.text("gal_error"),
+        "gallery: 查询代次已过期（invalid_query）"
+    );
+    assert_eq!(gallery.page.text("st_snapshot"), before);
+    assert_eq!(gallery.page.number("total"), 3);
+
+    // Back to the root: the whole directory again.
+    gallery.ask_folder("all");
+    gallery.until(|page| {
+        page.text("st_dir") == ""
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("total") == COUNT as i64
+    });
+    assert_eq!(gallery.page.number("total"), COUNT as i64);
+    assert_eq!(
+        gallery.page.text("scan_source_label"),
+        "后端实时扫描 · 根目录"
+    );
+}
+
+/// A search nothing matches shows the browser's empty state without an
+/// error; the next search loads the directory again.
+#[test]
+fn p1156_the_original_gallery_shows_an_empty_state_and_recovers() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+
+    gallery.type_into("SearchInput", "zzz-no-such-photo");
+    gallery.press("DoSearch");
+    gallery.until(|page| {
+        page.text("st_search_q") == "zzz-no-such-photo"
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+    });
+    assert_eq!(gallery.page.number("total"), 0);
+    assert_eq!(gallery.page.text("load_error"), "");
+    assert_eq!(gallery.page.text("gal_error"), "");
+    gallery.run(120);
+    gallery.run(120);
+    // The browser's own empty state for a search nothing matches.
+    assert!(
+        gallery.shows("无匹配资源"),
+        "labels: {:?}",
+        gallery.page.bridge.evidence()["frames"]
+            .as_array()
+            .and_then(|f| f.last())
+            .map(|f| f["labels"].clone())
+    );
+    assert!(gallery.shows("试着调整搜索关键字或过滤条件"));
+    assert!(gallery.shows("0 项内容 · 搜索 “zzz-no-such-photo” · 后端窗口"));
+
+    gallery.type_into("SearchInput", "");
+    gallery.press("DoSearch");
+    gallery.until(|page| {
+        page.text("st_search_q") == ""
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("total") == COUNT as i64
+    });
+    assert_eq!(gallery.page.number("total"), COUNT as i64);
+    assert!(!gallery.shows("无匹配资源"));
 }

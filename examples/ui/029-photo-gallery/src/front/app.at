@@ -390,7 +390,9 @@ widget App {
                         records: .gal_records,
                         // A windowed page tells the browser its logical length and where the
                         // loaded window starts; -1 keeps the default (records are the page).
-                        itemCount: if .win_view { .store.page_len } else { -1 },
+                        // A page with nothing in it has no length either: the browser then
+                        // shows its empty state instead of an empty grid.
+                        itemCount: if .win_view { if .store.page_len > 0 { .store.page_len } else { -1 } } else { -1 },
                         itemOffset: if .win_view { .store.offset } else { 0 },
                         folders: .gal_folders, query: .query,
                         querySeq: .querySeq, resultQueryId: .resultQueryId,
