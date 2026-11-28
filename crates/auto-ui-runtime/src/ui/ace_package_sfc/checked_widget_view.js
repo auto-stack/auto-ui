@@ -541,7 +541,8 @@ function checkedVisibleRange(offset, viewportH, contentH, pitch, cols, listTop) 
 
 function checkedViewportHooks(frame, owner, element, dispatch, currentFrame) {
   const message = owner.definition.viewportHandler;
-  const style = element.properties.get('style') ?? '';
+  // The container's utilities may be spelled in `style` or in `class`.
+  const style = `${element.properties.get('style') ?? ''} ${element.properties.get('class') ?? ''}`;
   if (message === null || !/\boverflow-(?:auto|y-auto)\b/.test(style)) return null;
   const handler = owner.definition.handlers[message];
   if (handler === undefined || handler.types.length !== 1 || widgetScalarType(handler.types[0]) !== 'str') {
