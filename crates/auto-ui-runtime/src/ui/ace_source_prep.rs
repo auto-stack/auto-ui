@@ -5484,6 +5484,7 @@ pub fn prepare_store_units(
     for unit in out.iter_mut().filter(|u| !is_pure_store(&u.source)) {
         unit.source = hoist_top_level_imports(&unit.source);
         unit.source = rewrite_package_list_params(&unit.source);
+        unit.source = promote_app_helper_fns(&unit.source);
         unit.source = rewrite_inline_lambda_events(&unit.source);
         unit.source = rewrite_store_refresh_calls(&unit.source, &refresh_handlers);
     }
@@ -5774,23 +5775,35 @@ fn rewrite_inline_lambda_events(src: &str) -> String {
         let start = offset;
         offset += line.len();
         let body = line.trim_end_matches(['\r', '\n']);
-        let hit = (start > widget_at)
-            .then(|| body.trim_start())
-            .and_then(|t| t.split_once(": () => {"))
-            .and_then(|(k, rest)| rest.strip_suffix('}').map(|b| (k.trim(), b.trim())))
-            .filter(|(k, b)| is_ident(k) && !b.is_empty() && !b.contains('{') && !b.contains('}'))
-            .map(|(k, b)| {
-                let name = format!("__p110_{k}{}", names.len() + 1);
-                names.push((name.clone(), b.to_string()));
-                let indent = &body[..body.len() - body.trim_start().len()];
-                format!("{indent}{k}: .{name}")
-            });
-        match hit {
-            Some(r) => {
-                out.push_str(&r);
-                out.push_str(&line[body.len()..]);
+        // PLAN-1153（026 真语料）：按行内**每个**出现点改写——lambda 可以独占
+        // 一行，也可以在属性括号里与其它属性同行（`table-head (onclick: () =>
+        // { … }, text: .x)`）；行尾/后随的逗号原样保留。
+        let mut replaced = body.to_string();
+        let mut scan = 0usize;
+        while let Some(hit) = replaced[scan..].find(": () => {") {
+            let colon = scan + hit;
+            let open = colon + ": () => {".len() - 1;
+            let Some(close) = replaced[open + 1..].find('}').map(|i| i + open + 1) else { break };
+            let key = replaced[..colon].rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            let inner = replaced[open + 1..close].trim();
+            let hits = start > widget_at
+                && is_ident(key)
+                && !inner.is_empty()
+                && !inner.contains('{');
+            if !hits {
+                scan = close;
+                continue;
             }
-            None => out.push_str(line),
+            let name = format!("__p110_{key}{}", names.len() + 1);
+            names.push((name.clone(), inner.to_string()));
+            replaced.replace_range(colon + 1..close + 1, &format!(" .{name}"));
+            scan = colon + 1 + name.len() + 1;
+        }
+        if replaced != body {
+            out.push_str(&replaced);
+            out.push_str(&line[body.len()..]);
+        } else {
+            out.push_str(line);
         }
     }
     if names.is_empty() {
@@ -5838,6 +5851,27 @@ fn rewrite_inline_lambda_events(src: &str) -> String {
     out
 }
 
+/// PLAN-1153（011/018 真语料）：应用自己前端单元的**顶层函数**提升为 `pub fn`。
+///
+/// 原语言里跨单元 `use unit: fn` 不要求 `pub`（011 的 `prog_util.at`、018 的
+/// `fmt.at` 都不写；016/026 的 helper 写了，两种都合法）。AGE 包面的绑定器
+/// 按 960/981 的合同只认导出面，并且有三处冻结反控要求"删 pub 的镜像不可
+/// 导入"（1064 V、975、981）——合同不动，由宿主 prep 在内存态补上导出。
+/// 只认列 0 的 `fn `（嵌套函数、`view fn`、store 单元都不动）。
+fn promote_app_helper_fns(src: &str) -> String {
+    if !src.lines().any(|line| line.starts_with("fn ")) {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 16);
+    for line in src.split_inclusive(LINE_FEED) {
+        if line.starts_with("fn ") {
+            out.push_str("pub ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// widget 签名里的列表参数 `name: []T` → `name: List<T>`（只动 `widget X(…)`
 /// 的参数表，即 `widget <Name>(` 到首个 `) {` 之间）。
 fn rewrite_package_list_params(src: &str) -> String {
@@ -5847,7 +5881,28 @@ fn rewrite_package_list_params(src: &str) -> String {
     let mut out = src.to_string();
     let mut from = 0usize;
     while let Some(at) = out[from..].find("widget ").map(|i| i + from) {
-        let Some(open) = out[at..].find('(').map(|i| i + at) else { break };
+        let after = at + "widget ".len();
+        let name_len = out[after..]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        // PLAN-1153（026 真语料）：只认 `widget <Name>(…)` **自己的**参数表。
+        // 此前从 `widget ` 起找任意首个 `(`，无参 widget（`widget App {`）会
+        // 一路扫进函数体，把体内每个 `[]` 都当成参数类型改写（整段源损坏，
+        // 包面再回退成 `expected fn, found widget`）。`(` 必须紧跟名字。
+        let head = &out[after..];
+        let named = head
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_');
+        let paren = named
+            .then(|| head[name_len..].starts_with('('))
+            .unwrap_or(false)
+            .then_some(after + name_len);
+        let Some(open) = paren else {
+            from = after;
+            continue;
+        };
         let Some(close) = out[open..].find(") {").map(|i| i + open) else { break };
         let params = &out[open + 1..close];
         if params.contains("[]") {
@@ -9932,6 +9987,65 @@ mod plan110_tests {
         assert_eq!(rewrite_inline_lambda_events(braced), braced);
         let no_on = "widget C {\n    msg { A }\n    view { input { oninput: () => { nop() } } }\n}\n";
         assert_eq!(rewrite_inline_lambda_events(no_on), no_on);
+    }
+
+    /// PLAN-1153（026 真语料）：无参 widget（`widget App {`）的**函数体**里也有 `[]`。
+    /// 旧实现从 `widget ` 起找任意首个 `(`，把体内每个 `[]` 都当成参数类型改写，
+    /// 产出 `children: List< }>,` 这类损坏文本（包面再回退成 `expected fn, found widget`）。
+    #[test]
+
+    /// PLAN-1153（011/018 真语料）：应用前端单元的顶层函数补 `pub`（绑定器的可见性合同不动）；
+    /// 嵌套函数、`view fn`、已带 `pub` 的行都不动，无顶层函数的单元逐字节不变。
+    #[test]
+    fn plan1153_app_helper_functions_are_promoted_for_the_package_face() {
+        let raw = "use util: pick
+
+fn pick(a List) List {
+    fn inner() int { return 1 }
+    return a
+}
+view fn tile(x int) int { return x }
+pub fn kept() int { return 2 }
+
+widget App {
+    view { col {} }
+}
+";
+        let out = promote_app_helper_fns(raw);
+        assert!(out.contains("
+pub fn pick(a List) List {"), "{out}");
+        assert!(out.contains("    fn inner() int { return 1 }"), "{out}");
+        assert!(out.contains("
+view fn tile(x int) int"), "{out}");
+        assert_eq!(out.matches("pub fn kept()").count(), 1, "{out}");
+        let bare = "widget App {
+    view { col {} }
+}
+";
+        assert_eq!(promote_app_helper_fns(bare), bare);
+    }
+    #[test]
+    fn plan1153_list_param_rewrite_only_touches_the_widget_signature() {
+        let raw = "widget App {\n    model {\n        var seed List = [ { id: 1, children: [] } ]\n        var names List = [\"a\"]\n    }\n    view {\n        col {\n            button \"Go\" {\n                onclick: .Run(1)\n                style: \"x\"\n            }\n        }\n    }\n}\n";
+        assert_eq!(rewrite_package_list_params(raw), raw, "无参 widget 的源逐字节不变");
+        let headed = "widget Tree(nodes: []Node, kw: str) {\n    view { col {} }\n}\n";
+        assert!(
+            rewrite_package_list_params(headed).contains("nodes: List<Node>, kw: str"),
+            "带列表参数的 widget 头照常改写"
+        );
+    }
+
+    /// PLAN-1153（026 真语料）：lambda 可以带行尾逗号，也可以在属性括号里与其它属性
+    /// 同行；两处都改成合成消息，后随逗号与其它属性原样保留。
+    #[test]
+    fn plan1153_inline_lambda_with_trailing_or_sibling_attributes_is_named() {
+        let raw = "widget C {\n    msg { DoSend }\n    model { var draft str = \"\" }\n    view {\n        button \"Data\" {\n            onclick: () => { .SelectTab(\"data\") },\n            style: \"x\"\n        }\n        table-head (onclick: () => { .SortCol(\"id\") }, text: .hId, style: \"y\") {}\n    }\n    on { .DoSend -> { .draft = \"\" } }\n}\n";
+        let out = rewrite_inline_lambda_events(raw);
+        assert!(out.contains("onclick: .__p110_onclick1,"), "{out}");
+        assert!(out.contains("onclick: .__p110_onclick2, text: .hId, style: \"y\")"), "{out}");
+        assert!(out.contains("msg { DoSend, __p110_onclick1, __p110_onclick2 }"), "{out}");
+        assert!(out.contains(".__p110_onclick1 -> {\n            .SelectTab(\"data\")\n        }\n"), "{out}");
+        assert!(out.contains(".__p110_onclick2 -> {\n            .SortCol(\"id\")\n        }\n"), "{out}");
     }
 
     /// 既被 push 又被 `Http.get_json` 整表赋值的列表字段保持动态（不按 push 定型）。
