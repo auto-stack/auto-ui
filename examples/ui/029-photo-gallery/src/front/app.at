@@ -387,7 +387,7 @@ widget App {
 
                     // ---- 库面：官方 AssetBrowser（PLAN-091）----
                     AssetBrowser (
-                        records: if .win_view { .store.records } else { .gal_records },
+                        records: .gal_records,
                         // A windowed page tells the browser its logical length and where the
                         // loaded window starts; -1 keeps the default (records are the page).
                         itemCount: if .win_view { .store.page_len } else { -1 },
@@ -1102,7 +1102,17 @@ widget App {
         .GalWinPublish -> {
             .total = .store.total
             .resultQueryId = .qf_id
-            .gal_records = []
+            // AssetBrowser takes the r2 record shape as dynamic records. The store
+            // holds the window's typed rows, so the page builds the records of the
+            // loaded window as object literals (the window only, never the page).
+            var rows = []
+            var ri int = 0
+            while ri < .store.records.len() {
+                let row = .store.records[ri]
+                rows.push({id: row.id, revision: row.revision, label: row.label, kind: row.kind, thumbnailUri: row.thumbnailUri, resourceRef: row.resourceRef})
+                ri = ri + 1
+            }
+            .gal_records = rows
             .loading = .store.status == "loading"
             .gal_error = ""
             if .store.status == "error" {

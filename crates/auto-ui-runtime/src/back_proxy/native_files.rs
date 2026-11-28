@@ -60,23 +60,33 @@ impl FileBackendSession {
         let refused = || String::from("invalid checked backend request");
         let (method, path, query, body) = match verb {
             "auto.http.get-json.v1" | "auto.http.delete.v1" if body.is_none() => {
-                let (path, params) = target.split_once('?').ok_or_else(refused)?;
-                let params =
-                    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(params)
-                        .map_err(|_| refused())?;
-                let mut url = reqwest::Url::parse("http://127.0.0.1/").expect("fixed URL");
-                for (key, value) in params {
-                    let value = match value {
-                        serde_json::Value::String(value) => value,
-                        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-                            value.to_string()
-                        }
-                        _ => return Err(refused()),
-                    };
-                    url.query_pairs_mut().append_pair(&key, &value);
-                }
+                let (path, params) = target.split_once('?').unwrap_or((target, ""));
                 let method = if verb == "auto.http.delete.v1" { "DELETE" } else { "GET" };
-                (method, path, url.query().unwrap_or_default().to_owned(), "")
+                let query = if params.starts_with('{') {
+                    // A checked binding's arguments: a JSON object.
+                    let params = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+                        params,
+                    )
+                    .map_err(|_| refused())?;
+                    let mut url = reqwest::Url::parse("http://127.0.0.1/").expect("fixed URL");
+                    for (key, value) in params {
+                        let value = match value {
+                            serde_json::Value::String(value) => value,
+                            serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                                value.to_string()
+                            }
+                            _ => return Err(refused()),
+                        };
+                        url.query_pairs_mut().append_pair(&key, &value);
+                    }
+                    url.query().unwrap_or_default().to_owned()
+                } else {
+                    // PLAN-1156 (029 `ReloadDir`): a page's own query text
+                    // (`/api/photos/scan?dir=sub`, or none) travels as written,
+                    // exactly as the split lane puts it on the wire.
+                    params.to_owned()
+                };
+                (method, path, query, "")
             }
             "auto.http.post-json.v1" => ("POST", target, String::new(), body.ok_or_else(refused)?),
             "auto.http.put-json.v1" => ("PUT", target, String::new(), body.ok_or_else(refused)?),
@@ -118,7 +128,10 @@ impl FileBackendSession {
         }
         // PLAN-1135：有序照片读由原生照片臂按本会话的应用身份直答——
         // `route_request` 对 `file-session-` 键跳过共享资源路由，到不了那条臂。
-        if let Some(reply) = self.shared.try_native_photo_query(&self.app_id, &path, &req) {
+        // PLAN-1156：同一原因，页面自己的整目录读（029 `ReloadDir` 的
+        // `/api/photos/scan?dir=`）此前也到不了 scan 臂；整条原生照片臂按同一
+        // 身份直答（scan / thumb / full / 窗口查询），与 split 的路由同一判定。
+        if let Some(reply) = self.shared.try_native_photos(&self.app_id, &path, &req) {
             return match reply {
                 ProxyReply::Response { status, body, .. } if (200..300).contains(&status) => {
                     String::from_utf8(body).map_err(|error| error.to_string())

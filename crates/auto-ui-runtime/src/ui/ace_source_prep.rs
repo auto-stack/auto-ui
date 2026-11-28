@@ -6376,7 +6376,10 @@ fn promote_app_helper_fns(src: &str) -> String {
 }
 
 /// widget 签名里的列表参数 `name: []T` → `name: List<T>`（只动 `widget X(…)`
-/// 的参数表，即 `widget <Name>(` 到首个 `) {` 之间）。
+/// 的参数表，即紧跟 `<Name>` 的 `(` 到首个 `) {` 之间）。参数括号必须直接跟在
+/// widget 名字后面（PLAN-1156，D-1135-12）：无参 widget 的 `msg` 里有 `Set(str)`
+/// 这类带参消息时，"widget 之后第一个 `(`" 落在 `msg` 里，到视图里首个 `) {`
+/// 之间是整个 model，`[]` 被改写成 `List<…>` 后整页语法损坏。
 fn rewrite_package_list_params(src: &str) -> String {
     if !src.contains("([]") && !src.contains(": []") {
         return src.to_string();
@@ -6425,6 +6428,25 @@ fn rewrite_package_list_params(src: &str) -> String {
         }
     }
     out
+}
+
+/// `widget ` 之后 `<Name>` 紧跟（只隔空白）的参数括号位置；名字后面不是 `(` 时为 None。
+fn widget_params_open(out: &str, at: usize) -> Option<usize> {
+    let name_at = at + "widget ".len();
+    let rest = out.get(name_at..)?;
+    let name_len = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .count();
+    let after_name = out.get(name_at + name_len..)?;
+    let blank_len = after_name
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .count();
+    after_name
+        .get(blank_len..)
+        .filter(|tail| tail.starts_with('('))
+        .map(|_| name_at + name_len + blank_len)
 }
 
 /// 顶层 `kw { … }` 区块的内部文本（花括号配平；首个命中）。
@@ -10441,6 +10463,28 @@ mod plan110_tests {
         assert_eq!(rewrite_package_list_params(WIDGET), WIDGET, "无列表参数的单元不动");
         let prepared = prepare_store_units(vec![unit("child", raw)]).remove(0).source;
         assert_eq!(pkg_ok(&prepared), Ok(1), "{prepared}");
+    }
+
+    /// PLAN-1156（D-1135-12 重定因）：无参 widget 的 `msg` 里有带参消息、model 里有
+    /// `= []` 字段时，参数括号不能取到 `msg` 里的 `(`——此前从那里到视图首个 `) {`
+    /// 之间的 `[]` 全被改成 `List<…>`，029 整页报被掩盖的 `expected fn, found widget`。
+    /// 满足改写前置条件的是处理块里 `children: []` 记录字面量的 `: []`（与其中文无关）。
+    #[test]
+    fn plan1156_list_params_paren_follows_the_widget_name() {
+        let raw = "widget App {\n    // 相册（目录树）\n    msg {\n        Go(str),\n        SetAccent(str)\n    }\n    model {\n        var photos List = []          // 当前目录直属图片\n        var dirs List = []            // 子目录 [{name,rel_path}]\n    }\n    view {\n        col {\n            button (text: \"←\", variant: \"ghost\") {\n                onclick: .Go\n            }\n        }\n    }\n    on {\n        .Go -> {\n            tabs.push({id: \"all\", label: \"全部\", children: []})\n        }\n    }\n}\n";
+        assert_eq!(
+            rewrite_package_list_params(raw),
+            raw,
+            "无参 widget 的 model 不被当作参数表"
+        );
+        let spaced = "widget Child (items: []Row) {\n    view { text \"t\" {} }\n}\n";
+        assert!(
+            rewrite_package_list_params(spaced).contains("(items: List<Row>)"),
+            "名字与括号之间隔空白的参数表仍改写"
+        );
+        let prepared = prepare_store_units(vec![unit("app", raw)]).remove(0).source;
+        assert!(prepared.contains("var photos List = []"), "{prepared}");
+        assert!(prepared.contains("[{name,rel_path}]"), "{prepared}");
     }
 
     /// 跨 store 的 HTTP 刷新行：恰是某无参 store handler 的整个函数体时改成调用它；

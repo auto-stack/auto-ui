@@ -1528,10 +1528,22 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         // job 线程承载阻塞请求（执行器/会话不等待）；poll 收编。
         let verb = verb.to_string();
         let scoped = url.starts_with(super::ace_back_api::SCOPED_URL);
-        let url = if scoped {
+        let mut url = if scoped {
             url.to_owned()
         } else {
             auto_lang_core::vm::ffi::stdlib::resolve_http_base_url(url)
+        };
+        // PLAN-1156 (029 `ReloadDir`): a path that is still relative names the
+        // page's own backend. The VM lane resolves it against the base above;
+        // on a checked lane the backend is the checked session, which the
+        // scoped form reaches (merged: in process, split: the loopback proxy).
+        let scoped = scoped || {
+            let own_backend =
+                url.starts_with('/') && (self.backend.is_some() || self.split_base.is_some());
+            if own_backend {
+                url = format!("{}{url}", super::ace_back_api::SCOPED_URL);
+            }
+            own_backend
         };
         // PLAN-1134（T-03）：拓扑见证——调用线程在此取值（UI 事件线程）。
         self.witness.caller_thread = Some(format!("{:?}", std::thread::current().id()));
