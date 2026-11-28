@@ -51,10 +51,10 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         col (id: "cv-" + .instance_token, tabindex: -1,
              class: "w-full h-full min-h-0 min-w-0 overflow-hidden flex flex-col text-foreground") {
             row (style: "w-full h-9 gap-1 px-2 items-center border-b border-border") {
-                button (text: "网格", title: "网格视图", disabled: .disabled,
+                button (text: "网格", title: "网格视图", disabled: .disabled == true,
                         onclick: .ViewInput("grid", .scopeId, .revision, .instance_token),
                         style: if .viewMode == "grid" { "h-7 px-2 bg-card text-foreground border border-primary rounded" } else { "h-7 px-2 rounded" }) {}
-                button (text: "列表", title: "列表视图", disabled: .disabled,
+                button (text: "列表", title: "列表视图", disabled: .disabled == true,
                         onclick: .ViewInput("list", .scopeId, .revision, .instance_token),
                         style: if .viewMode == "list" { "h-7 px-2 bg-card text-foreground border border-primary rounded" } else { "h-7 px-2 rounded" }) {}
             }
@@ -74,7 +74,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                         for column in .header {
                             row (style: if column.key == "name" { "flex-1 min-w-0 items-center gap-1" } else { "w-24 items-center gap-1" }) {
                                 if column.sortable {
-                                    button (text: column.label, disabled: .disabled,
+                                    button (text: column.label, disabled: .disabled == true,
                                             onclick: .SortInput(column.key, .scopeId, .revision, .instance_token), style: "h-7 px-2 text-xs truncate") {}
                                 } else {
                                     text column.label { style: "text-xs text-muted-foreground truncate" }
