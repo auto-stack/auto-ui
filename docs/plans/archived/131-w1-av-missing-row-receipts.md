@@ -781,7 +781,7 @@ stage: goal | plan_id: PLAN-131 | plan_revision: r4 | round: 21 | from: work | t
 
 **T-08 合并与归档（用户裁定「另开计划；快进合并」，2026-11-28）**
 
-`p107_chart_builder` 的语言语义缺口不并入本计划，另开 PLAN-133 立裁定项。
+`p107_chart_builder` 的语言语义缺口不并入本计划，另立 **auto-lang PLAN-1149**（`auto-lang/docs/plans/1149-age-dyn-list-values-and-interpolation.md`，起草 r1，待裁定）备材料、立裁定项。号码取 auto-lang 自己的登记序列。
 
 | 检查点 | 证据 |
 |---|---|
@@ -791,7 +791,7 @@ stage: goal | plan_id: PLAN-131 | plan_revision: r4 | round: 21 | from: work | t
 | 落主后冒烟 | 主检出（auto-ui master 对 auto-lang master）：provider 需先在主检出自带构建一次（`ace_node_desktop_window.exe --prep-only`，不带 `ACE_NODE_DESKTOP_PREPARED_RUSTC`，退出 0），否则 `require_prepared` 报「prepared Rust provider missing or stale」。随后 `plan131_013_todo_component_lane` 1/1、`ase_native_todo` 1/1、`plan105_p013_sfc` 5/5、`plan110_av_lane` 4/4，共 11/11。未重跑整套；整套证据见第 20、21 轮 |
 | `archived` | `docs/plans/131-w1-av-missing-row-receipts.md` → `docs/plans/archived/`（`git mv`），`status: archived` |
 
-**遗留给 PLAN-133**：`plan114_widget_packages::p107_chart_builder_uses_types_of_selected_bound_record_fields`——具体数值进入元素类型为 `Dyn` 的列表时不物化，`Dyn` 数值在插值处按设计拒绝；master 上仍红（归档时唯一的已知红）。
+**遗留给 auto-lang PLAN-1149**：`plan114_widget_packages::p107_chart_builder_uses_types_of_selected_bound_record_fields`——具体数值进入元素类型为 `Dyn` 的列表时不物化，`Dyn` 数值在插值处按设计拒绝；master 上仍红（归档时唯一的已知红）。
 
 **观察（未处理）**：auto-lang 的 `docs/plans/985-ace-m2-certification.md`、`docs/plans/KNOWN-DEBT-AND-RISKS.md` 仍按归档前的路径指向本计划；规范 `m2-autoui.md:738` 已指向归档路径。主检出里他人未提交的 132 草案以相对路径链接本计划，归档后需由其作者改为 `archived/`。`docs/plans/README.md` 与 `.next-id` 的未提交改动属 132 的作者，本次没有提交它们。
 
