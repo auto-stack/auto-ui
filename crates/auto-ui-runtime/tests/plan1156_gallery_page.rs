@@ -612,3 +612,83 @@ fn p1156_the_original_gallery_shows_an_empty_state_and_recovers() {
     assert_eq!(gallery.page.number("total"), COUNT as i64);
     assert!(!gallery.shows("无匹配资源"));
 }
+
+/// The split lane: the same page talks to the real loopback of the checked
+/// back proxy (the scan and every window go over HTTP) and walks the same
+/// first window, scroll and page jump.
+#[test]
+fn p1156_the_original_gallery_walks_windows_over_loopback() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("split");
+    assert_eq!(
+        gallery.page.text("scan_source_label"),
+        "后端实时扫描 · 根目录"
+    );
+    assert_eq!(gallery.page.text("st_status"), "ready");
+    assert_eq!(gallery.page.number("total"), COUNT as i64);
+    assert_eq!(gallery.page.number("st_items_count"), 7);
+
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.number("st_items_count"), 27);
+
+    gallery.see(
+        r#"{"start":30,"end":51,"cols":3,"offset":1065,"viewportH":843,"contentH":3718}"#,
+        50,
+    );
+    assert_eq!(gallery.page.text("st_status"), "ready");
+    assert!(gallery.page.number("st_items_count") >= 50);
+
+    gallery.press("Last");
+    gallery.until(|page| {
+        page.number("st_page") == 2
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("st_items_count") > 0
+    });
+    assert_eq!(gallery.page.number("st_page_len"), 20);
+    assert_eq!(gallery.page.text("load_error"), "");
+    assert_eq!(gallery.page.text("gal_error"), "");
+    assert!(
+        gallery.page.bridge.evidence()["errors"]
+            .as_array()
+            .is_none_or(|e| e.is_empty()),
+        "{}",
+        gallery.page.bridge.evidence()["errors"]
+    );
+}
+
+/// Fewer columns: a covered range asks for nothing; scrolling one column
+/// to rows it has not loaded asks for that range, and the window moves.
+#[test]
+fn p1156_the_original_gallery_changes_columns() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+
+    // One column: the first seven rows are inside the loaded window.
+    gallery.viewport(r#"{"start":0,"end":7,"cols":1,"offset":0,"viewportH":843,"contentH":9240}"#);
+    gallery.run(200);
+    assert_eq!(
+        (
+            gallery.page.number("vr_start"),
+            gallery.page.number("vr_end")
+        ),
+        (0, 27)
+    );
+    assert_eq!(gallery.page.number("st_offset"), 0);
+
+    // Rows 40..60 on screen: the ask is [34, 66), cut at the page's end.
+    gallery.viewport(
+        r#"{"start":40,"end":60,"cols":1,"offset":5280,"viewportH":843,"contentH":9240}"#,
+    );
+    gallery.until(|page| {
+        (page.number("vr_start"), page.number("vr_end")) == (34, 50)
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("st_offset") == 34
+    });
+    // 70 photos: the last window holds the remaining 16.
+    assert_eq!(gallery.page.number("st_items_count"), 16);
+    assert_eq!(gallery.page.number("st_total"), COUNT as i64);
+    assert_eq!(gallery.page.text("load_error"), "");
+}
