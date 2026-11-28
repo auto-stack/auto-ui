@@ -255,14 +255,21 @@ fn p107_chart_child_uses_the_parent_record_list_type() {
     engine.dispatch("chart", "Toggle").unwrap();
     assert_eq!(label(&engine), "13");
 
+    // PLAN-131 T-16（用户裁定）：AGE 面的文本插值**显示** bool（`true`/`false`）。
+    // 此前这里断言“布尔字段不能进插值”（`source.fstr-arg`），该负控随裁定退休；
+    // 同一调用点在 A2X（SFC）与 AV 两条后端上都必须显示，而不是落到后端的
+    // `unsupported-expr`。
     let conflicting = root.replace("v: 13", "v: true");
-    let incompatible = [unit("app", "main", &conflicting), unit("official", "chart_label", child)];
-    let error = generate_package_sfc(&incompatible, "app::main")
-        .expect_err("the chart label cannot interpolate a Boolean field");
-    assert!(
-        error.contains("source.fstr-arg") && error.contains("found `bool`"),
-        "{error}"
-    );
+    let compatible = vec![unit("app", "main", &conflicting), unit("official", "chart_label", child)];
+    let sfc = generate_package_sfc(&compatible, "app::main")
+        .expect("the AGE faces display a bool in a text position");
+    assert!(sfc.contains("a2x_str_display_bool"), "bool display reaches the SFC: {sfc}");
+    let mut engine = PackageStateEngine::new(compatible, "app::main", LegacyWidgetAlias::Accept)
+        .expect("AV displays the bool at the second call site");
+    engine.mount("chart", vec![]).unwrap();
+    assert_eq!(label(&engine), "7");
+    engine.dispatch("chart", "Toggle").unwrap();
+    assert_eq!(label(&engine), "true");
 }
 
 #[test]
@@ -927,9 +934,15 @@ fn vue_package_renders_checked_list_models_and_keeps_the_runtime_lifecycle() {
     assert!(vue.contains("__ageReleaseTextList(expanded.value)"));
 }
 
+/// 两实例的受检包：按钮载荷从**所选实例**的当前状态取。走当前产品路径——脚本点击
+/// （`install_script`，与真实指针同一入口 `push_package_event`）。PLAN-131
+/// （2026-11-28）：本例原用 `bridge.buttons()` 与 `push_session_event`，两者自
+/// PLAN-107 r2 起对受检包面视图不再生效（脚本目标是受检帧里的动作，不是桥的按钮表；
+/// 会话队列在包面车道不被取走），例程因此长期红。目标序号取自证据里的
+/// `package_actions`（每实例的动作表）。
 #[test]
 fn desktop_package_button_delivers_the_authored_id_from_current_instance_state() {
-    use auto_ui_runtime::ui::ace_node_desktop::{push_session_event, StepOutcome};
+    use auto_ui_runtime::ui::ace_node_desktop::ScriptStep;
 
     let source = r#"widget TreeActions {
     msg { Select(str), Next }
@@ -951,24 +964,71 @@ fn desktop_package_button_delivers_the_authored_id_from_current_instance_state()
     let mut bridge = NodeDesktopBridge::load_package(
         vec![unit("gallery", "actions", source)], "gallery::actions", 2,
     ).expect("desktop loads the checked typed button");
-    assert_eq!(bridge.buttons()[1].msg, "Select");
     ui980::require_prepared();
-
-    let session = bridge.open().expect("open prepared UI host");
-    push_session_event(session, 1, 0);
-    assert!(matches!(bridge.step(), StepOutcome::Dispatched { instance: 1, .. }));
-    push_session_event(session, 1, 1);
-    let outcome = bridge.step();
-    assert!(matches!(outcome, StepOutcome::Dispatched { instance: 1, .. }), "{outcome:?}");
+    let _session = bridge.open().expect("open prepared UI host");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while bridge.states(1).is_none() {
+        assert!(std::time::Instant::now() < deadline, "states live; errors {:?}", bridge.errors);
+        let _ = bridge.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // 受检帧的动作表：每个实例 0=Next、1=Select。按**本用例的会话号**取——主机
+    // 进程内的会话表跨用例累积，`sessions[0]` 在整组串行时是前面用例的会话。
+    let session = bridge.session.expect("the bridge owns a session");
+    let actions_of = move |evidence: &serde_json::Value| -> serde_json::Value {
+        evidence["sessions"]
+            .as_array()
+            .expect("session rows")
+            .iter()
+            .find(|row| row["id"].as_i64() == Some(session as i64))
+            .unwrap_or_else(|| panic!("session {session} in the evidence"))
+            ["package_actions"]
+            .clone()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let evidence = bridge.evidence();
+        let actions = actions_of(&evidence);
+        if actions.as_array().is_some_and(|rows| rows.iter().all(|row| row.as_array().is_some_and(|a| a.len() == 2))) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "frames publish their actions; {actions:?}; errors {:?}", bridge.errors);
+        let _ = bridge.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let actions = actions_of(&bridge.evidence());
+    for instance in 0..2 {
+        let actions = actions[instance].as_array().expect("per-instance actions");
+        assert_eq!(actions.len(), 2, "instance {instance}: {actions:?}");
+        assert_eq!(actions[0]["message"], "Next");
+        assert_eq!(actions[1]["message"], "Select");
+        assert_eq!(actions[1]["target"], 1);
+    }
+    bridge.install_script(vec![
+        (1, ScriptStep::Click { instance: 1, target: 0 }),
+        (2, ScriptStep::Click { instance: 1, target: 1 }),
+        (3, ScriptStep::Click { instance: 0, target: 1 }),
+    ]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while bridge.dispatch_log.len() < 3 {
+        assert!(std::time::Instant::now() < deadline, "three dispatches; errors {:?}", bridge.errors);
+        let _ = bridge.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     let log = &bridge.dispatch_log;
-    assert_eq!(log.len(), 2);
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0].0, 1);
+    assert_eq!(log[0].1, "Next");
+    assert_eq!(log[1].0, 1);
     assert_eq!(log[1].1, "Select");
-    assert!(log[1].2.contains(&("selected".into(), "docs/计划".into())));
-    push_session_event(session, 0, 1);
-    assert!(matches!(bridge.step(), StepOutcome::Dispatched { instance: 0, .. }));
-    assert!(bridge.dispatch_log[2].2.contains(&("selected".into(), "docs".into())));
+    assert!(log[1].2.contains(&("selected".into(), "docs/计划".into())), "{log:?}");
+    // 实例 0 没有被推进过：它的候选仍是声明初值。
+    assert_eq!(log[2].0, 0);
+    assert!(log[2].2.contains(&("selected".into(), "docs".into())), "{log:?}");
+    assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
     bridge.close_session().expect("close UI host");
 }
+
 #[test]
 fn checked_widget_context_tracks_mounts_and_viewport() {
     use ace_av::age_package::WidgetViewItem;

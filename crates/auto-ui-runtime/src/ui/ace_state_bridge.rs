@@ -51,6 +51,9 @@ pub enum AceStateValue {
     Bool(bool),
     Str(String),
     F32(f32),
+    /// PLAN-131 T-18：`double`/`f64` 状态字段。与 `F32` 同一按位判等规则
+    ///（`-0.0 ≠ 0.0`、NaN payload 可判别），不经 f32 中转。
+    F64(f64),
 }
 
 impl PartialEq for AceStateValue {
@@ -60,6 +63,7 @@ impl PartialEq for AceStateValue {
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::F32(a), Self::F32(b)) => a.to_bits() == b.to_bits(),
+            (Self::F64(a), Self::F64(b)) => a.to_bits() == b.to_bits(),
             _ => false,
         }
     }
@@ -74,6 +78,7 @@ impl From<&ComponentFieldValue> for AceStateValue {
             ComponentFieldValue::Bool(b) => AceStateValue::Bool(*b),
             ComponentFieldValue::Str(s) => AceStateValue::Str(s.clone()),
             ComponentFieldValue::F32(f) => AceStateValue::F32(*f),
+            ComponentFieldValue::F64(f) => AceStateValue::F64(*f),
         }
     }
 }
@@ -86,6 +91,7 @@ impl AceStateValue {
             AceStateValue::Bool(b) => ComponentFieldValue::Bool(*b),
             AceStateValue::Str(s) => ComponentFieldValue::Str(s.clone()),
             AceStateValue::F32(f) => ComponentFieldValue::F32(*f),
+            AceStateValue::F64(f) => ComponentFieldValue::F64(*f),
         }
     }
 }
@@ -430,6 +436,7 @@ impl AceStateEngine {
                 InitialValue::Bool(b) => ComponentFieldValue::Bool(*b),
                 InitialValue::Str(s) => ComponentFieldValue::Str(s.clone()),
                 InitialValue::Float(f) => ComponentFieldValue::F32(*f),
+                InitialValue::Double(f) => ComponentFieldValue::F64(*f),
             };
             seeds.push((name.clone(), fv));
         }
@@ -1288,6 +1295,8 @@ impl AceStateEngine {
                                         AceStateValue::Bool(b) => InitialValue::Bool(*b),
                                         AceStateValue::Str(t) => InitialValue::Str(t.clone()),
                                         AceStateValue::F32(f) => InitialValue::Float(*f),
+        AceStateValue::F64(f) => InitialValue::Double(*f),
+                                        AceStateValue::F64(f) => InitialValue::Double(*f),
                                     },
                                 )
                             })
@@ -1382,6 +1391,7 @@ pub(super) fn initial_of(v: &AceStateValue) -> InitialValue {
         AceStateValue::Bool(b) => InitialValue::Bool(*b),
         AceStateValue::Str(s) => InitialValue::Str(s.clone()),
         AceStateValue::F32(f) => InitialValue::Float(*f),
+        AceStateValue::F64(f) => InitialValue::Double(*f),
     }
 }
 

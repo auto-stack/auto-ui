@@ -427,11 +427,17 @@ impl LivePackage {
             None => update(),
         };
         if result.is_ok() {
-            if let Ok(mut forwards) = self.root_forwards.lock() {
-                forwards.extend(session.take_root_forwards());
-            }
+            self.collect_root_forwards(session);
         }
         result
+    }
+
+    /// PLAN-110（Q8）：把会话登记的子→父根转发转存到桥的重放队列（owner 与非 owner
+    /// 路径共用）。
+    pub(super) fn collect_root_forwards(&self, session: &WidgetSession) {
+        if let Ok(mut forwards) = self.root_forwards.lock() {
+            forwards.extend(session.take_root_forwards());
+        }
     }
 
     /// PLAN-110（Q8）：根消息及其记录载荷字段（声明序）。
@@ -555,6 +561,13 @@ impl LivePackage {
                         let outcome = session.routed_transaction(&limits, || {
                             self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
                         });
+                        // PLAN-131（红点修复）：子→父的根转发由会话在本次事件里登记；
+                        // 与非 owner 路径（`update`）同一纪律——交出结果**之前**先收进
+                        // `root_forwards`，桥发布这项结果时统一重放。owner 路径此前漏了
+                        // 这一步，有状态子组件的转发被静默丢掉。
+                        if outcome.is_ok() {
+                            self.collect_root_forwards(session);
+                        }
                         match outcome {
                             Ok(frame) => push(outbox, OwnerProgress::Committed {
                                 message: event.message,
@@ -600,6 +613,9 @@ impl LivePackage {
                                 let tail = session.routed_transaction(&limits, || {
                                     self.update_session(session, file_dialog, revision, None, bindings, &limits)
                                 });
+                                if tail.is_ok() {
+                                    self.collect_root_forwards(session);
+                                }
                                 match tail {
                                     Ok(frame) => push(outbox, OwnerProgress::Committed {
                                         message,

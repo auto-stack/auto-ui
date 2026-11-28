@@ -7,7 +7,7 @@ use auto_media_core::image_pipeline::{
     global_media_registry, media_uri, queue_media_path, MediaAssetTicket, MediaPriority,
 };
 
-use super::{literal, Renderer, WidgetView};
+use super::{literal, CountingTexts, Renderer, WidgetView};
 use crate::ui::style::{SizeValue, StyleClass};
 use crate::ui::{Style, View};
 
@@ -249,7 +249,7 @@ mod tests {
         let mut renderer = Renderer {
             session: 1,
             instance: 0,
-            texts: [].iter(),
+            texts: CountingTexts::new(&[]),
             values: &[],
             state: &state,
             targets: Vec::new(),

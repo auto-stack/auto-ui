@@ -4,8 +4,8 @@
 //! 1. `lane_sfc_*`：`prepare_component_source` → `generate_sfc_with_lane`——app
 //!    单元出模板与 `@click`，todo_list 单元出 `v-for`（列表渲染）。这是
 //!    **不依赖 S1/MIR** 的浏览器腿证据。
-//! 2. `package_lane_reports_store_gap`：包片段 lane（`generate_package_sfc`）
-//!    仍在 S1（包级 store 语义）处具名拒绝——S1 落地后翻转为结构断言。
+//! 2. `package_lane_generates_the_whole_package`：包片段 lane（`generate_package_sfc`）
+//!    在 S1 落地后已能生成整包（PLAN-131 翻转为结构断言）；缺 store 单元时具名拒绝。
 use ace_core::source::packages::PackageModuleInput;
 use auto_ui_runtime::ui::ace_package_sfc::generate_package_sfc;
 use auto_ui_runtime::ui::ace_source_prep::prepare_component_source;
@@ -48,37 +48,57 @@ fn p105_p013_lane_sfc_list_has_v_for() {
     assert!(sfc.contains("@click"), "行内事件进模板");
 }
 
+/// PLAN-131：本用例原是「包片段 lane 停在 S1」的现状钉点。S1 早已落地；2026-11-28
+/// 按 1112 的 ASE 入口同一套单元（app＋store＋todo_list＋types，各过**包面 prep**）
+/// 生成成功，翻转为结构断言。包面 SFC 是渲染函数形式（`h(`），不是模板指令，所以
+/// 断言的是 handler 名与子组件引用，而不是 `@click`/`v-for` 字面量。
 #[test]
-fn p105_p013_package_lane_reports_store_gap() {
+fn p105_p013_package_lane_generates_the_whole_package() {
     std::env::set_var("P105_MEM_BACKEND", "1");
-    let units: Vec<PackageModuleInput> = [
-        ("main", "src/front/app.at"),
-        ("todo_list", "src/front/todo_list.at"),
-    ]
-    .iter()
-    .map(|(id, rel)| PackageModuleInput {
-        package: "app".into(),
-        version: "1.0.0".into(),
-        id: (*id).into(),
-        source: prepared(rel),
-        provider: None,
-    })
-    .collect();
-    match generate_package_sfc(&units, "app::main") {
-        Ok(sfc) => {
-            // S1 落地后的期望形状。
-            assert!(sfc.contains("<template>"), "template block: {sfc}");
-            assert!(sfc.contains("@click") || sfc.contains("v-for"), "events/list: {sfc}");
-        }
-        Err(e) => assert!(
-            e.contains("package-level store semantics are not wired yet (S1)")
-                || e.contains("source.syntax")
-                // W104：S1 首片（包面 store 内联）落地后，墙前移到 store 状态
-                // 函数的符号面——`__age_state_0_st_*` 是 S1 家族的具名拒绝。
-                || e.contains("__age_state_0_st_"),
-            "包片段 lane 当前应停在 S1/语法面（已知缺口），实际: {e}"
-        ),
+    let root = project_root();
+    let units: Vec<PackageModuleInput> = ["app", "todo_store", "todo_list", "types"]
+        .iter()
+        .map(|id| {
+            let src = read(&format!("src/front/{id}.at"));
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: (*id).into(),
+                source: auto_ui_runtime::ui::ace_source_prep::prepare_package_source(&root, &src),
+                provider: None,
+            }
+        })
+        .collect();
+    let sfc = generate_package_sfc(&units, "app::app").expect("013 whole package generates an SFC");
+    assert!(sfc.contains("<template>"), "template block");
+    assert!(sfc.contains("<script setup>"), "script block");
+    assert!(sfc.contains("h("), "the package view is emitted as a render function");
+    for handler in ["ToggleAll", "AddTodo", "SetInput"] {
+        assert!(sfc.contains(handler), "handler {handler} reaches the SFC");
     }
+    assert!(sfc.contains("TodoList"), "the child component is referenced");
+}
+
+/// 缺 store 单元时仍是具名拒绝（不是静默生成一个没有 store 的页面）。
+#[test]
+fn p105_p013_package_lane_without_the_store_unit_is_refused_by_name() {
+    std::env::set_var("P105_MEM_BACKEND", "1");
+    let units: Vec<PackageModuleInput> = [("app", "src/front/app.at"), ("todo_list", "src/front/todo_list.at")]
+        .iter()
+        .map(|(id, rel)| PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: (*id).into(),
+            source: prepared(rel),
+            provider: None,
+        })
+        .collect();
+    let error = generate_package_sfc(&units, "app::app")
+        .expect_err("a unit set without the store cannot resolve `.store`");
+    assert!(
+        error.contains("model has no field `store`") || error.contains("source.import") || error.contains("source.undefined"),
+        "named refusal, got: {error}"
+    );
 }
 
 /// 013 浏览器腿的**单页装配**：app + todo_list 合源走多 widget lane，产出

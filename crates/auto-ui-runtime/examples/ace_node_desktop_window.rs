@@ -565,6 +565,25 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Send { instance, message, value }
             }
+            // PLAN-131：按序号激活 widget tree 控件——tick:control:实例:序号。
+            "control" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let Some(index) = fields.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("ace_node_desktop_window: control needs an index: tick:control:instance:index");
+                    std::process::exit(2);
+                };
+                ScriptStep::Control { instance, index }
+            }
+            // PLAN-131 P5：向第 N 个输入控件键入——tick:typecontrol:实例:序号:文本。
+            "typecontrol" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let Some(index) = fields.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("ace_node_desktop_window: typecontrol needs an index and text");
+                    std::process::exit(2);
+                };
+                let text = fields.collect::<Vec<_>>().join(":");
+                ScriptStep::TypeControl { instance, index, text }
+            }
             "navigate" => ScriptStep::Navigate { path: fields.collect::<Vec<_>>().join(":") },
             "close" => ScriptStep::Close,
             "reopen" => ScriptStep::Reopen,

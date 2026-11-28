@@ -327,30 +327,109 @@ dropped. On the A2Vue lane, store composables subscribe via `EventSource` to a
 backend `~Stream` endpoint whenever the store's handlers match that stream's
 enum variants.
 
-## 受检包面宿主的异步与唤醒（PLAN-1134）
+## Gallery control projections and script activation (PLAN-131)
 
-> Source: PLAN-1134 (delivered 2026-11-27; worktree `plan-1134-dev` in both repos,
-> review in the plan's §9). Verified behaviour and named boundaries only.
+The checked AGE component view projects the gallery control families that the
+Windows AV/Iced window needs for the W1 gallery pages. Each projection renders a
+real control, registers a control for keyboard, pointer and script access, and
+records its state in the window evidence under `widget_state`.
 
-- **Entry**: `NodeDesktopBridge::load_app` (entry + sibling units + store
-  preparation) is the product entry for a multi-unit app with a checked backend;
-  `auto run` with `AUTO_UI_ENGINE=ace` routes to it when the entry has `.at`
-  siblings, keeps the single-source `load` otherwise, and refuses by name in
-  both cases instead of falling back to the legacy VM.
-- **Instance owner and non-blocking dispatch**: a package whose program uses
-  HTTP gets one owner thread per instance. Events that arrive while a request is
-  in flight queue (cap 16, beyond that `Overloaded`) and the owner runs them
-  between the segments of the parked event, publishing a frame immediately;
-  order of execution is dispatch order. `Dropped`/`Overloaded`/`Cancelled`/
-  `Closed`/`Conflict` all settle in the package event ledger (seq, message,
-  terminal, `latched`, dispatch/settle time) — no silent drops.
-- **Completion wake**: the provider job thread and the owner both call
-  `notify_backend_completion()` when a result lands; the iced side turns it into
-  a `BackendWake` and runs one step (settle + redraw) instead of waiting for the
-  timer. `AUTO_UI_TICK_INTERVAL_MS` is the acceptance seam (default 20 ms = the
-  production value): a settle far inside that period proves the wake carried it.
-- **Acceptance entry**: `ace_node_desktop_window --project <app.at>` accepts
-  script steps `click` (by frame target), `clickmsg` (by message name, for
-  multi-frame flows), `send`, `type`, `close/reopen/late`; the evidence JSON
-  carries `package_events`, `package_actions`, `view_ms`, `backend_wakes`,
-  `input_to_draw_ms` and `wm_null_probe` (with per-probe latencies).
+The renderer walks the view with one shared text cursor: the AV texts are
+consumed in view order, one per text leaf. Every text leaf is consumed exactly
+once per render — rendered, read as a label (reading a label consumes the whole
+subtree), or skipped with its subtree; a view condition that cannot be evaluated
+consumes both branches. The cursor counts its `next()` calls, so a leaf taken
+twice shows up even though the exhausted iterator hides it. The session evidence
+reports `text_cursor: {provided, taken, calls, leaves, ok}`, where `ok` means
+`taken == calls == leaves`: fewer calls mean an unconsumed leaf, more calls mean
+a leaf taken twice, and both shift the texts that follow. Pages whose view
+contains a `for` loop report `leaves: null`, because the row count depends on
+data; for them only `taken == provided` is checked. The unit test
+`every_provided_text_is_consumed_once_on_the_example_sources` asserts the exact
+count on the in-repo example sources. The label of a
+control is its bare label or its `text:` literal, whichever the page uses; a
+`text:` bound to a field renders blank. A `button` (and any element rendered as
+a dispatching button) whose text sits in its children renders those children as
+the button's content instead of a separate label, so the text is shown once. A
+`radiogroup` item carries no text of its own: the group keeps the page's own
+structure and replaces each `radioitem` with a radio, so the `label (text:, for:)`
+beside it is what the user reads. `select`, `slider` and `progress` use fixed
+labels.
+
+- **Toggle family**: `checkbox`, `switch` and `toggle` keep one boolean per
+  element in `widget_state.checks`. `radiogroup` keeps the selected item index
+  per group in `widget_state.radios` (its `default` value selects the initial
+  item). `togglegroup` keeps the pressed item indexes per group in
+  `widget_state.expanded`; `type: "multiple"` keeps every pressed item, any
+  other mode keeps one and re-pressing the pressed item keeps it pressed (that
+  item still carries a press action, so it does not look disabled). The group's
+  `value:` literal selects the item pressed before any interaction. A `disabled`
+  control still occupies its index but has no action.
+- **Overlay family**: an overlay root whose panel is not a literal native panel
+  (`dialog`, `alert-dialog` with a bound `open:`, `hovercard`, `tooltip`,
+  `context-menu`) renders its `*-trigger` as a button that opens or closes the
+  overlay (`widget_state.overlays`, keyed by the root span) and mounts the
+  `*-content` children only while it is open. The page tag `hovercard` matches
+  children named `hover-card-*`. A literal panel (`popover`, `sheet`, `drawer`,
+  `dropdown-menu`, `datepicker`) keeps the native panel primitive and records
+  `widget_state.disclosure`. Content that is not mounted still consumes its text
+  leaves, including the leaves inside a `button`, so the texts after it stay
+  aligned; a `for` loop inside unmounted content is the exception, because its
+  row count is not known there.
+- **Selection family**: `select` keeps the native pick list and registers one
+  control that advances the selection to the next option, wrapping around.
+  Options are collected recursively, because pages nest them in `select-group`
+  or `scroll`, from the first `select-content` child; only items with a literal
+  `text:` are listed, and the pick list and the control count the same options. A `select` with no option still occupies its
+  index without an action. The selected index is reported in
+  `widget_state.selected`. `calendar` renders a static month grid (a fixed
+  "November 2026", 30 days) and is display only.
+- **Input family**: `input` and `textarea` register an input control; typed text
+  lives in `widget_state.inputs`, keyed by the element span.
+- **Navigation**: `tabs` renders each `tabs-trigger` as a control that selects
+  its panel (`widget_state.pages`, keyed by the `tabs` root) and mounts only the
+  active `tabs-content`; panels are matched to triggers by position, not by
+  `value`. `collapsible` finds its trigger and content even when a page nests
+  them inside a group container.
+- **Display family**: `badge`, `alert`, `card` and its parts, `skeleton`,
+  `avatar-fallback` and `aspect-ratio` render as styled containers and have no
+  action.
+
+An authored `onclick` on any element, in any letter case, is collected as an
+event button and dispatched through the AV event queue. An element without its
+own arm renders as one dispatching button whose children are its content; its
+event-button label is the first literal text found in it. A tag with its own arm
+(`button`, `checkbox`) dispatches through that arm. A page with an authored
+button and a preview card renders through the control view. When an overlay or a
+collapsible binds `open: .field`, the control reads the field's live model
+value. If its trigger (the trigger itself or a button inside it) also carries an
+authored `onclick`, the trigger renders as authored and the overlay follows the
+model field; without a bound field an authored trigger stays a host toggle and
+its handler does not run.
+
+Two script steps of `ace_node_desktop_window` drive these controls through the
+same `State::apply` path as a keyboard or pointer activation, so a replay does
+not inject operating-system input:
+
+- `tick:control:instance:index` applies the action of the `index`-th control in
+  source order. Opening an overlay mounts its controls, so the indexes of the
+  controls after it shift; a script addresses content controls on a later tick.
+  A disabled control or one without an action records
+  `script control <instance>:<index> has no dispatching target` and leaves the
+  state unchanged. A control that dispatches an AV event settles only after the
+  event is taken from the queue.
+- `tick:typecontrol:instance:index:text` writes `text` into the `index`-th input
+  control. A control that is not an input records
+  `script typecontrol <instance>:<index> is not an input control`.
+
+Named limits: a control bound with `open: .field` whose trigger has no authored
+handler toggles only the host-side binding in `widget_state.bindings`; the
+component lane has no model-field write-back (only the package lane writes typed
+input back). A handler whose body calls a foreign function such as `toast()` is
+not compiled into the AV lane, so its button reports that no `on <handler>`
+handler is declared. This is why the `toast` and `sonner` pages have
+display-only receipts, and why the `Cancel` and `Continue` buttons of
+`alert-dialog` do not dispatch: the page clears `show` in the same handler as
+the toast call, so once opened there the dialog cannot be closed again. Closing
+it needs the language side to admit `toast` as a host operation.
+

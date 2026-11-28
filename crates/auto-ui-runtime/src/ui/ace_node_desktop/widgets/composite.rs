@@ -195,10 +195,15 @@ impl Renderer<'_> {
             .and_then(|child| literal(child, "placeholder"))
             .or_else(|| literal(el, "placeholder"))
             .map(str::to_owned);
-        let options = element_children(el)
+        // PLAN-131：选项常嵌在 select-group / scroll 里，递归收集，保持原源顺序。
+        let mut option_elements = Vec::new();
+        if let Some(content) = element_children(el)
             .find(|child| matches!(child.tag.as_str(), "select-content" | "select_content"))
-            .into_iter()
-            .flat_map(element_children)
+        {
+            Renderer::collect_tag(&content.items, "select-item", &mut option_elements);
+        }
+        let options = option_elements
+            .iter()
             .filter_map(|child| literal(child, "text"))
             .map(str::to_owned)
             .collect::<Vec<_>>();

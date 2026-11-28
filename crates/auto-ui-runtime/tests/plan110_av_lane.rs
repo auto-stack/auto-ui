@@ -1,7 +1,10 @@
 //! PLAN-110 T-04（R-01、R-03）：AV 包面车道的回环回归——不依赖窗口与真后端。
 //!
-//! * R-01：一条流事件触发的 HTTP 过渡还在途时到达的下一条流事件必须**排队等派**，
+//! * R-01：一条流事件触发的 HTTP 过渡还在途时到达的下一条流事件必须**排队**，
 //!   不能被静默丢弃（真窗里对方「发完消息紧接着输入」时 typing 指示会丢）。
+//!   PLAN-1134 起由实例 owner 在在途事件的段之间执行排队事件（D-1134-03：不再等
+//!   worker 空出来）；本例按该契约断言：第二条事件的 POST 在第一条被扣住期间就已
+//!   到达后端，执行顺序仍是派发顺序。
 //! * R-03a：帧路由跳过纯转发组件时，作者的字面量要作为载荷带到目标消息
 //!   （`on_ask("status?")` → `Asked("status?")`，此前是零参拒绝）。
 //! * R-03b：有活会话的有状态子组件自己执行常量载荷转发，桥把根转发重放到**根实例**并
@@ -182,7 +185,8 @@ fn endpoint() -> auto_ui_compiler::aura::StreamEndpoint {
     }
 }
 
-/// T-04 R-01：过渡在途时到达的流事件排队等派，释放后两条都送达。
+/// T-04 R-01：过渡在途时到达的流事件入队不丢；owner 在在途事件的段之间执行它
+/// （PLAN-1134 契约），两条都送达且顺序不变。
 #[test]
 fn a_stream_event_arriving_during_an_in_flight_transition_is_queued_not_dropped() {
     ui980::require_prepared();
@@ -228,18 +232,21 @@ widget App {{\n\
     push_event(&streams, r#"{"event":"Note","name":"ann"}"#);
     step_until("first POST held", &mut bridge, |_| parked.lock().unwrap().len() == 1);
 
-    // 第二条事件在途期间到达：必须仍在队列里，而不是被丢掉。
+    // 第二条事件在途期间到达：必须入队并由 owner 执行，而不是被丢掉——它的 POST 在
+    // 第一条仍被扣住时就到达后端（两条都停在后端，等测试放行）。
     push_event(&streams, r#"{"event":"Ping","name":"bob"}"#);
     step_until("second event seen", &mut bridge, |bridge| stream_events(bridge) == 2);
-    for _ in 0..40 {
-        let _ = bridge.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(log.lock().unwrap().len(), 1, "the second event waits for the worker");
+    step_until("both POSTs reach the backend while the first is held", &mut bridge, |_| {
+        parked.lock().unwrap().len() == 2 && log.lock().unwrap().len() == 2
+    });
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["POST /api/x HTTP/1.1", "POST /api/y HTTP/1.1"],
+        "execution order stays the dispatch order"
+    );
     assert!(bridge.errors.is_empty(), "{:?}", bridge.errors);
 
     release(&parked);
-    step_until("both POSTs", &mut bridge, |bridge| log.lock().unwrap().len() == 2);
     release(&parked);
     step_until("hits 1", &mut bridge, |bridge| state(bridge, "hits") == "Int(1)");
     assert_eq!(*log.lock().unwrap(), ["POST /api/x HTTP/1.1", "POST /api/y HTTP/1.1"]);

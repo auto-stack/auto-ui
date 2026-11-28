@@ -1012,11 +1012,22 @@ impl PackageStateEngine {
         }
         if self.slots[inst].widget.is_some() {
             return self.slots[inst].frame.as_ref().map(|frame| {
+                // PLAN-131：`text (text: <expr>) {}`（属性形式）在受检帧里是
+                // `Element { tag: "text", label: Some(文本) }`，不是 `Text(..)` 项——
+                // 标签本身是一枚文本叶，随后仍是它的子项。此前只收 `Text(..)`，带该
+                // 形式的页在这里读出空表，而帧的渲染能显示，两边不一致。
                 fn collect(items: &[WidgetViewItem], output: &mut Vec<String>) {
                     for item in items {
                         match item {
                             WidgetViewItem::Text(text) => output.push(text.clone()),
-                            WidgetViewItem::Element(element) => collect(&element.children, output),
+                            WidgetViewItem::Element(element) => {
+                                if element.tag == "text" {
+                                    if let Some(label) = &element.label {
+                                        output.push(label.clone());
+                                    }
+                                }
+                                collect(&element.children, output);
+                            }
                             WidgetViewItem::Timer(_) => {}
                         }
                     }
