@@ -795,4 +795,6 @@ stage: goal | plan_id: PLAN-131 | plan_revision: r4 | round: 21 | from: work | t
 
 **观察（未处理）**：auto-lang 的 `docs/plans/985-ace-m2-certification.md`、`docs/plans/KNOWN-DEBT-AND-RISKS.md` 仍按归档前的路径指向本计划；规范 `m2-autoui.md:738` 已指向归档路径。主检出里他人未提交的 132 草案以相对路径链接本计划，归档后需由其作者改为 `archived/`。`docs/plans/README.md` 与 `.next-id` 的未提交改动属 132 的作者，本次没有提交它们。
 
-stage: merge | plan_id: PLAN-131 | plan_revision: r4 | PLAN-131:r4 | outcome: pass | delivery_commit: auto-ui `45d884d6`、auto-lang `91c89c829` | canonical: auto-lang `docs/specs/ace-migration/m2-autoui.md`、auto-ui `docs/specs/runtime/ace-package-widgets.md` | archive: `docs/plans/archived/131-w1-av-missing-row-receipts.md` | cleaned: 待记
+stage: merge | plan_id: PLAN-131 | plan_revision: r4 | PLAN-131:r4 | outcome: pass | delivery_commit: auto-ui `45d884d6`、auto-lang `91c89c829` | canonical: auto-lang `docs/specs/ace-migration/m2-autoui.md`、auto-ui `docs/specs/runtime/ace-package-widgets.md` | archive: `docs/plans/archived/131-w1-av-missing-row-receipts.md` | cleaned: 见下
+
+**清理（2026-11-28）**：移除前 5 个工作树逐一重跑 `wt-guard.ps1` 均 clean，工作树均洁净、提交均已在各自 master 上。已移除 `D:/autostack/.wt/ui-131/{auto-ui,auto-lang,auto-lang-spec,auto-down,auto-web}` 与空的组目录；已删分支 `codex/plan-131-w1-missing-rows`（`45d884d6`）、`plan-131-dev`（`30886b7cc`）、`plan-131-spec`（`91c89c829`）。`plan-artifacts/plan-131/`（196 MB，日志、探针、回退脚本、二进制备份）按「合并即删」整范围删除，无持有项；登记表 `.retention/policy.json` 已记 `plan-131`＝`deleted-at-merge`。批回归到期检查：131 不是 10 的倍数、无具名里程碑，不触发。发布产物不在本次交付范围，未检查、未重建。
