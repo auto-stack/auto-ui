@@ -135,6 +135,165 @@ fn extract_quoted_style_literal(tail: &str) -> Option<String> {
 }
 
 /// 从源文本里抽单行 `[[pub] style] <name> = "<literal>"` 声明。
+/// PLAN-131（007 真语料）：一条样式声明折叠后的形态。
+#[derive(Clone)]
+enum StyleDef {
+    Literal(String),
+    /// 参数化样式：`(参数名, 默认字面量)` 按声明序 ＋ 模板（`{参数名}` 占位）。
+    Template(Vec<(String, Option<String>)>, String),
+}
+
+/// 解析 `pub style NAME = "…"` / `style NAME = "…"` /
+/// `style NAME(a: str = "d", b str = "d") = "… {a} …"`。只收右值是引号字面量的声明。
+fn parse_style_decl(t: &str) -> Option<(String, StyleDef)> {
+    let rest = t.strip_prefix("pub style ").or_else(|| t.strip_prefix("style "))?;
+    // 参数表里的默认值自带 `=`：有参数表时，声明右值的 `=` 是收尾 `)` 之后的第一个。
+    let (head, tail) = match rest.find('(') {
+        Some(open) => {
+            let close = open + rest[open..].find(')')?;
+            let eq = close + 1 + rest[close + 1..].find('=')?;
+            (&rest[..eq], &rest[eq + 1..])
+        }
+        None => rest.split_once('=')?,
+    };
+    let lit = extract_quoted_style_literal(tail)?;
+    let head = head.trim();
+    let Some(open) = head.find('(') else {
+        return Some((head.to_string(), StyleDef::Literal(lit)));
+    };
+    let close = head.rfind(')')?;
+    if close + 1 != head.len() {
+        return None;
+    }
+    let mut params = Vec::new();
+    for raw in split_outside_quotes(&head[open + 1..close], ',')? {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        // 参数拼写两种都收：`size: str = "d"`（stylekit）与 `size str = "d"`。
+        let (pname, rest) = match part.split_once(':') {
+            Some((n, r)) => (n, r.trim()),
+            None => {
+                let (n, r) = part.split_once(char::is_whitespace)?;
+                (n, r.trim())
+            }
+        };
+        // `str = "d"` / `str`：类型词之后可选默认值。
+        let default = match rest.split_once('=') {
+            // 默认值与实参一样不带引号进入模板（样式字面量内部含引号存放）。
+            Some((_, d)) => Some(unquote_style(&extract_quoted_style_literal(d)?)),
+            None => {
+                if rest != "str" && rest != "Str" {
+                    return None;
+                }
+                None
+            }
+        };
+        params.push((pname.trim().to_string(), default));
+    }
+    Some((
+        head[..open].trim().to_string(),
+        StyleDef::Template(params, lit),
+    ))
+}
+
+/// 按分隔符切分，跳过双引号里的字符；引号不配对返回 `None`。
+fn split_outside_quotes(text: &str, sep: char) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if escaped {
+            escaped = false;
+            cur.push(ch);
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => {
+                escaped = true;
+                cur.push(ch);
+            }
+            '"' => {
+                in_quotes = !in_quotes;
+                cur.push(ch);
+            }
+            c if c == sep && !in_quotes => {
+                out.push(std::mem::take(&mut cur));
+            }
+            c => cur.push(c),
+        }
+    }
+    if in_quotes {
+        return None;
+    }
+    out.push(cur);
+    Some(out)
+}
+
+/// `IDENT`、`"lit"` 或 `key: "lit"` 形的实参 → (命名键, 字面量)。尾随 `//` 注释允许。
+fn parse_style_arg(raw: &str) -> Option<(Option<String>, String)> {
+    let t = raw.trim();
+    let (key, value) = match t.find(':') {
+        Some(i) => {
+            let k = t[..i].trim();
+            if k.is_empty() || !k.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                return None;
+            }
+            (Some(k.to_string()), t[i + 1..].trim())
+        }
+        None => (None, t),
+    };
+    Some((key, unquote_style(&extract_quoted_style_literal(value)?)))
+}
+
+/// 去掉样式字面量的首尾引号（模板占位替换用）。
+fn unquote_style(lit: &str) -> String {
+    lit.trim().trim_matches('"').to_string()
+}
+
+/// 把样式定义按实参求值成字面量。命名实参按名，位置实参按声明序填尚未绑定的参数，
+/// 其余取默认值；
+/// 模板里还有没替换的 `{`/`}` 即不可折叠。
+fn instantiate_style(def: &StyleDef, args_text: &str) -> Option<String> {
+    match def {
+        StyleDef::Literal(lit) => None,
+        StyleDef::Template(params, template) => {
+            let mut bound: Vec<Option<String>> = vec![None; params.len()];
+            for raw in split_outside_quotes(args_text, ',')? {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let (key, lit) = parse_style_arg(&raw)?;
+                match key {
+                    Some(k) => {
+                        let i = params.iter().position(|(n, _)| *n == k)?;
+                        bound[i] = Some(lit);
+                    }
+                    // 位置实参按声明序填**尚未绑定**的参数（命名实参先绑定，顺序无关）。
+                    None => {
+                        let Some(i) = bound.iter().position(|b| b.is_none()) else {
+                            return None;
+                        };
+                        bound[i] = Some(lit);
+                    }
+                }
+            }
+            let mut out = template.clone();
+            for ((name, default), value) in params.iter().zip(bound) {
+                let value = value.or_else(|| default.clone())?;
+                out = out.replace(&format!("{{{name}}}"), &value);
+            }
+            if out.contains('{') || out.contains('}') {
+                None
+            } else {
+                Some(out)
+            }
+        }
+    }
+}
+
 fn style_literal(src: &str, name: &str) -> Option<String> {
     for line in src.lines() {
         let t = line.trim();
@@ -2534,20 +2693,105 @@ fn prepare_component_source_for_target(
     // 声明——组件面没有 style 绑定表，故把声明行空白化，并把 `style: <name>`
     // 引用替换为引号字面量（与依赖样式同一条消费语义）。
     let mut local_styles: Vec<(String, String)> = Vec::new();
-    for line in src.lines() {
-        let t = line.trim_start();
-        let Some(rest) = t.strip_prefix("style ") else {
-            continue;
-        };
-        let Some((name, value)) = rest.split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        if !name.is_empty() {
-            if let Some(lit) = extract_quoted_style_literal(value) {
-                local_styles.push((name.to_string(), lit));
+    // PLAN-131（007 真语料）：本文件的参数化样式声明（折叠后同样空白化）。
+    let mut parametric_locals: Vec<String> = Vec::new();
+    {
+        // 依赖包里的样式声明：别名与带实参调用都在这里查。
+        let mut dep_styles: Vec<(String, StyleDef)> = Vec::new();
+        for (_, dep_root) in &deps {
+            let Ok(entries) = std::fs::read_dir(dep_root.join("src/front"))
+                .or_else(|_| std::fs::read_dir(dep_root))
+            else {
+                continue;
+            };
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.extension().and_then(|e| e.to_str()) != Some("at") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                for line in text.lines() {
+                    let t = line.trim_start();
+                    if let Some((name, def)) = parse_style_decl(t) {
+                        dep_styles.push((name, def));
+                    }
+                }
             }
         }
+        // 源序解析：别名可以指向本文件更早的声明、依赖里的声明，或参数化样式的调用。
+        let mut known: Vec<(String, StyleDef)> = Vec::new();
+        let mut resolved: Vec<(String, String)> = Vec::new();
+        for line in src.lines() {
+            let t = line.trim_start();
+            if let Some((name, def @ StyleDef::Template(..))) = parse_style_decl(t) {
+                known.push((name.clone(), def));
+                parametric_locals.push(name);
+                continue;
+            }
+            let Some(rest) = t.strip_prefix("style ") else {
+                continue;
+            };
+            let Some((name, value)) = rest.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(lit) = extract_quoted_style_literal(value) {
+                known.push((name.to_string(), StyleDef::Literal(lit.clone())));
+                resolved.push((name.to_string(), lit));
+                continue;
+            }
+            let rhs = value.trim();
+            let (callee, args_text) = match rhs.find(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                Some(0) => continue,
+                Some(i) if rhs[i..].starts_with('(') => {
+                    let open = i;
+                    // 右值到行尾的注释之前是实参表；用最后一个 `)` 收尾。
+                    let Some(close) = rhs.rfind(')') else {
+                        continue;
+                    };
+                    if close < open {
+                        continue;
+                    }
+                    (&rhs[..open], Some(rhs[open + 1..close].to_string()))
+                }
+                // 别名：标识符之后只能是空白或 `//` 注释。
+                Some(i) => {
+                    let after = rhs[i..].trim_start();
+                    if !after.is_empty() && !after.starts_with("//") {
+                        continue;
+                    }
+                    (&rhs[..i], None)
+                }
+                None => (rhs, None),
+            };
+            let lookup = |n: &str| {
+                known.iter()
+                    .rev()
+                    .chain(dep_styles.iter().rev())
+                    .find(|(k, _)| k == n)
+                    .map(|(_, d)| d.clone())
+            };
+            match (args_text, lookup(callee)) {
+                (None, Some(StyleDef::Literal(lit))) => {
+                    known.push((name.to_string(), StyleDef::Literal(lit.clone())));
+                    resolved.push((name.to_string(), lit));
+                }
+                (Some(args), Some(def)) => {
+                    if let Some(lit) = instantiate_style(&def, &args) {
+                        known.push((name.to_string(), StyleDef::Literal(lit.clone())));
+                        resolved.push((name.to_string(), lit));
+                    }
+                }
+                _ => {}
+            }
+        }
+        local_styles = resolved;
     }
     let mut out = String::with_capacity(src.len());
     for line in src.split_inclusive('\n') {
@@ -2557,12 +2801,15 @@ fn prepare_component_source_for_target(
         };
         let t = body.trim_start();
         // 本地 `style` 声明行：空白化（等长，保持 span）。
-        if t.starts_with("style ") && t.contains('=') && local_styles.iter().any(|(n, _)| {
-            t.strip_prefix("style ")
+        if t.starts_with("style ") && t.contains('=') && {
+            let key = t
+                .strip_prefix("style ")
                 .and_then(|r| r.split_once('='))
-                .map(|(k, _)| k.trim() == n.as_str())
-                .unwrap_or(false)
-        }) {
+                .map(|(k, _)| k.trim())
+                .unwrap_or("");
+            local_styles.iter().any(|(n, _)| key == n.as_str())
+                || parametric_locals.iter().any(|n| key.starts_with(&format!("{n}(")))
+        } {
             out.push_str(&" ".repeat(body.len()));
             out.push_str(nl);
             continue;
@@ -2780,7 +3027,18 @@ fn prepare_component_source_for_target(
     // ——覆盖 `style: <name>`、条件式 `style: if … { <name> } else { <name> }`
     // 等所有引用位（012 的 tab_active/tab_idle）。
     for (name, literal) in &local_styles {
-        out = replace_word(&out, name, literal);
+        // PLAN-131：整行注释不替换——注释里的样式名换成更长的字面量会让该行变长，
+        // 后面所有行的位置都漂移。
+        out = out
+            .split_inclusive('\n')
+            .map(|line| {
+                if line.trim_start().starts_with("//") {
+                    line.to_string()
+                } else {
+                    replace_word(line, name, literal)
+                }
+            })
+            .collect();
     }
 
     // PLAN-105 T-02（U03 真语料 012）：`<text>.contains(<sub>)`——语言无该内建
@@ -3678,6 +3936,21 @@ fn inline_memory_backend(app_root: &Path, store_src: &str) -> Option<String> {
         t.starts_with("use back.api") || t.starts_with("use api:")
     });
     if !has_api_use {
+        return None;
+    }
+    // PLAN-131（T-20 复查）：下面的种子与规则是按 **013 的 Todo API** 写死的
+    // （种子取 `db.at` 的 `.new([…])`、`var next_id int = N`，规则只认
+    // `create_todo`/`update_todo`/…）。自从字段拼写也认 `List<T>` 之后，015/022 的
+    // store（同样 `use back.api`）会被改写却对不上规则——只收导入表里带
+    // `create_todo` 的 store。
+    let uses_todo_api = store_src.lines().any(|l| {
+        let t = l.trim();
+        (t.starts_with("use back.api") || t.starts_with("use api:"))
+            && t.split(':').nth(1).is_some_and(|items| {
+                items.split(',').any(|item| item.trim() == "create_todo")
+            })
+    });
+    if !uses_todo_api {
         return None;
     }
     let read = |rel: &str| std::fs::read_to_string(app_root.join(rel)).ok();
@@ -8341,7 +8614,65 @@ mod tests {
         .unwrap_or_else(|e| panic!("013 must load through the AV bridge: {e}"));
     }
 
-    /// PLAN-131 T-20：前置内联的记录类型按名去重；同名多块时保留已做 owned 文本
+    /// PLAN-131：本地样式右值的三种折叠——参数化样式的调用、对导入样式的别名、
+    /// 本文件的参数化声明（007 真语料）。
+    #[test]
+    fn plan131_folds_parameterised_style_calls_and_aliases() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/007-stats-board");
+        let src = std::fs::read_to_string(root.join("src/front/app.at")).unwrap();
+        let prepared = prepare_component_source(&root, &src).expect("prepare").source;
+        // 参数化调用：`section_title(size: "text-sm")` → 模板里的 `{size}` 换成实参。
+        assert!(prepared.contains("\"font-semibold text-foreground text-sm\""), "{prepared}");
+        // 别名：`caption_text` 是 stylekit 的字面量样式。
+        assert!(prepared.contains("\"text-xs text-muted-foreground\""));
+        // 声明行空白化、引用位换成字面量：组件面不再看到 style 名。
+        for name in ["stat_value", "hint_sm"] {
+            assert!(
+                !prepared.lines().any(|l| l.trim_start().starts_with(&format!("style {name} ="))),
+                "{name} declaration must be blanked"
+            );
+            assert!(!prepared.contains(&format!("style: {name}")), "{name} use must be folded");
+        }
+        assert!(
+            !prepared
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .any(|l| l.contains("section_title(")),
+            "the call itself must be folded away (comment lines keep the authored text)"
+        );
+        // 整行注释原样保留（注释里的样式名不被替换，行长不变）。
+        fn comments(text: &str) -> Vec<&str> {
+            text.lines().filter(|l| l.trim_start().starts_with("//")).collect()
+        }
+        assert_eq!(comments(&src), comments(&prepared));
+    }
+
+    #[test]
+    fn plan131_style_folding_binds_named_positional_and_default_arguments() {
+        // 模板求值的四种绑定（结果与字面量样式同一存放约定：含引号）；不可折叠的
+        // （缺实参、模板残留占位）返回 `None`。
+        let decl = "pub style title(size: str = \"text-lg\", weight str = \"font-semibold\") = \"{weight} {size}\"";
+        let (_, def) = parse_style_decl(decl).expect("parameterised decl");
+        let call = |args: &str| instantiate_style(&def, args);
+            assert_eq!(call("size: \"text-sm\"").as_deref(), Some("\"font-semibold text-sm\""));
+            assert_eq!(call("\"text-xl\", weight: \"font-bold\"").as_deref(), Some("\"font-bold text-xl\""));
+            assert_eq!(call("\"text-xs\", \"font-medium\"").as_deref(), Some("\"font-medium text-xs\""));
+            assert_eq!(call("").as_deref(), Some("\"font-semibold text-lg\""));
+            // 命名实参在前、位置实参在后：位置实参填剩下未绑定的参数。
+            assert_eq!(call("weight: \"font-bold\", \"text-xl\"").as_deref(), Some("\"font-bold text-xl\""));
+            // 同一参数给两次：以后给的为准，仍可折叠。
+            assert_eq!(call("\"text-2xl\", size: \"text-sm\"").as_deref(), Some("\"font-semibold text-sm\""));
+            assert_eq!(call("\"a\", \"b\", \"c\""), None);
+            // 模板里没有对应参数的占位：不可折叠（不得把 `{…}` 原样漏进样式串）。
+            let (_, stray) = parse_style_decl("style badge(kind: str) = \"badge {kind} {missing}\"").unwrap();
+            assert_eq!(instantiate_style(&stray, "\"pill\""), None);
+            // 无默认值的参数缺实参：不可折叠。
+            let (_, required) = parse_style_decl("style chip(tone str) = \"chip {tone}\"").unwrap();
+            assert_eq!(instantiate_style(&required, ""), None);
+            assert_eq!(instantiate_style(&required, "tone: \"tone\"").as_deref(), Some("\"chip tone\""));
+        }
+
+        /// PLAN-131 T-20：前置内联的记录类型按名去重；同名多块时保留已做 owned 文本
     /// 改写的那块。
     #[test]
     fn plan131_dedupe_type_blocks_keeps_one_rewritten_block_per_name() {

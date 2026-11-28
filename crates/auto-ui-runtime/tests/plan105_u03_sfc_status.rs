@@ -53,7 +53,9 @@ fn p105_u03_apps_sfc_status() {
         ],
         "store semantics are not wired yet (S1)|cross-unit store loading is not wired yet (S1)|source.syntax|model has no field `store`|package view cannot observe bracket list model field",
     );
-    // 016：同一条 S1 闸（CalendarStore）。
+    // 016：同一条 S1 闸（CalendarStore）。PLAN-131（2026-11-28）：S1 已落地，首个阻断
+    // 前移到语言侧的具名缺口——`calendar_util.build_month_grid(…)` 返回无类型的记录
+    // 列表、没有返回类型注解（包面文法要求注解）。改用包面 prep ＋ 全部单元时首错相同。
     expect_gap(
         "016-calendar",
         &[
@@ -61,13 +63,16 @@ fn p105_u03_apps_sfc_status() {
             ("calendar_store", "src/front/calendar_store.at"),
             ("calendar_util", "src/front/calendar_util.at"),
         ],
-        "store semantics are not wired yet (S1)|cross-unit store loading is not wired yet (S1)|source.syntax|model has no field `store`",
+        "store semantics are not wired yet (S1)|cross-unit store loading is not wired yet (S1)|source.syntax|model has no field `store`|function return type annotation",
     );
-    // 015：`.store` 引用在**同源组件面**缺 store 声明（prep 未内联）。
+    // 015：`.store` 引用在**同源组件面**缺 store 声明（prep 未内联）。PLAN-131
+    // （2026-11-28，对齐 master 之后）：015 走包面（PLAN-1146 的入口）；在只给 main 单元、
+    // 各单元过组件面 prep 的这条路上，store 块已能内联，首个阻断前移到记录类型——
+    // `types.at` 的 `Note` 带 `List<..>` 字段，组件面 prep 不注入它，包面报 `unknown type`。
     expect_gap(
         "015-notes",
         &[("main", "src/front/app.at")],
-        "model has no field `store`|source.syntax",
+        "model has no field `store`|source.syntax|unknown type",
     );
 }
 
