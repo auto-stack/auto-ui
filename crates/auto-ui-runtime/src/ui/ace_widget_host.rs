@@ -135,6 +135,31 @@ pub fn requested_exit_code() -> Option<i32> {
     *REQUESTED_EXIT.lock().unwrap()
 }
 
+/// PLAN-1155（W1 包面存储宿主）：宿主拥有的会话存储。进程级、随宿主生命周期
+///（与 console/editor 注册表同纪律）；键为作者命名空间（如 `clock.alarms.*`）。
+/// 读未写的键回空串（legacy localStorage 口径）；畸形键具名拒绝，不静默回空。
+static HOST_STORAGE: Mutex<std::collections::BTreeMap<String, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+const STORAGE_KEY_MAX_BYTES: usize = 256;
+
+fn check_storage_key(key: &str) -> Result<(), HostError> {
+    if key.is_empty() {
+        return Err(HostError::Io("storage.get/set: empty key is refused".into()));
+    }
+    if key.len() > STORAGE_KEY_MAX_BYTES {
+        return Err(HostError::Io(format!(
+            "storage.get/set: key exceeds {STORAGE_KEY_MAX_BYTES} bytes"
+        )));
+    }
+    if key.starts_with('\u{1f}') || key.contains('\u{1e}') {
+        return Err(HostError::Io(
+            "storage.get/set: key carries a reserved channel separator".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UiWidgetHostProvider;
 
@@ -404,6 +429,31 @@ impl WidgetHostProvider for UiWidgetHostProvider {
 
     fn process_exit(&mut self, code: i32) -> Result<(), HostError> {
         *REQUESTED_EXIT.lock().unwrap() = Some(code);
+        Ok(())
+    }
+
+    fn time_now_sec(&mut self) -> Result<i32, HostError> {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Ok(i32::try_from(secs.min(i32::MAX as u64)).unwrap_or(i32::MAX))
+    }
+
+    fn storage_get(&mut self, key: &str) -> Result<String, HostError> {
+        check_storage_key(key)?;
+        Ok(HOST_STORAGE.lock().unwrap().get(key).cloned().unwrap_or_default())
+    }
+
+    fn storage_set(&mut self, key: &str, value: &str) -> Result<(), HostError> {
+        check_storage_key(key)?;
+        if value.len() > ace_av_core::widget_host::MAX_CALL_BYTES {
+            return Err(HostError::Io(format!(
+                "storage.set: value exceeds {} bytes",
+                ace_av_core::widget_host::MAX_CALL_BYTES
+            )));
+        }
+        HOST_STORAGE.lock().unwrap().insert(key.to_string(), value.to_string());
         Ok(())
     }
 }

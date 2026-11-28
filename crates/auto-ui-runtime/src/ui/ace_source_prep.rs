@@ -8876,6 +8876,35 @@ mod tests {
         assert!(!source_has_toast_rewrite("toast.custom(\"x\")"));
     }
 
+    /// PLAN-1155：宿主存储的读写与具名拒绝边界。
+    #[test]
+    fn plan1155_host_storage_reads_writes_and_rejects_by_name() {
+        use ace_av::age_package::live_session::WidgetHostProvider;
+        use ace_av_core::host::HostError;
+        let mut provider = crate::ui::ace_widget_host::UiWidgetHostProvider::new();
+        let key = "plan1155.host.storage.probe";
+        // 未写的键读回空串（legacy 口径），不是错误。
+        assert_eq!(provider.storage_get(key).unwrap(), "");
+        // 合法写入可重新读到。
+        provider.storage_set(key, "07:30").unwrap();
+        assert_eq!(provider.storage_get(key).unwrap(), "07:30");
+        // 覆盖写。
+        provider.storage_set(key, "08:00").unwrap();
+        assert_eq!(provider.storage_get(key).unwrap(), "08:00");
+        // 畸形键具名拒绝：空键。
+        match provider.storage_get("") {
+            Err(HostError::Io(message)) => assert!(message.contains("empty key"), "{message}"),
+            other => panic!("empty key must be refused by name, got {other:?}"),
+        }
+        // 畸形键具名拒绝：通道分隔符键（越出作用域的保留前缀）。
+        match provider.storage_set("\u{1e}bad", "x") {
+            Err(HostError::Io(message)) => {
+                assert!(message.contains("reserved channel separator"), "{message}")
+            }
+            other => panic!("separator key must be refused by name, got {other:?}"),
+        }
+    }
+
     /// PLAN-1155：通知邮箱的生命周期——桥在 `diff_and_apply` 看到 `__toast`
     /// 新尾巴时入队并记 `push` 日志，宿主 update 循环排干；重复排干不重复投递。
     #[test]
