@@ -19,6 +19,11 @@ use gallery_types: GalleryItem, GalleryRecord
 
 store GalleryStore {
     model {
+        // ---- which lane serves the grid ----
+        // The lane is read here and not in the page: on the checked package lane
+        // `Env.track()` is accepted in a Store handler only (013 reads it so).
+        var windowed bool = false
+
         // ---- the query (a change opens a new generation) ----
         var dir str = ""
         var search_q str = ""
@@ -61,6 +66,13 @@ store GalleryStore {
         var seq int = 0
     }
     on {
+        // The checked lanes serve the grid from windows; the old VM and Vue lanes
+        // keep reading the whole directory.
+        .Init -> {
+            if Env.track() != "vm" && Env.track() != "vue" {
+                .windowed = true
+            }
+        }
         .Query(dir str, search str, sort str) -> {
             if dir != .dir || search != .search_q || sort != .sort_key {
                 .generation = .generation + 1
@@ -91,6 +103,21 @@ store GalleryStore {
                 .offset = 0
                 .status = "none"
             }
+            .need = false
+        }
+        // The directory changed under the same query: a new generation that keeps
+        // the query, with no version and no window, so the next `Range` asks.
+        .Refresh -> {
+            .generation = .generation + 1
+            .snapshot = ""
+            .items = []
+            .records = []
+            .items_count = 0
+            .records_count = 0
+            .total = 0
+            .page_len = 0
+            .offset = 0
+            .status = "none"
             .need = false
         }
         // `start`/`end` are positions inside the current page.
@@ -220,6 +247,20 @@ store GalleryStore {
                 }
             } catch {
                 .found = -1
+            }
+        }
+        // The item at a position of the loaded window (0-based), reported like `Index`.
+        .At(index int) -> {
+            .found = -1
+            if index >= 0 && index < .items.len() {
+                .found = index
+                .found_title = .items[index].title
+                .found_rev = .items[index].sort_key.str()
+                .found_date = .items[index].date
+                .found_meta = .items[index].meta
+                .found_thumb = .items[index].thumb
+                .found_full = .items[index].full
+                .found_key = .items[index].sort_key
             }
         }
         // Forget the item looked up last.

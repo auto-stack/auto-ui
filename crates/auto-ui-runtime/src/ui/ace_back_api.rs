@@ -919,7 +919,9 @@ pub fn update_article(slug str, title str, description str, body str) Article {
         // 字段不同构：保留自己的副本。
         assert_eq!(
             units[1].source,
-            format!("use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n")
+            format!(
+                "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n"
+            )
         );
         // 没有从后端导入：原样。
         assert_eq!(
@@ -1199,6 +1201,10 @@ mod plan1134_structured_body_tests {
 
     /// PLAN-1135（T-02 / V-01）：相册窗口端点的生成客户端——嵌套记录请求体按形参名
     /// 投递，响应是带记录数组的结构化结果，调用方 `.await` 一层。
+    ///
+    /// 生成面如此；**装载面不接受**：记录形参的客户端在 widget 运行时 MIR 校验被拒
+    /// （`mir.dyn.whitelist`，PLAN-1135 §9 D-1135-6），所以 029 的两个窗口端点改用
+    /// 标量形参（下一例）。本例只钉生成器的记录形参形状。
     #[test]
     fn plan1135_photo_window_client_posts_the_nested_record_by_parameter_name() {
         let api = concat!(
@@ -1273,8 +1279,8 @@ widget Probe {
 }
 
 /// PLAN-1135（T-02 余项）：029 自己的 `src/back/api.at` 声明两个窗口端点后，
-/// 生成的 UI 客户端带上它们——嵌套记录按形参名投递、结果是带记录数组的结构化
-/// 值、只等一层。
+/// 生成的 UI 客户端带上它们——形参是标量（记录形参过不了 widget 运行时 MIR 校验）、
+/// 按形参名进体、结果是带记录数组的结构化值、只等一层。
 #[cfg(test)]
 mod plan1135_gallery_api_tests {
     use super::*;
@@ -1296,7 +1302,7 @@ mod plan1135_gallery_api_tests {
                 .join("../../examples/ui/029-photo-gallery/src/back/api.at"),
         )
         .expect("read the gallery api.at");
-        let consumer = "use back.api: photo_window, photo_neighbors, PhotoWindowRequest, PhotoNeighborsRequest, PhotoQuery\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let w = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: \"\", search: \"\", sort: \"mtime_desc\" }, start: 0, limit: 12, snapshot: \"\" }).await\n            let n = photo_neighbors(PhotoNeighborsRequest { query: PhotoQuery { dir: \"\", search: \"\", sort: \"mtime_desc\" }, id: \"\" }).await\n        }\n    }\n}\n";
+        let consumer = "use back.api: photo_window, photo_neighbors\nwidget Probe {\n    msg { Go }\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let w = photo_window(\"\", \"\", \"mtime_desc\", 0, 12, \"\").await\n            let n = photo_neighbors(\"\", \"\", \"mtime_desc\", \"\").await\n        }\n    }\n}\n";
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
         std::fs::create_dir_all(dir.path().join("src/front")).unwrap();
@@ -1308,9 +1314,10 @@ mod plan1135_gallery_api_tests {
             .unwrap_or_else(|error| panic!("the gallery api must be accepted: {error}"));
         let generated = units.last().expect("appended").source.clone();
         for expected in [
-            "pub fn photo_window(arg0 PhotoWindowRequest) ~PhotoWindow {",
-            "pub fn photo_neighbors(arg0 PhotoNeighborsRequest) ~PhotoNeighbors {",
-            "let payload = json.stringify({req: arg0})",
+            "pub fn photo_window(arg0 str, arg1 str, arg2 str, arg3 int, arg4 int, arg5 str) ~PhotoWindow {",
+            "pub fn photo_neighbors(arg0 str, arg1 str, arg2 str, arg3 str) ~PhotoNeighbors {",
+            "let payload = json.stringify({dir: arg0, search: arg1, sort: arg2, start: arg3, limit: arg4, snapshot: arg5})",
+            "let payload = json.stringify({dir: arg0, search: arg1, sort: arg2, id: arg3})",
             "/api/photos/window",
             "/api/photos/neighbors",
         ] {

@@ -393,6 +393,18 @@ fn plan1135_gallery_store_maps_pages_and_finds_loaded_items() {
     store.send("Index", &[text("id-3")]);
     assert_eq!(store.state().found, -1);
 
+    // By its position in the loaded window, for the keys that step one item.
+    store.send("At", &[int(0)]);
+    let first = store.state();
+    assert_eq!((first.found, first.found_title.as_str()), (0, "Photo 304"));
+    store.send("At", &[int(23)]);
+    assert_eq!(store.state().found, 23, "the last item of the window");
+    assert_eq!(store.state().found_title, "Photo 327");
+    store.send("At", &[int(24)]);
+    assert_eq!(store.state().found, -1, "one past the window");
+    store.send("At", &[int(-1)]);
+    assert_eq!(store.state().found, -1);
+
     // The page length is the result's share of this page.
     assert_eq!(loaded.page_len, 50);
     store.send("Page", &[int(200)]);

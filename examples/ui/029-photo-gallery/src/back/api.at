@@ -8,19 +8,9 @@
 // are answered by the host's native photo arm (the loopback proxy and the
 // checked desktop's in-process session). The bodies below are what a lane
 // without that arm answers; the gallery keeps using `/api/photos/scan` there.
-
-pub type PhotoQuery = {
-    dir: str
-    search: str
-    sort: str
-}
-
-pub type PhotoWindowRequest = {
-    query: PhotoQuery
-    start: int
-    limit: int
-    snapshot: str
-}
+// The parameters are plain values: a record parameter has no binding on the
+// checked package lane (its request is packed as a dynamic value the widget
+// runtime's verifier rejects).
 
 pub type PhotoItem = {
     id: str
@@ -43,11 +33,6 @@ pub type PhotoWindow = {
     snapshot: str
 }
 
-pub type PhotoNeighborsRequest = {
-    query: PhotoQuery
-    id: str
-}
-
 pub type PhotoNeighbors = {
     status: str
     prev: str
@@ -59,13 +44,13 @@ pub type PhotoNeighbors = {
 
 /// POST /api/photos/window — one bounded, ordered range of a directory.
 #[api(method = "POST", path = "/api/photos/window")]
-pub fn photo_window(req PhotoWindowRequest) PhotoWindow {
+pub fn photo_window(dir str, search str, sort str, start int, limit int, snapshot str) PhotoWindow {
     return {status: "unavailable", start: 0, items: [], total: 0, has_more: false, snapshot: ""}
 }
 
 /// POST /api/photos/neighbors — the items adjacent to one photo in that order.
 #[api(method = "POST", path = "/api/photos/neighbors")]
-pub fn photo_neighbors(req PhotoNeighborsRequest) PhotoNeighbors {
+pub fn photo_neighbors(dir str, search str, sort str, id str) PhotoNeighbors {
     return {status: "unavailable", prev: "", next: "", position: 0, total: 0, snapshot: ""}
 }
 

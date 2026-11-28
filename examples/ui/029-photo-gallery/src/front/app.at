@@ -21,10 +21,10 @@
 use auto.json
 use std.json: json_is_valid
 // PLAN-1135: the windowed data source and its clients. Only the checked lanes
-// (Env.track() == "ace") use them; the old VM and Vue lanes keep reading the
+// use them (the Store reads the lane); the old VM and Vue lanes keep reading the
 // whole directory through /api/photos/scan.
 use gallery_store: GalleryStore
-use back.api: photo_window, photo_neighbors, PhotoWindowRequest, PhotoNeighborsRequest, PhotoQuery
+use back.api: photo_window, photo_neighbors
 use stylekit.styles: caption_text
 
 // PLAN-046 T-03：接入官方主题包（Auto/Solarized 两族；family 经
@@ -189,7 +189,7 @@ widget App {
         // 以下为 on 段引用的内部消息（仅声明，不改行为）。
         OpenPhoto(str), PrevPhoto, NextPhoto, ApplyView(str), ViewEvent(str), BackToGrid, ToggleFav(str),
         // PLAN-1135: the windowed path (checked lanes only).
-        GalRange(str), GalWinQuery(str), GalWindow, GalWinPublish, GalWinItem, GalWinItemDone
+        GalRange(str), GalWinQuery(str), GalWindow, GalWinRetry, GalWinRefresh, GalWinPublish, GalWinItem, GalWinItemDone
     }
 
     bind {
@@ -445,11 +445,11 @@ widget App {
             // 初始 query 先于首次 scan 发布（浏览器 Tick 的 q_raw 守卫只在
             // query 变化时清 q_error——空串 query 会让 invalid_query 常驻）。
             .query = json.stringify({id: .qf_id, folderId: .qf_folder, text: .qf_text, kind: .qf_kind, page: .qf_page, pageSize: .qf_pageSize})
-            // The checked AGE faces fold this comparison; the old lanes read "vm"/"vue".
-            if Env.track() == "ace" {
-                .win = true
-                .win_view = true
-            }
+            // The lane is the Store's to read: `Env.track()` is accepted in a
+            // Store handler on the checked package lane, not in a page handler.
+            store.Init()
+            .win = .store.windowed
+            .win_view = .win
         }
 
         .RestoreFavorites(value str) -> {
@@ -647,7 +647,7 @@ widget App {
         // 应用查询：分类树 + 过滤 + 排序 + 真实分页 + 发布（结果可信三件套）。
         .GalApply -> {
             if .win_view {
-                .GalWinPublish()
+                .GalWinRefresh()
                 return
             }
             // 分类树（当前目录视角：全部/收藏/各子目录）
@@ -915,13 +915,19 @@ widget App {
         // The browser reports the visible range of the current page.
         .GalRange(ev str) -> {
             if .win_view {
+                // A Store message is not sent from inside a `try` block on the
+                // checked package lane: the range is read there, sent after it.
+                var parsed bool = false
                 try {
                     let request = json.parse(ev)
                     .vr_start = request.start
                     .vr_end = request.end
+                    parsed = true
+                } catch {
+                }
+                if parsed {
                     store.Range(.vr_start, .vr_end)
                     .GalWindow()
-                } catch {
                 }
             }
         }
@@ -945,23 +951,65 @@ widget App {
                 .GalWinPublish()
             }
         }
-        // Send what the store asks for; a retired version is retried once without it.
+        // The directory changed: the same query is read again from its version
+        // on, for the range the viewport shows now.
+        .GalWinRefresh -> {
+            store.Refresh()
+            store.Range(.vr_start, .vr_end)
+            .GalWindow()
+        }
+        // Send what the store asks for; a retired version is asked for again
+        // and sent once more without it. The retry is a second handler and not a
+        // loop or a message to this page: on the checked package lane a Store
+        // message is bound neither inside a `try` block nor inside a loop body,
+        // and a handler may not call itself.
         .GalWindow -> {
-            var tries int = 0
-            while .store.need && tries < 2 {
-                tries = tries + 1
-                let seq int = .store.want_seq
-                store.Sent()
-                let request = PhotoWindowRequest { query: PhotoQuery { dir: .dir, search: .qf_text, sort: photo_gallery_window_sort(.sort_dir) }, start: .store.want_start, limit: .store.want_limit, snapshot: .store.want_snapshot }
-                try {
-                    let answer = photo_window(request).await
-                    store.Adopt(seq, json.stringify(answer))
-                } catch {
-                    store.Failed(seq)
+            if .store.need {
+            let seq int = .store.want_seq
+            store.Sent()
+            var answered bool = false
+            var payload str = ""
+            try {
+                let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).await
+                payload = json.stringify(answer)
+                answered = true
+            } catch {
+            }
+            if answered {
+                store.Adopt(seq, payload)
+            } else {
+                store.Failed(seq)
+            }
+            if .store.status == "stale" {
+                store.Range(.vr_start, .vr_end)
+            }
+                if .store.need {
+                    .GalWinRetry()
+                } else {
+                    .GalWinPublish()
                 }
-                if .store.status == "stale" {
-                    store.Range(.vr_start, .vr_end)
-                }
+            } else {
+                .GalWinPublish()
+            }
+        }
+        .GalWinRetry -> {
+            let seq int = .store.want_seq
+            store.Sent()
+            var answered bool = false
+            var payload str = ""
+            try {
+                let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).await
+                payload = json.stringify(answer)
+                answered = true
+            } catch {
+            }
+            if answered {
+                store.Adopt(seq, payload)
+            } else {
+                store.Failed(seq)
+            }
+            if .store.status == "stale" {
+                store.Range(.vr_start, .vr_end)
             }
             .GalWinPublish()
         }
@@ -986,16 +1034,21 @@ widget App {
             .win_next = ""
             let key str = photo_gallery_window_sort(.sort_dir)
             store.Miss()
+            var item str = ""
             try {
-                let around = photo_neighbors(PhotoNeighborsRequest { query: PhotoQuery { dir: .dir, search: .qf_text, sort: key }, id: .win_want_id }).await
+                let around = photo_neighbors(.dir, .qf_text, key, .win_want_id).await
                 let st str = around.status
                 if st == "ok" {
                     .win_prev = around.prev
                     .win_next = around.next
-                    let one = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: .dir, search: .qf_text, sort: key }, start: around.position, limit: 1, snapshot: "" }).await
-                    store.Item(json.stringify(one))
+                    let one = photo_window(.dir, .qf_text, key, around.position, 1, "").await
+                    item = json.stringify(one)
                 }
             } catch {
+            }
+            if item != "" {
+                store.Item(item)
+            } else {
                 store.Miss()
             }
             .GalWinItemDone()

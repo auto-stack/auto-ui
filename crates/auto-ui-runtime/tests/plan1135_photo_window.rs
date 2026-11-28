@@ -17,10 +17,10 @@
 
 use ace_av::component_event_sessions::{HttpFailure, HttpProvider};
 use auto_ui_runtime::back_proxy::{
-    checked_photo_query_stats, open_checked_file_session, register_checked_photos, start,
-    BackProxyConfig, RunningProxy, SessionSpec,
+    BackProxyConfig, RunningProxy, SessionSpec, checked_photo_query_stats,
+    open_checked_file_session, register_checked_photos, start,
 };
-use auto_ui_runtime::ui::ace_state_bridge::{UiHttpProvider, CHECKED_BACK_SPLIT_ENV};
+use auto_ui_runtime::ui::ace_state_bridge::{CHECKED_BACK_SPLIT_ENV, UiHttpProvider};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -561,14 +561,20 @@ fn assert_contract(
             (Some("ok"), Some(at as u64), Some(COUNT as u64)),
             "{label}: {key}"
         );
+        // An end of the order is spelled with an empty text, never a null: the
+        // declared answer has no optional fields.
         assert_eq!(
             value["prev"].as_str(),
-            at.checked_sub(1).map(|at| asc[at].as_str()),
+            Some(at.checked_sub(1).map_or("", |at| asc[at].as_str())),
             "{label}: {key} previous"
         );
         assert_eq!(
             value["next"].as_str(),
-            (at + 1 < asc.len()).then(|| asc[at + 1].as_str()),
+            Some(if at + 1 < asc.len() {
+                asc[at + 1].as_str()
+            } else {
+                ""
+            }),
             "{label}: {key} next"
         );
     }
@@ -581,11 +587,11 @@ fn assert_contract(
     refused(&unknown, "not_found", &format!("{label}: an unknown id"));
     assert_eq!(
         (
-            unknown["prev"].is_null(),
-            unknown["next"].is_null(),
-            unknown["position"].is_null()
+            unknown["prev"].as_str(),
+            unknown["next"].as_str(),
+            unknown["position"].as_u64()
         ),
-        (true, true, true),
+        (Some(""), Some(""), Some(0)),
         "{label}: {unknown}"
     );
     // A Chinese-titled photo is listed but removed by the `img` filter.

@@ -9,10 +9,10 @@
 //! A generated client posts its record parameter by name (`{"req": {...}}`);
 //! the bare request object is accepted too.
 
-use super::{error_json, ParsedRequest, ProxyReply};
+use super::{ParsedRequest, ProxyReply, error_json};
 use auto_media_core::photo_service::{
-    date_label, display_title, human_size, PhotoEntry, PhotoNeighbors, PhotoQueryService,
-    PhotoWindow, Query, Sort, WindowRequest, WindowStatus, START_MAX, WINDOW_LIMIT_MAX,
+    PhotoEntry, PhotoNeighbors, PhotoQueryService, PhotoWindow, Query, START_MAX, Sort,
+    WINDOW_LIMIT_MAX, WindowRequest, WindowStatus, date_label, display_title, human_size,
 };
 use std::sync::{Arc, Mutex};
 
@@ -78,13 +78,16 @@ pub(crate) fn reply(
         }
         _ => {
             let neighbors = read_neighbors(&mut query, &body);
+            // The declared answer has no optional fields: an end of the order
+            // and an unknown photo are spelled with "" and 0, as the generated
+            // backend's own body does (a null read through a `str` field traps).
             json(
                 200,
                 serde_json::json!({
                     "status": neighbors.status.as_str(),
-                    "prev": neighbors.prev,
-                    "next": neighbors.next,
-                    "position": neighbors.position,
+                    "prev": neighbors.prev.unwrap_or_default(),
+                    "next": neighbors.next.unwrap_or_default(),
+                    "position": neighbors.position.unwrap_or(0),
                     "total": neighbors.total,
                     "snapshot": neighbors.snapshot,
                 }),
@@ -116,9 +119,15 @@ fn int_field(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> 
     object.get(key).and_then(|value| value.as_i64())
 }
 
-/// `None` when the query is not spelled by the contract.
+/// `None` when the query is not spelled by the contract. The query is the body's
+/// `query` object, or its own `dir` / `search` / `sort` fields (the endpoints take
+/// plain parameters: a record parameter has no checked-lane binding, PLAN-1135).
 fn read_query(body: &serde_json::Map<String, serde_json::Value>) -> Option<Query> {
-    let inner = body.get("query")?.as_object()?;
+    let inner = match body.get("query") {
+        Some(serde_json::Value::Object(inner)) => inner,
+        Some(serde_json::Value::Null) | None => body,
+        Some(_) => return None,
+    };
     let dir = text_field(inner, "dir")?;
     let search = text_field(inner, "search")?;
     let sort = Sort::parse(text_field(inner, "sort")?)?;
