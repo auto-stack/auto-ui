@@ -1802,6 +1802,10 @@ pub struct NodeDesktopBridge {
     text_leaf_count: usize,
     last_texts: Vec<Vec<String>>,
     last_states: Vec<Vec<(String, AceStateValue)>>,
+    /// PLAN-1155：受检 `__toast` 通道的每实例消费水位线（已入队的字节数）。
+    /// 追加赋值使载荷只增；桥只把**新增尾巴**解析成通知记录入队，避免重复
+    /// 投递（事件道没有 legacy 的宿主清空回写）。
+    checked_toast_watermark: std::collections::BTreeMap<usize, usize>,
     field_names: Vec<String>,
     /// 证据：dispatch 轨迹（instance, msg, 状态快照）与错误。
     pub dispatch_log: Vec<(usize, String, Vec<(String, String)>)>,
@@ -3128,6 +3132,7 @@ impl NodeDesktopBridge {
             text_leaf_count: shape.text_leaf_count,
             last_texts: vec![per_node_texts.first().cloned().unwrap_or_default(); instances],
             last_states,
+            checked_toast_watermark: std::collections::BTreeMap::new(),
             field_names,
             dispatch_log: Vec::new(),
             tick_accum_ms: Vec::new(),
@@ -3388,6 +3393,7 @@ impl NodeDesktopBridge {
             text_leaf_count: shape.text_leaf_count,
             last_texts,
             last_states,
+            checked_toast_watermark: std::collections::BTreeMap::new(),
             field_names,
             dispatch_log: Vec::new(),
             tick_accum_ms: Vec::new(),
@@ -4643,6 +4649,43 @@ impl NodeDesktopBridge {
     }
 
     /// 差量提交：只对变化的 (实例, 字段) 发 AV apply（实际 UI 效果载体）。
+    /// PLAN-1155：解析受检 `__toast` 载荷里水位线之后的**新增记录**并入队
+    /// （legacy `__toast` 通道格式：`\u{1E}` 分隔记录，每记录
+    /// `kind\u{1F}msg\u{1F}position\u{1F}duration_ms` 四段）。载荷中途被
+    /// 改写变短（不应发生：prep 只生成追加赋值）时水位线重置，避免漏投。
+    fn consume_checked_toast_tail(&mut self, instance: usize, payload: &str) {
+        let watermark = self.checked_toast_watermark.get(&instance).copied().unwrap_or(0);
+        if payload.len() < watermark {
+            self.checked_toast_watermark.insert(instance, 0);
+            return;
+        }
+        let tail = &payload[watermark..];
+        if tail.is_empty() {
+            return;
+        }
+        self.checked_toast_watermark.insert(instance, payload.len());
+        for rec in tail.split('\u{1e}') {
+            if rec.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = rec.split('\u{1f}').collect();
+            if parts.len() != 4 || parts[1].is_empty() {
+                continue;
+            }
+            let duration_ms: u64 = parts[3].parse().unwrap_or(4000);
+            // legacy 消费同款下限（host.rs 解码对 handler 写入记录同样钳制）。
+            let duration_ms = duration_ms.max(200);
+            super::ace_widget_host::enqueue_checked_toast(
+                super::ace_widget_host::CheckedToastNotify {
+                    kind: parts[0].to_string(),
+                    msg: parts[1].to_string(),
+                    position: parts[2].to_string(),
+                    duration_ms,
+                },
+            );
+        }
+    }
+
     fn diff_and_apply(
         &mut self,
         instance: usize,
@@ -4658,6 +4701,14 @@ impl NodeDesktopBridge {
                 .map(|(pn, pv)| pn == name && pv != value)
                 .unwrap_or(true);
             if changed || self.deferred_snapshot {
+                // PLAN-1155：受检 `__toast` 通知通道——载荷只增，按水位线取
+                // 新增尾巴解析入队（legacy 通道同款记录格式；宿主清空回写
+                // 不存在于事件道，故用追加+水位线代替）。
+                if name == "__toast" {
+                    if let AceStateValue::Str(payload) = value {
+                        self.consume_checked_toast_tail(instance, payload);
+                    }
+                }
                 if let Err(e) = self.apply_value(instance, slot, value) {
                     self.errors.push(e);
                 }
@@ -5298,6 +5349,9 @@ impl NodeDesktopBridge {
             "streams": self.stream_evidence(),
             "routes": self.routes.as_ref().map(|routes| routes.evidence()),
             "sqlite_bridge": self.sqlite_bridge.as_ref().map(|b| b.evidence()),
+            // PLAN-1155：受检通知生命周期日志（push/expire 配对）与当前展示栈。
+            "checked_toasts": super::ace_widget_host::checked_toast_log(),
+            "checked_toast_stack": super::ace_widget_host::checked_toast_stack_snapshot(),
         })
     }
 }
@@ -5752,6 +5806,12 @@ impl Component for AceNodeDesktopWindow {
                 });
             }
             NodeDesktopMsg::BridgeTick => {
+                // PLAN-1155：受检通知的宿主编排——压栈、到期清扫（node 桌面
+                // Component 应用无 desktop shell 的 toast 栈，本拍即其宿主腿）。
+                #[cfg(feature = "ace-bridge")]
+                {
+                    crate::ui::ace_widget_host::checked_toast_step();
+                }
                 with_bridge(|b| b.step());
             }
             message @ (NodeDesktopMsg::PackageClick { .. }

@@ -1662,6 +1662,41 @@ fn run_session(
                 }
             }
         }
+        // PLAN-1155（W1 受检通知）：桌面桥在 `diff_and_apply` 看到受检
+        // `__toast` 通道的新尾巴时入队，全局邮箱在此排干——与 legacy
+        // `__toast` 通道同一个堆叠与到期清扫（`__toast_tick`），仅入口不同。
+        #[cfg(feature = "ace-bridge")]
+        {
+            let pending = crate::ui::ace_widget_host::drain_checked_toasts();
+            if !pending.is_empty() {
+                let mut pushed_any = false;
+                for toast in pending {
+                    if toast.msg.is_empty() {
+                        continue;
+                    }
+                    let id = state.desktop.toast_next_id.get();
+                    state.desktop.toast_next_id.set(id + 1);
+                    {
+                        let mut toasts = state.desktop.toasts.borrow_mut();
+                        if toasts.len() >= 8 {
+                            toasts.remove(0);
+                        }
+                        toasts.push(ToastReq {
+                            id,
+                            kind: toast.kind,
+                            msg: toast.msg,
+                            position: toast.position,
+                            shown_at: std::time::Instant::now(),
+                            duration_ms: toast.duration_ms,
+                        });
+                    }
+                    pushed_any = true;
+                }
+                if pushed_any {
+                    *state.app.view_dirty.borrow_mut() = true;
+                }
+            }
+        }
         // Plan 402: on first update, resize window to model's window_width/window_height
         // if declared (lets each example specify its own initial window size via Auto).
         if !state.initial_resize_done.get() {
@@ -1750,9 +1785,36 @@ fn run_session(
             let now = std::time::Instant::now();
             let mut toasts = state.desktop.toasts.borrow_mut();
             let before = toasts.len();
-            toasts.retain(|t| now.duration_since(t.shown_at).as_millis() < t.duration_ms as u128);
+            let mut expired: Vec<ToastReq> = Vec::new();
+            toasts.retain(|t| {
+                let keep = now.duration_since(t.shown_at).as_millis() < t.duration_ms as u128;
+                if !keep {
+                    expired.push(ToastReq {
+                        id: t.id,
+                        kind: t.kind.clone(),
+                        msg: t.msg.clone(),
+                        position: t.position.clone(),
+                        shown_at: t.shown_at,
+                        duration_ms: t.duration_ms,
+                    });
+                }
+                keep
+            });
             let removed = toasts.len() != before;
             drop(toasts);
+            // PLAN-1155：到期事件入 W1 通知日志（与入栈配对读回"按时消失"）。
+            #[cfg(feature = "ace-bridge")]
+            for toast in &expired {
+                crate::ui::ace_widget_host::log_checked_toast(
+                    "expire",
+                    &crate::ui::ace_widget_host::CheckedToastNotify {
+                        kind: toast.kind.clone(),
+                        msg: toast.msg.clone(),
+                        position: toast.position.clone(),
+                        duration_ms: toast.duration_ms,
+                    },
+                );
+            }
             if removed {
                 *state.app.view_dirty.borrow_mut() = true;
             }

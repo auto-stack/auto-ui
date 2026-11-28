@@ -2294,6 +2294,133 @@ fn rewrite_vm_natives(src: &str) -> String {
     out
 }
 
+/// PLAN-1155（W1 受检通知）：把原页 handler 里的外部 `toast(...)` /
+/// `toast.<variant>(...)`（具名 `position:`/`duration:`）归一化成 legacy
+/// `__toast` 受检通道的追加赋值——复用已注册通道的消费/到期/堆叠语义，
+/// 不新增受检宿主效应（116 R-23 记过名的语言面不在本组扩）。只收"消息为
+/// 单一实参 + 字符串字面量 position + 整数字面量 duration"的形状；其余
+/// 原样留下，交给受检检查器具名拒（不静默改写语义）。注释行不动。
+///
+/// 载荷记录与 legacy 通道同格式：`\u{1E}` 分隔记录、每记录
+/// `kind\u{1F}msg\u{1F}position\u{1F}duration_ms` 四段；消息保持**作者书写
+/// 的字面量原样**作拼接操作数（零再转义风险）。桌面桥按消费水位线只取
+/// 新增尾巴（`diff_and_apply` 的 `__toast` 钩），重复/连发都增值可见。
+fn rewrite_toast_notify(src: &str) -> String {
+    const KINDS: [&str; 4] = ["success", "error", "warning", "info"];
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        if line.trim_start().starts_with("//") {
+            out.push_str(line);
+            continue;
+        }
+        let mut line = line.to_owned();
+        // 先点名变体（`toast.success` 等），再扫裸 `toast(`——裸名扫描不会
+        // 命中已改写的片段（call_span 要求名字后紧跟 `(`）。
+        for kind in KINDS {
+            let dotted = format!("toast.{kind}");
+            line = rewrite_toast_calls_in_line(&line, &dotted, kind);
+        }
+        line = rewrite_toast_calls_in_line(&line, "toast", "default");
+        out.push_str(&line);
+    }
+    out
+}
+
+/// `toast` 调用是否已改写进该源（决定要不要注入 `__toast` 模型字段）。
+fn source_has_toast_rewrite(src: &str) -> bool {
+    src.contains(".__toast = .__toast + ")
+}
+
+/// 行内逐个改写 `name(...)` 调用（复用 [`call_span`] 的字符串/配对感知）。
+fn rewrite_toast_calls_in_line(line: &str, name: &str, kind: &str) -> String {
+    let mut line = line.to_owned();
+    let mut from = 0;
+    while let Some((start, open, close)) = call_span(&line, name, from) {
+        let args_text = &line[open + 1..close];
+        let Some(replacement) = toast_notify_replacement(kind, args_text) else {
+            from = close + 1;
+            continue;
+        };
+        line.replace_range(start..close + 1, &replacement);
+        from = start + replacement.len();
+    }
+    line
+}
+
+/// `toast` 一次的实参归一：`<msg>[, position: "<lit>"][, duration: <int>]` →
+/// `.__toast = .__toast + "\u{1E}<kind>\u{1F}" + <msg> + "\u{1F}<pos>\u{1F}<dur>"`
+/// （缺省 bottom-right / 4000，与 legacy `__toast` 通道及 vue-sonner 默认一致）。
+/// 形状不符返回 `None`，调用点原样保留。
+fn toast_notify_replacement(kind: &str, args_text: &str) -> Option<String> {
+    let parts = split_top_level_commas(args_text);
+    let (msg, rest) = parts.split_first()?;
+    if msg.is_empty() {
+        return None;
+    }
+    let mut position: Option<String> = None;
+    let mut duration: Option<String> = None;
+    for part in rest {
+        let (name, value) = part.split_once(':')?;
+        let value = value.trim();
+        match name.trim() {
+            "position" => {
+                let lit = value.strip_prefix('"')?.strip_suffix('"')?;
+                if lit.contains('"') || lit.contains('\\') {
+                    return None;
+                }
+                position = Some(lit.to_string());
+            }
+            "duration" => {
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                duration = Some(value.to_string());
+            }
+            _ => return None,
+        }
+    }
+    Some(format!(
+        ".__toast = .__toast + \"\\u{{1E}}{kind}\\u{{1F}}\" + {msg} + \"\\u{{1F}}{}\\u{{1F}}{}\"",
+        position.as_deref().unwrap_or("bottom-right"),
+        duration.as_deref().unwrap_or("4000"),
+    ))
+}
+
+/// 顶层的逗号切分（跳过字符串字面量与成对括号内部）。
+fn split_top_level_commas(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if in_str => {
+                cur.push(c);
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            '"' => {
+                in_str = !in_str;
+                cur.push(c);
+            }
+            '(' | '[' | '{' if !in_str => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' | ']' | '}' if !in_str => {
+                depth -= 1;
+                cur.push(c);
+            }
+            ',' if !in_str && depth == 0 => parts.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    parts.into_iter().map(|p| p.trim().to_string()).collect()
+}
+
 /// `src[from..]` 里对 `name` 的一次调用：`(名字起点, 左括号, 右括号)`。名字前不能是
 /// 标识符字符或 `.`（排除方法与同后缀的名字），也不能落在字符串字面量里；右括号按
 /// 配对深度找，跳过字符串。
@@ -3132,6 +3259,12 @@ fn prepare_component_source_for_target(
     let mut storage_keys = StorageFields::new();
     out = rewrite_host_storage(&out, &mut host_fields,
         (persist_widget_storage && package_face_target).then_some(&mut storage_keys));
+    // PLAN-1155（W1 受检通知）：外部 `toast()` 处理器闭包——归一化为 legacy
+    // `__toast` 受检通道的追加赋值（复用已注册通道）；字段随存储字段一起注入。
+    out = rewrite_toast_notify(&out);
+    if source_has_toast_rewrite(&out) {
+        host_fields.push(("__toast".to_string(), "str".to_string()));
+    }
     if !host_fields.is_empty() {
         out = inject_model_fields(&out, &host_fields);
     }
@@ -8682,6 +8815,93 @@ mod tests {
         }
 
         /// PLAN-131 T-20：前置内联的记录类型按名去重；同名多块时保留已做 owned 文本
+    /// 改写的那块。
+    /// PLAN-1155：`toast` 改写覆盖原页全部实际形状；载荷为 legacy `__toast`
+    /// 通道记录格式（`\u{1E}` 记录 / `\u{1F}` 四段），消息保持作者字面量原样。
+    #[test]
+    fn plan1155_rewrite_toast_notify_covers_the_original_page_shapes() {
+        let cases = [
+            // 裸 toast + 具名 duration
+            (
+                "toast(\"This toast dismisses in 2 seconds\", duration: 2000)",
+                ".__toast = .__toast + \"\\u{1E}default\\u{1F}\" + \"This toast dismisses in 2 seconds\" + \"\\u{1F}bottom-right\\u{1F}2000\"",
+            ),
+            // 变体 + 具名 position
+            (
+                "toast.info(\"Toast at top-right\", position: \"top-right\")",
+                ".__toast = .__toast + \"\\u{1E}info\\u{1F}\" + \"Toast at top-right\" + \"\\u{1F}top-right\\u{1F}4000\"",
+            ),
+            // 变体裸调（默认 position/duration）
+            (
+                "toast.success(\"Action completed successfully!\")",
+                ".__toast = .__toast + \"\\u{1E}success\\u{1F}\" + \"Action completed successfully!\" + \"\\u{1F}bottom-right\\u{1F}4000\"",
+            ),
+            // 变体 + position + duration 全具名
+            (
+                "toast.warning(\"Slow\", position: \"top-center\", duration: 8000)",
+                ".__toast = .__toast + \"\\u{1E}warning\\u{1F}\" + \"Slow\" + \"\\u{1F}top-center\\u{1F}8000\"",
+            ),
+            // 消息字面量内带括号/逗号（Gallery 的 "(default)" 形状）
+            (
+                "toast.info(\"Toast at bottom-right (default)\", position: \"bottom-right\")",
+                ".__toast = .__toast + \"\\u{1E}info\\u{1F}\" + \"Toast at bottom-right (default)\" + \"\\u{1F}bottom-right\\u{1F}4000\"",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(rewrite_toast_notify(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn plan1155_rewrite_toast_notify_keeps_named_boundaries() {
+        // 注释行不动。
+        let commented = "// toast(\"not a call\")\n";
+        assert_eq!(rewrite_toast_notify(commented), commented);
+        // 未登记变体原样留下（交给受检检查器具名拒）。
+        let unknown = "toast.custom(\"x\")";
+        assert_eq!(rewrite_toast_notify(unknown), unknown);
+        // 非字面量 position / 非整数 duration 不改写。
+        let dyn_pos = "toast(\"m\", position: p)";
+        assert_eq!(rewrite_toast_notify(dyn_pos), dyn_pos);
+        let dyn_dur = "toast(\"m\", duration: d)";
+        assert_eq!(rewrite_toast_notify(dyn_dur), dyn_dur);
+        // 视图里的 toast-provider 元素不受影响。
+        let provider = "toast-provider {}";
+        assert_eq!(rewrite_toast_notify(provider), provider);
+        // 变量名同后缀不误伤。
+        let alias = "mytoast(\"x\")";
+        assert_eq!(rewrite_toast_notify(alias), alias);
+        // 改写可检出（模型字段注入信号）。
+        assert!(source_has_toast_rewrite(rewrite_toast_notify("toast(\"x\")").as_str()));
+        assert!(!source_has_toast_rewrite("toast.custom(\"x\")"));
+    }
+
+    /// PLAN-1155：通知邮箱的生命周期——桥在 `diff_and_apply` 看到 `__toast`
+    /// 新尾巴时入队并记 `push` 日志，宿主 update 循环排干；重复排干不重复投递。
+    #[test]
+    fn plan1155_checked_toast_mailbox_records_and_drains_once() {
+        use crate::ui::ace_widget_host::{
+            checked_toast_log, drain_checked_toasts, enqueue_checked_toast, CheckedToastNotify,
+        };
+        drain_checked_toasts();
+        let toast = CheckedToastNotify {
+            kind: "success".into(),
+            msg: "Saved".into(),
+            position: "top-right".into(),
+            duration_ms: 2500,
+        };
+        let base = checked_toast_log().len();
+        enqueue_checked_toast(toast.clone());
+        let logged = checked_toast_log();
+        assert_eq!(logged.len(), base + 1);
+        assert_eq!(logged[base]["event"], "push");
+        assert_eq!(logged[base]["msg"], "Saved");
+        let drained = drain_checked_toasts();
+        assert_eq!(drained, vec![toast]);
+        assert!(drain_checked_toasts().is_empty());
+    }
+
+    /// PLAN-131 T-20：前置内联的记录类型按名去重；同名多块时保留已做 owned 文本
     /// 改写的那块。
     #[test]
     fn plan131_dedupe_type_blocks_keeps_one_rewritten_block_per_name() {

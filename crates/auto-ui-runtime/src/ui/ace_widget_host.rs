@@ -14,6 +14,122 @@ use ace_av_core::host::HostError;
 /// code here and the window shell turns it into the actual process exit.
 static REQUESTED_EXIT: Mutex<Option<i32>> = Mutex::new(None);
 
+/// PLAN-1155: checked toast notifications are produced by the desktop bridge
+/// (the `__toast` model-field tail observed in `diff_and_apply`), while the
+/// iced toast stack lives on the window update loop — so the bridge records
+/// them process-wide and the host drains the mailbox at the start of every
+/// update (same handoff as `REQUESTED_EXIT`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedToastNotify {
+    pub kind: String,
+    pub msg: String,
+    pub position: String,
+    pub duration_ms: u64,
+}
+
+static CHECKED_TOASTS: Mutex<Vec<CheckedToastNotify>> = Mutex::new(Vec::new());
+
+/// Drain the checked-notification mailbox. The iced host consumes this every
+/// update next to the legacy `__toast` state channel.
+pub fn drain_checked_toasts() -> Vec<CheckedToastNotify> {
+    std::mem::take(&mut *CHECKED_TOASTS.lock().unwrap())
+}
+
+/// PLAN-1155：桥（`diff_and_apply` 的 `__toast` 钩）发现新通知尾巴时的
+/// 入队口——入队即记 `push` 事件，宿主的排干只搬运不重复记账。
+pub fn enqueue_checked_toast(toast: CheckedToastNotify) {
+    log_checked_toast("push", &toast);
+    CHECKED_TOASTS.lock().unwrap().push(toast);
+}
+
+/// 一条已入栈的受检通知（补记入库时刻，供按时到期判定）。
+#[derive(Clone, Debug)]
+struct CheckedToastEntry {
+    toast: CheckedToastNotify,
+    shown_at: std::time::Instant,
+}
+
+/// 受检通知的宿主展示栈（进程级；node 桌面 Component 应用没有 desktop
+/// shell 的 `state.desktop.toasts`，故用本栈承接并排干进宿主渲染/到期）。
+static CHECKED_TOAST_STACK: Mutex<Vec<CheckedToastEntry>> = Mutex::new(Vec::new());
+
+/// 每个宿主编排拍（node 桌面 Component 的 `BridgeTick`）调用：把邮箱新
+/// 记录压入展示栈、按 `shown_at + duration_ms` 清扫到期并记 `expire`。
+/// 返回展示栈是否非空（宿主据此举脏标/决定 toast 层渲染）。
+pub fn checked_toast_step() -> bool {
+    let pending = drain_checked_toasts();
+    let mut stack = CHECKED_TOAST_STACK.lock().unwrap();
+    let now = std::time::Instant::now();
+    for toast in pending {
+        if toast.msg.is_empty() {
+            continue;
+        }
+        stack.push(CheckedToastEntry {
+            toast,
+            shown_at: now,
+        });
+    }
+    if stack.is_empty() {
+        return false;
+    }
+    let mut expired_toasts: Vec<CheckedToastNotify> = Vec::new();
+    stack.retain(|entry| {
+        let keep = now.duration_since(entry.shown_at).as_millis() < entry.toast.duration_ms as u128;
+        if !keep {
+            expired_toasts.push(entry.toast.clone());
+        }
+        keep
+    });
+    for toast in &expired_toasts {
+        log_checked_toast("expire", toast);
+    }
+    !stack.is_empty()
+}
+
+/// W1 验收读回：当前展示栈里的受检通知（kind/msg/position/剩余毫秒）。
+pub fn checked_toast_stack_snapshot() -> Vec<serde_json::Value> {
+    let stack = CHECKED_TOAST_STACK.lock().unwrap();
+    let now = std::time::Instant::now();
+    stack
+        .iter()
+        .map(|entry| {
+            let shown_ms = now.duration_since(entry.shown_at).as_millis() as u64;
+            serde_json::json!({
+                "kind": entry.toast.kind,
+                "msg": entry.toast.msg,
+                "position": entry.toast.position,
+                "duration_ms": entry.toast.duration_ms,
+                "shown_ms": shown_ms,
+            })
+        })
+        .collect()
+}
+
+/// PLAN-1155：W1 收据的事件日志（只追加，进程级）——`event` 为 `push`/
+/// `expire`，由窗口宿主在入栈/到期清扫时记录；桌面桥的 evidence JSON
+/// 带出，供通知"出现→按时消失"的独立读回。
+static CHECKED_TOAST_LOG: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+
+/// Record one checked-toast lifecycle event into the W1 evidence log.
+pub fn log_checked_toast(event: &str, toast: &CheckedToastNotify) {
+    CHECKED_TOAST_LOG.lock().unwrap().push(serde_json::json!({
+        "event": event,
+        "kind": toast.kind,
+        "msg": toast.msg,
+        "position": toast.position,
+        "duration_ms": toast.duration_ms,
+        "at_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+    }));
+}
+
+/// The accumulated checked-toast lifecycle log (W1 evidence readback).
+pub fn checked_toast_log() -> Vec<serde_json::Value> {
+    CHECKED_TOAST_LOG.lock().unwrap().clone()
+}
+
 /// The exit code a checked program requested via `Process.exit`, if any.
 pub fn requested_exit_code() -> Option<i32> {
     *REQUESTED_EXIT.lock().unwrap()
