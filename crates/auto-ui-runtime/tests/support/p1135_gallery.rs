@@ -50,6 +50,10 @@ pub fn mark(note: &str) {
     }
 }
 
+pub fn slashes(path: &Path) -> String {
+    path.to_string_lossy().replace(char::from(92), "/")
+}
+
 pub fn repo(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -183,18 +187,39 @@ pub fn reachable(arms: &[(String, String)], roots: &[String]) -> Vec<(String, St
 /// The consumer page: the real declarations, model and the windowed handlers
 /// each walk needs of the gallery page, behind buttons. Nothing of the
 /// windowed logic is retyped.
+/// What the page under test carries.
+#[derive(Default)]
+pub struct Options {
+    /// Buttons that open the photo of the given id (the viewer path).
+    pub ids: Vec<(&'static str, String)>,
+    /// Other buttons (see `scaffold`).
+    pub extra: Vec<&'static str>,
+    /// The logical length of the page when the real CollectionView is mounted
+    /// on the real data source (as inside AssetBrowser: its items are the data
+    /// source's, in the shape the grid takes, and its requests go to the
+    /// page's own `GalRange`).
+    pub grid: Option<usize>,
+    /// Buttons that look a photo up by its id (`store.Index`), as the page's
+    /// selection and favorites paths do.
+    pub index: Vec<(&'static str, String)>,
+}
+
+/// The consumer page: the real declarations, model and the windowed handlers
+/// each walk needs of the gallery page, behind buttons. Nothing of the
+/// windowed logic is retyped.
 ///
-/// `ids` are buttons that open the photo of the given id (the viewer path);
-/// `extra` names other buttons (see `scaffold`). The real handlers mounted are
-/// those the buttons reach: every handler that inlines the request-and-adopt
-/// path costs the checked lane a separate pass of its verifier, so a walk pays
-/// only for its own.
-pub fn page(ids: &[(&str, &str)], extra: &[&str]) -> String {
+/// The real handlers mounted are those the buttons reach: every handler that
+/// inlines the request-and-adopt path costs the checked lane a separate pass
+/// of its verifier, so a walk pays only for its own.
+pub fn page(options: &Options) -> String {
     let app = read(&repo(GALLERY).join("src/front/app.at"));
     // (`ReloadDir` is the real page's own message.)
     let mut declared =
         String::from("        Go, Far, First, Last, Refresh, Find, All, Sub, Late, Lower,");
-    for (button, _) in ids {
+    for (button, _) in &options.ids {
+        declared.push_str(&format!(" {button},"));
+    }
+    for (button, _) in &options.index {
         declared.push_str(&format!(" {button},"));
     }
     let messages = between(&app, "    msg {", "    bind {").replacen(
@@ -213,6 +238,41 @@ pub fn page(ids: &[(&str, &str)], extra: &[&str]) -> String {
         "/// PLAN-1135: the service's sort key",
         "fn photo_gallery_sort_rows(",
     );
+
+    // The grid on the real data source: the one piece of glue the real page
+    // leaves to AssetBrowser (its records are the grid's items).
+    let (imports, glue, mount) = match options.grid {
+        Some(length) => (
+            format!(
+                "use collection_view.collection_schema: CollectionItem, CollectionCell, CollectionAction\nuse gallery_types: GalleryItem\nuse collection_view_util: cv_item_style\n"
+            ),
+            r#"fn grid_rows(source List<GalleryItem>) List<CollectionItem> {
+    var out List<CollectionItem> = []
+    var i int = 0
+    while i < source.len() {
+        // A fresh list per item: handing a list over moves it.
+        var cells List<CollectionCell> = []
+        var actions List<CollectionAction> = []
+        let item = source[i]
+        out.push(CollectionItem {id: item.id, itemRevision: item.sort_key.str(), label: item.title, kind: "image", icon: "", thumbnailUri: item.thumb, thumbnailState: "ready", cells: cells, actions: actions, defaultActionId: "", disabled: false})
+        i = i + 1
+    }
+    return out
+}
+"#,
+            format!(
+                "            CollectionView (items: grid_rows(.store.items), itemCount: {length}, itemOffset: .store.offset, onrangeRequested: .GalRange($event)) {{}}\n"
+            ),
+        ),
+        None => (String::new(), "", String::new()),
+    };
+    let package = match options.grid {
+        Some(_) => format!(
+            "    use {{ package: collection_view from \"{}\" }}\n",
+            slashes(&repo(GALLERY).join("../../../packages/collection-view"))
+        ),
+        None => String::new(),
+    };
 
     let mut buttons = String::new();
     let mut own = String::new();
@@ -234,7 +294,7 @@ pub fn page(ids: &[(&str, &str)], extra: &[&str]) -> String {
             }
         ));
     }
-    for name in extra {
+    for name in &options.extra {
         let Some(arm) = scaffold(name) else {
             panic!("no test button named {name}")
         };
@@ -246,7 +306,7 @@ pub fn page(ids: &[(&str, &str)], extra: &[&str]) -> String {
         }
         own.push_str(arm);
     }
-    for (button, id) in ids {
+    for (button, id) in &options.ids {
         buttons.push_str(&format!(
             "            button \"{button}\" {{ onclick: .{button} }}\n"
         ));
@@ -254,9 +314,21 @@ pub fn page(ids: &[(&str, &str)], extra: &[&str]) -> String {
             "        .{button} -> {{\n            .win_want_id = \"{id}\"\n            .win_after = \"open\"\n            .GalWinItem()\n        }}\n"
         ));
     }
+    for (button, id) in &options.index {
+        buttons.push_str(&format!(
+            "            button \"{button}\" {{ onclick: .{button} }}\n"
+        ));
+        own.push_str(&format!(
+            "        .{button} -> {{\n            store.Index(\"{id}\")\n        }}\n"
+        ));
+    }
     own = own.replace("LATE", LATE_ANSWER);
     let own_arms = arms(&own);
-    let roots: Vec<String> = own_arms.iter().flat_map(|(_, text)| calls(text)).collect();
+    // The mounted grid reaches the page's range handler too.
+    let mut roots: Vec<String> = own_arms.iter().flat_map(|(_, text)| calls(text)).collect();
+    if options.grid.is_some() {
+        roots.push("GalRange".to_owned());
+    }
     let real = reachable(&real, &roots);
     assert!(
         !real.is_empty(),
@@ -269,15 +341,15 @@ pub fn page(ids: &[(&str, &str)], extra: &[&str]) -> String {
         r#"use auto.json
 use gallery_store: GalleryStore
 use back.api: photo_window, photo_neighbors
-{helpers}
-widget App {{
-{messages}
+{imports}{helpers}
+{glue}widget App {{
+{package}{messages}
 {model}
     view {{
         col {{
             text .status_label {{ }}
             text .cur_title {{ }}
-{buttons}        }}
+{buttons}{mount}        }}
     }}
     on {{
 {own}{real}    }}
@@ -286,7 +358,7 @@ widget App {{
     )
 }
 
-pub fn project(ids: &[(&str, &str)], extra: &[&str]) -> PathBuf {
+pub fn project(options: &Options) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "p1135-gallery-{}-{}",
         std::process::id(),
@@ -320,7 +392,7 @@ pub fn project(ids: &[(&str, &str)], extra: &[&str]) -> PathBuf {
     if let Ok(variant) = std::env::var("P1135_STORE_FILE") {
         std::fs::copy(&variant, root.join("src/front/gallery_store.at")).unwrap();
     }
-    std::fs::write(root.join("src/front/app.at"), page(ids, extra)).unwrap();
+    std::fs::write(root.join("src/front/app.at"), page(options)).unwrap();
     root
 }
 
@@ -658,32 +730,38 @@ pub struct Walk {
 /// late answer, a refresh) or `changes` (the ends of the order, a search text,
 /// another directory).
 pub fn open(kind: &str, count: usize, walk: &str) -> Walk {
+    let expected = expected_titles(false, count);
+    let renewed = expected_titles(true, count);
+    let mut options = Options::default();
+    match walk {
+        "windows" => {
+            options.ids = vec![("Pick", photo_id(&expected[37]))];
+            options.extra = vec!["Go", "Far"];
+        }
+        "retired" => options.extra = vec!["Go", "Far", "Lower", "Late", "Refresh"],
+        "changes" => {
+            options.ids = vec![
+                ("Newest", photo_id(&renewed[0])),
+                (
+                    "Oldest",
+                    photo_id(renewed.last().expect("the oldest photo")),
+                ),
+            ];
+            options.extra = vec!["Go", "Find", "All", "Sub", "ReloadDir"];
+        }
+        other => panic!("no walk named {other}"),
+    }
+    open_with(kind, count, &options)
+}
+
+/// The page of `options` over the fixture, with its first window loaded and
+/// the version that generation adopted.
+pub fn open_with(kind: &str, count: usize, options: &Options) -> Walk {
     let photos = fixture(count);
     settle(&photos);
     let expected = expected_titles(false, count);
-    // A photo outside the first window (its position is 37 in the order), and
-    // the two ends of the order, where one neighbour is missing.
     let renewed = expected_titles(true, count);
-    let pick = || ("Pick", photo_id(expected[37].as_str()));
-    let newest = || ("Newest", photo_id(renewed[0].as_str()));
-    let oldest = || {
-        (
-            "Oldest",
-            photo_id(renewed.last().expect("the oldest photo")),
-        )
-    };
-    // `windows`: the first window, one further down, a photo outside it.
-    let (ids, extra): (Vec<(&str, String)>, Vec<&str>) = match walk {
-        "windows" => (vec![pick()], vec!["Go", "Far"]),
-        "retired" => (vec![], vec!["Go", "Far", "Lower", "Late", "Refresh"]),
-        "changes" => (
-            vec![newest(), oldest()],
-            vec!["Go", "Find", "All", "Sub", "ReloadDir"],
-        ),
-        other => panic!("no walk named {other}"),
-    };
-    let ids: Vec<(&str, &str)> = ids.iter().map(|(name, id)| (*name, id.as_str())).collect();
-    let project = project(&ids, &extra);
+    let project = project(options);
     let topology = topology(
         kind,
         &photos.to_string_lossy(),
