@@ -18,6 +18,7 @@ mod page_support;
 mod ui980;
 
 use auto_ui_runtime::ui::ace_node_desktop::ScriptStep;
+use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
 use page_support::*;
 
 const COUNT: usize = 70;
@@ -32,6 +33,15 @@ struct Gallery {
 
 impl Gallery {
     fn open(kind: &str) -> Gallery {
+        // The page keeps its favorites in the host storage, a real file keyed
+        // by the working directory: these cases get a store of their own.
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let file =
+                std::env::temp_dir().join(format!("p1156-vm-storage-{}.json", std::process::id()));
+            let _ = std::fs::write(&file, "{}");
+            std::env::set_var("AUTO_VM_STORAGE_FILE", file);
+        });
         let photos = fixture(COUNT);
         settle(&photos);
         let project = repo(GALLERY);
@@ -46,6 +56,63 @@ impl Gallery {
             _topology: topology,
             photos,
         }
+    }
+
+    /// Deliver the `key` event of the loaded grid's card number `index` to the
+    /// real CollectionView, exactly as a click on that card's button would.
+    fn card(&mut self, key: &str, index: usize) {
+        let (node, position, args) =
+            auto_ui_runtime::ui::ace_node_desktop::current_session(|session| {
+                let frame = session.package_frame(0).unwrap();
+                let viewports = frame.viewports.clone();
+                assert_eq!(viewports.len(), 1, "one windowed child: {viewports:?}");
+                let mut found: Vec<(String, Vec<String>)> = Vec::new();
+                fn walk(
+                    items: &[ace_av::age_package::WidgetViewItem],
+                    key: &str,
+                    found: &mut Vec<(String, Vec<String>)>,
+                ) {
+                    for item in items {
+                        if let ace_av::age_package::WidgetViewItem::Element(element) = item {
+                            let card = element.properties.iter().any(|(name, value)| {
+                                name == "id" && value.starts_with("cv-") && value.contains('-')
+                            });
+                            if card {
+                                for event in &element.events {
+                                    if event.key == key {
+                                        let args = event
+                                            .args
+                                            .iter()
+                                            .map(|arg| match arg {
+                                                ace_av::age_component::ComponentFieldValue::Str(
+                                                    text,
+                                                ) => text.clone(),
+                                                other => format!("{other:?}"),
+                                            })
+                                            .collect();
+                                        found.push((event.message.clone(), args));
+                                    }
+                                }
+                            }
+                            walk(&element.children, key, found);
+                        }
+                    }
+                }
+                walk(&frame.view, key, &mut found);
+                let viewports = frame.viewports.clone();
+                (
+                    viewports[0].node,
+                    viewports[0].position.clone(),
+                    found[index].clone(),
+                )
+            })
+            .unwrap();
+        let (message, texts) = args;
+        let args: Vec<AceStateValue> = texts.into_iter().map(AceStateValue::Str).collect();
+        self.page
+            .bridge
+            .dispatch_child(0, node, &position, &message, &args)
+            .expect("the grid takes the card event");
     }
 
     /// Step `ticks` times. The page's own periodic timers never let the shared
@@ -85,18 +152,13 @@ impl Gallery {
     /// A scripted click on a reachable action, then stepping until the page
     /// has nothing in flight and no window is wanted.
     fn press(&mut self, action: &str) {
-        let target = self
-            .page
-            .targets
-            .iter()
-            .find(|(name, _)| name == action)
-            .unwrap_or_else(|| panic!("a reachable action {action}"))
-            .1;
+        // The cards of the loaded grid carry actions too, so a target number
+        // is not stable: the click is placed by message name in the frame.
         self.page.bridge.install_script(vec![(
             self.page.ticks + 1,
-            ScriptStep::Click {
+            ScriptStep::ClickMessage {
                 instance: 0,
-                target,
+                message: action.to_owned(),
             },
         )]);
         self.until(|page| {
@@ -105,33 +167,39 @@ impl Gallery {
                 .iter()
                 .any(|(_, message, terminal)| message == action && terminal != "InFlight")
         });
-        self.quiet();
+        self.settle();
+    }
+
+    /// The page wants nothing and has no request in flight, and has been
+    /// stepped a little past that.
+    fn settle(&mut self) {
+        self.until(|page| !page.flag("st_need") && !page.bridge.package_http_in_flight());
+        self.run(80);
     }
 
     /// Deliver a geometry, wait until the grid asked for a range ending at
-    /// `end`, then until the page adopted it.
+    /// `end` (the ask is the page's range message), then until the page
+    /// adopted it.
     fn see(&mut self, geometry: &str, end: i64) {
-        self.viewport(geometry);
-        self.until(|page| page.number("vr_end") == end);
-        self.quiet();
-        // The owner commits the taker's result a little after the taker ran.
-        self.run(60);
-    }
-
-    /// The page has adopted whatever it asked for: nothing is wanted, no
-    /// request is in flight, and the taker has run since.
-    fn quiet(&mut self) {
         let before = self.page.bridge.package_event_log().len();
+        self.viewport(geometry);
+        self.until(|page| {
+            page.number("vr_end") == end
+                && page.bridge.package_event_log().len() > before
+                && page.bridge.package_event_log()[before..]
+                    .iter()
+                    .any(|(_, message, _)| message == "GalRange")
+        });
+        let asked = self.page.bridge.package_event_log().len();
         self.until(|page| {
             let log = page.bridge.package_event_log();
-            !page.flag("st_need")
+            log[asked - 1..]
+                .iter()
+                .any(|(_, message, terminal)| message == "WinTake" && terminal == "Ok")
+                && !page.flag("st_need")
                 && !page.bridge.package_http_in_flight()
-                && log.len() > before
-                && log
-                    .iter()
-                    .skip(before)
-                    .any(|(_, message, _)| message == "WinTake")
         });
+        self.run(80);
     }
 
     /// Hand the real CollectionView inside AssetBrowser one scroll geometry
@@ -265,4 +333,86 @@ fn p1156_the_original_gallery_sorts_the_windowed_source() {
     assert_eq!(gallery.page.number("st_items_count"), 27);
     // The oldest photos are now first: the order changed with the key.
     assert_eq!(gallery.page.text("st_sort_key"), "mtime_asc");
+}
+
+/// The real pagination control's last page reaches the windowed source
+/// through the page's query path: a new page is a new window.
+#[test]
+fn p1156_the_original_gallery_jumps_to_the_last_page() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.number("st_page"), 1);
+
+    // 70 photos, 50 per page: the last page holds the remaining 20.
+    gallery.press("Last");
+    gallery.until(|page| {
+        page.number("st_page") == 2
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("st_items_count") > 0
+    });
+    assert_eq!(gallery.page.number("st_page_len"), 20);
+    assert_eq!(gallery.page.number("total"), COUNT as i64);
+    assert!(gallery.page.number("st_items_count") <= 20);
+    assert_eq!(gallery.page.text("load_error"), "");
+}
+
+/// A click on a card of the real grid selects it through the browser's
+/// selection event; the page favorites it from the toolbar, opens it in the
+/// viewer, steps to the next photo and comes back to the grid.
+#[test]
+fn p1156_the_original_gallery_selects_favorites_opens_and_steps() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.text("selection"), "");
+    assert_eq!(gallery.page.text("fav_json"), "[]");
+    assert_eq!(gallery.page.text("fav_label"), "♡ 收藏");
+
+    // Newest first: the first card is the newest photo of the fixture.
+    let order = expected_titles(false, COUNT);
+    let newest = &order[0];
+    let id = photo_id(newest);
+    gallery.card("onclick", 0);
+    gallery.until(|page| page.text("selection") != "");
+    let selection = gallery.page.text("selection");
+    assert!(selection.contains(&id), "{selection}");
+    assert!(
+        selection.contains(&format!("\"label\":\"{newest}\"")),
+        "{selection}"
+    );
+
+    // The toolbar's favorite button acts on the selection.
+    gallery.press("ToggleFavSelected");
+    gallery.until(|page| page.text("fav_json") != "[]");
+    assert!(gallery.page.text("fav_json").contains(&id));
+    assert!(gallery.page.text("fav_json").contains(newest));
+    // The label is the viewer's: in the grid it keeps its idle text.
+    assert_eq!(gallery.page.text("fav_label"), "♡ 收藏");
+
+    // The toolbar's open button shows the selected photo in the viewer.
+    gallery.press("OpenSelected");
+    gallery.until(|page| page.text("mode") == "view");
+    assert_eq!(gallery.page.text("cur_id"), id);
+    assert_eq!(gallery.page.text("cur_title"), *newest);
+    // It is a favorite now, and it is the first photo: a next, no previous.
+    assert_eq!(gallery.page.text("fav_label"), "❤ 已收藏");
+    assert_eq!(gallery.page.text("prev_id"), "");
+    assert_eq!(gallery.page.text("next_id"), photo_id(&order[1]));
+
+    gallery.press("NextPhoto");
+    gallery.until(|page| page.text("cur_id") == photo_id(&order[1]));
+    assert_eq!(gallery.page.text("cur_title"), order[1]);
+    assert_eq!(gallery.page.text("prev_id"), id);
+    // Not a favorite: the viewer's label follows the photo.
+    assert_eq!(gallery.page.text("fav_label"), "♡ 收藏");
+
+    gallery.press("BackToGrid");
+    gallery.until(|page| page.text("mode") == "grid");
+    // The selection and the favorite survive the round trip.
+    assert!(gallery.page.text("selection").contains(&id));
+    assert!(gallery.page.text("fav_json").contains(&id));
+    assert_eq!(gallery.page.text("load_error"), "");
+    assert_eq!(gallery.page.text("gal_error"), "");
 }
