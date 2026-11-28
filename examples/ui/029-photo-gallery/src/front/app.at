@@ -19,7 +19,6 @@
 // 项）。收藏 id 落 app Storage（photo-gallery.favs），重开保留。
 
 use auto.json
-use std.json: json_is_valid
 // PLAN-1135: the windowed data source and its clients. Only the checked lanes
 // use them (the Store reads the lane); the old VM and Vue lanes keep reading the
 // whole directory through /api/photos/scan.
@@ -38,14 +37,35 @@ style glass_btn_b = "h-9 px-3.5 rounded-full bg-white/10 hover:bg-white/20 text-
 style icon_btn = "h-8 w-8 rounded-lg bg-transparent hover:bg-muted text-muted-foreground hover:text-foreground flex items-center justify-center"
 
 fn photo_gallery_saved_favorites(value str) bool {
+    // The old VM links no `json_is_valid`: the saved text is an array when its
+    // first and last non-blank characters are the brackets and it parses.
     var index int = 0
+    var first int = -1
+    var last int = -1
     for index < value.len() {
         let ch = value.slice(index, index + 1)
-        if ch == "[" { return json_is_valid(value) }
-        if ch != " " && ch != "\n" && ch != "\r" && ch != "\t" { return false }
+        if ch != " " && ch != "\n" && ch != "\r" && ch != "\t" {
+            if first < 0 {
+                first = index
+            }
+            last = index
+        }
         index = index + 1
     }
-    return false
+    if first < 0 {
+        return false
+    }
+    if value.slice(first, first + 1) != "[" || value.slice(last, last + 1) != "]" {
+        return false
+    }
+    var parsed bool = false
+    try {
+        json.parse(value)
+        parsed = true
+    } catch {
+        parsed = false
+    }
+    return parsed
 }
 
 fn photo_gallery_parent_directory(path Str) Str {
