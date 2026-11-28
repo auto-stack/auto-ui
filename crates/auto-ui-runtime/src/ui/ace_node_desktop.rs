@@ -4425,23 +4425,44 @@ impl NodeDesktopBridge {
     }
 
     /// PLAN-1135: deliver a host-computed visible range to a child's viewport handler.
-    /// It takes the child event path an instance owner also uses.
-    pub fn dispatch_child_viewport(&mut self, instance: usize, node: usize, position: &[usize], handler: &str, payload: &str) -> Result<u64, String> {
+    /// PLAN-1135: hand a mounted child's handler one `str`, as the renderer's
+    /// read-back does for the visible range.
+    pub fn dispatch_child_viewport(
+        &mut self,
+        instance: usize,
+        node: usize,
+        position: &[usize],
+        handler: &str,
+        payload: &str,
+    ) -> Result<u64, String> {
+        self.dispatch_child(instance, node, position, handler, &[AceStateValue::Str(payload.to_owned())])
+    }
+
+    /// PLAN-1135: hand a mounted child's handler its arguments, the way a
+    /// key or a click inside the child does (headless callers have no input).
+    pub fn dispatch_child(
+        &mut self,
+        instance: usize,
+        node: usize,
+        position: &[usize],
+        handler: &str,
+        args: &[AceStateValue],
+    ) -> Result<u64, String> {
         if !self.can_dispatch_to_current_lane() {
             return Err("no current display lane".into());
         }
         let identity = self.identities.get(instance).ok_or_else(|| format!("unknown instance {instance}"))?;
         let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
-            return Err("the viewport seam needs the package lane".into());
+            return Err("the child event path needs the package lane".into());
         };
-        match engine.dispatch_child_message(identity, node, position, handler, payload)? {
+        match engine.dispatch_child_message(identity, node, position, handler, args)? {
             // Like a click: the frame the delivery produced goes to the host session.
             DispatchOutcome::Delivered(states) => {
                 self.publish_package_frame(instance, handler, states);
             }
             // An instance owner publishes the frame when the event settles.
             DispatchOutcome::InFlight => {}
-            DispatchOutcome::Dropped(reason) => return Err(format!("viewport delivery dropped: {reason:?}")),
+            DispatchOutcome::Dropped(reason) => return Err(format!("child message dropped: {reason:?}")),
         }
         // The revision the delivery left behind, for the caller's change detection.
         Ok(self.package_revision(instance).unwrap_or(0))

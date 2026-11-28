@@ -1101,13 +1101,13 @@ impl PackageStateEngine {
     /// PLAN-1134（T-02）：派发入口统一记账；终态先按本次返回值登记，在途项由
     /// `poll_http_progress` / 卸载时结算。
     /// PLAN-1135: one host message for a mounted child instance (a single str payload).
-    pub(crate) fn dispatch_child_message(&mut self, identity: &str, node: usize, position: &[usize], message: &str, payload: &str) -> Result<DispatchOutcome, String> {
+    pub(crate) fn dispatch_child_message(&mut self, identity: &str, node: usize, position: &[usize], message: &str, args: &[AceStateValue]) -> Result<DispatchOutcome, String> {
         let inst = self.slot(identity).ok_or_else(|| format!("instance `{identity}` is not mounted"))?;
         if !self.slots[inst].live {
             return Err(format!("instance `{identity}` is released"));
         }
         let anchor = Span { start: self.event_anchor.start, end: self.event_anchor.start };
-        self.dispatch_checked(inst, node, position, message, &[AceStateValue::Str(payload.to_owned())], anchor)
+        self.dispatch_checked(inst, node, position, message, args, anchor)
     }
 
     fn dispatch_checked(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span)

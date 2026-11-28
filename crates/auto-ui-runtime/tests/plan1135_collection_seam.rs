@@ -41,6 +41,10 @@ struct Host {
 
 impl Host {
     fn open() -> Host {
+        Host::open_with(100)
+    }
+
+    fn open_with(count: usize) -> Host {
         let root = std::env::temp_dir().join(format!(
             "p1135-collection-seam-{}-{}",
             std::process::id(),
@@ -58,7 +62,12 @@ impl Host {
         .unwrap();
         let collection = slashes(&repo_root().join("packages/collection-view"));
         let app = root.join("src/front/app.at");
-        std::fs::write(&app, APP.replace("__CV__", &collection)).unwrap();
+        std::fs::write(
+            &app,
+            APP.replace("__CV__", &collection)
+                .replace("itemCount: 100", &format!("itemCount: {count}")),
+        )
+        .unwrap();
         std::fs::write(
             root.join("src/back/api.at"),
             "pub type Info { status str }\n",
@@ -112,8 +121,93 @@ impl Host {
             .dispatch_child_viewport(0, self.node, &self.position, handler, payload)
             .unwrap_or_else(|error| panic!("the child takes {handler}: {error}"));
         for _ in 0..40 {
-            let outcome = self.bridge.step();
-            if matches!(outcome, StepOutcome::Idle) && !self.bridge.package_http_in_flight() {
+            if matches!(self.bridge.step(), StepOutcome::Idle)
+                && !self.bridge.package_http_in_flight()
+            {
+                break;
+            }
+        }
+    }
+
+    /// `(cards, placeholders)` in the child's frame, and the component's
+    /// instance token (the root carries it in its id).
+    fn frame_counts(&self) -> (usize, usize, String) {
+        current_session(|session| {
+            let frame = session.package_frame(0).unwrap();
+            let mut cards = 0;
+            let mut placeholders = 0;
+            let mut token = String::new();
+            fn walk(
+                items: &[ace_av::age_package::WidgetViewItem],
+                cards: &mut usize,
+                placeholders: &mut usize,
+                token: &mut String,
+            ) {
+                for item in items {
+                    if let ace_av::age_package::WidgetViewItem::Element(element) = item {
+                        let get = |key: &str| {
+                            element
+                                .properties
+                                .iter()
+                                .find(|(name, _)| name == key)
+                                .map(|(_, value)| value.clone())
+                        };
+                        if get("title").is_some_and(|title| title.starts_with("item-"))
+                            && element.tag == "button"
+                        {
+                            *cards += 1;
+                        }
+                        if element.tag == "col" && get("style").as_deref() == Some("w-full h-24") {
+                            *placeholders += 1;
+                        }
+                        // The root is the first element in document order;
+                        // the cards' focus ids carry the same prefix.
+                        if let Some(id) = get("id").filter(|id| id.starts_with("cv-")) {
+                            if token.is_empty() {
+                                *token = id.trim_start_matches("cv-").to_owned();
+                            }
+                        }
+                        walk(&element.children, cards, placeholders, token);
+                    }
+                }
+            }
+            walk(&frame.view, &mut cards, &mut placeholders, &mut token);
+            (cards, placeholders, token)
+        })
+        .unwrap()
+    }
+
+    /// The component's identity of item `id` at `index` in the loaded window.
+    fn binding(&self, token: &str, index: usize, id: usize) -> String {
+        let version = format!(
+            "[\"item-{id}\",\"r1\",\"item {id}\",\"file\",\"\",\"\",\"none\",\"\",false,[],[]]"
+        );
+        format!(
+            "{{\"index\":{index},\"instanceToken\":\"{token}\",\"scopeId\":\"\",\"baseRevision\":0,\"id\":\"item-{id}\",\"itemRevision\":\"r1\",\"version\":{}}}",
+            serde_json::to_string(&version).unwrap()
+        )
+    }
+
+    /// A key on the card of item `id` (at `index` in the loaded window).
+    fn key(&mut self, token: &str, index: usize, id: usize, key: &str) {
+        self.send_args(
+            "Keyboard",
+            &[
+                AceStateValue::Str(self.binding(token, index, id)),
+                AceStateValue::Str(key.to_owned()),
+            ],
+        );
+    }
+
+    /// Hand the child a handler's arguments and run until the page is idle.
+    fn send_args(&mut self, handler: &str, args: &[AceStateValue]) {
+        self.bridge
+            .dispatch_child(0, self.node, &self.position, handler, args)
+            .unwrap_or_else(|error| panic!("the child takes {handler}: {error}"));
+        for _ in 0..40 {
+            if matches!(self.bridge.step(), StepOutcome::Idle)
+                && !self.bridge.package_http_in_flight()
+            {
                 break;
             }
         }
@@ -212,4 +306,98 @@ fn plan1135_the_real_collection_view_walks_past_the_loaded_window() {
     // A step that lands inside the loaded window asks for nothing.
     host.send("Move", "right");
     assert_eq!(host.window(), (0, 30), "one column to the right is loaded");
+}
+/// V-06: a page of 300, walked in consecutive segments. Every request is one
+/// bounded segment; together they cover the whole page; the page holds one
+/// segment at a time and a placeholder stands for every other position.
+#[test]
+fn plan1135_the_real_collection_view_walks_a_long_page_in_segments() {
+    const COUNT: usize = 300;
+    let mut host = Host::open_with(COUNT);
+    host.send("Viewport", TOP);
+    assert_eq!(host.window(), (0, 27));
+    let (cards, placeholders, _) = host.frame_counts();
+    assert_eq!(
+        (cards, placeholders),
+        (27, COUNT - 27),
+        "one segment loaded, a placeholder per other position"
+    );
+
+    // The viewport moves down eleven rows at a time: a segment's margin ends
+    // where the next one's begins, so the walk leaves no gap.
+    let rows = COUNT.div_ceil(3);
+    let mut covered = 27;
+    let mut segments = vec![(0, 27)];
+    for first_row in (11..rows).step_by(11) {
+        let last_row = (first_row + 7).min(rows);
+        let payload = format!(
+            r#"{{"start":{},"end":{},"cols":3,"offset":{},"viewportH":843,"contentH":{}}}"#,
+            first_row * 3,
+            last_row * 3,
+            first_row * 132,
+            rows * 132 + 8
+        );
+        host.send("Viewport", &payload);
+        let (start, end) = host.window();
+        assert!(
+            end - start <= 64,
+            "segment [{start},{end}) is longer than one response"
+        );
+        assert!(
+            start <= covered,
+            "segment [{start},{end}) leaves a gap before {covered}"
+        );
+        covered = end;
+        segments.push((start, end));
+    }
+    assert_eq!(
+        covered, COUNT as i64,
+        "the walk reached the end of the page"
+    );
+    assert!(
+        segments.len() >= 3,
+        "the page came in several segments: {segments:?}"
+    );
+    let (cards, placeholders, _) = host.frame_counts();
+    assert!(cards <= 64, "the page holds one segment: {cards} cards");
+    assert_eq!(
+        cards + placeholders,
+        COUNT,
+        "a placeholder for every evicted position"
+    );
+}
+
+/// V-06: an item's identity is only honoured while its segment is loaded. A
+/// current identity moves past the loaded window (End asks for the tail); the
+/// identity of an item that was evicted moves nothing.
+#[test]
+fn plan1135_the_real_collection_view_refuses_an_evicted_items_identity() {
+    let mut host = Host::open();
+    host.send("Viewport", TOP);
+    assert_eq!(host.window(), (0, 27));
+    let (_, _, token) = host.frame_counts();
+
+    // item-0 is loaded: End on its card asks for the page tail.
+    host.key(&token, 0, 0, "end");
+    assert_eq!(
+        host.window(),
+        (93, 100),
+        "a current identity reaches the page tail"
+    );
+
+    // item-0 is now evicted: the same identity moves nothing.
+    host.key(&token, 0, 0, "home");
+    assert_eq!(
+        host.window(),
+        (93, 100),
+        "an evicted item's identity is refused"
+    );
+
+    // The first item of the loaded segment is current: Home asks for item-0.
+    host.key(&token, 0, 93, "home");
+    assert_eq!(
+        host.window(),
+        (0, 7),
+        "a current identity asks for the first item"
+    );
 }
