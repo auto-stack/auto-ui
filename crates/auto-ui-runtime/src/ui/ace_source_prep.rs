@@ -2265,7 +2265,7 @@ const FILE_BASENAME_HELPER: &str = "fn __p116_file_basename(path str) Str {\n   
 /// * `file_basename(…)`：纯文本函数，由 [`FILE_BASENAME_HELPER`] 顶上。
 ///
 /// 注释行不动。
-fn rewrite_vm_natives(src: &str) -> String {
+pub(crate) fn rewrite_vm_natives(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut need_basename = false;
     for line in src.split_inclusive('\n') {

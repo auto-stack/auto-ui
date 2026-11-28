@@ -3206,6 +3206,14 @@ impl NodeDesktopBridge {
         rewrite: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Self, String> {
         let mut units = super::ace_source_prep::prepare_store_units(units);
+        // PLAN-116 R-23 / PLAN-1155（T-04 复验）：load_app 的单元链只过
+        // `prepare_store_units`（纯 store 仿真），不过带 `rewrite_vm_natives`
+        // 的 `prepare_package_source`——030 的 `dialog_open`/`file_basename`
+        // 因此漏改写、整包停在 `unknown function dialog_open`。这里按
+        // 116 合同补上（幂等：已改写的单元二次通过无操作）。
+        for unit in &mut units {
+            unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
+        }
         // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
         // 里做这一步；这里的整应用此前只看入口单元。
         // PLAN-1146：`use { package: … }` 可以声明在任一兄弟单元里（015 的
