@@ -76,7 +76,12 @@ pub(super) fn front_package_units_with(
             version: "1.0.0".into(),
             id,
             source: super::ace_widget_packages::normalize_legacy_json_import(if is_store_unit {
-                rewrite(&source)
+                // PLAN-1154（020 首错）：纯 store 单元不走完整包面 prep，但同样按
+                // 116 R-20 的 VM 旧拼写规则归一顶层 helper 的结果位 `str` →
+                // `Str`（`fn fmt_clock(sec float) str`），否则 store 作为
+                // `app::<unit>` 独立模块编译时 owned 拼接被
+                // `expected str, found Str` 拒。
+                super::ace_source_prep::normalize_store_helper_results(&rewrite(&source))
             } else {
                 super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
             }),

@@ -2458,6 +2458,15 @@ fn parenthesize_multiline_operands(src: &str) -> String {
     out
 }
 
+/// 纯 store 单元的顶层 helper **结果位** `str` → owned `Str` 归一（与
+/// [`own_helper_results`] 同一规则；PLAN-1154：020 的 player_store 作为
+/// `app::player_store` 独立模块编译时，`fn fmt_clock(sec float) str` 的
+/// owned 拼接返回被受检面按借用结果拒——store 单元跳过完整包面 prep，
+/// 只在此补这一处归一）。
+pub fn normalize_store_helper_results(src: &str) -> String {
+    own_helper_results(src)
+}
+
 /// 顶层 helper **结果位**的 `str` 改写成 owned `Str`（`fn f(x float) str {` →
 /// `fn f(x float) Str {`；等长，字节偏移不变）。对本单元自己的与随 store 搬来的
 /// helper 一视同仁（都从列 0 起）。
