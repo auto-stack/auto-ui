@@ -5485,6 +5485,7 @@ pub fn prepare_store_units(
         unit.source = hoist_top_level_imports(&unit.source);
         unit.source = rewrite_package_list_params(&unit.source);
         unit.source = promote_app_helper_fns(&unit.source);
+        unit.source = rewrite_missing_text_builtins(&unit.source);
         unit.source = rewrite_inline_lambda_events(&unit.source);
         unit.source = rewrite_store_refresh_calls(&unit.source, &refresh_handlers);
     }
@@ -5851,6 +5852,314 @@ fn rewrite_inline_lambda_events(src: &str) -> String {
     out
 }
 
+
+/// PLAN-1153（011 真语料）：checked AGE 面缺的三个**文本/列表**内建的宿主等价改写。
+///
+/// 原语言里它们是 VM/TS 车道的内建：`s.is_digit()`、`s.to_float()`、`xs.pop()`。
+/// ACE 面没有这三个方法（新增一个内建要穿过约 20 个文件），但语义都能用已有的
+/// 受检能力表达，所以在包面 prep 里改写：
+/// - `s.is_digit()` → `plan1153_is_digit(s)`（`len`/`slice`/`==`）；
+/// - `s.to_float()` → `plan1153_to_float(s)`（十进制逐位，`int as float`）；
+/// - 独占一行的 `xs.pop()` → `xs.remove(xs.len() - 1)`（集合方法表本有 `remove`；
+///   `pop` 只是标准库对它的包装，且只对 `List<int>` 开放）。只改**语句位、接收者是
+///   无调用的简单路径**的调用，取值处的 `pop()` 不动。
+/// 接收者按括号配平向左扫描，所以 `a[i].to_float()`、`f(x).is_digit()` 也能改写。
+/// - 「`var x str = xs[xs.len() - 1]` 的下一行是 `xs.pop()`」这一对是**读出末元素再移除**，合成一次
+///   受检的移出 `var x Str = xs.remove(xs.len() - 1)`（整元素读是视图，不能当值绑定）。
+/// 用到哪个 helper 才把哪个 helper 的源追加到单元末尾。
+pub(crate) fn rewrite_missing_text_builtins(src: &str) -> String {
+    if !src.contains(".is_digit()") && !src.contains(".to_float()") && !src.contains(".pop()") {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut used = [false; 2];
+    // PLAN-1153：先合成「读末元素 + pop」对（此时 pop 还没被改写）。
+    let src = &join_read_then_pop(src);
+    // PLAN-1153：「`xs.push(EXPR.to_string())`」先落到局部，再以 `.move` 推入。
+    let src = &bind_pushed_text(src);
+    for line in src.split_inclusive(LINE_FEED) {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let tail = &line[body.len()..];
+        // 语句位的 `xs.pop()`：整行只有这一个调用。
+        if let Some(receiver) = body.trim().strip_suffix(".pop()").and_then(simple_receiver) {
+            let indent = &body[..body.len() - body.trim_start().len()];
+            let _ = receiver;
+            let trimmed = body.trim();
+            let target = &trimmed[..trimmed.len() - ".pop()".len()];
+            out.push_str(indent);
+            out.push_str(&format!("{target}.remove({target}.len() - 1)"));
+            out.push_str(tail);
+            continue;
+        }
+        let mut replaced = body.to_string();
+        for (index, (method, helper)) in [("is_digit", "plan1153_is_digit"), ("to_float", "plan1153_to_float")]
+            .into_iter()
+            .enumerate()
+        {
+            let needle = format!(".{method}()");
+            let mut scan = 0usize;
+            while let Some(hit) = replaced[scan..].find(&needle) {
+                let dot = scan + hit;
+                let Some(start) = receiver_start(&replaced, dot) else {
+                    scan = dot + needle.len();
+                    continue;
+                };
+                let receiver = replaced[start..dot].to_string();
+                if receiver.is_empty() {
+                    scan = dot + needle.len();
+                    continue;
+                }
+                used[index] = true;
+                replaced.replace_range(start..dot + needle.len(), &format!("{helper}({receiver})"));
+                scan = start + helper.len() + 2 + receiver.len();
+            }
+        }
+        out.push_str(&replaced);
+        out.push_str(tail);
+    }
+    if used[0] {
+        out.push_str(IS_DIGIT_HELPER);
+    }
+    if used[1] {
+        out.push_str(TO_FLOAT_HELPER);
+    }
+    out
+}
+
+/// 把相邻两行「`var NAME T = EXPR`（EXPR 恰含一处 `RECV[RECV.len() - 1]`）」＋「`RECV.pop()`」
+/// 合成一行 `var NAME T = EXPR'`：该处下标读改成 `RECV.remove(RECV.len() - 1)`，`T` 为
+/// 借用的 `str` 时改成拥有的 `Str`。接收者须是无调用的简单路径；其它形状原样保留。
+fn join_read_then_pop(src: &str) -> String {
+    if !src.contains(".pop()") {
+        return src.to_string();
+    }
+    let lines: Vec<&str> = src.split_inclusive(LINE_FEED).collect();
+    let mut out = String::with_capacity(src.len());
+    let mut index = 0usize;
+    while index < lines.len() {
+        let Some(joined) = read_then_pop(&lines[index..]) else {
+            out.push_str(lines[index]);
+            index += 1;
+            continue;
+        };
+        out.push_str(&joined);
+        index += 2;
+    }
+    out
+}
+
+fn read_then_pop(lines: &[&str]) -> Option<String> {
+    if lines.len() < 2 {
+        return None;
+    }
+    let first = lines[0].trim_end_matches(['\r', '\n']);
+    let second = lines[1].trim_end_matches(['\r', '\n']);
+    let tail = &lines[0][first.len()..];
+    let receiver = second.trim().strip_suffix(".pop()")?;
+    simple_receiver(receiver)?;
+    let indent = &first[..first.len() - first.trim_start().len()];
+    if second.trim() != format!("{receiver}.pop()") || !second.starts_with(indent) {
+        return None;
+    }
+    let rest = first.trim().strip_prefix("var ")?;
+    let (head, expr) = rest.split_once(" = ")?;
+    let last = format!("{receiver}[{receiver}.len() - 1]");
+    if expr.matches(&last).count() != 1 {
+        return None;
+    }
+    let moved = format!("{receiver}.remove({receiver}.len() - 1)");
+    let head = if head.ends_with(" str") {
+        format!("{} Str", &head[..head.len() - 4])
+    } else {
+        head.to_string()
+    };
+    Some(format!("{indent}var {head} = {}{tail}", expr.replacen(&last, &moved, 1)))
+}
+
+/// 「`RECV.push(EXPR.to_string())`」独占一行时改成两行：
+/// `var __p1153_text Str = EXPR.to_string()` ＋ `RECV.push(__p1153_text.move)`。
+/// 受检面要求推入的拥有元素是整局部的 `.move` 或新构造，方法调用结果两者都不是。
+fn bind_pushed_text(src: &str) -> String {
+    if !src.contains(".push(") || !src.contains(".to_string())") {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut n = 0usize;
+    for line in src.split_inclusive(LINE_FEED) {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let tail = &line[body.len()..];
+        let indent = &body[..body.len() - body.trim_start().len()];
+        let hit = body
+            .trim()
+            .strip_suffix(".to_string())")
+            .and_then(|rest| rest.split_once(".push("))
+            .filter(|(receiver, _)| simple_receiver(receiver).is_some())
+            .map(|(receiver, value)| (receiver.to_string(), value.to_string()));
+        match hit {
+            Some((receiver, value)) if !value.is_empty() => {
+                n += 1;
+                out.push_str(&format!("{indent}var __p1153_text Str = {value}.to_string(){tail}"));
+                out.push_str(&format!("{indent}{receiver}.push(__p1153_text.move){tail}"));
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
+fn simple_receiver(target: &str) -> Option<&str> {
+    (target.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && target.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_'))
+    .then_some(target)
+}
+
+/// `dot` 是方法调用的点号；返回接收者表达式的起点：标识符或点路径，中间可以有
+/// 配平的 `()`/`[]` 组（组内的字符串字面量整体跳过）。其它形状（运算表达式等）
+/// 不算成员接收者，返回 `None`，原调用保持不动。
+fn receiver_start(text: &str, dot: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let ident_byte = |b: u8| matches!(b, b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9');
+    let mut i = dot;
+    loop {
+        if i == 0 {
+            return None;
+        }
+        let k = i - 1;
+        if ident_byte(bytes[k]) {
+            let mut start = k;
+            while start > 0 && ident_byte(bytes[start - 1]) {
+                start -= 1;
+            }
+            i = continuation(bytes, start, ident_byte)?;
+            if i == usize::MAX {
+                return Some(start);
+            }
+            continue;
+        }
+        let (open, close) = match bytes[k] {
+            b')' => (b'(', b')'),
+            b']' => (b'[', b']'),
+            _ => return None,
+        };
+        // 从 `k`（闭括号）向左走到配平的开括号。
+        let mut k = k;
+        let mut depth = 0i32;
+        loop {
+            let c = bytes[k];
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            } else if c == b'"' {
+                // 字符串字面量的闭引号：向左找到它的开引号。
+                while k > 0 && bytes[k - 1] != b'"' {
+                    k -= 1;
+                }
+                if k == 0 {
+                    return None;
+                }
+            }
+            if k == 0 {
+                return None;
+            }
+            k -= 1;
+        }
+        // 组前面紧挨的名字属于接收者（`nums[0]`、`f(x)`）。
+        let mut k = k;
+        while k > 0 && ident_byte(bytes[k - 1]) {
+            k -= 1;
+        }
+        i = continuation(bytes, k, ident_byte)?;
+        if i == usize::MAX {
+            return Some(k);
+        }
+    }
+}
+
+/// `start` 之前若是一个点号，返回点号的下标（接收者还要继续向左延伸）；
+/// 否则接收者到此为止（`f(x)`、`xs[i]` 的名字/列表紧挨着组，也是完整接收者）。
+fn continuation(bytes: &[u8], start: usize, ident_byte: impl Fn(u8) -> bool) -> Option<usize> {
+    if start == 0 {
+        return Some(usize::MAX);
+    }
+    if bytes[start - 1] == b'.' {
+        Some(start - 1)
+    } else {
+        Some(usize::MAX)
+    }
+}
+
+const IS_DIGIT_HELPER: &str = "\
+/// 宿主 prep 嫁接：`s.is_digit()` 的纯 Auto 等价（单个 ASCII 数字字符）。
+pub fn plan1153_is_digit(s str) bool {
+    if s.len() != 1 {
+        return false
+    }
+    if plan1153_digit(s.slice(0, 1)) >= 0 {
+        return true
+    }
+    return false
+}
+
+/// 单个十进制数字字符 → 0..9，其余 → -1。
+pub fn plan1153_digit(c str) int {
+    if c == \"0\" { return 0 }
+    if c == \"1\" { return 1 }
+    if c == \"2\" { return 2 }
+    if c == \"3\" { return 3 }
+    if c == \"4\" { return 4 }
+    if c == \"5\" { return 5 }
+    if c == \"6\" { return 6 }
+    if c == \"7\" { return 7 }
+    if c == \"8\" { return 8 }
+    if c == \"9\" { return 9 }
+    return -1
+}
+";
+
+const TO_FLOAT_HELPER: &str = "\
+/// 宿主 prep 嫁接：`s.to_float()` 的纯 Auto 等价（十进制，可带符号与小数部分）。
+pub fn plan1153_to_float(s str) float {
+    var i int = 0
+    var n int = s.len()
+    var neg bool = false
+    if n > 0 {
+        if s.slice(0, 1) == \"-\" {
+            neg = true
+            i = 1
+        }
+    }
+    var whole int = 0
+    var frac int = 0
+    var scale int = 1
+    var in_frac bool = false
+    while i < n {
+        var c str = s.slice(i, i + 1)
+        var d int = plan1153_digit(c)
+        if d >= 0 {
+            if in_frac {
+                frac = frac * 10 + d
+                scale = scale * 10
+            } else {
+                whole = whole * 10 + d
+            }
+        } else {
+            if c == \".\" {
+                in_frac = true
+            }
+        }
+        i = i + 1
+    }
+    var v float = whole as float + frac as float / scale as float
+    if neg {
+        return 0.0 - v
+    }
+    return v
+}
+";
 /// PLAN-1153（011/018 真语料）：应用自己前端单元的**顶层函数**提升为 `pub fn`。
 ///
 /// 原语言里跨单元 `use unit: fn` 不要求 `pub`（011 的 `prog_util.at`、018 的
@@ -9996,6 +10305,38 @@ mod plan110_tests {
 
     /// PLAN-1153（011/018 真语料）：应用前端单元的顶层函数补 `pub`（绑定器的可见性合同不动）；
     /// 嵌套函数、`view fn`、已带 `pub` 的行都不动，无顶层函数的单元逐字节不变。
+    #[test]
+    /// PLAN-1153（011 真语料）：`is_digit`/`to_float` 改写到嫁接的纯 Auto helper，
+    /// 接收者可以是下标或调用表达式；只嫁接用到的 helper。
+    #[test]
+    fn plan1153_text_builtins_are_rewritten_to_grafted_helpers() {
+        let raw = "fn f(nums List<str>, ch str) bool {\n    if ch.is_digit() {\n        return true\n    }\n    var b float = nums[0].to_float()\n    return b > 0.0\n}\n";
+        let out = rewrite_missing_text_builtins(raw);
+        assert!(out.contains("if plan1153_is_digit(ch) {"), "{out}");
+        assert!(out.contains("var b float = plan1153_to_float(nums[0])"), "{out}");
+        assert!(out.contains("pub fn plan1153_is_digit(s str) bool {"), "{out}");
+        assert!(out.contains("pub fn plan1153_to_float(s str) float {"), "{out}");
+        assert!(!raw.contains("plan1153_"));
+        let none = "widget App {\n    view { col {} }\n}\n";
+        assert_eq!(rewrite_missing_text_builtins(none), none);
+        let only_pop = "fn f(xs List<str>) int {\n    xs.pop()\n    return xs.len()\n}\n";
+        let out = rewrite_missing_text_builtins(only_pop);
+        assert!(out.contains("xs.remove(xs.len() - 1)"), "{out}");
+        assert!(!out.contains("plan1153_"), "pop alone grafts no helper: {out}");
+    }
+
+    /// PLAN-1153（011 真语料）：「读末元素 + pop」合成一次受检的 `remove`；
+    /// `push(x.to_string())` 先落局部再 `.move`。取值处的下标读、其它形状都不动。
+    #[test]
+    fn plan1153_read_then_pop_and_pushed_text_become_checked_forms() {
+        let raw = "fn g(ops List<str>, nums List<str>, result float) {\n    var op str = ops[ops.len() - 1]\n    ops.pop()\n    var b float = plan1153_to_float(nums[nums.len() - 1])\n    nums.pop()\n    var keep str = ops[ops.len() - 1]\n    nums.push(result.to_string())\n}\n";
+        let out = rewrite_missing_text_builtins(raw);
+        assert!(out.contains("var op Str = ops.remove(ops.len() - 1)"), "{out}");
+        assert!(out.contains("var b float = plan1153_to_float(nums.remove(nums.len() - 1))"), "{out}");
+        assert!(out.contains("var keep str = ops[ops.len() - 1]"), "{out}");
+        assert!(out.contains("var __p1153_text Str = result.to_string()\n    nums.push(__p1153_text.move)"), "{out}");
+        assert!(!out.contains(".pop()"), "{out}");
+    }
     #[test]
     fn plan1153_app_helper_functions_are_promoted_for_the_package_face() {
         let raw = "use util: pick
