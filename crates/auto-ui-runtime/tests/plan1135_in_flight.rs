@@ -114,8 +114,7 @@ fn superseded_answer(kind: &str) {
     // it publishes nothing: the page keeps what it had and asks again for the
     // query it now holds.
     assert!(gate::release(WINDOW), "A was held");
-    walk.page
-        .step_while(|_| gate::arrivals().len() < 2, 600);
+    walk.page.step_while(|_| gate::arrivals().len() < 2, 600);
     let dropped = shown(&walk.page);
     assert_eq!(
         (dropped.total, dropped.items, dropped.offset),
@@ -159,11 +158,7 @@ fn superseded_answer(kind: &str) {
         vec![1, 2],
         "{kind}: A's answer finished first, the retried request second"
     );
-    assert_eq!(
-        gate::in_flight(),
-        0,
-        "{kind}: one request ran at a time"
-    );
+    assert_eq!(gate::in_flight(), 0, "{kind}: one request ran at a time");
     gate::clear();
 }
 
@@ -214,8 +209,7 @@ fn coalesced_intents(kind: &str) {
     // the two newer intents have been coalesced into one request, which goes out
     // for the newest of them.
     assert!(gate::release(WINDOW), "A was held");
-    walk.page
-        .step_while(|_| gate::arrivals().len() < 2, 600);
+    walk.page.step_while(|_| gate::arrivals().len() < 2, 600);
     let asked = gate::bodies();
     assert!(
         asked[1].contains("\"dir\":\"sub\""),

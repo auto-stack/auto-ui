@@ -29,7 +29,7 @@ mod page_support;
 mod ui980;
 
 use auto_ui_runtime::ui::ace_node_desktop::{
-    current_session, AceNodeDesktopWindow, NodeDesktopBridge, StepOutcome,
+    AceNodeDesktopWindow, NodeDesktopBridge, StepOutcome, current_session,
 };
 use page_support::*;
 use std::time::{Duration, Instant};

@@ -13,9 +13,7 @@
 #![allow(dead_code)]
 
 use auto_ui_runtime::ui::ace_node_desktop::{NodeDesktopBridge, ScriptStep, StepOutcome};
-use auto_ui_runtime::ui::ace_state_bridge::{
-    AceStateValue, CHECKED_BACK_SPLIT_ENV, request_gate,
-};
+use auto_ui_runtime::ui::ace_state_bridge::{AceStateValue, CHECKED_BACK_SPLIT_ENV, request_gate};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -738,8 +736,13 @@ impl Page {
     pub fn apply(&mut self, button: &str) {
         let tick = self.ticks + 1;
         let target = self.target(button);
-        self.bridge
-            .install_script(vec![(tick, ScriptStep::Click { instance: 0, target })]);
+        self.bridge.install_script(vec![(
+            tick,
+            ScriptStep::Click {
+                instance: 0,
+                target,
+            },
+        )]);
         let settled = |page: &Page| {
             page.bridge
                 .package_event_log()
