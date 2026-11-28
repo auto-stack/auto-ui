@@ -23,6 +23,29 @@ pub(crate) fn open_app(spec: &SessionSpec) -> Result<FileBackendSession, String>
         .map_err(|error| error.to_string())
 }
 
+/// PLAN-1135：给受检桌面的应用身份（如 `checked-desktop`）挂上有序照片读。
+/// 进程内请求的键是 `file-session-<nonce>`，到不了回环代理那条照片臂，所以
+/// 查询服务按会话自己的 `app_id` 登记在这里。`base` 是响应里缩略图与原图
+/// URL 的前缀，应指向真正供字节的那个代理。
+pub(crate) fn add_native_photo(app_id: &str, photo_root: Option<String>, base: &str) {
+    use super::ProxyShared;
+    ProxyShared::register_photo(
+        &NATIVE_FILES,
+        super::NativePhotoApp {
+            app_id: app_id.to_string(),
+            photo_root,
+        },
+        base,
+    );
+}
+
+/// PLAN-1135：该应用身份的照片查询计数。
+pub(crate) fn photo_query_stats(
+    app_id: &str,
+) -> Option<auto_media_core::photo_service::QueryStats> {
+    NATIVE_FILES.photo_query_stats(app_id)
+}
+
 impl FileBackendSession {
     pub(crate) fn file_access(&self) -> Arc<FileSession> {
         self.access.clone()
@@ -92,6 +115,19 @@ impl FileBackendSession {
             // 与 split 的传输失败同文（状态码 + 响应体，含稳定码
             // `sys.kill.permission_denied`）——调用方据此可辨"授权拒绝"。
             return Err(format!("HTTP {status}: {body:.200}"));
+        }
+        // PLAN-1135：有序照片读由原生照片臂按本会话的应用身份直答——
+        // `route_request` 对 `file-session-` 键跳过共享资源路由，到不了那条臂。
+        if let Some(reply) = self.shared.try_native_photo_query(&self.app_id, &path, &req) {
+            return match reply {
+                ProxyReply::Response { status, body, .. } if (200..300).contains(&status) => {
+                    String::from_utf8(body).map_err(|error| error.to_string())
+                }
+                ProxyReply::Response { status, .. } => {
+                    Err(format!("checked backend returned HTTP {status}"))
+                }
+                _ => Err("checked backend expected a JSON response".into()),
+            };
         }
         match route_request(&self.shared, &req) {
             ProxyReply::Response { status, body, .. } if (200..300).contains(&status) => {

@@ -1,0 +1,22 @@
+// src/front/gallery_types.at — PLAN-1135: records of the gallery's windowed data source.
+
+/// One photo as the gallery shows it (a window item of the ordered result).
+pub type GalleryItem {
+    id str
+    title str
+    date str
+    meta str
+    thumb str
+    full str
+    sort_key int
+}
+
+/// The record shape AssetBrowser takes (`records`, r2 contract).
+pub type GalleryRecord {
+    id str
+    revision str
+    label str
+    kind str
+    thumbnailUri str
+    resourceRef str
+}

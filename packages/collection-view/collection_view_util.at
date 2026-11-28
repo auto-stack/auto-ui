@@ -246,3 +246,36 @@ pub fn cv_last(items List<CollectionItem>) int {
     }
     return -1
 }
+
+/// PLAN-1135：逻辑位置 0..count-1；负数与零都给空表。
+pub fn cv_slots(count int) List {
+    var out List = []
+    var i int = 0
+    while i < count {
+        out.push(i)
+        i = i + 1
+    }
+    return out
+}
+
+/// PLAN-1135：逻辑位置 `slot` 上的条目在 `items` 里的下标；不在已载入窗口内为 -1。
+pub fn cv_slot_index(items List<CollectionItem>, offset int, slot int) int {
+    let index = slot - offset
+    if index < 0 || index >= items.len() { return -1 }
+    return index
+}
+
+/// PLAN-1135：条目 `id` 的逻辑位置；不在窗口内为 -1。
+pub fn cv_slot_of(items List<CollectionItem>, offset int, id str) int {
+    let found = cv_index(items, id)
+    if found < 0 { return -1 }
+    return found + offset
+}
+
+/// PLAN-1135：从逻辑位置 `from` 沿 `step` 走一步，夹在 [0, count)。
+pub fn cv_slot_step(from int, step int, count int) int {
+    var target = from + step
+    if target < 0 { target = 0 }
+    if target >= count { target = count - 1 }
+    return target
+}

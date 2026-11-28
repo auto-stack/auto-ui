@@ -4,25 +4,26 @@ use std::fmt::Write;
 use ace_a2x_core::{RecordFacts, SemanticView, Ty};
 use ace_a2x_ts::seed::{decode_coll_seed, encode_coll_seed, render_coll_seed_helpers, SeedCollTy};
 use ace_a2x_ts::{
-    emit_widget_function_body_fragment, script_widget_runtime_body, ts_fn_name, FragmentProgramContext,
+    emit_widget_function_body_fragment, script_widget_runtime_body, ts_fn_name,
+    FragmentProgramContext,
 };
 use ace_core::source::age_component::ComponentViewItem;
 use ace_core::source::age_package::{
-    compile_age_package_widget_runtime, AgePackageCompilation, AgeWidgetProperty, AgeWidgetWatchSource,
-    WIDGET_FOCUS_FIELD, WIDGET_NAVIGATION_FIELD, WIDGET_OUTBOUND_FIELD,
+    compile_age_package_widget_runtime, AgePackageCompilation, AgeWidgetProperty,
+    AgeWidgetWatchSource, WIDGET_FOCUS_FIELD, WIDGET_NAVIGATION_FIELD, WIDGET_OUTBOUND_FIELD,
 };
 use ace_core::source::packages::PackageModuleInput;
 use auto_ui_compiler::ui_gen::vue::{append_versioned_image_directive, VueScriptLanguage};
 
-use crate::ui::ace_vue_script::channel_pascal;
-use crate::ui::ace_widget_props::literal;
+use super::PackageSfc;
 use crate::ui::ace_package_bridge::file_directory::FileDirectoryBinding;
 use crate::ui::ace_package_bridge::file_mutation::FileMutationBinding;
 use crate::ui::ace_package_bridge::file_open::{FileOpenBinding, UNAVAILABLE};
-use ace_core::hir::ExprKind;
-use crate::ui::ace_svg;
-use super::PackageSfc;
 use crate::ui::ace_route::RouteSource;
+use crate::ui::ace_svg;
+use crate::ui::ace_vue_script::channel_pascal;
+use crate::ui::ace_widget_props::literal;
+use ace_core::hir::ExprKind;
 
 pub(super) fn generate(
     units: &[PackageModuleInput],
@@ -69,17 +70,23 @@ pub(super) fn generate_compiled(
         .find(|runtime| compiled.description.components[runtime.node].module == entry)
         .map_or(root.node, |runtime| runtime.node);
     let routed_stores: Vec<_> = route
-        .map(|_| compiled.description.components[root_index].imported_stores.clone())
+        .map(|_| {
+            compiled.description.components[root_index]
+                .imported_stores
+                .clone()
+        })
         .unwrap_or_default();
     let file_directory = directory_binding(&compiled, &view, root_index)?;
-    let file_mutation = FileMutationBinding::from_component(&compiled.description.components[root_index])?;
+    let file_mutation =
+        FileMutationBinding::from_component(&compiled.description.components[root_index])?;
     let file_open = FileOpenBinding::from_component(&compiled.description.components[root_index])?;
     let preferences = crate::ui::ace_package_bridge::preferences::checked_bindings(
         &compiled.description.components[root_index],
     )?;
 
     let scoped_backend = units.iter().any(|unit| {
-        unit.package == super::back_api::PACKAGE && unit.id == super::back_api::MODULE
+        unit.package == super::back_api::PACKAGE
+            && unit.id == super::back_api::MODULE
             && unit.source.contains(super::back_api::SCOPED_URL)
     });
     let (icons, dynamic_icons) = icon_imports(&compiled);
@@ -87,17 +94,31 @@ pub(super) fn generate_compiled(
     let mut script = String::from("import { computed, Fragment, h, inject, nextTick, onBeforeUnmount, onMounted, shallowRef } from 'vue'\n");
     if file_directory.is_some() || file_mutation.is_some() || scoped_backend {
         let mut imports = Vec::new();
-        if file_directory.is_some() { imports.push("readFileDirectory"); }
-        if file_mutation.is_some() { imports.push("applyFileMutation"); }
-        if file_directory.is_some() || file_mutation.is_some() { imports.push("fileBrowserSignal"); }
-        if scoped_backend { imports.push("fetchFileBackend"); }
-        writeln!(script, "import {{ {} }} from '@/lib/file-browser'", imports.join(", ")).unwrap();
+        if file_directory.is_some() {
+            imports.push("readFileDirectory");
+        }
+        if file_mutation.is_some() {
+            imports.push("applyFileMutation");
+        }
+        if file_directory.is_some() || file_mutation.is_some() {
+            imports.push("fileBrowserSignal");
+        }
+        if scoped_backend {
+            imports.push("fetchFileBackend");
+        }
+        writeln!(
+            script,
+            "import {{ {} }} from '@/lib/file-browser'",
+            imports.join(", ")
+        )
+        .unwrap();
     }
     let routed = route.is_some_and(|route| route.router);
     if !routed {
         // 无路由应用：持有应用级 Store，不引入路由器。
     } else if shell {
-        script.push_str("import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'\n");
+        script
+            .push_str("import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'\n");
     } else if route.is_some() {
         script.push_str("import { RouterLink, useRoute, useRouter } from 'vue-router'\n");
     }
@@ -116,7 +137,11 @@ pub(super) fn generate_compiled(
     script.push_str("const AcePackageView = (() => {\n");
     if let Some(appearance) = &appearance {
         let palettes = auto_ui_compiler::design_tokens::registry::render_theme_palettes_js();
-        writeln!(script, "const aceAppearance = {appearance};\nconst aceAppearancePalettes = {palettes};").unwrap();
+        writeln!(
+            script,
+            "const aceAppearance = {appearance};\nconst aceAppearancePalettes = {palettes};"
+        )
+        .unwrap();
     } else {
         script.push_str("const aceAppearance = null, aceAppearancePalettes = null;\n");
     }
@@ -132,7 +157,12 @@ pub(super) fn generate_compiled(
             .map(|store| (&store.module, &store.name, &store.fields))
             .collect::<Vec<_>>()
     });
-    writeln!(script, "const aceRoutedStoreBinding = {};", serde_json::to_string(&stores).unwrap()).unwrap();
+    writeln!(
+        script,
+        "const aceRoutedStoreBinding = {};",
+        serde_json::to_string(&stores).unwrap()
+    )
+    .unwrap();
     let store_scope = match (route.is_some(), shell) {
         (true, true) => "aceUseRoutedStore",
         (true, false) => "inject(Symbol.for('auto.checked-routed-stores'), null)",
@@ -156,16 +186,26 @@ pub(super) fn generate_compiled(
     for line in render_coll_seed_helpers(&seed, false).lines() {
         writeln!(script, "{}", line.strip_prefix("export ").unwrap_or(line)).unwrap();
     }
-    let suspending: BTreeSet<_> = view.functions().iter()
+    let suspending: BTreeSet<_> = view
+        .functions()
+        .iter()
         .filter(|function| view.age_http_suspends(function.def_index))
         .map(|function| function.source_name)
         .collect();
-    let root_sync_handlers: BTreeSet<&str> = preferences.iter().map(|entry| entry.restore.as_str())
+    let root_sync_handlers: BTreeSet<&str> = preferences
+        .iter()
+        .map(|entry| entry.restore.as_str())
         .chain(file_directory.as_ref().map(|binding| binding.0.as_str()))
         .chain(file_mutation.as_ref().map(FileMutationBinding::reply_name))
         .chain(file_open.as_ref().map(FileOpenBinding::reply_name))
         .collect();
-    let mut roots = write_components(&compiled, &mut script, &suspending, root_index, &root_sync_handlers)?;
+    let mut roots = write_components(
+        &compiled,
+        &mut script,
+        &suspending,
+        root_index,
+        &root_sync_handlers,
+    )?;
     for initializer in view.global_init_fns() {
         if suspending.contains(initializer) {
             return Err("source.age.sfc-widget-http: a module initializer cannot suspend".into());
@@ -174,14 +214,18 @@ pub(super) fn generate_compiled(
     }
     let reachable = widget_functions(&view, &roots)?;
     let context = FragmentProgramContext::from_view(&view);
-    for function in view.functions().iter().filter(|function| reachable.contains(&function.def_index)) {
-        let code = emit_widget_function_body_fragment(&view, function, &context)
-            .map_err(|err| {
-            format!(
-                "source.age.sfc-widget-body: {}: {err:?}",
-                function.source_name
-            )
-        })?;
+    for function in view
+        .functions()
+        .iter()
+        .filter(|function| reachable.contains(&function.def_index))
+    {
+        let code =
+            emit_widget_function_body_fragment(&view, function, &context).map_err(|err| {
+                format!(
+                    "source.age.sfc-widget-body: {}: {err:?}",
+                    function.source_name
+                )
+            })?;
         let params = code
             .locals
             .iter()
@@ -192,7 +236,11 @@ pub(super) fn generate_compiled(
         writeln!(
             script,
             "function{} {}({params}) {{\n{}\n}}",
-            if suspending.contains(function.source_name) { "*" } else { "" },
+            if suspending.contains(function.source_name) {
+                "*"
+            } else {
+                ""
+            },
             ts_fn_name(&function.source_name),
             code.text.join("\n")
         )
@@ -216,23 +264,43 @@ pub(super) fn generate_compiled(
         "{{ read: readFileDirectory, lease: fileBrowserSignal, reply: {}, entryTag: {}, includeExtension: {include_extension} }}",
         quoted(&reply), quoted(&entry_tag),
     ));
-    let file_mutation = file_mutation.map_or_else(|| "null".into(), |binding| format!(
-        "{{ apply: applyFileMutation, lease: fileBrowserSignal, reply: {} }}",
-        quoted(binding.reply_name()),
-    ));
-    let file_open = file_open.map_or_else(|| "null".into(), |binding| format!(
-        "{{ reply: {}, unavailable: {UNAVAILABLE} }}", quoted(binding.reply_name()),
-    ));
-    let preferences = preferences.iter().map(|entry| (&entry.key, &entry.field, &entry.restore))
+    let file_mutation = file_mutation.map_or_else(
+        || "null".into(),
+        |binding| {
+            format!(
+                "{{ apply: applyFileMutation, lease: fileBrowserSignal, reply: {} }}",
+                quoted(binding.reply_name()),
+            )
+        },
+    );
+    let file_open = file_open.map_or_else(
+        || "null".into(),
+        |binding| {
+            format!(
+                "{{ reply: {}, unavailable: {UNAVAILABLE} }}",
+                quoted(binding.reply_name()),
+            )
+        },
+    );
+    let preferences = preferences
+        .iter()
+        .map(|entry| (&entry.key, &entry.field, &entry.restore))
         .collect::<Vec<_>>();
     let preferences = serde_json::to_string(&preferences).map_err(|error| error.to_string())?;
-    let file_backend = if scoped_backend { "fetchFileBackend" } else { "null" };
+    let file_backend = if scoped_backend {
+        "fetchFileBackend"
+    } else {
+        "null"
+    };
     let component = compiled.entry_node().ok_or("missing shortcut owner")?;
-    let shortcuts = crate::ui::ace_shortcuts::widget_shortcuts(&component.members, &component.messages);
+    let shortcuts =
+        crate::ui::ace_shortcuts::widget_shortcuts(&component.members, &component.messages);
     let shortcuts = serde_json::to_string(&shortcuts).map_err(|error| error.to_string())?;
     // PLAN-120：`actions` 注册表；`enabled_if` 编译成结构树交给运行时求值。
     let actions = crate::ui::ace_actions::parse(
-        &component.members.iter()
+        &component
+            .members
+            .iter()
             .filter(|row| row.role == "actions")
             .filter_map(|row| row.text.as_deref())
             .collect::<Vec<_>>()
@@ -259,7 +327,11 @@ pub(super) fn generate_compiled(
     if let Some(appearance) = appearance {
         for (selector, name) in [("family", "theme_name"), ("mode", "dark_mode")] {
             if appearance[selector]["field"].as_str() == Some(name) {
-                writeln!(script, "const {name} = AcePackageView.appearance[{selector:?}];").unwrap();
+                writeln!(
+                    script,
+                    "const {name} = AcePackageView.appearance[{selector:?}];"
+                )
+                .unwrap();
             }
         }
     }
@@ -267,28 +339,48 @@ pub(super) fn generate_compiled(
         "<template><AcePackageView /></template>\n<script setup>\n{}</script>\n",
         escape_script(&script)
     );
-    let active: BTreeSet<_> = compiled.widget_runtime.iter().map(|runtime| runtime.node).collect();
-    let other_modules: BTreeSet<_> = compiled.description.components.iter().enumerate()
+    let active: BTreeSet<_> = compiled
+        .widget_runtime
+        .iter()
+        .map(|runtime| runtime.node)
+        .collect();
+    let other_modules: BTreeSet<_> = compiled
+        .description
+        .components
+        .iter()
+        .enumerate()
         .filter_map(|(node, component)| (!active.contains(&node)).then_some(&component.module))
         .collect();
-    let embedded_widget_modules = compiled.widget_runtime.iter()
+    let embedded_widget_modules = compiled
+        .widget_runtime
+        .iter()
         .map(|runtime| &compiled.description.components[runtime.node].module)
         .filter(|module| !other_modules.contains(module))
-        .cloned().collect();
+        .cloned()
+        .collect();
     let embedded_store_modules = routed_stores
         .iter()
         .filter(|store| {
-            !compiled.description.components.iter().any(|component| component.module == store.module)
+            !compiled
+                .description
+                .components
+                .iter()
+                .any(|component| component.module == store.module)
         })
         .map(|store| store.module.clone())
         .collect::<Vec<_>>();
     Ok(PackageSfc {
-        source, uses_runtime: false, uses_routed_store: !routed_stores.is_empty(),
-        embedded_widget_modules, embedded_store_modules,
+        source,
+        uses_runtime: false,
+        uses_routed_store: !routed_stores.is_empty(),
+        embedded_widget_modules,
+        embedded_store_modules,
     })
 }
 
-fn checked_appearance(component: &ace_core::source::age_package::AgePackageComponent) -> Option<serde_json::Value> {
+fn checked_appearance(
+    component: &ace_core::source::age_package::AgePackageComponent,
+) -> Option<serde_json::Value> {
     use ace_core::source::ast::{Expr, ExprKind};
 
     fn text(expr: &Expr) -> Option<&str> {
@@ -300,18 +392,28 @@ fn checked_appearance(component: &ace_core::source::age_package::AgePackageCompo
 
     fn model_field(expr: &Expr) -> Option<&str> {
         match &expr.kind {
-            ExprKind::Field { base, name }
-                if matches!(&base.kind, ExprKind::Var(receiver) if receiver.name == "self") => Some(&name.name),
+            ExprKind::Field { base, name } if matches!(&base.kind, ExprKind::Var(receiver) if receiver.name == "self") => {
+                Some(&name.name)
+            }
             _ => None,
         }
     }
 
-    let theme = component.design.iter().find(|entry| entry.key == "theme")?.value.as_ref()?;
+    let theme = component
+        .design
+        .iter()
+        .find(|entry| entry.key == "theme")?
+        .value
+        .as_ref()?;
     let family = if let Some(name) = text(theme) {
         serde_json::json!({ "value": name })
     } else {
         let name = model_field(theme)?;
-        if !component.fields.iter().any(|(field, ty)| field == name && matches!(ty.as_str(), "str" | "Str")) {
+        if !component
+            .fields
+            .iter()
+            .any(|(field, ty)| field == name && matches!(ty.as_str(), "str" | "Str"))
+        {
             return None;
         }
         serde_json::json!({ "field": name })
@@ -319,7 +421,11 @@ fn checked_appearance(component: &ace_core::source::age_package::AgePackageCompo
     let mode = match component.design.iter().find(|entry| entry.key == "mode") {
         Some(entry) if entry.cond.is_some() => {
             let name = model_field(entry.cond.as_ref()?)?;
-            if !component.fields.iter().any(|(field, ty)| field == name && ty == "bool") {
+            if !component
+                .fields
+                .iter()
+                .any(|(field, ty)| field == name && ty == "bool")
+            {
                 return None;
             }
             serde_json::json!({
@@ -340,56 +446,109 @@ fn directory_binding(
     root: usize,
 ) -> Result<Option<(String, String, bool)>, String> {
     let component = &compiled.description.components[root];
-    let Some(binding) = FileDirectoryBinding::from_package(compiled, component)? else { return Ok(None) };
+    let Some(binding) = FileDirectoryBinding::from_package(compiled, component)? else {
+        return Ok(None);
+    };
     let reply = binding.reply_name();
     let bad_shape = || "source.age.sfc-file-binding: invalid DirListing reply record".to_string();
-    let handler = compiled.widget_runtime.iter().find(|runtime| runtime.node == root)
-        .and_then(|runtime| runtime.handlers.iter().find(|handler| handler.message == reply))
+    let handler = compiled
+        .widget_runtime
+        .iter()
+        .find(|runtime| runtime.node == root)
+        .and_then(|runtime| {
+            runtime
+                .handlers
+                .iter()
+                .find(|handler| handler.message == reply)
+        })
         .and_then(|handler| compiled.symbol_of_in(&component.module, &handler.function))
-        .and_then(|symbol| view.functions().iter().find(|function| function.source_name == symbol))
+        .and_then(|symbol| {
+            view.functions()
+                .iter()
+                .find(|function| function.source_name == symbol)
+        })
         .ok_or_else(bad_shape)?;
     let Some(Ty::Record(listing)) = handler.params.last().map(|param| param.ty) else {
         return Err(bad_shape());
     };
     let listing = view.record(listing).ok_or_else(bad_shape)?;
     let field_type = |record: &RecordFacts, name: &str| {
-        record.fields.iter().find(|field| field.name == name).map(|field| field.ty)
+        record
+            .fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| field.ty)
     };
-    let Some(Ty::List(entries)) = field_type(listing, "entries") else { return Err(bad_shape()) };
-    let Ok(Ty::Record(entry)) = view.list_elem(entries) else { return Err(bad_shape()) };
+    let Some(Ty::List(entries)) = field_type(listing, "entries") else {
+        return Err(bad_shape());
+    };
+    let Ok(Ty::Record(entry)) = view.list_elem(entries) else {
+        return Err(bad_shape());
+    };
     let entry = view.record(entry).ok_or_else(bad_shape)?;
-    if listing.fields.len() != 3 || field_type(listing, "ok") != Some(Ty::Bool)
+    if listing.fields.len() != 3
+        || field_type(listing, "ok") != Some(Ty::Bool)
         || field_type(listing, "path") != Some(Ty::StrOwned)
         || entry.fields.len() != 5 + usize::from(binding.include_extension)
         || (binding.include_extension && field_type(entry, "extension") != Some(Ty::StrOwned))
         || [
-            ("name", Ty::StrOwned), ("path", Ty::StrOwned), ("is_dir", Ty::Bool),
-            ("size", Ty::U64), ("mtime", Ty::I64),
-        ].into_iter().any(|(name, ty)| field_type(entry, name) != Some(ty))
+            ("name", Ty::StrOwned),
+            ("path", Ty::StrOwned),
+            ("is_dir", Ty::Bool),
+            ("size", Ty::U64),
+            ("mtime", Ty::I64),
+        ]
+        .into_iter()
+        .any(|(name, ty)| field_type(entry, name) != Some(ty))
     {
         return Err(bad_shape());
     }
-    Ok(Some((reply.to_owned(), SeedCollTy::Record(entry.name.clone()).elem_tag(), binding.include_extension)))
+    Ok(Some((
+        reply.to_owned(),
+        SeedCollTy::Record(entry.name.clone()).elem_tag(),
+        binding.include_extension,
+    )))
 }
 
-fn widget_functions(view: &SemanticView<'_>, roots: &BTreeSet<String>) -> Result<BTreeSet<usize>, String> {
-    let by_name: BTreeMap<_, _> = view.functions().iter().map(|f| (f.source_name, f.def_index)).collect();
+fn widget_functions(
+    view: &SemanticView<'_>,
+    roots: &BTreeSet<String>,
+) -> Result<BTreeSet<usize>, String> {
+    let by_name: BTreeMap<_, _> = view
+        .functions()
+        .iter()
+        .map(|f| (f.source_name, f.def_index))
+        .collect();
     let by_index: BTreeMap<_, _> = view.functions().iter().map(|f| (f.def_index, f)).collect();
-    let mut pending = roots.iter().map(|name| {
-        by_name.get(name.as_str()).copied()
-            .ok_or_else(|| format!("source.age.sfc-widget-symbol: no checked body for `{name}`"))
-    }).collect::<Result<Vec<_>, _>>()?;
+    let mut pending = roots
+        .iter()
+        .map(|name| {
+            by_name.get(name.as_str()).copied().ok_or_else(|| {
+                format!("source.age.sfc-widget-symbol: no checked body for `{name}`")
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut reachable = BTreeSet::new();
     while let Some(index) = pending.pop() {
-        let Some(function) = by_index.get(&index) else { continue };
+        let Some(function) = by_index.get(&index) else {
+            continue;
+        };
         if !reachable.insert(index) {
             continue;
         }
-        pending.extend(function.body.exprs.iter().filter_map(|expr| match expr.kind {
-            ExprKind::Call { callee, .. } | ExprKind::CreateClosure { callee, .. } => Some(callee.0 as usize),
-            ExprKind::CallbackRef { def } => Some(def.0 as usize),
-            _ => None,
-        }));
+        pending.extend(
+            function
+                .body
+                .exprs
+                .iter()
+                .filter_map(|expr| match expr.kind {
+                    ExprKind::Call { callee, .. } | ExprKind::CreateClosure { callee, .. } => {
+                        Some(callee.0 as usize)
+                    }
+                    ExprKind::CallbackRef { def } => Some(def.0 as usize),
+                    _ => None,
+                }),
+        );
     }
     Ok(reachable)
 }
@@ -402,20 +561,38 @@ fn write_components(
     root_sync_handlers: &BTreeSet<&str>,
 ) -> Result<BTreeSet<String>, String> {
     let mut roots = BTreeSet::new();
-    let mut symbol = |module: &str, name: &str, can_suspend: bool| -> Result<(String, bool), String> {
-        let symbol = compiled
-            .symbol_of_in(module, name)
-            .ok_or_else(|| format!("source.age.sfc-widget-symbol: {module}::{name}"))?;
-        let effect = suspending.contains(symbol.as_str());
-        if effect && !can_suspend {
-            return Err(format!("source.age.sfc-widget-http: `{module}::{name}` must be synchronous"));
-        }
-        roots.insert(symbol.clone());
-        Ok((ts_fn_name(&symbol), effect))
-    };
-    writeln!(script, "const checkedOutboundField = {};", quoted(WIDGET_OUTBOUND_FIELD)).unwrap();
-    writeln!(script, "const checkedFocusField = {};", quoted(WIDGET_FOCUS_FIELD)).unwrap();
-    writeln!(script, "const checkedNavigationField = {};", quoted(WIDGET_NAVIGATION_FIELD)).unwrap();
+    let mut symbol =
+        |module: &str, name: &str, can_suspend: bool| -> Result<(String, bool), String> {
+            let symbol = compiled
+                .symbol_of_in(module, name)
+                .ok_or_else(|| format!("source.age.sfc-widget-symbol: {module}::{name}"))?;
+            let effect = suspending.contains(symbol.as_str());
+            if effect && !can_suspend {
+                return Err(format!(
+                    "source.age.sfc-widget-http: `{module}::{name}` must be synchronous"
+                ));
+            }
+            roots.insert(symbol.clone());
+            Ok((ts_fn_name(&symbol), effect))
+        };
+    writeln!(
+        script,
+        "const checkedOutboundField = {};",
+        quoted(WIDGET_OUTBOUND_FIELD)
+    )
+    .unwrap();
+    writeln!(
+        script,
+        "const checkedFocusField = {};",
+        quoted(WIDGET_FOCUS_FIELD)
+    )
+    .unwrap();
+    writeln!(
+        script,
+        "const checkedNavigationField = {};",
+        quoted(WIDGET_NAVIGATION_FIELD)
+    )
+    .unwrap();
     script.push_str("const aceComponents = {\n");
     for runtime in &compiled.widget_runtime {
         let owner = &compiled.description.components[runtime.node];
@@ -427,13 +604,17 @@ fn write_components(
             .transpose()?;
         writeln!(
             script,
-            "{}: {{ name: {}, init: {}, view: {}, focus: {}, contextHandler: {}, handlers: {{",
+            "{}: {{ name: {}, init: {}, view: {}, focus: {}, contextHandler: {}, viewportHandler: {}, handlers: {{",
             runtime.node,
             quoted(&owner.name),
             init.as_deref().unwrap_or("null"),
             symbol(&owner.module, &runtime.view, false)?.0,
             runtime.focus,
             runtime.context_handler.as_deref().map_or_else(|| "null".into(), quoted),
+            runtime
+                .viewport_handler
+                .as_deref()
+                .map_or_else(|| "null".into(), quoted),
         )
         .unwrap();
         for handler in &runtime.handlers {
@@ -442,7 +623,9 @@ fn write_components(
                 .iter()
                 .find(|item| item.name == handler.message)
                 .map_or(&[][..], |item| item.payload.as_slice());
+            // PLAN-1135: the viewport handler, like the context one, is a plain transition.
             let can_suspend = runtime.context_handler.as_deref() != Some(handler.message.as_str())
+                && runtime.viewport_handler.as_deref() != Some(handler.message.as_str())
                 && (runtime.node != root || !root_sync_handlers.contains(handler.message.as_str()));
             let (name, effect) = symbol(&owner.module, &handler.function, can_suspend)?;
             let suspension = if effect { ", suspends: true" } else { "" };
@@ -458,27 +641,40 @@ fn write_components(
         if runtime.outbound {
             for message in &owner.messages {
                 if !owner.handler_msgs.contains(&message.name) {
-                    writeln!(script, "[{}]: {},", quoted(&message.name), serde_json::to_string(&message.payload).unwrap()).unwrap();
+                    writeln!(
+                        script,
+                        "[{}]: {},",
+                        quoted(&message.name),
+                        serde_json::to_string(&message.payload).unwrap()
+                    )
+                    .unwrap();
                 }
             }
         }
         script.push_str("}, watches: [\n");
         for watch in &runtime.watches {
-            let sources = watch.sources.iter().map(|source| match source {
-                AgeWidgetWatchSource::Property(index) => serde_json::json!(index),
-                AgeWidgetWatchSource::Model(index) => serde_json::json!(owner.fields[*index].0),
-            }).collect::<Vec<_>>();
+            let sources = watch
+                .sources
+                .iter()
+                .map(|source| match source {
+                    AgeWidgetWatchSource::Property(index) => serde_json::json!(index),
+                    AgeWidgetWatchSource::Model(index) => serde_json::json!(owner.fields[*index].0),
+                })
+                .collect::<Vec<_>>();
             writeln!(
                 script,
                 "{{ sources: {}, immediate: {}, run: {} }},",
                 serde_json::to_string(&sources).unwrap(),
                 watch.immediate,
                 symbol(&owner.module, &watch.function, false)?.0,
-            ).unwrap();
+            )
+            .unwrap();
         }
         script.push_str("], timers: [\n");
         for timer in &runtime.timers {
-            let condition = timer.condition.as_deref()
+            let condition = timer
+                .condition
+                .as_deref()
                 .map(|name| symbol(&owner.module, name, false).map(|(symbol, _)| symbol))
                 .transpose()?;
             writeln!(
@@ -503,7 +699,9 @@ fn write_components(
             writeln!(
                 script,
                 "{}: {{ node: {}, tag: {}, props: [",
-                site.span.start, child.node, quoted(&site.authored_node)
+                site.span.start,
+                child.node,
+                quoted(&site.authored_node)
             )
             .unwrap();
             let declaration = &compiled.description.components[child.node];
@@ -554,7 +752,9 @@ fn write_components(
             }
             for (message, channel) in &declaration.handler_forwards {
                 if let Some(target) = site.properties.iter().find_map(|prop| match prop {
-                    AgeWidgetProperty::Message { name, target, .. } if name == &channel.0 => Some(target),
+                    AgeWidgetProperty::Message { name, target, .. } if name == &channel.0 => {
+                        Some(target)
+                    }
                     _ => None,
                 }) {
                     channels.insert(message.clone(), target);

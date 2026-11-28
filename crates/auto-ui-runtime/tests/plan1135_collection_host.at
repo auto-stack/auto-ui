@@ -1,0 +1,44 @@
+use collection_view.collection_schema: CollectionItem, CollectionCell, CollectionAction
+
+widget App {
+    use { package: collection_view from "__CV__" }
+    msg { Range(str) }
+    model {
+        var rows List<CollectionItem> = []
+        var offset int = 0
+        var last str = "none"
+    }
+    on {
+        .Range(ev str) -> {
+            var parsed bool = false
+            var lo int = 0
+            var hi int = 0
+            try {
+                let request = json.parse(ev)
+                lo = request.start
+                hi = request.end
+                parsed = true
+            } catch {}
+            if parsed {
+                var loaded List<CollectionItem> = []
+                var i int = lo
+                while i < hi {
+                    // A fresh list per item: handing a list over moves it.
+                    var cells List<CollectionCell> = []
+                    var actions List<CollectionAction> = []
+                    loaded.push({id: "item-" + i.str(), itemRevision: "r1", label: "item " + i.str(), kind: "file", icon: "", thumbnailUri: "", thumbnailState: "none", cells: cells, actions: actions, defaultActionId: "", disabled: false})
+                    i = i + 1
+                }
+                .rows = loaded
+                .offset = lo
+                .last = ev
+            }
+        }
+    }
+    view {
+        col (style: "h-screen w-full flex flex-col") {
+            text f"got:${.last}" { id: "got" }
+            CollectionView (items: .rows, itemCount: 100, itemOffset: .offset, onrangeRequested: .Range($event)) {}
+        }
+    }
+}

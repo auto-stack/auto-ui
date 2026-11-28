@@ -102,6 +102,11 @@ fn main() {
                 app_id: "checked-desktop".into(),
                 back_entry: api,
             }],
+            // PLAN-1135: gallery window reads and photo bytes share one proxy.
+            native_photos: vec![auto_ui_runtime::back_proxy::NativePhotoApp {
+                app_id: "checked-desktop".into(),
+                photo_root: None,
+            }],
             ..Default::default()
         })
         .expect("checked back proxy starts");
@@ -114,6 +119,9 @@ fn main() {
         _split_proxy = Some(proxy);
     } else {
         std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
+        // PLAN-1135: gallery window reads register under the checked session's
+        // application identity (root from AUTO_PHOTO_ROOT).
+        auto_ui_runtime::back_proxy::register_checked_photos("checked-desktop", None, "");
         eprintln!("[ace-desktop] topology: merged (in-process backend, zero TCP)");
     }
     // The back proxy outlives the window: the program's media requests keep

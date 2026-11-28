@@ -3,18 +3,23 @@ use std.json: json_object_text, json_str
 use thumbnail: Thumbnail
 use collection_schema: CollectionColumn, CollectionItem
 use collection_view_util: cv_sortable, cv_invalid, cv_enabled, cv_bound_index, cv_header, cv_rows, cv_move, cv_last
+use collection_view_util: cv_slots, cv_slot_index, cv_slot_of, cv_slot_step
 use collection_request: cv_view_request, cv_sort_request, cv_item_request
 use collection_layout: cv_scoped_focus, cv_focus_step
 
-widget CollectionView (items: List<CollectionItem> = [], columns: List<CollectionColumn> = [], viewMode: str = "grid", selectedId: str = "", scopeId: str = "", revision: int = 0, disabled: bool = false, status: str = "ready", emptyLabel: str = "没有条目", errorMessage: str = "", sortKey: str = "", sortDirection: str = "") {
+widget CollectionView (items: List<CollectionItem> = [], columns: List<CollectionColumn> = [], viewMode: str = "grid", selectedId: str = "", scopeId: str = "", revision: int = 0, disabled: bool = false, status: str = "ready", emptyLabel: str = "没有条目", errorMessage: str = "", sortKey: str = "", sortDirection: str = "", itemCount: int = -1, itemOffset: int = 0) {
     msg {
         Init, WidgetContext(str, int), Move(str), FocusItem(str), BlurItem(str), RestoreFocus, FocusCurrent, Keyboard(str, str),
         ItemInput(str, str, str), ViewInput(str, str, int, str), SortInput(str, str, int, str),
         "viewModeRequested"(str), "selectionRequested"(str),
-        "itemActionRequested"(str), "sortRequested"(str)
+        "itemActionRequested"(str), "sortRequested"(str),
+        // PLAN-1135: the host reports the visible range; uncovered ranges go up.
+        Viewport(str), WindowFocus,
+        "rangeRequested"(str)
     }
     bind {
         "widget:context" -> .WidgetContext
+        "widget:viewport" -> .Viewport
     }
     model {
         var instance_token str = ""
@@ -24,20 +29,32 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         var focus_scope str = ""
         var focus_active bool = false
         var focus_requested bool = false
+        // ---- PLAN-1135: the window of a longer logical page ----
+        var vp_raw str = ""
+        var vp_req str = ""
+        var vp_focus int = -1
+        // The range on screen when a key asked for an unloaded position.
+        var vp_held str = ""
     }
     computed {
         config_error => cv_invalid(.items, .columns, .viewMode)
         header => cv_header(.columns)
         rows => cv_rows(.items, .columns, .selectedId, cv_scoped_focus(.focus_scope, .scopeId, .focus_id), .scopeId, .revision, .instance_token)
+        // PLAN-1135: a card is a 96px thumbnail, a 4px gap, a 20px label and 8px padding;
+        // rows sit 4px apart. A list row is 40px plus the same gap.
+        row_pitch => if .viewMode == "list" { "44" } else { "132" }
+        before => cv_slots(.itemOffset)
+        after => cv_slots(.itemCount - .itemOffset - .items.len())
+        placeholder_style => if .viewMode == "list" { "w-full h-10" } else { "w-full h-24" }
     }
     view {
         col (id: "cv-" + .instance_token, tabindex: -1,
              class: "w-full h-full min-h-0 min-w-0 overflow-hidden flex flex-col text-foreground") {
             row (style: "w-full h-9 gap-1 px-2 items-center border-b border-border") {
-                button (text: "网格", title: "网格视图", disabled: .disabled,
+                button (text: "网格", title: "网格视图", disabled: .disabled == true,
                         onclick: .ViewInput("grid", .scopeId, .revision, .instance_token),
                         style: if .viewMode == "grid" { "h-7 px-2 bg-card text-foreground border border-primary rounded" } else { "h-7 px-2 rounded" }) {}
-                button (text: "列表", title: "列表视图", disabled: .disabled,
+                button (text: "列表", title: "列表视图", disabled: .disabled == true,
                         onclick: .ViewInput("list", .scopeId, .revision, .instance_token),
                         style: if .viewMode == "list" { "h-7 px-2 bg-card text-foreground border border-primary rounded" } else { "h-7 px-2 rounded" }) {}
             }
@@ -57,7 +74,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                         for column in .header {
                             row (style: if column.key == "name" { "flex-1 min-w-0 items-center gap-1" } else { "w-24 items-center gap-1" }) {
                                 if column.sortable {
-                                    button (text: column.label, disabled: .disabled,
+                                    button (text: column.label, disabled: .disabled == true,
                                             onclick: .SortInput(column.key, .scopeId, .revision, .instance_token), style: "h-7 px-2 text-xs truncate") {}
                                 } else {
                                     text column.label { style: "text-xs text-muted-foreground truncate" }
@@ -73,8 +90,14 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                         }
                     }
                 }
-                col (class: "flex-1 min-h-0 min-w-0 w-full overflow-auto") {
+                col (class: "flex-1 min-h-0 min-w-0 w-full overflow-auto", row-height: .row_pitch, list-top: "8", item-count: .itemCount.str()) {
                     grid (style: if .viewMode == "list" { "grid grid-cols-1 gap-1 w-full p-2" } else { "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 w-full p-2" }) {
+                        // PLAN-1135: positions before and after the loaded window.
+                        if .itemCount >= 0 {
+                            for slot in .before {
+                                col (style: .placeholder_style) {}
+                            }
+                        }
                         for item in .rows {
                             col (key: item.id, class: "" + item.rowStyle) {
                                 row (style: if .viewMode == "list" { "w-full items-center gap-1 px-1" } else { "w-full flex-col gap-1 p-1" }) {
@@ -118,8 +141,13 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                                 }
                             }
                         }
+                        if .itemCount >= 0 {
+                            for slot in .after {
+                                col (style: .placeholder_style) {}
+                            }
+                        }
                     }
-                    if .items.len() == 0 && .emptyLabel != "" {
+                    if .items.len() == 0 && .itemCount < 0 && .emptyLabel != "" {
                         text .emptyLabel { style: "p-3 text-sm text-muted-foreground" }
                     }
                 }
@@ -130,6 +158,12 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         .items, .viewMode, .scopeId, .status, .disabled -> {
             if .focus_active || .focus_requested { .RestoreFocus() }
             .focus_requested = false
+            // The host delivers the range again once this frame changes.
+            .WindowFocus()
+            .vp_req = ""
+        }
+        .itemOffset, .itemCount, .scopeId -> {
+            .vp_req = ""
         }
     }
     on {
@@ -233,7 +267,61 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                 }
             }
         }
+        // A windowed page walks logical positions (PLAN-1135); the default page keeps
+        // the loaded items as its whole extent.
+        // A windowed page walks logical positions (PLAN-1135): Home/End go to the logical
+        // ends and arrows step by the grid column count. The default page keeps the
+        // loaded items as its whole extent (Move_legacy). The checked face lowers a
+        // called handler into its caller and only lets a handler send what it sends
+        // itself, so the range request is made here, not in a helper.
         .Move(direction str) -> {
+            if !.disabled && .status == "ready" && cv_invalid(.items, .columns, .viewMode) == "" {
+                if .itemCount < 0 {
+                    .Move_legacy(direction)
+                } else {
+                    if .focus_scope != .scopeId {
+                        .focus_scope = .scopeId
+                        .focus_id = ""
+                    }
+                    var width int = .window_width
+                    if Env.track() == "vm" || Env.track() == "vue" {
+                        if .viewMode == "grid" { width = storage.get("vm.window_inner_width").to_int() }
+                    }
+                    var current int = 0
+                    if .focus_id != "" { current = cv_slot_of(.items, .itemOffset, .focus_id) }
+                    if current < 0 { current = .itemOffset }
+                    var target int = -1
+                    if direction == "home" {
+                        target = 0
+                    } else if direction == "end" {
+                        target = .itemCount - 1
+                    } else {
+                        let step int = cv_focus_step(direction, .viewMode, width)
+                        if step != 0 { target = cv_slot_step(current, step, .itemCount) }
+                    }
+                    let index int = cv_slot_index(.items, .itemOffset, target)
+                    if index >= 0 {
+                        .vp_focus = -1
+                        .focus_id = .items[index].id
+                        .FocusCurrent()
+                    } else if target >= 0 {
+                        var lo int = target - 6
+                        if lo < 0 { lo = 0 }
+                        var hi int = target + 7
+                        if hi > .itemCount { hi = .itemCount }
+                        let key str = lo.str() + ":" + hi.str()
+                        if key != .vp_req {
+                            .vp_req = key
+                            .vp_focus = target
+                            .vp_held = .vp_raw
+                            ."rangeRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId, baseRevision: .revision, start: lo, end: hi, itemCount: .itemCount}))
+                        }
+                    }
+                }
+            }
+        }
+
+        .Move_legacy(direction str) -> {
             if !.disabled && .status == "ready" && cv_invalid(.items, .columns, .viewMode) == "" {
                 if .focus_scope != .scopeId {
                     .focus_scope = .scopeId
@@ -254,6 +342,66 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                 }
                 if target >= 0 {
                     .focus_id = .items[target].id
+                    .FocusCurrent()
+                }
+            }
+        }
+        // ---- PLAN-1135: the windowed page ----
+        // The host reports the visible range; an uncovered range goes up with one
+        // row of margin. The checked face lowers a called handler into its caller
+        // and only lets a handler send what it sends itself, so the request is
+        // made here rather than in a helper (see Move for why).
+        .Viewport(payload str) -> {
+            .vp_raw = payload
+            // Rows that arrived are on the page by the time a delivery runs.
+            .WindowFocus()
+            // A key asked for a position that was not loaded. Until the viewport
+            // actually moves, asking for the visible range again would displace
+            // that request; once it moves, follow it again.
+            if .vp_held != "" {
+                if payload == .vp_held { return }
+                .vp_held = ""
+            }
+            if .itemCount >= 0 && payload != "" {
+                try {
+                    let v = json.parse(payload)
+                    var lo int = v.start - 6
+                    if lo < 0 { lo = 0 }
+                    var hi int = v.end + 6
+                    if hi > .itemCount { hi = .itemCount }
+                    let covered bool = .itemOffset <= lo && .itemOffset + .items.len() >= hi
+                    if !covered {
+                        // PLAN-1135: one request carries at most 64 items. A need
+                        // that fits is asked for whole; a wider one is asked for in
+                        // segments, each the part missing from the loaded end onwards,
+                        // and the next follows once this one is on the page and the
+                        // host delivers the range again.
+                        var s int = lo
+                        var e int = hi
+                        if hi - lo > 64 {
+                            if .itemOffset <= lo && .itemOffset + .items.len() > lo {
+                                s = .itemOffset + .items.len()
+                            }
+                            e = s + 64
+                            if e > hi { e = hi }
+                        }
+                        let key str = s.str() + ":" + e.str()
+                        if key != .vp_req {
+                            .vp_req = key
+                            ."rangeRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId, baseRevision: .revision, start: s, end: e, itemCount: .itemCount}))
+                        }
+                    }
+                } catch {}
+            }
+        }
+        // Home/End go to the logical ends; arrows step by the grid column count.
+        .WindowFocus -> {
+            if .itemCount >= 0 && .vp_focus >= 0 {
+                let index int = cv_slot_index(.items, .itemOffset, .vp_focus)
+                if index >= 0 {
+                    .vp_focus = -1
+                    .focus_id = .items[index].id
+                    .focus_requested = false
                     .FocusCurrent()
                 }
             }

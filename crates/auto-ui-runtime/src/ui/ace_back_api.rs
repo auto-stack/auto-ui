@@ -266,7 +266,11 @@ fn share_record_declarations(
         if unit.package == PACKAGE {
             continue;
         }
-        let mut lines: Vec<String> = unit.source.split_inclusive('\n').map(str::to_string).collect();
+        let mut lines: Vec<String> = unit
+            .source
+            .split_inclusive('\n')
+            .map(str::to_string)
+            .collect();
         let Some(import_at) = lines.iter().position(|line| line.starts_with(&prefix)) else {
             continue;
         };
@@ -284,7 +288,9 @@ fn share_record_declarations(
                 line.trim()
                     .split_once(':')
                     .map(|(_, list)| {
-                        list.split(',').map(|name| name.trim().to_string()).collect::<Vec<_>>()
+                        list.split(',')
+                            .map(|name| name.trim().to_string())
+                            .collect::<Vec<_>>()
                     })
                     .unwrap_or_default()
             })
@@ -355,7 +361,10 @@ fn normalize_declared_type(ty: &str) -> String {
     if let Some(inner) = ty.strip_prefix("[]") {
         return format!("list<{}>", normalize_declared_type(inner));
     }
-    if let Some(inner) = ty.strip_prefix("List<").and_then(|rest| rest.strip_suffix('>')) {
+    if let Some(inner) = ty
+        .strip_prefix("List<")
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
         return format!("list<{}>", normalize_declared_type(inner));
     }
     match ty {
@@ -654,11 +663,7 @@ fn write_binding(
             "    let wire = json.parse(Http.patch_json(url, payload))"
         )
         .unwrap(),
-        "DELETE" => writeln!(
-            source,
-            "    let wire = json.parse(Http.delete({url}))"
-        )
-        .unwrap(),
+        "DELETE" => writeln!(source, "    let wire = json.parse(Http.delete({url}))").unwrap(),
         _ => unreachable!(),
     };
     let mut decoder = JsonDecoder {
@@ -691,7 +696,9 @@ mod tests {
     use super::*;
 
     fn bindings(source: &str, names: &[&str]) -> String {
-        let ast = auto_lang_core::Parser::from(source).parse().expect("parse back/api.at");
+        let ast = auto_lang_core::Parser::from(source)
+            .parse()
+            .expect("parse back/api.at");
         let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
         let contract = ApiContract::build(&api);
         let mut out = String::new();
@@ -732,10 +739,16 @@ pub fn get_profile(username str, meta List<int>) User {
     #[test]
     fn plan111_meta_argument_travels_as_query_key_on_get() {
         let out = bindings(META_API, &["current_user"]);
-        assert!(out.contains("pub fn current_user(arg0 str) User {"), "{out}");
+        assert!(
+            out.contains("pub fn current_user(arg0 str) User {"),
+            "{out}"
+        );
         // PLAN-1146: a GET carries its parameters as a query string, never as
         // a JSON payload appended after `?`.
-        assert!(out.contains("let url = \"auto:back:/api/user\" + \"?meta=\" + arg0"), "{out}");
+        assert!(
+            out.contains("let url = \"auto:back:/api/user\" + \"?meta=\" + arg0"),
+            "{out}"
+        );
         assert!(!out.contains("json.stringify({meta: arg0})"), "{out}");
         assert!(out.contains("Http.get_json(url)"), "{out}");
     }
@@ -765,10 +778,16 @@ pub fn delete_note(id int) bool {
             search.contains("let url = \"auto:back:/api/notes/search\" + \"?query=\" + arg0"),
             "{search}"
         );
-        assert!(search.contains("Http.get_json(url)") && !search.contains("payload"), "{search}");
+        assert!(
+            search.contains("Http.get_json(url)") && !search.contains("payload"),
+            "{search}"
+        );
         let list = out.split("pub fn list_notes").nth(1).unwrap();
         let list = list.split("pub fn delete_note").next().unwrap();
-        assert!(list.contains("let url = \"auto:back:/api/notes?\""), "{list}");
+        assert!(
+            list.contains("let url = \"auto:back:/api/notes?\""),
+            "{list}"
+        );
         let delete = out.split("pub fn delete_note").nth(1).unwrap();
         assert!(
             delete.contains("let url = \"auto:back:/api/notes/\" + arg0.to_string()"),
@@ -780,7 +799,10 @@ pub fn delete_note(id int) bool {
     #[test]
     fn plan111_meta_argument_travels_as_body_field_after_the_path_slug_on_post() {
         let out = bindings(META_API, &["create_article"]);
-        assert!(out.contains("pub fn create_article(arg0 str, arg1 str) User {"), "{out}");
+        assert!(
+            out.contains("pub fn create_article(arg0 str, arg1 str) User {"),
+            "{out}"
+        );
         assert!(
             out.contains("let payload = json.stringify({slug: arg0, meta: arg1})"),
             "{out}"
@@ -788,7 +810,7 @@ pub fn delete_note(id int) bool {
         assert!(out.contains("Http.post_json(url, payload)"), "{out}");
     }
 
-   #[test]
+    #[test]
     fn plan111_text_path_parameters_are_spelt_into_the_url() {
         let out = bindings(
             r#"
@@ -805,10 +827,19 @@ pub fn get_profile(username str) Comment {
             &["create_comment", "get_profile"],
         );
         let create = out.split("pub fn get_profile").next().unwrap();
-        assert!(create.contains("let url = \"auto:back:/api/articles/\" + arg0 + \"/comments\""), "{create}");
-        assert!(create.contains("let payload = json.stringify({body: arg1, author: arg2})"), "{create}");
+        assert!(
+            create.contains("let url = \"auto:back:/api/articles/\" + arg0 + \"/comments\""),
+            "{create}"
+        );
+        assert!(
+            create.contains("let payload = json.stringify({body: arg1, author: arg2})"),
+            "{create}"
+        );
         let profile = out.split("pub fn get_profile").nth(1).unwrap();
-        assert!(profile.contains("let url = \"auto:back:/api/profiles/\" + arg0 + \"?\""), "{profile}");
+        assert!(
+            profile.contains("let url = \"auto:back:/api/profiles/\" + arg0 + \"?\""),
+            "{profile}"
+        );
         assert!(profile.contains("Http.get_json(url)"), "{profile}");
     }
 
@@ -824,10 +855,24 @@ pub fn update_article(slug str, title str, description str, body str) Article {
 "#,
             &["update_article"],
         );
-        assert!(out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"), "{out}");
-        assert!(out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##), "{out}");
-        assert!(out.contains("let payload = json.stringify({title: arg1, description: arg2, body: arg3})"), "{out}");
-        assert!(out.contains("let wire = json.parse(Http.put_json(url, payload))"), "{out}");
+        assert!(
+            out.contains("pub fn update_article(arg0 str, arg1 str, arg2 str, arg3 str) Article {"),
+            "{out}"
+        );
+        assert!(
+            out.contains(r##"let url = "auto:back:/api/articles/" + arg0"##),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "let payload = json.stringify({title: arg1, description: arg2, body: arg3})"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("let wire = json.parse(Http.put_json(url, payload))"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -874,10 +919,15 @@ pub fn update_article(slug str, title str, description str, body str) Article {
         // 字段不同构：保留自己的副本。
         assert_eq!(
             units[1].source,
-            format!("use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n")
+            format!(
+                "use {PACKAGE}.{MODULE}: list_notes\ntype Note {{\n    id int\n    extra bool\n}}\n"
+            )
         );
         // 没有从后端导入：原样。
-        assert_eq!(units[2].source, "type Note {\n    id int\n    title Str\n}\n");
+        assert_eq!(
+            units[2].source,
+            "type Note {\n    id int\n    title Str\n}\n"
+        );
     }
 
     #[test]
@@ -918,13 +968,19 @@ pub fn update_tags(id int, tags []str) ?Note {
             &["toggle_pin", "update_tags"],
         );
         let pin = out.split("pub fn update_tags").next().unwrap();
-        assert!(pin.contains("let wire = json.parse(Http.patch_json(url, payload))"), "{pin}");
+        assert!(
+            pin.contains("let wire = json.parse(Http.patch_json(url, payload))"),
+            "{pin}"
+        );
         assert!(pin.contains("if wire == nil { return None }"), "{pin}");
         assert!(
             out.contains("pub fn update_tags(arg0 int, arg1 List<Str>) ?Note {"),
             "{out}"
         );
-        assert!(out.contains("let payload = json.stringify({tags: arg1})"), "{out}");
+        assert!(
+            out.contains("let payload = json.stringify({tags: arg1})"),
+            "{out}"
+        );
         assert!(out.contains("Http.put_json(url, payload)"), "{out}");
     }
 
@@ -978,7 +1034,11 @@ pub fn find_notes(pinned bool) []Note {
             let mut out = String::new();
             write_binding(
                 &mut out,
-                contract.endpoints.iter().find(|e| e.fn_name == name).unwrap(),
+                contract
+                    .endpoints
+                    .iter()
+                    .find(|e| e.fn_name == name)
+                    .unwrap(),
                 &api.types,
                 &mut BTreeSet::new(),
                 BackendTarget::Scoped,
@@ -990,12 +1050,18 @@ pub fn find_notes(pinned bool) []Note {
         // earlier JSON-payload form so the app still loads (013 does this).
         let get = bind("list_notes");
         assert!(get.contains("let url = \"auto:back:/api/notes?\""), "{get}");
-        assert!(get.contains("let payload = json.stringify({pinned: arg0})"), "{get}");
+        assert!(
+            get.contains("let payload = json.stringify({pinned: arg0})"),
+            "{get}"
+        );
         assert!(get.contains("Http.get_json(url + payload)"), "{get}");
         let delete = bind("remove_completed");
         assert!(delete.contains("Http.delete(url + payload)"), "{delete}");
         let post = bind("find_notes");
-        assert!(post.contains("let payload = json.stringify({pinned: arg0})"), "{post}");
+        assert!(
+            post.contains("let payload = json.stringify({pinned: arg0})"),
+            "{post}"
+        );
         assert!(post.contains("Http.post_json(url, payload)"), "{post}");
     }
 
@@ -1133,6 +1199,66 @@ mod plan1134_structured_body_tests {
         );
     }
 
+    /// PLAN-1135（T-02 / V-01）：相册窗口端点的生成客户端——嵌套记录请求体按形参名
+    /// 投递，响应是带记录数组的结构化结果，调用方 `.await` 一层。
+    ///
+    /// 生成面如此；**装载面不接受**：记录形参的客户端在 widget 运行时 MIR 校验被拒
+    /// （`mir.dyn.whitelist`，PLAN-1135 §9 D-1135-6），所以 029 的两个窗口端点改用
+    /// 标量形参（下一例）。本例只钉生成器的记录形参形状。
+    #[test]
+    fn plan1135_photo_window_client_posts_the_nested_record_by_parameter_name() {
+        let api = concat!(
+            "pub type PhotoQuery { dir str, search str, sort str }
+",
+            "pub type PhotoWindowRequest { query PhotoQuery, start int, limit int, snapshot str }
+",
+            "pub type PhotoItem { id str, title str, sort_key int }
+",
+            "pub type PhotoWindow { status str, start int, items []PhotoItem, total int, has_more bool, snapshot str }
+",
+            "#[api(method = \"POST\", path = \"/api/photos/window\")]
+",
+            "pub fn photo_window(req PhotoWindowRequest) PhotoWindow {
+",
+            "    return {status: \"unavailable\", start: 0, items: [], total: 0, has_more: false, snapshot: \"\"}
+",
+            "}
+",
+        );
+        let consumer = "use back.api: photo_window, PhotoWindowRequest, PhotoQuery
+widget Probe {
+    view {
+        text \"x\" {
+        }
+    }
+    on {
+        .Go -> {
+            let w = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: \"\", search: \"\", sort: \"mtime_desc\" }, start: 0, limit: 12, snapshot: \"\" }).await
+        }
+    }
+}
+";
+        let generated =
+            project(api, consumer).expect("the gallery window contract must be accepted");
+        for expected in [
+            "pub fn photo_window(arg0 PhotoWindowRequest) ~PhotoWindow {",
+            "let payload = json.stringify({req: arg0})",
+            "/api/photos/window",
+            "pub type PhotoWindowRequest {",
+            "pub type PhotoWindow {",
+        ] {
+            assert!(
+                generated.contains(expected),
+                "missing `{expected}` in:
+{generated}"
+            );
+        }
+        assert!(
+            !generated.contains("~~PhotoWindow"),
+            "the client stays a single layer: {generated}"
+        );
+    }
+
     /// 记录形参与标量形参可以并存（都按形参名进体）；递归记录仍具名拒。
     #[test]
     fn recursive_record_shapes_stay_rejected() {
@@ -1144,8 +1270,62 @@ mod plan1134_structured_body_tests {
         let error = project(api, "use back.api: save, Node\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = save(Node { name: \"a\", next: .seed }).await\n        }\n    }\n}\n")
             .expect_err("a recursive record stays unsupported");
         assert!(
-            error.contains("unsupported") || error.contains("recursive") || error.contains("source."),
+            error.contains("unsupported")
+                || error.contains("recursive")
+                || error.contains("source."),
             "{error}"
         );
+    }
+}
+
+/// PLAN-1135（T-02 余项）：029 自己的 `src/back/api.at` 声明两个窗口端点后，
+/// 生成的 UI 客户端带上它们——形参是标量（记录形参过不了 widget 运行时 MIR 校验）、
+/// 按形参名进体、结果是带记录数组的结构化值、只等一层。
+#[cfg(test)]
+mod plan1135_gallery_api_tests {
+    use super::*;
+
+    fn unit(id: &str, source: &str) -> PackageModuleInput {
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }
+    }
+
+    #[test]
+    fn plan1135_the_gallery_api_yields_its_window_clients() {
+        let api = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/ui/029-photo-gallery/src/back/api.at"),
+        )
+        .expect("read the gallery api.at");
+        let consumer = "use back.api: photo_window, photo_neighbors\nwidget Probe {\n    msg { Go }\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let w = photo_window(\"\", \"\", \"mtime_desc\", 0, 12, \"\").await\n            let n = photo_neighbors(\"\", \"\", \"mtime_desc\", \"\").await\n        }\n    }\n}\n";
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src/front")).unwrap();
+        std::fs::write(dir.path().join("src/back/api.at"), &api).unwrap();
+        let app_at = dir.path().join("src/front/app.at");
+        std::fs::write(&app_at, consumer).unwrap();
+        let mut units = vec![unit("app", consumer)];
+        append_contract(&app_at, &mut units, BackendTarget::Scoped)
+            .unwrap_or_else(|error| panic!("the gallery api must be accepted: {error}"));
+        let generated = units.last().expect("appended").source.clone();
+        for expected in [
+            "pub fn photo_window(arg0 str, arg1 str, arg2 str, arg3 int, arg4 int, arg5 str) ~PhotoWindow {",
+            "pub fn photo_neighbors(arg0 str, arg1 str, arg2 str, arg3 str) ~PhotoNeighbors {",
+            "let payload = json.stringify({dir: arg0, search: arg1, sort: arg2, start: arg3, limit: arg4, snapshot: arg5})",
+            "let payload = json.stringify({dir: arg0, search: arg1, sort: arg2, id: arg3})",
+            "/api/photos/window",
+            "/api/photos/neighbors",
+        ] {
+            assert!(
+                generated.contains(expected),
+                "missing `{expected}` in:\n{generated}"
+            );
+        }
+        assert!(!generated.contains("~~"), "single layer only:\n{generated}");
     }
 }

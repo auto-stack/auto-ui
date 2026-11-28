@@ -277,7 +277,25 @@ pub(super) fn normalize_legacy_json_import(mut source: String) -> String {
         return source;
     }
     let Ok(syntax) = super::ace_route::package_syntax(&source) else {
-        return source;
+        // PLAN-1135: a page that binds a Store does not parse on its own here
+        // (the Store is resolved by the package load, not by this unit parse).
+        // A bare import line carries no alias or re-export, so it is the same
+        // import the walk below blanks.
+        let mut rest = source.as_str();
+        let mut out = String::with_capacity(source.len());
+        while let Some(at) = rest.find('\n') {
+            let (line, tail) = rest.split_at(at + 1);
+            let body = line.trim_end_matches(['\r', '\n']);
+            if body.trim_end() == "use auto.json" && body.len() == "use auto.json".len() {
+                out.extend(std::iter::repeat(' ').take(body.len()));
+                out.push_str(&line[body.len()..]);
+            } else {
+                out.push_str(line);
+            }
+            rest = tail;
+        }
+        out.push_str(rest);
+        return out;
     };
     // AGE resolves the VM's bare JSON namespace through its checked value
     // primitives. An import of std.json would shadow those with text helpers.

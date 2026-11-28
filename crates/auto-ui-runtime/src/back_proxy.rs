@@ -69,6 +69,7 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const FILE_SESSION_PREFIX: &str = "file-session-";
 
 mod browser_files;
+mod photo_query;
 pub use browser_files::{
     start_file_browser, start_file_browser_with_writes, start_file_viewer, BrowserFileServer,
 };
@@ -261,6 +262,9 @@ struct NativePhotoState {
     app_id: String,
     root: Option<std::path::PathBuf>,
     base: String,
+    /// PLAN-1135：该授权根上的有序窗口读（目录索引缓存 + 快照）。单独一把锁：
+    /// 冷建索引要读目录，不能挡住同一张表里的缩略图与原图请求。
+    query: Arc<std::sync::Mutex<auto_media_core::photo_service::PhotoQueryService>>,
 }
 
 struct ProxyRequest {
@@ -377,6 +381,9 @@ fn start_proxy(
                     app.app_id.clone(),
                     NativePhotoState {
                         app_id: app.app_id.clone(),
+                        query: Arc::new(std::sync::Mutex::new(
+                            auto_media_core::photo_service::PhotoQueryService::new(root.clone()),
+                        )),
                         root,
                         base: base.clone(),
                     },
@@ -550,6 +557,9 @@ impl RunningProxy {
             app_id,
             NativePhotoState {
                 app_id: app.app_id,
+                query: Arc::new(std::sync::Mutex::new(
+                    auto_media_core::photo_service::PhotoQueryService::new(root.clone()),
+                )),
                 root,
                 base,
             },
@@ -576,6 +586,26 @@ impl RunningProxy {
     }
 
     /// PLAN-112 T-02：运行期改写某 app 的结束进程授权策略（见 `SysKillPolicy`）。
+    /// PLAN-1135：给 `app_id` 挂上有序照片读，照片字节由 `base` 所指的代理供。
+    pub fn add_native_photo_at(&self, app_id: &str, photo_root: Option<String>, base: &str) {
+        ProxyShared::register_photo(
+            &self.shared,
+            NativePhotoApp {
+                app_id: app_id.to_string(),
+                photo_root,
+            },
+            base,
+        );
+    }
+
+    /// PLAN-1135：该 app 照片查询的计数（建索引次数、索引命中次数）。
+    pub fn photo_query_stats(
+        &self,
+        app_id: &str,
+    ) -> Option<auto_media_core::photo_service::QueryStats> {
+        self.shared.photo_query_stats(app_id)
+    }
+
     pub fn set_sys_kill_policy(&self, app_id: &str, policy: SysKillPolicy) {
         self.shared
             .sys_kill_policies
@@ -583,6 +613,18 @@ impl RunningProxy {
             .unwrap()
             .insert(app_id.to_string(), policy);
     }
+}
+
+/// PLAN-1135：经进程内会话发一次受检后端请求（启动器自检用；生产路径是
+/// `UiHttpProvider` 调同一个 `native_json`）。
+#[cfg(feature = "ace-bridge")]
+pub fn native_json_for_tests(
+    session: &FileBackendSession,
+    verb: &str,
+    target: &str,
+    body: Option<&str>,
+) -> Result<String, String> {
+    session.native_json(verb, target, body)
 }
 
 fn file_nonce() -> std::io::Result<String> {
@@ -853,6 +895,30 @@ fn route_request(shared: &ProxyShared, req: &ParsedRequest) -> ProxyReply {
             error_json(&format!("back-proxy: session for `{app_id}` timed out")),
         ),
     }
+}
+
+/// PLAN-1135：给受检桌面的应用身份（如 `checked-desktop`）挂上有序照片读。
+/// 进程内会话的请求键是 `file-session-<nonce>`，到不了回环代理的照片臂，所以
+/// 查询服务按会话自己的 `app_id` 登记。`base` 是响应里缩略图与原图 URL 的
+/// 前缀，应指向真正供照片字节的那个代理。
+#[cfg(feature = "ace-bridge")]
+pub fn register_checked_photos(app_id: &str, photo_root: Option<String>, base: &str) {
+    native_files::add_native_photo(app_id, photo_root, base);
+}
+
+/// PLAN-1135：在受检桌面的进程内共享态上开一个后端会话——生产
+/// `ace_package_bridge` 用的就是这张表，照片登记与它同表。
+#[cfg(feature = "ace-bridge")]
+pub fn open_checked_file_session(spec: SessionSpec) -> std::io::Result<FileBackendSession> {
+    native_files::open_app(&spec).map_err(std::io::Error::other)
+}
+
+/// PLAN-1135：受检桌面某应用身份的照片查询计数（建索引次数、索引命中次数）。
+#[cfg(feature = "ace-bridge")]
+pub fn checked_photo_query_stats(
+    app_id: &str,
+) -> Option<auto_media_core::photo_service::QueryStats> {
+    native_files::photo_query_stats(app_id)
 }
 
 /// PLAN-112 T-02：`SYS_KILL_ROUTE` 的宿主授权门——该 app 未登记策略、或登记
@@ -1251,6 +1317,9 @@ impl ProxyShared {
         sub_path: &str,
         req: &ParsedRequest,
     ) -> Option<ProxyReply> {
+        if photo_query::is_query_path(sub_path) {
+            return self.try_native_photo_query(app_id, sub_path, req);
+        }
         let photos = self.native_photos.lock().unwrap();
         let state = photos.get(app_id)?;
         if sub_path == "/api/photos/scan" && req.method == "GET" {
@@ -1277,6 +1346,48 @@ impl ProxyShared {
             }
         }
         None
+    }
+
+    /// PLAN-1135：有序窗口与邻居读。冷建索引要读目录，所以只从表里取走
+    /// 这一项的查询句柄就放表锁——同一张表里的缩略图与原图请求不被挡住。
+    /// 两个适配器（回环代理、受检桌面的进程内会话）都从这里进同一个服务。
+    fn try_native_photo_query(
+        &self,
+        app_id: &str,
+        sub_path: &str,
+        req: &ParsedRequest,
+    ) -> Option<ProxyReply> {
+        let photos = self.native_photos.lock().unwrap();
+        let state = photos.get(app_id)?;
+        let (query, base) = (state.query.clone(), state.base.clone());
+        drop(photos);
+        photo_query::reply(&query, app_id, &base, sub_path, req)
+    }
+
+    /// PLAN-1135：按应用身份登记照片读；`base` 是响应里缩略图与原图 URL 的前缀。
+    fn register_photo(shared: &ProxyShared, app: NativePhotoApp, base: &str) {
+        let root = crate::ui::photo_service::resolve_root(app.photo_root.as_deref());
+        shared.native_photos.lock().unwrap().insert(
+            app.app_id.clone(),
+            NativePhotoState {
+                app_id: app.app_id,
+                query: Arc::new(std::sync::Mutex::new(
+                    auto_media_core::photo_service::PhotoQueryService::new(root.clone()),
+                )),
+                root,
+                base: base.to_string(),
+            },
+        );
+    }
+
+    /// PLAN-1135：该 app 的照片查询计数（建索引次数、索引命中次数）。
+    pub fn photo_query_stats(
+        &self,
+        app_id: &str,
+    ) -> Option<auto_media_core::photo_service::QueryStats> {
+        let photos = self.native_photos.lock().unwrap();
+        let stats = photos.get(app_id)?.query.lock().unwrap().stats();
+        Some(stats)
     }
 
     /// scan JSON：字段对齐 api_gen 的 photo 发射形态；url 字段发绝对值

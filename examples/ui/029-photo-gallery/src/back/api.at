@@ -4,6 +4,56 @@
 // /api/photos/scan, /api/photos/thumb/:id and /api/photos/full/:id
 // (PLAN-043 Part 1 — photo_service capability arm, pac `photo_root`).
 
+// PLAN-1135: ordered window reads over the same authorized root. Both endpoints
+// are answered by the host's native photo arm (the loopback proxy and the
+// checked desktop's in-process session). The bodies below are what a lane
+// without that arm answers; the gallery keeps using `/api/photos/scan` there.
+// The parameters are plain values: a record parameter has no binding on the
+// checked package lane (its request is packed as a dynamic value the widget
+// runtime's verifier rejects).
+
+pub type PhotoItem = {
+    id: str
+    title: str
+    date: str
+    size_str: str
+    width: int
+    height: int
+    sort_key: int
+    thumb_url: str
+    full_url: str
+}
+
+pub type PhotoWindow = {
+    status: str
+    start: int
+    items: []PhotoItem
+    total: int
+    has_more: bool
+    snapshot: str
+}
+
+pub type PhotoNeighbors = {
+    status: str
+    prev: str
+    next: str
+    position: int
+    total: int
+    snapshot: str
+}
+
+/// POST /api/photos/window — one bounded, ordered range of a directory.
+#[api(method = "POST", path = "/api/photos/window")]
+pub fn photo_window(dir str, search str, sort str, start int, limit int, snapshot str) PhotoWindow {
+    return {status: "unavailable", start: 0, items: [], total: 0, has_more: false, snapshot: ""}
+}
+
+/// POST /api/photos/neighbors — the items adjacent to one photo in that order.
+#[api(method = "POST", path = "/api/photos/neighbors")]
+pub fn photo_neighbors(dir str, search str, sort str, id str) PhotoNeighbors {
+    return {status: "unavailable", prev: "", next: "", position: 0, total: 0, snapshot: ""}
+}
+
 pub type GalleryInfo = {
     status: str
     version: str

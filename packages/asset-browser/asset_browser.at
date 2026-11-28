@@ -26,7 +26,7 @@
 use auto.json
 use asset_browser_util: ab_check_records, ab_adapt_folders, ab_top_ids, ab_find_index, ab_collection_items
 
-widget AssetBrowser (records: List = [], folders: List = [], query: str = "", querySeq: int = 0, resultQueryId: str = "", total: int = 0, selection: str = "", revision: int = 0, loading: bool = false, errorMessage: str = "", viewMode: str = "grid", locked: bool = false) {
+widget AssetBrowser (records: List = [], folders: List = [], query: str = "", querySeq: int = 0, resultQueryId: str = "", total: int = 0, selection: str = "", revision: int = 0, loading: bool = false, errorMessage: str = "", viewMode: str = "grid", locked: bool = false, itemCount: int = -1, itemOffset: int = 0) {
     use { package: tree_view from "../tree-view" }
     use { package: pagination from "../pagination" }
     use { package: image_viewer from "../image-viewer" }
@@ -41,7 +41,9 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
         // KEscape 为预览面板 UI 消息）。声明不改行为，仅为 AGE 包面
         //「view 事件/ handler 消息须已声明」规范所要求（image_viewport 同款）。
         PvEvent(str), ClosePreview, KEscape,
-        "queryRequested"(str), "selectionRequested"(str), "previewRequested"(str)
+        "queryRequested"(str), "selectionRequested"(str), "previewRequested"(str),
+        // PLAN-1135：结果区按视口取窗口时上行；缺省（itemCount < 0）不触发。
+        CollectionRange(str), "rangeRequested"(str)
     }
     model {
         var interval int = 500
@@ -191,11 +193,14 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
                             CollectionView (
                                 items: .collection_items, viewMode: .vm, selectedId: .sel_id,
                                 scopeId: .q_id, revision: .revision,
-                                disabled: .locked || !.data_current || .loading,
+                                // 窗口化时分页长度由 itemCount 给出，等待窗口时格子保持可用。
+                                itemCount: .itemCount, itemOffset: .itemOffset,
+                                disabled: .locked || !.data_current || (.loading && .itemCount < 0),
                                 emptyLabel: .empty_label,
                                 onviewModeRequested: .CollectionMode($event),
                                 onselectionRequested: .CollectionSelect($event),
-                                onitemActionRequested: .CollectionAction($event)
+                                onitemActionRequested: .CollectionAction($event),
+                                onrangeRequested: .CollectionRange($event)
                             ) {}
                             if .records.len() == 0 && !.loading && !.provider_error {
                                 text .empty_hint { style: "px-3 pb-2 text-xs text-muted-foreground" }
@@ -394,6 +399,17 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
                     }
                 }
             } catch {}
+        }
+        // PLAN-1135：范围请求按实例、查询与修订校验后原样上行（范围针对位置，不查记录表）。
+        .CollectionRange(payload str) -> {
+            if .itemCount >= 0 && !.locked && .q_id != "" && .q_id == .resultQueryId && .querySeq == .last_emitted_seq && .errorMessage == "" {
+                try {
+                    let request = json.parse(payload)
+                    if request.instanceToken != "" && request.scopeId == .q_id && request.baseRevision == .revision {
+                        ."rangeRequested"(payload)
+                    }
+                } catch {}
+            }
         }
 
         // 继续使用 091 的选择和预览载荷。

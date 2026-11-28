@@ -1,0 +1,469 @@
+// src/front/gallery_store.at — PLAN-1135: the gallery's windowed data source.
+//
+// A pure state machine: it never talks to the backend. The page feeds it the
+// range the viewport needs (`Range`, which adds a margin, or `Ensure`, which
+// takes the range as it is) and hands it the service's answer (`Adopt` /
+// `Failed`); it tells the page whether a request is wanted and what that
+// request is (`need`, `want_start`, `want_limit`, `want_snapshot`, `want_seq`).
+// Only the checked lanes use it; the old VM and Vue lanes keep reading the
+// whole directory through `/api/photos/scan`.
+//
+// Rules (PLAN-1135 §5):
+// - A query or page change opens a new generation and forgets the dataset version.
+// - The first answer of a generation fixes the adopted snapshot; later requests
+//   carry it. An answer of the generation under another snapshot retires it.
+// - A late answer (older `want_seq`) publishes nothing.
+// - `stale_snapshot` retires the generation: the window is dropped and the next
+//   request goes without a version.
+// - Only the part the loaded items do not cover is requested, never more than
+//   64 items at once; a larger need therefore arrives in several segments.
+// - The cache is the loaded window plus the pinned items, at most 192 items. A
+//   window that meets the loaded one (overlapping or next to it) under the same
+//   version is merged into it; when that outgrows the room, the end farther
+//   from the newest answer goes first. Pinned items (a selected or previewed
+//   photo fetched by its id while outside the window) are never dropped, the
+//   two most recent are kept, and they count towards the limit.
+
+use gallery_types: GalleryItem, GalleryRecord
+
+store GalleryStore {
+    model {
+        // ---- which lane serves the grid ----
+        // The lane is read here and not in the page: on the checked package lane
+        // `Env.track()` is accepted in a Store handler only (013 reads it so).
+        var windowed bool = false
+
+        // ---- the query (a change opens a new generation) ----
+        var dir str = ""
+        var search_q str = ""
+        var sort_key str = "mtime_desc"
+        var page int = 1
+        var page_size int = 50
+        var generation int = 0
+
+        // ---- the adopted dataset version of this generation ----
+        var snapshot str = ""
+
+        // ---- the loaded window: one contiguous range of the page ----
+        var total int = 0
+        var offset int = 0
+        var items []GalleryItem = []
+        var records []GalleryRecord = []
+        var status str = "none"
+        // ---- photos fetched by their id while outside the window (selected, previewed) ----
+        var pinned []GalleryItem = []
+        var pinned_count int = 0
+        // ---- the cache: the window and the pinned photos together ----
+        var cache_count int = 0
+
+        // ---- the photo the page asked for by id (Index / Item / At); `found` is its
+        // position in the loaded window, 0 for one kept outside the window, -1 if absent ----
+        var found int = -1
+        var found_title str = ""
+        var found_rev str = ""
+        var found_date str = ""
+        var found_meta str = ""
+        var found_thumb str = ""
+        var found_full str = ""
+        var found_key int = 0
+        // ---- how long the current page is (its share of the whole result) ----
+        var page_len int = 0
+        // Readable counts (the page shows them; lists themselves are not read back).
+        var items_count int = 0
+        var records_count int = 0
+
+        // ---- the request the page should send, when `need` is true ----
+        var need bool = false
+        var want_start int = 0
+        var want_limit int = 0
+        var want_snapshot str = ""
+        var want_seq int = 0
+        var seq int = 0
+        // ---- how many times the current request was sent ----
+        var attempts int = 0
+    }
+    on {
+        // The checked lanes serve the grid from windows; the old VM and Vue lanes
+        // keep reading the whole directory.
+        .Init -> {
+            if Env.track() != "vm" && Env.track() != "vue" {
+                .windowed = true
+            }
+            .status = "none"
+        }
+        .Query(dir str, search str, sort str) -> {
+            if dir != .dir || search != .search_q || sort != .sort_key {
+                .generation = .generation + 1
+                .snapshot = ""
+                .items = []
+                .records = []
+                .items_count = 0
+                .records_count = 0
+                .total = 0
+                .page_len = 0
+                .offset = 0
+                .dir = dir
+                .search_q = search
+                .sort_key = sort
+                .status = "none"
+                // An answer still on its way belongs to the retired generation.
+                .want_seq = 0
+                .cache_count = .pinned_count
+            }
+            .need = false
+        }
+        .Page(page int) -> {
+            if page != .page {
+                .page = page
+                .items = []
+                .records = []
+                .items_count = 0
+                .records_count = 0
+                .total = 0
+                .page_len = 0
+                .offset = 0
+                .status = "none"
+                .want_seq = 0
+                .cache_count = .pinned_count
+            }
+            .need = false
+        }
+        // The directory changed under the same query: a new generation that keeps
+        // the query, with no version and no window, so the next `Range` asks.
+        .Refresh -> {
+            .generation = .generation + 1
+            .snapshot = ""
+            .items = []
+            .records = []
+            .items_count = 0
+            .records_count = 0
+            .total = 0
+            .page_len = 0
+            .offset = 0
+            .status = "none"
+            .want_seq = 0
+            .cache_count = .pinned_count
+            .need = false
+        }
+        // `start`/`end` are positions inside the current page; the window asked
+        // for is widened by a 6-item margin.
+        .Range(start int, end int) -> {
+            var lo int = start - 6
+            if lo < 0 { lo = 0 }
+            .need = false
+            var hi int = end + 6
+            var n int = .items.len()
+            var covered bool = hi <= lo
+            if !covered {
+                covered = .offset <= lo && .offset + n >= hi
+            }
+            if !covered {
+                // The part that is missing: forward from the loaded end when the
+                // window holds the start of the range, the range's own start otherwise.
+                // A need that fits one response is asked for whole; a wider one
+                // in segments, each the part missing from the loaded end onwards.
+                var s int = lo
+                var e int = hi
+                if hi - lo > 64 {
+                    if n > 0 && .offset <= lo && .offset + n > lo {
+                        s = .offset + n
+                    }
+                    e = s + 64
+                    if e > hi { e = hi }
+                }
+                .seq = .seq + 1
+                .want_seq = .seq
+                .want_start = (.page - 1) * .page_size + s
+                .want_limit = e - s
+                .want_snapshot = .snapshot
+                .attempts = 0
+                .need = true
+            }
+        }
+        // The grid asked for `[start, end)` as it is (it adds its own margin).
+        .Ensure(start int, end int) -> {
+            .need = false
+            var lo int = start
+            var hi int = end
+            var n int = .items.len()
+            var covered bool = hi <= lo
+            if !covered {
+                covered = .offset <= lo && .offset + n >= hi
+            }
+            if !covered {
+                // A need that fits one response is asked for whole; a wider one
+                // in segments, each the part missing from the loaded end onwards.
+                var s int = lo
+                var e int = hi
+                if hi - lo > 64 {
+                    if n > 0 && .offset <= lo && .offset + n > lo {
+                        s = .offset + n
+                    }
+                    e = s + 64
+                    if e > hi { e = hi }
+                }
+                .seq = .seq + 1
+                .want_seq = .seq
+                .want_start = (.page - 1) * .page_size + s
+                .want_limit = e - s
+                .want_snapshot = .snapshot
+                .attempts = 0
+                .need = true
+            }
+        }
+        .Sent -> {
+            .need = false
+            .status = "loading"
+            .attempts = .attempts + 1
+        }
+        // The service's answer to request `seq`, as the generated client stringified it.
+        .Adopt(seq int, payload str) -> {
+            if seq == .want_seq {
+                try {
+                    let w = json.parse(payload)
+                    let st str = w.status
+                    let snap str = w.snapshot
+                    // A refused version, or another version inside the same
+                    // generation, retires it: the window goes with the version.
+                    var retired bool = st == "stale_snapshot"
+                    if st == "ok" && .snapshot != "" && .snapshot != snap {
+                        retired = true
+                    }
+                    if retired {
+                        .snapshot = ""
+                        .items = []
+                        .records = []
+                        .items_count = 0
+                        .records_count = 0
+                        .total = 0
+                        .page_len = 0
+                        .offset = 0
+                        .cache_count = .pinned_count
+                        .status = "stale"
+                    } else if st == "ok" {
+                        var loaded []GalleryItem = []
+                        var rows []GalleryRecord = []
+                        // A parsed JSON array is a dynamic value; bound to a list it can be walked.
+                        var src = w.items ?? []
+                        var i int = 0
+                        while i < src.len() {
+                            let e = src[i]
+                            let key int = e.sort_key
+                            var meta str = e.size_str + " · " + e.date
+                            let wdt int = e.width
+                            let hgt int = e.height
+                            if wdt > 0 {
+                                meta = wdt.str() + "×" + hgt.str() + " · " + meta
+                            }
+                            let id str = e.id
+                            loaded.push({ id: id, title: e.title, date: e.date, meta: meta, thumb: e.thumb_url, full: e.full_url, sort_key: key })
+                            rows.push({ id: id, revision: key.str(), label: e.title, kind: "image", thumbnailUri: e.thumb_url, resourceRef: "photo:" + id })
+                            i = i + 1
+                        }
+                        // The answer's place in the page.
+                        var ws int = .want_start - (.page - 1) * .page_size
+                        var n int = .items.len()
+                        var we int = ws + loaded.len()
+                        // Under the adopted version, a window that meets the loaded one joins it.
+                        var merge bool = false
+                        if n > 0 && .snapshot == snap && ws <= .offset + n && .offset <= we {
+                            merge = true
+                        }
+                        if merge {
+                            // The joined range, and the part of it the room allows: the
+                            // end the answer did not reach goes first.
+                            var start int = .offset
+                            if ws < start {
+                                start = ws
+                            }
+                            var end int = .offset + n
+                            if we > end {
+                                end = we
+                            }
+                            var keep_start int = start
+                            var keep_end int = end
+                            var room int = 192 - .pinned_count
+                            if end - start > room {
+                                if we >= .offset + n {
+                                    keep_start = end - room
+                                } else {
+                                    keep_end = start + room
+                                }
+                            }
+                            var merged []GalleryItem = []
+                            var merged_rows []GalleryRecord = []
+                            var at int = keep_start
+                            while at < keep_end {
+                                // A position the loaded window holds keeps its item; the
+                                // others come from the answer (each position once).
+                                if at >= .offset && at < .offset + n {
+                                    merged.push(.items[at - .offset])
+                                    merged_rows.push(.records[at - .offset])
+                                } else {
+                                    merged.push(loaded[at - ws])
+                                    merged_rows.push(rows[at - ws])
+                                }
+                                at = at + 1
+                            }
+                            // Counts first: assigning a list hands it over.
+                            .items_count = merged.len()
+                            .records_count = merged_rows.len()
+                            .items = merged
+                            .records = merged_rows
+                            .offset = keep_start
+                        } else {
+                            // Counts first: assigning a list hands it over.
+                            .items_count = loaded.len()
+                            .records_count = rows.len()
+                            .items = loaded
+                            .records = rows
+                            .offset = ws
+                        }
+                        .cache_count = .items_count + .pinned_count
+                        let total int = w.total
+                        .total = total
+                        // The page holds at most `page_size` items and ends with the result.
+                        var page_base int = (.page - 1) * .page_size
+                        var page_len int = total - page_base
+                        if page_len > .page_size { page_len = .page_size }
+                        if page_len < 0 { page_len = 0 }
+                        .page_len = page_len
+                        if .snapshot == "" {
+                            .snapshot = snap
+                        }
+                        .status = "ready"
+                    } else {
+                        .status = "error"
+                    }
+                } catch {
+                    // The old VM lane lands here for a malformed payload. On the checked
+                    // lanes a failed parse is a dispatch error instead; the page only
+                    // hands over `json.stringify` of a typed answer, so it cannot occur.
+                    .status = "error"
+                }
+            }
+        }
+        // The answer is a failure. The window stays as it is and the adopted
+        // version with it: the same range is asked for again, up to three
+        // sends in all; then it is left as an error the next action retries.
+        .Failed(seq int) -> {
+            if seq == .want_seq {
+                if .attempts < 3 {
+                    .need = true
+                } else {
+                    .status = "error"
+                }
+            }
+        }
+        // The page's guard found the request unanswered for seconds: on the
+        // checked lanes a transport failure never reaches the page's catch, so
+        // time is what tells. The window stays as it is and is left as an error
+        // the next action retries (a new intent asks for it again).
+        .GiveUp -> {
+            .need = false
+            .status = "error"
+        }
+        // Where a photo sits: in the loaded window, else among the pinned ones; -1 when it is not cached.
+        .Index(id str) -> {
+            .found = -1
+            var i int = 0
+            while i < .items.len() {
+                if .items[i].id == id {
+                    .found = i
+                    .found_title = .items[i].title
+                    .found_rev = .items[i].sort_key.str()
+                    .found_date = .items[i].date
+                    .found_meta = .items[i].meta
+                    .found_thumb = .items[i].thumb
+                    .found_full = .items[i].full
+                    .found_key = .items[i].sort_key
+                }
+                i = i + 1
+            }
+            if .found < 0 {
+                var p int = 0
+                while p < .pinned.len() {
+                    if .pinned[p].id == id {
+                        .found = 0
+                        .found_title = .pinned[p].title
+                        .found_rev = .pinned[p].sort_key.str()
+                        .found_date = .pinned[p].date
+                        .found_meta = .pinned[p].meta
+                        .found_thumb = .pinned[p].thumb
+                        .found_full = .pinned[p].full
+                        .found_key = .pinned[p].sort_key
+                    }
+                    p = p + 1
+                }
+            }
+        }
+        // A one-item window the page fetched for a photo outside the loaded one.
+        // The photo is pinned: it stays readable when the window moves on.
+        .Item(payload str) -> {
+            .found = -1
+            try {
+                let w = json.parse(payload)
+                let st str = w.status
+                if st == "ok" {
+                    var src = w.items ?? []
+                    if src.len() == 1 {
+                        let e = src[0]
+                        let key int = e.sort_key
+                        let id str = e.id
+                        // The two most recent pinned photos, the oldest first.
+                        var kept []GalleryItem = []
+                        var p int = 0
+                        while p < .pinned.len() {
+                            if .pinned[p].id != id {
+                                kept.push(.pinned[p])
+                            }
+                            p = p + 1
+                        }
+                        kept.push({ id: id, title: e.title, date: e.date, meta: e.size_str + " · " + e.date, thumb: e.thumb_url, full: e.full_url, sort_key: key })
+                        var newest []GalleryItem = []
+                        var from int = 0
+                        if kept.len() > 2 {
+                            from = kept.len() - 2
+                        }
+                        var k int = from
+                        while k < kept.len() {
+                            newest.push(kept[k])
+                            k = k + 1
+                        }
+                        .pinned_count = newest.len()
+                        .pinned = newest
+                        .cache_count = .items_count + .pinned_count
+                        .found = 0
+                        .found_title = e.title
+                        .found_rev = key.str()
+                        .found_date = e.date
+                        .found_meta = e.size_str + " · " + e.date
+                        .found_thumb = e.thumb_url
+                        .found_full = e.full_url
+                        .found_key = key
+                    }
+                }
+            } catch {
+                .found = -1
+            }
+        }
+        // The item at a position of the loaded window (0-based), reported like `Index`.
+        .At(index int) -> {
+            .found = -1
+            if index >= 0 && index < .items.len() {
+                .found = index
+                .found_title = .items[index].title
+                .found_rev = .items[index].sort_key.str()
+                .found_date = .items[index].date
+                .found_meta = .items[index].meta
+                .found_thumb = .items[index].thumb
+                .found_full = .items[index].full
+                .found_key = .items[index].sort_key
+            }
+        }
+        // Forget the item looked up last.
+        .Miss -> {
+            .found = -1
+        }
+    }
+}
