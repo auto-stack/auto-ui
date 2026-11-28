@@ -57,6 +57,8 @@ struct State {
     found_title: String,
     found_rev: String,
     page_len: i32,
+    pinned: i32,
+    cache: i32,
 }
 
 impl Store {
@@ -126,6 +128,8 @@ impl Store {
             found_title: str_value("found_title"),
             found_rev: str_value("found_rev"),
             page_len: int("page_len"),
+            pinned: int("pinned_count"),
+            cache: int("cache_count"),
         }
     }
 }
@@ -198,13 +202,253 @@ fn plan1135_gallery_store_requests_only_what_the_viewport_needs() {
         "an uncovered-free range does not request"
     );
 
-    // Scrolling into unloaded positions asks for the missing part, carrying the version.
+    // Scrolling into unloaded positions asks only for the missing part, from the
+    // loaded end, carrying the version.
     store.send("Range", &[int(14), int(26)]);
     let scrolled = store.state();
     assert!(scrolled.need);
     assert_eq!((scrolled.want_start, scrolled.want_limit), (8, 24));
     assert_eq!(scrolled.want_snapshot, "v1.abc");
     assert_eq!(scrolled.want_seq, 2);
+
+    // That answer meets the loaded window: the two become one range.
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(2), text(&window("ok", 8, 24, 10_000, "v1.abc"))],
+    );
+    let merged = store.state();
+    assert_eq!(
+        (
+            merged.status.as_str(),
+            merged.offset,
+            merged.items,
+            merged.records
+        ),
+        ("ready", 0, 32, 32)
+    );
+    assert_eq!(
+        merged.cache, 32,
+        "the cache is the window plus the pinned photos"
+    );
+    store.send("Range", &[int(14), int(26)]);
+    assert!(!store.state().need, "the whole range is loaded now");
+}
+
+/// The cache has a limit of 192 (pinned photos included); a merged window
+/// that outgrows it loses the end farther from the newest answer.
+#[test]
+fn plan1135_gallery_store_keeps_at_most_192_and_drops_the_far_end() {
+    let mut store = Store::new();
+    store.send("Query", &[text(""), text(""), text("mtime_desc")]);
+    // Down the page in steps of one response: each answer extends the window.
+    let mut at = 0;
+    let mut request = 1;
+    loop {
+        store.send("Ensure", &[int(at), int(at + 64)]);
+        let wanted = store.state();
+        assert!(wanted.need, "nothing new to ask for at {at}");
+        let (start, limit) = (wanted.want_start, wanted.want_limit);
+        assert!(limit <= 64, "one response carries at most 64: {limit}");
+        store.send("Sent", &[]);
+        store.send(
+            "Adopt",
+            &[
+                int(request),
+                text(&window(
+                    "ok",
+                    start as usize,
+                    limit as usize,
+                    10_000,
+                    "v1.abc",
+                )),
+            ],
+        );
+        request += 1;
+        let state = store.state();
+        assert!(
+            state.cache <= 192,
+            "the cache stays within 192: {}",
+            state.cache
+        );
+        assert_eq!(state.cache, state.items + state.pinned);
+        at += 64;
+        if at >= 6 * 64 {
+            break;
+        }
+    }
+    let full = store.state();
+    assert_eq!(
+        (full.offset, full.items),
+        (6 * 64 - 192, 192),
+        "the newest 192 of what was asked for"
+    );
+
+    // Back up: the earlier items were dropped, so they are asked for again.
+    store.send("Ensure", &[int(0), int(64)]);
+    let back = store.state();
+    assert!(back.need, "an evicted range is requested again");
+    assert_eq!((back.want_start, back.want_limit), (0, 64));
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(request), text(&window("ok", 0, 64, 10_000, "v1.abc"))],
+    );
+    let after = store.state();
+    // It does not touch the loaded range (192 positions away), so it takes
+    // the cache's place rather than joining it.
+    assert_eq!(
+        (after.offset, after.items, after.cache),
+        (0, 64, 64),
+        "a range apart from the loaded one replaces it"
+    );
+}
+
+/// A need wider than one response arrives in segments, and only the missing
+/// segment is asked for each time.
+#[test]
+fn plan1135_gallery_store_asks_a_wide_need_in_segments() {
+    let mut store = Store::new();
+    store.send("Query", &[text(""), text(""), text("mtime_desc")]);
+    store.send("Ensure", &[int(0), int(100)]);
+    assert_eq!(
+        (store.state().want_start, store.state().want_limit),
+        (0, 64)
+    );
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(1), text(&window("ok", 0, 64, 1_000, "v1.abc"))],
+    );
+    store.send("Ensure", &[int(0), int(100)]);
+    let second = store.state();
+    assert!(second.need);
+    assert_eq!(
+        (second.want_start, second.want_limit),
+        (64, 36),
+        "the rest of the need"
+    );
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(2), text(&window("ok", 64, 36, 1_000, "v1.abc"))],
+    );
+    let whole = store.state();
+    assert_eq!(
+        (whole.offset, whole.items),
+        (0, 100),
+        "one range of 100 items"
+    );
+    store.send("Ensure", &[int(0), int(100)]);
+    assert!(!store.state().need);
+}
+
+/// A photo fetched by its id stays readable after the window moved on; the
+/// two most recent are kept and they count towards the limit.
+#[test]
+fn plan1135_gallery_store_pins_photos_fetched_by_id() {
+    let mut store = Store::new();
+    store.send("Query", &[text(""), text(""), text("mtime_desc")]);
+    store.send("Ensure", &[int(0), int(64)]);
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(1), text(&window("ok", 0, 64, 1_000, "v1.abc"))],
+    );
+    for id in [900, 901, 902] {
+        store.send("Item", &[text(&window("ok", id, 1, 1_000, "v1.abc"))]);
+    }
+    let pinned = store.state();
+    assert_eq!(
+        (pinned.pinned, pinned.cache),
+        (2, 66),
+        "the two most recent, counted with the window"
+    );
+    store.send("Index", &[text("id-900")]);
+    assert_eq!(
+        store.state().found,
+        -1,
+        "the oldest pinned photo was let go"
+    );
+    for id in [901, 902] {
+        store.send("Index", &[text(&format!("id-{id}"))]);
+        let found = store.state();
+        assert_eq!(
+            (found.found, found.found_title.as_str()),
+            (0, format!("Photo {id}").as_str()),
+            "still readable outside the window"
+        );
+    }
+    // The window leaves: the pinned photos stay.
+    store.send("Ensure", &[int(400), int(464)]);
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(2), text(&window("ok", 400, 64, 1_000, "v1.abc"))],
+    );
+    let moved = store.state();
+    assert_eq!(
+        (moved.offset, moved.items, moved.pinned, moved.cache),
+        (400, 64, 2, 66)
+    );
+    store.send("Index", &[text("id-902")]);
+    assert_eq!(store.state().found, 0, "pinned through the move");
+}
+
+/// A read that fails marks the window retryable and touches nothing else; a
+/// late answer of a retired generation publishes nothing.
+#[test]
+fn plan1135_gallery_store_fails_soft_and_ignores_a_retired_generation() {
+    let mut store = Store::new();
+    store.send("Query", &[text(""), text(""), text("mtime_desc")]);
+    store.send("Ensure", &[int(0), int(64)]);
+    store.send("Sent", &[]);
+    store.send(
+        "Adopt",
+        &[int(1), text(&window("ok", 0, 64, 1_000, "v1.abc"))],
+    );
+    store.send("Ensure", &[int(200), int(264)]);
+    let failed_seq = store.state().want_seq;
+    store.send("Failed", &[int(failed_seq)]);
+    let failed = store.state();
+    assert_eq!(
+        (
+            failed.status.as_str(),
+            failed.items,
+            failed.total,
+            failed.snapshot.as_str()
+        ),
+        ("error", 64, 1_000, "v1.abc")
+    );
+    // The same range is asked for again, the same way.
+    store.send("Ensure", &[int(200), int(264)]);
+    let again = store.state();
+    assert!(again.need);
+    assert_eq!(
+        (again.want_start, again.want_snapshot.as_str()),
+        (200, "v1.abc")
+    );
+
+    // The query changes while an answer is on its way: that answer is retired.
+    store.send("Query", &[text(""), text("Trip"), text("mtime_desc")]);
+    let retired = store.state();
+    assert_eq!(
+        (retired.generation, retired.snapshot.as_str(), retired.items),
+        (1, "", 0)
+    );
+    store.send(
+        "Adopt",
+        &[
+            int(again.want_seq),
+            text(&window("ok", 200, 64, 1_000, "v1.abc")),
+        ],
+    );
+    let late = store.state();
+    assert_eq!(
+        (late.items, late.snapshot.as_str(), late.status.as_str()),
+        (0, "", "none"),
+        "nothing published"
+    );
 }
 
 #[test]
@@ -287,7 +531,8 @@ fn plan1135_gallery_store_retires_a_stale_version_and_retries() {
         (stale.status, stale.snapshot),
         (String::from(String::from("stale")), String::new())
     );
-    assert_eq!((stale.items, stale.total), (18, 10_000));
+    // The design retires the whole generation: the window goes with the version.
+    assert_eq!((stale.items, stale.total, stale.cache), (0, 0, 0));
 
     // The next request goes without a version and adopts the new one.
     store.send("Range", &[int(60), int(72)]);

@@ -370,10 +370,26 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                     var hi int = v.end + 6
                     if hi > .itemCount { hi = .itemCount }
                     let covered bool = .itemOffset <= lo && .itemOffset + .items.len() >= hi
-                    let key str = lo.str() + ":" + hi.str()
-                    if !covered && key != .vp_req {
-                        .vp_req = key
-                        ."rangeRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId, baseRevision: .revision, start: lo, end: hi, itemCount: .itemCount}))
+                    if !covered {
+                        // PLAN-1135: one request carries at most 64 items. A need
+                        // that fits is asked for whole; a wider one is asked for in
+                        // segments, each the part missing from the loaded end onwards,
+                        // and the next follows once this one is on the page and the
+                        // host delivers the range again.
+                        var s int = lo
+                        var e int = hi
+                        if hi - lo > 64 {
+                            if .itemOffset <= lo && .itemOffset + .items.len() > lo {
+                                s = .itemOffset + .items.len()
+                            }
+                            e = s + 64
+                            if e > hi { e = hi }
+                        }
+                        let key str = s.str() + ":" + e.str()
+                        if key != .vp_req {
+                            .vp_req = key
+                            ."rangeRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId, baseRevision: .revision, start: s, end: e, itemCount: .itemCount}))
+                        }
                     }
                 } catch {}
             }

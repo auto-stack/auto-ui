@@ -951,18 +951,24 @@ widget App {
         // The browser reports the visible range of the current page.
         .GalRange(ev str) -> {
             if .win_view {
-                // A Store message is not sent from inside a `try` block on the
-                // checked package lane: the range is read there, sent after it.
+                // The grid asks for a range that already holds its margin, in
+                // segments of at most one response. A Store message is not sent
+                // from inside a `try` block on the checked package lane: the
+                // range is read there, sent after it.
                 var parsed bool = false
+                var asked_from int = 0
+                var asked_to int = 0
                 try {
                     let request = json.parse(ev)
-                    .vr_start = request.start
-                    .vr_end = request.end
+                    asked_from = request.start
+                    asked_to = request.end
                     parsed = true
                 } catch {
                 }
                 if parsed {
-                    store.Range(.vr_start, .vr_end)
+                    .vr_start = asked_from
+                    .vr_end = asked_to
+                    store.Ensure(asked_from, asked_to)
                     .GalWindow()
                 }
             }
@@ -987,11 +993,15 @@ widget App {
                 .GalWinPublish()
             }
         }
-        // The directory changed: the same query is read again from its version
-        // on, for the range the viewport shows now.
+        // The directory changed: the generation is retired and the page is read
+        // again from its first item, as after a new query; the grid then asks
+        // for what it shows (the host delivers the range again once the page
+        // changed).
         .GalWinRefresh -> {
             store.Refresh()
-            store.Range(.vr_start, .vr_end)
+            .vr_start = 0
+            .vr_end = 1
+            store.Range(0, 1)
             .GalWindow()
         }
         // Send what the store asks for; a retired version is asked for again
