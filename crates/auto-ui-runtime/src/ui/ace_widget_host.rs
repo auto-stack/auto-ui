@@ -145,7 +145,9 @@ const STORAGE_KEY_MAX_BYTES: usize = 256;
 
 fn check_storage_key(key: &str) -> Result<(), HostError> {
     if key.is_empty() {
-        return Err(HostError::Io("storage.get/set: empty key is refused".into()));
+        return Err(HostError::Io(
+            "storage.get/set: empty key is refused".into(),
+        ));
     }
     if key.len() > STORAGE_KEY_MAX_BYTES {
         return Err(HostError::Io(format!(

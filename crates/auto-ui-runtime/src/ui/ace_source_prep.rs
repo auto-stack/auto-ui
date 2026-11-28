@@ -8872,7 +8872,9 @@ mod tests {
         let alias = "mytoast(\"x\")";
         assert_eq!(rewrite_toast_notify(alias), alias);
         // 改写可检出（模型字段注入信号）。
-        assert!(source_has_toast_rewrite(rewrite_toast_notify("toast(\"x\")").as_str()));
+        assert!(source_has_toast_rewrite(
+            rewrite_toast_notify("toast(\"x\")").as_str()
+        ));
         assert!(!source_has_toast_rewrite("toast.custom(\"x\")"));
     }
 
