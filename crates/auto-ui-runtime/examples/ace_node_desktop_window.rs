@@ -155,6 +155,20 @@ fn main() {
                 media_proxy = Some(proxy);
                 Box::new(move |source| auto_lang_core::back_prefix::prefix_api_url_literals(source, &origin, id))
             }
+            // PLAN-1153: under the split topology the relative `/api/…` literals
+            // point at the checked back proxy that this process just started
+            // (018's own `src/back/api.at`).
+            _ if std::env::var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV).is_ok() => {
+                let base = std::env::var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV)
+                    .unwrap_or_default()
+                    .trim_end_matches('/')
+                    .to_string();
+                Box::new(move |source| {
+                    source
+                        .replace("\"/api/", &format!("\"{base}/api/"))
+                        .replace("'/api/", &format!("'{base}/api/"))
+                })
+            }
             // A back end without a declared media root, or no back end at all.
             _ => Box::new(|source| source.to_string()),
         };
