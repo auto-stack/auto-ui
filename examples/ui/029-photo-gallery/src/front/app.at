@@ -209,10 +209,10 @@ widget App {
         var mode str = "grid"               // "grid" | "view"
 
         // ---- 数据源（Init/导航自后端 scan 填充；非递归浏览模型）----
-        var photos = []                     // 当前目录直属图片（scan 原始条目）
-        var dirs = []                       // 当前目录的子目录 [{name,rel_path}]
+        var photos List = []                     // 当前目录直属图片（scan 原始条目）
+        var dirs List = []                       // 当前目录的子目录 [{name,rel_path}]
         var dir str = ""                    // 当前目录（根相对路径，"" = 根）
-        var fav_records = []                // 收藏全记录（跨目录聚合视图 + Storage 持久化）
+        var fav_records List = []                // 收藏全记录（跨目录聚合视图 + Storage 持久化）
         var fav_json str = "[]"
         var initial_scan bool = true
         var load_error str = ""             // scan 失败文案（空 = 成功）
@@ -227,8 +227,8 @@ widget App {
         var scan_source_label str = ""
 
         // ---- PLAN-091 provider 受控面（AssetBrowser 的应用侧）----
-        var gal_records = []                // 当前页（r2 记录形状）
-        var gal_folders = []                // 分类树（全部/收藏/各子目录）
+        var gal_records List = []                // 当前页（r2 记录形状）
+        var gal_folders List = []                // 分类树（全部/收藏/各子目录）
         var gal_error str = ""              // 组件 errorMessage（provider 具名错误）
         var query str = ""
         var querySeq int = 0
@@ -245,8 +245,8 @@ widget App {
         var qf_pageSize int = 50
         var qid_counter int = 1
         var last_accepted_seq int = 0
-        var view_list = []                  // 过滤+排序后的全量（当前语义域）
-        var view_ids = []
+        var view_list List = []                  // 过滤+排序后的全量（当前语义域）
+        var view_ids List = []
         // ---- PLAN-1135: windowed path state (checked lanes only) ----
         var win bool = false
         var win_view bool = false
@@ -445,8 +445,8 @@ widget App {
             // 初始 query 先于首次 scan 发布（浏览器 Tick 的 q_raw 守卫只在
             // query 变化时清 q_error——空串 query 会让 invalid_query 常驻）。
             .query = json.stringify({id: .qf_id, folderId: .qf_folder, text: .qf_text, kind: .qf_kind, page: .qf_page, pageSize: .qf_pageSize})
-            // The lane is the Store's to read: `Env.track()` is accepted in a
-            // Store handler on the checked package lane, not in a page handler.
+            // The lane is the Store's to read (it reads the track there; a page
+            // handler may not, and neither may a comment here that names the call).
             store.Init()
             .win = .store.windowed
             .win_view = .win
@@ -701,20 +701,28 @@ widget App {
         // 选择请求：在当前语义域定位真实身份（收藏夹里可能不在当前目录）。
         .GalSel(ev str) -> {
             if .win {
+                // The request is read inside the `try`, the Store is messaged
+                // after it (a Store message is not bound inside a `try` block).
+                var wanted str = ""
+                var parsed bool = false
                 try {
                     let req = json.parse(ev)
-                    store.Index(req.id)
+                    wanted = req.id
+                    parsed = true
+                } catch {
+                    .status_label = "选择请求解析失败"
+                }
+                if parsed {
+                    store.Index(wanted)
                     if .store.found >= 0 {
-                        .selection = json.stringify({id: req.id, revision: .store.found_rev, label: .store.found_title})
+                        .selection = json.stringify({id: wanted, revision: .store.found_rev, label: .store.found_title})
                         .status_label = "已选 " + .store.found_title
                     } else {
                         // The photo was evicted from the window: fetch it by id, then select.
-                        .win_want_id = req.id
+                        .win_want_id = wanted
                         .win_after = "sel"
                         .GalWinItem()
                     }
-                } catch {
-                    .status_label = "选择请求解析失败"
                 }
             } else {
             try {
@@ -773,17 +781,25 @@ widget App {
         // ---- 收藏选中：按照片 ID 更新收藏及持久化 ----
         .ToggleFavSelected -> {
             if .selection != "" && .win {
+                // The lookup is read inside the `try`, the Store is messaged
+                // after it (a Store message is not bound inside a `try` block).
+                var wanted str = ""
+                var kept bool = false
                 try {
                     let s = json.parse(.selection)
-                    store.Index(s.id)
+                    wanted = s.id
+                    kept = true
+                } catch {
+                }
+                if kept {
+                    store.Index(wanted)
                     if .store.found >= 0 {
-                        .ToggleFav(s.id)
+                        .ToggleFav(wanted)
                     } else {
-                        .win_want_id = s.id
+                        .win_want_id = wanted
                         .win_after = "fav"
                         .GalWinItem()
                     }
-                } catch {
                 }
             } else if .selection != "" {
                 try {
