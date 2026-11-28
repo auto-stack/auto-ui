@@ -5485,6 +5485,8 @@ pub fn prepare_store_units(
         unit.source = hoist_top_level_imports(&unit.source);
         unit.source = rewrite_package_list_params(&unit.source);
         unit.source = promote_app_helper_fns(&unit.source);
+        unit.source = type_handler_written_list_fields(&unit.source);
+        unit.source = retarget_moved_list_locals(&unit.source);
         unit.source = rewrite_missing_text_builtins(&unit.source);
         unit.source = rewrite_inline_lambda_events(&unit.source);
         unit.source = rewrite_store_refresh_calls(&unit.source, &refresh_handlers);
@@ -6160,6 +6162,198 @@ pub fn plan1153_to_float(s str) float {
     return v
 }
 ";
+/// PLAN-1153（026 真语料）：handler 里 `.FIELD = local` 把列表局部移入字段后，同一 handler
+/// 余下部分继续读这个局部（`sl.len()`、`sl.push(r)`）。
+///
+/// 原语言里列表是引用，移入字段后局部与字段是同一个列表；受检面按移动处理，再读就是
+/// `mir.use-after-move`。把移动语句之后对局部的引用改指字段——语义与原程序一致。
+/// 只处理整行恰为 `.FIELD = local`、`local` 是同单元里 `var local = []` 声明的局部、且
+/// 移动之后没有被重新赋值的情形；其它形状原样保留。
+fn retarget_moved_list_locals(src: &str) -> String {
+    if !src.contains(" = []") {
+        return src.to_string();
+    }
+    let list_locals: Vec<String> = src
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim_start().strip_prefix("var ")?;
+            let (name, init) = rest.split_once('=')?;
+            (init.trim() == "[]" && is_ident(name.trim())).then(|| name.trim().to_string())
+        })
+        .collect();
+    if list_locals.is_empty() {
+        return src.to_string();
+    }
+    let lines: Vec<&str> = src.split_inclusive(LINE_FEED).collect();
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let mut moved: Vec<(usize, String, String, usize)> = Vec::new(); // line, field, local, indent
+    for (i, line) in lines.iter().enumerate() {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let indent = body.len() - body.trim_start().len();
+        let Some((field, value)) = body.trim().strip_prefix('.').and_then(|rest| rest.split_once(" = ")) else {
+            continue;
+        };
+        if is_ident(field.trim()) && list_locals.iter().any(|l| l == value.trim()) {
+            moved.push((i, field.trim().to_string(), value.trim().to_string(), indent));
+        }
+    }
+    for (i, field, local, indent) in moved {
+        // 移动语句之后、同一 handler 块内（缩进更深，或直到下一个 handler/块结束）。
+        let mut uses = Vec::new();
+        let mut reassigned = false;
+        for j in i + 1..out.len() {
+            let line = out[j].trim_end_matches(['\r', '\n']);
+            let ind = line.len() - line.trim_start().len();
+            let t = line.trim_start();
+            if ind < indent && !t.is_empty() && !t.starts_with("//") {
+                break;
+            }
+            if re_starts_with_var(t, local.as_str()) || re_assigns_bare(t, local.as_str()) {
+                reassigned = true;
+                break;
+            }
+            if word_occurrences(t, &local) > 0 {
+                uses.push(j);
+            }
+        }
+        if reassigned {
+            continue;
+        }
+        for j in uses {
+            let line = out[j].trim_end_matches(['\r', '\n']);
+            let tail = &out[j][line.len()..];
+            let rewritten = replace_words_not_after_dot(line, &local, &format!(".{field}"));
+            out[j] = format!("{rewritten}{tail}");
+        }
+    }
+    if out.iter().map(String::as_str).collect::<Vec<_>>() == lines {
+        return src.to_string();
+    }
+    out.concat()
+}
+
+fn re_starts_with_var(t: &str, local: &str) -> bool {
+    t.strip_prefix("var ").is_some_and(|r| r.starts_with(local) && !r[local.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+}
+
+/// 裸名重新赋值：`local = …`、`local.push(…)` 之外的写不算；这里只认 `local =`。
+fn re_assigns_bare(t: &str, local: &str) -> bool {
+    t.strip_prefix(local).is_some_and(|r| r.starts_with(" =") || r.starts_with("="))
+}
+
+fn word_occurrences(t: &str, word: &str) -> usize {
+    let bytes = t.as_bytes();
+    let mut n = 0;
+    let mut i = 0;
+    while let Some(at) = t[i..].find(word) {
+        let start = i + at;
+        let before_ok = start == 0 || !matches!(bytes[start - 1], b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.');
+        let after = start + word.len();
+        let after_ok = after >= bytes.len() || !matches!(bytes[after], b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9');
+        if before_ok && after_ok {
+            n += 1;
+        }
+        i = after.max(start + 1);
+    }
+    n
+}
+
+/// 把 `word` 作为独立标识符（前面不是 `.`）替换为 `with`；字符串字面量内不动。
+fn replace_words_not_after_dot(line: &str, word: &str, with: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut in_string = false;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        // f 串（`f"…${sl.len()}…"`）的插值是代码，其中的标识符照常替换。
+        if c == b'"' && (i == 0 || bytes[i - 1] != b'f') {
+            in_string = !in_string;
+        }
+        if !in_string
+            && line[i..].starts_with(word)
+            && (i == 0 || !matches!(bytes[i - 1], b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.'))
+        {
+            let after = i + word.len();
+            if after >= bytes.len() || !matches!(bytes[after], b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9') {
+                out.push_str(with);
+                i = after;
+                continue;
+            }
+        }
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&line[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
+/// PLAN-1153（026 真语料）：model 里写成无类型 `var NAME = []`、且 handler 会**写入**的字段
+/// （`.NAME = …`、`.NAME.push(…)`）改成 `var NAME List = []`。
+///
+/// 无类型的空列表字面量在 AGE 包面按只读的 view-data 承载，不进 model 字段表；handler
+/// 读它是具名拒绝的待定面（PLAN-105 的两条冻结用例）。但被 handler 写入的列表是状态，
+/// 不是展示数据——026 的 `activeRows`（`.activeRows = sl` ×N，又在 handler 里 `.len()`）。
+/// 只在 widget 的 `model` 段内改；纯展示的无类型列表保持 view-data。
+fn type_handler_written_list_fields(src: &str) -> String {
+    let Some(model) = section_bounds(src, "model") else {
+        return src.to_string();
+    };
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut changed = false;
+    let mut offset = 0usize;
+    for line in src.split_inclusive(LINE_FEED) {
+        let start = offset;
+        offset += line.len();
+        let body = line.trim_end_matches(['\r', '\n']);
+        let tail = &line[body.len()..];
+        let in_model = start >= model.0 && start <= model.1;
+        let hit = in_model.then(|| {
+            // model 字段可写 `var x = []`，也可只写 `x = []`（026 的 `activeRows = []`）。
+            let rest = body.trim_start().strip_prefix("var ").unwrap_or_else(|| body.trim_start());
+            let (name, init) = rest.split_once('=')?;
+            let name = name.trim();
+            (init.trim() == "[]" && is_ident(name)).then_some(name.to_string())
+        }).flatten();
+        if let Some(name) = hit {
+            let written = [".push(", ".remove("].iter().any(|m| src.contains(&format!(".{name}{m}")))
+                || src.contains(&format!(".{name} ="))
+                || src.contains(&format!(".{name}="));
+            if written {
+                changed = true;
+                out.push_str(&body.replacen("= []", "List = []", 1));
+                out.push_str(tail);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    if changed { out } else { src.to_string() }
+}
+
+/// 顶层 `kw { … }` 块的字节范围（与 `section_text` 同一配平规则）。
+fn section_bounds(src: &str, kw: &str) -> Option<(usize, usize)> {
+    let key = format!("{LINE_FEED}    {kw} {{");
+    let at = src.find(&key)?;
+    let open = at + key.len() - 1;
+    let bytes = src.as_bytes();
+    let (mut depth, mut i) = (0i32, open);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((open, i));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// PLAN-1153（011/018 真语料）：应用自己前端单元的**顶层函数**提升为 `pub fn`。
 ///
 /// 原语言里跨单元 `use unit: fn` 不要求 `pub`（011 的 `prog_util.at`、018 的
@@ -10337,6 +10531,65 @@ mod plan110_tests {
         assert!(out.contains("var __p1153_text Str = result.to_string()\n    nums.push(__p1153_text.move)"), "{out}");
         assert!(!out.contains(".pop()"), "{out}");
     }
+    /// PLAN-1153（026）：被 handler 写入的无类型 `= []` model 字段改成 `List`（状态而非 view-data）；
+    /// 纯展示的无类型列表不动。
+    #[test]
+    fn plan1153_handler_written_untyped_list_fields_become_model_lists() {
+        let raw = "widget App {
+    model {
+        activeRows = []
+        offsets = [8, 0]
+        shown = []
+    }
+    on {
+        .Go -> {
+            .activeRows = []
+        }
+    }
+}
+";
+        let out = type_handler_written_list_fields(raw);
+        assert!(out.contains("activeRows List = []"), "{out}");
+        assert!(out.contains("offsets = [8, 0]"), "{out}");
+        assert!(out.contains("shown = []"), "{out}");
+        let untouched = "widget App {
+    model { var xs = [] }
+}
+";
+        assert_eq!(type_handler_written_list_fields(untouched), untouched);
+    }
+
+    /// PLAN-1153（026）：`.field = local` 移入列表后，同一 handler 余下部分对局部的读改指字段
+    /// （含 f 串插值）；普通字符串内不动；局部之后被重新赋值则不改。
+    #[test]
+    fn plan1153_reads_of_a_moved_list_local_retarget_the_field() {
+        let raw = "widget App {
+    model { var rows List = [] }
+    on {
+        .Go -> {
+            var sl = []
+            .rows = sl
+            var n int = sl.len()
+            .x = f\"${sl.len()}\"
+            var s str = \"sl\"
+        }
+        .Other -> {
+            var sl = []
+            .rows = sl
+            sl = []
+            var n int = sl.len()
+        }
+    }
+}
+";
+        let out = retarget_moved_list_locals(raw);
+        assert!(out.contains("var n int = .rows.len()
+            .x = f\"${.rows.len()}\""), "{out}");
+        assert!(out.contains("var s str = \"sl\""), "{out}");
+        assert!(out.contains("sl = []
+            var n int = sl.len()"), "{out}");
+    }
+
     #[test]
     fn plan1153_app_helper_functions_are_promoted_for_the_package_face() {
         let raw = "use util: pick
