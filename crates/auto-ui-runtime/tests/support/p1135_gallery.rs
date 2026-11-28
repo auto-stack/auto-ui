@@ -13,7 +13,9 @@
 #![allow(dead_code)]
 
 use auto_ui_runtime::ui::ace_node_desktop::{NodeDesktopBridge, ScriptStep, StepOutcome};
-use auto_ui_runtime::ui::ace_state_bridge::{AceStateValue, CHECKED_BACK_SPLIT_ENV};
+use auto_ui_runtime::ui::ace_state_bridge::{
+    AceStateValue, CHECKED_BACK_SPLIT_ENV, request_gate,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -84,7 +86,8 @@ pub fn scaffold(name: &str) -> Option<&'static str> {
         "Go" => "        .Go -> {\n            .GalWinQuery(\"\")\n        }\n",
         // The grid asks for a range of the current page.
         "Far" => {
-            "        .Far -> {\n            .vr_start = 40\n            .vr_end = 52\n            store.Range(40, 52)\n            .GalWindow()\n        }\n"
+            "        .Far -> {\n            .vr_start = 40\n            .vr_end = 52\n            store.Range(40, 52)
+            .win_busy = true\n            .GalWinPublish()\n        }\n"
         }
         // What the page does when its directory changed.
         "Refresh" => "        .Refresh -> {\n            .GalWinRefresh()\n        }\n",
@@ -106,13 +109,15 @@ pub fn scaffold(name: &str) -> Option<&'static str> {
             .vr_start = 0
             .vr_end = 12
             store.Range(0, 12)
-            .GalWindow()
+            .win_busy = true
+            .GalWinPublish()
         }
 "
         }
         // A range further down than the loaded window holds.
         "Lower" => {
-            "        .Lower -> {\n            .vr_start = 60\n            .vr_end = 72\n            store.Range(60, 72)\n            .GalWindow()\n        }\n"
+            "        .Lower -> {\n            .vr_start = 60\n            .vr_end = 72\n            store.Range(60, 72)
+            .win_busy = true\n            .GalWinPublish()\n        }\n"
         }
         _ => return None,
     })
@@ -212,6 +217,9 @@ pub struct Options {
     /// Buttons that look a photo up by its id (`store.Index`), as the page's
     /// selection and favorites paths do.
     pub index: Vec<(&'static str, String)>,
+    /// Windows of the page to read, each behind a button (`W<start>_<end>`),
+    /// for a trajectory that walks the whole page.
+    pub windows: Vec<(i32, i32)>,
 }
 
 /// The consumer page: the real declarations, model and the windowed handlers
@@ -231,6 +239,9 @@ pub fn page(options: &Options) -> String {
     }
     for (button, _) in &options.index {
         declared.push_str(&format!(" {button},"));
+    }
+    for (start, end) in &options.windows {
+        declared.push_str(&format!(" {},", window_button(*start, *end)));
     }
     let messages = between(&app, "    msg {", "    bind {").replacen(
         "    msg {",
@@ -326,10 +337,31 @@ pub fn page(options: &Options) -> String {
     }
     for (button, id) in &options.index {
         buttons.push_str(&format!(
-            "            button \"{button}\" {{ onclick: .{button} }}\n"
+            "            button \"{button}\" {{ onclick: .{button} }}
+"
         ));
         own.push_str(&format!(
-            "        .{button} -> {{\n            store.Index(\"{id}\")\n        }}\n"
+            "        .{button} -> {{
+            store.Index(\"{id}\")
+        }}
+"
+        ));
+    }
+    for (start, end) in &options.windows {
+        let name = window_button(*start, *end);
+        buttons.push_str(&format!(
+            "            button \"{name}\" {{ onclick: .{name} }}
+"
+        ));
+        own.push_str(&format!(
+            "        .{name} -> {{
+            .vr_start = {start}
+            .vr_end = {end}
+            store.Range({start}, {end})
+            .win_busy = true
+            .GalWinPublish()
+        }}
+"
         ));
     }
     own = own.replace("LATE", LATE_ANSWER);
@@ -339,6 +371,10 @@ pub fn page(options: &Options) -> String {
     if options.grid.is_some() {
         roots.push("GalRange".to_owned());
     }
+    // The page's timers reach the unanswered-request check and the sender.
+    roots.push("WinCheck".to_owned());
+    roots.push("WinSend".to_owned());
+    roots.push("WinTake".to_owned());
     let real = reachable(&real, &roots);
     assert!(
         !real.is_empty(),
@@ -355,6 +391,11 @@ use back.api: photo_window, photo_neighbors
 {glue}widget App {{
 {package}{messages}
 {model}
+    timer {{
+        WinCheck (every_ms: 40, when: .win_busy)
+        WinSend (every_ms: 20, when: .win_due)
+        WinTake (every_ms: 20, when: .win_answer_ready)
+    }}
     view {{
         col {{
             text .status_label {{ }}
@@ -366,6 +407,11 @@ use back.api: photo_window, photo_neighbors
 }}
 "#
     )
+}
+
+/// The button that reads the window `[start, end)` of the page.
+pub fn window_button(start: i32, end: i32) -> String {
+    format!("W{start}_{end}")
 }
 
 pub fn project(options: &Options) -> PathBuf {
@@ -599,6 +645,9 @@ pub struct Page {
     pub targets: Vec<(String, usize)>,
     /// Ticks stepped so far; a script step fires on the tick it is installed at.
     pub ticks: usize,
+    /// Events that end with an error are expected: a step reports one instead
+    /// of failing the test (a read the in-flight gate makes fail).
+    pub tolerant: bool,
 }
 
 impl Page {
@@ -636,20 +685,131 @@ impl Page {
             bridge,
             targets,
             ticks: 0,
+            tolerant: false,
         }
     }
 
     pub fn step(&mut self, button: &str) -> StepOutcome {
         self.ticks += 1;
         let outcome = self.bridge.step();
-        if let StepOutcome::DispatchRefused(error) | StepOutcome::LaneError(error) = &outcome {
-            panic!("{button}: {error}");
+        let failed = matches!(
+            &outcome,
+            StepOutcome::DispatchRefused(_) | StepOutcome::LaneError(_)
+        );
+        if failed && !self.tolerant {
+            panic!("{button}: {outcome:?}");
         }
         outcome
     }
 
-    /// Press a button and run until what it started has settled: its event is
-    /// dispatched, no request is waiting, and the page stops dispatching.
+    /// Press a button and run only until the click was taken (for a click
+    /// whose request is meant to stay in flight); `settle` waits afterwards.
+    pub fn press(&mut self, button: &str) {
+        let tick = self.ticks + 1;
+        // The page arms the request in the click and sends it from its own
+        // timer, so what tells that the request is out is the provider's gate.
+        let before = request_gate::arrivals().len();
+        self.bridge.install_script(vec![(
+            tick,
+            ScriptStep::Click {
+                instance: 0,
+                target: self.target(button),
+            },
+        )]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            self.step(button);
+            if self.ticks > tick && request_gate::arrivals().len() > before {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!(
+            "{button} started no request; arrivals {:?} events: {:?}",
+            request_gate::arrivals(),
+            self.bridge.package_event_log()
+        );
+    }
+
+    /// Click a button and let its event commit, without waiting for a request:
+    /// for a click whose intent is meant to wait for a request already in
+    /// flight. The ledger entry of the click itself (its terminal set) is what
+    /// tells the event committed.
+    pub fn apply(&mut self, button: &str) {
+        let tick = self.ticks + 1;
+        let target = self.target(button);
+        self.bridge
+            .install_script(vec![(tick, ScriptStep::Click { instance: 0, target })]);
+        let settled = |page: &Page| {
+            page.bridge
+                .package_event_log()
+                .into_iter()
+                .any(|(_, message, terminal)| message == button && terminal != "InFlight")
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            self.step(button);
+            if settled(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!(
+            "{button} did not commit; events: {:?}",
+            self.bridge.package_event_log()
+        );
+    }
+
+    /// Step up to `ticks` times, with a pause each, while `condition` holds.
+    /// For a page whose request is meant to stay in flight (`settle` waits for
+    /// every request to finish).
+    pub fn step_while(&mut self, mut condition: impl FnMut(&Self) -> bool, ticks: usize) {
+        for _ in 0..ticks {
+            if !condition(self) {
+                return;
+            }
+            self.step("step_while");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Run until nothing is in flight and the page stopped dispatching.
+    pub fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut idle = 0;
+        while Instant::now() < deadline {
+            match self.step("settle") {
+                StepOutcome::Dispatched { .. } => idle = 0,
+                _ => idle += 1,
+            }
+            if !self.bridge.package_http_in_flight() && idle >= 40 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!(
+            "the page did not settle; events: {:?}",
+            self.bridge.package_event_log()
+        );
+    }
+
+    fn target(&self, button: &str) -> usize {
+        *self
+            .targets
+            .iter()
+            .find(|(name, _)| name == button)
+            .map(|(_, target)| target)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a reachable button {button}; have {:?}",
+                    self.targets
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .collect::<Vec<_>>()
+                )
+            })
+    }
+
     pub fn click(&mut self, button: &str) {
         mark(&format!("click {button}"));
         let target = self
@@ -708,15 +868,26 @@ impl Page {
     }
 
     pub fn number(&self, name: &str) -> i64 {
+        match self.value(name) {
+            AceStateValue::Int(value) => value as i64,
+            other => panic!("{name} is not int: {other:?}"),
+        }
+    }
+
+    pub fn flag(&self, name: &str) -> bool {
+        match self.value(name) {
+            AceStateValue::Bool(value) => value,
+            other => panic!("{name} is not bool: {other:?}"),
+        }
+    }
+
+    fn value(&self, name: &str) -> AceStateValue {
         self.bridge
             .states(0)
             .expect("instance 0 live")
             .into_iter()
             .find(|(field, _)| field == name)
-            .map(|(_, value)| match value {
-                AceStateValue::Int(value) => value as i64,
-                other => panic!("{name} is not int: {other:?}"),
-            })
+            .map(|(_, value)| value)
             .unwrap_or_else(|| panic!("field {name} present"))
     }
 }
@@ -767,7 +938,9 @@ pub fn open(kind: &str, count: usize, walk: &str) -> Walk {
 
 /// The page of `options` over the fixture, with its first window loaded and
 /// the version that generation adopted.
-pub fn open_with(kind: &str, count: usize, options: &Options) -> Walk {
+/// The page of `options` mounted over the fixture (loaded and opened), with
+/// nothing pressed yet.
+pub fn mount(kind: &str, count: usize, options: &Options) -> Walk {
     let photos = fixture(count);
     settle(&photos);
     let expected = expected_titles(false, count);
@@ -779,9 +952,24 @@ pub fn open_with(kind: &str, count: usize, options: &Options) -> Walk {
         &project.join("src/back/api.at"),
     );
     let started = Instant::now();
-    let mut page = Page::open(&project);
+    let page = Page::open(&project);
     eprintln!("[P1135-RT] {kind}: loaded in {:?}", started.elapsed());
+    Walk {
+        page,
+        topology,
+        photos,
+        project,
+        expected,
+        renewed,
+        snapshot: String::new(),
+        started,
+    }
+}
 
+/// `mount`, then the page's first window.
+pub fn open_with(kind: &str, count: usize, options: &Options) -> Walk {
+    let mut walk = mount(kind, count, options);
+    let Walk { page, snapshot, .. } = &mut walk;
     // The first answer of a generation: the page asks for its top only (the
     // grid's length is unknown until now), so the window is that plus the margin.
     page.click("Go");
@@ -798,18 +986,9 @@ pub fn open_with(kind: &str, count: usize, options: &Options) -> Walk {
     );
     assert_eq!(page.number("st_total"), count as i64);
     assert_eq!(page.number("st_page_len"), 50);
-    let snapshot = page.text("st_snapshot");
+    *snapshot = page.text("st_snapshot");
     assert!(snapshot.starts_with('v'), "{kind}: {snapshot}");
-    Walk {
-        page,
-        topology,
-        photos,
-        project,
-        expected,
-        renewed,
-        snapshot,
-        started,
-    }
+    walk
 }
 
 impl Drop for Walk {

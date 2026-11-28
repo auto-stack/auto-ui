@@ -21,7 +21,6 @@ mod page_support;
 mod ui980;
 
 use page_support::*;
-use std::path::PathBuf;
 use std::time::Instant;
 
 /// One window, the items in it and one outside it: the first answer, the
@@ -331,6 +330,98 @@ fn walk_changes(kind: &str, count: usize) {
         page.text("st_found_title"),
         title(202),
         "{kind}: the two same-date photos keep the listing order"
+    );
+}
+
+/// F-06：整页走下来，窗口缓存不超过 192 项；钉住项计入同一个缓存，涨到上限时
+/// 先丢远端（离最新答案远的一端）。每读一段都断言，取全程峰值。
+#[test]
+fn plan1135_gallery_page_keeps_its_window_cache_within_the_bound_in_process() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    walk_cache("merged", 400);
+}
+
+#[test]
+fn plan1135_gallery_page_keeps_its_window_cache_within_the_bound_over_loopback() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    walk_cache("split", 400);
+}
+
+fn walk_cache(kind: &str, count: usize) {
+    // Windows of twelve items from the top down, as a reader scrolling: each one
+    // holds the last one and reaches further, so the loaded window grows.
+    let windows: Vec<(i32, i32)> = (0..16).map(|i| (i * 12, i * 12 + 12)).collect();
+    let mut options = Options {
+        windows: windows.clone(),
+        extra: vec!["Go"],
+        ..Default::default()
+    };
+    let expected = expected_titles(false, count);
+    // A photo the first windows do not hold, fetched by its id: pinned, and it
+    // counts in the same cache as the window.
+    options.ids = vec![("Pick", photo_id(&expected[150]))];
+    let mut walk = open_with(kind, count, &options);
+
+    // Pin it first: the cache then holds the window plus the pinned photo.
+    walk.page.click("Pick");
+    assert_eq!(
+        walk.page.text("cur_title"),
+        expected[150].as_str(),
+        "{kind}: the photo is fetched by its id"
+    );
+    let mut peak = 0;
+    for (index, (start, end)) in windows.iter().enumerate() {
+        if index > 0 {
+            walk.page.click(&window_button(*start, *end));
+        }
+        let shown = |field: &str| walk.page.number(field);
+        let (cache, items, offset) = (
+            shown("st_cache_count"),
+            shown("st_items_count"),
+            shown("st_offset"),
+        );
+        assert_eq!(
+            walk.page.text("st_status"),
+            "ready",
+            "{kind}: window {index} loaded"
+        );
+        // The page holds at most 192 items, pinned ones included.
+        assert!(
+            cache <= 192,
+            "{kind}: window {index} [{}..{}) holds {cache} items",
+            start,
+            end
+        );
+        assert_eq!(
+            cache,
+            items + 1,
+            "{kind}: window {index}: {items} window items and the one pinned photo"
+        );
+        assert!(
+            offset >= 0 && offset + items <= count as i64,
+            "{kind}: window {index} sits inside the directory: {offset} + {items}"
+        );
+        peak = peak.max(cache);
+    }
+    assert_eq!(
+        peak, 192,
+        "{kind}: the trajectory reaches the whole cache and never passes it"
+    );
+    let items = walk.page.number("st_items_count");
+    let offset = walk.page.number("st_offset");
+    assert_eq!(
+        items, 191,
+        "{kind}: the pinned photo has one of the 192 places"
+    );
+    assert_eq!(
+        walk.page.number("st_cache_count"),
+        192,
+        "{kind}: the window and the pinned photo fill it exactly"
+    );
+    assert_eq!(
+        offset + items,
+        198,
+        "{kind}: the kept end reaches the last answer's end; the far end went first"
     );
 }
 

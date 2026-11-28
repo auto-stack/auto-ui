@@ -322,8 +322,9 @@ pub struct AceStateEngine {
     audit: EngineExecutionAudit,
     /// PLAN-108（T-03c M2）：宿主 HTTP provider（UI 桥注入；None=HttpCall
     /// 具名 fail-closed）。`SyncSession` 已 Send/Sync，派发可上 worker。
-    http_provider:
-        Option<std::sync::Arc<std::sync::Mutex<dyn ace_av::component_event_sessions::HttpProvider>>>,
+    http_provider: Option<
+        std::sync::Arc<std::sync::Mutex<dyn ace_av::component_event_sessions::HttpProvider>>,
+    >,
     /// PLAN-108：本程序含 Http 效应（派发整体路由 worker 线程）。
     program_has_http: bool,
     /// PLAN-108：本程序含 `.Tick` handler + `interval` model 字段——组件面
@@ -624,7 +625,9 @@ impl AceStateEngine {
 
     pub fn set_http_provider(
         &mut self,
-        provider: std::sync::Arc<std::sync::Mutex<dyn ace_av::component_event_sessions::HttpProvider>>,
+        provider: std::sync::Arc<
+            std::sync::Mutex<dyn ace_av::component_event_sessions::HttpProvider>,
+        >,
     ) {
         self.http_provider = Some(provider.clone());
         for slot in self.slots.iter_mut() {
@@ -654,8 +657,9 @@ impl AceStateEngine {
                     generation: p.generation,
                     msg: String::new(),
                     terminal: EventTerminal::Dropped(DropReason::InstanceReleased),
-                    result: Err("dropped: instance released before the sliced run completed"
-                        .to_string()),
+                    result: Err(
+                        "dropped: instance released before the sliced run completed".to_string()
+                    ),
                 });
                 continue;
             }
@@ -975,7 +979,13 @@ impl AceStateEngine {
                 let slot = self.slot_mut(identity).expect("live checked above");
                 let generation = slot.generation;
                 let session = slot.session.as_mut().expect("live slot holds a session");
-                (session.0.dispatch_state(&msg, &payload).map(|(_, state)| state), generation)
+                (
+                    session
+                        .0
+                        .dispatch_state(&msg, &payload)
+                        .map(|(_, state)| state),
+                    generation,
+                )
             };
             return match result {
                 Ok(ace_av::component_event_sessions::DispatchState::Sliced) => {
@@ -1002,9 +1012,9 @@ impl AceStateEngine {
                     Ok(DispatchOutcome::Delivered(states))
                 }
                 // Http 挂起在无 provider 的派发里不可能出现；具名拒绝。
-                Ok(ace_av::component_event_sessions::DispatchState::SuspendedHttp) => Err(
-                    "http.client: the handler suspended without a provider lane".to_string()
-                ),
+                Ok(ace_av::component_event_sessions::DispatchState::SuspendedHttp) => {
+                    Err("http.client: the handler suspended without a provider lane".to_string())
+                }
                 Err(e) => Err(e),
             };
         }
@@ -1295,7 +1305,7 @@ impl AceStateEngine {
                                         AceStateValue::Bool(b) => InitialValue::Bool(*b),
                                         AceStateValue::Str(t) => InitialValue::Str(t.clone()),
                                         AceStateValue::F32(f) => InitialValue::Float(*f),
-        AceStateValue::F64(f) => InitialValue::Double(*f),
+                                        AceStateValue::F64(f) => InitialValue::Double(*f),
                                         AceStateValue::F64(f) => InitialValue::Double(*f),
                                     },
                                 )
@@ -1409,8 +1419,7 @@ pub struct UiHttpProvider {
     /// 且零 TCP；split 走真实回环）。全部在执行边界真实计数/取值。
     witness: TopologyWitness,
     /// 每个在途 job 的服务线程见证槽（poll 时合并）。
-    witness_sinks:
-        std::collections::HashMap<u64, std::sync::Arc<std::sync::Mutex<Option<String>>>>,
+    witness_sinks: std::collections::HashMap<u64, std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 }
 
 /// PLAN-1134（T-03）：拓扑观察见证——**值不是开关名**。
@@ -1481,7 +1490,9 @@ impl UiHttpProvider {
         Self::with_backend(None)
     }
 
-    pub fn with_backend(backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>) -> Self {
+    pub fn with_backend(
+        backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>,
+    ) -> Self {
         let split_base = backend.is_none().then(checked_back_split_base).flatten();
         Self {
             next_job: 1,
@@ -1517,7 +1528,9 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
         // job 线程承载阻塞请求（执行器/会话不等待）；poll 收编。
         let verb = verb.to_string();
         let scoped = url.starts_with(super::ace_back_api::SCOPED_URL);
-        let url = if scoped { url.to_owned() } else {
+        let url = if scoped {
+            url.to_owned()
+        } else {
             auto_lang_core::vm::ffi::stdlib::resolve_http_base_url(url)
         };
         // PLAN-1134（T-03）：拓扑见证——调用线程在此取值（UI 事件线程）。
@@ -1543,35 +1556,52 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
             if let Some(target) = url.strip_prefix(super::ace_back_api::SCOPED_URL) {
                 // PLAN-1134（T-04）：确定性门闩保持（默认 0 = 旧行为）。
                 let hold = latch_hold();
-                if let Some(backend) = backend {
-                    // 进程内：请求线程在此同步进入代理会话（native_json →
-                    // route_request → 会话线程），记录服务侧线程 id。
-                    let result = backend
-                        .native_json(&verb, target, body.as_deref())
-                        .map_err(HttpFailure::Rejected);
-                    *witness_for_job.lock().unwrap() =
-                        crate::back_proxy::last_service_thread_id();
-                    if !hold.is_zero() {
-                        std::thread::sleep(hold);
+                // PLAN-1135: the deterministic gate of the in-flight tests (a
+                // request that matches a rule is held until released, or fails).
+                let gate = request_gate::admit(target, body.as_deref());
+                let gate = match gate {
+                    request_gate::Ticket::Pass(arrival) => Some(arrival),
+                    request_gate::Ticket::Fail(_) => {
+                        crate::ui::ace_node_desktop::notify_backend_completion();
+                        return Err(HttpFailure::Rejected(request_gate::FAILURE.to_owned()));
                     }
-                    crate::ui::ace_node_desktop::notify_backend_completion();
-                    return result;
-                }
-                // PLAN-1134（T-03）：split——真实回环 HTTP 打到受检 back proxy，
-                // 参数校验/授权门与 merged 走同一 route_request 决策边。
-                if let Some(base) = split_base {
-                    let url = format!("{}{}", base.trim_end_matches('/'), target);
-                    let result = plain_http_request(&verb, &url, body.as_deref());
-                    if !hold.is_zero() {
-                        std::thread::sleep(hold);
+                    request_gate::Ticket::Hold(_, arrival, wait) => {
+                        let _ = wait.recv();
+                        Some(arrival)
                     }
-                    crate::ui::ace_node_desktop::notify_backend_completion();
-                    return result;
-                }
+                };
+                let run = || {
+                    if let Some(backend) = backend {
+                        // 进程内：请求线程在此同步进入代理会话（native_json →
+                        // route_request → 会话线程），记录服务侧线程 id。
+                        let result = backend
+                            .native_json(&verb, target, body.as_deref())
+                            .map_err(HttpFailure::Rejected);
+                        *witness_for_job.lock().unwrap() =
+                            crate::back_proxy::last_service_thread_id();
+                        if !hold.is_zero() {
+                            std::thread::sleep(hold);
+                        }
+                        return result;
+                    }
+                    // PLAN-1134（T-03）：split——真实回环 HTTP 打到受检 back proxy，
+                    // 参数校验/授权门与 merged 走同一 route_request 决策边。
+                    if let Some(base) = split_base {
+                        let url = format!("{}{}", base.trim_end_matches('/'), target);
+                        let result = plain_http_request(&verb, &url, body.as_deref());
+                        if !hold.is_zero() {
+                            std::thread::sleep(hold);
+                        }
+                        return result;
+                    }
+                    Err(HttpFailure::Rejected(
+                        "checked backend session unavailable".into(),
+                    ))
+                };
+                let result = run();
+                request_gate::done(gate);
                 crate::ui::ace_node_desktop::notify_backend_completion();
-                return Err(HttpFailure::Rejected(
-                    "checked backend session unavailable".into(),
-                ));
+                return result;
             }
             let result = plain_http_request(&verb, &url, body.as_deref());
             crate::ui::ace_node_desktop::notify_backend_completion();
@@ -1609,11 +1639,7 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
 /// PLAN-108：极简 HTTP/1.1 客户端（std::net::TcpStream；无代理/TLS——
 /// M2 闭合域=组件面探针的明文 http 慢端点；生产广度客户端另行立项）。
 /// 阻塞语义：只在 worker 线程调用。
-fn plain_http_request(
-    verb: &str,
-    url: &str,
-    body: Option<&str>,
-) -> Result<String, HttpFailure> {
+fn plain_http_request(verb: &str, url: &str, body: Option<&str>) -> Result<String, HttpFailure> {
     let method = match verb {
         "auto.http.get.v1" | "auto.http.get-json.v1" => "GET",
         "auto.http.delete.v1" => "DELETE",
@@ -1621,9 +1647,9 @@ fn plain_http_request(
         "auto.http.patch.v1" | "auto.http.patch-json.v1" => "PATCH",
         _ => "POST",
     };
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| HttpFailure::Rejected(format!("unsupported url scheme (plain http only): {url}")))?;
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        HttpFailure::Rejected(format!("unsupported url scheme (plain http only): {url}"))
+    })?;
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -1631,7 +1657,8 @@ fn plain_http_request(
     let (host, port) = match authority.rfind(':') {
         Some(i) => (
             &authority[..i],
-            authority[i + 1..].parse::<u16>()
+            authority[i + 1..]
+                .parse::<u16>()
                 .map_err(|e| HttpFailure::Rejected(format!("bad port: {e}")))?,
         ),
         None => (authority, 80u16),
@@ -1644,11 +1671,8 @@ fn plain_http_request(
     };
     let mut stream = std::net::TcpStream::connect((host, port))
         .map_err(|e| HttpFailure::Request(format!("connect {host}:{port} failed: {e}")))?;
-    std::net::TcpStream::set_read_timeout(
-        &stream,
-        Some(std::time::Duration::from_secs(120)),
-    )
-    .map_err(|e| HttpFailure::Rejected(format!("set_read_timeout failed: {e}")))?;
+    std::net::TcpStream::set_read_timeout(&stream, Some(std::time::Duration::from_secs(120)))
+        .map_err(|e| HttpFailure::Rejected(format!("set_read_timeout failed: {e}")))?;
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\
          Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1664,7 +1688,9 @@ fn plain_http_request(
         .map_err(|e| HttpFailure::Request(format!("response read failed: {e}")))?;
     let text = String::from_utf8_lossy(&raw).into_owned();
     let Some(header_end) = text.find("\r\n\r\n") else {
-        return Err(HttpFailure::Request(format!("malformed response (no header terminator): {text:.120}")));
+        return Err(HttpFailure::Request(format!(
+            "malformed response (no header terminator): {text:.120}"
+        )));
     };
     let header = &text[..header_end];
     let status: u32 = header
@@ -1676,11 +1702,11 @@ fn plain_http_request(
     if (200..300).contains(&status) {
         Ok(body_out)
     } else {
-        Err(HttpFailure::Request(format!("HTTP {status}: {body_out:.200}")))
+        Err(HttpFailure::Request(format!(
+            "HTTP {status}: {body_out:.200}"
+        )))
     }
 }
-
-
 
 #[cfg(test)]
 mod plan1134_split_tests {
@@ -1711,11 +1737,7 @@ mod plan1134_split_tests {
             "http://127.0.0.1:{}/apps/split-test",
             proxy.port
         ));
-        let job = provider.http_start(
-            "auto.http.get-json.v1",
-            "auto:back:/api/ping",
-            None,
-        );
+        let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping", None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let result = loop {
             if let Some(result) = provider.http_poll(job) {
@@ -1728,7 +1750,10 @@ mod plan1134_split_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         let body = result.expect("split request must succeed");
-        assert_eq!(body, "7", "the proxy executed api.at and returned its value");
+        assert_eq!(
+            body, "7",
+            "the proxy executed api.at and returned its value"
+        );
     }
 
     /// PLAN-1134（D-1134-07）：在途请求落地时 provider 发出**显式唤醒**——
@@ -1807,7 +1832,10 @@ pub fn ping() int { return 11 }
             if let Some(result) = provider.http_poll(job) {
                 break result;
             }
-            assert!(std::time::Instant::now() < deadline, "merged request never completed");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "merged request never completed"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert_eq!(result.expect("merged request succeeds"), "11");
@@ -1833,11 +1861,7 @@ pub fn ping() int { return 11 }
     fn p1134_scoped_request_without_a_backend_is_named_rejected() {
         let mut provider = UiHttpProvider::with_backend(None);
         provider.split_base = None;
-        let job = provider.http_start(
-            "auto.http.get-json.v1",
-            "auto:back:/api/ping",
-            None,
-        );
+        let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping", None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let result = loop {
             if let Some(result) = provider.http_poll(job) {
@@ -1905,6 +1929,228 @@ mod plan1134_structured_transport_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         let body = result.expect("the structured body must be accepted");
-        assert_eq!(body, "10", "the record parameter was bound from the JSON body");
+        assert_eq!(
+            body, "10",
+            "the record parameter was bound from the JSON body"
+        );
+    }
+}
+
+/// PLAN-1135: a deterministic gate for tests of requests in flight.
+///
+/// The scoped requests of the checked lanes pass here on both topologies (the
+/// in-process session and the loopback proxy), on the request thread. A test
+/// arms rules by a text the request's address or body contains: a matching
+/// request is held until released, or fails. The gate also keeps what a test
+/// of the in-flight limit needs: the order of arrivals and completions, and
+/// how many requests were in flight at once (held ones count from their
+/// release, a failing one never).
+pub mod request_gate {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    /// What a matching request does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Plan {
+        /// Wait until the test releases it.
+        Hold,
+        /// Fail with [`FAILURE`].
+        Fail,
+    }
+
+    /// How a request found the gate.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Arrival {
+        Passed,
+        Held,
+        Failed,
+    }
+
+    /// The failure an armed request fails with.
+    pub const FAILURE: &str = "gate: the read failed";
+
+    /// What a request got at the gate, with the number of its arrival
+    /// (1 for the first request that reached the gate).
+    pub(crate) enum Ticket {
+        Pass(usize),
+        Hold(String, usize, Receiver<()>),
+        Fail(usize),
+    }
+
+    /// A rule: the text a request must contain, what it does, and which
+    /// matching request it is for (`None`: every one).
+    struct Rule {
+        tag: String,
+        plan: Plan,
+        nth: Option<usize>,
+        seen: usize,
+    }
+
+    struct State {
+        rules: Vec<Rule>,
+        held: VecDeque<(String, Sender<()>)>,
+        arrivals: Vec<(String, Arrival)>,
+        /// What each arrival carried (its address and body), in arrival order.
+        bodies: Vec<String>,
+        completions: Vec<usize>,
+        in_flight: usize,
+        peak: usize,
+    }
+
+    fn state() -> &'static Mutex<State> {
+        static STATE: Mutex<State> = Mutex::new(State {
+            rules: Vec::new(),
+            held: VecDeque::new(),
+            arrivals: Vec::new(),
+            bodies: Vec::new(),
+            completions: Vec::new(),
+            in_flight: 0,
+            peak: 0,
+        });
+        &STATE
+    }
+
+    fn lock() -> std::sync::MutexGuard<'static, State> {
+        state().lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Requests whose address or body contains `tag` follow `plan`; the rule
+    /// armed last wins when several match.
+    pub fn arm(tag: &str, plan: Plan) {
+        arm_nth(tag, plan, None);
+    }
+
+    /// As `arm`, for the `nth` request (from the first) that contains `tag`.
+    pub fn arm_nth(tag: &str, plan: Plan, nth: Option<usize>) {
+        lock().rules.push(Rule {
+            tag: tag.to_owned(),
+            plan,
+            nth,
+            seen: 0,
+        });
+    }
+
+    pub fn disarm() {
+        lock().rules.clear();
+    }
+
+    /// Release the oldest held request that carries `tag`; `false` when none is.
+    pub fn release(tag: &str) -> bool {
+        let mut state = lock();
+        let Some(at) = state.held.iter().position(|(held, _)| held == tag) else {
+            return false;
+        };
+        // The release half travels with the held entry; dropping it releases.
+        state.held.remove(at).expect("checked above");
+        state.in_flight += 1;
+        state.peak = state.peak.max(state.in_flight);
+        true
+    }
+
+    /// Release the newest held request that carries `tag`; `false` when none is.
+    pub fn release_last(tag: &str) -> bool {
+        let mut state = lock();
+        let Some(at) = state.held.iter().rposition(|(held, _)| held == tag) else {
+            return false;
+        };
+        state.held.remove(at).expect("checked above");
+        state.in_flight += 1;
+        state.peak = state.peak.max(state.in_flight);
+        true
+    }
+
+    /// Release every held request at once: they run concurrently.
+    pub fn release_all() -> usize {
+        let mut state = lock();
+        let released = state.held.len();
+        state.held.clear();
+        state.in_flight += released;
+        state.peak = state.peak.max(state.in_flight);
+        released
+    }
+
+    pub(crate) fn admit(target: &str, body: Option<&str>) -> Ticket {
+        let text = format!("{target} {}", body.unwrap_or(""));
+        let mut state = lock();
+        state.bodies.push(text.clone());
+        let rule = {
+            let mut found = None;
+            for rule in state.rules.iter_mut().rev() {
+                if !text.contains(rule.tag.as_str()) {
+                    continue;
+                }
+                rule.seen += 1;
+                if rule.nth.is_none_or(|nth| nth == rule.seen) && found.is_none() {
+                    found = Some((rule.tag.clone(), rule.plan));
+                }
+            }
+            found
+        };
+        match rule {
+            Some((tag, Plan::Hold)) => {
+                let (release, wait) = channel();
+                state.held.push_back((tag.clone(), release));
+                state.arrivals.push((tag.clone(), Arrival::Held));
+                Ticket::Hold(tag, state.arrivals.len(), wait)
+            }
+            Some((tag, Plan::Fail)) => {
+                state.arrivals.push((tag, Arrival::Failed));
+                Ticket::Fail(state.arrivals.len())
+            }
+            None => {
+                state.arrivals.push((String::new(), Arrival::Passed));
+                state.in_flight += 1;
+                state.peak = state.peak.max(state.in_flight);
+                Ticket::Pass(state.arrivals.len())
+            }
+        }
+    }
+
+    pub(crate) fn done(arrival: Option<usize>) {
+        let mut state = lock();
+        state.completions.push(arrival.unwrap_or(0));
+        state.in_flight = state.in_flight.saturating_sub(1);
+    }
+
+    /// What each arrival carried (its address and body), in arrival order.
+    pub fn bodies() -> Vec<String> {
+        lock().bodies.clone()
+    }
+
+    /// Every request that reached the gate, in order: its tag and what it did.
+    pub fn arrivals() -> Vec<(String, Arrival)> {
+        lock().arrivals.clone()
+    }
+
+    /// The arrivals (by number) that finished, in the order they finished.
+    pub fn completions() -> Vec<usize> {
+        lock().completions.clone()
+    }
+
+    /// Tags of the requests held now, oldest first.
+    pub fn held() -> Vec<String> {
+        lock().held.iter().map(|(tag, _)| tag.clone()).collect()
+    }
+
+    pub fn in_flight() -> usize {
+        lock().in_flight
+    }
+
+    /// The most requests in flight at once since the gate was last cleared.
+    pub fn peak() -> usize {
+        lock().peak
+    }
+
+    /// Forget the rules and the record (a test starts clean).
+    pub fn clear() {
+        let mut state = lock();
+        state.rules.clear();
+        state.held.clear();
+        state.arrivals.clear();
+        state.bodies.clear();
+        state.completions.clear();
+        state.in_flight = 0;
+        state.peak = 0;
     }
 }

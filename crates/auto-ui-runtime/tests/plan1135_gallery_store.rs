@@ -409,6 +409,7 @@ fn plan1135_gallery_store_fails_soft_and_ignores_a_retired_generation() {
     );
     store.send("Ensure", &[int(200), int(264)]);
     let failed_seq = store.state().want_seq;
+    store.send("Sent", &[]);
     store.send("Failed", &[int(failed_seq)]);
     let failed = store.state();
     assert_eq!(
@@ -418,14 +419,15 @@ fn plan1135_gallery_store_fails_soft_and_ignores_a_retired_generation() {
             failed.total,
             failed.snapshot.as_str()
         ),
-        ("error", 64, 1_000, "v1.abc")
+        ("loading", 64, 1_000, "v1.abc"),
+        "a failure with sends left is a retry of the same request, and touches nothing else"
     );
-    // The same range is asked for again, the same way.
-    store.send("Ensure", &[int(200), int(264)]);
-    let again = store.state();
-    assert!(again.need);
+    assert!(
+        failed.need,
+        "the same range is asked for again, the same way"
+    );
     assert_eq!(
-        (again.want_start, again.want_snapshot.as_str()),
+        (failed.want_start, failed.want_snapshot.as_str()),
         (200, "v1.abc")
     );
 
@@ -439,7 +441,7 @@ fn plan1135_gallery_store_fails_soft_and_ignores_a_retired_generation() {
     store.send(
         "Adopt",
         &[
-            int(again.want_seq),
+            int(failed.want_seq),
             text(&window("ok", 200, 64, 1_000, "v1.abc")),
         ],
     );
@@ -576,18 +578,40 @@ fn plan1135_gallery_store_fails_without_clearing_other_windows() {
     store.send("Sent", &[]);
     store.send("Failed", &[int(failed_seq)]);
     let failed = store.state();
-    assert_eq!(failed.status, "error");
     assert_eq!(
-        (failed.items, failed.snapshot, failed.total),
-        (18, String::from(String::from("v1.abc")), 10_000)
+        failed.status, "loading",
+        "a failure with sends left is a retry, not an error"
+    );
+    assert!(failed.need, "the same range is asked for again");
+    assert_eq!((failed.want_start, failed.want_limit), (34, 24));
+    assert_eq!(
+        (failed.items, failed.snapshot.as_str(), failed.total),
+        (18, "v1.abc", 10_000)
     );
 
-    // A named service refusal other than a stale version is an error too.
-    store.send(
-        "Adopt",
-        &[int(failed_seq), text(&window("unauthorized", 0, 0, 0, ""))],
+    // Three sends in all; a third failure leaves the window as an error.
+    for _ in 0..2 {
+        store.send("Sent", &[]);
+        store.send("Failed", &[int(failed_seq)]);
+    }
+    let exhausted = store.state();
+    assert_eq!(
+        (exhausted.status.as_str(), exhausted.need, exhausted.items),
+        ("error", false, 18)
     );
-    assert_eq!(store.state().status, "error");
+    assert_eq!(exhausted.snapshot, "v1.abc", "the adopted version stays");
+
+    // A named service refusal other than a stale version is an error too.
+    let mut other = Store::new();
+    other.send("Query", &[text(""), text(""), text("mtime_desc")]);
+    other.send("Range", &[int(40), int(52)]);
+    other.send("Sent", &[]);
+    other.send(
+        "Adopt",
+        &[int(1), text(&window("unauthorized", 0, 0, 0, ""))],
+    );
+    assert_eq!(other.state().status, "error");
+    assert!(!other.state().need, "a refusal is not retried on its own");
 
     // A failure of an older request does not touch the current one.
     store.send("Range", &[int(40), int(52)]);
@@ -720,4 +744,44 @@ fn plan1135_gallery_store_never_reads_the_whole_directory() {
         assert!(!code.contains("/api/photos/scan"), "{name} must not scan");
         assert!(!code.contains("Http."), "{name} must not do I/O");
     }
+}
+
+/// A request left unanswered: the page's guard gives the window up after its
+/// ticks run out; the window it had stays readable, and the next intent asks for
+/// the range again.
+#[test]
+fn plan1135_gallery_store_gives_a_window_up_but_keeps_what_it_loaded() {
+    let mut store = Store::new();
+    store.send("Query", &[text(""), text(""), text("mtime_desc")]);
+    store.send("Range", &[int(0), int(12)]);
+    store.send("Sent", &[]);
+    assert!(!store.state().need, "outstanding, nothing to ask yet");
+
+    // The guard gives it up: no need, and the page has an error to show.
+    store.send("GiveUp", &[]);
+    let given_up = store.state();
+    assert_eq!((given_up.status.as_str(), given_up.need), ("error", false));
+
+    // The next intent asks for the range again, in the same generation.
+    let generation = store.state().generation;
+    store.send("Range", &[int(0), int(12)]);
+    let again = store.state();
+    assert_eq!(
+        (again.need, again.want_start, again.want_limit),
+        (true, 0, 18)
+    );
+    assert_eq!(again.generation, generation, "the generation stands");
+
+    // Answered: the window loads and nothing is asked.
+    store.send("Sent", &[]);
+    let seq = store.state().want_seq;
+    store.send(
+        "Adopt",
+        &[int(seq), text(&window("ok", 0, 18, 10_000, "v1.abc"))],
+    );
+    let ready = store.state();
+    assert_eq!(
+        (ready.status.as_str(), ready.need, ready.items),
+        ("ready", false, 18)
+    );
 }

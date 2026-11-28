@@ -209,7 +209,7 @@ widget App {
         // 以下为 on 段引用的内部消息（仅声明，不改行为）。
         OpenPhoto(str), PrevPhoto, NextPhoto, ApplyView(str), ViewEvent(str), BackToGrid, ToggleFav(str),
         // PLAN-1135: the windowed path (checked lanes only).
-        GalRange(str), GalWinQuery(str), GalWindow, GalWinRetry, GalWinRefresh, GalWinPublish, GalWinItem, GalWinItemDone
+        GalRange(str), GalWinQuery(str), GalWinRefresh, WinCheck, WinSend, WinTake, GalWinPublish, GalWinItem, GalWinItemDone
     }
 
     bind {
@@ -218,6 +218,17 @@ widget App {
 
     timer {
         OpenGallery (every_ms: 250, when: .initial_scan)
+        // While a window is outstanding: the guard counts the ticks it stays
+        // unanswered (a transport failure never reaches the page, so time is what
+        // tells) and decides when to send; the sender sends and parks; the taker
+        // decides with the page's current state. Three events, because an event
+        // that awaited carries its pre-await state: the checked package lane
+        // settles a resumed event by field-level conflict only (no read-dependency
+        // invalidation), so the answer is never acted on there — it is deposited
+        // and judged by an event that starts from the current state.
+        WinCheck (every_ms: 40, when: .win_busy)
+        WinSend (every_ms: 20, when: .win_due)
+        WinTake (every_ms: 20, when: .win_answer_ready)
     }
 
     model {
@@ -273,6 +284,14 @@ widget App {
         var vr_start int = 0
         var vr_end int = 0
         var win_want_id str = ""
+        // A window is outstanding: the guard's ticks, whether a send may go out
+        // now, and the answer a parked request deposited for the taker to judge.
+        var win_busy bool = false
+        var win_wait int = 0
+        var win_due bool = false
+        var win_answer str = ""
+        var win_answer_seq int = 0
+        var win_answer_ready bool = false
         var win_after str = ""
         var win_prev str = ""
         var win_next str = ""
@@ -969,7 +988,8 @@ widget App {
                     .vr_start = asked_from
                     .vr_end = asked_to
                     store.Ensure(asked_from, asked_to)
-                    .GalWindow()
+                    .win_busy = true
+                    .GalWinPublish()
                 }
             }
         }
@@ -988,7 +1008,8 @@ widget App {
                 .vr_start = 0
                 .vr_end = 1
                 store.Range(0, 1)
-                .GalWindow()
+                .win_busy = true
+                .GalWinPublish()
             } else {
                 .GalWinPublish()
             }
@@ -1002,60 +1023,78 @@ widget App {
             .vr_start = 0
             .vr_end = 1
             store.Range(0, 1)
-            .GalWindow()
+            .win_busy = true
+            .GalWinPublish()
         }
-        // Send what the store asks for; a retired version is asked for again
-        // and sent once more without it. The retry is a second handler and not a
-        // loop or a message to this page: on the checked package lane a Store
-        // message is bound neither inside a `try` block nor inside a loop body,
-        // and a handler may not call itself.
-        .GalWindow -> {
-            if .store.need {
-            let seq int = .store.want_seq
-            store.Sent()
-            var answered bool = false
-            var payload str = ""
-            try {
-                let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).await
-                payload = json.stringify(answer)
-                answered = true
-            } catch {
+        // The guard: counts the ticks a window stays unanswered; a send may go
+        // out at the start of each count window (and again at every 15th tick,
+        // 600 ms). After three windows (1.8 s) the window is left as an error the
+        // next action retries. Nothing outstanding any more: the page is idle
+        // again.
+        .WinCheck -> {
+            if .win_busy && !.store.need && !.win_answer_ready {
+                .win_busy = false
+                .win_wait = 0
+                .win_due = false
             }
-            if answered {
-                store.Adopt(seq, payload)
-            } else {
-                store.Failed(seq)
-            }
-            if .store.status == "stale" {
-                store.Range(.vr_start, .vr_end)
-            }
-                if .store.need {
-                    .GalWinRetry()
+            if .win_busy {
+                .win_wait = .win_wait + 1
+                if .win_wait >= 45 {
+                    store.GiveUp()
+                    .win_busy = false
+                    .win_wait = 0
+                    .win_due = false
+                } else if .win_wait == 1 || .win_wait % 15 == 0 {
+                    .win_due = true
                 } else {
-                    .GalWinPublish()
+                    .win_due = false
                 }
-            } else {
-                .GalWinPublish()
             }
         }
-        .GalWinRetry -> {
-            let seq int = .store.want_seq
-            store.Sent()
-            var answered bool = false
-            var payload str = ""
-            try {
-                let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).await
-                payload = json.stringify(answer)
-                answered = true
-            } catch {
+        // The sender: one request for what the store asks for, and it deposits the
+        // answer for the taker. The await is here and not in a handler this calls,
+        // so the deposit is this event's own commit; it never acts on the answer
+        // itself (a resumed event works from its pre-await state).
+        .WinSend -> {
+            if .store.need {
+                let seq int = .store.want_seq
+                store.Sent()
+                var answered bool = false
+                var payload str = ""
+                try {
+                    let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).await
+                    payload = json.stringify(answer)
+                    answered = true
+                } catch {
+                }
+                if answered {
+                    .win_answer = payload
+                    .win_answer_seq = seq
+                    .win_answer_ready = true
+                }
             }
-            if answered {
-                store.Adopt(seq, payload)
-            } else {
-                store.Failed(seq)
-            }
-            if .store.status == "stale" {
-                store.Range(.vr_start, .vr_end)
+        }
+        // The taker: judges the deposited answer against the page's current state.
+        // An answer of the current request is adopted (a retired version is asked
+        // for again without it); an answer of a request the page has moved on from
+        // publishes nothing and the current window is read again.
+        .WinTake -> {
+            if .win_answer_ready {
+                let seq int = .win_answer_seq
+                if seq == .store.want_seq {
+                    store.Adopt(seq, .win_answer)
+                    if .store.status == "stale" {
+                        store.Range(.vr_start, .vr_end)
+                    }
+                } else {
+                    store.Refresh()
+                    store.Range(.vr_start, .vr_end)
+                }
+                .win_answer = ""
+                .win_answer_seq = 0
+                .win_answer_ready = false
+                .win_busy = true
+                .win_wait = 0
             }
             .GalWinPublish()
         }

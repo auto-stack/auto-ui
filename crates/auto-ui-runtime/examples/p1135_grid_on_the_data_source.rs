@@ -72,6 +72,7 @@ impl Mounted {
             index,
             extra: vec!["Go"],
             grid: Some(logical as usize),
+            windows: Vec::new(),
         };
         let walk = open_with(kind, photos, &options);
         ui980::require_prepared();

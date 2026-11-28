@@ -79,6 +79,8 @@ store GalleryStore {
         var want_snapshot str = ""
         var want_seq int = 0
         var seq int = 0
+        // ---- how many times the current request was sent ----
+        var attempts int = 0
     }
     on {
         // The checked lanes serve the grid from windows; the old VM and Vue lanes
@@ -174,6 +176,7 @@ store GalleryStore {
                 .want_start = (.page - 1) * .page_size + s
                 .want_limit = e - s
                 .want_snapshot = .snapshot
+                .attempts = 0
                 .need = true
             }
         }
@@ -204,12 +207,14 @@ store GalleryStore {
                 .want_start = (.page - 1) * .page_size + s
                 .want_limit = e - s
                 .want_snapshot = .snapshot
+                .attempts = 0
                 .need = true
             }
         }
         .Sent -> {
             .need = false
             .status = "loading"
+            .attempts = .attempts + 1
         }
         // The service's answer to request `seq`, as the generated client stringified it.
         .Adopt(seq int, payload str) -> {
@@ -338,11 +343,25 @@ store GalleryStore {
                 }
             }
         }
+        // The answer is a failure. The window stays as it is and the adopted
+        // version with it: the same range is asked for again, up to three
+        // sends in all; then it is left as an error the next action retries.
         .Failed(seq int) -> {
-            // The window stays retryable; nothing else is touched.
             if seq == .want_seq {
-                .status = "error"
+                if .attempts < 3 {
+                    .need = true
+                } else {
+                    .status = "error"
+                }
             }
+        }
+        // The page's guard found the request unanswered for seconds: on the
+        // checked lanes a transport failure never reaches the page's catch, so
+        // time is what tells. The window stays as it is and is left as an error
+        // the next action retries (a new intent asks for it again).
+        .GiveUp -> {
+            .need = false
+            .status = "error"
         }
         // Where a photo sits: in the loaded window, else among the pinned ones; -1 when it is not cached.
         .Index(id str) -> {
