@@ -85,7 +85,7 @@ fn page(ids: &[(&str, &str)]) -> String {
     // The real declarations plus the five messages the buttons below send.
     let messages = between(&app, "    msg {", "    bind {").replacen(
         "    msg {",
-        "    msg {\n        Go, Far, First, Last, Pick, Newest, Oldest, Refresh, Find, All, Sub,",
+        "    msg {\n        Go, Far, First, Last, Pick, Newest, Oldest, Refresh, Find, All, Sub, Late, Lower,",
         1,
     );
     let model = between(&app, "    model {", "    design {");
@@ -131,6 +131,8 @@ widget App {{
             button "find" {{ onclick: .Find }}
             button "all" {{ onclick: .All }}
             button "sub" {{ onclick: .Sub }}
+            button "late" {{ onclick: .Late }}
+            button "lower" {{ onclick: .Lower }}
         }}
     }}
     on {{
@@ -177,6 +179,21 @@ widget App {{
         }}
         .ReloadDir -> {{
             .dirs = []
+        }}
+        // An answer to the page's first request, delivered long after it.
+        .Late -> {{
+            store.Adopt(1, "{{\"status\":\"ok\",\"start\":0,\"items\":[],\"total\":999,\"has_more\":false,\"snapshot\":\"vlate\"}}")
+        }}
+        // A range further down than the loaded window holds.
+        .Lower -> {{
+            .vr_start = 60
+            .vr_end = 72
+            store.Range(60, 72)
+            .GalWindow()
+        }}
+        // An answer to the page's first request, delivered long after it.
+        .Late -> {{
+            store.Adopt(1, "{{\"status\":\"ok\",\"start\":0,\"items\":[],\"total\":999,\"has_more\":false,\"snapshot\":\"vlate\"}}")
         }}
 {handlers}    }}
 }}
@@ -702,10 +719,49 @@ fn walk_changes(kind: &str, count: usize) {
         *snapshot,
         "{kind}: one version per generation"
     );
-    // The directory changed under the same query: the page reads the range it
-    // shows again, and the answer carries the new version.
+    // The directory changed and the page does not know yet: its next request
+    // carries the retired version, the service refuses it, and the same click
+    // asks again without one and adopts the new version.
     write_photo(&photos.join("zzz_added.png"), BASE_MTIME + 500);
     settle(&photos);
+    // The range asked for is [54, 78): all of it, or up to the new end.
+    let end = (count as i64 + 1).min(78);
+    page.click("Lower");
+    assert_eq!(
+        page.text("st_status"),
+        "ready",
+        "{kind}: the refused version was retried in the same click: {:?}",
+        page.bridge.package_event_log()
+    );
+    assert_eq!(
+        page.number("st_total"),
+        count as i64 + 1,
+        "{kind}: the new version is adopted"
+    );
+    assert_ne!(
+        page.text("st_snapshot"),
+        *snapshot,
+        "{kind}: a new version, not the retired one"
+    );
+    assert_eq!(
+        (page.number("st_items_count"), page.number("st_offset")),
+        (end - 54, 54),
+        "{kind}: the range that was asked for, in the new order"
+    );
+
+    // An answer to the very first request arrives now: it belongs to a
+    // generation and a request that are both gone, so nothing is published.
+    let adopted = page.text("st_snapshot");
+    page.click("Late");
+    assert_eq!(
+        (page.text("st_status").as_str(), page.number("st_total")),
+        ("ready", count as i64 + 1),
+        "{kind}: a late answer publishes nothing"
+    );
+    assert_eq!(page.text("st_snapshot"), adopted, "{kind}: nor a version");
+
+    // The directory changed under the same query: the page reads the range it
+    // shows again, and the answer carries the new version.
     page.click("Refresh");
     assert_eq!(
         page.text("st_status"),
@@ -725,17 +781,20 @@ fn walk_changes(kind: &str, count: usize) {
     );
     assert_eq!(
         (page.number("st_items_count"), page.number("st_offset")),
-        (24, 34),
-        "{kind}: the range the viewport shows"
+        (end - 54, 54),
+        "{kind}: the range the viewport shows, read to the new end of the page"
     );
     page.click("First");
     assert_eq!(
         page.text("st_found_title"),
-        renewed[34].as_str(),
-        "{kind}: the new order, one item later"
+        renewed[54].as_str(),
+        "{kind}: the new order, one item later than before"
     );
     page.click("Last");
-    assert_eq!(page.text("st_found_title"), renewed[57].as_str());
+    assert_eq!(
+        page.text("st_found_title"),
+        renewed[(end - 1) as usize].as_str()
+    );
 
     // The two ends of the order: the missing neighbour is an empty text, not a
     // null read through a text field.
