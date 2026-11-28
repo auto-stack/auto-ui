@@ -775,8 +775,8 @@ fn walk_changes(kind: &str, count: usize) {
     );
     assert_eq!(
         (page.number("st_total"), page.number("st_items_count")),
-        (10, 7),
-        "{kind}: the ten photos whose title carries the text"
+        (count as i64 / 7, 7),
+        "{kind}: one photo in seven carries the text; the first range is loaded"
     );
     assert_ne!(
         page.text("st_snapshot"),
