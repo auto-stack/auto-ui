@@ -17,6 +17,7 @@ mod page_support;
 #[path = "support/ui980.rs"]
 mod ui980;
 
+use auto_ui_runtime::ui::ace_node_desktop::ScriptStep;
 use page_support::*;
 
 const COUNT: usize = 70;
@@ -54,6 +55,83 @@ impl Gallery {
             self.page.step("run");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    /// Launch, then step until the first window is in (the Store is ready).
+    fn launched(kind: &str) -> Gallery {
+        let mut gallery = Gallery::open(kind);
+        gallery.page.bridge.dispatch_typed(0, "OpenGallery", &[]);
+        gallery.until(|page| page.text("st_status") == "ready");
+        gallery
+    }
+
+    /// Step until `done` holds. Each step yields a little wall time: the
+    /// instance owner is a real thread and an event of the windowed page
+    /// costs it about 150 ms (the real grid is rebuilt every time).
+    fn until(&mut self, mut done: impl FnMut(&Page) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done(&self.page) {
+            assert!(
+                deadline > std::time::Instant::now(),
+                "the page did not reach the state; vr=({},{}) offset={} items={} need={} busy={} in_flight={} tail={:?}",
+                self.page.number("vr_start"), self.page.number("vr_end"), self.page.number("st_offset"), self.page.number("st_items_count"), self.page.flag("st_need"), self.page.flag("win_busy"), self.page.bridge.package_http_in_flight(),
+                self.page.bridge.package_event_log().iter().rev().take(10).collect::<Vec<_>>()
+            );
+            self.page.step("until");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// A scripted click on a reachable action, then stepping until the page
+    /// has nothing in flight and no window is wanted.
+    fn press(&mut self, action: &str) {
+        let target = self
+            .page
+            .targets
+            .iter()
+            .find(|(name, _)| name == action)
+            .unwrap_or_else(|| panic!("a reachable action {action}"))
+            .1;
+        self.page.bridge.install_script(vec![(
+            self.page.ticks + 1,
+            ScriptStep::Click {
+                instance: 0,
+                target,
+            },
+        )]);
+        self.until(|page| {
+            page.bridge
+                .package_event_log()
+                .iter()
+                .any(|(_, message, terminal)| message == action && terminal != "InFlight")
+        });
+        self.quiet();
+    }
+
+    /// Deliver a geometry, wait until the grid asked for a range ending at
+    /// `end`, then until the page adopted it.
+    fn see(&mut self, geometry: &str, end: i64) {
+        self.viewport(geometry);
+        self.until(|page| page.number("vr_end") == end);
+        self.quiet();
+        // The owner commits the taker's result a little after the taker ran.
+        self.run(60);
+    }
+
+    /// The page has adopted whatever it asked for: nothing is wanted, no
+    /// request is in flight, and the taker has run since.
+    fn quiet(&mut self) {
+        let before = self.page.bridge.package_event_log().len();
+        self.until(|page| {
+            let log = page.bridge.package_event_log();
+            !page.flag("st_need")
+                && !page.bridge.package_http_in_flight()
+                && log.len() > before
+                && log
+                    .iter()
+                    .skip(before)
+                    .any(|(_, message, _)| message == "WinTake")
+        });
     }
 
     /// Hand the real CollectionView inside AssetBrowser one scroll geometry
@@ -124,15 +202,67 @@ fn p1156_the_original_gallery_reads_its_first_window_in_process() {
         gallery.page.text("st_snapshot")
     );
 
-    // The grid's first visible range asks for what it shows plus the margin.
-    gallery.viewport(TOP);
-    gallery.run(240);
+    // The grid's first visible range asks for what it shows plus the margin
+    // (27), and the page adopts that window.
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.number("st_items_count"), 27);
+
+    assert_eq!(gallery.page.text("st_status"), "ready");
+}
+
+/// Scrolled into the page: the grid asks for the range it shows plus the
+/// margin (cut at the end of the page), the page reads that one window, and
+/// one answer never carries more than a response.
+#[test]
+fn p1156_the_original_gallery_reads_a_window_further_down() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.number("st_items_count"), 27);
+
+    // Rows 10..17 are on screen: the ask is [24, 57), cut at the page's end.
+    gallery.see(
+        r#"{"start":30,"end":51,"cols":3,"offset":1065,"viewportH":843,"contentH":3718}"#,
+        50,
+    );
     assert_eq!(
         (
             gallery.page.number("vr_start"),
             gallery.page.number("vr_end")
         ),
-        (0, 27)
+        (24, 50)
     );
-    assert!(gallery.page.flag("st_need"), "the range is not loaded yet");
+    assert_eq!(gallery.page.text("st_status"), "ready");
+    // The window grew to cover both asks; it is still one bounded answer.
+    assert!(gallery.page.number("st_items_count") >= 50);
+    assert!(
+        gallery.page.number("st_items_count") <= 64,
+        "one answer never carries more than a response"
+    );
+}
+
+/// The page's own sort toggle starts a new windowed generation.
+#[test]
+fn p1156_the_original_gallery_sorts_the_windowed_source() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    let generation = gallery.page.number("st_generation");
+    let first = gallery.page.text("st_snapshot");
+
+    // Newest first is `最新 ↓`; the other order reads oldest first.
+    gallery.press("ToggleSort");
+    assert_eq!(gallery.page.text("sort_label"), "最早 ↑");
+    gallery.until(|page| page.text("st_sort_key") == "mtime_asc");
+    // A new order is a new generation: nothing of the old one is kept.
+    assert!(gallery.page.number("st_generation") > generation);
+    gallery.until(|page| page.text("st_status") == "ready" && !page.flag("st_need"));
+    assert_eq!(gallery.page.number("total"), COUNT as i64);
+    assert_ne!(gallery.page.text("st_snapshot"), first);
+
+    // The host delivers the visible range again once the frame changed.
+    gallery.see(TOP, 27);
+    assert_eq!(gallery.page.number("st_items_count"), 27);
+    // The oldest photos are now first: the order changed with the key.
+    assert_eq!(gallery.page.text("st_sort_key"), "mtime_asc");
 }

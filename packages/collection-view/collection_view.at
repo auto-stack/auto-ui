@@ -3,7 +3,7 @@ use std.json: json_object_text, json_str
 use thumbnail: Thumbnail
 use collection_schema: CollectionColumn, CollectionItem
 use collection_view_util: cv_sortable, cv_invalid, cv_enabled, cv_bound_index, cv_header, cv_rows, cv_move, cv_last
-use collection_view_util: cv_slots, cv_slot_index, cv_slot_of, cv_slot_step
+use collection_view_util: cv_slots, cv_slot_index, cv_slot_of, cv_slot_step, cv_same_items, cv_same_columns
 use collection_request: cv_view_request, cv_sort_request, cv_item_request
 use collection_layout: cv_scoped_focus, cv_focus_step
 
@@ -35,11 +35,19 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         var vp_focus int = -1
         // The range on screen when a key asked for an unloaded position.
         var vp_held str = ""
+        // The rows with their bindings, built by the watch below when an input
+        // of the rows changes (PLAN-1156: a binding is a JSON text; building
+        // one for every card on every frame cost more than the frame itself).
+        var rows_cache List<CollectionViewRow> = []
+        // What the cached rows were built from.
+        var rows_items List<CollectionItem> = []
+        var rows_columns List<CollectionColumn> = []
+        var rows_key str = ""
     }
     computed {
         config_error => cv_invalid(.items, .columns, .viewMode)
         header => cv_header(.columns)
-        rows => cv_rows(.items, .columns, .selectedId, cv_scoped_focus(.focus_scope, .scopeId, .focus_id), .scopeId, .revision, .instance_token)
+        // `rows` lives in the model (`rows_cache`, see the watch below).
         // PLAN-1135: a card is a 96px thumbnail, a 4px gap, a 20px label and 8px padding;
         // rows sit 4px apart. A list row is 40px plus the same gap.
         row_pitch => if .viewMode == "list" { "44" } else { "132" }
@@ -98,7 +106,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                                 col (style: .placeholder_style) {}
                             }
                         }
-                        for item in .rows {
+                        for item in .rows_cache {
                             col (key: item.id, class: "" + item.rowStyle) {
                                 row (style: if .viewMode == "list" { "w-full items-center gap-1 px-1" } else { "w-full flex-col gap-1 p-1" }) {
                                     mouse-area (ondblclick: .ItemInput(item.binding, "default", ""),
@@ -155,6 +163,20 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         }
     }
     watch {
+        // Every input of the rows: a stale binding is refused by the handler,
+        // so the rows are rebuilt whenever one of them changes. The offer is a
+        // fresh list on every frame, so "changed" is decided by value.
+        .items, .columns, .selectedId, .focus_scope, .focus_id, .scopeId, .revision, .instance_token -> {
+            let focus = cv_scoped_focus(.focus_scope, .scopeId, .focus_id)
+            let key str = .selectedId + "" + focus + "" + .scopeId + "" + .revision.str() + "" + .instance_token
+            let same = cv_same_items(.items, .rows_items) && cv_same_columns(.columns, .rows_columns) && key == .rows_key
+            if !same {
+                .rows_items = .items
+                .rows_columns = .columns
+                .rows_key = key
+                .rows_cache = cv_rows(.items, .columns, .selectedId, focus, .scopeId, .revision, .instance_token)
+            }
+        }
         .items, .viewMode, .scopeId, .status, .disabled -> {
             if .focus_active || .focus_requested { .RestoreFocus() }
             .focus_requested = false

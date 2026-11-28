@@ -178,6 +178,52 @@ pub fn cv_binding(items List<CollectionItem>, index int, token str, scope str, r
     return identified + ",\"version\":" + json_str(cv_item_version(items, index)) + "}"
 }
 
+// PLAN-1156: whether two offered lists hold equal values, compared field by
+// field with the language's own equality (one instruction per field). The rows
+// and their bindings are rebuilt only when this says the offer changed.
+pub fn cv_same_items(a List<CollectionItem>, b List<CollectionItem>) bool {
+    if a.len() != b.len() { return false }
+    var i int = 0
+    while i < a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.id != y.id || x.itemRevision != y.itemRevision || x.label != y.label { return false }
+        if x.kind != y.kind || x.icon != y.icon || x.thumbnailUri != y.thumbnailUri { return false }
+        if x.thumbnailState != y.thumbnailState || x.defaultActionId != y.defaultActionId { return false }
+        if x.disabled != y.disabled || x.cells.len() != y.cells.len() { return false }
+        if x.actions.len() != y.actions.len() { return false }
+        var j int = 0
+        while j < x.cells.len() {
+            let cx = x.cells[j]
+            let cy = y.cells[j]
+            if cx.key != cy.key || cx.text != cy.text { return false }
+            j = j + 1
+        }
+        j = 0
+        while j < x.actions.len() {
+            let ax = x.actions[j]
+            let ay = y.actions[j]
+            if ax.id != ay.id || ax.label != ay.label || ax.enabled != ay.enabled { return false }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+pub fn cv_same_columns(a List<CollectionColumn>, b List<CollectionColumn>) bool {
+    if a.len() != b.len() { return false }
+    var i int = 0
+    while i < a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.key != y.key || x.label != y.label || x.align != y.align { return false }
+        if x.sortable != y.sortable { return false }
+        i = i + 1
+    }
+    return true
+}
+
 pub fn cv_bound_index(items List<CollectionItem>, binding str, token str, scope str, revision int) int {
     let requested_id = json_object_text(binding, "id", "")
     if requested_id == "" { return -1 }

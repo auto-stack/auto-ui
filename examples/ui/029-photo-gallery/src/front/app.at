@@ -600,6 +600,14 @@ widget App {
                 // A new order is a new query: new generation, no window yet.
                 .selection = ""
                 store.Query(.dir, .qf_text, photo_gallery_window_sort(.sort_dir))
+                // As after a new query: the page's length is unknown until the
+                // first answer, so the top of the page is fetched and the
+                // window is outstanding (the guard and the sender run for it).
+                .vr_start = 0
+                .vr_end = 1
+                store.Range(0, 1)
+                .win_busy = true
+                .win_wait = 0
                 .GalWinPublish()
             } else {
                 .GalApply()
