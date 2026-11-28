@@ -100,6 +100,16 @@ pub fn scaffold(name: &str) -> Option<&'static str> {
         "ReloadDir" => "        .ReloadDir -> {\n            .dirs = []\n        }\n",
         // An answer to the page's first request, delivered long after it.
         "Late" => "        .Late -> {\n            store.Adopt(1, LATE)\n        }\n",
+        // The top of the page again: apart from a window further down.
+        "Top" => {
+            "        .Top -> {
+            .vr_start = 0
+            .vr_end = 12
+            store.Range(0, 12)
+            .GalWindow()
+        }
+"
+        }
         // A range further down than the loaded window holds.
         "Lower" => {
             "        .Lower -> {\n            .vr_start = 60\n            .vr_end = 72\n            store.Range(60, 72)\n            .GalWindow()\n        }\n"
@@ -215,7 +225,7 @@ pub fn page(options: &Options) -> String {
     let app = read(&repo(GALLERY).join("src/front/app.at"));
     // (`ReloadDir` is the real page's own message.)
     let mut declared =
-        String::from("        Go, Far, First, Last, Refresh, Find, All, Sub, Late, Lower,");
+        String::from("        Go, Far, First, Last, Refresh, Find, All, Sub, Late, Lower, Top,");
     for (button, _) in &options.ids {
         declared.push_str(&format!(" {button},"));
     }
@@ -736,7 +746,8 @@ pub fn open(kind: &str, count: usize, walk: &str) -> Walk {
     match walk {
         "windows" => {
             options.ids = vec![("Pick", photo_id(&expected[37]))];
-            options.extra = vec!["Go", "Far"];
+            options.index = vec![("Lookup", photo_id(&expected[37]))];
+            options.extra = vec!["Go", "Far", "Top"];
         }
         "retired" => options.extra = vec!["Go", "Far", "Lower", "Late", "Refresh"],
         "changes" => {

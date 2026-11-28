@@ -401,3 +401,31 @@ fn plan1135_the_real_collection_view_refuses_an_evicted_items_identity() {
         "a current identity asks for the first item"
     );
 }
+
+/// V-06: a need wider than one response is asked for in segments of at most
+/// 64, each the part of the need that is still missing, the next one once the
+/// host delivers the range again after the page changed. (This host loads
+/// exactly what is asked for and keeps one window; joining the segments into
+/// one range is the data source's, see `plan1135_gallery_store`.)
+#[test]
+fn plan1135_the_real_collection_view_asks_a_wide_need_in_segments() {
+    let mut host = Host::open_with(200);
+    // 94 items visible: with the margin the need is [0, 100).
+    let wide = r#"{"start":0,"end":94,"cols":3,"offset":0,"viewportH":900,"contentH":8808}"#;
+    host.send("Viewport", wide);
+    assert_eq!(host.window(), (0, 64), "the first segment fills a response");
+    assert!(
+        host.bridge
+            .package_event_log()
+            .iter()
+            .all(|(_, _, terminal)| terminal != "Timeout")
+    );
+
+    // The page changed (the segment arrived): the host delivers again.
+    host.send("Viewport", wide);
+    assert_eq!(
+        host.window(),
+        (64, 100),
+        "the second segment is the rest of the need, from the loaded end"
+    );
+}

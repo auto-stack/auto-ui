@@ -82,6 +82,27 @@ fn walk_windows(kind: &str, count: usize) {
         "{kind}: the evicted photo is fetched by id"
     );
     assert_eq!(page.text("mode"), "view");
+
+    // The photo was fetched by its id and pinned: it stays readable after the
+    // window it was fetched against was dropped for the top of the page.
+    page.click("Top");
+    assert_eq!(
+        (page.number("st_items_count"), page.number("st_offset")),
+        (18, 0),
+        "{kind}: the top of the page, apart from the window that held the photo"
+    );
+    page.click("Lookup");
+    assert_eq!(
+        page.number("st_found"),
+        0,
+        "{kind}: outside the window, still readable by its id"
+    );
+    assert_eq!(page.text("st_found_title"), expected[37].as_str());
+    assert_eq!(
+        page.number("st_cache_count"),
+        19,
+        "{kind}: the window and the pinned photo"
+    );
 }
 
 /// The directory changes behind the page: its next request carries the
@@ -313,20 +334,30 @@ fn walk_changes(kind: &str, count: usize) {
     );
 }
 
-/// The same walk over a large directory: `P1135_SCALE=<count>` names the count
-/// (the acceptance sizes are 1000 and 10000). Not part of the daily set.
-#[test]
-#[ignore = "scale run: set P1135_SCALE to the photo count"]
-fn plan1135_gallery_page_holds_at_scale() {
-    let count: usize = std::env::var("P1135_SCALE")
+/// The same walks over a large directory: `P1135_SCALE=<count>` names the
+/// count (the acceptance sizes are 1000 and 10000). One walk per case, so
+/// each stays within what a case may take. Not part of the daily set.
+fn scale_count() -> usize {
+    std::env::var("P1135_SCALE")
         .expect("P1135_SCALE")
         .parse()
-        .expect("a photo count");
-    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    for kind in ["merged", "split"] {
-        walk_windows(kind, count);
-        walk_windows(kind, count);
-        walk_retired(kind, count);
-        walk_changes(kind, count);
-    }
+        .expect("a photo count")
 }
+
+macro_rules! scale_case {
+    ($name:ident, $kind:literal, $walk:ident) => {
+        #[test]
+        #[ignore = "scale run: set P1135_SCALE to the photo count"]
+        fn $name() {
+            let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+            $walk($kind, scale_count());
+        }
+    };
+}
+
+scale_case!(plan1135_scale_windows_in_process, "merged", walk_windows);
+scale_case!(plan1135_scale_windows_over_loopback, "split", walk_windows);
+scale_case!(plan1135_scale_retired_in_process, "merged", walk_retired);
+scale_case!(plan1135_scale_retired_over_loopback, "split", walk_retired);
+scale_case!(plan1135_scale_changes_in_process, "merged", walk_changes);
+scale_case!(plan1135_scale_changes_over_loopback, "split", walk_changes);
