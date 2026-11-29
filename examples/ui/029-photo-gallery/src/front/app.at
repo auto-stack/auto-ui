@@ -670,49 +670,55 @@ widget App {
                         if !known {
                             .loading = false
                             .gal_error = ""
-                            .win_notice = "查询被拒绝：目录不在授权根内"
+                            // The folders are not known yet when the backend is
+                            // not ready: say that, not that the folder is refused.
+                            if .load_error != "" {
+                                .win_notice = "查询未执行：相册目录未就绪"
+                            } else {
+                                .win_notice = "查询被拒绝：目录不在授权根内"
+                            }
                             .status_label = .win_notice
                         }
                         if known {
-                            .win_notice = ""
-                        if folder != .qf_folder || search != .qf_text || kind != .qf_kind {
-                            .selection = ""
-                        }
-                        var target_dir str = .dir
-                        if folder != .qf_folder {
-                            if folder == "all" {
-                                .album = "all"
-                                target_dir = ""
-                            } else if folder == "favorites" {
-                                .album = "favorites"
-                                target_dir = ""
-                            } else if folder.len() > 4 && folder.slice(0, 4) == "dir:" {
-                                .album = "all"
-                                target_dir = folder.slice(4, folder.len())
+                                .win_notice = ""
+                            if folder != .qf_folder || search != .qf_text || kind != .qf_kind {
+                                .selection = ""
                             }
-                        }
-                        .qf_folder = folder
-                        .qf_text = search
-                        .qf_kind = kind
-                        .qf_page = q.page
-                        .qf_pageSize = q.pageSize
-                        .PublishQuery()
-                        .gal_error = ""
-                        .loading = true
-                        if .win {
-                            // The favorites folder is a client-side list (D-1135-1).
-                            .win_view = .album != "favorites"
-                            if .win_view {
-                                .GalWinQuery(target_dir)
-                            } else {
+                            var target_dir str = .dir
+                            if folder != .qf_folder {
+                                if folder == "all" {
+                                    .album = "all"
+                                    target_dir = ""
+                                } else if folder == "favorites" {
+                                    .album = "favorites"
+                                    target_dir = ""
+                                } else if folder.len() > 4 && folder.slice(0, 4) == "dir:" {
+                                    .album = "all"
+                                    target_dir = folder.slice(4, folder.len())
+                                }
+                            }
+                            .qf_folder = folder
+                            .qf_text = search
+                            .qf_kind = kind
+                            .qf_page = q.page
+                            .qf_pageSize = q.pageSize
+                            .PublishQuery()
+                            .gal_error = ""
+                            .loading = true
+                            if .win {
+                                // The favorites folder is a client-side list (D-1135-1).
+                                .win_view = .album != "favorites"
+                                if .win_view {
+                                    .GalWinQuery(target_dir)
+                                } else {
+                                    .ReloadDir()
+                                }
+                            } else if target_dir != .dir {
+                                .dir = target_dir
                                 .ReloadDir()
+                            } else {
+                                .GalApply()
                             }
-                        } else if target_dir != .dir {
-                            .dir = target_dir
-                            .ReloadDir()
-                        } else {
-                            .GalApply()
-                        }
                         }
                     }
                 }

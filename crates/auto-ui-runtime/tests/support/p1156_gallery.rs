@@ -283,6 +283,21 @@ impl Gallery {
         );
     }
 
+    /// The labels of the latest mounted frame (the bridge's own text read-back).
+    pub fn frame_labels(page: &Page) -> Vec<String> {
+        page.bridge.evidence()["frames"]
+            .as_array()
+            .and_then(|frames| frames.last())
+            .and_then(|frame| frame["labels"].as_array())
+            .map(|labels| {
+                labels
+                    .iter()
+                    .filter_map(|label| label.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Whether the mounted frame shows `text` (the bridge's own text read-back).
     pub fn shows(&self, text: &str) -> bool {
         self.page.bridge.evidence()["frames"]
@@ -291,4 +306,62 @@ impl Gallery {
             .and_then(|frame| frame["labels"].as_array())
             .is_some_and(|labels| labels.iter().any(|label| label.as_str() == Some(text)))
     }
+}
+
+/// The split lane's loopback client, shared by the page suite and the meter.
+/// Node client family the browser tier uses: the status and the body's bytes.
+pub fn exchange(method: &str, target: &str, body: Option<&str>) -> (u16, Vec<u8>) {
+    let port = proxy_port();
+    let script = std::env::temp_dir().join(format!("p1156-replay-{}.mjs", std::process::id()));
+    std::fs::write(
+        &script,
+        r#"import http from "node:http";
+const [port, method, target, body] = process.argv.slice(2);
+const request = http.request({ host: "127.0.0.1", port, path: target, method,
+  headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body ?? "") } }, (reply) => {
+  const chunks = [];
+  reply.on("data", (chunk) => chunks.push(chunk));
+  reply.on("end", () => { process.stdout.write(String(reply.statusCode ?? 0) + "\n" + Buffer.concat(chunks).toString("base64")); });
+});
+request.setTimeout(60000, () => request.destroy(new Error("the proxy fell silent")));
+request.on("error", (error) => { console.error(String(error)); process.exit(3); });
+request.end(body ?? "");
+"#,
+    )
+    .expect("write the replay client");
+    let out = std::process::Command::new(
+        std::env::var("AUTO_NODE_BIN").unwrap_or_else(|_| "node".to_string()),
+    )
+    .arg(&script)
+    .arg(port.to_string())
+    .arg(method)
+    .arg(target)
+    .arg(body.unwrap_or(""))
+    .output()
+    .expect("node spawn");
+    let _ = std::fs::remove_file(&script);
+    assert!(
+        out.status.success(),
+        "the replay client failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let (status, payload) = stdout.split_once('\n').expect("the status line");
+    let bytes = payload.trim();
+    (
+        status.trim().parse().unwrap_or(0),
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bytes)
+            .expect("the answer is base64"),
+    )
+}
+
+/// The port of the split topology's proxy.
+fn proxy_port() -> String {
+    let base = std::env::var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV)
+        .expect("the split topology sets the back proxy's app base");
+    base.rsplit(':')
+        .next()
+        .and_then(|tail| tail.split('/').next())
+        .expect("the proxy's port")
+        .to_string()
 }

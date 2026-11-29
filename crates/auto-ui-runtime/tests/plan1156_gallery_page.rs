@@ -22,7 +22,7 @@ mod gallery;
 
 use auto_ui_runtime::ui::ace_state_bridge::request_gate;
 use gallery::*;
-use page_support::{expected_titles, photo_id, SERIAL, NEEDLE, SUBDIR};
+use page_support::{expected_titles, photo_id, NEEDLE, SERIAL, SUBDIR};
 
 /// The first screen: three columns of seven rows at the top of the page.
 const TOP: &str = r#"{"start":0,"end":21,"cols":3,"offset":0,"viewportH":843,"contentH":3718}"#;
@@ -153,13 +153,39 @@ fn p1156_the_original_gallery_refuses_a_folder_outside_the_photo_root() {
                 .iter()
                 .any(|event| event.1 == "GalQuery" && event.2 != "InFlight")
         });
-        assert_eq!(gallery.page.text("st_dir"), "", "{lane}: the page stays on its folder");
-        assert_eq!(gallery.page.text("win_notice"), "查询被拒绝：目录不在授权根内", "{lane}");
+        assert_eq!(
+            gallery.page.text("st_dir"),
+            "",
+            "{lane}: the page stays on its folder"
+        );
+        assert_eq!(
+            gallery.page.text("win_notice"),
+            "查询被拒绝：目录不在授权根内",
+            "{lane}"
+        );
         assert!(gallery.shows("查询被拒绝：目录不在授权根内"), "{lane}");
         assert_eq!(gallery.page.text("st_status"), "ready");
         assert_eq!(gallery.page.number("total"), COUNT as i64);
-        assert_eq!(request_gate::arrivals().len(), reads, "{lane}: no read goes out for it");
-        assert!(gallery.page.bridge.evidence()["errors"].as_array().is_none_or(|e| e.is_empty()), "{lane}: no handler failed");
+        assert_eq!(
+            request_gate::arrivals().len(),
+            reads,
+            "{lane}: no read goes out for it"
+        );
+        let failed = gallery.page.bridge.evidence()["errors"]
+            .as_array()
+            .map(|errors| errors.len())
+            .unwrap_or(0);
+        assert_eq!(failed, 0, "{lane}: no handler failed");
+
+        // The service's own rule, the control (split lane: it has the proxy):
+        // asked directly for a folder outside the root, it refuses.
+        if lane == "split" {
+            let (status, _) = exchange("GET", "/apps/checked-desktop/api/photos/scan?dir=..", None);
+            assert_eq!(
+                status, 400,
+                "the service refuses a folder outside the photo root"
+            );
+        }
 
         // The root itself, by the same control: accepted, and the notice goes.
         let log = gallery.page.bridge.package_event_log().len();
@@ -188,7 +214,11 @@ fn p1156_the_windowed_page_asks_for_the_directory_summary_not_the_directory() {
         .filter(|record| record.contains("/photos/scan"))
         .collect();
     assert_eq!(scans.len(), 1, "one scan at start: {scans:?}");
-    assert!(scans[0].contains("entries=0"), "the summary form: {:?}", scans[0]);
+    assert!(
+        scans[0].contains("entries=0"),
+        "the summary form: {:?}",
+        scans[0]
+    );
     assert_eq!(gallery.page.number("total"), COUNT as i64);
     assert_eq!(gallery.page.text("load_error"), "");
 }

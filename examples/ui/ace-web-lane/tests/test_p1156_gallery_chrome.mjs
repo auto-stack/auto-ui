@@ -20,7 +20,8 @@
 //   ④ 状态栏显示「70 项内容 · 后端窗口」；
 //   ⑤ 一列时滚到未载入的行：请求恰为那一屏的范围加余量，窗口随之移动；
 //   ⑤b 窗口读取失败：同一窗口最多发 3 次，然后显示失败；再次滚动即恢复；
-//   ⑥ 点第一张卡片：页面记下选择，「查看大图」变为可用；点它进入查看器；
+//   ⑤c 失败后页面自己的状态行写明「窗口读取失败」；
+//   ⑥ 点第一张卡片：页面记下选择，「查看大图」变为可用；点它进入查看器（门槛，不是软步骤）；
 //   ⑦ （报告项）键盘 End：D-1135-15 的已知状态，不作门槛。
 //
 // 用法：node test_p1156_gallery_chrome.mjs <spec.json>
@@ -357,6 +358,11 @@ async function main() {
     void failed;
     await page.waitForTimeout(600);
     const afterFailure = await page.evaluate(PROBE);
+    // The page says so in its own status line (a claim is checked, not logged).
+    const failedText = (await page.evaluate(() => document.body.innerText)).split(String.fromCharCode(10)).map((line) => line.trim());
+    if (!failedText.some((line) => line.includes('窗口读取失败'))) {
+      await fail('failed reads', `the page does not say the window failed: ${JSON.stringify(failedText.slice(0, 12))}`);
+    }
     report.steps.push({ step: 'failed', sent: windows.filter((w) => w.kind === 'window').slice(beforeFailure).map(range), failedReads: missing.length - failedBefore, status: afterFailure.status, text: (await page.evaluate(() => document.body.innerText)).split(String.fromCharCode(10)).filter((line) => /失败|重试|错误/.test(line)).slice(0, 4) });
     // The page stops asking after three sends of the same window.
     const sentCount = windows.filter((w) => w.kind === 'window').length;
@@ -381,17 +387,11 @@ async function main() {
     await scrollGridTo(0);
     await page.waitForTimeout(300);
     await page.locator('.grid button[title]').first().click();
-    const selected = await settled('select', (ws, state) => state.selected !== '' && state.openDisabled === false ? null : `selected ${JSON.stringify(state.selected)}, open disabled ${state.openDisabled}`, true);
-    if (selected) {
-      report.steps.push({ step: 'select', selected: selected.state.selected, openDisabled: selected.state.openDisabled });
-      await page.getByRole('button', { name: '查看大图' }).click();
-      const opened = await settled('open', (ws, state) => state.viewer ? null : 'the viewer did not open', true);
-      report.steps.push(opened
-        ? { step: 'open', viewer: true, neighbours: opened.windows.filter((w) => w.kind === 'neighbors').length }
-        : { step: 'open', viewer: false });
-    } else {
-      report.softFailures.push('select: the first card was not clickable');
-    }
+    const selected = await settled('select', (ws, state) => state.selected !== '' && state.openDisabled === false ? null : `selected ${JSON.stringify(state.selected)}, open disabled ${state.openDisabled}`);
+    report.steps.push({ step: 'select', selected: selected.state.selected, openDisabled: selected.state.openDisabled });
+    await page.getByRole('button', { name: '查看大图' }).click();
+    const opened = await settled('open', (ws, state) => state.viewer ? null : 'the viewer did not open');
+    report.steps.push({ step: 'open', viewer: true, neighbours: opened.windows.filter((w) => w.kind === 'neighbors').length });
 
     // ⑦ keyboard beyond the loaded window (reported: KNOWN-DEBT D-1135-15).
     // Back to the grid first when the viewer is showing.
@@ -399,6 +399,7 @@ async function main() {
       await page.getByRole('button', { name: '返回网格' }).click();
     }
     await scrollGridTo(0);
+    const reportedFrom = report.softFailures.length;
     const focused = page.locator('.grid button[title]').first();
     await focused.focus();
     await page.waitForTimeout(150);
@@ -408,10 +409,15 @@ async function main() {
       const last = answered(ws).at(-1);
       return last && answered(ws).length > before && last.body.start + last.body.limit >= count ? null : 'the key did not ask for the page tail';
     }, true);
+    // The key is a report item only (D-1135-15): it never gates.
+    report.softFailures.splice(reportedFrom);
     report.steps.push(tail === null
       ? { step: 'end', result: 'the key reached the component, which did not act on it (D-1135-15)' }
       : { step: 'end', request: range(answered(tail.windows).at(-1)), focused: tail.state.focused });
 
+    if (report.softFailures.length) {
+      await fail('steps', `soft steps did not hold: ${JSON.stringify(report.softFailures)}`);
+    }
     if (pageErrors.length || functional(consoleErrors).length) {
       await fail('errors', `page errors ${JSON.stringify(pageErrors)} / console ${JSON.stringify(functional(consoleErrors).slice(0, 6))}`);
     }
