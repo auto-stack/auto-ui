@@ -62,6 +62,10 @@ pub use widgets::Action as WidgetAction;
 enum BridgeEngine {
     Component(AceStateEngine),
     Package(PackageStateEngine),
+    /// PLAN-1097 T-02: the same component source as AC machine code
+    /// (`AUTO_UI_ENGINE=ac`). Windows, scripts and evidence are the
+    /// host's exactly as for the AV arm; only mount/read/dispatch differ.
+    Ac(super::ace_ac_guest::AcGuestEngine),
 }
 
 impl BridgeEngine {
@@ -73,6 +77,7 @@ impl BridgeEngine {
         match self {
             Self::Component(e) => e.mount(identity, initials),
             Self::Package(e) => e.mount(identity, initials),
+            Self::Ac(e) => e.mount(identity, initials),
         }
     }
 
@@ -80,6 +85,7 @@ impl BridgeEngine {
         match self {
             Self::Component(e) => e.read_all(identity),
             Self::Package(e) => e.read_all(identity),
+            Self::Ac(e) => e.read_all(identity),
         }
     }
 
@@ -101,6 +107,9 @@ impl BridgeEngine {
             Self::Package(e) => e.dispatch_snapshot(identity, msg, args).map(|snapshot| {
                 (DispatchOutcome::Delivered(snapshot.states), Some(snapshot.texts))
             }),
+            // The handler runs in machine code; state and texts are read
+            // back from the mapped module after it returns.
+            Self::Ac(e) => e.dispatch(identity, msg, args),
         }
     }
 }
@@ -2848,8 +2857,66 @@ impl NodeDesktopBridge {
     /// 源为静态面——事件面缺席具名可辨）。
     pub fn load(src: &str, path: &str, instances: usize) -> Result<Self, String> {
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
+        if super::ace_ac_guest::engine_selected() {
+            bridge.adopt_ac_guest(src, instances, None)?;
+        }
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
+    }
+
+    /// PLAN-1097 T-02: load with the AC guest arm whatever the environment
+    /// says. `module_dir` names the directory holding the source pair
+    /// (`None`: `AUTO_UI_ACMOD_DIR`, else build).
+    pub fn load_ac(
+        src: &str,
+        path: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
+        bridge.adopt_ac_guest(src, instances, module_dir)?;
+        bridge.set_source_assets(std::path::Path::new(path));
+        Ok(bridge)
+    }
+
+    /// PLAN-1097 T-02: hand the bridge to the AC guest arm.
+    ///
+    /// The loader above still projects the view (leaves, buttons, inputs)
+    /// through the AV front door — that is parsing, not business. From here
+    /// on no state or text comes from the AV engine: the module is loaded,
+    /// its `init` runs on every instance, and the initial state and texts
+    /// are read back from machine code. A module the loader refuses, or one
+    /// whose text leaves do not match the projected view, is a named load
+    /// failure — never a silent fallback to the AV arm.
+    fn adopt_ac_guest(
+        &mut self,
+        src: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        let mut engine =
+            super::ace_ac_guest::AcGuestEngine::load(src, &self.path.clone(), instances, module_dir)?;
+        engine.run_init()?;
+        for (index, identity) in self.identities.iter().enumerate() {
+            let states = engine.read_all(identity).ok_or_else(|| {
+                format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
+            })?;
+            self.last_states[index] = states;
+            if self.text_leaf_count > 0 {
+                let texts = engine.read_texts(identity).ok_or_else(|| {
+                    format!("ace.desktop.ac-module: texts of `{identity}` could not be read back")
+                })?;
+                if texts.len() != self.text_leaf_count {
+                    return Err(format!(
+                        "ace.desktop.ac-module: the module has {} text leaf/thunks, the view projects {}",
+                        texts.len(), self.text_leaf_count
+                    ));
+                }
+                self.last_texts[index] = texts;
+            }
+        }
+        self.engine = Some(BridgeEngine::Ac(engine));
+        Ok(())
     }
 
     /// Open the component lane used by the opt-in SQLite message mirror.
@@ -5358,6 +5425,23 @@ impl NodeDesktopBridge {
                 "latched": row.latched, "dispatched_ms": row.dispatched_ms, "settled_ms": row.settled_ms,
             })).collect::<Vec<_>>(),
             "sessions": sessions,
+            // PLAN-1097 T-02: which arm answered, and — for the AC arm — the
+            // module's fingerprint and how many handler calls really ran
+            // in machine code.
+            "engine": match &self.engine {
+                Some(BridgeEngine::Ac(_)) => "ac",
+                Some(BridgeEngine::Component(_)) => "av",
+                Some(BridgeEngine::Package(_)) => "package",
+                None => "static",
+            },
+            "module_sha256": match &self.engine {
+                Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.fingerprint()),
+                _ => serde_json::Value::Null,
+            },
+            "machine_dispatches": match &self.engine {
+                Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.machine_dispatches),
+                _ => serde_json::Value::Null,
+            },
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),
             "streams": self.stream_evidence(),
             "routes": self.routes.as_ref().map(|routes| routes.evidence()),

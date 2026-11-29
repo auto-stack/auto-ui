@@ -1,0 +1,365 @@
+//! PLAN-1097 T-02 / PLAN-1161: the AC guest arm of the Node desktop bridge.
+//!
+//! The 002-derived Node Counter runs as AC MACHINE CODE behind the same
+//! window/session/evidence machinery the AV arm uses. Every expectation is an
+//! independent oracle: the 0→1→0→0 trajectory, two instances at 2:1, the
+//! display model that the ui980 lane really received, and — what tells this
+//! arm apart from a host that merely reads the AV engine — a counter of the
+//! handler calls that reached machine code.
+//!
+//! Preparation (never inside a case): the ui980 provider
+//! (`ace_node_desktop_window --prep-only`, `ACE_NODE_DESKTOP_PREPARED_RUSTC`)
+//! and the text runtime library the module links against
+//! (`ACE_TEXT_RUNTIME_LIB`, prepared by `cargo t ace-native`). The cases
+//! build the module from the source with the landed `ace_native::acmod`.
+
+#![cfg(all(windows, feature = "ace-bridge"))]
+
+#[path = "support/ui980.rs"]
+mod ui980;
+
+use auto_ui_runtime::ui::ace_node_desktop::{
+    host_session_display, host_session_stats, push_event, push_late_event, NodeDesktopBridge,
+    StepOutcome,
+};
+use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
+
+/// Button declaration order (the fixture's): 0=`-`(Dec), 1=Reset, 2=`+`(Inc).
+const TARGET_DEC: usize = 0;
+const TARGET_RESET: usize = 1;
+const TARGET_INC: usize = 2;
+
+fn counter_fixture() -> (String, String) {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let at = manifest.join("../../examples/ui/ace-node-counter/src/front/app.at");
+    let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("counter readable: {e}"));
+    let path = at.to_string_lossy().to_string();
+    (src, path)
+}
+
+/// Build the counter's loadable module into `dir` and return the pair's
+/// directory. Requires the prepared text runtime; never compiles it.
+fn prepared_counter_module(dir: &std::path::Path) -> std::path::PathBuf {
+    let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect(
+        "ACE_TEXT_RUNTIME_LIB is not set: prepare the `text-runtime` tool (cargo t ace-native)",
+    );
+    let (src, path) = counter_fixture();
+    ace_native::acmod::build(
+        &src,
+        &path,
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        dir,
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("the counter builds as a loadable module");
+    dir.to_path_buf()
+}
+
+fn load_counter(module_dir: &std::path::Path, instances: usize) -> NodeDesktopBridge {
+    let (src, path) = counter_fixture();
+    NodeDesktopBridge::load_ac(&src, &path, instances, Some(module_dir))
+        .expect("the counter loads as AC")
+}
+
+fn count_of(bridge: &NodeDesktopBridge, instance: usize) -> i32 {
+    bridge
+        .states(instance)
+        .unwrap_or_else(|| panic!("instance {instance} live"))
+        .into_iter()
+        .find(|(n, _)| n == "count")
+        .map(|(_, v)| match v {
+            AceStateValue::Int(i) => i,
+            other => panic!("count is not int: {other:?}"),
+        })
+        .unwrap_or_else(|| panic!("no count field on instance {instance}"))
+}
+
+fn displayed_count(session: i32, instance: usize) -> String {
+    let (_, states) = host_session_display(session).expect("session display");
+    states
+        .get(instance)
+        .and_then(|row| {
+            row.iter()
+                .find(|(n, _)| n == "count")
+                .map(|(_, v)| v.clone())
+        })
+        .unwrap_or_else(|| panic!("instance {instance} count displayed"))
+}
+
+/// V-AC-DESKTOP (CPU face): the counter's business runs in machine code —
+/// trajectory 0→1→0→0, two instances at 2:1, state and visible frames read
+/// back separately, and exactly as many machine dispatches as events.
+#[test]
+fn ac_node_desktop_counter_runs_in_machine_code() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let mut bridge = load_counter(&module_dir, 2);
+    let session = bridge.open().expect("open");
+    assert!(session >= 1);
+
+    // Initial state and texts come from the machine module (init + thunks).
+    assert_eq!(count_of(&bridge, 0), 0);
+    assert_eq!(count_of(&bridge, 1), 0);
+    let (texts, _) = host_session_display(session).expect("session display");
+    assert_eq!(
+        texts,
+        vec![vec!["Counter".to_string()], vec!["Counter".to_string()]]
+    );
+    let applies_before = host_session_stats(session).unwrap().applies;
+    assert!(applies_before >= 4, "initial FFI applies: {applies_before}");
+    let evidence = bridge.evidence();
+    assert_eq!(evidence["engine"], "ac");
+    assert_eq!(
+        evidence["module_sha256"].as_str().map(|s| s.len()),
+        Some(64),
+        "the module fingerprint is in the evidence: {evidence}"
+    );
+    assert_eq!(
+        evidence["machine_dispatches"], 0,
+        "nothing was dispatched yet"
+    );
+
+    // Trajectory 0→1→0→0: Inc → Dec → Reset.
+    push_event(0, TARGET_INC);
+    assert!(matches!(
+        bridge.step(),
+        StepOutcome::Dispatched { instance: 0, msg, .. } if msg == "Inc"
+    ));
+    assert_eq!(count_of(&bridge, 0), 1);
+    push_event(0, TARGET_DEC);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 0);
+    push_event(0, TARGET_RESET);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 0);
+
+    // Two instances at 2:1: i0 Inc×2, i1 Inc×1 — the state is each
+    // instance's own mapped copy.
+    push_event(0, TARGET_INC);
+    bridge.step();
+    push_event(0, TARGET_INC);
+    bridge.step();
+    push_event(1, TARGET_INC);
+    assert!(matches!(
+        bridge.step(),
+        StepOutcome::Dispatched { instance: 1, msg, .. } if msg == "Inc"
+    ));
+    assert_eq!(count_of(&bridge, 0), 2, "instance 0 targeted 2");
+    assert_eq!(count_of(&bridge, 1), 1, "instance 1 targeted 1");
+
+    // The host's display model equals the machine state (real FFI submits).
+    assert_eq!(displayed_count(session, 0), "2");
+    assert_eq!(displayed_count(session, 1), "1");
+    let applies_after = host_session_stats(session).unwrap().applies;
+    assert!(
+        applies_after > applies_before,
+        "event-driven applies: {applies_before} -> {applies_after}"
+    );
+    // Six events, six handler calls in machine code — a host that filled the
+    // state from anywhere else cannot show this number.
+    assert_eq!(bridge.evidence()["machine_dispatches"], 6);
+    assert!(bridge.errors.is_empty(), "errors: {:?}", bridge.errors);
+}
+
+/// V-AC-DESKTOP-OWNER (refusals): an unbound target and an undeclared
+/// message are refused before any UI effect; so is a message with a payload
+/// the module's handler does not take, and a message no handler answers.
+#[test]
+fn ac_node_desktop_refuses_before_ui_effects() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let mut bridge = load_counter(&module_dir, 1);
+    let session = bridge.open().expect("open");
+    let applies = host_session_stats(session).unwrap().applies;
+
+    push_event(0, 99);
+    assert!(
+        matches!(bridge.step(), StepOutcome::LaneError(_)),
+        "unbound target"
+    );
+    assert_eq!(
+        host_session_stats(session).unwrap().applies,
+        applies,
+        "no UI effect"
+    );
+
+    // The engine itself: payload and unknown message are named refusals
+    // that never reach machine code.
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        &module_dir,
+        &counter_fixture().1,
+        1,
+    )
+    .expect("engine loads");
+    engine.run_init().expect("init");
+    let refused = engine
+        .dispatch("i0", "Inc", Some(&[AceStateValue::Int(1)]))
+        .expect_err("a payload is refused");
+    assert!(
+        refused.contains("acmod.call.rejected") && refused.contains("payload"),
+        "{refused}"
+    );
+    let refused = engine
+        .dispatch("i0", "Nope", None)
+        .expect_err("unknown message");
+    assert!(
+        refused.contains("acmod.call.rejected") && refused.contains("Nope"),
+        "{refused}"
+    );
+    assert_eq!(engine.machine_dispatches, 0, "nothing reached machine code");
+    let refused = engine
+        .dispatch("i7", "Inc", None)
+        .expect_err("unknown identity");
+    assert!(refused.contains("i7"), "{refused}");
+    // Exactly one refusal row — the unbound target — and no machine call.
+    assert_eq!(bridge.errors.len(), 1, "errors: {:?}", bridge.errors);
+    assert!(
+        bridge.errors[0].contains("no button/input binding"),
+        "{:?}",
+        bridge.errors
+    );
+    assert_eq!(bridge.evidence()["machine_dispatches"], 0);
+}
+
+/// V-AC-CLOSE: close/reopen and late events keep the session discipline the
+/// AV arm has; the machine state survives a reopen (the mapped copies stay).
+#[test]
+fn ac_node_desktop_close_reopen_late_events() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let mut bridge = load_counter(&module_dir, 1);
+    let s1 = bridge.open().expect("open");
+    push_event(0, TARGET_INC);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 1);
+
+    bridge.close_session().expect("close");
+    let stats_at_close = host_session_stats(s1).unwrap();
+    assert!(stats_at_close.closed);
+    push_event(0, TARGET_INC);
+    assert_eq!(
+        host_session_stats(s1).unwrap().late_dropped,
+        stats_at_close.late_dropped + 1,
+        "post-close click is late-dropped"
+    );
+    assert_eq!(
+        count_of(&bridge, 0),
+        1,
+        "a late event does not touch the machine state"
+    );
+
+    let s2 = bridge.reopen().expect("reopen");
+    assert_ne!(s1, s2, "reopen is a new session handle");
+    assert!(
+        host_session_stats(s2).unwrap().generation > host_session_stats(s1).unwrap().generation
+    );
+    assert_eq!(count_of(&bridge, 0), 1, "business state survives reopen");
+    assert!(
+        host_session_stats(s2).unwrap().applies >= 2,
+        "reopen resubmits the display model"
+    );
+    assert_eq!(
+        displayed_count(s2, 0),
+        "1",
+        "reopened display matches the machine state"
+    );
+    push_late_event(s1);
+    assert_eq!(
+        host_session_stats(s1).unwrap().late_dropped,
+        stats_at_close.late_dropped + 2
+    );
+    push_event(0, TARGET_INC);
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { .. }));
+    assert_eq!(count_of(&bridge, 0), 2);
+    assert_eq!(
+        host_session_stats(s1).unwrap().applies,
+        stats_at_close.applies,
+        "closed session stays frozen"
+    );
+    assert_eq!(bridge.evidence()["machine_dispatches"], 2);
+}
+
+/// The guest must be the module the receipt describes: a receipt that does
+/// not match the module beside it is refused at load, before any UI effect.
+/// (The control for "a rustc-compiled stand-in answers as the guest".)
+#[test]
+fn ac_node_desktop_refuses_a_module_its_receipt_does_not_describe() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let (src, path) = counter_fixture();
+    // A second pair whose receipt names the first module's fingerprint.
+    let forged = tempfile::tempdir().expect("forged directory");
+    std::fs::copy(
+        module_dir.join("app.acmod.dll"),
+        forged.path().join("app.acmod.dll"),
+    )
+    .unwrap();
+    let mut receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(module_dir.join("app.acmod.json")).unwrap())
+            .unwrap();
+    receipt["module"]["sha256"] = serde_json::json!("0".repeat(64));
+    std::fs::write(
+        forged.path().join("app.acmod.json"),
+        serde_json::to_string(&receipt).unwrap(),
+    )
+    .unwrap();
+    let refused = NodeDesktopBridge::load_ac(&src, &path, 1, Some(forged.path()))
+        .err()
+        .expect("a mismatched pair must not load");
+    assert!(
+        refused.contains("acmod.module.mismatch"),
+        "a named refusal: {refused}"
+    );
+    // A missing pair is a named refusal too, never a fallback to the AV arm.
+    let empty = tempfile::tempdir().expect("empty directory");
+    let refused = NodeDesktopBridge::load_ac(&src, &path, 1, Some(empty.path()))
+        .err()
+        .expect("no pair must not load");
+    assert!(
+        refused.contains("ace.desktop.ac-module"),
+        "a named refusal: {refused}"
+    );
+}
+
+/// Two engines of one source in one process never share a module: what one
+/// dispatches never shows in the other's state.
+#[test]
+fn ac_node_desktop_two_engines_never_share_state() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let mut first = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        &module_dir,
+        &counter_fixture().1,
+        1,
+    )
+    .expect("first engine");
+    let mut second = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        &module_dir,
+        &counter_fixture().1,
+        1,
+    )
+    .expect("second engine");
+    first.run_init().unwrap();
+    second.run_init().unwrap();
+    first.dispatch("i0", "Inc", None).expect("dispatch");
+    let count = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine| match engine
+        .read_all("i0")
+        .unwrap()[0]
+        .1
+    {
+        AceStateValue::Int(value) => value,
+        ref other => panic!("{other:?}"),
+    };
+    assert_eq!(count(&first), 1);
+    assert_eq!(
+        count(&second),
+        0,
+        "the second engine has its own mapped copy"
+    );
+}

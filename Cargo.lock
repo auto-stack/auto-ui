@@ -1282,6 +1282,7 @@ dependencies = [
  "ace-av-core",
  "ace-core",
  "ace-foreign-contract",
+ "ace-native",
  "ace-source-query",
  "arboard",
  "ase-m0",

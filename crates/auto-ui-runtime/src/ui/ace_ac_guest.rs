@@ -1,0 +1,494 @@
+//! PLAN-1097 T-02 / PLAN-1161: the AC guest backend of the Node desktop bridge.
+//!
+//! The AV arm interprets a component program. This arm runs the SAME source
+//! as AC machine code: a loadable module (`<stem>.acmod.dll` + its receipt,
+//! built by `ace-native build-module`) is loaded into the process, every
+//! instance gets its own mapped copy (one file per instance — the same path
+//! maps one module and so one state, see `acmod_load`), a handler is called
+//! for each event, and state and texts are read back from the machine.
+//!
+//! What this arm does NOT do: anything about windows, sessions, generations
+//! or UI submission. Those stay in `ace_node_desktop` exactly as the AV arm
+//! uses them; this type only answers the three engine questions (mount,
+//! read, dispatch) from machine code.
+//!
+//! Evidence surface: `machine_dispatches` counts the handler calls that
+//! really reached machine code, so a host that filled state from anywhere
+//! else cannot pass as this arm.
+
+use super::ace_state_bridge::{AceStateValue, DispatchOutcome};
+use ace_av::age_component::InitialValue;
+use ace_native::acmod_load::{self, Receipt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// `AUTO_UI_ENGINE=ac` selects this arm when a bridge is loaded through
+/// `NodeDesktopBridge::load*`.
+pub const ENGINE_AC: &str = "ac";
+
+/// Directory holding the source pair `<stem>.acmod.dll` / `.acmod.json` for
+/// `load`. Absent: the pair is built from the source (needs a prepared text
+/// runtime, `ACE_TEXT_RUNTIME_LIB`).
+pub const MODULE_DIR_ENV: &str = "AUTO_UI_ACMOD_DIR";
+
+const CAPABILITIES: [&str; 2] = ["ac.runtime.text.v1", "json.value/1"];
+
+static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn engine_selected() -> bool {
+    std::env::var("AUTO_UI_ENGINE").as_deref() == Ok(ENGINE_AC)
+}
+
+/// One mapped module copy. The loader's handle is a raw OS module handle:
+/// it is process-wide, and the bridge reaches it only under the bridge's
+/// write lock, one thread at a time.
+struct Mapped {
+    path: PathBuf,
+    module: std::mem::ManuallyDrop<acmod_load::LoadedModule>,
+}
+
+// Safety: see the type comment. `symbol` only calls `GetProcAddress`.
+unsafe impl Send for Mapped {}
+unsafe impl Sync for Mapped {}
+
+impl std::ops::Deref for Mapped {
+    type Target = acmod_load::LoadedModule;
+
+    fn deref(&self) -> &Self::Target {
+        &self.module
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        // Unmap first: Windows refuses to delete a mapped image.
+        // Safety: `module` is dropped exactly once, here.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.module) };
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Init,
+    Seed,
+    Handler,
+    Text,
+}
+
+struct Entry {
+    kind: Kind,
+    symbol: String,
+    msg: Option<String>,
+    params: Vec<String>,
+    result: Vec<String>,
+    thunk: Option<String>,
+}
+
+impl Entry {
+    /// Whether the entry has the frame the host calls it with: no
+    /// parameters, one `i32` result.
+    fn is_unit_to_i32(&self) -> bool {
+        self.params.is_empty() && self.result == ["i32"]
+    }
+}
+
+struct Cell {
+    name: String,
+    spelling: String,
+    symbol: String,
+    width: u64,
+}
+
+/// The AC guest engine: one receipt, one mapped copy per instance.
+pub struct AcGuestEngine {
+    fingerprint: String,
+    init: Entry,
+    handlers: Vec<Entry>,
+    texts: Vec<String>,
+    cells: Vec<Cell>,
+    instances: Vec<Mapped>,
+    /// Handler calls that reached machine code.
+    pub machine_dispatches: u64,
+}
+
+impl AcGuestEngine {
+    /// Load from the source pair in `module_dir`, else in `MODULE_DIR_ENV`,
+    /// else build it from the source.
+    pub fn load(
+        src: &str,
+        path: &str,
+        instances: usize,
+        module_dir: Option<&Path>,
+    ) -> Result<Self, String> {
+        match module_dir
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
+        {
+            Some(dir) => Self::load_from(&dir, path, instances),
+            None => {
+                let dir = super::ace_node_desktop::stable_ui980_root().join("acmod");
+                let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").ok_or_else(|| {
+                    format!(
+                        "ace.desktop.ac-module: {MODULE_DIR_ENV} is not set and the module cannot be built: ACE_TEXT_RUNTIME_LIB is not set"
+                    )
+                })?;
+                ace_native::acmod::build(
+                    src,
+                    path,
+                    ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+                    &CAPABILITIES
+                        .iter()
+                        .map(|c| c.to_string())
+                        .collect::<Vec<_>>(),
+                    &dir,
+                    &[PathBuf::from(runtime)],
+                )
+                .map_err(|e| format!("ace.desktop.ac-module: build failed: {e}"))?;
+                Self::load_from(&dir, path, instances)
+            }
+        }
+    }
+
+    /// Load from an existing pair. The pair is verified exactly as the
+    /// loader verifies any module: a receipt that does not describe the
+    /// module beside it is refused before anything is mapped.
+    pub fn load_from(module_dir: &Path, path: &str, instances: usize) -> Result<Self, String> {
+        let stem = Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("ace.desktop.ac-module: `{path}` has no file stem"))?;
+        let dll = module_dir.join(format!("{stem}.acmod.dll"));
+        let receipt_path = module_dir.join(format!("{stem}.acmod.json"));
+        let json = std::fs::read_to_string(&receipt_path).map_err(|e| {
+            format!(
+                "ace.desktop.ac-module: read {}: {e}",
+                receipt_path.display()
+            )
+        })?;
+        let receipt: Receipt = acmod_load::parse_receipt(&json).map_err(|e| {
+            format!(
+                "ace.desktop.ac-module: receipt {} is refused: {e}",
+                receipt_path.display()
+            )
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&json)
+            .map_err(|e| format!("ace.desktop.ac-module: receipt is not JSON: {e}"))?;
+        let fingerprint = value["module"]["sha256"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut init: Option<Entry> = None;
+        let mut handlers = Vec::new();
+        let mut texts = Vec::new();
+        for row in value["entries"].as_array().into_iter().flatten() {
+            let entry = Entry {
+                kind: match row["kind"].as_str().unwrap_or("") {
+                    "init" => Kind::Init,
+                    "seed" => Kind::Seed,
+                    "handler" => Kind::Handler,
+                    _ => Kind::Text,
+                },
+                symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
+                msg: row["msg"].as_str().map(str::to_string),
+                params: strings(row["params"].as_array()),
+                result: strings(row["result"].as_array()),
+                thunk: row["thunk"].as_str().map(str::to_string),
+            };
+            match entry.kind {
+                Kind::Init => {
+                    if init.replace(entry).is_some() {
+                        return Err(
+                            "ace.desktop.ac-module: the receipt names more than one init entry"
+                                .to_string(),
+                        );
+                    }
+                }
+                Kind::Seed => {}
+                Kind::Handler => handlers.push(entry),
+                Kind::Text => texts.push(entry.thunk.clone().ok_or_else(|| {
+                    "ace.desktop.ac-module: a text leaf has no thunk".to_string()
+                })?),
+            }
+        }
+        let init = init
+            .ok_or_else(|| "ace.desktop.ac-module: the receipt names no init entry".to_string())?;
+        // The host calls init and every handler as `() -> i32`; a module
+        // whose frames differ is refused before it is mapped, never called
+        // with a frame it does not have.
+        if !init.is_unit_to_i32() {
+            return Err(format!(
+                "ace.desktop.ac-module: init has frame ({:?}) -> {:?}, not () -> i32",
+                init.params, init.result
+            ));
+        }
+        for handler in &handlers {
+            if !handler.is_unit_to_i32() {
+                return Err(format!(
+                    "ace.desktop.ac-module: handler `{}` has frame ({:?}) -> {:?}; handlers with a payload are not supported",
+                    handler.msg.clone().unwrap_or_default(),
+                    handler.params,
+                    handler.result
+                ));
+            }
+        }
+        let mut cells = Vec::new();
+        for row in value["cells"].as_array().into_iter().flatten() {
+            let width = row["width"].as_u64().unwrap_or(0);
+            let spelling = row["type"].as_str().unwrap_or_default().to_string();
+            if !matches!(
+                (width, spelling.as_str()),
+                (4, "int" | "i32" | "bool") | (8, "f64")
+            ) {
+                return Err(format!(
+                    "ace.desktop.ac-module: state cell `{}` (`{spelling}`) has no host read-back",
+                    row["name"].as_str().unwrap_or_default()
+                ));
+            }
+            cells.push(Cell {
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                spelling,
+                symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
+                width,
+            });
+        }
+
+        // One mapped copy per instance: the copy path is unique per load, so
+        // two engines of one source in one process never share a module.
+        std::fs::create_dir_all(module_dir).map_err(|e| format!("ace.desktop.ac-module: {e}"))?;
+        // A process that exits without dropping its bridge leaves its copies
+        // behind. Sweep this source's copies that belong to OTHER processes:
+        // one still mapped by a live process cannot be deleted and is left
+        // alone; our own are in use.
+        sweep_stale_copies(module_dir, &stem);
+        let mut mapped = Vec::with_capacity(instances);
+        for instance in 0..instances {
+            let copy = module_dir.join(format!(
+                "{stem}.i{instance}.{}-{}.acmod.dll",
+                std::process::id(),
+                COPY_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::copy(&dll, &copy).map_err(|e| {
+                format!(
+                    "ace.desktop.ac-module: stage {} -> {}: {e}",
+                    dll.display(),
+                    copy.display()
+                )
+            })?;
+            let module = acmod_load::LoadedModule::load(&copy, &receipt).map_err(|e| {
+                let _ = std::fs::remove_file(&copy);
+                format!("ace.desktop.ac-module: {}: {e}", copy.display())
+            })?;
+            mapped.push(Mapped {
+                path: copy,
+                module: std::mem::ManuallyDrop::new(module),
+            });
+        }
+        let engine = Self {
+            fingerprint,
+            init,
+            handlers,
+            texts,
+            cells,
+            instances: mapped,
+            machine_dispatches: 0,
+        };
+        Ok(engine)
+    }
+
+    /// The module's SHA-256, for the evidence record.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn instance(&self, identity: &str) -> Result<&Mapped, String> {
+        let index = identity
+            .strip_prefix('i')
+            .and_then(|rest| rest.parse::<usize>().ok())
+            .ok_or_else(|| format!("ace.desktop.ac-module: identity `{identity}`"))?;
+        self.instances.get(index).ok_or_else(|| {
+            format!(
+                "ace.desktop.ac-module: identity `{identity}` is beyond the {} instance(s)",
+                self.instances.len()
+            )
+        })
+    }
+
+    /// Run the module's init once on every instance.
+    pub fn run_init(&mut self) -> Result<(), String> {
+        for index in 0..self.instances.len() {
+            let entry = &self.init;
+            // Safety: init has the `() -> i32` frame the receipt states and
+            // the loader verified the export for.
+            unsafe { call_unit(&self.instances[index], &entry.symbol)? };
+        }
+        Ok(())
+    }
+
+    pub fn mount(
+        &mut self,
+        _identity: &str,
+        initials: Vec<(String, InitialValue)>,
+    ) -> Result<u64, String> {
+        if !initials.is_empty() {
+            return Err(
+                "ace.desktop.ac-module: the machine module takes no host-supplied initials"
+                    .to_string(),
+            );
+        }
+        Ok(1)
+    }
+
+    /// Every state cell, read from the instance's own mapped copy.
+    pub fn read_all(&self, identity: &str) -> Option<Vec<(String, AceStateValue)>> {
+        let instance = self.instance(identity).ok()?;
+        let mut states = Vec::with_capacity(self.cells.len());
+        for cell in &self.cells {
+            let symbol = instance.symbol(&cell.symbol).ok()?;
+            // Safety: the cell is the module's own storage of `cell.width`
+            // bytes, mapped and borrowed for `symbol`'s lifetime.
+            let value = unsafe {
+                let address = symbol.address();
+                match (cell.width, cell.spelling.as_str()) {
+                    (4, "bool") => AceStateValue::Bool(*(address as *const i32) != 0),
+                    (4, _) => AceStateValue::Int(*(address as *const i32)),
+                    (_, "f64") => AceStateValue::F64(f64::from_bits(*(address as *const u64))),
+                    _ => return None,
+                }
+            };
+            states.push((cell.name.clone(), value));
+        }
+        Some(states)
+    }
+
+    /// Every text leaf, in receipt order, copied out through its thunk.
+    pub fn read_texts(&self, identity: &str) -> Option<Vec<String>> {
+        let instance = self.instance(identity).ok()?;
+        let mut texts = Vec::with_capacity(self.texts.len());
+        for thunk in &self.texts {
+            texts.push(read_text(instance, thunk).ok()?);
+        }
+        Some(texts)
+    }
+
+    pub fn dispatch(
+        &mut self,
+        identity: &str,
+        msg: &str,
+        args: Option<&[AceStateValue]>,
+    ) -> Result<(DispatchOutcome, Option<Vec<String>>), String> {
+        if args.is_some_and(|args| !args.is_empty()) {
+            return Err(format!(
+                "ace.desktop.ac-module: acmod.call.rejected: message `{msg}` carries a payload; payload handlers are not supported"
+            ));
+        }
+        let handler = self
+            .handlers
+            .iter()
+            .find(|handler| handler.msg.as_deref() == Some(msg))
+            .ok_or_else(|| {
+                format!(
+                    "ace.desktop.ac-module: acmod.call.rejected: no handler for message `{msg}`"
+                )
+            })?
+            .clone();
+        let instance = self.instance(identity)?;
+        // Safety: the handler has the `() -> i32` frame the receipt states
+        // and the loader verified the export for.
+        unsafe { call_unit(instance, &handler.symbol)? };
+        self.machine_dispatches += 1;
+        let states = self.read_all(identity).ok_or_else(|| {
+            format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
+        })?;
+        let texts = self.read_texts(identity);
+        Ok((DispatchOutcome::Delivered(states), texts))
+    }
+}
+
+/// Remove `<stem>.i<n>.<pid>-<seq>.acmod.dll` copies owned by processes
+/// other than this one, as far as they can be deleted.
+fn sweep_stale_copies(module_dir: &Path, stem: &str) {
+    let mine = std::process::id().to_string();
+    let Ok(entries) = std::fs::read_dir(module_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name
+            .strip_prefix(stem)
+            .and_then(|rest| rest.strip_prefix(".i"))
+        else {
+            continue;
+        };
+        let Some((instance, owner)) = rest.split_once('.') else {
+            continue;
+        };
+        if instance.is_empty() || !instance.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let owner = owner.strip_suffix(".acmod.dll").unwrap_or(owner);
+        let Some((pid, seq)) = owner.split_once('-') else {
+            continue;
+        };
+        if pid == mine || !pid.bytes().all(|b| b.is_ascii_digit()) || seq.is_empty() {
+            continue;
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+fn strings(value: Option<&Vec<serde_json::Value>>) -> Vec<String> {
+    value
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect()
+}
+
+/// Call a `() -> i32` entry of one mapped copy.
+///
+/// # Safety
+///
+/// `symbol` must name an export whose frame is `() -> i32`.
+unsafe fn call_unit(instance: &Mapped, symbol: &str) -> Result<(), String> {
+    let entry = instance
+        .symbol(symbol)
+        .map_err(|e| format!("ace.desktop.ac-module: {e}"))?;
+    // Safety: the caller guarantees the frame; the export is mapped for
+    // `entry`'s borrow.
+    let entry: extern "C" fn() -> i32 = std::mem::transmute(entry.address());
+    entry();
+    Ok(())
+}
+
+/// Copy one text leaf's bytes out of the guest through its thunk.
+fn read_text(instance: &Mapped, thunk: &str) -> Result<String, String> {
+    let symbol = instance
+        .symbol(thunk)
+        .map_err(|e| format!("ace.desktop.ac-module: {e}"))?;
+    // Safety: a text thunk has the `(out: i64, cap: i32) -> i32` frame the
+    // builder gave it (`acmod_thunk`).
+    unsafe {
+        let thunk: extern "C" fn(i64, i32) -> i32 = std::mem::transmute(symbol.address());
+        let needed = thunk(0, 0);
+        if needed == 0 {
+            return Ok(String::new());
+        }
+        if needed > 0 {
+            return Err(format!(
+                "ace.desktop.ac-module: text thunk reported {needed} without a buffer"
+            ));
+        }
+        let mut bytes = vec![0u8; (-needed) as usize];
+        let written = thunk(bytes.as_mut_ptr() as i64, bytes.len() as i32);
+        if written < 0 || written as usize > bytes.len() {
+            return Err(format!(
+                "ace.desktop.ac-module: text thunk wrote {written} of {} bytes",
+                bytes.len()
+            ));
+        }
+        bytes.truncate(written as usize);
+        String::from_utf8(bytes)
+            .map_err(|e| format!("ace.desktop.ac-module: text is not UTF-8: {e}"))
+    }
+}
