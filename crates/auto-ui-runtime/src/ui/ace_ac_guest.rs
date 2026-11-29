@@ -922,12 +922,7 @@ fn read_text(instance: &Mapped, thunk: &str) -> Result<String, String> {
 ///
 /// `symbol` must name an export whose frame is `(i64, i32…) -> i32`; `root`
 /// must be a buffer of the module's own `state.size` bytes.
-unsafe fn call_root_entry(
-    module: &Mapped,
-    root: i64,
-    symbol: &str,
-    words: &[i32],
-) -> i32 {
+unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[i32]) -> i32 {
     let entry = match module.symbol(symbol) {
         Ok(entry) => entry,
         Err(_) => return i32::MIN,
@@ -935,16 +930,12 @@ unsafe fn call_root_entry(
     match words {
         [] => std::mem::transmute::<_, extern "C" fn(i64) -> i32>(entry.address())(root),
         [a] => std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(entry.address())(root, *a),
-        [a, b] => {
-            std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(entry.address())(
-                root, *a, *b,
-            )
-        }
-        [a, b, c] => {
-            std::mem::transmute::<_, extern "C" fn(i64, i32, i32, i32) -> i32>(entry.address())(
-                root, *a, *b, *c,
-            )
-        }
+        [a, b] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(entry.address())(
+            root, *a, *b,
+        ),
+        [a, b, c] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32, i32) -> i32>(
+            entry.address(),
+        )(root, *a, *b, *c),
         _ => i32::MIN,
     }
 }
@@ -954,7 +945,8 @@ fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateVal
     let symbol = module.symbol(&cell.symbol).ok()?;
     // Safety: the field frame is `(state, out, cap, status) -> i32`; `out` is
     // a host buffer of `cap` bytes and `status` a host i32.
-    let field: extern "C" fn(i64, i64, i32, i64) -> i32 = unsafe { std::mem::transmute(symbol.address()) };
+    let field: extern "C" fn(i64, i64, i32, i64) -> i32 =
+        unsafe { std::mem::transmute(symbol.address()) };
     if cell.width == 16 {
         let mut buf = vec![0u8; 256];
         let mut status: i32 = 0;
@@ -1021,6 +1013,7 @@ fn read_root_text(module: &Mapped, root: i64, thunk: &str) -> Result<String, Str
             ));
         }
         bytes.truncate(written as usize);
-        String::from_utf8(bytes).map_err(|e| format!("ace.desktop.ac-module: text is not UTF-8: {e}"))
+        String::from_utf8(bytes)
+            .map_err(|e| format!("ace.desktop.ac-module: text is not UTF-8: {e}"))
     }
 }
