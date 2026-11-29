@@ -201,7 +201,7 @@ fn ac_node_desktop_refuses_before_ui_effects() {
         .dispatch("i0", "Inc", Some(&[AceStateValue::Int(1)]))
         .expect_err("a payload is refused");
     assert!(
-        refused.contains("acmod.call.rejected") && refused.contains("payload"),
+        refused.contains("acmod.call.rejected") && refused.contains("takes no values"),
         "{refused}"
     );
     let refused = engine
@@ -550,4 +550,196 @@ fn ac_node_desktop_staging_copies_are_dated_when_written() {
         !copies[0].exists(),
         "the copy is removed when its engine drops"
     );
+}
+
+/// A stateless component — no `model`, just a text leaf — runs on this arm
+/// too: the machine's text leaf is evaluated through its thunk and the host
+/// submits it. The AV arm renders such a source as a static face (no engine);
+/// here init returns 0, seed takes no parameters and there is nothing to
+/// dispatch. This is the "原 Hello／function 中文" leg of V-AC-DESKTOP.
+#[test]
+fn ac_node_desktop_runs_a_stateless_component_text_leaf() {
+    ui980::require_prepared();
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let front = manifest.join("../../examples/ui/ace-hello-minimal/src/front");
+    for (name, expected) in [("app.at", "Hello"), ("app-body.at", "你好 Auto")] {
+        let at = front.join(name);
+        let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let path = at.to_string_lossy().to_string();
+        let module_dir = tempfile::tempdir().expect("module directory");
+        ace_native::acmod::build(
+            &src,
+            &path,
+            ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+            &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+            module_dir.path(),
+            &[std::path::PathBuf::from(runtime.clone())],
+        )
+        .unwrap_or_else(|e| panic!("{name} builds as a loadable module: {e}"));
+        let mut bridge = NodeDesktopBridge::load_ac(&src, &path, 1, Some(module_dir.path()))
+            .unwrap_or_else(|e| panic!("{name} loads as AC: {e}"));
+        let session = bridge
+            .open()
+            .unwrap_or_else(|e| panic!("{name} opens: {e}"));
+        let (texts, states) = host_session_display(session).expect("session display");
+        assert_eq!(
+            texts,
+            vec![vec![expected.to_string()]],
+            "{name}: the machine's text"
+        );
+        assert_eq!(
+            states,
+            vec![Vec::<(String, String)>::new()],
+            "{name}: no state cells"
+        );
+        assert!(bridge.buttons().is_empty(), "{name}: no event targets");
+        assert!(
+            matches!(bridge.step(), StepOutcome::Idle),
+            "{name}: nothing to dispatch"
+        );
+        let evidence = bridge.evidence();
+        assert_eq!(evidence["engine"], "ac");
+        assert_eq!(evidence["machine_dispatches"], 0);
+        assert!(bridge.errors.is_empty(), "{name}: {:?}", bridge.errors);
+        assert_eq!(
+            evidence["module_sha256"].as_str().map(str::len),
+            Some(64),
+            "{name}: the fingerprint is recorded"
+        );
+    }
+}
+
+/// V-AC-DESKTOP-OWNER, permission: a revoked ui980 provider refuses the
+/// window lane before anything is dispatched, and reading it back afterwards
+/// leaves both the display applies and the machine dispatch count at zero.
+#[test]
+fn ac_node_desktop_permission_revocation_refuses_before_dispatch() {
+    ui980::require_prepared();
+    use auto_ui_runtime::ui::ace_node_desktop::{ensure_ui980_provider, UI980_PROVIDER_NAME};
+    ensure_ui980_provider().expect("provider ready");
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let mut bridge = load_counter(&module_dir, 1);
+    let session = bridge.open().expect("open");
+    let applies_before = host_session_stats(session).unwrap().applies;
+    let dispatches_before = bridge.evidence()["machine_dispatches"].as_u64().unwrap();
+
+    assert!(auto_lang_ace_host::revoke_provider(UI980_PROVIDER_NAME));
+    push_event(0, TARGET_INC);
+    let outcome = bridge.step();
+    assert!(
+        !matches!(outcome, StepOutcome::Dispatched { .. }),
+        "a revoked lane must not deliver: {outcome:?}"
+    );
+    assert_eq!(
+        host_session_stats(session).unwrap().applies,
+        applies_before,
+        "the refused event has zero UI effect"
+    );
+    assert_eq!(
+        bridge.evidence()["machine_dispatches"].as_u64().unwrap(),
+        dispatches_before,
+        "and never reached machine code"
+    );
+    assert_eq!(count_of(&bridge, 0), 0, "the machine state is untouched");
+
+    assert!(auto_lang_ace_host::readmit_provider(UI980_PROVIDER_NAME));
+    push_event(0, TARGET_INC);
+    assert!(
+        matches!(bridge.step(), StepOutcome::Dispatched { .. }),
+        "the readmitted lane serves again"
+    );
+    assert_eq!(count_of(&bridge, 0), 1);
+    assert_eq!(bridge.evidence()["machine_dispatches"], 1);
+}
+
+/// V-AC-DESKTOP-OWNER, inputs: a handler that takes one `int` payload is
+/// called with the host's value, a `str` payload is refused before machine
+/// code runs, and a wrong count is refused too.
+#[test]
+fn ac_node_desktop_scalar_payloads_cross_and_str_payloads_are_refused() {
+    ui980::require_prepared();
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let source = r#"node Adder {
+    msg { Add(int), Bump }
+
+    model {
+        var total int = 0
+    }
+
+    view {
+        text "Adder"
+    }
+
+    on {
+        .Add(v) -> { .total += v }
+        .Bump -> { .total += 1 }
+    }
+}
+"#;
+    let module_dir = tempfile::tempdir().expect("module directory");
+    ace_native::acmod::build(
+        source,
+        "adder.at",
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        module_dir.path(),
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("the payload source builds");
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        module_dir.path(),
+        "adder.at",
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &{
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(source.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        },
+    )
+    .expect("loads");
+    engine.run_init().expect("init");
+    let total = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine| match engine
+        .read_all("i0")
+        .unwrap()[0]
+        .1
+    {
+        AceStateValue::Int(value) => value,
+        ref other => panic!("{other:?}"),
+    };
+    assert_eq!(total(&engine), 0);
+    engine
+        .dispatch("i0", "Add", Some(&[AceStateValue::Int(5)]))
+        .expect("a scalar payload crosses");
+    assert_eq!(total(&engine), 5);
+    engine.dispatch("i0", "Bump", None).expect("no payload");
+    assert_eq!(total(&engine), 6);
+    // Wrong count, wrong carrier: refused before machine code, state kept.
+    for (label, args) in [
+        ("no payload", None),
+        (
+            "two values",
+            Some(vec![AceStateValue::Int(1), AceStateValue::Int(1)]),
+        ),
+        ("a str", Some(vec![AceStateValue::Str("x".to_string())])),
+    ] {
+        let refused = engine
+            .dispatch("i0", "Add", args.as_deref())
+            .expect_err(label);
+        assert!(
+            refused.contains("acmod.call.rejected"),
+            "{label}: {refused}"
+        );
+        assert_eq!(total(&engine), 6, "{label}: the state is untouched");
+    }
+    assert_eq!(engine.machine_dispatches, 2, "only the two valid calls ran");
 }

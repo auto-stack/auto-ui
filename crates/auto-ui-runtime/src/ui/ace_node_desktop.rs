@@ -2932,6 +2932,14 @@ impl NodeDesktopBridge {
             module_dir,
             binding,
         )?;
+        // A stateless component (no `model`) gets no identities from the AV
+        // loader — it renders as a static face there — but AC machine code
+        // still evaluates its text leaves, one instance each.
+        if self.identities.is_empty() {
+            self.identities = (0..instances).map(|i| format!("i{i}")).collect();
+            self.last_states = vec![Vec::new(); instances];
+            self.last_texts = vec![Vec::new(); instances];
+        }
         engine.run_init()?;
         for (index, identity) in self.identities.iter().enumerate() {
             let states = engine.read_all(identity).ok_or_else(|| {
