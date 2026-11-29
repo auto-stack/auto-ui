@@ -363,3 +363,39 @@ fn ac_node_desktop_two_engines_never_share_state() {
         "the second engine has its own mapped copy"
     );
 }
+
+/// The state is the MACHINE's, not the AV engine's. The module is built from
+/// a source whose counter starts at 7 while the bridge loads the ordinary
+/// source (starting at 0) for the view: every state read back must say 7.
+/// A host that answered from the AV engine would say 0 here — the cases
+/// above cannot tell the two apart because their values coincide.
+#[test]
+fn ac_node_desktop_state_comes_from_the_machine_module_not_the_av_engine() {
+    ui980::require_prepared();
+    let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let (src, path) = counter_fixture();
+    let other = src.replacen("var count int = 0", "var count int = 7", 1);
+    assert_ne!(other, src);
+    ace_native::acmod::build(
+        &other,
+        &path,
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        module_dir.path(),
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("the variant builds as a loadable module");
+    // The bridge loads the ORDINARY source; only the module differs.
+    let mut bridge =
+        NodeDesktopBridge::load_ac(&src, &path, 2, Some(module_dir.path())).expect("loads as AC");
+    let session = bridge.open().expect("open");
+    assert_eq!(count_of(&bridge, 0), 7, "the initial state is the machine's");
+    assert_eq!(count_of(&bridge, 1), 7);
+    assert_eq!(displayed_count(session, 0), "7", "and so is what the lane received");
+    push_event(0, TARGET_INC);
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { .. }));
+    assert_eq!(count_of(&bridge, 0), 8);
+    assert_eq!(displayed_count(session, 0), "8");
+    assert_eq!(count_of(&bridge, 1), 7, "the other instance is untouched");
+}

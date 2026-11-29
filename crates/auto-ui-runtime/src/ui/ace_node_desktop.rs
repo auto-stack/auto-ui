@@ -2894,6 +2894,15 @@ impl NodeDesktopBridge {
         instances: usize,
         module_dir: Option<&std::path::Path>,
     ) -> Result<(), String> {
+        if self.expanded_static {
+            // The loader expanded loop-body leaves through the AV scenario
+            // and `refresh_texts` never revisits them: served as they are,
+            // they would be AV values wearing a machine label.
+            return Err(
+                "ace.desktop.ac-module: acmod.call.rejected: the view's text leaves are expanded from loop bodies; this arm cannot refresh them"
+                    .to_string(),
+            );
+        }
         let mut engine =
             super::ace_ac_guest::AcGuestEngine::load(src, &self.path.clone(), instances, module_dir)?;
         engine.run_init()?;

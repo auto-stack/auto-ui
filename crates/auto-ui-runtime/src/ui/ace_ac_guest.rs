@@ -47,7 +47,11 @@ struct Mapped {
     module: std::mem::ManuallyDrop<acmod_load::LoadedModule>,
 }
 
-// Safety: see the type comment. `symbol` only calls `GetProcAddress`.
+// Safety: the OS module handle is process-wide and every entry point is
+// reached only under the bridge's write lock, one thread at a time. The
+// `Sync` impl holds ONLY for that discipline: reading a text mutates the
+// guest heap through `&self`, so two threads sharing a `Mapped` without
+// the lock could interleave guest allocations.
 unsafe impl Send for Mapped {}
 unsafe impl Sync for Mapped {}
 
@@ -213,6 +217,15 @@ impl AcGuestEngine {
         }
         let init = init
             .ok_or_else(|| "ace.desktop.ac-module: the receipt names no init entry".to_string())?;
+        if handlers
+            .iter()
+            .any(|handler| handler.msg.as_deref() == Some("Tick"))
+        {
+            return Err(
+                "ace.desktop.ac-module: acmod.call.rejected: the module has a `Tick` handler; timer-driven handlers are not delivered by this arm"
+                    .to_string(),
+            );
+        }
         // The host calls init and every handler as `() -> i32`; a module
         // whose frames differ is refused before it is mapped, never called
         // with a frame it does not have.
@@ -268,19 +281,31 @@ impl AcGuestEngine {
                 std::process::id(),
                 COPY_SEQ.fetch_add(1, Ordering::Relaxed)
             ));
-            std::fs::copy(&dll, &copy).map_err(|e| {
+            // Stage under a name the sweep never matches: another process's
+            // sweep must not remove a copy this one has written but not
+            // mapped yet.
+            let staging = copy.with_extension("dll.staging");
+            std::fs::copy(&dll, &staging).map_err(|e| {
                 format!(
                     "ace.desktop.ac-module: stage {} -> {}: {e}",
                     dll.display(),
-                    copy.display()
+                    staging.display()
                 )
             })?;
-            let module = acmod_load::LoadedModule::load(&copy, &receipt).map_err(|e| {
-                let _ = std::fs::remove_file(&copy);
-                format!("ace.desktop.ac-module: {}: {e}", copy.display())
+            let module = acmod_load::LoadedModule::load(&staging, &receipt).map_err(|e| {
+                let _ = std::fs::remove_file(&staging);
+                format!("ace.desktop.ac-module: {}: {e}", staging.display())
             })?;
+            // Mapped now, so no sweep can delete it: give it the final name.
+            // A rename that fails leaves a mapped copy under the staging
+            // name, cleaned up on drop like any other.
+            let path = if std::fs::rename(&staging, &copy).is_ok() {
+                copy
+            } else {
+                staging
+            };
             mapped.push(Mapped {
-                path: copy,
+                path,
                 module: std::mem::ManuallyDrop::new(module),
             });
         }
@@ -385,17 +410,17 @@ impl AcGuestEngine {
         let handler = self
             .handlers
             .iter()
-            .find(|handler| handler.msg.as_deref() == Some(msg))
+            .position(|handler| handler.msg.as_deref() == Some(msg))
             .ok_or_else(|| {
                 format!(
                     "ace.desktop.ac-module: acmod.call.rejected: no handler for message `{msg}`"
                 )
-            })?
-            .clone();
+            })?;
+        let symbol = self.handlers[handler].symbol.clone();
         let instance = self.instance(identity)?;
         // Safety: the handler has the `() -> i32` frame the receipt states
         // and the loader verified the export for.
-        unsafe { call_unit(instance, &handler.symbol)? };
+        unsafe { call_unit(instance, &symbol)? };
         self.machine_dispatches += 1;
         let states = self.read_all(identity).ok_or_else(|| {
             format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
@@ -471,6 +496,13 @@ fn read_text(instance: &Mapped, thunk: &str) -> Result<String, String> {
     unsafe {
         let thunk: extern "C" fn(i64, i32) -> i32 = std::mem::transmute(symbol.address());
         let needed = thunk(0, 0);
+        if needed <= i32::MIN / 2 {
+            // `i32::MIN + code`: the guest could not produce the text.
+            return Err(format!(
+                "ace.desktop.ac-module: the guest could not produce a text (code {})",
+                needed - i32::MIN
+            ));
+        }
         if needed == 0 {
             return Ok(String::new());
         }
