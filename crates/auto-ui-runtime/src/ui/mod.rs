@@ -156,6 +156,10 @@ pub mod ace_native;
 // PLAN-980 NATIVE r13：MIN-A-UI 通用 Node 桌面入口（UI-FFI 实效果 + typed
 // 事件回 AV）。r11 `ace_native`（宿主直读 AV 快照）保留自己的面。
 pub mod ace_node_desktop;
+#[cfg(all(windows, feature = "ace-bridge"))]
+/// PLAN-1097 T-02: the AC guest arm of the Node desktop bridge (machine
+/// code behind the same engine surface the AV arm answers).
+pub mod ace_ac_guest;
 #[cfg(feature = "ace-bridge")]
 // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 冻结合同；opt-in，仅测试入口安装）。
 pub mod ace_sqlite_bridge;
