@@ -22,6 +22,18 @@ use ace_native::acmod_load::{self, Receipt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Whether the module must be the build of the source the bridge was
+/// handed. The receipt carries the source's SHA-256; `Require` refuses a
+/// module built from any other source, so a stale pair in the module
+/// directory can never run behind a view parsed from a newer source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceBinding {
+    Require,
+    /// Test-only: lets a case pair a module with a different source on
+    /// purpose, to show that state comes from the module.
+    Any,
+}
+
 /// `AUTO_UI_ENGINE=ac` selects this arm when a bridge is loaded through
 /// `NodeDesktopBridge::load*`.
 pub const ENGINE_AC: &str = "ac";
@@ -124,12 +136,13 @@ impl AcGuestEngine {
         path: &str,
         instances: usize,
         module_dir: Option<&Path>,
+        binding: SourceBinding,
     ) -> Result<Self, String> {
         match module_dir
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
         {
-            Some(dir) => Self::load_from(&dir, path, instances),
+            Some(dir) => Self::load_from(&dir, path, instances, binding, &sha256(src)),
             None => {
                 let dir = super::ace_node_desktop::stable_ui980_root().join("acmod");
                 let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").ok_or_else(|| {
@@ -149,7 +162,7 @@ impl AcGuestEngine {
                     &[PathBuf::from(runtime)],
                 )
                 .map_err(|e| format!("ace.desktop.ac-module: build failed: {e}"))?;
-                Self::load_from(&dir, path, instances)
+                Self::load_from(&dir, path, instances, binding, &sha256(src))
             }
         }
     }
@@ -157,7 +170,13 @@ impl AcGuestEngine {
     /// Load from an existing pair. The pair is verified exactly as the
     /// loader verifies any module: a receipt that does not describe the
     /// module beside it is refused before anything is mapped.
-    pub fn load_from(module_dir: &Path, path: &str, instances: usize) -> Result<Self, String> {
+    pub fn load_from(
+        module_dir: &Path,
+        path: &str,
+        instances: usize,
+        binding: SourceBinding,
+        source_sha256: &str,
+    ) -> Result<Self, String> {
         let stem = Path::new(path)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -182,6 +201,15 @@ impl AcGuestEngine {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        if binding == SourceBinding::Require {
+            let built_from = value["source_sha256"].as_str().unwrap_or_default();
+            if built_from.is_empty() || !built_from.eq_ignore_ascii_case(source_sha256) {
+                return Err(format!(
+                    "ace.desktop.ac-module: the module was built from another source (receipt source_sha256 {built_from}, the bridge was handed {}); rebuild the module",
+                    sha256_placeholder(source_sha256)
+                ));
+            }
+        }
         let mut init: Option<Entry> = None;
         let mut handlers = Vec::new();
         let mut texts = Vec::new();
@@ -451,7 +479,23 @@ fn sweep_stale_copies(module_dir: &Path, stem: &str) {
         if instance.is_empty() || !instance.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let owner = owner.strip_suffix(".acmod.dll").unwrap_or(owner);
+        // Only a finished copy has the pattern. A staging copy
+        // (`.acmod.dll.staging`) is either being written and mapped right
+        // now by another process — untouchable — or was abandoned by one
+        // that died; time tells them apart, the write-to-map window being
+        // milliseconds.
+        let Some(owner) = owner.strip_suffix(".acmod.dll") else {
+            if name.ends_with(".acmod.dll.staging") {
+                if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
+                    if modified.elapsed().is_ok_and(|age| age > STAGING_AGE) {
+                        // A staging copy that is mapped (its rename failed)
+                        // cannot be deleted; that failure is ignored.
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+            continue;
+        };
         let Some((pid, seq)) = owner.split_once('-') else {
             continue;
         };
@@ -461,6 +505,30 @@ fn sweep_stale_copies(module_dir: &Path, stem: &str) {
         let _ = std::fs::remove_file(entry.path());
     }
 }
+
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A digest is safe to print in full; anything else is cut to its first
+/// eight characters so a misuse cannot echo a whole source.
+fn sha256_placeholder(text: &str) -> String {
+    if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(8).collect::<String>())
+    }
+}
+
+/// A staging copy abandoned by a dead process is at least this old.
+const STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn strings(value: Option<&Vec<serde_json::Value>>) -> Vec<String> {
     value

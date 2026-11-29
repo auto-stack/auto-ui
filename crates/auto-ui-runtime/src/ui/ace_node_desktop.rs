@@ -2858,7 +2858,12 @@ impl NodeDesktopBridge {
     pub fn load(src: &str, path: &str, instances: usize) -> Result<Self, String> {
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
         if super::ace_ac_guest::engine_selected() {
-            bridge.adopt_ac_guest(src, instances, None)?;
+            bridge.adopt_ac_guest(
+                src,
+                instances,
+                None,
+                super::ace_ac_guest::SourceBinding::Require,
+            )?;
         }
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
@@ -2874,7 +2879,23 @@ impl NodeDesktopBridge {
         module_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
-        bridge.adopt_ac_guest(src, instances, module_dir)?;
+        bridge.adopt_ac_guest(src, instances, module_dir, super::ace_ac_guest::SourceBinding::Require)?;
+        bridge.set_source_assets(std::path::Path::new(path));
+        Ok(bridge)
+    }
+
+    /// Test-only: `load_ac` without binding the module to `src`. Exists so a
+    /// case can pair a module built from a different source with the view of
+    /// this one and show that every state comes from the module. Product
+    /// code must call `load_ac`.
+    pub fn load_ac_unbound_module(
+        src: &str,
+        path: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
+        bridge.adopt_ac_guest(src, instances, module_dir, super::ace_ac_guest::SourceBinding::Any)?;
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
     }
@@ -2893,6 +2914,7 @@ impl NodeDesktopBridge {
         src: &str,
         instances: usize,
         module_dir: Option<&std::path::Path>,
+        binding: super::ace_ac_guest::SourceBinding,
     ) -> Result<(), String> {
         if self.expanded_static {
             // The loader expanded loop-body leaves through the AV scenario
@@ -2903,8 +2925,13 @@ impl NodeDesktopBridge {
                     .to_string(),
             );
         }
-        let mut engine =
-            super::ace_ac_guest::AcGuestEngine::load(src, &self.path.clone(), instances, module_dir)?;
+        let mut engine = super::ace_ac_guest::AcGuestEngine::load(
+            src,
+            &self.path.clone(),
+            instances,
+            module_dir,
+            binding,
+        )?;
         engine.run_init()?;
         for (index, identity) in self.identities.iter().enumerate() {
             let states = engine.read_all(identity).ok_or_else(|| {

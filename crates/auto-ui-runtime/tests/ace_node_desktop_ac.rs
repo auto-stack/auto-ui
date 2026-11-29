@@ -192,6 +192,8 @@ fn ac_node_desktop_refuses_before_ui_effects() {
         &module_dir,
         &counter_fixture().1,
         1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Any,
+        "",
     )
     .expect("engine loads");
     engine.run_init().expect("init");
@@ -337,12 +339,16 @@ fn ac_node_desktop_two_engines_never_share_state() {
         &module_dir,
         &counter_fixture().1,
         1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Any,
+        "",
     )
     .expect("first engine");
     let mut second = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
         &module_dir,
         &counter_fixture().1,
         1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Any,
+        "",
     )
     .expect("second engine");
     first.run_init().unwrap();
@@ -372,7 +378,8 @@ fn ac_node_desktop_two_engines_never_share_state() {
 #[test]
 fn ac_node_desktop_state_comes_from_the_machine_module_not_the_av_engine() {
     ui980::require_prepared();
-    let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
     let module_dir = tempfile::tempdir().expect("module directory");
     let (src, path) = counter_fixture();
     let other = src.replacen("var count int = 0", "var count int = 7", 1);
@@ -386,16 +393,99 @@ fn ac_node_desktop_state_comes_from_the_machine_module_not_the_av_engine() {
         &[std::path::PathBuf::from(runtime)],
     )
     .expect("the variant builds as a loadable module");
-    // The bridge loads the ORDINARY source; only the module differs.
+    // The product entry refuses this pair: the module is not the build of
+    // the source the bridge was handed.
+    let refused = NodeDesktopBridge::load_ac(&src, &path, 2, Some(module_dir.path()))
+        .err()
+        .expect("a module built from another source must not load");
+    assert!(refused.contains("built from another source"), "{refused}");
+
+    // The test-only entry lets the pair through: the bridge loads the
+    // ORDINARY source and only the module differs.
     let mut bridge =
-        NodeDesktopBridge::load_ac(&src, &path, 2, Some(module_dir.path())).expect("loads as AC");
+        NodeDesktopBridge::load_ac_unbound_module(&src, &path, 2, Some(module_dir.path()))
+            .expect("loads as AC");
     let session = bridge.open().expect("open");
-    assert_eq!(count_of(&bridge, 0), 7, "the initial state is the machine's");
+    assert_eq!(
+        count_of(&bridge, 0),
+        7,
+        "the initial state is the machine's"
+    );
     assert_eq!(count_of(&bridge, 1), 7);
-    assert_eq!(displayed_count(session, 0), "7", "and so is what the lane received");
+    assert_eq!(
+        displayed_count(session, 0),
+        "7",
+        "and so is what the lane received"
+    );
     push_event(0, TARGET_INC);
     assert!(matches!(bridge.step(), StepOutcome::Dispatched { .. }));
     assert_eq!(count_of(&bridge, 0), 8);
     assert_eq!(displayed_count(session, 0), "8");
     assert_eq!(count_of(&bridge, 1), 7, "the other instance is untouched");
+}
+
+/// The module must be the build of the source the bridge was handed: a
+/// stale pair in the module directory never runs behind a newer view.
+#[test]
+fn ac_node_desktop_binds_the_module_to_the_source() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let (src, path) = counter_fixture();
+    let module_dir = prepared_counter_module(module_dir.path());
+    // The pair and the source agree.
+    let mut bridge = NodeDesktopBridge::load_ac(&src, &path, 1, Some(&module_dir))
+        .expect("the matching pair loads");
+    bridge.open().expect("open");
+    // The same pair behind an edited source: refused, named.
+    let edited = src.replacen("var count int = 0", "var count int = 3", 1);
+    let refused = NodeDesktopBridge::load_ac(&edited, &path, 1, Some(&module_dir))
+        .err()
+        .expect("a stale module must not load");
+    assert!(refused.contains("built from another source"), "{refused}");
+}
+
+/// The sweep removes finished copies and OLD abandoned staging copies of
+/// other processes, and leaves a fresh staging copy alone: that one may be
+/// a copy another process has written and is about to map.
+#[test]
+fn ac_node_desktop_sweep_leaves_fresh_staging_copies_alone() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let stale = module_dir.join("app.i0.999999-0.acmod.dll");
+    std::fs::copy(module_dir.join("app.acmod.dll"), &stale).unwrap();
+    let old_staging = module_dir.join("app.i0.999999-1.acmod.dll.staging");
+    std::fs::copy(module_dir.join("app.acmod.dll"), &old_staging).unwrap();
+    let fresh_staging = module_dir.join("app.i0.999999-2.acmod.dll.staging");
+    std::fs::copy(module_dir.join("app.acmod.dll"), &fresh_staging).unwrap();
+    // Age the abandoned one far beyond the write-to-map window.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&old_staging)
+        .unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    file.set_modified(long_ago).unwrap();
+    drop(file);
+
+    let (_, path) = counter_fixture();
+    auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        &module_dir,
+        &path,
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Any,
+        "",
+    )
+    .expect("engine loads");
+    assert!(
+        !stale.exists(),
+        "a finished copy of another process is swept"
+    );
+    assert!(
+        !old_staging.exists(),
+        "an abandoned staging copy is swept once old"
+    );
+    assert!(
+        fresh_staging.exists(),
+        "a fresh staging copy may be in flight"
+    );
 }
