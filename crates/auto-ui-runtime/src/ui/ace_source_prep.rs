@@ -6401,10 +6401,18 @@ fn rewrite_package_list_params(src: &str) -> String {
             .chars()
             .next()
             .is_some_and(|c| c.is_alphabetic() || c == '_');
+        // PLAN-1156：名字与 `(` 之间允许空白（`widget Child (items: []Row)` 是
+        // 仓内常见写法）；括号仍须属于 widget 自己的参数表。
         let paren = named
-            .then(|| head[name_len..].starts_with('('))
-            .unwrap_or(false)
-            .then_some(after + name_len);
+            .then(|| {
+                let tail = &head[name_len..];
+                let blanks = tail
+                    .bytes()
+                    .take_while(|b| *b == b' ' || *b == b'\t')
+                    .count();
+                tail[blanks..].starts_with('(').then_some(after + name_len + blanks)
+            })
+            .flatten();
         let Some(open) = paren else {
             from = after;
             continue;
@@ -6428,25 +6436,6 @@ fn rewrite_package_list_params(src: &str) -> String {
         }
     }
     out
-}
-
-/// `widget ` 之后 `<Name>` 紧跟（只隔空白）的参数括号位置；名字后面不是 `(` 时为 None。
-fn widget_params_open(out: &str, at: usize) -> Option<usize> {
-    let name_at = at + "widget ".len();
-    let rest = out.get(name_at..)?;
-    let name_len = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .count();
-    let after_name = out.get(name_at + name_len..)?;
-    let blank_len = after_name
-        .chars()
-        .take_while(|c| matches!(c, ' ' | '\t'))
-        .count();
-    after_name
-        .get(blank_len..)
-        .filter(|tail| tail.starts_with('('))
-        .map(|_| name_at + name_len + blank_len)
 }
 
 /// 顶层 `kw { … }` 区块的内部文本（花括号配平；首个命中）。
