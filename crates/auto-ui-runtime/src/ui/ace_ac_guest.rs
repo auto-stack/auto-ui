@@ -144,6 +144,8 @@ pub struct AcGuestEngine {
     roots: Vec<Vec<u64>>,
     /// Root mode: the receipt's state block (size/entries).
     state_root: Option<StateRoot>,
+    /// Root mode: instances whose `init` failed (released and stopped).
+    stopped: Vec<bool>,
     /// Handler calls that reached machine code.
     pub machine_dispatches: u64,
 }
@@ -353,6 +355,7 @@ impl AcGuestEngine {
                 shared: Some(mapped),
                 roots,
                 state_root: Some(state),
+                stopped: vec![false; instances],
                 machine_dispatches: 0,
             });
         }
@@ -421,9 +424,19 @@ impl AcGuestEngine {
             shared: None,
             roots: Vec::new(),
             state_root: None,
+            stopped: Vec::new(),
             machine_dispatches: 0,
         };
         Ok(engine)
+    }
+
+    /// Root mode: the instances a failed `init` stopped (released, zeroed).
+    pub fn stopped_instances(&self) -> Vec<usize> {
+        self.stopped
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stopped)| stopped.then_some(index))
+            .collect()
     }
 
     /// The module's SHA-256, for the evidence record.
@@ -485,14 +498,31 @@ impl AcGuestEngine {
                     .shared
                     .as_ref()
                     .ok_or_else(|| "ace.desktop.ac-module: no shared module".to_string())?;
+                let release = self
+                    .state_root
+                    .as_ref()
+                    .map(|state| state.release_entry.clone());
                 for index in 0..self.roots.len() {
                     let status = unsafe {
                         call_root_entry(module, self.roots[index].as_mut_ptr() as i64, &symbol, &[])
                     };
-                    if status != 0 {
-                        return Err(format!(
-                            "ace.desktop.ac-module: init of `i{index}` returned status {status}"
-                        ));
+                    if status == 0 {
+                        continue;
+                    }
+                    // PLAN-1165 V-1165-INITFAIL: a failing instance is
+                    // released and stopped; the others (and the host) live on.
+                    if let Some(release) = release.as_deref() {
+                        unsafe {
+                            call_root_entry(
+                                module,
+                                self.roots[index].as_mut_ptr() as i64,
+                                release,
+                                &[],
+                            );
+                        }
+                    }
+                    if let Some(slot) = self.stopped.get_mut(index) {
+                        *slot = true;
                     }
                 }
             }
@@ -603,14 +633,19 @@ impl AcGuestEngine {
                     }
                 });
             }
-            if words.len() != params.len() - 1 {
+            let expected = params.len().saturating_sub(1);
+            if args.len() != expected {
                 return Err(format!(
-                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {} value(s), the event carries {}",
-                    params.len() - 1,
-                    words.len()
+                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {expected} value(s), the event carries {}",
+                    args.len()
                 ));
             }
             let index = self.instance_index(identity)?;
+            if self.stopped.get(index).copied().unwrap_or(false) {
+                return Err(format!(
+                    "ace.desktop.ac-module: acmod.call.rejected: instance `{identity}` stopped after a failed init"
+                ));
+            }
             let module = self
                 .shared
                 .as_ref()
@@ -656,8 +691,6 @@ impl Drop for AcGuestEngine {
     }
 }
 
-/// Remove `<stem>.i<n>.<pid>-<seq>.acmod.dll` copies owned by processes
-/// other than this one, as far as they can be deleted.
 /// Write one per-instance copy of the module bytes under its final name and
 /// map it. The copy path is unique per load, so two engines of one source in
 /// one process never share a module image.
@@ -709,6 +742,8 @@ fn map_copy(
     })
 }
 
+/// Remove `<stem>.i<n>.<pid>-<seq>.acmod.dll` copies owned by processes
+/// other than this one, as far as they can be deleted.
 fn sweep_stale_copies(module_dir: &Path, stem: &str) {
     let mine = std::process::id().to_string();
     let Ok(entries) = std::fs::read_dir(module_dir) else {
@@ -948,7 +983,18 @@ fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateVal
     let field: extern "C" fn(i64, i64, i32, i64) -> i32 =
         unsafe { std::mem::transmute(symbol.address()) };
     if cell.width == 16 {
-        let mut buf = vec![0u8; 256];
+        // A `str` cell answers `-len` when the buffer is short: ask for the
+        // length first, then read exactly that many bytes.
+        let mut probe_status: i32 = 0;
+        let needed = field(root, 0, 0, &mut probe_status as *mut i32 as i64);
+        if probe_status != 0 || needed > 0 || needed == i32::MIN {
+            return None;
+        }
+        let len = if needed == 0 { 0 } else { -needed };
+        let mut buf = vec![0u8; len as usize];
+        if buf.is_empty() {
+            return Some(AceStateValue::Str(String::new()));
+        }
         let mut status: i32 = 0;
         let written = field(
             root,
@@ -956,10 +1002,9 @@ fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateVal
             buf.len() as i32,
             &mut status as *mut i32 as i64,
         );
-        if status != 0 || written < 0 || written as usize > buf.len() {
+        if status != 0 || written != len {
             return None;
         }
-        buf.truncate(written as usize);
         return String::from_utf8(buf).ok().map(AceStateValue::Str);
     }
     let mut word: i64 = 0;
