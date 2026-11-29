@@ -21,6 +21,10 @@ pub type CollectionViewRow {
     binding str
     focusKey str
     rowStyle str
+    /// The row's logical position on the whole page (PLAN-1156): cards and
+    /// placeholders are keyed by it, so a window that moves replaces rows
+    /// slot by slot and the page keeps its scroll position.
+    slot int
 }
 
 pub fn cv_index(items List<CollectionItem>, id str) int {
@@ -236,6 +240,11 @@ pub fn cv_bound_index(items List<CollectionItem>, binding str, token str, scope 
 }
 
 pub fn cv_rows(items List<CollectionItem>, columns List<CollectionColumn>, selected str, focus str, scope str, revision int, token str) List<CollectionViewRow> {
+    return cv_rows_at(items, columns, selected, focus, scope, revision, token, 0)
+}
+
+/// `cv_rows` for a window that starts at `offset` on the page.
+pub fn cv_rows_at(items List<CollectionItem>, columns List<CollectionColumn>, selected str, focus str, scope str, revision int, token str, offset int) List<CollectionViewRow> {
     var result List<CollectionViewRow> = []
     var i int = 0
     while i < items.len() {
@@ -259,7 +268,8 @@ pub fn cv_rows(items List<CollectionItem>, columns List<CollectionColumn>, selec
             cells: cv_cells(item.cells, columns), actions: actions, disabled: item.disabled,
             binding: cv_binding(items, i, token, scope, revision),
             focusKey: "cv-" + token + "-" + item.id,
-            rowStyle: cv_item_style(item.id == selected, item.id == focus).to(Str)
+            rowStyle: cv_item_style(item.id == selected, item.id == focus).to(Str),
+            slot: offset + i
         })
         i = i + 1
     }

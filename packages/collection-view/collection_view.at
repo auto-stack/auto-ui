@@ -2,7 +2,7 @@ use auto.math
 use std.json: json_object_text, json_str
 use thumbnail: Thumbnail
 use collection_schema: CollectionColumn, CollectionItem
-use collection_view_util: cv_sortable, cv_invalid, cv_enabled, cv_bound_index, cv_header, cv_rows, cv_move, cv_last
+use collection_view_util: cv_sortable, cv_invalid, cv_enabled, cv_bound_index, cv_header, cv_rows_at, cv_move, cv_last
 use collection_view_util: cv_slots, cv_slot_index, cv_slot_of, cv_slot_step, cv_same_items, cv_same_columns
 use collection_request: cv_view_request, cv_sort_request, cv_item_request
 use collection_layout: cv_scoped_focus, cv_focus_step
@@ -102,12 +102,15 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                     grid (style: if .viewMode == "list" { "grid grid-cols-1 gap-1 w-full p-2" } else { "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 w-full p-2" }) {
                         // PLAN-1135: positions before and after the loaded window.
                         if .itemCount >= 0 {
+                            // PLAN-1156: every row, card or placeholder, is keyed by its
+                            // position on the page. A window that moves then replaces rows one
+                            // slot at a time and the page keeps its scroll position.
                             for slot in .before {
-                                col (style: .placeholder_style) {}
+                                col (key: slot, style: .placeholder_style) {}
                             }
                         }
                         for item in .rows_cache {
-                            col (key: item.id, class: "" + item.rowStyle) {
+                            col (key: item.slot, class: "" + item.rowStyle) {
                                 row (style: if .viewMode == "list" { "w-full items-center gap-1 px-1" } else { "w-full flex-col gap-1 p-1" }) {
                                     mouse-area (ondblclick: .ItemInput(item.binding, "default", ""),
                                                 oncontextmenu.prevent: .ItemInput(item.binding, "action", "menu"),
@@ -151,7 +154,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                         }
                         if .itemCount >= 0 {
                             for slot in .after {
-                                col (style: .placeholder_style) {}
+                                col (key: slot + .itemOffset + .rows_cache.len(), style: .placeholder_style) {}
                             }
                         }
                     }
@@ -166,7 +169,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
         // Every input of the rows: a stale binding is refused by the handler,
         // so the rows are rebuilt whenever one of them changes. The offer is a
         // fresh list on every frame, so "changed" is decided by value.
-        .items, .columns, .selectedId, .focus_scope, .focus_id, .scopeId, .revision, .instance_token -> {
+        .items, .columns, .selectedId, .focus_scope, .focus_id, .scopeId, .revision, .instance_token, .itemOffset -> {
             let focus = cv_scoped_focus(.focus_scope, .scopeId, .focus_id)
             let key str = .selectedId + "" + focus + "" + .scopeId + "" + .revision.str() + "" + .instance_token
             let same = cv_same_items(.items, .rows_items) && cv_same_columns(.columns, .rows_columns) && key == .rows_key
@@ -174,7 +177,7 @@ widget CollectionView (items: List<CollectionItem> = [], columns: List<Collectio
                 .rows_items = .items
                 .rows_columns = .columns
                 .rows_key = key
-                .rows_cache = cv_rows(.items, .columns, .selectedId, focus, .scopeId, .revision, .instance_token)
+                .rows_cache = cv_rows_at(.items, .columns, .selectedId, focus, .scopeId, .revision, .instance_token, .itemOffset)
             }
         }
         .items, .viewMode, .scopeId, .status, .disabled -> {
