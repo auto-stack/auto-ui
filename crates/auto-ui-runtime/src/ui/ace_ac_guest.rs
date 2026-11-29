@@ -262,7 +262,8 @@ impl AcGuestEngine {
         // The host calls init and every handler as `() -> i32`; a module
         // whose frames differ is refused before it is mapped, never called
         // with a frame it does not have.
-        if !init.is_callable() {
+        // `run_init` calls init with no arguments, whatever the receipt says.
+        if !init.is_callable() || !init.params.is_empty() {
             return Err(format!(
                 "ace.desktop.ac-module: init has frame ({:?}) -> {:?}, not () -> i32",
                 init.params, init.result
