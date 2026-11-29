@@ -1083,3 +1083,53 @@ node Demo {
     assert_eq!(name(0), "Auto");
     assert_eq!(name(1), "Auto");
 }
+
+/// PLAN-1166 T-06 (D-1166-02): a handler whose payload is a borrowed `Str`
+/// crosses the root-mode frame as `(i64 ptr, i32 len)` and lands in the cell.
+#[test]
+fn ac_node_desktop_str_payload_crosses_the_handler_frame() {
+    const SOURCE: &str = r#"
+node Echo {
+    msg { Set(str) }
+    model {
+        var name str = "Auto"
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Set(v) -> { .name = v }
+    }
+}
+"#;
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load(
+        SOURCE,
+        "echo.at",
+        1,
+        None,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+    )
+    .expect("the echo component builds");
+    engine.run_init().expect("init");
+    let name = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine| -> String {
+        match engine.read_all("i0").expect("state")[0].1.clone() {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(&engine), "Auto");
+    engine
+        .dispatch(
+            "i0",
+            "Set",
+            Some(&[AceStateValue::Str("Solarized".to_string())]),
+        )
+        .expect("a borrowed str payload crosses");
+    assert_eq!(name(&engine), "Solarized");
+    engine
+        .dispatch("i0", "Set", Some(&[AceStateValue::Int(3)]))
+        .expect_err("an int cannot cross as a borrowed str");
+    assert_eq!(name(&engine), "Solarized");
+}

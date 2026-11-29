@@ -366,16 +366,32 @@ impl AcGuestEngine {
             let state = receipt.state.clone().ok_or_else(|| {
                 "ace.desktop.ac-module: root mode without a state block".to_string()
             })?;
-            let frame_ok = |entry: &Entry, payload: bool| -> bool {
-                let mut expected = vec!["i64".to_string()];
-                if payload {
-                    expected.extend(entry.params.iter().skip(1).cloned());
+            // Root-mode payload words: `i32` scalars plus the borrowed `Str`
+            // pair `(i64 ptr, i32 len)`; at most three machine words after the
+            // leading state word (the fastcall register budget).
+            let payload_ok = |tail: &[String]| -> bool {
+                let mut words = 0usize;
+                let mut index = 0usize;
+                while index < tail.len() {
+                    match tail[index].as_str() {
+                        "i32" => {
+                            words += 1;
+                            index += 1;
+                        }
+                        "i64" if tail.get(index + 1).map(String::as_str) == Some("i32") => {
+                            words += 2;
+                            index += 2;
+                        }
+                        _ => return false,
+                    }
                 }
+                words <= 3
+            };
+            let frame_ok = |entry: &Entry, payload: bool| -> bool {
+                let _ = payload;
                 entry.result == ["i32"]
                     && entry.params.starts_with(&["i64".to_string()])
-                    && entry.params == expected
-                    && entry.params[1..].iter().all(|p| p == "i32")
-                    && entry.params.len() <= 4
+                    && payload_ok(&entry.params[1..])
             };
             if !frame_ok(&init, false) {
                 return Err(format!(
@@ -702,27 +718,58 @@ impl AcGuestEngine {
         let params = self.handlers[handler].params.clone();
         let args = args.unwrap_or(&[]);
         if matches!(self.mode, StateMode::Root) {
-            let mut words = Vec::with_capacity(args.len());
-            for (param, arg) in params.iter().skip(1).zip(args) {
-                if param != "i32" {
-                    return Err(format!(
-                        "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{param}` is not supported by this arm"
-                    ));
-                }
-                words.push(match arg {
-                    AceStateValue::Int(value) => *value,
-                    AceStateValue::Bool(value) => i32::from(*value),
+            // Marshal the payload words from the receipt frame: `i32` scalars,
+            // and a `(i64 ptr, i32 len)` pair for a borrowed `Str`.
+            let mut words: Vec<RootWord> = Vec::with_capacity(args.len() + 1);
+            let tail = &params[1..];
+            let mut arg_index = 0usize;
+            let mut param_index = 0usize;
+            while param_index < tail.len() {
+                let arg = args.get(arg_index).ok_or_else(|| {
+                    format!(
+                        "ace.desktop.ac-module: acmod.call.rejected: the handler takes more value(s) than the event carries ({})",
+                        args.len()
+                    )
+                })?;
+                match tail[param_index].as_str() {
+                    "i32" => {
+                        words.push(match arg {
+                            AceStateValue::Int(value) => RootWord::I32(*value),
+                            AceStateValue::Bool(value) => RootWord::I32(i32::from(*value)),
+                            other => {
+                                return Err(format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
+                                ))
+                            }
+                        });
+                        param_index += 1;
+                    }
+                    "i64" if tail.get(param_index + 1).map(String::as_str) == Some("i32") => {
+                        match arg {
+                            AceStateValue::Str(text) => {
+                                words.push(RootWord::I64(text.as_ptr() as i64));
+                                words.push(RootWord::I32(text.len() as i32));
+                            }
+                            other => {
+                                return Err(format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as a borrowed `str`"
+                                ))
+                            }
+                        }
+                        param_index += 2;
+                    }
                     other => {
                         return Err(format!(
-                            "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
+                            "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{other}` is not supported by this arm"
                         ))
                     }
-                });
+                }
+                arg_index += 1;
             }
-            let expected = params.len().saturating_sub(1);
-            if args.len() != expected {
+            if arg_index != args.len() {
                 return Err(format!(
-                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {expected} value(s), the event carries {}",
+                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {} value(s), the event carries {}",
+                    arg_index,
                     args.len()
                 ));
             }
@@ -1059,20 +1106,44 @@ fn read_text(instance: &Mapped, thunk: &str) -> Result<String, String> {
 ///
 /// `symbol` must name an export whose frame is `(i64, i32…) -> i32`; `root`
 /// must be a buffer of the module's own `state.size` bytes.
-unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[i32]) -> i32 {
+/// One payload word of a root-mode entry frame (`i32` scalar or the `Str`
+/// pair's pointer half).
+#[derive(Clone, Copy, Debug)]
+enum RootWord {
+    I32(i32),
+    I64(i64),
+}
+
+unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[RootWord]) -> i32 {
     let entry = match module.symbol(symbol) {
         Ok(entry) => entry,
         Err(_) => return i32::MIN,
     };
+    use RootWord::{I32 as W32, I64 as W64};
     match words {
         [] => std::mem::transmute::<_, extern "C" fn(i64) -> i32>(entry.address())(root),
-        [a] => std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(entry.address())(root, *a),
-        [a, b] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(entry.address())(
-            root, *a, *b,
-        ),
-        [a, b, c] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32, i32) -> i32>(
+        [W32(a)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(entry.address())(root, *a)
+        }
+        [W32(a), W32(b)] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(
             entry.address(),
-        )(root, *a, *b, *c),
+        )(root, *a, *b),
+        [W32(a), W32(b), W32(c)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i32, i32) -> i32,
+        >(entry.address())(root, *a, *b, *c),
+        // A borrowed `Str` payload: `(i64 ptr, i32 len)`.
+        [W64(ptr), W32(len)] => std::mem::transmute::<_, extern "C" fn(i64, i64, i32) -> i32>(
+            entry.address(),
+        )(root, *ptr, *len),
+        [W64(ptr), W32(len), W32(a)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i64, i32, i32) -> i32,
+        >(entry.address())(root, *ptr, *len, *a),
+        [W32(a), W64(ptr), W32(len)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i64, i32) -> i32,
+        >(entry.address())(root, *a, *ptr, *len),
         _ => i32::MIN,
     }
 }
