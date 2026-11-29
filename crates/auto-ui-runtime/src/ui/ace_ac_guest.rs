@@ -146,6 +146,8 @@ pub struct AcGuestEngine {
     state_root: Option<StateRoot>,
     /// Root mode: instances whose `init` failed (released and stopped).
     stopped: Vec<bool>,
+    /// Package mode: the receipt's `modules[]` (key -> source sha256).
+    receipt_units: std::collections::BTreeMap<String, String>,
     /// Handler calls that reached machine code.
     pub machine_dispatches: u64,
 }
@@ -189,6 +191,85 @@ impl AcGuestEngine {
                 Self::load_from(&dir, path, instances, binding, &sha256(src))
             }
         }
+    }
+
+    /// PLAN-1166 T-05: load a **package** entry — the module is built from the
+    /// entry module plus its `use` units through the package lane, then hosted
+    /// exactly like a single-source root module.
+    pub fn load_package(
+        units: &[ace_core::source::packages::PackageModuleInput],
+        entry: &str,
+        instances: usize,
+        module_dir: Option<&Path>,
+        binding: SourceBinding,
+    ) -> Result<Self, String> {
+        let entry_unit = units
+            .iter()
+            .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+            .ok_or_else(|| {
+                format!("ace.desktop.ac-module: entry module `{entry}` is not among the units")
+            })?;
+        let entry_sha = sha256(&entry_unit.source);
+        let dir = module_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| super::ace_node_desktop::stable_ui980_root().join("acmod"));
+        let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").ok_or_else(|| {
+            "ace.desktop.ac-module: ACE_TEXT_RUNTIME_LIB is not set; the package module cannot be built"
+                .to_string()
+        })?;
+        ace_native::acmod::build_root_package(
+            units,
+            entry,
+            ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+            &CAPABILITIES
+                .iter()
+                .map(|c| c.to_string())
+                .chain(std::iter::once(
+                    ace_core::source::packages::PACKAGES_CAPABILITY.to_string(),
+                ))
+                .collect::<Vec<_>>(),
+            &dir,
+            &[PathBuf::from(runtime)],
+        )
+        .map_err(|e| format!("ace.desktop.ac-module: package build failed: {e}"))?;
+        let stem = entry.rsplit("::").next().unwrap_or(entry);
+        let mut engine = Self::load_from(&dir, stem, instances, binding, &entry_sha)?;
+        if binding == SourceBinding::Require {
+            engine.verify_units(units)?;
+        }
+        Ok(engine)
+    }
+
+    /// The receipt's `modules[]` must describe exactly the units the bridge
+    /// was handed: a module built against other package sources cannot pass as
+    /// this one (a reload of an existing pair calls this explicitly).
+    pub fn verify_units(
+        &self,
+        units: &[ace_core::source::packages::PackageModuleInput],
+    ) -> Result<(), String> {
+        let expected: std::collections::BTreeMap<String, String> = units
+            .iter()
+            .map(|unit| {
+                (
+                    format!("{}::{}", unit.package, unit.id),
+                    sha256(&unit.source),
+                )
+            })
+            .collect();
+        for (key, sha_expected) in &expected {
+            if let Some(actual) = self.receipt_units.get(key) {
+                if actual != sha_expected {
+                    return Err(format!(
+                        "ace.desktop.ac-module: unit `{key}` was built from another source (receipt {actual}, bridge {sha_expected})"
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "ace.desktop.ac-module: the receipt does not name unit `{key}`"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Load from an existing pair. The pair is verified exactly as the
@@ -356,6 +437,7 @@ impl AcGuestEngine {
                 roots,
                 state_root: Some(state),
                 stopped: vec![false; instances],
+                receipt_units: parse_receipt_units(&value),
                 machine_dispatches: 0,
             });
         }
@@ -425,6 +507,7 @@ impl AcGuestEngine {
             roots: Vec::new(),
             state_root: None,
             stopped: Vec::new(),
+            receipt_units: std::collections::BTreeMap::new(),
             machine_dispatches: 0,
         };
         Ok(engine)
@@ -824,6 +907,20 @@ fn sha256_placeholder(text: &str) -> String {
 
 /// A staging copy abandoned by a dead process is at least this old.
 const STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn parse_receipt_units(value: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    value["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row["key"].as_str()?.to_string(),
+                row["source_sha256"].as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
 
 fn strings(value: Option<&Vec<serde_json::Value>>) -> Vec<String> {
     value

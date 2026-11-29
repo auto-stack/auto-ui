@@ -921,3 +921,99 @@ node LongStr {
     engine.dispatch("i0", "Short", None).expect("clear");
     assert!(name(&engine).is_empty(), "the empty value reads back empty");
 }
+
+/// PLAN-1166 T-05: a component with a `use` of a package module hosts in the
+/// root lane — the package lane builds the module, the engine serves a state
+/// root, and the package identity is bound to the units the bridge supplied.
+#[test]
+fn ac_node_desktop_hosts_a_use_component_package() {
+    const THEMES: &str = r#"
+pub fn label() Str {
+    return "Auto"
+}
+"#;
+    const ENTRY: &str = r#"
+use themes.themes: label
+
+node Demo {
+    msg { Set }
+    model {
+        var name str = label()
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Set -> { .name = label() }
+    }
+}
+"#;
+    let units = |entry: &str| {
+        vec![
+            ace_core::source::packages::PackageModuleInput {
+                package: "themes".to_string(),
+                version: "0.1.0".to_string(),
+                id: "themes".to_string(),
+                source: THEMES.to_string(),
+                provider: None,
+            },
+            ace_core::source::packages::PackageModuleInput {
+                package: "app".to_string(),
+                version: "1.0.0".to_string(),
+                id: "app".to_string(),
+                source: entry.to_string(),
+                provider: None,
+            },
+        ]
+    };
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_package(
+        &units(ENTRY),
+        "app::app",
+        2,
+        Some(module_dir.path()),
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+    )
+    .expect("the use-component hosts in the package lane");
+    engine.run_init().expect("init");
+    let name = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine, id: &str| -> String {
+        match engine.read_all(id).expect("state")[0].1.clone() {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(&engine, "i0"), "Auto");
+    assert_eq!(name(&engine, "i1"), "Auto");
+    engine.dispatch("i0", "Set", None).expect("Set");
+    assert_eq!(name(&engine, "i0"), "Auto");
+    assert_eq!(name(&engine, "i1"), "Auto", "the other root is untouched");
+
+    // A bridge handed other package sources cannot reuse this module: the
+    // receipt names the units it was built from, and a reload checks them.
+    let mut changed = units(ENTRY);
+    changed[0].source = THEMES.replace("Auto", "Solarized");
+    let entry_sha = {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(ENTRY.as_bytes());
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let reused = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        module_dir.path(),
+        "app",
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &entry_sha,
+    )
+    .expect("the existing pair loads against its entry source");
+    let error = reused
+        .verify_units(&changed)
+        .expect_err("units built from other sources are refused");
+    assert!(error.contains("built from another source"), "{error}");
+}
