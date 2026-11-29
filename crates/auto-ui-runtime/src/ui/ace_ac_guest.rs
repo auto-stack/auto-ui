@@ -102,10 +102,14 @@ struct Entry {
 }
 
 impl Entry {
-    /// Whether the entry has the frame the host calls it with: no
-    /// parameters, one `i32` result.
-    fn is_unit_to_i32(&self) -> bool {
-        self.params.is_empty() && self.result == ["i32"]
+    /// Whether the entry has a frame the host can call: one `i32` result and
+    /// no more than three `i32` parameters (a `bool`/`char`/`i8`/`u8`/`u32`/
+    /// `f32` payload crosses on the same word). A `Str` payload is a borrowed
+    /// pair whose ownership rules the host does not take on yet.
+    fn is_callable(&self) -> bool {
+        self.result == ["i32"]
+            && self.params.len() <= 3
+            && self.params.iter().all(|param| param == "i32")
     }
 }
 
@@ -258,16 +262,16 @@ impl AcGuestEngine {
         // The host calls init and every handler as `() -> i32`; a module
         // whose frames differ is refused before it is mapped, never called
         // with a frame it does not have.
-        if !init.is_unit_to_i32() {
+        if !init.is_callable() {
             return Err(format!(
                 "ace.desktop.ac-module: init has frame ({:?}) -> {:?}, not () -> i32",
                 init.params, init.result
             ));
         }
         for handler in &handlers {
-            if !handler.is_unit_to_i32() {
+            if !handler.is_callable() {
                 return Err(format!(
-                    "ace.desktop.ac-module: handler `{}` has frame ({:?}) -> {:?}; handlers with a payload are not supported",
+                    "ace.desktop.ac-module: handler `{}` has frame ({:?}) -> {:?}; this arm calls `() -> i32` and up to three `i32` parameters",
                     handler.msg.clone().unwrap_or_default(),
                     handler.params,
                     handler.result
@@ -439,11 +443,6 @@ impl AcGuestEngine {
         msg: &str,
         args: Option<&[AceStateValue]>,
     ) -> Result<(DispatchOutcome, Option<Vec<String>>), String> {
-        if args.is_some_and(|args| !args.is_empty()) {
-            return Err(format!(
-                "ace.desktop.ac-module: acmod.call.rejected: message `{msg}` carries a payload; payload handlers are not supported"
-            ));
-        }
         let handler = self
             .handlers
             .iter()
@@ -455,9 +454,10 @@ impl AcGuestEngine {
             })?;
         let symbol = self.handlers[handler].symbol.clone();
         let instance = self.instance(identity)?;
-        // Safety: the handler has the `() -> i32` frame the receipt states
-        // and the loader verified the export for.
-        unsafe { call_unit(instance, &symbol)? };
+        let params = self.handlers[handler].params.clone();
+        // Safety: the handler's frame is exactly what the receipt states and
+        // the loader admitted (`() -> i32`, or up to three `i32` words).
+        unsafe { call_entry(instance, &symbol, &params, args.unwrap_or(&[]))? };
         self.machine_dispatches += 1;
         let states = self.read_all(identity).ok_or_else(|| {
             format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
@@ -561,13 +561,78 @@ fn strings(value: Option<&Vec<serde_json::Value>>) -> Vec<String> {
 ///
 /// `symbol` must name an export whose frame is `() -> i32`.
 unsafe fn call_unit(instance: &Mapped, symbol: &str) -> Result<(), String> {
+    call_entry(instance, symbol, &[], &[])
+}
+
+/// Call one entry with its scalar payload. `params` is the receipt's frame,
+/// `args` the host values; a mismatch is a named refusal, never a cast.
+///
+/// # Safety
+///
+/// `symbol` must name an export whose frame is `params -> i32`.
+unsafe fn call_entry(
+    instance: &Mapped,
+    symbol: &str,
+    params: &[String],
+    args: &[AceStateValue],
+) -> Result<(), String> {
     let entry = instance
         .symbol(symbol)
         .map_err(|e| format!("ace.desktop.ac-module: {e}"))?;
     // Safety: the caller guarantees the frame; the export is mapped for
     // `entry`'s borrow.
-    let entry: extern "C" fn() -> i32 = std::mem::transmute(entry.address());
-    entry();
+    let unit: extern "C" fn() -> i32 = std::mem::transmute(entry.address());
+    if params.is_empty() {
+        if !args.is_empty() {
+            return Err(format!(
+                "ace.desktop.ac-module: acmod.call.rejected: the handler takes no values, the event carries {}",
+                args.len()
+            ));
+        }
+        unit();
+        return Ok(());
+    }
+    if args.len() != params.len() {
+        return Err(format!(
+            "ace.desktop.ac-module: acmod.call.rejected: the handler takes {} value(s), the event carries {}",
+            params.len(),
+            args.len()
+        ));
+    }
+    let mut words = Vec::with_capacity(args.len());
+    for (param, arg) in params.iter().zip(args) {
+        if param != "i32" {
+            return Err(format!(
+                "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{param}` is not supported by this arm"
+            ));
+        }
+        let word = match arg {
+            AceStateValue::Int(value) => *value,
+            AceStateValue::Bool(value) => i32::from(*value),
+            other => return Err(format!(
+                "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
+            )),
+        };
+        words.push(word);
+    }
+    // Safety: the frame is `i32` words -> `i32`, at most three, as admitted.
+    match words.as_slice() {
+        [a] => {
+            std::mem::transmute::<_, extern "C" fn(i32) -> i32>(unit)(*a);
+        }
+        [a, b] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32) -> i32>(unit)(*a, *b);
+        }
+        [a, b, c] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32, i32) -> i32>(unit)(*a, *b, *c);
+        }
+        other => {
+            return Err(format!(
+                "ace.desktop.ac-module: acmod.call.rejected: {} parameter(s) is outside the arm's frames",
+                other.len()
+            ))
+        }
+    }
     Ok(())
 }
 
