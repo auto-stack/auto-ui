@@ -287,6 +287,9 @@ widget App {
         // A window is outstanding: the guard's ticks, whether a send may go out
         // now, and the answer a parked request deposited for the taker to judge.
         var win_busy bool = false
+        // What the windowed status line says instead of its count (a refused
+        // request); the window publisher owns the line.
+        var win_notice str = ""
         var win_wait int = 0
         var win_due bool = false
         var win_answer str = ""
@@ -647,6 +650,31 @@ widget App {
                         let kind str = q.kind
                         .last_accepted_seq = sequence
                         .querySeq = sequence
+                        // A folder is one the page itself published (the service
+                        // lists the folders of the authorized root). A request
+                        // naming any other folder is refused here, before any
+                        // read goes out: the service refuses it too, and on the
+                        // desktop lane that refusal would stop this handler
+                        // with the page moved onto the folder.
+                        var known bool = true
+                        if folder.len() > 4 && folder.slice(0, 4) == "dir:" {
+                            known = false
+                            var fi int = 0
+                            while fi < .dirs.len() {
+                                if .dirs[fi].rel_path == folder.slice(4, folder.len()) {
+                                    known = true
+                                }
+                                fi = fi + 1
+                            }
+                        }
+                        if !known {
+                            .loading = false
+                            .gal_error = ""
+                            .win_notice = "查询被拒绝：目录不在授权根内"
+                            .status_label = .win_notice
+                        }
+                        if known {
+                            .win_notice = ""
                         if folder != .qf_folder || search != .qf_text || kind != .qf_kind {
                             .selection = ""
                         }
@@ -684,6 +712,7 @@ widget App {
                             .ReloadDir()
                         } else {
                             .GalApply()
+                        }
                         }
                     }
                 }
@@ -1155,6 +1184,9 @@ widget App {
             }
             if .store.status == "error" {
                 .status_label = "窗口读取失败，滚动或重新查询可重试"
+            }
+            if .win_notice != "" {
+                .status_label = .win_notice
             }
         }
         // One photo outside the loaded window: its position, then that one item.

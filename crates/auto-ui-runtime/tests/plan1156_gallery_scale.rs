@@ -231,6 +231,11 @@ fn p1156_the_original_gallery_at_scale() {
         let value: serde_json::Value = serde_json::from_slice(&payload).expect("the scan is JSON");
         scan_entries = value["entries"].as_array().map(Vec::len).unwrap_or(0);
         scan = payload;
+        // The service's own rule, the control of the page's folder refusal
+        // (the page suite's out-of-root case): asked directly for a folder
+        // outside the authorized root, it refuses.
+        let (status, _) = exchange("GET", "/apps/checked-desktop/api/photos/scan?dir=..", None);
+        assert_eq!(status, 400, "a folder outside the photo root is refused");
     }
     let photos = gallery.photos.clone();
     drop(gallery);

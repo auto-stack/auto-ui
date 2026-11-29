@@ -20,6 +20,7 @@ mod ui980;
 #[path = "support/p1156_gallery.rs"]
 mod gallery;
 
+use auto_ui_runtime::ui::ace_state_bridge::request_gate;
 use gallery::*;
 use page_support::{expected_titles, photo_id, SERIAL, NEEDLE, SUBDIR};
 
@@ -130,6 +131,48 @@ fn p1156_the_original_gallery_sorts_the_windowed_source() {
     assert_eq!(gallery.page.number("st_items_count"), 27);
     // The oldest photos are now first: the order changed with the key.
     assert_eq!(gallery.page.text("st_sort_key"), "mtime_asc");
+}
+
+/// A request for a folder outside the authorized photo root (a browser's
+/// category-tree request carrying `..`) never reaches the service: a folder
+/// is one the page itself published, and the page refuses any other by name.
+/// The service's own rule is the control: asked directly, it answers 400.
+#[test]
+fn p1156_the_original_gallery_refuses_a_folder_outside_the_photo_root() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    for lane in ["merged", "split"] {
+        let mut gallery = Gallery::launched(lane);
+        gallery.see(TOP, 27);
+        assert_eq!(gallery.page.number("total"), COUNT as i64);
+        let reads = request_gate::arrivals().len();
+
+        let log = gallery.page.bridge.package_event_log().len();
+        gallery.ask_folder("dir:..");
+        gallery.until(|page| {
+            page.bridge.package_event_log()[log..]
+                .iter()
+                .any(|event| event.1 == "GalQuery" && event.2 != "InFlight")
+        });
+        assert_eq!(gallery.page.text("st_dir"), "", "{lane}: the page stays on its folder");
+        assert_eq!(gallery.page.text("win_notice"), "查询被拒绝：目录不在授权根内", "{lane}");
+        assert!(gallery.shows("查询被拒绝：目录不在授权根内"), "{lane}");
+        assert_eq!(gallery.page.text("st_status"), "ready");
+        assert_eq!(gallery.page.number("total"), COUNT as i64);
+        assert_eq!(request_gate::arrivals().len(), reads, "{lane}: no read goes out for it");
+        assert!(gallery.page.bridge.evidence()["errors"].as_array().is_none_or(|e| e.is_empty()), "{lane}: no handler failed");
+
+        // The root itself, by the same control: accepted, and the notice goes.
+        let log = gallery.page.bridge.package_event_log().len();
+        gallery.ask_folder("all");
+        gallery.until(|page| {
+            page.bridge.package_event_log()[log..]
+                .iter()
+                .any(|event| event.1 == "GalQuery" && event.2 != "InFlight")
+        });
+        gallery.until(|page| page.text("st_status") == "ready" && !page.flag("win_busy"));
+        assert_eq!(gallery.page.text("st_status"), "ready");
+        assert_eq!(gallery.page.number("total"), COUNT as i64);
+    }
 }
 
 /// The windowed page keeps no whole directory: its one scan asks for the
