@@ -489,3 +489,66 @@ fn ac_node_desktop_sweep_leaves_fresh_staging_copies_alone() {
         "a fresh staging copy may be in flight"
     );
 }
+
+/// A staging copy must carry the time it was WRITTEN, not the time the pair
+/// was built. `fs::copy` keeps the source's modification time, so a pair
+/// built long ago would make every fresh staging copy look abandoned to
+/// another process's sweep. The pair here is backdated by years.
+#[test]
+fn ac_node_desktop_staging_copies_are_dated_when_written() {
+    ui980::require_prepared();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let module_dir = prepared_counter_module(module_dir.path());
+    let long_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60 * 24 * 365);
+    for name in ["app.acmod.dll", "app.acmod.json"] {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(module_dir.join(name))
+            .unwrap();
+        file.set_modified(long_ago).unwrap();
+    }
+    let (_, path) = counter_fixture();
+    let engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        &module_dir,
+        &path,
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &{
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(counter_fixture().0.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        },
+    )
+    .expect("engine loads from a long-built pair");
+    drop(engine);
+    // A live engine's instance copy IS its renamed staging copy: while the
+    // engine lives, that file must be seconds, not years, old.
+    let copies: Vec<_> = std::fs::read_dir(&module_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().contains(".i0."))
+        .collect();
+    assert_eq!(copies.len(), 1, "exactly this engine's instance copy");
+    let age = std::fs::metadata(&copies[0])
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap();
+    assert!(
+        age < std::time::Duration::from_secs(60),
+        "the copy is dated when written: {age:?}"
+    );
+    drop(again);
+    assert!(
+        !copies[0].exists(),
+        "the copy is removed when its engine drops"
+    );
+}

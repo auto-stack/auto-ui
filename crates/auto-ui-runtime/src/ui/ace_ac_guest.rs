@@ -205,7 +205,8 @@ impl AcGuestEngine {
             let built_from = value["source_sha256"].as_str().unwrap_or_default();
             if built_from.is_empty() || !built_from.eq_ignore_ascii_case(source_sha256) {
                 return Err(format!(
-                    "ace.desktop.ac-module: the module was built from another source (receipt source_sha256 {built_from}, the bridge was handed {}); rebuild the module",
+                    "ace.desktop.ac-module: the module was built from another source (receipt source_sha256 {}, the bridge was handed {}); rebuild the module",
+                    sha256_placeholder(built_from),
                     sha256_placeholder(source_sha256)
                 ));
             }
@@ -313,7 +314,15 @@ impl AcGuestEngine {
             // sweep must not remove a copy this one has written but not
             // mapped yet.
             let staging = copy.with_extension("dll.staging");
-            std::fs::copy(&dll, &staging).map_err(|e| {
+            // Write the bytes rather than `fs::copy`: a copy keeps the
+            // source's modification time, and a staging copy dated at the
+            // PAIR's build time looks abandoned to every other process.
+            std::fs::write(
+                &staging,
+                std::fs::read(&dll)
+                    .map_err(|e| format!("ace.desktop.ac-module: read {}: {e}", dll.display()))?,
+            )
+            .map_err(|e| {
                 format!(
                     "ace.desktop.ac-module: stage {} -> {}: {e}",
                     dll.display(),
@@ -486,6 +495,14 @@ fn sweep_stale_copies(module_dir: &Path, stem: &str) {
         // milliseconds.
         let Some(owner) = owner.strip_suffix(".acmod.dll") else {
             if name.ends_with(".acmod.dll.staging") {
+                let own = rest
+                    .rsplit_once('.')
+                    .and_then(|(_, owner)| owner.strip_suffix(".acmod.dll.staging"))
+                    .and_then(|owner| owner.split_once('-'))
+                    .is_some_and(|(pid, _)| pid == mine);
+                if own {
+                    continue;
+                }
                 if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
                     if modified.elapsed().is_ok_and(|age| age > STAGING_AGE) {
                         // A staging copy that is mapped (its rename failed)
