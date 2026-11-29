@@ -584,6 +584,16 @@ pub struct Topology {
     split_before: Option<String>,
 }
 
+impl Topology {
+    /// PLAN-1156：该 app 的照片查询计数；合并车道没有代理，由调用方读进程内的服务。
+    pub fn photo_query_stats(
+        &self,
+        app_id: &str,
+    ) -> Option<auto_media_core::photo_service::QueryStats> {
+        self.proxy.as_ref()?.photo_query_stats(app_id)
+    }
+}
+
 impl Drop for Topology {
     fn drop(&mut self) {
         match &self.split_before {
