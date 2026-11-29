@@ -526,3 +526,29 @@ fn p1073_shell_wiring_binds_the_generated_backend() {
 
     std::fs::remove_dir_all(&ws).unwrap();
 }
+
+/// Review F-1: a contract type that is not a record (enum, alias, fieldless)
+/// is refused by name before anything is written — the type emitter would
+/// otherwise produce an empty struct beside the real definition and the
+/// failure would only surface in `tauri dev`.
+#[test]
+fn p1073_backend_refuses_non_record_contract_types() {
+    let ws = temp_project("enum");
+    let api_at = ws.join("src/back/api.at");
+    let mut api = std::fs::read_to_string(&api_at).unwrap();
+    api.push_str(
+        "\npub enum Status { Todo, Done }\n\npub fn status_of(note_id int) Status {\n    return Status.Todo\n}\n",
+    );
+    std::fs::write(&api_at, api).unwrap();
+    let e = generate_tauri_backend(&ws)
+        .err()
+        .expect("non-record type refused")
+        .to_string();
+    assert!(
+        e.contains("tauri.backend.type-shape: contract type `Status`"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was written"), "{e}");
+    assert!(!tauri_backend_dir(&ws).exists(), "nothing written: {e}");
+    std::fs::remove_dir_all(ws.parent().unwrap()).unwrap();
+}

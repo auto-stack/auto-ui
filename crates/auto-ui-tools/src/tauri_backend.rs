@@ -163,6 +163,26 @@ pub fn plan_tauri_backend(root_dir: &Path) -> AutoResult<Option<TauriBackendPlan
         })
         .collect();
 
+    // F-1 (review): an enum, alias or fieldless contract type has no record
+    // form — the type emitter would write an empty struct next to the real
+    // definition. Refuse by name instead of producing a crate that fails
+    // to compile.
+    if let Some(t) = api_module
+        .types
+        .iter()
+        .find(|t| t.alias_of.is_some() || t.fields.is_empty())
+    {
+        let kind = if t.alias_of.is_some() {
+            "an alias"
+        } else {
+            "not a record with fields"
+        };
+        return Err(format!(
+            "tauri.backend.type-shape: contract type `{}` is {kind}; only record types can cross Tauri IPC (nothing was written)",
+            t.name
+        )
+        .into());
+    }
     let package_name = auto_api_gen::api_gen::tauri_backend_package_name(root_dir);
     let lib_ident = auto_api_gen::api_gen::tauri_backend_lib_ident(root_dir);
 
@@ -690,6 +710,19 @@ fn adapt_arg(
         if impl_ty == ipc_ty {
             return Ok(name.to_string());
         }
+        // `Option<i32>` → `Option<i64>`: map the width, keep the option.
+        if let (Some(i), Some(c)) = (
+            impl_ty
+                .strip_prefix("Option<")
+                .and_then(|s| s.strip_suffix('>')),
+            ipc_ty
+                .strip_prefix("Option<")
+                .and_then(|s| s.strip_suffix('>')),
+        ) {
+            if is_int(i) && is_int(c) {
+                return Ok(format!("{name}.map(|v| v as {i})"));
+            }
+        }
         let fallback = match default {
             Some(d) if !d.is_empty() => d.to_string(),
             Some(_) => "Default::default()".to_string(),
@@ -740,6 +773,11 @@ fn adapt_arg(
     }
 }
 
+/// Inner type of `Option<T>`.
+fn option_inner(ty: &str) -> Option<&str> {
+    ty.strip_prefix("Option<").and_then(|s| s.strip_suffix('>'))
+}
+
 /// Expression turning the implementation's result into the IPC return type.
 fn adapt_ret(expr: &str, ipc_ty: &str, impl_ty: &str) -> Result<String, String> {
     if ipc_ty == impl_ty {
@@ -749,6 +787,27 @@ fn adapt_ret(expr: &str, ipc_ty: &str, impl_ty: &str) -> Result<String, String> 
         (i, c) if is_int(i) && is_int(c) => Ok(format!("({expr}) as {c}")),
         ("&str", "String") => Ok(format!("({expr}).to_string()")),
         ("f64", "f32") | ("f32", "f64") => Ok(format!("({expr}) as {ipc_ty}")),
+        (i, c)
+            if i.starts_with("Vec<")
+                && c.starts_with("Vec<")
+                && is_int(vec_inner(i))
+                && is_int(vec_inner(c)) =>
+        {
+            Ok(format!(
+                "({expr}).into_iter().map(|v| v as {}).collect()",
+                vec_inner(c)
+            ))
+        }
+        (i, c)
+            if option_inner(i)
+                .zip(option_inner(c))
+                .is_some_and(|(i, c)| is_int(i) && is_int(c)) =>
+        {
+            Ok(format!(
+                "({expr}).map(|v| v as {})",
+                option_inner(c).unwrap()
+            ))
+        }
         _ => Err(format!(
             "implementation returns `{impl_ty}` but the command returns `{ipc_ty}`"
         )),
@@ -1170,6 +1229,9 @@ pub(crate) fn shell_capability(
     existing: Option<&str>,
     commands: &[String],
 ) -> Result<String, String> {
+    // A generator-owned file is regenerated (a command removed from the
+    // contract loses its grant); a user-authored one only gains grants.
+    let existing = existing.filter(|text| !text.contains(CAPABILITY_MARKER));
     let mut value: serde_json::Value = match existing {
         Some(text) => serde_json::from_str(text)
             .map_err(|e| format!("tauri.shell.capability: default.json is not valid JSON: {e}"))?,
@@ -1378,5 +1440,34 @@ mod shell_tests {
         assert_eq!(shell_capability(Some(user), &commands).unwrap(), merged);
         assert!(shell_capability(Some("{"), &commands).is_err());
         assert!(shell_capability(Some("{\"permissions\": 1}"), &commands).is_err());
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    /// Review F-1/F-2/F-3 closures.
+    #[test]
+    fn plan1073_review_repairs_bridging_capability_and_type_shape() {
+        assert_eq!(
+            adapt_ret("f()", "Vec<i32>", "Vec<i64>").unwrap(),
+            "(f()).into_iter().map(|v| v as i32).collect()"
+        );
+        assert_eq!(
+            adapt_arg("n", "Option<i32>", "Option<i64>", true, None).unwrap(),
+            "n.map(|v| v as i64)"
+        );
+        assert!(adapt_ret("f()", "Vec<String>", "Vec<i64>").is_err());
+        // A generator-owned capability is regenerated: a command removed from
+        // the contract loses its grant.
+        let owned = shell_capability(None, &["list_notes".into(), "rename_note".into()]).unwrap();
+        let regenerated = shell_capability(Some(&owned), &["list_notes".into()]).unwrap();
+        assert!(regenerated.contains("allow-list-notes"), "{regenerated}");
+        assert!(!regenerated.contains("allow-rename-note"), "{regenerated}");
+        // A user-authored capability still only gains grants.
+        let user = r#"{"identifier":"default","windows":["main"],"permissions":["core:default","allow-rename-note"]}"#;
+        let merged = shell_capability(Some(user), &["list_notes".into()]).unwrap();
+        assert!(merged.contains("allow-rename-note") && merged.contains("allow-list-notes"));
     }
 }

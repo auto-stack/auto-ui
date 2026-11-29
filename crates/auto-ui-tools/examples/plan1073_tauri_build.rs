@@ -108,7 +108,7 @@ fn main() {
     std::fs::copy(&built, out_root.join("app-denied.exe")).expect("copy denied exe");
     std::fs::write(&cap_path, allowed_cap).expect("restore capability");
 
-    write_stamp(&out_root, &proj);
+    write_stamp(&out_root, &proj).expect("stamp");
     println!("✓ prepared: {}", out_root.display());
 }
 
@@ -221,21 +221,54 @@ fn write_stamp(out_root: &Path, proj: &Path) -> AutoResult<()> {
         "src/tauri_backend.rs",
         "src/tool_ops.rs",
         "tests/plan1073_tauri_window.mjs",
+        "examples/plan1073_tauri_build.rs",
+        "src/vue.rs",
+        "src/pkg.rs",
+        "src/lib.rs",
     ] {
         sources.push((rel.to_string(), sha256(&manifest.join(rel))));
     }
     let lang = manifest.join("../../../auto-lang");
     for rel in [
+        "crates/auto-lang-core/src/trans/rust.rs",
+        "crates/auto-generation-core/src/shared_generation.rs",
         "crates/auto-api-gen/src/api_gen.rs",
         "crates/auto-lang-core/src/api/targets/tauri.rs",
     ] {
         sources.push((format!("auto-lang/{rel}"), sha256(&lang.join(rel))));
+    }
+    // What the generators wrote for this project: the window tests re-check
+    // these on disk, so a prepared executable cannot outlive its own sources.
+    let mut generated = Vec::new();
+    let mut crate_files = Vec::new();
+    dir_hashes(
+        &proj.join("gen/back/rust"),
+        &proj.join("gen/back/rust"),
+        &mut crate_files,
+    );
+    generated.extend(
+        crate_files
+            .into_iter()
+            .map(|(name, hash)| (format!("gen/back/rust/{name}"), hash)),
+    );
+    for rel in [
+        "src/lib/api.ts",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/build.rs",
+        "src-tauri/Cargo.toml",
+        "src-tauri/tauri.conf.json",
+        "src-tauri/capabilities/default.json",
+    ] {
+        let path = proj.join("gen/front/vue").join(rel);
+        generated.push((format!("gen/front/vue/{rel}"), sha256(&path)));
     }
     let stamp = serde_json::json!({
         "schema_version": 1,
         "plan": "PLAN-1073",
         "fixture": inputs,
         "sources": sources,
+        "generated": generated,
         "toolchain": {
             "rustc": tool_version(&["rustc", "--version"]),
             "cargo": tool_version(&["cargo", "--version"]),

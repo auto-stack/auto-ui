@@ -65,6 +65,7 @@ fn verified_stamp() -> Value {
         ),
         ("sources", manifest_dir()),
     ] {
+        // (the `generated` group is checked below against the project tree)
         // Each group is a list of `[name, sha256]` pairs.
         for entry in stamp[group].as_array().expect("stamp group is a list") {
             let pair = entry.as_array().expect("stamp entry is a pair");
@@ -77,6 +78,18 @@ fn verified_stamp() -> Value {
             };
             check(format!("{group}/{name}"), base.join(rel), expected);
         }
+    }
+    let project = PathBuf::from(stamp["project"].as_str().expect("project path"));
+    for entry in stamp["generated"]
+        .as_array()
+        .expect("generated group is a list")
+    {
+        let pair = entry.as_array().expect("stamp entry is a pair");
+        check(
+            format!("generated/{}", pair[0].as_str().unwrap()),
+            project.join(pair[0].as_str().unwrap()),
+            pair[1].as_str().unwrap(),
+        );
     }
     for (name, expected) in stamp["executables"].as_object().expect("executables") {
         check(
