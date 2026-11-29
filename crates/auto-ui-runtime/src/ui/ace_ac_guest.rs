@@ -120,6 +120,33 @@ struct Cell {
     width: u64,
 }
 
+/// Whether the host can read one cell back: `bool`/integer/`float` cells ride
+/// four bytes, `double`/`f64` eight, `str` the owned (ptr, len) pair. The
+/// receipt spells the source type, so the width names the carrier family and
+/// the spelling picks the value.
+fn cell_readable(width: u64, spelling: &str) -> bool {
+    match width {
+        4 => matches!(
+            spelling,
+            "bool" | "int" | "i32" | "u32" | "i8" | "u8" | "char" | "float" | "f32"
+        ),
+        8 => matches!(spelling, "double" | "f64"),
+        16 => matches!(spelling, "str" | "Str" | "text"),
+        _ => false,
+    }
+}
+
+/// The state value of one scalar cell, read from its machine word (`width`
+/// bytes, zero-extended).
+fn scalar_value(cell: &Cell, word: u64) -> AceStateValue {
+    match (cell.width, cell.spelling.as_str()) {
+        (4, "bool") => AceStateValue::Bool((word as u32) != 0),
+        (4, "float" | "f32") => AceStateValue::F32(f32::from_bits(word as u32)),
+        (4, _) => AceStateValue::Int(word as u32 as i32),
+        _ => AceStateValue::F64(f64::from_bits(word)),
+    }
+}
+
 /// PLAN-1165: how the engine keeps instance state.
 enum StateMode {
     /// One mapped module copy per instance (the module's own data cells).
@@ -379,8 +406,14 @@ impl AcGuestEngine {
                             index += 1;
                         }
                         "i64" if tail.get(index + 1).map(String::as_str) == Some("i32") => {
+                            // A borrowed `Str` pair (ptr, len).
                             words += 2;
                             index += 2;
+                        }
+                        // A wide scalar (f64/i64/u64) rides one i64 word.
+                        "i64" => {
+                            words += 1;
+                            index += 1;
                         }
                         _ => return false,
                     }
@@ -413,14 +446,9 @@ impl AcGuestEngine {
             for row in value["cells"].as_array().into_iter().flatten() {
                 let width = row["width"].as_u64().unwrap_or(0);
                 let spelling = row["type"].as_str().unwrap_or_default().to_string();
-                let scalar = matches!(
-                    (width, spelling.as_str()),
-                    (4, "int" | "i32" | "bool") | (8, "f64")
-                );
-                let text = width == 16 && matches!(spelling.as_str(), "str" | "Str");
-                if !scalar && !text {
+                if !cell_readable(width, &spelling) {
                     return Err(format!(
-                        "ace.desktop.ac-module: state cell `{}` (`{spelling}`) has no host read-back in root mode",
+                        "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back in root mode",
                         row["name"].as_str().unwrap_or_default()
                     ));
                 }
@@ -482,12 +510,9 @@ impl AcGuestEngine {
         for row in value["cells"].as_array().into_iter().flatten() {
             let width = row["width"].as_u64().unwrap_or(0);
             let spelling = row["type"].as_str().unwrap_or_default().to_string();
-            if !matches!(
-                (width, spelling.as_str()),
-                (4, "int" | "i32" | "bool") | (8, "f64")
-            ) {
+            if !cell_readable(width, &spelling) {
                 return Err(format!(
-                    "ace.desktop.ac-module: state cell `{}` (`{spelling}`) has no host read-back",
+                    "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back",
                     row["name"].as_str().unwrap_or_default()
                 ));
             }
@@ -667,12 +692,12 @@ impl AcGuestEngine {
             // bytes, mapped and borrowed for `symbol`'s lifetime.
             let value = unsafe {
                 let address = symbol.address();
-                match (cell.width, cell.spelling.as_str()) {
-                    (4, "bool") => AceStateValue::Bool(*(address as *const i32) != 0),
-                    (4, _) => AceStateValue::Int(*(address as *const i32)),
-                    (_, "f64") => AceStateValue::F64(f64::from_bits(*(address as *const u64))),
-                    _ => return None,
-                }
+                let word = if cell.width == 4 {
+                    u64::from(*(address as *const u32))
+                } else {
+                    *(address as *const u64)
+                };
+                scalar_value(cell, word)
             };
             states.push((cell.name.clone(), value));
         }
@@ -757,6 +782,19 @@ impl AcGuestEngine {
                             }
                         }
                         param_index += 2;
+                    }
+                    "i64" => {
+                        words.push(match arg {
+                            AceStateValue::F64(value) => RootWord::I64(value.to_bits() as i64),
+                            AceStateValue::F32(value) => RootWord::I64(i64::from(value.to_bits())),
+                            AceStateValue::Int(value) => RootWord::I64(i64::from(*value)),
+                            other => {
+                                return Err(format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i64`"
+                                ))
+                            }
+                        });
+                        param_index += 1;
                     }
                     other => {
                         return Err(format!(
@@ -1132,6 +1170,15 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
             _,
             extern "C" fn(i64, i32, i32, i32) -> i32,
         >(entry.address())(root, *a, *b, *c),
+        [W64(a)] => std::mem::transmute::<_, extern "C" fn(i64, i64) -> i32>(entry.address())(
+            root, *a,
+        ),
+        [W64(a), W64(b)] => std::mem::transmute::<_, extern "C" fn(i64, i64, i64) -> i32>(
+            entry.address(),
+        )(root, *a, *b),
+        [W32(a), W64(b)] => std::mem::transmute::<_, extern "C" fn(i64, i32, i64) -> i32>(
+            entry.address(),
+        )(root, *a, *b),
         // A borrowed `Str` payload: `(i64 ptr, i32 len)`.
         [W64(ptr), W32(len)] => std::mem::transmute::<_, extern "C" fn(i64, i64, i32) -> i32>(
             entry.address(),
@@ -1191,11 +1238,7 @@ fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateVal
     if status != 0 || written <= 0 {
         return None;
     }
-    match cell.spelling.as_str() {
-        "bool" => Some(AceStateValue::Bool((word as i32) != 0)),
-        "f64" => Some(AceStateValue::F64(f64::from_bits(word as u64))),
-        _ => Some(AceStateValue::Int(word as i32)),
-    }
+    Some(scalar_value(cell, word as u64))
 }
 
 /// Copy one text leaf's bytes out of a root-mode instance through its thunk
