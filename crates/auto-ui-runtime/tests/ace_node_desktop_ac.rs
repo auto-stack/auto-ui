@@ -526,7 +526,6 @@ fn ac_node_desktop_staging_copies_are_dated_when_written() {
         },
     )
     .expect("engine loads from a long-built pair");
-    drop(engine);
     // A live engine's instance copy IS its renamed staging copy: while the
     // engine lives, that file must be seconds, not years, old.
     let copies: Vec<_> = std::fs::read_dir(&module_dir)
@@ -546,7 +545,7 @@ fn ac_node_desktop_staging_copies_are_dated_when_written() {
         age < std::time::Duration::from_secs(60),
         "the copy is dated when written: {age:?}"
     );
-    drop(again);
+    drop(engine);
     assert!(
         !copies[0].exists(),
         "the copy is removed when its engine drops"
