@@ -1327,7 +1327,11 @@ impl ProxyShared {
             // list_directory 拒（400）。
             let query = parse_query(&req.query);
             let dir = query.get("dir").map(String::as_str).unwrap_or_default();
-            return Some(Self::photo_scan(state, dir));
+            // PLAN-1156：`entries=0` 只取目录摘要（子目录与根目录缺席态）。窗口
+            // 读的调用方不保留整目录条目，一个有界前端也装不下大目录的整份
+            // 条目；同一目录仍只建一次索引。
+            let summary = query.get("entries").is_some_and(|value| value == "0");
+            return Some(Self::photo_scan(state, dir, summary));
         }
         if let Some(id) = sub_path.strip_prefix("/api/photos/thumb/") {
             if !id.is_empty() && matches!(req.method.as_str(), "GET" | "HEAD") {
@@ -1394,7 +1398,7 @@ impl ProxyShared {
     /// （`{base}/apps/{app_id}/api/photos/...`，媒体臂 §5.3 同款裁定——
     /// 前端 image src 不经 Http. 行级改写，相对值在 VM native 渲染器
     /// 会被当本地文件路径）。
-    fn photo_scan(state: &NativePhotoState, dir: &str) -> ProxyReply {
+    fn photo_scan(state: &NativePhotoState, dir: &str, summary: bool) -> ProxyReply {
         let Some(root) = &state.root else {
             return ProxyReply::json(
                 200,
@@ -1414,7 +1418,7 @@ impl ProxyShared {
         let mut out = String::from("{\"dir\":");
         out.push_str(&serde_json::json!(listing.dir_rel).to_string());
         out.push_str(",\"entries\":[");
-        for (i, e) in listing.images.iter().enumerate() {
+        for (i, e) in listing.images.iter().enumerate().filter(|_| !summary) {
             if i > 0 {
                 out.push(',');
             }
