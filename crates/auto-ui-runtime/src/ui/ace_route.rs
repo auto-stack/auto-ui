@@ -101,6 +101,38 @@ pub(super) fn front_package_units_with(
     Ok((units, paths))
 }
 
+/// PLAN-1166 T-06：产品入口的包单元解析（`load`/`load_app` 采用的同一条链），
+/// 供页级 census 与 AC 包车道复验把"页面源"解析成 units 而不经 AV 投影。
+pub fn ac_page_units(
+    app: &Path,
+    rewrite: &(dyn Fn(&str) -> String + Sync),
+) -> Result<(Vec<PackageModuleInput>, String), String> {
+    let source = std::fs::read_to_string(app)
+        .map_err(|error| format!("ace.route.source: {}: {error}", app.display()))?;
+    let modules = front_route_modules(app)?;
+    let (units, paths) = front_package_units_with(app, &source, &modules, rewrite)?;
+    let mut units = super::ace_source_prep::prepare_store_units(units);
+    for unit in &mut units {
+        unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
+    }
+    let importers: Vec<(PathBuf, String, Vec<ComponentNode>)> = units
+        .iter()
+        .filter(|unit| unit.package == "app")
+        .filter_map(|unit| {
+            let nodes = route_candidates(unit, &units).ok()?;
+            let path = paths
+                .get(&format!("app::{}", unit.id))
+                .cloned()
+                .unwrap_or_else(|| app.to_path_buf());
+            Some((path, unit.source.clone(), nodes))
+        })
+        .collect();
+    for (path, source, nodes) in &importers {
+        let _ = super::ace_widget_packages::append_widget_packages(path, source, nodes, &mut units)?;
+    }
+    Ok((units, "app::app".to_string()))
+}
+
 pub(super) fn package_candidates(source: &str) -> Result<Vec<ComponentNode>, String> {
     package_syntax(source).map(|syntax| {
         syntax.age_components.into_iter().map(|(node, _, _)| node).collect()
