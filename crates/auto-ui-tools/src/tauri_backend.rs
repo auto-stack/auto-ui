@@ -20,7 +20,7 @@
 //! ## Wire (PLAN-1073)
 //!
 //! The Tauri shell (`gen/front/vue/src-tauri`) depends on this crate and
-//! declares `use <lib_ident> as api;`, so `commands.rs` (auto-api-gen) calls
+//! declares `use <lib_ident>::api;` (the adapter module), so `commands.rs` (auto-api-gen) calls
 //! `api::<endpoint>` — that is the adapter in `api.rs`, whose signatures are
 //! generated against the same IPC type mapping the commands use
 //! (`auto_lang_core::api::targets::tauri::tauri_ipc_type`: `int` → `i32`,
@@ -1131,8 +1131,14 @@ pub(crate) fn shell_cargo_dependency(
 pub(crate) fn shell_lib_rs(lib_rs: &str, lib_ident: &str) -> String {
     let mut body = lib_rs.to_string();
     if !body.contains("mod commands;") {
-        body = format!("mod commands;\nuse {lib_ident} as api;\n\n{body}");
+        body = format!("mod commands;\nuse {lib_ident}::api;\n\n{body}");
     }
+    // An earlier wiring bound the crate root under the name `api`; the
+    // adapter lives in its `api` module.
+    body = body.replace(
+        &format!("use {lib_ident} as api;"),
+        &format!("use {lib_ident}::api;"),
+    );
     if !body.contains("commands::register_commands(") {
         body = body.replace(
             "tauri::Builder::default()",
@@ -1181,7 +1187,9 @@ pub(crate) fn shell_capability(
         return Err("tauri.shell.capability: default.json has no `permissions` array".into());
     };
     for command in commands {
-        let grant = format!("allow-{command}");
+        // tauri-build derives the permission id with `_` -> `-` (an identifier
+        // may not contain underscores).
+        let grant = format!("allow-{}", command.replace('_', "-"));
         if !perms.iter().any(|p| p.as_str() == Some(grant.as_str())) {
             perms.push(serde_json::Value::String(grant));
         }
@@ -1330,7 +1338,7 @@ mod shell_tests {
         let init = "pub fn run() {\n  tauri::Builder::default()\n    .run(tauri::generate_context!())\n}\n";
         let wired = shell_lib_rs(init, "todo_back");
         assert!(
-            wired.starts_with("mod commands;\nuse todo_back as api;\n\npub fn run() {"),
+            wired.starts_with("mod commands;\nuse todo_back::api;\n\npub fn run() {"),
             "{wired}"
         );
         assert!(wired.contains("commands::register_commands(tauri::Builder::default())"));
@@ -1354,7 +1362,7 @@ mod shell_tests {
         let cap = shell_capability(None, &commands).unwrap();
         assert!(cap.contains("\"core:default\""), "{cap}");
         assert!(
-            cap.contains("\"allow-list_todos\"") && cap.contains("\"allow-create_todo\""),
+            cap.contains("\"allow-list-todos\"") && cap.contains("\"allow-create-todo\""),
             "{cap}"
         );
         assert!(cap.contains("\"main\""), "{cap}");
@@ -1366,7 +1374,7 @@ mod shell_tests {
             merged.contains("\"other\"") && merged.contains("opengl:default"),
             "{merged}"
         );
-        assert!(merged.contains("allow-create_todo"), "{merged}");
+        assert!(merged.contains("allow-create-todo"), "{merged}");
         assert_eq!(shell_capability(Some(user), &commands).unwrap(), merged);
         assert!(shell_capability(Some("{"), &commands).is_err());
         assert!(shell_capability(Some("{\"permissions\": 1}"), &commands).is_err());

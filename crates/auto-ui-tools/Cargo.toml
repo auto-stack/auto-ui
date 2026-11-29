@@ -86,3 +86,15 @@ required-features = ["ace-vue"]
 name = "plan1073_tauri_wiring"
 path = "tests/plan1073_tauri_wiring.rs"
 required-features = ["ace-vue"]
+
+# PLAN-1073: V-B-TAURI build lane (explicit preparation; never run by a daily
+# test body) and the window tests that consume its prepared executables
+# (env-gated `AUTO_UI_TAURI_E2E=1`).
+[[example]]
+name = "plan1073_tauri_build"
+path = "examples/plan1073_tauri_build.rs"
+required-features = ["ace-vue"]
+
+[[test]]
+name = "plan1073_tauri_window"
+path = "tests/plan1073_tauri_window.rs"

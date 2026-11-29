@@ -361,6 +361,8 @@ fn p1073_ipc_client_and_commands_match_the_backend_contract() {
     let tauri = ws.join("gen/front/vue/src-tauri");
 
     let commands = std::fs::read_to_string(tauri.join("src/commands.rs")).unwrap();
+    // `api::<fn>` resolves inside the commands module.
+    assert!(commands.starts_with("use crate::api;\n"), "{commands}");
     // Types are re-exported from the backend crate, not redefined.
     assert!(
         commands.contains("pub use ipc_back::types::Note;"),
@@ -376,6 +378,10 @@ fn p1073_ipc_client_and_commands_match_the_backend_contract() {
     assert!(
         commands.contains("while let Some(item) = items.next().await {"),
         "{commands}"
+    );
+    assert!(
+        commands.contains("let _ = on_event.send(serde_json::json!(item));"),
+        "Tauri 2.13 Channel API is `send`: {commands}"
     );
     assert!(!commands.contains("for item in api::"), "{commands}");
     assert!(
@@ -460,7 +466,7 @@ fn p1073_shell_wiring_binds_the_generated_backend() {
 
     let lib = std::fs::read_to_string(tauri.join("src/lib.rs")).unwrap();
     assert!(
-        lib.starts_with("mod commands;\nuse shell_back as api;\n\n"),
+        lib.starts_with("mod commands;\nuse shell_back::api;\n\n"),
         "{lib}"
     );
     assert!(
@@ -485,7 +491,10 @@ fn p1073_shell_wiring_binds_the_generated_backend() {
     );
     for command in EXPECTED_COMMANDS {
         assert!(
-            perms.contains(&serde_json::json!(format!("allow-{command}"))),
+            perms.contains(&serde_json::json!(format!(
+                "allow-{}",
+                command.replace('_', "-")
+            ))),
             "{command} not granted: {capability}"
         );
     }

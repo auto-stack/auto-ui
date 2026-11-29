@@ -204,8 +204,12 @@ fn apply_desktop_window_config(conf: &str) -> AutoResult<String> {
         .map_err(|e| e.into())
 }
 
-/// Initialize Tauri in the Vue project
-fn init_tauri(vue_dir: &Path) -> AutoResult<()> {
+/// Initialize Tauri in the Vue project.
+///
+/// Public for explicit build lanes (PLAN-1073 `plan1073_tauri_build`): they
+/// run the same `generate → install → init → wire` sequence as
+/// [`run_tauri_project`] without starting the dev server.
+pub fn init_tauri(vue_dir: &Path) -> AutoResult<()> {
     // Step 1: Install Tauri CLI as dev dependency
     println!("  Installing @tauri-apps/cli...");
     crate::pkg::add_packages(&["@tauri-apps/cli@^2"], true, vue_dir)
