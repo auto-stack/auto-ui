@@ -1,0 +1,6 @@
+name: "notes"
+version: "1.0.0"
+scene: "ui"
+render: "vue"
+api: "rust"
+title: "Notes"

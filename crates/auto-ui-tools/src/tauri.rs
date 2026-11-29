@@ -9,6 +9,13 @@
 //!
 //! Plan 151: Tauri IPC Mode - When backend: { front: "tauri", back: "rust" },
 //! generates a complete Rust backend crate from AutoLang source files.
+//!
+//! PLAN-1073 closure: `api.at` yields the IPC client, the Tauri commands and
+//! the in-process backend crate ([`crate::tauri_backend`]); after `tauri
+//! init`, [`crate::tauri_backend::wire_tauri_shell`] binds the shell to that
+//! crate, declares the command permissions and grants them to window `main`.
+//! A contract or backend that fails to generate is an error — the project is
+//! never started on stale or missing commands.
 
 use std::path::Path;
 
@@ -99,30 +106,21 @@ fn run_tauri_project_inner(
         "▶ Step {}/{}: Generating API client...",
         current_step, total_steps
     );
-    if let Err(e) = auto_api_gen::api_gen::generate_api(root_dir, "tauri") {
-        // API generation is optional - only warn on failure
-        println!("  ⚠ API generation skipped: {}", e);
-    }
+    auto_api_gen::api_gen::generate_api(root_dir, "tauri")?;
 
-    // Plan 151: Step 2.5 - Generate Rust backend crate (if backend: { front: "tauri", back: "rust" })
-    let rust_dir = root_dir.join("gen").join("back").join("rust");
-    if rust_dir.exists() {
+    // Plan 151 / PLAN-1073 Step 2.5: the in-process Rust backend crate. A
+    // project without an `api.at` contract has none; one whose backend fails
+    // to generate must not start on stale or missing commands.
+    if let Some(plan) = crate::tauri_backend::generate_tauri_backend(root_dir)? {
         current_step += 1;
         println!();
         println!(
-            "▶ Step {}/{}: Generating Rust backend crate (Plan 151)...",
-            current_step, total_steps
+            "▶ Step {}/{}: Generated Rust backend crate `{}` ({} command(s))",
+            current_step,
+            total_steps,
+            plan.package_name,
+            plan.commands.len()
         );
-        if let Err(e) = crate::tauri_backend::generate_tauri_backend(root_dir) {
-            println!("  ⚠ Rust backend generation skipped: {}", e);
-        } else {
-            // Update src-tauri/Cargo.toml to depend on ../../rust
-            if tauri_dir.exists() {
-                update_tauri_cargo_toml(&tauri_dir)?;
-            }
-        }
-    } else {
-        // No rust/ directory, skip backend generation
     }
 
     // Step 3: Materialize bundled shadcn-vue ui components (PLAN-457).
@@ -158,26 +156,17 @@ fn run_tauri_project_inner(
             current_step, total_steps
         );
         init_tauri(&vue_dir)?;
-
-        // Plan 151: Update src-tauri/Cargo.toml to depend on ../../rust
-        let rust_dir = root_dir.join("gen").join("back").join("rust");
-        if rust_dir.exists() {
-            update_tauri_cargo_toml(&tauri_dir)?;
-        }
     }
 
     // Step 5.5: Re-generate Tauri API code and register commands in lib.rs
     // (must run AFTER tauri init because --force overwrites src-tauri/src/)
-    if let Err(e) = auto_api_gen::api_gen::generate_api(root_dir, "tauri") {
-        println!("  ⚠ API generation skipped: {}", e);
-    } else if tauri_dir.join("src").join("commands.rs").is_file()
-        || tauri_dir.join("src").join("commands").is_dir()
-    {
-        // Plan 465 T7: only register commands when the api generator actually
-        // emitted them — a no-api project (desktop host) must keep the tauri
-        // init's vanilla lib.rs, or `mod commands` fails to compile (E0583).
-        update_tauri_lib_rs(&tauri_dir)?;
-    }
+    auto_api_gen::api_gen::generate_api(root_dir, "tauri")?;
+    // Plan 465 T7: only register commands when the api generator actually
+    // emitted them — a no-api project (desktop host) must keep the tauri
+    // init's vanilla lib.rs, or `mod commands` fails to compile (E0583).
+    // PLAN-1073: wiring also binds the backend crate, declares the command
+    // permissions and grants them to window `main`.
+    crate::tauri_backend::wire_tauri_shell(root_dir)?;
 
     // Step 6: Run Tauri dev (no build needed - tauri dev handles it)
     current_step += 1;
@@ -213,70 +202,6 @@ fn apply_desktop_window_config(conf: &str) -> AutoResult<String> {
             )
         })
         .map_err(|e| e.into())
-}
-
-/// Plan 151: Update src-tauri/Cargo.toml to depend on ../../rust
-///
-/// This modifies the Tauri project's Cargo.toml to include the generated
-/// Rust backend crate as a dependency.
-fn update_tauri_cargo_toml(tauri_dir: &Path) -> AutoResult<()> {
-    let cargo_toml_path = tauri_dir.join("Cargo.toml");
-    if !cargo_toml_path.exists() {
-        return Ok(());
-    }
-
-    let content = std::fs::read_to_string(&cargo_toml_path)
-        .map_err(|e| format!("Failed to read Cargo.toml: {}", e))?;
-
-    // Check if already has the dependency
-    if content.contains("../../../back/rust") {
-        return Ok(());
-    }
-
-    // Read the rust/Cargo.toml to get the actual package name
-    let rust_cargo_path = tauri_dir.join("../../rust/Cargo.toml");
-    let package_name = if rust_cargo_path.exists() {
-        let rust_content = std::fs::read_to_string(&rust_cargo_path)
-            .map_err(|e| format!("Failed to read rust/Cargo.toml: {}", e))?;
-        // Extract package name from Cargo.toml
-        rust_content
-            .lines()
-            .find(|line| line.trim().starts_with("name = "))
-            .and_then(|line| {
-                line.split('=')
-                    .nth(1)
-                    .map(|s| s.trim().trim_matches('"').to_string())
-            })
-            .unwrap_or_else(|| "api-server".to_string())
-    } else {
-        "api-server".to_string()
-    };
-
-    // Add the dependency to [dependencies] section
-    let updated = if content.contains("[dependencies]") {
-        content.replace(
-            "[dependencies]",
-            &format!(
-                "[dependencies]\n{} = {{ path = \"../../rust\" }}",
-                package_name
-            ),
-        )
-    } else {
-        format!(
-            r#"[dependencies]
-{} = {{ path = "../../../back/rust" }}"#,
-            package_name
-        )
-    };
-
-    std::fs::write(&cargo_toml_path, updated)
-        .map_err(|e| format!("Failed to write Cargo.toml: {}", e))?;
-
-    println!(
-        "  ✓ Updated src-tauri/Cargo.toml to depend on ../../rust (package: {})",
-        package_name
-    );
-    Ok(())
 }
 
 /// Initialize Tauri in the Vue project
@@ -410,35 +335,6 @@ fn init_tauri(vue_dir: &Path) -> AutoResult<()> {
 
     println!("  ✓ Tauri initialized");
 
-    Ok(())
-}
-
-/// Update src-tauri/src/lib.rs to register generated commands
-fn update_tauri_lib_rs(tauri_dir: &Path) -> AutoResult<()> {
-    let lib_rs_path = tauri_dir.join("src").join("lib.rs");
-    if !lib_rs_path.exists() {
-        return Ok(());
-    }
-
-    let content = std::fs::read_to_string(&lib_rs_path)
-        .map_err(|e| format!("Failed to read lib.rs: {}", e))?;
-
-    // If already contains mod commands, skip
-    if content.contains("mod commands") {
-        return Ok(());
-    }
-
-    let updated = format!(
-        "mod commands;\n\n{}",
-        content.replace(
-            "tauri::Builder::default()",
-            "commands::register_commands(tauri::Builder::default())"
-        )
-    );
-
-    std::fs::write(&lib_rs_path, updated).map_err(|e| format!("Failed to write lib.rs: {}", e))?;
-
-    println!("  ✓ Registered commands in src-tauri/src/lib.rs");
     Ok(())
 }
 

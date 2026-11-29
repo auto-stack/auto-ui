@@ -1,0 +1,47 @@
+// back/db.at — in-memory note store with seed data (PLAN-1073 fixture).
+
+use api: Note
+
+var notes List<Note> = List<Note>.new([
+    Note { id: 1, title: "seed one", done: false },
+    Note { id: 2, title: "seed two", done: true }
+])
+
+var nextid int = 3
+
+pub fn all_notes() []Note {
+    return notes
+}
+
+pub fn add_note(note_title str) Note {
+    let note = Note { id: nextid, title: note_title, done: false }
+    nextid = nextid + 1
+    notes.push(Note { id: note.id, title: note.title.clone(), done: note.done })
+    return note
+}
+
+pub fn rename_note(note_id int, note_title str) ?Note {
+    var renamed List<Note> = List<Note>.new()
+    var found ?Note = None
+    for note in notes {
+        if note.id == note_id {
+            let updated = Note { id: note.id, title: note_title, done: note.done }
+            renamed.push(Note { id: updated.id, title: updated.title.clone(), done: updated.done })
+            found = Some(updated)
+        } else {
+            renamed.push(Note { id: note.id, title: note.title.clone(), done: note.done })
+        }
+    }
+    if found != None {
+        notes = renamed
+    }
+    return found
+}
+
+pub fn sum_ids(ids []int) int {
+    var total int = 0
+    for id in ids {
+        total = total + id
+    }
+    return total
+}

@@ -240,6 +240,12 @@ fn generate_profile(
                     ToolError::internal(format!("tauri frontend generation failed: {e}"))
                 })?;
             }
+            // PLAN-1073: the IPC client (`src/lib/api.ts`) and the Tauri
+            // commands are generation artifacts too — parity with the run
+            // path, so a generated project is complete before any build.
+            auto_api_gen::api_gen::generate_api(root, "tauri").map_err(|e| {
+                ToolError::internal(format!("tauri API client generation failed: {e}"))
+            })?;
             crate::tauri_backend::generate_tauri_backend(root).map_err(|e| {
                 ToolError::internal(format!("tauri backend generation failed: {e}"))
             })?;

@@ -1,0 +1,18 @@
+widget App {
+    msg { Ping }
+
+    model {
+        var title str = "notes"
+    }
+
+    view {
+        col {
+            text `Notes: ${.title}`
+            button "Ping" { onclick: .Ping }
+        }
+    }
+
+    on {
+        .Ping -> { .title = "pong" }
+    }
+}

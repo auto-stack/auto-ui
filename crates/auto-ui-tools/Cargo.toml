@@ -79,3 +79,10 @@ required-features = ["ace-vue"]
 [[test]]
 name = "plan124_ace_vue_routes"
 required-features = ["ace-vue"]
+
+# PLAN-1073: the Tauri profile's frontend lane — needs the ACE Vue lane
+# (`generate_ui("tauri")` with `AUTO_UI_ACE_VUE=1`).
+[[test]]
+name = "plan1073_tauri_wiring"
+path = "tests/plan1073_tauri_wiring.rs"
+required-features = ["ace-vue"]

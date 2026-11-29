@@ -1,0 +1,43 @@
+// back/api.at — Notes contract (PLAN-1073 fixture). Over Tauri each `#[api]`
+// function becomes an in-process command instead of an HTTP route.
+
+use db
+
+/// A note
+pub type Note = {
+    id: int
+    title: str
+    done: bool
+}
+
+/// List all notes
+#[api(method = "GET", path = "/api/notes")]
+pub fn list_notes() []Note {
+    return db.all_notes()
+}
+
+/// Add a note (multi-word parameter: the IPC key is `noteTitle`)
+#[api(method = "POST", path = "/api/notes")]
+pub fn add_note(note_title str) Note {
+    return db.add_note(note_title)
+}
+
+/// Rename a note; `?Note` is None when the id is unknown
+#[api(method = "PUT", path = "/api/notes/:id")]
+pub fn rename_note(note_id int, note_title str) ?Note {
+    return db.rename_note(note_id, note_title)
+}
+
+/// Sum of ids (list parameter)
+#[api(method = "POST", path = "/api/notes/sum")]
+pub fn sum_ids(ids []int) int {
+    return db.sum_ids(ids)
+}
+
+/// Stream the current notes (generator: one `yield` per note)
+#[api(method = "GET", path = "/api/notes/ticks")]
+pub fn note_ticks() ~Stream<Note> {
+    for note in db.all_notes() {
+        yield note
+    }
+}
