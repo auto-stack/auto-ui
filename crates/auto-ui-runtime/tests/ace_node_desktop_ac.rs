@@ -811,7 +811,8 @@ node InitFail {
     }
 }
 "#;
-    let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
     let module_dir = tempfile::tempdir().expect("module directory");
     ace_native::acmod::build_root(
         SOURCE,
@@ -839,16 +840,84 @@ node InitFail {
         },
     )
     .expect("engine loads");
-    engine.run_init().expect("a failing init does not fail the load");
+    engine
+        .run_init()
+        .expect("a failing init does not fail the load");
     assert_eq!(engine.stopped_instances(), vec![0, 1]);
     // The stopped instances still read back (their roots are zeroed), but no
     // event reaches machine code.
     let states = engine.read_all("i0").expect("state of a stopped instance");
-    assert!(states.iter().any(|(name, value)| name == "count"
-        && matches!(value, AceStateValue::Int(0))));
+    assert!(states
+        .iter()
+        .any(|(name, value)| name == "count" && matches!(value, AceStateValue::Int(0))));
     let refused = engine
         .dispatch("i0", "Inc", None)
         .expect_err("a stopped instance refuses events");
     assert!(refused.contains("stopped after a failed init"), "{refused}");
     assert_eq!(engine.machine_dispatches, 0);
+}
+
+/// A `str` model longer than any fixed read buffer, and the empty value: the
+/// host asks the field entry for the length first and reads exactly that many
+/// bytes (a 256-byte buffer could not carry this value).
+#[test]
+fn ac_node_desktop_reads_long_and_empty_str_cells() {
+    const TEMPLATE: &str = r#"
+node LongStr {
+    msg { Short }
+    model {
+        var name str = "__LONG__"
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Short -> { .name = "" }
+    }
+}
+"#;
+    let long = "L".repeat(600);
+    let source = TEMPLATE.replace("__LONG__", &long);
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let module_dir = tempfile::tempdir().expect("module directory");
+    ace_native::acmod::build_root(
+        &source,
+        "longstr.at",
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        module_dir.path(),
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("the long-str source builds");
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        module_dir.path(),
+        "longstr.at",
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &{
+            use sha2::Digest;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(source.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        },
+    )
+    .expect("engine loads");
+    engine.run_init().expect("init");
+    let name = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine| -> String {
+        match engine.read_all("i0").expect("state")[0].1.clone() {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(&engine).len(), 600);
+    assert!(name(&engine).chars().all(|c| c == 'L'));
+    engine.dispatch("i0", "Short", None).expect("clear");
+    assert!(name(&engine).is_empty(), "the empty value reads back empty");
 }

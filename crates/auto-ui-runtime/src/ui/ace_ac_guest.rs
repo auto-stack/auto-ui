@@ -507,6 +507,9 @@ impl AcGuestEngine {
                         call_root_entry(module, self.roots[index].as_mut_ptr() as i64, &symbol, &[])
                     };
                     if status == 0 {
+                        if let Some(slot) = self.stopped.get_mut(index) {
+                            *slot = false;
+                        }
                         continue;
                     }
                     // PLAN-1165 V-1165-INITFAIL: a failing instance is
@@ -884,9 +887,11 @@ unsafe fn call_entry(
         let word = match arg {
             AceStateValue::Int(value) => *value,
             AceStateValue::Bool(value) => i32::from(*value),
-            other => return Err(format!(
+            other => {
+                return Err(format!(
                 "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
-            )),
+            ))
+            }
         };
         words.push(word);
     }
