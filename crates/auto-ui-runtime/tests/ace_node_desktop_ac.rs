@@ -37,14 +37,14 @@ fn counter_fixture() -> (String, String) {
     (src, path)
 }
 
-/// Build the counter's loadable module into `dir` and return the pair's
+/// Build the counter's **state-root** module into `dir` and return the pair's
 /// directory. Requires the prepared text runtime; never compiles it.
 fn prepared_counter_module(dir: &std::path::Path) -> std::path::PathBuf {
     let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect(
         "ACE_TEXT_RUNTIME_LIB is not set: prepare the `text-runtime` tool (cargo t ace-native)",
     );
     let (src, path) = counter_fixture();
-    ace_native::acmod::build(
+    ace_native::acmod::build_root(
         &src,
         &path,
         ace_core::source::age_h0::LegacyWidgetAlias::Accept,
@@ -52,7 +52,12 @@ fn prepared_counter_module(dir: &std::path::Path) -> std::path::PathBuf {
         dir,
         &[std::path::PathBuf::from(runtime)],
     )
-    .expect("the counter builds as a loadable module");
+    .expect("the counter builds as a state-root module");
+    let json = std::fs::read_to_string(dir.join("app.acmod.json")).expect("receipt");
+    assert!(
+        json.contains("\"state_mode\": \"root\""),
+        "the fixture must build the state-root lane: {json}"
+    );
     dir.to_path_buf()
 }
 
@@ -135,8 +140,8 @@ fn ac_node_desktop_counter_runs_in_machine_code() {
     bridge.step();
     assert_eq!(count_of(&bridge, 0), 0);
 
-    // Two instances at 2:1: i0 Inc×2, i1 Inc×1 — the state is each
-    // instance's own mapped copy.
+    // Two instances at 2:1: i0 Inc×2, i1 Inc×1 — one module image serves
+    // both, each through its own caller-owned state root.
     push_event(0, TARGET_INC);
     bridge.step();
     push_event(0, TARGET_INC);
@@ -201,7 +206,7 @@ fn ac_node_desktop_refuses_before_ui_effects() {
         .dispatch("i0", "Inc", Some(&[AceStateValue::Int(1)]))
         .expect_err("a payload is refused");
     assert!(
-        refused.contains("acmod.call.rejected") && refused.contains("takes no values"),
+        refused.contains("acmod.call.rejected") && refused.contains("0 value(s)"),
         "{refused}"
     );
     let refused = engine
@@ -384,7 +389,7 @@ fn ac_node_desktop_state_comes_from_the_machine_module_not_the_av_engine() {
     let (src, path) = counter_fixture();
     let other = src.replacen("var count int = 0", "var count int = 7", 1);
     assert_ne!(other, src);
-    ace_native::acmod::build(
+    ace_native::acmod::build_root(
         &other,
         &path,
         ace_core::source::age_h0::LegacyWidgetAlias::Accept,
@@ -569,7 +574,7 @@ fn ac_node_desktop_runs_a_stateless_component_text_leaf() {
         let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("{name}: {e}"));
         let path = at.to_string_lossy().to_string();
         let module_dir = tempfile::tempdir().expect("module directory");
-        ace_native::acmod::build(
+        ace_native::acmod::build_root(
             &src,
             &path,
             ace_core::source::age_h0::LegacyWidgetAlias::Accept,
@@ -681,7 +686,7 @@ fn ac_node_desktop_scalar_payloads_cross_and_str_payloads_are_refused() {
 }
 "#;
     let module_dir = tempfile::tempdir().expect("module directory");
-    ace_native::acmod::build(
+    ace_native::acmod::build_root(
         source,
         "adder.at",
         ace_core::source::age_h0::LegacyWidgetAlias::Accept,
@@ -742,4 +747,177 @@ fn ac_node_desktop_scalar_payloads_cross_and_str_payloads_are_refused() {
         assert_eq!(total(&engine), 6, "{label}: the state is untouched");
     }
     assert_eq!(engine.machine_dispatches, 2, "only the two valid calls ran");
+}
+
+/// V-1165-HOST: a real page's `str` model field is read back from its state
+/// root through `acmod.field`, per instance (001-helloworld: `theme_name`).
+#[test]
+fn ac_node_desktop_reads_a_str_model_from_the_state_root() {
+    ui980::require_prepared();
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let at = manifest.join("../../examples/ui/001-helloworld/src/front/app.at");
+    let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("001 readable: {e}"));
+    let path = at.to_string_lossy().to_string();
+    let module_dir = tempfile::tempdir().expect("module directory");
+    ace_native::acmod::build_root(
+        &src,
+        &path,
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        module_dir.path(),
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("001 builds as a state-root module");
+    let bridge =
+        NodeDesktopBridge::load_ac(&src, &path, 2, Some(module_dir.path())).expect("001 loads");
+    for instance in [0usize, 1] {
+        let states = bridge
+            .states(instance)
+            .unwrap_or_else(|| panic!("instance {instance} has state"));
+        let theme = states
+            .iter()
+            .find(|(name, _)| name == "theme_name")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| panic!("theme_name in {states:?}"));
+        assert_eq!(theme, AceStateValue::Str("Auto".to_string()));
+        let dark = states
+            .iter()
+            .find(|(name, _)| name == "dark_mode")
+            .map(|(_, value)| value.clone())
+            .expect("dark_mode");
+        assert_eq!(dark, AceStateValue::Bool(false));
+    }
+}
+
+/// V-1165-INITFAIL: an instance whose `init` fails is released and stopped;
+/// the host stays alive and the failure is a named refusal, not a process end.
+#[test]
+fn ac_node_desktop_init_failure_stops_the_instance_not_the_host() {
+    const SOURCE: &str = r#"
+node InitFail {
+    msg { Inc }
+    model {
+        var count int = 1 / 0
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Inc -> { .count += 1 }
+    }
+}
+"#;
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let module_dir = tempfile::tempdir().expect("module directory");
+    ace_native::acmod::build_root(
+        SOURCE,
+        "initfail.at",
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        module_dir.path(),
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("the failing-init source builds");
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        module_dir.path(),
+        "initfail.at",
+        2,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &{
+            use sha2::Digest;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(SOURCE.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        },
+    )
+    .expect("engine loads");
+    engine
+        .run_init()
+        .expect("a failing init does not fail the load");
+    assert_eq!(engine.stopped_instances(), vec![0, 1]);
+    // The stopped instances still read back (their roots are zeroed), but no
+    // event reaches machine code.
+    let states = engine.read_all("i0").expect("state of a stopped instance");
+    assert!(states
+        .iter()
+        .any(|(name, value)| name == "count" && matches!(value, AceStateValue::Int(0))));
+    let refused = engine
+        .dispatch("i0", "Inc", None)
+        .expect_err("a stopped instance refuses events");
+    assert!(refused.contains("stopped after a failed init"), "{refused}");
+    assert_eq!(engine.machine_dispatches, 0);
+}
+
+/// A `str` model longer than any fixed read buffer, and the empty value: the
+/// host asks the field entry for the length first and reads exactly that many
+/// bytes (a 256-byte buffer could not carry this value).
+#[test]
+fn ac_node_desktop_reads_long_and_empty_str_cells() {
+    const TEMPLATE: &str = r#"
+node LongStr {
+    msg { Short }
+    model {
+        var name str = "__LONG__"
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Short -> { .name = "" }
+    }
+}
+"#;
+    let long = "L".repeat(600);
+    let source = TEMPLATE.replace("__LONG__", &long);
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    let module_dir = tempfile::tempdir().expect("module directory");
+    ace_native::acmod::build_root(
+        &source,
+        "longstr.at",
+        ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+        &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+        module_dir.path(),
+        &[std::path::PathBuf::from(runtime)],
+    )
+    .expect("the long-str source builds");
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        module_dir.path(),
+        "longstr.at",
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &{
+            use sha2::Digest;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(source.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        },
+    )
+    .expect("engine loads");
+    engine.run_init().expect("init");
+    let name = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine| -> String {
+        match engine.read_all("i0").expect("state")[0].1.clone() {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(&engine).len(), 600);
+    assert!(name(&engine).chars().all(|c| c == 'L'));
+    engine.dispatch("i0", "Short", None).expect("clear");
+    assert!(name(&engine).is_empty(), "the empty value reads back empty");
 }
