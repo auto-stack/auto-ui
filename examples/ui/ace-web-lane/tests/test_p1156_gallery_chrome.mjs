@@ -19,6 +19,7 @@
 //   ③ 网格的首个区间请求恰为它显示的范围加余量（按上面的几何算），屏幕上的卡片数等于请求长度；
 //   ④ 状态栏显示「70 项内容 · 后端窗口」；
 //   ⑤ 一列时滚到未载入的行：请求恰为那一屏的范围加余量，窗口随之移动；
+//   ⑤b 窗口读取失败：同一窗口最多发 3 次，然后显示失败；再次滚动即恢复；
 //   ⑥ 点第一张卡片：页面记下选择，「查看大图」变为可用；点它进入查看器；
 //   ⑦ （报告项）键盘 End：D-1135-15 的已知状态，不作门槛。
 //
@@ -191,8 +192,23 @@ async function main() {
     upstream.on('error', () => { res.writeHead(502); res.end(); });
     req.pipe(upstream);
   };
+  // The rig's own switch: the next `count` window reads answer 503.
+  let failWindows = 0;
+  const setFailWindows = (count) => { failWindows = count; };
   const server = http.createServer((req, res) => {
     const name = (req.url || '/').split('?')[0];
+    if (name === '/__rig/fail-windows') {
+      setFailWindows(Number(new URL(req.url, 'http://x').searchParams.get('count') ?? 0));
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
+    if (failWindows > 0 && /\/photos\/window/.test(name)) {
+      failWindows -= 1;
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end('{"error":"unavailable"}');
+      return;
+    }
     if (name === '/vue.js') {
       res.writeHead(200, { 'Content-Type': 'text/javascript' });
       res.end(vueSource);
@@ -326,6 +342,40 @@ async function main() {
     const lastNarrow = answered(narrow.windows).at(-1);
     report.steps.push({ step: 'narrow-scrolled', request: range(lastNarrow), columns: narrow.state.columns, cards: narrow.state.cards, scrollTop: narrow.state.scrollTop });
 
+    // ⑤b a window read that fails: the page sends the same window again, up
+    // to three sends in all, then shows the failure; the next scroll reads it.
+    await fetch(`http://127.0.0.1:${port}/__rig/fail-windows?count=3`);
+    const beforeFailure = windows.filter((w) => w.kind === 'window').length;
+    const failedBefore = missing.length;
+    await scrollGridTo(2640);
+    const failed = await settled('failed reads', (ws, state) => {
+      const sent = ws.filter((w) => w.kind === 'window').slice(beforeFailure);
+      const failedReads = missing.length - failedBefore;
+      if (failedReads < 3) return `only ${failedReads} failed reads so far (sent ${JSON.stringify(sent.map(range))})`;
+      return null;
+    }, false);
+    void failed;
+    await page.waitForTimeout(600);
+    const afterFailure = await page.evaluate(PROBE);
+    report.steps.push({ step: 'failed', sent: windows.filter((w) => w.kind === 'window').slice(beforeFailure).map(range), failedReads: missing.length - failedBefore, status: afterFailure.status, text: (await page.evaluate(() => document.body.innerText)).split(String.fromCharCode(10)).filter((line) => /失败|重试|错误/.test(line)).slice(0, 4) });
+    // The page stops asking after three sends of the same window.
+    const sentCount = windows.filter((w) => w.kind === 'window').length;
+    await page.waitForTimeout(2500);
+    if (windows.filter((w) => w.kind === 'window').length !== sentCount) {
+      await fail('failed reads', `the page kept asking after three failed sends: ${JSON.stringify(windows.filter((w) => w.kind === 'window').slice(sentCount).map(range))}`);
+    }
+    // A new intent (another scroll) reads the window again and recovers.
+    await scrollGridTo(1320);
+    const recovered = await settled('recovered', (ws, state) => {
+      const last = answered(ws).at(-1);
+      if (!last || last.body.start === 0) return 'no new window answered';
+      const why = askedExactly(last, state);
+      if (why) return why;
+      if (state.cards !== last.body.limit) return `${state.cards} cards, the window holds ${last.body.limit}`;
+      return null;
+    });
+    report.steps.push({ step: 'recovered', request: range(answered(recovered.windows).at(-1)), cards: recovered.state.cards, status: recovered.state.status });
+
     // ⑥ select the first card of the page top, open it in the viewer.
     await page.setViewportSize({ width: 1400, height: 900 });
     await scrollGridTo(0);
@@ -365,7 +415,7 @@ async function main() {
     if (pageErrors.length || functional(consoleErrors).length) {
       await fail('errors', `page errors ${JSON.stringify(pageErrors)} / console ${JSON.stringify(functional(consoleErrors).slice(0, 6))}`);
     }
-    if (missing.length) {
+    if (missing.filter((line) => !/^503 .*\/photos\/window$/.test(line)).length) {
       await fail('http', JSON.stringify(missing.slice(0, 8)));
     }
     await context.close();

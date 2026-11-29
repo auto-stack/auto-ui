@@ -1054,6 +1054,9 @@ widget App {
                     .win_busy = false
                     .win_wait = 0
                     .win_due = false
+                    // The window is left as an error: publish it, so the page
+                    // says so instead of showing the last good state.
+                    .GalWinPublish()
                 } else if .win_wait == 1 || .win_wait % 15 == 0 {
                     .win_due = true
                 } else {
@@ -1081,6 +1084,17 @@ widget App {
                     .win_answer = payload
                     .win_answer_seq = seq
                     .win_answer_ready = true
+                } else {
+                    // The read failed and the failure reached the page (the
+                    // browser lane answers a status; the desktop lane rolls
+                    // the whole send back instead). The Store asks for the
+                    // same window again, up to three sends, then leaves it as
+                    // an error the next action retries.
+                    store.Failed(seq)
+                    .win_wait = 0
+                    if !.store.need {
+                        .GalWinPublish()
+                    }
                 }
             }
         }
@@ -1124,13 +1138,17 @@ widget App {
             }
             .gal_records = rows
             .loading = .store.status == "loading"
+            // A window that could not be read is reported in the page's own status
+            // line. It is not a provider error: the browser refuses every range
+            // request while it carries an error message, and scrolling is how the
+            // window is asked for again.
             .gal_error = ""
-            if .store.status == "error" {
-                .gal_error = "gallery: 窗口读取失败，滚动或重新查询可重试"
-            }
             .status_label = .total.str() + " 项内容 · 后端窗口"
             if .qf_text != "" {
                 .status_label = .total.str() + " 项内容 · 搜索 “" + .qf_text + "” · 后端窗口"
+            }
+            if .store.status == "error" {
+                .status_label = "窗口读取失败，滚动或重新查询可重试"
             }
         }
         // One photo outside the loaded window: its position, then that one item.

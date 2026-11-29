@@ -692,3 +692,62 @@ fn p1156_the_original_gallery_changes_columns() {
     assert_eq!(gallery.page.number("st_total"), COUNT as i64);
     assert_eq!(gallery.page.text("load_error"), "");
 }
+
+/// A window read that fails: the page keeps its last good window, asks again
+/// up to the limit, then says the read failed; the next scroll reads again.
+#[test]
+fn p1156_the_original_gallery_retries_a_failed_window_and_recovers() {
+    use auto_ui_runtime::ui::ace_state_bridge::request_gate::{self as gate, Arrival, Plan};
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut gallery = Gallery::launched("merged");
+    gallery.see(TOP, 27);
+    let snapshot = gallery.page.text("st_snapshot");
+
+    // Every window read fails from here on. A failed read is a refused
+    // dispatch on this lane: the steps are taken as they come.
+    gallery.page.tolerant = true;
+    gate::arm("/photos/window", Plan::Fail);
+    gallery.viewport(
+        r#"{"start":30,"end":51,"cols":3,"offset":1065,"viewportH":843,"contentH":3718}"#,
+    );
+    gallery.until(|page| page.text("st_status") == "error");
+    // The last good window stays on the page and the failure is said.
+    assert_eq!(gallery.page.number("st_items_count"), 27);
+    assert_eq!(gallery.page.text("st_snapshot"), snapshot);
+    assert_eq!(
+        gallery.page.text("status_label"),
+        "窗口读取失败，滚动或重新查询可重试"
+    );
+    assert_eq!(gallery.page.text("gal_error"), "");
+    let failed = gate::arrivals()
+        .iter()
+        .filter(|a| a.1 == Arrival::Failed)
+        .count();
+    assert!(
+        failed >= 2,
+        "the window is asked for again: {failed} failed reads"
+    );
+    gate::disarm();
+    gallery.page.tolerant = false;
+
+    // The next action is another scroll: the grid asks for that range, the
+    // read goes through and the page is back to normal.
+    gallery.until(|page| !page.bridge.package_http_in_flight());
+    gallery.viewport(
+        r#"{"start":36,"end":57,"cols":3,"offset":1276,"viewportH":843,"contentH":3718}"#,
+    );
+    gallery.until(|page| {
+        (page.number("vr_start"), page.number("vr_end")) == (30, 50)
+            && page.text("st_status") == "ready"
+            && !page.flag("st_need")
+            && page.number("st_items_count") == 20
+    });
+    assert_eq!(gallery.page.number("st_offset"), 30);
+    assert!(
+        gallery.page.text("status_label").contains("项内容"),
+        "{}",
+        gallery.page.text("status_label")
+    );
+    assert_eq!(gallery.page.text("gal_error"), "");
+    assert_eq!(gallery.page.text("load_error"), "");
+}
