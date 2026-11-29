@@ -4545,17 +4545,22 @@ impl NodeDesktopBridge {
         msg_name: &str,
         args: Option<&[AceStateValue]>,
     ) -> StepOutcome {
+        let Some(identity) = self.identities.get(instance) else {
+            return StepOutcome::DispatchRefused(format!("unknown instance {instance}"));
+        };
+        // PLAN-1153：包面会话不维护 `last_states`（装载时为空），快照读引擎当前真值，
+        // 否则宿主桥拿不到状态、整条消息静默不镜像。
+        let states_snapshot = self
+            .last_states
+            .get(instance)
+            .cloned()
+            .or_else(|| self.states(instance));
         let Some(engine) = self.engine.as_mut() else {
             let msg = "static-face source has no event engine".to_string();
             self.errors.push(msg.clone());
             return StepOutcome::LaneError(msg);
         };
-        let Some(identity) = self.identities.get(instance) else {
-            return StepOutcome::DispatchRefused(format!("unknown instance {instance}"));
-        };
         // PLAN-113 T-03：宿主桥在引擎派发**之前**镜像消息（app 面惰性
-        // handler 跳过不阻塞真实执行；样本语义与真实 SQL 结果两层独立）。
-        let states_snapshot = self.last_states.get(instance).cloned();
         if let (Some(bridge), Some(states)) = (self.sqlite_bridge.as_mut(), states_snapshot.as_ref())
         {
             bridge.notify(msg_name, states);
