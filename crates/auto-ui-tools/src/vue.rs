@@ -1610,27 +1610,8 @@ fn generate_index_html_with_prefs(
     let accent_bootstrap = if theme_env.is_some() || accent_env.is_some() || system_fallback {
         let dark = theme_env.as_deref() != Some("light");
         let mut lines = String::from("    <script>\n");
-        if let Some(t) = &theme_env {
-            if t == "system" {
-                // Plan 672 条目 6 继承链: standalone 进程的宿主即 OS——
-                // matchMedia 解析 prefers-color-scheme 并实时跟随（静态
-                // dark class 不可知，故不发，由本脚本立即回填）。
-                lines.push_str(&auto_ui_compiler::style::theme::system_theme_bootstrap_js(
-                    "    ",
-                ));
-            } else {
-                lines.push_str(&format!("    window.__AUTO_UI_THEME__ = '{}';\n", t));
-                // PLAN-132（AC-02）：显式模式首帧即定 color-scheme。
-                lines.push_str(&format!(
-                    "    document.documentElement.style.colorScheme = '{}';\n",
-                    t
-                ));
-            }
-        } else if system_fallback {
-            lines.push_str(&auto_ui_compiler::style::theme::system_theme_bootstrap_js(
-                "    ",
-            ));
-        }
+        // PLAN-132：强调色全局先于系统解析脚本发布——脚本首次 apply() 就要按实际
+        // 明暗选档；写在后面时首帧只能拿到默认 indigo（真实浏览器实测）。
         if let Some(a) = &accent_env {
             // PLAN-132（AC-02）：system/未设置模式下两档都发布，由系统解析脚本按
             // 实际明暗选用并在 OS 切换时重算；显式 light/dark 只钉对应档。
@@ -1651,6 +1632,27 @@ fn generate_index_html_with_prefs(
                     if dark { dark_hsl } else { light }
                 ));
             }
+        }
+        if let Some(t) = &theme_env {
+            if t == "system" {
+                // Plan 672 条目 6 继承链: standalone 进程的宿主即 OS——
+                // matchMedia 解析 prefers-color-scheme 并实时跟随（静态
+                // dark class 不可知，故不发，由本脚本立即回填）。
+                lines.push_str(&auto_ui_compiler::style::theme::system_theme_bootstrap_js(
+                    "    ",
+                ));
+            } else {
+                lines.push_str(&format!("    window.__AUTO_UI_THEME__ = '{}';\n", t));
+                // PLAN-132（AC-02）：显式模式首帧即定 color-scheme。
+                lines.push_str(&format!(
+                    "    document.documentElement.style.colorScheme = '{}';\n",
+                    t
+                ));
+            }
+        } else if system_fallback {
+            lines.push_str(&auto_ui_compiler::style::theme::system_theme_bootstrap_js(
+                "    ",
+            ));
         }
         lines.push_str("    </script>\n");
         lines
@@ -16886,6 +16888,19 @@ mod plan132_first_frame_theme_tests {
         let dark = html_with(Some("dark"), Some("coral"));
         assert!(dark.contains("setProperty('--primary', '4 43% 69%')"), "{dark}");
         assert!(dark.contains("colorScheme = 'dark';"), "{dark}");
+    }
+
+    /// 浏览器实测抓到的缺陷：强调色全局若写在系统解析脚本之后，首次 apply() 读不到，
+    /// 首帧只能拿到默认 indigo。两段必须在同一个 <script> 里且强调色在前。
+    #[test]
+    fn accent_globals_precede_the_system_resolver() {
+        let html = html_with(Some("system"), Some("coral"));
+        let accent_at = html.find("__AUTO_UI_ACCENT_PRIMARY__").expect("accent scale published");
+        let resolver_at = html.find("matchMedia('(prefers-color-scheme: dark)')").expect("system resolver");
+        assert!(accent_at < resolver_at, "accent globals must precede the resolver: {html}");
+        let script_start = html.find("<script>").expect("bootstrap script");
+        let script_end = html[script_start..].find("</script>").map(|offset| script_start + offset).expect("script end");
+        assert!(script_start < accent_at && resolver_at < script_end, "both live in the first script");
     }
 
     #[test]
