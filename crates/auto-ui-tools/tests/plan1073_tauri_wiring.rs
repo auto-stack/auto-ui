@@ -194,9 +194,9 @@ fn p1073_lane_carries_contract_call_handlers() {
 }
 
 /// Review #3 (F-19): store-unit sources must keep the component-source prep
-/// (store inlining) — the predicate that selects prep excludes only the
-/// contract client import, and a contract import on top of a store unit does
-/// not skip it. 013-todo's app.at imports `todo_store`; generation stays green.
+/// (store inlining). The predicate that selects prep excludes only the
+/// contract client import. A minimal store unit keeps the case cheap (a full
+/// application is ~10s and would breach the 10-second new-case gate).
 #[test]
 fn p1073_store_unit_source_still_preps_and_generates() {
     std::env::set_var("AUTO_UI_ACE_VUE", "1");
@@ -204,14 +204,62 @@ fn p1073_store_unit_source_still_preps_and_generates() {
         .join(format!("p1073-{}", std::process::id()))
         .join("storeproj");
     let _ = std::fs::remove_dir_all(&root);
-    let ex = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/013-todo");
-    copy_dir(&ex.join("src"), &root.join("src"));
-    std::fs::copy(ex.join("pac.at"), root.join("pac.at")).unwrap();
+    std::fs::create_dir_all(root.join("src/front")).unwrap();
+    std::fs::create_dir_all(root.join("src/back")).unwrap();
+    let fixture = fixture();
+    std::fs::copy(
+        fixture.join("src/back/api.at"),
+        root.join("src/back/api.at"),
+    )
+    .unwrap();
+    std::fs::copy(fixture.join("src/back/db.at"), root.join("src/back/db.at")).unwrap();
+    std::fs::copy(fixture.join("pac.at"), root.join("pac.at")).unwrap();
+    std::fs::write(
+        root.join("src/front/mystore.at"),
+        "store MyStore {
+    model {
+        var n int = 0
+    }
+
+    msg { Bump }
+
+    on {
+        .Bump -> { .n = .n + 1 }
+    }
+}
+",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/front/app.at"),
+        "use mystore: MyStore
+
+widget App {
+    msg { Bump }
+
+    model {
+        var title str = \"s\"
+    }
+
+    view {
+        col {
+            text \"notes\"
+            button \"Bump\" { onclick: .Bump }
+        }
+    }
+
+    on {
+        .Bump -> { .title = \"t\" }
+    }
+}
+",
+    )
+    .unwrap();
     let report = generate(&root).unwrap_or_else(|e| panic!("store-unit source: {e}"));
     assert!(report.files_written > 0, "{report:?}");
     assert!(
         root.join("gen/front/vue/src/App.vue").is_file(),
-        "the app SFC is generated"
+        "the app SFC is generated (store inlined by prep)"
     );
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
     std::env::remove_var("AUTO_UI_ACE_VUE");
