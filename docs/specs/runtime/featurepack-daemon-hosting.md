@@ -45,12 +45,24 @@
 | `env` | 否 | **服务进程**非敏感 literal（spawn 时投递） | 空值/控制符/疑似凭据键/长 hex 值 → 具名拒绝 |
 | `host.env` | 否 | **宿主后端**非敏感 literal | 同上 |
 | `host.credential` | 否 | 受管凭据引用：`env`(注入键)、`path`(policy 文件，可缺省为基目录 `fp-policy.json`)、`principal`、`field`(缺省 `cred`) | 键语法/主体/字段/路径非法或与 literal 同键 → 具名拒绝 |
+| `host.consumer_credentials` | 否 | 以桌面注册 App ID 为键、以受管凭据引用为值的非空映射（PLAN-134） | 与 `host.credential` 互斥，消费 App 未登记或凭据不可用时拒绝启动独立后端 |
 | `instance_key` | 否 | 受管实例键，`[A-Za-z0-9._:-]`、≤96；缺席 = 条目 `id` | 非法字符/超长/空 → 具名拒绝 |
 | `data_root` | 否 | 规范化数据根（`%VAR%`/`$VAR` 展开）；参与实例身份 | 空串/控制符 → 具名拒绝 |
 
 公开声明纪律：`env`/`host.env` 中出现疑似凭据键（`cred|token|secret|passwd|
 password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 位偶数长 hex）一律
-**具名拒绝**——凭据只能经 `host.credential` 受管引用。
+**具名拒绝**——凭据通过 `host.credential` 或 `host.consumer_credentials` 受管引用。
+
+### 按消费 App 选择凭据（PLAN-134）
+
+桌面以注册表解析出的消费 App ID 查找 `host.consumer_credentials`，
+服务名仍由该 App 的 daemon 声明确定。一个服务可为多个独立后端提供各自
+的凭据，缺少消费身份、映射无命中、声明无效或凭据不可取得均具名拒绝。
+使用映射的声明在服务未就绪时同样拒绝启动代理，防止向未配置的后端传入
+继承环境。采用旧单凭据声明的后端沿用既有启动语义。
+
+独立后端先清除该映射声明的全部凭据环境键，再投递命中引用的值及运行时
+确定的服务地址。路由表不记录凭据，进程内后端无法获得这一按 App 配置。
 
 ## 3. 健康合同（就绪判定）
 
