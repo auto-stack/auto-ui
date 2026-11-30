@@ -194,33 +194,28 @@ T-04新`examples/dock-workbench/`，T-05新`crates/auto-ui-tools/tests/dock_layo
 - F-093-03（V-02/03/05/06）：T-01 宽度探针验证了渲染投影。补证正式包二轨/三轨最小尺寸分配、resize 真实 bounds、序列化重开等值，以及活动手势遇 revision 后取消和新手势正例。
 - F-093-04（AC-06）：准备检查须核对实际消费的副本和 Vue dist，按应用区分输入，计时须包括检查与创建用例目录。保存首个 Vue restore 17.550723 秒（旧工具 60d4…），与 1.878096 秒（1aae…）对照。独立复跑 Vue 双实例 1.961651 秒，命令墙钟 2.548458 秒。另观察 320px 宽时四个恢复按钮令页面达到 423px，修复后核对末按钮可达性。
 
-stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 3 | from: review | to: work | status: archived
-completion_kind: delivered | outcome: needs_fix | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: 0d0179aff7724ae602d493c4da10b548fb74d1e1 | next: work
+stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 3 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: 0d0179aff7724ae602d493c4da10b548fb74d1e1 | next: work
 2026-12-01，stage: work，PLAN-093 r2，outcome: pass，第一轮有界修复，6/8。执行树 D:/autostack/.wt/ui-093/auto-ui、分支 codex/ui-093-dock-layout，base 895fa2b40f69c5d44ffa6dec32e35bd240095523，冻结 code e2442fb62660efadc82b11179d1e6f8d7ac6c930。依赖 AutoLang 7115bf884d7e013d2a14d8f3688af82db50bd56b、AutoDown 456c86ac、AutoWeb 5d974063。冻结候选 SD SHA-256 d1b78e933c2fa453d0af18fd41912bbb74b8b573d752fe35ee4b6869342ab58b，证据 SHA-256 e6d5afbc663051342ae2d73856a0c1a694e040f706a1ef376f41e5b33d3a21ec。r2 合同和任务数保持一致。
 
 - F-093-01/03：零位移和三轨完全夹取均维持原权重，无布局请求与 Storage 写入。真实 x=203/995→160/407→203/995。App 接受复位推进 revision，进行中的指针释放无写入，新手势 +36px 后重开为 x=239/995。二轨经隐藏属性、恢复控制台、夹取、保存和重开，x=413，笔记内框宽 238。Vue resize 3.382021 秒，320px 恢复菜单可滚至最后按钮并按 Enter（1.763535 秒）。
 - F-093-02：041 原状态栏按钮接 App 统一动作。Linux 800×520 Xvfb、Mesa 软件线程 4，实际输入、移靠、同一 dirty 文档隐藏恢复、续编、撤销、正常退出和端口重绑，全程 8.942333 秒（命令墙钟 9.443480 秒）。原操作重开及视图菜单 6.546266 秒（命令墙钟 6.801556 秒）。实际读回 draft、第 6 列和 dirty。首次超时及图形后端诊断保留于 evidence，旧 17.004265 秒记录仍可追溯。
 - F-093-04：分应用验证真实移根副本和 Vue dist，记录 runner、工具、输入及阶段耗时。故意改写两种输入结果为进程退出码 1、拒绝启动，恢复原字节后正例通过。旧 Vue restore 17.550723 秒及最终 1.575289 秒均记录。Win 原生 7 项、Linux 原生 5 项、Vue 5 项及 Rust/Vue 生成 1/1，均按准备与产品用例分段。旧编译器 slot 12/12、hidden 1/1、实际 renderer 1/1 的代码不变，复用其冻结结果。无工作阶段必需门缺口，继续独立复审。AutoLang ace-av 固定组属于后续合并前的依赖门。
 
-stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 4 | from: work | to: review | status: archived
-completion_kind: delivered | outcome: pass | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: e2442fb62660efadc82b11179d1e6f8d7ac6c930 | next: review
+stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 4 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: e2442fb62660efadc82b11179d1e6f8d7ac6c930 | next: review
 2026-12-01，stage: review，review_scope: final，reviewer: /root/review_plan_093，PLAN-093 r2，outcome: needs_fix。执行树 D:/autostack/.wt/ui-093/auto-ui 干净，分支 codex/ui-093-dock-layout，reviewed code e2442fb62660efadc82b11179d1e6f8d7ac6c930，base 895fa2b40f69c5d44ffa6dec32e35bd240095523，AutoLang 7115bf884d7e013d2a14d8f3688af82db50bd56b、AutoDown 456c86ac、AutoWeb 5d974063，SD SHA-256 d1b78e933c2fa453d0af18fd41912bbb74b8b573d752fe35ee4b6869342ab58b。AC-01/02/03/04/06、SD-01/03 通过。F-093-01…04 关闭。独立实跑 Vue resize 2.405473 秒、窄窗 1.751480 秒、三轨部分夹取 1.245949 秒，部分夹取宽度 160/610/216 和 160/266/200。
 
 - F-093-05（AC-05 / V-04 / SD-02）：041 实窗的工作区 Storage 为 version 2 时，显示 unsupported_layout_version 以及默认编辑器。原 Ctrl+J 与「视图 → 切换 Console」不生效且保存值原样，组件「恢复 控制台」可用并写合法布局。反例执行清理 5.065263 秒，含 WSL 启动的命令墙钟 8.019468 秒。证据为 review-independent/bad-041-uw22je7j/review-receipt.json。
 - 诊断检查点：DockLayout 已选择有效默认视图。041 ActConsole 的两个 dock_apply 仍以无效原始保存值为操作基底。修复只把该动作的计算输入切到同一有效默认布局。保持启动显示错误及无需操作时保留旧保存值。新增实际坏版本输入→确认错误/旧值→原动作恢复的区分性测试。合法布局继续重放同一 dirty 文档和重开。T-04…06 回到工作阶段。
 
-stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 5 | from: review | to: work | status: archived
-completion_kind: delivered | outcome: needs_fix | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: e2442fb62660efadc82b11179d1e6f8d7ac6c930 | next: work
+stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 5 | from: review | to: work | status: executing | outcome: needs_fix | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: e2442fb62660efadc82b11179d1e6f8d7ac6c930 | next: work
 2026-12-01，stage: work，PLAN-093 r2，outcome: pass，第二轮有界修复，6/8。执行树 D:/autostack/.wt/ui-093/auto-ui 干净，分支 codex/ui-093-dock-layout，base 895fa2b40f69c5d44ffa6dec32e35bd240095523，冻结 code 81bd402a250865f62b92eb342aa9c5387fb50fe3。AutoLang 7115bf884d7e013d2a14d8f3688af82db50bd56b、AutoDown 456c86ac、AutoWeb 5d974063。候选 SD SHA-256 51e0676b326b52fa73f5e2f06f0137e114625f8a77d137e8cd9f55aab00e33de，证据 SHA-256 5fa8f81410d88c420adbe35148bdd31dcf9dffd97a92311bfd61d4b270360379。
 
 F-093-05 诊断和区分性用例均已落实。实际 041 启动验证 version 2 保留原保存值，错误提示与默认编辑器同屏。原 Ctrl+J 成功打开控制台、移除错误、保存有效版本 1。正式用例 5.474604 秒，回执 repair-linux-f05-scoped/invalid-final.stdout SHA-256 f1656cfa661a689b4414e7bb91e73dfc11893877536931018aa7b902e2b51469。合法布局的原编辑场景 9.809936 秒，原菜单重开 9.918010 秒。各自从入口含校验与退出清理。已有 Xvfb 命令整体墙钟 10.222055 / 10.352733 秒。初次合法重放超限的 11.046200 / 10.117528 秒已保留。最终在 X11 中提前设置 800×520 窗口，Mesa 软件线程 2，原动作和断言完整。Windows、Vue 和 Linux 工作台的输入及行为未改，复用第一轮修复验证。请独立复核 AC-05、SD-02 和冻结身份。AutoLang ace-av 合并门待执行。
 
-stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 6 | from: work | to: review | status: archived
-completion_kind: delivered | outcome: pass | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: 81bd402a250865f62b92eb342aa9c5387fb50fe3 | next: review
+stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 6 | from: work | to: review | status: execution_done | outcome: pass | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: 81bd402a250865f62b92eb342aa9c5387fb50fe3 | next: review
 2026-12-01，stage: review，review_scope: final，reviewer: /root/review_plan_093，PLAN-093 r2，outcome: pass。执行树 D:/autostack/.wt/ui-093/auto-ui，分支 codex/ui-093-dock-layout，reviewed code 81bd402a250865f62b92eb342aa9c5387fb50fe3，base 895fa2b40f69c5d44ffa6dec32e35bd240095523，AutoLang 7115bf884d7e013d2a14d8f3688af82db50bd56b、AutoDown 456c86ac、AutoWeb 5d974063。复审固定候选 SD SHA-256 51e0676b326b52fa73f5e2f06f0137e114625f8a77d137e8cd9f55aab00e33de 和证据 SHA-256 5fa8f81410d88c420adbe35148bdd31dcf9dffd97a92311bfd61d4b270360379。AC-01…06、SD-01…03 均通过，AC-07 关闭。F-093-05 补充独立 Linux 041 实窗重放 7.569768 秒，含源/工具校验 0.814700 秒。坏保存值在原菜单触发前保留，原「视图」菜单打开并修正存盘，随后 Ctrl+J 正常切回，端口 58251 正常退出并重绑。原始回执 review-independent/fixed-041-9qeh608v/review-receipt.json。复用了有绑定的独立 Vue 几何、Windows 原生、Linux 原生、041 合法布局读回。pending_closeout_gates: AutoLang ace-av 固定组、线性合并、canonical 源读回、归档和清理。next: merge。
 
-stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 7 | from: review | to: merge | status: archived
-completion_kind: delivered | outcome: pass | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: 81bd402a250865f62b92eb342aa9c5387fb50fe3 | next: merge
+stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 7 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-093/auto-ui | commit: 81bd402a250865f62b92eb342aa9c5387fb50fe3 | next: merge
 ### 合并检查点 PLAN-093:r2
 
 2026-12-01，stage: merge，checkpoint: prepared。独立复审基线 81bd402a250865f62b92eb342aa9c5387fb50fe3。AutoUI 以 fc5aace0889b1ec909e94e9a106f5d584c2b9253 重基线，八项 range-diff 均相等，映射 2d1fe396→11c37aba、a6be2cbd→f9f189e7、eb380d64→136caee9、6a72095e→25f86711、98bc9f7e→e8155ace、0d0179af→ddecd8eb、e2442fb6→431d1349、81bd402a→742558f2。受检实现及输入未变。主分支前移只改 PLAN-135 的测试文件和归档记录。开发树准备提交 ddbfe910c8040ce568331181f805a2ff837813be，规范 docs/specs/ui/dock-layout.md 的 Git 内容 SHA-256 25af34a76133a69b0b70da7e7724e9e2a969301fe196626acfc0f2b9b41a05f8。与冻结 SD 比较首标题后的 3983 字节完全一致。工作阶段的三份过程摘要归并入本 Plan。
