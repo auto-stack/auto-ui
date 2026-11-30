@@ -1717,6 +1717,15 @@ impl Renderer<'_> {
                 };
                 View::container(View::empty()).with_style(style).build()
             }
+            // PLAN-132：表格单元格是带内边距与下分隔线的容器（文本元素不支持
+            // 内边距/边框类），表头取 muted 底。
+            "th" | "td" => {
+                let text = self.text(el).unwrap_or_default();
+                let text_style = Style::parse("text-sm text-foreground").ok();
+                View::container(View::Text { content: text, style: text_style, selectable: false })
+                    .with_style(parsed)
+                    .build()
+            }
             "codeblock" => {
                 // PLAN-132：代码块是带圆角边框与 muted 底的容器（共用默认值）。
                 let text = literal(el, "code").unwrap_or_default();

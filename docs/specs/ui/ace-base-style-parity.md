@@ -36,6 +36,8 @@
 | `input`, `textarea` | `w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground`（textarea 另加 `min-h-20`） |
 | `checkbox` | `h-4 w-4 rounded border border-primary accent-primary` |
 | `card` / `preview-card` | `rounded-lg border bg-card p-4` / `flex flex-col items-center justify-center rounded-md border p-10 min-h-24` |
+| `table` / `tr` | `w-full border rounded-md` / `flex flex-row` |
+| `th` / `td` | `text-sm font-medium text-left p-2 border-b bg-muted` / `text-sm text-left p-2 border-b` |
 | `separator` / `badge` / `progress` | `w-full h-px bg-border` / `inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold` / `h-2 w-full overflow-hidden rounded-full bg-primary/20` |
 
 按钮：
@@ -91,11 +93,15 @@
 - 清单：`examples/ui/ace-base-style-parity/inventory.json`——每个样本一行，绑定路由、
   标签、规则、两端渲染器；单端缺分支的标签在行上以 `missing_branch` 具名登记；
   两端均无分支的标签登记在 `gaps`（当前：select、switch、radio、a、ul、table、
-  dialog、sheet、popover、tabs、tooltip）。
+  popover、tabs、tooltip；table 的默认值已入表，Vue 模板通道与 Iced 组件面已接，
+  Vue 受检渲染器与 Iced 包面的表格未单独验证）。
 - 反向核对：`crates/auto-ui-runtime/tests/plan132_base_style_inventory.rs` 把清单、
   Demo 源、两端渲染器三方互锁。
 - 对拍：`examples/ui/ace-base-style-parity/tools/parity_report.py` 输出 Vue 左/Iced 右
   拼接、SHA-256 与差异表；统一取 1600×1100 逻辑视口。
+- 重跑入口：`examples/ui/ace-base-style-parity/tools/shoot.py`（见该目录 README）——
+  一条命令完成两端各四张、四张拼接、差异表与 `identity.json`（可执行文件、Demo 源、
+  每张截图的 SHA-256）。
 - **数值断言（调色板）**：同一页同一主题下，一端的每个主导色（占像素 ≥ 0.05%，底色除外）
   必须在另一端找到各通道差 ≤ 2 的配对色；未配对的颜色逐端列出。差异像素比与分块表
   只作定位，不作判定（浏览器与 Iced 的字形光栅化本就不同）。
@@ -104,7 +110,6 @@
   - Iced 预览卡内容的水平居中未生效（以触发器为锚的浮层部件占满整行）；
   - Iced 窗口的交互态（打开、遮罩、焦点）缺像素证据，当前只有单测与关闭态截图；
   - Iced 字号整体略小、行高更大，与 Vue 仍有可见差；
-  - 表格（`table`/`thead`/`tbody`/`tr`/`th`/`td`）两端均无默认样式；
   - **原生控件外观**（调色板断言实测，首页深色，各剩 1 个未配对色）：Vue 的 `#3b3b3b` 是
     浏览器原生复选框在深色模式下的底色；Iced 的 `#242946` 是进度条轨道色。二者都不是主题
     令牌，属原生控件 chrome 的差异。

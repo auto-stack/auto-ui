@@ -58,6 +58,11 @@ pub const TAG_DEFAULTS: &[TagDefault] = &[
     TagDefault { tag: "separator", classes: "w-full h-px bg-border" },
     TagDefault { tag: "badge", classes: "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold" },
     TagDefault { tag: "progress", classes: "h-2 w-full overflow-hidden rounded-full bg-primary/20" },
+    // —— 表格：整表圆角边框，单元格内边距 + 下分隔线，表头 muted 底 ——
+    TagDefault { tag: "table", classes: "w-full border rounded-md" },
+    TagDefault { tag: "tr", classes: "flex flex-row" },
+    TagDefault { tag: "th", classes: "text-sm font-medium text-left p-2 border-b bg-muted" },
+    TagDefault { tag: "td", classes: "text-sm text-left p-2 border-b" },
 ];
 
 /// 未写 `style`/`class` 的标签的默认类串；不在表内的标签返回 `None`。
