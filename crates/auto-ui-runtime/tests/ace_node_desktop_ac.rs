@@ -1017,3 +1017,69 @@ node Demo {
         .expect_err("units built from other sources are refused");
     assert!(error.contains("built from another source"), "{error}");
 }
+
+/// PLAN-1166 T-05: the bridge's package entry adopts the AC engine when the
+/// environment asks for it — the units the host resolved build the module.
+#[test]
+fn ac_node_desktop_bridge_adopts_the_package_engine() {
+    const THEMES: &str = r#"
+pub fn label() Str {
+    return "Auto"
+}
+"#;
+    const ENTRY: &str = r#"
+use themes.themes: label
+
+node Demo {
+    msg { Set }
+    model {
+        var name str = label()
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Set -> { .name = label() }
+    }
+}
+"#;
+    let units = vec![
+        ace_core::source::packages::PackageModuleInput {
+            package: "themes".to_string(),
+            version: "0.1.0".to_string(),
+            id: "themes".to_string(),
+            source: THEMES.to_string(),
+            provider: None,
+        },
+        ace_core::source::packages::PackageModuleInput {
+            package: "app".to_string(),
+            version: "1.0.0".to_string(),
+            id: "app".to_string(),
+            source: ENTRY.to_string(),
+            provider: None,
+        },
+    ];
+    // The env selects the arm for `load`; restored immediately after the load
+    // so the rest of the suite keeps its explicit `load_ac` calls.
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let bridge = NodeDesktopBridge::load_package(units, "app::app", 2);
+    std::env::remove_var("AUTO_UI_ENGINE");
+    let bridge = bridge.expect("a use page loads through the package lane");
+    let name = |instance: usize| -> String {
+        match bridge
+            .states(instance)
+            .expect("state")
+            .into_iter()
+            .find(|(n, _)| n == "name")
+            .expect("name")
+            .1
+        {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(0), "Auto");
+    assert_eq!(name(1), "Auto");
+}

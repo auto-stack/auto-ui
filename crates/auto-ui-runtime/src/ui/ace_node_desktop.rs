@@ -2842,6 +2842,23 @@ fn on_widget_stack<T: Send>(
     })
 }
 
+/// PLAN-1166 T-05: a source with `use` imports (or route members) is loaded
+/// through the package lane, whose bridge adopts the AC engine with the units
+/// the host resolved.
+fn source_uses_packages(src: &str) -> bool {
+    let Ok(candidates) = package_candidates(src) else {
+        return false;
+    };
+    candidates
+        .iter()
+        .any(|node| !node.package_imports.is_empty())
+        || candidates.first().is_some_and(|node| {
+            node.members
+                .iter()
+                .any(|row| row.role == "route" || row.role == "timer")
+        })
+}
+
 /// PLAN-1134（T-02）：引擎借用仍在时也可调用的在途标记写入（owner 回收用）。
 fn set_package_worker_pending(session: Option<i32>, instance: usize, pending: bool) {
     if let Some(session) = session {
@@ -2857,7 +2874,9 @@ impl NodeDesktopBridge {
     /// 源为静态面——事件面缺席具名可辨）。
     pub fn load(src: &str, path: &str, instances: usize) -> Result<Self, String> {
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
-        if super::ace_ac_guest::engine_selected() {
+        // A source with `use`/route members was already loaded through the
+        // package lane, which adopts the AC engine there (T-05).
+        if super::ace_ac_guest::engine_selected() && !source_uses_packages(src) {
             bridge.adopt_ac_guest(
                 src,
                 instances,
@@ -2925,13 +2944,47 @@ impl NodeDesktopBridge {
                     .to_string(),
             );
         }
-        let mut engine = super::ace_ac_guest::AcGuestEngine::load(
+        let engine = super::ace_ac_guest::AcGuestEngine::load(
             src,
             &self.path.clone(),
             instances,
             module_dir,
             binding,
         )?;
+        self.adopt_engine(engine, instances)
+    }
+
+    /// PLAN-1166 T-05: adopt a **package** entry — the units the host already
+    /// resolved (the entry plus its `use` modules) build the AC module.
+    fn adopt_ac_guest_package(
+        &mut self,
+        units: &[ace_core::source::packages::PackageModuleInput],
+        entry: &str,
+        instances: usize,
+    ) -> Result<(), String> {
+        if self.expanded_static {
+            return Err(
+                "ace.desktop.ac-module: acmod.call.rejected: the view's text leaves are expanded from loop bodies; this arm cannot refresh them"
+                    .to_string(),
+            );
+        }
+        let engine = super::ace_ac_guest::AcGuestEngine::load_package(
+            units,
+            entry,
+            instances,
+            None,
+            super::ace_ac_guest::SourceBinding::Require,
+        )?;
+        self.adopt_engine(engine, instances)
+    }
+
+    /// The shared engine adoption: identities, init, and the initial state and
+    /// text read-back every AC arm must pass before the bridge serves.
+    fn adopt_engine(
+        &mut self,
+        mut engine: super::ace_ac_guest::AcGuestEngine,
+        instances: usize,
+    ) -> Result<(), String> {
         // A stateless component (no `model`) gets no identities from the AV
         // loader — it renders as a static face there — but AC machine code
         // still evaluates its text leaves, one instance each.
@@ -3442,6 +3495,7 @@ impl NodeDesktopBridge {
         if instances == 0 {
             return Err("a package bridge needs at least one instance".to_string());
         }
+        let ac_units = units.clone();
         let (mut engine, node) =
             PackageStateEngine::new_with_root(units, entry, LegacyWidgetAlias::Accept)?;
         let checked = engine.has_checked_view();
@@ -3498,7 +3552,7 @@ impl NodeDesktopBridge {
                 }
             }
         }
-        Ok(Self {
+        let mut bridge = Self {
             path: entry.to_string(),
             node_name: node.name.name.clone(),
             engine: Some(BridgeEngine::Package(engine)),
@@ -3541,7 +3595,11 @@ impl NodeDesktopBridge {
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
-        })
+        };
+        if super::ace_ac_guest::engine_selected() {
+            bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
+        }
+        Ok(bridge)
     }
 
     /// PLAN-120：按当前根状态判断动作是否可派发（`enabled_if` 为假或读不到
