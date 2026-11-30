@@ -2616,6 +2616,29 @@ pub(crate) fn generate_index_css_with_tree(
 @tailwind components;
 @tailwind utilities;
 
+/* PLAN-132：与 Iced 同源的 Inter（见 public/fonts/，OFL 许可随附）。 */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/Inter-Regular.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/Inter-Medium.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/Inter-SemiBold.ttf') format('truetype');
+}
+
 @layer base {
   :root {
 "##,
@@ -2651,6 +2674,10 @@ pub(crate) fn generate_index_css_with_tree(
   html, body, #app {
     height: 100%;
     margin: 0;
+  }
+  /* Inter 优先；其后是系统无衬线与中日韩回退（应用可用 styles: 覆写）。 */
+  html {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif;
   }
   body {
     @apply bg-background text-foreground;
@@ -2821,6 +2848,29 @@ fn ensure_pnpm_build_approvals(dir: &Path) -> bool {
 }
 
 /// Write all project files
+/// PLAN-132（AC-02）：与 Iced 窗口同源的 Inter 字重（同一份文件，`include_bytes!`
+/// 引用 `auto-ui-runtime/src/ui/iced/assets/`），随 Vue 生成物交付到 `public/fonts/`。
+/// `(文件名, 字节)`：Regular 400 / Medium 500 / SemiBold 600 与 OFL 许可。
+pub const INTER_FONT_ASSETS: [(&str, &[u8]); 4] = [
+    ("Inter-Regular.ttf", include_bytes!("../../auto-ui-runtime/src/ui/iced/assets/Inter-Regular.ttf")),
+    ("Inter-Medium.ttf", include_bytes!("../../auto-ui-runtime/src/ui/iced/assets/Inter-Medium.ttf")),
+    ("Inter-SemiBold.ttf", include_bytes!("../../auto-ui-runtime/src/ui/iced/assets/Inter-SemiBold.ttf")),
+    ("INTER-OFL.txt", include_bytes!("../../auto-ui-runtime/src/ui/iced/assets/INTER-OFL.txt")),
+];
+
+/// 把 Inter 字重与许可写进 Vue 工程的 `public/fonts/`（幂等；内容相同则不重写）。
+pub fn write_inter_fonts(output_dir: &Path) -> AutoResult<()> {
+    let fonts_dir = output_dir.join("public").join("fonts");
+    fs::create_dir_all(&fonts_dir)?;
+    for (name, bytes) in INTER_FONT_ASSETS {
+        let path = fonts_dir.join(name);
+        if fs::read(&path).map(|existing| existing != bytes).unwrap_or(true) {
+            fs::write(&path, bytes)?;
+        }
+    }
+    Ok(())
+}
+
 fn write_project_files(
     output_path: &Path,
     name: &str,
@@ -2965,6 +3015,8 @@ fn write_project_files(
     let index_css = generate_index_css_with_tree(composed_theme, tree_index_css);
     fs::write(output_path.join("src/assets/index.css"), index_css)
         .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
+    // PLAN-132：Inter 字重与许可是 index.css 的 @font-face 所引用的随附资产。
+    write_inter_fonts(output_path).map_err(|e| e.to_string())?;
 
     // src/lib/utils.ts
     let utils_ts = generate_utils_ts();
@@ -5896,6 +5948,8 @@ export default router
             generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref());
         fs::write(assets_dir.join("index.css"), &index_css_content)
             .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
+        // PLAN-132：index.css 的 @font-face 引用的随附字体与许可。
+        write_inter_fonts(&self.output_dir)?;
         self.write_theme_inputs_receipt()?;
 
         // Write tsconfig.json
@@ -6118,6 +6172,8 @@ export default router
         fs::write(&index_css_path, &index_css_content)
             .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
         println!("{}", "  ✓ Regenerated src/assets/index.css".bright_green());
+        // PLAN-132：index.css 的 @font-face 引用的随附字体与许可。
+        write_inter_fonts(&self.output_dir)?;
         self.write_theme_inputs_receipt()?;
 
         // PLAN-063 Phase B T22 (KD 061 D27 同族): 冷重生成自愈——增量路径
@@ -16830,5 +16886,43 @@ mod plan132_first_frame_theme_tests {
         let html = html_with(Some("system"), None);
         assert!(html.contains("document.documentElement.style.colorScheme = t;"), "{html}");
         assert!(!html.contains("__AUTO_UI_ACCENT__"), "{html}");
+    }
+}
+
+#[cfg(test)]
+mod plan132_inter_font_tests {
+    //! PLAN-132（AC-02）：Vue 生成物随附与 Iced 同源的 Inter（三个字重 + 许可），
+    //! index.css 声明 @font-face 并把 Inter 放在字体栈首位，保留系统与中日韩回退。
+    use super::*;
+
+    #[test]
+    fn index_css_declares_three_weights_with_cjk_fallbacks() {
+        let css = generate_index_css(None);
+        for weight in [400, 500, 600] {
+            let needle = format!("@font-face {{\n  font-family: 'Inter';\n  font-style: normal;\n  font-weight: {weight};");
+            assert!(css.contains(&needle), "missing @font-face {weight}");
+        }
+        assert!(css.contains("src: url('/fonts/Inter-SemiBold.ttf') format('truetype');"));
+        assert!(css.contains("font-family: Inter, ui-sans-serif, system-ui"), "{css}");
+        for fallback in ["Segoe UI", "Noto Sans", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB"] {
+            assert!(css.contains(fallback), "fallback {fallback} missing");
+        }
+        assert_eq!(css.matches("@font-face").count(), 3);
+    }
+
+    #[test]
+    fn font_assets_are_written_next_to_the_scaffold() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_inter_fonts(dir.path()).map_err(|e| e.to_string()).expect("fonts written");
+        let mut names: Vec<String> = INTER_FONT_ASSETS.iter().map(|(name, _)| name.to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["INTER-OFL.txt", "Inter-Medium.ttf", "Inter-Regular.ttf", "Inter-SemiBold.ttf"]);
+        for (name, bytes) in INTER_FONT_ASSETS {
+            let written = fs::read(dir.path().join("public").join("fonts").join(name)).expect("font file");
+            assert_eq!(written.len(), bytes.len(), "{name} is written whole");
+            assert!(written == *bytes, "{name} is byte-identical to the Iced source");
+        }
+        // 字重文件真实存在且是 TrueType 轮廓（0x00010000），不是占位。
+        assert_eq!(&INTER_FONT_ASSETS[0].1[..4], &[0, 1, 0, 0]);
     }
 }

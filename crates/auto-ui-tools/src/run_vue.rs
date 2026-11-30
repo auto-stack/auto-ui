@@ -280,6 +280,10 @@ pub fn run_vue_flow(
                 println!("  ⚠ index.css refresh skipped: {}", e);
             }
         }
+        // PLAN-132：index.css 的 @font-face 引用的随附字体与许可（与 Iced 同源）。
+        if let Err(e) = super::vue::write_inter_fonts(&project.output_dir) {
+            println!("  ⚠ Inter fonts refresh skipped: {}", e);
+        }
         // PLAN-031 T-07（V-09）：每次 run 刷新生成输入 receipt（官方包身份 +
         // 内容摘要）——包内容变化即使 mtime 不变，也会让摘要变化并被记录。
         // PLAN-036 T-02（V-06）：写失败 = 消费失败，中止而非警告后继续。
