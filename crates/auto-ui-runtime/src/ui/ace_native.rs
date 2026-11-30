@@ -57,6 +57,8 @@ fn initials_of(states: &[(String, AceStateValue)]) -> ace_av::age_component::Com
                     AceStateValue::Str(s) => InitialValue::Str(s.clone()),
                     AceStateValue::F32(f) => InitialValue::Float(*f),
                     AceStateValue::F64(f) => InitialValue::Double(*f),
+                    // A list/record has no component-initial form.
+                    AceStateValue::List(_) | AceStateValue::Record(_) => return None,
                 };
                 Some((n.clone(), iv))
             })

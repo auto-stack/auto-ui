@@ -118,6 +118,43 @@ struct Cell {
     spelling: String,
     symbol: String,
     width: u64,
+    /// A list cell's element shape (PLAN-1167 T-02); None for scalar/str cells.
+    element: Option<ListElement>,
+}
+
+/// One list element's read-back shape.
+#[derive(Clone, Debug)]
+struct ListElement {
+    kind: ListElemKind,
+    /// The element's source type (`int`/`bool`/`float`/`f64`/`str`).
+    type_name: String,
+    width: u64,
+    /// Record elements: the record image size in the packed answer.
+    record_size: u64,
+    /// Record elements: the field descriptors, in declaration order.
+    fields: Vec<ElementField>,
+    /// The per-element frame export.
+    symbol: String,
+}
+
+/// One field of a record list element (PLAN-1167 T-02b).
+#[derive(Clone, Debug)]
+struct ElementField {
+    name: String,
+    kind: ListElemKind,
+    /// The field's source type, so the value form matches the scalar path.
+    type_name: String,
+    /// Carrier width for a scalar field (0 for `str`).
+    width: u64,
+    /// Offset of the field in the packed record image.
+    offset: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListElemKind {
+    Scalar,
+    Str,
+    Record,
 }
 
 /// Whether the host can read one cell back: `bool`/integer/`float` cells ride
@@ -145,6 +182,28 @@ fn scalar_value(cell: &Cell, word: u64) -> AceStateValue {
         (4, _) => AceStateValue::Int(word as u32 as i32),
         _ => AceStateValue::F64(f64::from_bits(word)),
     }
+}
+
+/// PLAN-1167 D-1167-05: the AV component Tick rule — a `.Tick` handler plus
+/// an `interval` model cell means the host synthesizes a tick every 250 ms.
+fn tick_interval(handlers: &[Entry], cells: &[Cell]) -> Option<u32> {
+    let has_tick = handlers
+        .iter()
+        .any(|entry| entry.msg.as_deref() == Some("Tick"));
+    let has_interval = cells.iter().any(|cell| cell.name == "interval");
+    (has_tick && has_interval).then_some(250)
+}
+
+/// The support libraries the AC build links: the text runtime first, and the
+/// in-process collections runtime when the host provides it (PLAN-1167: a
+/// list-cell module links only the collections lib, which embeds the text
+/// runtime — `acmod` picks the pair).
+fn support_libs(runtime: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let mut libs = vec![PathBuf::from(runtime)];
+    if let Some(collections) = std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB") {
+        libs.push(PathBuf::from(collections));
+    }
+    libs
 }
 
 /// PLAN-1165: how the engine keeps instance state.
@@ -177,6 +236,10 @@ pub struct AcGuestEngine {
     receipt_units: std::collections::BTreeMap<String, String>,
     /// Handler calls that reached machine code.
     pub machine_dispatches: u64,
+    /// PLAN-1167 D-1167-05: the Tick synthesis interval — Some(250) when the
+    /// module has a `Tick` handler and an `interval` model cell (the AV
+    /// component rule), None otherwise.
+    tick_interval_ms: Option<u32>,
 }
 
 impl AcGuestEngine {
@@ -212,7 +275,7 @@ impl AcGuestEngine {
                         .map(|c| c.to_string())
                         .collect::<Vec<_>>(),
                     &dir,
-                    &[PathBuf::from(runtime)],
+                    &support_libs(&runtime),
                 )
                 .map_err(|e| format!("ace.desktop.ac-module: build failed: {e}"))?;
                 Self::load_from(&dir, path, instances, binding, &sha256(src))
@@ -256,7 +319,7 @@ impl AcGuestEngine {
                 ))
                 .collect::<Vec<_>>(),
             &dir,
-            &[PathBuf::from(runtime)],
+            &support_libs(&runtime),
         )
         .map_err(|e| format!("ace.desktop.ac-module: package build failed: {e}"))?;
         let stem = entry.rsplit("::").next().unwrap_or(entry);
@@ -378,15 +441,6 @@ impl AcGuestEngine {
         }
         let init = init
             .ok_or_else(|| "ace.desktop.ac-module: the receipt names no init entry".to_string())?;
-        if handlers
-            .iter()
-            .any(|handler| handler.msg.as_deref() == Some("Tick"))
-        {
-            return Err(
-                "ace.desktop.ac-module: acmod.call.rejected: the module has a `Tick` handler; timer-driven handlers are not delivered by this arm"
-                    .to_string(),
-            );
-        }
         // PLAN-1165 B-5: root mode — one module serves every instance
         // through caller-owned state roots.
         if receipt.state_mode == acmod_load::STATE_MODE_ROOT {
@@ -394,8 +448,10 @@ impl AcGuestEngine {
                 "ace.desktop.ac-module: root mode without a state block".to_string()
             })?;
             // Root-mode payload words: `i32` scalars plus the borrowed `Str`
-            // pair `(i64 ptr, i32 len)`; at most three machine words after the
-            // leading state word (the fastcall register budget).
+            // pair `(i64 ptr, i32 len)`. PLAN-1167 D-1167-07: the first three
+            // words ride the register shapes below; a longer payload takes the
+            // uniform word view, so the cap is the seven-word frame (state
+            // included: 8 machine arguments).
             let payload_ok = |tail: &[String]| -> bool {
                 let mut words = 0usize;
                 let mut index = 0usize;
@@ -418,7 +474,7 @@ impl AcGuestEngine {
                         _ => return false,
                     }
                 }
-                words <= 3
+                words <= 7
             };
             let frame_ok = |entry: &Entry, payload: bool| -> bool {
                 let _ = payload;
@@ -446,7 +502,61 @@ impl AcGuestEngine {
             for row in value["cells"].as_array().into_iter().flatten() {
                 let width = row["width"].as_u64().unwrap_or(0);
                 let spelling = row["type"].as_str().unwrap_or_default().to_string();
-                if !cell_readable(width, &spelling) {
+                let element = if let Some(elements) = row.get("elements") {
+                    let kind = match elements["kind"].as_str().unwrap_or_default() {
+                        "scalar" => ListElemKind::Scalar,
+                        "str" => ListElemKind::Str,
+                        "record" => ListElemKind::Record,
+                        other => {
+                            return Err(format!(
+                                "ace.desktop.ac-module: state cell `{}` has `{other}` elements; the host value model carries scalar/str/record list elements only",
+                                row["name"].as_str().unwrap_or_default()
+                            ))
+                        }
+                    };
+                    let symbol = row["element_entry"].as_str().unwrap_or_default();
+                    if symbol.is_empty() {
+                        return Err(format!(
+                            "ace.desktop.ac-module: list cell `{}` names no element frame",
+                            row["name"].as_str().unwrap_or_default()
+                        ));
+                    }
+                    let fields = elements["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|field| {
+                            let kind = match field["kind"].as_str().unwrap_or_default() {
+                                "str" => ListElemKind::Str,
+                                _ => ListElemKind::Scalar,
+                            };
+                            ElementField {
+                                name: field["name"].as_str().unwrap_or_default().to_string(),
+                                kind,
+                                type_name: field["type"].as_str().unwrap_or("int").to_string(),
+                                width: field["width"].as_u64().unwrap_or(0),
+                                offset: field["offset"].as_u64().unwrap_or(0),
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    if kind == ListElemKind::Record && fields.is_empty() {
+                        return Err(format!(
+                            "ace.desktop.ac-module: record list cell `{}` publishes no field descriptors",
+                            row["name"].as_str().unwrap_or_default()
+                        ));
+                    }
+                    Some(ListElement {
+                        kind,
+                        type_name: elements["type"].as_str().unwrap_or_default().to_string(),
+                        width: elements["width"].as_u64().unwrap_or(0),
+                        record_size: elements["record_size"].as_u64().unwrap_or(0),
+                        fields,
+                        symbol: symbol.to_string(),
+                    })
+                } else {
+                    None
+                };
+                if element.is_none() && !cell_readable(width, &spelling) {
                     return Err(format!(
                         "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back in root mode",
                         row["name"].as_str().unwrap_or_default()
@@ -461,6 +571,7 @@ impl AcGuestEngine {
                         .unwrap_or_default()
                         .to_string(),
                     width,
+                    element,
                 });
             }
             std::fs::create_dir_all(module_dir)
@@ -469,6 +580,7 @@ impl AcGuestEngine {
             let mapped = map_copy(module_dir, &stem, 0, &dll, &receipt)?;
             let slots = (state.size as usize).div_ceil(8);
             let roots: Vec<Vec<u64>> = (0..instances).map(|_| vec![0u64; slots]).collect();
+            let tick_interval_ms = tick_interval(&handlers, &cells);
             return Ok(Self {
                 fingerprint,
                 init,
@@ -483,6 +595,7 @@ impl AcGuestEngine {
                 stopped: vec![false; instances],
                 receipt_units: parse_receipt_units(&value),
                 machine_dispatches: 0,
+                tick_interval_ms,
             });
         }
 
@@ -521,6 +634,7 @@ impl AcGuestEngine {
                 spelling,
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
                 width,
+                element: None,
             });
         }
 
@@ -536,6 +650,7 @@ impl AcGuestEngine {
         for instance in 0..instances {
             mapped.push(map_copy(module_dir, &stem, instance, &dll, &receipt)?);
         }
+        let tick_interval_ms = tick_interval(&handlers, &cells);
         let engine = Self {
             fingerprint,
             init,
@@ -550,6 +665,7 @@ impl AcGuestEngine {
             stopped: Vec::new(),
             receipt_units: std::collections::BTreeMap::new(),
             machine_dispatches: 0,
+            tick_interval_ms,
         };
         Ok(engine)
     }
@@ -566,6 +682,26 @@ impl AcGuestEngine {
     /// The module's SHA-256, for the evidence record.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// PLAN-1167 D-1167-05: the Tick synthesis interval (None = the module
+    /// has no `.Tick` handler or no `interval` model cell).
+    pub fn tick_interval_ms(&self) -> Option<u32> {
+        self.tick_interval_ms
+    }
+
+    /// PLAN-1167 D-1167-05: the live instances the Tick pump targets
+    /// (module mode: every mapped copy; root mode: every root whose init
+    /// succeeded).
+    pub fn live_identities(&self) -> Vec<String> {
+        let count = match self.mode {
+            StateMode::Module => self.instances.len(),
+            StateMode::Root => self.roots.len(),
+        };
+        (0..count)
+            .filter(|index| !self.stopped.get(*index).copied().unwrap_or(false))
+            .map(|index| format!("i{index}"))
+            .collect()
     }
 
     fn instance_index(&self, identity: &str) -> Result<usize, String> {
@@ -1191,12 +1327,197 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
             _,
             extern "C" fn(i64, i32, i64, i32) -> i32,
         >(entry.address())(root, *a, *ptr, *len),
+        // PLAN-1167 D-1167-07: a longer payload goes out as the uniform word
+        // frame. Win64 passes every integer argument in a 64-bit register slot
+        // (RCX/RDX/R8/R9) or an 8-byte stack slot, so a `u64` view of each
+        // word is exact for both `i32` and `i64`/pointer positions — the
+        // callee reads its own declared widths. Seven words is the frame cap
+        // (`state` + 7 = 8 machine arguments).
+        words if words.len() <= 7 => {
+            let mut slots = [0u64; 7];
+            for (slot, word) in slots.iter_mut().zip(words) {
+                *slot = match word {
+                    W32(value) => u64::from(*value as u32),
+                    W64(value) => *value as u64,
+                };
+            }
+            std::mem::transmute::<_, extern "C" fn(i64, u64, u64, u64, u64, u64, u64, u64) -> i32>(
+                entry.address(),
+            )(root, slots[0], slots[1], slots[2], slots[3], slots[4], slots[5], slots[6])
+        }
         _ => i32::MIN,
     }
 }
 
+/// Read one root-mode list cell: the field frame answers the element count,
+/// the per-element frame answers each element (scalar word or `str` bytes).
+fn read_root_list(
+    module: &Mapped,
+    root: i64,
+    cell: &Cell,
+    element: &ListElement,
+) -> Option<AceStateValue> {
+    let field = module.symbol(&cell.symbol).ok()?;
+    // Safety: the field frame is `(state, out, cap, status) -> i32`; a list
+    // cell answers the element count as an i32 at `out`.
+    let field: extern "C" fn(i64, i64, i32, i64) -> i32 =
+        unsafe { std::mem::transmute(field.address()) };
+    let mut len: i32 = 0;
+    let mut status: i32 = 0;
+    let written = field(root, &mut len as *mut i32 as i64, 4, &mut status as *mut i32 as i64);
+    if status != 0 || written != 4 || len < 0 {
+        return None;
+    }
+    let elem = module.symbol(&element.symbol).ok()?;
+    // Safety: the element frame is `(state, index, out, cap, status) -> i32`.
+    let elem: extern "C" fn(i64, i32, i64, i32, i64) -> i32 =
+        unsafe { std::mem::transmute(elem.address()) };
+    let mut values = Vec::with_capacity(len as usize);
+    for index in 0..len {
+        let value = match element.kind {
+            ListElemKind::Scalar => {
+                let width = element.width as usize;
+                let mut word = [0u8; 8];
+                let mut status: i32 = 0;
+                let written = elem(
+                    root,
+                    index,
+                    word.as_mut_ptr() as i64,
+                    width as i32,
+                    &mut status as *mut i32 as i64,
+                );
+                if status != 0 || written as usize != width {
+                    return None;
+                }
+                let bits = u64::from_le_bytes(word);
+                match (element.type_name.as_str(), width) {
+                    ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
+                    ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
+                    ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
+                    ("int", _) => AceStateValue::Int(bits as u32 as i32),
+                    // i64/u64 have no host value form yet; fail closed rather
+                    // than truncate.
+                    _ => return None,
+                }
+            }
+            ListElemKind::Str => {
+                let mut probe: i32 = 0;
+                let mut status: i32 = 0;
+                let needed = elem(
+                    root,
+                    index,
+                    0,
+                    0,
+                    &mut status as *mut i32 as i64,
+                );
+                let _ = &mut probe;
+                if status != 0 || needed > 0 {
+                    return None;
+                }
+                let len = if needed == 0 { 0 } else { -needed };
+                let mut buf = vec![0u8; len as usize];
+                if buf.is_empty() {
+                    AceStateValue::Str(String::new())
+                } else {
+                    let mut status: i32 = 0;
+                    let written = elem(
+                        root,
+                        index,
+                        buf.as_mut_ptr() as i64,
+                        buf.len() as i32,
+                        &mut status as *mut i32 as i64,
+                    );
+                    if status != 0 || written != len {
+                        return None;
+                    }
+                    AceStateValue::Str(String::from_utf8(buf).ok()?)
+                }
+            }
+            // PLAN-1167 T-02b: the probe answers `-needed`, the fill writes the
+            // packed image (scalars at their MIR offsets) followed by each
+            // `str` as (u32 LE length, UTF-8 bytes) in declaration order.
+            ListElemKind::Record => {
+                let mut status: i32 = 0;
+                let needed = elem(root, index, 0, 0, &mut status as *mut i32 as i64);
+                if status != 0 || needed > 0 {
+                    return None;
+                }
+                let total = if needed == 0 { 0 } else { -needed } as usize;
+                let image = element.record_size as usize;
+                if total < image {
+                    return None;
+                }
+                let mut buf = vec![0u8; total];
+                if total > 0 {
+                    let mut status: i32 = 0;
+                    let written = elem(
+                        root,
+                        index,
+                        buf.as_mut_ptr() as i64,
+                        buf.len() as i32,
+                        &mut status as *mut i32 as i64,
+                    );
+                    if status != 0 || written as usize != total {
+                        return None;
+                    }
+                }
+                let mut cursor = image;
+                let mut fields = Vec::with_capacity(element.fields.len());
+                for field in &element.fields {
+                    let value = match field.kind {
+                        ListElemKind::Scalar => {
+                            let at = field.offset as usize;
+                            let width = field.width as usize;
+                            if at + width > image || !matches!(width, 4 | 8) {
+                                return None;
+                            }
+                            let bits = if width == 4 {
+                                u32::from_le_bytes(buf[at..at + 4].try_into().ok()?) as u64
+                            } else {
+                                u64::from_le_bytes(buf[at..at + 8].try_into().ok()?)
+                            };
+                            match (field.type_name.as_str(), width) {
+                                ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
+                                ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
+                                ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
+                                ("int", _) => AceStateValue::Int(bits as u32 as i32),
+                                // i64/u64 have no host value form yet; fail
+                                // closed rather than truncate.
+                                _ => return None,
+                            }
+                        }
+                        ListElemKind::Str => {
+                            if cursor + 4 > buf.len() {
+                                return None;
+                            }
+                            let len = u32::from_le_bytes(
+                                buf[cursor..cursor + 4].try_into().ok()?,
+                            ) as usize;
+                            cursor += 4;
+                            if cursor + len > buf.len() {
+                                return None;
+                            }
+                            let text = String::from_utf8(buf[cursor..cursor + len].to_vec()).ok()?;
+                            cursor += len;
+                            AceStateValue::Str(text)
+                        }
+                        ListElemKind::Record => return None,
+                    };
+                    fields.push((field.name.clone(), value));
+                }
+                AceStateValue::Record(fields)
+            }
+        };
+        values.push(value);
+    }
+    Some(AceStateValue::List(values))
+}
+
 /// Read one root-mode cell through its field entry.
 fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateValue> {
+    if let Some(element) = &cell.element {
+        return read_root_list(module, root, cell, element);
+    }
     let symbol = module.symbol(&cell.symbol).ok()?;
     // Safety: the field frame is `(state, out, cap, status) -> i32`; `out` is
     // a host buffer of `cap` bytes and `status` a host i32.

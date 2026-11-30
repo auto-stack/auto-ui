@@ -54,6 +54,12 @@ pub enum AceStateValue {
     /// PLAN-131 T-18：`double`/`f64` 状态字段。与 `F32` 同一按位判等规则
     ///（`-0.0 ≠ 0.0`、NaN payload 可判别），不经 f32 中转。
     F64(f64),
+    /// PLAN-1167 T-02：AC 根车道的 `List` 状态（元素为标量/`str`）。
+    List(Vec<AceStateValue>),
+    /// PLAN-1167 T-02b：记录列表元素的宿主值型——字段按**声明序**成对
+    ///（与回执 `elements.fields` 同序），标量/`str` 叶为值，嵌套记录/集合
+    /// 叶仍不是值型（装载期具名拒，绝不静默丢字段）。
+    Record(Vec<(String, AceStateValue)>),
 }
 
 impl PartialEq for AceStateValue {
@@ -64,6 +70,8 @@ impl PartialEq for AceStateValue {
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::F32(a), Self::F32(b)) => a.to_bits() == b.to_bits(),
             (Self::F64(a), Self::F64(b)) => a.to_bits() == b.to_bits(),
+            (Self::List(a), Self::List(b)) => a == b,
+            (Self::Record(a), Self::Record(b)) => a == b,
             _ => false,
         }
     }
@@ -85,13 +93,18 @@ impl From<&ComponentFieldValue> for AceStateValue {
 
 impl AceStateValue {
     /// 桥值 → 会话载荷值（同一值域拷贝；int 域检查在 mount 侧）。
-    pub(crate) fn to_field_value(&self) -> ComponentFieldValue {
+    pub(crate) fn to_field_value(&self) -> Option<ComponentFieldValue> {
         match self {
-            AceStateValue::Int(i) => ComponentFieldValue::Int(*i),
-            AceStateValue::Bool(b) => ComponentFieldValue::Bool(*b),
-            AceStateValue::Str(s) => ComponentFieldValue::Str(s.clone()),
-            AceStateValue::F32(f) => ComponentFieldValue::F32(*f),
-            AceStateValue::F64(f) => ComponentFieldValue::F64(*f),
+            AceStateValue::Int(i) => Some(ComponentFieldValue::Int(*i)),
+            AceStateValue::Bool(b) => Some(ComponentFieldValue::Bool(*b)),
+            AceStateValue::Str(s) => Some(ComponentFieldValue::Str(s.clone())),
+            AceStateValue::F32(f) => Some(ComponentFieldValue::F32(*f)),
+            AceStateValue::F64(f) => Some(ComponentFieldValue::F64(*f)),
+            // PLAN-1167: a list has no payload value form; dropping it here is
+            // fail-closed (the payload ABI carries scalars and `str` only).
+            AceStateValue::List(_) => None,
+            // T-02b: a record element has no payload value form either.
+            AceStateValue::Record(_) => None,
         }
     }
 }
@@ -885,7 +898,7 @@ impl AceStateEngine {
         }
         let payload: Vec<ComponentFieldValue> = match &args {
             None => Vec::new(),
-            Some(values) => values.iter().map(|v| v.to_field_value()).collect(),
+            Some(values) => values.iter().filter_map(|v| v.to_field_value()).collect(),
         };
         // PLAN-108（T-03c M3）：含 Http 效应的程序——派发经 job 式 provider
         // park/resume：会话不离开 UI 线程，挂起期间其它派发照常（提交在
@@ -1084,7 +1097,7 @@ impl AceStateEngine {
                     Some(values) => ScenarioOp::send_args_from_values(
                         new_idx,
                         m.clone(),
-                        &values.iter().map(initial_of).collect::<Vec<_>>(),
+                        &values.iter().filter_map(initial_of).collect::<Vec<_>>(),
                         anchor,
                     ),
                 });
@@ -1148,7 +1161,7 @@ impl AceStateEngine {
         let target = {
             let payload: Vec<ComponentFieldValue> = match &args {
                 None => Vec::new(),
-                Some(values) => values.iter().map(|v| v.to_field_value()).collect(),
+                Some(values) => values.iter().filter_map(|v| v.to_field_value()).collect(),
             };
             let slot = self.slot_mut(identity).expect("live checked above");
             let session = slot.session.as_mut().expect("live slot holds a session");
@@ -1297,18 +1310,19 @@ impl AceStateEngine {
                         s.identity.clone(),
                         s.states
                             .iter()
-                            .map(|(n, v)| {
-                                (
-                                    n.clone(),
-                                    match v {
-                                        AceStateValue::Int(i) => InitialValue::Int(*i as i64),
-                                        AceStateValue::Bool(b) => InitialValue::Bool(*b),
-                                        AceStateValue::Str(t) => InitialValue::Str(t.clone()),
-                                        AceStateValue::F32(f) => InitialValue::Float(*f),
-                                        AceStateValue::F64(f) => InitialValue::Double(*f),
-                                        AceStateValue::F64(f) => InitialValue::Double(*f),
-                                    },
-                                )
+                            .filter_map(|(n, v)| {
+                                let initial = match v {
+                                    AceStateValue::Int(i) => InitialValue::Int(*i as i64),
+                                    AceStateValue::Bool(b) => InitialValue::Bool(*b),
+                                    AceStateValue::Str(t) => InitialValue::Str(t.clone()),
+                                    AceStateValue::F32(f) => InitialValue::Float(*f),
+                                    AceStateValue::F64(f) => InitialValue::Double(*f),
+                                    // A list/record has no component-initial form.
+                                    AceStateValue::List(_) | AceStateValue::Record(_) => {
+                                        return None
+                                    }
+                                };
+                                Some((n.clone(), initial))
                             })
                             .collect(),
                     )
@@ -1395,14 +1409,15 @@ impl AceStateEngine {
 }
 
 /// 桥值 → 场景初值域（负控车道沿用；同一 int/bool/str 值域的拷贝映射）。
-pub(super) fn initial_of(v: &AceStateValue) -> InitialValue {
-    match v {
+pub(super) fn initial_of(v: &AceStateValue) -> Option<InitialValue> {
+    Some(match v {
         AceStateValue::Int(i) => InitialValue::Int(*i as i64),
         AceStateValue::Bool(b) => InitialValue::Bool(*b),
         AceStateValue::Str(s) => InitialValue::Str(s.clone()),
         AceStateValue::F32(f) => InitialValue::Float(*f),
         AceStateValue::F64(f) => InitialValue::Double(*f),
-    }
+        AceStateValue::List(_) | AceStateValue::Record(_) => return None,
+    })
 }
 
 /// PLAN-108（T-03c M2）：宿主 HTTP provider（reqwest blocking）。**阻塞语义**：

@@ -1168,3 +1168,97 @@ node Echo {
         .expect_err("an int cannot cross as a borrowed str");
     assert_eq!(name(&engine), "Solarized");
 }
+
+/// V-1167-READ (host): a `[]str` model field reads back from the state root as
+/// `AceStateValue::List` through the length/element frames; a record-element
+/// list is refused by name (no host value form yet).
+#[test]
+fn ac_node_desktop_reads_list_state_from_the_root() {
+    let Ok(collections) = std::env::var("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB") else {
+        eprintln!("SKIP: ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB is not set");
+        return;
+    };
+    let runtime =
+        std::env::var_os("ACE_TEXT_RUNTIME_LIB").expect("ACE_TEXT_RUNTIME_LIB is not set");
+    const LIST: &str = r#"
+node ListProbe {
+    msg { Set }
+    model {
+        var cities []str = ["Bei", "Jing"]
+        var n int = 3
+    }
+    view { col { text "probe" } }
+    on { .Set -> { .n = .n + 1 } }
+}
+"#;
+    const RECORDS: &str = r#"
+type Row {
+    m str
+    desktop int
+}
+node ListProbe {
+    msg { Set }
+    model {
+        var seed []Row = [Row { m: "Jan", desktop: 186 }]
+        var n int = 0
+    }
+    view { col { text "probe" } }
+    on { .Set -> { .n = .n + 1 } }
+}
+"#;
+    let build = |source: &str, name: &str| {
+        let dir = tempfile::tempdir().expect("module dir");
+        let product = ace_native::acmod::build_root(
+            source,
+            &format!("{name}.at"),
+            ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+            &["ac.runtime.text.v1".to_string(), "json.value/1".to_string()],
+            dir.path(),
+            &[
+                std::path::PathBuf::from(&runtime),
+                std::path::PathBuf::from(&collections),
+            ],
+        )
+        .unwrap_or_else(|e| panic!("build {name}: {e}"));
+        (dir, product)
+    };
+
+    let (dir, _product) = build(LIST, "list_probe");
+    let bridge = NodeDesktopBridge::load_ac(LIST, "list_probe.at", 1, Some(dir.path()))
+        .expect("list cells adopt");
+    let states = bridge.states(0).expect("state");
+    let cities = states
+        .iter()
+        .find(|(name, _)| name == "cities")
+        .map(|(_, value)| value.clone())
+        .expect("cities");
+    assert_eq!(
+        cities,
+        AceStateValue::List(vec![
+            AceStateValue::Str("Bei".to_string()),
+            AceStateValue::Str("Jing".to_string())
+        ]),
+        "{states:?}"
+    );
+
+    // PLAN-1167 T-02b: a record-element list reads back as record values —
+    // fields in declaration order (`Row { m str, desktop int }`).
+    let (records_dir, _) = build(RECORDS, "record_list_probe");
+    let records_bridge =
+        NodeDesktopBridge::load_ac(RECORDS, "record_list_probe.at", 1, Some(records_dir.path()))
+            .expect("record element lists adopt");
+    let record_states = records_bridge.states(0).expect("state");
+    let seed = record_states
+        .iter()
+        .find(|(name, _)| name == "seed")
+        .map(|(_, value)| value.clone())
+        .expect("seed");
+    assert_eq!(
+        seed,
+        AceStateValue::List(vec![AceStateValue::Record(vec![
+            ("m".to_string(), AceStateValue::Str("Jan".to_string())),
+            ("desktop".to_string(), AceStateValue::Int(186)),
+        ])]),
+        "{record_states:?}"
+    );
+}
