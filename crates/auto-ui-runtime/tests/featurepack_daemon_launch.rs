@@ -212,3 +212,146 @@ fn u06_real_launch_injects_host_env_and_reuses_verified_instance() {
     std::env::remove_var("NOTES_RETRY");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// AutoUI PLAN-135 / AutoGet PLAN-007: the production shape of a shared daemon
+/// with per-app credentials, resolved by the AutoUI runtime the way the native
+/// launch path asks for it — with the app's registry id, against a daemon that
+/// is really started and health-checked.
+#[test]
+fn scoped_daemon_resolves_each_native_consumer_through_the_real_manifest() {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_root("scoped-native");
+    let os_root = root.join("auto-os");
+    std::fs::create_dir_all(&os_root).unwrap();
+    let scope = root.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    let data_root = root.join("data");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let log = root.join("spawn.log");
+    let port = free_port();
+    let scape_cred = "ab".repeat(32);
+    let explorer_cred = "ef".repeat(32);
+    let policy = data_root.join("fp-policy.json");
+    std::fs::write(
+        &policy,
+        format!(
+            r#"{{"entries":[{{"principal":"auto-scape","cred":"{scape_cred}","operations":["read"],"book_scopes":[]}},{{"principal":"auto-explorer","cred":"{explorer_cred}","operations":["read"],"book_scopes":[]}}]}}"#
+        ),
+    )
+    .unwrap();
+    // Same nesting as the AutoOS manifest: the daemon is declared by its own
+    // app entry; consumers only name it. Their app entries carry no `daemon`.
+    std::fs::write(
+        os_root.join("apps.manifest"),
+        format!(
+            r#"{{"apps":[
+                {{"id":"auto-scape","repo":"apps/auto-scape","kind":"repo","launch":"native"}},
+                {{"id":"auto-get","repo":"apps/auto-get","daemon":{{
+                    "port": {port},
+                    "bin": "{}",
+                    "env_port": "FP_FIXTURE_PORT",
+                    "health_interface": "notes.fpack/1",
+                    "ready_timeout_ms": 20000,
+                    "instance_key": "autoget-135",
+                    "data_root": "{}",
+                    "env": {{ "FP_FIXTURE_LOG": "{}", "FP_FIXTURE_INTERFACE": "notes.fpack/1", "FP_FIXTURE_IDLE_MS": "60000" }},
+                    "host": {{
+                        "consumer_credentials": {{
+                            "auto-get": {{"env":"DOWNLOADS_FP_CRED","path":"{}","principal":"auto-get-center","field":"cred"}},
+                            "027-file-manager": {{"env":"DOWNLOADS_FP_CRED","path":"{}","principal":"auto-explorer","field":"cred"}},
+                            "auto-scape": {{"env":"AUTOGET_HANDOFF_CRED","path":"{}","principal":"auto-scape","field":"cred"}}
+                        }}
+                    }}
+                }}}}
+            ]}}"#,
+            escape_json(Path::new(FIXTURE_EXE)),
+            escape_json(&data_root),
+            escape_json(&log),
+            escape_json(&policy),
+            escape_json(&policy),
+            escape_json(&policy),
+        ),
+    )
+    .unwrap();
+    std::env::set_var("AUTO_OS_ROOT", &os_root);
+    std::env::set_var("AUTO_UI_DAEMON_SCOPE_DIR", &scope);
+    std::env::remove_var("AUTO_GET_DAEMON");
+    std::env::remove_var("AUTOGET_HANDOFF_CRED");
+
+    use auto_ui_runtime::ui::osconfig_daemon::{ManifestHostResolution, HostBackendEnv};
+    use std::time::Duration as StdDuration;
+    // The same call the native launch path makes, with the app's registry id.
+    let lookup = |consumer: &str| -> HostBackendEnv {
+        match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+            Path::new(".."),
+            "auto-get",
+            consumer,
+            StdDuration::from_secs(15),
+        ) {
+            ManifestHostResolution::Ready { url, env } => {
+                assert!(url.ends_with(&port.to_string()), "unexpected instance {url}");
+                env
+            }
+            other => panic!("consumer {consumer} did not resolve: {other:?}"),
+        }
+    };
+    let value = |env: &HostBackendEnv, key: &str| -> Option<String> {
+        env.entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+
+    // Asking without an app id yields nothing: a scoped daemon has no shared answer.
+    assert!(
+        !matches!(
+            auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared(
+                Path::new(".."),
+                "auto-get",
+                StdDuration::from_secs(15)
+            ),
+            ManifestHostResolution::Ready { .. }
+        ),
+        "an anonymous caller must not receive a scoped daemon's configuration"
+    );
+
+    let scape = lookup("auto-scape");
+    assert_eq!(
+        value(&scape, "AUTO_GET_DAEMON").as_deref(),
+        Some(format!("http://127.0.0.1:{port}").as_str()),
+        "the address key follows the daemon name"
+    );
+    assert_eq!(value(&scape, "AUTOGET_HANDOFF_CRED").as_deref(), Some(scape_cred.as_str()));
+    assert_eq!(value(&scape, "DOWNLOADS_FP_CRED"), None, "another app's key is absent");
+    assert!(scape.remove.contains(&"AUTOGET_HANDOFF_CRED".to_string()));
+    assert!(scape.remove.contains(&"AUTO_GET_DAEMON".to_string()));
+    // Resolving for a child never writes the credential into this process.
+    assert!(std::env::var("AUTOGET_HANDOFF_CRED").is_err());
+    assert!(std::env::var("AUTO_GET_DAEMON").is_err());
+
+    let explorer = lookup("027-file-manager");
+    assert_eq!(value(&explorer, "DOWNLOADS_FP_CRED").as_deref(), Some(explorer_cred.as_str()));
+    assert_eq!(value(&explorer, "AUTOGET_HANDOFF_CRED"), None);
+
+    let stranger = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        Path::new(".."),
+        "auto-get",
+        "auto-notes",
+        StdDuration::from_secs(15),
+    );
+    assert!(
+        !matches!(stranger, ManifestHostResolution::Ready { .. }),
+        "an app without a granted credential receives nothing"
+    );
+
+    // One shared instance served every lookup.
+    assert_eq!(spawn_log_lines(&log), 1, "the daemon is started once and reused");
+    assert!(probe_ready(&format!("http://127.0.0.1:{port}")));
+
+    stop_fixture(port);
+    std::env::remove_var("AUTO_OS_ROOT");
+    std::env::remove_var("AUTO_UI_DAEMON_SCOPE_DIR");
+    let _ = std::fs::remove_dir_all(&root);
+}

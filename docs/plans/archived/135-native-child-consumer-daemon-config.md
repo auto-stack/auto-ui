@@ -42,3 +42,5 @@ AutoGet 的共享下载服务从 [PLAN-134](archived/134-consumer-scoped-daemon-
 - 2026-12-01 · stage review | review_scope: final | plan_id: PLAN-135 | plan_revision: r1 | outcome: pass | worktree: D:/autostack/.wt/ui-135/auto-ui | reviewed_commit: b6b5879f（变基后 3834313f） | findings: 无阻塞；应修 2 条——消费 App 身份取调用方的启动名（按目录名启动且目录名≠注册 ID 时不匹配，记录为已知限制）、单测注释夸大覆盖范围（已改）；备注：进程内 App 对按 App 签发的服务仍拿不到地址（既有行为，非回归）。
 
 - `stage: merge | plan_id: PLAN-135 | plan_revision: r1 | outcome: pass | delivery_commit: master 快进 | spec: docs/specs/runtime/featurepack-daemon-hosting.md | archive: docs/plans/archived/135-native-child-consumer-daemon-config.md | next: done`
+
+- 2026-12-01 · 追加覆盖（AutoGet PLAN-007 T-04）：`featurepack_daemon_launch.rs::scoped_daemon_resolves_each_native_consumer_through_the_real_manifest`——按 AutoOS 清单的生产形状（共享服务由自己的条目声明，`consumer_credentials` 同时含下载中心、Explorer、AutoScape；消费方条目不带 `daemon`），以真实拉起并做健康核验的服务，验证原生子进程解析路径所调用的同一入口：带 App 注册 ID 得到各自地址与凭据（`AUTO_GET_DAEMON` / `AUTOGET_HANDOFF_CRED`、`DOWNLOADS_FP_CRED`），不带 ID 或未获授权的 App 得不到任何配置，凭据不写入本进程，服务只拉起一次。用例 1.69s；同文件既有 `u06` 2/2 通过（3.49s）。
