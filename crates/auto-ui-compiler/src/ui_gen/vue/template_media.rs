@@ -3584,6 +3584,14 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                                 ),
                             };
                             attrs.push(format!("@mousemove=\"{}\"", arrow));
+                            if matches!(
+                                props.get("sample-button-positions"),
+                                Some(AuraPropValue::Expr(auto_lang_core::ast::Expr::Bool(true)))
+                            ) {
+                                // Sample the coordinates before the normal button handler.
+                                attrs.push(format!("@mousedown.capture=\"{}\"", arrow));
+                                attrs.push(format!("@mouseup.capture=\"{}\"", arrow));
+                            }
                             continue;
                         }
                         let mut handler_fn = self.handler_to_function_call_with_params(

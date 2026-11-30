@@ -691,3 +691,89 @@ widget HoverFixture {
     println!("actual rendered hover, seek args and cleanup: {elapsed:.3?}");
     assert!(elapsed.as_secs_f32() <= 10.0, "hover test overran");
 }
+
+// The workspace must keep receiving movement and release after the pointer
+// leaves the handle itself.
+#[test]
+fn workspace_mouse_area_delivers_drag_across_nested_regions() {
+    use auto_ui_runtime::ui::desktop_protocol::{headless::HeadlessSurface, message::DisplayOp};
+    use iced::{mouse, Event, Point};
+
+    let source = r#"
+widget App {
+    msg { Begin, Track(float, float), Finish, Cancel }
+    model {
+        var dragging bool = false
+        var candidate_right bool = false
+        var state str = "Ready"
+    }
+    view {
+        col (style: "h-full w-full bg-background") {
+            row (style: "h-10 shrink-0") {
+                text .state
+            }
+            mouse-area (style: "w-[400px] h-[200px]", coords: "400x200", sample-button-positions: true, onmousemove: .Track, onmouseup: .Finish, onmouseleave: .Cancel, onkeydown.escape: .Cancel) {
+                row (style: "w-full h-full") {
+                    mouse-area (style: "w-[40px] h-full", onmousedown: .Begin) {
+                        col (style: "w-[40px] h-full bg-primary") { text "Handle" }
+                    }
+                    col (style: "w-[360px] h-full bg-muted") { text "Drop region" }
+                }
+            }
+        }
+    }
+    on {
+        .Begin -> {
+            .dragging = true
+            .candidate_right = false
+            .state = "Started"
+        }
+        .Track(x float, y float) -> {
+            if .dragging && x > 200.0 {
+                .candidate_right = true
+                .state = "Over right"
+            }
+        }
+        .Finish -> {
+            if .dragging {
+                .dragging = false
+                .state = if .candidate_right { "Committed right" } else { "Released" }
+            }
+        }
+        .Cancel -> {
+            if .dragging {
+                .dragging = false
+                .state = "Cancelled"
+            }
+        }
+    }
+}
+"#;
+    let mut surface = HeadlessSurface::new(load_inline(source), 780.0, 500.0);
+    let point_in = |surface: &mut HeadlessSurface<DynamicComponent>, label: &str| {
+        surface
+            .render_frame_v2()
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                DisplayOp::TextStyled { text, x, y, .. } if text == label => {
+                    Some(Point::new(*x + 5.0, *y + 5.0))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+
+    let handle = point_in(&mut surface, "Handle");
+    let target = point_in(&mut surface, "Drop region") + iced::Vector::new(225.0, 0.0);
+    surface.point_at(Some(handle));
+    surface.update(&[Event::Mouse(mouse::Event::CursorMoved { position: handle })]);
+    surface.update(&[Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+    point_in(&mut surface, "Started");
+
+    // Release must use the endpoint even when intermediate move samples
+    // are coalesced by the pointer stream.
+    surface.point_at(Some(target));
+    surface.update(&[Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
+    point_in(&mut surface, "Committed right");
+}

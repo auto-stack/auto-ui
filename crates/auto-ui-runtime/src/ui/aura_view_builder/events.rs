@@ -185,7 +185,7 @@ impl<'a> AuraViewBuilder<'a> {
             // 并保留实例身份——此前 TypedInst 落 other 臂整体克隆，坐标丢失
             // （嵌套组件画布/图表的 mousemove 静默失效）。
             let base_for_handler = base.clone();
-            crate::ui::view::PointerMoveHandler::with_base(
+            let handler = crate::ui::view::PointerMoveHandler::with_base(
                 move |x: f32, y: f32| match &base_for_handler {
                     DynamicMessage::Typed {
                         widget_name,
@@ -222,7 +222,15 @@ impl<'a> AuraViewBuilder<'a> {
                     other => other.clone(),
                 },
                 base,
-            )
+            );
+            if matches!(
+                props.get("sample-button-positions"),
+                Some(AuraPropValue::Expr(Expr::Bool(true)))
+            ) {
+                handler.with_button_positions()
+            } else {
+                handler
+            }
         });
         let extent = self
             .extract_string_with(props, "coords", bindings)

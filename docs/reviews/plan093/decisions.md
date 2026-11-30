@@ -1,6 +1,6 @@
 # PLAN-093 r2 T-01 机制验证
 
-基线为 AutoUI `895fa2b40f69c5d44ffa6dec32e35bd240095523`，执行树 `D:/autostack/.wt/ui-093/auto-ui`，分支 `codex/ui-093-dock-layout`。同组依赖固定到 AutoLang `ce60ffa542`、AutoDown `456c86ac`、AutoWeb `5d974063`。本记录尚未关闭 T-01。
+基线为 AutoUI `895fa2b40f69c5d44ffa6dec32e35bd240095523`，执行树 `D:/autostack/.wt/ui-093/auto-ui`，分支 `codex/ui-093-dock-layout`。同组依赖固定到 AutoLang `ce60ffa542`、AutoDown `456c86ac`、AutoWeb `5d974063`。T-01 的机制探针已完成。后续产品门覆盖正式包及 041。
 
 ## 插槽与内容身份
 
@@ -34,3 +34,11 @@ Windows 工具以 Cargo dev profile 构建，耗时 148.7479565 秒，SHA-256 `6
 尺寸脚本分别把 507−7 和 602−14 作为可分配尺寸，在比例低于最小值时比较重新分配的整数结果。探针送入算好的宽度并验证真实投影。T-02 实现求解器并验证序列化权重的最大余数规范化。候选 Vue 截图 SHA-256 `0d3fdbb59a0b14a64dc5ad1d3cdc5d7abcde5411fe3dc45c55a240ad32514af0`。Windows 插槽追踪 SHA-256 `0f306586c5be006b99ce434c27cfae6568349cfa58d831a0245b4cb1d0d2dd52`，几何追踪 SHA-256 `b32d2726235be4582943785da74d2943d6190bf8cb55b8e13bb25b73dded7014`。
 
 用户授权修复兄弟 AutoLang 仓的 Linux 构建。修复后 Ubuntu WSL 上 `cargo check --locked -p ace-av-core` 通过，含库和 Linux runner，10.37 秒。日志 SHA-256 `08a492cd70e93a554afc773e684da7088c8104a27981b84ab8fe8eee08de0517`。实际 Linux 工具构建和产品启动仍待验证。
+
+## 机制决定
+
+- 保留字面量插槽填充，动态选择器在 outlet 作用域读取名字，内容及事件由调用方 builder 求值。控件几何由同级容器上的数字 CSS 声明实现。坐标变化可以独立于内容节点的父关系。
+- 双轨支持在按下和释放时采样真实坐标。Windows 离屏原生渲染器在故意省略中间移动事件时，按下控件后在另一目标释放仍读回正确候选。该用例执行和清理 0.404021 秒，普通局部移动采样用例观察到 33ms 限频的反例。
+- Linux 默认 VM 工具通过源码 dev build。Ubuntu 22.04 WSL2 / Xvfb 下首次 Linux 原生内容探针 1.539944 秒，退出后新会话 0.583288 秒。两个会话用独立 MCP 端口，窗口均具有效 X11 标识。原生输入由组件调用位接收，换位后仍按实际 bounds 和输入值读回，正常退出后 TCP 拒绝连接并可重新绑定。
+- AutoLang Linux 前置提交为 `e1297ebfd3`、`4c43a8cf90`。Windows DLL 专用准备加载按平台门控。AutoUI 默认产品工具与可选 ACE 桌面路径保有各自的 feature 边界。Linux 产品证据使用默认工具，本轮观测范围为普通 VM。
+- 041 原动作和编辑业务归 EditorStore。后续 V-03/V-04/V-06 仍须实际验证 CodeEditor 光标、撤销、持久化与焦点、双实例以及 Q-01 视觉，单次原生输入探针不关闭这些验收。
