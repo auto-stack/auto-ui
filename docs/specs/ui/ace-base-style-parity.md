@@ -70,7 +70,7 @@
 | Vue 模板生成器（AV `widget` 页） | `auto-ui-runtime/src/ui/ace_package_sfc.rs` | 通用元素发射点 `plan132_default_classes`；`text`→`span`；`id` 透传 |
 | Iced 包面（路由页） | `ace_node_desktop/package_view.rs` | `style()` 的默认分支；无点击目标的按钮保持为按钮 |
 | Iced 组件面 | `ace_node_desktop/widgets.rs` | `items()` 的单一取类点；组合面板 `widgets/composite.rs` 的触发器 |
-| Vue 受检渲染器（包面） | `ace_package_sfc/checked_widget_view.js` | **未接入**（见 §6） |
+| Vue 受检渲染器（包面） | `ace_package_sfc/checked_widgets.rs` + `checked_widget_view.js` | 生成时内嵌 `aceBaseDefaults` 与 `aceButtonPresets`（variant × size）；渲染器查表，共用表优先于其残留的逐标签项 |
 
 三条 Iced 路径都从同一张表取值；同一个源在不同入口下可能走不同渲染器，
 修改时三条都要覆盖（PLAN-132 第 5–6 轮实证：Sheet 实际走组合面板路径）。
@@ -96,9 +96,17 @@
   Demo 源、两端渲染器三方互锁。
 - 对拍：`examples/ui/ace-base-style-parity/tools/parity_report.py` 输出 Vue 左/Iced 右
   拼接、SHA-256 与差异表；统一取 1600×1100 逻辑视口。
+- **数值断言（调色板）**：同一页同一主题下，一端的每个主导色（占像素 ≥ 0.05%，底色除外）
+  必须在另一端找到各通道差 ≤ 2 的配对色；未配对的颜色逐端列出。差异像素比与分块表
+  只作定位，不作判定（浏览器与 Iced 的字形光栅化本就不同）。
 - **未关闭项**（如实边界）：
   - Vue 受检渲染器未接入共用表；
   - Iced 预览卡内容的水平居中未生效（以触发器为锚的浮层部件占满整行）；
   - Iced 窗口的交互态（打开、遮罩、焦点）缺像素证据，当前只有单测与关闭态截图；
   - Iced 字号整体略小、行高更大，与 Vue 仍有可见差；
-  - 表格（`table`/`thead`/`tbody`/`tr`/`th`/`td`）两端均无默认样式。
+  - 表格（`table`/`thead`/`tbody`/`tr`/`th`/`td`）两端均无默认样式；
+  - **语义色不一致**（调色板断言实测，首页深色）：`destructive` 按钮 Vue 为
+    `#7f1d1d`（`--destructive: 0 62.8% 30.6%`），Iced 为 `#ef4444`（`style/color.rs` 的
+    硬编码回退）；`secondary` 按钮 Vue 为 `rgb(52,66,86)`（`--secondary: 215 25% 27%`），
+    Iced 为 `#242946`。编译器主题层把这两个语义色映射到主题令牌，说明桌面窗口运行时
+    安装的主题与 `index.css` 所用内置主题不是同一份（或缺令牌），待单独核对。

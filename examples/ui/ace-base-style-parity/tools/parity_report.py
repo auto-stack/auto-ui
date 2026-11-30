@@ -8,7 +8,10 @@ SHA-256 of every input and output, the differing-pixel ratio (a pixel differs wh
 any channel differs by more than `--tolerance`), the mean channel delta, and a
 coarse tile table (differing ratio per tile) that locates where the two ends
 disagree. The tile table is a locator, not a verdict: glyph rasterisation differs
-between a browser and Iced by design.
+between a browser and Iced by design. The palette check is the numeric
+assertion: every dominant colour (fills, borders, muted surfaces) on one
+end must have a partner on the other within the tolerance; unmatched
+colours are listed per end.
 """
 import argparse
 import hashlib
@@ -58,12 +61,39 @@ def analyse(vue, iced, tolerance):
     return {"differing_ratio": round(changed / total, 5), "mean_channel_delta": round(mean, 3)}
 
 
+def dominant_palette(image, min_ratio, exclude):
+    """Colours covering at least `min_ratio` of the image (solid fills, borders, text)."""
+    colours = image.getcolors(maxcolors=1 << 24) or []
+    total = image.size[0] * image.size[1]
+    palette = []
+    for count, colour in colours:
+        if count / total >= min_ratio and all(max(abs(c - e) for c, e in zip(colour, bg)) > 8 for bg in exclude):
+            palette.append((colour, count))
+    palette.sort(key=lambda item: -item[1])
+    return palette
+
+
+def palette_parity(vue, iced, tolerance, min_ratio):
+    """Every dominant colour on one end must have a partner within `tolerance` on the other."""
+    backgrounds = [vue.getpixel((4, vue.size[1] - 4)), iced.getpixel((4, iced.size[1] - 4))]
+    left = dominant_palette(vue, min_ratio, backgrounds)
+    right = dominant_palette(iced, min_ratio, backgrounds)
+    near = lambda colour, pool: any(max(abs(c - o) for c, o in zip(colour, other)) <= tolerance for other, _ in pool)
+    return {
+        "vue": [list(colour) for colour, _ in left],
+        "iced": [list(colour) for colour, _ in right],
+        "vue_unmatched": [list(colour) for colour, _ in left if not near(colour, right)],
+        "iced_unmatched": [list(colour) for colour, _ in right if not near(colour, left)],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     parser.add_argument("--set", action="append", default=[])
     parser.add_argument("--tiles", default="8x5")
     parser.add_argument("--tolerance", type=int, default=2)
+    parser.add_argument("--palette-ratio", type=float, default=0.0005, help="minimum share of pixels for a colour to count as dominant")
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
     cols, rows = (int(v) for v in args.tiles.split("x"))
@@ -83,6 +113,7 @@ def main():
         stitch.save(out_png)
         metrics = analyse(vue, iced, args.tolerance)
         table = tile_table(vue, iced, cols, rows, args.tolerance)
+        palette = palette_parity(vue, iced, args.tolerance, args.palette_ratio)
         entry = {
             "name": name,
             "vue": {"path": vue_path, "sha256": sha256(vue_path)},
@@ -91,6 +122,7 @@ def main():
             "size": list(vue.size),
             **metrics,
             "tiles": table,
+            "palette": palette,
         }
         report["sets"].append(entry)
         lines += [
@@ -100,6 +132,9 @@ def main():
             f"- iced `{iced_path}` `{entry['iced']['sha256'][:16]}`",
             f"- stitch `{out_png}` `{entry['stitch']['sha256'][:16]}`",
             f"- differing pixels {metrics['differing_ratio']:.3%}, mean channel delta {metrics['mean_channel_delta']}",
+            f"- dominant colours: vue {len(palette['vue'])}, iced {len(palette['iced'])}; unmatched vue {len(palette['vue_unmatched'])}, iced {len(palette['iced_unmatched'])}",
+            "  - vue unmatched: " + ", ".join(f"#{r:02x}{g:02x}{b:02x}" for r, g, b in palette["vue_unmatched"]),
+            "  - iced unmatched: " + ", ".join(f"#{r:02x}{g:02x}{b:02x}" for r, g, b in palette["iced_unmatched"]),
             "", "| row | " + " | ".join(f"col{c}" for c in range(cols)) + " |",
             "|---|" + "---|" * cols,
         ]
@@ -110,7 +145,10 @@ def main():
     with open(os.path.join(args.out, "report.md"), "w", encoding="utf-8", newline="\n") as handle:
         handle.write("\n".join(lines) + "\n")
     for entry in report["sets"]:
-        print(entry["name"], entry["differing_ratio"], entry["mean_channel_delta"])
+        palette = entry["palette"]
+        print(entry["name"], entry["differing_ratio"], entry["mean_channel_delta"],
+              "palette vue/iced", len(palette["vue"]), len(palette["iced"]),
+              "unmatched", len(palette["vue_unmatched"]), len(palette["iced_unmatched"]))
 
 
 if __name__ == "__main__":
