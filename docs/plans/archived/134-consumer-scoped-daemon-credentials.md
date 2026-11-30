@@ -65,3 +65,8 @@ OS-082 的真实 Vue 桌面同时运行两个独立代理，已完成任务提�
   2fe9d5192497e108edd9ab8069a3a8f873942ed7，规范原文 docs/specs/runtime/featurepack-daemon-hosting.md
   回读 SHA-256 84dc1a8e70f3e08d69a9df2b66ed150724ce826d82d94dfd21cf00d5c95139e6。归档 3/3。发布标记 auto-ui-plan-134 指向交付提交。
   OS-082 完成复验后清理共享组中的构建树和证据。
+
+- 2026-11-30 · 发布回读。GitHub master 1c483d298656ab34c19f37dc56c79f3691368212
+  包含归档，auto-ui-plan-134 指向精确交付 2fe9d5192497e108edd9ab8069a3a8f873942ed7。
+  OS-082 已用等价构建从主干重跑双代理、下载、定位和重启持久性，也验证了 Notes
+  legacy 单凭据实际桌面路由。准备删除已登记的临时证据与 worktree。
