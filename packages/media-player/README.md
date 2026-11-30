@@ -57,6 +57,7 @@ MediaPlayer (
 [媒体预览样例](../../examples/media-preview/README.md)。
 布局与状态参考 [执行与视觉指南](../../docs/design/autoui/common-components-execution-and-visual-guide.md)。
 
-Native VM 需要带 `mpv-widget` 功能的 UI 工具和可装载的 libmpv。
+首批验收覆盖 Windows 原生 VM 和 Vue。Windows 需要带 mpv-widget 功能的
+UI 工具和可装载的 libmpv。Linux 原生另行验收。
 Vue 使用浏览器的媒体策略，直接点击播放进行用户激活。片源可用性取决于
 后端和浏览器支持的编码。

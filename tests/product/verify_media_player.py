@@ -6,6 +6,8 @@ the verification command. The run consumes those materials with ordinary control
 """
 import argparse
 import contextlib
+import ctypes
+from functools import partial
 import http.server
 import json
 import os
@@ -17,12 +19,19 @@ import subprocess
 import threading
 import time
 
-from verify_file_dialog import Session, free_port, owned_tree, processes, sha, windows_for
+from verify_file_dialog import Session, free_port, sha, windows_for
 
 REPO = Path(__file__).resolve().parents[2]
 APP_SOURCE = REPO / "examples/media-preview"
 PACKAGE_SOURCE = REPO / "packages/media-player"
 MEDIA_FILES = ("audio.wav", "video.webm", "broken.webm")
+VUE_PROJECT = Path("examples/media-preview/gen/front/vue")
+VUE_ASSETS = VUE_PROJECT / "dist"
+
+
+def directory_inputs(root):
+    return {path.relative_to(root).as_posix(): sha(path) for path in sorted(root.rglob("*"))
+            if path.is_file()}
 
 
 def workspace_inputs():
@@ -65,18 +74,23 @@ def prepare(args):
         "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-c:a", "libopus", str(media / "video.webm"),
     ], check=True)
     (media / "broken.webm").write_bytes(b"This fixture is not media.\n")
+    vue_assets = {}
     if args.backend == "vue":
-        env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
+        env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin), NODE_ENV="development")
         pnpm = shutil.which("pnpm")
         if not pnpm:
             raise RuntimeError("vue_preparation: pnpm is required")
         with (stage / "prepare-vue.log").open("wb") as log:
             subprocess.run([str(args.auto_bin), "gen", "-p"], cwd=app, env=env,
                            stdout=log, stderr=subprocess.STDOUT, check=True)
-            subprocess.run([pnpm, "install"], cwd=app / "gen/front/vue", env=env,
+            subprocess.run([pnpm, "install"], cwd=stage / VUE_PROJECT, env=env,
                            stdout=log, stderr=subprocess.STDOUT, check=True)
+            subprocess.run([pnpm, "exec", "vite", "build", "--mode", "development", "--minify", "false"],
+                           cwd=stage / VUE_PROJECT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        vue_assets = directory_inputs(stage / VUE_ASSETS)
+        assert "index.html" in vue_assets
     manifest = {
-        "backend": args.backend, "media_port": media_port, "source": inputs,
+        "backend": args.backend, "media_port": media_port, "source": inputs, "vue_assets": vue_assets,
         "materialized": {name: sha(stage / name) for name in inputs},
         "tools": {"auto": sha(args.auto_bin), "ui_tool": sha(args.ui_tool_bin)},
         "fixtures": {name: sha(media / name) for name in MEDIA_FILES},
@@ -84,11 +98,20 @@ def prepare(args):
     (stage / "prepared.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
-class FixtureFiles(http.server.BaseHTTPRequestHandler):
+class FixtureFiles(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
     def do_GET(self):
         name = self.path.removeprefix("/")
+        if name == "expired.webm":
+            self.server.expired_requested.set()
+            self.send_error(410)
+            return
         if name not in MEDIA_FILES:
-            self.send_error(404)
+            return super().do_GET()
+        if name == "audio.wav" and not self.server.audio_ready.wait(timeout=3):
+            self.send_error(504)
             return
         data = (self.server.media / name).read_bytes()
         start, end = 0, len(data) - 1
@@ -107,22 +130,32 @@ class FixtureFiles(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "audio/wav" if name.endswith(".wav") else "video/webm")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
         if byte_range:
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
         self.end_headers()
-        self.wfile.write(data[start:end + 1])
+        try:
+            self.wfile.write(data[start:end + 1])
+        except ConnectionError:
+            # Replacing the media can cancel an in-flight range request.
+            pass
 
 
 @contextlib.contextmanager
-def fixture_server(media, port):
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), FixtureFiles) as server:
+def fixture_server(media, port, site):
+    handler = partial(FixtureFiles, directory=site)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
         server.media = media
+        server.expired_requested = threading.Event()
+        server.audio_ready = threading.Event()
+        server.audio_ready.set()
         worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
                                   daemon=True)
         worker.start()
         try:
-            yield
+            yield server
         finally:
+            server.audio_ready.set()
             server.shutdown()
             worker.join()
 
@@ -147,14 +180,26 @@ def child(command, cwd, env, log_path):
                 process.wait(timeout=5)
 
 
+def native_process_tree(process):
+    import psutil
+
+    parent = psutil.Process(process.pid)
+    return {parent, *parent.children(recursive=True)}
+
+
 class Native(Session):
     def __init__(self, process, port, out, index):
         self.process, self.port, self.out, self.index = process, port, out, index
         self.trace = []
         self.wait_text("未选择媒体", timeout=8)
-        self.owned = set(owned_tree(process.pid))
-        self.windows = windows_for(self.owned)
-        assert len(self.windows) == 1, self.windows
+        deadline = time.monotonic() + 1.0
+        while True:
+            self.owned = native_process_tree(process)
+            self.windows = windows_for({p.pid for p in self.owned})
+            if len(self.windows) == 1:
+                break
+            assert time.monotonic() < deadline, (self.windows, self.owned)
+            time.sleep(.02)
 
     def wait_text(self, label, timeout=3):
         return self.wait(lambda tree: f'"{label}"' in tree, timeout=timeout)
@@ -165,36 +210,131 @@ class Native(Session):
             return match is not None and lower <= float(match[1]) <= upper
         return self.wait(within, timeout=timeout)
 
-    def fill_seek(self, value):
+    def seek_input(self):
         match = re.search(r'input #((?:vnode|aura)_\d+) \{[^}]*placeholder: "定位秒数"', self.snapshot())
         assert match, "seeking input is absent"
-        self.call("autoui_type", element_id=match[1], text=str(value))
+        return match[1]
+
+    def fill_seek(self, value):
+        self.call("autoui_type", element_id=self.seek_input(), text=str(value))
+
+    def submit_seek(self):
+        self.call("autoui_action", element_id=self.seek_input(), action="submit")
+
+    def disabled(self, label):
+        pattern = r'button #(?:vnode|aura)_\d+ "' + re.escape(label) + r'" \{[^}]*\}'
+        button = re.search(pattern, self.snapshot())
+        return bool(button and "disabled" in button[0])
+
+    def action_node(self, label, index):
+        buttons = re.findall(
+            r'button #((?:vnode|aura)_\d+) "' + re.escape(label) + '"', self.snapshot())
+        return buttons[index]
+
+    def press_at(self, label, index):
+        node = self.action_node(label, index)
+        self.call("autoui_action", element_id=node, action="press")
+        return node
+
+    def verify_removed(self, node):
+        error, message = self.call("autoui_action", allow_error=True, element_id=node, action="press")
+        assert error and re.search(r"VNode not found|Stale action identity", message), message
+
+    def resize(self, width=420, height=560):
+        user = ctypes.windll.user32
+        user.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        assert user.SetWindowPos(self.windows[0]["handle"], None, 0, 0, width, height, 0x16)
+
+    def capture(self):
+        from ctypes import wintypes
+        from PIL import Image
+        import win32gui
+        import win32ui
+
+        hwnd = self.windows[0]["handle"]
+        awareness = ctypes.windll.user32.SetThreadDpiAwarenessContext
+        awareness.argtypes = [ctypes.c_void_p]
+        awareness.restype = ctypes.c_void_p
+        previous_context = awareness(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+        assert previous_context
+        try:
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            size = (right - left, bottom - top)
+            raw_dc = win32gui.GetDC(hwnd)
+            window_dc = win32ui.CreateDCFromHandle(raw_dc)
+            capture_dc = window_dc.CreateCompatibleDC()
+            bitmap = win32ui.CreateBitmap()
+            bitmap.CreateCompatibleBitmap(window_dc, *size)
+            previous_bitmap = capture_dc.SelectObject(bitmap)
+            try:
+                print_window = ctypes.windll.user32.PrintWindow
+                print_window.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+                # PW_CLIENTONLY | PW_RENDERFULLCONTENT includes the composed GPU surface.
+                assert print_window(hwnd, capture_dc.GetSafeHdc(), 3), "Window capture failed"
+                return Image.frombytes("RGB", size, bitmap.GetBitmapBits(True), "raw", "BGRX", 0, 1)
+            finally:
+                capture_dc.SelectObject(previous_bitmap)
+                win32gui.DeleteObject(bitmap.GetHandle())
+                capture_dc.DeleteDC()
+                win32gui.ReleaseDC(hwnd, raw_dc)
+        finally:
+            awareness(previous_context)
+
+    def screenshot(self, name):
+        path = self.out / f"{self.index}-{name}.png"
+        self.capture().save(path, compress_level=1)
+        return {"path": str(path), "sha256": sha(path)}
+
+    def frame(self, label, channel):
+        deadline = time.monotonic() + 1.2
+        while True:
+            frame = self.capture()
+            pixels = frame.resize((80, 100)).get_flattened_data()
+            colored = sum(pixel[channel] > 135 and all(
+                pixel[channel] > other + 75 for index, other in enumerate(pixel) if index != channel
+            ) for pixel in pixels)
+            if colored > 80:
+                frame.save(self.out / f"{self.index}-{label}.png", compress_level=1)
+                return
+            assert time.monotonic() < deadline, (label, colored, frame.size)
+            time.sleep(.025)
 
     def close_window(self):
-        self.owned |= set(owned_tree(self.process.pid))
+        self.owned |= native_process_tree(self.process)
         window = self.windows[0]["handle"]
         if os.name == "nt":
-            import ctypes
             assert ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0)
         else:
             subprocess.run(["wmctrl", "-i", "-c", window], check=True, timeout=2)
         assert self.process.wait(timeout=5) == 0
-        assert not self.owned.intersection(processes())
+        assert not any(p.is_running() for p in self.owned), self.owned
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", self.port))
 
 
 class Browser:
-    def __init__(self, page):
-        self.page = page
+    def __init__(self, page, out):
+        self.page, self.out = page, out
 
     def press(self, label):
         self.page.get_by_role("button", name=label, exact=True).click(timeout=2000)
 
+    def press_at(self, label, index):
+        locator = self.page.get_by_role("button", name=label, exact=True).nth(index)
+        node = locator.element_handle(timeout=2000)
+        locator.click(timeout=2000)
+        return node
+
+    def verify_removed(self, node):
+        assert not node.evaluate("(node) => node.isConnected")
+
     def wait_text(self, label, timeout=3):
-        self.page.get_by_text(label, exact=True).wait_for(timeout=timeout * 1000)
-        return self.page.locator("body").inner_text()
+        self.page.get_by_text(label, exact=True).first.wait_for(timeout=timeout * 1000)
+        return self.page.locator("body").inner_text(timeout=1000)
 
     def wait_time(self, lower, upper, timeout=3):
         self.page.wait_for_function("""([lower, upper]) => {
@@ -205,128 +345,243 @@ class Browser:
     def fill_seek(self, value):
         self.page.get_by_placeholder("定位秒数").fill(str(value))
 
+    def submit_seek(self):
+        self.page.get_by_placeholder("定位秒数").press("Enter", timeout=2000)
 
-def playback(driver, report):
-    def case(name, behavior):
-        then = time.monotonic()
-        try:
-            behavior()
-        except Exception as error:
-            report.append({"id": name, "result": "fail", "seconds": time.monotonic() - then,
-                           "detail": str(error)})
-            raise
-        seconds = time.monotonic() - then
-        report.append({"id": name, "result": "pass" if seconds <= 10 else "fail", "seconds": seconds})
-        assert seconds <= 10, f"{name} exceeded the 10-second case budget"
+    def disabled(self, label):
+        return self.page.get_by_role("button", name=label, exact=True).is_disabled()
 
+    def screenshot(self, name):
+        target = self.out / f"vue-{name}.png"
+        self.page.screenshot(path=target, timeout=2000, animations="disabled")
+        return {"path": str(target), "sha256": sha(target)}
+
+    def frame(self, label, channel):
+        self.page.wait_for_function("""channel => {
+            const video = document.querySelector("video");
+            if (!video.videoWidth || video.seeking) return false;
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 1;
+            const context = canvas.getContext("2d", {willReadFrequently: true});
+            context.drawImage(video, 0, 0, 1, 1);
+            const pixel = context.getImageData(0, 0, 1, 1).data;
+            return pixel[channel] > 135 && [0, 1, 2].every(
+                index => index === channel || pixel[channel] > pixel[index] + 75
+            );
+        }""", arg=channel, timeout=1500)
+        self.screenshot(label)
+
+
+def case(report, name, behavior):
+    then = time.monotonic()
+    try:
+        behavior()
+    except Exception as error:
+        report.append({"id": name, "result": "fail", "seconds": time.monotonic() - then,
+                       "detail": str(error)})
+        raise
+    seconds = time.monotonic() - then
+    report.append({"id": name, "result": "pass" if seconds <= 10 else "fail", "seconds": seconds})
+    assert seconds <= 10, f"{name} exceeded the 10-second case budget"
+
+def playback(driver, server, report):
     def audio():
-        driver.press("试听 WAV")
-        driver.wait_text("已暂停")
+        server.audio_ready.clear()
+        try:
+            driver.press("试听 WAV")
+            state = driver.wait_text("载入中…")
+            assert "时长未知" in state and driver.disabled("定位")
+            driver.screenshot("loading")
+        finally:
+            server.audio_ready.set()
         assert re.search(r"0 / 4 秒", driver.wait_text("已暂停"))
+        driver.press("提高音量")
+        driver.press("1.5×")
         driver.press("播放")
         driver.wait_text("正在播放")
-        driver.wait_time(0.3, 3.9)
+        driver.wait_time(0.2, 3.9)
+        driver.wait_text("60%")
         driver.press("暂停")
         driver.wait_text("已暂停")
+        assert driver.disabled("1.5×")
+        if isinstance(driver, Browser):
+            video = driver.page.locator("video")
+            assert video.evaluate("(video) => video.paused && video.volume === .6 && video.playbackRate === 1.5")
 
     def repeat_seek():
         driver.press("预览 WebM")
         driver.wait_text("已暂停")
-        for requested in (20, 10):
-            driver.fill_seek(requested)
-            driver.press("定位")
-            driver.wait_time(requested - 0.1, requested + 0.1)
+        driver.fill_seek(20)
+        driver.press("定位")
+        driver.wait_time(19.9, 20.1)
+        driver.frame("blue-seek", 2)
         driver.press("播放")
         driver.wait_text("正在播放")
-        driver.wait_time(10.3, 14)
-        driver.press("暂停")
-        driver.wait_text("已暂停")
+        driver.wait_time(20.02, 23)
         driver.fill_seek(10)
         driver.press("定位")
-        driver.wait_time(9.9, 10.1)
+        driver.wait_time(9.9, 10.25)
+        driver.frame("red-seek", 0)
+        driver.wait_time(10.35, 14)
+        driver.fill_seek(10)
+        driver.submit_seek()
+        driver.wait_time(9.9, 10.25)
+        driver.press("暂停")
+        driver.wait_text("已暂停")
+
+    def independent_instances():
+        if isinstance(driver, Native):
+            driver.resize(900, 920)
+        driver.press("播放")
+        driver.press("打开副视图")
+        driver.wait_text("副视图")
+        alternate = driver.press_at("试听 WAV", 1)
+        timeline = driver.wait_text("已暂停")
+        assert re.search(r"0 / 4 秒", timeline)
+        driver.press("关闭副视图")
+        driver.wait_text("打开副视图")
+        driver.verify_removed(alternate)
+        driver.wait_time(10.3, 22)
+        driver.wait_text("正在播放")
+        if isinstance(driver, Native):
+            driver.resize()
 
     def bad_source():
         driver.press("损坏文件")
         driver.wait_text("播放失败")
+        assert driver.disabled("定位") and not driver.disabled("播放")
+        driver.screenshot("failed-source")
+        driver.press("过期地址")
+        assert server.expired_requested.wait(timeout=2), "the current media did not fetch the expired URI"
+        state = driver.wait_text("播放失败")
+        assert "播放结束" not in state and driver.disabled("定位")
         driver.press("清除媒体")
         driver.wait_text("未选择媒体")
+        assert driver.disabled("播放")
 
-    case("pcm-wav-play-pause", audio)
-    case("vp8-webm-seek-replay", repeat_seek)
-    case("invalid-source-and-clear", bad_source)
+    case(report, "pcm-wav-play-pause", audio)
+    case(report, "vp8-webm-seek-replay", repeat_seek)
+    case(report, "independent-instance-and-removed-control", independent_instances)
+    case(report, "invalid-source-and-clear", bad_source)
+
+
+def verify_native(args, app, server, results, start):
+    stage = args.out_dir
+    env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
+    lib = os.environ.get("AUTO_MPV_LIB")
+    if args.expect_unavailable:
+        lib = stage / "nonexistent-libmpv.dll"
+        assert not lib.exists()
+        env["AUTO_MPV_LIB"] = str(lib)
+    elif not lib or not Path(lib).is_file():
+        raise RuntimeError("native_preparation: set AUTO_MPV_LIB to the prepared library")
+    results["libmpv"] = {"path": str(lib), "sha256": None if args.expect_unavailable else sha(lib)}
+    port = free_port()
+    env["AUTOUI_MCP_PORT"] = str(port)
+    command = [str(args.auto_bin), "run", "-r", "vm", "-B", str(free_port())]
+    if args.expect_unavailable:
+        def unavailable():
+            with child(command, app, env, stage / "native-unavailable.log") as process:
+                driver = Native(process, port, stage, "native-unavailable")
+                driver.press("预览 WebM")
+                state = driver.wait_text("播放后端不可用")
+                assert "时长未知" in state
+                assert driver.disabled("定位") and driver.disabled("播放")
+                driver.screenshot("missing-libmpv")
+                driver.close_window()
+                driver.save()
+
+        case(results["cases"], "native-missing-libmpv", unavailable)
+    else:
+        with child(command, app, env, stage / "native.log") as process:
+            driver = Native(process, port, stage, "native")
+            results["windows"] = driver.windows
+            driver.resize()
+            results["startup_seconds"] = time.monotonic() - start
+            driver.screenshot("empty-light")
+            playback(driver, server, results["cases"])
+            driver.press("切换主题")
+            driver.wait_text("未选择媒体")
+            driver.screenshot("empty-dark")
+            cleanup = time.monotonic()
+            driver.close_window()
+            driver.save()
+            results["cleanup"] = "native window, CLI and owned process tree closed"
+            results["close_seconds"] = time.monotonic() - cleanup
+
+        def reopen():
+            with child(command, app, env, stage / "native-reopen.log") as process:
+                again = Native(process, port, stage, "native-reopen")
+                again.press("试听 WAV")
+                assert re.search(r"0 / 4 秒", again.wait_text("已暂停"))
+                again.close_window()
+                again.save()
+
+        case(results["cases"], "native-window-exit-and-reopen", reopen)
+
+
+def verify_vue(stage, server, results, start):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        channel = os.environ.get("PLAN090_CHROME_CHANNEL")
+        with playwright.chromium.launch(channel=channel) as browser:
+            results["browser"] = browser.version
+            page = browser.new_page(viewport={"width": 420, "height": 560})
+            url = f"http://127.0.0.1:{server.server_port}/"
+            page.goto(url, wait_until="domcontentloaded", timeout=3000)
+            driver = Browser(page, stage)
+            driver.wait_text("未选择媒体", timeout=3)
+            results["startup_seconds"] = time.monotonic() - start
+            driver.screenshot("empty-light")
+            playback(driver, server, results["cases"])
+            driver.press("切换主题")
+            page.wait_for_function("document.documentElement.classList.contains('dark')", timeout=1500)
+            driver.screenshot("empty-dark")
+
+            def reopen():
+                page.close()
+                with browser.new_context(viewport={"width": 420, "height": 560}) as fresh:
+                    new_page = fresh.new_page()
+                    new_page.goto(url, wait_until="domcontentloaded", timeout=3000)
+                    new_driver = Browser(new_page, stage)
+                    new_driver.wait_text("未选择媒体")
+                    new_driver.press("试听 WAV")
+                    new_page.wait_for_function(
+                        'document.querySelector("video").duration === 4', timeout=2000)
+
+            case(results["cases"], "vue-page-exit-and-reopen", reopen)
 
 
 def verify(args):
+    start = time.monotonic()
     stage = args.out_dir
-    manifest = json.loads((stage / "prepared.json").read_text(encoding="utf-8"))
+    manifest_file = stage / "prepared.json"
+    assert manifest_file.is_file(), "run --prepare to build the fixtures"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     assert manifest["backend"] == args.backend, "prepare for the selected backend"
     assert manifest["source"] == workspace_inputs(), "prepare after the source changed"
-    assert manifest["tools"] == {"auto": sha(args.auto_bin), "ui_tool": sha(args.ui_tool_bin)}
+    assert manifest["tools"] == {"auto": sha(args.auto_bin), "ui_tool": sha(args.ui_tool_bin)}, "prepare for current tools"
     assert manifest["materialized"] == {name: sha(stage / name) for name in manifest["source"]}
     assert manifest["fixtures"] == {name: sha(stage / "media" / name) for name in MEDIA_FILES}
     app = stage / "examples/media-preview"
-    results = {"plan": "090", "revision": 2, "backend": args.backend, "platform": os.name,
+    assert manifest["vue_assets"] == directory_inputs(stage / VUE_ASSETS), "prepare the current Vue site"
+    results = {"plan": "090", "revision": 3, "backend": args.backend, "platform": os.name,
                "inputs": manifest, "cases": [], "result": "fail"}
-    start = time.monotonic()
     try:
-        with fixture_server(stage / "media", manifest["media_port"]):
-            env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
+        site = stage / VUE_ASSETS if args.backend == "vue" else stage / "media"
+        with fixture_server(stage / "media", manifest["media_port"], site) as server:
             if args.backend == "native":
-                lib = os.environ.get("AUTO_MPV_LIB")
-                if not lib or not Path(lib).is_file():
-                    raise RuntimeError("native_preparation: set AUTO_MPV_LIB to the prepared library")
-                results["libmpv"] = {"path": lib, "sha256": sha(lib)}
-                env.pop("WAYLAND_DISPLAY", None)
-                port = free_port()
-                env["AUTOUI_MCP_PORT"] = str(port)
-                command = [str(args.auto_bin), "run", "-r", "vm", "-B", str(free_port())]
-                with child(command, app, env, stage / "native.log") as process:
-                    driver = Native(process, port, stage, "native")
-                    results["windows"] = driver.windows
-                    results["startup_seconds"] = time.monotonic() - start
-                    playback(driver, results["cases"])
-                    cleanup = time.monotonic()
-                    driver.close_window()
-                    driver.save()
-                    results["cleanup"] = "native window, CLI and owned process tree closed"
-                    results["close_seconds"] = time.monotonic() - cleanup
+                verify_native(args, app, server, results, start)
             else:
-                from playwright.sync_api import sync_playwright
-                port = free_port()
-                command = [shutil.which("pnpm"), "exec", "vite", "--host", "127.0.0.1",
-                           "--port", str(port), "--strictPort"]
-                with child(command, app / "gen/front/vue", env, stage / "vue.log"):
-                    with sync_playwright() as playwright:
-                        channel = os.environ.get("PLAN090_CHROME_CHANNEL")
-                        browser = playwright.chromium.launch(channel=channel)
-                        page = browser.new_page(viewport={"width": 420, "height": 560})
-                        try:
-                            deadline = time.monotonic() + 5
-                            while True:
-                                try:
-                                    page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded",
-                                              timeout=3000)
-                                    break
-                                except Exception:
-                                    if time.monotonic() >= deadline:
-                                        raise
-                                    time.sleep(.1)
-                            driver = Browser(page)
-                            driver.wait_text("未选择媒体", timeout=5)
-                            results["startup_seconds"] = time.monotonic() - start
-                            playback(driver, results["cases"])
-                            screenshot = time.monotonic()
-                            page.screenshot(path=stage / "vue-narrow.png", timeout=3000)
-                            results["screenshot_seconds"] = time.monotonic() - screenshot
-                        finally:
-                            browser.close()
+                verify_vue(stage, server, results, start)
         elapsed = time.monotonic() - start
         if elapsed > 10:
             raise RuntimeError(f"verification wrapper exceeded 10 seconds ({elapsed:.3f}s)")
         results["result"] = "pass"
     finally:
         results["seconds"] = time.monotonic() - start
-        (stage / "result.json").write_text(json.dumps(results, ensure_ascii=False, indent=2),
+        name = "unavailable-result.json" if args.expect_unavailable else "result.json"
+        (stage / name).write_text(json.dumps(results, ensure_ascii=False, indent=2),
                                            encoding="utf-8")
 
 
@@ -337,8 +592,13 @@ def main():
     parser.add_argument("--out-dir", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--backend", required=True, choices=("native", "vue"))
     parser.add_argument("--prepare", action="store_true")
+    parser.add_argument("--expect-unavailable", action="store_true")
     parser.add_argument("--ffmpeg", type=Path)
     args = parser.parse_args()
+    if args.expect_unavailable and (args.backend != "native" or args.prepare):
+        parser.error("--expect-unavailable is a Windows native verification run")
+    if args.backend == "native" and os.name != "nt":
+        parser.error("native verification in PLAN-090 r3 requires Windows")
     (prepare if args.prepare else verify)(args)
 
 

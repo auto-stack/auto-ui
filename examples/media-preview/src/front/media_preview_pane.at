@@ -27,6 +27,7 @@ widget PreviewPane (heading: str = "") {
                 button "试听 WAV" { onclick: .Select("audio"), style: "h-8 rounded-md px-2 text-sm" }
                 button "预览 WebM" { onclick: .Select("video"), style: "h-8 rounded-md px-2 text-sm" }
                 button "损坏文件" { onclick: .Select("broken"), style: "h-8 rounded-md px-2 text-sm" }
+                button "过期地址" { onclick: .Select("expired"), style: "h-8 rounded-md px-2 text-sm" }
                 if .source != "" {
                     button "清除媒体" { onclick: .Select(""), style: "h-8 rounded-md px-2 text-sm" }
                 }
@@ -55,6 +56,8 @@ widget PreviewPane (heading: str = "") {
                 .source = "http://127.0.0.1:4190/video.webm"
             } else if id == "broken" {
                 .source = "http://127.0.0.1:4190/broken.webm"
+            } else if id == "expired" {
+                .source = "http://127.0.0.1:4190/expired.webm"
             }
         }
         .Accept(payload str) -> {
