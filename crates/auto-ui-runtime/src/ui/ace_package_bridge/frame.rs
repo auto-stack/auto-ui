@@ -765,8 +765,15 @@ impl ViewBindings<'_> {
                 self.destinations.push(to.clone());
             }
         }
+        // PLAN-132：带触发器的 dialog（触发器驱动）由宿主记开合，内容随时可点，
+        // 子树照常登记；其余浮层在未打开时不登记子树。
+        let trigger_driven_dialog = element.tag == "dialog"
+            && element.children.iter().any(|child| {
+                matches!(child, WidgetViewItem::Element(child) if child.tag == "dialog-trigger")
+            });
         if matches!(element.tag.as_str(), "drawer" | "alert-dialog" | "dialog")
             && property(element, "open") != Some("true")
+            && !trigger_driven_dialog
         {
             return Ok(());
         }

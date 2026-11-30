@@ -4305,12 +4305,13 @@ fn dynamic_view_impl_inner(
     if !dirty {
         if let Some(el) = state.app.cached_rendered.borrow_mut().take() {
             // PLAN-731 T-00: 防御快道同样过 S5 根探针（路径覆盖一致）。
-            return crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(
+            // PLAN-132（AC-09）：快道同样包窗口根宿主，模态弹层的宿主视口与慢道一致。
+            let host = crate::ui::iced::popover::VirtualWindowScope::window_host(
                 crate::ui::iced::frame_probe::FrameProbe::new(
                     crate::ui::iced::right_press_area::PointerPressArea::new(el),
                 ),
-            )
-            .into();
+            );
+            return crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(host).into();
         }
         // Cache empty — fall through to rebuild (uses cached AbstractView if available)
     }

@@ -301,20 +301,26 @@ impl FrameView<'_> {
                 Err(error) => View::text(error),
             };
         }
-        // PLAN-132：dialog 有两条路。①绑定开合的（`open: true` 已打开，或带 onclose
-        // 处理器）：已打开时走下方 PLAN-120 臂——面板外点击/Esc 派发 onclose
+        // PLAN-132：dialog 有两条路。①绑定开合的（`open: true` 已打开，或元素带
+        // onclose 处理器）：已打开时走下方 PLAN-120 臂——面板外点击/Esc 派发 onclose
         // （`ace-package-widgets.md`）；未打开时为空。②触发器驱动的（没有绑定，
         // 有 `dialog-trigger` 子元素）：触发器留在文档流、点击切换开合，内容是
         // 视口居中的模态面板，开合状态记在宿主侧。此前 ② 也被画成空——Gallery
         // 的 Dialog 页预览区在 Iced 侧是空白。
         let open_literal = prop(element, "open") == Some("true");
-        let bound_dialog = element.tag == "dialog"
-            && (open_literal || self.frame.click(path).is_some());
+        let has_trigger = element.children.iter().any(|item| {
+            matches!(item, WidgetViewItem::Element(child) if child.tag == "dialog-trigger")
+        });
+        // "带 onclose 处理器"看元素自己的事件：帧在 dialog 未打开时不登记点击表，
+        // 查表在关闭态永远是空。带触发器又带 onclose 的 dialog 归入绑定一路。
+        let has_onclose = element
+            .events
+            .iter()
+            .any(|event| event.key.eq_ignore_ascii_case("onclose"));
+        let bound_dialog = element.tag == "dialog" && (open_literal || has_onclose);
         let trigger_driven_dialog = element.tag == "dialog"
             && !bound_dialog
-            && element.children.iter().any(|item| {
-                matches!(item, WidgetViewItem::Element(child) if child.tag == "dialog-trigger")
-            });
+            && has_trigger;
         if trigger_driven_dialog {
             return self.overlay(element, path, "dialog", PopoverPlacement::Modal);
         }
@@ -469,10 +475,13 @@ impl FrameView<'_> {
                     };
                     Box::new(builder.spacing(6).children(children).build())
                 });
+                let activation = onclick.clone();
                 let button = View::Button {
                     label: label.to_owned(),
-                    // PLAN-132：sheet 触发器里的按钮切换开合（而非派发给应用）。
-                    onclick: self.trigger_toggle.clone().unwrap_or_else(|| onclick.clone()),
+                    // PLAN-132：触发器里没有处理器的按钮切换开合（见上方的无目标
+                    // 分支）；作者写了 onclick 的按钮照常派发（与组件面"带 authored
+                    // onclick 的触发器按原样渲染"一致）。
+                    onclick,
                     style,
                     on_right_click: context_menu,
                     content,
@@ -482,7 +491,7 @@ impl FrameView<'_> {
                 let button = pointer_events(button, None, double_click, None);
                 // PLAN-132：按内容取宽（同上）。
                 let button = View::row().child(button).build();
-                return self.focusable(button, path, Some(onclick));
+                return self.focusable(button, path, Some(activation));
             }
         }
         if element.tag == "drawer" {
@@ -1399,7 +1408,7 @@ mod plan132_package_view_defaults_tests {
     mod dialog_overlay {
         use super::*;
         use crate::ui::view::{PopoverAnchor, PopoverPlacement};
-        use ace_av::age_package::{WidgetElement, WidgetViewItem};
+        use ace_av::age_package::{WidgetElement, WidgetEvent, WidgetViewItem};
 
         fn el(tag: &str, label: Option<&str>, children: Vec<WidgetViewItem>) -> WidgetElement {
             WidgetElement {
@@ -1517,6 +1526,7 @@ mod plan132_package_view_defaults_tests {
             // `open: true`：走 PLAN-120 臂（空锚的模态，on_dismiss 派发 dialog 的点击目标）。
             let mut dialog = trigger_dialog();
             dialog.properties.push(("open".to_owned(), "true".to_owned()));
+            // 打开态下帧才登记 onclose 的点击表。
             let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog)], vec![(vec![0], 4)]);
             assert!(renders_nothing(&root), "the page itself renders nothing");
             assert!(found.popovers.is_empty(), "no trigger-driven overlay");
@@ -1530,9 +1540,16 @@ mod plan132_package_view_defaults_tests {
         #[test]
         fn a_bound_closed_dialog_and_a_dialog_without_a_trigger_render_nothing() {
             // 带 onclose 处理器但未打开：为空（与 PLAN-120 一致），不落入触发器路径。
+            // 帧在关闭态不登记点击表，所以"绑定"只能看元素自己的事件。
             let mut dialog = trigger_dialog();
-            dialog.properties.push(("open".to_owned(), "false".to_owned()));
-            let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog.clone())], vec![(vec![0], 4)]);
+            dialog.events.push(WidgetEvent {
+                key: "onclose".to_owned(),
+                message: "Close".to_owned(),
+                args: Vec::new(),
+                input_text: None,
+                image_surface_payload: None,
+            });
+            let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog.clone())], vec![]);
             assert!(renders_nothing(&root) && dialogs.is_empty() && found.popovers.is_empty());
 
             // 没有触发器也没有绑定：同样为空。
@@ -1540,6 +1557,34 @@ mod plan132_package_view_defaults_tests {
             dialog.children.remove(0);
             let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog)], vec![]);
             assert!(renders_nothing(&root) && dialogs.is_empty() && found.popovers.is_empty());
+        }
+
+        /// 带触发器又带 onclose、`open` 未设：归绑定一路，关闭态为空，不落入触发器路径。
+        #[test]
+        fn a_dialog_with_a_trigger_and_onclose_is_bound() {
+            let mut dialog = trigger_dialog();
+            dialog.events.push(WidgetEvent {
+                key: "onclose".to_owned(),
+                message: "Close".to_owned(),
+                args: Vec::new(),
+                input_text: None,
+                image_surface_payload: None,
+            });
+            let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog)], vec![]);
+            assert!(renders_nothing(&root) && dialogs.is_empty() && found.popovers.is_empty());
+        }
+
+        /// 触发器里的按钮自己写了 onclick：照常派发，不被宿主的切换消息替换。
+        #[test]
+        fn a_trigger_button_with_its_own_handler_dispatches_it() {
+            let sheet = el("sheet", None, vec![
+                WidgetViewItem::Element(el("sheet-trigger", None, vec![
+                    WidgetViewItem::Element(el("button", Some("Open"), vec![])),
+                ])),
+                WidgetViewItem::Element(el("sheet-content", None, vec![txt("body")])),
+            ]);
+            let (_, _, found) = render(vec![WidgetViewItem::Element(sheet)], vec![(vec![0, 0, 0], 5)]);
+            assert_eq!(found.buttons[0], ("Open".to_owned(), Click::App(5)));
         }
 
         /// 两个带处理器的子项各走自己的路径：第 2 项的点击目标是它自己的，
