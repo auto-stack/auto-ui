@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-11-14
 updated_at: 2026-11-30
 plan_revision: 3
-current_step: 7
+current_step: 8
 total_steps: 8
 supersedes_spec_components: []
 new_spec_components: [docs/specs/ui/media-player.md]
@@ -150,7 +150,7 @@ V-01 至 V-06 的首批产品轨为 Windows 原生 VM 和 Vue 浏览器。各用
   - owner_stage `work`，依赖 T-05。README、`docs/reviews/plan090/` 和 SD-01/02 记录接口、可运行例、视觉说明、后端指纹和 Q-01，写明首批平台及 Linux 原生后续验收，对应 AC-06。
 - [x] T-07 独立复审首批交付
   - owner_stage `review`，依赖 T-06。在同一工作树暂停实施写入，在固定提交上复核 AC-01…06 和规范增量，失败回 work，对应 AC-07。
-- [ ] T-08 合入、归档并核验清理
+- [x] T-08 合入、归档并核验清理
   - owner_stage `merge`，依赖 T-07 通过。核对最终 Spec、归档、路线、已验收平台及实际清理收据，在归档及路线保留 §10 的 Linux 原生后续入口，对应 AC-08。
 
 ## 9. 复审记录
@@ -262,6 +262,14 @@ stage: goal | plan_id: PLAN-090 | plan_revision: r3 | round: 6 | from: review | 
 主树 Windows 原生真实媒体集成 smoke（verify_media_player.py --check-eof-and-rebind，2/2）。使用已独立复审的 debug tool，显式材料准备 1.0018251 秒；执行墙钟 6.5574241 秒，内部 6.3059448 秒；启动 2.3470887 秒、关闭 0.5271202 秒。真实 EOF 后定位 2.3356031 秒，换源拒绝旧控件地址 1.0419200 秒。阶段无新构建，复用冻结提交的 Vue 6/6 与其他已通过用例。历史 landing-native/eof-and-rebind-result.json 的 SHA-256 为 241bc579710429ba139ed834d6a2866ccf9d0e2d85e942e3ff7b0c8414404e8a。
 
 2026-11-30，stage: merge | plan_id: PLAN-090 | plan_revision: r3 | checkpoint: archived | completion_kind: delivered | archive_path: docs/plans/archived/090-media-player-and-transport-controls.md | next: cleanup。核对归档元数据、7/8 与待清理的 T-08、活动路径消失、相对文档链接以及 CL-17、计划目录与历史导航。路线保留规范和 §10 Linux 原生后续入口；11 月 14 日的历史复审快照保持原验收状态。
+
+2026-11-30，stage: merge | plan_id: PLAN-090 | plan_revision: r3 | outcome: pass | checkpoint: cleaned | completion_kind: delivered | delivery_commit: 48689447230fd0afa8c46d8a7655a24fccd11ec7 | archive_checkpoint_commit: e3eb8a4b553931f02f1e3a885eb0174268f2386c | archive_path: docs/plans/archived/090-media-player-and-transport-controls.md | task_ids: T-08 完成，8/8 | AC-08: pass。快进前固定提交，归档提交后主检出干净。随后原有四项本地文档改动恢复并保留为未提交，只同步其中两处 PLAN-090 路线引用。本计划实现和归档均已提交到本地 master。
+
+D:/autostack/.wt/ui-090/auto-ui、auto-lang、auto-down、auto-web 的绝对路径、干净状态、已包含提交和各自的 wt-guard 均核对，通过后由对应主库删去四个工作树。确认 codex/ui-090-media-player 和空组目录已删除。核验并登记范围所属后，将历史运行证据摘要与来源折入本归档，删除整个 D:/autostack/plan-artifacts/plan-090。范围清理用时 53.275409 秒，删除前盘点约 6.87 GB，登记为 deleted-at-merge、remaining_bytes=0、无留存。上文原始日志和截图名是历史身份，摘要和可重跑的验证入口已分别进入本归档及 docs/reviews/plan090/evidence.md。
+
+发布产物观察。主检出 target/debug/auto-ui-tool.exe 构建于 2026-11-30 15:46:04 +08:00，早于交付，未发现 target/release/auto-ui-tool.exe。020 与 030 的 Vue dist/index.html 分别为 2026-11-10 14:45:46 和 14:48:52 +08:00，早于交付。本次验收和 smoke 使用独立准备且绑定给交付提交的 debug/dev 工具，常驻构建产物与部署不在此次执行范围。AutoLang 跨计划批量回归门不适用于此 AutoUI 计划。
+
+stage: goal | plan_id: PLAN-090 | plan_revision: r3 | round: 7 | from: merge | to: done | status: archived | outcome: pass | completion_kind: delivered | commit: 48689447230fd0afa8c46d8a7655a24fccd11ec7 | next: done
 
 ## 10. 待澄清事项
 
