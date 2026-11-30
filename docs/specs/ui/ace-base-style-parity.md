@@ -15,6 +15,7 @@
 | `button_default(variant, size)` | 按钮：variant 预设 + size 预设，预设取自 `style::variants`（PLAN-571/080） |
 | `render_defaults_js()` | Vue 侧消费形态（JS 对象字面量） |
 | `gap_px(classes)` | `gap-*` → 逻辑像素；Iced 行/列不消费 Gap 类，投影时转 `spacing` |
+| `focus_ring(tag)` / `focus_ring_js()` | 可聚焦标签（button、input、textarea、checkbox、slider、select、radio）的键盘焦点环类串 [`FOCUS_RING`](#交互态-c-07) |
 
 表的每一行都必须能被 Iced 的类解析器完整消费——`every_row_survives_iced_style_parse`
 在任何类被静默丢弃时失败。改表须同步更新本文 §2 与
@@ -56,6 +57,28 @@
    旧 Vue 通道 `index.css` 的 h1–h3 同步采用。
 2. **标题不带 `mb-*`/`mt-*` 外边距**。两端的垂直间距都由所在列的默认间距承担。
    Iced 的文本元素不支持边距类（带上会丢字号），保留外边距会让同一行里两端标题错行。
+3. **禁用态整颗按钮降到一半透明**（Iced 侧把底色、边框、文字的透明度各乘 0.5），
+   与 Vue `disabled:opacity-50` 同向；真窗实测深色 `(78,81,135)`、浅色 `(178,179,248)`，
+   与"底色 50% 压在页面上"的计算值差 ≤ 1。这是相对
+   `docs/specs/ui/button-design-syntax.md`"禁用取一组禁用色"的**具名偏离**：本合同的
+   两端一致优先，且 Iced 的禁用色组不随主题压暗。该规则作用于全部 Iced 投影，
+   不限于受检产品入口。
+
+## 2a. 交互态（C-07）
+
+- **键盘焦点环**：可聚焦控件在键盘聚焦时显示主题 `ring` 色的 2px 环，画在控件外沿
+  之外 2px（线宽 2 + 偏移 2）；鼠标点击聚焦同样显示（Iced 无 `:focus-visible`
+  区分，以点击/Tab 一致为准）。Vue 侧为 `focus-visible:ring-2 ring-ring ring-offset-2`，
+  Iced 侧由 `ui/iced/focus_target.rs` 的 `ring_bounds`/`ring_color` 承担，颜色取
+  registry 的 `ring` 令牌（`style::theme::resolve_ring_rgb`，与 Vue `--ring` 同槽）。
+  被焦点目标包住的文本框聚焦时保持自身边框，不叠加主色描边。
+- **全局作用域**：焦点环控件是全局的，所有 Iced 应用（含旧 AGE/AV 投影）一并生效；
+  Design 22 未定义焦点环与禁用态，这两条规则以本文为准。
+- **Tab 遍历**：桌面宿主的根入口包一层 `ui/iced/keyboard_navigation.rs`，裸 Tab /
+  Shift+Tab 在可聚焦控件间移动（iced 0.14 无内置遍历）；没有处理器的按钮与 Sheet/Dialog
+  触发器也登记为可聚焦（按元素路径生成稳定 id）。
+- **悬停/按下**：primary 按钮悬停 `rgb(147,148,245)` → `rgb(133,134,223)`，outline 按钮
+  悬停/按下为 `rgb(51,65,86)` 边框，按下与悬停同色（与 Vue 实测一致）。
 
 ## 3. 覆盖关系（C-03）
 
@@ -94,6 +117,28 @@
   打开态才按"点触发器 = 关闭"处理（回归锚 `closed_popover_lets_the_anchor_button_receive_the_click`）。
 - 交互态取证：`tools/capture-sheet-open.ps1` 用真实点击拍打开/关闭两态并自动判定；
   实测暗/浅两档均能打开、点面板右上关闭钮后页面与全新关闭页**逐字节相同**。
+  **关闭后焦点不回到触发器**（关闭页与全新页逐字节相同即为此合同）；需要回焦时由作者
+  在 `onclose` 里显式请求。
+- **模态宿主是整个窗口**：窗口根入口用 `popover::VirtualWindowScope::window_host` 包住
+  （`renderer/devtools.rs` 的 `view_iced` 与 `renderer/projection.rs` 的根），其中的模态
+  弹层越过往下滚动槽的裁剪，遮罩铺满客户区、面板贴窗口边缘。两个例外仍取
+  `裁剪区 ∩ 整窗`：锚点在虚拟窗口内（不得飘出自身窗）；模态不在窗口根宿主的子树里
+  （桌面小窗里带裁剪的容器内，模态在该容器内居中，
+  `popover_modal_centers_within_clipped_host`）。真窗：四角为遮罩后的底色
+  （深 `rgb(5,7,13)`、浅 `rgb(128,128,128)`）；面板打开时滚动侧栏，遮罩继续盖住顶栏、
+  侧栏与正文（文字亮度 249 → 125），面板仍贴上/右/下三边。
+- **Dialog（包面）**有两条路，互不混用：
+  - 触发器驱动（没有绑定 `open`，也没有 `onclose` 处理器，且有 `dialog-trigger`
+    子元素）：触发器留在文档流，点击切换开合（开合状态与 Sheet 同一张宿主侧表）；
+    内容是视口居中的模态面板（最宽 28rem，圆角边框卡片，全客户区遮罩，面板外点击或
+    Esc 关闭），面板中心对窗口中心（真窗水平/垂直各偏 0.5 物理像素）。
+  - 绑定开合（`open: true` 已打开，或带 `onclose` 处理器）：沿用 PLAN-120——空锚模态，
+    面板外点击/Esc 派发 `onclose`（见 `ace-package-widgets.md`）；未打开时为空。
+- **浮层内容的子项各用自己的元素路径**：点击、链接、控件与焦点 id 都按路径查找。
+- **触发器与关闭钮的形态**：`<tag>-trigger` 里有 `button` 时照常渲染（保留其 variant/size
+  预设）；只有文字时渲染为描边按钮。`<tag>-close` 渲染为切换开合的主按钮（不读作者的
+  样式）。模态面板自带右上角的 ✕，因此一个带 `<tag>-close` 的面板有两个关闭入口
+  （与 shadcn `DialogContent` 相同）。
 
 ## 6. 清单与对拍（C-06）
 
@@ -114,12 +159,14 @@
   只作定位，不作判定（浏览器与 Iced 的字形光栅化本就不同）。
 - **代码块头部**：写了 `lang` 的代码块带一行头部（语言标签 + Copy），占满所在宽度。
 - **未关闭项**（如实边界）：
-  - Iced 交互态：打开、遮罩、关闭复原已有真实点击的像素证据；**悬停、按下、键盘焦点
-    环**仍缺（追焦需要键盘注入，在自动化宿主上会误伤其他窗口，未做）；
+  - Iced 交互态：打开、遮罩、关闭复原、悬停、按下、键盘焦点环、打开态滚动均有真实输入
+    的像素证据（`plan-artifacts/plan-132/interaction/`、`open-state-3/`、`open-state-4/`，
+    摘要在计划 §8）。**焦点环只在一颗按钮上实测**；它在裁剪容器内会被裁掉，未逐容器验证；
+    关闭后不回焦（见 §5）；
   - **已关闭**（第 13 轮）：Iced 字号偏小的根因是包面 `style()` 里 `h1`/`h2` 等旧的
     手写默认值排在共用表兜底之前（真窗探针：h1 = `Text2Xl, FontSemiBold`）；删掉重叠分支
     后 h1/h2/h3 与 Vue 同字号同字重（回归锚 `plan132_package_view_defaults_tests`）。
-  - 布局宽度差异：同一页面 Vue 的四列轨道约 272 逻辑像素、Iced 约 390（两端容器宽度
-    规则不同），属布局而非样式默认值，未关闭；
+  - 布局宽度：Demo 根列的 `items-start` 让 Vue 网格按内容收缩而 Iced 网格恒定 Fill；
+    Demo 去掉该类后两端同宽（第 14 轮），渲染器的网格填充行为本身未改；
   - 原生控件外观差异：浏览器复选框底色与 Iced 进度条轨道色在对拍调色板里各留一个未配对色；
   - Sheet 页在 Vue 侧走 shadcn 组件通道，布局间距与 Iced 不同（差异像素比约 74%）。

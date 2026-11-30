@@ -99,6 +99,13 @@ publishes `onclose` in both cases. `alert-dialog-action` and
 `alert-dialog-cancel` are buttons that dispatch their `onclick`; the
 remaining dialog content stays in place.
 
+A `dialog` that binds nothing (`open: true` not set, no `onclose` handler)
+and has a `dialog-trigger` child is trigger-driven instead (PLAN-132): the
+trigger stays in the flow and toggles the host-side open state (keyed like a
+sheet), `dialog-content` is a viewport-centred modal panel, and
+`dialog-close` is a button that toggles the same state. Nothing is dispatched
+on close; the bound form above keeps its `onclose` contract.
+
 The `TreeView` and `FileDialog` package components mount as child widget
 instances. The parent supplies their declared props: `nodes`, `expanded`,
 `selected` and `on_toggle`/`on_select` for TreeView; `open`, `selectionMode`,
