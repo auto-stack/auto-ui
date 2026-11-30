@@ -4143,18 +4143,28 @@ impl NodeDesktopBridge {
     /// （250ms 语义）派发 Tick；挂起期照常（M3 park/resume：非 http 派发
     /// 同步提交）——032 探针的挂起期可交互见证面。
     fn step_component_ticks(&mut self) {
-        let interval = match self.engine.as_ref() {
-            Some(BridgeEngine::Component(e)) => e.tick_interval_ms(),
-            _ => None,
+        // PLAN-1167 D-1167-05: both component lanes tick — the AC engine
+        // answers the same interval and live set, and its Tick handler is a
+        // real `acmod.call` entry.
+        let (interval, lives) = match self.engine.as_ref() {
+            Some(BridgeEngine::Component(e)) => (e.tick_interval_ms(), e.live_identities()),
+            Some(BridgeEngine::Ac(e)) => (e.tick_interval_ms(), e.live_identities()),
+            _ => (None, Vec::new()),
         };
         let Some(interval) = interval else { return };
-        let live: Vec<usize> = match self.engine.as_ref() {
-            Some(BridgeEngine::Component(e)) => e
-                .live_identities()
-                .iter()
-                .filter_map(|id| self.identities.iter().position(|x| x == id))
-                .collect(),
-            _ => return,
+        let live: Vec<usize> = lives
+            .iter()
+            .filter_map(|id| self.identities.iter().position(|x| x == id))
+            .collect();
+        // The AC Tick entry carries the AV component payload (`int`, the
+        // host's tick ordinal); the AV arm synthesizes it inside the session.
+        let tick_args_owned;
+        let tick_args: Option<&[AceStateValue]> = match self.engine.as_ref() {
+            Some(BridgeEngine::Ac(_)) => {
+                tick_args_owned = [AceStateValue::Int(0)];
+                Some(&tick_args_owned[..])
+            }
+            _ => None,
         };
         for instance in live {
             // 宿主会话须已挂该实例的 widget 面（close 后/reopen 重发布前的
@@ -4180,7 +4190,7 @@ impl NodeDesktopBridge {
             *acc += 20;
             if *acc >= interval {
                 *acc = 0;
-                self.dispatch_event(instance, "Tick", None);
+                self.dispatch_event(instance, "Tick", tick_args);
             }
         }
     }

@@ -184,6 +184,16 @@ fn scalar_value(cell: &Cell, word: u64) -> AceStateValue {
     }
 }
 
+/// PLAN-1167 D-1167-05: the AV component Tick rule — a `.Tick` handler plus
+/// an `interval` model cell means the host synthesizes a tick every 250 ms.
+fn tick_interval(handlers: &[Entry], cells: &[Cell]) -> Option<u32> {
+    let has_tick = handlers
+        .iter()
+        .any(|entry| entry.msg.as_deref() == Some("Tick"));
+    let has_interval = cells.iter().any(|cell| cell.name == "interval");
+    (has_tick && has_interval).then_some(250)
+}
+
 /// The support libraries the AC build links: the text runtime first, and the
 /// in-process collections runtime when the host provides it (PLAN-1167: a
 /// list-cell module links only the collections lib, which embeds the text
@@ -226,6 +236,10 @@ pub struct AcGuestEngine {
     receipt_units: std::collections::BTreeMap<String, String>,
     /// Handler calls that reached machine code.
     pub machine_dispatches: u64,
+    /// PLAN-1167 D-1167-05: the Tick synthesis interval — Some(250) when the
+    /// module has a `Tick` handler and an `interval` model cell (the AV
+    /// component rule), None otherwise.
+    tick_interval_ms: Option<u32>,
 }
 
 impl AcGuestEngine {
@@ -427,15 +441,6 @@ impl AcGuestEngine {
         }
         let init = init
             .ok_or_else(|| "ace.desktop.ac-module: the receipt names no init entry".to_string())?;
-        if handlers
-            .iter()
-            .any(|handler| handler.msg.as_deref() == Some("Tick"))
-        {
-            return Err(
-                "ace.desktop.ac-module: acmod.call.rejected: the module has a `Tick` handler; timer-driven handlers are not delivered by this arm"
-                    .to_string(),
-            );
-        }
         // PLAN-1165 B-5: root mode — one module serves every instance
         // through caller-owned state roots.
         if receipt.state_mode == acmod_load::STATE_MODE_ROOT {
@@ -573,6 +578,7 @@ impl AcGuestEngine {
             let mapped = map_copy(module_dir, &stem, 0, &dll, &receipt)?;
             let slots = (state.size as usize).div_ceil(8);
             let roots: Vec<Vec<u64>> = (0..instances).map(|_| vec![0u64; slots]).collect();
+            let tick_interval_ms = tick_interval(&handlers, &cells);
             return Ok(Self {
                 fingerprint,
                 init,
@@ -587,6 +593,7 @@ impl AcGuestEngine {
                 stopped: vec![false; instances],
                 receipt_units: parse_receipt_units(&value),
                 machine_dispatches: 0,
+                tick_interval_ms,
             });
         }
 
@@ -641,6 +648,7 @@ impl AcGuestEngine {
         for instance in 0..instances {
             mapped.push(map_copy(module_dir, &stem, instance, &dll, &receipt)?);
         }
+        let tick_interval_ms = tick_interval(&handlers, &cells);
         let engine = Self {
             fingerprint,
             init,
@@ -655,6 +663,7 @@ impl AcGuestEngine {
             stopped: Vec::new(),
             receipt_units: std::collections::BTreeMap::new(),
             machine_dispatches: 0,
+            tick_interval_ms,
         };
         Ok(engine)
     }
@@ -671,6 +680,26 @@ impl AcGuestEngine {
     /// The module's SHA-256, for the evidence record.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// PLAN-1167 D-1167-05: the Tick synthesis interval (None = the module
+    /// has no `.Tick` handler or no `interval` model cell).
+    pub fn tick_interval_ms(&self) -> Option<u32> {
+        self.tick_interval_ms
+    }
+
+    /// PLAN-1167 D-1167-05: the live instances the Tick pump targets
+    /// (module mode: every mapped copy; root mode: every root whose init
+    /// succeeded).
+    pub fn live_identities(&self) -> Vec<String> {
+        let count = match self.mode {
+            StateMode::Module => self.instances.len(),
+            StateMode::Root => self.roots.len(),
+        };
+        (0..count)
+            .filter(|index| !self.stopped.get(*index).copied().unwrap_or(false))
+            .map(|index| format!("i{index}"))
+            .collect()
     }
 
     fn instance_index(&self, identity: &str) -> Result<usize, String> {
