@@ -129,14 +129,32 @@ struct ListElement {
     /// The element's source type (`int`/`bool`/`float`/`f64`/`str`).
     type_name: String,
     width: u64,
+    /// Record elements: the record image size in the packed answer.
+    record_size: u64,
+    /// Record elements: the field descriptors, in declaration order.
+    fields: Vec<ElementField>,
     /// The per-element frame export.
     symbol: String,
+}
+
+/// One field of a record list element (PLAN-1167 T-02b).
+#[derive(Clone, Debug)]
+struct ElementField {
+    name: String,
+    kind: ListElemKind,
+    /// The field's source type, so the value form matches the scalar path.
+    type_name: String,
+    /// Carrier width for a scalar field (0 for `str`).
+    width: u64,
+    /// Offset of the field in the packed record image.
+    offset: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListElemKind {
     Scalar,
     Str,
+    Record,
 }
 
 /// Whether the host can read one cell back: `bool`/integer/`float` cells ride
@@ -481,9 +499,10 @@ impl AcGuestEngine {
                     let kind = match elements["kind"].as_str().unwrap_or_default() {
                         "scalar" => ListElemKind::Scalar,
                         "str" => ListElemKind::Str,
+                        "record" => ListElemKind::Record,
                         other => {
                             return Err(format!(
-                                "ace.desktop.ac-module: state cell `{}` has `{other}` elements; the host value model carries scalar/str list elements only",
+                                "ace.desktop.ac-module: state cell `{}` has `{other}` elements; the host value model carries scalar/str/record list elements only",
                                 row["name"].as_str().unwrap_or_default()
                             ))
                         }
@@ -495,10 +514,36 @@ impl AcGuestEngine {
                             row["name"].as_str().unwrap_or_default()
                         ));
                     }
+                    let fields = elements["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|field| {
+                            let kind = match field["kind"].as_str().unwrap_or_default() {
+                                "str" => ListElemKind::Str,
+                                _ => ListElemKind::Scalar,
+                            };
+                            ElementField {
+                                name: field["name"].as_str().unwrap_or_default().to_string(),
+                                kind,
+                                type_name: field["type"].as_str().unwrap_or("int").to_string(),
+                                width: field["width"].as_u64().unwrap_or(0),
+                                offset: field["offset"].as_u64().unwrap_or(0),
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    if kind == ListElemKind::Record && fields.is_empty() {
+                        return Err(format!(
+                            "ace.desktop.ac-module: record list cell `{}` publishes no field descriptors",
+                            row["name"].as_str().unwrap_or_default()
+                        ));
+                    }
                     Some(ListElement {
                         kind,
                         type_name: elements["type"].as_str().unwrap_or_default().to_string(),
                         width: elements["width"].as_u64().unwrap_or(0),
+                        record_size: elements["record_size"].as_u64().unwrap_or(0),
+                        fields,
                         symbol: symbol.to_string(),
                     })
                 } else {
@@ -1338,6 +1383,80 @@ fn read_root_list(
                     }
                     AceStateValue::Str(String::from_utf8(buf).ok()?)
                 }
+            }
+            // PLAN-1167 T-02b: the probe answers `-needed`, the fill writes the
+            // packed image (scalars at their MIR offsets) followed by each
+            // `str` as (u32 LE length, UTF-8 bytes) in declaration order.
+            ListElemKind::Record => {
+                let mut status: i32 = 0;
+                let needed = elem(root, index, 0, 0, &mut status as *mut i32 as i64);
+                if status != 0 || needed > 0 {
+                    return None;
+                }
+                let total = if needed == 0 { 0 } else { -needed } as usize;
+                let image = element.record_size as usize;
+                if total < image {
+                    return None;
+                }
+                let mut buf = vec![0u8; total];
+                if total > 0 {
+                    let mut status: i32 = 0;
+                    let written = elem(
+                        root,
+                        index,
+                        buf.as_mut_ptr() as i64,
+                        buf.len() as i32,
+                        &mut status as *mut i32 as i64,
+                    );
+                    if status != 0 || written as usize != total {
+                        return None;
+                    }
+                }
+                let mut cursor = image;
+                let mut fields = Vec::with_capacity(element.fields.len());
+                for field in &element.fields {
+                    let value = match field.kind {
+                        ListElemKind::Scalar => {
+                            let at = field.offset as usize;
+                            let width = field.width as usize;
+                            if at + width > image || !matches!(width, 4 | 8) {
+                                return None;
+                            }
+                            let bits = if width == 4 {
+                                u32::from_le_bytes(buf[at..at + 4].try_into().ok()?) as u64
+                            } else {
+                                u64::from_le_bytes(buf[at..at + 8].try_into().ok()?)
+                            };
+                            match (field.type_name.as_str(), width) {
+                                ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
+                                ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
+                                ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
+                                ("int", _) => AceStateValue::Int(bits as u32 as i32),
+                                // i64/u64 have no host value form yet; fail
+                                // closed rather than truncate.
+                                _ => return None,
+                            }
+                        }
+                        ListElemKind::Str => {
+                            if cursor + 4 > buf.len() {
+                                return None;
+                            }
+                            let len = u32::from_le_bytes(
+                                buf[cursor..cursor + 4].try_into().ok()?,
+                            ) as usize;
+                            cursor += 4;
+                            if cursor + len > buf.len() {
+                                return None;
+                            }
+                            let text = String::from_utf8(buf[cursor..cursor + len].to_vec()).ok()?;
+                            cursor += len;
+                            AceStateValue::Str(text)
+                        }
+                        ListElemKind::Record => return None,
+                    };
+                    fields.push((field.name.clone(), value));
+                }
+                AceStateValue::Record(fields)
             }
         };
         values.push(value);

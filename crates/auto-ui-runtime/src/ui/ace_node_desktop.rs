@@ -3616,7 +3616,10 @@ impl NodeDesktopBridge {
                     AceStateValue::Int(value) => Some(super::ace_condition::Value::Int(*value)),
                     AceStateValue::Bool(value) => Some(super::ace_condition::Value::Bool(*value)),
                     AceStateValue::Str(value) => Some(super::ace_condition::Value::Str(value.clone())),
-                    AceStateValue::F32(_) | AceStateValue::F64(_) | AceStateValue::List(_) => None,
+                    AceStateValue::F32(_)
+                    | AceStateValue::F64(_)
+                    | AceStateValue::List(_)
+                    | AceStateValue::Record(_) => None,
                 })
         };
         super::ace_condition::action_enabled(&self.actions, handler, &field)
@@ -4025,9 +4028,9 @@ impl NodeDesktopBridge {
             AceStateValue::Str(v) => {
                 format!("ui_apply_str({}, {packed}, 0)", escape(v))
             }
-            // PLAN-1167: lists are state, not provider scalars — the
-            // provider display channel has no list form.
-            AceStateValue::List(_) => return Ok(()),
+            // PLAN-1167: lists and record elements are state, not provider
+            // scalars — the provider display channel has neither form.
+            AceStateValue::List(_) | AceStateValue::Record(_) => return Ok(()),
             // PLAN-981 F32 消费同窗：呈现=Rust 32 Display（可往返、与地区无关）；
             // 宿主显示模型只有 str 车道，故 F32 以格式化串提交（值语义仍在引擎）。
             AceStateValue::F32(v) => {
@@ -5772,10 +5775,17 @@ fn state_json(value: &AceStateValue) -> serde_json::Value {
         AceStateValue::F64(v) => serde_json::Number::from_f64(*v)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
-        // PLAN-1167: lists are evidence as JSON arrays (element order kept).
+        // PLAN-1167: lists are evidence as JSON arrays (element order kept);
+        // a record element is an object in field declaration order.
         AceStateValue::List(values) => {
             serde_json::Value::Array(values.iter().map(state_json).collect())
         }
+        AceStateValue::Record(fields) => serde_json::Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), state_json(value)))
+                .collect(),
+        ),
     }
 }
 
@@ -5794,6 +5804,15 @@ fn state_display(v: &AceStateValue) -> String {
             values
                 .iter()
                 .map(state_display)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        // A record element renders its fields in declaration order.
+        AceStateValue::Record(fields) => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(name, value)| format!("{name}: {}", state_display(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),

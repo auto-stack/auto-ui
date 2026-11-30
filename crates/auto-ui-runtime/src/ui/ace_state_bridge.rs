@@ -55,8 +55,11 @@ pub enum AceStateValue {
     ///（`-0.0 ≠ 0.0`、NaN payload 可判别），不经 f32 中转。
     F64(f64),
     /// PLAN-1167 T-02：AC 根车道的 `List` 状态（元素为标量/`str`）。
-    /// 记录元素暂无宿主值型（T-02b），此类列表在装载期具名拒。
     List(Vec<AceStateValue>),
+    /// PLAN-1167 T-02b：记录列表元素的宿主值型——字段按**声明序**成对
+    ///（与回执 `elements.fields` 同序），标量/`str` 叶为值，嵌套记录/集合
+    /// 叶仍不是值型（装载期具名拒，绝不静默丢字段）。
+    Record(Vec<(String, AceStateValue)>),
 }
 
 impl PartialEq for AceStateValue {
@@ -68,6 +71,7 @@ impl PartialEq for AceStateValue {
             (Self::F32(a), Self::F32(b)) => a.to_bits() == b.to_bits(),
             (Self::F64(a), Self::F64(b)) => a.to_bits() == b.to_bits(),
             (Self::List(a), Self::List(b)) => a == b,
+            (Self::Record(a), Self::Record(b)) => a == b,
             _ => false,
         }
     }
@@ -99,6 +103,8 @@ impl AceStateValue {
             // PLAN-1167: a list has no payload value form; dropping it here is
             // fail-closed (the payload ABI carries scalars and `str` only).
             AceStateValue::List(_) => None,
+            // T-02b: a record element has no payload value form either.
+            AceStateValue::Record(_) => None,
         }
     }
 }
@@ -1311,8 +1317,10 @@ impl AceStateEngine {
                                     AceStateValue::Str(t) => InitialValue::Str(t.clone()),
                                     AceStateValue::F32(f) => InitialValue::Float(*f),
                                     AceStateValue::F64(f) => InitialValue::Double(*f),
-                                    // A list has no component-initial form.
-                                    AceStateValue::List(_) => return None,
+                                    // A list/record has no component-initial form.
+                                    AceStateValue::List(_) | AceStateValue::Record(_) => {
+                                        return None
+                                    }
                                 };
                                 Some((n.clone(), initial))
                             })
@@ -1408,7 +1416,7 @@ pub(super) fn initial_of(v: &AceStateValue) -> Option<InitialValue> {
         AceStateValue::Str(s) => InitialValue::Str(s.clone()),
         AceStateValue::F32(f) => InitialValue::Float(*f),
         AceStateValue::F64(f) => InitialValue::Double(*f),
-        AceStateValue::List(_) => return None,
+        AceStateValue::List(_) | AceStateValue::Record(_) => return None,
     })
 }
 

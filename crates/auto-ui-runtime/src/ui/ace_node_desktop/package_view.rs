@@ -99,7 +99,10 @@ impl FrameView<'_> {
                 AceStateValue::Int(value) => Some(Value::Int(*value)),
                 AceStateValue::Bool(value) => Some(Value::Bool(*value)),
                 AceStateValue::Str(value) => Some(Value::Str(value.clone())),
-                AceStateValue::F32(_) | AceStateValue::F64(_) | AceStateValue::List(_) => None,
+                AceStateValue::F32(_)
+                | AceStateValue::F64(_)
+                | AceStateValue::List(_)
+                | AceStateValue::Record(_) => None,
             })
     }
 

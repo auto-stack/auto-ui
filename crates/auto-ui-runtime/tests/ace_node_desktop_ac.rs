@@ -1241,9 +1241,24 @@ node ListProbe {
         "{states:?}"
     );
 
+    // PLAN-1167 T-02b: a record-element list reads back as record values —
+    // fields in declaration order (`Row { m str, desktop int }`).
     let (records_dir, _) = build(RECORDS, "record_list_probe");
-    let error = NodeDesktopBridge::load_ac(RECORDS, "record_list_probe.at", 1, Some(records_dir.path()))
-        .err()
-        .expect("record-element lists are refused");
-    assert!(error.contains("host value model"), "{error}");
+    let records_bridge =
+        NodeDesktopBridge::load_ac(RECORDS, "record_list_probe.at", 1, Some(records_dir.path()))
+            .expect("record element lists adopt");
+    let record_states = records_bridge.states(0).expect("state");
+    let seed = record_states
+        .iter()
+        .find(|(name, _)| name == "seed")
+        .map(|(_, value)| value.clone())
+        .expect("seed");
+    assert_eq!(
+        seed,
+        AceStateValue::List(vec![AceStateValue::Record(vec![
+            ("m".to_string(), AceStateValue::Str("Jan".to_string())),
+            ("desktop".to_string(), AceStateValue::Int(186)),
+        ])]),
+        "{record_states:?}"
+    );
 }

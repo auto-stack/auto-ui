@@ -252,6 +252,7 @@ fn _value_kind(v: &AceStateValue) -> &'static str {
         AceStateValue::F32(_) => "f32",
         AceStateValue::F64(_) => "f64",
         AceStateValue::List(_) => "list",
+        AceStateValue::Record(_) => "record",
     }
 }
 
