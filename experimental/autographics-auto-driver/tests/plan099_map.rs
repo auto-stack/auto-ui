@@ -306,5 +306,10 @@ fn twenty_runs_resize_and_close_on_one_native_gpu_window() {
         "native window failed: {}",
         String::from_utf8_lossy(&launched.stderr)
     );
-    assert!(String::from_utf8_lossy(&launched.stdout).contains("20 map runs completed"));
+    let report = String::from_utf8_lossy(&launched.stdout);
+    assert!(
+        report.contains("20 map runs completed") && report.contains("40 presentations"),
+        "{report}"
+    );
+    println!("{report}");
 }

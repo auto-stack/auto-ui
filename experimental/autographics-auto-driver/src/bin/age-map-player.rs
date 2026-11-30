@@ -93,11 +93,17 @@ impl Running {
         let window = Arc::new(window);
         let size = window.inner_size();
         let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
-        let target = WindowTarget::new(
+        let mode = if hidden {
+            iced_wgpu::wgpu::PresentMode::AutoNoVsync
+        } else {
+            iced_wgpu::wgpu::PresentMode::Fifo
+        };
+        let target = WindowTarget::with_present_mode(
             &gpu,
             Arc::clone(&window),
             size.width.max(1),
             size.height.max(1),
+            mode,
         )
         .map_err(|error| error.to_string())?;
         let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| format!("{error:?}"))?;
@@ -143,6 +149,8 @@ impl Running {
     }
 
     fn check_lifecycle(&mut self, project: &Project) -> Result<(), String> {
+        let initial_presents = self.target.presented_frames();
+        let started = std::time::Instant::now();
         for round in 0..20 {
             let wanted = PhysicalSize::new(96 + round, 96 + round);
             let applied = self.window.request_inner_size(wanted).unwrap_or(wanted);
@@ -166,7 +174,14 @@ impl Running {
                 return Err("stopped map retained its GPU surface".into());
             }
         }
-        println!("20 map runs completed on one native wgpu window");
+        let presented = self.target.presented_frames() - initial_presents;
+        if presented != 40 {
+            return Err(format!("expected 40 native presentations, got {presented}"));
+        }
+        println!(
+            "20 map runs completed on one native wgpu window, {presented} presentations in {:.3}s",
+            started.elapsed().as_secs_f64(),
+        );
         Ok(())
     }
 }

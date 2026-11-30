@@ -162,6 +162,7 @@ pub struct WindowTarget {
     pub width: u32,
     pub height: u32,
     minimized: bool,
+    presented_frames: u64,
 }
 
 impl WindowTarget {
@@ -170,6 +171,16 @@ impl WindowTarget {
         window: std::sync::Arc<winit::window::Window>,
         width: u32,
         height: u32,
+    ) -> Result<Self, RendererError> {
+        Self::with_present_mode(gpu, window, width, height, wgpu::PresentMode::Fifo)
+    }
+
+    pub fn with_present_mode(
+        gpu: &GpuDevice,
+        window: std::sync::Arc<winit::window::Window>,
+        width: u32,
+        height: u32,
+        present_mode: wgpu::PresentMode,
     ) -> Result<Self, RendererError> {
         if width == 0 || height == 0 {
             return Err(RendererError::ZeroSizeTarget { width, height });
@@ -190,7 +201,7 @@ impl WindowTarget {
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode,
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -202,6 +213,7 @@ impl WindowTarget {
             width,
             height,
             minimized: false,
+            presented_frames: 0,
         })
     }
 
@@ -228,6 +240,10 @@ impl WindowTarget {
         self.config.height = height;
         self.surface.configure(gpu.device(), &self.config);
         Ok(RenderOutcome::Presented)
+    }
+
+    pub fn presented_frames(&self) -> u64 {
+        self.presented_frames
     }
 
     pub fn is_minimized(&self) -> bool {
@@ -264,6 +280,7 @@ impl WindowTarget {
             .create_view(&wgpu::TextureViewDescriptor::default());
         encode(&view);
         frame.present();
+        self.presented_frames += 1;
         Ok(RenderOutcome::Presented)
     }
 }
