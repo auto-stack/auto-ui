@@ -1528,6 +1528,7 @@ pub fn convert_color(color: &Color) -> iced::Color {
         | Color::Popover
         | Color::PopoverForeground
         | Color::Error
+        | Color::Destructive
         | Color::Warning
         | Color::Success
         | Color::Info

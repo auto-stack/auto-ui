@@ -20,6 +20,9 @@ pub enum Color {
     PopoverForeground,
     Muted,
     Error,
+    /// PLAN-132：`destructive` 类（按钮用的深红，Vue `--destructive`），与状态用的
+    /// `Error`（Vue `--error`，亮红）分开——两者在官方主题里取值不同。
+    Destructive,
     Warning,
     Success,
     Info,
@@ -208,7 +211,8 @@ impl Color {
             "accent-foreground" => Ok(Color::OnAccent),
             "primary-foreground" => Ok(Color::OnPrimary),
             "secondary-foreground" => Ok(Color::OnSecondary),
-            "destructive" | "danger" | "error" => Ok(Color::Error),
+            "destructive" | "danger" => Ok(Color::Destructive),
+            "error" => Ok(Color::Error),
             "destructive-foreground" => Ok(Color::OnDestructive), // white text on red
             "success" => Ok(Color::Success),
             "warning" => Ok(Color::Warning),
@@ -328,6 +332,7 @@ impl Color {
             Color::PopoverForeground => (42, 39, 35), // 墨色暖黑 #2a2723(PLAN-695 回退)
             Color::Muted => (240, 235, 226),          // 暖 muted #f0ebe2(Plan 518)
             Color::Error => (239, 68, 68),            // red-500
+            Color::Destructive => (127, 29, 29),      // 主题缺 destructive 令牌时的深红回退
             Color::Warning => (234, 179, 8),          // yellow-500
             Color::Success => (34, 197, 94),          // green-500
             Color::Info => (59, 130, 246),            // blue-500

@@ -563,6 +563,10 @@ fn color_token(color: &Color) -> Option<registry::TokenName> {
         Color::PopoverForeground => T::PopoverForeground,
         Color::Muted => T::Muted,
         Color::Error => T::Error,
+        // PLAN-132：destructive 类取 `destructive` 令牌（与 Vue `--destructive` 同源）。
+        Color::Destructive => T::Destructive,
+        // PLAN-132：destructive 类取 `destructive` 令牌（与 Vue `--destructive` 同源）。
+        Color::Destructive => T::Destructive,
         Color::Warning => T::Warning,
         Color::Success => T::Success,
         Color::Info => T::Info,
@@ -792,5 +796,38 @@ mod tests {
             );
         }
         assert!(font_stack("unknown").is_empty(), "未知族返回空栈");
+    }
+}
+
+/// PLAN-132：`destructive` 与 `error` 是两个令牌。destructive 按钮（Vue `--destructive`）
+/// 在 scaffold 深色档是深红 `(127,29,29)`；状态用的 `error` 保持亮红。Iced 此前把
+/// `bg-destructive` 解析到 `error`，按钮比 Vue 亮得多（对拍调色板断言实测）。
+#[cfg(test)]
+mod plan132_destructive_token_tests {
+    use super::*;
+    use crate::style::Color;
+
+    #[test]
+    fn destructive_and_error_resolve_to_different_tokens() {
+        let saved = dark_mode();
+        for (is_dark, destructive, error) in [
+            (true, (127, 29, 29), (239, 68, 68)),
+            (false, (238, 68, 68), (239, 68, 68)),
+        ] {
+            set_dark_mode(is_dark);
+            assert_eq!(resolve_semantic_rgb(&Color::Destructive), Some(destructive), "dark={is_dark}");
+            assert_eq!(resolve_semantic_rgb(&Color::Error), Some(error), "dark={is_dark}");
+        }
+        set_dark_mode(saved);
+    }
+
+    #[test]
+    fn destructive_classes_parse_to_the_destructive_variant() {
+        let names = |classes: &str| {
+            crate::style::Style::parse(classes).expect("parses").classes.iter().map(|c| format!("{c:?}")).collect::<Vec<String>>()
+        };
+        assert!(names("bg-destructive").iter().any(|n| n.contains("Destructive")));
+        assert!(names("bg-danger").iter().any(|n| n.contains("Destructive")));
+        assert!(names("bg-error").iter().any(|n| n.contains("Error")));
     }
 }

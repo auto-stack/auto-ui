@@ -105,8 +105,10 @@
   - Iced 窗口的交互态（打开、遮罩、焦点）缺像素证据，当前只有单测与关闭态截图；
   - Iced 字号整体略小、行高更大，与 Vue 仍有可见差；
   - 表格（`table`/`thead`/`tbody`/`tr`/`th`/`td`）两端均无默认样式；
-  - **语义色不一致**（调色板断言实测，首页深色）：`destructive` 按钮 Vue 为
-    `#7f1d1d`（`--destructive: 0 62.8% 30.6%`），Iced 为 `#ef4444`（`style/color.rs` 的
-    硬编码回退）；`secondary` 按钮 Vue 为 `rgb(52,66,86)`（`--secondary: 215 25% 27%`），
-    Iced 为 `#242946`。编译器主题层把这两个语义色映射到主题令牌，说明桌面窗口运行时
-    安装的主题与 `index.css` 所用内置主题不是同一份（或缺令牌），待单独核对。
+  - **原生控件外观**（调色板断言实测，首页深色，各剩 1 个未配对色）：Vue 的 `#3b3b3b` 是
+    浏览器原生复选框在深色模式下的底色；Iced 的 `#242946` 是进度条轨道色。二者都不是主题
+    令牌，属原生控件 chrome 的差异。
+  - 已关闭（PLAN-132 第 10 轮）：`destructive` 此前在 Iced 解析到状态用的 `error` 令牌
+    (`#ef4444`)，与 Vue 的 `--destructive`（深色 `#7f1d1d`）不一致；现新增 `Color::Destructive`
+    变体映射到 `destructive` 令牌，`error` 保留给状态色。回归锚：
+    `style::theme::plan132_destructive_token_tests`。
