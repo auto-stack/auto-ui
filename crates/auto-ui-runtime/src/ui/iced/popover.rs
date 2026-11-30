@@ -762,7 +762,12 @@ where
         } else {
             size
         };
-        let node = layout::Node::with_children(node_size, vec![content_layout])
+        // PLAN-132：宿主视口作为第二个子节点随布局结果带下去（第一个仍是
+        // content）。iced 会在不同阶段用不同的 bounds 反复调用 layout()，绘制
+        // 用的是首次布局，而 `self.viewport` 这个 Cell 会被后一次（裁剪区大小）
+        // 覆盖——遮罩若读 Cell 就只盖住内容区（Gallery 顶栏/侧栏实测不受遮罩）。
+        let host = layout::Node::new(viewport.size()).move_to(viewport.position());
+        let node = layout::Node::with_children(node_size, vec![content_layout, host])
             .move_to(panel_bounds.position());
         // PLAN-002 A1 实机取证探针（AUTO_POPOVER_DEBUG=1 门控；定位定案后移除）。
         if std::env::var("AUTO_POPOVER_DEBUG").as_deref() == Ok("1") {
@@ -950,9 +955,15 @@ where
         // bg-black/50），面板 chrome 仍由 content 自带 visual wrap 绘制。
         if self.modal {
             use iced::advanced::Renderer as _;
+            // 遮罩范围取自本次布局携带的宿主视口（见 layout），不读 Cell。
+            let host = layout
+                .children()
+                .nth(1)
+                .map(|node| node.bounds())
+                .unwrap_or_else(|| self.viewport.get());
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
-                    bounds: self.viewport.get(),
+                    bounds: host,
                     ..iced::advanced::renderer::Quad::default()
                 },
                 iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.5)),
