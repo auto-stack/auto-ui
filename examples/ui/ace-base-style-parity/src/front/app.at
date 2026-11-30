@@ -1,0 +1,17 @@
+// examples/ui/ace-base-style-parity/src/front/app.at
+// PLAN-132 同源 Demo 的入口。根节点不声明任何样式：宿主留边、根画布背景和
+// 页面自身内边距都由各页/宿主的默认行为决定，样本不能掩盖默认值。
+
+widget App {
+    routes {
+        "/" -> use parity
+        "/overrides" -> use overrides
+        "/sheet" -> use sheetpage
+    }
+
+    view {
+        col {
+            outlet (memo: true)
+        }
+    }
+}

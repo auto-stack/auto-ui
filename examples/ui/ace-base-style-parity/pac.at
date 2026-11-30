@@ -1,0 +1,14 @@
+// examples/ui/ace-base-style-parity/pac.at
+// PLAN-132：ACE Vue 与 AGE/AV Iced 基础控件默认样式对拍 Demo。
+// 同一份 .at 源，两端各自以正式产品入口装载：
+//   Vue：auto-ui-tool（--features ace-vue，AUTO_UI_ACE_VUE=1）generate/build/run
+//   Iced：ace_node_desktop_window --project <本文件同级 src/front/app.at>
+
+name: "ace-base-style-parity"
+version: "0.1.0"
+description: "AutoUI base-style parity demo: one source, Vue and Iced product entries"
+
+scene: "ui"
+render: "vm"
+title: "AutoUI Base Style Parity"
+window: "1600x1100"

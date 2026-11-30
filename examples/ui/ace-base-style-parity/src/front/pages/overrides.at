@@ -1,0 +1,61 @@
+// pages/overrides.at - 显式覆盖样本（PLAN-132 AC-03：作者覆盖仍有效）
+//
+// 与 parity.at 的同一控件写成对出现：左边默认，右边带显式 class/style。
+// 两端都必须让显式值盖过共用默认值。
+
+widget OverridesPage {
+    view {
+        col (style: "p-6 items-start gap-6") {
+            h1 (text: "Explicit overrides", id: "o-h1") {}
+
+            grid (cols: 2, id: "o-grid") {
+                col (style: "gap-1") {
+                    h2 (text: "Default h2", id: "o-h2-default") {}
+                    text "s-ov-h2-default" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    h2 (text: "Overridden h2", style: "text-sm font-normal text-destructive mb-0", id: "o-h2-override") {}
+                    text "s-ov-h2-override" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Default primary", variant: "primary", id: "o-btn-default") {}
+                    text "s-ov-btn-default" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Overridden primary", variant: "primary", style: "bg-destructive text-white rounded-full", id: "o-btn-override") {}
+                    text "s-ov-btn-override" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    input (placeholder: "Default input", id: "o-input-default") {}
+                    text "s-ov-input-default" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    input (placeholder: "Overridden input", style: "border-2 border-destructive rounded-none", id: "o-input-override") {}
+                    text "s-ov-input-override" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    codeblock (lang: "bash", code: "echo default", id: "o-codeblock-default") {}
+                    text "s-ov-codeblock-default" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    codeblock (lang: "bash", code: "echo overridden", style: "border-destructive bg-background rounded-xl", id: "o-codeblock-override") {}
+                    text "s-ov-codeblock-override" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    col (id: "o-col-default") {
+                        text "Col" (style: "text-xs") {}
+                        text "default gap" (style: "text-xs") {}
+                    }
+                    text "s-ov-col-default" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    col (style: "gap-0", id: "o-col-override") {
+                        text "Col" (style: "text-xs") {}
+                        text "gap-0 override" (style: "text-xs") {}
+                    }
+                    text "s-ov-col-override" (style: "text-xs") {}
+                }
+            }
+        }
+    }
+}

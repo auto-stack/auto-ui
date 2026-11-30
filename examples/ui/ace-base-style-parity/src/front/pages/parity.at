@@ -1,0 +1,176 @@
+// pages/parity.at - 默认样本网格（PLAN-132 AC-01/03）
+//
+// 每个样本只带自己的语义属性；单元格 col 的 `gap-2` 是外层布局定位，
+// 样本控件自身不写 style/class。样本下方同名的 text 是定位用的标题
+// （显式样式，不属于样本），inventory.toml 按 id 反向核对这份源。
+
+widget ParityPage {
+    view {
+        col (style: "p-6 items-start") {
+            h1 (text: "Base style parity", id: "t-h1") {}
+            p (text: "Paragraph body text uses the default muted body colour.", id: "t-p") {}
+
+            grid (cols: 4, id: "g-typography") {
+                col (style: "gap-1") {
+                    h2 (text: "Heading two", id: "t-h2") {}
+                    text "s-typ-h2" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    h3 (text: "Heading three", id: "t-h3") {}
+                    text "s-typ-h3" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    h4 (text: "Heading four", id: "t-h4") {}
+                    text "s-typ-h4" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    h5 (text: "Heading five", id: "t-h5") {}
+                    text "s-typ-h5" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    h6 (text: "Heading six", id: "t-h6") {}
+                    text "s-typ-h6" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    text "Plain text element" (id: "t-text") {}
+                    text "s-typ-text" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    label (text: "Form label", id: "t-label") {}
+                    text "s-typ-label" (style: "text-xs") {}
+                }
+                col (style: "gap-1 gap-y-2") {
+                    codeblock (lang: "bash", code: "npx shadcn-vue@latest add sheet", id: "t-codeblock") {}
+                    text "s-typ-codeblock" (style: "text-xs") {}
+                }
+            }
+
+            grid (cols: 4, id: "g-buttons") {
+                col (style: "gap-1") {
+                    button (text: "Bare", id: "b-bare") {}
+                    text "s-btn-bare" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Default", variant: "default", id: "b-default") {}
+                    text "s-btn-default" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Primary", variant: "primary", id: "b-primary") {}
+                    text "s-btn-primary" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Secondary", variant: "secondary", id: "b-secondary") {}
+                    text "s-btn-secondary" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Destructive", variant: "destructive", id: "b-destructive") {}
+                    text "s-btn-destructive" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Outline", variant: "outline", id: "b-outline") {}
+                    text "s-btn-outline" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Ghost", variant: "ghost", id: "b-ghost") {}
+                    text "s-btn-ghost" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Link", variant: "link", id: "b-link") {}
+                    text "s-btn-link" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Small", variant: "outline", size: "sm", id: "b-sm") {}
+                    text "s-btn-sm" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Large", variant: "outline", size: "lg", id: "b-lg") {}
+                    text "s-btn-lg" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (text: "Disabled", variant: "primary", disabled: true, id: "b-disabled") {}
+                    text "s-btn-disabled" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    button (icon: "settings", variant: "icon", aria-label: "Icon button", id: "b-icon") {}
+                    text "s-btn-icon" (style: "text-xs") {}
+                }
+            }
+
+            grid (cols: 4, id: "g-forms") {
+                col (style: "gap-1") {
+                    input (placeholder: "Email address", id: "f-input") {}
+                    text "s-form-input" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    input (placeholder: "Disabled", disabled: true, id: "f-input-disabled") {}
+                    text "s-form-input-disabled" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    input (type: "password", value: "secret", id: "f-input-password") {}
+                    text "s-form-input-password" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    textarea (placeholder: "Multi-line input", id: "f-textarea") {}
+                    text "s-form-textarea" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    checkbox (id: "f-checkbox") {}
+                    text "s-form-checkbox" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    checkbox (checked: true, id: "f-checkbox-checked") {}
+                    text "s-form-checkbox-checked" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    checkbox (disabled: true, id: "f-checkbox-disabled") {}
+                    text "s-form-checkbox-disabled" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    slider (min: "0", max: "100", value: "50", id: "f-slider") {}
+                    text "s-form-slider" (style: "text-xs") {}
+                }
+            }
+
+            grid (cols: 4, id: "g-containers") {
+                col (style: "gap-1") {
+                    card (id: "c-card") {
+                        text "Card content" (id: "c-card-text") {}
+                    }
+                    text "s-ctr-card" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    preview-card (id: "c-preview-card") {
+                        text "Preview content" (id: "c-preview-text") {}
+                    }
+                    text "s-ctr-preview-card" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    badge (text: "Badge", id: "c-badge") {}
+                    text "s-ctr-badge" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    progress (value: "40", id: "c-progress") {}
+                    text "s-ctr-progress" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    separator (id: "c-separator") {}
+                    text "s-ctr-separator" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    row (id: "c-row") {
+                        text "Row" (style: "text-xs") {}
+                        text "gap" (style: "text-xs") {}
+                    }
+                    text "s-ctr-row" (style: "text-xs") {}
+                }
+                col (style: "gap-1") {
+                    col (id: "c-col") {
+                        text "Col" (style: "text-xs") {}
+                        text "gap" (style: "text-xs") {}
+                    }
+                    text "s-ctr-col" (style: "text-xs") {}
+                }
+            }
+        }
+    }
+}

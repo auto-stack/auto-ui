@@ -1,0 +1,873 @@
+{
+  "plan": "PLAN-132",
+  "demo": "examples/ui/ace-base-style-parity",
+  "source_sha256": {
+    "src/front/app.at": "77c3353a9359f8f11e1e2cf35f6265e456803b0623ae2d36242a287a09b87ed9",
+    "src/front/pages/overrides.at": "35a30097e9f29787d81597286d784fc548abca4dc1ff93a570c404310af81cf6",
+    "src/front/pages/parity.at": "116ce85ec100902f600512563d50eeef812a23f93c55dc6eafff7322b224d257",
+    "src/front/pages/sheetpage.at": "012e7e21c21a71ba892ebf2ca92e7a712a6281a350bcdd26fea8c8af8c9f03d3"
+  },
+  "shared_rule": "crates/auto-ui-compiler/src/style/base_defaults.rs",
+  "samples": [
+    {
+      "id": "b-bare",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-default",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "default",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-destructive",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "destructive",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-disabled",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "disabled"
+      ],
+      "variant": "primary",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-ghost",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "ghost",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-icon",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "icon",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-lg",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "outline",
+      "size": "lg",
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-link",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "link",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-outline",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "outline",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-primary",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "primary",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-secondary",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "secondary",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "b-sm",
+      "route": "/",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "outline",
+      "size": "sm",
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "c-badge",
+      "route": "/",
+      "tag": "badge",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "c-card",
+      "route": "/",
+      "tag": "card",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue"
+      ]
+    },
+    {
+      "id": "c-col",
+      "route": "/",
+      "tag": "col",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "iced"
+      ]
+    },
+    {
+      "id": "c-preview-card",
+      "route": "/",
+      "tag": "preview-card",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "c-progress",
+      "route": "/",
+      "tag": "progress",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue"
+      ]
+    },
+    {
+      "id": "c-row",
+      "route": "/",
+      "tag": "row",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "c-separator",
+      "route": "/",
+      "tag": "separator",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-checkbox",
+      "route": "/",
+      "tag": "checkbox",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-checkbox-checked",
+      "route": "/",
+      "tag": "checkbox",
+      "rule": "tag_default",
+      "states": [
+        "checked"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-checkbox-disabled",
+      "route": "/",
+      "tag": "checkbox",
+      "rule": "tag_default",
+      "states": [
+        "disabled"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-input",
+      "route": "/",
+      "tag": "input",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-input-disabled",
+      "route": "/",
+      "tag": "input",
+      "rule": "tag_default",
+      "states": [
+        "disabled"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-input-password",
+      "route": "/",
+      "tag": "input",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "f-slider",
+      "route": "/",
+      "tag": "slider",
+      "rule": "widget_own",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue"
+      ]
+    },
+    {
+      "id": "f-textarea",
+      "route": "/",
+      "tag": "textarea",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "g-buttons",
+      "route": "/",
+      "tag": "grid",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "g-containers",
+      "route": "/",
+      "tag": "grid",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "g-forms",
+      "route": "/",
+      "tag": "grid",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "g-typography",
+      "route": "/",
+      "tag": "grid",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "t-codeblock",
+      "route": "/",
+      "tag": "codeblock",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "t-h1",
+      "route": "/",
+      "tag": "h1",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue"
+      ]
+    },
+    {
+      "id": "t-h2",
+      "route": "/",
+      "tag": "h2",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "t-h3",
+      "route": "/",
+      "tag": "h3",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue",
+        "iced"
+      ]
+    },
+    {
+      "id": "t-h4",
+      "route": "/",
+      "tag": "h4",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue",
+        "iced"
+      ]
+    },
+    {
+      "id": "t-h5",
+      "route": "/",
+      "tag": "h5",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue",
+        "iced"
+      ]
+    },
+    {
+      "id": "t-h6",
+      "route": "/",
+      "tag": "h6",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue",
+        "iced"
+      ]
+    },
+    {
+      "id": "t-label",
+      "route": "/",
+      "tag": "label",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "t-p",
+      "route": "/",
+      "tag": "p",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "iced"
+      ]
+    },
+    {
+      "id": "t-text",
+      "route": "/",
+      "tag": "text",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-btn-default",
+      "route": "/overrides",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "primary",
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-btn-override",
+      "route": "/overrides",
+      "tag": "button",
+      "rule": "button_default",
+      "states": [
+        "default"
+      ],
+      "variant": "primary",
+      "size": null,
+      "explicit_override": true,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-codeblock-default",
+      "route": "/overrides",
+      "tag": "codeblock",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-codeblock-override",
+      "route": "/overrides",
+      "tag": "codeblock",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": true,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-col-default",
+      "route": "/overrides",
+      "tag": "col",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "iced"
+      ]
+    },
+    {
+      "id": "o-col-override",
+      "route": "/overrides",
+      "tag": "col",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": true,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "iced"
+      ]
+    },
+    {
+      "id": "o-grid",
+      "route": "/overrides",
+      "tag": "grid",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-h1",
+      "route": "/overrides",
+      "tag": "h1",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets",
+      "missing_branch": [
+        "vue"
+      ]
+    },
+    {
+      "id": "o-h2-default",
+      "route": "/overrides",
+      "tag": "h2",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-h2-override",
+      "route": "/overrides",
+      "tag": "h2",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": true,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-input-default",
+      "route": "/overrides",
+      "tag": "input",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "o-input-override",
+      "route": "/overrides",
+      "tag": "input",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": true,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "sheet-basic",
+      "route": "/sheet",
+      "tag": "preview-card",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    }
+  ],
+  "gaps": [
+    {
+      "tag": "select",
+      "note": "Vue 受检渲染器与 Iced widgets 均无 select 分支（通用容器回退）；样例 kitchen-sink/datatable 在用",
+      "status": "open"
+    },
+    {
+      "tag": "switch",
+      "note": "Vue 受检渲染器无 switch 分支；Iced widgets 无 switch 分支（toggle 另有）",
+      "status": "open"
+    },
+    {
+      "tag": "radio",
+      "note": "两端无 radio/radio-group 分支",
+      "status": "open"
+    },
+    {
+      "tag": "a",
+      "note": "两端无链接元素分支；路由链接经 link 派发",
+      "status": "open"
+    },
+    {
+      "tag": "ul",
+      "note": "两端无列表分支；li 退回通用容器",
+      "status": "open"
+    },
+    {
+      "tag": "table",
+      "note": "Gallery 属性表使用 table/thead/tbody/tr/th/td；Iced 仅 th/td 文本化，Vue 无表格默认",
+      "status": "open"
+    },
+    {
+      "tag": "dialog",
+      "note": "两端有分支，默认外观各自手写（dialog-content 族），未接共用表",
+      "status": "open"
+    },
+    {
+      "tag": "sheet",
+      "note": "Iced 仅 composite.rs 读 direction/placement（无 side），Vue 受检渲染器无 sheet 分支",
+      "status": "open"
+    },
+    {
+      "tag": "popover",
+      "note": "两端各自定位，未接共用表",
+      "status": "open"
+    },
+    {
+      "tag": "tabs",
+      "note": "两端各自渲染，未接共用表",
+      "status": "open"
+    },
+    {
+      "tag": "tooltip",
+      "note": "Iced 有分支，Vue 受检渲染器无",
+      "status": "open"
+    }
+  ],
+  "anchors": [
+    "c-card-text",
+    "c-preview-text"
+  ]
+}
