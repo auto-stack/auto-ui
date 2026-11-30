@@ -32,6 +32,7 @@ AutoGet 的共享下载服务从 [PLAN-134](archived/134-consumer-scoped-daemon-
 ## 3. 证据
 
 - 2026-12-01（工作树 `D:/autostack/.wt/ui-135/auto-ui`，分支 `plan-135-dev`，基线 `c1e6bc77`；兄弟依赖 auto-lang `a79b74f15`、auto-web `5d97406`、auto-down `456c86a`）：`cargo test --offline -p auto-ui-runtime --features ace-bridge --lib scoped_daemon_resolves_for_a_named_consumer_only` 1/1（0.01s；冷构建 5m15s，target 放在 C: 盘，因 D: 盘已满）。该用例在同一 manifest 下证明：无身份解析失败；`auto-scape` 得到 `AUTO_GET_DAEMON` 与 `AUTOGET_HANDOFF_CRED`；未声明的 App 得不到凭据。`session.rs` 的改动随该构建一并编译通过。
+- 独立复审（2026-12-01）：结论 NEEDS_FIX，无阻塞项。已处理：单测注释夸大覆盖范围（已改为如实描述）。记录为已知限制：`launch_app_outproc` 以调用方的启动名作为消费 App 身份，注册表解析器有“按目录名兜底”，目录名与注册 ID 不同的 App 按目录名启动时身份不匹配；修正需给 `LaunchSpec` 增加注册 ID 字段并改动全仓约百处逐字段字面量，不在本计划范围，列为后续项。AutoScape 的注册 ID 与目录名相同，不受影响。
 - 未覆盖：经桌面 `launch_app_outproc` 实际启动原生子进程并观察其环境（需要含本改动的桌面构建与解锁的桌面），归 AutoGet PLAN-007 T-04。
 
 ## 4. 工作记录

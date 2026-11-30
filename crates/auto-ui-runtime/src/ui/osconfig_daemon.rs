@@ -2557,7 +2557,9 @@ mod tests {
 
     #[test]
     fn scoped_daemon_resolves_for_a_named_consumer_only() {
-        // AutoUI PLAN-135: a native child must ask as its own app id.
+        // AutoUI PLAN-135: a scoped daemon only yields its configuration to a
+        // named consumer. This covers the env assembly; `launch_app_outproc`
+        // naming the app is covered only by the build, not by a test here.
         let root = temp_root("scoped-consumer");
         let policy = write_policy(&root, &[("auto-scape", "0123456789abcdef0123456789abcdef")]);
         let mut def = manifest_def(17854);
