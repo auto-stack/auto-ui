@@ -287,6 +287,10 @@ pub fn ac_page_units(
     let units: Vec<_> = units
         .into_iter()
         .map(|mut unit| {
+            // P-03 continued: type a module-fn `var x = []` local from its
+            // homogeneous object-literal pushes, so the AGE return inference
+            // sees the list element record (016's build_month_grid).
+            unit.source = super::ace_source_prep::infer_fn_list_locals(&unit.source);
             unit.source =
                 super::ace_source_prep::fold_local_style_declarations(&unit.source, &root);
             unit

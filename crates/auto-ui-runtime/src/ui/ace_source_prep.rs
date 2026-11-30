@@ -7558,6 +7558,262 @@ fn row_type_name(field: &str) -> Option<String> {
     (!name.is_empty()).then(|| format!("{name}Row"))
 }
 
+/// PLAN-1097 T-03b: infer a module fn local list's element record from its
+/// homogeneous `{ … }` push sites (`var cells = []` + `cells.push({ … })`).
+/// The record is synthesized as `<Name>Row` and the local is retyped
+/// `[]<Name>Row`, so the AGE return inference can see the function result
+/// (016's `build_month_grid`). Non-homogeneous or unresolvable shapes are
+/// left untouched (their named inference error stays).
+pub fn infer_fn_list_locals(src: &str) -> String {
+    if !src.contains("= []") || !src.contains(".push(") {
+        return src.to_string();
+    }
+    let fns = fn_return_words(src);
+    let mut decls: Vec<String> = Vec::new();
+    let mut out = src.to_string();
+    let mut seen: Vec<String> = Vec::new();
+    for (at, name) in untyped_empty_list_locals(src) {
+        if seen.contains(&name) {
+            continue;
+        }
+        let Some(type_name) = row_type_name(&name) else {
+            continue;
+        };
+        if out
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| word == type_name)
+        {
+            continue;
+        }
+        let Some(fields) = pushed_record_fields(src, &name, at, &fns) else {
+            continue;
+        };
+        let mut decl = format!("type {type_name} {{\n");
+        for (key, ty) in &fields {
+            decl.push_str(&format!("    {key} {ty}\n"));
+        }
+        decl.push_str("}\n\n");
+        decls.push(decl);
+        out = out.replace(
+            &format!("var {name} = []"),
+            &format!("var {name} []{type_name} = []"),
+        );
+        seen.push(name);
+    }
+    if decls.is_empty() {
+        return src.to_string();
+    }
+    let insert_at = first_item_offset(&out);
+    let mut with_types =
+        String::with_capacity(out.len() + decls.iter().map(String::len).sum::<usize>());
+    with_types.push_str(&out[..insert_at]);
+    for decl in &decls {
+        with_types.push_str(decl);
+    }
+    with_types.push_str(&out[insert_at..]);
+    with_types
+}
+
+/// `(offset, name)` for `var name = []` / `let name = []` local declarations.
+fn untyped_empty_list_locals(src: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for line in src.split_inclusive('\n') {
+        let t = line.trim_start();
+        let decl = t.strip_prefix("var ").or_else(|| t.strip_prefix("let "));
+        if let Some(decl) = decl {
+            if let Some((name, value)) = decl.split_once('=') {
+                let name = name.trim();
+                if is_ident(name) && value.split("//").next().unwrap_or("").trim() == "[]" {
+                    out.push((at, name.to_string()));
+                }
+            }
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// The record fields of every `<name>.push({ … })` site. All sites must carry
+/// the same keys in the same order with one inferred type each.
+fn pushed_record_fields(
+    src: &str,
+    name: &str,
+    _decl_at: usize,
+    fns: &[(String, String)],
+) -> Option<Vec<(String, String)>> {
+    let needle = format!("{name}.push(");
+    let mut sites = src.match_indices(&needle);
+    let mut fields: Option<Vec<(String, String)>> = None;
+    let mut any = false;
+    while let Some((at, _)) = sites.next() {
+        let args_at = at + needle.len();
+        let end = balanced_end(&src[args_at..], '(', ')')?;
+        let arg = src[args_at..args_at + end].trim();
+        let inner = arg.strip_prefix('{')?.strip_suffix('}')?;
+        let mut site: Vec<(String, String)> = Vec::new();
+        for part in split_top_level(inner) {
+            let (key, value) = part.split_once(':')?;
+            let key = key.trim();
+            if !is_ident(key) {
+                return None;
+            }
+            let ty = infer_value_word(value, src, args_at, fns)?;
+            site.push((key.to_string(), ty));
+        }
+        any = true;
+        match &fields {
+            None => fields = Some(site),
+            Some(first) => {
+                if first.len() != site.len()
+                    || first
+                        .iter()
+                        .zip(site.iter())
+                        .any(|((k0, t0), (k1, t1))| k0 != k1 || t0 != t1)
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    any.then_some(fields?).filter(|fields| !fields.is_empty())
+}
+
+/// Infer one value's type word: literals, text-producing methods/f-strings,
+/// typed or initialized locals (recursively), and same-unit fn returns.
+fn infer_value_word(
+    expr: &str,
+    src: &str,
+    at: usize,
+    fns: &[(String, String)],
+) -> Option<String> {
+    let e = expr.trim();
+    if e.len() >= 2 && e.starts_with('"') && e.ends_with('"') {
+        return Some("str".into());
+    }
+    if matches!(e, "true" | "false") {
+        return Some("bool".into());
+    }
+    if !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()) {
+        return Some("int".into());
+    }
+    if e.ends_with(".to_string()") || e.ends_with(".to_str()") || e.starts_with("f\"") {
+        return Some("str".into());
+    }
+    if is_ident(e) {
+        for line in src[..at].lines().rev() {
+            let t = line.trim_start();
+            let Some(decl) = t.strip_prefix("var ").or_else(|| t.strip_prefix("let ")) else {
+                continue;
+            };
+            let Some((name, after)) = decl.split_once(char::is_whitespace) else {
+                continue;
+            };
+            if name != e {
+                continue;
+            }
+            let after = after.trim_start();
+            if let Some(eq) = after.find('=') {
+                let ty = after[..eq].trim();
+                if !ty.is_empty() {
+                    return type_word(ty).map(|word| word.into_owned());
+                }
+                let init = after[eq + 1..].trim();
+                return infer_value_word(init, src, at, fns);
+            }
+            let ty = after.split_whitespace().next()?;
+            return type_word(ty).map(|word| word.into_owned());
+        }
+        return None;
+    }
+    if let Some(open) = e.find('(') {
+        let callee = e[..open].trim();
+        if is_ident(callee) {
+            return fns
+                .iter()
+                .find(|(name, _)| name == callee)
+                .map(|(_, ret)| ret.clone());
+        }
+    }
+    // Arithmetic over integers (016's `prev_dim - offset + 1 + i`).
+    if e.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || "+-*/%(). ".contains(c))
+        && e.chars().any(|c| c.is_ascii_digit())
+    {
+        return Some("int".into());
+    }
+    None
+}
+
+/// `(name, return word)` for one-line module fn declarations.
+fn fn_return_words(src: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let t = line.trim_start();
+        let Some(after) = t.strip_prefix("pub fn ").or_else(|| t.strip_prefix("fn ")) else {
+            continue;
+        };
+        let Some((name, rest)) = after.split_once('(') else {
+            continue;
+        };
+        let name = name.trim();
+        if !is_ident(name) {
+            continue;
+        }
+        let Some(close) = matching_paren(rest) else {
+            continue;
+        };
+        let tail = rest[close + 1..].trim_start();
+        let Some(body) = tail.find('{') else {
+            continue;
+        };
+        let ret = tail[..body].trim();
+        let Some(word) = ret.split_whitespace().next() else {
+            continue;
+        };
+        if let Some(word) = type_word(word) {
+            out.push((name.to_string(), word.into_owned()));
+        }
+    }
+    out
+}
+
+/// Index of the `)` matching the `(` whose body starts at `rest[0]` (already
+/// past the `(`), or `None` when the line body is unbalanced.
+fn matching_paren(rest: &str) -> Option<usize> {
+    let mut depth = 1i32;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Byte offset of the first top-level `fn`/`pub fn`/`widget`/`node` line.
+fn first_item_offset(src: &str) -> usize {
+    let mut at = 0usize;
+    for line in src.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("fn ")
+            || t.starts_with("pub fn ")
+            || t.starts_with("widget ")
+            || t.starts_with("node ")
+        {
+            return at;
+        }
+        at += line.len();
+    }
+    at.min(src.len())
+}
+
 /// 无类型空列表字段的元素类型：`(元素类型词, 合成的记录类型声明)`。全部元素表达式
 /// 必须同构——都是标量且类型一致，或都是键序与字段类型一致的字面量。
 fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)> {
@@ -9517,6 +9773,35 @@ mod tests {
             text.lines().filter(|line| line.trim_start().starts_with("//")).collect()
         }
         assert_eq!(comments(&src), comments(&folded));
+    }
+
+    /// PLAN-1097 T-03b: a module-fn `var x = []` local takes a synthesized
+    /// record element type from its homogeneous object-literal pushes.
+    #[test]
+    fn plan1097_infers_a_module_fn_local_list_record() {
+        let src = "fn build() int {
+    var items = []
+    items.push({ a: 1, b: true, c: \"x\" })
+    return items.len()
+}
+";
+        let out = infer_fn_list_locals(src);
+        assert!(out.contains("type ItemsRow {"), "{out}");
+        assert!(out.contains("var items []ItemsRow = []"), "{out}");
+        assert!(out.contains("    a int
+"), "{out}");
+        assert!(out.contains("    b bool
+"), "{out}");
+        assert!(out.contains("    c str
+"), "{out}");
+        // An unresolvable field leaves the source untouched.
+        let unclear = "fn build() int {
+    var items = []
+    items.push({ a: unknown_call() })
+    return 0
+}
+";
+        assert_eq!(infer_fn_list_locals(unclear), unclear);
     }
 
     /// PLAN-131：本地样式右值的三种折叠——参数化样式的调用、对导入样式的别名、
