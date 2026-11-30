@@ -547,6 +547,7 @@ pub fn run(replay: &str, report_dir: &Path, mode: &str) -> i32 {
                     .expect("sprite"),
                     sprite_store: Default::default(),
                     sprites: Vec::new(),
+                    tilemap: None,
                     clear: Color::rgb(0.05, 0.05, 0.08),
                     commands: game.draw(),
                 })),

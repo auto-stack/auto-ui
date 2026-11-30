@@ -1,0 +1,90 @@
+use auto.json
+
+widget PreviewPane (heading: str = "") {
+    use { package: media_player from "../../../../packages/media-player" }
+    msg { Select(str), Accept(str), Observe(str), ReportError(str) }
+
+    model {
+        var source str = ""
+        var mediaId str = ""
+        var mediaRevision str = "0"
+        var revision int = 0
+        var mediaKind str = "video"
+        var paused bool = true
+        var volume int = 50
+        var muted bool = true
+        var rate float = 1.0
+        var seekPosition float = 0.0
+        var seekRevision int = 0
+        var observation str = ""
+        var failure str = ""
+    }
+
+    view {
+        col (style: "w-full gap-2") {
+            text .heading { style: "text-sm font-medium" }
+            row (style: "w-full flex-wrap items-center gap-2") {
+                button "试听 WAV" { onclick: .Select("audio"), style: "h-8 rounded-md px-2 text-sm" }
+                button "预览 WebM" { onclick: .Select("video"), style: "h-8 rounded-md px-2 text-sm" }
+                button "损坏文件" { onclick: .Select("broken"), style: "h-8 rounded-md px-2 text-sm" }
+                button "过期地址" { onclick: .Select("expired"), style: "h-8 rounded-md px-2 text-sm" }
+                if .source != "" {
+                    button "清除媒体" { onclick: .Select(""), style: "h-8 rounded-md px-2 text-sm" }
+                }
+            }
+            MediaPlayer (src: .source, resourceId: .mediaId, resourceRevision: .mediaRevision,
+                revision: .revision, mediaKind: .mediaKind, paused: .paused, volume: .volume, muted: .muted,
+                rate: .rate, seekPosition: .seekPosition, seekRevision: .seekRevision,
+                onrequested: .Accept($event), onobserved: .Observe($event), onerror: .ReportError($event)) {}
+        }
+    }
+
+    on {
+        .Select(id str) -> {
+            .revision = .revision + 1
+            .mediaRevision = .revision.to_string()
+            .mediaId = id
+            .paused = true
+            .observation = ""
+            .failure = ""
+            .source = ""
+            .mediaKind = "video"
+            if id == "audio" {
+                .mediaKind = "audio"
+                .source = "http://127.0.0.1:4190/audio.wav"
+            } else if id == "video" {
+                .source = "http://127.0.0.1:4190/video.webm"
+            } else if id == "broken" {
+                .source = "http://127.0.0.1:4190/broken.webm"
+            } else if id == "expired" {
+                .source = "http://127.0.0.1:4190/expired.webm"
+            }
+        }
+        .Accept(payload str) -> {
+            let req = json.parse(payload)
+            if req.resourceId == .mediaId && req.resourceRevision == .mediaRevision && req.baseRevision == .revision {
+                if req.action == "play" { .paused = false }
+                if req.action == "pause" { .paused = true }
+                if req.action == "volume" { .volume = req.volume }
+                if req.action == "mute" { .muted = req.muted }
+                if req.action == "rate" { .rate = req.rate }
+                if req.action == "seek" { .seekPosition = req.position; .seekRevision = .seekRevision + 1 }
+                .revision = .revision + 1
+            }
+        }
+        .Observe(payload str) -> {
+            let actual = json.parse(payload)
+            if actual.resourceId == .mediaId && actual.resourceRevision == .mediaRevision {
+                .observation = payload
+                if actual.state == "ended" { .paused = true }
+            }
+        }
+        .ReportError(payload str) -> {
+            let error = json.parse(payload)
+            if error.resourceId == .mediaId && error.resourceRevision == .mediaRevision {
+                .failure = payload
+                .paused = true
+            }
+        }
+    }
+}

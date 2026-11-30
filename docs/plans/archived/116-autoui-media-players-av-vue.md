@@ -44,7 +44,7 @@ AutoUI 持原项目、Widget、Iced 宿主与 Vue 消费端。AutoLang 的公共
 
 按同一媒体引擎接口核 090，公共组件版本仅在使用时消费。已备播放接线可逐项目验收。 前置按实际能力、原项目和目标逐项记录。共享写面正在由其他计划维护时，消费交付版本并在本计划复验。
 
-2026-11-23 用户通过 `/goal 完成计划116` 授权按 `/auto-plan-goal` 推进全链交付：在 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` 实施、独立复审、合同内有限修复与合并归档（目标、验收、范围与仓集不变）。截至 T-01，[PLAN-090](../090-media-player-and-transport-controls.md) 仍为 `drafting 0/8`（`packages/media-player/` 尚未建立），本计划按 §2/§4 约定直接以原 020/030 的受控 `<video>` / `mpv` / `progress.onseek` 引擎接口验收，不阻塞于 090。
+2026-11-23 用户通过 `/goal 完成计划116` 授权按 `/auto-plan-goal` 推进全链交付：在 `D:/autostack/.wt/ui-116/{auto-ui,auto-lang}` 实施、独立复审、合同内有限修复与合并归档（目标、验收、范围与仓集不变）。截至 T-01，[PLAN-090](090-media-player-and-transport-controls.md) 仍为 `drafting 0/8`（`packages/media-player/` 尚未建立），本计划按 §2/§4 约定直接以原 020/030 的受控 `<video>` / `mpv` / `progress.onseek` 引擎接口验收，不阻塞于 090。
 
 2026-11-24 **基线复测与 B-03 恢复裁定**：`PLAN-117`（图片应用）与 `PLAN-118`（Paint）已分别于 11-24 双仓落主并归档（`docs/plans/archived/117-*`、`archived/118-*`），§10 原裁定所依据的"与 PLAN-117 共享 `auto-lang` 上游写面"冲突因此消失；`README.md` 交付表当前指示为"先在 117 后的基线复测 020/030，再按残余缺口处理 B-03"。据此本会话把 `D:/autostack/.wt/ui-116/auto-lang`（`plan-116-dev`）由 `8a52d7364` 快进到 `bced4dd79`（post-117/118，含 1124 的 Dyn/JSON 与 117/118 的包面闭合），并在 `auto-ui` 侧提交 `e5ce230f` 完成两处接口适配（`HttpProvider::http_poll` → `HttpFailure`、`ComponentStmt::Try` 在扁平重放车道具名拒绝）。
 

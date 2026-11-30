@@ -32,8 +32,8 @@ use iced::{Element, Rectangle, Size, Vector};
 use std::sync::Arc;
 
 use crate::ui::mpv::contract::VideoContractEvent;
-use crate::ui::mpv::widget::{drain_events_for_source, VideoWidgetState};
-use crate::ui::view::{MediaEventHandler, MediaEventPayload};
+use crate::ui::mpv::widget::{drain_events_for_source, observation_for_source, VideoWidgetState};
+use crate::ui::view::{MediaEventHandler, MediaEventPayload, TrackedVideo};
 
 /// 各 `on*` 上行 handler 的集合（与 [`crate::ui::view::View::Video`] 的
 /// 上行字段一一对应；`None` = 作者未声明，事件被丢弃）。
@@ -100,6 +100,7 @@ pub fn synth_messages<M: Clone>(
 pub struct VideoUplink<'a, Message> {
     content: Element<'a, Message>,
     source: Option<String>,
+    tracking: Option<TrackedVideo<Message>>,
     handlers: Arc<VideoUplinkHandlers<Message>>,
     /// 稳定运行时键（2026-10-10 小组件独立播放配套）——与内层 shader 的
     /// `VideoProgram.runtime_key` 同源同值；`Some` 时事件泵按它取队列
@@ -115,6 +116,7 @@ where
         Self {
             content: content.into(),
             source,
+            tracking: None,
             handlers: Arc::new(VideoUplinkHandlers::default()),
             runtime_key: None,
         }
@@ -123,6 +125,11 @@ where
     /// 挂稳定运行时键（`render_video` 与 shader 同值挂载）。
     pub fn with_runtime_key(mut self, key: Option<u64>) -> Self {
         self.runtime_key = key;
+        self
+    }
+
+    pub fn with_tracking(mut self, tracking: Option<TrackedVideo<Message>>) -> Self {
+        self.tracking = tracking;
         self
     }
 
@@ -154,7 +161,7 @@ where
     }
 
     /// 事件泵：取走内层 shader widget 的挂起契约事件并合成宿主消息。
-    fn pump(&self, tree: &Tree, shell: &mut Shell<'_, Message>) {
+    fn pump(&self, tree: &mut Tree, shell: &mut Shell<'_, Message>) {
         // 内层直接是 shader widget（render_video 保证），其 Tree 状态即
         // VideoWidgetState——widget id 在 iced 生命周期内稳定（重建视图不改）。
         // （iced 0.14 的 State::downcast_ref 直接返回 &T，不匹配即 panic——
@@ -167,6 +174,16 @@ where
         // 从同一运行时取事件），缺省回落每实例 state id。
         let id = self.runtime_key.or(state_id);
         if let Some(id) = id {
+            if let Some(tracking) = &self.tracking {
+                let next = observation_for_source(id, self.source.as_deref(), &tracking.identity);
+                let last = tree.state.downcast_mut::<Option<String>>();
+                if *last != next {
+                    if let Some(payload) = next.as_ref() {
+                        shell.publish(tracking.observed.call(MediaEventPayload::Observation(payload.clone())));
+                    }
+                    *last = next;
+                }
+            }
             let events = drain_events_for_source(id, self.source.as_deref());
             if !events.is_empty() {
                 synth_messages(&self.handlers, &events, |m| shell.publish(m));
@@ -180,11 +197,11 @@ where
     Message: Clone + 'static,
 {
     fn tag(&self) -> widget::tree::Tag {
-        widget::tree::Tag::of::<()>()
+        widget::tree::Tag::of::<Option<String>>()
     }
 
     fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(())
+        widget::tree::State::new(None::<String>)
     }
 
     fn children(&self) -> Vec<Tree> {

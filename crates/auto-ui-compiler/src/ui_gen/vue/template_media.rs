@@ -264,7 +264,8 @@ impl VueGenerator {
 
     /// §2.3 的受控下行字段名。**`src` 不在此列**——它是透传（浏览器原生
     /// 属性绑定即可），列进来会让一切带 `src` 的 video 都改道，破坏兼容约束。
-    const VIDEO_DOWN_KEYS: [&'static str; 5] = ["paused", "position", "volume", "muted", "rate"];
+    const VIDEO_DOWN_KEYS: [&'static str; 6] =
+        ["paused", "position", "seekRevision", "volume", "muted", "rate"];
 
     /// §2.3 的上行回灌事件名。这些键**不进模板事件表**，改由 script 臂发射的
     /// 原生监听包装调用（因为 handler 的 `$0` 需要被生成器替换成真实取值，
@@ -334,10 +335,19 @@ impl VueGenerator {
         let up_audiotrack = up_call("onaudiotrack");
 
         let down_position = down_of("position");
+        let tracked = up_call("onmediaobserved").map(|handler| TrackedVideoSpec {
+            handler,
+            resource_id: down_of("resourceId"),
+            resource_revision: down_of("resourceRevision"),
+            control_revision: down_of("controlRevision"),
+            session_key: down_of("sessionKey"),
+        });
         let spec = VideoSpec {
             ref_name: ref_name.clone(),
             down_paused: down_of("paused"),
             down_position: down_position.clone(),
+            down_seek_revision: down_of("seekRevision"),
+            tracked,
             down_volume: down_of("volume"),
             down_muted: down_of("muted"),
             down_rate: down_of("rate"),
@@ -354,10 +364,29 @@ impl VueGenerator {
         //    只读 DOM 属性上，严格模式下直接 TypeError；`volume` 的单位也不同）。
         //    其余 prop 一律原样透传，语义与通用路径一致。
         let mut attrs: Vec<String> = vec![format!("ref=\"{ref_name}\"")];
+        if spec.tracked.is_some() {
+            let mut binding = |key: &str| {
+                props.get(key).and_then(|value| match value {
+                    AuraPropValue::Expr(expr) => Some(self.bound_value_or_warn(
+                        expr, &format!("tracked video prop {key}"), "''",
+                    )),
+                    AuraPropValue::StyleBinding(_) => None,
+                }).unwrap_or_else(|| "''".to_owned())
+            };
+            let src = binding("src");
+            let resource_id = binding("resourceId");
+            let resource_revision = binding("resourceRevision");
+            let session = binding("sessionKey");
+            attrs.push(format!(":src=\"({session}) ? undefined : (({src}) || undefined)\""));
+            attrs.push(format!(":hidden=\"Boolean({session})\""));
+            attrs.push(format!(":key=\"JSON.stringify([{src}, {resource_id}, {resource_revision}])\""));
+        }
         let mut sorted_props: Vec<(&String, &AuraPropValue)> = props.iter().collect();
         sorted_props.sort_by(|a, b| a.0.cmp(b.0));
         for (key, value) in sorted_props {
-            if Self::VIDEO_DOWN_KEYS.contains(&key.as_str()) {
+            if Self::VIDEO_DOWN_KEYS.contains(&key.as_str())
+                || (spec.tracked.is_some() && ["src", "resourceId", "resourceRevision", "controlRevision", "sessionKey"].contains(&key.as_str()))
+            {
                 continue;
             }
             match value {
@@ -383,7 +412,9 @@ impl VueGenerator {
         let mut sorted_ev: Vec<(&String, &crate::aura::AuraEvent)> = events.iter().collect();
         sorted_ev.sort_by(|a, b| a.0.cmp(b.0));
         for (event, aura_event) in sorted_ev {
-            if Self::VIDEO_UP_KEYS.contains(&event.to_ascii_lowercase().as_str()) {
+            if Self::VIDEO_UP_KEYS.contains(&event.to_ascii_lowercase().as_str())
+                || event.eq_ignore_ascii_case("onmediaobserved")
+            {
                 continue;
             }
             if self.try_register_global_listener(event, aura_event) {
@@ -396,6 +427,10 @@ impl VueGenerator {
                 .insert(self.handler_to_function_call(&aura_event.handler));
             let call = self.ime_guard_enter_handler(&vue_event, call);
             attrs.push(format!("{}=\"{}\"", vue_event, call));
+        }
+        if spec.tracked.is_some() {
+            self.video_specs.push(spec);
+            return Ok(Some(format!("{ind}<video {}></video>\n", attrs.join(" "))));
         }
         if spec.up_time.is_some() {
             attrs.push(format!("@timeupdate=\"__videoTime_{idx}\""));
@@ -444,6 +479,26 @@ impl VueGenerator {
     ///    这条也是「用户手势被浏览器 autoplay 策略拦下后，下一次交互能恢复」
     ///    的恢复路径。
     pub(super) fn video_script_block(&self, i: usize, spec: &VideoSpec) -> String {
+        if let Some(tracked) = &spec.tracked {
+            let code = include_str!("tracked_video.ts").replace("_INDEX", &format!("_{i}"));
+            let expr = |value: &Option<String>, default: &str| {
+                format!("({})", value.as_deref().unwrap_or(default))
+            };
+            return code
+                .replace("OBSERVED_HANDLER", &tracked.handler)
+                .replace("VIDEO_REF", &spec.ref_name)
+                .replace("MEDIA_SRC", &expr(&spec.down_src, "''"))
+                .replace("MEDIA_ID", &expr(&tracked.resource_id, "''"))
+                .replace("MEDIA_RESOURCE_REVISION", &expr(&tracked.resource_revision, "''"))
+                .replace("CONTROL_REVISION", &expr(&tracked.control_revision, "0"))
+                .replace("SESSION_KEY", &expr(&tracked.session_key, "''"))
+                .replace("MEDIA_PAUSED", &expr(&spec.down_paused, "true"))
+                .replace("MEDIA_VOLUME", &expr(&spec.down_volume, "100"))
+                .replace("MEDIA_MUTED", &expr(&spec.down_muted, "false"))
+                .replace("MEDIA_RATE", &expr(&spec.down_rate, "1"))
+                .replace("MEDIA_POSITION", &expr(&spec.down_position, "0"))
+                .replace("SEEK_REVISION", &expr(&spec.down_seek_revision, "0"));
+        }
         let j = |v: &Option<String>| v.clone().unwrap_or_else(|| "null".to_string());
         let refn = &spec.ref_name;
         // 音轨探针（AC-16b）只在声明了 onaudiotrack 时发射声明/复位/包装，
@@ -458,6 +513,32 @@ impl VueGenerator {
         } else {
             String::new()
         };
+        let seek_revision_decl = spec.down_seek_revision.as_ref().map_or_else(String::new, |_| {
+            format!("let __videoSeekRevision_{i} = 0\n")
+        });
+        let seek = if let Some(revision) = &spec.down_seek_revision {
+            format!(
+"  const seekRevision = {revision}
+  if (Number.isSafeInteger(seekRevision) && seekRevision > __videoSeekRevision_{i} && el.readyState >= 1) {{
+    __videoSeekRevision_{i} = seekRevision
+    if (position !== null && Number.isFinite(position) && Number.isFinite(el.duration) && el.duration > 0 && el.seekable.length > 0) {{
+      el.currentTime = Math.min(Math.max(position, 0), el.duration)
+    }}
+  }}
+")
+        } else {
+            format!(
+"  if (position !== null && Number.isFinite(position)) {{
+    if (__videoSeek_{i} === null || Math.abs(__videoSeek_{i} - position) > 1e-6) {{
+      __videoSeek_{i} = position
+      if (el.readyState >= 1) el.currentTime = position
+      else __videoPending_{i} = position
+    }}
+  }} else if (position === null) {{
+    __videoSeek_{i} = null
+  }}
+")
+        };
         let mut s = String::new();
         s.push_str(&format!(
 "// PLAN-617 T-07 受控媒体契约（下行 状态→元素 / 上行 元素→状态）。与
@@ -466,7 +547,7 @@ impl VueGenerator {
 let __videoSrc_{i}: string | null = null
 let __videoSeek_{i}: number | null = null
 let __videoPending_{i}: number | null = null
-{audio_decl}// 最近一次的下行值快照 —— 供 __videoSync_{i} 在元素侧状态变化时原样重推。
+{seek_revision_decl}{audio_decl}// 最近一次的下行值快照 —— 供 __videoSync_{i} 在元素侧状态变化时原样重推。
 let __videoLast_{i}: [boolean | null, number | null, number | null, boolean | null, number | null, string | null] = [null, null, null, null, null, null]
 function __videoApply_{i}(paused: boolean | null, position: number | null, volume: number | null, muted: boolean | null, rate: number | null, src: string | null) {{
   const el = {refn}.value
@@ -486,16 +567,7 @@ function __videoApply_{i}(paused: boolean | null, position: number | null, volum
     if (Math.abs(v - el.volume) > 1e-6) el.volume = v
   }}
   if (rate !== null && rate > 0 && Math.abs(rate - el.playbackRate) > 1e-6) el.playbackRate = rate
-  if (position !== null && Number.isFinite(position)) {{
-    if (__videoSeek_{i} === null || Math.abs(__videoSeek_{i} - position) > 1e-6) {{
-      __videoSeek_{i} = position
-      if (el.readyState >= 1) el.currentTime = position
-      else __videoPending_{i} = position
-    }}
-  }} else if (position === null) {{
-    __videoSeek_{i} = null
-  }}
-}}
+{seek}}}
 // 元素侧重入点（见函数文档第 4 条）：把最近一次下行值原样重推。
 function __videoSync_{i}() {{
   __videoApply_{i}(__videoLast_{i}[0], __videoLast_{i}[1], __videoLast_{i}[2], __videoLast_{i}[3], __videoLast_{i}[4], __videoLast_{i}[5])
@@ -636,8 +708,16 @@ onMounted(() => {{
         };
         let handler = self.handler_to_function_call(&ev.handler);
         self.used_handlers.insert(handler.clone());
-        let idx = self.progress_seek_specs.len();
-        self.progress_seek_specs.push(handler);
+        // Resolve author arguments in template scope so loop and resource
+        // bindings are captured by the concrete progress element.
+        let call = if ev.params.is_empty() {
+            format!("{handler}($0)")
+        } else {
+            self.handler_to_function_call_with_params(&ev.handler, &ev.params)
+        };
+        let callback = format!("($0) => {}", Self::escape_html_attr(&call));
+        let idx = self.progress_seek_count;
+        self.progress_seek_count += 1;
         let ind = "  ".repeat(indent);
 
         // 内层就是普通 shadcn Progress（与通用 progress 臂同口径的绑定）。
@@ -675,7 +755,7 @@ onMounted(() => {{
         }
         self.shadcn_components_used.insert("Progress".to_string());
         Ok(Some(format!(
-            "{ind}<div class=\"w-full\" @pointerdown=\"__seekDown_{idx}($event)\" @pointermove=\"__seekMove_{idx}($event)\" @pointerup=\"__seekUp_{idx}($event)\" @pointercancel=\"__seekUp_{idx}($event)\">\n{ind}  <Progress {}/>\n{ind}</div>\n",
+            "{ind}<div class=\"w-full\" @pointerdown=\"__seekDown_{idx}($event, {callback})\" @pointermove=\"__seekMove_{idx}($event, {callback})\" @pointerup=\"__seekUp_{idx}($event)\" @pointercancel=\"__seekUp_{idx}($event)\">\n{ind}  <Progress {}/>\n{ind}</div>\n",
             inner.join(" ")
         )))
     }
@@ -685,21 +765,21 @@ onMounted(() => {{
     /// 按下即 seek（点哪跳哪）；**按住期间**的移动才继续 seek（悬停不 scrub
     /// ——与 VM 侧 `seek_area.rs` 的 `pressed` 门控同语义）；指针捕获让拖出
     /// 条外仍跟手。
-    pub(super) fn progress_seek_script_block(&self, i: usize, handler: &str) -> String {
+    pub(super) fn progress_seek_script_block(&self, i: usize) -> String {
         let mut s = String::new();
         s.push_str("// PLAN-617: 可拖拽进度条（progress + onseek）。handler 收 0..1 比例。\n");
-        s.push_str(&format!("let __seekDrag_{i} = false\n"));
+        s.push_str(&format!("const __seekDrag_{i} = new WeakMap<HTMLElement, number>()\n"));
         s.push_str(&format!(
             "function __seekFrac_{i}(e: PointerEvent, el: HTMLElement): number {{\n  const r = el.getBoundingClientRect()\n  if (!(r.width > 0)) return 0\n  return Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1)\n}}\n"
         ));
         s.push_str(&format!(
-            "function __seekDown_{i}(e: PointerEvent) {{\n  const el = e.currentTarget as HTMLElement\n  __seekDrag_{i} = true\n  const anyEl = el as any\n  if (typeof anyEl.setPointerCapture === 'function') anyEl.setPointerCapture(e.pointerId)\n  {handler}(__seekFrac_{i}(e, el))\n}}\n"
+            "function __seekDown_{i}(e: PointerEvent, onSeek: (fraction: number) => void) {{\n  const el = e.currentTarget as HTMLElement\n  __seekDrag_{i}.set(el, e.pointerId)\n  const anyEl = el as any\n  if (typeof anyEl.setPointerCapture === 'function') anyEl.setPointerCapture(e.pointerId)\n  onSeek(__seekFrac_{i}(e, el))\n}}\n"
         ));
         s.push_str(&format!(
-            "function __seekMove_{i}(e: PointerEvent) {{\n  if (!__seekDrag_{i}) return\n  const el = e.currentTarget as HTMLElement\n  {handler}(__seekFrac_{i}(e, el))\n}}\n"
+            "function __seekMove_{i}(e: PointerEvent, onSeek: (fraction: number) => void) {{\n  const el = e.currentTarget as HTMLElement\n  if (__seekDrag_{i}.get(el) !== e.pointerId) return\n  onSeek(__seekFrac_{i}(e, el))\n}}\n"
         ));
         s.push_str(&format!(
-            "function __seekUp_{i}(e: PointerEvent) {{\n  __seekDrag_{i} = false\n  const anyEl = e.currentTarget as any\n  if (typeof anyEl.releasePointerCapture === 'function') {{\n    try {{ anyEl.releasePointerCapture(e.pointerId) }} catch {{}}\n  }}\n}}\n"
+            "function __seekUp_{i}(e: PointerEvent) {{\n  const anyEl = e.currentTarget as HTMLElement\n  if (__seekDrag_{i}.get(anyEl) !== e.pointerId) return\n  __seekDrag_{i}.delete(anyEl)\n  if (typeof anyEl.releasePointerCapture === 'function') {{\n    try {{ anyEl.releasePointerCapture(e.pointerId) }} catch {{}}\n  }}\n}}\n"
         ));
         s
     }

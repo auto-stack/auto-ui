@@ -53,6 +53,9 @@ pub struct VideoContractDown {
     pub paused: bool,
     /// `position`：seek 目标（秒）。`None` = 本次不下发位置。
     pub position: Option<f64>,
+    /// Monotonic request revision. Zero is the initial value, before any request.
+    pub seek_revision: Option<i64>,
+    pub identity: Option<[String; 2]>,
     /// `volume`：0..100（**不是** 0..1）。
     pub volume: i32,
     pub muted: bool,
@@ -85,6 +88,8 @@ impl Default for VideoContractDown {
         Self {
             paused: true,
             position: None,
+            seek_revision: None,
+            identity: None,
             volume: 100,
             muted: false,
             rate: 1.0,
@@ -129,12 +134,14 @@ pub struct MediaContract {
     generation: u64,
     /// 已经下发给 mpv 的 seek 目标（用于「目标变化才 seek」的判定）。
     last_seek_target: Option<f64>,
+    last_seek_revision: i64,
     last_time_update: Option<f64>,
     last_play_state: Option<bool>,
     emitted_metadata: bool,
     loaded_src: Option<String>,
     playback: PlaybackFile,
     media_error: Option<String>,
+    control_error: Option<(&'static str, String)>,
     pending_load_error: bool,
 }
 
@@ -159,6 +166,8 @@ impl MediaContract {
                 // 用一个「绝不等于任何真实下发」的初值，保证第一次 apply 会全量下发。
                 paused: false,
                 position: None,
+                seek_revision: None,
+                identity: None,
                 volume: -1,
                 muted: false,
                 rate: f64::NAN,
@@ -167,12 +176,14 @@ impl MediaContract {
             },
             generation: 0,
             last_seek_target: None,
+            last_seek_revision: 0,
             last_time_update: None,
             last_play_state: None,
             emitted_metadata: false,
             loaded_src: None,
             playback: PlaybackFile::default(),
             media_error: None,
+            control_error: None,
             pending_load_error: false,
         }
     }
@@ -222,15 +233,33 @@ impl MediaContract {
         }
 
         // ① Handle a source change before writing playback controls.
-        if let Some(src) = down.src.as_ref().filter(|_| down.src != self.applied.src) {
+        let replay = self.applied.paused
+            && !down.paused
+            && (self.playback.ended || self.media_error.is_some());
+        // mpv unloads at EOF. Reopen the same resource for a fresh seek
+        // and let the tracked request wait for the new file's capabilities.
+        let seek_after_end = self.playback.ended
+            && down.src == self.applied.src
+            && down.identity == self.applied.identity
+            && down.seek_revision.is_some_and(|revision| revision > self.last_seek_revision)
+            && down.position.is_some_and(f64::is_finite);
+        let restart = down.identity.is_some() && (replay || seek_after_end);
+        if let Some(src) = down.src.as_ref().filter(|_| {
+            restart || down.src != self.applied.src || down.identity != self.applied.identity
+        }) {
             // Both stop and loadfile can return before the old file stops.
             self.playback = PlaybackFile::default();
             self.emitted_metadata = false;
             let had_active_source = self.loaded_src.take().is_some();
             self.last_seek_target = None;
+            // Pending requests belonging to the previous load expire on replacement.
+            if !seek_after_end {
+                self.last_seek_revision = self.last_seek_revision.max(self.applied.seek_revision.unwrap_or(0));
+            }
             self.last_time_update = None;
             self.last_play_state = None;
             self.media_error = None;
+            self.control_error = None;
             self.pending_load_error = false;
             if src.is_empty() {
                 if had_active_source {
@@ -328,14 +357,45 @@ impl MediaContract {
         // `rate <= 0` 一律忽略：mpv 的 `speed` 为 0 会把播放冻住，而「0 倍速」
         // 从来不是作者想表达的意图（多半是状态还没初始化）。默认值 1.0 已在
         // `VideoContractDown::default()` 里保证。
-        if down.rate > 0.0 && (down.rate - self.applied.rate).abs() > f64::EPSILON {
-            if engine.set_f64("speed", down.rate).is_ok() {
-                ops += 1;
+        if down.rate > 0.0 && (!self.applied.rate.is_finite() || (down.rate - self.applied.rate).abs() > f64::EPSILON) {
+            match engine.set_f64("speed", down.rate) {
+                Ok(()) => {
+                    ops += 1;
+                    if self.control_error.as_ref().is_some_and(|(code, _)| *code == "rate_rejected") {
+                        self.control_error = None;
+                    }
+                }
+                Err(error) if down.identity.is_some() => {
+                    self.control_error = Some(("rate_rejected", error));
+                }
+                Err(_) => (),
             }
         }
 
-        // ③ seek：**只在「目标值本身变化」时下发**（理由见模块文档第 1 条）。
-        if let Some(target) = down.position.filter(|_| down.src.as_deref() != Some("")) {
+        // ③ A tracked request is consumed once the current file can seek.
+        // During load (or just as EOF unloads the file), wait for its next state.
+        if let Some(revision) = down.seek_revision {
+            if revision > self.last_seek_revision && self.playback.ready {
+                let target = down.position.filter(|p| p.is_finite());
+                let duration = engine.get_f64("duration").filter(|d| d.is_finite() && *d > 0.0);
+                if let (Some((target, duration)), Some(true)) =
+                    (target.zip(duration), engine.get_flag("seekable"))
+                {
+                    self.last_seek_revision = revision;
+                    match engine.set_f64("time-pos", target.clamp(0.0, duration)) {
+                        Ok(()) => {
+                            self.generation = self.generation.wrapping_add(1);
+                            self.last_time_update = None;
+                            ops += 1;
+                            if self.control_error.as_ref().is_some_and(|(code, _)| *code == "seek_rejected") {
+                                self.control_error = None;
+                            }
+                        }
+                        Err(error) => self.control_error = Some(("seek_rejected", error)),
+                    }
+                }
+            }
+        } else if let Some(target) = down.position.filter(|_| down.src.as_deref() != Some("")) {
             let changed = match self.last_seek_target {
                 Some(prev) => (prev - target).abs() > f64::EPSILON,
                 None => true,
@@ -392,6 +452,60 @@ impl MediaContract {
             playing: engine.get_flag("pause").is_some_and(|paused| !paused),
             muted: engine.get_flag("mute").unwrap_or(self.applied.muted),
         }
+    }
+
+    pub(super) fn has_current_frame_source(&self) -> bool {
+        self.playback.ready || self.playback.ended
+    }
+
+    pub(super) fn observation(&self, engine: &MpvEngine) -> serde_json::Value {
+        let Some([resource_id, resource_revision]) = self.applied.identity.as_ref() else {
+            return serde_json::Value::Null;
+        };
+        let mut value = serde_json::json!({
+            "resourceId": resource_id,
+            "resourceRevision": resource_revision,
+            "source": self.applied.src.as_deref().unwrap_or_default(),
+            "state": "loading",
+        });
+        if self.applied.src.as_deref().is_none_or(str::is_empty) {
+            value["state"] = "idle".into();
+        } else if let Some(error) = &self.media_error {
+            value["state"] = "error".into();
+            value["code"] = "media_error".into();
+            value["message"] = error.clone().into();
+        } else if let Some((code, message)) = &self.control_error {
+            value["state"] = "error".into();
+            value["code"] = (*code).into();
+            value["message"] = message.clone().into();
+        } else if self.playback.ended {
+            value["state"] = "ended".into();
+        } else if self.playback.ready {
+            if let Some(paused) = engine.get_flag("pause") {
+                value["state"] = if paused { "paused" } else { "playing" }.into();
+            }
+        }
+        if self.playback.ready || self.playback.ended {
+            if let Some(time) = self.last_time_update {
+                value["currentTime"] = time.into();
+            }
+            if let Some(duration) = engine.get_f64("duration").filter(|d| d.is_finite() && *d > 0.0) {
+                value["duration"] = duration.into();
+                if let Some(seekable) = engine.get_flag("seekable") {
+                    value["seekable"] = seekable.into();
+                }
+            }
+            if let Some(volume) = engine.get_f64("volume").filter(|v| v.is_finite()) {
+                value["volume"] = (volume.round() as i32).into();
+            }
+            if let Some(muted) = engine.get_flag("mute") {
+                value["muted"] = muted.into();
+            }
+            if let Some(rate) = engine.get_f64("speed").filter(|r| r.is_finite()) {
+                value["rate"] = rate.into();
+            }
+        }
+        value
     }
 
     /// **上行回灌**：抽一次 mpv 状态与事件，产出契约事件。

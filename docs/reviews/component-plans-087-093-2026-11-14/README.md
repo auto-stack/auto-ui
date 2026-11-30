@@ -28,7 +28,7 @@ P1表示未经修订可能导致错误交付或验收漏跑，并非宣称已验
 | [087](../../plans/087-numeric-and-unit-fields.md) | r2，drafting，0/8 | T-01数值/profile与消息整链探针 | 两端定点与中间运算边界、真实runner |
 | [088](../../plans/088-color-picker-and-dialog.md) | r2，drafting，0/8 | T-01动态色面/已知颜色/现有Paint适配 | T-03依087；不能用任意class/贴图冒充动态色面 |
 | [089](../../plans/archived/089-image-viewport-and-preview-dialog.md) | r2，drafting，0/8 | T-01ImageSurface负载/受控tuple与共享资源 | 真实几何/像素、资源释放与加载回调，不依赖新解码器 |
-| [090](../../plans/090-media-player-and-transport-controls.md) | r2，drafting，0/8 | T-01同目标seek/后端/源身份探针 | 真libmpv/音视频fixture/浏览器激活；自跳过不算解码 |
+| [090](../../plans/archived/090-media-player-and-transport-controls.md) | r2，drafting，0/8 | T-01同目标seek/后端/源身份探针 | 真libmpv/音视频fixture/浏览器激活；自跳过不算解码 |
 | [091](../../plans/091-asset-browser-and-picker.md) | r2，drafting，0/8 | T-01provider查询与确认反馈小闭环 | T-03依085/086/089；旧请求/权限变化由真实消费验证 |
 | [092](../../plans/092-property-inspector.md) | r2，drafting，0/8 | T-01类型分支/消息/设置预览和Storage | T-03依087/088；不新增任意反射或脚本 |
 | [093](../../plans/093-dock-layout-and-panels.md) | r2，drafting，0/8 | T-01动态slot/内容身份/resize整链 | 风险最高；T-04依084/085，不能越过slot/文档保持门 |

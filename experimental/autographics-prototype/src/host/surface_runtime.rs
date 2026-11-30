@@ -172,6 +172,7 @@ pub struct Game2dContent {
     pub sprite: crate::renderer::sprite::SpritePipeline,
     pub sprite_store: crate::renderer::sprite::SpriteStore,
     pub sprites: Vec<crate::renderer::sprite::SpriteCmd>,
+    pub tilemap: Option<crate::render2d::tilemap_gpu::TileMapGpu>,
     pub clear: crate::core::scene::Color,
     pub commands: Vec<DrawCmd>,
 }
@@ -186,6 +187,7 @@ impl Game2dContent {
                 .expect("2d sprite pipeline"),
             sprite_store: Default::default(),
             sprites: Vec::new(),
+            tilemap: None,
             clear,
             commands: Vec::new(),
         }
@@ -226,6 +228,9 @@ impl SurfaceContent {
                 }
                 if g.sprite.device_ordinal? != quad
                     || g.sprite_store.device_owners().any(|o| o != Some(quad))
+                    || g.tilemap
+                        .as_ref()
+                        .is_some_and(|map| map.device_ordinal() != Some(quad))
                 {
                     return None;
                 }
@@ -265,6 +270,9 @@ impl SurfaceContent {
             Self::Game2d(game) => {
                 check(game.quad.device_ordinal)?;
                 check(game.sprite.device_ordinal)?;
+                if let Some(map) = &game.tilemap {
+                    check(map.device_ordinal())?;
+                }
                 for owner in game.sprite_store.device_owners() {
                     check(owner)?;
                 }
@@ -592,6 +600,34 @@ impl SurfaceRuntime {
 
     pub fn content(&self, id: SurfaceId) -> Option<&SurfaceContent> {
         self.slots.get(&id).map(|s| &s.content)
+    }
+
+    /// Apply one tile-map update while keeping the real device and the surface
+    /// owner together. A rejected candidate cannot dirty the accepted frame.
+    pub fn update_tilemap<T>(
+        &mut self,
+        id: SurfaceId,
+        update: impl FnOnce(
+            &GpuDevice,
+            &mut crate::render2d::tilemap_gpu::TileMapGpu,
+        ) -> Result<T, crate::render2d::tilemap::MapError>,
+    ) -> Result<T, crate::render2d::tilemap::MapError> {
+        use crate::render2d::tilemap::MapError;
+        let Some(SurfaceContent::Game2d(game)) =
+            self.slots.get_mut(&id).map(|slot| &mut slot.content)
+        else {
+            return Err(MapError::new(
+                "tilemap.surface",
+                "expected a 2D game surface",
+            ));
+        };
+        let map = game
+            .tilemap
+            .as_mut()
+            .ok_or_else(|| MapError::new("tilemap.surface", "surface has no tile-map owner"))?;
+        let result = update(&self.gpu, map)?;
+        self.graph.mark_content_dirty(id);
+        Ok(result)
     }
 
     pub fn content_mut(&mut self, id: SurfaceId) -> Option<&mut SurfaceContent> {
@@ -1196,19 +1232,38 @@ impl SurfaceRuntime {
             SurfaceContent::Game2d(game) => {
                 game.quad
                     .set_ortho_camera_with(gpu.queue(), 0.0, w as f32, h as f32, 0.0);
-                game.quad.render_with(
-                    gpu.device(),
-                    gpu.queue(),
-                    slot.target.view(),
-                    Some(game.clear),
-                    &game.commands,
-                );
+                let clear = if let Some(map) = &game.tilemap {
+                    game.quad.render_with(
+                        gpu.device(),
+                        gpu.queue(),
+                        slot.target.view(),
+                        Some(game.clear),
+                        &[],
+                    );
+                    if let Err(err) = map.draw_layer(gpu, slot.target.view(), 0) {
+                        sprite_error = Some(CompositionError::InvalidSurface {
+                            detail: err.to_string(),
+                        });
+                    }
+                    None
+                } else {
+                    Some(game.clear)
+                };
+                if sprite_error.is_none() {
+                    game.quad.render_with(
+                        gpu.device(),
+                        gpu.queue(),
+                        slot.target.view(),
+                        clear,
+                        &game.commands,
+                    );
+                }
                 // PLAN-004: textured visuals draw over the flat quads with the
                 // same ortho camera; a missing texture rejects the frame rather
                 // than silently drawing nothing. The slot is re-inserted before
                 // the error propagates, so a failed pass never loses the surface
                 // (its last accepted target stays readable).
-                if !game.sprites.is_empty() {
+                if sprite_error.is_none() && !game.sprites.is_empty() {
                     game.sprite
                         .set_ortho_camera_with(gpu.queue(), 0.0, w as f32, h as f32, 0.0);
                     if let Err(e) = game.sprite.render_with(
@@ -1221,6 +1276,18 @@ impl SurfaceRuntime {
                         sprite_error = Some(CompositionError::InvalidSurface {
                             detail: format!("sprite pass: {e:?}"),
                         });
+                    }
+                }
+                if sprite_error.is_none() {
+                    if let Some(map) = &game.tilemap {
+                        if let Err(err) = map
+                            .draw_actors(gpu, slot.target.view())
+                            .and_then(|()| map.draw_layer(gpu, slot.target.view(), 1))
+                        {
+                            sprite_error = Some(CompositionError::InvalidSurface {
+                                detail: err.to_string(),
+                            });
+                        }
                     }
                 }
                 if sprite_error.is_none() {

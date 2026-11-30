@@ -1,19 +1,7 @@
-// app.at — 030-video-player 根组件（PLAN-617 T-03/T-04：单文件 1193 行拆分为
-// 四个组件 + 一个 store）。
-//
-// 结构（§2.2 视觉语言：发丝线扁平布局，无卡片/阴影/毛玻璃/渐变）：
-//   h-12 顶栏（标题 + 主题 + 队列开关）
-//   中部 row：Viewport（视口，flex-1）+ Playlist（w-72，border-l）
-//   h-14 播控条 Controls（border-t）
-//
-// 状态与业务逻辑全在 player_store.at；三个子组件经 `use player_store` 直读
-// `.store.*`，事件由本组件薄转发（041-auto-edit 的既有形态）。
-// 视图内不出现 emoji（AC-04），图标名限定在 VM lucide 字形表闭集内。
+// app.at — 030-video-player 队列与受控媒体预览。
 
 use player_store: PlayerStore
-use viewport: Viewport
 use playlist: Playlist
-use controls: Controls
 
 // PLAN-045 T-03：接入官方主题包。族选择经 theme_name + design 数据绑定
 // （006/011 先例）；dark_mode/accent_color 魔法变量保持根 widget（生成器主题
@@ -24,10 +12,13 @@ use themes.themes: Auto, Solarized
 style theme_toggle = "theme-toggle w-8 h-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
 
 widget App {
+    use { package: media_player from "../../../../../packages/media-player" }
     msg {
         Init,
+        MediaRequested(str), MediaObserved(str), MediaFailed(str),
         ToggleDarkMode,
-        TogglePlaylist
+        TogglePlaylist,
+        PreviousMedia, NextMedia
     }
 
     model {
@@ -106,19 +97,34 @@ widget App {
 
                 col {
                     style: "flex-1 min-w-0 min-h-0"
-                    Viewport()
+                    MediaPlayer (src: .store.current_url, resourceId: .store.current_id, resourceRevision: .store.resource_revision,
+                revision: .store.control_revision, label: .store.current_title, paused: !.store.is_playing,
+                volume: .store.volume, muted: .store.is_muted, rate: .store.playback_rate,
+                seekPosition: .store.seek_target, seekRevision: .store.seek_revision,
+                onrequested: .MediaRequested($event), onobserved: .MediaObserved($event), onerror: .MediaFailed($event)) {}
                 }
                 if .store.show_playlist {
                     Playlist()
                 }
             }
 
-            // ══ 3. 播控条 h-14 ══
-            Controls()
+            row (style: "w-full items-center gap-2 border-t border-border bg-card px-4 py-2") {
+                button "上一部" { onclick: .PreviousMedia }
+                button "下一部" { onclick: .NextMedia }
+                if .store.audio_unsupported {
+                    text "音轨不受支持" { style: "text-xs text-muted-foreground" }
+                }
+            }
         }
     }
 
     on {
+        .PreviousMedia -> { store.Prev() }
+        .NextMedia -> { store.Next() }
+        .MediaRequested(payload str) -> { store.MediaRequested(payload) }
+        .MediaObserved(payload str) -> { store.MediaObserved(payload) }
+        .MediaFailed(payload str) -> { store.MediaFailed(payload) }
+
         // 唯一的根 handler：真实扫描（内建/原生调用只留在根 handler，§5.6）。
         .Init -> {
             store.Load()

@@ -3671,6 +3671,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 src,
                 paused,
                 position,
+                seek_revision,
+                tracking,
                 volume,
                 muted,
                 rate,
@@ -3701,6 +3703,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     src,
                     paused,
                     position,
+                    seek_revision,
+                    tracking,
                     volume,
                     muted,
                     rate,
@@ -3826,9 +3830,12 @@ fn dynamic_view_impl(
     // 媒体会话域（2026-10-10 小组件独立播放配套）：本次视图构建内 `video`
     // `key:` 与 app_id 合成引擎稳定键——mini face 与主窗两条构建路同域，
     // 共享同一 mpv 运行时（升格/降格无缝交接）。
-    with_media_view_scope(state.app_id.0, || {
+    let view = with_media_view_scope(state.app_id.0, || {
         dynamic_view_impl_inner(state, sync_mcp, round_bottom)
-    })
+    });
+    #[cfg(feature = "mpv-widget")]
+    state.app.video_scope.reconcile(state.app_id.0);
+    view
 }
 
 fn dynamic_view_impl_inner(

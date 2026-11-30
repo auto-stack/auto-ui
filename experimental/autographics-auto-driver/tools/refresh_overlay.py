@@ -22,7 +22,7 @@ import sys
 import tarfile
 import tempfile
 
-ROOTS = ("experimental/ace", "crates/auto-tool-execution", "stdlib/ace")
+ROOTS = ("experimental/ace", "crates/auto-tool-execution", "stdlib/ace", "crates/auto-bindgen")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 manifest_path = root / "sdk" / "overlay" / "overlay.json"
@@ -83,10 +83,11 @@ try:
 
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     manifest["source"] = (
-        f"auto-lang {stamp}: experimental/ace + crates/auto-tool-execution + stdlib/ace"
+        f"auto-lang {stamp}: " + " + ".join(ROOTS)
     )
+    manifest["replaces"] = ["crates/auto-bindgen"]
     manifest["files"] = dict(sorted(files.items()))
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    manifest_path.write_bytes((json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     print(f"REFRESHED overlay manifest: {len(files)} files from {source} ({stamp})")
     rc = subprocess.call([sys.executable, str(root / "tools" / "apply_overlay.py"), str(extract)])
     sys.exit(rc)

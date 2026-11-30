@@ -1,0 +1,10 @@
+name: "media-preview"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+front_port: 4191
+title: "媒体预览"
+
+dep media_player {
+    path: "../../packages/media-player"
+}

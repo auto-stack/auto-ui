@@ -132,6 +132,13 @@ impl VueGenerator {
         // PLAN-617 T-07: 受控 video 的下行同步用 watchEffect（读下行表达式即
         // 登记依赖，模板 ref 的挂载赋值也在其依赖里），外层包 onMounted 以
         // 避开 setup 期的 store facade TDZ（见 video_script_block 注释）。
+        if self.video_specs.iter().any(|spec| spec.tracked.is_some()) {
+            for name in ["getCurrentInstance", "onBeforeUnmount"] {
+                if !imports.contains(&name) {
+                    imports.push(name);
+                }
+            }
+        }
         if !self.video_specs.is_empty() {
             if !imports.contains(&"watchEffect") {
                 imports.push("watchEffect");
@@ -791,12 +798,9 @@ impl VueGenerator {
         }
 
         // PLAN-617 后续：可拖拽进度条的三包装（按下/拖动/抬起）。
-        if !self.progress_seek_specs.is_empty() {
-            let specs = self.progress_seek_specs.clone();
-            for (i, handler) in specs.iter().enumerate() {
-                script.push_str(&self.progress_seek_script_block(i, handler));
-                script.push('\n');
-            }
+        for i in 0..self.progress_seek_count {
+            script.push_str(&self.progress_seek_script_block(i));
+            script.push('\n');
         }
 
         // Dark mode: detect system preference on mount (only for isDark pattern)

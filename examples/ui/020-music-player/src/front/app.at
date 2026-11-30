@@ -4,16 +4,13 @@
 // - Sidebar：左侧导航栏
 // - Stage / Tracklist：中央主体视图（黑胶唱片舞台 / 本地曲库表格）
 // - QueueDrawer：右侧可折叠待播抽屉
-// - Controls：底部一体化全功能播控台
-// - Viewport：受控 HTML5 媒体解码视口
+// - MediaPlayer：受控音频与普通播放控件
 
 use player_store: PlayerStore
 use nav_sidebar: NavSidebar
 use stage: Stage
 use tracklist: Tracklist
-use controls: Controls
 use queue_drawer: QueueDrawer
-use viewport: Viewport
 
 // PLAN-637 B5 Phase B 映射（2026-09-17）：bg-zinc-950→bg-background；轨道 bg-zinc-400/300→
 // bg-muted；ring-zinc-800/border-zinc-900→border 系。豁免：封面渐变叠字 text-white ×4、
@@ -25,9 +22,12 @@ use viewport: Viewport
 use themes.themes: Auto, Solarized
 
 widget App {
+    use { package: media_player from "../../../../../packages/media-player" }
     msg {
         Init,
-        ToggleDarkMode
+        MediaRequested(str), MediaObserved(str), MediaFailed(str),
+        ToggleDarkMode,
+        PrevTrack, PlayPause, NextTrack, CycleRepeat, ToggleLike, ToggleView, ToggleQueue
     }
 
     model {
@@ -73,11 +73,25 @@ widget App {
                 }
             }
 
-            // ── 底部播控台 ──
-            Controls()
-
-            // ── 隐藏的受控媒体宿主 ──
-            Viewport()
+            row (style: "w-full items-center gap-2 border-t border-border bg-card px-4 py-2") {
+                text .store.current_artist { style: "text-xs text-muted-foreground" }
+                text .store.current_ext { style: "text-xs text-muted-foreground" }
+                button "上一首" { onclick: .PrevTrack }
+                button "下一首" { onclick: .NextTrack }
+                button (text: .store.repeat_label, onclick: .CycleRepeat) {}
+                if .store.is_current_liked {
+                    button "取消收藏" { onclick: .ToggleLike }
+                } else {
+                    button "收藏" { onclick: .ToggleLike }
+                }
+                button "切换视图" { onclick: .ToggleView }
+                button "播放队列" { onclick: .ToggleQueue }
+            }
+            MediaPlayer (mediaKind: "audio", sessionKey: "music-playback", src: .store.current_url, resourceId: .store.current_id, resourceRevision: .store.resource_revision,
+                revision: .store.control_revision, label: .store.current_title, paused: !.store.is_playing,
+                volume: .store.volume, muted: .store.is_muted, rate: .store.playback_rate,
+                seekPosition: .store.seek_target, seekRevision: .store.seek_revision,
+                onrequested: .MediaRequested($event), onobserved: .MediaObserved($event), onerror: .MediaFailed($event)) {}
         }
     }
 
@@ -132,16 +146,23 @@ widget App {
                 }
             }
 
-            // 隐藏媒体宿主（2026-10-10 小组件独立播放配套）：mini 会话也要
-            // 有受控 <video> 挂载（1×1 absolute 隐藏，viewport.at 同款）——
-            // 否则孵化态（无窗）PlayPause 只翻 store 状态，mpv 引擎无处
-            // 挂靠，小组件不出声。与主窗 Viewport 共享 `key: "media"` 稳定
-            // 引擎，升格开窗零交接成本。
-            Viewport()
+            MediaPlayer (mediaKind: "audio", sessionKey: "music-playback", showControls: false, src: .store.current_url, resourceId: .store.current_id, resourceRevision: .store.resource_revision,
+                revision: .store.control_revision, label: .store.current_title, paused: !.store.is_playing,
+                volume: .store.volume, muted: .store.is_muted, rate: .store.playback_rate,
+                seekPosition: .store.seek_target, seekRevision: .store.seek_revision,
+                onrequested: .MediaRequested($event), onobserved: .MediaObserved($event), onerror: .MediaFailed($event)) {}
         }
     }
 
     on {
+        .CycleRepeat -> { store.CycleRepeat() }
+        .ToggleLike -> { store.ToggleLike() }
+        .ToggleView -> { store.ToggleView() }
+        .ToggleQueue -> { store.ToggleQueue() }
+        .MediaRequested(payload str) -> { store.MediaRequested(payload) }
+        .MediaObserved(payload str) -> { store.MediaObserved(payload) }
+        .MediaFailed(payload str) -> { store.MediaFailed(payload) }
+
         // PLAN-035 T-07：空曲库 → 系统通知流（AC-09）——Load 后读 store
         // 计数（calendar Init 读 store 先例），空且未通知过才发 notify
         // （一次性；曲库恢复非空即复位旗标，之后再空可再报）。

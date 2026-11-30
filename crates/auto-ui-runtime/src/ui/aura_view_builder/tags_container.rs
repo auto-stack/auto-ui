@@ -927,6 +927,10 @@ impl<'a> AuraViewBuilder<'a> {
             .extract_bool_expr(props, "paused", bindings)
             .unwrap_or(true);
         let position = self.extract_f64_with(props, "position", bindings);
+        let seek_revision = self
+            .extract_f64_with(props, "seekRevision", bindings)
+            .filter(|value| value.is_finite() && value.fract() == 0.0)
+            .map(|value| value as i64);
         let volume = self
             .extract_f64_with(props, "volume", bindings)
             .map(|v| v.round().clamp(0.0, 100.0) as i32)
@@ -962,7 +966,8 @@ impl<'a> AuraViewBuilder<'a> {
                             crate::ui::view::MediaEventPayload::Time(s) => Value::Float(s),
                             crate::ui::view::MediaEventPayload::Duration(s) => Value::Float(s),
                             crate::ui::view::MediaEventPayload::Playing(b) => Value::Bool(b),
-                            crate::ui::view::MediaEventPayload::Error(s) => Value::Str(s.into()),
+                            crate::ui::view::MediaEventPayload::Error(s)
+                            | crate::ui::view::MediaEventPayload::Observation(s) => Value::Str(s.into()),
                         };
                         DynamicMessage::Typed {
                             widget_name: widget.clone(),
@@ -973,10 +978,36 @@ impl<'a> AuraViewBuilder<'a> {
                 )
             })
         };
+        let tracking = aura_events_get_base(events, "onmediaobserved").map(|event| {
+            let target = self.event_to_message_with(event, bindings);
+            crate::ui::view::TrackedVideo {
+                identity: [
+                    self.extract_string_with(props, "resourceId", bindings).unwrap_or_default(),
+                    self.extract_string_with(props, "resourceRevision", bindings).unwrap_or_default(),
+                ],
+                session_key: self.extract_string_with(props, "sessionKey", bindings)
+                    .filter(|value| !value.is_empty()),
+                observed: crate::ui::view::MediaEventHandler::new(move |payload| {
+                    let crate::ui::view::MediaEventPayload::Observation(text) = payload else {
+                        unreachable!("media observation must carry JSON text");
+                    };
+                    let mut message = target.clone();
+                    match &mut message {
+                        DynamicMessage::Typed { args, .. } | DynamicMessage::TypedInst { args, .. } => {
+                            args.push(Value::Str(text.into()));
+                        }
+                        _ => (),
+                    }
+                    message
+                }),
+            }
+        });
         View::Video {
             src,
             paused,
             position,
+            seek_revision,
+            tracking,
             volume,
             muted,
             rate,
@@ -1135,8 +1166,8 @@ impl<'a> AuraViewBuilder<'a> {
     }
 
     /// `progress` 的 `onseek` 臂 —— 与 mouse-area 的 `onmousemove` 同型
-    /// （`PointerMoveHandler` 把逻辑坐标/比例追加为 Float 实参），只是这里
-    /// 交给作者的是**横向比例 0..1**（第二个实参恒 0.0，进度条是一维的）。
+    /// The pointer widget passes two coordinates; the author handler receives
+    /// only the horizontal fraction after any bound arguments.
     ///
     /// 比例而不是值：到这一层 `value/max` 已经归一，`max` 不再可得；让两端
     /// 统一交比例，作者写 `store.SeekTo(.duration * $0)` 就不会跨端漂移。
@@ -1148,24 +1179,13 @@ impl<'a> AuraViewBuilder<'a> {
         let event = aura_events_get_base(events, "onseek")?;
         let base = self.event_to_message_with(event, bindings);
         Some(crate::ui::view::PointerMoveHandler::new(
-            move |fraction: f32, _y: f32| match &base {
-                DynamicMessage::Typed {
-                    widget_name,
-                    event_name,
-                    args,
-                } => {
-                    let mut new_args = args.clone();
-                    // 与 mouse_area_move_arm 同规约：+1e-3 分数化，绕开
-                    // auto_val nanbox 整值 float 实参绑定的腐坏路径。
-                    new_args.push(Value::Float(fraction as f64 + 0.001));
-                    new_args.push(Value::Float(0.001));
-                    DynamicMessage::Typed {
-                        widget_name: widget_name.clone(),
-                        event_name: event_name.clone(),
-                        args: new_args,
-                    }
+            move |fraction: f32, _y: f32| {
+                let mut message = base.clone();
+                if let DynamicMessage::Typed { args, .. } | DynamicMessage::TypedInst { args, .. } = &mut message {
+                    // Avoid the native VM's integral float argument conversion.
+                    args.push(Value::Float(fraction as f64 + 0.001));
                 }
-                other => other.clone(),
+                message
             },
         ))
     }

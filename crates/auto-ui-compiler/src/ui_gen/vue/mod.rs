@@ -748,9 +748,8 @@ pub struct VueGenerator {
     /// PLAN-617 T-07: 受控 `video` 元素登记（模板臂收集、generate_script
     /// 消费——下行 apply 函数 + watchEffect + 上行原生监听包装）。
     video_specs: Vec<VideoSpec>,
-    /// PLAN-617 后续: 可拖拽进度条登记（`progress` + `onseek`）。存 handler
-    /// 函数名——script 臂据此生成 pointer 三包装（按下/拖动/抬起）。
-    progress_seek_specs: Vec<String>,
+    /// Count the seekable progress sites for the pointer wrappers.
+    progress_seek_count: usize,
     /// Plan 408 P12 §10.4: composable ref 字段标注——`use { composable: useX(refs: [a, b]) }`
     /// → key = local name（"x"），value = 标注为 ref 的字段名集合。script 表达式
     /// 访问这些字段时加 `.value`（composable 返回普通对象时 ref 不自动 unwrap）。
@@ -903,6 +902,8 @@ struct VideoSpec {
     /// `.value`）。未声明的字段为 `None`，`apply` 实参按默认值兜底。
     down_paused: Option<String>,
     down_position: Option<String>,
+    down_seek_revision: Option<String>,
+    tracked: Option<TrackedVideoSpec>,
     down_volume: Option<String>,
     down_muted: Option<String>,
     down_rate: Option<String>,
@@ -922,6 +923,15 @@ struct VideoSpec {
     /// 支持」；探针不存在（非 Chromium）时**不发射任何结论**（handler 不被
     /// 调用），VM/mpv 端无此事件（mpv 自带 Dolby 解码，无此问题）。
     up_audiotrack: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedVideoSpec {
+    handler: String,
+    resource_id: Option<String>,
+    resource_revision: Option<String>,
+    control_revision: Option<String>,
+    session_key: Option<String>,
 }
 
 /// Result of evaluating a style/class `if`-branch body.
@@ -1044,7 +1054,7 @@ impl VueGenerator {
             pending_scroll_sentinel: None,
             canvas_specs: Vec::new(),
             video_specs: Vec::new(),
-            progress_seek_specs: Vec::new(),
+            progress_seek_count: 0,
             ext_components: HashMap::new(),
             ext_import_lines: Vec::new(),
             ext_composables: Vec::new(),
@@ -1469,7 +1479,7 @@ impl VueGenerator {
         self.versioned_images = false;
         self.canvas_specs.clear();
         self.video_specs.clear();
-        self.progress_seek_specs.clear();
+        self.progress_seek_count = 0;
         self.ext_components.clear();
         self.ext_import_lines.clear();
         self.ext_composables.clear();
@@ -4131,12 +4141,12 @@ widget Bar {
 "##,
         );
         assert!(
-            sfc.contains("@pointerdown=\"__seekDown_0($event)\""),
+            sfc.contains("@pointerdown=\"__seekDown_0($event, ($0) => SeekFraction($0))\""),
             "按下包装:
 {sfc}"
         );
         assert!(
-            sfc.contains("@pointermove=\"__seekMove_0($event)\""),
+            sfc.contains("@pointermove=\"__seekMove_0($event, ($0) => SeekFraction($0))\""),
             "拖动包装:
 {sfc}"
         );
@@ -4151,12 +4161,12 @@ widget Bar {
 {sfc}"
         );
         assert!(
-            sfc.contains("if (!__seekDrag_0) return"),
+            sfc.contains("if (__seekDrag_0.get(el) !== e.pointerId) return"),
             "悬停不 scrub 的按下门控:
 {sfc}"
         );
         assert!(
-            sfc.contains("SeekFraction(__seekFrac_0(e, el))"),
+            sfc.contains("onSeek(__seekFrac_0(e, el))"),
             "交比例而非像素:
 {sfc}"
         );
@@ -4171,6 +4181,25 @@ widget Bar {
             "内层 Progress 绑定:
 {sfc}"
         );
+
+        let bound = gen_sfc_from_widget_src_shadcn(
+            r##"
+widget BoundBar {
+    msg { Position(str, float) }
+    model { var owners List<str> = ["current"] }
+    on { .Position(owner, fraction) -> {} }
+    view {
+        for owner in .owners key: owner {
+            progress (value: 30, onseek: .Position(owner, $0)) {}
+        }
+    }
+}
+"##,
+        );
+        for event in ["Down", "Move"] {
+            let call = format!("__seek{event}_0($event, ($0) => Position(owner, $0))");
+            assert!(bound.contains(&call), "progress must keep its loop binding: {bound}");
+        }
 
         // 兼容性：不带 onseek 的 progress 不产生任何包装
         let plain = gen_sfc_from_widget_src_shadcn(

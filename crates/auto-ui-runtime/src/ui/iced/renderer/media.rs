@@ -209,6 +209,8 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
     src: String,
     paused: bool,
     position: Option<f64>,
+    seek_revision: Option<i64>,
+    tracking: Option<crate::ui::view::TrackedVideo<M>>,
     volume: i32,
     muted: bool,
     rate: f64,
@@ -280,10 +282,15 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             Some(key) => format!("key:{key}"),
             None => format!("src:{src}"),
         };
-        let runtime_key = media_key.map(|k| {
-            let ns = crate::ui::iced::renderer::projection::current_media_view_scope().unwrap_or(0);
-            crate::ui::mpv::widget::stable_runtime_key(ns, &k)
-        });
+        let namespace = crate::ui::iced::renderer::projection::current_media_view_scope();
+        let tracked_key = tracking.as_ref().and_then(|item| item.session_key.as_ref());
+        let runtime_key = if tracking.is_some() {
+            namespace.zip(tracked_key).map(|(ns, key)| {
+                crate::ui::mpv::widget::stable_runtime_key(ns, &format!("media-player:{key}"))
+            })
+        } else {
+            media_key.map(|key| crate::ui::mpv::widget::stable_runtime_key(namespace.unwrap_or(0), &key))
+        };
 
         // 尺寸：交给父容器（布局说了算）；widget 自身撑满可用空间。
         // PLAN-721 T-19：下行世代打戳——每次视图构建（convert）取新 epoch，
@@ -294,6 +301,8 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             down: VideoContractDown {
                 paused,
                 position,
+                seek_revision,
+                identity: tracking.as_ref().map(|item| item.identity.clone()),
                 volume,
                 muted,
                 rate,
@@ -303,7 +312,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             width: 0,
             height: 0,
         })
-        .with_runtime_key(runtime_key);
+        .with_runtime_key(runtime_key, tracking.as_ref().and(namespace));
         // PLAN-115：`<video controls>` 的宿主通道（控件条 ↔ GPU 准备阶段）。按稳定键取
         // （作者 `key:`，否则片源）：视图每帧重建，通道必须跨帧是同一个对象。
         let host = controls.then(|| crate::ui::mpv::widget::host_channel(&channel_key));
@@ -315,6 +324,7 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
         // 的 Tree,泵靠它定位运行时 id）——黑底 letterbox 容器包在 wrapper 外。
         let inner: iced::Element<'static, M> = VideoUplink::new(shader, source)
             .with_runtime_key(runtime_key)
+            .with_tracking(tracking)
             .on_time_update(on_time_update)
             .on_loaded_metadata(on_loaded_metadata)
             .on_play_state(on_play_state)
@@ -370,6 +380,8 @@ pub(super) fn render_video<M: Clone + Debug + 'static>(
             src,
             paused,
             position,
+            seek_revision,
+            tracking,
             volume,
             muted,
             rate,

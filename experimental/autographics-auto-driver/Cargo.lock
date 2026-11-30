@@ -53,6 +53,7 @@ dependencies = [
  "ace-artifacts",
  "ace-av-core",
  "ace-core",
+ "ace-foreign-contract",
  "ace-lowering",
  "ace-semantics-contract",
  "ace-source-cte",
@@ -60,6 +61,7 @@ dependencies = [
  "ace-syntax-core",
  "ace-syntax-grammar",
  "ace-syntax-runtime",
+ "auto-bindgen",
  "auto-tool-execution",
  "base64 0.22.1",
  "blake3",
@@ -661,6 +663,7 @@ dependencies = [
 name = "auto-bindgen"
 version = "0.1.0"
 dependencies = [
+ "ace-foreign-contract",
  "clap",
  "serde",
  "serde_json",

@@ -260,6 +260,7 @@ pub struct SpritePipeline {
     pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
+    capacity: usize,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     groups: RefCell<HashMap<String, wgpu::BindGroup>>,
@@ -272,7 +273,15 @@ impl SpritePipeline {
         gpu: &GpuDevice,
         target_format: wgpu::TextureFormat,
     ) -> Result<Self, crate::renderer::error::RendererError> {
-        let mut out = Self::new_with(gpu.device(), gpu.queue(), target_format)?;
+        Self::new_with_capacity(gpu, target_format, MAX_SPRITES)
+    }
+
+    pub fn new_with_capacity(
+        gpu: &GpuDevice,
+        target_format: wgpu::TextureFormat,
+        capacity: usize,
+    ) -> Result<Self, crate::renderer::error::RendererError> {
+        let mut out = Self::allocate(gpu.device(), target_format, capacity)?;
         out.device_ordinal = Some(gpu.token().ordinal);
         Ok(out)
     }
@@ -282,6 +291,24 @@ impl SpritePipeline {
         _queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
     ) -> Result<Self, crate::renderer::error::RendererError> {
+        Self::allocate(device, target_format, MAX_SPRITES)
+    }
+
+    fn allocate(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        capacity: usize,
+    ) -> Result<Self, crate::renderer::error::RendererError> {
+        let limit = u64::from(device.limits().max_storage_buffer_binding_size)
+            .min(device.limits().max_buffer_size);
+        let size = capacity
+            .checked_mul(48)
+            .filter(|&size| size > 0 && (size as u64) <= limit)
+            .ok_or_else(|| {
+                crate::renderer::error::RendererError::ReportIo(
+                    "sprite instance buffer capacity".into(),
+                )
+            })? as u64;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("agp sprite"),
             source: wgpu::ShaderSource::Wgsl(VERT.into()),
@@ -294,7 +321,7 @@ impl SpritePipeline {
         });
         let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("agp sprite instances"),
-            size: (MAX_SPRITES * 48) as u64,
+            size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -395,6 +422,7 @@ impl SpritePipeline {
             pipeline,
             camera_buf,
             instance_buf,
+            capacity,
             layout,
             sampler,
             groups: RefCell::new(HashMap::new()),
@@ -459,13 +487,18 @@ impl SpritePipeline {
         if commands.is_empty() {
             return Ok(());
         }
-        if commands.len() > MAX_SPRITES {
+        if commands.len() > self.capacity {
             return Err(crate::renderer::error::RendererError::ReportIo(
                 "sprite command capacity".into(),
             ));
         }
         let mut bytes: Vec<u8> = Vec::with_capacity(commands.len() * 48);
         for cmd in commands {
+            if store.get(&cmd.texture).is_none() {
+                return Err(crate::renderer::error::RendererError::ReportIo(
+                    "sprite texture missing at draw time".into(),
+                ));
+            }
             for f in [
                 cmd.center[0],
                 cmd.center[1],
@@ -511,14 +544,18 @@ impl SpritePipeline {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline);
-            for (index, cmd) in commands.iter().enumerate() {
-                let texture = store.get(&cmd.texture).ok_or_else(|| {
-                    crate::renderer::error::RendererError::ReportIo(
-                        "sprite texture missing at draw time".into(),
-                    )
-                })?;
+            let mut index = 0;
+            while index < commands.len() {
+                let key = &commands[index].texture;
+                let mut end = index + 1;
+                while end < commands.len() && &commands[end].texture == key {
+                    end += 1;
+                }
+                let texture = store
+                    .get(key)
+                    .expect("sprite textures were checked before upload");
                 let mut groups = self.groups.borrow_mut();
-                if !groups.contains_key(&cmd.texture) {
+                if !groups.contains_key(key) {
                     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("agp sprite bg"),
                         layout: &self.layout,
@@ -541,10 +578,11 @@ impl SpritePipeline {
                             },
                         ],
                     });
-                    groups.insert(cmd.texture.clone(), group);
+                    groups.insert(key.clone(), group);
                 }
-                pass.set_bind_group(0, &groups[&cmd.texture], &[]);
-                pass.draw(0..4, index as u32..index as u32 + 1);
+                pass.set_bind_group(0, &groups[key], &[]);
+                pass.draw(0..4, index as u32..end as u32);
+                index = end;
             }
         }
         queue.submit([encoder.finish()]);

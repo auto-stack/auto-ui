@@ -8,6 +8,7 @@ use auto_lang_core::{
 use std::time::{Duration, Instant};
 
 pub mod age_session;
+pub mod tilemap;
 use age_session::AgeSession;
 #[derive(Clone, Copy, Debug)]
 pub enum Scalar {

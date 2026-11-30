@@ -1,0 +1,4 @@
+name: "media-player"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI controlled media playback and transport controls"

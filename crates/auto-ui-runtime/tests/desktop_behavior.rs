@@ -538,3 +538,156 @@ widget App {
     eprintln!("[at-escape] log={log:?}");
     assert!(!log.is_empty());
 }
+
+#[test]
+fn actual_media_controls_paint_hover_in_the_native_renderer() {
+    use auto_ui_runtime::ui::component::Component;
+    use auto_ui_runtime::ui::desktop_protocol::headless::HeadlessSurface;
+    use auto_ui_runtime::ui::desktop_protocol::message::DisplayOp;
+    use auto_ui_runtime::ui::widget_registry::WidgetRegistry;
+
+    let start = std::time::Instant::now();
+    let source = [
+        include_str!("../../../packages/media-player/transport_controls.at"),
+        r#"
+widget HoverFixture {
+    msg { Accepted(str) }
+    model { var observed str = "" }
+    view {
+        TransportControls (
+            src: "fixture.webm", resourceId: "fixture", resourceRevision: "1",
+            playbackState: "paused", currentTime: 10.0, duration: 24.0, seekable: true,
+            onrequested: .Accepted($event)
+        ) {}
+    }
+    on { .Accepted(payload str) -> { .observed = payload } }
+}
+"#,
+    ]
+    .concat();
+    let ast = Parser::from(source.as_str())
+        .with_session(CompilerSession::ui())
+        .parse_domain(&auto_ui_dialect::UiDialect)
+        .map(auto_ui_dialect::UiCode)
+        .expect("parse the formal control and its consumer fixture");
+    let mut declarations = ast.domain_stmts().filter_map(|stmt| match stmt {
+        auto_ui_dialect::UiStmt::WidgetDecl(declaration) => Some(declaration.clone()),
+        _ => None,
+    });
+    let control = declarations.next().expect("TransportControls");
+    let root = declarations.next().expect("HoverFixture");
+    let mut registry = WidgetRegistry::new();
+    registry.register(extract_widget_from_decl(&control).expect("extract real controls"));
+    let root_view = extract_widget_from_decl(&root).expect("extract fixture");
+    let mut rendered = DynamicComponent::with_registry_and_imports_from_decls(
+        &root,
+        &[control],
+        &root_view,
+        registry,
+        vec![],
+        &Default::default(),
+        false,
+    )
+    .expect("set up the Windows VM component");
+    let _ = rendered.view();
+    rendered.on_with_input_for("TransportControls", "Tick", None);
+
+    let mut surface = HeadlessSurface::new(rendered, 420.0, 560.0);
+    let before = surface.render_frame_v2();
+    let text_origin = before
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            DisplayOp::TextStyled { text, x, y, .. } if text == "播放" => Some((*x, *y)),
+            _ => None,
+        })
+        .expect("visible Play label");
+    let pointer = iced::Point::new(text_origin.0 + 3.0, text_origin.1 + 5.0);
+    surface.point_at(Some(pointer));
+    let hover = surface.render_frame_v2();
+    assert!(
+        hover.ops.iter().any(|op| matches!(
+            op,
+            DisplayOp::Quad { rect, .. } if rect.x <= pointer.x && rect.y <= pointer.y
+              && rect.x + rect.w > pointer.x && rect.y + rect.h > pointer.y
+              && !before.ops.contains(op)
+        )),
+        "the Play hit area must paint a changed hover fill"
+    );
+
+    let actions = [
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+    ];
+    assert!(
+        !surface.update(&actions).is_empty(),
+        "the same point must hit the real button"
+    );
+
+    let bar = before
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            DisplayOp::Quad { rect, .. } if rect.w > 300.0 && rect.h > 0.0 && rect.h <= 10.0 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the real progress track");
+    let seek_payload = |messages: Vec<auto_ui_runtime::ui::interpreter::DynamicMessage>| {
+        use auto_ui_runtime::ui::interpreter::DynamicMessage;
+        use auto_val::Value;
+
+        let args = messages
+            .into_iter()
+            .find_map(|message| match message {
+                DynamicMessage::TypedInst { event_name, args, .. } if event_name == "SeekFraction" => {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .expect("the mounted native progress control dispatched a seek");
+        match args.as_slice() {
+            [Value::Str(binding), Value::Float(fraction) | Value::Double(fraction)] => {
+                (binding.as_str().to_owned(), *fraction)
+            }
+            _ => panic!("expected only the media binding and horizontal fraction: {args:?}"),
+        }
+    };
+    let down = iced::Point::new(bar.x + bar.w * 0.75, bar.y + bar.h * 0.5);
+    surface.point_at(Some(down));
+    let (down_binding, down_fraction) = seek_payload(surface.update(&actions[..1]));
+    assert!(!down_binding.is_empty());
+    assert!((down_fraction - 0.75).abs() < 0.01);
+
+    let drag = iced::Point::new(bar.x + bar.w * 0.85, down.y);
+    surface.point_at(Some(drag));
+    let (drag_binding, drag_fraction) =
+        seek_payload(surface.update(&[iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: drag,
+        })]));
+    surface.update(&actions[1..]);
+    assert_eq!(drag_binding, down_binding);
+    assert!((drag_fraction - 0.85).abs() < 0.01);
+
+    if let Some(out) = std::env::var_os("PLAN090_HOVER_OUTPUT") {
+        let out = std::path::PathBuf::from(out);
+        for (name, frame) in [("native-default", &before), ("native-hover", &hover)] {
+            let element = auto_ui_runtime::ui::iced::broker_surface::displaylist_element::<()>(frame, 1.0);
+            let mut simulator = iced_test::simulator::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(420.0, 560.0),
+                element,
+            );
+            let snapshot = simulator
+                .snapshot(&iced::Theme::Light)
+                .expect("rasterize the Windows VM frame");
+            snapshot
+                .matches_image(out.join(format!("{name}.png")))
+                .expect("export or compare the fixture screenshot");
+        }
+    }
+    let elapsed = start.elapsed();
+    println!("actual rendered hover, seek args and cleanup: {elapsed:.3?}");
+    assert!(elapsed.as_secs_f32() <= 10.0, "hover test overran");
+}

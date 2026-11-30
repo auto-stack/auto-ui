@@ -449,6 +449,26 @@ pub enum MediaEventPayload {
     Playing(bool),
     /// `onmediaerror`：加载/解码失败文案。
     Error(String),
+    /// JSON snapshot from a tracked video.
+    Observation(String),
+}
+
+/// Source identity and observation sink for controlled media components.
+#[derive(Debug, Clone)]
+pub struct TrackedVideo<M> {
+    pub identity: [String; 2],
+    pub session_key: Option<String>,
+    pub observed: MediaEventHandler<M>,
+}
+
+impl<M: 'static> TrackedVideo<M> {
+    pub fn map<N: 'static>(self, map: impl Fn(M) -> N + Send + Sync + 'static) -> TrackedVideo<N> {
+        TrackedVideo {
+            identity: self.identity,
+            session_key: self.session_key,
+            observed: MediaEventHandler::new(move |payload| map(self.observed.call(payload))),
+        }
+    }
 }
 
 /// PLAN-712 T-04: 媒体上行 handler（[`ScrollCallback`] 同款 newtype 形态）。
@@ -1261,6 +1281,9 @@ pub enum View<M: Clone + Debug> {
         paused: bool,
         /// seek 目标（秒）；`None` = 本次不下发位置。
         position: Option<f64>,
+        /// Distinguishes repeated seeks to the same position.
+        seek_revision: Option<i64>,
+        tracking: Option<TrackedVideo<M>>,
         /// 0..100（作者面单位，与 mpv 的 `volume` 同刻度）。
         volume: i32,
         muted: bool,
@@ -3144,6 +3167,8 @@ impl<M: Clone + Debug> View<M> {
                 src,
                 paused,
                 position,
+                seek_revision,
+                tracking,
                 volume,
                 muted,
                 rate,
@@ -3160,6 +3185,11 @@ impl<M: Clone + Debug> View<M> {
                 src,
                 paused,
                 position,
+                seek_revision,
+                tracking: tracking.map(|tracked| {
+                    let f = std::sync::Arc::clone(f);
+                    tracked.map(move |message| f(message))
+                }),
                 volume,
                 muted,
                 rate,

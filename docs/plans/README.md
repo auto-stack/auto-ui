@@ -2,7 +2,7 @@
 
 ## 通用组件扩展（2026-11-26）
 
-[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。原路线还有 [090 MediaPlayer / TransportControls](090-media-player-and-transport-controls.md)、[093 DockLayout / DockPanel](093-dock-layout-and-panels.md)，均 r2、0/8；090 消费 116 已交付基线，093 接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](093-dock-layout-and-panels.md) r2、0/8，接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
 | 新立计划 | 首版范围 |
 |---|---|
@@ -97,13 +97,13 @@ U04–U06 的 17 项中，106、107、108、110、111、112、113、114、116、
 
 [983 归档与 r28 裁定](../../../auto-lang/docs/plans/archive/983-ace-m2-web.md) · [982 CLI/SDK 计划](../../../auto-lang/docs/plans/982-ace-m2-man-gen.md) · [1072 Vue Web 归档](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)
 
-## AGE三路线执行合同更新（2026-11-17，仅规划）
+## AGE 三路线执行合同与交付状态
 
 [统一strategy](../../../auto-lang/docs/design/strategy/age-m2-three-route-strategy.md) / [公共设计](../../../auto-lang/docs/design/autographics/age-m2-three-route-architecture.md)为当前入口。原计划ID/已完成项保持；UI058 r7/executing 3-10（T-01..T-03完成：分离机制+预算/GPU同Tick+新profile `topdown2d/1`+scene/9 render-only行层；981 f32 AV/A2R已落主）、AG023 r4、AG029 r2（executing 2/10、原暂停不自动恢复）、AG030 r2、AG031 r2：首批可AV正式phase交接，随后AC/A2R，原整项全验收不减。**UI080已归档10/10**，旧表仍pending的记录已过时；物理内容仓现age-examples，旧ag-examples是历史路径/身份。
 
-| 新合同（全部drafting r1，0完成） | 范围与承接 |
+| 引擎计划 | 范围与承接 |
 |---|---|
-| [UI099 AGE M2图块地图与分块图层AV扩展](099-age-m2-tilemap-chunks-and-layers.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；0/10 |
+| [UI099 AGE M2图块地图与分块图层AV扩展](archived/099-age-m2-tilemap-chunks-and-layers.md) | 已交中立实现与 AV；AC→A2R 沿 981/1068，AG031 分阶段接收 |
 | [UI100 AGE M2场景资源与材质导入AV扩展](100-age-m2-scene-assets-and-material-import.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；0/10 |
 | [UI101 AGE M2不透明基础PBR与多灯AV扩展](101-age-m2-opaque-pbr-and-multi-light.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；0/10 |
 | [UI102 AGE M2动画播放状态与片段过渡AV扩展](102-age-m2-transform-clips-and-state-transitions.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；0/10 |
@@ -134,7 +134,7 @@ PromptDialog、TaskProgressDialog、CommandPalette、TagInput已分别补为094�
 | 087 | [NumericField / UnitField](087-numeric-and-unit-fields.md) | 字号、缩放、尺寸、时长；基础优先 |
 | 088 | [ColorPicker / ColorDialog](088-color-picker-and-dialog.md) | 文字/画笔/主题预览选色；消费087 |
 | 089 | [ImageViewport / ImagePreviewDialog](089-image-viewport-and-preview-dialog.md) | 普通图片/附件查看；复用现有ImageSurface |
-| 090 | [MediaPlayer / TransportControls](090-media-player-and-transport-controls.md) | 音视频预览；抽取020/030，沿现有后端 |
+| 090 | [MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) | 已交付 Windows 原生与 Vue；020/030 已迁移；Linux 原生延后 |
 | 091 | [AssetBrowser / AssetPicker](091-asset-browser-and-picker.md) | 从应用资源库选图片/附件；消费085/086/089 |
 | 092 | [PropertyInspector](092-property-inspector.md) | 通用设置/属性表单；消费087/088 |
 | 093 | [DockLayout / DockPanel](093-dock-layout-and-panels.md) | 单窗口工作台布局；041迁移等084/085 |
