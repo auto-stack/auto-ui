@@ -304,16 +304,21 @@ widget App {
         .ActCopy -> { store.ActCopy() }
         .ActPaste -> { store.ActPaste() }
         .ActConsole -> {
+            let current_layout str = if dock_validate_layout(.dock_layout_data, .dock_panels) == "" {
+                .dock_layout_data
+            } else {
+                .dock_default
+            }
             let operation str = if .store.console_open { "hide" } else { "move" }
             var target str = ""
-            if !.store.console_open && dock_validate_layout(.dock_layout_data, .dock_panels) == "" {
-                let current = json.parse(.dock_layout_data)
+            if !.store.console_open {
+                let current = json.parse(current_layout)
                 target = dock_group_for(current.nodes, "editor")
             }
             let command = {type: operation, panelId: "console", targetGroupId: target, placement: "bottom"}
-            var candidate str = dock_apply(.dock_layout_data, .dock_default, .dock_panels, command)
+            var candidate str = dock_apply(current_layout, .dock_default, .dock_panels, command)
             if candidate == "" && !.store.console_open {
-                candidate = dock_apply(.dock_layout_data, .dock_default, .dock_panels, {type: "restore", panelId: "console"})
+                candidate = dock_apply(current_layout, .dock_default, .dock_panels, {type: "restore", panelId: "console"})
             }
             if candidate != "" {
                 store.ActConsole()

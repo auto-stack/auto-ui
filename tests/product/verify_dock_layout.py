@@ -31,10 +31,11 @@ EDITOR_INPUTS = (EDITOR, "examples/ui/stylekit", DOCK_PACKAGE, "packages/themes"
 BLUEPRINTS = "packages/blueprints"
 STORAGE_KEY = "dock-workbench.primary.v1"
 CASE_BUDGET_SECONDS = 10
+EDITOR_CASE_WINDOW = (800, 520)
 
 
 def editor_case(args):
-    return args.case in ("editor", "editor-reopen")
+    return args.case in ("editor", "editor-reopen", "editor-invalid-layout")
 
 
 def case_app(args):
@@ -162,7 +163,8 @@ class NativeWorkbench(Session):
                 handle = windows[0]["handle"]
                 info = x11_window_info(handle)
                 if "Map State: IsViewable" in info:
-                    with X11Input(handle, info):
+                    with X11Input(handle, info) as pointer:
+                        pointer.resize(*EDITOR_CASE_WINDOW)
                         return
             time.sleep(.07)
         raise AssertionError("The editor did not create its own X11 window")
@@ -508,8 +510,7 @@ def native_editor(args, case_dir):
     session = NativeEditor(args, case_dir)
     try:
         with X11Input(session.windows[0]["handle"]) as keyboard:
-            width, height = 800, 520
-            keyboard.resize(width, height)
+            width, height = EDITOR_CASE_WINDOW
             session.call("autoui_keyboard", key="n", modifiers=["ctrl"])
             until = time.monotonic() + 1.5
             while time.monotonic() < until:
@@ -598,6 +599,33 @@ def native_editor_reopen(args, case_dir):
     return {"stored_layout": layout, "fresh_document": True, "original_console_menu": True,
             "console_hidden_and_restored": True,
             "closed_port": session.port}
+
+
+def native_editor_invalid_layout(args, case_dir):
+    app = args.out_dir / "source" / "auto-ui" / EDITOR
+    key = f"auto-edit.workspace.dock.v1:{app}"
+    invalid = json.dumps({"version": 2, "root": None, "nodes": [], "hidden": []})
+    storage = case_dir / "storage.json"
+    storage.write_text(json.dumps({key: invalid}), encoding="utf-8")
+    session = NativeEditor(args, case_dir)
+    try:
+        fallback = session.wait(lambda tree: "unsupported_layout_version" in tree, timeout=1.5)
+        assert "EXPLORER" in fallback and "移动 编辑" in fallback and "移动 控制台" not in fallback
+        assert json.loads(storage.read_text(encoding="utf-8"))[key] == invalid
+        session.call("autoui_keyboard", key="j", modifiers=["ctrl"])
+        session.wait_state(lambda state: "dock_revision: 1 (int)" in state and "console_open: true" in state)
+        recovered = session.wait(lambda tree: "移动 控制台" in tree and "unsupported_layout_version" not in tree,
+                                 timeout=1.5)
+        assert "移动 编辑" in recovered and "EXPLORER" in recovered
+        layout = session.stored_layout()
+        stored_console(layout)
+        session.close()
+    except Exception:
+        if not session.log.closed:
+            session.cleanup_failure()
+        raise
+    return {"invalid_storage_preserved_until_action": True, "original_console_shortcut_recovered": True,
+            "layout": layout, "closed_port": session.port}
 
 
 def vue_drag(page, case_dir):
@@ -889,7 +917,7 @@ def main():
     parser.add_argument("--backend", required=True, choices=("native", "vue"))
     invalid_cases = ("bad-version", "unknown-panel", "bad-weights", "duplicate-id")
     parser.add_argument("--case", choices=("restore", "drag", "resize", "reopen", "isolation", "editor", "narrow-recovery",
-                                           "editor-reopen", *invalid_cases), default="restore")
+                                           "editor-reopen", "editor-invalid-layout", *invalid_cases), default="restore")
     parser.add_argument("--resume-storage", type=Path)
     parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
@@ -898,7 +926,8 @@ def main():
              "vue": {name: vue_workbench for name in ("restore", "drag", "resize", "isolation", "narrow-recovery")}}
     if os.name != "nt":
         cases["native"].update(drag=native_drag, resize=native_drag, editor=native_editor,
-                               **{"editor-reopen": native_editor_reopen})
+                               **{"editor-reopen": native_editor_reopen,
+                                  "editor-invalid-layout": native_editor_invalid_layout})
     if args.case not in cases[args.backend]:
         parser.error(f"Case {args.case} is unavailable on the {args.backend} backend")
     if args.prepare:
