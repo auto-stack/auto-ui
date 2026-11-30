@@ -25,6 +25,7 @@ const CRED_BETA: &str = "cred-beta-fedcba9876543210";
 const INHERITED_CRED: &str = "inherited-0123456789abcdef";
 const INHERITED_URL: &str = "http://127.0.0.1:9";
 const CRED_ENV: &str = "DL_FP_CRED";
+const OTHER_CRED_ENV: &str = "DL_OTHER_FP_CRED";
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SCRATCH_ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -77,6 +78,7 @@ fn scratch(tag: &str) -> Scratch {
     let original_dir = std::env::current_dir().unwrap();
     let touched = [
         CRED_ENV,
+        OTHER_CRED_ENV,
         "DL_ALPHA_DAEMON",
         "DL_BETA_DAEMON",
         "DL_TENANT",
@@ -669,6 +671,7 @@ fn v02_two_apps_get_isolated_managed_configuration() {
 #[test]
 fn managed_apps_use_consumer_credentials_from_one_daemon() {
     let scratch = scratch("consumer-credentials");
+    let started = Instant::now();
     let policy = [
         ("download-center", CRED_ALPHA),
         ("download-owner", CRED_BETA),
@@ -683,6 +686,8 @@ fn managed_apps_use_consumer_credentials_from_one_daemon() {
             "field": "cred",
         })
     };
+    let mut other_credential = credential("download-owner");
+    other_credential["env"] = serde_json::json!(OTHER_CRED_ENV);
     let manifest = serde_json::json!({
         "apps": [{
             "id": "shared",
@@ -694,6 +699,7 @@ fn managed_apps_use_consumer_credentials_from_one_daemon() {
                     "consumer_credentials": {
                         "dl-alpha": credential("download-center"),
                         "027-file-manager": credential("download-owner"),
+                        "dl-other": other_credential,
                     },
                 },
             },
@@ -706,6 +712,7 @@ fn managed_apps_use_consumer_credentials_from_one_daemon() {
     .unwrap();
     unsafe {
         std::env::set_var(CRED_ENV, INHERITED_CRED);
+        std::env::set_var(OTHER_CRED_ENV, INHERITED_CRED);
     }
     let center = free_port();
     let owner = free_port();
@@ -719,11 +726,16 @@ fn managed_apps_use_consumer_credentials_from_one_daemon() {
     assert!(denied.contains("unknown") && denied.contains("无受管凭据授权"), "{denied}");
     assert!(listening_pid(unknown).is_none());
 
+    let check_environment = r#"
+#[api(method = "GET", path = "/api/no-inherited-credential")]
+pub fn no_inherited_credential() bool {
+    return Env.get("DL_OTHER_FP_CRED") == ""
+}"#;
     let output = write_output(
         &scratch.root,
         &[
-            ("dl-alpha".into(), write_app(&scratch.root, "dl-alpha", "shared", center, ""), center),
-            ("027-file-manager".into(), write_app(&scratch.root, "027-file-manager", "shared", owner, ""), owner),
+            ("dl-alpha".into(), write_app(&scratch.root, "dl-alpha", "shared", center, check_environment), center),
+            ("027-file-manager".into(), write_app(&scratch.root, "027-file-manager", "shared", owner, check_environment), owner),
         ],
     );
     let backends = start(&output).expect("allowed managed apps start");
@@ -733,6 +745,16 @@ fn managed_apps_use_consumer_credentials_from_one_daemon() {
         let (status, body) = post_grant(port);
         assert_eq!(status, 200, "{body}");
         assert_eq!(receipt_principal(&body), expected, "{body}");
+        let (status, body) = http(
+            &format!("http://127.0.0.1:{port}"),
+            "GET",
+            "/api/no-inherited-credential",
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, "true", "another consumer's inherited credential was visible");
     }
     assert_eq!(
         std::fs::read_to_string(&daemon.attempts)
@@ -741,6 +763,25 @@ fn managed_apps_use_consumer_credentials_from_one_daemon() {
             .count(),
         2
     );
+    drop(backends);
+
+    use auto_ui_runtime::ui::osconfig_daemon::{
+        DeclaredBackendConfig, resolve_declared_backend_for_app,
+    };
+    std::fs::remove_file(scratch.root.join("fp-policy.json")).unwrap();
+    let resolution = resolve_declared_backend_for_app(
+        Path::new(".."), "shared", "dl-alpha", Duration::from_secs(1),
+    );
+    assert!(matches!(
+        resolution,
+        DeclaredBackendConfig::Invalid(reason) if reason.contains("宿主凭据不可用")
+    ), "scoped app must not enter the Rust backend offline fallback");
+    write_manifest(&scratch.root, &[("shared", daemon.port)], "dl.fpack/1");
+    let legacy = resolve_declared_backend_for_app(
+        Path::new(".."), "shared", "dl-alpha", Duration::from_secs(1),
+    );
+    assert!(matches!(legacy, DeclaredBackendConfig::Offline(reason) if reason.contains("宿主凭据不可用")));
+    eprintln!("[plan134] consumer credential case elapsed {:.3}s", started.elapsed().as_secs_f64());
 }
 
 /// V-03 / AC-02：端口占用——起任何子进程之前具名拒绝，占用者存活，无路由。

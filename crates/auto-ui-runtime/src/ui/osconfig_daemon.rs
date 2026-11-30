@@ -870,7 +870,7 @@ fn host_backend_env_for_consumer(
     let mut credential_env: Option<String> = None;
     if let Some(host) = &def.host {
         for (key, value) in &host.env {
-            if key == daemon_env_key {
+            if key.eq_ignore_ascii_case(daemon_env_key) {
                 return Err(format!(
                     "daemon.host.env.{key} 与地址键冲突（地址由运行时权威提供）"
                 ));
@@ -1132,6 +1132,17 @@ fn resolve_manifest_host_shared_inner(
             return ManifestHostResolution::Invalid(reason);
         }
     }
+    let scoped_credentials = def
+        .host
+        .as_ref()
+        .is_some_and(|host| host.consumer_credentials.is_some());
+    let unavailable = |reason| {
+        if scoped_credentials {
+            ManifestHostResolution::Invalid(format!("按 App 授权的受管配置不可用：{reason}"))
+        } else {
+            ManifestHostResolution::Offline(reason)
+        }
+    };
     let generic = generic_daemon_from_manifest(name, &repo_dir, &def);
     let identity = crate::ui::daemon_instance::InstanceIdentity::from_declaration(
         name,
@@ -1153,11 +1164,11 @@ fn resolve_manifest_host_shared_inner(
         DaemonStatus::Running(url) => {
             match host_backend_env_for_consumer(&generic.env_key, &url, &def, &repo_dir, consumer) {
                 Ok(env) => ManifestHostResolution::Ready { url, env },
-                Err(err) => ManifestHostResolution::Offline(err),
+                Err(err) => unavailable(err),
             }
         }
-        DaemonStatus::Offline(reason) => ManifestHostResolution::Offline(reason),
-        DaemonStatus::Spawning => ManifestHostResolution::Offline("daemon 仍在拉起中".to_string()),
+        DaemonStatus::Offline(reason) => unavailable(reason),
+        DaemonStatus::Spawning => unavailable("daemon 仍在拉起中".to_string()),
     }
 }
 
