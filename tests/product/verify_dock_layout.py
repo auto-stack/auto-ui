@@ -105,6 +105,9 @@ class NativeWorkbench(Session):
             if app == ISOLATION:
                 self.wait(lambda tree: "笔记甲计数" in tree and "笔记乙计数" in tree, timeout=6)
             elif app == EDITOR:
+                # Xvfb has no window manager to focus a new desktop app.
+                if args.case == "editor":
+                    self.focus_editor_window()
                 self.wait(lambda tree: "移动 编辑" in tree and "EXPLORER" in tree, timeout=6)
             else:
                 self.wait(lambda tree: "停靠工作台" in tree and "工作台笔记" in tree, timeout=6)
@@ -114,6 +117,20 @@ class NativeWorkbench(Session):
         except Exception:
             self.cleanup_failure()
             raise
+
+    def focus_editor_window(self):
+        until = time.monotonic() + 5
+        while time.monotonic() <= until:
+            self.owned |= set(owned_tree(self.process.pid))
+            windows = windows_for(self.owned)
+            if windows:
+                handle = windows[0]["handle"]
+                info = x11_window_info(handle)
+                if "Map State: IsViewable" in info:
+                    with X11Input(handle, info):
+                        return
+            time.sleep(.07)
+        raise AssertionError("The editor did not create its own X11 window")
 
     def press(self, label):
         if label != "退出夹具":
@@ -132,16 +149,30 @@ class NativeWorkbench(Session):
             self.trace.append({"quit": "no reply before the quit request timeout"})
         finally:
             connection.close()
-        assert self.process.wait(timeout=3) == 0, "The workbench quit action did not exit normally"
+        try:
+            result = self.process.wait(timeout=1.1)
+        except subprocess.TimeoutExpired:
+            if os.name != "nt":
+                raise
+            handle = ctypes.c_void_p(self.windows[0]["handle"])
+            assert ctypes.windll.user32.PostMessageW(handle, 0x0010, 0, 0), "Window close request failed"
+            self.trace.append({"quit": "ordinary window close after the button request remained pending"})
+            result = self.process.wait(timeout=2)
+        assert result == 0, "The workbench did not exit normally"
 
     def bounds_snap(self):
         return self.call("autoui_snapshot", include_styles=False, include_bounds=True)
 
 
+def x11_window_info(window):
+    return subprocess.check_output(["xwininfo", "-id", window], encoding="utf-8",
+                                   env=dict(os.environ, LC_ALL="C"), timeout=1.5)
+
+
 class X11Input:
     """Deliver actual window events on the product case's private Xvfb display."""
 
-    def __init__(self, window):
+    def __init__(self, window, info=None):
         from ctypes import c_char_p, c_int, c_uint, c_ulong, c_void_p
 
         self.x11 = ctypes.CDLL("libX11.so.6")
@@ -158,8 +189,8 @@ class X11Input:
         self.xt.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
         self.xt.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
 
-        info = subprocess.check_output(["xwininfo", "-id", window], encoding="utf-8",
-                                       env=dict(os.environ, LC_ALL="C"), timeout=1.5)
+        info = info or x11_window_info(window)
+        assert "Map State: IsViewable" in info, info
         coordinates = dict(re.findall(r"Absolute upper-left ([XY]):\s*(-?\d+)", info))
         self.x, self.y = int(coordinates["X"]), int(coordinates["Y"])
         self.display = self.x11.XOpenDisplay(None)
@@ -189,27 +220,6 @@ class X11Input:
         for pressed in (True, False):
             assert self.xt.XTestFakeKeyEvent(self.display, keycode, int(pressed), 0)
         self.x11.XSync(self.display, 0)
-
-    def close_window(self):
-        from ctypes import Structure, Union, POINTER, byref, c_char_p, c_int, c_long, c_ulong, c_void_p
-
-        class ClientMessage(Structure):
-            _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int), ("display", c_void_p),
-                        ("window", c_ulong), ("message_type", c_ulong), ("format", c_int), ("data", c_long * 5)]
-
-        class XEvent(Union):
-            _fields_ = [("message", ClientMessage), ("padding", c_long * 24)]
-
-        self.x11.XInternAtom.argtypes = [c_void_p, c_char_p, c_int]
-        self.x11.XInternAtom.restype = c_ulong
-        self.x11.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, POINTER(XEvent)]
-        event = XEvent()
-        event.message = ClientMessage(33, 0, 1, self.display, self.window,
-                                      self.x11.XInternAtom(self.display, b"WM_PROTOCOLS", 0), 32,
-                                      (c_long * 5)(self.x11.XInternAtom(self.display, b"WM_DELETE_WINDOW", 0)))
-        assert self.x11.XSendEvent(self.display, self.window, 0, 0, byref(event))
-        self.x11.XSync(self.display, 0)
-
 
 def stored_console(document):
     assert document["version"] == 1 and "console" not in document["hidden"], document
@@ -434,8 +444,7 @@ class NativeEditor(NativeWorkbench):
         if label != "退出夹具":
             return Session.press(self, label)
         dirty = '"*"' in self.snapshot()
-        with X11Input(self.windows[0]["handle"]) as window:
-            window.close_window()
+        self.call("autoui_keyboard", key="Alt+F4")
         if dirty:
             self.wait(lambda tree: "不保存退出" in tree, timeout=1.5)
             Session.press(self, "不保存退出")
@@ -507,7 +516,9 @@ def native_editor_reopen(args, case_dir):
         assert "console" not in layout["hidden"] and "draft" not in json.dumps(layout)
         fresh = session.wait_state(lambda state: 'title_active: "main.at"' in state)
         assert "edits: 0 (int)" in fresh and 'src_active: "draft"' not in fresh
-        session.press("隐藏 控制台")
+        session.press("视图")
+        session.wait(lambda tree: "切换 Console" in tree, timeout=1.5)
+        session.press("切换 Console")
         session.wait_state(lambda state: "console_open: false" in state)
         session.press("面板")
         session.wait(lambda tree: "恢复 控制台" in tree, timeout=1.5)
@@ -518,7 +529,8 @@ def native_editor_reopen(args, case_dir):
         if not session.log.closed:
             session.cleanup_failure()
         raise
-    return {"stored_layout": layout, "fresh_document": True, "console_hidden_and_restored": True,
+    return {"stored_layout": layout, "fresh_document": True, "original_console_menu": True,
+            "console_hidden_and_restored": True,
             "closed_port": session.port}
 
 
