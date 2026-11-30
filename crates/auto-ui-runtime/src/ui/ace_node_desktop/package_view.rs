@@ -365,7 +365,7 @@ impl FrameView<'_> {
         let checked_item = element.tag == "menubar-checkbox-item";
         // PLAN-132：按钮始终是按钮。没有点击目标时此前退化为通用列（variant
         // 预设永远显不出来）；现以空操作派发保留控件形态。
-        if element.tag == "button" && click.is_none() && link.is_none() && !children.is_empty() {
+        if element.tag == "button" && click.is_none() && link.is_none() {
             let text_label = label
                 .or_else(|| prop(element, "text"))
                 .map(str::to_owned)
@@ -373,14 +373,15 @@ impl FrameView<'_> {
                 .or_else(|| prop(element, "icon").map(str::to_owned))
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| prop(element, "aria-label").unwrap_or_default().to_owned());
-            if label.is_none() && !text_label.is_empty() {
-                children.clear();
-            }
+            let _ = label;
+            children.clear();
             let content = (!children.is_empty()).then(|| {
                 Box::new(View::row().spacing(6).children(children).build())
             });
             let text = text_label;
-            return self.focusable(View::Button {
+            // PLAN-132：行内放置让按钮按内容取宽（列会把子项拉伸到整列，Vue 的
+            // inline-flex 按钮不会撑满网格单元）。
+            let button = View::row().child(View::Button {
                 label: text,
                 onclick: NodeDesktopMsg::BridgeTick,
                 style,
@@ -388,7 +389,8 @@ impl FrameView<'_> {
                 content,
                 disabled: prop(element, "disabled") == Some("true"),
                 keyboard: None,
-            }, path, None);
+            }).build();
+            return self.focusable(button, path, None);
         }
         if matches!(element.tag.as_str(), "button" | "alert-dialog-action" | "alert-dialog-cancel"
             | "menubar-item" | "menubar-checkbox-item")
@@ -433,6 +435,8 @@ impl FrameView<'_> {
                     keyboard: None,
                 };
                 let button = pointer_events(button, None, double_click, None);
+                // PLAN-132：按内容取宽（同上）。
+                let button = View::row().child(button).build();
                 return self.focusable(button, path, Some(onclick));
             }
         }
@@ -525,18 +529,42 @@ impl FrameView<'_> {
                 src: format!("lucide:{}", prop(element, "name").unwrap_or_default()),
                 style,
             },
-            "text" | "span" | "h1" | "h2" | "h3" | "th" | "td" | "codeblock"
+            "text" | "span" | "h1" | "h2" | "h3" | "th" | "td"
             | "alert-dialog-title" | "alert-dialog-description" | "dialog-title" | "dialog-description"
                 if children.is_empty() =>
             {
                 View::Text {
-                    content: label
-                        .or_else(|| prop(element, "code"))
-                        .unwrap_or_default()
-                        .to_owned(),
+                    content: label.unwrap_or_default().to_owned(),
                     style,
-                    selectable: element.tag == "codeblock",
+                    selectable: false,
                 }
+            }
+            // PLAN-132（AC-08）：代码块是带圆角边框与 muted 底的容器，正文等宽。
+            "codeblock" if children.is_empty() => {
+                let code = prop(element, "code").unwrap_or_default().to_owned();
+                let text_style = Style::parse("text-sm font-mono text-foreground").ok();
+                View::container(View::Text { content: code, style: text_style, selectable: true })
+                    .with_style(style.unwrap_or_default())
+                    .build()
+            }
+            // PLAN-132：badge/label 按内容取宽，不被所在列拉伸。
+            "badge" | "label" if children.is_empty() => {
+                let text = label.or_else(|| prop(element, "text")).unwrap_or_default().to_owned();
+                View::row().child(View::container(View::text(text)).with_style(style.unwrap_or_default()).build()).build()
+            }
+            // PLAN-132：滑块（包面此前无分支，退回空列）。
+            "slider" => {
+                let min = number(element, "min").unwrap_or(0.0);
+                let max = number(element, "max").unwrap_or(100.0).max(min);
+                let step = number(element, "step").unwrap_or(1.0).max(f64::EPSILON);
+                let value = number(element, "value").unwrap_or(min).clamp(min, max);
+                let (min, max, step, value) = (min as f32, max as f32, step as f32, value as f32);
+                let slider = View::slider(min..=max, value.clamp(min, max))
+                    .step(step)
+                    .with_style(style.unwrap_or_default())
+                    .on_change(|_| NodeDesktopMsg::BridgeTick)
+                    .build();
+                View::row().child(slider).build()
             }
             "sidebar_content" => {
                 let content = View::col().children(children).build();

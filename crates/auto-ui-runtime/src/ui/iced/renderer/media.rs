@@ -891,7 +891,7 @@ pub(super) fn extract_initials(src: &str) -> String {
 /// primary 用 indigo-500 基色),扩展色阶由 palette::Extended::generate
 /// 派生(滚动条/选区等默认控件样式随之取色)。
 /// PLAN-683：headless 宿主同源取用（remote 帧与独立轨同主题单源）。
-pub(crate) fn shadcn_theme(dark: bool) -> iced::Theme {
+pub fn shadcn_theme(dark: bool) -> iced::Theme {
     let (background, text) = if dark {
         // --background: hsl(222.2 47.4% 7%) / --foreground: hsl(210 40% 98%)
         // (Plan 518 stella 重校:dark #141a29 精修蓝黑)

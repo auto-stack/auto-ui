@@ -5109,7 +5109,7 @@ where
     run_app_window::<C>(title, None)
 }
 
-pub(crate) fn run_app_with_theme<C>(theme: iced::Theme) -> AppResult<()>
+pub fn run_app_with_theme<C>(theme: iced::Theme) -> AppResult<()>
 where
     C: Component + Default + 'static,
     C::Msg: Clone + Debug + Send + 'static,

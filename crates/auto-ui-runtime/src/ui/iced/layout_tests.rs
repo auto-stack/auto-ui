@@ -4466,3 +4466,68 @@ fn plan115_build_column_consumes_a_stale_fill_height_flag() {
         "a stale fill-height flag must not disable the overflow fallback of a directly built column (marker y={y:.1})"
     );
 }
+
+/// PLAN-132（AC-03/AC-09）：`grid-cols-4` 的四个单元必须各占轨道宽（≈ 可用宽
+/// 的 1/4），后两列不能被挤出窗口。真窗实测四列网格只显示前两列、各占半幅。
+#[test]
+fn plan132_grid_four_columns_give_four_equal_tracks() {
+    let cell = |label: &str| {
+        View::col()
+            .child(styled_view(label))
+            .build()
+    };
+    let view = View::<()>::col()
+        .style("w-full")
+        .child(View::Grid {
+            cols: 4,
+            gap: 0,
+            cells: vec![cell("GA"), cell("GB"), cell("GC"), cell("GD")],
+            style: None,
+        })
+        .build();
+    let mut ui = simulator(view.into_iced());
+    let a = bounds_of(&mut ui, "GA");
+    let b = bounds_of(&mut ui, "GB");
+    let c = bounds_of(&mut ui, "GC");
+    let d = bounds_of(&mut ui, "GD");
+    eprintln!("GA {a:?} GB {b:?} GC {c:?} GD {d:?}");
+    for (name, bounds) in [("GA", a), ("GB", b), ("GC", c), ("GD", d)] {
+        assert!((bounds.2 - a.2).abs() < 2.0, "{name} width {} must equal the first track {}", bounds.2, a.2);
+        assert!(bounds.2 > 0.0, "{name} must be visible");
+    }
+    // 文本边界是其内容宽；轨道宽以相邻文本起点差为准（四条等宽轨道）。
+    let tracks = [b.0 - a.0, c.0 - b.0, d.0 - c.0];
+    for track in tracks {
+        assert!((track - tracks[0]).abs() < 2.0, "tracks must be equal: {tracks:?} ({a:?} {b:?} {c:?} {d:?})");
+        assert!(track > 0.0);
+    }
+    assert!(tracks[0] * 4.0 <= 2048.0, "four tracks must fit the viewport: {tracks:?}");
+}
+
+/// PLAN-132：行内按钮按内容取宽（Vue 的 inline-flex 按钮）。按钮后面放一段文本，
+/// 文本必须紧跟按钮右侧，而不是被推到行尾。
+#[test]
+fn plan132_row_wrapped_button_hugs_its_content() {
+    let view = View::<()>::col()
+        .style("w-full")
+        .child(
+            View::row()
+                .child(View::Button {
+                    label: "OK".to_owned(),
+                    onclick: (),
+                    style: None,
+                    on_right_click: None,
+                    content: None,
+                    disabled: false,
+                    keyboard: None,
+                })
+                .child(styled_view("NEXT"))
+                .build(),
+        )
+        .build();
+    let mut ui = simulator(view.into_iced());
+    let ok = bounds_of(&mut ui, "OK");
+    let next = bounds_of(&mut ui, "NEXT");
+    eprintln!("OK {ok:?} NEXT {next:?}");
+    assert!(next.0 < ok.0 + 200.0, "NEXT must sit right after the button: OK {ok:?} NEXT {next:?}");
+}

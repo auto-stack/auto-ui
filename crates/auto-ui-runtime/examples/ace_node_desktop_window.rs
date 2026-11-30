@@ -43,6 +43,10 @@ fn main() {
     let mut file_writes = FileWritePermissions::default();
     // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 opt-in；证据入 bridge evidence）。
     let mut sqlite_db: Option<String> = None;
+    // PLAN-132：对拍用的主题输入（light/dark/system）与强调色预设名；不给出时
+    // 保持此前的默认（线程局部默认档），与 `run_node_desktop_window` 同一安装顺序。
+    let mut theme: Option<String> = None;
+    let mut accent: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -66,6 +70,8 @@ fn main() {
                     std::process::exit(2);
                 });
             }
+            "--theme" => theme = args.next(),
+            "--accent" => accent = args.next(),
             "--prep-only" => {
                 // 预构建档：注册 provider（构建/命中缓存）后即退出——排窗前的
                 // 准备阶段，不真开窗。
@@ -385,7 +391,12 @@ fn main() {
         std::process::exit(if completed { 0 } else { 6 });
     });
 
-    match auto_ui_runtime::ui::iced::run_app::<AceNodeDesktopWindow>() {
+    let appearance = Appearance::install(theme.as_deref(), accent.as_deref());
+    let run = auto_ui_runtime::ui::iced::renderer::run_app_with_theme::<AceNodeDesktopWindow>(
+        auto_ui_runtime::ui::iced::renderer::shadcn_theme(appearance.dark),
+    );
+    appearance.restore();
+    match run {
         Ok(()) => eprintln!("ace_node_desktop_window: window closed before verification completed"),
         Err(e) => eprintln!("ace_node_desktop_window: window run failed: {e:?}"),
     }
@@ -487,6 +498,41 @@ fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
 #[cfg(not(windows))]
 fn spawn_wm_null_probe() -> std::sync::Arc<std::sync::Mutex<WmNullProbe>> {
     std::sync::Arc::new(std::sync::Mutex::new(WmNullProbe::default()))
+}
+
+/// PLAN-132：按产品入口 `run_node_desktop_window` 的同一顺序安装主题模式与
+/// 强调色（线程局部），窗口退出后恢复。
+struct Appearance {
+    previous_dark: bool,
+    previous_accent: String,
+    dark: bool,
+}
+
+impl Appearance {
+    fn install(theme: Option<&str>, accent: Option<&str>) -> Self {
+        use auto_ui_compiler::style::theme::{
+            accent_name, dark_mode, set_accent_name, set_dark_mode, theme_pref_from_env,
+        };
+        let previous_dark = dark_mode();
+        let previous_accent = accent_name();
+        let theme = theme.map(str::to_owned).unwrap_or_else(|| theme_pref_from_env().to_owned());
+        let dark = match theme.as_str() {
+            "light" => false,
+            "system" => auto_ui_runtime::ui::system_theme::system_prefers_dark().unwrap_or(previous_dark),
+            _ => true,
+        };
+        set_dark_mode(dark);
+        if let Some(accent) = accent {
+            set_accent_name(accent);
+        }
+        Self { previous_dark, previous_accent, dark }
+    }
+
+    fn restore(self) {
+        use auto_ui_compiler::style::theme::{set_accent_name, set_dark_mode};
+        set_dark_mode(self.previous_dark);
+        set_accent_name(&self.previous_accent);
+    }
 }
 
 fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
