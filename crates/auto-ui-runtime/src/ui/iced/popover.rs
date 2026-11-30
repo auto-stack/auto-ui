@@ -766,7 +766,10 @@ where
         // content）。iced 会在不同阶段用不同的 bounds 反复调用 layout()，绘制
         // 用的是首次布局，而 `self.viewport` 这个 Cell 会被后一次（裁剪区大小）
         // 覆盖——遮罩若读 Cell 就只盖住内容区（Gallery 顶栏/侧栏实测不受遮罩）。
-        let host = layout::Node::new(viewport.size()).move_to(viewport.position());
+        // 子节点位置相对父节点：减去面板原点，绝对坐标里才落回宿主视口。
+        let origin = viewport.position() - panel_bounds.position();
+        let host_origin = Point::new(origin.x, origin.y);
+        let host = layout::Node::new(viewport.size()).move_to(host_origin);
         let node = layout::Node::with_children(node_size, vec![content_layout, host])
             .move_to(panel_bounds.position());
         // PLAN-002 A1 实机取证探针（AUTO_POPOVER_DEBUG=1 门控；定位定案后移除）。
