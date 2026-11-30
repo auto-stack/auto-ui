@@ -21,7 +21,7 @@ PW_CLIENTONLY = 1
 PW_RENDERFULLCONTENT = 2
 
 
-def find_hwnd(pid, timeout=60.0):
+def find_hwnd(pid, timeout=150.0):
     found = []
     proc_pid = pid
 
@@ -160,17 +160,38 @@ def main():
             time.sleep(0.2)
         time.sleep(a.settle_ms / 1000.0)
         w, h = client_size(hwnd)
-        for vk in a.key:
+        def raise_window(hwnd):
+            # A process that does not own the foreground may not take it; attaching
+            # to the foreground thread's input queue for the call lifts that rule.
+            fg = user32.GetForegroundWindow()
+            me = ctypes.windll.kernel32.GetCurrentThreadId()
+            theirs = user32.GetWindowThreadProcessId(fg, None) if fg else 0
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+            if theirs and theirs != me:
+                user32.AttachThreadInput(me, theirs, True)
+            user32.BringWindowToTop(hwnd)
             user32.SetForegroundWindow(hwnd)
+            if theirs and theirs != me:
+                user32.AttachThreadInput(me, theirs, False)
+            return user32.GetForegroundWindow() == hwnd
+
+        a.skipped = False
+        for vk in a.key:
+            # A key press is global too: only send it while our window is the foreground.
+            if not raise_window(hwnd):
+                print("key skipped: window not in the foreground", file=sys.stderr)
+                a.skipped = True
+                continue
             time.sleep(0.3)
             user32.keybd_event(int(vk), 0, 0, 0)
             user32.keybd_event(int(vk), 0, 2, 0)
             time.sleep(0.6)
         if a.click or a.hover:
-            # real input lands on whatever is on top: raise our window first
-            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-            user32.BringWindowToTop(hwnd)
+            # real input lands on whatever is on top: raise our window first, and
+            # let the window take the foreground before the first click arrives
+            raise_window(hwnd)
+            time.sleep(0.8)
+            raise_window(hwnd)
             time.sleep(0.3)
         for spec in a.click:
             cx, cy = (float(v) for v in spec.split(","))
@@ -184,6 +205,17 @@ def main():
             user32.SetForegroundWindow(hwnd)
             user32.SetCursorPos(pt.x, pt.y)
             time.sleep(0.15)
+            # Never send a global click onto another application: if the window could
+            # not be raised, the topmost window at the point is someone else's.
+            if a.click_method != "post":
+                probe = wintypes.POINT(pt.x, pt.y)
+                top = user32.WindowFromPoint(probe)
+                if top != hwnd:
+                    title = ctypes.create_unicode_buffer(256)
+                    user32.GetWindowTextW(top, title, 256)
+                    print(f"click skipped: window not raised (topmost is {title.value!r})", file=sys.stderr)
+                    a.skipped = True
+                    continue
             if a.click_method == "post":
                 # post mouse events straight to the window (client coords in the window's own DPI space)
                 scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
@@ -201,6 +233,11 @@ def main():
             hx, hy = (float(v) for v in spec.split(","))
             hpt = wintypes.POINT(int(hx), int(hy))
             user32.ClientToScreen(hwnd, ctypes.byref(hpt))
+            raise_window(hwnd)
+            if user32.WindowFromPoint(hpt) != hwnd:
+                print("hover skipped: window not raised", file=sys.stderr)
+                a.skipped = True
+                continue
             user32.SetCursorPos(hpt.x, hpt.y)
             time.sleep(0.6)
         print("capture", hwnd, w, h, file=sys.stderr)
@@ -211,7 +248,14 @@ def main():
         img.save(a.out)
         print(json.dumps({"out": a.out, "size": list(img.size), "client": [w, h], "method": a.method,
                           "ok": ok, "title": title.value, "pid": proc.pid,
-                          "elapsed_s": round(time.time() - started, 3)}))
+                          "elapsed_s": round(time.time() - started, 3), "input_skipped": a.skipped}))
+        if a.skipped:
+            # An image taken without its input does not show the state it claims.
+            try:
+                os.remove(a.out)
+            except OSError:
+                pass
+            sys.exit(4)
     finally:
         try:
             proc.wait(timeout=a.hold_ms / 1000.0 + 15)
