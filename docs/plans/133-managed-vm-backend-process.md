@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-133
-status: execution_done
+status: reviewed
 feature_name: AutoUI 桌面受管 VM 后端独立进程
 author: [Codex]
 created_at: 2026-11-30
 updated_at: 2026-11-30
 plan_revision: 1
-current_step: 4
+current_step: 5
 total_steps: 6
 depends_on: [PLAN-083]
 supersedes_spec_components: [docs/specs/runtime/featurepack-daemon-hosting.md]
@@ -99,7 +99,7 @@ touched_goals: []
 - [x] T-04 跑真实产品入口和回归
   - owner_stage: work。依赖 T-02–03。完成 V-01–04，提交产物证据、用例耗时及 004 的重验手册。
   - 证据：见 §11（真实 `auto run --desktop` 回执、V-04、回归档、耗时表）与 §12（004 重验手册）。
-- [ ] T-05 独立复审
+- [x] T-05 独立复审
   - owner_stage: review。复核 AC-01–04 与 SD-01。
 - [ ] T-06 合入规范并交接
   - owner_stage: merge。完成 AC-05，更新后续消费计划的依赖版本并按流程归档。
@@ -123,6 +123,7 @@ touched_goals: []
   - 修复后自测：lib `desktop_backends::` 7 passed / 1 ignored 1.25s；`plan133_managed_vm_backend` 两轮 7 passed（12.58s / 12.54s；v01-front 1.22、v01 1.26–1.32、v02 2.54–2.57、v03-config 5.97–6.09、v03-close 1.32–1.35、v03-port 0.05、v04 0.08–0.09）；回归三件 tool_process 22/9 ignored、resources_manifest 5、legacy_build_semantics 0/2 ignored。
   - 真实入口复跑：`desktop-2-receipt.json` SHA256 `d72e2736b6005e79b3b10b7b1d39491b148adb399c26cafc224ae92db2ed1bec`（工具 SHA256 `230dd1f9…`，`ee53ee6e` 构建）：路由 9.02s 就绪、子进程 PID 17944 = 监听 PID、vite 路由 200 `principal dl-todo`、daemon 回执/租户正确、日志无凭据、桌面退出后端口关闭、daemon 存活。
   - R-03 处置：变异核验原始日志未留存——以复审者独立核对一致为据，记录为"当时观测、不可复现"；后续变异核验一律把输出落到 plan-artifacts。R-04/R-05：范围外/既有，记入 §10，不在本计划修复。
+- 2026-11-30 · stage review（修复后针对性复审）· review_scope final · reviewer = 同一独立复审子代理 · PLAN-133 r1 · outcome **pass** · worktree `D:/autostack/.wt/ui-133/auto-ui` · `codex/ui-133-dev` · reviewed `ee53ee6e46b07ac1121a5e80da9e6d529077b3f8` · base `3e357cd3` · deps `auto-lang fa42d2fa`、`auto-down 456c86a`、`auto-web 5d97406` · spec_inputs `docs/specs/runtime/featurepack-daemon-hosting.md` @ `ee53ee6e`（§13 = SD-01）· acceptance：AC-01 pass（v01、v01-front、`desktop-2-receipt.json` SHA256 `d72e2736…` 经其重算、工具 SHA256 `230dd1f9…` 与其测试所用同一二进制）、AC-02 pass、AC-03 pass（Rust 真后端运行证据边界同 R-04）、AC-04 pass、SD-01 pass、AC-05 merge-owned · findings：R-01/R-02 关闭；新增非阻断 **R-06** `chunked_first` 的 `from_str_radix` 接受前导 `+` 的块长度（宽松解析畸形帧，身份核验仍生效，不可能把路由发给陌生监听者）、**R-07**（fail-closed：过渡 1xx、前导 CRLF、chunk 扩展、跨 chunk 的 JSON 被拒后以 60s 具名超时收场；真实服务不对健康体发这些形态）· 复审自测：lib `desktop_backends::` 7 passed / 1 ignored，构建 1.34s + 测试 1.27s，墙钟 2.841s；`plan133_managed_vm_backend` 7 passed，构建 1.133s，测试 13.74s（cargo）/14.749s（墙钟）：v01-front 1.282、v01 1.397、v02 2.873、v03-config 6.308、v03-close 1.562、v03-port 0.085、v04 0.201；对 `managed_ready` 源文另做 22 例独立反例（无假接受）· pending_closeout_gates：`ee53ee6e` 上 auto-ui-tools 冻结统一回归（`--features ace-vue`）、AutoGet 004 AC-02 在钉定树上复跑 · next merge。
 
 ## 10. 待澄清事项
 
