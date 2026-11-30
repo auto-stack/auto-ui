@@ -109,12 +109,27 @@ touched_goals: []
 - 2026-11-30 · stage new · PLAN-133 r1 · pass · next work T-01。已核对 004 任务证据与 AutoUI 真实生产分流。测试尚未执行。
 - 2026-11-30 · stage work · PLAN-133 r1 · outcome pass · worktree `D:/autostack/.wt/ui-133/auto-ui` · branch `codex/ui-133-dev` · base `3e357cd3` · code `0dfb9ecd`（实现+测试）、`561999be`（SD-01 规范）· deps `auto-lang fa42d2fa2c`、`auto-down 456c86a`、`auto-web 5d97406`（组内只读 detached 兄弟树，与 ui-132 同配对）；`auto-man 30891a5` 主检出（仅用其已构建 `auto.exe`，见 §11）· task_ids T-01–T-04 · evidence §11/§12 · blockers 无 · 统一回归（frozen union）待复审/合并所有者 · next_responsible_role review。
   - 就绪度：AC-01（V-01 + 真实入口回执）、AC-02（V-02/V-03 + 变异核验）、AC-03（V-04 + 兼容单测 + 回归档）work 侧完成；SD-01 已落工作树。无未结的 in-contract 发现。
+- 2026-11-30 · stage review · review_scope final · reviewer = 独立复审子代理（与实现不同上下文；未改代码/计划）· PLAN-133 r1 · outcome **needs_fix** · worktree `D:/autostack/.wt/ui-133/auto-ui` · `codex/ui-133-dev` · reviewed `561999be` · base `3e357cd3` · deps 同上 · 发现：
+  - **R-01（阻断）** 受管就绪复用 `probe_service_ready`（`rust_ui.rs:7374`：200 或 404 算就绪、204 算未就绪），与 SD-01 §13.2 第 4 步和 T-02 记录的"只认 2xx"不符；端口核验与子进程 bind 之间的窗口若被他人抢占，404 会被当作就绪并发布路由。
+  - R-02（非阻断）子进程臂漏了 `serve_vm` 的 `src/front` → `AUTO_SOURCE_DIRS` 注入；`api.at` 的 `use types` 失败 `Module not found`。
+  - R-03（非阻断）变异核验与冷构建声明的原始产物不可复现（复审者未重跑；其余回执/脚本/工具哈希、§10 默认 feature 缺陷、各用例耗时均经其独立核对一致）。
+  - R-04（非阻断，范围外）`desktop_rust_backend_roundtrip_and_cleanup`（既有 ignored 门）在本组树布局下因 `auto-web-contract` 双副本 `links` 冲突无法起 Rust 后端——AC-03 的 Rust 真后端运行证据未取得，仅单测 + diff 审查覆盖。
+  - R-05（非阻断）既有行为：启动失败不清理上次残留的 `desktop-proxies.json`；集成文件 `#![cfg(windows)]`；多 App 失败的回收只靠 `Drop`（审查正确，无独立用例）。
+  - 复审自测：lib `desktop_backends::` 6/1 ignored 1.26s；`plan133_managed_vm_backend` 6 passed 11.14s（v01 1.374 / v02 2.520 / v03-config 5.884 / v03-close 1.257 / v03-port 0.033 / v04 0.061）；回归三件 22/5/0；默认 feature `cargo check` 56.3s 失败（证实 §10）。
+- 2026-11-30 · stage work（修复 R-01/R-02）· PLAN-133 r1 · outcome pass · code `ee53ee6e`（工作树干净）· next review（针对性复审）：
+  - R-01：受管路径改用自有探针 `managed_ready(port, pid)`——只认 `/__auto/health/ready` 2xx，且回执身份须是本子进程（`bound` = `127.0.0.1:<port>`，`instance_id` 以 `svc-<pid>-` 开头；定长/chunked 体均可）；404、204、他人实例、他人端口、坏 JSON、无监听一律未就绪。永久用例 `desktop_backends::tests::managed_ready_requires_2xx_and_the_child_identity`（正控 2 + 负控 6）。
+  - R-02：子进程臂注入 `<pac.at 所在工程>/src/front` 到 `AUTO_SOURCE_DIRS`。永久用例 `plan133_managed_vm_backend::v01_backend_imports_front_modules_like_the_service_entry`（`use types` + `/api/limit` 经真实子进程返回 42，1.22s）。
+  - SD-01 §13.2 第 3/4 步同步改写。
+  - 修复后自测：lib `desktop_backends::` 7 passed / 1 ignored 1.25s；`plan133_managed_vm_backend` 两轮 7 passed（12.58s / 12.54s；v01-front 1.22、v01 1.26–1.32、v02 2.54–2.57、v03-config 5.97–6.09、v03-close 1.32–1.35、v03-port 0.05、v04 0.08–0.09）；回归三件 tool_process 22/9 ignored、resources_manifest 5、legacy_build_semantics 0/2 ignored。
+  - 真实入口复跑：`desktop-2-receipt.json` SHA256 `d72e2736b6005e79b3b10b7b1d39491b148adb399c26cafc224ae92db2ed1bec`（工具 SHA256 `230dd1f9…`，`ee53ee6e` 构建）：路由 9.02s 就绪、子进程 PID 17944 = 监听 PID、vite 路由 200 `principal dl-todo`、daemon 回执/租户正确、日志无凭据、桌面退出后端口关闭、daemon 存活。
+  - R-03 处置：变异核验原始日志未留存——以复审者独立核对一致为据，记录为"当时观测、不可复现"；后续变异核验一律把输出落到 plan-artifacts。R-04/R-05：范围外/既有，记入 §10，不在本计划修复。
 
 ## 10. 待澄清事项
 
 - T-01 固定独立模式字段、App 代理端口和安装版 VM 执行件身份。若现有 AutoMan 入口覆盖不了已证实的必要能力，写明最小反例与 owner 后裁定对应前置。——**已定案**（见 T-01 证据）：字段 `back_process`、端口取 pac `back_port`、执行件 = 工具二进制自身的服务臂。
 - **主干既有缺陷（非本计划引入，需 owner 另行路由）**：`3e357cd3` 上默认 feature 的 `cargo build -p auto-ui-tools --bin auto-ui-tool` 编不过——Plan 1128 的 `ase_gallery::todo_closure_files`（`ase_gallery.rs:223`）与 `iced/renderer/devtools.rs:5452` 引用了仅 `ace-bridge` 才存在的模块却未加 cfg。本计划全部构建/测试以 `--features ace-vue`（= `auto-ui-runtime/ace-bridge`）完成。owner：Plan 1128。
 - **既有现象（仅记录）**：`auto build -d <todo 示例>` 在 11-19 构建的 `auto.exe`（`0.1.0+plan-890-…-gc879b3e`）下，工具进程 `work:build_ui` 线程在生成 API 胶水之后栈溢出退出；用主干 `auto-ui-tool.exe` 同样复现，与本计划改动无关。§11 的真实入口回执以"API 胶水已生成"为预生成判据并如实记录。
+- **范围外、未改变**（复审 R-04/R-05）：既有 ignored 的 Rust 真后端门 `desktop_rust_backend_roundtrip_and_cleanup` 在组内兄弟树布局下因 `auto-web-contract` 双副本 `links` 冲突跑不起来（Rust 分支的运行证据仅单测 + diff 审查）；桌面启动失败不清理上次残留的 `desktop-proxies.json`（既有行为）。
 - **范围外、未改变**：普通 run 模式 VM 服务的 `/__auto/health/ready` 恒 503 `starting`（Ready 只在 service 模式翻转，`http_server.rs:3266`）；`#[api] -> str` 的 VM 应答把返回串再编码一层 JSON 字符串；Rust 后端与进程内会话监听 `0.0.0.0`（受管 VM 后端按服务配置只绑 `127.0.0.1`）。
 
 ## 11. 工作阶段证据（2026-11-30）
