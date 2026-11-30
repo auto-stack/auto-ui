@@ -173,13 +173,12 @@ def main():
             time.sleep(0.3)
         for spec in a.click:
             cx, cy = (float(v) for v in spec.split(","))
-            # ClientToScreen and SetCursorPos share this process's coordinate space;
-            # the logical client size (virtualized for this process) maps 1:1 here.
-            rect = wintypes.RECT()
-            user32.GetClientRect(hwnd, ctypes.byref(rect))
-            scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
-            pt = wintypes.POINT(int(cx / scale), int(cy / scale))
+            # This process is DPI unaware: GetClientRect already reports logical
+            # pixels and ClientToScreen/SetCursorPos share that same space, so the
+            # caller's logical coordinates are used as-is (no scaling).
+            pt = wintypes.POINT(int(cx), int(cy))
             user32.ClientToScreen(hwnd, ctypes.byref(pt))
+            print(f"click: client ({cx},{cy}) -> screen ({pt.x},{pt.y})", file=sys.stderr)
             user32.SetCursorPos(pt.x, pt.y)
             user32.SetForegroundWindow(hwnd)
             user32.SetCursorPos(pt.x, pt.y)
