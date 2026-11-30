@@ -158,6 +158,9 @@ pub mod theme;
 /// PLAN-571: button variant/size preset 单一事实源（default 一等化）。
 pub mod variants;
 
+/// PLAN-132: 受检产品入口基础控件默认样式的单一事实源。
+pub mod base_defaults;
+
 // PLAN-814 T-03：iced 后端适配器留 auto-lang（ui/style_iced_adapter.rs），
 // 经本 crate 公开 style 类型面消费；headless 适配随分析侧在本 crate
 // （PLAN-814 R3-06：`ui-headless` 在本 crate 声明为空门——原 auto-lang

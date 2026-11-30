@@ -1,0 +1,180 @@
+//! PLAN-132：受检产品入口的基础控件默认样式——单一事实源。
+//!
+//! 设计语义：ACE Vue 受检渲染器（`ace_package_sfc::checked_widget_view.js`）
+//! 与 AGE/AV Iced 投影（`ace_node_desktop::package_view` 与 `widgets`）此前
+//! 各自手写默认值（h1：Vue 无 / Iced `text-2xl font-semibold`；代码块：Vue
+//! 无 / Iced `font-mono bg-muted p-2`），两端观感分叉。本表把"未写
+//! style/class 时每个标签得到什么"收敛到一处：Iced 臂经 [`super::Style::parse`]
+//! 消费同一类串，Vue 臂经 [`render_defaults_js`] 注入生成物。
+//!
+//! 取值来源：Design 22（`docs/design/autoui/base-styles-and-visual-parity.md`
+//! §2 排版、§3 表单、§4 容器）与旧 Vue 生成器的现行实值（`ui_gen::vue`
+//! `style_helpers` 的 row/col `gap-4`、`text|p` muted）。按钮 variant/size
+//! 复用 [`super::variants`]（PLAN-571/080：裸按钮 chromeless）。
+//!
+//! 具名偏离（相对 Design 22 §2）：标题色取 `text-foreground` 而非
+//! `text-primary`。Auto 官方主题浅色档 `primary` 对背景只有 4.23:1，达不到
+//! PLAN-132 AC-08 的 4.5:1；用户指定的旧版参考图里标题也是正文色。
+//!
+//! 消费方改动须同步更新 `docs/specs/ui/ace-base-style-parity.md` 的清单。
+
+use std::collections::BTreeMap;
+
+/// 一个标签在未写 `style`/`class` 时得到的默认类串。
+pub struct TagDefault {
+    pub tag: &'static str,
+    pub classes: &'static str,
+}
+
+/// 基础控件的默认类表。顺序即清单顺序；`tag` 唯一（测试钉住）。
+pub const TAG_DEFAULTS: &[TagDefault] = &[
+    // —— 排版（Design 22 §2；标题色见模块注记的具名偏离）——
+    TagDefault { tag: "h1", classes: "text-4xl font-bold tracking-tight text-foreground mb-4" },
+    TagDefault { tag: "h2", classes: "text-3xl font-bold tracking-tight text-foreground mt-8 mb-4" },
+    TagDefault { tag: "h3", classes: "text-xl font-semibold text-foreground mb-3" },
+    TagDefault { tag: "h4", classes: "text-lg font-semibold text-foreground mb-2" },
+    TagDefault { tag: "h5", classes: "text-base font-semibold text-foreground mb-1" },
+    TagDefault { tag: "h6", classes: "text-sm font-semibold text-foreground mb-1" },
+    TagDefault { tag: "p", classes: "text-base leading-7 text-muted-foreground" },
+    TagDefault { tag: "text", classes: "text-base leading-7 text-muted-foreground" },
+    TagDefault { tag: "label", classes: "text-sm font-medium leading-none" },
+    // —— 代码块：圆角边框 + muted 底（AC-08 默认边框可见）——
+    TagDefault { tag: "codeblock", classes: "rounded-md border bg-muted p-4 font-mono text-sm text-foreground" },
+    // —— 布局（Design 22 §4：row/col 默认 gap-4）——
+    TagDefault { tag: "row", classes: "flex flex-row gap-4" },
+    TagDefault { tag: "col", classes: "flex flex-col gap-4" },
+    TagDefault { tag: "grid", classes: "grid gap-4" },
+    // —— 表单（Design 22 §3）——
+    TagDefault { tag: "input", classes: "w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground" },
+    TagDefault { tag: "textarea", classes: "w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground min-h-20" },
+    TagDefault { tag: "checkbox", classes: "h-4 w-4 rounded border border-primary accent-primary" },
+    // —— 容器与展示 ——
+    TagDefault { tag: "card", classes: "rounded-lg border bg-card p-4" },
+    TagDefault { tag: "preview-card", classes: "rounded-md border p-4" },
+    TagDefault { tag: "separator", classes: "w-full h-px bg-border" },
+    TagDefault { tag: "badge", classes: "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold" },
+    TagDefault { tag: "progress", classes: "h-2 w-full overflow-hidden rounded-full bg-primary/20" },
+];
+
+/// 未写 `style`/`class` 的标签的默认类串；不在表内的标签返回 `None`。
+pub fn tag_default(tag: &str) -> Option<&'static str> {
+    TAG_DEFAULTS.iter().find(|row| row.tag == tag).map(|row| row.classes)
+}
+
+/// `button` 的默认类串：variant preset + size preset（PLAN-571/080 单一事实源）。
+/// 裸按钮（无 variant/size）得到空串——外观完全归显式类。
+pub fn button_default(variant: &str, size: &str) -> String {
+    let preset = super::variants::button_variant_preset(variant);
+    let size_preset = if variant == "icon" && size.is_empty() {
+        ""
+    } else {
+        super::variants::button_size_preset(size)
+    };
+    [preset, size_preset].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Vue 受检渲染器消费的形态：`{"tag": "classes", …}`（合法 JS 对象字面量）。
+pub fn render_defaults_js() -> String {
+    let rows: BTreeMap<&str, &str> = TAG_DEFAULTS.iter().map(|row| (row.tag, row.classes)).collect();
+    let mut out = String::from("{");
+    for (index, (tag, classes)) in rows.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("\n  {}: {},", js_string(tag), js_string(classes)));
+    }
+    out.push_str("\n}");
+    out
+}
+
+/// 类串里声明的 gap（逻辑像素），如 `gap-4` → 16；未声明返回 `None`。
+/// Iced 的行/列没有 class 驱动的 gap，投影时转为 builder 的 `spacing`。
+pub fn gap_px(classes: &str) -> Option<f32> {
+    let token = classes.split_whitespace().find_map(|class| class.strip_prefix("gap-"))?;
+    match token {
+        "0" => Some(0.0),
+        "px" => Some(1.0),
+        "0.5" => Some(2.0),
+        "1" => Some(4.0),
+        "1.5" => Some(6.0),
+        "2" => Some(8.0),
+        "2.5" => Some(10.0),
+        "3" => Some(12.0),
+        "4" => Some(16.0),
+        "5" => Some(20.0),
+        "6" => Some(24.0),
+        "8" => Some(32.0),
+        _ => None,
+    }
+}
+
+fn js_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_are_unique_and_non_empty() {
+        let mut seen = std::collections::BTreeSet::new();
+        for row in TAG_DEFAULTS {
+            assert!(seen.insert(row.tag), "duplicate tag default `{}`", row.tag);
+            assert!(!row.classes.trim().is_empty(), "empty default for `{}`", row.tag);
+            assert_eq!(tag_default(row.tag), Some(row.classes));
+        }
+        assert_eq!(tag_default("button"), None, "buttons take variant presets, not a tag default");
+        assert_eq!(tag_default("unknown-tag"), None);
+    }
+
+    /// 每一行都要能被 Iced 的类解析器消费，且没有类被静默丢弃——否则两端
+    /// 又各说各话。
+    #[test]
+    fn every_row_survives_iced_style_parse() {
+        for row in TAG_DEFAULTS {
+            let (style, dropped) = super::super::Style::parse_reported(row.classes);
+            let dropped: Vec<&str> = dropped.iter().map(String::as_str).collect();
+            let parsed_all = style.classes.len() == row.classes.split_whitespace().count();
+            assert!(dropped.is_empty() && parsed_all, "{}: dropped {dropped:?} from `{}`", row.tag, row.classes);
+        }
+    }
+
+    #[test]
+    fn button_default_follows_variant_table() {
+        assert_eq!(button_default("", ""), "");
+        assert_eq!(button_default("primary", ""), super::super::variants::button_variant_preset("primary"));
+        assert_eq!(button_default("", "sm"), "h-9 px-3");
+        assert_eq!(button_default("icon", ""), "h-7 w-7 px-0 py-0");
+        assert_eq!(button_default("icon", "lg"), "h-7 w-7 px-0 py-0 h-11 px-8");
+        assert!(button_default("outline", "default").starts_with("border border-input"));
+    }
+
+    #[test]
+    fn defaults_js_is_a_plain_object_of_strings() {
+        let js = render_defaults_js();
+        assert!(js.starts_with('{') && js.ends_with('}'));
+        assert!(js.contains("\n  \"h1\": \"text-4xl font-bold tracking-tight text-foreground mb-4\","));
+        assert!(js.contains("\"codeblock\": \"rounded-md border bg-muted"));
+        assert!(!js.contains("\\u"), "ascii-only defaults");
+    }
+
+    #[test]
+    fn gap_px_reads_tailwind_scale() {
+        assert_eq!(gap_px("flex flex-row gap-4"), Some(16.0));
+        assert_eq!(gap_px("grid gap-2"), Some(8.0));
+        assert_eq!(gap_px("grid"), None);
+        assert_eq!(gap_px("w-full"), None);
+    }
+}
