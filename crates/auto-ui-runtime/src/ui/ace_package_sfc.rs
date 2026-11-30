@@ -1396,6 +1396,68 @@ fn runtime_helpers(imports: &std::collections::BTreeSet<String>) -> String {
     out
 }
 
+/// 数值参数：字面量直接内联，其余按绑定表达式发射。
+fn numeric_argument(
+    items: &[ace_core::source::age_component::ComponentViewItem],
+    key: &str,
+    default: &str,
+) -> Result<(bool, String), String> {
+    use ace_core::source::age_component::{ComponentEntryValue, ComponentViewItem};
+    use ace_core::source::ast::ExprKind;
+    let entry = items.iter().rev().find_map(|item| match item {
+        ComponentViewItem::Entry(entry) if entry.key == key => Some(&entry.value),
+        _ => None,
+    });
+    match entry {
+        Some(ComponentEntryValue::Expr(expr)) => match &expr.kind {
+            ExprKind::StrLit(value) => Ok((false, value.clone())),
+            ExprKind::IntLit(value) => Ok((false, value.to_string())),
+            _ => Ok((true, expr_to_template_js(expr)?)),
+        },
+        None => Ok((false, default.to_owned())),
+        _ => Err(format!("source.age.sfc-number: unsupported `{key}` binding")),
+    }
+}
+
+/// `progress`：轨道 + 填充两段 div，宽度按 value/max 计算（字面量在生成期算好，
+/// 绑定值在运行时算）。
+fn render_progress(
+    el: &ace_core::source::age_component::ComponentViewElement,
+    ctx: &mut TmplCtx<'_>,
+) -> Result<(), String> {
+    let mut classes = Vec::new();
+    if let Some(default) = plan132_default_classes(el) {
+        classes.push(default);
+    }
+    for sub in &el.items {
+        if let ace_core::source::age_component::ComponentViewItem::Entry(entry) = sub {
+            if matches!(entry.key.as_str(), "style" | "class") {
+                if let ace_core::source::age_component::ComponentEntryValue::Expr(expr) = &entry.value {
+                    if let ace_core::source::ast::ExprKind::StrLit(text) = &expr.kind {
+                        classes.push(text.clone());
+                    }
+                }
+            }
+        }
+    }
+    let (value_bound, value) = numeric_argument(&el.items, "value", "0")?;
+    let (max_bound, max) = numeric_argument(&el.items, "max", "100")?;
+    let width = match (value.parse::<f64>(), max.parse::<f64>(), value_bound || max_bound) {
+        (Ok(value), Ok(max), false) => format!(
+            " style=\"width: {}%\"",
+            ((value / max.max(f64::EPSILON) * 100.0).clamp(0.0, 100.0)).round() as i64
+        ),
+        _ => format!(
+            " :style=\"'width: ' + Math.round(Math.min(100, Math.max(0, 100 * Number({value}) / Math.max(1, Number({max}))))) + '%'\""
+        ),
+    };
+    ctx.push_str(&format!(
+        "<div class=\"{}\"><div class=\"h-full rounded-full bg-primary\"{width}></div></div>",
+        escape_attr(&classes.join(" ").trim())
+    ));
+    Ok(())
+}
+
 fn render_numeric_attributes(
     ctx: &mut TmplCtx<'_>,
     items: &[ace_core::source::age_component::ComponentViewItem],
@@ -1616,6 +1678,12 @@ fn render_items(
                 if widgets::render(el, ctx)? {
                     continue;
                 }
+                // PLAN-132：原生 <progress> 的填充色不接受主题变量（Chrome 里恒为系统
+                // 绿），改发"轨道 + 填充"两段 div，与 Iced 的自绘进度条同构。
+                if el.tag == "progress" {
+                    render_progress(el, ctx)?;
+                    continue;
+                }
                 let tag = match el.tag.as_str() {
                     "col" | "row" | "scroll" | "mouse-area" | "card" => "div",
                     "text" => "span",
@@ -1728,9 +1796,6 @@ fn render_items(
                     ctx.push_str(&format!(" @{ev}=\"{handler}\""));
                 }
                 match el.tag.as_str() {
-                    "progress" => {
-                        render_numeric_attributes(ctx, &el.items, &[("value", "0"), ("max", "100")])?;
-                    }
                     "slider" => {
                         ctx.push_str(" type=\"range\"");
                         render_numeric_attributes(

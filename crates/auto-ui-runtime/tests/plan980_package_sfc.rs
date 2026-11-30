@@ -239,10 +239,11 @@ widget ProgressView {
     let sfc = generate_package_sfc(&[unit("app", "main", source)], "app::main")
         .expect("progress widget generates through the package route");
     for expected in [
-        // PLAN-132：未写样式的 progress 取共用默认类串。
-        r#"<progress class="h-2 w-full overflow-hidden rounded-full bg-primary/20" value="33" max="100"></progress>"#,
-        r#"<progress class="h-2 w-full overflow-hidden rounded-full bg-primary/20" :value="current" max="12"></progress>"#,
-        r#"<progress class="h-2 w-full overflow-hidden rounded-full bg-primary/20" value="0" max="100"></progress>"#,
+        // PLAN-132：progress 是"轨道 + 填充"两段 div（原生 <progress> 的填充色不接
+        // 受主题变量，Chrome 里恒为系统绿）；字面量在生成期算宽度，绑定值在运行时算。
+        r#"<div class="h-2 w-full overflow-hidden rounded-full bg-primary/20 accent-primary"><div class="h-full rounded-full bg-primary" style="width: 33%"></div></div>"#,
+        r#"<div class="h-2 w-full overflow-hidden rounded-full bg-primary/20 accent-primary"><div class="h-full rounded-full bg-primary" :style="'width: ' + Math.round(Math.min(100, Math.max(0, 100 * Number(current) / Math.max(1, Number(12))))) + '%'"></div></div>"#,
+        r#"<div class="h-2 w-full overflow-hidden rounded-full bg-primary/20 accent-primary"><div class="h-full rounded-full bg-primary" style="width: 0%"></div></div>"#,
     ] {
         assert!(sfc.contains(expected), "missing {expected}: {sfc}");
     }
@@ -272,8 +273,9 @@ widget SliderView {
     let sfc = generate_package_sfc(&[unit("app", "main", source)], "app::main")
         .expect("slider widget generates through the package route");
     for expected in [
-        r#"<input type="range" min="0" max="100" step="1" value="50" />"#,
-        r#"<input type="range" min="2" max="20" step="3" value="8" />"#,
+        // PLAN-132：滑块取共用默认（全宽 + 主题强调色）。
+        r#"<input class="w-full accent-primary" type="range" min="0" max="100" step="1" value="50" />"#,
+        r#"<input class="w-full accent-primary" type="range" min="2" max="20" step="3" value="8" />"#,
     ] {
         assert!(sfc.contains(expected), "missing {expected}: {sfc}");
     }
