@@ -1,0 +1,35 @@
+use media_preview_pane: PreviewPane
+
+widget App {
+    msg { ToggleSecond, ChangeTheme }
+    model {
+        var secondOpen bool = false
+        var dark_mode bool = false
+        var accent_color str = "indigo"
+    }
+    view {
+        col (style: "w-full h-screen bg-background text-foreground px-4 py-3 gap-2") {
+            row (style: "w-full items-center gap-2") {
+                text "媒体预览" { style: "text-base font-semibold" }
+                button "切换主题" { onclick: .ChangeTheme, style: "h-8 px-2 text-sm" }
+                if .secondOpen {
+                    button "关闭副视图" { onclick: .ToggleSecond, style: "h-8 px-2 text-sm" }
+                } else {
+                    button "打开副视图" { onclick: .ToggleSecond, style: "h-8 px-2 text-sm" }
+                }
+            }
+            scroll (style: "w-full h-full") {
+                col (style: "w-full gap-3") {
+                    PreviewPane (key: "main", heading: "主视图") {}
+                    if .secondOpen {
+                        PreviewPane (key: "secondary", heading: "副视图") {}
+                    }
+                }
+            }
+        }
+    }
+    on {
+        .ToggleSecond -> { .secondOpen = !.secondOpen }
+        .ChangeTheme -> { .dark_mode = !.dark_mode }
+    }
+}

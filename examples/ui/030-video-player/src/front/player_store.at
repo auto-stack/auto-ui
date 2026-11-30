@@ -1,3 +1,5 @@
+use auto.json
+
 // player_store.at — 030-video-player 的全部播放状态与业务逻辑（PLAN-617 T-08）。
 //
 // 数据来源：GET /api/media/scan —— 真实递归扫描媒体根目录（crates/auto-lang/
@@ -61,6 +63,10 @@ store PlayerStore {
         // ---- 受控下行状态（→ <video>）----
         var is_playing bool = false
         var seek_target float = 0.0
+        var seek_revision int = 0
+        var control_revision int = 0
+        var resource_revision str = "0"
+        var handled_end str = ""
         var volume int = 80
         var volume_label str = "80%"
         var is_muted bool = false
@@ -105,6 +111,7 @@ store PlayerStore {
 
     msg {
         Load,
+        MediaRequested(str), MediaObserved(str), MediaFailed(str),
         SelectIndex(int),
         TogglePlay,
         SeekTo(float),
@@ -129,6 +136,58 @@ store PlayerStore {
     }
 
     on {
+
+        .MediaRequested(payload str) -> {
+            let req = json.parse(payload)
+            if req.resourceId != .current_id || req.resourceRevision != .resource_revision || req.baseRevision != .control_revision {
+                return
+            }
+            if req.action == "play" { .is_playing = true }
+            if req.action == "pause" { .is_playing = false }
+            if req.action == "seek" {
+                .seek_target = req.position
+                .seek_revision = .seek_revision + 1
+            }
+            if req.action == "volume" {
+                .volume = req.volume
+                .volume_label = .volume.to_string() + "%"
+            }
+            if req.action == "mute" { .is_muted = req.muted }
+            if req.action == "rate" {
+                .playback_rate = req.rate
+                .rate_label = req.rate.to_string() + "x"
+            }
+            .control_revision = .control_revision + 1
+        }
+
+        .MediaObserved(payload str) -> {
+            let info = json.parse(payload)
+            if info.resourceId != .current_id || info.resourceRevision != .resource_revision {
+                return
+            }
+            if info.duration != None && info.duration != .duration { PlayerStore.OnDuration(info.duration) }
+            if info.currentTime != None { PlayerStore.OnTime(info.currentTime) }
+            if info.audioTrackSupported != None {
+                .audio_unsupported = !info.audioTrackSupported
+            }
+
+            if info.state == "ended" {
+                if .handled_end != .resource_revision {
+                    .handled_end = .resource_revision
+                    PlayerStore.OnEnded()
+                }
+            } else {
+                .handled_end = ""
+            }
+        }
+
+        .MediaFailed(payload str) -> {
+            let failure = json.parse(payload)
+            if failure.resourceId == .current_id && failure.resourceRevision == .resource_revision {
+                PlayerStore.OnMediaError(failure.message)
+            }
+        }
+
         // 真实扫描：递归读媒体根（后端 /api/media/scan）。失败是**可见的**空态
         // 与文案，不是静默黑屏（AC-10）。三态区分（T-10）：
         //   catch       → 后端不可达；
@@ -185,6 +244,8 @@ store PlayerStore {
                 .current_dir_label = ""
                 .current_size = ""
                 .current_url = ""
+                .control_revision = .control_revision + 1
+                .resource_revision = .control_revision.to_string()
                 if .root_missing {
                     .status_text = "媒体根目录不存在：请检查 AUTO_MEDIA_ROOT 指向的路径"
                 } else {
@@ -217,6 +278,8 @@ store PlayerStore {
                     let item = .playlist[i]
                     .current_id = item.id
                     .current_url = item.video_url
+                    .control_revision = .control_revision + 1
+                    .resource_revision = .control_revision.to_string()
                     .current_title = item.title
                     .current_file = item.name
                     .current_dir = item.rel_dir
@@ -268,11 +331,7 @@ store PlayerStore {
                     }
                 }
                 .seek_target = target
-                .current_time = target
-                .current_time_str = fmt_clock(target)
-                if .duration > 0.0 {
-                    .progress_pct = target / .duration * 100.0
-                }
+                .seek_revision = .seek_revision + 1
             }
         }
 
@@ -441,6 +500,8 @@ store PlayerStore {
         .LocalPicked(url str, name str) -> {
             .current_id = "local-file"
             .current_url = url
+            .control_revision = .control_revision + 1
+            .resource_revision = .control_revision.to_string()
             .current_title = name
             .current_file = name
             .current_dir = ""

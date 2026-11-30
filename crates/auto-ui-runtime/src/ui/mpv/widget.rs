@@ -45,6 +45,7 @@
 //! `OnTime`/`OnDuration`… handler 属 AC-19 的接线（见计划 §9.18）。
 
 use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -92,6 +93,7 @@ struct VideoRuntime {
     unavailable: Option<String>,
     /// 上行事件队列：`prepare` 采集，[`drain_events_for_source`] 取走。
     pending: Vec<VideoContractEvent>,
+    observation: Option<serde_json::Value>,
 }
 
 impl VideoRuntime {
@@ -114,6 +116,7 @@ impl VideoRuntime {
                         contract: MediaContract::new(),
                         unavailable: Some(format!("建 SW render context 失败：{e}")),
                         pending: Vec::new(),
+                    observation: None,
                     };
                 }
                 Self {
@@ -121,6 +124,7 @@ impl VideoRuntime {
                     contract: MediaContract::new(),
                     unavailable: None,
                     pending: Vec::new(),
+                    observation: None,
                 }
             }
             Err(error @ MpvUnavailable::NoLibrary) => {
@@ -132,6 +136,7 @@ impl VideoRuntime {
                 contract: MediaContract::new(),
                 unavailable: Some("本后端没有 libmpv（未安装运行库），暂无视频解码能力".into()),
                 pending: Vec::new(),
+                    observation: None,
             }},
             Err(e) => {
                 if probe {
@@ -142,6 +147,7 @@ impl VideoRuntime {
                 contract: MediaContract::new(),
                 unavailable: Some(format!("libmpv 不可用：{e}")),
                 pending: Vec::new(),
+                    observation: None,
             }}
         }
     }
@@ -161,18 +167,89 @@ thread_local! {
     static STATE_BINDINGS: RefCell<HashMap<u64, (u64, bool)>> = RefCell::new(HashMap::new());
 }
 
+/// An authored session crosses view rebuilds. The program and iced state
+/// both retain the lease while the next widget tree is being constructed.
+#[derive(Debug)]
+struct VideoRuntimeLease;
+
+thread_local! {
+    static SHARED_LEASES: RefCell<HashMap<u64, (u64, Weak<VideoRuntimeLease>)>> = RefCell::new(HashMap::new());
+}
+
+impl VideoRuntimeLease {
+    fn for_key(scope: u64, id: u64) -> Rc<Self> {
+        SHARED_LEASES.with(|leases| {
+            let mut leases = leases.borrow_mut();
+            if let Some(lease) = leases.get(&id).and_then(|(_, weak)| weak.upgrade()) {
+                return lease;
+            }
+            let lease = Rc::new(Self);
+            leases.insert(id, (scope, Rc::downgrade(&lease)));
+            lease
+        })
+    }
+}
+
+/// The App owns the scope even during Iced's gap between discarding a tree
+/// and building its replacement. Drop releases all its media sessions.
+#[derive(Default)]
+pub(crate) struct VideoScope(std::cell::Cell<Option<u64>>);
+
+impl VideoScope {
+    pub(crate) fn reconcile(&self, scope: u64) {
+        self.0.set(Some(scope));
+        release_video_leases(scope, false);
+    }
+}
+
+impl Drop for VideoScope {
+    fn drop(&mut self) {
+        if let Some(scope) = self.0.get() {
+            release_video_leases(scope, true);
+        }
+    }
+}
+
+fn release_video_leases(scope: u64, close: bool) {
+    let _ = SHARED_LEASES.try_with(|leases| {
+        let _ = RUNTIMES.try_with(|runtimes| {
+            let mut runtimes = runtimes.borrow_mut();
+            leases.borrow_mut().retain(|id, (owner, weak)| {
+                if *owner != scope || (!close && weak.strong_count() > 0) {
+                    return true;
+                }
+                runtimes.remove(id);
+                false
+            });
+        });
+    });
+}
+
 /// 登记一次"该控件状态绘制到了该运行时"（幂等）。
 fn bind_state(state_id: u64, runtime_id: u64, stable: bool) {
-    STATE_BINDINGS.with(|bindings| {
-        bindings.borrow_mut().insert(state_id, (runtime_id, stable));
+    let released = STATE_BINDINGS.with(|bindings| {
+        let mut bindings = bindings.borrow_mut();
+        let (old_id, persistent) = bindings.insert(state_id, (runtime_id, stable))?;
+        let still_used = bindings.values().any(|(id, _)| *id == old_id);
+        (!persistent && !still_used).then_some(old_id)
     });
+    if let Some(old_id) = released {
+        RUNTIMES.with(|runtimes| {
+            runtimes.borrow_mut().remove(&old_id);
+        });
+    }
 }
 
 /// 取（或建）某 widget 的运行时。
 fn with_runtime<R>(id: u64, f: impl FnOnce(&mut VideoRuntime) -> R) -> Option<R> {
     RUNTIMES.with(|m| {
         let mut m = m.borrow_mut();
-        let rt = m.entry(id).or_insert_with(VideoRuntime::new);
+        let rt = m.entry(id).or_insert_with(|| {
+            if crate::ui::sched_diag::media_diag() {
+                eprintln!("[media-player] allocate runtime: {id}");
+            }
+            VideoRuntime::new()
+        });
         Some(f(rt))
     })
 }
@@ -191,6 +268,25 @@ pub(crate) fn drain_events_for_source(id: u64, source: Option<&str>) -> Vec<Vide
             std::mem::take(&mut runtime.pending)
         } else {
             Vec::new()
+        }
+    })
+}
+
+pub(crate) fn observation_for_source(
+    id: u64,
+    source: Option<&str>,
+    identity: &[String; 2],
+) -> Option<String> {
+    RUNTIMES.with(|runtimes| {
+        let runtimes = runtimes.borrow();
+        let observation = runtimes.get(&id)?.observation.as_ref()?;
+        if observation["source"].as_str() == source
+            && observation["resourceId"].as_str() == Some(&identity[0])
+            && observation["resourceRevision"].as_str() == Some(&identity[1])
+        {
+            Some(observation.to_string())
+        } else {
+            None
         }
     })
 }
@@ -308,6 +404,7 @@ pub struct VideoProgram {
     /// 稳定运行时键（`Some` = 跨挂载共享引擎，见 [`stable_runtime_key`]；
     /// `None` = 旧行为，运行时键 = 每实例分配的 state id）。
     runtime_key: Option<u64>,
+    lease: Option<Rc<VideoRuntimeLease>>,
     /// PLAN-115：`<video controls>` 的宿主通道（`None` = 无控件）。
     host: Option<VideoHostBridge>,
 }
@@ -317,6 +414,7 @@ impl VideoProgram {
         Self {
             props,
             runtime_key: None,
+            lease: None,
             host: None,
         }
     }
@@ -328,8 +426,9 @@ impl VideoProgram {
     }
 
     /// 挂稳定运行时键（`render_video` 在解析 `key:` 属性后调用）。
-    pub fn with_runtime_key(mut self, key: Option<u64>) -> Self {
+    pub fn with_runtime_key(mut self, key: Option<u64>, tracked_scope: Option<u64>) -> Self {
         self.runtime_key = key;
+        self.lease = tracked_scope.zip(key).map(|(scope, id)| VideoRuntimeLease::for_key(scope, id));
         self
     }
 
@@ -343,6 +442,7 @@ impl VideoProgram {
 #[derive(Debug)]
 pub struct VideoWidgetState {
     id: u64,
+    lease: RefCell<Option<Rc<VideoRuntimeLease>>>,
 }
 
 impl VideoWidgetState {
@@ -357,6 +457,7 @@ impl Default for VideoWidgetState {
     fn default() -> Self {
         Self {
             id: next_widget_id(),
+            lease: RefCell::new(None),
         }
     }
 }
@@ -391,6 +492,8 @@ impl<Message: 'static> shader::Program<Message> for VideoProgram {
         _bounds: Rectangle,
     ) -> Self::Primitive {
         let runtime_id = self.resolve_runtime_id(state.id);
+        *state.lease.borrow_mut() = self.lease.clone();
+        // Legacy keys are persistent. Tracked shared keys release via their lease.
         bind_state(state.id, runtime_id, self.runtime_key.is_some());
         VideoPrimitive {
             // 稳定键优先（跨挂载共享引擎），缺省回落每实例 id（旧行为）。
@@ -445,10 +548,26 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
         // 下行在同一帧内就生效，不会多显示一帧旧状态。
         let drained = with_runtime(self.id, |rt| {
             let Some(engine) = rt.engine.as_ref() else {
-                // 无引擎：保持不可用状态（上层已画降级面板）。
+                if let Some([resource_id, resource_revision]) = &self.down.identity {
+                    let source = self.down.src.as_deref().unwrap_or_default();
+                    let mut observation = serde_json::json!({
+                        "resourceId": resource_id,
+                        "resourceRevision": resource_revision,
+                        "source": source,
+                        "state": "idle",
+                    });
+                    if !source.is_empty() {
+                        observation["state"] = "unavailable".into();
+                        observation["code"] = "backend_unavailable".into();
+                        observation["message"] = rt.unavailable.as_deref().unwrap_or_default().into();
+                    }
+                    rt.observation = Some(observation);
+                }
                 return Vec::new();
             };
             let previous_source = rt.contract.applied().src.clone();
+            let previous_identity = rt.contract.applied().identity.clone();
+            let previous_generation = rt.contract.generation();
             rt.contract.apply(engine, &self.down);
             // PLAN-115：宿主控件命令——在下行之后应用，保证本帧的作者面值先落盘。
             if let Some(host) = &self.host {
@@ -463,10 +582,17 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
                     }
                 }
             }
-            if previous_source != rt.contract.applied().src {
+            if previous_source != rt.contract.applied().src || previous_identity != rt.contract.applied().identity {
                 rt.pending.clear();
+                pipeline.targets.remove(&self.id);
+            } else if rt.contract.applied().identity.is_some()
+                && previous_generation != rt.contract.generation()
+            {
+                rt.pending.clear();
+                pipeline.targets.remove(&self.id);
             }
             let events = rt.contract.poll(engine);
+            rt.observation = rt.contract.applied().identity.as_ref().map(|_| rt.contract.observation(engine));
             if let Some(host) = &self.host {
                 host.publish(rt.contract.host_snapshot(engine));
             }
@@ -478,6 +604,10 @@ impl iced_wgpu::primitive::Primitive for VideoPrimitive {
             rt.pending.extend(events);
             // 只在这帧真有新帧可渲染时才推进（`has_new_frame` 来自
             // ADVANCED_CONTROL，是 T-15 实测的生产形状）。
+            if rt.contract.applied().identity.is_some() && !rt.contract.has_current_frame_source() {
+                engine.discard_frame();
+                return Vec::new();
+            }
             if engine.has_new_frame() {
                 // PLAN-115 diagnostic (off by default): a decoded frame reached the surface.
                 if crate::ui::sched_diag::media_diag() {
@@ -663,6 +793,7 @@ mod tests {
             contract: MediaContract::new(),
             unavailable: None,
             pending: Vec::new(),
+                    observation: None,
         }
     }
 
@@ -688,18 +819,18 @@ mod tests {
         assert!(runtime_exists(7_001) && runtime_exists(7_002));
 
         // 仍被另一个活动状态引用：保留。
-        drop(VideoWidgetState { id: 1 });
+        drop(VideoWidgetState { id: 1, ..Default::default() });
         assert!(runtime_exists(7_001), "a runtime still referenced by a live state must survive");
 
         // 最后一个引用解除：移除。
-        drop(VideoWidgetState { id: 2 });
+        drop(VideoWidgetState { id: 2, ..Default::default() });
         assert!(!runtime_exists(7_001), "the last dropped state must release the runtime");
 
         // 从未登记过的状态：不影响任何运行时。
-        drop(VideoWidgetState { id: 99 });
+        drop(VideoWidgetState { id: 99, ..Default::default() });
         assert!(runtime_exists(7_002));
 
-        drop(VideoWidgetState { id: 3 });
+        drop(VideoWidgetState { id: 3, ..Default::default() });
         assert!(!runtime_exists(7_002));
     }
 
@@ -712,7 +843,7 @@ mod tests {
             runtimes.borrow_mut().insert(8_001, runtime_without_engine());
         });
         bind_state(11, 8_001, true);
-        drop(VideoWidgetState { id: 11 });
+        drop(VideoWidgetState { id: 11, ..Default::default() });
         assert!(runtime_exists(8_001), "a stable-key runtime is shared across mounts");
     }
 }

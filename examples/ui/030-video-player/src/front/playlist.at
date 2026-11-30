@@ -90,7 +90,7 @@ widget Playlist {
 
                         for i, item in .store.playlist {
                             if item.rel_dir == g {
-                                col {
+                                button {
                                     onclick: .SelectIndex(i)
                                     style: if item.id == .store.current_id {
                                         "queue-item w-full px-3 py-2 rounded-md bg-accent border border-primary cursor-pointer gap-0.5"

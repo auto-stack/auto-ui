@@ -175,7 +175,7 @@ impl Renderer<'_> {
                         AceStateValue::F32(s as f32)
                     }
                     MediaEventPayload::Playing(b) => AceStateValue::Bool(b),
-                    MediaEventPayload::Error(s) => AceStateValue::Str(s),
+                    MediaEventPayload::Error(s) | MediaEventPayload::Observation(s) => AceStateValue::Str(s),
                 };
                 NodeDesktopMsg::MediaEvent {
                     session,
@@ -217,6 +217,8 @@ impl Renderer<'_> {
             src,
             paused,
             position,
+            seek_revision: None,
+            tracking: None,
             volume,
             muted,
             rate,

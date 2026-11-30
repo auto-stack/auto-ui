@@ -1,3 +1,5 @@
+use auto.json
+
 // player_store.at — 020-music-player 全局播放状态与业务逻辑。
 //
 // 数据源：GET /api/media/scan（由 auto-man 自动生成的 Rust Axum 后端提供）
@@ -48,6 +50,11 @@ store PlayerStore {
         // ── 受控播放状态（下行 → viewport.at 的受控 video）──
         var is_playing bool = false
         var seek_target float = 0.0
+        var seek_revision int = 0
+        var control_revision int = 0
+        var resource_revision str = "0"
+        var handled_end str = ""
+        var playback_rate float = 1.0
         var volume int = 85
         var volume_label str = "85%"
         var is_muted bool = false
@@ -93,6 +100,53 @@ store PlayerStore {
     }
 
     on {
+
+        .MediaRequested(payload str) -> {
+            let req = json.parse(payload)
+            if req.resourceId != .current_id || req.resourceRevision != .resource_revision || req.baseRevision != .control_revision {
+                return
+            }
+            if req.action == "play" { .is_playing = true }
+            if req.action == "pause" { .is_playing = false }
+            if req.action == "seek" {
+                .seek_target = req.position
+                .seek_revision = .seek_revision + 1
+            }
+            if req.action == "volume" {
+                .volume = req.volume
+                .volume_label = .volume.to_string() + "%"
+            }
+            if req.action == "mute" { .is_muted = req.muted }
+            if req.action == "rate" {
+                .playback_rate = req.rate
+            }
+            .control_revision = .control_revision + 1
+        }
+
+        .MediaObserved(payload str) -> {
+            let info = json.parse(payload)
+            if info.resourceId != .current_id || info.resourceRevision != .resource_revision {
+                return
+            }
+            if info.duration != None && info.duration != .duration { PlayerStore.OnDuration(info.duration) }
+            if info.currentTime != None { PlayerStore.OnTime(info.currentTime) }
+            if info.state == "ended" {
+                if .handled_end != .resource_revision {
+                    .handled_end = .resource_revision
+                    PlayerStore.OnEnded()
+                }
+            } else {
+                .handled_end = ""
+            }
+        }
+
+        .MediaFailed(payload str) -> {
+            let failure = json.parse(payload)
+            if failure.resourceId == .current_id && failure.resourceRevision == .resource_revision {
+                PlayerStore.OnMediaError(failure.message)
+            }
+        }
+
         // 扫描本地音乐库
         .Load -> {
             try {
@@ -127,6 +181,8 @@ store PlayerStore {
                 .current_title = "未选择歌曲"
                 .current_artist = "极光音乐"
                 .current_url = ""
+                .control_revision = .control_revision + 1
+                .resource_revision = .control_revision.to_string()
                 if .root_missing {
                     .status_text = "音乐目录不存在：请检查 E:\\Music\\ 或 AUTO_MEDIA_ROOT"
                 } else if .library_error != "" {
@@ -154,6 +210,8 @@ store PlayerStore {
             .has_current = true
             .current_id = item.id ?? ""
             .current_url = item.url ?? item.audio_url ?? item.video_url ?? ""
+            .control_revision = .control_revision + 1
+            .resource_revision = .control_revision.to_string()
             .current_title = item.song_title ?? item.title ?? "未知歌曲"
             .current_artist = item.artist ?? "本地歌手"
             .current_ext = item.extension ?? "FLAC"
@@ -313,9 +371,7 @@ store PlayerStore {
             if .duration > 0.0 {
                 var target_sec float = .duration * r
                 .seek_target = target_sec
-                .current_time = target_sec
-                .progress_pct = r * 100.0
-                .current_time_str = fmt_clock(target_sec)
+                .seek_revision = .seek_revision + 1
             }
         }
 
@@ -401,14 +457,9 @@ store PlayerStore {
         // 歌曲播放自然结束
         .OnEnded -> {
             if .repeat_mode == "single" {
-                // 单曲循环：从头重播当前歌曲
-                if .seek_target <= 0.001 {
-                    .seek_target = 0.002
-                } else {
-                    .seek_target = 0.0001
-                }
-                .current_time = 0.0
-                .progress_pct = 0.0
+                .control_revision = .control_revision + 1
+                .resource_revision = .control_revision.to_string()
+                .seek_target = 0.0
                 .is_playing = true
             } else if .repeat_mode == "shuffle" {
                 // 随机播放：随机选取下一曲

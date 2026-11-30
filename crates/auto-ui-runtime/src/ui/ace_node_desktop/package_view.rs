@@ -714,6 +714,10 @@ impl FrameView<'_> {
             src: super::widgets::map_media_origin(prop(element, "src").unwrap_or_default().to_owned()),
             paused: prop(element, "paused").map_or(true, |value| value == "true"),
             position: number(element, "position"),
+            seek_revision: number(element, "seekRevision")
+                .filter(|value| value.is_finite() && value.fract() == 0.0)
+                .map(|value| value as i64),
+            tracking: None,
             volume: number(element, "volume").unwrap_or(100.0).round().clamp(0.0, 100.0) as i32,
             muted: flag("muted"),
             rate: number(element, "rate").filter(|rate| *rate > 0.0).unwrap_or(1.0),
@@ -787,7 +791,7 @@ impl FrameView<'_> {
                     AceStateValue::F32(seconds as f32)
                 }
                 MediaEventPayload::Playing(playing) => AceStateValue::Bool(playing),
-                MediaEventPayload::Error(error) => AceStateValue::Str(error),
+                MediaEventPayload::Error(error) | MediaEventPayload::Observation(error) => AceStateValue::Str(error),
             };
             NodeDesktopMsg::PackageMedia {
                 session,

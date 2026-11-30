@@ -2245,6 +2245,8 @@ mod tests {
             src: "file:///media/sample.mp4".into(),
             paused: false,
             position: None,
+            seek_revision: None,
+            tracking: None,
             volume: 80,
             muted: false,
             rate: 1.0,

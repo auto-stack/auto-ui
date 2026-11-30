@@ -26,3 +26,7 @@ dep stylekit {
 dep themes {
     path: "../../../packages/themes"
 }
+
+dep media_player {
+    path: "../../../packages/media-player"
+}

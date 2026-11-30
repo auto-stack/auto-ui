@@ -132,6 +132,13 @@ impl VueGenerator {
         // PLAN-617 T-07: 受控 video 的下行同步用 watchEffect（读下行表达式即
         // 登记依赖，模板 ref 的挂载赋值也在其依赖里），外层包 onMounted 以
         // 避开 setup 期的 store facade TDZ（见 video_script_block 注释）。
+        if self.video_specs.iter().any(|spec| spec.tracked.is_some()) {
+            for name in ["getCurrentInstance", "onBeforeUnmount"] {
+                if !imports.contains(&name) {
+                    imports.push(name);
+                }
+            }
+        }
         if !self.video_specs.is_empty() {
             if !imports.contains(&"watchEffect") {
                 imports.push("watchEffect");

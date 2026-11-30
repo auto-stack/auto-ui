@@ -1,0 +1,110 @@
+use auto.json
+use transport_controls: TransportControls
+
+widget MediaPlayer (src: str = "", resourceId: str = "", resourceRevision: str = "", label: str = "", revision: int = 0, mediaKind: str = "video", paused: bool = true, volume: int = 100, muted: bool = false, rate: float = 1.0, seekPosition: float = 0.0, seekRevision: int = 0, sessionKey: str = "", showControls: bool = true) {
+    msg { Report(str), ForwardRequest(str), ForwardError(str), "requested"(str), "observed"(str), "error"(str) }
+
+    model {
+        var actualSource str = ""
+        var actualId str = ""
+        var actualRevision str = ""
+        var actualTime float = 0.0
+        var actualDuration float = 0.0
+        var actualSeekable bool = false
+        var actualState str = "idle"
+        var actualVolume int = 100
+        var actualMute bool = false
+        var actualRate float = 1.0
+        var actualError str = ""
+        var lastError str = ""
+        var lastControlError str = ""
+    }
+
+    computed {
+        same_media => .src == .actualSource && .resourceId == .actualId && .resourceRevision == .actualRevision
+        shown_time => if .src == .actualSource && .resourceId == .actualId && .resourceRevision == .actualRevision { .actualTime } else { 0.0 }
+        shown_duration => if .src == .actualSource && .resourceId == .actualId && .resourceRevision == .actualRevision { .actualDuration } else { 0.0 }
+        shown_volume => if .src == .actualSource && .resourceId == .actualId && .resourceRevision == .actualRevision { .actualVolume } else { .volume }
+        shown_mute => if .src == .actualSource && .resourceId == .actualId && .resourceRevision == .actualRevision { .actualMute } else { .muted }
+        shown_rate => if .src == .actualSource && .resourceId == .actualId && .resourceRevision == .actualRevision { .actualRate } else { .rate }
+        control_error => if .volume < 0 || .volume > 100 { "音量范围为 0 至 100" } else if .rate != 0.5 && .rate != 1.0 && .rate != 1.5 && .rate != 2.0 { "倍速必须是 0.5、1、1.5 或 2" } else if !(.seekPosition - .seekPosition >= 0.0) { "定位秒数必须是有限数值" } else { "" }
+        phase => if .src == "" { "idle" } else if .src != .actualSource || .resourceId != .actualId || .resourceRevision != .actualRevision { "loading" } else { .actualState }
+    }
+
+    view {
+        col (style: "w-full gap-2") {
+            if .label != "" && .showControls {
+                text .label { style: "text-sm font-medium text-foreground" }
+            }
+            col (style: if .mediaKind == "audio" { "w-[1px] h-[1px] overflow-hidden" } else { "w-full h-48 overflow-hidden rounded-lg bg-muted" }) {
+                video (src: .src, title: .label, controls: false, playsinline: true, preload: "auto",
+                    paused: .paused, position: .seekPosition, seekRevision: .seekRevision,
+                    volume: .volume, muted: .muted, rate: .rate, resourceId: .resourceId,
+                    resourceRevision: .resourceRevision, sessionKey: .sessionKey, controlRevision: .revision,
+                    class: if .mediaKind == "audio" { "w-[1px] h-[1px] opacity-0" } else { "w-full h-full object-contain" },
+                    onmediaobserved: .Report($0)) {}
+            }
+            if .showControls {
+                TransportControls (src: .src, label: .label, resourceId: .resourceId, resourceRevision: .resourceRevision,
+                    revision: .revision, mediaKind: .mediaKind, paused: .paused, currentTime: .shown_time,
+                    duration: .shown_duration, seekable: .same_media && .actualSeekable,
+                    playbackState: .phase, volume: .shown_volume,
+                    muted: .shown_mute, rate: .shown_rate,
+                    disabled: .control_error != "", onrequested: .ForwardRequest($event), onerror: .ForwardError($event)) {}
+            }
+            if .control_error != "" {
+                text .control_error { style: "text-xs text-destructive" }
+            } else if .same_media && .actualError != "" {
+                text .actualError { style: "text-xs text-destructive" }
+            }
+        }
+    }
+
+    on {
+        .ForwardRequest(payload str) -> {
+            let req = json.parse(payload)
+            if req.resourceId == .resourceId && req.resourceRevision == .resourceRevision && req.baseRevision == .revision {
+                ."requested"(payload)
+            }
+        }
+        .ForwardError(payload str) -> {
+            ."error"(payload)
+        }
+        .Report(payload str) -> {
+            let actual = json.parse(payload)
+            if actual.resourceId == .resourceId && actual.resourceRevision == .resourceRevision && actual.source == .src {
+                if .actualSource != .src || .actualId != .resourceId || .actualRevision != .resourceRevision {
+                    .actualSource = .src
+                    .actualId = .resourceId
+                    .actualRevision = .resourceRevision
+                    .actualDuration = 0.0
+                    .actualTime = 0.0
+                    .actualSeekable = false
+                    .lastError = ""
+                }
+                .actualState = actual.state
+                if actual.currentTime != None { .actualTime = actual.currentTime }
+                if actual.duration != None { .actualDuration = actual.duration }
+                if actual.seekable != None { .actualSeekable = actual.seekable }
+                if actual.volume != None { .actualVolume = actual.volume }
+                if actual.muted != None { .actualMute = actual.muted }
+                if actual.rate != None { .actualRate = actual.rate }
+                if .control_error != "" && .control_error != .lastControlError {
+                    .lastControlError = .control_error
+                    ."error"(json.stringify({code: "invalid_control", message: .control_error, resourceId: .resourceId, resourceRevision: .resourceRevision}))
+                } else if .actualState == "error" || .actualState == "unavailable" {
+                    .actualError = actual.message
+                    if .actualError != .lastError {
+                        .lastError = .actualError
+                        ."error"(payload)
+                    }
+                } else {
+                    .actualError = ""
+                    .lastError = ""
+                    if .control_error == "" { .lastControlError = "" }
+                    ."observed"(payload)
+                }
+            }
+        }
+    }
+}

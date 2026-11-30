@@ -903,6 +903,8 @@ struct VideoSpec {
     /// `.value`）。未声明的字段为 `None`，`apply` 实参按默认值兜底。
     down_paused: Option<String>,
     down_position: Option<String>,
+    down_seek_revision: Option<String>,
+    tracked: Option<TrackedVideoSpec>,
     down_volume: Option<String>,
     down_muted: Option<String>,
     down_rate: Option<String>,
@@ -922,6 +924,15 @@ struct VideoSpec {
     /// 支持」；探针不存在（非 Chromium）时**不发射任何结论**（handler 不被
     /// 调用），VM/mpv 端无此事件（mpv 自带 Dolby 解码，无此问题）。
     up_audiotrack: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedVideoSpec {
+    handler: String,
+    resource_id: Option<String>,
+    resource_revision: Option<String>,
+    control_revision: Option<String>,
+    session_key: Option<String>,
 }
 
 /// Result of evaluating a style/class `if`-branch body.
