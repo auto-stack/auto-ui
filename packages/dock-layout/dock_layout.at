@@ -28,6 +28,7 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
         var handle_count int = 0
         var mounted List = []
         var hidden_panels List = []
+        var restore_menu_style str = ""
         var viewport_controller str = ""
         var viewport_w int = 0
         var viewport_h int = 0
@@ -55,12 +56,14 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
             if .problem != "" {
                 text f"工作区布局错误（${.problem}）" { style: "text-destructive py-1 px-2" }
             }
-            if .panels_open {
-                row (style: "items-center gap-2 px-2 py-1 bg-muted") {
-                    for hidden in .hidden_panels {
-                        button f"恢复 ${hidden.title}" {
-                            onclick: .Request(.generation, "restore", hidden.id, "", "")
-                            disabled: .disabled
+            if .panels_open && .hidden_panels.len() > 0 {
+                scroll (axis: "x", style: "w-full h-12 shrink-0 bg-muted") {
+                    row (style: .restore_menu_style) {
+                        for hidden in .hidden_panels {
+                            button (text: f"恢复 ${hidden.title}", title: f"恢复 ${hidden.title}",
+                                style: "w-28 shrink-0 truncate",
+                                onclick: .Request(.generation, "restore", hidden.id, "", ""),
+                                disabled: .disabled) {}
                         }
                     }
                 }
@@ -129,7 +132,7 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
                             }
                             for i, handle in .handles {
                                 col (key: f"${i}:${.generation}", style: handle.rect) {
-                                    mouse-area (onmousedown: .StartResize(.generation, i), style: "h-full w-full bg-border hover:bg-primary") {
+                                    mouse-area (onmousedown.prevent: .StartResize(.generation, i), style: "h-full w-full bg-border hover:bg-primary") {
                                         col (style: "h-full w-full") {}
                                     }
                                 }
@@ -192,6 +195,8 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
                     }
                 }
                 .hidden_panels = next_hidden
+                let restore_width int = next_hidden.len() * 120 + 8
+                .restore_menu_style = f"width: ${restore_width}px; height: 36px; display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 0 8px;"
             }
             if .viewport_controller == "" { .viewport_controller = "@scrollctl:dock-" + str.uuid() }
             let viewport = scroll_state(.viewport_controller)
@@ -245,11 +250,14 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
         .Resize(gen int, index int, delta int) -> {
             if !.disabled && gen == .generation && index >= 0 && index < .handles.len() && .seen_layout == .layout && .seen_default == .defaultLayout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
                 let split = .handles[index]
-                let command = {type: "resize", nodeId: split.nodeId, weights: dock_shift_weights(split, delta)}
-                let packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
-                if packet != "" {
-                    .seq = .seq + 1
-                    ."layoutRequested"(packet)
+                let weights = dock_shift_weights(split, delta)
+                if weights.len() > 0 {
+                    let command = {type: "resize", nodeId: split.nodeId, weights: weights}
+                    let packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                    if packet != "" {
+                        .seq = .seq + 1
+                        ."layoutRequested"(packet)
+                    }
                 }
             }
         }
@@ -285,8 +293,11 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
                 if handle_index >= 0 && handle_index < .handles.len() {
                     let split = .handles[handle_index]
                     let delta = if split.horizontal { dx } else { dy }
-                    let command = {type: "resize", nodeId: split.nodeId, weights: dock_shift_weights(split, delta)}
-                    packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                    let weights = dock_shift_weights(split, delta)
+                    if weights.len() > 0 {
+                        let command = {type: "resize", nodeId: split.nodeId, weights: weights}
+                        packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                    }
                 } else if moving != "" && (dx > 5 || dx < -5 || dy > 5 || dy < -5) {
                     let target = dock_drop_target(.groups, .pointer_x, .pointer_y)
                     let command = {type: "move", panelId: moving, targetGroupId: target.id, placement: target.placement}

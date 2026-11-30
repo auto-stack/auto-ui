@@ -44,7 +44,7 @@ DockLayout (layout: .workspace, defaultLayout: .initial_workspace,
 
 `split` 的 `axis` 为 `horizontal` 或 `vertical`，至少有两个 `children`，对应的正整数 `weights` 总和为 10000。`tabs` 的 `active` 必须是组内面板。每个面板恰好出现于一个标签组或 `hidden` 中，所有节点均从根可达。没有可见面板时布局为 `root: null` 和 `nodes: []`，面板菜单仍可恢复内容。
 
-拖动活动标签的手柄可移靠，活动标签上的「移动」按钮提供同样的放置选项。拖动分割线或使用底部扩缩按钮可调整比例，Escape 取消未提交的拖动。「面板」菜单用于恢复隐藏内容。在窄窗中，最小尺寸不足的工作区可滚动。
+拖动活动标签的手柄可移靠，活动标签上的「移动」按钮提供同样的放置选项。拖动分割线或使用底部扩缩按钮可调整比例，Escape 取消未提交的拖动。实际位移为零时保留原权重。「面板」菜单用于恢复隐藏内容。在窄窗中，工作区和超宽的恢复菜单可以各自滚动。
 
 ## 运行示例
 
@@ -54,6 +54,6 @@ DockLayout (layout: .workspace, defaultLayout: .initial_workspace,
 
 ## 验证
 
-`cargo test --locked -p auto-ui-tools --test dock_layout_component` 检查两个组件的 Rust 和 Vue 生成。`tests/product/verify_dock_layout.py` 接收 `--auto-bin`、`--ui-tool-bin`、`--out-dir` 和 `--backend native|vue`。以相同参数运行一次 `--prepare`，再执行所需 `--case`。生成、依赖安装和产品验证各自计时。`reopen` 和 `editor-reopen` 接收前一次检查返回的 `--resume-storage`。
+`cargo test --locked -p auto-ui-tools --test dock_layout_component` 检查两个组件的 Rust 和 Vue 生成。`tests/product/verify_dock_layout.py` 接收 `--auto-bin`、`--ui-tool-bin`、`--out-dir` 和 `--backend native|vue`。先用目标 `--case` 和 `--prepare` 生成对应应用的输入，再用同一输出目录验收。同一应用的用例可共用准备结果。用例计时包含运行输入校验、启动、交互和清理。`reopen` 和 `editor-reopen` 接收前一次检查返回的 `--resume-storage`。
 
 Linux 指针和 041 用例通过专用 X11 显示发送实际输入。使用 `xvfb-run -a -s "-screen 0 1400x950x24"` 运行。Vue 用例需要 Playwright Chromium。原生测试在每次退出后检查会话进程和独立 MCP 端口。

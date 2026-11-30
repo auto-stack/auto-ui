@@ -62,3 +62,35 @@
 ## 路线摘要
 
 CL-16 的交付面为正式包、独立工作台和 041 消费。Windows 原生、Linux 原生及生成的 Vue 均查证受控布局和执行时清理。规范增量见 [SD-01 至 SD-03](spec-delta.md)。
+
+## 独立复审后的修复与重放
+
+第一轮独立复审在 `0d0179af` 确认零位移或夹取到最小尺寸仍写入布局。Chromium 在 602×560 时分隔线 x=160/407 保持原位，Storage 却改变为 2667/4000/3333。重新放大后分隔线变成 338/851，原位置是 203/995。反例用时 1.838895 秒。组件现在保留原权重，指针和底部按钮均无候选。阻止分隔线按下时选中浏览器页面文本。收窄时恢复菜单有独立的横向滚动区。
+
+041 的状态栏 Console 按钮委托 App 的 `ActConsole`，布局和原业务状态在同一路径更新。800×520 的实际 X11 窗口在按键创建的 `untitled.at` 输入 `draft`，应用接受编辑器移靠，保存布局，使用原状态栏按钮隐藏并恢复控制台。两次读回同一文档、5 次编辑和第 6 列。无需再点击编辑器即可追加 `x`。原撤销按钮读回 `draft`、第 6 列和 dirty，原 Alt+F4 经「不保存退出」正常关窗。重开查证保留布局、独立的 `main.at` 文档，以及原「视图 → 切换 Console」和恢复菜单。
+
+| 运行入口 | 实际结果 | 用例秒数 |
+| --- | --- | ---: |
+| Linux `editor` / `editor-reopen` | 私有 Xvfb，Mesa 软件线程 4。新旧端口各自退出、拒绝并重绑 | 8.942333 / 6.546266 |
+| Linux `restore` / `drag` / `resize` | 正常恢复，真实指针取消及移靠，分隔线 202→238 | 3.548911 / 3.306787 / 3.168139 |
+| Windows `restore` / `reopen` / `isolation` | 原生恢复、旧动作拒绝、新动作接受、重开、同名实例 | 5.695298 / 4.922667 / 6.512202 |
+| Windows `bad-version` / `unknown-panel` / `bad-weights` / `duplicate-id` | 四项错误均拒绝，重置保存合法布局 | 4.935079 / 4.996324 / 4.955342 / 4.933743 |
+| Vue `resize` | 三轨原 x=203/995，夹取 x=160/407，恢复视口几何不变。活动拖动遇 App revision 取消，当前拖动后 x=239/995，重开同值。两轨恢复控制台后 x=180，夹取到 x=413，重开仍为 x=413，笔记内宽 238 | 3.382021 |
+| Vue `narrow-recovery` | 320px 视口，恢复条内容宽 488px，可滚至 168px 并用 Enter 恢复最后一个面板。页面宽保持 320px | 1.763535 |
+| Vue `restore` / `drag` / `isolation` | 正常重载，菜单与指针同义，Escape 不提交，输入焦点及局部状态保留 | 1.575289 / 1.762459 / 2.271887 |
+| Windows 生成 `cargo test --locked -p auto-ui-tools --test dock_layout_component` | 1/1，Rust/Vue 正式包生成 | 0.81 |
+
+正式产品从入口计时，校验移根副本及实际 Vue dist，记录 runner、工具与输入哈希，时限包含启动、观察和清理。修改移根 `app.at` 后拒绝启动（0.112157 秒），修改实际 Vue `dist/index.html` 后拒绝启动（0.419148 秒）。还原原字节后，上述正例通过。Vue 开发构建准备 50.627496 / 18.158563 秒，Windows 原生移根准备 0.234923 / 0.247644 秒，Linux 041/工作台移根准备 4.915833 / 0.680022 秒。Windows Rust 切面整条命令 2.510567 秒。Linux 041 两个 Xvfb 命令墙钟 9.443480 / 6.801556 秒。
+
+保留首个 Vue restore 超时 17.550723 秒（工具 60d4…），旧切面重放 1.878096 秒（1aae…），正式本轮 1.575289 秒。041 的首个同会话诊断 17.004265 秒，初次补证在新计时下为 11.975770 秒。原 1280×800 与模拟连续切换诊断另有 16.402509、15.800337 秒，再以 1000×640 实窗、默认 Vulkan 和 Mesa 线程配置得到 10.096583 秒。960×600 的状态栏入口一度触发两次切换，事件名独立后行为通过，仍耗时 10.767663 秒。最终 800×520 用真实状态栏按钮，在编辑后完成组合序列，退出和重绑也计时。强制 GL 的诊断因 Xvfb surface 无法配置而失败，最终保留默认图形后端。
+
+本轮执行脚本 SHA-256 `9ae9fe465dd37d98bcf9ffdb8a649436dcf719a003874371dda893cd3564bedc`。原始回执在计划暂存区 `repair-win/`、`repair-linux/`，工作阶段关键文件如下。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `repair-linux/editor/receipt.json` | `abff992d22b32d843f3afc22c58015cfe576aa875521dc29335b985a8be105fe` |
+| `repair-linux/editor-reopen/receipt.json` | `b50c22ef5c14aa1c26f64568e109c90edca3a5ccd886701ae07aa1e05b3c2404` |
+| `repair-linux/editor/editor-after-move.png` | `ad42a553ee8ccc916153252046d4b6e581752e83476dad7bc2ad9cf4c546abc2` |
+| `repair-win/vue-resize-run.stdout` | `2611431846da150c7ddcb3d92813980dc30c0bf085bc753f78814f5da67e40e4` |
+| `repair-win/vue-narrow-recovery-run.stdout` | `21f0044a03f7579bd00b2679ff4c96a70be1980908d44a1d0ef014725ad9bbf1` |
+| `review-independent/resize-noop.json` | `86c5bb7f74e399c06e6832c5e8e8f12247b1e3df13fda8396395f9c14991a082` |

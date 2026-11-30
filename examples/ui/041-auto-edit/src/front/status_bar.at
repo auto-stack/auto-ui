@@ -1,7 +1,7 @@
 // status_bar.at — StatusBar 组件（Plan 449；状态栏，原 app.at 159-187 行）。
 //
 // 013-todo 的 TodoList 形态：无 props（标量状态经 `use editor_store` 直读
-// .store.*），自有 msg，handler 直调 store（vm 已验证模式）。
+// .store.*）。控制台入口交给 App 更新布局与业务状态。
 // 原顶部分隔线随组件内聚；terminal 切换按钮保持双分支（括号属性内多行
 // if 不解析，图标着色差异是唯一分支差异）。
 // 注：组件子树对 MCP 快照不可见（vm 已知边界）——测试对状态栏断言走
@@ -13,7 +13,7 @@ style status_text = "text-[11px] text-muted-foreground"   // Phase B: zinc-400 �
 style status_alt = "text-[11px] text-muted-foreground"   // Phase B: zinc-300 → muted-foreground
 style mini_btn = "h-6 w-9 px-0 py-0"
 widget StatusBar {
-    msg { ToggleConsole }
+    msg { ToggleConsole, "consoleRequested" }
 
     view {
         col (style: "w-full shrink-0") {
@@ -51,6 +51,6 @@ widget StatusBar {
     }
 
     on {
-        .ToggleConsole -> { store.ActConsole() }
+        .ToggleConsole -> { ."consoleRequested"() }
     }
 }

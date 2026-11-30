@@ -150,19 +150,18 @@ pub fn dock_project(raw str, registry List, surface_w int, surface_h int) {
 }
 
 pub fn dock_shift_weights(handle, delta int) List {
-    var lengths List = []
-    var i int = 0
-    while i < handle.lengths.len() {
-        lengths.push(handle.lengths[i])
-        i = i + 1
-    }
     let left int = handle.index
     let right int = left + 1
-    let low int = handle.limits[left] - lengths[left]
-    let high int = lengths[right] - handle.limits[right]
+    let low int = handle.limits[left] - handle.lengths[left]
+    let high int = handle.lengths[right] - handle.limits[right]
     var change int = delta
     if change < low { change = low }
     if change > high { change = high }
+    // Projected pixels may already be clamped or rounded. Preserve the
+    // accepted weights when neither neighboring pane actually changes size.
+    if change == 0 { return [] }
+    var lengths List = []
+    for length in handle.lengths { lengths.push(length) }
     lengths[left] = lengths[left] + change
     lengths[right] = lengths[right] - change
     return dock_normalize_weights(lengths)

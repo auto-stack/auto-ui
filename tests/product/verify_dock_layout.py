@@ -1,8 +1,10 @@
 """Exercise the packaged workbench through the native VM or generated Vue."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import functools
+import hashlib
 import http.client
 import http.server
 import json
@@ -11,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -21,9 +24,9 @@ from verify_file_dialog import Session, free_port, owned_tree, sha, windows_for
 REPO = Path(__file__).resolve().parents[2]
 WORKBENCH = "examples/dock-workbench"
 ISOLATION = "tests/product/fixtures/dock-layout"
-INPUTS = (WORKBENCH, ISOLATION, "packages/dock-layout")
+DOCK_PACKAGE = "packages/dock-layout"
 EDITOR = "examples/ui/041-auto-edit"
-EDITOR_INPUTS = (EDITOR, "examples/ui/stylekit", "packages/dock-layout", "packages/themes",
+EDITOR_INPUTS = (EDITOR, "examples/ui/stylekit", DOCK_PACKAGE, "packages/themes",
                  "packages/tree-view", "packages/file-dialog", "packages/pagination")
 BLUEPRINTS = "packages/blueprints"
 STORAGE_KEY = "dock-workbench.primary.v1"
@@ -34,28 +37,60 @@ def editor_case(args):
     return args.case in ("editor", "editor-reopen")
 
 
+def case_app(args):
+    return EDITOR if editor_case(args) else ISOLATION if args.case == "isolation" else WORKBENCH
+
+
 def input_trees(args):
     if editor_case(args):
         return ((REPO, "auto-ui", EDITOR_INPUTS), (REPO.parent / "auto-lang", "auto-lang", (BLUEPRINTS,)))
-    return ((REPO, "", INPUTS),)
+    return ((REPO, "", (case_app(args), DOCK_PACKAGE)),)
 
 
-def source_hashes(args):
+def source_hashes(args, prepared=False):
     return {
-        (Path(group) / file.relative_to(root)).as_posix(): sha(file)
+        (Path(group) / file.relative_to(tree)).as_posix(): sha(file)
         for root, group, paths in input_trees(args)
+        for tree in (args.out_dir / "source" / group if prepared else root,)
         for path in paths
-        for file in sorted((root / path).rglob("*.at"))
-        if not any(part in {".am", ".auto", "gen"} for part in file.relative_to(root / path).parts)
+        for file in sorted((tree / path).rglob("*.at"))
+        if not any(part in {".am", ".auto", "gen", "node_modules"} for part in file.relative_to(tree / path).parts)
     }
 
 
+def tool_sha(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def vue_project(args):
+    return args.out_dir / "source" / case_app(args) / "gen/front/vue"
+
+
 def fingerprints(args):
+    source = source_hashes(args)
+    if source_hashes(args, prepared=True) != source:
+        raise RuntimeError("Preparation is stale: relocated app or package sources differ")
+    bundle = {}
+    if args.backend == "vue":
+        dist = vue_project(args) / "dist"
+        if not (dist / "index.html").is_file():
+            raise RuntimeError("Preparation is stale: generated Vue index is missing")
+        bundle = {file.relative_to(dist).as_posix(): sha(file) for file in sorted(dist.rglob("*")) if file.is_file()}
+    paths = (args.auto_bin, args.ui_tool_bin)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        tools = {name: {"path": str(path), "build_directory": path.parent.name, "sha256": digest}
+                 for name, path, digest in zip(("auto", "ui"), paths, workers.map(tool_sha, paths))}
     return {
         "backend": args.backend,
-        "app": EDITOR if editor_case(args) else ISOLATION if args.case == "isolation" else WORKBENCH,
-        "tools": {"auto": sha(args.auto_bin), "ui": sha(args.ui_tool_bin)},
-        "source": source_hashes(args),
+        "app": case_app(args),
+        "launch": "vite development bundle / Chromium" if args.backend == "vue" else "auto run -r vm",
+        "tools": tools,
+        "source": source,
+        "vue_bundle": bundle,
     }
 
 
@@ -66,8 +101,8 @@ def prepare(args):
                             ignore=shutil.ignore_patterns("gen", "node_modules", "__pycache__", ".auto", ".am"))
     if args.backend == "vue":
         env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
-        app = args.out_dir / "source" / (ISOLATION if args.case == "isolation" else WORKBENCH)
-        generated = app / "gen/front/vue"
+        app = args.out_dir / "source" / case_app(args)
+        generated = vue_project(args)
         pnpm = shutil.which("pnpm")
         if not pnpm:
             raise RuntimeError("Vue preparation requires pnpm")
@@ -180,6 +215,7 @@ class X11Input:
         self.x11.XOpenDisplay.argtypes = [c_char_p]
         self.x11.XOpenDisplay.restype = c_void_p
         self.x11.XSetInputFocus.argtypes = [c_void_p, c_ulong, c_int, c_ulong]
+        self.x11.XResizeWindow.argtypes = [c_void_p, c_ulong, c_uint, c_uint]
         self.x11.XStringToKeysym.argtypes = [c_char_p]
         self.x11.XStringToKeysym.restype = c_ulong
         self.x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
@@ -207,6 +243,10 @@ class X11Input:
 
     def move(self, x, y):
         assert self.xt.XTestFakeMotionEvent(self.display, 0, self.x + x, self.y + y, 0)
+        self.x11.XSync(self.display, 0)
+
+    def resize(self, width, height):
+        self.x11.XResizeWindow(self.display, self.window, width, height)
         self.x11.XSync(self.display, 0)
 
     def button(self, pressed):
@@ -467,17 +507,25 @@ class NativeEditor(NativeWorkbench):
 def native_editor(args, case_dir):
     session = NativeEditor(args, case_dir)
     try:
-        session.call("autoui_keyboard", key="n", modifiers=["ctrl"])
-        session.wait_state(lambda state: 'title_active: "untitled.at"' in state)
         with X11Input(session.windows[0]["handle"]) as keyboard:
+            width, height = 800, 520
+            keyboard.resize(width, height)
+            session.call("autoui_keyboard", key="n", modifiers=["ctrl"])
+            until = time.monotonic() + 1.5
+            while time.monotonic() < until:
+                if json.loads(session.storage.read_text(encoding="utf-8")).get("vm.window_inner_width") == str(width):
+                    break
+                time.sleep(.04)
+            keyboard.move(width - 26, height - 11)
+            keyboard.button(True)
+            keyboard.button(False)
+            session.wait_state(lambda state: 'title_active: "untitled.at"' in state and "console_open: true" in state)
             keyboard.move(400, 185)
             keyboard.button(True)
             keyboard.button(False)
             for character in "draft":
                 keyboard.key(character)
             session.wait_state(lambda state: "col: 6 (int)" in state and "edits: 5 (int)" in state)
-            session.call("autoui_keyboard", key="j", modifiers=["ctrl"])
-            session.wait(lambda tree: "移动 控制台" in tree, timeout=2.5)
             session.press("移动 编辑")
             destinations = session.wait(lambda tree: "移到右侧" in tree, timeout=1.5)
             target = re.search(r'button #(vnode_\d+) "移到右侧"', destinations)
@@ -485,6 +533,23 @@ def native_editor(args, case_dir):
             session.call("autoui_action", element_id=target[1], action="press")
             session.wait_state(lambda state: "dock_revision: 2 (int)" in state)
             moved_edges = wait_dividers(session, case_dir / "editor-after-move.png", lambda edges: len(edges) == 2)
+            moved_layout = session.stored_layout()
+            editor_group = next(node for node in moved_layout["nodes"] if node.get("active") == "editor")
+            assert any(node.get("axis") == "horizontal" and node.get("children") == ["files", editor_group["id"]]
+                       for node in moved_layout["nodes"])
+            keyboard.move(width - 26, height - 11)
+            keyboard.button(True)
+            keyboard.button(False)
+            hidden = session.wait_state(lambda state: "dock_revision: 3 (int)" in state
+                                        and "console_open: false" in state)
+            assert 'title_active: "untitled.at"' in hidden and "col: 6 (int)" in hidden and "edits: 5 (int)" in hidden
+            assert "console" in session.stored_layout()["hidden"]
+            keyboard.button(True)
+            keyboard.button(False)
+            restored = session.wait_state(lambda state: "dock_revision: 4 (int)" in state
+                                          and "console_open: true" in state)
+            assert 'title_active: "untitled.at"' in restored and "col: 6 (int)" in restored and "edits: 5 (int)" in restored
+            assert "console" not in session.stored_layout()["hidden"]
             keyboard.key("End")
             keyboard.key("x")
             session.wait_state(lambda state: "col: 7 (int)" in state and "edits: 6 (int)" in state)
@@ -495,15 +560,16 @@ def native_editor(args, case_dir):
         assert '"*"' in session.snapshot(), "The document should remain dirty after the second edit is undone"
         (case_dir / "undo.txt").write_text(undo, encoding="utf-8")
         layout = session.stored_layout()
-        editor_group = next(node for node in layout["nodes"] if node.get("active") == "editor")
-        assert any(node.get("axis") == "horizontal" and node.get("children") == ["files", editor_group["id"]]
-                   for node in layout["nodes"])
+        assert any(node.get("active") == "editor" and node["id"] == editor_group["id"] for node in layout["nodes"])
+        stored_console(layout)
         session.close()
     except Exception:
         if not session.log.closed:
             session.cleanup_failure()
         raise
     return {"undo_text": "draft", "focus_preserved": True, "dirty": True, "layout": layout,
+            "dirty_buffer_hidden_and_restored": {"text": "draft", "column": 6},
+            "original_status_console_button": True, "window_size": [width, height],
             "painted_dividers": moved_edges, "storage_path": str(session.storage), "closed_port": session.port}
 
 
@@ -604,25 +670,128 @@ def vue_drag(page, case_dir):
 def vue_resize(page, case_dir):
     note = page.get_by_placeholder("工作台笔记")
     note.wait_for(timeout=2500)
-    handle = page.locator('[class~="bg-border"][class~="hover:bg-primary"]').first
-    before = note.bounding_box()
-    box = handle.bounding_box()
-    assert before and box and box["width"] == 7, box
-    x, y = box["x"] + box["width"] / 2, box["y"] + 90
-    page.mouse.move(x, y)
-    page.screenshot(path=case_dir / "hover-divider.png")
-    page.mouse.down()
-    page.mouse.move(x + 36, y, steps=5)
+    splitter = '[class~="bg-border"][class~="hover:bg-primary"]'
+    handle = page.locator(splitter).first
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def storage():
+        return page.evaluate("key => localStorage.getItem(key)", STORAGE_KEY)
+
+    def edges():
+        return page.locator(splitter).evaluate_all("nodes => nodes.map(node => node.getBoundingClientRect().x)")
+
+    def wait_edges(expected):
+        page.wait_for_function("""([selector, expected]) =>
+            JSON.stringify([...document.querySelectorAll(selector)].map(node => node.getBoundingClientRect().x))
+            === JSON.stringify(expected)
+        """, arg=[splitter, expected], timeout=2200)
+
+    def start_resize(delta):
+        box = handle.bounding_box()
+        assert box and box["width"] == 7, box
+        x, y = box["x"] + box["width"] / 2, box["y"] + 90
+        page.mouse.move(x, y)
+        page.mouse.down()
+        button("取消拖动").wait_for(timeout=1500)
+        if delta:
+            page.mouse.move(x + delta, y, steps=5)
+
+    def release():
+        page.mouse.up()
+        button("取消拖动").wait_for(state="hidden", timeout=1500)
+
+    original = edges()
+    start_resize(0)
+    release()
+    assert storage() is None and edges() == original
+    page.set_viewport_size({"width": 602, "height": 560})
+    wait_edges([160, 407])
+    assert note.bounding_box()["width"] == 238
+    start_resize(-130)
+    release()
+    button("缩小分割 1").click()
+    assert storage() is None and edges() == [160, 407]
+    page.set_viewport_size({"width": 1280, "height": 800})
+    wait_edges(original)
+
+    # The reset creates a new application revision while a physical drag is active.
+    start_resize(36)
+    button("重置布局").dispatch_event("click")
+    button("取消拖动").wait_for(state="hidden", timeout=1500)
+    reset = storage()
+    assert reset is not None
     page.mouse.up()
+    assert storage() == reset and edges() == original
+
+    start_resize(36)
+    release()
     page.wait_for_function("""([selector, original]) =>
-      document.querySelector(selector).getBoundingClientRect().x >= original + 35
-    """, arg=['textarea[placeholder="工作台笔记"]', before["x"]], timeout=1500)
-    after = note.bounding_box()
-    assert 35 <= after["x"] - before["x"] <= 37, (before, after)
-    layout = page.evaluate("(key) => JSON.parse(localStorage.getItem(key))", STORAGE_KEY)
+        document.querySelector(selector).getBoundingClientRect().x >= original + 35
+    """, arg=[splitter, original[0]], timeout=1500)
+    moved = edges()
+    assert 35 <= moved[0] - original[0] <= 37
+    saved_three = storage()
+    layout = json.loads(saved_three)
     split = next(node for node in layout["nodes"] if node["id"] == layout["root"])
-    assert sum(split["weights"]) == 10000 and split["weights"][0] > 1600
-    return {"handle": box, "before": before, "after": after, "layout": layout}
+    assert len(split["weights"]) == 3 and sum(split["weights"]) == 10000
+    page.reload()
+    wait_edges(moved)
+    assert storage() == saved_three
+
+    button("隐藏 属性").click()
+    page.set_viewport_size({"width": 660, "height": 560})
+    wait_edges([160])
+    button("面板").click()
+    button("恢复 控制台").click()
+    page.get_by_text("工作区已就绪", exact=True).wait_for(timeout=1500)
+    wait_edges([180])
+    before_two = edges()
+    start_resize(420)
+    release()
+    wait_edges([413])
+    assert note.bounding_box()["width"] == 238
+    saved_two = storage()
+    layout = json.loads(saved_two)
+    stored_console(layout)
+    assert "details" in layout["hidden"]
+    split = next(node for node in layout["nodes"] if node["id"] == layout["root"])
+    assert len(split["weights"]) == 2 and sum(split["weights"]) == 10000
+    page.reload()
+    wait_edges([413])
+    assert storage() == saved_two and note.bounding_box()["width"] == 238
+    return {"three_before": original, "three_minimum": [160, 407], "three_restored": moved,
+            "two_before": before_two, "two_restored": [413], "layout": layout,
+            "zero_delta_and_minimum_without_write": True, "external_revision_cancelled": True}
+
+
+def vue_recovery(page, case_dir):
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    for title in ("文件", "属性"):
+        hide = button(f"隐藏 {title}")
+        hide.click()
+        hide.wait_for(state="hidden", timeout=1500)
+    button("预览").click()
+    hide = button("隐藏 预览")
+    hide.wait_for(timeout=1800)
+    hide.click()
+    hide.wait_for(state="hidden", timeout=1500)
+    page.set_viewport_size({"width": 320, "height": 560})
+    button("面板").click()
+    console = button("恢复 控制台")
+    viewport = console.locator("xpath=ancestor::*[@data-reka-scroll-area-viewport][1]")
+    console.scroll_into_view_if_needed(timeout=1800)
+    sizes = viewport.evaluate("node => [node.clientWidth, node.scrollWidth, node.scrollLeft]")
+    assert sizes[0] <= 320 and sizes[1] > 320 and sizes[2] > 0, sizes
+    assert page.evaluate("document.documentElement.scrollWidth") == 320
+    console.focus()
+    page.screenshot(path=case_dir / "narrow-recovery.png")
+    page.keyboard.press("Enter")
+    page.get_by_text("工作区已就绪", exact=True).wait_for(timeout=1500)
+    return {"menu_viewport_content_and_scroll": sizes, "last_hidden_panel_recovered": True}
 
 
 def vue_isolation(page, case_dir):
@@ -666,8 +835,7 @@ def vue_isolation(page, case_dir):
 def vue_workbench(args, case_dir):
     from playwright.sync_api import sync_playwright
 
-    app = ISOLATION if args.case == "isolation" else WORKBENCH
-    site = args.out_dir / "source" / app / "gen/front/vue/dist"
+    site = vue_project(args) / "dist"
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=site)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -677,10 +845,12 @@ def vue_workbench(args, case_dir):
                 browser = playwright.chromium.launch()
                 try:
                     page = browser.new_page(viewport={"width": 1280, "height": 800})
+                    page.set_default_timeout(2500)
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.goto(f"http://127.0.0.1:{server.server_port}")
-                    scenarios = {"drag": vue_drag, "resize": vue_resize, "isolation": vue_isolation}
+                    scenarios = {"drag": vue_drag, "resize": vue_resize, "isolation": vue_isolation,
+                                 "narrow-recovery": vue_recovery}
                     if args.case in scenarios:
                         result = scenarios[args.case](page, case_dir)
                         assert not errors, errors
@@ -711,20 +881,21 @@ def vue_workbench(args, case_dir):
 
 
 def main():
+    started = time.perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--auto-bin", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--ui-tool-bin", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--out-dir", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--backend", required=True, choices=("native", "vue"))
     invalid_cases = ("bad-version", "unknown-panel", "bad-weights", "duplicate-id")
-    parser.add_argument("--case", choices=("restore", "drag", "resize", "reopen", "isolation", "editor",
+    parser.add_argument("--case", choices=("restore", "drag", "resize", "reopen", "isolation", "editor", "narrow-recovery",
                                            "editor-reopen", *invalid_cases), default="restore")
     parser.add_argument("--resume-storage", type=Path)
     parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
     cases = {"native": {"restore": native_workbench, "reopen": native_reopen, "isolation": native_isolation,
                          **dict.fromkeys(invalid_cases, native_invalid_layout)},
-             "vue": {name: vue_workbench for name in ("restore", "drag", "resize", "isolation")}}
+             "vue": {name: vue_workbench for name in ("restore", "drag", "resize", "isolation", "narrow-recovery")}}
     if os.name != "nt":
         cases["native"].update(drag=native_drag, resize=native_drag, editor=native_editor,
                                **{"editor-reopen": native_editor_reopen})
@@ -736,18 +907,33 @@ def main():
         return
     if args.case in ("reopen", "editor-reopen") and not args.resume_storage:
         parser.error("The reopen case requires the previous case's storage artifact")
-    prepared = json.loads((args.out_dir / "prepared.json").read_text(encoding="utf-8"))
+    manifest = args.out_dir / "prepared.json"
+    if not manifest.is_file():
+        raise RuntimeError("Preparation is missing. Run --prepare with the selected app and tools.")
+    prepared = json.loads(manifest.read_text(encoding="utf-8"))
     if prepared != fingerprints(args):
-        raise RuntimeError("Preparation is stale for this source or tool")
+        raise RuntimeError("Preparation is stale: app, tool or generated Vue bundle changed")
+    prepared["runner"] = {
+        "python": sys.version,
+        "platform": sys.platform,
+        "scripts": {file: sha(Path(__file__).with_name(file))
+                    for file in ("verify_dock_layout.py", "verify_file_dialog.py", "verify_media_player.py")},
+    }
+    if args.backend == "native" and os.name != "nt":
+        prepared["runner"]["display"] = "X11"
+        prepared["runner"]["mesa_software_threads"] = os.environ.get("LP_NUM_THREADS")
+    if args.resume_storage:
+        prepared["resume_storage"] = {"path": str(args.resume_storage), "sha256": sha(args.resume_storage)}
     case_dir = Path(tempfile.mkdtemp(prefix="workbench-", dir=args.out_dir))
+    ready = time.perf_counter()
     run = cases[args.backend][args.case]
-    started = time.perf_counter()
     result = run(args, case_dir)
     elapsed = time.perf_counter() - started
-    assert elapsed <= CASE_BUDGET_SECONDS, f"Product case exceeded {CASE_BUDGET_SECONDS}s: {elapsed:.3f}s"
     receipt = dict(plan="PLAN-093", revision=2, case=f"workbench_{args.case}", seconds=elapsed,
+                   verification_seconds=ready - started, execution_and_cleanup_seconds=elapsed - (ready - started),
                    materials=prepared, observed=result)
     (case_dir / "receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+    assert elapsed <= CASE_BUDGET_SECONDS, f"Product case exceeded {CASE_BUDGET_SECONDS}s: {elapsed:.6f}s"
     print(json.dumps(receipt, ensure_ascii=True))
 
 

@@ -2,7 +2,7 @@
 //
 // 结构（vm 渲染已验证能力的边界内，见 README「vm 组件边界」）：
 //   editor_store.at   store EditorStore —— 全部状态与业务逻辑（038 形态）
-//   status_bar.at     StatusBar 组件（013 形态：读 .store + 直调 store）
+//   status_bar.at     StatusBar 组件（读 .store，控制台切换交给 App）
 //   console_panel.at  ConsolePanel 组件（同上）
 //   ctx_menu.at       EditorCtxMenu 组件（右键弹层锚态直读 .store）
 //
@@ -267,7 +267,7 @@ widget App {
             // 选择结果经 SaveAccepted 接 store 现有写入臂;取消/错误不动文档。
             FileDialog (open: .store.save_open, selectionMode: "saveFile", acceptLabel: "保存", defaultFileName: .store.save_default_name, defaultExtension: "", initialDirectory: .store.ws_dir, onaccepted: .SaveAccepted($event), oncancelled: .SaveCancelled, onerror: .SaveError($event)) {}
 
-            StatusBar()
+            StatusBar (onconsoleRequested: .ActConsole) {}
         }
     }
 
