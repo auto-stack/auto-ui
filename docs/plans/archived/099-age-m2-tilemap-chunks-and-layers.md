@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-17
 updated_at: 2026-11-30
 plan_revision: 2
-current_step: 9
+current_step: 10
 total_steps: 10
 completion_kind: delivered
 depends_on: [auto-ui/PLAN-058, auto-lang/PLAN-985, auto-lang/PLAN-981]
@@ -124,7 +124,7 @@ T-01 执行入口锚定 auto-lang `experimental/ace/crates/core/src/source/{age_
 | T-07 / work | T-03..06完成 | 核本次全部受影响文件/必要consumer的冻结并集、health/格式/警告与SD候选；缺required不execution_done。 | AC-05 | [x] 两仓与两份规范已冻结，merge-owned 固定组待执行 |
 | T-08 / review | work全齐/停写冻结SHA | 同一唯一树独立重建全部AC/Case/资源/旧例/Spec/后延；needs_fix回work，phase总绿不替本包。 | AC-06 | [x] R2 补证后复审通过，冻结代码和待合并门见 §9 |
 | T-09 / merge | T-08 pass | 核正式来源/冻结门、沉淀已交AV与中立Spec、合入/归档，交AV能力包；AC/A2R仍具名待交，不签总三端。 | AC-07 | [x] AutoUI 与 auto-lang 已快转，落主规范与 SDK 逐文件验过 |
-| T-10 / merge | T-09 | 全输出/缓存/测试目录对账，摘要折Plan，清自有scope/树/分支（fresh wt-guard clean），更新登记；不删其他repo同号scope。 | AC-08 | [ ] |
+| T-10 / merge | T-09 | 全输出/缓存/测试目录对账，摘要折Plan，清自有scope/树/分支（fresh wt-guard clean），更新登记；不删其他repo同号scope。 | AC-08 | [x] 三树、两分支、自有产物范围均实际移除，已核登记 |
 
 唯一同组树为 `D:/autostack/.wt/ui-099/{auto-ui,auto-lang}`，两仓各用 `codex/plan-ui-099-dev`，在 work 记录实际基线。需要时同组 auto-down 仅作 detached 构建依赖。禁止 junction/symlink。材料归 `D:/autostack/plan-artifacts/plan-099/` 下已具名的 auto-ui 与 auto-lang 目录，分别对账后清理。
 
@@ -247,6 +247,16 @@ stage: goal | plan_id: PLAN-099 | plan_revision: r2 | round: 8 | from: review | 
 - 归档核对以实际路径和主线状态为准。T-09 进入完成，T-10 的工作树、分支和产物清理尚待独立收据。
 
 2026-11-30 stage: merge | archived | `docs/plans/archived/099-age-m2-tilemap-chunks-and-layers.md` 实际存在，旧活动路径已移除。归档 gate 检查 `status: archived`、`completion_kind: delivered`、T-01…09 完成以及 T-10 清理待办与 9/10 一致，README 与引擎合同均指向此文件，两规范链接实地可读。保留 README 其他计划的未提交编辑。
+
+2026-11-30 stage: merge | cleanup inventory。归档检查点 `c8c3b33df07e20cd6dd4616c0fc9b7e2c85adcbb`。`D:/autostack/plan-artifacts/plan-099/` 实际仅有 r2 声明的 `auto-lang`（5440 文件、322267658 bytes）与 `auto-ui`（25 文件、851492 bytes），包括固定组归档、结构化结果、各重放日志和该测试的 Python provider 构建暂存。`wt-guard` 无重解析点，关键命令、数值、失败/恢复与身份已折入本文件。`D:/autostack/.wt/ui-099` 三个树为语言、消费方、只读 auto-down 构建依赖，分别与已验证交付提交和 detached 源相等。主工作树 `target/release/age-map-player.exe` 不存在，主检出旧生成 SDK 观察时间 2026-11-16 18:44 +08:00。此处记录调试验收与源码交付。
+
+2026-11-30 stage: merge | cleaned | PLAN-099 r2 | outcome: pass | delivery_commit: auto-lang `cf81a500148268c78eb7c1c841332814310b5960`、AutoUI `983848e48cd19f5a49fed9ba5c470c012b0ab754` | canonical: §9 两规范与 SHA-256 | archive: `docs/plans/archived/099-age-m2-tilemap-chunks-and-layers.md`。
+
+- 自有三个树各在删除前重新核对精确路径和工作状态。两个提交均由各自 master 可达，第三个树仍在具名 detached 源。三次 `wt-guard.ps1` clean 后按 Git 注册路径移除工作树，两个 `codex/plan-ui-099-dev` 合并分支和空组目录一并移除。树清理总 wall 未单独计量。
+- 证据折入本文件。确认 scope 实际仅限 099 两仓目录且重解析检查 clean，随后单一路径删除 0.668s，回读路径不存在。`plan-artifacts/.retention/policy.json` 的 `scopes.plan-099` 已回读为 `deleted-at-merge` / `cleaned`，无保留项，关闭时间 2026-11-30 15:53:49 +08:00。归档最终任务 10/10。
+- 本包为单 cap AV 交付，编号 099 与本次完成范围未触发 auto-lang 周期全目录回归。固定组实际执行及 source 存量红的对照记录见上。AC、A2R 和 AG031 消费按原分阶段责任。
+
+stage: goal | plan_id: PLAN-099 | plan_revision: r2 | round: 9 | from: merge | to: done | status: archived | outcome: pass | worktree: 已清理 | commit: `983848e48c` / `cf81a50014` | next: done
 
 ## 10. 待澄清事项
 
