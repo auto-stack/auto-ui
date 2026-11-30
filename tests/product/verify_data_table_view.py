@@ -372,6 +372,35 @@ class Vue:
         require(result == [message for _, message in steps if message], f"invalid MCP status readback: {result!r}")
         return result
 
+    def browser_steps(self, steps):
+        tool = next((name for name in ("browser_run_code", "browser_run_code_unsafe")
+                     if name in self.tool_schemas), None)
+        if not self.browser or tool is None:
+            return False
+        code = """async (page) => {
+            const steps = STEPS;
+            for (const [action, value] of steps) {
+                if (action === 'press') {
+                    await page.getByRole('button', {name: value, exact: true}).click({timeout: 1500});
+                } else if (action === 'seen') {
+                    await page.getByText(value, {exact: false}).first().waitFor({timeout: 1500});
+                } else if (action === 'rows') {
+                    await page.waitForFunction(expected => {
+                        const rows = Array.from(document.querySelectorAll('tbody button[title]'),
+                            element => element.getAttribute('title'));
+                        return rows.length === expected.length && rows.every((id, index) => id === expected[index]);
+                    }, value, {timeout: 1800});
+                } else {
+                    throw new Error('Unknown product step: ' + action);
+                }
+            }
+            return steps.length;
+        }""".replace("STEPS", json.dumps(steps))
+        self.last_snapshot = ""
+        result = browser_result(self.browser.call(tool, code=code, reply_timeout=6))
+        require(result == len(steps), f"incomplete MCP product steps: {result!r}")
+        return True
+
     def key(self, key):
         if self.page:
             self.page.keyboard.press(key)
@@ -440,6 +469,8 @@ def vue_session(args, report, url, index):
             tools = browser.request("tools/list", {})["tools"]
             schemas = {tool["name"]: tool["inputSchema"].get("properties", {}) for tool in tools}
             yield Vue(browser=browser, tool_schemas=schemas, output_dir=args.out_dir)
+            if "browser_close" in schemas:
+                browser.call("browser_close", reply_timeout=2.5)
         finally:
             browser.close()
         require(browser.process.returncode == 0, "browser MCP provider did not exit normally")
@@ -460,6 +491,20 @@ def instance_token(session):
     packet = re.search(r'"instanceToken"\s*:\s*"([^"]+)"', body)
     require(packet, "missing application request receipt")
     return packet[1]
+
+
+def run_steps(session, steps):
+    if isinstance(session, Vue) and session.browser_steps(steps):
+        return
+    for action, value in steps:
+        if action == "rows":
+            assert_rows(session, value)
+        elif action == "press":
+            session.press(value)
+        elif action == "seen":
+            session.seen(value)
+        else:
+            raise ValueError(f"unknown product step {action!r}")
 
 
 def run_case(args, session, evidence):
@@ -535,19 +580,15 @@ def run_case(args, session, evidence):
             require(instance_token(session) != evidence["emitted"], "remount reused the prior token")
     elif args.case == "database":
         session.choose_object("products")
-        session.seen("Unit Price")
-        assert_rows(session, [str(i) for i in range(1, 11)])
-        session.press("Unit Price")
-        assert_rows(session, ["3", "1", "2", "11", "5", "4", "6", "7", "10", "12"])
-        session.press("下一页")
-        assert_rows(session, ["8", "9"])
-        session.press("8")
-        session.press("Open selected record")
-        session.seen("Record 8 · Northwoods Cranberry Sauce")
-        session.press("Product Name")
-        assert_rows(session, ["3", "1", "2", "4", "5", "6", "10", "9", "8", "11"])
-        session.press("下一页")
-        assert_rows(session, ["12", "7"])
+        run_steps(session, (
+            ("seen", "Unit Price"), ("rows", [str(i) for i in range(1, 11)]),
+            ("press", "Unit Price"), ("rows", ["3", "1", "2", "11", "5", "4", "6", "7", "10", "12"]),
+            ("press", "下一页"), ("rows", ["8", "9"]),
+            ("press", "8"), ("press", "Open selected record"),
+            ("seen", "Record 8 · Northwoods Cranberry Sauce"),
+            ("press", "Product Name"), ("rows", ["3", "1", "2", "4", "5", "6", "10", "9", "8", "11"]),
+            ("press", "下一页"), ("rows", ["12", "7"]),
+        ))
     elif args.case == "database-scope":
         old_row = session.button("2")
         session.choose_object("regions")
@@ -555,27 +596,23 @@ def run_case(args, session, evidence):
         session.stale(old_row)
         require(not session.rows(), "the unavailable table exposed rows")
         session.choose_object("orders")
-        session.seen("Order ID")
-        session.press("10248")
-        session.press("Open selected record")
-        session.seen("Record 10248 · VINET")
+        run_steps(session, (
+            ("seen", "Order ID"), ("press", "10248"),
+            ("press", "Open selected record"), ("seen", "Record 10248 · VINET"),
+        ))
     else:
-        session.press("Schema")
-        session.seen("Column Definitions")
-        session.press("SQL")
-        session.press("Error Syntax Test")
-        session.press("▶ Run SQL (Ctrl+Enter)")
-        session.seen("SQL Execution Error")
-        session.press("Customers LIMIT 20")
-        session.press("▶ Run SQL (Ctrl+Enter)")
-        session.seen("Query OK")
-        session.press("Data")
-        session.press("+ Add Row")
+        run_steps(session, (
+            ("press", "Schema"), ("seen", "Column Definitions"),
+            ("press", "SQL"), ("press", "Error Syntax Test"),
+            ("press", "▶ Run SQL (Ctrl+Enter)"), ("seen", "SQL Execution Error"),
+            ("press", "Customers LIMIT 20"), ("press", "▶ Run SQL (Ctrl+Enter)"),
+            ("seen", "Query OK"), ("press", "Data"), ("press", "+ Add Row"),
+        ))
         session.input("Company / Name", "PLAN127 Customer")
-        session.press("Save Record")
-        session.seen("1 row staged for insert")
-        session.press("✓ Commit")
-        session.seen("Transaction COMMITTED")
+        run_steps(session, (
+            ("press", "Save Record"), ("seen", "1 row staged for insert"),
+            ("press", "✓ Commit"), ("seen", "Transaction COMMITTED"),
+        ))
 
 
 def run(args):
