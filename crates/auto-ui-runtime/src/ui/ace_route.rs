@@ -279,6 +279,10 @@ pub fn ac_page_units(
             paths.insert(format!("components::{id}"), path.clone());
         }
     }
+    // PLAN-1097 T-03b: the AV package lanes desugar widget f-strings (backtick
+    // and `f"…"` forms) for every unit; the AC page entry did not, so 002's
+    // `` `Counter: ${.count}` `` failed in the lexer. Same single helper.
+    let units = super::ace_package_units::desugar_units(units)?;
     let mut units = super::ace_source_prep::prepare_store_units(units);
     for unit in &mut units {
         unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
