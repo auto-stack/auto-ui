@@ -5074,7 +5074,9 @@ where
         // PLAN-663 C1c: rust 组件根入口同样重写视口单位（Plan 319 双入口同口径）。
         let mut view = self.view();
         rewrite_viewport_units(&mut view);
-        view.into_iced()
+        // PLAN-132（AC-05）：组件根入口的键盘焦点遍历（Tab/Shift+Tab）。iced
+        // 0.14 没有内置遍历，不包这一层时按 Tab 没有任何反应。
+        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(view.into_iced()).into()
     }
 }
 

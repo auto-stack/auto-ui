@@ -4302,8 +4302,10 @@ fn dynamic_view_impl_inner(
     if !dirty {
         if let Some(el) = state.app.cached_rendered.borrow_mut().take() {
             // PLAN-731 T-00: 防御快道同样过 S5 根探针（路径覆盖一致）。
-            return crate::ui::iced::frame_probe::FrameProbe::new(
-                crate::ui::iced::right_press_area::PointerPressArea::new(el),
+            return crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(
+                crate::ui::iced::frame_probe::FrameProbe::new(
+                    crate::ui::iced::right_press_area::PointerPressArea::new(el),
+                ),
             )
             .into();
         }
@@ -4706,6 +4708,9 @@ fn dynamic_view_impl_inner(
     // 全树 layout/draw；纯委托零行为差，门关零开销）。
     let result: iced::Element<'static, IcedMessage> =
         crate::ui::iced::frame_probe::FrameProbe::new(result).into();
+    // PLAN-132（AC-05）：键盘焦点遍历——最外层，Tab/Shift+Tab 在可聚焦控件间移动。
+    let result: iced::Element<'static, IcedMessage> =
+        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(result).into();
 
     // PLAN-725 T-04① 勘定：put-then-take 死写移除。iced view() 契约要求
     // owned Element 返回——原「写缓存后立即 take 返回」使缓存入口态恒空，
