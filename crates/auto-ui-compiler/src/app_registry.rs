@@ -731,6 +731,25 @@ pub struct ManifestDaemonHost {
     pub env: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub credential: Option<ManifestDaemonCredential>,
+    /// Optional allowlist keyed by the trusted registry ID of the consuming app.
+    #[serde(default)]
+    pub consumer_credentials: Option<std::collections::BTreeMap<String, ManifestDaemonCredential>>,
+}
+
+impl ManifestDaemonHost {
+    pub fn credential_for(
+        &self,
+        consumer: Option<&str>,
+    ) -> Result<Option<&ManifestDaemonCredential>, String> {
+        let Some(credentials) = &self.consumer_credentials else {
+            return Ok(self.credential.as_ref());
+        };
+        let id = consumer.ok_or("daemon.host.consumer_credentials 缺少消费 App 身份")?;
+        credentials
+            .get(id)
+            .map(Some)
+            .ok_or_else(|| format!("消费 App `{id}` 无受管凭据授权"))
+    }
 }
 
 /// PLAN-083 T-02：受管凭据引用（OS 签发形态：`entries[].{principal,cred,...}`
@@ -791,33 +810,48 @@ impl ManifestDaemon {
             }
         }
         if let Some(host) = &self.host {
-            validate_env_map("daemon.host.env", &host.env)?;            if let Some(cred) = &host.credential {
-                validate_env_key("daemon.host.credential.env", &cred.env)?;
-                if cred.principal.trim().is_empty() {
-                    return Err("daemon.host.credential.principal 为空".to_string());
+            validate_env_map("daemon.host.env", &host.env)?;
+            if let Some(cred) = &host.credential {
+                self.validate_credential(host, cred)?;
+            }
+            if let Some(credentials) = &host.consumer_credentials {
+                if host.credential.is_some() || credentials.is_empty() {
+                    return Err("daemon.host.consumer_credentials 须非空且与 credential 互斥".to_string());
                 }
-                if cred.principal.chars().any(char::is_control) {
-                    return Err("daemon.host.credential.principal 含控制符".to_string());
-                }
-                if cred.field.trim().is_empty() {
-                    return Err("daemon.host.credential.field 为空".to_string());
-                }
-                if let Some(path) = &cred.path {
-                    if path.trim().is_empty() {
-                        return Err("daemon.host.credential.path 为空串".to_string());
+                for (id, cred) in credentials {
+                    if id.len() > 128
+                        || !id.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    {
+                        return Err("daemon.host.consumer_credentials 含非法消费 App ID".to_string());
                     }
-                    if path.chars().any(char::is_control) {
-                        return Err("daemon.host.credential.path 含控制符".to_string());
-                    }
-                }
-                // 同一键不得既是 literal 又是凭据来源（身份不得被字面值覆盖）。
-                if self.env.contains_key(&cred.env) || host.env.contains_key(&cred.env) {
-                    return Err(format!(
-                        "daemon.host.credential.env `{}` 与声明的 literal env 冲突",
-                        cred.env
-                    ));
+                    self.validate_credential(host, cred)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn validate_credential(
+        &self,
+        host: &ManifestDaemonHost,
+        cred: &ManifestDaemonCredential,
+    ) -> Result<(), String> {
+        validate_env_key("daemon.host.credential.env", &cred.env)?;
+        if cred.principal.trim().is_empty() || cred.principal.chars().any(char::is_control) {
+            return Err("daemon.host.credential.principal 为空或含控制符".to_string());
+        }
+        if cred.field.trim().is_empty() {
+            return Err("daemon.host.credential.field 为空".to_string());
+        }
+        if cred.path.as_deref().is_some_and(|path| path.trim().is_empty() || path.chars().any(char::is_control)) {
+            return Err("daemon.host.credential.path 为空串或含控制符".to_string());
+        }
+        if self.env.keys().chain(host.env.keys()).any(|key| key.eq_ignore_ascii_case(&cred.env)) {
+            return Err(format!(
+                "daemon.host.credential.env `{}` 与声明的 literal env 冲突",
+                cred.env
+            ));
         }
         Ok(())
     }

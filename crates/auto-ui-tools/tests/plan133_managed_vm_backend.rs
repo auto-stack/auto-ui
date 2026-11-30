@@ -666,6 +666,83 @@ fn v02_two_apps_get_isolated_managed_configuration() {
     eprintln!("[plan133] v02 elapsed {:.3}s", started.elapsed().as_secs_f64());
 }
 
+#[test]
+fn managed_apps_use_consumer_credentials_from_one_daemon() {
+    let scratch = scratch("consumer-credentials");
+    let policy = [
+        ("download-center", CRED_ALPHA),
+        ("download-owner", CRED_BETA),
+    ];
+    write_policy(&scratch.root, &policy);
+    let daemon = Daemon::start(&scratch.root, &policy, "dl.fpack/1");
+    let credential = |principal: &str| {
+        serde_json::json!({
+            "env": CRED_ENV,
+            "path": scratch.root.join("fp-policy.json"),
+            "principal": principal,
+            "field": "cred",
+        })
+    };
+    let manifest = serde_json::json!({
+        "apps": [{
+            "id": "shared",
+            "repo": "../apps/shared",
+            "daemon": {
+                "port": daemon.port,
+                "health_interface": "dl.fpack/1",
+                "host": {
+                    "consumer_credentials": {
+                        "dl-alpha": credential("download-center"),
+                        "027-file-manager": credential("download-owner"),
+                    },
+                },
+            },
+        }],
+    });
+    std::fs::write(
+        scratch.root.join("auto-os/apps.manifest"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    unsafe {
+        std::env::set_var(CRED_ENV, INHERITED_CRED);
+    }
+    let center = free_port();
+    let owner = free_port();
+    let unknown = free_port();
+    let unknown_app = write_app(&scratch.root, "unknown", "shared", unknown, "");
+    let ungranted = write_output(&scratch.root, &[("unknown".into(), unknown_app, unknown)]);
+    let denied = match start(&ungranted) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("unknown app started with a consumer-scoped daemon"),
+    };
+    assert!(denied.contains("unknown") && denied.contains("无受管凭据授权"), "{denied}");
+    assert!(listening_pid(unknown).is_none());
+
+    let output = write_output(
+        &scratch.root,
+        &[
+            ("dl-alpha".into(), write_app(&scratch.root, "dl-alpha", "shared", center, ""), center),
+            ("027-file-manager".into(), write_app(&scratch.root, "027-file-manager", "shared", owner, ""), owner),
+        ],
+    );
+    let backends = start(&output).expect("allowed managed apps start");
+    assert_eq!(backends.managed_backends().len(), 2);
+    assert!(!routes(&output).to_string().contains("unknown"));
+    for (port, expected) in [(center, "download-center"), (owner, "download-owner")] {
+        let (status, body) = post_grant(port);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(receipt_principal(&body), expected, "{body}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&daemon.attempts)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
 /// V-03 / AC-02：端口占用——起任何子进程之前具名拒绝，占用者存活，无路由。
 #[test]
 fn v03_occupied_port_is_named_and_the_occupier_survives() {

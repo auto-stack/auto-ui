@@ -854,6 +854,16 @@ pub fn host_backend_env(
     def: &ManifestDaemon,
     base_dir: &Path,
 ) -> Result<HostBackendEnv, String> {
+    host_backend_env_for_consumer(daemon_env_key, daemon_url, def, base_dir, None)
+}
+
+fn host_backend_env_for_consumer(
+    daemon_env_key: &str,
+    daemon_url: &str,
+    def: &ManifestDaemon,
+    base_dir: &Path,
+    consumer: Option<&str>,
+) -> Result<HostBackendEnv, String> {
     let mut entries: Vec<(String, String)> =
         vec![(daemon_env_key.to_string(), daemon_url.to_string())];
     let mut remove: Vec<String> = vec![daemon_env_key.to_string()];
@@ -868,7 +878,13 @@ pub fn host_backend_env(
             entries.push((key.clone(), value.clone()));
             remove.push(key.clone());
         }
-        if let Some(cred) = &host.credential {
+        if let Some(credentials) = &host.consumer_credentials {
+            remove.extend(credentials.values().map(|cred| cred.env.clone()));
+        }
+        if let Some(cred) = host.credential_for(consumer)? {
+            if cred.env.eq_ignore_ascii_case(daemon_env_key) {
+                return Err("受管凭据键与 daemon 地址键冲突".to_string());
+            }
             let reference = ManagedCredentialRef::from_manifest(cred, base_dir);
             let value = reference
                 .resolve()
@@ -1012,15 +1028,26 @@ pub fn resolve_declared_backend(
     app_id: &str,
     fallback_timeout: std::time::Duration,
 ) -> DeclaredBackendConfig {
-    match crate::ui::app_registry::manifest_daemon_lookup_checked(parent, app_id) {
-        Ok(None) => DeclaredBackendConfig::NotDeclared,
-        Err(reason) => DeclaredBackendConfig::Invalid(reason),
-        Ok(Some(_)) => match resolve_manifest_host_shared(parent, app_id, fallback_timeout) {
-            ManifestHostResolution::Ready { env, .. } => DeclaredBackendConfig::Ready(env),
-            ManifestHostResolution::Invalid(reason) => DeclaredBackendConfig::Invalid(reason),
-            ManifestHostResolution::Offline(reason) => DeclaredBackendConfig::Offline(reason),
-            ManifestHostResolution::NotDeclared => DeclaredBackendConfig::NotDeclared,
-        },
+    declared_backend(resolve_manifest_host_shared(parent, app_id, fallback_timeout))
+}
+
+pub fn resolve_declared_backend_for_app(
+    parent: &Path,
+    daemon_name: &str,
+    consumer_id: &str,
+    fallback_timeout: std::time::Duration,
+) -> DeclaredBackendConfig {
+    declared_backend(resolve_manifest_host_shared_for_app(
+        parent, daemon_name, consumer_id, fallback_timeout,
+    ))
+}
+
+fn declared_backend(result: ManifestHostResolution) -> DeclaredBackendConfig {
+    match result {
+        ManifestHostResolution::Ready { env, .. } => DeclaredBackendConfig::Ready(env),
+        ManifestHostResolution::Invalid(reason) => DeclaredBackendConfig::Invalid(reason),
+        ManifestHostResolution::Offline(reason) => DeclaredBackendConfig::Offline(reason),
+        ManifestHostResolution::NotDeclared => DeclaredBackendConfig::NotDeclared,
     }
 }
 
@@ -1076,12 +1103,35 @@ pub fn resolve_manifest_host_shared(
     name: &str,
     fallback_timeout: std::time::Duration,
 ) -> ManifestHostResolution {
+    resolve_manifest_host_shared_inner(parent, name, None, fallback_timeout)
+}
+
+pub fn resolve_manifest_host_shared_for_app(
+    parent: &Path,
+    name: &str,
+    consumer: &str,
+    fallback_timeout: std::time::Duration,
+) -> ManifestHostResolution {
+    resolve_manifest_host_shared_inner(parent, name, Some(consumer), fallback_timeout)
+}
+
+fn resolve_manifest_host_shared_inner(
+    parent: &Path,
+    name: &str,
+    consumer: Option<&str>,
+    fallback_timeout: std::time::Duration,
+) -> ManifestHostResolution {
     let (repo_dir, def) =
         match crate::ui::app_registry::manifest_daemon_lookup_checked(parent, name) {
             Ok(Some(found)) => found,
             Ok(None) => return ManifestHostResolution::NotDeclared,
             Err(reason) => return ManifestHostResolution::Invalid(reason),
         };
+    if let Some(host) = &def.host {
+        if let Err(reason) = host.credential_for(consumer) {
+            return ManifestHostResolution::Invalid(reason);
+        }
+    }
     let generic = generic_daemon_from_manifest(name, &repo_dir, &def);
     let identity = crate::ui::daemon_instance::InstanceIdentity::from_declaration(
         name,
@@ -1101,7 +1151,7 @@ pub fn resolve_manifest_host_shared(
         &options,
     ) {
         DaemonStatus::Running(url) => {
-            match host_backend_env(&generic.env_key, &url, &def, &repo_dir) {
+            match host_backend_env_for_consumer(&generic.env_key, &url, &def, &repo_dir, consumer) {
                 Ok(env) => ManifestHostResolution::Ready { url, env },
                 Err(err) => ManifestHostResolution::Offline(err),
             }
@@ -2552,6 +2602,7 @@ mod tests {
 
         let mut def_a = manifest_def(17819);
         def_a.host = Some(ManifestDaemonHost {
+            consumer_credentials: None,
             env: [("NOTES_RETRY".to_string(), "1".to_string())]
                 .into_iter()
                 .collect(),
@@ -2564,6 +2615,7 @@ mod tests {
         });
         let mut def_b = manifest_def(17820);
         def_b.host = Some(ManifestDaemonHost {
+            consumer_credentials: None,
             env: [("NOTES_RETRY".to_string(), "2".to_string())]
                 .into_iter()
                 .collect(),
@@ -2637,6 +2689,7 @@ mod tests {
         let root = temp_root("host-missing");
         let mut def = manifest_def(17819);
         def.host = Some(ManifestDaemonHost {
+            consumer_credentials: None,
             env: Default::default(),
             credential: Some(ManifestDaemonCredential {
                 env: "NOTES_FP_CRED".to_string(),

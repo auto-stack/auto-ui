@@ -206,8 +206,9 @@ impl DesktopBackends {
                 if daemon_port != app.port {
                     continue;
                 }
-                match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared(
+                match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
                     Path::new(".."),
+                    &app.id,
                     &app.id,
                     std::time::Duration::from_secs(5),
                 ) {
@@ -294,9 +295,10 @@ impl DesktopBackends {
             // 宿主配置下启动"；声明非法直接拒绝。
             // DEBT-007：查表名 = pac `daemon:` 声明（消费者按被声明名，如
             // reader → "015-notes"）优先，未声明回退 app.id（零变化）。
-            let host_env = match auto_ui_runtime::ui::osconfig_daemon::resolve_declared_backend(
+            let host_env = match auto_ui_runtime::ui::osconfig_daemon::resolve_declared_backend_for_app(
                 Path::new(".."),
                 app.declared_lookup_name(),
+                &app.id,
                 std::time::Duration::from_secs(5),
             ) {
                 auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::NotDeclared => None,
@@ -388,9 +390,10 @@ impl DesktopBackends {
 /// `AUTO_HTTP_PORT` 给出，`AUTO_HTTP_BASE` 不继承）→ 有界就绪等待（子进程先
 /// 退出即具名失败）。失败时只回收本次自己起的子进程。
 fn spawn_managed_vm(app: &DesktopBackend, server_exe: &Path) -> AutoResult<ManagedBackend> {
-    let host_env = match auto_ui_runtime::ui::osconfig_daemon::resolve_declared_backend(
+    let host_env = match auto_ui_runtime::ui::osconfig_daemon::resolve_declared_backend_for_app(
         Path::new(".."),
         app.declared_lookup_name(),
+        &app.id,
         std::time::Duration::from_secs(5),
     ) {
         auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::Ready(env) => env,
