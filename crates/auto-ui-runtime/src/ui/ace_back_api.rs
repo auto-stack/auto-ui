@@ -671,7 +671,17 @@ fn write_binding(
         next_local: 0,
     };
     if let JsonType::Optional(inner) = result {
-        writeln!(source, "    if wire == nil {{ return None }}").unwrap();
+        // PLAN-1097 T-03b: the generated contract returns `~?T` (a future of
+        // the optional), so a bare `None` has no expected type and the binder
+        // rejects it. Bind the annotated optional first; the async return
+        // wrapper takes it like the `Some(decoded)` return below.
+        writeln!(
+            source,
+            "    let none_value ?{} = None",
+            inner.spelling()
+        )
+        .unwrap();
+        writeln!(source, "    if wire == nil {{ return none_value }}").unwrap();
         let value = decoder.decode(source, &inner, "wire", "    ", &mut Vec::new())?;
         writeln!(source, "    return Some({value})\n}}").unwrap();
     } else {
