@@ -8,11 +8,14 @@ updated_at: 2026-11-30
 plan_revision: 1
 current_step: 3
 total_steps: 3
+supersedes_spec_components: [docs/specs/runtime/featurepack-daemon-hosting.md]
+new_spec_components: []
+touched_goals: []
 ---
 
 # PLAN-134 · 为每个 App 分配受管服务凭据
 
-主计划为 [AutoOS PLAN-082](../../../../auto-os/docs/plans)。
+主计划为 [AutoOS PLAN-082](../../../../auto-os/docs/plans/archive/082-auto-get-explorer-desktop-integration.md)。
 
 D:/autostack/.wt/os-082/auto-ui · codex/ui-134-dev · 基线 9e6ef8e12f75450825f229360eea6bd9f716dd70。
 
@@ -70,3 +73,4 @@ OS-082 的真实 Vue 桌面同时运行两个独立代理，已完成任务提�
   包含归档，auto-ui-plan-134 指向精确交付 2fe9d5192497e108edd9ab8069a3a8f873942ed7。
   OS-082 已用等价构建从主干重跑双代理、下载、定位和重启持久性，也验证了 Notes
   legacy 单凭据实际桌面路由。准备删除已登记的临时证据与 worktree。
+- 2026-11-30 · cleaned。共享 os-082 组经 PowerShell 与 Git Bash 双 guard 检查，8 个检出、两个已合入开发分支和组目录已移除。已登记的 plan-134 证据全部折叠入归档后删除，临时 junction 只移除链接本身。无保留范围。
