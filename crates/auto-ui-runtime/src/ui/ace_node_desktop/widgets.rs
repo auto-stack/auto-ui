@@ -1811,9 +1811,18 @@ impl Renderer<'_> {
                         .children(children)
                         .build()
                 } else if el.tag == "preview-card" {
-                    View::container(View::col().spacing(8).children(children).build())
-                        .with_style(parsed)
-                        .build()
+                    // PLAN-132：对齐/伸展类落在内层列（示例区双向居中），外层
+                    // 容器承载边框、底色与内边距。
+                    let mut inner_style = parsed.clone();
+                    inner_style.classes.retain(|class| {
+                        matches!(class,
+                            StyleClass::Flex | StyleClass::FlexCol | StyleClass::FlexRow
+                            | StyleClass::ItemsCenter | StyleClass::JustifyCenter
+                            | StyleClass::MinHeight(_) | StyleClass::Gap(_))
+                    });
+                    let inner = View::col().spacing(8).children(children);
+                    let inner = if inner_style.classes.is_empty() { inner.build() } else { inner.with_style(inner_style).build() };
+                    View::container(inner).with_style(parsed).build()
                 } else {
                     View::col()
                         .spacing(spacing)
@@ -2780,7 +2789,7 @@ widget Preview {
         assert_eq!(state.overlays.get(&key), Some(&false));
     }
 
-    /// PLAN-132（AC-09）：`sheet` 的内容是贴视口边的浮层（按 `side` 选边，缺省右），
+    /// PLAN-132（AC-09）：`sheet` 的内容是贴视口边的浮层
     /// 触发器保留内部按钮的 variant，带遮罩关闭；开合沿用浮层状态。
     #[test]
     fn plan132_sheet_is_an_edge_popover_with_its_trigger_as_anchor() {

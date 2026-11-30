@@ -12,9 +12,12 @@
 //! `style_helpers` 的 row/col `gap-4`、`text|p` muted）。按钮 variant/size
 //! 复用 [`super::variants`]（PLAN-571/080：裸按钮 chromeless）。
 //!
-//! 具名偏离（相对 Design 22 §2）：标题色取 `text-foreground` 而非
+//! 具名偏离（相对 Design 22 §2）：①标题色取 `text-foreground` 而非
 //! `text-primary`。Auto 官方主题浅色档 `primary` 对背景只有 4.23:1，达不到
 //! PLAN-132 AC-08 的 4.5:1；用户指定的旧版参考图里标题也是正文色。
+//! ②标题不带 `mb-*`/`mt-*` 外边距：两端的垂直间距都由所在列的默认间距承担；
+//! Iced 的文本元素不支持边距类（带上会丢字号），保留外边距会让同一行里
+//! Vue 与 Iced 的标题错行。
 //!
 //! 消费方改动须同步更新 `docs/specs/ui/ace-base-style-parity.md` 的清单。
 
@@ -29,12 +32,12 @@ pub struct TagDefault {
 /// 基础控件的默认类表。顺序即清单顺序；`tag` 唯一（测试钉住）。
 pub const TAG_DEFAULTS: &[TagDefault] = &[
     // —— 排版（Design 22 §2；标题色见模块注记的具名偏离）——
-    TagDefault { tag: "h1", classes: "text-4xl font-bold tracking-tight text-foreground mb-4" },
-    TagDefault { tag: "h2", classes: "text-3xl font-bold tracking-tight text-foreground mt-8 mb-4" },
-    TagDefault { tag: "h3", classes: "text-xl font-semibold text-foreground mb-3" },
-    TagDefault { tag: "h4", classes: "text-lg font-semibold text-foreground mb-2" },
-    TagDefault { tag: "h5", classes: "text-base font-semibold text-foreground mb-1" },
-    TagDefault { tag: "h6", classes: "text-sm font-semibold text-foreground mb-1" },
+    TagDefault { tag: "h1", classes: "text-4xl font-bold tracking-tight text-foreground" },
+    TagDefault { tag: "h2", classes: "text-3xl font-bold tracking-tight text-foreground" },
+    TagDefault { tag: "h3", classes: "text-xl font-semibold text-foreground" },
+    TagDefault { tag: "h4", classes: "text-lg font-semibold text-foreground" },
+    TagDefault { tag: "h5", classes: "text-base font-semibold text-foreground" },
+    TagDefault { tag: "h6", classes: "text-sm font-semibold text-foreground" },
     TagDefault { tag: "p", classes: "text-base leading-7 text-muted-foreground" },
     TagDefault { tag: "text", classes: "text-base leading-7 text-muted-foreground" },
     TagDefault { tag: "label", classes: "text-sm font-medium leading-none" },
@@ -50,7 +53,8 @@ pub const TAG_DEFAULTS: &[TagDefault] = &[
     TagDefault { tag: "checkbox", classes: "h-4 w-4 rounded border border-primary accent-primary" },
     // —— 容器与展示 ——
     TagDefault { tag: "card", classes: "rounded-lg border bg-card p-4" },
-    TagDefault { tag: "preview-card", classes: "rounded-md border p-4" },
+    // 预览卡：示例区双向居中、留白充足（旧版参考：触发按钮位于预览区中央）。
+    TagDefault { tag: "preview-card", classes: "flex flex-col items-center justify-center rounded-md border p-10 min-h-24" },
     TagDefault { tag: "separator", classes: "w-full h-px bg-border" },
     TagDefault { tag: "badge", classes: "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold" },
     TagDefault { tag: "progress", classes: "h-2 w-full overflow-hidden rounded-full bg-primary/20" },
@@ -65,8 +69,13 @@ pub fn tag_default(tag: &str) -> Option<&'static str> {
 /// 裸按钮（无 variant/size）得到空串——外观完全归显式类。
 pub fn button_default(variant: &str, size: &str) -> String {
     let preset = super::variants::button_variant_preset(variant);
+    // 带 variant 的按钮不写 `size` 时取组件库的默认尺寸（h-10 px-4，shadcn
+    // Button 的 default size）；裸按钮（无 variant）保持无尺寸预设。
+    let default_sized = !preset.is_empty() && size.is_empty();
     let size_preset = if variant == "icon" && size.is_empty() {
         ""
+    } else if default_sized {
+        super::variants::button_size_preset("default")
     } else {
         super::variants::button_size_preset(size)
     };
@@ -154,7 +163,10 @@ mod tests {
     #[test]
     fn button_default_follows_variant_table() {
         assert_eq!(button_default("", ""), "");
-        assert_eq!(button_default("primary", ""), super::super::variants::button_variant_preset("primary"));
+        assert_eq!(
+            button_default("primary", ""),
+            format!("{} h-10 px-4", super::super::variants::button_variant_preset("primary"))
+        );
         assert_eq!(button_default("", "sm"), "h-9 px-3");
         assert_eq!(button_default("icon", ""), "h-7 w-7 px-0 py-0");
         assert_eq!(button_default("icon", "lg"), "h-7 w-7 px-0 py-0 h-11 px-8");
@@ -165,7 +177,7 @@ mod tests {
     fn defaults_js_is_a_plain_object_of_strings() {
         let js = render_defaults_js();
         assert!(js.starts_with('{') && js.ends_with('}'));
-        assert!(js.contains("\n  \"h1\": \"text-4xl font-bold tracking-tight text-foreground mb-4\","));
+        assert!(js.contains("\n  \"h1\": \"text-4xl font-bold tracking-tight text-foreground\","));
         assert!(js.contains("\"codeblock\": \"rounded-md border bg-muted"));
         assert!(!js.contains("\\u"), "ascii-only defaults");
     }

@@ -2657,13 +2657,13 @@ pub(crate) fn generate_index_css_with_tree(
     transition: background-color 0.3s ease, color 0.3s ease;
   }
   h1 {
-    @apply text-4xl font-bold tracking-tight text-primary mb-4;
+    @apply text-4xl font-bold tracking-tight text-foreground;
   }
   h2 {
-    @apply text-3xl font-bold tracking-tight text-primary mt-8 mb-4;
+    @apply text-3xl font-bold tracking-tight text-foreground;
   }
   h3 {
-    @apply text-xl font-semibold text-primary mb-3;
+    @apply text-xl font-semibold text-foreground;
   }
   h4 {
     @apply text-lg font-semibold mb-2;
