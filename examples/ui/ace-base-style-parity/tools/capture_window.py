@@ -111,6 +111,7 @@ def main():
     ap.add_argument("--click-method", default="mouse", choices=["mouse", "post"])
     ap.add_argument("--key", action="append", default=[], help="virtual key code (decimal) to really press before capturing")
     ap.add_argument("--click", action="append", default=[], help="logical x,y client coords to really click before capturing")
+    ap.add_argument("--hover", action="append", default=[], help="logical x,y client coords to really park the pointer on before capturing (no click)")
     ap.add_argument("--settle-ms", type=int, default=3500)
     ap.add_argument("--extra-env", action="append", default=[])
     a = ap.parse_args()
@@ -166,8 +167,8 @@ def main():
             user32.keybd_event(int(vk), 0, 0, 0)
             user32.keybd_event(int(vk), 0, 2, 0)
             time.sleep(0.6)
-        if a.click:
-            # real clicks land on whatever is on top: raise our window first
+        if a.click or a.hover:
+            # real input lands on whatever is on top: raise our window first
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
             user32.BringWindowToTop(hwnd)
             time.sleep(0.3)
@@ -196,6 +197,12 @@ def main():
                 user32.mouse_event(0x0002, 0, 0, 0, 0)
                 user32.mouse_event(0x0004, 0, 0, 0, 0)
             time.sleep(0.8)
+        for spec in a.hover:
+            hx, hy = (float(v) for v in spec.split(","))
+            hpt = wintypes.POINT(int(hx), int(hy))
+            user32.ClientToScreen(hwnd, ctypes.byref(hpt))
+            user32.SetCursorPos(hpt.x, hpt.y)
+            time.sleep(0.6)
         print("capture", hwnd, w, h, file=sys.stderr)
         ok, img = (printwindow(hwnd, w, h) if a.method == "printwindow" else grab(hwnd))
         print("captured", ok, img.size, file=sys.stderr)
