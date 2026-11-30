@@ -13,6 +13,47 @@ pub fn action_key(widget: &str, event: &str) -> String {
     format!("action_focus:{widget}:{event}")
 }
 
+/// 焦点环的线宽与外扩距离（逻辑像素）：与 Vue `base_defaults::FOCUS_RING`
+/// （`ring-2 ring-offset-2`）同一组数。
+pub const RING_WIDTH: f32 = 2.0;
+pub const RING_OFFSET: f32 = 2.0;
+/// 基础控件的圆角（`rounded-md`）；环的圆角 = 它 + 外扩量。
+const CONTROL_RADIUS: f32 = 6.0;
+
+/// 环画在控件外沿之外：向外扩一个线宽加一个偏移。
+pub fn ring_bounds(bounds: Rectangle) -> Rectangle {
+    let grow = RING_WIDTH + RING_OFFSET;
+    Rectangle {
+        x: bounds.x - grow,
+        y: bounds.y - grow,
+        width: bounds.width + grow * 2.0,
+        height: bounds.height + grow * 2.0,
+    }
+}
+
+/// 环色取主题 `ring` 令牌（与 Vue `ring-ring` 同源）。
+pub fn ring_color() -> iced::Color {
+    let (r, g, b) = crate::ui::style::theme::resolve_ring_rgb();
+    iced::Color::from_rgb8(r, g, b)
+}
+
+thread_local! {
+    // 包着文本框的焦点目标自己画环；文本框据此保持原边框，不叠一圈主色描边。
+    static WRAPPER_DRAWS_RING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 在 `f` 里投影子树期间声明：焦点环由外层焦点目标承担。
+pub fn wrapper_draws_ring<T>(f: impl FnOnce() -> T) -> T {
+    WRAPPER_DRAWS_RING.with(|flag| flag.set(true));
+    let value = f();
+    WRAPPER_DRAWS_RING.with(|flag| flag.set(false));
+    value
+}
+
+pub fn focus_ring_is_outside() -> bool {
+    WRAPPER_DRAWS_RING.with(|flag| flag.get())
+}
+
 pub fn control_id(widget: &str, event: &str, focus_key: Option<&str>) -> iced::widget::Id {
     iced::widget::Id::from(match focus_key.filter(|key| !key.is_empty()) {
         Some(key) => key.to_owned(),
@@ -313,11 +354,12 @@ where
         if tree.state.downcast_ref::<State<Message>>().focused {
             renderer.fill_quad(
                 renderer::Quad {
-                    bounds: layout.bounds(),
+                    bounds: ring_bounds(layout.bounds()),
                     border: iced::Border {
-                        color: inherited_style.text_color,
-                        width: 2.0,
-                        radius: 4.0.into(),
+                        color: ring_color(),
+                        width: RING_WIDTH,
+                        // 圆角随外扩量增大，环与控件圆角保持等距。
+                        radius: (CONTROL_RADIUS + RING_OFFSET).into(),
                     },
                     ..Default::default()
                 },
@@ -561,6 +603,33 @@ mod unfocus_tests {
 
     fn visit<T>(operation: &mut dyn widget::Operation<T>, state: &mut dyn widget::operation::Focusable) {
         operation.focusable(Some(&iced::widget::Id::new("control")), Rectangle::default(), state);
+    }
+
+    /// PLAN-132（AC-05）：环在控件外沿之外 2px，线宽 2px——与 Vue `ring-2
+    /// ring-offset-2` 同一组数。
+    #[test]
+    fn ring_bounds_grow_by_width_plus_offset_on_every_side() {
+        let bounds = Rectangle::new(iced::Point::new(10.0, 20.0), iced::Size::new(100.0, 40.0));
+        let ring = ring_bounds(bounds);
+        assert_eq!(ring, Rectangle::new(iced::Point::new(6.0, 16.0), iced::Size::new(108.0, 48.0)));
+        let ring_color = ring_color();
+        assert_eq!((ring_color.r, ring_color.g, ring_color.b), {
+            let (r, g, b) = crate::ui::style::theme::resolve_ring_rgb();
+            (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+        });
+    }
+
+    /// 包着文本框时声明只覆盖子树的投影期，之后恢复为假。
+    #[test]
+    fn wrapper_ring_flag_covers_only_the_declaration() {
+        assert!(!focus_ring_is_outside());
+        let seen = wrapper_draws_ring(|| {
+            let inside = focus_ring_is_outside();
+            let inner = wrapper_draws_ring(|| focus_ring_is_outside());
+            (inside, inner)
+        });
+        assert_eq!(seen, (true, true));
+        assert!(!focus_ring_is_outside());
     }
 
     /// PLAN-095: a modal without a focusable control takes the focus off the

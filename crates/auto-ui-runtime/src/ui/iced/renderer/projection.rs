@@ -115,7 +115,12 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         Some(derive_input_id(None, placeholder, *width, *password)),
                     _ => None,
                 };
-                let content = child.into_iced();
+                // PLAN-132：环由本层画在控件外侧，被包的文本框不再自己描主色边。
+                let content = if editor.is_some() {
+                    crate::ui::iced::focus_target::wrapper_draws_ring(|| child.into_iced())
+                } else {
+                    child.into_iced()
+                };
                 let id = iced::widget::Id::from(id);
                 let target = match activation {
                     Some(message) => crate::ui::iced::focus_target::FocusTarget::new(content, id, message),
@@ -1117,16 +1122,14 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         }
                         _ => bs,
                     };
-                    // Plan 423 P3: disabled 灰态 —— 文本色压成 zinc-500(全部
-                    // 状态压灰,禁用不应有可点提示)。
+                    // PLAN-132：禁用态与 Vue `disabled:opacity-50` 同向——整颗
+                    // 按钮（底、边、字）降到一半透明，取代原先只压灰文字。
                     let (mut bs, mut bs_hover, mut bs_active, mut bs_disabled) =
                         (bs, bs_hover, bs_active, bs_disabled);
                     if disabled {
-                        let gray = iced::Color::from_rgb8(113, 113, 122); // zinc-500
-                        bs.text_color = gray;
-                        bs_hover.text_color = gray;
-                        bs_active.text_color = gray;
-                        bs_disabled.text_color = gray;
+                        for style in [&mut bs, &mut bs_hover, &mut bs_active, &mut bs_disabled] {
+                            dim_button(style, 0.5);
+                        }
                     }
                     btn = btn.style(move |_, status| match status {
                         iced::widget::button::Status::Hovered => bs_hover,

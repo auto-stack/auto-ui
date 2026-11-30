@@ -565,8 +565,6 @@ fn color_token(color: &Color) -> Option<registry::TokenName> {
         Color::Error => T::Error,
         // PLAN-132：destructive 类取 `destructive` 令牌（与 Vue `--destructive` 同源）。
         Color::Destructive => T::Destructive,
-        // PLAN-132：destructive 类取 `destructive` 令牌（与 Vue `--destructive` 同源）。
-        Color::Destructive => T::Destructive,
         Color::Warning => T::Warning,
         Color::Success => T::Success,
         Color::Info => T::Info,
@@ -618,6 +616,16 @@ pub fn resolve_border_rgb() -> (u8, u8, u8) {
     active_theme()
         .resolve(registry::TokenName::Border, is_dark)
         .expect("活动主题 Border 槽：builtin 由 themes_core_complete 钉死；composed 含基座全表")
+}
+
+/// PLAN-132：键盘焦点环颜色——registry 的 `ring` 令牌，与 Vue `--ring`
+/// （`focus-visible:ring-ring`）同一个槽；无值时回退 `border`。
+pub fn resolve_ring_rgb() -> (u8, u8, u8) {
+    let is_dark = dark_mode();
+    current_scope()
+        .and_then(|s| s.resolve_rgb(registry::TokenName::Ring, is_dark))
+        .or_else(|| active_theme().resolve(registry::TokenName::Ring, is_dark))
+        .unwrap_or_else(resolve_border_rgb)
 }
 
 #[cfg(test)]

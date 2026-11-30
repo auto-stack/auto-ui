@@ -620,6 +620,17 @@ pub(super) fn plan050_mt_auto_spacer(classes: &[StyleClass]) -> bool {
         .any(|x| matches!(x, StyleClass::MarginTop(SizeValue::Auto)))
 }
 
+/// PLAN-132：禁用态压暗——底色、边框、文字的透明度同乘 `factor`（与 Vue
+/// `disabled:opacity-50` 同向）。渐变底无法逐段降透明，原样保留。
+pub(super) fn dim_button(style: &mut iced::widget::button::Style, factor: f32) {
+    let dim = |c: iced::Color| iced::Color { a: c.a * factor, ..c };
+    if let Some(iced::Background::Color(color)) = style.background.as_mut() {
+        *color = dim(*color);
+    }
+    style.text_color = dim(style.text_color);
+    style.border.color = dim(style.border.color);
+}
+
 pub(super) fn build_button_style(is: &IcedStyle) -> iced::widget::button::Style {
     use iced::Background;
     let has_radius = is.has_border_radius();
@@ -2334,9 +2345,12 @@ pub(super) fn build_input_shape<M: Clone + Debug + 'static>(
                 .map(|(r, g, b)| iced::Color::from_rgb8(r, g, b))
                 .unwrap_or(iced::Color::from_rgb8(59, 130, 246));
         let focus_border_width = (border_width + 1.0).max(2.0);
+        // PLAN-132：外层焦点目标画环（主题 ring 色、外扩 2px）时，聚焦态保持原边框。
+        let ring_outside = crate::ui::iced::focus_target::focus_ring_is_outside();
 
         input_widget = input_widget.style(move |_theme, status| {
-            let is_focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
+            let is_focused = !ring_outside
+                && matches!(status, iced::widget::text_input::Status::Focused { .. });
             let active_border_color = if is_focused {
                 focus_border_color
             } else if border_width > 0.0 {
