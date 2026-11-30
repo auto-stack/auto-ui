@@ -467,6 +467,16 @@ pub fn system_theme_bootstrap_js(indent: &str) -> String {
     s.push_str(&format!(
         "{indent}    document.documentElement.classList.toggle('dark', t === 'dark');\n"
     ));
+    // PLAN-132（AC-02）：首帧即确定 color-scheme（原生控件/滚动条跟随明暗）；
+    // system 模式的显式强调色按实际明暗取同档 `--primary`（此前恒按深色档钉死，
+    // 浅色 OS 下首帧就是错档）。
+    s.push_str(&format!(
+        "{indent}    document.documentElement.style.colorScheme = t;\n"
+    ));
+    s.push_str(&format!("{indent}    var ap = window.__AUTO_UI_ACCENT_PRIMARY__;\n"));
+    s.push_str(&format!(
+        "{indent}    if (ap) document.documentElement.style.setProperty('--primary', t === 'dark' ? ap.dark : ap.light);\n"
+    ));
     s.push_str(&format!("{indent}  }};\n"));
     s.push_str(&format!("{indent}  apply();\n"));
     s.push_str(&format!(

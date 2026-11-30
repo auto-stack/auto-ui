@@ -1599,6 +1599,11 @@ pub fn generate_index_html(
                 ));
             } else {
                 lines.push_str(&format!("    window.__AUTO_UI_THEME__ = '{}';\n", t));
+                // PLAN-132（AC-02）：显式模式首帧即定 color-scheme。
+                lines.push_str(&format!(
+                    "    document.documentElement.style.colorScheme = '{}';\n",
+                    t
+                ));
             }
         } else if system_fallback {
             lines.push_str(&auto_ui_compiler::style::theme::system_theme_bootstrap_js(
@@ -1606,13 +1611,25 @@ pub fn generate_index_html(
             ));
         }
         if let Some(a) = &accent_env {
-            let hsl = auto_ui_compiler::style::theme::accent_primary_hsl(a, dark)
+            // PLAN-132（AC-02）：system/未设置模式下两档都发布，由系统解析脚本按
+            // 实际明暗选用并在 OS 切换时重算；显式 light/dark 只钉对应档。
+            let light = auto_ui_compiler::style::theme::accent_primary_hsl(a, false)
                 .unwrap_or_else(|| "239 84% 67%".to_string());
+            let dark_hsl = auto_ui_compiler::style::theme::accent_primary_hsl(a, true)
+                .unwrap_or_else(|| "239 84% 77%".to_string());
+            let follows_system = !matches!(theme_env.as_deref(), Some("light") | Some("dark"));
             lines.push_str(&format!("    window.__AUTO_UI_ACCENT__ = '{}';\n", a));
-            lines.push_str(&format!(
-                "    document.documentElement.style.setProperty('--primary', '{}');\n",
-                hsl
-            ));
+            if follows_system {
+                lines.push_str(&format!(
+                    "    window.__AUTO_UI_ACCENT_PRIMARY__ = {{ light: '{}', dark: '{}' }};\n",
+                    light, dark_hsl
+                ));
+            } else {
+                lines.push_str(&format!(
+                    "    document.documentElement.style.setProperty('--primary', '{}');\n",
+                    if dark { dark_hsl } else { light }
+                ));
+            }
         }
         lines.push_str("    </script>\n");
         lines
@@ -16748,5 +16765,70 @@ widget App {
             format!("{err}").contains("生成期间发生变化"),
             "应具名置扣错误: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod plan132_first_frame_theme_tests {
+    //! PLAN-132（AC-02）：index.html 首帧引导——system 模式的强调色两档都发布、
+    //! 由系统脚本按实际明暗选用；显式模式钉对应档并声明 color-scheme。
+    use super::*;
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn html_with(theme: Option<&str>, accent: Option<&str>) -> String {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let saved = (
+            std::env::var("AUTO_UI_THEME").ok(),
+            std::env::var("AUTO_UI_ACCENT").ok(),
+        );
+        unsafe {
+            match theme {
+                Some(value) => std::env::set_var("AUTO_UI_THEME", value),
+                None => std::env::remove_var("AUTO_UI_THEME"),
+            }
+            match accent {
+                Some(value) => std::env::set_var("AUTO_UI_ACCENT", value),
+                None => std::env::remove_var("AUTO_UI_ACCENT"),
+            }
+        }
+        let html = generate_index_html("demo", Some("Demo"), None, None::<&str>);
+        unsafe {
+            match saved.0.as_deref() {
+                Some(value) => std::env::set_var("AUTO_UI_THEME", value),
+                None => std::env::remove_var("AUTO_UI_THEME"),
+            }
+            match saved.1.as_deref() {
+                Some(value) => std::env::set_var("AUTO_UI_ACCENT", value),
+                None => std::env::remove_var("AUTO_UI_ACCENT"),
+            }
+        }
+        html
+    }
+
+    #[test]
+    fn system_mode_publishes_both_accent_scales_and_color_scheme() {
+        let html = html_with(Some("system"), Some("coral"));
+        assert!(html.contains("window.__AUTO_UI_ACCENT_PRIMARY__ = { light: '4 43% 59%', dark: '4 43% 69%' };"), "{html}");
+        assert!(html.contains("document.documentElement.style.colorScheme = t;"), "{html}");
+        assert!(html.contains("t === 'dark' ? ap.dark : ap.light"), "{html}");
+        assert!(!html.contains("setProperty('--primary', '4 43% 69%')"), "system mode must not pin the dark scale: {html}");
+    }
+
+    #[test]
+    fn explicit_modes_pin_their_own_scale_and_color_scheme() {
+        let light = html_with(Some("light"), Some("coral"));
+        assert!(light.contains("setProperty('--primary', '4 43% 59%')"), "{light}");
+        assert!(light.contains("colorScheme = 'light';"), "{light}");
+        assert!(!light.contains("__AUTO_UI_ACCENT_PRIMARY__"), "{light}");
+        let dark = html_with(Some("dark"), Some("coral"));
+        assert!(dark.contains("setProperty('--primary', '4 43% 69%')"), "{dark}");
+        assert!(dark.contains("colorScheme = 'dark';"), "{dark}");
+    }
+
+    #[test]
+    fn system_script_without_accent_only_sets_mode() {
+        let html = html_with(Some("system"), None);
+        assert!(html.contains("document.documentElement.style.colorScheme = t;"), "{html}");
+        assert!(!html.contains("__AUTO_UI_ACCENT__"), "{html}");
     }
 }
