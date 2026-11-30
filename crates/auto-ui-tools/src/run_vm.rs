@@ -104,6 +104,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
 /// PLAN-1134（T-03）：`AUTO_UI_BACK_TOPOLOGY=merged|split`。split 在启动器里
 /// 起受检 back proxy（同一 `checked-desktop` 会话），把回环基址写进
 /// `AUTO_UI_CHECKED_BACK_SPLIT`；merged 清掉该基址，桌面桥挂进程内会话。
+#[cfg(feature = "ace-vue")]
 fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
     let topology = std::env::var("AUTO_UI_BACK_TOPOLOGY")
         .unwrap_or_default()
@@ -166,6 +167,11 @@ fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
             "unknown AUTO_UI_BACK_TOPOLOGY `{other}` (merged|split)"
         )),
     }
+}
+
+#[cfg(not(feature = "ace-vue"))]
+fn prepare_checked_back_topology(_entry: &Path) -> Result<(), String> {
+    Err("checked backend topology requires the ace-vue tool feature".into())
 }
 
 /// 入口同目录是否还有别的 `.at` 单元（产品多单元工程的判据）。
@@ -794,6 +800,7 @@ mod plan1134_launcher_tests {
     /// PLAN-1134（T-03）：启动器的拓扑选择——显式 split 起回环代理并把基址
     /// 交给 provider，显式 merged 清掉该基址；未知名具名失败（不静默）。
     #[test]
+    #[cfg(feature = "ace-vue")]
     fn topology_selection_is_explicit_and_named() {
         let dir = scratch("topology");
         let front = dir.join("src/front");
@@ -839,6 +846,7 @@ pub fn ping() int { return 7 }
 
     /// PLAN-1135（T-02）：启动器登记的照片根在两种拓扑下都能应答窗口读。
     #[test]
+    #[cfg(feature = "ace-vue")]
     fn photo_window_reads_are_registered_in_both_topologies() {
         let dir = scratch("photos");
         std::fs::create_dir_all(dir.join("src/front")).unwrap();

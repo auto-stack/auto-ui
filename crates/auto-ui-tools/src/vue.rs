@@ -8727,6 +8727,7 @@ fn ace_vue_sfcs(
     // handler（paint 的 21 个 handler 全在包面检查函数里）。生成件自包含
     // （子 widget 站点/通道已内联），故单件即根 App.vue。
     // PLAN-120：入口是否以 `use <unit>: <Store>` 导入同目录的纯 store 单元。
+    #[cfg(feature = "ace-vue")]
     let imports_store =
         auto_ui_runtime::ui::ace_package_sfc::same_package_store_import(at_path).is_some();
     #[cfg(feature = "ace-vue")]

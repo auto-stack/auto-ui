@@ -179,6 +179,7 @@ pub mod ase_m0_sessions;
 pub mod ase_browser_shell;
 // PLAN-1128 AutoScape：原生 Gallery 首批整合（轻量目录登记、教程/只读源码
 // 预览与来源修订核验；不创建 guest/服务）。
+#[cfg(feature = "ace-bridge")]
 pub mod ase_gallery;
 // PLAN-1119 AutoWeb：只读网络导航 worker（协议/缓存在 ase-m0 autoweb 层；
 // 本模块为 reqwest native-tls 网络执行 + 事件回投，复用 ase-m0 语法源）。

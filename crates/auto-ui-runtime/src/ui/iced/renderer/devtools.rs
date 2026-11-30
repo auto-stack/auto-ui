@@ -5265,6 +5265,7 @@ enum TickWrapMsg<M: Clone + Debug> {
     /// 由工作线程发出，空闲宿主据此立刻走一拍并重绘，不必等计时器。
     BackendWake,
     /// PLAN-1135: the scroll geometry of the last frame, read by an iced operation.
+    #[cfg(feature = "ace-bridge")]
     ViewportMeasured(String),
 }
 
@@ -5448,6 +5449,7 @@ where
             // 同线程,下一拍 api.mux_window_* 即真值。退化尺寸(Windows 开窗
             // /过渡态 winit 会发 Resized(0,0))拒收——0 会把投影 px 全归零
             // (分屏面板全蓝实录),保号上次真值。
+            #[cfg(feature = "ace-bridge")]
             TickWrapMsg::ViewportMeasured(json) => {
                 crate::ui::ace_node_desktop::NodeDesktopBridge::deliver_viewport_geometry(&json);
             }
@@ -5459,10 +5461,13 @@ where
             }
         }
         // PLAN-1135: a frame that has viewport children asks for the scroll geometry.
+        #[cfg(feature = "ace-bridge")]
         let viewport = crate::ui::ace_node_desktop::package_viewport::take_measure_request().then(|| {
             iced::advanced::widget::operate(crate::ui::iced::scroll_state_reader::ScrollStateReader::new())
                 .map(|map| TickWrapMsg::ViewportMeasured(serde_json::to_string(&map).unwrap_or_default()))
         }).unwrap_or_else(iced::Task::none);
+        #[cfg(not(feature = "ace-bridge"))]
+        let viewport = iced::Task::none();
         let focus = self.inner.take_focus_request().map_or_else(iced::Task::none, |request| {
             iced::advanced::widget::operate(request.operation())
                 .chain(iced_runtime::task::effect(iced_runtime::Action::Window(
