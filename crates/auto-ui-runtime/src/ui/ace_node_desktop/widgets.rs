@@ -893,7 +893,9 @@ impl Renderer<'_> {
             classes.to_owned()
         };
         View::Button {
-            disabled: action.is_none(),
+            // PLAN-132：禁用只来自 `disabled` 属性。没有处理器的按钮此前一律按
+            // disabled 渲染（Iced 禁用态不画面），variant 预设因此永远显不出来。
+            disabled: flag(el, "disabled"),
             label,
             onclick: action
                 .map(|action| self.action(action))
@@ -912,7 +914,7 @@ impl Renderer<'_> {
             classes.to_owned()
         };
         View::Button {
-            disabled: action.is_none(),
+            disabled: false,
             label,
             onclick: action
                 .map(|action| self.action(action))
@@ -1395,6 +1397,13 @@ impl Renderer<'_> {
                 }
                 ComponentViewItem::Element(el) => {
                     let mut classes = style(el);
+                    // PLAN-132：未写 style/class 的标签取共用默认表（与 Vue 产品
+                    // 输出同一来源）；显式样式在后，照常覆盖。
+                    if classes.is_empty() {
+                        if let Some(default) = plan132_default_classes(el) {
+                            classes = default;
+                        }
+                    }
                     if let Err(error) = self.append_conditional_classes(el, &mut classes) {
                         out.push(View::text(error));
                         continue;
@@ -1661,7 +1670,11 @@ impl Renderer<'_> {
                 View::container(View::empty()).with_style(style).build()
             }
             "codeblock" => {
-                View::text_styled(literal(el, "code").unwrap_or_default(), "text-sm font-mono")
+                // PLAN-132：代码块是带圆角边框与 muted 底的容器（共用默认值）。
+                let text = literal(el, "code").unwrap_or_default();
+                View::container(View::text_styled(text, "text-sm font-mono text-foreground"))
+                    .with_style(parsed)
+                    .build()
             }
             _ if self.state.button_targets.contains_key(&key) => {
                 // PLAN-131 P4：带 authored onclick 的任意标签（如 command-item）按派发按钮渲染。
@@ -1672,12 +1685,14 @@ impl Renderer<'_> {
                 let mut children = self.items(&el.items);
                 let label = el.label.as_ref().or_else(|| expression(el, "text"));
                 if let Some(label) = label.and_then(|expr| self.display(expr)) {
-                    let heading = match el.tag.as_str() {
-                        "h1" => "text-2xl font-bold text-foreground",
-                        "h2" => "text-lg font-semibold text-foreground",
+                    // PLAN-132：标题/正文的字号字重前景取共用默认表；容器已带同一
+                    // 类串（间距在外层），文字这里只取排版部分。
+                    let heading = match auto_ui_compiler::style::base_defaults::tag_default(&el.tag) {
+                        Some(_) if matches!(el.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "text" | "label") => "",
                         _ => "text-foreground",
                     };
-                    children.insert(0, View::text_styled(label, heading));
+                    let label_view = if heading.is_empty() { View::text(label) } else { View::text_styled(label, heading) };
+                    children.insert(0, label_view);
                 }
                 if let Some(axes) = scroll_axes(el, classes) {
                     let inner = if axes == ScrollAxes::X {
@@ -1738,20 +1753,22 @@ impl Renderer<'_> {
                     Some(RederivedLayout::Column) => false,
                     _ => matches!(el.tag.as_str(), "row" | "tr"),
                 };
+                // PLAN-132：行/列默认间距 16（共用表的 `gap-4`；Iced 渲染器不消费
+                // Gap 类，显式写入 spacing）。显式 gap-* 照旧生效，否则保持 8。
+                let spacing = auto_ui_compiler::style::base_defaults::gap_px(classes).map(|v| v as u16).unwrap_or(if style(el).is_empty() { 16 } else { 8 });
                 let base = if is_row {
                     View::row()
-                        .spacing(8)
+                        .spacing(spacing)
                         .with_style(parsed)
                         .children(children)
                         .build()
                 } else if el.tag == "preview-card" {
                     View::container(View::col().spacing(8).children(children).build())
-                        .padding(12)
                         .with_style(parsed)
                         .build()
                 } else {
                     View::col()
-                        .spacing(8)
+                        .spacing(spacing)
                         .with_style(parsed)
                         .children(children)
                         .build()
@@ -2087,6 +2104,47 @@ fn scroll_axes(element: &ComponentViewElement, classes: &str) -> Option<ScrollAx
 mod tests {
     use super::*;
     use ace_core::source::age_component::project_component_candidates;
+
+    /// PLAN-132（AC-03）：未写样式的按钮取共用预设；variant 与 size 生效，裸按钮
+    /// 保持 chromeless；没有处理器的按钮不再被当作 disabled。
+    #[test]
+    fn plan132_button_takes_shared_variant_preset() {
+        let source = r#"
+widget Buttons {
+    view {
+        col {
+            button (text: "Bare") {}
+            button (text: "Default", variant: "default") {}
+            button (text: "Primary", variant: "primary", size: "lg") {}
+        }
+    }
+}
+"#;
+        let nodes = project_component_candidates(source).expect("buttons project");
+        let tree = &nodes[0].view.tree;
+        let state = State::new(BTreeMap::new());
+        let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
+            panic!("expected a column");
+        };
+        let View::Column { children, .. } = &children[0] else {
+            panic!("expected the page column, got {:?}", children[0]);
+        };
+        let classes = |view: &WidgetView| match view {
+            View::Button { style, disabled, .. } => {
+                let style = style.as_ref().expect("button style");
+                (*disabled, style.classes.iter().map(|c| format!("{c:?}")).collect::<Vec<String>>())
+            }
+            other => panic!("expected a button, got {other:?}"),
+        };
+        let (bare_disabled, bare) = classes(&children[0]);
+        let (default_disabled, default) = classes(&children[1]);
+        let (primary_disabled, primary) = classes(&children[2]);
+        assert!(!bare_disabled && !default_disabled && !primary_disabled);
+        assert!(bare.is_empty(), "bare button stays chromeless: {bare:?}");
+        assert!(default.iter().any(|c| c.contains("Background")), "default: {default:?}");
+        assert!(primary.iter().any(|c| c.contains("Height")), "primary takes the size preset: {primary:?}");
+        assert!(primary.iter().any(|c| c.contains("PaddingLeft")) || primary.iter().any(|c| c.contains("Padding")), "{primary:?}");
+    }
 
     #[test]
     fn native_layout_preview_projects_absolute_children_without_changing_flow() {
@@ -3231,3 +3289,15 @@ widget Preview {
     }
 }
 
+
+/// PLAN-132：标签在未写 `style`/`class` 时的共用默认类串。按钮按 variant/size
+/// 取预设表；其余取基础默认表；表内无行的标签返回 `None`。
+pub(super) fn plan132_default_classes(el: &ComponentViewElement) -> Option<String> {
+    if el.tag == "button" {
+        let variant = literal(el, "variant").unwrap_or_default();
+        let size = literal(el, "size").unwrap_or_default();
+        let classes = auto_ui_compiler::style::base_defaults::button_default(variant, size);
+        return (!classes.is_empty()).then_some(classes);
+    }
+    auto_ui_compiler::style::base_defaults::tag_default(&el.tag).map(str::to_owned)
+}

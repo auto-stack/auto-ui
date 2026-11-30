@@ -1617,17 +1617,21 @@ fn render_items(
                     continue;
                 }
                 let tag = match el.tag.as_str() {
-                    "col" | "row" | "scroll" | "mouse-area" => "div",
-                    "text" if ctx.scroll_depth > 0 => "span",
+                    "col" | "row" | "scroll" | "mouse-area" | "card" => "div",
+                    "text" => "span",
                     "slider" => "input",
+                    "checkbox" => "input",
                     other => other,
                 };
                 let mut classes: Vec<String> = Vec::new();
-                if el.tag == "col" {
-                    classes.push("flex flex-col".into());
+                // PLAN-132：未写 style/class 的标签取共用默认表（与 Iced 投影
+                // 同一来源）；显式 class 追加在后，照常覆盖默认值。
+                if let Some(default) = plan132_default_classes(el) {
+                    classes.push(default);
                 }
-                if el.tag == "row" {
-                    classes.push("flex flex-row".into());
+                // PLAN-132：row/col 的 flex 方向是结构性的，显式样式只替换默认值部分。
+                if matches!(el.tag.as_str(), "col" | "row") && !classes.iter().any(|c| c.starts_with("flex ")) {
+                    classes.insert(0, if el.tag == "col" { "flex flex-col" } else { "flex flex-row" }.into());
                 }
                 if el.tag == "scroll" {
                     classes.push("overflow-y-auto".into());
@@ -1686,6 +1690,15 @@ fn render_items(
                 }
                 append_conditional_classes(el, &mut classes, &mut bound_classes)?;
                 ctx.push_str(&format!("<{tag}"));
+                if let Some(id) = crate::ui::ace_widget_props::literal(el, "id") {
+                    ctx.push_str(&format!(" id=\"{}\"", escape_attr(id)));
+                }
+                if el.tag == "checkbox" {
+                    ctx.push_str(" type=\"checkbox\"");
+                    if crate::ui::ace_widget_props::literal(el, "checked") == Some("true") {
+                        ctx.push_str(" checked");
+                    }
+                }
                 let scroll = el.tag == "scroll"
                     || classes.iter().any(|class| {
                         class.split_whitespace().any(|name| {
@@ -1738,14 +1751,10 @@ fn render_items(
                         let value = class_binding_expr(label)?;
                         ctx.push_str(&format!("<span v-text=\"{value}\"></span>"));
                     }
-                } else if matches!(el.tag.as_str(), "span" | "td") {
-                    if let Some(label) = crate::ui::ace_widget_props::literal(el, "text") {
-                        ctx.push_str(&escape_html(label));
-                    }
-                } else if matches!(el.tag.as_str(), "span" | "td") {
-                    if let Some(label) = crate::ui::ace_widget_props::literal(el, "text") {
-                        ctx.push_str(&escape_html(label));
-                    }
+                } else if let Some(label) = crate::ui::ace_widget_props::literal(el, "text") {
+                    // PLAN-132：`text:` 属性是任何元素的标签内容（此前只有
+                    // span/td 消费它，h1/button/label 写 `(text: "…")` 得到空元素）。
+                    ctx.push_str(&escape_html(label));
                 }
                 ctx.scroll_depth += usize::from(scroll);
                 let children = render_items(&el.items, ctx);
@@ -1757,6 +1766,26 @@ fn render_items(
         }
     }
     Ok(())
+}
+
+/// PLAN-132：标签在未写 `style`/`class` 时得到的共用默认类串。按钮按
+/// variant/size 取预设表；其余标签取基础默认表；有显式样式的标签不取
+/// 默认值（作者覆盖仍然逐类生效，无需再叠默认值）。
+fn plan132_default_classes(el: &ace_core::source::age_component::ComponentViewElement) -> Option<String> {
+    use crate::ui::ace_widget_props::literal;
+    let explicit = literal(el, "style").is_some() || literal(el, "class").is_some();
+    if explicit {
+        return None;
+    }
+    if el.tag == "button" {
+        let variant = literal(el, "variant").unwrap_or_default();
+        let size = literal(el, "size").unwrap_or_default();
+        let classes = auto_ui_compiler::style::base_defaults::button_default(variant, size);
+        return (!classes.is_empty()).then_some(classes);
+    }
+    let scroll = if el.tag == "scroll" { " overflow-y-auto" } else { "" };
+    auto_ui_compiler::style::base_defaults::tag_default(&el.tag)
+        .map(|classes| format!("{classes}{scroll}"))
 }
 
 fn escape_html(s: &str) -> String {

@@ -6146,12 +6146,16 @@ impl Component for AceNodeDesktopWindow {
             (after, view)
         });
         let routed = outlet.is_some();
-        let padding = match shell.package_frames.as_slice() {
-            [frame] if package_view::owns_viewport(frame) => 0,
-            _ => 24,
-        };
+        let _ = shell.package_frames.as_slice();
         let content = render_host_frame(shell, outlet, routed, &mut dialogs);
-        View::col().padding(padding).child(content).children(dialogs).build()
+        // PLAN-132（AC-09）：独立窗口的根画布默认覆盖整个客户区——宿主不再
+        // 外加留边（页面自带内边距照常生效），主题背景由根画布铺满。
+        // 模态弹层是同一棵树的子节点，遮罩按窗口客户区绘制（见 `iced::popover`）。
+        View::col()
+            .style("w-full h-full bg-background text-foreground")
+            .child(content)
+            .children(dialogs)
+            .build()
     }
 }
 

@@ -24,7 +24,9 @@ static RUNTIME_SRC: LazyLock<PathBuf> = LazyLock::new(|| {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui")
 });
 
+/// Vue 侧有两条产品输出：包面的受检渲染器，与 AV `widget` 页的模板生成器。
 const VUE_CHECKED: &str = "crates/auto-ui-runtime/src/ui/ace_package_sfc/checked_widget_view.js";
+const VUE_TEMPLATE: &str = "crates/auto-ui-runtime/src/ui/ace_package_sfc.rs";
 const ICED_WIDGETS: &str = "crates/auto-ui-runtime/src/ui/ace_node_desktop/widgets.rs";
 
 fn inventory() -> serde_json::Value {
@@ -67,18 +69,12 @@ fn id_counts(source: &str) -> BTreeMap<String, usize> {
     counts
 }
 
-fn renderer_file(side: &str) -> &'static str {
+fn renderer_files(side: &str) -> &'static [&'static str] {
     match side {
-        "vue" => VUE_CHECKED,
-        "iced" => ICED_WIDGETS,
+        "vue" => &[VUE_CHECKED, VUE_TEMPLATE],
+        "iced" => &[ICED_WIDGETS],
         other => panic!("unknown renderer side `{other}`"),
     }
-}
-
-fn renderer_handles(source: &str, tag: &str) -> bool {
-    let quoted = format!("\"{tag}\"");
-    let single = format!("'{tag}'");
-    source.contains(&quoted) || source.contains(&single)
 }
 
 fn sample_ids(inventory: &serde_json::Value) -> Vec<String> {
@@ -104,6 +100,16 @@ fn by_route(sources: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         }
     }
     routes
+}
+
+/// 一端"接住"一个标签 = 渲染器源码里有该标签的专门分支，或该标签在共用
+/// 默认表里有行（两端都从 `items()`/通用发射点统一取表，不再逐标签写分支）。
+fn renderer_handles(source: &str, tag: &str) -> bool {
+    let quoted = format!("\"{tag}\"");
+    let single = format!("'{tag}'");
+    source.contains(&quoted) || source.contains(&single)
+        || auto_ui_compiler::style::base_defaults::tag_default(tag).is_some()
+        || auto_ui_compiler::style::variants::button_variant_preset(tag) != tag
 }
 
 #[test]
@@ -190,9 +196,11 @@ fn every_sample_has_a_branch_in_both_renderers() {
         let mut actual_missing = Vec::new();
         for side in ["vue", "iced"] {
             let renderer = row[side].as_str().unwrap_or_else(|| panic!("sample `{id}` has no {side} renderer"));
-            let rel = renderer_file(side);
-            let source = cache.entry(rel).or_insert_with(|| renderer_source(rel));
-            if !renderer_handles(source, tag) {
+            let handles = renderer_files(side).into_iter().any(|rel| {
+                let source = cache.entry(rel).or_insert_with(|| renderer_source(rel));
+                renderer_handles(source, tag)
+            });
+            if !handles {
                 actual_missing.push(side);
             }
         }

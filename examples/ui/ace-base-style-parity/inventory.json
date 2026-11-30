@@ -203,10 +203,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "c-col",
@@ -220,10 +217,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "c-preview-card",
@@ -251,10 +245,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "c-row",
@@ -380,10 +371,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "f-textarea",
@@ -481,10 +469,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "t-h2",
@@ -512,11 +497,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue",
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "t-h4",
@@ -530,11 +511,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue",
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "t-h5",
@@ -548,11 +525,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue",
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "t-h6",
@@ -566,11 +539,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue",
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "t-label",
@@ -598,10 +567,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "t-text",
@@ -685,10 +651,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "o-col-override",
@@ -702,10 +665,7 @@
       "size": null,
       "explicit_override": true,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "iced"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "o-grid",
@@ -733,10 +693,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets",
-      "missing_branch": [
-        "vue"
-      ]
+      "iced": "widgets"
     },
     {
       "id": "o-h2-default",

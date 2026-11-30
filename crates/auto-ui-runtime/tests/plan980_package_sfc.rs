@@ -80,7 +80,8 @@ widget ChartLegend {
         &[unit("app", "main", source), unit("stylekit", "styles", styles)],
         "app::main",
     ).expect("the official stylekit provides its public literal");
-    assert!(sfc.contains(r#"<text class="text-xs text-muted-foreground">Series 1</text>"#), "{sfc}");
+    // PLAN-132：`text` 元素投影为合法的 `<span>`（此前输出非法的 `<text>`）。
+    assert!(sfc.contains(r#"<span class="text-xs text-muted-foreground">Series 1</span>"#), "{sfc}");
 }
 
 #[test]
@@ -238,9 +239,10 @@ widget ProgressView {
     let sfc = generate_package_sfc(&[unit("app", "main", source)], "app::main")
         .expect("progress widget generates through the package route");
     for expected in [
-        r#"<progress value="33" max="100"></progress>"#,
-        r#"<progress :value="current" max="12"></progress>"#,
-        r#"<progress value="0" max="100"></progress>"#,
+        // PLAN-132：未写样式的 progress 取共用默认类串。
+        r#"<progress class="h-2 w-full overflow-hidden rounded-full bg-primary/20" value="33" max="100"></progress>"#,
+        r#"<progress class="h-2 w-full overflow-hidden rounded-full bg-primary/20" :value="current" max="12"></progress>"#,
+        r#"<progress class="h-2 w-full overflow-hidden rounded-full bg-primary/20" value="0" max="100"></progress>"#,
     ] {
         assert!(sfc.contains(expected), "missing {expected}: {sfc}");
     }

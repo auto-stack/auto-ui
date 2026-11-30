@@ -363,15 +363,48 @@ impl FrameView<'_> {
         }
         // PLAN-120：menubar 条目是按钮；勾选条目按 `checked` 前置对勾。
         let checked_item = element.tag == "menubar-checkbox-item";
+        // PLAN-132：按钮始终是按钮。没有点击目标时此前退化为通用列（variant
+        // 预设永远显不出来）；现以空操作派发保留控件形态。
+        if element.tag == "button" && click.is_none() && link.is_none() && !children.is_empty() {
+            let text_label = label
+                .or_else(|| prop(element, "text"))
+                .map(str::to_owned)
+                .or_else(|| first_text(&element.children).map(str::to_owned))
+                .or_else(|| prop(element, "icon").map(str::to_owned))
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| prop(element, "aria-label").unwrap_or_default().to_owned());
+            if label.is_none() && !text_label.is_empty() {
+                children.clear();
+            }
+            let content = (!children.is_empty()).then(|| {
+                Box::new(View::row().spacing(6).children(children).build())
+            });
+            let text = text_label;
+            return self.focusable(View::Button {
+                label: text,
+                onclick: NodeDesktopMsg::BridgeTick,
+                style,
+                on_right_click: None,
+                content,
+                disabled: prop(element, "disabled") == Some("true"),
+                keyboard: None,
+            }, path, None);
+        }
         if matches!(element.tag.as_str(), "button" | "alert-dialog-action" | "alert-dialog-cancel"
             | "menubar-item" | "menubar-checkbox-item")
             || link.is_some()
         {
             if let Some(onclick) = click {
                 let icon = prop(element, "icon");
-                let label = label.or_else(|| first_text(&element.children))
-                    .filter(|label| !label.is_empty()).or(icon)
-                    .or_else(|| prop(element, "aria-label")).unwrap_or_default();
+                // PLAN-132：`text` 属性也是按钮标签（包面元素的标签此前只认
+                // `label` 与子文本，`(text: "Open", variant: …)` 得到空按钮）。
+                let label = label
+                    .or_else(|| prop(element, "text"))
+                    .or_else(|| first_text(&element.children))
+                    .filter(|label| !label.is_empty())
+                    .or(icon)
+                    .or_else(|| prop(element, "aria-label"))
+                    .unwrap_or_default();
                 let label = if checked_item && prop(element, "checked") == Some("true") {
                     format!("✓ {label}")
                 } else {
@@ -960,6 +993,12 @@ fn style(element: &WidgetElement) -> Option<Style> {
         (Some(first), Some(second)) => Style::parse(&format!("{first} {second}")).ok(),
         (Some(one), None) => Style::parse(one).ok(),
         _ => {
+            if element.tag == "button" {
+                let variant = prop(element, "variant").unwrap_or_default();
+                let size = prop(element, "size").unwrap_or_default();
+                let classes = auto_ui_compiler::style::base_defaults::button_default(variant, size);
+                return (!classes.is_empty()).then(|| Style::parse(&classes).ok()).flatten();
+            }
             let default = match element.tag.as_str() {
                 "h1" => "text-2xl font-semibold",
                 "h2" => "text-lg font-semibold",
@@ -974,7 +1013,12 @@ fn style(element: &WidgetElement) -> Option<Style> {
                 "alert-dialog-footer" | "dialog-footer" => "justify-end gap-2",
                 "alert-dialog-cancel" => "border bg-background text-foreground rounded-md px-4 py-2",
                 "alert-dialog-action" => "bg-primary text-primary-foreground rounded-md px-4 py-2",
-                _ => return None,
+                // PLAN-132：其余标签取共用默认表（与 Vue 产品输出、组件面
+                // `widgets` 同一来源）。
+                _ => match auto_ui_compiler::style::base_defaults::tag_default(&element.tag) {
+                    Some(classes) => classes,
+                    None => return None,
+                },
             };
             Style::parse(default).ok()
         }

@@ -70,11 +70,21 @@ pub(super) fn render(
             render_items(&element.items, ctx)?;
             ctx.push_str("</div>");
         }
+        // PLAN-132：代码块取共用默认值（圆角边框 + muted 底），显式样式在后覆盖。
         "codeblock" => {
             let code = literal(element, "code").unwrap_or_default();
-            ctx.push_str(&format!("<pre><code>{}</code></pre>", escape_html(code)));
+            let classes = match style(element) {
+                classes if classes.is_empty() => {
+                    auto_ui_compiler::style::base_defaults::tag_default("codeblock").unwrap_or_default().to_owned()
+                }
+                classes => format!(
+                    "{} {classes}",
+                    auto_ui_compiler::style::base_defaults::tag_default("codeblock").unwrap_or_default()
+                ),
+            };
+            ctx.push_str(&format!("<pre class=\"{}\"><code>{}</code></pre>", escape_attr(&classes), escape_html(code)));
         }
-        "separator" => ctx.push_str("<hr />"),
+        "separator" => ctx.push_str("<hr class=\"w-full h-px bg-border\" />"),
         _ => return Ok(false),
     }
     Ok(true)
