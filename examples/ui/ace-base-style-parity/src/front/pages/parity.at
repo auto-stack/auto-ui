@@ -6,7 +6,7 @@
 
 widget ParityPage {
     view {
-        col (style: "p-6 items-start") {
+        col (style: "p-6") {
             h1 (text: "Base style parity", id: "t-h1") {}
             p (text: "Paragraph body text uses the default muted body colour.", id: "t-p") {}
 

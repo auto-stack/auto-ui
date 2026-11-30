@@ -50,14 +50,17 @@ pub const TAG_DEFAULTS: &[TagDefault] = &[
     // —— 表单（Design 22 §3）——
     TagDefault { tag: "input", classes: "w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground" },
     TagDefault { tag: "textarea", classes: "w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground min-h-20" },
+    // 原生控件的选中色/进度填充用 accent-color 接到主题主色（浏览器默认是系统蓝/
+    // 系统绿，与 Iced 自绘控件对不上）。
     TagDefault { tag: "checkbox", classes: "h-4 w-4 rounded border border-primary accent-primary" },
+    TagDefault { tag: "slider", classes: "w-full accent-primary" },
     // —— 容器与展示 ——
     TagDefault { tag: "card", classes: "rounded-lg border bg-card p-4" },
     // 预览卡：示例区双向居中、留白充足（旧版参考：触发按钮位于预览区中央）。
     TagDefault { tag: "preview-card", classes: "flex flex-col items-center justify-center rounded-md border p-10 min-h-24" },
     TagDefault { tag: "separator", classes: "w-full h-px bg-border" },
     TagDefault { tag: "badge", classes: "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold" },
-    TagDefault { tag: "progress", classes: "h-2 w-full overflow-hidden rounded-full bg-primary/20" },
+    TagDefault { tag: "progress", classes: "h-2 w-full overflow-hidden rounded-full bg-primary/20 accent-primary" },
     // —— 表格：整表圆角边框，单元格内边距 + 下分隔线，表头 muted 底 ——
     TagDefault { tag: "table", classes: "w-full border rounded-md" },
     TagDefault { tag: "tr", classes: "flex flex-row" },

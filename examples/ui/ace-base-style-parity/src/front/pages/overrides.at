@@ -5,7 +5,7 @@
 
 widget OverridesPage {
     view {
-        col (style: "p-6 items-start gap-6") {
+        col (style: "p-6 gap-6") {
             h1 (text: "Explicit overrides", id: "o-h1") {}
 
             grid (cols: 2, id: "o-grid") {
