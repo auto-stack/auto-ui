@@ -76,6 +76,26 @@ fn ac_page_modules(app: &Path, source: &str) -> Result<Vec<PathBuf>, String> {
             }
         }
     }
+    // Type-only and store-only supports (`types.at`, `*_store.at`, shared
+    // helpers) are referenced by name without a `use` line; the full AV module
+    // set always carries them (017's `NewMessage(Message)` lives in
+    // `chat_store.at` while `type Message` is in `types.at`). Keep the
+    // project's direct `front/*.at` supports; only unreferenced sibling
+    // **pages** are excluded. The shell `app.at` is not a support unit.
+    let front = front_dir_of(app);
+    if let Ok(entries) = std::fs::read_dir(&front) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == app || !path.is_file() {
+                continue;
+            }
+            let is_at = path.extension().is_some_and(|ext| ext == "at");
+            let is_shell = path.file_name().is_some_and(|name| name == "app.at");
+            if is_at && !is_shell {
+                selected.insert(path);
+            }
+        }
+    }
     Ok(selected.into_iter().collect())
 }
 
@@ -651,6 +671,27 @@ mod tests {
         assert!(
             units.iter().any(|unit| unit.package == "components" && unit.id == "fs_util"),
             "the `components.fs_util` import must travel as the components package"
+        );
+    }
+
+    #[test]
+    fn type_only_front_supports_stay_in_the_page_closure() {
+        let project = tempfile::tempdir().unwrap();
+        let front = project.path().join("src/front");
+        let pages = front.join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        let page = pages.join("entry.at");
+        std::fs::write(
+            &page,
+            "widget Entry {\n    msg { Load }\n    model { x int = 0 }\n    on { .Load -> { .x = 1 } }\n    view { text \"x\" {} }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(front.join("types.at"), "type Row {\n    x int\n}\n").unwrap();
+        let source = std::fs::read_to_string(&page).unwrap();
+        let modules = ac_page_modules(&page, &source).unwrap();
+        assert!(
+            modules.iter().any(|path| path.ends_with("types.at")),
+            "a type-only front support is visible to the page even without a use line"
         );
     }
 
