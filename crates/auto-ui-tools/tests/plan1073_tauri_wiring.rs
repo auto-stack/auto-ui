@@ -194,8 +194,9 @@ fn p1073_lane_carries_contract_call_handlers() {
 }
 
 /// Review #3 (F-19): store-unit sources must keep the component-source prep
-/// (store inlining). The predicate that selects prep excludes only the
-/// contract client import. A minimal store unit keeps the case cheap (a full
+/// (store inlining): the handler calls `store.Bump()`, which is only derivable
+/// when the store unit was resolved and inlined — without the unit the same
+/// source is a hard refusal. A minimal store unit keeps the case cheap (a full
 /// application is ~10s and would breach the 10-second new-case gate).
 #[test]
 fn p1073_store_unit_source_still_preps_and_generates() {
@@ -249,7 +250,10 @@ widget App {
     }
 
     on {
-        .Bump -> { .title = \"t\" }
+        .Bump -> {
+            store.Bump()
+            .title = \"t\"
+        }
     }
 }
 ",
