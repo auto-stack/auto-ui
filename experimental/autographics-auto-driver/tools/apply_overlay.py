@@ -22,6 +22,11 @@ if len(sys.argv) != 2:
 source = pathlib.Path(sys.argv[1]).resolve()
 manifest = json.loads(manifest_path.read_text())
 files = manifest["files"]
+replaced = manifest.get("replaces", [])
+if replaced not in ([], ["crates/auto-bindgen"]) or any(
+    path + "/Cargo.toml" not in files for path in replaced
+):
+    sys.exit("FAIL unexpected or incomplete SDK overlay replacement root")
 staging = root / ".sdk-overlay.tmp"
 if staging.exists():
     shutil.rmtree(staging)
@@ -47,7 +52,7 @@ if problems:
         print(" ", p)
     sys.exit(1)
 # 清单里已不存在的旧文件必须清掉，否则 verify 会看到"多余文件"（半应用状态）。
-ROOTS = ("experimental/ace", "crates/auto-tool-execution", "stdlib/ace")
+ROOTS = ("experimental/ace", "crates/auto-tool-execution", "stdlib/ace", *replaced)
 for root in ROOTS:
     base = sdk / root
     if not base.is_dir():
@@ -58,8 +63,10 @@ for root in ROOTS:
         rel = path.relative_to(sdk).as_posix()
         if rel not in files:
             path.unlink()
-for rel in files:
+for rel, digest in files.items():
     dst = sdk / rel
+    if dst.is_file() and hashlib.sha256(dst.read_bytes()).hexdigest() == digest:
+        continue
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(staging / rel, dst)
 shutil.rmtree(staging, ignore_errors=True)

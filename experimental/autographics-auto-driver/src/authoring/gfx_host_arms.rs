@@ -32,8 +32,11 @@ use super::{
 };
 use ace_av::age_gfx::{AgeGfxFault, AgeGfxHost, AgeGfxReturn};
 use ace_av_core::contract::{StrHandle, Value};
+use ace_core::source::age_resources::TILE_MAP_LOAD_SYMBOL;
+use agp::render2d::tilemap::{TileMapAsset, TileMapFrame};
 use std::{
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
@@ -159,8 +162,10 @@ pub struct QueryTokenBook {
 
 /// The neutral provider: rows + host state (input/dt/render tokens) + an asset
 /// root for `image2d.png`. Charging is the 981 session's job, never this type's.
+#[derive(Clone)]
 pub struct NeutralGfxHost {
     rows: Vec<HostRow>,
+    tilemap: Option<Arc<TileMapFrame>>,
     asset_root: PathBuf,
     input: (i32, f32, f32, bool),
     dt: f32,
@@ -178,10 +183,30 @@ pub struct NeutralGfxHost {
     last_ctx: Option<CallFact>,
 }
 
+struct Collider {
+    id: i32,
+    lo: [f32; 2],
+    hi: [f32; 2],
+    tile: bool,
+}
+
+impl Collider {
+    fn clip_pair(&self, near: f32, far: f32) -> (f32, f32) {
+        // Grid tiles admit travel in both directions while existing 058
+        // row queries retain their original directional clipping rule.
+        if self.tile {
+            (near.min(far), near.max(far))
+        } else {
+            (near, far)
+        }
+    }
+}
+
 impl NeutralGfxHost {
     pub fn new(rows: Vec<HostRow>, asset_root: impl Into<PathBuf>) -> Self {
         Self {
             rows,
+            tilemap: None,
             asset_root: asset_root.into(),
             input: (2, 0.0, 0.0, false),
             dt: 1.0 / 60.0,
@@ -195,6 +220,11 @@ impl NeutralGfxHost {
             last_ctx: None,
         }
     }
+    /// The render and query owners share the same immutable Tick projection.
+    pub fn set_tilemap(&mut self, frame: Option<Arc<TileMapFrame>>) {
+        self.tilemap = frame;
+    }
+
     pub fn rows(&self) -> &[HostRow] {
         &self.rows
     }
@@ -319,12 +349,32 @@ impl NeutralGfxHost {
         Ok(row)
     }
 
-    fn candidate(&self, mover: i32, visible_only: bool) -> impl Iterator<Item = &HostRow> {
-        self.rows.iter().filter(move |r| {
-            r.ordinal as i32 != mover
-                && r.layer != Layer::RenderOnly
-                && !(visible_only && !r.visible)
-        })
+    fn candidate(&self, mover: i32, visible_only: bool) -> impl Iterator<Item = Collider> + '_ {
+        let rows = self
+            .rows
+            .iter()
+            .filter(move |row| {
+                row.ordinal as i32 != mover
+                    && row.layer != Layer::RenderOnly
+                    && (!visible_only || row.visible)
+            })
+            .map(|row| Collider {
+                id: row.ordinal as i32,
+                lo: row.lo(),
+                hi: row.hi(),
+                tile: false,
+            });
+        let tiles = self.tilemap.iter().flat_map(|frame| {
+            frame.solid_cells().iter().map(|&cell| Collider {
+                // The first 128 identifiers are reserved by the UI058 row profile.
+                // Tile handles are query results only, never writable row ordinals.
+                id: 128 + frame.asset().key_for_cell(cell).expect("projected cell"),
+                lo: cell.map(|axis| axis as f32),
+                hi: cell.map(|axis| (i64::from(axis) + 1) as f32),
+                tile: true,
+            })
+        });
+        rows.chain(tiles)
     }
 
     /// `age.query2d.segment.v1`: bare-box slab query, nearest t, ties by lower
@@ -346,15 +396,16 @@ impl NeutralGfxHost {
             ));
         }
         let (dx, dy) = (bx - ax, by - ay);
-        let mut target = -1i32;
+        let mut target: Option<Collider> = None;
         let mut fraction = 2.0f32;
         for r in self.candidate(mover, visible_only) {
-            let (lo, hi) = (r.lo(), r.hi());
+            let (lo, hi) = (r.lo, r.hi);
             let mut enter = 0.0f32;
             let mut leave = 1.0f32;
             if dx != 0.0 {
                 let near = (lo[0] - ax) / dx;
                 let far = (hi[0] - ax) / dx;
+                let (near, far) = r.clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -366,6 +417,7 @@ impl NeutralGfxHost {
             if dy != 0.0 {
                 let near = (lo[1] - ay) / dy;
                 let far = (hi[1] - ay) / dy;
+                let (near, far) = r.clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -378,10 +430,10 @@ impl NeutralGfxHost {
             if enter >= fraction {
                 continue;
             }
-            target = r.ordinal as i32;
+            target = Some(r);
             fraction = enter;
         }
-        if target < 0 {
+        let Some(target) = target else {
             return Ok(Cast2D {
                 hit: false,
                 node: -1,
@@ -391,13 +443,8 @@ impl NeutralGfxHost {
                 normal_x: 0.0,
                 normal_y: 0.0,
             });
-        }
-        let row = self
-            .rows
-            .iter()
-            .find(|r| r.ordinal as i32 == target)
-            .expect("target row");
-        let (lo, hi) = (row.lo(), row.hi());
+        };
+        let (lo, hi) = (target.lo, target.hi);
         let mut nx = 0.0f32;
         let mut ny = 0.0f32;
         if ax < lo[0] || ax > hi[0] {
@@ -415,7 +462,7 @@ impl NeutralGfxHost {
         }
         Ok(Cast2D {
             hit: true,
-            node: target,
+            node: target.id,
             t: fraction,
             point_x: ax + fraction * dx,
             point_y: ay + fraction * dy,
@@ -441,10 +488,10 @@ impl NeutralGfxHost {
             ));
         }
         let origin = m.world;
-        let mut target = -1i32;
+        let mut target: Option<Collider> = None;
         let mut fraction = 2.0f32;
         for r in self.candidate(mover, visible_only) {
-            let (lo, hi) = (r.lo(), r.hi());
+            let (lo, hi) = (r.lo, r.hi);
             let l = lo[0] - m.half[0];
             let h = hi[0] + m.half[0];
             let yl = lo[1] - m.half[1];
@@ -454,6 +501,7 @@ impl NeutralGfxHost {
             if dx != 0.0 {
                 let near = (l - origin[0]) / dx;
                 let far = (h - origin[0]) / dx;
+                let (near, far) = r.clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -465,6 +513,7 @@ impl NeutralGfxHost {
             if dy != 0.0 {
                 let near = (yl - origin[1]) / dy;
                 let far = (yh - origin[1]) / dy;
+                let (near, far) = r.clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -476,10 +525,10 @@ impl NeutralGfxHost {
             if enter >= fraction {
                 continue;
             }
-            target = r.ordinal as i32;
+            target = Some(r);
             fraction = enter;
         }
-        if target < 0 {
+        let Some(target) = target else {
             return Ok(Sweep2D {
                 hit: false,
                 node: -1,
@@ -490,13 +539,8 @@ impl NeutralGfxHost {
                 normal_y: 0.0,
                 start_overlap: false,
             });
-        }
-        let row = self
-            .rows
-            .iter()
-            .find(|r| r.ordinal as i32 == target)
-            .expect("target row");
-        let (lo, hi) = (row.lo(), row.hi());
+        };
+        let (lo, hi) = (target.lo, target.hi);
         let l = lo[0] - m.half[0];
         let h = hi[0] + m.half[0];
         let yl = lo[1] - m.half[1];
@@ -521,7 +565,7 @@ impl NeutralGfxHost {
         }
         Ok(Sweep2D {
             hit: true,
-            node: target,
+            node: target.id,
             t: fraction,
             origin_x: origin[0],
             origin_y: origin[1],
@@ -545,7 +589,9 @@ impl NeutralGfxHost {
                 _ => {
                     return Err(GfxFault::new(
                         "age-gfx.image-path",
-                        format!("image path `{path}` must be relative and stay inside the asset root"),
+                        format!(
+                            "image path `{path}` must be relative and stay inside the asset root"
+                        ),
                     ))
                 }
             }
@@ -651,9 +697,28 @@ impl NeutralGfxHost {
                     GfxValue::I32(image.height),
                 ]))
             }
+            TILE_MAP_LOAD_SYMBOL => {
+                let [GfxArg::Str(path)] = args else {
+                    return Err(GfxFault::new(
+                        "age-gfx.bad-args",
+                        "map2d.load takes one path",
+                    ));
+                };
+                let map = TileMapAsset::load(&self.asset_root, path)
+                    .map_err(|error| GfxFault::new("age-gfx.map-asset", error.to_string()))?;
+                let digest = map
+                    .sha256()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                Ok(GfxReturn::Record(vec![
+                    GfxValue::Str(digest),
+                    GfxValue::I32(map.byte_length() as i32),
+                ]))
+            }
             _ => Err(GfxFault::new(
                 "age-gfx.unknown-op",
-                format!("`{symbol}` is not one of the three port-result ops"),
+                format!("`{symbol}` is not a port-result op"),
             )),
         }
     }
@@ -810,11 +875,14 @@ impl AgeGfxHost for NeutralGfxHost {
         let mapped = mapped?;
         // The three port-result ops reuse the neutral algorithms and return the
         // complete AGE_PORT_FIELDS-ordered record.
-        if matches!(symbol, SEGMENT_SYMBOL | SWEEP_SYMBOL | IMAGE_SYMBOL) {
+        if matches!(
+            symbol,
+            SEGMENT_SYMBOL | SWEEP_SYMBOL | IMAGE_SYMBOL | TILE_MAP_LOAD_SYMBOL
+        ) {
             return match self.dispatch_args(symbol, &mapped) {
-                Ok(GfxReturn::Record(fields)) => {
-                    Ok(AgeGfxReturn::Record(fields.into_iter().map(av_value).collect()))
-                }
+                Ok(GfxReturn::Record(fields)) => Ok(AgeGfxReturn::Record(
+                    fields.into_iter().map(av_value).collect(),
+                )),
                 Ok(GfxReturn::Scalar(value)) => Ok(AgeGfxReturn::Scalar(av_value(value))),
                 Err(fault) => Err(av_fault(fault)),
             };
@@ -880,8 +948,7 @@ impl AgeGfxHost for NeutralGfxHost {
             }
             ("age.render2d.spawn.v1", [GfxArg::Str(leaf), GfxArg::F32(x), GfxArg::F32(y)]) => {
                 // Reuse the live token of the same leaf (022 respawn semantics).
-                if let Some(token) = self.tokens.iter_mut().find(|t| t.alive && t.leaf == *leaf)
-                {
+                if let Some(token) = self.tokens.iter_mut().find(|t| t.alive && t.leaf == *leaf) {
                     token.x = *x;
                     token.y = *y;
                     let id = token.token;

@@ -48,6 +48,8 @@ if not a.verify_only:
    staging.rename(sdk)
   finally:
    if staging.exists(): shutil.rmtree(staging,ignore_errors=True)
+  print(f'Prepared {len(expected)} frozen SDK files. Apply the declared overlay before --verify-only.')
+  raise SystemExit(0)
  else:
   assert a.repository is not None,'--repository or --from-snapshot required for preparation'
   paths=[v['path'] for v in b['sdk']['path_sources']]+['stdlib','Cargo.toml']
@@ -66,7 +68,14 @@ actual={v.relative_to(sdk).as_posix():hashlib.sha256(v.read_bytes()).hexdigest()
 # ACE crates + auto-tool-execution + stdlib/ace, vendored from the auto-lang
 # checkout named there). Both are verified; an unknown extra file still fails.
 overlay_manifest=root/'sdk'/'overlay'/'overlay.json'
-overlay=json.loads(overlay_manifest.read_text())['files'] if overlay_manifest.is_file() else {}
+manifest=json.loads(overlay_manifest.read_text()) if overlay_manifest.is_file() else {}
+overlay=manifest.get('files', {})
+replaced=manifest.get('replaces', [])
+assert replaced in ([], ['crates/auto-bindgen']), 'unexpected SDK overlay replacement roots'
+for root_path in replaced:
+ assert root_path + '/Cargo.toml' in overlay, 'SDK overlay replacement missing its crate manifest'
+expected={rel: hashed for rel,hashed in expected.items()
+          if not any(rel.startswith(path + '/') for path in replaced)}
 base=dict(actual)
 for relative,digest in overlay.items():
  assert base.pop(relative,None)==digest,'overlay mismatch: '+relative

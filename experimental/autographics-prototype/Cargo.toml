@@ -26,7 +26,7 @@ winit = "0.30.13"
 glam = "0.34"      # math: f32-first, matches the samples' Transform idioms
 image = { version = "0.25", default-features = false, features = ["png"] } # keyframe capture
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"   # probe reports
+serde_json = { version = "1", features = ["raw_value"] } # probes and lazy tile chunks
 sha2 = "0.10"      # real keyframe hashing for probe reports
 fontdue = "0.9"    # text: HUD glyph rasterization (glyphon has no wgpu-27 line)
 # T-08 Iced seam: iced 0.14 aligns with the production stack (see

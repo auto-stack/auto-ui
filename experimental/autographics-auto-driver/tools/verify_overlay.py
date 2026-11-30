@@ -22,7 +22,18 @@ overlay_path = root / "sdk" / "overlay" / "overlay.json"
 if not overlay_path.is_file():
     print("FAIL overlay manifest missing: sdk/overlay/overlay.json")
     sys.exit(1)
-overlay = json.loads(overlay_path.read_text())["files"]
+manifest = json.loads(overlay_path.read_text())
+overlay = manifest["files"]
+replaced = manifest.get("replaces", [])
+if replaced not in ([], ["crates/auto-bindgen"]) or any(
+    path + "/Cargo.toml" not in overlay for path in replaced
+):
+    sys.exit("FAIL unexpected or incomplete SDK overlay replacement root")
+lock = {
+    rel: digest
+    for rel, digest in lock.items()
+    if not any(rel.startswith(path + "/") for path in replaced)
+}
 if not sdk.is_dir():
     print("FAIL .sdk-source missing (run tools/prepare_sdk.py --from-snapshot)")
     sys.exit(1)
@@ -50,5 +61,5 @@ if problems:
     sys.exit(1)
 print(
     f"PASS two-layer SDK: base {len(lock)} files + overlay {len(overlay)} files"
-    f" (overlay source: {json.loads(overlay_path.read_text()).get('source', '')})"
+    f" (overlay source: {manifest.get('source', '')})"
 )

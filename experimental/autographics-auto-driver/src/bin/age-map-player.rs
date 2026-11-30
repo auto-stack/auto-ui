@@ -1,0 +1,280 @@
+//! Standalone window for a checked AGE tile-map project.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use agp::host::surface_runtime::SurfaceRuntime;
+use agp::renderer::{GpuDevice, WindowTarget};
+use autographics_auto_driver::tilemap::TileMapScene;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowId};
+
+struct Project {
+    root: PathBuf,
+    modules: Vec<(String, String)>,
+    hook: Option<String>,
+}
+
+impl Project {
+    fn load(root: &Path, hook: Option<String>) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|error| error.to_string())?;
+        let mut modules = Vec::new();
+        for entry in root.read_dir().map_err(|error| error.to_string())? {
+            let file = entry.map_err(|error| error.to_string())?;
+            let path = file.path();
+            if path.extension().is_some_and(|extension| extension == "at") {
+                let canonical = path.canonicalize().map_err(|error| error.to_string())?;
+                if !canonical.starts_with(&root) {
+                    return Err(format!("source leaves project root: {}", path.display()));
+                }
+                let id = path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .ok_or("the module filename is not UTF-8")?;
+                let text =
+                    std::fs::read_to_string(&canonical).map_err(|error| error.to_string())?;
+                modules.push((id.to_owned(), text));
+            }
+        }
+        modules.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(Self {
+            root,
+            modules,
+            hook,
+        })
+    }
+
+    fn mount(
+        &self,
+        runtime: &mut SurfaceRuntime,
+        size: PhysicalSize<u32>,
+    ) -> Result<TileMapScene, String> {
+        let mut scene = TileMapScene::mount(
+            runtime,
+            &self.modules,
+            "main",
+            &self.root,
+            [size.width.max(1) as f32, size.height.max(1) as f32],
+            [16, 16],
+            0,
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(hook) = self.hook.as_deref() {
+            if let Err(error) = scene.set_graphics_tick(hook) {
+                scene.stop(runtime).map_err(|cleanup| cleanup.to_string())?;
+                return Err(error.to_string());
+            }
+        }
+        Ok(scene)
+    }
+}
+
+struct Running {
+    window: Arc<Window>,
+    target: WindowTarget,
+    runtime: SurfaceRuntime,
+    scene: Option<TileMapScene>,
+}
+
+impl Running {
+    fn open(event_loop: &ActiveEventLoop, hidden: bool) -> Result<Self, String> {
+        let window = event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_title("AGE Tile Map")
+                    .with_inner_size(LogicalSize::new(640.0, 640.0))
+                    .with_visible(!hidden),
+            )
+            .map_err(|error| error.to_string())?;
+        let window = Arc::new(window);
+        let size = window.inner_size();
+        let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
+        let target = WindowTarget::new(
+            &gpu,
+            Arc::clone(&window),
+            size.width.max(1),
+            size.height.max(1),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| format!("{error:?}"))?;
+        runtime.set_window_format(target.format());
+        Ok(Self {
+            window,
+            target,
+            runtime,
+            scene: None,
+        })
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), String> {
+        self.target
+            .handle_resize(self.runtime.gpu(), size.width, size.height)
+            .map_err(|error| error.to_string())?;
+        if let Some(scene) = &self.scene {
+            if size.width > 0 && size.height > 0 {
+                self.runtime
+                    .resize_surface(scene.surface(), [size.width as f32, size.height as f32])
+                    .map_err(|error| format!("{error:?}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self) -> Result<(), String> {
+        if self.scene.is_some() && !self.target.is_minimized() {
+            self.runtime
+                .frame(Some(&mut self.target), &Default::default())
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        if let Some(scene) = self.scene.take() {
+            scene
+                .stop(&mut self.runtime)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn check_lifecycle(&mut self, project: &Project) -> Result<(), String> {
+        for round in 0..20 {
+            let wanted = PhysicalSize::new(96 + round, 96 + round);
+            let applied = self.window.request_inner_size(wanted).unwrap_or(wanted);
+            self.resize(applied)?;
+            let scene = project.mount(&mut self.runtime, applied)?;
+            let surface = scene.surface();
+            self.scene = Some(scene);
+            self.draw()?;
+            let resized = PhysicalSize::new(applied.width + 1, applied.height + 1);
+            self.resize(resized)?;
+            let scene = self.scene.as_mut().ok_or("missing live scene")?;
+            let empty = scene
+                .set_viewport(&mut self.runtime, [0, 16], 0)
+                .map_err(|error| error.to_string())?;
+            if empty.chunk_keys().next().is_some() {
+                return Err("empty viewport retained resident chunks".into());
+            }
+            self.draw()?;
+            self.stop()?;
+            if self.runtime.content(surface).is_some() {
+                return Err("stopped map retained its GPU surface".into());
+            }
+        }
+        println!("20 map runs completed on one native wgpu window");
+        Ok(())
+    }
+}
+
+struct App {
+    project: Project,
+    verify_lifecycle: bool,
+    running: Option<Running>,
+    error: Option<String>,
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        let result = Running::open(event_loop, self.verify_lifecycle).and_then(|mut running| {
+            if self.verify_lifecycle {
+                running.check_lifecycle(&self.project)?;
+            } else {
+                let size = running.window.inner_size();
+                running.scene = Some(self.project.mount(&mut running.runtime, size)?);
+                running.window.request_redraw();
+            }
+            Ok(running)
+        });
+        match result {
+            Ok(running) => self.running = Some(running),
+            Err(error) => self.error = Some(error),
+        }
+        if self.verify_lifecycle || self.error.is_some() {
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(running) = self.running.as_mut().filter(|run| run.window.id() == id) else {
+            return;
+        };
+        let result = match &event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+                running.stop()
+            }
+            WindowEvent::Resized(size) => running.resize(*size),
+            WindowEvent::RedrawRequested => running.draw(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && event.logical_key == Key::Named(NamedKey::Space) =>
+            {
+                running.scene.as_mut().map_or(Ok(()), |scene| {
+                    scene
+                        .tick(&mut running.runtime)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                })
+            }
+            _ => return,
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+            event_loop.exit();
+        } else if !matches!(
+            event,
+            WindowEvent::RedrawRequested | WindowEvent::CloseRequested
+        ) {
+            running.window.request_redraw();
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let root = args
+        .next()
+        .ok_or("usage: age-map-player <project-dir> [--gfx-tick <function>]")?;
+    let mut hook = None;
+    let mut verify_lifecycle = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--gfx-tick") => {
+                hook = Some(
+                    args.next()
+                        .and_then(|arg| arg.into_string().ok())
+                        .ok_or("--gfx-tick requires a function name")?,
+                );
+            }
+            Some("--verify-lifecycle") => verify_lifecycle = true,
+            _ => return Err(format!("invalid option {arg:?}")),
+        }
+    }
+    let project = Project::load(Path::new(&root), hook)?;
+    let mut app = App {
+        project,
+        verify_lifecycle,
+        running: None,
+        error: None,
+    };
+    let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
+    event_loop
+        .run_app(&mut app)
+        .map_err(|error| error.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
