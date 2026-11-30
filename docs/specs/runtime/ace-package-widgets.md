@@ -433,3 +433,44 @@ display-only receipts, and why the `Cancel` and `Continue` buttons of
 the toast call, so once opened there the dialog cannot be closed again. Closing
 it needs the language side to admit `toast` as a host operation.
 
+
+## Base-style projection, host canvas and edge sheets (PLAN-132, SD-03)
+
+Checked package widgets and widget-tree controls take their default look
+from one versioned rule table, `auto_ui_compiler::style::base_defaults`
+([ace base style parity](../ui/ace-base-style-parity.md)). An element that
+declares `style` or `class` replaces the default as a whole; `row`/`col`
+keep their structural flex direction. A button is disabled only by its
+`disabled` prop; a button with no click target still renders as a button.
+The `text` prop is the element's label on every tag.
+
+Host canvas of the standalone desktop window:
+
+- The root view fills the client area with the theme background. The host
+  adds no inset of its own; a page's own padding is preserved.
+- Text elements do not take margin classes; the package view strips them
+  so a heading keeps its font size. Vertical rhythm comes from the
+  column's default spacing.
+
+Edge sheets and drawers:
+
+- The sheet content is a popover placed on the viewport edge named by
+  `side` (`top`, `right`, `bottom`, `left`; `right` by default).
+  `direction` and `placement` remain aliases. A drawer also accepts `side`
+  and defaults to the bottom edge.
+- A left or right panel is full height and 384 logical pixels wide; a top
+  or bottom panel is full width. The panel has its own background and a
+  dividing border.
+- The scrim covers the client area. A click on the scrim or Escape closes
+  the sheet. The trigger keeps the variant and size preset of the button
+  inside it.
+- Open state lives with the widget tree's disclosure state. The package
+  view keeps its own table keyed by the session, instance and element
+  path.
+
+Three Iced renderers read the same table: the package view, the widget
+tree and the composite panel path. The same source can reach a different
+one depending on the entry, so a change to defaults must cover all three.
+The `tools/parity_report.py` script in `examples/ui/ace-base-style-parity`
+stitches Vue (left) and Iced (right) captures and reports their
+differences; use a 1600×1100 logical viewport.

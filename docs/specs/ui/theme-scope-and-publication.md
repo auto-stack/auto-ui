@@ -146,3 +146,24 @@
   `Math.trunc`（a2ts `Number(...)` 不截断，浮点进 i64 后端被拒 422）。
 - VM 渲染态快照名口径：编辑器渲染后节点=textarea、首帧前 fallback 树
   =code_editor；SVG 内图例/数据不可文本观测——数据值 oracle 落 vue 轨。
+
+## PLAN-132 增补：ACE Vue 首帧的 theme/mode/accent/font（SD-01）
+
+- **首帧之前**（`index.html` 头部内联脚本，先于应用挂载与首个可见控件帧）确定实际
+  `light`/`dark`、`accent` 与 `color-scheme`；预加载的 CSS reset 保留。
+- **system 模式**：`matchMedia('(prefers-color-scheme: dark)')` 决定 mode 与 `<html>`
+  的 `dark` 类，同时写 `documentElement.style.colorScheme`；OS 偏好变化时一并重算。
+- **system 模式下的显式 accent**：生成器同时发布浅/深两档 `--primary`
+  （`window.__AUTO_UI_ACCENT_PRIMARY__`），由系统解析脚本按实际明暗选用——不再恒按
+  深色档钉死。显式 `light`/`dark` 模式只钉对应档并声明对应 `color-scheme`。
+- 优先级不变：显式受控启动/用户 App override → App 声明 follow 的宿主选择 → 独立默认
+  → legacy 回退（§3）；`AUTO_UI_THEME`/`AUTO_UI_ACCENT` 仍是 standalone 进程的输入面。
+- **作用域与隔离不变**：主题变量仍写在本 App 的容器元素（§5），两实例互不影响；
+  上述引导只决定文档级初值，不改变容器级发布。
+- **字体**：Vue 生成物随附与 Iced 同源的 Inter 400/500/600 与 OFL 许可
+  （`public/fonts/`，`include_bytes!` 引用 `auto-ui-runtime/src/ui/iced/assets/` 的同一份
+  文件）；`index.css` 声明三个 `@font-face`，字体栈为 Inter 优先，其后是系统无衬线与
+  中日韩回退（`Segoe UI`、`Noto Sans`、`Microsoft YaHei`、`PingFang SC`、
+  `Hiragino Sans GB`）。显式 `serif`/`mono`、应用 `styles:` 字体覆写保持有效。
+- 回归锚：`auto-ui-tools` `plan132_first_frame_theme_tests`（3 例）、
+  `plan132_inter_font_tests`（2 例）。
