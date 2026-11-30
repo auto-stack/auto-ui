@@ -166,6 +166,18 @@ fn scalar_value(cell: &Cell, word: u64) -> AceStateValue {
     }
 }
 
+/// The support libraries the AC build links: the text runtime first, and the
+/// in-process collections runtime when the host provides it (PLAN-1167: a
+/// list-cell module links only the collections lib, which embeds the text
+/// runtime — `acmod` picks the pair).
+fn support_libs(runtime: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let mut libs = vec![PathBuf::from(runtime)];
+    if let Some(collections) = std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB") {
+        libs.push(PathBuf::from(collections));
+    }
+    libs
+}
+
 /// PLAN-1165: how the engine keeps instance state.
 enum StateMode {
     /// One mapped module copy per instance (the module's own data cells).
@@ -231,7 +243,7 @@ impl AcGuestEngine {
                         .map(|c| c.to_string())
                         .collect::<Vec<_>>(),
                     &dir,
-                    &[PathBuf::from(runtime)],
+                    &support_libs(&runtime),
                 )
                 .map_err(|e| format!("ace.desktop.ac-module: build failed: {e}"))?;
                 Self::load_from(&dir, path, instances, binding, &sha256(src))
@@ -275,7 +287,7 @@ impl AcGuestEngine {
                 ))
                 .collect::<Vec<_>>(),
             &dir,
-            &[PathBuf::from(runtime)],
+            &support_libs(&runtime),
         )
         .map_err(|e| format!("ace.desktop.ac-module: package build failed: {e}"))?;
         let stem = entry.rsplit("::").next().unwrap_or(entry);
