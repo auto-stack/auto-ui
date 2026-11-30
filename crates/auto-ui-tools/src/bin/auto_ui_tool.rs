@@ -37,6 +37,14 @@ fn main() {
         [flag, entry] if flag == "--internal-vm-exec" => {
             std::process::exit(run_internal_vm_session(entry));
         }
+        // PLAN-133 T-01/T-02：受管 VM HTTP 后端臂——桌面启动器（`DesktopBackends`）
+        // 为显式 `back_process: "managed"` 的 App 起的独立子进程。与 AutoMan
+        // `auto service --server vm` 同一服务入口（service 模式，Ready 翻转带
+        // 服务身份）；监听端口与宿主后端配置（地址/受管凭据）只经该子进程 env
+        // 投递（AUTO_HTTP_PORT）。
+        [flag, entry] if flag == "--internal-vm-http-server" => {
+            std::process::exit(run_internal_vm_http_server(entry));
+        }
         _ => {
             eprintln!("unknown arguments: {args:?} (see --help)");
             std::process::exit(2);
@@ -165,6 +173,57 @@ fn run_internal_vm_session(entry: &str) -> i32 {
                 let _ = std::fs::write(&dump, format!("vm session failed: {e:?}
 "));
             }
+            1
+        }
+    }
+}
+
+/// PLAN-133：受管 VM HTTP 后端子进程——与 AutoMan `auto service --server vm`
+/// （`serve_vm`）同一服务入口：`development` 档服务配置（监听
+/// `AUTO_HTTP_PORT` 给出的 loopback 端口）经 `service_launch` 注入，入口在
+/// 大栈线程上执行 `api.at`。service 模式下 bind 完成即翻 Ready 并带服务身份
+/// （`/__auto/health/ready` 200）——宿主以此判定就绪。失败以非零码结束；宿主
+/// 在就绪窗口内观察到退出即具名失败，不落入进程内后端。
+fn run_internal_vm_http_server(entry: &str) -> i32 {
+    let Some(port) = std::env::var("AUTO_HTTP_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+    else {
+        eprintln!("managed VM backend requires AUTO_HTTP_PORT");
+        return 2;
+    };
+    let config = match auto_web::contract::resolve_service_config(
+        &format!(r#"{{"profile":"development","listen":{{"port":{port}}}}}"#),
+        None,
+    ) {
+        Ok(config) => std::sync::Arc::new(config),
+        Err(err) => {
+            eprintln!("managed VM backend service config: {err}");
+            return 2;
+        }
+    };
+    auto_web::http_server::reset_serve_state();
+    auto_web::install_http_service_host_if_absent();
+    let launch = auto_web::service_launch(config);
+    let api = entry.to_string();
+    let handle = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .name("managed-vm-http-server".into())
+        .spawn(move || {
+            auto_lang_core::vm::host_capabilities::http_service::with_http_service_launch(
+                Some(launch),
+                || auto_ui_tools::run_vm::run_entry_file(&api),
+            )
+        })
+        .expect("spawn managed VM HTTP server thread");
+    match handle.join() {
+        Ok(Ok(_)) => 0,
+        Ok(Err(err)) => {
+            eprintln!("managed VM backend failed: {err}");
+            1
+        }
+        Err(_) => {
+            eprintln!("managed VM backend thread panicked");
             1
         }
     }

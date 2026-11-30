@@ -32,7 +32,9 @@ pub mod host;
 pub mod proc_host;
 pub mod run_vm;
 pub mod run_vue;
-mod desktop_backends;
+// PLAN-133：桌面后端启动器公开 `start_with(output, server_exe)` 显式执行件
+// 入口——集成档以预编译 `auto-ui-tool`（`CARGO_BIN_EXE_*`）验证受管 VM 后端。
+pub mod desktop_backends;
 pub mod stdio_split;
 pub mod tool_ops;
 
