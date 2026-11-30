@@ -112,6 +112,7 @@ def main():
     ap.add_argument("--key", action="append", default=[], help="virtual key code (decimal) to really press before capturing")
     ap.add_argument("--click", action="append", default=[], help="logical x,y client coords to really click before capturing")
     ap.add_argument("--hover", action="append", default=[], help="logical x,y client coords to really park the pointer on before capturing (no click)")
+    ap.add_argument("--press", action="append", default=[], help="logical x,y client coords to really hold the pointer button down on while capturing")
     ap.add_argument("--settle-ms", type=int, default=3500)
     ap.add_argument("--extra-env", action="append", default=[])
     a = ap.parse_args()
@@ -176,6 +177,14 @@ def main():
             return user32.GetForegroundWindow() == hwnd
 
         a.skipped = False
+        if a.key:
+            # A focus ring must not be a hover ring in disguise: park the pointer on
+            # the page margin (no control there) before any key goes out.
+            raise_window(hwnd)
+            park = wintypes.POINT(2, 2)
+            user32.ClientToScreen(hwnd, ctypes.byref(park))
+            user32.SetCursorPos(park.x, park.y)
+            time.sleep(0.4)
         for vk in a.key:
             # A key press is global too: only send it while our window is the foreground.
             if not raise_window(hwnd):
@@ -186,7 +195,7 @@ def main():
             user32.keybd_event(int(vk), 0, 0, 0)
             user32.keybd_event(int(vk), 0, 2, 0)
             time.sleep(0.6)
-        if a.click or a.hover:
+        if a.click or a.hover or a.press:
             # real input lands on whatever is on top: raise our window first, and
             # let the window take the foreground before the first click arrives
             raise_window(hwnd)
@@ -240,8 +249,26 @@ def main():
                 continue
             user32.SetCursorPos(hpt.x, hpt.y)
             time.sleep(0.6)
+        # A press is held across the capture and released afterwards.
+        held = None
+        for spec in a.press:
+            px_, py_ = (float(v) for v in spec.split(","))
+            ppt = wintypes.POINT(int(px_), int(py_))
+            user32.ClientToScreen(hwnd, ctypes.byref(ppt))
+            raise_window(hwnd)
+            if user32.WindowFromPoint(ppt) != hwnd:
+                print("press skipped: window not raised", file=sys.stderr)
+                a.skipped = True
+                continue
+            user32.SetCursorPos(ppt.x, ppt.y)
+            time.sleep(0.2)
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            held = True
+            time.sleep(0.25)
         print("capture", hwnd, w, h, file=sys.stderr)
         ok, img = (printwindow(hwnd, w, h) if a.method == "printwindow" else grab(hwnd))
+        if held:
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
         print("captured", ok, img.size, file=sys.stderr)
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
@@ -249,6 +276,11 @@ def main():
         print(json.dumps({"out": a.out, "size": list(img.size), "client": [w, h], "method": a.method,
                           "ok": ok, "title": title.value, "pid": proc.pid,
                           "elapsed_s": round(time.time() - started, 3), "input_skipped": a.skipped}))
+        black = bool(img) and not any(img.convert("L").getextrema()[1] > 0)
+        if black:
+            # The window was gone (hold deadline) before the capture: nothing to show.
+            print("capture rejected: window closed before capture (black image)", file=sys.stderr)
+            a.skipped = True
         if a.skipped:
             # An image taken without its input does not show the state it claims.
             try:
