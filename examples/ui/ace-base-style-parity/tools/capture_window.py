@@ -202,29 +202,35 @@ def main():
             time.sleep(0.8)
             raise_window(hwnd)
             time.sleep(0.3)
-        for spec in a.click:
-            cx, cy = (float(v) for v in spec.split(","))
-            # This process is DPI unaware: GetClientRect already reports logical
-            # pixels and ClientToScreen/SetCursorPos share that same space, so the
-            # caller's logical coordinates are used as-is (no scaling).
-            pt = wintypes.POINT(int(cx), int(cy))
-            user32.ClientToScreen(hwnd, ctypes.byref(pt))
-            print(f"click: client ({cx},{cy}) -> screen ({pt.x},{pt.y})", file=sys.stderr)
-            user32.SetCursorPos(pt.x, pt.y)
-            user32.SetForegroundWindow(hwnd)
-            user32.SetCursorPos(pt.x, pt.y)
-            time.sleep(0.15)
-            # Never send a global click onto another application: if the window could
-            # not be raised, the topmost window at the point is someone else's.
-            if a.click_method != "post":
-                probe = wintypes.POINT(pt.x, pt.y)
-                top = user32.WindowFromPoint(probe)
+        def real_click(hwnd, cx, cy, what):
+            # A real click on a just-activated window: the first one is often
+            # swallowed by the activation itself. Every scripted click is
+            # therefore preceded by an activation click on the page corner
+            # (2,2), where no control lives.
+            for x_, y_ in ((2.0, 2.0), (float(cx), float(cy))):
+                # This process is DPI unaware: client coordinates are logical
+                # pixels for ClientToScreen and SetCursorPos alike (no scaling).
+                pt = wintypes.POINT(int(x_), int(y_))
+                user32.ClientToScreen(hwnd, ctypes.byref(pt))
+                raise_window(hwnd)
+                # Never send a global click onto another application: if the
+                # window could not be raised, the point belongs to someone else.
+                top = user32.WindowFromPoint(pt)
                 if top != hwnd:
                     title = ctypes.create_unicode_buffer(256)
                     user32.GetWindowTextW(top, title, 256)
-                    print(f"click skipped: window not raised (topmost is {title.value!r})", file=sys.stderr)
+                    print(f"{what} skipped: window not raised (topmost is {title.value!r})", file=sys.stderr)
                     a.skipped = True
-                    continue
+                    return
+                user32.SetCursorPos(pt.x, pt.y)
+                time.sleep(0.15)
+                user32.mouse_event(0x0002, 0, 0, 0, 0)
+                user32.mouse_event(0x0004, 0, 0, 0, 0)
+                time.sleep(0.4)
+
+        for spec in a.click:
+            cx, cy = (float(v) for v in spec.split(","))
+            print(f"click: client ({cx},{cy})", file=sys.stderr)
             if a.click_method == "post":
                 # post mouse events straight to the window (client coords in the window's own DPI space)
                 scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
@@ -235,8 +241,7 @@ def main():
                 time.sleep(0.08)
                 user32.PostMessageW(hwnd, 0x0202, 0, lparam)
             else:
-                user32.mouse_event(0x0002, 0, 0, 0, 0)
-                user32.mouse_event(0x0004, 0, 0, 0, 0)
+                real_click(hwnd, cx, cy, "click")
             time.sleep(0.8)
         for spec in a.hover:
             hx, hy = (float(v) for v in spec.split(","))
@@ -272,22 +277,18 @@ def main():
         print("captured", ok, img.size, file=sys.stderr)
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
-        img.save(a.out)
         print(json.dumps({"out": a.out, "size": list(img.size), "client": [w, h], "method": a.method,
                           "ok": ok, "title": title.value, "pid": proc.pid,
                           "elapsed_s": round(time.time() - started, 3), "input_skipped": a.skipped}))
-        black = bool(img) and not any(img.convert("L").getextrema()[1] > 0)
+        black = img.convert("L").getextrema()[1] == 0
         if black:
             # The window was gone (hold deadline) before the capture: nothing to show.
             print("capture rejected: window closed before capture (black image)", file=sys.stderr)
             a.skipped = True
         if a.skipped:
             # An image taken without its input does not show the state it claims.
-            try:
-                os.remove(a.out)
-            except OSError:
-                pass
             sys.exit(4)
+        img.save(a.out)
     finally:
         try:
             proc.wait(timeout=a.hold_ms / 1000.0 + 15)
