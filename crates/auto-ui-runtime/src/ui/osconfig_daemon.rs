@@ -2556,6 +2556,55 @@ mod tests {
     }
 
     #[test]
+    fn scoped_daemon_resolves_for_a_named_consumer_only() {
+        // AutoUI PLAN-135: a native child must ask as its own app id.
+        let root = temp_root("scoped-consumer");
+        let policy = write_policy(&root, &[("auto-scape", "0123456789abcdef0123456789abcdef")]);
+        let mut def = manifest_def(17854);
+        def.host = Some(ManifestDaemonHost {
+            consumer_credentials: Some(
+                [(
+                    "auto-scape".to_string(),
+                    ManifestDaemonCredential {
+                        env: "AUTOGET_HANDOFF_CRED".to_string(),
+                        path: Some(policy.to_string_lossy().to_string()),
+                        principal: "auto-scape".to_string(),
+                        field: "cred".to_string(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            env: Default::default(),
+            credential: None,
+        });
+        let anonymous = host_backend_env("AUTO_GET_DAEMON", "http://127.0.0.1:17854", &def, &root);
+        assert!(anonymous.is_err(), "without an app id nothing is delivered");
+        let named = host_backend_env_for_consumer(
+            "AUTO_GET_DAEMON",
+            "http://127.0.0.1:17854",
+            &def,
+            &root,
+            Some("auto-scape"),
+        )
+        .expect("the declared consumer receives its configuration");
+        let get = |env: &HostBackendEnv, key: &str| {
+            env.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        assert_eq!(get(&named, "AUTO_GET_DAEMON").as_deref(), Some("http://127.0.0.1:17854"));
+        assert_eq!(get(&named, "AUTOGET_HANDOFF_CRED").as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert!(named.remove.contains(&"AUTOGET_HANDOFF_CRED".to_string()));
+        let stranger = host_backend_env_for_consumer(
+            "AUTO_GET_DAEMON",
+            "http://127.0.0.1:17854",
+            &def,
+            &root,
+            Some("auto-explorer"),
+        );
+        assert!(stranger.is_err(), "an undeclared app gets no credential");
+    }
+
+    #[test]
     fn managed_credential_resolves_without_leaking_value() {
         let root = temp_root("cred");
         let cred = "ab".repeat(32);

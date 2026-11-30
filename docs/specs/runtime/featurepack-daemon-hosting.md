@@ -102,6 +102,7 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
   同名键（宿主历史值不得泄漏/覆盖）。
 - 键集合：`<NAME>_DAEMON=<url>`（`daemon_env_key` 派生：大写蛇形 + `_DAEMON`）、
   `host.env` literal、`host.credential.env` = 受管 policy 解析值。
+- 消费 App 身份：声明了 `consumer_credentials` 的 daemon 只对带身份的解析给出配置（PLAN-134）。受管 VM 后端由 `DesktopBackends` 以 App 注册 ID 解析；native exe 应用子进程同样以其注册 ID 解析（PLAN-135，`launch_app_outproc`）；进程内路径不带身份，不获得凭据。
 - 受管凭据解析：读 `path`（或缺省 `<base_dir>/fp-policy.json`），在
   `entries[]` 中按 `principal` 命中取 `field`；值必须非空、无空白/控制符、
   16..=512 字符。错误只回显主体/路径/字段，**不回显值**；Debug 输出打码为

@@ -4370,7 +4370,7 @@ impl DesktopSession {
             .clone()
             .ok_or_else(|| "app registry unavailable".to_string())?;
         let spec = resolver(name).ok_or_else(|| format!("app not found: {name}"))?;
-        let _ = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::InProc);
+        let _ = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::InProc, None);
         // Plan 501：外部后端根（pac `back: { project }`）——`back.*` 模块
         // 链接式契约的解析根 + cdylib 桩桥装载（os-config 形态：本地
         // src/back/api.at 残缺、后端 api.at 为桩——#[api] 真身在 cdylib，
@@ -4508,12 +4508,13 @@ impl DesktopSession {
         &mut self,
         spec: &LaunchSpec,
         delivery: DaemonEnvDelivery,
+        consumer: Option<&str>,
     ) -> Option<crate::ui::osconfig_daemon::HostBackendEnv> {
         let Some(name) = spec.daemon.as_deref() else {
             return None;
         };
         if name != "autoos" {
-            return self.ensure_manifest_daemon(name, delivery);
+            return self.ensure_manifest_daemon(name, delivery, consumer);
         }
         let status = match &self.desktop.osconfig_daemon_probe {
             Some(probe) => probe(),
@@ -4537,16 +4538,27 @@ impl DesktopSession {
         &mut self,
         name: &str,
         delivery: DaemonEnvDelivery,
+        consumer: Option<&str>,
     ) -> Option<crate::ui::osconfig_daemon::HostBackendEnv> {
         use crate::ui::osconfig_daemon::{DaemonStatus, ManifestHostResolution};
         // 解析序内建（resolve_os_manifest_root：AUTO_OS_ROOT env 权威 →
         // 兄弟 ../auto-os → 主检出 D:/autostack/auto-os）——单次入口
         // 即覆盖 desktop.sh 注入与开发机两形态，无需 session 侧再分臂。
-        let resolution = crate::ui::osconfig_daemon::resolve_manifest_host_shared(
-            std::path::Path::new(".."),
-            name,
-            std::time::Duration::from_secs(5),
-        );
+        // A daemon with per-app credentials only resolves for a named consumer
+        // (AutoUI PLAN-135); the native child is that app itself.
+        let resolution = match consumer {
+            Some(consumer) => crate::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+                std::path::Path::new(".."),
+                name,
+                consumer,
+                std::time::Duration::from_secs(5),
+            ),
+            None => crate::ui::osconfig_daemon::resolve_manifest_host_shared(
+                std::path::Path::new(".."),
+                name,
+                std::time::Duration::from_secs(5),
+            ),
+        };
         match resolution {
             ManifestHostResolution::NotDeclared => {
                 self.desktop.osconfig_status = DaemonStatus::Offline(format!(
@@ -4603,7 +4615,7 @@ impl DesktopSession {
             .clone()
             .ok_or_else(|| "app registry unavailable".to_string())?;
         let spec = resolver(name).ok_or_else(|| format!("app not found: {name}"))?;
-        let host_env = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::Child);
+        let host_env = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::Child, Some(name));
         let (child_name, app_root) = Self::outproc_child_identity(&spec, name);
         // broker 管道：会话登记值（505）> 缺省常量——自定义管道桌面同链。
         let broker_pipe = self
@@ -7223,7 +7235,7 @@ impl DesktopSession {
         // 后端供给链与 launch_app 同序同源（daemon → 外部 back → proxy
         // 决策树）；失败降级语义两链一致（daemon Offline 不阻断、proxy
         // 懒启失败 degrade 继续孵化——前端拿可诊断的连接错误）。
-        let _ = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::InProc);
+        let _ = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::InProc, None);
         if let Some(back_root) = &spec.back_root {
             if back_root.is_dir() {
                 auto_lang_core::set_external_back_root(back_root.clone());
