@@ -11,6 +11,148 @@ use ace_core::source::packages::{
     parse_package_source_age, project_age_package_unit, PackageModuleInput, PackageSyntax,
     PACKAGES_CAPABILITY,
 };
+use auto_lang_core::use_scanner::scan_use_statements;
+
+/// PLAN-1097 T-03b P-01: the page's **reachable** sibling modules.
+///
+/// `front_route_modules` collects every `.at` under `front/` (and every page
+/// under `front/pages/`), which is right for the AV product chain but wrong for
+/// a single AC page: `derive_component_event_items_for_package` binds **all**
+/// units, so one unrelated sibling page's unresolved symbol fails the whole
+/// package (four chart pages reported `app::alertdialog: unknown function
+/// toast`). The AC page entry therefore keeps only the entry module plus the
+/// local modules reachable through its `use` lines. A multi-page app with an
+/// explicit `routes {}` block keeps the whole set (the routes are the authored
+/// page set); package imports (`components.*`, `themes.*`, …) are not local
+/// modules and stay with `append_widget_packages` / `append_contract`.
+fn ac_page_modules(app: &Path, source: &str) -> Result<Vec<PathBuf>, String> {
+    let all = front_route_modules(app)?;
+    if source.lines().any(|line| line.trim_start().starts_with("routes")) {
+        return Ok(all);
+    }
+    let base = app.parent().unwrap_or_else(|| Path::new("."));
+    let key_of = |path: &Path| -> String {
+        match path.strip_prefix(base) {
+            Ok(rel) => rel.with_extension("").to_string_lossy().replace(['/', '\\'], "."),
+            Err(_) => path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_string(),
+        }
+    };
+    let mut by_key: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut by_stem: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for path in &all {
+        by_key.insert(key_of(path), path.clone());
+        if let Some(stem) = path.file_stem().and_then(|name| name.to_str()) {
+            by_stem.entry(stem.to_string()).or_default().push(path.clone());
+        }
+    }
+    let mut selected: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut queue: Vec<String> = vec![source.to_string()];
+    while let Some(src) = queue.pop() {
+        for statement in scan_use_statements(&src) {
+            let module = statement.module.as_str();
+            // `app.<path>` and bare `<module>` are local siblings; a dotted
+            // first segment (`themes.themes`, `stylekit.styles`, `back.api`,
+            // `components.tree_util`) is a package import, not a module here.
+            let local = match module.strip_prefix("app.") {
+                Some(rest) => rest,
+                None if !module.contains('.') => module,
+                None => continue,
+            };
+            let stem = local.rsplit('.').next().unwrap_or(local);
+            let candidate = by_key
+                .get(local)
+                .or_else(|| by_stem.get(stem).and_then(|paths| paths.first()));
+            let Some(path) = candidate else {
+                continue;
+            };
+            if selected.insert(path.clone()) {
+                let source = std::fs::read_to_string(path)
+                    .map_err(|error| format!("ace.route.module: {}: {error}", path.display()))?;
+                queue.push(source);
+            }
+        }
+    }
+    // Type-only and store-only supports (`types.at`, `*_store.at`, shared
+    // helpers) are referenced by name without a `use` line; the full AV module
+    // set always carries them (017's `NewMessage(Message)` lives in
+    // `chat_store.at` while `type Message` is in `types.at`). Keep the
+    // project's direct `front/*.at` supports; only unreferenced sibling
+    // **pages** are excluded. The shell `app.at` is not a support unit.
+    let front = front_dir_of(app);
+    if let Ok(entries) = std::fs::read_dir(&front) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == app || !path.is_file() {
+                continue;
+            }
+            let is_at = path.extension().is_some_and(|ext| ext == "at");
+            let is_shell = path.file_name().is_some_and(|name| name == "app.at");
+            if is_at && !is_shell {
+                selected.insert(path);
+            }
+        }
+    }
+    Ok(selected.into_iter().collect())
+}
+
+/// The `front/` directory of the page's project (`.../src/front`).
+fn front_dir_of(app: &Path) -> PathBuf {
+    app.ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "front"))
+        .map(Path::to_path_buf)
+        .or_else(|| app.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// PLAN-1097 T-03b P-02: the `use components.<mod>` modules the page (or its
+/// reachable page modules) imports. They are a sibling **package** `components`
+/// in the same project (`src/front/components/<mod>.at`), not plain `app`
+/// modules: the package binder resolves `components.x` as `components::x`, and
+/// a bare `use x` inside a component module resolves inside that package.
+fn ac_page_component_modules(
+    app: &Path,
+    page_modules: &[PathBuf],
+    source: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let dir = front_dir_of(app).join("components");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    // `false` = a page/app source (bare imports stay in the page closure);
+    // `true` = already inside the components package.
+    let mut queue: Vec<(bool, String)> = vec![(false, source.to_string())];
+    for module in page_modules {
+        if let Ok(src) = std::fs::read_to_string(module) {
+            queue.push((false, src));
+        }
+    }
+    let mut selected: BTreeSet<PathBuf> = BTreeSet::new();
+    while let Some((in_components, src)) = queue.pop() {
+        for statement in scan_use_statements(&src) {
+            let module = statement.module.as_str();
+            let local = if let Some(rest) = module.strip_prefix("components.") {
+                rest.to_string()
+            } else if in_components && !module.contains('.') {
+                module.to_string()
+            } else {
+                continue;
+            };
+            let rel = local.replace('.', std::path::MAIN_SEPARATOR_STR);
+            let path = dir.join(format!("{rel}.at"));
+            if !path.is_file() || !selected.insert(path.clone()) {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("ace.route.module: {}: {error}", path.display()))?;
+            queue.push((true, source));
+        }
+    }
+    Ok(selected.into_iter().collect())
+}
 
 pub fn front_route_modules(app: &Path) -> Result<Vec<PathBuf>, String> {
     let front = app.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -109,8 +251,56 @@ pub fn ac_page_units(
 ) -> Result<(Vec<PackageModuleInput>, String), String> {
     let source = std::fs::read_to_string(app)
         .map_err(|error| format!("ace.route.source: {}: {error}", app.display()))?;
-    let modules = front_route_modules(app)?;
-    let (units, paths) = front_package_units_with(app, &source, &modules, rewrite)?;
+    // PLAN-1097 T-03b P-01: the AC page entry carries the page's reachable
+    // module closure, not every sibling page (an unrelated sibling's binding
+    // failure would fail this page; see `ac_page_modules`).
+    let modules = ac_page_modules(app, &source)?;
+    let component_modules = ac_page_component_modules(app, &modules, &source)?;
+    let (mut units, mut paths) = front_package_units_with(app, &source, &modules, rewrite)?;
+    if !component_modules.is_empty() {
+        // P-02: the page's `use components.<mod>` modules travel as the
+        // sibling `components` package, so the binder resolves the dotted
+        // path and the component's own bare imports inside that package.
+        let front = front_dir_of(app);
+        let root = super::ace_source_prep::project_root_of(app);
+        let components_dir = front.join("components");
+        for path in &component_modules {
+            let relative = path.strip_prefix(&components_dir).unwrap_or(path);
+            let id = relative.with_extension("").to_string_lossy().replace(['/', '\\'], ".");
+            let raw = std::fs::read_to_string(path)
+                .map_err(|error| format!("ace.route.module: {}: {error}", path.display()))?;
+            units.push(PackageModuleInput {
+                package: "components".into(),
+                version: "1.0.0".into(),
+                id: id.clone(),
+                source: super::ace_source_prep::prepare_package_source(&root, &rewrite(&raw)),
+                provider: None,
+            });
+            paths.insert(format!("components::{id}"), path.clone());
+        }
+    }
+    // PLAN-1097 T-03b: fold authored/imported `style` declarations (literal,
+// alias, parameterised call) into quoted literals before the AGE package
+// face sees them (007's `style stat_value = section_title(…)`). The
+// component prep had this pass inline; the package entry did not.
+    let root = super::ace_source_prep::project_root_of(app);
+    let units: Vec<_> = units
+        .into_iter()
+        .map(|mut unit| {
+            // P-03 continued: type a module-fn `var x = []` local from its
+            // homogeneous object-literal pushes, so the AGE return inference
+            // sees the list element record (016's build_month_grid).
+            unit.source = super::ace_source_prep::normalize_owned_text_lists(&unit.source);
+            unit.source = super::ace_source_prep::infer_fn_list_locals(&unit.source);
+            unit.source =
+                super::ace_source_prep::fold_local_style_declarations(&unit.source, &root);
+            unit
+        })
+        .collect();
+    // PLAN-1097 T-03b: the AV package lanes desugar widget f-strings (backtick
+    // and `f"…"` forms) for every unit; the AC page entry did not, so 002's
+    // `` `Counter: ${.count}` `` failed in the lexer. Same single helper.
+    let units = super::ace_package_units::desugar_units(units)?;
     let mut units = super::ace_source_prep::prepare_store_units(units);
     for unit in &mut units {
         unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
@@ -440,6 +630,91 @@ mod tests {
         assert_eq!(paths["app::board"], modules[0]);
         let table = routes(&units);
         assert_eq!(table.routes()[0].page.as_deref(), Ok("app::board"));
+    }
+
+    #[test]
+    fn the_ac_page_entry_keeps_only_the_reachable_module_closure() {
+        let project = tempfile::tempdir().unwrap();
+        let front = project.path().join("src/front");
+        let pages = front.join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        let page = pages.join("entry.at");
+        std::fs::write(
+            &page,
+            "widget Entry {\n    use helper: add_one\n    model { x int = 0 }\n    view { text \"x\" {} }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(pages.join("helper.at"), "fn add_one(x int) int { return x + 1 }\n").unwrap();
+        std::fs::write(
+            pages.join("unrelated.at"),
+            "widget Unrelated {\n    model { y int = 0 }\n    view { text \"y\" {} }\n}\n",
+        )
+        .unwrap();
+        let source = std::fs::read_to_string(&page).unwrap();
+        let modules = ac_page_modules(&page, &source).unwrap();
+        assert_eq!(modules, [pages.join("helper.at")]);
+    }
+
+    #[test]
+    fn a_routed_page_keeps_the_whole_authored_page_set() {
+        let project = tempfile::tempdir().unwrap();
+        let front = project.path().join("src/front");
+        let pages = front.join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        let app = front.join("app.at");
+        let routed = "widget Shell {\n    routes {\n        \"/a\" -> use alpha\n        \"/b\" -> use beta\n    }\n    view { text \"shell\" {} }\n}\n";
+        std::fs::write(&app, routed).unwrap();
+        std::fs::write(pages.join("alpha.at"), "widget Alpha { view { text \"a\" {} } }\n").unwrap();
+        std::fs::write(pages.join("beta.at"), "widget Beta { view { text \"b\" {} } }\n").unwrap();
+        let modules = ac_page_modules(&app, routed).unwrap();
+        assert!(modules.iter().any(|path| path.ends_with("alpha.at")));
+        assert!(modules.iter().any(|path| path.ends_with("beta.at")));
+    }
+
+    #[test]
+    fn component_imports_travel_as_the_components_package() {
+        let project = tempfile::tempdir().unwrap();
+        let front = project.path().join("src/front");
+        let components = front.join("components");
+        std::fs::create_dir_all(&components).unwrap();
+        let page = front.join("app.at");
+        std::fs::write(
+            &page,
+            "use components.fs_util: valid_name\nwidget App {\n    model { ok bool = false }\n    view { text \"ok\" {} }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            components.join("fs_util.at"),
+            "pub fn valid_name(name str) bool {\n    return name.len() > 0\n}\n",
+        )
+        .unwrap();
+        let (units, entry) = ac_page_units(&page, &|src| src.to_string()).unwrap();
+        assert_eq!(entry, "app::app");
+        assert!(
+            units.iter().any(|unit| unit.package == "components" && unit.id == "fs_util"),
+            "the `components.fs_util` import must travel as the components package"
+        );
+    }
+
+    #[test]
+    fn type_only_front_supports_stay_in_the_page_closure() {
+        let project = tempfile::tempdir().unwrap();
+        let front = project.path().join("src/front");
+        let pages = front.join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        let page = pages.join("entry.at");
+        std::fs::write(
+            &page,
+            "widget Entry {\n    msg { Load }\n    model { x int = 0 }\n    on { .Load -> { .x = 1 } }\n    view { text \"x\" {} }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(front.join("types.at"), "type Row {\n    x int\n}\n").unwrap();
+        let source = std::fs::read_to_string(&page).unwrap();
+        let modules = ac_page_modules(&page, &source).unwrap();
+        assert!(
+            modules.iter().any(|path| path.ends_with("types.at")),
+            "a type-only front support is visible to the page even without a use line"
+        );
     }
 
     fn unit(id: &str, source: &str) -> PackageModuleInput {
