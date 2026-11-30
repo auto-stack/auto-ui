@@ -396,6 +396,8 @@ AutoUI Compiler 样式模块、auto-ui-tools Vue 脚手架、ACE 组件 SFC 与�
 
 2026-12-01 stage: merge | PLAN-132:r4 | checkpoint: archived | 归档路径 `docs/plans/archived/132-ace-ui-base-style-parity.md`，状态 `archived`，任务 8/8；`updated_at` 2026-12-01；计划内指向源码的相对链接随归档下移一级 | 部署观察：本计划不产出发布件，无部署动作 | 批次回归到期检查：计划编号 132 不可被 10 整除、无具名里程碑，不触发 | next: cleaned（工作树、分支、`plan-artifacts/plan-132`）
 
+2026-12-01 stage: merge | PLAN-132:r4 | checkpoint: cleaned | 变基后的分支全部落在 master（`git merge-base --is-ancestor` 成立）、工作树干净、`wt-guard.ps1` 再次 clean 后：`git worktree remove D:/autostack/.wt/ui-132/auto-ui`、`git branch -d plan-132-dev`（原顶 `6764210d`）；组目录 `.wt/ui-132/` 下仍有 auto-lang/auto-down/auto-web 的依赖树，不是本计划的 git 工作树，保留。`plan-artifacts/plan-132/`（76,411 个文件、1,120,350,741 字节）在记录全部折入本文件后整目录删除，登记表 `.retention/policy.json` 记为 `deleted-at-merge`，无具名持有。**本文件与计划收据随归档提交进 master（`git status` 中余下的未提交改动是他人对 `docs/design/*`、`docs/plans/README.md`、`docs/plans/127-*.md` 的修改，不属于本计划，未纳入）** | outcome: pass | 未关闭（随归档保留）：AC-03 两端缺项（计划外，待后续计划）；关闭后回焦（另开计划）；N-05 帧装配层用例；焦点环只在一颗按钮实测；遮罩点击拦截只有单测；`docs/plans/README.md` 仍指向归档前的路径（该文件有他人未提交改动，未动）| 任务 8/8 | next: 起草后续计划（两端缺项 + 回焦）
+
 2026-11-30 stage: goal | plan_id: PLAN-132 | plan_revision: r3 | round: 26 | from: executing | to: executing | status: executing | outcome: blocked | worktree: D:/autostack/.wt/ui-132/auto-ui | commit: 86ed0ff8 | next: work
 
 ## 10. 待澄清事项
