@@ -1,0 +1,220 @@
+"""PLAN-132: launch the ACE desktop window and capture its client area (real window, Win32 PrintWindow).
+
+usage: capture_window.py <exe> --out <png> [--dark|--light] [--project <app.at> | --source <app.at>]
+                        [--size WxH] [--hold-ms N] [--script S] [--method printwindow|grab]
+Prints a JSON line with window/title/client rect/capture method/PIL size.
+"""
+import argparse, ctypes, json, os, subprocess, sys, time
+from ctypes import wintypes
+from PIL import Image
+
+try:
+    ctypes.WinDLL("user32", use_last_error=True).SetProcessDpiAwarenessContext(-4)
+except Exception:
+    try:
+        ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+PW_CLIENTONLY = 1
+PW_RENDERFULLCONTENT = 2
+
+
+def find_hwnd(pid, timeout=60.0):
+    found = []
+    proc_pid = pid
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == proc_pid and user32.IsWindowVisible(hwnd):
+            r = wintypes.RECT()
+            user32.GetClientRect(hwnd, ctypes.byref(r))
+            if r.right - r.left > 50 and r.bottom - r.top > 50:
+                found.append(hwnd)
+            return False
+        return True
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        found.clear()
+        user32.EnumWindows(cb, 0)
+        if found:
+            return found[0]
+        time.sleep(0.1)
+    return None
+
+
+def client_size(hwnd):
+    """Physical client size: GetClientRect (virtualized for this process) x the
+    window's own DPI scale. The Iced window is per-monitor DPI aware, so its
+    logical size differs from its physical surface."""
+    rect = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    dpi = user32.GetDpiForWindow(hwnd) or 96
+    scale = dpi / 96.0
+    return int(round((rect.right - rect.left) * scale)), int(round((rect.bottom - rect.top) * scale))
+
+
+def printwindow(hwnd, w, h):
+    hdc = user32.GetDC(hwnd)
+    mem = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+    gdi32.SelectObject(mem, bmp)
+    ok = user32.PrintWindow(hwnd, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                    ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+    bi = BITMAPINFOHEADER()
+    bi.biSize = ctypes.sizeof(bi)
+    bi.biWidth, bi.biHeight, bi.biPlanes, bi.biBitCount = w, -h, 1, 32
+    buf = ctypes.create_string_buffer(w * h * 4)
+    gdi32.GetDIBits(mem, bmp, 0, h, buf, ctypes.byref(bi), 0)
+    gdi32.DeleteObject(bmp)
+    gdi32.DeleteDC(mem)
+    user32.ReleaseDC(hwnd, hdc)
+    return bool(ok), Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+
+
+def grab(hwnd):
+    pt = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    w, h = client_size(hwnd)
+    return True, ImageGrab((pt.x, pt.y, pt.x + w, pt.y + h))
+
+
+def ImageGrab(box):
+    from PIL import ImageGrab as IG
+    return IG.grab(bbox=box, all_screens=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("exe")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--dark", action="store_true")
+    ap.add_argument("--light", action="store_true")
+    ap.add_argument("--project")
+    ap.add_argument("--source")
+    ap.add_argument("--size", default="1600x1100")
+    ap.add_argument("--position", default="40,40")
+    ap.add_argument("--hold-ms", type=int, default=9000)
+    ap.add_argument("--script")
+    ap.add_argument("--method", default="printwindow")
+    ap.add_argument("--accent", default=None)
+    ap.add_argument("--click-method", default="mouse", choices=["mouse", "post"])
+    ap.add_argument("--key", action="append", default=[], help="virtual key code (decimal) to really press before capturing")
+    ap.add_argument("--click", action="append", default=[], help="logical x,y client coords to really click before capturing")
+    ap.add_argument("--settle-ms", type=int, default=3500)
+    ap.add_argument("--extra-env", action="append", default=[])
+    a = ap.parse_args()
+    env = dict(os.environ)
+    env["AUTO_VM_WINDOW"] = a.size
+    env["AUTO_VM_POSITION"] = a.position
+    theme = "dark" if a.dark else "light" if a.light else None
+    if theme:
+        env["AUTO_UI_THEME"] = theme
+    for kv in a.extra_env:
+        k, _, v = kv.partition("=")
+        env[k] = v
+    a.out = os.path.abspath(a.out)
+    evidence = a.out + ".evidence.json"
+    args = [a.exe, "--evidence", evidence, "--instances", "1", "--hold-ms", str(a.hold_ms), "--min-frames", "1000000000"]
+    if a.project:
+        args += ["--project", a.project]
+    if a.source:
+        args += ["--source", a.source]
+    if a.script:
+        args += ["--script", a.script]
+    if theme:
+        args += ["--theme", theme]
+    if a.accent:
+        args += ["--accent", a.accent]
+    started = time.time()
+    proc = subprocess.Popen(args, env=env, cwd=os.path.dirname(a.exe))
+    try:
+        hwnd = find_hwnd(proc.pid)
+        if not hwnd:
+            print(json.dumps({"error": "window not found"}))
+            sys.exit(3)
+        w, h = client_size(hwnd)
+        # wait until the client size is stable (same reading 5 polls apart), then settle
+        samples = []
+        last = None
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            w, h = client_size(hwnd)
+            samples.append((w, h))
+            if w == 0 and h == 0:
+                break
+            if last == (w, h) and len(samples) >= 5:
+                break
+            last = (w, h)
+            time.sleep(0.2)
+        time.sleep(a.settle_ms / 1000.0)
+        w, h = client_size(hwnd)
+        for vk in a.key:
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+            user32.SetForegroundWindow(hwnd)
+            time.sleep(0.3)
+            user32.keybd_event(int(vk), 0, 0, 0)
+            user32.keybd_event(int(vk), 0, 2, 0)
+            time.sleep(0.6)
+        if a.click:
+            # real clicks land on whatever is on top: raise our window first
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+            user32.BringWindowToTop(hwnd)
+            time.sleep(0.3)
+        for spec in a.click:
+            cx, cy = (float(v) for v in spec.split(","))
+            # ClientToScreen and SetCursorPos share this process's coordinate space;
+            # the logical client size (virtualized for this process) maps 1:1 here.
+            rect = wintypes.RECT()
+            user32.GetClientRect(hwnd, ctypes.byref(rect))
+            scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
+            pt = wintypes.POINT(int(cx / scale), int(cy / scale))
+            user32.ClientToScreen(hwnd, ctypes.byref(pt))
+            user32.SetCursorPos(pt.x, pt.y)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetCursorPos(pt.x, pt.y)
+            time.sleep(0.15)
+            if a.click_method == "post":
+                # post mouse events straight to the window (client coords in the window's own DPI space)
+                scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
+                px, py = int(cx * scale), int(cy * scale)
+                lparam = (py << 16) | (px & 0xFFFF)
+                user32.PostMessageW(hwnd, 0x0200, 0, lparam)
+                user32.PostMessageW(hwnd, 0x0201, 1, lparam)
+                time.sleep(0.08)
+                user32.PostMessageW(hwnd, 0x0202, 0, lparam)
+            else:
+                user32.mouse_event(0x0002, 0, 0, 0, 0)
+                user32.mouse_event(0x0004, 0, 0, 0, 0)
+            time.sleep(0.8)
+        print("capture", hwnd, w, h, file=sys.stderr)
+        ok, img = (printwindow(hwnd, w, h) if a.method == "printwindow" else grab(hwnd))
+        print("captured", ok, img.size, file=sys.stderr)
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        img.save(a.out)
+        print(json.dumps({"out": a.out, "size": list(img.size), "client": [w, h], "method": a.method,
+                          "ok": ok, "title": title.value, "pid": proc.pid,
+                          "elapsed_s": round(time.time() - started, 3)}))
+    finally:
+        try:
+            proc.wait(timeout=a.hold_ms / 1000.0 + 15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    # The example exits with 6 when it reaches its hold deadline (expected); the
+    # capture itself decides success.
+    sys.exit(0 if ok and img.size[0] > 0 else 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

@@ -147,6 +147,8 @@ Tier 分类；升级状态由 [Plan 401 纲领](../../docs/plans/401-autoui-exam
 
 ### Tier 1 · Basics（001–005）— 语言入门
 
+**[ace-base-style-parity](ace-base-style-parity/) — ACE Vue 与 Iced 基础样式同源对拍**（PLAN-132；含 `tools/shoot.py` 重跑入口）
+
 **[001-helloworld](001-helloworld/) — 最简静态文本**
 能跑起来的最小 AURA widget：居中一行文本。讲授 view 树结构、`text`、
 `col` 纵向布局与 `class` 工具类样式。一切从这开始。
