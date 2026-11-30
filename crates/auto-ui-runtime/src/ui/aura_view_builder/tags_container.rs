@@ -1166,8 +1166,8 @@ impl<'a> AuraViewBuilder<'a> {
     }
 
     /// `progress` 的 `onseek` 臂 —— 与 mouse-area 的 `onmousemove` 同型
-    /// （`PointerMoveHandler` 把逻辑坐标/比例追加为 Float 实参），只是这里
-    /// 交给作者的是**横向比例 0..1**（第二个实参恒 0.0，进度条是一维的）。
+    /// The pointer widget passes two coordinates; the author handler receives
+    /// only the horizontal fraction after any bound arguments.
     ///
     /// 比例而不是值：到这一层 `value/max` 已经归一，`max` 不再可得；让两端
     /// 统一交比例，作者写 `store.SeekTo(.duration * $0)` 就不会跨端漂移。
@@ -1184,7 +1184,6 @@ impl<'a> AuraViewBuilder<'a> {
                 if let DynamicMessage::Typed { args, .. } | DynamicMessage::TypedInst { args, .. } = &mut message {
                     // Avoid the native VM's integral float argument conversion.
                     args.push(Value::Float(fraction as f64 + 0.001));
-                    args.push(Value::Float(0.001));
                 }
                 message
             },

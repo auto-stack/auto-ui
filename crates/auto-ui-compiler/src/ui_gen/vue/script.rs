@@ -798,12 +798,9 @@ impl VueGenerator {
         }
 
         // PLAN-617 后续：可拖拽进度条的三包装（按下/拖动/抬起）。
-        if !self.progress_seek_specs.is_empty() {
-            let specs = self.progress_seek_specs.clone();
-            for (i, handler) in specs.iter().enumerate() {
-                script.push_str(&self.progress_seek_script_block(i, handler));
-                script.push('\n');
-            }
+        for i in 0..self.progress_seek_count {
+            script.push_str(&self.progress_seek_script_block(i));
+            script.push('\n');
         }
 
         // Dark mode: detect system preference on mount (only for isDark pattern)

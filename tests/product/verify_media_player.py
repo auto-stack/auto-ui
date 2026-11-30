@@ -449,6 +449,28 @@ def playback(driver, server, report):
         if isinstance(driver, Native):
             driver.resize()
 
+    def progress_click_and_drag():
+        driver.press("预览 WebM")
+        driver.wait_text("已暂停")
+        driver.fill_seek(10)
+        driver.press("定位")
+        driver.wait_time(9.9, 10.1)
+        driver.frame("typed-red-control", 0)
+
+        bar = driver.page.get_by_role("progressbar")
+        box = bar.bounding_box()
+        assert box and box["width"] > 10 and box["height"] > 1, box
+        y = box["y"] + box["height"] / 2
+        driver.page.mouse.move(box["x"] + box["width"] * .75, y)
+        driver.page.mouse.down()
+        try:
+            driver.wait_time(17.8, 18.2)
+            driver.page.mouse.move(box["x"] + box["width"] * .85, y, steps=4)
+            driver.wait_time(20.2, 20.6)
+        finally:
+            driver.page.mouse.up()
+        driver.frame("pointer-blue-seek", 2)
+
     def bad_source():
         driver.press("损坏文件")
         driver.wait_text("播放失败")
@@ -465,6 +487,8 @@ def playback(driver, server, report):
     case(report, "pcm-wav-play-pause", audio)
     case(report, "vp8-webm-seek-replay", repeat_seek)
     case(report, "independent-instance-and-removed-control", independent_instances)
+    if isinstance(driver, Browser):
+        case(report, "progress-click-and-drag", progress_click_and_drag)
     case(report, "invalid-source-and-clear", bad_source)
 
 

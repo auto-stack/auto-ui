@@ -708,8 +708,16 @@ onMounted(() => {{
         };
         let handler = self.handler_to_function_call(&ev.handler);
         self.used_handlers.insert(handler.clone());
-        let idx = self.progress_seek_specs.len();
-        self.progress_seek_specs.push(handler);
+        // Resolve author arguments in template scope so loop and resource
+        // bindings are captured by the concrete progress element.
+        let call = if ev.params.is_empty() {
+            format!("{handler}($0)")
+        } else {
+            self.handler_to_function_call_with_params(&ev.handler, &ev.params)
+        };
+        let callback = format!("($0) => {}", Self::escape_html_attr(&call));
+        let idx = self.progress_seek_count;
+        self.progress_seek_count += 1;
         let ind = "  ".repeat(indent);
 
         // 内层就是普通 shadcn Progress（与通用 progress 臂同口径的绑定）。
@@ -747,7 +755,7 @@ onMounted(() => {{
         }
         self.shadcn_components_used.insert("Progress".to_string());
         Ok(Some(format!(
-            "{ind}<div class=\"w-full\" @pointerdown=\"__seekDown_{idx}($event)\" @pointermove=\"__seekMove_{idx}($event)\" @pointerup=\"__seekUp_{idx}($event)\" @pointercancel=\"__seekUp_{idx}($event)\">\n{ind}  <Progress {}/>\n{ind}</div>\n",
+            "{ind}<div class=\"w-full\" @pointerdown=\"__seekDown_{idx}($event, {callback})\" @pointermove=\"__seekMove_{idx}($event, {callback})\" @pointerup=\"__seekUp_{idx}($event)\" @pointercancel=\"__seekUp_{idx}($event)\">\n{ind}  <Progress {}/>\n{ind}</div>\n",
             inner.join(" ")
         )))
     }
@@ -757,21 +765,21 @@ onMounted(() => {{
     /// 按下即 seek（点哪跳哪）；**按住期间**的移动才继续 seek（悬停不 scrub
     /// ——与 VM 侧 `seek_area.rs` 的 `pressed` 门控同语义）；指针捕获让拖出
     /// 条外仍跟手。
-    pub(super) fn progress_seek_script_block(&self, i: usize, handler: &str) -> String {
+    pub(super) fn progress_seek_script_block(&self, i: usize) -> String {
         let mut s = String::new();
         s.push_str("// PLAN-617: 可拖拽进度条（progress + onseek）。handler 收 0..1 比例。\n");
-        s.push_str(&format!("let __seekDrag_{i} = false\n"));
+        s.push_str(&format!("const __seekDrag_{i} = new WeakMap<HTMLElement, number>()\n"));
         s.push_str(&format!(
             "function __seekFrac_{i}(e: PointerEvent, el: HTMLElement): number {{\n  const r = el.getBoundingClientRect()\n  if (!(r.width > 0)) return 0\n  return Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1)\n}}\n"
         ));
         s.push_str(&format!(
-            "function __seekDown_{i}(e: PointerEvent) {{\n  const el = e.currentTarget as HTMLElement\n  __seekDrag_{i} = true\n  const anyEl = el as any\n  if (typeof anyEl.setPointerCapture === 'function') anyEl.setPointerCapture(e.pointerId)\n  {handler}(__seekFrac_{i}(e, el))\n}}\n"
+            "function __seekDown_{i}(e: PointerEvent, onSeek: (fraction: number) => void) {{\n  const el = e.currentTarget as HTMLElement\n  __seekDrag_{i}.set(el, e.pointerId)\n  const anyEl = el as any\n  if (typeof anyEl.setPointerCapture === 'function') anyEl.setPointerCapture(e.pointerId)\n  onSeek(__seekFrac_{i}(e, el))\n}}\n"
         ));
         s.push_str(&format!(
-            "function __seekMove_{i}(e: PointerEvent) {{\n  if (!__seekDrag_{i}) return\n  const el = e.currentTarget as HTMLElement\n  {handler}(__seekFrac_{i}(e, el))\n}}\n"
+            "function __seekMove_{i}(e: PointerEvent, onSeek: (fraction: number) => void) {{\n  const el = e.currentTarget as HTMLElement\n  if (__seekDrag_{i}.get(el) !== e.pointerId) return\n  onSeek(__seekFrac_{i}(e, el))\n}}\n"
         ));
         s.push_str(&format!(
-            "function __seekUp_{i}(e: PointerEvent) {{\n  __seekDrag_{i} = false\n  const anyEl = e.currentTarget as any\n  if (typeof anyEl.releasePointerCapture === 'function') {{\n    try {{ anyEl.releasePointerCapture(e.pointerId) }} catch {{}}\n  }}\n}}\n"
+            "function __seekUp_{i}(e: PointerEvent) {{\n  const anyEl = e.currentTarget as HTMLElement\n  if (__seekDrag_{i}.get(anyEl) !== e.pointerId) return\n  __seekDrag_{i}.delete(anyEl)\n  if (typeof anyEl.releasePointerCapture === 'function') {{\n    try {{ anyEl.releasePointerCapture(e.pointerId) }} catch {{}}\n  }}\n}}\n"
         ));
         s
     }

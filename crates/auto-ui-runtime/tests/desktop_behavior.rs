@@ -624,6 +624,52 @@ widget HoverFixture {
         "the same point must hit the real button"
     );
 
+    let bar = before
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            DisplayOp::Quad { rect, .. } if rect.w > 300.0 && rect.h > 0.0 && rect.h <= 10.0 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the real progress track");
+    let seek_payload = |messages: Vec<auto_ui_runtime::ui::interpreter::DynamicMessage>| {
+        use auto_ui_runtime::ui::interpreter::DynamicMessage;
+        use auto_val::Value;
+
+        let args = messages
+            .into_iter()
+            .find_map(|message| match message {
+                DynamicMessage::TypedInst { event_name, args, .. } if event_name == "SeekFraction" => {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .expect("the mounted native progress control dispatched a seek");
+        match args.as_slice() {
+            [Value::Str(binding), Value::Float(fraction) | Value::Double(fraction)] => {
+                (binding.as_str().to_owned(), *fraction)
+            }
+            _ => panic!("expected only the media binding and horizontal fraction: {args:?}"),
+        }
+    };
+    let down = iced::Point::new(bar.x + bar.w * 0.75, bar.y + bar.h * 0.5);
+    surface.point_at(Some(down));
+    let (down_binding, down_fraction) = seek_payload(surface.update(&actions[..1]));
+    assert!(!down_binding.is_empty());
+    assert!((down_fraction - 0.75).abs() < 0.01);
+
+    let drag = iced::Point::new(bar.x + bar.w * 0.85, down.y);
+    surface.point_at(Some(drag));
+    let (drag_binding, drag_fraction) =
+        seek_payload(surface.update(&[iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: drag,
+        })]));
+    surface.update(&actions[1..]);
+    assert_eq!(drag_binding, down_binding);
+    assert!((drag_fraction - 0.85).abs() < 0.01);
+
     if let Some(out) = std::env::var_os("PLAN090_HOVER_OUTPUT") {
         let out = std::path::PathBuf::from(out);
         for (name, frame) in [("native-default", &before), ("native-hover", &hover)] {
@@ -642,6 +688,6 @@ widget HoverFixture {
         }
     }
     let elapsed = start.elapsed();
-    println!("actual rendered hover and cleanup: {elapsed:.3?}");
+    println!("actual rendered hover, seek args and cleanup: {elapsed:.3?}");
     assert!(elapsed.as_secs_f32() <= 10.0, "hover test overran");
 }
