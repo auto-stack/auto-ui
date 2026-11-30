@@ -5877,6 +5877,8 @@ pub enum NodeDesktopMsg {
     PackageEditorChange { session: i32, instance: usize, revision: u64, target: usize },
     /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
     MenubarAction { session: i32, instance: usize, revision: u64, menu: Vec<usize>, target: Option<usize> },
+    /// PLAN-132：sheet 的开合（宿主侧状态，按元素路径）。触发器与关闭钮都发它。
+    SheetToggle { session: i32, instance: usize, key: Vec<usize> },
     PackagePointer {
         session: i32,
         instance: usize,
@@ -6075,6 +6077,14 @@ impl Component for AceNodeDesktopWindow {
                 with_bridge(|bridge| {
                     if bridge.session == Some(session) {
                         package_view::menubar_toggle(session, instance, &menu, target);
+                    }
+                });
+            }
+            // PLAN-132：sheet 开合只改宿主侧状态，只对当前会话生效。
+            NodeDesktopMsg::SheetToggle { session, instance, key } => {
+                with_bridge(|bridge| {
+                    if bridge.session == Some(session) {
+                        package_view::sheet_toggle(session, instance, &key);
                     }
                 });
             }

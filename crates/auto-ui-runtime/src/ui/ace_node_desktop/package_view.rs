@@ -34,6 +34,7 @@ pub(super) fn view(
         dialogs,
         actions,
         viewports: super::package_viewport::resolve(frame),
+        trigger_toggle: None,
     };
     let mut builder = View::col()
         .children(context.items(&frame.view, &mut Vec::new(), outlet))
@@ -86,6 +87,8 @@ struct FrameView<'a> {
     actions: &'a Registry,
     /// PLAN-1135: viewport children and the frame path of their scroll container.
     viewports: Vec<(Vec<usize>, super::package_viewport::ViewportTarget)>,
+    /// PLAN-132：正在渲染 sheet 触发器时，其中无点击目标的按钮以"切换开合"为动作。
+    trigger_toggle: Option<NodeDesktopMsg>,
 }
 
 impl FrameView<'_> {
@@ -303,6 +306,12 @@ impl FrameView<'_> {
         {
             return View::empty();
         }
+        // PLAN-132（AC-09）：Sheet——触发器留在文档流，内容作为贴视口边的浮层
+        // （按 `side`：right 缺省，left/top/bottom），带全客户区遮罩，面板外
+        // 点击或 Esc 关闭。开合状态在宿主侧（见 `sheet_toggle`）。
+        if element.tag == "sheet" {
+            return self.sheet(element, path);
+        }
         if element.tag == "input" {
             return self.input(element, path);
         }
@@ -398,7 +407,7 @@ impl FrameView<'_> {
             // inline-flex 按钮不会撑满网格单元）。
             let button = View::row().child(View::Button {
                 label: text,
-                onclick: NodeDesktopMsg::BridgeTick,
+                onclick: self.trigger_toggle.clone().unwrap_or(NodeDesktopMsg::BridgeTick),
                 style,
                 on_right_click: None,
                 content,
@@ -442,7 +451,8 @@ impl FrameView<'_> {
                 });
                 let button = View::Button {
                     label: label.to_owned(),
-                    onclick: onclick.clone(),
+                    // PLAN-132：sheet 触发器里的按钮切换开合（而非派发给应用）。
+                    onclick: self.trigger_toggle.clone().unwrap_or_else(|| onclick.clone()),
                     style,
                     on_right_click: context_menu,
                     content,
@@ -677,6 +687,79 @@ impl FrameView<'_> {
             on_pan: bindings.pan.map(input),
             on_double_click: bindings.double_click.map(input),
             style,
+        }
+    }
+
+    /// PLAN-132：`sheet` 的触发器 + 贴边浮层。触发器是第一个 `sheet-trigger`
+    /// 子元素（其内容照常渲染，外层包一个点击区切换开合），内容是第一个
+    /// `sheet-content` 子元素。
+    fn sheet(&mut self, element: &WidgetElement, path: &mut Vec<usize>) -> View<NodeDesktopMsg> {
+        let mut trigger: Option<(usize, &WidgetElement)> = None;
+        let mut content: Option<(usize, &WidgetElement)> = None;
+        for (slot, child) in element.children.iter().enumerate() {
+            if let WidgetViewItem::Element(child) = child {
+                match child.tag.as_str() {
+                    "sheet-trigger" if trigger.is_none() => trigger = Some((slot, child)),
+                    "sheet-content" if content.is_none() => content = Some((slot, child)),
+                    _ => {}
+                }
+            }
+        }
+        let key = path.to_vec();
+        let toggle = NodeDesktopMsg::SheetToggle {
+            session: self.session,
+            instance: self.instance,
+            key: key.clone(),
+        };
+        let trigger_view = match trigger {
+            Some((slot, child)) => {
+                path.push(slot);
+                self.trigger_toggle = Some(toggle.clone());
+                let view = View::col().children(self.items(&child.children, path, None)).build();
+                self.trigger_toggle = None;
+                path.pop();
+                view
+            }
+            None => View::empty(),
+        };
+        let Some((slot, child)) = content else {
+            return trigger_view;
+        };
+        path.push(slot);
+        let items = self.items(&child.children, path, None);
+        path.pop();
+        let placement = match prop(element, "side").or_else(|| prop(element, "direction")).or_else(|| prop(element, "placement")) {
+            Some("left") => PopoverPlacement::EdgeLeft,
+            Some("top") => PopoverPlacement::EdgeTop,
+            Some("bottom") => PopoverPlacement::EdgeBottom,
+            _ => PopoverPlacement::EdgeRight,
+        };
+        let vertical = matches!(placement, PopoverPlacement::EdgeLeft | PopoverPlacement::EdgeRight);
+        // 右上角关闭钮（旧版参考：面板贴边上/右/下三边，关闭钮在右上角）。
+        let close = View::row()
+            .child(View::button_styled("✕", toggle.clone(), "ml-auto h-7 w-7 px-0 py-0 rounded-md border border-border text-sm"))
+            .build();
+        let mut panel = vec![close];
+        panel.extend(items);
+        let panel = match vertical {
+            true => View::col().spacing(16)
+                .style("w-96 h-full bg-background border p-6 gap-4")
+                .children(panel)
+                .build(),
+            false => View::col().spacing(16)
+                .style("w-full h-64 bg-background border p-6 gap-4")
+                .children(panel)
+                .build(),
+        };
+        let open = sheet_is_open(self.session, self.instance, &key)
+            || prop(element, "open") == Some("true");
+        // 浮层以触发器为锚并原位渲染（锚留在文档流，面板/遮罩画在其上）。
+        View::Popover {
+            anchor: PopoverAnchor::Widget(Box::new(trigger_view)),
+            content: Box::new(panel),
+            placement,
+            open,
+            on_dismiss: Some(toggle),
         }
     }
 
@@ -1073,6 +1156,29 @@ fn style(element: &WidgetElement) -> Option<Style> {
             };
             Style::parse(default).ok()
         }
+    }
+}
+
+/// PLAN-132：sheet 的开合表。键为 `(会话, 实例, sheet 元素路径)`。
+type SheetKey = (i32, usize, Vec<usize>);
+static SHEET_OPEN: std::sync::Mutex<Option<std::collections::BTreeSet<SheetKey>>> =
+    std::sync::Mutex::new(None);
+
+pub(super) fn sheet_is_open(session: i32, instance: usize, key: &[usize]) -> bool {
+    SHEET_OPEN
+        .lock()
+        .ok()
+        .and_then(|open| open.as_ref().map(|open| open.contains(&(session, instance, key.to_vec()))))
+        .unwrap_or(false)
+}
+
+/// PLAN-132：切换一个 sheet 的开合。
+pub(super) fn sheet_toggle(session: i32, instance: usize, key: &[usize]) {
+    let Ok(mut guard) = SHEET_OPEN.lock() else { return };
+    let open = guard.get_or_insert_with(std::collections::BTreeSet::new);
+    let full = (session, instance, key.to_vec());
+    if !open.remove(&full) {
+        open.insert(full);
     }
 }
 
