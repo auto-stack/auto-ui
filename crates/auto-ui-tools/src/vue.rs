@@ -8826,6 +8826,8 @@ fn ace_vue_sfcs(
     #[cfg(feature = "ace-vue")]
     let imports_store =
         auto_ui_runtime::ui::ace_package_sfc::same_package_store_import(at_path).is_some();
+    #[cfg(not(feature = "ace-vue"))]
+    let imports_store = false;
     #[cfg(feature = "ace-vue")]
     if let Some(root) = project_root_of(at_path) {
         if let Ok(prepared) =

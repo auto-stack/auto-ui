@@ -101,6 +101,12 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
     auto_ui_runtime::run_file_dynamic_ui(code, path)
 }
 
+/// 默认档（无 ACE 受检桥）：拓扑开关无人消费，保持恒成功。
+#[cfg(not(feature = "ace-bridge"))]
+fn prepare_checked_back_topology(_entry: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 /// PLAN-1134（T-03）：`AUTO_UI_BACK_TOPOLOGY=merged|split`。split 在启动器里
 /// 起受检 back proxy（同一 `checked-desktop` 会话），把回环基址写进
 /// `AUTO_UI_CHECKED_BACK_SPLIT`；merged 清掉该基址，桌面桥挂进程内会话。

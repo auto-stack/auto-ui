@@ -5446,7 +5446,10 @@ where
             // (分屏面板全蓝实录),保号上次真值。
             #[cfg(feature = "ace-bridge")]
             TickWrapMsg::ViewportMeasured(json) => {
+                #[cfg(feature = "ace-bridge")]
                 crate::ui::ace_node_desktop::NodeDesktopBridge::deliver_viewport_geometry(&json);
+                #[cfg(not(feature = "ace-bridge"))]
+                let _ = json;
             }
             TickWrapMsg::WindowResized(w, h) => {
                 if w >= 1.0 && h >= 1.0 {

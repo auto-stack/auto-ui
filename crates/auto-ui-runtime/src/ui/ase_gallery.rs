@@ -220,7 +220,11 @@ pub struct ClosureFile {
 /// 排序，排除 app.at/pac.at）→ `src/back/api.at` → `src/back/db.at`。
 pub fn todo_closure_files(project: &Path) -> Result<Vec<ClosureFile>, String> {
     let app = project.join("src/front/app.at");
+    // 路由模块枚举依赖 ACE 前端装载面（`ace-bridge`）；默认档下闭包只含固定文件。
+    #[cfg(feature = "ace-bridge")]
     let modules = super::ace_route::front_route_modules(&app)?;
+    #[cfg(not(feature = "ace-bridge"))]
+    let modules: Vec<std::path::PathBuf> = Vec::new();
     let mut paths = vec![project.join("pac.at"), app];
     paths.extend(modules);
     paths.push(project.join("src/back/api.at"));
@@ -327,12 +331,34 @@ fn node_entry(
     }
 }
 
+/// 示例目录的 shell 身份：来自浏览器壳（`ace-bridge`）；默认档给出与常量同值的
+/// 字面量，保持目录登记可用。
+#[cfg(feature = "ace-bridge")]
+fn shell_identity_counter() -> &'static str {
+    super::ase_browser_shell::SHELL_IDENTITY_COUNTER
+}
+
+#[cfg(not(feature = "ace-bridge"))]
+fn shell_identity_counter() -> &'static str {
+    "auto.demo.counter"
+}
+
+#[cfg(feature = "ace-bridge")]
+fn shell_identity_clock() -> &'static str {
+    super::ase_browser_shell::SHELL_IDENTITY_CLOCK
+}
+
+#[cfg(not(feature = "ace-bridge"))]
+fn shell_identity_clock() -> &'static str {
+    "auto.demo.clock"
+}
+
 /// 首批三条目录登记（Counter/Clock 的源码摘要按实际 fixture 源计算；
 /// Todo 由 [`todo_entry`] 追加——目录构造不读取 Todo 闭包）。
 pub fn fixture_entries(fixture_root: &Path) -> Vec<CatalogEntry> {
     vec![
         node_entry(
-            super::ase_browser_shell::SHELL_IDENTITY_COUNTER,
+            shell_identity_counter(),
             "Counter",
             "应用/示例",
             &["counter", "计数", "按钮"],
@@ -341,7 +367,7 @@ pub fn fixture_entries(fixture_root: &Path) -> Vec<CatalogEntry> {
             "counter-a/main.at",
         ),
         node_entry(
-            super::ase_browser_shell::SHELL_IDENTITY_CLOCK,
+            shell_identity_clock(),
             "Clock",
             "应用/示例",
             &["clock", "时钟", "可见性"],
@@ -357,6 +383,7 @@ mod tests {
     use super::*;
 
     /// 冻结摘要锚：本模块的闭包顺序/算法必须与登记常量一致。
+    #[cfg(feature = "ace-bridge")]
     #[test]
     fn todo_frozen_identity_matches_the_example_tree() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/013-todo");
