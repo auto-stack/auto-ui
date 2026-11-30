@@ -197,8 +197,10 @@ fn actual_tilemap_sprite_batches_paint_atlas_endpoints_and_reuse_texture() {
         })
         .unwrap();
     runtime.frame(None, &Default::default()).unwrap();
-    assert_eq!(runtime.probe_pixel(id, [2.0, 2.0]), Some([0, 0, 255, 255]));
-    assert_eq!(runtime.probe_pixel(id, [6.0, 2.0]), Some([0, 255, 0, 255]));
+    assert_eq!(
+        runtime.probe_pixels(id, &[[2.0, 2.0], [6.0, 2.0]]),
+        Some(vec![[0, 0, 255, 255], [0, 255, 0, 255]])
+    );
 
     runtime
         .update_tilemap(id, |gpu, map| {
@@ -210,6 +212,8 @@ fn actual_tilemap_sprite_batches_paint_atlas_endpoints_and_reuse_texture() {
         })
         .unwrap();
     runtime.frame(None, &Default::default()).unwrap();
-    assert_eq!(runtime.probe_pixel(id, [2.0, 2.0]), Some([0, 255, 0, 255]));
-    assert_eq!(runtime.probe_pixel(id, [6.0, 2.0]), Some([255, 0, 0, 255]));
+    assert_eq!(
+        runtime.probe_pixels(id, &[[2.0, 2.0], [6.0, 2.0]]),
+        Some(vec![[0, 255, 0, 255], [255, 0, 0, 255]])
+    );
 }

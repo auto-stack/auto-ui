@@ -102,12 +102,8 @@ fn ordinary_node_av_drives_gpu_projection_and_rejected_edits_keep_current() {
     let surface = scene.surface();
     runtime.frame(None, &Default::default()).unwrap();
     assert_eq!(
-        runtime.probe_pixel(surface, [2.0, 2.0]),
-        Some([255, 0, 0, 255])
-    );
-    assert_eq!(
-        runtime.probe_pixel(surface, [6.0, 2.0]),
-        Some([0, 255, 0, 255])
+        runtime.probe_pixels(surface, &[[2.0, 2.0], [6.0, 2.0]]),
+        Some(vec![[255, 0, 0, 255], [0, 255, 0, 255]])
     );
 
     let bad_view = scene.set_viewport(&mut runtime, [48, 32], 0).unwrap_err();
@@ -282,12 +278,8 @@ fn graphics_tick() int {
     assert!((host.publishes()[0].x - 15.8).abs() < 1e-5);
     runtime.frame(None, &Default::default()).unwrap();
     assert_eq!(
-        runtime.probe_pixel(scene.surface(), [3.0, 2.0]),
-        Some([0, 0, 255, 255])
-    );
-    assert_eq!(
-        runtime.probe_pixel(scene.surface(), [6.0, 2.0]),
-        Some([0, 255, 0, 255])
+        runtime.probe_pixels(scene.surface(), &[[3.0, 2.0], [6.0, 2.0]]),
+        Some(vec![[0, 0, 255, 255], [0, 255, 0, 255]])
     );
     scene.stop(&mut runtime).unwrap();
 }
