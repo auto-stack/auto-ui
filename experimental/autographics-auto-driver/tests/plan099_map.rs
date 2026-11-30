@@ -2,9 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use ace_av::age_gfx::AgeGfxSession;
+use ace_av_core::contract::Value;
 use agp::assets::encode_png_rgba;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::renderer::{capture::sha256_hex, GpuDevice};
+use autographics_auto_driver::age_session::AgeSession;
+use autographics_auto_driver::authoring::gfx_host_arms::NeutralGfxHost;
 use autographics_auto_driver::tilemap::TileMapScene;
 
 #[path = "../../autographics-prototype/tests/support/plan099.rs"]
@@ -88,6 +92,44 @@ impl Drop for Assets {
 #[test]
 fn ordinary_node_av_drives_gpu_projection_and_rejected_edits_keep_current() {
     let assets = Assets::create("node");
+    let bytes = fs::read(assets.root().join("level.json")).unwrap();
+    let mut source = modules();
+    let identity_checks = r#"
+fn map_length() int {
+    let map TileMapAsset = map2d.load("level.json")
+    return map.byte_length
+}
+fn map_digest_matches() bool {
+    let map TileMapAsset = map2d.load("level.json")
+    return map.sha256 == "expected_digest"
+}
+fn outside_map_length() int {
+    let map TileMapAsset = map2d.load("../level.json")
+    return map.byte_length
+}
+"#;
+    source[0]
+        .1
+        .push_str(&identity_checks.replace("expected_digest", &sha256_hex(&bytes)));
+    let av = AgeSession::open_tilemap_modules(&source, "main", 1).unwrap();
+    let compiled = av.compiled();
+    let mut host = AgeGfxSession::new(Box::new(NeutralGfxHost::new(Vec::new(), assets.root())));
+    host.begin_tick();
+    let mut run = |name| {
+        let symbol = compiled
+            .symbol_of_in(&compiled.description.entry, name)
+            .unwrap();
+        host.run_def(&compiled.checked, &format!("d_{symbol}"))
+    };
+    assert!(matches!(run("map_length").unwrap(), Value::I32(len) if len as usize == bytes.len()));
+    assert!(matches!(
+        run("map_digest_matches").unwrap(),
+        Value::Bool(true)
+    ));
+    let path_error = run("outside_map_length").unwrap_err();
+    assert!(path_error.contains("tilemap.asset-path"), "{path_error}");
+    host.stop();
+
     let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
     let mut scene = TileMapScene::mount(
         &mut runtime,
