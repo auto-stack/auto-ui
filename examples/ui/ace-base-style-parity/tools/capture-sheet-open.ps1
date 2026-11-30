@@ -6,10 +6,17 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File capture-sheet-open.ps1
 #
+# The same script drives the original Widgets Gallery (AC-08/09 re-check). Its
+# trigger sits at another place and it loads slowly, so pass the coordinates
+# and a longer hold (the trigger is at logical 944,491 in a 1600x1100 client):
+#   ... -AppAt D:/autostack/auto-os/widgets-gallery/src/front/app.at -Prefix gallery
+#       -OutDir D:/autostack/plan-artifacts/plan-132/gallery/open-state
+#       -OpenClick 944,491 -HoldMs 45000 -SettleMs 4000
+#
 # Outputs to -OutDir (default: plan-artifacts/plan-132/open-state):
-#   iced-sheet-open-dark.png / -light.png   the sheet open in both themes
-#   iced-sheet-closed-after-dark.png        the sheet closed again via its X
-#   summary.json                            verdicts and SHA-256 of every image
+#   <prefix>-sheet-open-dark.png / -light.png   the sheet open in both themes
+#   <prefix>-sheet-closed-after-dark.png        the sheet closed again via its X
+#   summary.json                                 verdicts and SHA-256 of every image
 #
 # The script prints one line per capture and exits 0 only if every capture
 # looks like what it claims to be.
@@ -17,8 +24,13 @@
 param(
     [string]$Exe      = "D:\autostack\.wt\ui-132\auto-ui\target\debug\examples\ace_node_desktop_window.exe",
     [string]$DemoRoot = "D:\autostack\.wt\ui-132\auto-ui\examples\ui\ace-base-style-parity",
+    # The .at entry to drive: the parity demo by default, or the original Gallery.
+    [string]$AppAt    = "",
+    [string]$Prefix   = "iced",
     [string]$OutDir   = "D:\autostack\plan-artifacts\plan-132\open-state",
     [string]$Size     = "1600x1100",
+    [int]$HoldMs      = 15000,
+    [int]$SettleMs    = 2500,
     # Centre of the "Open" trigger in the preview card (logical client coords).
     [string]$OpenClick = "800,632",
     # Bottom-right of the sheet panel's close button (logical client coords).
@@ -76,12 +88,13 @@ if (-not (Test-Path (Join-Path $DemoRoot "src\front\app.at"))) { throw "demo app
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $tool = Join-Path $DemoRoot "tools\capture_window.py"
-$appAt = (Join-Path $DemoRoot "src\front\app.at")
+$appAt = if ($AppAt) { $AppAt } else { Join-Path $DemoRoot "src\front\app.at" }
+if (-not (Test-Path $appAt)) { throw "app.at not found: $appAt" }
 
 function Invoke-Capture([string]$Name, [string]$Theme, [string[]]$Clicks) {
     $out = Join-Path $OutDir "$Name.png"
     $arguments = @($tool, $Exe, "--out", $out, "--$Theme", "--size", $Size,
-        "--project", $appAt, "--hold-ms", "15000", "--settle-ms", "2500",
+        "--project", $appAt, "--hold-ms", "$HoldMs", "--settle-ms", "$SettleMs",
         "--script", "3:navigate:/sheet")
     foreach ($click in $Clicks) { $arguments += @("--click", $click) }
     Write-Host "== $Name ($Theme, clicks: $($Clicks -join ' | '))"
@@ -94,7 +107,7 @@ function Invoke-Capture([string]$Name, [string]$Theme, [string[]]$Clicks) {
 $summary = [ordered]@{}
 
 foreach ($theme in @("dark", "light")) {
-    $name = "iced-sheet-open-$theme"
+    $name = "$Prefix-sheet-open-$theme"
     $path = Invoke-Capture $name $theme @($OpenClick)
     $status = Test-SheetOpen $path
     $summary[$name] = [ordered]@{
@@ -107,7 +120,7 @@ foreach ($theme in @("dark", "light")) {
     Write-Host ("   open={0} right={1} background={2}" -f $status.Open, ($status.Right -join ","), ($status.Background -join ","))
 }
 
-$closedName = "iced-sheet-closed-after-dark"
+$closedName = "$Prefix-sheet-closed-after-dark"
 $closedPath = Invoke-Capture $closedName "dark" @($OpenClick, $CloseClick)
 $closedStatus = Test-SheetOpen $closedPath
 $summary[$closedName] = [ordered]@{
@@ -125,7 +138,7 @@ Write-Host "summary: $summaryPath"
 
 if ($SkipVerify) { exit 0 }
 
-$ok = $summary["iced-sheet-open-dark"].open -and $summary["iced-sheet-open-light"].open -and (-not $summary[$closedName].open)
+$ok = $summary["$Prefix-sheet-open-dark"].open -and $summary["$Prefix-sheet-open-light"].open -and (-not $summary[$closedName].open)
 if (-not $ok) {
     Write-Host "VERDICT: FAILED — an open capture does not show the sheet, or the close click did not close it." -ForegroundColor Red
     Write-Host "If the sheet did not open, the click likely missed the trigger: the box above shows the right-edge colour." -ForegroundColor Yellow

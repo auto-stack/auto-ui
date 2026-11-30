@@ -449,7 +449,7 @@ fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>)
             let Some((package, tail)) = import.path.split_first() else {
                 continue;
             };
-            if tail.len() < 2 {
+            if tail.is_empty() {
                 continue;
             }
             let module = tail[..tail.len() - 1].join(".");
@@ -457,14 +457,26 @@ fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>)
             if known.contains(&key) {
                 continue;
             }
-            let declared = base.ancestors().any(|parent| {
-                std::fs::read_to_string(parent.join("pac.at")).is_ok_and(|manifest| {
-                    pac_declares_dep(&manifest, package)
-                        || pac_workspace_member_dir(&manifest, package).is_some()
-                })
-            });
-            if !declared {
-                continue;
+            // PLAN-132：`use components.tree_util: …`（路径 `components.tree_util.mark`，
+            // 绑定键 `components::tree_util`）是同仓兄弟模块。VM 轨对它按“导入者目录 →
+            // 父目录”直探、不设 dep 门。此处同规则，但只对**解析落在本前端目录树内**
+            // 的模块免门（stdlib、`back.api`、路径依赖各有自己的通道，仍按 pac 声明把关）。
+            let sibling_module = tail.len() == 2
+                && base.ancestors().find_map(|dir| dir.join("app.at").is_file().then_some(dir))
+                    .is_some_and(|front| {
+                        resolve_module_path(&base, &format!("{package}.{module}"))
+                            .is_some_and(|path| path.starts_with(&front))
+                    });
+            if !sibling_module {
+                let declared = base.ancestors().any(|parent| {
+                    std::fs::read_to_string(parent.join("pac.at")).is_ok_and(|manifest| {
+                        pac_declares_dep(&manifest, package)
+                            || pac_workspace_member_dir(&manifest, package).is_some()
+                    })
+                });
+                if !declared {
+                    continue;
+                }
             }
             let Some(path) = resolve_module_path(&base, &format!("{package}.{module}")) else {
                 continue;
@@ -882,6 +894,54 @@ widget App { view { text verdict() {} } }
         let observed = ace_av::age_package::observe_age_package(&checked, 1)
             .expect("execute the package utility through AV");
         assert_eq!(observed.components[0].instance_texts, [vec!["a|b!日"]]);
+    }
+
+    /// PLAN-132：两段式 `use components.tree_util: …`（绑定键 `components::tree_util`）
+    /// 是同仓兄弟模块，按 VM 同规则“导入者目录 → 父目录”直探、不设 dep 门。
+    /// Gallery 的 `components/filetree.at` 以此到达 `src/front/components/tree_util.at`。
+    #[test]
+    fn two_segment_sibling_module_joins_the_package_units_without_a_dep_declaration() {
+        let tmp = tempfile::tempdir().expect("scratch project");
+        let front = tmp.path().join("src/front");
+        let components = front.join("components");
+        std::fs::create_dir_all(&components).expect("components dir");
+        std::fs::write(front.join("app.at"), "widget App { view { text \"a\" {} } }
+").expect("front root");
+        // No `dep components` line: the module is local to the project.
+        std::fs::write(tmp.path().join("pac.at"), "name: \"gallery\"\nversion: \"1.0.0\"\n")
+            .expect("manifest with a version");
+        std::fs::write(
+            components.join("filetree.at"),
+            "use components.tree_util: mark\nwidget FileTree { view { text mark(\"a\") {} } }\n",
+        )
+        .expect("importer");
+        // The unit's own directory is the walk root: the resolver reaches the module
+        // through the parent (`src/front/components/tree_util.at`), inside the front
+        // root that holds `app.at`, as the VM does.
+        let root = components.clone();
+        let mut units = vec![PackageModuleInput {
+            package: "official".into(),
+            version: "1.0.0".into(),
+            id: "filetree".into(),
+            source: std::fs::read_to_string(components.join("filetree.at")).expect("importer source"),
+            provider: None,
+        }];
+        // The sibling module is absent: nothing is invented.
+        append_project_dependencies(&root, &mut units).expect("dependency walk");
+        assert_eq!(units.len(), 1, "an unresolved sibling module adds no unit");
+
+        std::fs::write(
+            components.join("tree_util.at"),
+            "pub fn mark(id str) str { return id + \"!\" }\n",
+        )
+        .expect("sibling module in the parent of the importer");
+        append_project_dependencies(&root, &mut units).expect("dependency walk");
+        let found = units
+            .iter()
+            .find(|unit| unit.package == "components" && unit.id == "tree_util")
+            .expect("the two-segment sibling module joins the package units");
+        assert_eq!(found.version, "1.0.0");
+        assert!(found.source.contains("pub fn mark"));
     }
 
     #[test]
