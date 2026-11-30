@@ -1,5 +1,7 @@
 # AutoUI 组件库扩展路线 strategy
 
+> 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
+
 > 版本：r6，2026-11-14。主责：auto-ui。084/086代码已交付归档；085及087–093仍drafting r2、0/8，094–097经再次复核为drafting r2、0/8。下一项优先085 TreeView；轻量交互批可独立从094开始。084的Linux验证/统一回归/DEBT-006仍显式待补，本轮只修计划/路线与引用，不启动实施。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
@@ -41,7 +43,7 @@
 | CL-14 | 通用扩展批 PropertyInspector | 标准表单控件、087/088 | 数据描述的分组设置/属性面板；类型验证、默认值恢复、目标修订；无任意反射/eval | 已立 [PLAN-092](../../plans/092-property-inspector.md)，drafting r2，0/8 |
 | CL-15 | 通用扩展批 AssetBrowser / AssetPicker | 029 Gallery、085树、086分页、089图片预览 | 授权资源库分类/搜索/过滤/单选/预览；不复制本地FileDialog或文件服务 | 已归档 [PLAN-091](../../plans/archived/091-asset-browser-and-picker.md)（delivered r2，8/8：包 `packages/asset-browser/` + 规范 [docs/specs/ui/asset-browser.md](../specs/ui/asset-browser.md)；`examples/asset-picker/` + 029 Gallery 迁移 + Win native 18/18 & Vue 5/5 & tools 2/2 全绿；Linux native 无 runner 单列 `not_run`） |
 | CL-16 | 通用扩展批 DockLayout / DockPanel | resizable/tabs/slots、041布局 | 同窗口分割、标签分组、移靠/resize/隐藏恢复、布局数据保存；非OS窗口dock | 已立 [PLAN-093](../../plans/093-dock-layout-and-panels.md)，drafting r2，0/8 |
-| CL-17 | 通用扩展批 MediaPlayer / TransportControls | 020/030媒体视口和控制条、现有video/mpv | 音视频普通播放/定位/音量/倍速、真实回灌/失败；不造解码器或媒体库 | 已立 [PLAN-090](../../plans/090-media-player-and-transport-controls.md)，drafting r2，0/8 |
+| CL-17 | 通用扩展批 MediaPlayer / TransportControls | 020/030媒体视口和控制条、现有video/mpv | 音视频普通播放/定位/音量/倍速、真实回灌/失败；不造解码器或媒体库 | [PLAN-090 归档](../../plans/archived/090-media-player-and-transport-controls.md)，r3，Windows 原生 VM 与 Vue；[规范](../../specs/ui/media-player.md)；[Linux 原生后续](../../plans/archived/090-media-player-and-transport-controls.md#10-待澄清事项) |
 | CL-18 | 专业储备 VectorField / TransformEditor | 后续复用087、AGE变换数据 | XY/XYZ及位置/旋转/缩放；等首次游戏/CAD对象编辑明确坐标/单位语义后设计 | 仅候选，未立计划 |
 | CL-19 | 专业储备 GradientEditor | 后续复用088、现有渐变绘制能力核验 | 色标/透明度/插值；等图像编辑或粒子/材质应用出现时讨论 | 仅候选，未立计划 |
 | CL-20 | 专业储备 LayerPanel / SceneTree | 后续复用085 | 图层/场景层级、显隐/锁定/排序；等分层文档/游戏场景模型明确后设计 | 仅候选，未立计划 |
@@ -86,7 +88,7 @@ CL-18…26当前只保留目的、来源和重新讨论的触发条件，不冻�
 
 ### 3.1 通用扩展批的依赖和建议顺序
 
-既有086→084代码已交，当前先085；085不等待新批组件。新批优先基础087和图片089，088消费087；090可独立推进。下面依赖指评审交付的确切版本，T-01调查可以提前，但不能用复制实现绕过依赖。这里不授权自动启动实施会话。
+既有086→084代码已交，当前先085；085不等待新批组件。新批优先基础087和图片089，088消费087；090 已交付 Windows 原生与 Vue，Linux 原生按归档后续验收。下面依赖指评审交付的确切版本，T-01调查可以提前，但不能用复制实现绕过依赖。这里不授权自动启动实施会话。
 
 | Plan | 后续实施接续 | 同文件/状态owner协调 |
 |---|---|---|

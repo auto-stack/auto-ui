@@ -2,7 +2,7 @@
 
 ## 通用组件扩展（2026-11-26）
 
-[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。原路线还有 [090 MediaPlayer / TransportControls](090-media-player-and-transport-controls.md)、[093 DockLayout / DockPanel](093-dock-layout-and-panels.md)，均 r2、0/8；090 消费 116 已交付基线，093 接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](093-dock-layout-and-panels.md) r2、0/8，接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
 | 新立计划 | 首版范围 |
 |---|---|
@@ -134,7 +134,7 @@ PromptDialog、TaskProgressDialog、CommandPalette、TagInput已分别补为094�
 | 087 | [NumericField / UnitField](087-numeric-and-unit-fields.md) | 字号、缩放、尺寸、时长；基础优先 |
 | 088 | [ColorPicker / ColorDialog](088-color-picker-and-dialog.md) | 文字/画笔/主题预览选色；消费087 |
 | 089 | [ImageViewport / ImagePreviewDialog](089-image-viewport-and-preview-dialog.md) | 普通图片/附件查看；复用现有ImageSurface |
-| 090 | [MediaPlayer / TransportControls](090-media-player-and-transport-controls.md) | 音视频预览；抽取020/030，沿现有后端 |
+| 090 | [MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) | 已交付 Windows 原生与 Vue；020/030 已迁移；Linux 原生延后 |
 | 091 | [AssetBrowser / AssetPicker](091-asset-browser-and-picker.md) | 从应用资源库选图片/附件；消费085/086/089 |
 | 092 | [PropertyInspector](092-property-inspector.md) | 通用设置/属性表单；消费087/088 |
 | 093 | [DockLayout / DockPanel](093-dock-layout-and-panels.md) | 单窗口工作台布局；041迁移等084/085 |
