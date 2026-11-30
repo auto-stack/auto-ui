@@ -115,6 +115,14 @@ pub fn ac_page_units(
     for unit in &mut units {
         unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
     }
+    // The page's backend contract travels with its units in the product chain
+    // (`load_front_package`); the census/probe entry adds it here too, else
+    // `use back.api` pages report a missing module.
+    let _ = super::ace_back_api::append_contract(
+        app,
+        &mut units,
+        super::ace_back_api::BackendTarget::Scoped,
+    )?;
     let importers: Vec<(PathBuf, String, Vec<ComponentNode>)> = units
         .iter()
         .filter(|unit| unit.package == "app")
