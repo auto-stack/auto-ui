@@ -126,6 +126,11 @@ impl Renderer<'_> {
 
         // Advance the checked observation cursor through both the closed and
         // open shapes; closed controls contribute no focus targets.
+        // PLAN-132：触发器里的文本叶已由锚按钮承载，这里消费掉，否则会漏到
+        // 页面末尾成为游离文字。
+        if let Some(trigger) = trigger {
+            self.skip_text_leaves(&trigger.items);
+        }
         let first_target = self.targets.len();
         let panel = self.panel_close.replace(key);
         let contents = body.map(|body| self.items(&body.items)).unwrap_or_default();
