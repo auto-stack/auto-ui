@@ -1047,6 +1047,10 @@ impl Renderer<'_> {
             .or_else(|| self.state.overlays.get(&key).copied())
             .unwrap_or_else(|| flag(el, "open"));
         let mut view = View::col().spacing(8);
+        // PLAN-132（AC-09）：sheet/drawer 的内容是贴视口边的浮层，触发器是它的锚。
+        let edge = edge_placement(el);
+        let mut last_trigger: Option<WidgetView> = None;
+        let mut edge_panel: Option<WidgetView> = None;
         for child in element_children(el) {
             if child.tag == trigger_tag {
                 // 触发器自身或其内按钮带 authored onclick、且 `open:` 绑定了模型字段时，
@@ -1082,13 +1086,48 @@ impl Renderer<'_> {
                         selected: None,
                     },
                 });
-                view = view.child(self.button_view(
-                    child_key,
-                    label,
-                    "rounded-md border border-border px-3 py-1.5",
-                    Some(Action::Overlay { key, open: !open }),
-                ));
+                let action = Some(Action::Overlay { key, open: !open });
+                // PLAN-132：触发器里的按钮保留自己的 variant/size 预设（Gallery 的
+                // `button (text: "Open", variant: "outline")` 此前被画成通用描边按钮）。
+                let trigger_view = match buttons.first() {
+                    Some(button) => {
+                        let mut classes = style(button);
+                        if classes.is_empty() {
+                            classes = plan132_default_classes(button).unwrap_or_default();
+                        }
+                        self.button_with_children(button, button.span.start, &classes, action, Some(open), None)
+                    }
+                    None => self.button_view(
+                        child_key,
+                        label,
+                        "rounded-md border border-border px-3 py-1.5",
+                        action,
+                    ),
+                };
+                if edge_placement(el).is_some() {
+                    last_trigger = Some(trigger_view);
+                    continue;
+                }
+                view = view.child(trigger_view);
             } else if child.tag == content_tag {
+                if edge.is_some() {
+                    if open {
+                        let panel = self.items(&child.items);
+                        let close = View::row().child(View::button_styled(
+                            "✕",
+                            self.action(Action::Overlay { key, open: false }),
+                            "ml-auto h-7 w-7 px-0 py-0 rounded-md border border-border text-sm",
+                        )).build();
+                        let vertical = matches!(edge, Some(crate::ui::view::PopoverPlacement::EdgeLeft | crate::ui::view::PopoverPlacement::EdgeRight));
+                        edge_panel = Some(match vertical {
+                            true => View::col().spacing(16).style("w-96 h-full bg-background border p-6 gap-4").child(close).children(panel).build(),
+                            false => View::col().spacing(16).style("w-full h-64 bg-background border p-6 gap-4").child(close).children(panel).build(),
+                        });
+                    } else {
+                        self.skip_text_leaves(&child.items);
+                    }
+                    continue;
+                }
                 if open {
                     let panel = self.items(&child.items);
                     view = view.child(
@@ -1104,6 +1143,15 @@ impl Renderer<'_> {
             } else {
                 view = view.children(self.items(std::slice::from_ref(&ComponentViewItem::Element(child.clone()))));
             }
+        }
+        if let (Some(placement), Some(trigger)) = (edge, last_trigger) {
+            return View::Popover {
+                anchor: crate::ui::view::PopoverAnchor::Widget(Box::new(trigger)),
+                content: Box::new(edge_panel.unwrap_or_else(View::empty)),
+                placement,
+                open,
+                on_dismiss: Some(self.action(Action::Overlay { key, open: false })),
+            };
         }
         view.build()
     }
@@ -2732,6 +2780,38 @@ widget Preview {
         assert_eq!(state.overlays.get(&key), Some(&false));
     }
 
+    /// PLAN-132（AC-09）：`sheet` 的内容是贴视口边的浮层（按 `side` 选边，缺省右），
+    /// 触发器保留内部按钮的 variant，带遮罩关闭；开合沿用浮层状态。
+    #[test]
+    fn plan132_sheet_is_an_edge_popover_with_its_trigger_as_anchor() {
+        for (side, edge) in [("right", "EdgeRight"), ("left", "EdgeLeft"), ("top", "EdgeTop"), ("bottom", "EdgeBottom")] {
+            let source = format!(r#"widget SheetPage {{
+    view {{
+        preview-card (id: "p") {{
+            sheet (side: "{side}") {{
+                sheet-trigger {{ button (text: "Open", variant: "outline") {{}} }}
+                sheet-content {{ sheet-title (text: "Edit Profile") {{}} }}
+            }}
+        }}
+    }}
+}}"#);
+            let nodes = project_component_candidates(&source).expect("sheet view");
+            let tree = &nodes[0].view.tree;
+            let mut state = State::new(BTreeMap::new());
+            let closed = format!("{:?}", view(1, 0, tree, &[], &[], &state));
+            assert!(closed.contains("Popover {"), "{side}: the sheet renders as a popover");
+            assert!(closed.contains(&format!("placement: {edge}")), "{side}: placed on its edge");
+            assert!(closed.contains("open: false"), "{side}: closed by default");
+            assert!(closed.contains("on_dismiss: Some("), "{side}: a click on the scrim dismisses");
+            assert!(closed.contains("BorderColor") && closed.contains("Background"), "{side}: the trigger keeps its outline preset");
+            // 组合面板常驻内容、由浮层的关闭态隐藏（既有设计）。
+            state.apply(control_action(tree, &[], &[], &state, 0).expect("trigger dispatches"));
+            let opened = format!("{:?}", view(1, 0, tree, &[], &[], &state));
+            assert!(opened.contains("open: true"), "{side}: the trigger opened it");
+            assert!(opened.contains("Edit Profile"), "{side}: the open content holds the panel");
+        }
+    }
+
     /// PLAN-131 P3：页面写 `hovercard`，子标签是 `hover-card-*`。
     #[test]
     fn hovercard_root_matches_its_hyphenated_children() {
@@ -3289,6 +3369,27 @@ widget Preview {
     }
 }
 
+
+/// PLAN-132：贴视口边的浮层形态。`sheet` 按 `side`（缺省右），`drawer` 按
+/// `direction`/`placement`（缺省下）；其余浮层返回 `None`（保持锚点定位）。
+fn edge_placement(el: &ComponentViewElement) -> Option<crate::ui::view::PopoverPlacement> {
+    let side = || literal(el, "side").or_else(|| literal(el, "direction")).or_else(|| literal(el, "placement"));
+    match el.tag.as_str() {
+        "sheet" => Some(match side() {
+            Some("left") => crate::ui::view::PopoverPlacement::EdgeLeft,
+            Some("top") => crate::ui::view::PopoverPlacement::EdgeTop,
+            Some("bottom") => crate::ui::view::PopoverPlacement::EdgeBottom,
+            _ => crate::ui::view::PopoverPlacement::EdgeRight,
+        }),
+        "drawer" => Some(match side() {
+            Some("left") => crate::ui::view::PopoverPlacement::EdgeLeft,
+            Some("right") => crate::ui::view::PopoverPlacement::EdgeRight,
+            Some("top") => crate::ui::view::PopoverPlacement::EdgeTop,
+            _ => crate::ui::view::PopoverPlacement::EdgeBottom,
+        }),
+        _ => None,
+    }
+}
 
 /// PLAN-132：标签在未写 `style`/`class` 时的共用默认类串。按钮按 variant/size
 /// 取预设表；其余取基础默认表；表内无行的标签返回 `None`。

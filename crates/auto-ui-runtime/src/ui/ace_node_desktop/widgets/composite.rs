@@ -80,11 +80,13 @@ impl Renderer<'_> {
             let label = literal(button, "text")
                 .map(str::to_owned)
                 .unwrap_or_else(|| self.label(button));
-            let classes = [
-                super::style(button),
-                "px-3 py-2 rounded-md border border-border".into(),
-            ]
-            .join(" ");
+            // PLAN-132：触发器里的按钮保留自己的 variant/size 预设（Gallery 的
+            // `button (text: "Open", variant: "outline")` 此前被统一画成描边按钮）。
+            let mut classes = super::style(button);
+            if classes.is_empty() {
+                classes = super::plan132_default_classes(button)
+                    .unwrap_or_else(|| "px-3 py-2 rounded-md border border-border".to_owned());
+            }
             self.button(
                 key,
                 label,
@@ -98,13 +100,23 @@ impl Renderer<'_> {
                 None,
             )
         });
+        // PLAN-132：sheet 的边以 `side` 为准（旧版合同：top/right/bottom/left，
+        // 缺省 right）；`direction`/`placement` 仍作兼容别名。
+        let side = literal(el, "side")
+            .or_else(|| literal(el, "direction"))
+            .or_else(|| literal(el, "placement"));
         let placement = match (kind, literal(el, "direction"), literal(el, "placement")) {
             ("alert-dialog", _, _) => PopoverPlacement::Modal,
+            ("sheet", _, _) => match side {
+                Some("left") => PopoverPlacement::EdgeLeft,
+                Some("top") => PopoverPlacement::EdgeTop,
+                Some("bottom") => PopoverPlacement::EdgeBottom,
+                _ => PopoverPlacement::EdgeRight,
+            },
             ("drawer" | "sheet", Some("left"), _) => PopoverPlacement::EdgeLeft,
             ("drawer" | "sheet", Some("right"), _) => PopoverPlacement::EdgeRight,
             ("drawer", Some("top"), _) => PopoverPlacement::EdgeTop,
             ("drawer", _, _) => PopoverPlacement::EdgeBottom,
-            ("sheet", _, _) => PopoverPlacement::EdgeRight,
             ("dropdown-menu", _, _) | (_, _, Some("bottom-start")) => PopoverPlacement::BottomStart,
             (_, _, Some("top")) => PopoverPlacement::Top,
             (_, _, Some("left")) => PopoverPlacement::Left,
@@ -121,10 +133,17 @@ impl Renderer<'_> {
         if !open {
             self.targets.truncate(first_target);
         }
-        let chrome = if placement.is_modal_chrome() {
-            "w-96 gap-4 p-6 rounded-lg border bg-background"
-        } else {
-            "w-52 gap-2 p-3 rounded-md border bg-popover"
+        // PLAN-132（AC-09）：sheet/drawer 贴边——左右侧板全高（宽 384），上下侧板
+        // 全宽；面板底色独立于页面，带内侧分隔边。
+        let chrome = match placement {
+            PopoverPlacement::EdgeLeft | PopoverPlacement::EdgeRight => {
+                "w-96 h-full gap-4 p-6 bg-background border"
+            }
+            PopoverPlacement::EdgeTop | PopoverPlacement::EdgeBottom => {
+                "w-full h-64 gap-4 p-6 bg-background border"
+            }
+            _ if placement.is_modal_chrome() => "w-96 gap-4 p-6 rounded-lg border bg-background",
+            _ => "w-52 gap-2 p-3 rounded-md border bg-popover",
         };
         let panel = View::col().style(chrome).children(contents).build();
         let anchor = if kind == "hover-card" {
