@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-11-14
 updated_at: 2026-12-01
 plan_revision: 2
-current_step: 7
+current_step: 8
 total_steps: 8
 supersedes_spec_components: []
 new_spec_components: [docs/specs/ui/dock-layout.md]
@@ -162,7 +162,7 @@ T-04新`examples/dock-workbench/`，T-05新`crates/auto-ui-tools/tests/dock_layo
 | T-05 [x] | work / T-04 | 新上述tools/product门，全部V落地及必要原slot/Editor回归 | §6入口逐平台/后端真bounds/内容/失败及退出重开；含r2 V-06和指南§3真实视觉/窄窗 | 01…06 |
 | T-06 [x] | work / T-05 | README、`docs/reviews/plan093/`证据、最终SD和strategy摘要；README含r2 props/events、可运行消费例和视觉指南 | 实际依赖/工具/布局版本、Q-01受影响项闭环可读回 | 06 |
 | T-07 [x] | review / T-06 | 同树独立review，暂停实现写入 | reviewed commit逐AC/SD结论；失败回work | 07 |
-| T-08 | merge / T-07 pass | 新Spec、合并/归档/strategy交付及实际清理 | 最终版本/文件/树状态核对，不写派生索引 | 08 |
+| T-08 [x] | merge / T-07 pass | 新Spec、合并/归档/strategy交付及实际清理 | 最终版本/文件/树状态核对，不写派生索引 | 08 |
 
 ## 9. 复审记录
 
@@ -263,6 +263,11 @@ T-01 用两种不同具名内容、普通/tracked VM 构建和 Vue 证明动态 
 2026-12-01，stage: merge，checkpoint: canonical_verified。AutoUI 主分支 ddbfe910c8040ce568331181f805a2ff837813be 的 docs/specs/ui/dock-layout.md 实际文件及 Git 内容 SHA-256 25af34a76133a69b0b70da7e7724e9e2a969301fe196626acfc0f2b9b41a05f8，与冻结规范增量的正文完全一致。主分支 Vue resize 3.417726 秒，墙钟 3.594507 秒。原准备因三份 pac/package 文件行尾字节差异被正确拒绝，逐文件确认仅行尾并重新准备（31.112145 秒）。主分支 Linux 041 坏版本原操作恢复 7.621354 秒，墙钟 8.790230 秒，准备 9.535012 秒。回执 SHA-256 Vue c6e78fcd8c6e970d3b726ec892e2eeac651445c4e324e6408a28056a4a28d489，Linux f48dd42cb802c011423acd8e3a8bb2779d8618c4337735d936f4576dcaa2571f。归档与实际清理继续。
 2026-12-01，stage: merge，checkpoint: archived。实际归档路径 docs/plans/archived/093-dock-layout-and-panels.md，completion_kind: delivered。验证归档位置、实际相对链接、路线路径、规范链接、任务 7/8 及待清理的 T-08。验证回执 archive checks passed, 7/8, 0.002176s。
 
+2026-12-01，stage: merge，checkpoint: cleaned，outcome: pass。归档提交 664416d4e34894697931fb4389be71f7917250c8，历史状态校正 d18144c507382e34ded43dfb398d4dd97fe9cd14。当前归档为 delivered 8/8。Windows 各工作树经 fresh wt-guard.ps1 0/clean 后移除，含 AutoUI、AutoLang、AutoDown、AutoWeb。两条开发分支已删除，空组目录已移除。Windows 清理 44.513573 秒，WSL 自有工作目录及遗留日志验证缺失 3.595651 秒。暂存范围 D:/autostack/plan-artifacts/plan-093/ 已整范围删除，登记 116454 个文件、1320852694 字节、3219 个目录链接，耗时 42.262192 秒。保留登记为 deleted-at-merge，未设置保留项。既有未提交文档及其他计划文件保留。
+
+发布产物检查。AutoLang 主检出 experimental/ace/target/release/av-worker.exe 的文件时间为 2026-11-22 20:52:01，早于交付。AutoUI 主检出目标发布程序以及工作台、041 的 Vue dist 入口均缺失。验收与合入证据使用显式 dev/test 工具。PLAN-093 为 AutoUI 计划，未触发 AutoLang 周期批量回归。
+
+stage: goal | plan_id: PLAN-093 | plan_revision: r2 | round: 8 | from: merge | to: done | status: archived | outcome: pass | worktree: removed | commit: ddbfe910c8040ce568331181f805a2ff837813be | next: done
 ## 10. 待澄清事项
 
 r2已固定layout数据、消息与窗口内范围；T-01验证实际动态slots/稳定内容身份/指针resize及runner，在T-02前形成决策。无阻碍立项的用户选择；OS浮动窗口/跨屏另留后续，不能因槽机制难实现交付静态三栏或丢文档状态来通过。
