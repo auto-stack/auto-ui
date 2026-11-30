@@ -412,6 +412,10 @@ pub fn virtual_window_element<'a>(
     // PLAN-002 N5：客户区底色与窗框同步底角圆角（最大化=全屏方角）。
     // clip 收紧 overlay 视口到客户区——Modal 弹层居中于内容而非含标题条整窗。
     let maximized = vwin.maximized.get();
+    // PLAN-132：给客户区里的 App 内容打上"位于虚拟窗口内"的标记——其中的
+    // 模态弹层据此把本裁剪区当作自身窗口（遮罩与贴边不越出客户区）。
+    let client: Element<'a, DesktopMessage> =
+        crate::ui::iced::popover::VirtualWindowScope::new(client).into();
     let client_area = container(
         mouse_area(container(client).width(Length::Fill).height(Length::Fill))
             .interaction(iced::mouse::Interaction::Idle)

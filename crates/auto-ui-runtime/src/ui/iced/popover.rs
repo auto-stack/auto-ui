@@ -307,6 +307,7 @@ where
                 modal: self.modal,
                 clip_viewport: *viewport,
                 viewport: std::cell::Cell::new(*viewport),
+                in_virtual_window: in_virtual_window(),
             })))
         } else {
             None
@@ -396,6 +397,200 @@ where
     /// layout() 时取 `clip_viewport ∩ 整窗` 回填——虚拟小窗内弹层不得
     /// 飘出自身窗，独立 App 仍整窗居中（原行为）。
     viewport: std::cell::Cell<Rectangle>,
+    /// PLAN-132：锚点是否位于虚拟窗口的客户区内。只有这时裁剪链才代表
+    /// "宿主客户区"；普通布局裁剪（滚动区、外壳内容槽）不是——模态弹层
+    /// 在那里按整窗铺遮罩与贴边，否则 Gallery 的顶栏在 Sheet 打开时不受遮罩。
+    in_virtual_window: bool,
+}
+
+thread_local! {
+    static IN_VIRTUAL_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// PLAN-132：弹层的宿主视口。模态弹层（Sheet/Dialog）的宿主是整个窗口——遮罩
+/// 铺满客户区并拦截其内的背景交互，面板按窗口边缘贴齐；只有当锚点位于虚拟
+/// 窗口内时，裁剪链才代表"自身窗口的边界"，此时仍取 `裁剪区 ∩ 整窗`。非模态
+/// 弹层（菜单、气泡）沿用裁剪区，行为不变。
+fn host_viewport(modal: bool, in_virtual_window: bool, clip_viewport: Rectangle, full: Rectangle) -> Rectangle {
+    if modal && !in_virtual_window {
+        full
+    } else {
+        clip_viewport.intersection(&full).unwrap_or(full)
+    }
+}
+
+/// overlay 阶段当前是否正位于某个虚拟窗口的客户区子树内。
+fn in_virtual_window() -> bool {
+    IN_VIRTUAL_WINDOW.with(std::cell::Cell::get)
+}
+
+/// PLAN-132：包住虚拟窗口客户区里的 App 内容。绘制与布局完全透明；只在
+/// overlay 阶段给子树打上"位于虚拟窗口内"的标记，让其中的弹层知道裁剪链
+/// 就是自身窗口的边界（见 [`Panel`] 的 `in_virtual_window`）。
+pub struct VirtualWindowScope<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<'a, Message> VirtualWindowScope<'a, Message> {
+    pub fn new(content: impl Into<Element<'a, Message>>) -> Self {
+        Self { content: content.into() }
+    }
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for VirtualWindowScope<'_, Message>
+where
+    Message: Clone + 'static,
+{
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[self.content.as_widget()]);
+    }
+
+    fn size(&self) -> Size<iced::Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<iced::Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0], layout, cursor, viewport, renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0], renderer, theme, style, layout, cursor, viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let previous = IN_VIRTUAL_WINDOW.with(|flag| flag.replace(true));
+        let result = self.content.as_widget_mut().overlay(
+            &mut tree.children[0], layout, renderer, viewport, translation,
+        );
+        IN_VIRTUAL_WINDOW.with(|flag| flag.set(previous));
+        result
+    }
+}
+
+#[cfg(test)]
+mod plan132_host_viewport_tests {
+    use super::host_viewport;
+    use iced::{Point, Rectangle, Size};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rectangle {
+        Rectangle::new(Point::new(x, y), Size::new(w, h))
+    }
+
+    /// Gallery 的 Sheet：锚点在外壳内容槽（顶栏 56px 之下）的滚动区里。模态
+    /// 弹层的宿主必须是整窗，否则面板从内容区顶边开始、顶栏不受遮罩。
+    #[test]
+    fn a_modal_outside_a_virtual_window_takes_the_whole_window() {
+        let full = rect(0.0, 0.0, 1600.0, 1100.0);
+        let outlet = rect(290.0, 56.0, 1310.0, 1044.0);
+        assert_eq!(host_viewport(true, false, outlet, full), full);
+    }
+
+    /// 虚拟窗口里的模态仍以自身客户区为宿主（462/530 合同：不得飘出自身窗）。
+    #[test]
+    fn a_modal_inside_a_virtual_window_stays_in_its_window() {
+        let full = rect(0.0, 0.0, 1600.0, 1100.0);
+        let window = rect(200.0, 120.0, 800.0, 600.0);
+        assert_eq!(host_viewport(true, true, window, full), window);
+    }
+
+    /// 非模态弹层（菜单、气泡）在滚动区内继续按裁剪区钳制，行为不变。
+    #[test]
+    fn a_non_modal_popover_keeps_the_clip_viewport() {
+        let full = rect(0.0, 0.0, 1600.0, 1100.0);
+        let outlet = rect(290.0, 56.0, 1310.0, 1044.0);
+        assert_eq!(host_viewport(false, false, outlet, full), outlet);
+    }
+
+    /// 裁剪区越出窗口时仍取交集，不会把面板放到窗口外。
+    #[test]
+    fn a_clip_beyond_the_window_is_intersected() {
+        let full = rect(0.0, 0.0, 1600.0, 1100.0);
+        let beyond = rect(290.0, 56.0, 2000.0, 2000.0);
+        assert_eq!(host_viewport(false, false, beyond, full), rect(290.0, 56.0, 1310.0, 1044.0));
+    }
+}
+
+impl<'a, Message> From<VirtualWindowScope<'a, Message>> for Element<'a, Message>
+where
+    Message: Clone + 'static,
+{
+    fn from(scope: VirtualWindowScope<'a, Message>) -> Self {
+        Self::new(scope)
+    }
 }
 
 impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for Panel<'_, '_, Message>
@@ -406,7 +601,8 @@ where
         let full = Rectangle::with_size(bounds);
         // 宿主视口 = 裁剪链可见区 ∩ 整窗。无 clip 时 ≈ 整窗（独立 App
         // 原行为）；虚拟小窗内 = 窗内容区（Modal/Edge/遮罩不得飘出自身窗）。
-        let viewport = self.clip_viewport.intersection(&full).unwrap_or(full);
+        let viewport =
+            host_viewport(self.modal, self.in_virtual_window, self.clip_viewport, full);
         self.viewport.set(viewport);
 
         let (position, anchor_bounds) = match self.at_point {
