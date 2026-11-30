@@ -4556,6 +4556,13 @@ fn rewrite_canvas_scene_bindings(src: &str) -> String {
 /// PLAN-118：依赖包模块源的 str/Str 注解归一（与 app prep 同一 pass）——
 /// VM 轨组件包的模块 fn 以 `str` 声明返回/局部，AGE 包面要求 owned `Str`
 /// （`expected str, found Str` 的 088 color_model 真语料形）。
+/// PLAN-1097 T-03b: normalize `List<str>` to owned elements on the AC package
+/// path. A borrowed element from `remove(…)` cannot be moved into a `var x Str`
+/// local (011's evaluator), and the package lane otherwise carries owned text.
+pub fn normalize_owned_text_lists(src: &str) -> String {
+    src.replace("List<str>", "List<Str>")
+}
+
 pub(crate) fn normalize_package_text_surface(src: &str) -> String {
     // 依赖包模块只归一返回注解与 `var` 局部：形参保持借用 `str`——模块 fn 的
     // 形参是 owner，改成 owned 会把「读原值再转局部」变成 move+use-after-move
