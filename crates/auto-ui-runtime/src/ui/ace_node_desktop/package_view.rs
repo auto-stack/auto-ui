@@ -301,9 +301,24 @@ impl FrameView<'_> {
                 Err(error) => View::text(error),
             };
         }
-        if matches!(element.tag.as_str(), "drawer" | "alert-dialog")
-            && prop(element, "open") != Some("true")
-        {
+        // PLAN-132：dialog 有两条路。①绑定开合的（`open: true` 已打开，或带 onclose
+        // 处理器）：已打开时走下方 PLAN-120 臂——面板外点击/Esc 派发 onclose
+        // （`ace-package-widgets.md`）；未打开时为空。②触发器驱动的（没有绑定，
+        // 有 `dialog-trigger` 子元素）：触发器留在文档流、点击切换开合，内容是
+        // 视口居中的模态面板，开合状态记在宿主侧。此前 ② 也被画成空——Gallery
+        // 的 Dialog 页预览区在 Iced 侧是空白。
+        let open_literal = prop(element, "open") == Some("true");
+        let bound_dialog = element.tag == "dialog"
+            && (open_literal || self.frame.click(path).is_some());
+        let trigger_driven_dialog = element.tag == "dialog"
+            && !bound_dialog
+            && element.children.iter().any(|item| {
+                matches!(item, WidgetViewItem::Element(child) if child.tag == "dialog-trigger")
+            });
+        if trigger_driven_dialog {
+            return self.overlay(element, path, "dialog", PopoverPlacement::Modal);
+        }
+        if matches!(element.tag.as_str(), "drawer" | "alert-dialog" | "dialog") && !open_literal {
             return View::empty();
         }
         // PLAN-132（AC-09）：Sheet——触发器留在文档流，内容作为贴视口边的浮层
@@ -311,12 +326,6 @@ impl FrameView<'_> {
         // 点击或 Esc 关闭。开合状态在宿主侧（见 `sheet_toggle`）。
         if element.tag == "sheet" {
             return self.sheet(element, path);
-        }
-        // PLAN-132：Dialog 同一套接法——触发器在文档流，内容是视口居中的模态
-        // 面板（全客户区遮罩，面板外点击或 Esc 关闭）。此前 `dialog` 一律画成
-        // 空，Gallery 的 Dialog 页预览区在 Iced 侧是空白。
-        if element.tag == "dialog" {
-            return self.overlay(element, path, "dialog", PopoverPlacement::Modal);
         }
         if element.tag == "input" {
             return self.input(element, path);
@@ -794,9 +803,10 @@ impl FrameView<'_> {
         path.push(slot);
         let mut close_button = None;
         let mut items = Vec::new();
-        for item in &child.children {
-            if let WidgetViewItem::Element(element) = item {
-                if element.tag == close_tag {
+        for (slot, item) in child.children.iter().enumerate() {
+            match item {
+                // 关闭钮：切换开合的主按钮，不占内容路径。
+                WidgetViewItem::Element(element) if element.tag == close_tag => {
                     let label = element
                         .label
                         .as_deref()
@@ -809,10 +819,17 @@ impl FrameView<'_> {
                         toggle.clone(),
                         "rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm",
                     ));
-                    continue;
                 }
+                // 内容子项各用自己的真实下标：点击、链接、控件和焦点 id 都按
+                // 路径查找，下标错了会全部落到第 0 项上。
+                WidgetViewItem::Element(element) => {
+                    path.push(slot);
+                    items.push(self.element(element, path, None));
+                    path.pop();
+                }
+                WidgetViewItem::Text(text) => items.push(View::text(text.clone())),
+                WidgetViewItem::Timer(_) => {}
             }
-            items.extend(self.items(std::slice::from_ref(item), path, None));
         }
         path.pop();
         let vertical = matches!(placement, PopoverPlacement::EdgeLeft | PopoverPlacement::EdgeRight);
@@ -1273,6 +1290,13 @@ pub(super) fn sheet_is_open(session: i32, instance: usize, key: &[usize]) -> boo
         .unwrap_or(false)
 }
 
+#[cfg(test)]
+fn sheet_toggle_reset() {
+    if let Ok(mut guard) = SHEET_OPEN.lock() {
+        *guard = None;
+    }
+}
+
 /// PLAN-132：切换一个 sheet 的开合。
 pub(super) fn sheet_toggle(session: i32, instance: usize, key: &[usize]) {
     let Ok(mut guard) = SHEET_OPEN.lock() else { return };
@@ -1367,6 +1391,178 @@ mod plan132_package_view_defaults_tests {
     fn explicit_style_replaces_the_default_and_bare_button_has_none() {
         assert!(classes_of_explicit_h1().iter().all(|c| !c.contains("Text4Xl")));
         assert!(style(&element("button", &[])).is_none(), "a bare button is chromeless");
+    }
+
+    /// PLAN-132：触发器驱动的 dialog——触发器留在文档流，内容是居中模态；点击
+    /// 触发器切换开合；内容里的控件各走自己的路径；`dialog-close` 是切换开合的
+    /// 主按钮。绑定开合的 dialog 不走这条路（PLAN-120 的 onclose 合同不变）。
+    mod dialog_overlay {
+        use super::*;
+        use crate::ui::view::{PopoverAnchor, PopoverPlacement};
+        use ace_av::age_package::{WidgetElement, WidgetViewItem};
+
+        fn el(tag: &str, label: Option<&str>, children: Vec<WidgetViewItem>) -> WidgetElement {
+            WidgetElement {
+                tag: tag.to_owned(),
+                site: 0,
+                loop_key: None,
+                projected_slot: false,
+                label: label.map(str::to_owned),
+                properties: Vec::new(),
+                value_field: None,
+                events: Vec::new(),
+                children,
+            }
+        }
+
+        fn txt(text: &str) -> WidgetViewItem {
+            WidgetViewItem::Text(text.to_owned())
+        }
+
+        /// dialog { dialog-trigger "Open"; dialog-content { text; button; dialog-close "Save" } }
+        fn trigger_dialog() -> WidgetElement {
+            el("dialog", None, vec![
+                WidgetViewItem::Element(el("dialog-trigger", Some("Open"), vec![])),
+                WidgetViewItem::Element(el("dialog-content", None, vec![
+                    txt("Make changes"),
+                    WidgetViewItem::Element(el("button", Some("B"), vec![])),
+                    WidgetViewItem::Element(el("dialog-close", Some("Save"), vec![])),
+                ])),
+            ])
+        }
+
+        /// 一颗按钮的点击去向：派发给应用的目标，或切换某个浮层的开合。
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Click {
+            App(usize),
+            Toggle(Vec<usize>),
+            Other,
+        }
+
+        fn click_of(message: &NodeDesktopMsg) -> Click {
+            match message {
+                NodeDesktopMsg::PackageClick { target, .. } => Click::App(*target),
+                NodeDesktopMsg::SheetToggle { key, .. } => Click::Toggle(key.clone()),
+                _ => Click::Other,
+            }
+        }
+
+        struct Found {
+            popovers: Vec<(PopoverPlacement, bool)>,
+            buttons: Vec<(String, Click)>,
+        }
+
+        fn walk(view: &View<NodeDesktopMsg>, out: &mut Found) {
+            match view {
+                View::Popover { anchor, content, placement, open, .. } => {
+                    out.popovers.push((placement.clone(), *open));
+                    if let PopoverAnchor::Widget(anchor) = anchor {
+                        walk(anchor, out);
+                    }
+                    walk(content, out);
+                }
+                View::Button { label, onclick, content, .. } => {
+                    out.buttons.push((label.clone(), click_of(onclick)));
+                    if let Some(content) = content {
+                        walk(content, out);
+                    }
+                }
+                View::FocusTarget { child, .. } => walk(child, out),
+                View::Row { children, .. } | View::Column { children, .. } => {
+                    children.iter().for_each(|child| walk(child, out));
+                }
+                _ => {}
+            }
+        }
+
+        /// 页面根只剩一个没有可见内容的列。
+        fn renders_nothing(root: &View<NodeDesktopMsg>) -> bool {
+            matches!(root, View::Column { children, .. } if children.iter().all(|child| matches!(child, View::Empty)))
+        }
+
+        fn render(view: Vec<WidgetViewItem>, clicks: Vec<(Vec<usize>, usize)>) -> (View<NodeDesktopMsg>, Vec<View<NodeDesktopMsg>>, Found) {
+            let frame = PackageFrame::for_test(view, clicks);
+            let mut dialogs = Vec::new();
+            let root = super::super::view(1, 0, &frame, None, None, true, &mut dialogs, &Registry::default());
+            let mut found = Found { popovers: Vec::new(), buttons: Vec::new() };
+            walk(&root, &mut found);
+            (root, dialogs, found)
+        }
+
+        #[test]
+        fn a_trigger_driven_dialog_opens_when_its_trigger_toggles_it() {
+            sheet_toggle_reset();
+            let root_view = vec![WidgetViewItem::Element(trigger_dialog())];
+            let (_, dialogs, found) = render(root_view.clone(), vec![(vec![0, 1, 1], 7)]);
+            assert!(dialogs.is_empty(), "no bound dialog");
+            assert_eq!(found.popovers.len(), 1);
+            assert!(matches!(found.popovers[0], (PopoverPlacement::Modal, false)), "{:?}", found.popovers[0]);
+            // 触发器、✕、关闭钮切换同一个 dialog 的开合；内容里的按钮派发它自己的目标。
+            assert_eq!(found.buttons, vec![
+                ("Open".to_owned(), Click::Toggle(vec![0])),
+                ("✕".to_owned(), Click::Toggle(vec![0])),
+                ("B".to_owned(), Click::App(7)),
+                ("Save".to_owned(), Click::Toggle(vec![0])),
+            ]);
+
+            // 按下触发器：宿主侧记开合，再渲染即打开。
+            sheet_toggle(1, 0, &[0]);
+            let (_, _, found) = render(root_view, vec![(vec![0, 1, 1], 7)]);
+            assert!(matches!(found.popovers[0], (PopoverPlacement::Modal, true)));
+            sheet_toggle_reset();
+        }
+
+        #[test]
+        fn a_bound_open_dialog_keeps_the_onclose_arm() {
+            // `open: true`：走 PLAN-120 臂（空锚的模态，on_dismiss 派发 dialog 的点击目标）。
+            let mut dialog = trigger_dialog();
+            dialog.properties.push(("open".to_owned(), "true".to_owned()));
+            let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog)], vec![(vec![0], 4)]);
+            assert!(renders_nothing(&root), "the page itself renders nothing");
+            assert!(found.popovers.is_empty(), "no trigger-driven overlay");
+            assert_eq!(dialogs.len(), 1);
+            match &dialogs[0] {
+                View::Popover { on_dismiss: Some(message), open: true, .. } if click_of(message) == Click::App(4) => {}
+                _ => panic!("bound dialog must dispatch its own onclose target"),
+            }
+        }
+
+        #[test]
+        fn a_bound_closed_dialog_and_a_dialog_without_a_trigger_render_nothing() {
+            // 带 onclose 处理器但未打开：为空（与 PLAN-120 一致），不落入触发器路径。
+            let mut dialog = trigger_dialog();
+            dialog.properties.push(("open".to_owned(), "false".to_owned()));
+            let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog.clone())], vec![(vec![0], 4)]);
+            assert!(renders_nothing(&root) && dialogs.is_empty() && found.popovers.is_empty());
+
+            // 没有触发器也没有绑定：同样为空。
+            dialog.properties.clear();
+            dialog.children.remove(0);
+            let (root, dialogs, found) = render(vec![WidgetViewItem::Element(dialog)], vec![]);
+            assert!(renders_nothing(&root) && dialogs.is_empty() && found.popovers.is_empty());
+        }
+
+        /// 两个带处理器的子项各走自己的路径：第 2 项的点击目标是它自己的，
+        /// 不是第 0 项的（此前每个子项都被枚举成下标 0）。
+        #[test]
+        fn content_children_keep_their_own_paths() {
+            let content = el("dialog-content", None, vec![
+                WidgetViewItem::Element(el("button", Some("first"), vec![])),
+                txt("between"),
+                WidgetViewItem::Element(el("button", Some("second"), vec![])),
+            ]);
+            let dialog = el("dialog", None, vec![
+                WidgetViewItem::Element(el("dialog-trigger", Some("Open"), vec![])),
+                WidgetViewItem::Element(content),
+            ]);
+            let (_, _, found) = render(vec![WidgetViewItem::Element(dialog)], vec![(vec![0, 1, 0], 3), (vec![0, 1, 2], 9)]);
+            assert_eq!(found.buttons, vec![
+                ("Open".to_owned(), Click::Toggle(vec![0])),
+                ("✕".to_owned(), Click::Toggle(vec![0])),
+                ("first".to_owned(), Click::App(3)),
+                ("second".to_owned(), Click::App(9)),
+            ]);
+        }
     }
 
     fn classes_of_explicit_h1() -> Vec<String> {

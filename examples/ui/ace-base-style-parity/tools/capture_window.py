@@ -113,6 +113,7 @@ def main():
     ap.add_argument("--click", action="append", default=[], help="logical x,y client coords to really click before capturing")
     ap.add_argument("--hover", action="append", default=[], help="logical x,y client coords to really park the pointer on before capturing (no click)")
     ap.add_argument("--press", action="append", default=[], help="logical x,y client coords to really hold the pointer button down on while capturing")
+    ap.add_argument("--wheel", action="append", default=[], help="notches:x,y — wheel notches (negative = down) at logical client x,y before capturing")
     ap.add_argument("--settle-ms", type=int, default=3500)
     ap.add_argument("--extra-env", action="append", default=[])
     a = ap.parse_args()
@@ -195,7 +196,7 @@ def main():
             user32.keybd_event(int(vk), 0, 0, 0)
             user32.keybd_event(int(vk), 0, 2, 0)
             time.sleep(0.6)
-        if a.click or a.hover or a.press:
+        if a.click or a.hover or a.press or a.wheel:
             # real input lands on whatever is on top: raise our window first, and
             # let the window take the foreground before the first click arrives
             raise_window(hwnd)
@@ -270,6 +271,20 @@ def main():
             user32.mouse_event(0x0002, 0, 0, 0, 0)
             held = True
             time.sleep(0.25)
+        # A wheel event is global too: only send it while our window owns the point.
+        for spec in a.wheel:
+            notches, x_, y_ = spec.split(",")
+            pt = wintypes.POINT(int(x_), int(y_))
+            user32.ClientToScreen(hwnd, ctypes.byref(pt))
+            raise_window(hwnd)
+            if user32.WindowFromPoint(pt) != hwnd:
+                print("wheel skipped: window not raised", file=sys.stderr)
+                a.skipped = True
+                continue
+            user32.SetCursorPos(pt.x, pt.y)
+            time.sleep(0.2)
+            user32.mouse_event(0x0800, 0, 0, int(notches) * 120, 0)
+            time.sleep(0.8)
         print("capture", hwnd, w, h, file=sys.stderr)
         ok, img = (printwindow(hwnd, w, h) if a.method == "printwindow" else grab(hwnd))
         if held:

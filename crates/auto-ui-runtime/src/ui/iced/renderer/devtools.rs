@@ -5076,7 +5076,9 @@ where
         rewrite_viewport_units(&mut view);
         // PLAN-132（AC-05）：组件根入口的键盘焦点遍历（Tab/Shift+Tab）。iced
         // 0.14 没有内置遍历，不包这一层时按 Tab 没有任何反应。
-        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(view.into_iced()).into()
+        // PLAN-132（AC-09）：窗口根宿主——其中的模态弹层（Sheet/Dialog）以整窗为宿主。
+        let host = crate::ui::iced::popover::VirtualWindowScope::window_host(view.into_iced());
+        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(host).into()
     }
 }
 

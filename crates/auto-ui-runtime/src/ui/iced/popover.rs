@@ -308,6 +308,7 @@ where
                 clip_viewport: *viewport,
                 viewport: std::cell::Cell::new(*viewport),
                 in_virtual_window: in_virtual_window(),
+                in_window_host: in_window_host(),
             })))
         } else {
             None
@@ -401,18 +402,29 @@ where
     /// "宿主客户区"；普通布局裁剪（滚动区、外壳内容槽）不是——模态弹层
     /// 在那里按整窗铺遮罩与贴边，否则 Gallery 的顶栏在 Sheet 打开时不受遮罩。
     in_virtual_window: bool,
+    in_window_host: bool,
 }
 
 thread_local! {
     static IN_VIRTUAL_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static IN_WINDOW_HOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// PLAN-132：弹层的宿主视口。模态弹层（Sheet/Dialog）的宿主是整个窗口——遮罩
-/// 铺满客户区并拦截其内的背景交互，面板按窗口边缘贴齐；只有当锚点位于虚拟
-/// 窗口内时，裁剪链才代表"自身窗口的边界"，此时仍取 `裁剪区 ∩ 整窗`。非模态
-/// 弹层（菜单、气泡）沿用裁剪区，行为不变。
-fn host_viewport(modal: bool, in_virtual_window: bool, clip_viewport: Rectangle, full: Rectangle) -> Rectangle {
-    if modal && !in_virtual_window {
+/// 铺满客户区并拦截其内的背景交互，面板按窗口边缘贴齐。两个例外仍取
+/// `裁剪区 ∩ 整窗`：锚点位于虚拟窗口内（裁剪链就是自身窗口的边界），或弹层
+/// 不在窗口根宿主的子树里（例如桌面小窗里一个带裁剪的容器：模态须在该容器
+/// 内居中，见 `popover_modal_centers_within_clipped_host`）。只有窗口根入口
+/// 用 [`VirtualWindowScope::window_host`] 包住，裁剪区才被认作可越过的滚动槽。
+/// 非模态弹层（菜单、气泡）始终沿用裁剪区。
+fn host_viewport(
+    modal: bool,
+    in_virtual_window: bool,
+    in_window_host: bool,
+    clip_viewport: Rectangle,
+    full: Rectangle,
+) -> Rectangle {
+    if modal && in_window_host && !in_virtual_window {
         full
     } else {
         clip_viewport.intersection(&full).unwrap_or(full)
@@ -424,16 +436,28 @@ fn in_virtual_window() -> bool {
     IN_VIRTUAL_WINDOW.with(std::cell::Cell::get)
 }
 
+/// overlay 阶段当前是否正位于窗口根宿主（独立窗口/桌面外壳的根内容）的子树内。
+fn in_window_host() -> bool {
+    IN_WINDOW_HOST.with(std::cell::Cell::get)
+}
+
 /// PLAN-132：包住虚拟窗口客户区里的 App 内容。绘制与布局完全透明；只在
 /// overlay 阶段给子树打上"位于虚拟窗口内"的标记，让其中的弹层知道裁剪链
 /// 就是自身窗口的边界（见 [`Panel`] 的 `in_virtual_window`）。
 pub struct VirtualWindowScope<'a, Message> {
     content: Element<'a, Message>,
+    /// PLAN-132：窗口根宿主变体——其中的模态弹层以整窗为宿主（见 [`host_viewport`]）。
+    window_host: bool,
 }
 
 impl<'a, Message> VirtualWindowScope<'a, Message> {
     pub fn new(content: impl Into<Element<'a, Message>>) -> Self {
-        Self { content: content.into() }
+        Self { content: content.into(), window_host: false }
+    }
+
+    /// 包住窗口根内容：其中的模态弹层越过失焦的滚动槽裁剪，以整个窗口为宿主。
+    pub fn window_host(content: impl Into<Element<'a, Message>>) -> Self {
+        Self { content: content.into(), window_host: true }
     }
 }
 
@@ -532,11 +556,12 @@ where
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        let previous = IN_VIRTUAL_WINDOW.with(|flag| flag.replace(true));
+        let flag = if self.window_host { &IN_WINDOW_HOST } else { &IN_VIRTUAL_WINDOW };
+        let previous = flag.with(|flag| flag.replace(true));
         let result = self.content.as_widget_mut().overlay(
             &mut tree.children[0], layout, renderer, viewport, translation,
         );
-        IN_VIRTUAL_WINDOW.with(|flag| flag.set(previous));
+        flag.with(|flag| flag.set(previous));
         result
     }
 }
@@ -550,13 +575,23 @@ mod plan132_host_viewport_tests {
         Rectangle::new(Point::new(x, y), Size::new(w, h))
     }
 
-    /// Gallery 的 Sheet：锚点在外壳内容槽（顶栏 56px 之下）的滚动区里。模态
-    /// 弹层的宿主必须是整窗，否则面板从内容区顶边开始、顶栏不受遮罩。
+    /// Gallery 的 Sheet：锚点在外壳内容槽（顶栏 56px 之下）的滚动区里，滚动槽
+    /// 位于窗口根宿主内。模态弹层的宿主是整窗，否则面板从内容区顶边开始、
+    /// 顶栏不受遮罩。
     #[test]
-    fn a_modal_outside_a_virtual_window_takes_the_whole_window() {
+    fn a_modal_in_the_window_host_takes_the_whole_window() {
         let full = rect(0.0, 0.0, 1600.0, 1100.0);
         let outlet = rect(290.0, 56.0, 1310.0, 1044.0);
-        assert_eq!(host_viewport(true, false, outlet, full), full);
+        assert_eq!(host_viewport(true, false, true, outlet, full), full);
+    }
+
+    /// 不在窗口根宿主里的模态（桌面小窗内带裁剪的容器）仍以裁剪区为宿主：
+    /// `popover_modal_centers_within_clipped_host` 的合同。
+    #[test]
+    fn a_modal_outside_the_window_host_keeps_its_clip() {
+        let full = rect(0.0, 0.0, 1600.0, 1100.0);
+        let outlet = rect(290.0, 56.0, 1310.0, 1044.0);
+        assert_eq!(host_viewport(true, false, false, outlet, full), outlet);
     }
 
     /// 虚拟窗口里的模态仍以自身客户区为宿主（462/530 合同：不得飘出自身窗）。
@@ -564,7 +599,7 @@ mod plan132_host_viewport_tests {
     fn a_modal_inside_a_virtual_window_stays_in_its_window() {
         let full = rect(0.0, 0.0, 1600.0, 1100.0);
         let window = rect(200.0, 120.0, 800.0, 600.0);
-        assert_eq!(host_viewport(true, true, window, full), window);
+        assert_eq!(host_viewport(true, true, true, window, full), window);
     }
 
     /// 非模态弹层（菜单、气泡）在滚动区内继续按裁剪区钳制，行为不变。
@@ -572,7 +607,7 @@ mod plan132_host_viewport_tests {
     fn a_non_modal_popover_keeps_the_clip_viewport() {
         let full = rect(0.0, 0.0, 1600.0, 1100.0);
         let outlet = rect(290.0, 56.0, 1310.0, 1044.0);
-        assert_eq!(host_viewport(false, false, outlet, full), outlet);
+        assert_eq!(host_viewport(false, false, true, outlet, full), outlet);
     }
 
     /// 裁剪区越出窗口时仍取交集，不会把面板放到窗口外。
@@ -580,8 +615,9 @@ mod plan132_host_viewport_tests {
     fn a_clip_beyond_the_window_is_intersected() {
         let full = rect(0.0, 0.0, 1600.0, 1100.0);
         let beyond = rect(290.0, 56.0, 2000.0, 2000.0);
-        assert_eq!(host_viewport(false, false, beyond, full), rect(290.0, 56.0, 1310.0, 1044.0));
+        assert_eq!(host_viewport(false, false, true, beyond, full), rect(290.0, 56.0, 1310.0, 1044.0));
     }
+
 }
 
 impl<'a, Message> From<VirtualWindowScope<'a, Message>> for Element<'a, Message>
@@ -602,7 +638,7 @@ where
         // 宿主视口 = 裁剪链可见区 ∩ 整窗。无 clip 时 ≈ 整窗（独立 App
         // 原行为）；虚拟小窗内 = 窗内容区（Modal/Edge/遮罩不得飘出自身窗）。
         let viewport =
-            host_viewport(self.modal, self.in_virtual_window, self.clip_viewport, full);
+            host_viewport(self.modal, self.in_virtual_window, self.in_window_host, self.clip_viewport, full);
         self.viewport.set(viewport);
 
         let (position, anchor_bounds) = match self.at_point {

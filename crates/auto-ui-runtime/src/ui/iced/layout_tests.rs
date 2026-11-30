@@ -1495,6 +1495,30 @@ fn popover_modal_panel_item_click_publishes_item() {
     );
 }
 
+/// PLAN-132：同一个带裁剪的宿主一旦位于窗口根宿主里（Gallery 的内容槽），
+/// 模态以整窗为宿主——遮罩铺满客户区、面板贴窗口边缘。
+#[test]
+fn popover_modal_in_the_window_host_centers_in_the_window() {
+    use crate::ui::iced::popover::Popover as PopoverWidget;
+    use crate::ui::iced::popover::VirtualWindowScope;
+    let content: iced::Element<'static, PopMsg> = iced::widget::text("CLIPMODAL").into();
+    let pop = PopoverWidget::new(iced::widget::text("CLIPTRIG"), content)
+        .placement(PopoverPlacement::Modal)
+        .open(true)
+        .modal(true)
+        .anchor_is_empty(true)
+        .on_dismiss(PopMsg::Dismiss);
+    let slot = iced::widget::container(iced::Element::from(pop))
+        .width(iced::Length::Fixed(400.0))
+        .height(iced::Length::Fixed(300.0))
+        .clip(true);
+    let host = VirtualWindowScope::window_host(iced::Element::from(slot));
+    let mut ui = simulator(iced::Element::from(host));
+    let (px, py, pw, ph) = bounds_of(&mut ui, "CLIPMODAL");
+    let (cx, cy) = (px + pw / 2.0, py + ph / 2.0);
+    assert!((cx - 512.0).abs() <= 40.0 && (cy - 384.0).abs() <= 40.0, "window centre expected, got ({cx}, {cy})");
+}
+
 /// Modal inside a clipped host (virtual-window client / scrollable) must
 /// center within that host, not the full OS window — otherwise the dialog
 /// (and its buttons) spill outside a small desktop app window.

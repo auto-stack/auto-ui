@@ -621,6 +621,40 @@ pub(super) fn assemble(
     })
 }
 
+impl PackageFrame {
+    /// 仅供单元测试：按给定的视图树和点击表造一帧，不经编译。
+    #[cfg(test)]
+    pub(crate) fn for_test(view: Vec<WidgetViewItem>, clicks: Vec<(Vec<usize>, usize)>) -> Self {
+        Self {
+            revision: 1,
+            structure: 0,
+            view,
+            viewports: Vec::new(),
+            states: Vec::new(),
+            mounted: BTreeSet::new(),
+            timer_enabled: Vec::new(),
+            focus_requests: Vec::new(),
+            navigation_requests: Vec::new(),
+            actions: Vec::new(),
+            child_timers: Vec::new(),
+            pointers: BTreeMap::new(),
+            image_surfaces: BTreeMap::new(),
+            clicks: clicks.into_iter().collect(),
+            hits: BTreeMap::new(),
+            pens: BTreeMap::new(),
+            scenes: BTreeMap::new(),
+            links: BTreeMap::new(),
+            destinations: Vec::new(),
+            widgets: BTreeSet::new(),
+            controls: BTreeMap::new(),
+            focus_targets: BTreeMap::new(),
+            focus_actions: BTreeMap::new(),
+            queued_actions: BTreeMap::new(),
+            media: BTreeMap::new(),
+        }
+    }
+}
+
 struct ViewBindings<'a> {
     description: &'a AgePackageDescription,
     widget_refs: &'a AgeWidgetRefs,

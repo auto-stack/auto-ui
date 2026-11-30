@@ -4712,8 +4712,11 @@ fn dynamic_view_impl_inner(
     let result: iced::Element<'static, IcedMessage> =
         crate::ui::iced::frame_probe::FrameProbe::new(result).into();
     // PLAN-132（AC-05）：键盘焦点遍历——最外层，Tab/Shift+Tab 在可聚焦控件间移动。
+    // PLAN-132（AC-09）：窗口根宿主——其中的模态弹层（Sheet/Dialog）以整窗为宿主。
+    let host: iced::Element<'static, IcedMessage> =
+        crate::ui::iced::popover::VirtualWindowScope::window_host(result).into();
     let result: iced::Element<'static, IcedMessage> =
-        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(result).into();
+        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(host).into();
 
     // PLAN-725 T-04① 勘定：put-then-take 死写移除。iced view() 契约要求
     // owned Element 返回——原「写缓存后立即 take 返回」使缓存入口态恒空，
