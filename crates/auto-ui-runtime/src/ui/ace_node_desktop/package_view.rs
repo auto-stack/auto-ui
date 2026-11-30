@@ -414,7 +414,12 @@ impl FrameView<'_> {
                 disabled: prop(element, "disabled") == Some("true"),
                 keyboard: None,
             }).build();
-            return self.focusable(button, path, None);
+            if prop(element, "disabled") == Some("true") {
+                return button;
+            }
+            // 键盘激活与点击同一消息：触发器切换开合，其余按钮是无操作的心跳。
+            let activation = self.trigger_toggle.clone().unwrap_or(NodeDesktopMsg::BridgeTick);
+            return self.focusable(button, path, Some(activation));
         }
         if matches!(element.tag.as_str(), "button" | "alert-dialog-action" | "alert-dialog-cancel"
             | "menubar-item" | "menubar-checkbox-item")
@@ -1002,6 +1007,9 @@ impl FrameView<'_> {
         } else {
             control.and_then(|control| control.focus.clone())
         };
+        // PLAN-132（AC-05）：不在动作表里的按钮（没有处理器的按钮、Sheet 的
+        // 触发器）也要能用 Tab 聚合——按元素路径生成稳定 id。
+        let id = id.or_else(|| activation.as_ref().map(|_| Self::path_focus_id(path)));
         let Some(id) = id else { return child };
         let input = matches!(&child, View::Input { .. });
         View::FocusTarget {
@@ -1015,6 +1023,11 @@ impl FrameView<'_> {
             on_blur: control.filter(|control| control.on_blur).map(|_| self.notice(&id, false)),
             child: Box::new(child),
         }
+    }
+
+    /// 不在动作表里的按钮的焦点 id：按元素路径生成，视图重建后保持稳定。
+    fn path_focus_id(path: &[usize]) -> String {
+        format!("ace-path-focus:{}", path.iter().map(usize::to_string).collect::<Vec<_>>().join("-"))
     }
 
     fn notice(&self, id: &str, gained: bool) -> NodeDesktopMsg {
