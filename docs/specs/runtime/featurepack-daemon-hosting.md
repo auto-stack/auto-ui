@@ -84,9 +84,10 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
 
 ## 5. 宿主后端配置（公开声明与私有凭据的分界）
 
-- 投递面：**独立进程后端**——native exe 应用子进程、Rust API 后端（桌面
-  `DesktopBackends` 启动器）子进程。投递方式：子进程 `Command`/`TrackedSpawn`
-  的 env，并在 spawn 前剔除继承的同名键（宿主历史值不得泄漏/覆盖）。
+- 投递面：**独立进程后端**——native exe 应用子进程、Rust API 后端、显式独立
+  模式的 VM HTTP 后端（§13；三者都经桌面 `DesktopBackends` 启动器）子进程。
+  投递方式：子进程 `Command`/`TrackedSpawn` 的 env，并在 spawn 前剔除继承的
+  同名键（宿主历史值不得泄漏/覆盖）。
 - 键集合：`<NAME>_DAEMON=<url>`（`daemon_env_key` 派生：大写蛇形 + `_DAEMON`）、
   `host.env` literal、`host.credential.env` = 受管 policy 解析值。
 - 受管凭据解析：读 `path`（或缺省 `<base_dir>/fp-policy.json`），在
@@ -102,6 +103,7 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
   - 运行时输出具名缺口诊断（`[plan083] ... 仅独立进程后端持有凭据`）；
   - 「轮流设置同名全局变量」不得作为隔离实现或验收通过方式。
   该缺口需 auto-lang 增加显式上下文（另一仓/另一计划），本页只固定边界。
+  进程内缺口不变；需要凭据的 VM 后端按 §13 显式选用独立进程模式。
 - 生效时序：宿主配置在后端首次请求前可见——解析/ensure 必须发生在后端
   spawn 之前（桌面启动器在 spawn 前解析共享 provider；在位复用与重开恢复
   不依赖运行期改写全局变量）。
@@ -145,6 +147,7 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
 | 仅 `env` | 服务进程多投递 literal；端口键仍权威 |
 | `host.*` | 仅独立进程后端投递；in-proc 见 §5 缺口 |
 | `instance_key`/`data_root` | 跨进程门 + 身份核对；缺失 = 条目 id + 无数据根身份 |
+| pac `back_process: "managed"`（§13） | VM 后端走独立受管子进程；未声明 `api: "vm"` 仍走进程内会话（零变化） |
 | 未知字段 | 按 manifest 既有宽容（忽略），不阻断启动 |
 
 ## 9. 债务关闭映射
@@ -170,11 +173,14 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
 ## 11. 当前缺口与不可达（如实记录）
 
 - in-proc 宿主凭据隔离（§5）需 auto-lang 显式上下文；本版只保证不写全局。
+  需要凭据的 VM 后端经 §13 的显式独立模式获得与 Rust 后端同等的子进程投递。
 - 真实 Vue `DesktopBackends` 的 Rust 后端编译/启动档未在 PLAN-083 执行
   （`PLAN053_PROBE_DIR` 门）；共享判定与端口豁免有单测，子进程 env 投递有
   接线与用例，但"真后端首请求看到配置"的端到端证据归 OS 联合验收。
 - Notes 真实桌面双窗口（主窗口 + Vue 启动器）编排未在本计划跑；去重规则以
   `back_port == daemon.port` 判定并用单测钉死。
+- §13 受管 VM 后端只绑 loopback；未选独立模式的进程内 VM 会话与 Rust 后端
+  的监听地址不在本节改变范围。
 
 ## 12. 证据
 
@@ -183,3 +189,60 @@ PLAN-083 §9 的 T-01～T-04 回执：`osconfig_daemon` 39、`daemon_instance` 7
 1（真实 launch 注入/复用）、compiler `app_registry` 34、tools
 `desktop_backends` 3。夹具 `fp_daemon_fixture` 为测试专用 bin（无
 `FP_FIXTURE_PORT` 即 exit 2）。
+
+## 13. 显式独立 VM 后端（PLAN-133 SD-01）
+
+本节是 §5 in-proc 缺口的产品侧出口：VM 后端经 pac **显式**选用独立进程后，
+拿到与 Rust 后端同等的子进程配置投递。未选用的 `api: "vm"` 逐字保持 §5 的
+进程内会话行为。
+
+### 13.1 声明
+
+| pac 键 | 取值 | 规则 |
+|---|---|---|
+| `api` | `"vm"`（或缺省） | 独立模式只对 VM 后端生效；`api: "rust"` + `back_process` 具名拒绝 |
+| `back_process` | `"managed"` | 唯一合法值；其他值具名拒绝；缺省 = 进程内会话 |
+| `back_port` | 非零 | 独立模式必填；缺省/为 0 具名拒绝 |
+| `daemon` | manifest 条目 id | 依赖 daemon；缺省回退 app.id 查表（DEBT-007 语义） |
+
+`DesktopBackend::read` 解析并随生成的 `desktop-backends.json` 传递；旧
+bundle JSON 无 `process` 字段按未声明处理。
+
+### 13.2 启动顺序（唯一路径）
+
+1. **端口核验**：受管后端与 Rust 后端同一张唯一性/占用表——重复指派或已
+   被占用在任何子进程启动之前具名拒绝，占用者不受影响。
+2. **daemon 与配置**：`resolve_declared_backend`（与 Rust 分支同一入口）。独立
+   模式下只有 `Ready(env)` 可继续：`Invalid`（声明非法）、`Offline`（未就绪、
+   接口不符、受管配置不可读/无主体条目）、`NotDeclared`（未登记）一律具名
+   拒绝——**不沿用** Rust 分支的「Offline 不阻断」降级，也不落入进程内后端。
+3. **子进程**：本工具二进制自身（`current_exe`）的 `--internal-vm-http-server
+   <api.at>` 臂，cwd = App 根。env：`AUTO_HTTP_PORT=<back_port>`，剔除
+   `AUTO_HTTP_BASE`，再按 §5 同序投递宿主配置（先剔除继承同名键再写值）。
+4. **就绪**：子进程按 AutoMan `auto service --server vm` 的同一服务入口启动
+   （`development` 档，监听 `127.0.0.1:<back_port>`），bind 完成即翻 Ready。宿主
+   只认 `GET /__auto/health/ready` 的 2xx（响应为服务身份：`instance_id`、
+   `bound`、`profile`、`config_hash`），不以 TCP connect 冒充就绪；预算 60s。
+5. **路由**：就绪后才写 `desktop-proxies.json`——`{id, target:
+   "http://127.0.0.1:<back_port>", strip: true}`，只含 URL 与路由标识；
+   `/apps/<id>/api/...` 剥离前缀后直达该 App 自己的后端。
+
+### 13.3 失败与生命周期
+
+| 情形 | 结果 |
+|---|---|
+| 子进程在就绪前退出（`api.at` 不可执行等） | 具名 `受管 VM 后端在就绪前退出（status …）`，回收该子进程，无路由 |
+| 就绪超预算 / 取消 | 具名失败，回收该子进程，无路由 |
+| daemon 未就绪、错版、配置缺失、声明非法 | 具名拒绝，不起子进程；daemon 与占用者存活 |
+| 多 App 中任一失败 | 整次启动具名失败；已起的自有子进程随启动器回收 |
+| 桌面关闭 | 只回收自己起的受管子进程；daemon 不归桌面所有，继续存活 |
+
+凭据值只出现在目标子进程 env：路由文件、诊断与日志不含凭据（诊断只回显
+主体/路径/字段）。
+
+### 13.4 证据
+
+`crates/auto-ui-tools/tests/plan133_managed_vm_backend.rs`（真实
+`auto-ui-tool` 子进程 + 受控 loopback daemon）：V-01 单后端 PID/端口/健康身份/
+真实 POST；V-02 双 App 隔离与同名继承负控；V-03 端口占用、配置失败族、回收；
+V-04 未声明模式保持进程内会话。单测见 `desktop_backends::tests`。
