@@ -118,6 +118,25 @@ struct Cell {
     spelling: String,
     symbol: String,
     width: u64,
+    /// A list cell's element shape (PLAN-1167 T-02); None for scalar/str cells.
+    element: Option<ListElement>,
+}
+
+/// One list element's read-back shape.
+#[derive(Clone, Debug)]
+struct ListElement {
+    kind: ListElemKind,
+    /// The element's source type (`int`/`bool`/`float`/`f64`/`str`).
+    type_name: String,
+    width: u64,
+    /// The per-element frame export.
+    symbol: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListElemKind {
+    Scalar,
+    Str,
 }
 
 /// Whether the host can read one cell back: `bool`/integer/`float` cells ride
@@ -446,7 +465,34 @@ impl AcGuestEngine {
             for row in value["cells"].as_array().into_iter().flatten() {
                 let width = row["width"].as_u64().unwrap_or(0);
                 let spelling = row["type"].as_str().unwrap_or_default().to_string();
-                if !cell_readable(width, &spelling) {
+                let element = if let Some(elements) = row.get("elements") {
+                    let kind = match elements["kind"].as_str().unwrap_or_default() {
+                        "scalar" => ListElemKind::Scalar,
+                        "str" => ListElemKind::Str,
+                        other => {
+                            return Err(format!(
+                                "ace.desktop.ac-module: state cell `{}` has `{other}` elements; the host value model carries scalar/str list elements only",
+                                row["name"].as_str().unwrap_or_default()
+                            ))
+                        }
+                    };
+                    let symbol = row["element_entry"].as_str().unwrap_or_default();
+                    if symbol.is_empty() {
+                        return Err(format!(
+                            "ace.desktop.ac-module: list cell `{}` names no element frame",
+                            row["name"].as_str().unwrap_or_default()
+                        ));
+                    }
+                    Some(ListElement {
+                        kind,
+                        type_name: elements["type"].as_str().unwrap_or_default().to_string(),
+                        width: elements["width"].as_u64().unwrap_or(0),
+                        symbol: symbol.to_string(),
+                    })
+                } else {
+                    None
+                };
+                if element.is_none() && !cell_readable(width, &spelling) {
                     return Err(format!(
                         "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back in root mode",
                         row["name"].as_str().unwrap_or_default()
@@ -461,6 +507,7 @@ impl AcGuestEngine {
                         .unwrap_or_default()
                         .to_string(),
                     width,
+                    element,
                 });
             }
             std::fs::create_dir_all(module_dir)
@@ -521,6 +568,7 @@ impl AcGuestEngine {
                 spelling,
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
                 width,
+                element: None,
             });
         }
 
@@ -1195,8 +1243,101 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
     }
 }
 
+/// Read one root-mode list cell: the field frame answers the element count,
+/// the per-element frame answers each element (scalar word or `str` bytes).
+fn read_root_list(
+    module: &Mapped,
+    root: i64,
+    cell: &Cell,
+    element: &ListElement,
+) -> Option<AceStateValue> {
+    let field = module.symbol(&cell.symbol).ok()?;
+    // Safety: the field frame is `(state, out, cap, status) -> i32`; a list
+    // cell answers the element count as an i32 at `out`.
+    let field: extern "C" fn(i64, i64, i32, i64) -> i32 =
+        unsafe { std::mem::transmute(field.address()) };
+    let mut len: i32 = 0;
+    let mut status: i32 = 0;
+    let written = field(root, &mut len as *mut i32 as i64, 4, &mut status as *mut i32 as i64);
+    if status != 0 || written != 4 || len < 0 {
+        return None;
+    }
+    let elem = module.symbol(&element.symbol).ok()?;
+    // Safety: the element frame is `(state, index, out, cap, status) -> i32`.
+    let elem: extern "C" fn(i64, i32, i64, i32, i64) -> i32 =
+        unsafe { std::mem::transmute(elem.address()) };
+    let mut values = Vec::with_capacity(len as usize);
+    for index in 0..len {
+        let value = match element.kind {
+            ListElemKind::Scalar => {
+                let width = element.width as usize;
+                let mut word = [0u8; 8];
+                let mut status: i32 = 0;
+                let written = elem(
+                    root,
+                    index,
+                    word.as_mut_ptr() as i64,
+                    width as i32,
+                    &mut status as *mut i32 as i64,
+                );
+                if status != 0 || written as usize != width {
+                    return None;
+                }
+                let bits = u64::from_le_bytes(word);
+                match (element.type_name.as_str(), width) {
+                    ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
+                    ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
+                    ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
+                    ("int", _) => AceStateValue::Int(bits as u32 as i32),
+                    // i64/u64 have no host value form yet; fail closed rather
+                    // than truncate.
+                    _ => return None,
+                }
+            }
+            ListElemKind::Str => {
+                let mut probe: i32 = 0;
+                let mut status: i32 = 0;
+                let needed = elem(
+                    root,
+                    index,
+                    0,
+                    0,
+                    &mut status as *mut i32 as i64,
+                );
+                let _ = &mut probe;
+                if status != 0 || needed > 0 {
+                    return None;
+                }
+                let len = if needed == 0 { 0 } else { -needed };
+                let mut buf = vec![0u8; len as usize];
+                if buf.is_empty() {
+                    AceStateValue::Str(String::new())
+                } else {
+                    let mut status: i32 = 0;
+                    let written = elem(
+                        root,
+                        index,
+                        buf.as_mut_ptr() as i64,
+                        buf.len() as i32,
+                        &mut status as *mut i32 as i64,
+                    );
+                    if status != 0 || written != len {
+                        return None;
+                    }
+                    AceStateValue::Str(String::from_utf8(buf).ok()?)
+                }
+            }
+        };
+        values.push(value);
+    }
+    Some(AceStateValue::List(values))
+}
+
 /// Read one root-mode cell through its field entry.
 fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateValue> {
+    if let Some(element) = &cell.element {
+        return read_root_list(module, root, cell, element);
+    }
     let symbol = module.symbol(&cell.symbol).ok()?;
     // Safety: the field frame is `(state, out, cap, status) -> i32`; `out` is
     // a host buffer of `cap` bytes and `status` a host i32.

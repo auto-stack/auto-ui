@@ -597,7 +597,7 @@ impl LivePackage {
                     // dispatch path (root or child instance); `execute` resumes from the frame.
                     for (mut parked_event, owned, seq) in std::mem::take(parked) {
                         let resumed = session.resume_parked_event(&mut parked_event, &limits, || {
-                            let args = owned.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
+                            let args = owned.args.iter().filter_map(AceStateValue::to_field_value).collect::<Vec<_>>();
                             if owned.instance.is_empty() {
                                 session.dispatch(&owned.message, &args, &limits)
                             } else {
@@ -659,7 +659,7 @@ impl LivePackage {
     ) -> Result<PackageFrame, String> {
         let LiveBindings { file, directory, mutation, open } = bindings;
         if let Some(event) = event {
-            let args = event.args.iter().map(AceStateValue::to_field_value).collect::<Vec<_>>();
+            let args = event.args.iter().filter_map(AceStateValue::to_field_value).collect::<Vec<_>>();
             if event.instance.is_empty()
                 && (mutation.is_some_and(|binding| binding.reply_name() == event.message)
                     || directory.is_some_and(|binding| binding.reply_name() == event.message))

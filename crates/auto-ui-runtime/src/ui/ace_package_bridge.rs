@@ -1189,7 +1189,7 @@ impl PackageStateEngine {
             return Ok(DispatchOutcome::Delivered(states));
         }
         let mut trial = self.slots[index].clone();
-        let values: Vec<_> = args.iter().map(initial_of).collect();
+        let values: Vec<_> = args.iter().filter_map(initial_of).collect();
         trial.ops.push(ScenarioOp::ForNode {
             node,
             op: Box::new(ScenarioOp::send_args_from_values(
@@ -1469,7 +1469,7 @@ impl PackageStateEngine {
             Some(values) => ScenarioOp::send_args_from_values(
                 inst,
                 msg,
-                &values.iter().map(initial_of).collect::<Vec<_>>(),
+                &values.iter().filter_map(initial_of).collect::<Vec<_>>(),
                 self.message_spans.get(msg).copied().unwrap_or(self.event_anchor),
             ),
             None => ScenarioOp::Send {
