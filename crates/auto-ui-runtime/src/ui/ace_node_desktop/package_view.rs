@@ -301,7 +301,7 @@ impl FrameView<'_> {
                 Err(error) => View::text(error),
             };
         }
-        if matches!(element.tag.as_str(), "drawer" | "alert-dialog" | "dialog")
+        if matches!(element.tag.as_str(), "drawer" | "alert-dialog")
             && prop(element, "open") != Some("true")
         {
             return View::empty();
@@ -311,6 +311,12 @@ impl FrameView<'_> {
         // 点击或 Esc 关闭。开合状态在宿主侧（见 `sheet_toggle`）。
         if element.tag == "sheet" {
             return self.sheet(element, path);
+        }
+        // PLAN-132：Dialog 同一套接法——触发器在文档流，内容是视口居中的模态
+        // 面板（全客户区遮罩，面板外点击或 Esc 关闭）。此前 `dialog` 一律画成
+        // 空，Gallery 的 Dialog 页预览区在 Iced 侧是空白。
+        if element.tag == "dialog" {
+            return self.overlay(element, path, "dialog", PopoverPlacement::Modal);
         }
         if element.tag == "input" {
             return self.input(element, path);
@@ -718,13 +724,35 @@ impl FrameView<'_> {
     /// 子元素（其内容照常渲染，外层包一个点击区切换开合），内容是第一个
     /// `sheet-content` 子元素。
     fn sheet(&mut self, element: &WidgetElement, path: &mut Vec<usize>) -> View<NodeDesktopMsg> {
+        let placement = match prop(element, "side").or_else(|| prop(element, "direction")).or_else(|| prop(element, "placement")) {
+            Some("left") => PopoverPlacement::EdgeLeft,
+            Some("top") => PopoverPlacement::EdgeTop,
+            Some("bottom") => PopoverPlacement::EdgeBottom,
+            _ => PopoverPlacement::EdgeRight,
+        };
+        self.overlay(element, path, "sheet", placement)
+    }
+
+    /// 触发器 + 浮层。触发器是第一个 `<tag>-trigger` 子元素：其中有按钮时照常
+    /// 渲染（按钮的点击即切换开合）；只有文字时渲染为一颗描边按钮。内容是第一个
+    /// `<tag>-content` 子元素；`<tag>-close` 元素渲染为切换开合的主按钮。
+    fn overlay(
+        &mut self,
+        element: &WidgetElement,
+        path: &mut Vec<usize>,
+        tag: &str,
+        placement: PopoverPlacement,
+    ) -> View<NodeDesktopMsg> {
+        let trigger_tag = format!("{tag}-trigger");
+        let content_tag = format!("{tag}-content");
+        let close_tag = format!("{tag}-close");
         let mut trigger: Option<(usize, &WidgetElement)> = None;
         let mut content: Option<(usize, &WidgetElement)> = None;
         for (slot, child) in element.children.iter().enumerate() {
             if let WidgetViewItem::Element(child) = child {
                 match child.tag.as_str() {
-                    "sheet-trigger" if trigger.is_none() => trigger = Some((slot, child)),
-                    "sheet-content" if content.is_none() => content = Some((slot, child)),
+                    t if t == trigger_tag && trigger.is_none() => trigger = Some((slot, child)),
+                    t if t == content_tag && content.is_none() => content = Some((slot, child)),
                     _ => {}
                 }
             }
@@ -739,7 +767,21 @@ impl FrameView<'_> {
             Some((slot, child)) => {
                 path.push(slot);
                 self.trigger_toggle = Some(toggle.clone());
-                let view = View::col().children(self.items(&child.children, path, None)).build();
+                let has_button = child.children.iter().any(|item| {
+                    matches!(item, WidgetViewItem::Element(element) if element.tag == "button")
+                });
+                let view = if has_button {
+                    View::col().children(self.items(&child.children, path, None)).build()
+                } else {
+                    let label = child
+                        .label
+                        .as_deref()
+                        .or_else(|| prop(child, "text"))
+                        .or_else(|| first_text(&child.children))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| tag.to_owned());
+                    self.bare_button(&label)
+                };
                 self.trigger_toggle = None;
                 path.pop();
                 view
@@ -750,14 +792,29 @@ impl FrameView<'_> {
             return trigger_view;
         };
         path.push(slot);
-        let items = self.items(&child.children, path, None);
+        let mut close_button = None;
+        let mut items = Vec::new();
+        for item in &child.children {
+            if let WidgetViewItem::Element(element) = item {
+                if element.tag == close_tag {
+                    let label = element
+                        .label
+                        .as_deref()
+                        .or_else(|| prop(element, "text"))
+                        .or_else(|| first_text(&element.children))
+                        .map(str::to_owned)
+                        .unwrap_or_default();
+                    close_button = Some(View::button_styled(
+                        &label,
+                        toggle.clone(),
+                        "rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm",
+                    ));
+                    continue;
+                }
+            }
+            items.extend(self.items(std::slice::from_ref(item), path, None));
+        }
         path.pop();
-        let placement = match prop(element, "side").or_else(|| prop(element, "direction")).or_else(|| prop(element, "placement")) {
-            Some("left") => PopoverPlacement::EdgeLeft,
-            Some("top") => PopoverPlacement::EdgeTop,
-            Some("bottom") => PopoverPlacement::EdgeBottom,
-            _ => PopoverPlacement::EdgeRight,
-        };
         let vertical = matches!(placement, PopoverPlacement::EdgeLeft | PopoverPlacement::EdgeRight);
         // 右上角关闭钮（旧版参考：面板贴边上/右/下三边，关闭钮在右上角）。
         let close = View::row()
@@ -765,13 +822,19 @@ impl FrameView<'_> {
             .build();
         let mut panel = vec![close];
         panel.extend(items);
-        let panel = match vertical {
-            true => View::col().spacing(16)
+        panel.extend(close_button);
+        let panel = match placement {
+            PopoverPlacement::EdgeLeft | PopoverPlacement::EdgeRight => View::col().spacing(16)
                 .style("w-96 h-full bg-background border p-6 gap-4")
                 .children(panel)
                 .build(),
-            false => View::col().spacing(16)
+            PopoverPlacement::EdgeTop | PopoverPlacement::EdgeBottom => View::col().spacing(16)
                 .style("w-full h-64 bg-background border p-6 gap-4")
+                .children(panel)
+                .build(),
+            // shadcn DialogContent：居中卡片，最宽 28rem。
+            _ => View::col().spacing(16)
+                .style("w-full max-w-md rounded-lg border bg-background p-6 shadow-lg")
                 .children(panel)
                 .build(),
         };
@@ -787,6 +850,16 @@ impl FrameView<'_> {
             open,
             on_dismiss: Some(toggle),
         }
+    }
+
+    /// 只有文字的触发器：一颗描边按钮（shadcn 示例里触发钮的常见形态）。
+    fn bare_button(&self, label: &str) -> View<NodeDesktopMsg> {
+        let toggle = self.trigger_toggle.clone().unwrap_or(NodeDesktopMsg::BridgeTick);
+        View::button_styled(
+            label,
+            toggle,
+            "rounded-md border border-border px-4 py-2 bg-background text-sm text-foreground",
+        )
     }
 
     fn input(&self, element: &WidgetElement, path: &[usize]) -> View<NodeDesktopMsg> {
