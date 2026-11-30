@@ -767,7 +767,9 @@ impl ViewBindings<'_> {
         }
         // PLAN-132：带触发器的 dialog（触发器驱动）由宿主记开合，内容随时可点，
         // 子树照常登记；其余浮层在未打开时不登记子树。
+        // 与包面的判定同一条：元素自己带 onclose（绑定）时不算触发器驱动。
         let trigger_driven_dialog = element.tag == "dialog"
+            && !element.events.iter().any(|event| event.key.eq_ignore_ascii_case("onclose"))
             && element.children.iter().any(|child| {
                 matches!(child, WidgetViewItem::Element(child) if child.tag == "dialog-trigger")
             });
