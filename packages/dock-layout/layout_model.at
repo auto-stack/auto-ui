@@ -1,0 +1,544 @@
+use auto.json
+
+// JSON checks are shared by the native VM and the Vue-generated widget.
+// Check value shape before accessing fields or iterating untrusted input.
+fn dock_text(value) bool {
+    return json.stringify(value).starts_with("\"")
+}
+
+fn dock_object(value) bool {
+    return json.stringify(value).starts_with("{")
+}
+
+fn dock_list(value) bool {
+    return json.stringify(value).starts_with("[")
+}
+
+fn dock_has(record, field str) bool {
+    return json.has_key(json.stringify(record), field)
+}
+
+fn dock_uint(value) bool {
+    let digits str = json.stringify(value)
+    if digits.len() == 0 || digits.len() > 10 { return false }
+    if digits.len() == 10 && digits > "2147483647" { return false }
+    var i int = 0
+    while i < digits.len() {
+        if ! "0123456789".contains(digits.substr(i, 1)) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn dock_contains(values List, id str) bool {
+    var i int = 0
+    while i < values.len() {
+        if values[i] == id { return true }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn dock_find(records List, id str) int {
+    var i int = 0
+    while i < records.len() {
+        if records[i].id == id { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+pub fn dock_validate_panels(panels List) str {
+    var ids List = []
+    var slots List = []
+    var i int = 0
+    while i < panels.len() {
+        let panel = panels[i]
+        if !dock_object(panel) || !dock_has(panel, "id") || !dock_text(panel.id) || panel.id == "" {
+            return "invalid_layout"
+        }
+        if dock_contains(ids, panel.id) { return "invalid_layout" }
+        if !dock_has(panel, "title") || !dock_text(panel.title) {
+            return "invalid_layout"
+        }
+        if !dock_has(panel, "closable") { return "invalid_layout" }
+        let close_flag str = json.stringify(panel.closable)
+        if close_flag != "true" && close_flag != "false" { return "invalid_layout" }
+        if !dock_has(panel, "slotName") || !dock_text(panel.slotName) || panel.slotName == "" {
+            return "invalid_slot"
+        }
+        if dock_contains(slots, panel.slotName) { return "invalid_slot" }
+        if !dock_has(panel, "minWidth") || !dock_has(panel, "minHeight") {
+            return "invalid_size"
+        }
+        if !dock_uint(panel.minWidth) || !dock_uint(panel.minHeight) { return "invalid_size" }
+        ids.push(panel.id)
+        slots.push(panel.slotName)
+        i = i + 1
+    }
+    return ""
+}
+
+pub fn dock_validate_slots(panels List, names_raw str) str {
+    let metadata_error = dock_validate_panels(panels)
+    if metadata_error != "" { return metadata_error }
+    let names = json.parse(names_raw)
+    var i int = 0
+    while i < panels.len() {
+        if !dock_contains(names, panels[i].slotName) { return "invalid_slot" }
+        i = i + 1
+    }
+    return ""
+}
+
+pub fn dock_validate_layout(raw str, panels List) str {
+    let registry_error = dock_validate_panels(panels)
+    if registry_error != "" { return registry_error }
+    let missing_version int = -1
+    let version int = json.object_i32(raw, "version", missing_version)
+    if version == missing_version { return "invalid_layout" }
+    if version != 1 { return "unsupported_layout_version" }
+    let layout = json.parse(raw)
+    if !dock_has(layout, "root") { return "invalid_layout" }
+    if !dock_has(layout, "nodes") || !dock_list(layout.nodes) { return "invalid_layout" }
+    if !dock_has(layout, "hidden") || !dock_list(layout.hidden) { return "invalid_layout" }
+
+    var members List = []
+    var i int = 0
+    while i < layout.hidden.len() {
+        let id = layout.hidden[i]
+        if !dock_text(id) { return "invalid_layout" }
+        let panel_index = dock_find(panels, id)
+        if panel_index < 0 { return "unknown_panel" }
+        if !panels[panel_index].closable || dock_contains(members, id) {
+            return "invalid_layout"
+        }
+        members.push(id)
+        i = i + 1
+    }
+
+    if json.stringify(layout.root) == "null" {
+        if layout.nodes.len() != 0 || members.len() != panels.len() { return "invalid_layout" }
+        return ""
+    }
+    if !dock_text(layout.root) || layout.root == "" { return "invalid_layout" }
+
+    var node_ids List = []
+    i = 0
+    while i < layout.nodes.len() {
+        let node = layout.nodes[i]
+        if !dock_object(node) || !dock_has(node, "id") || !dock_text(node.id) {
+            return "invalid_layout"
+        }
+        if node.id == "" || dock_contains(node_ids, node.id) { return "invalid_layout" }
+        node_ids.push(node.id)
+        i = i + 1
+    }
+
+    // Traversal from the root detects cycles, multiple parents and orphans.
+    var pending List = [layout.root]
+    var visited List = []
+    var cursor int = 0
+    while cursor < pending.len() {
+        let id = pending[cursor]
+        let node_index = dock_find(layout.nodes, id)
+        if node_index < 0 || dock_contains(visited, id) { return "invalid_layout" }
+        visited.push(id)
+        let node = layout.nodes[node_index]
+        if !dock_has(node, "kind") { return "invalid_layout" }
+        if node.kind == "split" {
+            if !dock_has(node, "axis") || (node.axis != "horizontal" && node.axis != "vertical") {
+                return "invalid_layout"
+            }
+            if !dock_has(node, "children") || !dock_list(node.children) { return "invalid_layout" }
+            if !dock_has(node, "weights") || !dock_list(node.weights) { return "invalid_layout" }
+            if node.children.len() < 2 || node.children.len() != node.weights.len() {
+                return "invalid_layout"
+            }
+            var total int = 0
+            var child_index int = 0
+            while child_index < node.children.len() {
+                let child = node.children[child_index]
+                let weight = node.weights[child_index]
+                if !dock_text(child) { return "invalid_layout" }
+                if !dock_uint(weight) || weight < 1 || weight > 10000 { return "invalid_size" }
+                total = total + weight
+                if total > 10000 { return "invalid_size" }
+                pending.push(child)
+                child_index = child_index + 1
+            }
+            if total != 10000 { return "invalid_size" }
+        } else if node.kind == "tabs" {
+            if !dock_has(node, "panels") || !dock_list(node.panels) { return "invalid_layout" }
+            if !dock_has(node, "active") || !dock_text(node.active) { return "invalid_layout" }
+            if !dock_contains(node.panels, node.active) { return "invalid_layout" }
+            var panel_pos int = 0
+            while panel_pos < node.panels.len() {
+                let id_at_tab = node.panels[panel_pos]
+                if !dock_text(id_at_tab) { return "invalid_layout" }
+                if dock_find(panels, id_at_tab) < 0 { return "unknown_panel" }
+                if dock_contains(members, id_at_tab) { return "invalid_layout" }
+                members.push(id_at_tab)
+                panel_pos = panel_pos + 1
+            }
+        } else {
+            return "invalid_layout"
+        }
+        cursor = cursor + 1
+    }
+    if visited.len() != node_ids.len() || members.len() != panels.len() {
+        return "invalid_layout"
+    }
+    return ""
+}
+
+// Allocate the span after subtracting handles. Clamp any child below its
+// minimum, then distribute the remaining pixels by largest remainder.
+pub fn dock_split_sizes(span int, handle int, weights List, minimums List) List {
+    var available int = span - handle * (weights.len() - 1)
+    var minimum_total int = 0
+    var weight_total int = 0
+    var sizes List = []
+    var remainders List = []
+    var i int = 0
+    while i < weights.len() {
+        minimum_total = minimum_total + minimums[i]
+        weight_total = weight_total + weights[i]
+        sizes.push(-1)
+        remainders.push(-1)
+        i = i + 1
+    }
+    if available <= minimum_total { return minimums }
+
+    var changed bool = true
+    while changed && weight_total > 0 {
+        changed = false
+        // Use one snapshot of the remaining ratio for this round.
+        let pool int = available
+        let divisor int = weight_total
+        let residue int = pool % divisor
+        let whole int = (pool - residue) / divisor
+        i = 0
+        while i < weights.len() {
+            if sizes[i] < 0 {
+                let product int = residue * weights[i]
+                let floor_size int = whole * weights[i] + (product - product % divisor) / divisor
+                if floor_size < minimums[i] {
+                    sizes[i] = minimums[i]
+                    available = available - minimums[i]
+                    weight_total = weight_total - weights[i]
+                    changed = true
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    var spare int = available
+    if weight_total == 0 { return sizes }
+    let mod_available int = available % weight_total
+    let whole_available int = (available - mod_available) / weight_total
+    i = 0
+    while i < weights.len() {
+        if sizes[i] < 0 {
+            let product int = mod_available * weights[i]
+            let remainder int = product % weight_total
+            sizes[i] = whole_available * weights[i] + (product - remainder) / weight_total
+            remainders[i] = remainder
+            spare = spare - sizes[i]
+        }
+        i = i + 1
+    }
+    while spare > 0 {
+        var best int = 0
+        i = 1
+        while i < remainders.len() {
+            if remainders[i] > remainders[best] { best = i }
+            i = i + 1
+        }
+        sizes[best] = sizes[best] + 1
+        remainders[best] = -1
+        spare = spare - 1
+    }
+    return sizes
+}
+
+fn dock_without(ids List, removed str) List {
+    var result List = []
+    var i int = 0
+    while i < ids.len() {
+        if ids[i] != removed { result.push(ids[i]) }
+        i = i + 1
+    }
+    return result
+}
+
+fn dock_swap_node(nodes List, id str, replacement) List {
+    var result List = []
+    var i int = 0
+    while i < nodes.len() {
+        if nodes[i].id == id {
+            if dock_object(replacement) { result.push(replacement) }
+        } else {
+            result.push(nodes[i])
+        }
+        i = i + 1
+    }
+    return result
+}
+
+fn dock_group_for(nodes List, panel_id str) str {
+    var i int = 0
+    while i < nodes.len() {
+        let node = nodes[i]
+        if node.kind == "tabs" && dock_contains(node.panels, panel_id) { return node.id }
+        i = i + 1
+    }
+    return ""
+}
+
+fn dock_first_group(nodes List) str {
+    var i int = 0
+    while i < nodes.len() {
+        if nodes[i].kind == "tabs" { return nodes[i].id }
+        i = i + 1
+    }
+    return ""
+}
+
+fn dock_new_node_id(nodes List, stem str) str {
+    var name str = stem
+    while dock_find(nodes, name) >= 0 { name = name + "-" }
+    return name
+}
+
+fn dock_tabs_with_panel(group, panel_id str, remove bool) {
+    var ids List = dock_without(group.panels, panel_id)
+    var active str = group.active
+    if remove {
+        if active == panel_id { active = ids[0] }
+    } else {
+        ids.push(panel_id)
+        active = panel_id
+    }
+    return {id: group.id, kind: "tabs", panels: ids, active: active}
+}
+
+pub fn dock_normalize_weights(weights List) List {
+    var minimums List = []
+    var i int = 0
+    while i < weights.len() {
+        minimums.push(1)
+        i = i + 1
+    }
+    return dock_split_sizes(10000, 0, weights, minimums)
+}
+
+fn dock_retarget(nodes List, from_id str, to_id str) List {
+    var result List = []
+    var i int = 0
+    while i < nodes.len() {
+        let node = nodes[i]
+        if node.kind == "split" && dock_contains(node.children, from_id) {
+            var next_children List = []
+            var c int = 0
+            while c < node.children.len() {
+                let id = node.children[c]
+                next_children.push(if id == from_id { to_id } else { id })
+                c = c + 1
+            }
+            result.push({id: node.id, kind: "split", axis: node.axis, children: next_children, weights: node.weights})
+        } else {
+            result.push(node)
+        }
+        i = i + 1
+    }
+    return result
+}
+
+fn dock_without_group(layout, id str) {
+    let remaining = dock_swap_node(layout.nodes, id, "")
+    if layout.root == id {
+        return {version: 1, root: json.parse("null"), nodes: remaining, hidden: layout.hidden}
+    }
+    var i int = 0
+    while i < remaining.len() {
+        let parent = remaining[i]
+        if parent.kind == "split" && dock_contains(parent.children, id) {
+            var kids List = []
+            var weights List = []
+            var c int = 0
+            while c < parent.children.len() {
+                if parent.children[c] != id {
+                    kids.push(parent.children[c])
+                    weights.push(parent.weights[c])
+                }
+                c = c + 1
+            }
+            if kids.len() == 1 {
+                let survivor = kids[0]
+                let without_parent = dock_swap_node(remaining, parent.id, "")
+                let root = if layout.root == parent.id { survivor } else { layout.root }
+                let nodes = dock_retarget(without_parent, parent.id, survivor)
+                return {version: 1, root: root, nodes: nodes, hidden: layout.hidden}
+            }
+            let resized = {id: parent.id, kind: "split", axis: parent.axis, children: kids, weights: dock_normalize_weights(weights)}
+            let nodes = dock_swap_node(remaining, parent.id, resized)
+            return {version: 1, root: layout.root, nodes: nodes, hidden: layout.hidden}
+        }
+        i = i + 1
+    }
+    return layout
+}
+
+fn dock_detach_panel(layout, panel_id str) {
+    let source = dock_group_for(layout.nodes, panel_id)
+    let hidden = dock_without(layout.hidden, panel_id)
+    if source == "" {
+        return {version: 1, root: layout.root, nodes: layout.nodes, hidden: hidden}
+    }
+    let group = layout.nodes[dock_find(layout.nodes, source)]
+    if group.panels.len() == 1 { return dock_without_group(layout, source) }
+    let group_next = dock_tabs_with_panel(group, panel_id, true)
+    let nodes = dock_swap_node(layout.nodes, source, group_next)
+    return {version: 1, root: layout.root, nodes: nodes, hidden: hidden}
+}
+
+fn dock_move_panel(layout, panel_id str, target str, placement str) {
+    let old_group = dock_group_for(layout.nodes, panel_id)
+    if old_group == target && target != "" {
+        let source = layout.nodes[dock_find(layout.nodes, target)]
+        if placement == "tab" {
+            let activated = {id: source.id, kind: "tabs", panels: source.panels, active: panel_id}
+            let nodes = dock_swap_node(layout.nodes, source.id, activated)
+            return {version: 1, root: layout.root, nodes: nodes, hidden: layout.hidden}
+        }
+        if source.panels.len() == 1 { return layout }
+    }
+    let detached = dock_detach_panel(layout, panel_id)
+    if target == "" {
+        let id = dock_new_node_id(detached.nodes, "dock-group")
+        let new_group = {id: id, kind: "tabs", panels: [panel_id], active: panel_id}
+        return {version: 1, root: id, nodes: [new_group], hidden: detached.hidden}
+    }
+    if placement == "tab" {
+        let group = detached.nodes[dock_find(detached.nodes, target)]
+        let nodes = dock_swap_node(detached.nodes, target, dock_tabs_with_panel(group, panel_id, false))
+        return {version: 1, root: detached.root, nodes: nodes, hidden: detached.hidden}
+    }
+    let group_id = dock_new_node_id(detached.nodes, "dock-group")
+    let split_id = dock_new_node_id(detached.nodes, "dock-split")
+    var nodes List = dock_retarget(detached.nodes, target, split_id)
+    let first = placement == "left" || placement == "top"
+    let axis = if placement == "left" || placement == "right" { "horizontal" } else { "vertical" }
+    let children = if first { [group_id, target] } else { [target, group_id] }
+    let weights = if first { [2500, 7500] } else { [7500, 2500] }
+    nodes.push({id: group_id, kind: "tabs", panels: [panel_id], active: panel_id})
+    nodes.push({id: split_id, kind: "split", axis: axis, children: children, weights: weights})
+    let root = if detached.root == target { split_id } else { detached.root }
+    return {version: 1, root: root, nodes: nodes, hidden: detached.hidden}
+}
+
+// Encode known tree fields explicitly. In the legacy VM, a list placed
+// inside a synthesized record can otherwise escape JSON as a heap address.
+fn dock_encode_list(values List) str {
+    var encoded str = "["
+    var i int = 0
+    while i < values.len() {
+        if i > 0 { encoded = encoded + "," }
+        encoded = encoded + json.stringify(values[i])
+        i = i + 1
+    }
+    return encoded + "]"
+}
+
+fn dock_encode_layout(layout) str {
+    var nodes str = "["
+    var i int = 0
+    while i < layout.nodes.len() {
+        let node = layout.nodes[i]
+        if i > 0 { nodes = nodes + "," }
+        nodes = nodes + "{\"id\":" + json.stringify(node.id) + ",\"kind\":" + json.stringify(node.kind)
+        if node.kind == "split" {
+            nodes = nodes + ",\"axis\":" + json.stringify(node.axis)
+            nodes = nodes + ",\"children\":" + dock_encode_list(node.children)
+            nodes = nodes + ",\"weights\":" + dock_encode_list(node.weights)
+        } else {
+            nodes = nodes + ",\"panels\":" + dock_encode_list(node.panels)
+            nodes = nodes + ",\"active\":" + json.stringify(node.active)
+        }
+        nodes = nodes + "}"
+        i = i + 1
+    }
+    let prefix str = "{\"version\":1,\"root\":" + json.stringify(layout.root) + ",\"nodes\":" + nodes + "]"
+    return prefix + ",\"hidden\":" + dock_encode_list(layout.hidden) + "}"
+}
+
+// Returns a complete candidate, or an empty string when the command is stale
+// for this layout or does not change it. The caller owns publication.
+pub fn dock_apply(raw str, default_raw str, panels List, command) str {
+    if dock_validate_layout(raw, panels) != "" || !dock_object(command) { return "" }
+    let command_raw str = json.stringify(command)
+    let op str = json.object_text(command_raw, "type", "")
+    if op == "reset" {
+        if dock_validate_layout(default_raw, panels) == "" { return default_raw }
+        return ""
+    }
+
+    let layout = json.parse(raw)
+    var candidate = layout
+    if op == "resize" {
+        if !dock_has(command, "nodeId") || !dock_has(command, "weights") { return "" }
+        let node_id str = json.object_text(command_raw, "nodeId", "")
+        let split_index = dock_find(layout.nodes, node_id)
+        if split_index < 0 { return "" }
+        let split = layout.nodes[split_index]
+        if split.kind != "split" { return "" }
+        let resized = {id: split.id, kind: "split", axis: split.axis, children: split.children, weights: command.weights}
+        candidate = {version: 1, root: layout.root, nodes: dock_swap_node(layout.nodes, split.id, resized), hidden: layout.hidden}
+    } else {
+        let id str = json.object_text(command_raw, "panelId", "")
+        if id == "" { return "" }
+        let panel_index = dock_find(panels, id)
+        if panel_index < 0 { return "" }
+        if op == "activate" {
+            let group = dock_group_for(layout.nodes, id)
+            if group == "" { return "" }
+            candidate = dock_move_panel(layout, id, group, "tab")
+        } else if op == "hide" {
+            if !panels[panel_index].closable || dock_contains(layout.hidden, id) { return "" }
+            let detached = dock_detach_panel(layout, id)
+            var next_hidden List = detached.hidden
+            next_hidden.push(id)
+            candidate = {version: 1, root: detached.root, nodes: detached.nodes, hidden: next_hidden}
+        } else if op == "restore" {
+            if !dock_contains(layout.hidden, id) { return "" }
+            let group = dock_first_group(layout.nodes)
+            candidate = dock_move_panel(layout, id, group, "tab")
+        } else if op == "move" {
+            let target str = json.object_text(command_raw, "targetGroupId", "")
+            let target_index = dock_find(layout.nodes, target)
+            if target_index < 0 || layout.nodes[target_index].kind != "tabs" { return "" }
+            let placement str = json.object_text(command_raw, "placement", "")
+            if !dock_contains(["left", "right", "top", "bottom", "tab"], placement) { return "" }
+            candidate = dock_move_panel(layout, id, target, placement)
+        } else {
+            return ""
+        }
+    }
+    let result str = dock_encode_layout(candidate)
+    if result == dock_encode_layout(layout) || dock_validate_layout(result, panels) != "" { return "" }
+    return result
+}
+
+pub fn dock_request(raw str, default_raw str, panels List, command, sequence int, revision int) str {
+    let candidate str = dock_apply(raw, default_raw, panels, command)
+    if candidate == "" { return "" }
+    var encoded str = json.stringify(command)
+    if json.object_text(encoded, "type", "") == "resize" {
+        let node_id = json.stringify(json.object_text(encoded, "nodeId", ""))
+        let weights = dock_encode_list(command.weights)
+        encoded = "{\"type\":\"resize\",\"nodeId\":" + node_id + ",\"weights\":" + weights + "}"
+    }
+    return f"{\"seq\":${sequence},\"baseRevision\":${revision},\"command\":${encoded},\"layout\":${candidate}}"
+}

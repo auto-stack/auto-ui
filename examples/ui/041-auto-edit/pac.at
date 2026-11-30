@@ -33,3 +33,7 @@ dep bps {
 dep tree_view {
     path: "../../../packages/tree-view"
 }
+
+dep dock_layout {
+    path: "../../../packages/dock-layout"
+}

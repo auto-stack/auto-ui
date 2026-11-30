@@ -363,6 +363,8 @@ element col {
     backends: { web: "component", iced: "full", gpui: "unknown" }
     vue: { component: "div" }
     props: [
+        { name: "positioned-children", type: "bool", default: "false", description: "Position absolute children declared inside loops in this column's coordinate space" }
+        { name: "retain-hidden", type: "bool", default: "false", description: "Retain child component state while this column is not displayed" }
         { name: "class", type: "union:string,class_binding", description: "CSS class(es)" }
         { name: "gap", type: "int", default: "0", description: "Spacing between children" }
         { name: "padding", type: "union:int,string", default: "0", description: "Inner padding" }

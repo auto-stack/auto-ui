@@ -1,0 +1,85 @@
+use auto.json
+
+widget App {
+    use { package: dock_layout from "../../../../packages/dock-layout" }
+    msg { Init, LayoutRequested(str), NoteChanged(str), Quit }
+    model {
+        var dock_default str = "{\"version\":1,\"root\":\"workbench\",\"nodes\":[{\"id\":\"workbench\",\"kind\":\"split\",\"axis\":\"horizontal\",\"children\":[\"files\",\"documents\",\"properties\"],\"weights\":[1600,6200,2200]},{\"id\":\"files\",\"kind\":\"tabs\",\"panels\":[\"assets\"],\"active\":\"assets\"},{\"id\":\"documents\",\"kind\":\"tabs\",\"panels\":[\"notes\",\"preview\"],\"active\":\"notes\"},{\"id\":\"properties\",\"kind\":\"tabs\",\"panels\":[\"details\"],\"active\":\"details\"}],\"hidden\":[\"console\"]}"
+        var dock_layout str = "{\"version\":1,\"root\":\"workbench\",\"nodes\":[{\"id\":\"workbench\",\"kind\":\"split\",\"axis\":\"horizontal\",\"children\":[\"files\",\"documents\",\"properties\"],\"weights\":[1600,6200,2200]},{\"id\":\"files\",\"kind\":\"tabs\",\"panels\":[\"assets\"],\"active\":\"assets\"},{\"id\":\"documents\",\"kind\":\"tabs\",\"panels\":[\"notes\",\"preview\"],\"active\":\"notes\"},{\"id\":\"properties\",\"kind\":\"tabs\",\"panels\":[\"details\"],\"active\":\"details\"}],\"hidden\":[\"console\"]}"
+        var dock_revision int = 0
+        var runtime_track str = ""
+        var notes str = "工作区布局由应用保存。"
+        var panels List = [
+            {id: "assets", title: "文件", slotName: "panel-assets", closable: true, minWidth: 160, minHeight: 120},
+            {id: "notes", title: "笔记", slotName: "panel-notes", closable: false, minWidth: 240, minHeight: 160},
+            {id: "preview", title: "预览", slotName: "panel-preview", closable: true, minWidth: 200, minHeight: 120},
+            {id: "details", title: "属性", slotName: "panel-details", closable: true, minWidth: 200, minHeight: 120},
+            {id: "console", title: "控制台", slotName: "panel-console", closable: true, minWidth: 180, minHeight: 100}
+        ]
+    }
+    view {
+        col (style: "w-full h-full bg-background text-foreground") {
+            row (style: "w-full h-10 items-center px-3 border-b border-border") {
+                text "停靠工作台" { style: "text-sm font-semibold" }
+                row (style: "flex-1") {}
+                if .runtime_track == "vm" {
+                    button "退出工作台" { onclick: .Quit }
+                }
+            }
+            DockLayout (layout: .dock_layout, defaultLayout: .dock_default,
+                panels: .panels, revision: .dock_revision, onlayoutRequested: .LayoutRequested($event)) {
+                slot (name: "panel-assets") {
+                    DockPanel (panelId: "assets") {
+                        col (style: "p-4 gap-2") {
+                            text "工作区文件"
+                            text "README.md"
+                            text "notes.txt"
+                        }
+                    }
+                }
+                slot (name: "panel-notes") {
+                    DockPanel (panelId: "notes") {
+                        textarea (value: .notes, oninput: .NoteChanged, placeholder: "工作台笔记", style: "w-full h-full p-4") {}
+                    }
+                }
+                slot (name: "panel-preview") {
+                    DockPanel (panelId: "preview") {
+                        text .notes { style: "p-4 text-sm" }
+                    }
+                }
+                slot (name: "panel-details") {
+                    DockPanel (panelId: "details") {
+                        col (style: "p-4 gap-2") {
+                            text "当前文档"
+                            text "notes.txt"
+                        }
+                    }
+                }
+                slot (name: "panel-console") {
+                    DockPanel (panelId: "console") {
+                        text "工作区已就绪" { style: "p-4 text-sm" }
+                    }
+                }
+            }
+        }
+    }
+    on {
+        .Init -> {
+            .runtime_track = Env.track()
+            let saved = storage.get("dock-workbench.primary.v1")
+            if saved != "" { .dock_layout = saved }
+        }
+        .LayoutRequested(payload str) -> {
+            let revision = json.object_i32(payload, "baseRevision", -1)
+            if revision == .dock_revision {
+                let event = json.parse(payload)
+                let layout = json.stringify(event.layout)
+                .dock_layout = layout
+                .dock_revision = .dock_revision + 1
+                storage.set("dock-workbench.primary.v1", layout)
+            }
+        }
+        .NoteChanged(draft str) -> { .notes = draft }
+        .Quit -> { if .runtime_track == "vm" { Process.exit(0) } }
+    }
+}

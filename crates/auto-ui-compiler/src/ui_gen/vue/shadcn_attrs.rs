@@ -344,10 +344,7 @@ impl VueGenerator {
                 // ScrollArea support (Plan 105)
                 // viewport class for styling
                 self.push_style_class(&mut attrs, props);
-                // orientation (vertical, horizontal, both)——PLAN-656:
-                // legacy orientation 缺席时由 axis 映射（y→vertical,
-                // x→horizontal；both 超出 ScrollArea 表达面——语义完整形态
-                // 在 plain 模式 overflow-auto，spec 记录 shadcn 限制）。
+                // Use the same axis on the shadcn and plain scroll paths.
                 let orientation: Option<String> = props
                     .get("orientation")
                     .and_then(|v| self.extract_string_value(v).map(|s| s.to_string()))
@@ -355,12 +352,10 @@ impl VueGenerator {
                         props
                             .get("axis")
                             .and_then(|v| self.extract_string_value(v).map(|s| s.to_string()))
-                            .map(|a| {
-                                if a == "x" {
-                                    "horizontal".to_string()
-                                } else {
-                                    "vertical".to_string()
-                                }
+                            .map(|a| match a.as_str() {
+                                "x" => "horizontal".to_string(),
+                                "both" => "both".to_string(),
+                                _ => "vertical".to_string(),
                             })
                     });
                 if let Some(orientation) = orientation {
@@ -4732,6 +4727,7 @@ impl VueGenerator {
         let prevent = modifiers.iter().any(|m| *m == "prevent");
         let stop = modifiers.iter().any(|m| *m == "stop");
         let capture = modifiers.iter().any(|m| *m == "capture");
+        let escape = dom_event == "keydown" && modifiers.contains(&"escape");
         let passive = if modifiers.iter().any(|m| *m == "passive") {
             Some(true)
         } else if prevent {
@@ -4768,7 +4764,7 @@ impl VueGenerator {
         // A wrapper is needed when prevent/stop must run or when the handler
         // takes adapted arguments. Otherwise the bare function ref suffices
         // (the DOM passes the event object as first argument).
-        let needs_wrapper = prevent || stop || !aura_event.params.is_empty();
+        let needs_wrapper = escape || prevent || stop || !aura_event.params.is_empty();
         let (listener, wrapper) = if needs_wrapper {
             let wrapper_fn = format!(
                 "__auto_gl_{}_{}",
@@ -4776,6 +4772,9 @@ impl VueGenerator {
                 handler_fn
             );
             let mut body = String::new();
+            if escape {
+                body.push_str("  if (e.key !== 'Escape' || e.isComposing) return\n");
+            }
             if stop {
                 body.push_str("  e.stopPropagation()\n");
             }

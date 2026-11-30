@@ -1,0 +1,10 @@
+name: "dock-workbench"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "Dock Workbench"
+title_zh: "停靠工作台"
+window: "1280x800"
+front_port: 4392
+
+dep dock_layout { path: "../../packages/dock-layout" }

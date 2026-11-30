@@ -1,0 +1,8 @@
+name: "dock-layout-isolation"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "DockLayout Isolation"
+window: "1280x800"
+
+dep dock_layout { path: "../../../../packages/dock-layout" }

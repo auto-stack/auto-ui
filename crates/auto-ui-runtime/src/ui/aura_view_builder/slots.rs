@@ -522,6 +522,7 @@ impl<'a> AuraViewBuilder<'a> {
                         empty_props,
                         bindings,
                         Some(identity.as_str()),
+                        None,
                     );
                 let _decision = self.bridge.register_init_demand(
                     &page_widget.name,

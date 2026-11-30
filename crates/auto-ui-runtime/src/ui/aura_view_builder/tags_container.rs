@@ -57,15 +57,13 @@ impl<'a> AuraViewBuilder<'a> {
         // Plan 409 §10 续 5: 把 position:absolute 的子节点 hoist 出流式布局(用
         // Overlay 悬浮,不挤压布局)。色板的 `row(style:"absolute right-4 ...")` 走这。
         let mut floats: Vec<(View<DynamicMessage>, crate::ui::view::OverlayPosition)> = Vec::new();
+        let positioned_fragments = matches!(
+            props.get("positioned-children"),
+            Some(AuraPropValue::Expr(Expr::Bool(true)))
+        );
         let child_views: Vec<View<DynamicMessage>> = child_views
             .into_iter()
-            .filter_map(|v| match extract_absolute_position(&v) {
-                Some(pos) => {
-                    floats.push((v, pos));
-                    None
-                }
-                None => Some(v),
-            })
+            .filter_map(|view| take_positioned_children(view, &mut floats, positioned_fragments))
             .collect();
 
         // Plan 412 F1: 交叉类仲裁 — col 元素带 `grid grid-cols-N`/`flex` 类时

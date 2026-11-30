@@ -751,6 +751,12 @@ mod plan411_tests {
     }
 
     #[test]
+    fn css_display_none_matches_the_hidden_utility() {
+        assert!(Style::parse("display: none;").unwrap().is_hidden());
+        assert!(Style::parse("hidden").unwrap().is_hidden());
+    }
+
+    #[test]
     fn test_text_5xl_9xl_parse() {
         // Plan 411 P0-B: hero ladder needs text-5xl..text-9xl to exist so
         // "text-4xl md:text-5xl lg:text-7xl" resolves to 72px (last wins).
@@ -776,6 +782,7 @@ mod plan411_tests {
 /// （hover:/dark:/断点: 等）不属声明面，交还 token 管线。
 fn split_css_declarations(input: &str) -> (Vec<StyleClass>, Vec<String>, String) {
     const KNOWN_PROPS: &[&str] = &[
+        "display",
         "position",
         "pointer-events",
         "z-index",
@@ -845,6 +852,7 @@ fn split_css_declarations(input: &str) -> (Vec<StyleClass>, Vec<String>, String)
             .unwrap_or("");
         let segment = format!("{prop}:{value}");
         match (*prop, value) {
+            ("display", "none") => classes.push(StyleClass::Hidden),
             ("position", "absolute") => classes.push(StyleClass::Absolute),
             ("position", "relative") => classes.push(StyleClass::Relative),
             ("pointer-events", "none") => classes.push(StyleClass::PointerEventsNone),

@@ -1,0 +1,185 @@
+use auto.json
+use layout_model: dock_find, dock_split_sizes, dock_normalize_weights
+
+fn dock_larger(a int, b int) int {
+    if a > b { return a }
+    return b
+}
+
+fn dock_minimums(layout, registry List) List {
+    var order List = [layout.root]
+    var cursor int = 0
+    while cursor < order.len() {
+        let node = layout.nodes[dock_find(layout.nodes, order[cursor])]
+        if node.kind == "split" {
+            var child int = 0
+            while child < node.children.len() {
+                order.push(node.children[child])
+                child = child + 1
+            }
+        }
+        cursor = cursor + 1
+    }
+
+    // Children precede their parent in this pass, irrespective of node-table order.
+    var dimensions List = []
+    var reverse int = order.len()
+    while reverse > 0 {
+        reverse = reverse - 1
+        let node = layout.nodes[dock_find(layout.nodes, order[reverse])]
+        var w int = 0
+        var h int = 0
+        var i int = 0
+        if node.kind == "tabs" {
+            while i < node.panels.len() {
+                let meta = registry[dock_find(registry, node.panels[i])]
+                w = dock_larger(w, meta.minWidth)
+                h = dock_larger(h, meta.minHeight)
+                i = i + 1
+            }
+            h = h + 32
+        } else {
+            let horizontal = node.axis == "horizontal"
+            let gaps int = 7 * (node.children.len() - 1)
+            if horizontal { w = gaps } else { h = gaps }
+            while i < node.children.len() {
+                let child = dimensions[dock_find(dimensions, node.children[i])]
+                if horizontal {
+                    w = w + child.w
+                    h = dock_larger(h, child.h)
+                } else {
+                    w = dock_larger(w, child.w)
+                    h = h + child.h
+                }
+                i = i + 1
+            }
+        }
+        dimensions.push({id: node.id, w: w, h: h})
+    }
+    return dimensions
+}
+
+fn dock_rectangle(x int, y int, w int, h int) str {
+    return f"position: absolute; z-index: 1; left: ${x}px; top: ${y}px; width: ${w}px; height: ${h}px;"
+}
+
+pub fn dock_project(raw str, registry List, surface_w int, surface_h int) {
+    let layout = json.parse(raw)
+    var groups List = []
+    var handles List = []
+    var mounted List = []
+    var width int = surface_w
+    var height int = surface_h
+    if json.stringify(layout.root) != "null" {
+        let mins = dock_minimums(layout, registry)
+        let min_root = mins[dock_find(mins, layout.root)]
+        width = dock_larger(width, min_root.w)
+        height = dock_larger(height, min_root.h)
+        var frames List = [{id: layout.root, x: 0, y: 0, w: width, h: height}]
+        var cursor int = 0
+        while cursor < frames.len() {
+            let frame = frames[cursor]
+            let node = layout.nodes[dock_find(layout.nodes, frame.id)]
+            if node.kind == "tabs" {
+                var tabs List = []
+                var tab_index int = 0
+                while tab_index < node.panels.len() {
+                    let meta = registry[dock_find(registry, node.panels[tab_index])]
+                    tabs.push({id: meta.id, title: meta.title, active: meta.id == node.active, closable: meta.closable})
+                    tab_index = tab_index + 1
+                }
+                let chrome = dock_rectangle(frame.x, frame.y, frame.w, 32)
+                groups.push({id: node.id, x: frame.x, y: frame.y, w: frame.w, h: frame.h, tabs: tabs, rect: chrome})
+            } else {
+                let horizontal = node.axis == "horizontal"
+                var limits List = []
+                var index int = 0
+                while index < node.children.len() {
+                    let child = mins[dock_find(mins, node.children[index])]
+                    limits.push(if horizontal { child.w } else { child.h })
+                    index = index + 1
+                }
+                let span = if horizontal { frame.w } else { frame.h }
+                let sizes = dock_split_sizes(span, 7, node.weights, limits)
+                var offset int = 0
+                index = 0
+                while index < node.children.len() {
+                    let extent = sizes[index]
+                    let x = if horizontal { frame.x + offset } else { frame.x }
+                    let y = if horizontal { frame.y } else { frame.y + offset }
+                    let w = if horizontal { extent } else { frame.w }
+                    let h = if horizontal { frame.h } else { extent }
+                    frames.push({id: node.children[index], x: x, y: y, w: w, h: h})
+                    offset = offset + extent
+                    if index + 1 < node.children.len() {
+                        let hx = if horizontal { frame.x + offset } else { frame.x }
+                        let hy = if horizontal { frame.y } else { frame.y + offset }
+                        let hw = if horizontal { 7 } else { frame.w }
+                        let hh = if horizontal { frame.h } else { 7 }
+                        let position = if horizontal { hx } else { hy }
+                        handles.push({nodeId: node.id, horizontal: horizontal, index: index, position: position,
+                            rect: dock_rectangle(hx, hy, hw, hh), lengths: sizes, limits: limits})
+                        offset = offset + 7
+                    }
+                    index = index + 1
+                }
+            }
+            cursor = cursor + 1
+        }
+    }
+
+    // Keep panel views in registry order and give them panel keys. A move
+    // changes their position rather than the parent that owns the slot.
+    var panel_index int = 0
+    while panel_index < registry.len() {
+        let meta = registry[panel_index]
+        var panel_rect str = "display: none;"
+        var group_index int = 0
+        while group_index < groups.len() {
+            let group = groups[group_index]
+            let tab = dock_find(group.tabs, meta.id)
+            if tab >= 0 && group.tabs[tab].active {
+                panel_rect = dock_rectangle(group.x, group.y + 32, group.w, group.h - 32)
+            }
+            group_index = group_index + 1
+        }
+        mounted.push({id: meta.id, slotName: meta.slotName, rect: panel_rect})
+        panel_index = panel_index + 1
+    }
+    return {groups: groups, handles: handles, mounted: mounted, width: width, height: height}
+}
+
+pub fn dock_shift_weights(handle, delta int) List {
+    var lengths List = []
+    var i int = 0
+    while i < handle.lengths.len() {
+        lengths.push(handle.lengths[i])
+        i = i + 1
+    }
+    let left int = handle.index
+    let right int = left + 1
+    let low int = handle.limits[left] - lengths[left]
+    let high int = lengths[right] - handle.limits[right]
+    var change int = delta
+    if change < low { change = low }
+    if change > high { change = high }
+    lengths[left] = lengths[left] + change
+    lengths[right] = lengths[right] - change
+    return dock_normalize_weights(lengths)
+}
+
+pub fn dock_drop_target(regions List, x int, y int) {
+    var i int = 0
+    while i < regions.len() {
+        let group = regions[i]
+        if x >= group.x && y >= group.y && x < group.x + group.w && y < group.y + group.h {
+            let local_x int = x - group.x
+            let local_y int = y - group.y
+            var placement str = "tab"
+            if local_x * 5 < group.w { placement = "left" } else if local_x * 5 > group.w * 4 { placement = "right" } else if local_y >= 32 && local_y * 5 < group.h { placement = "top" } else if local_y * 5 > group.h * 4 { placement = "bottom" }
+            return {id: group.id, placement: placement}
+        }
+        i = i + 1
+    }
+    return {id: "", placement: ""}
+}

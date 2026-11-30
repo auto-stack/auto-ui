@@ -99,6 +99,7 @@ use crate::ui::interpreter::DynamicMessage;
 pub struct PointerMoveHandler<M> {
     callback: Arc<dyn Fn(f32, f32) -> M + Send + Sync>,
     pub(crate) sample_button_positions: bool,
+    pub(crate) escape: Option<Arc<dyn Fn() -> M + Send + Sync>>,
     /// PLAN-088 T-05：事件基座消息（Typed/TypedInst——实例身份与 handler
     /// 名的提取源；MCP 合成动作按它解析组件作用域派发）。None = 旧构造。
     /// 类型擦除存储（避免 M: Send+Sync 传染；提取点按 DynamicMessage 下转）。
@@ -110,6 +111,7 @@ impl<M: Clone> Clone for PointerMoveHandler<M> {
         Self {
             callback: Arc::clone(&self.callback),
             sample_button_positions: self.sample_button_positions,
+            escape: self.escape.clone(),
             base: self.base.clone(),
         }
     }
@@ -129,6 +131,7 @@ impl<M> PointerMoveHandler<M> {
         Self {
             callback: Arc::new(f),
             sample_button_positions: false,
+            escape: None,
             base: None,
         }
     }
@@ -142,12 +145,21 @@ impl<M> PointerMoveHandler<M> {
         Self {
             callback: Arc::new(f),
             sample_button_positions: false,
+            escape: None,
             base: Some(Arc::new(base)),
         }
     }
 
     pub(crate) fn with_button_positions(mut self) -> Self {
         self.sample_button_positions = true;
+        self
+    }
+
+    pub(crate) fn with_escape(mut self, message: M) -> Self
+    where
+        M: Clone + Send + Sync + 'static,
+    {
+        self.escape = Some(Arc::new(move || message.clone()));
         self
     }
 
@@ -159,9 +171,15 @@ impl<M> PointerMoveHandler<M> {
         M: 'static,
     {
         let callback = self.callback;
+        let f = Arc::new(f);
+        let escape = self.escape.map(|on_escape| {
+            let f = Arc::clone(&f);
+            Arc::new(move || f(on_escape())) as Arc<dyn Fn() -> N + Send + Sync>
+        });
         PointerMoveHandler {
             callback: Arc::new(move |x, y| f(callback(x, y))),
             sample_button_positions: self.sample_button_positions,
+            escape,
             base: None,
         }
     }

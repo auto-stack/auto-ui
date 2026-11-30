@@ -1,0 +1,6 @@
+name: "dock_layout"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "DockLayout"
+title_zh: "工作区布局"

@@ -1,0 +1,288 @@
+use auto.json
+use layout_model: dock_validate_layout, dock_validate_slots, dock_request
+use layout_projection: dock_project, dock_shift_weights, dock_drop_target
+
+widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [], revision: int = 0, disabled: bool = false) {
+    msg {
+        Tick, TogglePanels, Menu(int, str), Request(int, str, str, str, str),
+        Resize(int, int, int), StartResize(int, int), StartMove(int, str),
+        Pointer(float, float), Release, Cancel, "layoutRequested"(str), "error"(str)
+    }
+    model {
+        var interval int = 80
+        var initialized bool = false
+        var seq int = 0
+        var generation int = 0
+        var seen_layout str = ""
+        var seen_default str = ""
+        var seen_panels str = ""
+        var __supplied_slot_names str = "[]"
+        var seen_slot_names str = ""
+        var seen_revision int = -1
+        var approved str = ""
+        var approved_panels str = "[]"
+        var problem str = ""
+        var groups List = []
+        var handles List = []
+        var mounted List = []
+        var hidden_panels List = []
+        var viewport_controller str = ""
+        var viewport_w int = 0
+        var viewport_h int = 0
+        var canvas_style str = ""
+        var panels_open bool = false
+        var menu_panel str = ""
+        var pointer_x int = 0
+        var pointer_y int = 0
+        var origin_x int = 0
+        var origin_y int = 0
+        var drag_panel str = ""
+        var drag_handle int = -1
+    }
+    view {
+        col (style: "flex-1 w-full min-h-0 bg-background text-foreground") {
+            row (style: "h-8 shrink-0 items-center gap-2 px-2 border-b border-border") {
+                button "面板" { onclick: .TogglePanels, disabled: .disabled }
+                button "重置布局" { onclick: .Request(.generation, "reset", "", "", ""), disabled: .disabled }
+                if .drag_panel != "" || .drag_handle >= 0 {
+                    button "取消拖动" { onclick: .Cancel }
+                }
+            }
+            if .problem != "" {
+                text f"工作区布局错误（${.problem}）" { style: "text-destructive py-1 px-2" }
+            }
+            if .panels_open {
+                row (style: "items-center gap-2 px-2 py-1 bg-muted") {
+                    for hidden in .hidden_panels {
+                        button f"恢复 ${hidden.title}" {
+                            onclick: .Request(.generation, "restore", hidden.id, "", "")
+                            disabled: .disabled
+                        }
+                    }
+                }
+            }
+            if .menu_panel != "" {
+                scroll (axis: "x", style: "w-full h-16 shrink-0 bg-muted") {
+                    grid (cols: .groups.len(), style: f"width: ${.groups.len() * 430}px; height: 56px;") {
+                        for group in .groups {
+                            col (style: "items-center px-1") {
+                                for tab in group.tabs {
+                                    if tab.active { text tab.title { style: "text-xs font-medium" } }
+                                }
+                                row (style: "items-center gap-1") {
+                                    button "移到左侧" { onclick: .Request(.generation, "move", .menu_panel, group.id, "left") }
+                                    button "移到右侧" { onclick: .Request(.generation, "move", .menu_panel, group.id, "right") }
+                                    button "移到上方" { onclick: .Request(.generation, "move", .menu_panel, group.id, "top") }
+                                    button "移到下方" { onclick: .Request(.generation, "move", .menu_panel, group.id, "bottom") }
+                                    button "并入标签组" { onclick: .Request(.generation, "move", .menu_panel, group.id, "tab") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if .approved != "" {
+                scroll (axis: "both", controller: .viewport_controller, style: "flex-1 w-full min-h-0") {
+                    mouse-area (style: .canvas_style, sample-button-positions: true,
+                        onmousemove: .Pointer, onmouseup: .Release, onmouseleave: .Cancel,
+                        onkeydown.escape.window: .Cancel) {
+                        col (style: .canvas_style, positioned-children: true) {
+                            for panel in .mounted {
+                                col (key: panel.id, style: panel.rect, retain-hidden: true) {
+                                    col (style: "w-full h-full overflow-hidden border border-border bg-card") {
+                                        slot (name: panel.slotName) { text "面板内容未提供" { style: "text-destructive" } }
+                                    }
+                                }
+                            }
+                            for group in .groups {
+                                col (key: f"${group.id}:${.generation}", style: group.rect) {
+                                    col (style: "w-full h-8 bg-muted border-b border-border") {
+                                        grid (cols: group.tabs.len(), style: "w-full h-8") {
+                                            for tab in group.tabs {
+                                                row (style: "h-8 items-center") {
+                                                    if tab.active && !.disabled {
+                                                        mouse-area (style: "w-5 h-8 cursor-grab", onmousedown.prevent: .StartMove(.generation, tab.id)) {
+                                                            icon (name: "grip-vertical", style: "w-4 h-4 text-muted-foreground") {}
+                                                        }
+                                                    }
+                                                    button (text: tab.title, disabled: .disabled,
+                                                        onclick: .Request(.generation, "activate", tab.id, "", ""),
+                                                        style: if tab.active { "h-8 px-1 text-xs font-semibold border-b border-primary" } else { "h-8 px-1 text-xs text-muted-foreground" }) {}
+                                                    if tab.active {
+                                                        button f"移动 ${tab.title}" { style: "h-7 px-1 text-xs", onclick: .Menu(.generation, tab.id), disabled: .disabled }
+                                                        if tab.closable {
+                                                            button f"隐藏 ${tab.title}" { style: "h-7 px-1 text-xs", onclick: .Request(.generation, "hide", tab.id, "", ""), disabled: .disabled }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for i, handle in .handles {
+                                col (key: f"${i}:${.generation}", style: handle.rect) {
+                                    mouse-area (onmousedown: .StartResize(.generation, i), style: "h-full w-full bg-border hover:bg-primary") {
+                                        col (style: "h-full w-full") {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if .handles.len() > 0 {
+                    scroll (axis: "x", style: "w-full h-10 shrink-0 border-t border-border") {
+                        grid (cols: .handles.len(), style: f"width: ${.handles.len() * 206}px; height: 32px;") {
+                            for i, handle in .handles {
+                                row (key: f"${i}:${.generation}", style: "h-8 items-center gap-1") {
+                                    button f"缩小分割 ${i + 1}" { style: "px-2 text-xs", onclick: .Resize(.generation, i, -24), disabled: .disabled }
+                                    button f"扩大分割 ${i + 1}" { style: "px-2 text-xs", onclick: .Resize(.generation, i, 24), disabled: .disabled }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    on {
+        .Tick -> {
+            let panels_raw = json.stringify(.panels)
+            let update = !.initialized || .seen_layout != .layout || .seen_default != .defaultLayout || .seen_panels != panels_raw || .seen_revision != .revision || .seen_slot_names != .__supplied_slot_names
+            if update {
+                .initialized = true
+                .seen_layout = .layout
+                .seen_default = .defaultLayout
+                .seen_panels = panels_raw
+                .seen_slot_names = .__supplied_slot_names
+                .seen_revision = .revision
+                .generation = .generation + 1
+                .drag_panel = ""
+                .drag_handle = -1
+                .menu_panel = ""
+                let registry_error = dock_validate_slots(.panels, .__supplied_slot_names)
+                let rejected = if registry_error != "" { registry_error } else { dock_validate_layout(.layout, .panels) }
+                .problem = rejected
+                if rejected == "" {
+                    .approved = .layout
+                    .approved_panels = panels_raw
+                } else {
+                    if .approved == "" && registry_error == "" && dock_validate_layout(.defaultLayout, .panels) == "" {
+                        .approved = .defaultLayout
+                        .approved_panels = panels_raw
+                    }
+                    ."error"(json.stringify({code: rejected, message: "工作区布局无法加载"}))
+                }
+                var next_hidden List = []
+                if .approved != "" {
+                    let resolved = json.parse(.approved)
+                    for metadata in json.parse(.approved_panels) {
+                        for id in resolved.hidden {
+                            if id == metadata.id { next_hidden.push({id: id, title: metadata.title}) }
+                        }
+                    }
+                }
+                .hidden_panels = next_hidden
+            }
+            if .viewport_controller == "" { .viewport_controller = "@scrollctl:dock-" + str.uuid() }
+            let viewport = scroll_state(.viewport_controller)
+            var width int = storage.get("vm.window_inner_width").to_int()
+            var height int = storage.get("vm.window_inner_height").to_int()
+            if width < 1 { width = 780 }
+            if height < 1 { height = 500 }
+            height = height - 100
+            if viewport.viewport_w > 0 { width = viewport.viewport_w.to_int() }
+            if viewport.viewport_h > 0 { height = viewport.viewport_h.to_int() }
+            if height < 1 { height = 1 }
+            if update || .viewport_w != width || .viewport_h != height {
+                .viewport_w = width
+                .viewport_h = height
+                if .approved != "" {
+                    let projection = dock_project(.approved, json.parse(.approved_panels), width, height)
+                    .groups = projection.groups
+                    .handles = projection.handles
+                    .mounted = projection.mounted
+                    .canvas_style = f"position: relative; width: ${projection.width}px; height: ${projection.height}px;"
+                } else {
+                    .groups = []
+                    .handles = []
+                    .mounted = []
+                }
+            }
+        }
+        .TogglePanels -> { if !.disabled { .panels_open = !.panels_open } }
+        .Menu(gen int, panel_id str) -> {
+            if !.disabled && gen == .generation {
+                .menu_panel = if .menu_panel == panel_id { "" } else { panel_id }
+            }
+        }
+        .Request(gen int, kind str, panel_id str, group_id str, placement str) -> {
+            if !.disabled && gen == .generation && .seen_layout == .layout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
+                let command = {type: kind, panelId: panel_id, targetGroupId: group_id, placement: placement}
+                let packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                if packet != "" {
+                    .seq = .seq + 1
+                    .menu_panel = ""
+                    ."layoutRequested"(packet)
+                }
+            }
+        }
+        .Resize(gen int, index int, delta int) -> {
+            if !.disabled && gen == .generation && index >= 0 && index < .handles.len() && .seen_layout == .layout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
+                let split = .handles[index]
+                let command = {type: "resize", nodeId: split.nodeId, weights: dock_shift_weights(split, delta)}
+                let packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                if packet != "" {
+                    .seq = .seq + 1
+                    ."layoutRequested"(packet)
+                }
+            }
+        }
+        .StartResize(gen int, index int) -> {
+            if !.disabled && gen == .generation {
+                .drag_handle = index
+                .drag_panel = ""
+                .origin_x = .pointer_x
+                .origin_y = .pointer_y
+            }
+        }
+        .StartMove(gen int, panel_id str) -> {
+            if !.disabled && gen == .generation {
+                .drag_panel = panel_id
+                .drag_handle = -1
+                .origin_x = .pointer_x
+                .origin_y = .pointer_y
+            }
+        }
+        .Pointer(x float, y float) -> {
+            .pointer_x = x.to_int()
+            .pointer_y = y.to_int()
+        }
+        .Release -> {
+            let moving str = .drag_panel
+            let handle_index int = .drag_handle
+            .drag_panel = ""
+            .drag_handle = -1
+            if !.disabled && .seen_layout == .layout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
+                let dx int = .pointer_x - .origin_x
+                let dy int = .pointer_y - .origin_y
+                var packet str = ""
+                if handle_index >= 0 && handle_index < .handles.len() {
+                    let split = .handles[handle_index]
+                    let delta = if split.horizontal { dx } else { dy }
+                    let command = {type: "resize", nodeId: split.nodeId, weights: dock_shift_weights(split, delta)}
+                    packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                } else if moving != "" && (dx > 5 || dx < -5 || dy > 5 || dy < -5) {
+                    let target = dock_drop_target(.groups, .pointer_x, .pointer_y)
+                    let command = {type: "move", panelId: moving, targetGroupId: target.id, placement: target.placement}
+                    packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
+                }
+                if packet != "" {
+                    .seq = .seq + 1
+                    ."layoutRequested"(packet)
+                }
+            }
+        }
+        .Cancel -> { .drag_panel = ""; .drag_handle = -1 }
+    }
+}

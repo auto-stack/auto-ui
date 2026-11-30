@@ -1348,6 +1348,9 @@ impl<'a> AuraViewBuilder<'a> {
         let view = self.convert_element_tracked_ctx_inner(
             tag, props, events, children, path, id_map, probe, bindings,
         );
+        if self.suppress_retained_view(props, bindings) {
+            return View::Empty;
+        }
         self.maybe_wrap_scroll_anchor(view, props, bindings)
     }
 
@@ -1403,7 +1406,7 @@ impl<'a> AuraViewBuilder<'a> {
 
         // Plan 409 §10 续: hidden/md:hidden 元素按桌面语义不渲染(放在 raw_class
         // 探针之后,inspector 仍能看到节点;event/raw_class 已先记录)。
-        if self.extract_style(props).map_or(false, |s| s.is_hidden()) {
+        if !Self::retains_hidden_children(props) && self.extract_style(props).is_some_and(|s| s.is_hidden()) {
             return View::Empty;
         }
 
@@ -2302,15 +2305,13 @@ impl<'a> AuraViewBuilder<'a> {
         // absolute+偏移+z → 父容器 overlay 层(锚=父 bounds,不占流内格);
         // absolute 无 z → 分层技巧(textarea 叠加族)保留流内。
         let mut floats: Vec<(View<DynamicMessage>, crate::ui::view::OverlayPosition)> = Vec::new();
+        let positioned_fragments = matches!(
+            props.get("positioned-children"),
+            Some(AuraPropValue::Expr(Expr::Bool(true)))
+        );
         let child_views: Vec<View<DynamicMessage>> = child_views
             .into_iter()
-            .filter_map(|v| match extract_absolute_position(&v) {
-                Some(pos) => {
-                    floats.push((v, pos));
-                    None
-                }
-                None => Some(v),
-            })
+            .filter_map(|view| take_positioned_children(view, &mut floats, positioned_fragments))
             .collect();
 
         // Plan 412 F1: 交叉类仲裁 — col 元素带 `grid grid-cols-N`/`flex` 类时

@@ -1,0 +1,7 @@
+widget DockPanel (panelId: str = "") {
+    view {
+        col (key: .panelId, style: "w-full h-full") {
+            slot
+        }
+    }
+}

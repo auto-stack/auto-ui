@@ -2679,9 +2679,16 @@ fn try_transpile_builtin_call(
                 // The native renderer publishes this host-owned measurement.
                 // Read the equivalent browser value at the point of use.
                 if let [arg] = args.args.as_slice() {
-                    if matches!(arg.get_expr(), Expr::Str(key) if key.as_str() == "vm.window_inner_width") {
-                        write!(out, "String(window.innerWidth)").ok();
-                        return true;
+                    if let Expr::Str(key) = arg.get_expr() {
+                        let extent = match key.as_str() {
+                            "vm.window_inner_width" => Some("innerWidth"),
+                            "vm.window_inner_height" => Some("innerHeight"),
+                            _ => None,
+                        };
+                        if let Some(extent) = extent {
+                            write!(out, "String(window.{extent})").ok();
+                            return true;
+                        }
                     }
                 }
                 write!(out, "(localStorage.getItem(").ok();

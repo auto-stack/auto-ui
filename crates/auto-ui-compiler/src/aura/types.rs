@@ -10,6 +10,9 @@ use std::fmt;
 pub use auto_lang_core::ast::Type;
 use auto_ui_dialect::{ExtImport, RouteDef, RoutesBlock};
 
+/// An opt-in model field containing the caller's supplied named slots as JSON.
+pub const SUPPLIED_SLOT_NAMES_FIELD: &str = "__supplied_slot_names";
+
 // ============================================================================
 // Stable Node ID (Plan 273)
 // ============================================================================

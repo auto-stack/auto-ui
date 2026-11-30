@@ -82,6 +82,9 @@ impl VueGenerator {
             || !self.previewcard_data.is_empty()
             || !self.codeblock_data.is_empty();
         let needs_computed = !widget.computed.is_empty();
+        let reads_supplied_slots = widget.state_vars.iter().any(|state| {
+            state.name == crate::aura::SUPPLIED_SLOT_NAMES_FIELD
+        });
 
         // Generate Vue import statement
         let mut imports = Vec::new();
@@ -95,6 +98,9 @@ impl VueGenerator {
         // in real projects (autodown editor + jade front gates).
         if needs_computed {
             imports.push("computed");
+        }
+        if reads_supplied_slots {
+            imports.push("useSlots");
         }
         // Plan 106: Add watch, nextTick, onMounted for Prism.js re-highlighting
         if !self.previewcard_data.is_empty() {
@@ -611,6 +617,13 @@ impl VueGenerator {
         for state in &widget.state_vars {
             if !self.state_names.contains(&state.name) {
                 self.state_names.push(state.name.clone());
+            }
+            if state.name == crate::aura::SUPPLIED_SLOT_NAMES_FIELD {
+                script.push_str(&format!(
+                    "const __autoSuppliedSlots = useSlots()\nconst {} = {{ get value() {{ return JSON.stringify(Object.keys(__autoSuppliedSlots).filter(name => name !== 'default').sort()) }} }}\n",
+                    state.name,
+                ));
+                continue;
             }
             let init = self.expr_to_js(&state.initial)?;
 

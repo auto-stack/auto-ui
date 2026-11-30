@@ -1,0 +1,11 @@
+widget CounterPane (label: str = "") {
+    msg { Increment }
+    model { var count int = 0 }
+    view {
+        row {
+            button (text: .label, onclick: .Increment) {}
+            text f"${.label} ${.count}"
+        }
+    }
+    on { .Increment -> { .count = .count + 1 } }
+}

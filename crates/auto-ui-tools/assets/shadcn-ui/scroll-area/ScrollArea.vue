@@ -12,11 +12,12 @@ import ScrollBar from "./ScrollBar.vue"
 
 // PLAN-692: `size` sets the scrollbar thumb width in px via --sb-size.
 // The rail reserves +6px so the thumb can widen +2px/side on hover.
-const props = withDefaults(defineProps<ScrollAreaRootProps & { class?: HTMLAttributes["class"], size?: number }>(), {
+const props = withDefaults(defineProps<ScrollAreaRootProps & { class?: HTMLAttributes["class"], size?: number, orientation?: "vertical" | "horizontal" | "both" }>(), {
   size: 8,
+  orientation: "vertical",
 })
 
-const delegatedProps = reactiveOmit(props, "class", "size")
+const delegatedProps = reactiveOmit(props, "class", "size", "orientation")
 </script>
 
 <template>
@@ -28,7 +29,8 @@ const delegatedProps = reactiveOmit(props, "class", "size")
     <ScrollAreaViewport class="h-full w-full rounded-[inherit]">
       <slot />
     </ScrollAreaViewport>
-    <ScrollBar />
+    <ScrollBar v-if="orientation !== 'horizontal'" />
+    <ScrollBar v-if="orientation !== 'vertical'" orientation="horizontal" />
     <ScrollAreaCorner />
   </ScrollAreaRoot>
 </template>

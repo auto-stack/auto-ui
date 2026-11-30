@@ -697,6 +697,7 @@ widget HoverFixture {
 #[test]
 fn workspace_mouse_area_delivers_drag_across_nested_regions() {
     use auto_ui_runtime::ui::desktop_protocol::{headless::HeadlessSurface, message::DisplayOp};
+    use iced::keyboard::{self, key, Key};
     use iced::{mouse, Event, Point};
 
     let source = r#"
@@ -712,7 +713,7 @@ widget App {
             row (style: "h-10 shrink-0") {
                 text .state
             }
-            mouse-area (style: "w-[400px] h-[200px]", coords: "400x200", sample-button-positions: true, onmousemove: .Track, onmouseup: .Finish, onmouseleave: .Cancel, onkeydown.escape: .Cancel) {
+            mouse-area (style: "w-[400px] h-[200px]", coords: "400x200", sample-button-positions: true, onmousemove: .Track, onmouseup: .Finish, onmouseleave: .Cancel, onkeydown.escape.window: .Cancel) {
                 row (style: "w-full h-full") {
                     mouse-area (style: "w-[40px] h-full", onmousedown: .Begin) {
                         col (style: "w-[40px] h-full bg-primary") { text "Handle" }
@@ -776,4 +777,21 @@ widget App {
     surface.point_at(Some(target));
     surface.update(&[Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
     point_in(&mut surface, "Committed right");
+
+    surface.point_at(Some(handle));
+    surface.update(&[Event::Mouse(mouse::Event::CursorMoved { position: handle })]);
+    surface.update(&[Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+    point_in(&mut surface, "Started");
+    surface.update(&[Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(key::Named::Escape),
+        modified_key: Key::Named(key::Named::Escape),
+        physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::default(),
+        repeat: false,
+        text: None,
+    })]);
+    surface.point_at(Some(target));
+    surface.update(&[Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
+    point_in(&mut surface, "Cancelled");
 }

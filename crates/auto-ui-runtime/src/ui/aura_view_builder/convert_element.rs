@@ -19,6 +19,9 @@ impl<'a> AuraViewBuilder<'a> {
         // 返回时 Drop 恢复；兄弟/嵌套不串）。
         let _design_scope = self.enter_element_design(props);
         let view = self.convert_element_inner(tag, props, events, children, bindings);
+        if self.suppress_retained_view(props, bindings) {
+            return View::Empty;
+        }
         self.maybe_wrap_scroll_anchor(view, props, bindings)
     }
 
@@ -34,7 +37,7 @@ impl<'a> AuraViewBuilder<'a> {
         let tag = Self::normalize_dispatch_tag(tag);
         // Plan 409 §10 续: hidden/md:hidden 元素按桌面语义不渲染(is_hidden:
         // 含 Hidden 且无 display 覆盖,见 Style::is_hidden)。
-        if self.extract_style(props).map_or(false, |s| s.is_hidden()) {
+        if !Self::retains_hidden_children(props) && self.extract_style(props).is_some_and(|s| s.is_hidden()) {
             return View::Empty;
         }
         match tag {

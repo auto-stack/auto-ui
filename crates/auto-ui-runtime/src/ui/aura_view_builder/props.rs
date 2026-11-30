@@ -76,6 +76,19 @@ impl<'a> AuraViewBuilder<'a> {
 }
 
 impl<'a> AuraViewBuilder<'a> {
+    pub(super) fn retains_hidden_children(props: &HashMap<String, AuraPropValue>) -> bool {
+        matches!(props.get("retain-hidden"), Some(AuraPropValue::Expr(Expr::Bool(true))))
+    }
+
+    pub(super) fn suppress_retained_view(
+        &self,
+        props: &HashMap<String, AuraPropValue>,
+        bindings: &Bindings,
+    ) -> bool {
+        Self::retains_hidden_children(props)
+            && self.extract_style_with(props, bindings).is_some_and(|style| style.is_hidden())
+    }
+
     pub(super) fn extract_string(
         &self,
         props: &HashMap<String, AuraPropValue>,

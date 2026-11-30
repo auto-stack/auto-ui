@@ -2217,6 +2217,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         if handler.sample_button_positions {
                             pa = pa.with_button_positions();
                         }
+                        if let Some(escape) = &handler.escape {
+                            pa = pa.on_escape(escape());
+                        }
                         if let Some((w, h)) = logical_extent {
                             let sized = pointer_style
                                 .as_ref()

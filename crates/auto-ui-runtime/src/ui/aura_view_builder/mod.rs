@@ -1048,6 +1048,40 @@ pub(super) fn extract_absolute_position<M: Clone + std::fmt::Debug>(
     })
 }
 
+/// Positioned children in an unstyled loop wrapper share the layout of
+/// the declaring column. The wrapper still owns any in-flow children.
+fn take_positioned_children(
+    mut view: View<DynamicMessage>,
+    floats: &mut Vec<(View<DynamicMessage>, crate::ui::view::OverlayPosition)>,
+    through_fragments: bool,
+) -> Option<View<DynamicMessage>> {
+    if let Some(position) = extract_absolute_position(&view) {
+        floats.push((view, position));
+        return None;
+    }
+    if through_fragments {
+        if let View::Column {
+            children,
+            spacing: 0,
+            padding: 0,
+            style: None,
+            onclick: None,
+            on_right_click: None,
+        } = &mut view
+        {
+            let float_count = floats.len();
+            *children = std::mem::take(children)
+                .into_iter()
+                .filter_map(|child| take_positioned_children(child, floats, true))
+                .collect();
+            if children.is_empty() && floats.len() > float_count {
+                return None;
+            }
+        }
+    }
+    Some(view)
+}
+
 fn is_visually_empty(v: &View<DynamicMessage>) -> bool {
     match v {
         View::Empty => true,

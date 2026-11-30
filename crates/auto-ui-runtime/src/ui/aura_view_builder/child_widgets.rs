@@ -36,6 +36,7 @@ impl<'a> AuraViewBuilder<'a> {
             props,
             bindings,
             Some(identity_override),
+            None,
         )
         .0
     }
@@ -49,7 +50,7 @@ impl<'a> AuraViewBuilder<'a> {
         props: &HashMap<String, AuraPropValue>,
         bindings: &Bindings,
     ) -> (u64, String, Vec<(String, auto_val::Value)>) {
-        self.prepare_child_render_state_snap_impl(child_widget, props, bindings, None)
+        self.prepare_child_render_state_snap_impl(child_widget, props, bindings, None, None)
     }
 
     pub(super) fn prepare_child_render_state_snap_impl(
@@ -58,6 +59,7 @@ impl<'a> AuraViewBuilder<'a> {
         props: &HashMap<String, AuraPropValue>,
         bindings: &Bindings,
         identity_override: Option<&str>,
+        supplied_slot_names: Option<String>,
     ) -> (u64, String, Vec<(String, auto_val::Value)>) {
         // 1. Resolve prop values from parent state.
         let mut resolved_props: HashMap<String, Value> = HashMap::new();
@@ -161,6 +163,11 @@ impl<'a> AuraViewBuilder<'a> {
         for name in props.keys() {
             prop_names.insert(name.clone());
         }
+        if let Some(names) = supplied_slot_names {
+            let field = auto_ui_compiler::aura::SUPPLIED_SLOT_NAMES_FIELD.to_owned();
+            prop_names.insert(field.clone());
+            resolved_props.insert(field, Value::Str(names.into()));
+        }
         let parent_state_id = self
             .override_state_obj_id
             .unwrap_or_else(|| self.bridge.state_obj_id());
@@ -191,6 +198,21 @@ impl<'a> AuraViewBuilder<'a> {
             .into_iter()
             .collect::<Vec<(String, auto_val::Value)>>();
         (child_state_id, identity, snapshot)
+    }
+
+    fn supplied_slot_names(
+        child: &auto_ui_compiler::aura::AuraWidget,
+        fills: Option<&SlotFills>,
+    ) -> Option<String> {
+        child.state_vars.iter().any(|field| {
+            field.name == auto_ui_compiler::aura::SUPPLIED_SLOT_NAMES_FIELD
+        }).then(|| {
+            let mut names: Vec<&str> = fills.into_iter().flat_map(|slot| {
+                slot.fills.keys().map(String::as_str).filter(|name| !name.is_empty())
+            }).collect();
+            names.sort_unstable();
+            serde_json::to_string(&names).expect("slot names are strings")
+        })
     }
 
     /// Render a child widget by looking it up in the registry.
@@ -357,8 +379,9 @@ impl<'a> AuraViewBuilder<'a> {
         if let Some(psink) = self.mount_path_sink {
             psink.register(&child_widget.name);
         }
-        let (child_state_id, instance_identity, init_props) =
-            self.prepare_child_render_state_snap(child_widget, props, bindings);
+        let (child_state_id, instance_identity, init_props) = self.prepare_child_render_state_snap_impl(
+            child_widget, props, bindings, None, Self::supplied_slot_names(child_widget, slot_fills),
+        );
         self.record_child_callback_routes_for(
             child_state_id,
             self.widget_name.clone(),
@@ -488,8 +511,9 @@ impl<'a> AuraViewBuilder<'a> {
             );
         }
 
-        let (child_state_id, instance_identity, init_props) =
-            self.prepare_child_render_state_snap(child_widget, props, bindings);
+        let (child_state_id, instance_identity, init_props) = self.prepare_child_render_state_snap_impl(
+            child_widget, props, bindings, None, Self::supplied_slot_names(child_widget, slot_fills),
+        );
         self.record_child_callback_routes_for(
             child_state_id,
             self.widget_name.clone(),

@@ -1,0 +1,70 @@
+use auto.json
+use counter: CounterPane
+
+widget App {
+    use { package: dock_layout from "../../../../../../packages/dock-layout" }
+    msg { AcceptFirst(str), AcceptSecond(str), MissingSlot, BadLayout, Quit }
+    model {
+        var base str = "{\"version\":1,\"root\":\"group\",\"nodes\":[{\"id\":\"group\",\"kind\":\"tabs\",\"panels\":[\"notes\",\"editor\"],\"active\":\"notes\"}],\"hidden\":[]}"
+        var first str = "{\"version\":1,\"root\":\"group\",\"nodes\":[{\"id\":\"group\",\"kind\":\"tabs\",\"panels\":[\"notes\",\"editor\"],\"active\":\"notes\"}],\"hidden\":[]}"
+        var second str = "{\"version\":1,\"root\":\"group\",\"nodes\":[{\"id\":\"group\",\"kind\":\"tabs\",\"panels\":[\"notes\",\"editor\"],\"active\":\"notes\"}],\"hidden\":[]}"
+        var first_revision int = 0
+        var second_revision int = 0
+        var first_panels List = [
+            {id: "notes", title: "便笺甲", slotName: "panel-notes", closable: true, minWidth: 120, minHeight: 60},
+            {id: "editor", title: "编辑甲", slotName: "panel-editor", closable: false, minWidth: 160, minHeight: 100}
+        ]
+        var second_panels List = [
+            {id: "notes", title: "便笺乙", slotName: "panel-notes", closable: true, minWidth: 120, minHeight: 60},
+            {id: "editor", title: "编辑乙", slotName: "panel-editor", closable: false, minWidth: 160, minHeight: 100}
+        ]
+    }
+    view {
+        col (style: "w-full h-full") {
+            row (style: "h-10 shrink-0") {
+                text f"甲修订 ${.first_revision}"
+                text f"乙修订 ${.second_revision}"
+                button "未提供的插槽" { onclick: .MissingSlot }
+                button "循环布局" { onclick: .BadLayout }
+                button "退出工作台" { onclick: .Quit }
+            }
+            row (style: "w-full flex-1 min-h-0") {
+                col (style: "flex-1 h-full min-w-0") {
+                    DockLayout (key: "first", layout: .first, defaultLayout: .base, panels: .first_panels,
+                        revision: .first_revision, onlayoutRequested: .AcceptFirst($event)) {
+                        slot (name: "panel-notes") { DockPanel (panelId: "notes") { CounterPane (label: "笔记甲计数") {} } }
+                        slot (name: "panel-editor") { DockPanel (panelId: "editor") { text "编辑甲内容" } }
+                    }
+                }
+                col (style: "flex-1 h-full min-w-0") {
+                    DockLayout (key: "second", layout: .second, defaultLayout: .base, panels: .second_panels,
+                        revision: .second_revision, onlayoutRequested: .AcceptSecond($event)) {
+                        slot (name: "panel-notes") { DockPanel (panelId: "notes") { CounterPane (label: "笔记乙计数") {} } }
+                        slot (name: "panel-editor") { DockPanel (panelId: "editor") { text "编辑乙内容" } }
+                    }
+                }
+            }
+        }
+    }
+    on {
+        .AcceptFirst(payload str) -> {
+            if json.object_i32(payload, "baseRevision", -1) == .first_revision {
+                let request = json.parse(payload)
+                .first = json.stringify(request.layout)
+                .first_revision = .first_revision + 1
+            }
+        }
+        .AcceptSecond(payload str) -> {
+            if json.object_i32(payload, "baseRevision", -1) == .second_revision {
+                let request = json.parse(payload)
+                .second = json.stringify(request.layout)
+                .second_revision = .second_revision + 1
+            }
+        }
+        .MissingSlot -> { .first_panels[0].slotName = "missing" }
+        .BadLayout -> {
+            .first = "{\"version\":1,\"root\":\"loop\",\"nodes\":[{\"id\":\"loop\",\"kind\":\"split\",\"axis\":\"vertical\",\"children\":[\"loop\",\"group\"],\"weights\":[5000,5000]},{\"id\":\"group\",\"kind\":\"tabs\",\"panels\":[\"notes\",\"editor\"],\"active\":\"notes\"}],\"hidden\":[]}"
+        }
+        .Quit -> { if Env.track() == "vm" { Process.exit(0) } }
+    }
+}

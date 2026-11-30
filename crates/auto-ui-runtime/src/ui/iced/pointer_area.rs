@@ -36,6 +36,7 @@ const QUANTIZE_STEP: f32 = 0.5;
 pub struct State {
     pub(crate) last_pub: Option<Instant>,
     pub(crate) last_logical: Option<(f32, f32)>,
+    left_button_down: bool,
 }
 
 /// 限频决策核心(纯函数,便于单测):给定量化后的逻辑坐标与上次发布记录,
@@ -78,6 +79,7 @@ where
     extent: Option<(f32, f32)>,
     contain: bool,
     sample_button_positions: bool,
+    on_escape: Option<Message>,
     on_move: Option<Arc<dyn Fn(f32, f32) -> Message + Send + Sync>>,
 }
 
@@ -91,6 +93,7 @@ where
             extent: None,
             contain: false,
             sample_button_positions: false,
+            on_escape: None,
             on_move: None,
         }
     }
@@ -123,6 +126,11 @@ where
 
     pub(crate) fn with_button_positions(mut self) -> Self {
         self.sample_button_positions = true;
+        self
+    }
+
+    pub(crate) fn on_escape(mut self, message: Message) -> Self {
+        self.on_escape = Some(message);
         self
     }
 }
@@ -203,6 +211,26 @@ where
                 )
             );
         let bounds = layout.bounds();
+        if let Some(cancel) = &self.on_escape {
+            let state = tree.state.downcast_mut::<State>();
+            match event {
+                Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                    state.left_button_down = cursor.is_over(bounds) && cursor.is_over(*viewport);
+                }
+                Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                    state.left_button_down = false;
+                }
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), ..
+                }) if state.left_button_down => {
+                    state.left_button_down = false;
+                    shell.publish(cancel.clone());
+                    shell.capture_event();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Some(on_move) = self.on_move.as_ref().filter(|_| movement || button_endpoint) {
             if let Some(local) = cursor.position_in(bounds) {
                 let logical = to_logical(local, &bounds, self.extent);
