@@ -1260,11 +1260,19 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
         indent: usize,
     ) -> GenResult<String> {
         let ind = "  ".repeat(indent);
-        let name_attr = props
-            .get("name")
-            .and_then(|v| self.extract_string_value(v))
-            .map(|n| format!(" name=\"{}\"", n))
-            .unwrap_or_default();
+        use crate::aura::{slot_element_name, slot_outlet_name_expr};
+
+        let name_attr = if let Some(expr) = slot_outlet_name_expr(props) {
+            let name = self.expr_to_vue_bound_value(expr)?;
+            format!(r#" :name="{}""#, Self::escape_html_attr(&name))
+        } else {
+            let name = slot_element_name(props);
+            if name.is_empty() {
+                String::new()
+            } else {
+                format!(r#" name="{}""#, Self::escape_html_attr(&name))
+            }
+        };
         if children.is_empty() {
             Ok(format!("{}<slot{} />\n", ind, name_attr))
         } else {

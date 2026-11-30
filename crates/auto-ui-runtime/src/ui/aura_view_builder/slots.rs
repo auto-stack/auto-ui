@@ -24,6 +24,33 @@ impl<'a> AuraViewBuilder<'a> {
         }
     }
 
+    fn resolve_slot_outlet_name(
+        &self,
+        props: &HashMap<String, AuraPropValue>,
+        bindings: &Bindings,
+    ) -> Option<String> {
+        use auto_ui_compiler::aura::{slot_element_name, slot_outlet_name_expr};
+
+        match slot_outlet_name_expr(props) {
+            Some(expr) => match self.resolve_expr_to_value(expr, bindings) {
+                Some(Value::Str(name)) if !name.is_empty() => Some(name.to_string()),
+                _ => None,
+            },
+            None => Some(slot_element_name(props)),
+        }
+    }
+
+    fn resolve_slot_fill(
+        &self,
+        props: &HashMap<String, AuraPropValue>,
+        bindings: &Bindings,
+    ) -> Option<(&SlotFills<'_>, &[&AuraNode])> {
+        let slot_fills = self.slot_fills?;
+        let name = self.resolve_slot_outlet_name(props, bindings)?;
+        let children = slot_fills.fills.get(&name)?;
+        Some((slot_fills, children))
+    }
+
     /// Plan 476: 渲染子 widget 视图里的 slot outlet（非拼接上下文的直转路径，
     /// 即 outlet 不在五大容器 children 里的罕见位形）。命中调用位填充 → 切回
     /// 父作用域 builder 求值 fill 子节点（单子直通、多子 Column 兜底——拼接
@@ -36,9 +63,7 @@ impl<'a> AuraViewBuilder<'a> {
         children: &[AuraNode],
         bindings: &Bindings,
     ) -> View<DynamicMessage> {
-        let name = auto_ui_compiler::aura::slot_element_name(props);
-        if let Some(fills) = self.slot_fills.and_then(|f| f.fills.get(&name)) {
-            let sf = self.slot_fills.unwrap();
+        if let Some((sf, fills)) = self.resolve_slot_fill(props, bindings) {
             let views: Vec<View<DynamicMessage>> = fills
                 .iter()
                 .map(|n| sf.parent.convert_node_with(n, sf.bindings))
@@ -97,11 +122,9 @@ impl<'a> AuraViewBuilder<'a> {
         probe: &mut BuildProbe,
         bindings: &Bindings,
     ) -> View<DynamicMessage> {
-        let name = auto_ui_compiler::aura::slot_element_name(props);
         let mut views: Vec<View<DynamicMessage>> = Vec::new();
         let mut slot_idx = 0usize;
-        if let Some(fills) = self.slot_fills.and_then(|f| f.fills.get(&name)) {
-            let sf = self.slot_fills.unwrap();
+        if let Some((sf, fills)) = self.resolve_slot_fill(props, bindings) {
             for n in fills {
                 path.push(slot_idx);
                 let v = sf
@@ -168,11 +191,9 @@ impl<'a> AuraViewBuilder<'a> {
         bindings: &Bindings,
     ) -> Vec<View<DynamicMessage>> {
         if let Some((props, outlet_children)) = slot_outlet_parts(n) {
-            let name = auto_ui_compiler::aura::slot_element_name(props);
             let mut produced: Vec<View<DynamicMessage>> = Vec::new();
-            match self.slot_fills.and_then(|f| f.fills.get(&name)) {
-                Some(fills) => {
-                    let sf = self.slot_fills.unwrap();
+            match self.resolve_slot_fill(props, bindings) {
+                Some((sf, fills)) => {
                     for node in fills {
                         produced.push(sf.parent.convert_node_with(node, sf.bindings));
                     }
@@ -251,11 +272,9 @@ impl<'a> AuraViewBuilder<'a> {
         base_idx: usize,
     ) -> Vec<View<DynamicMessage>> {
         if let Some((props, outlet_children)) = slot_outlet_parts(n) {
-            let name = auto_ui_compiler::aura::slot_element_name(props);
             let mut produced: Vec<View<DynamicMessage>> = Vec::new();
-            match self.slot_fills.and_then(|f| f.fills.get(&name)) {
-                Some(fills) => {
-                    let sf = self.slot_fills.unwrap();
+            match self.resolve_slot_fill(props, bindings) {
+                Some((sf, fills)) => {
                     for node in fills {
                         path.push(base_idx);
                         let v = sf.parent.convert_node_tracked_ctx(

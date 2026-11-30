@@ -5271,6 +5271,76 @@ mod tests {
     }
 
     #[test]
+    fn test_dynamic_named_slot_uses_outlet_selection_and_caller_scope() {
+        let initial_string = |name: &str, value: &str| AuraStateDef {
+            name: name.to_string(),
+            type_info: Type::StrSlice,
+            initial: Expr::Str(value.into()),
+            decorators: vec![],
+        };
+        for (selection, expected) in [
+            ("editor", "parent value"),
+            ("preview", "preview content"),
+            ("missing", "outlet fallback"),
+            ("", "outlet fallback"),
+        ] {
+            let mut child = make_test_widget("Child", vec![initial_string("selection", selection)]);
+            child.view_tree = AuraNode::element("col")
+                .with_child(
+                    AuraNode::element("slot")
+                        .with_prop(
+                            "name",
+                            Expr::Dot(Box::new(Expr::Ident("self".into())), "selection".into()),
+                        )
+                        .with_child(AuraNode::text("outlet fallback")),
+                )
+                .with_child(
+                    AuraNode::element("slot").with_prop("name", Expr::Str("literal".into())),
+                );
+            let mut parent =
+                make_test_widget("Parent", vec![initial_string("content", "parent value")]);
+            parent.view_tree = slot_call_node(
+                "Child",
+                vec![
+                    AuraNode::element("slot")
+                        .with_prop("name", Expr::Str("editor".into()))
+                        .with_child(AuraNode::Text(AuraTextContent::Interpolated {
+                            template: "${.content}".to_string(),
+                            bindings: vec!["content".to_string()],
+                        })),
+                    AuraNode::element("slot")
+                        .with_prop("name", Expr::Str("preview".into()))
+                        .with_child(AuraNode::text("preview content")),
+                    AuraNode::element("slot")
+                        .with_prop("name", Expr::Str("literal".into()))
+                        .with_child(AuraNode::text("literal content")),
+                    AuraNode::text("unused default"),
+                ],
+            );
+            let bridge = VmBridge::new(&parent).unwrap();
+            let mut registry = crate::ui::widget_registry::WidgetRegistry::new();
+            registry.register(child);
+            let builder = AuraViewBuilder::with_registry(&bridge, "Parent", &registry);
+            let ordinary = builder.build(&parent.view_tree);
+            let (tracked, _, _) = builder.build_with_debug(&parent.view_tree);
+
+            for view in [&ordinary, &tracked] {
+                assert!(
+                    view_contains_text(view, expected),
+                    "selection {selection:?}: {view:?}"
+                );
+                assert!(view_contains_text(view, "literal content"));
+                assert!(!view_contains_text(view, "unused default"));
+                for alternative in ["parent value", "preview content", "outlet fallback"] {
+                    if alternative != expected {
+                        assert!(!view_contains_text(view, alternative));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_slot_fill_probe_tracked() {
         // build_with_debug 后 fill 子树的 state binding 进入 BuildProbe
         // snapshot（tracked 双胎覆盖）。

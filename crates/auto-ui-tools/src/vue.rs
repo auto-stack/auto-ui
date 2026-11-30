@@ -4234,8 +4234,7 @@ export default router
         // Slot outlets declared by each sub-widget (name → outlet names,
         // "" = default). Used to warn when a parent passes slot children a
         // widget cannot render.
-        let mut sub_widget_slot_outlets: std::collections::HashMap<String, Vec<String>> =
-            Default::default();
+        let mut sub_widget_slot_outlets = std::collections::HashMap::new();
         // PLAN-037 T5: sub-widget model var names (name -> bindable channels)
         let mut sub_widget_models: std::collections::HashMap<String, Vec<String>> =
             Default::default();
@@ -4269,7 +4268,7 @@ export default router
                             {
                                 for widget in &widgets {
                                     sub_widget_slot_outlets
-                                        .insert(widget.name.clone(), widget.slot_outlet_names());
+                                        .insert(widget.name.clone(), widget.slot_outlets());
                                     sub_widget_models.insert(
                                         widget.name.clone(),
                                         widget

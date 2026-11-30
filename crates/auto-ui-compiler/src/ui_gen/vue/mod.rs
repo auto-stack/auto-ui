@@ -10138,6 +10138,54 @@ widget Todo {
 
     /// Bare `slot` in a widget view → default outlet `<slot />`
     /// (previously swallowed by the unknown-tag div fallback).
+    fn parse_slot_widget(src: &str) -> crate::aura::AuraWidget {
+        let ast = crate::parse_ui(src).expect("widget source must parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|stmt| match stmt {
+                auto_ui_dialect::UiStmt::WidgetDecl(decl) => Some(decl),
+                _ => None,
+            })
+            .expect("widget decl");
+        crate::aura::extract_widget_from_decl(decl).expect("extract widget")
+    }
+
+    #[test]
+    fn test_dynamic_named_slot_outlet_generation() {
+        let src = r#"
+widget DockProbe {
+    model { var selected str = "editor" }
+    view {
+        col {
+            slot(name: .selected) { text "fallback" }
+            slot(name: "literal")
+        }
+    }
+}
+"#;
+        let widget = parse_slot_widget(src);
+        assert_eq!(widget.slot_outlet_names(), vec!["literal".to_string()]);
+        let app = parse_slot_widget(
+            r#"
+widget App {
+    view {
+        DockProbe {
+            slot(name: "editor") { text "editor" }
+            text "unused default"
+        }
+    }
+}
+"#,
+        );
+        let warnings =
+            app.slot_children_warnings(&[("DockProbe".to_string(), widget.slot_outlets())].into());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("no default slot outlet"));
+        let sfc = gen_sfc_from_widget_src(src);
+        assert!(sfc.contains(r#"<slot :name="selected">"#), "{sfc}");
+        assert!(sfc.contains(r#"<slot name="literal" />"#), "{sfc}");
+    }
+
     #[test]
     fn test_slot_outlet_default() {
         let sfc = gen_sfc_from_widget_src(
@@ -10263,21 +10311,7 @@ widget App {
     /// produces no warning.
     #[test]
     fn test_slot_children_warning() {
-        let parse_widget = |src: &str| {
-            let session = auto_lang_core::session::CompilerSession::ui();
-            let mut parser = auto_lang_core::parser::Parser::from(src).with_session(session);
-            let ast = crate::parse_ui(&src).expect("widget source must parse");
-            let decl = ast
-                .domain_stmts()
-                .find_map(|s| match s {
-                    auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
-                    _ => None,
-                })
-                .expect("widget decl");
-            crate::aura::extract_widget_from_decl(decl).expect("extract widget")
-        };
-
-        let outletless = parse_widget(
+        let outletless = parse_slot_widget(
             r#"
 widget Panel {
     model { var n int = 0 }
@@ -10285,7 +10319,7 @@ widget Panel {
 }
 "#,
         );
-        let with_outlets = parse_widget(
+        let with_outlets = parse_slot_widget(
             r#"
 widget Panel {
     model { var n int = 0 }
@@ -10304,7 +10338,7 @@ widget Panel {
             .contains(&"header".to_string()));
         assert!(outletless.slot_outlet_names().is_empty());
 
-        let app = parse_widget(
+        let app = parse_slot_widget(
             r#"
 widget App {
     model { var n int = 0 }
@@ -10325,7 +10359,7 @@ widget App {
         // Outlet-less target: both the named template and the default
         // children must warn.
         let mut outlets = std::collections::HashMap::new();
-        outlets.insert("Panel".to_string(), outletless.slot_outlet_names());
+        outlets.insert("Panel".to_string(), outletless.slot_outlets());
         let warnings = app.slot_children_warnings(&outlets);
         assert_eq!(
             warnings.len(),
@@ -10339,7 +10373,7 @@ widget App {
             .any(|w| w.contains("no default slot outlet")));
 
         // Target with matching outlets: no warnings.
-        outlets.insert("Panel".to_string(), with_outlets.slot_outlet_names());
+        outlets.insert("Panel".to_string(), with_outlets.slot_outlets());
         let warnings = app.slot_children_warnings(&outlets);
         assert!(
             warnings.is_empty(),

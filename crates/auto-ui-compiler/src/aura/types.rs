@@ -249,18 +249,22 @@ impl AuraWidget {
     /// tree; the default outlet is the empty string. Used by the build to
     /// warn when a parent passes slot children the widget cannot render.
     pub fn slot_outlet_names(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        collect_slot_outlets(&self.view_tree, &mut names);
-        names
+        self.slot_outlets().names
+    }
+
+    pub fn slot_outlets(&self) -> SlotOutlets {
+        let mut outlets = SlotOutlets::default();
+        collect_slot_outlets(&self.view_tree, &mut outlets);
+        outlets
     }
 
     /// Warnings for component instantiations in this widget's view tree
     /// that pass children (default-slot content or `slot(name:)` templates)
     /// to a sub-widget that declares no matching slot outlet.
-    /// `outlets` maps sub-widget name → its `slot_outlet_names()`.
+    /// `outlets` maps sub-widget name to its static and dynamic outlet surface.
     /// Instantiations of widgets not present in `outlets` (unknown or
     /// external components) are skipped — their slot surface is unknowable.
-    pub fn slot_children_warnings(&self, outlets: &HashMap<String, Vec<String>>) -> Vec<String> {
+    pub fn slot_children_warnings(&self, outlets: &HashMap<String, SlotOutlets>) -> Vec<String> {
         let mut warnings = Vec::new();
         collect_slot_children_warnings(&self.view_tree, outlets, &mut warnings);
         warnings
@@ -279,7 +283,36 @@ pub fn slot_element_name(props: &HashMap<String, AuraPropValue>) -> String {
     }
 }
 
-fn collect_slot_outlets(node: &AuraNode, names: &mut Vec<String>) {
+/// The outlet names known at build time and whether the widget selects
+/// additional named outlets when rendered.
+#[derive(Default)]
+pub struct SlotOutlets {
+    names: Vec<String>,
+    dynamic_named: bool,
+}
+
+impl SlotOutlets {
+    fn accepts(&self, name: &str) -> bool {
+        self.names.iter().any(|static_name| static_name == name)
+            || (!name.is_empty() && self.dynamic_named)
+    }
+}
+
+/// Calls supply named fills statically. A widget's own outlet may select a
+/// named fill with a field or other expression in its own scope.
+pub fn slot_outlet_name_expr(
+    props: &HashMap<String, AuraPropValue>,
+) -> Option<&auto_lang_core::ast::Expr> {
+    use auto_lang_core::ast::Expr;
+    match props.get("name") {
+        Some(AuraPropValue::Expr(expr @ Expr::Ident(name))) if name.starts_with('.') => Some(expr),
+        Some(AuraPropValue::Expr(Expr::Str(_) | Expr::Ident(_))) => None,
+        Some(AuraPropValue::Expr(expr)) => Some(expr),
+        _ => None,
+    }
+}
+
+fn collect_slot_outlets(node: &AuraNode, outlets: &mut SlotOutlets) {
     match node {
         AuraNode::Element {
             tag,
@@ -288,18 +321,22 @@ fn collect_slot_outlets(node: &AuraNode, names: &mut Vec<String>) {
             ..
         } => {
             if tag == "slot" || tag == "Slot" {
-                let name = slot_element_name(props);
-                if !names.contains(&name) {
-                    names.push(name);
+                if slot_outlet_name_expr(props).is_some() {
+                    outlets.dynamic_named = true;
+                } else {
+                    let name = slot_element_name(props);
+                    if !outlets.names.contains(&name) {
+                        outlets.names.push(name);
+                    }
                 }
             }
             for child in children {
-                collect_slot_outlets(child, names);
+                collect_slot_outlets(child, outlets);
             }
         }
         AuraNode::ForLoop { body, .. } => {
             for child in body {
-                collect_slot_outlets(child, names);
+                collect_slot_outlets(child, outlets);
             }
         }
         AuraNode::Conditional {
@@ -308,17 +345,17 @@ fn collect_slot_outlets(node: &AuraNode, names: &mut Vec<String>) {
             ..
         } => {
             for child in then_body {
-                collect_slot_outlets(child, names);
+                collect_slot_outlets(child, outlets);
             }
             if let Some(else_nodes) = else_body {
                 for child in else_nodes {
-                    collect_slot_outlets(child, names);
+                    collect_slot_outlets(child, outlets);
                 }
             }
         }
         AuraNode::Link { children, .. } => {
             for child in children {
-                collect_slot_outlets(child, names);
+                collect_slot_outlets(child, outlets);
             }
         }
         _ => {}
@@ -327,7 +364,7 @@ fn collect_slot_outlets(node: &AuraNode, names: &mut Vec<String>) {
 
 fn collect_slot_children_warnings(
     node: &AuraNode,
-    outlets: &HashMap<String, Vec<String>>,
+    outlets: &HashMap<String, SlotOutlets>,
     warnings: &mut Vec<String>,
 ) {
     match node {
@@ -345,7 +382,7 @@ fn collect_slot_children_warnings(
                     {
                         if ctag == "slot" || ctag == "Slot" {
                             let name = slot_element_name(cprops);
-                            if !target_outlets.contains(&name) {
+                            if !target_outlets.accepts(&name) {
                                 warnings.push(format!(
                                     "slot(name: \"{}\") passed to <{}> but widget '{}' declares no '{}' slot outlet — content will not render",
                                     name, tag, tag, name
@@ -355,7 +392,7 @@ fn collect_slot_children_warnings(
                         }
                     }
                     // Any non-slot child goes to the default outlet.
-                    if !default_warned && !target_outlets.contains(&String::new()) {
+                    if !default_warned && !target_outlets.accepts("") {
                         warnings.push(format!(
                             "children passed to <{}> but widget '{}' declares no default slot outlet — children will not render",
                             tag, tag
