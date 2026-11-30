@@ -791,6 +791,41 @@ fn ac_node_desktop_reads_a_str_model_from_the_state_root() {
     }
 }
 
+/// V-1166-HOST: a real `double` model field is read back from its state root
+/// through `acmod.field`. The carrier width names the value family and the
+/// source spelling (`double` here, `f64` elsewhere) picks the conversion
+/// (003-converter: `celsius`, `fahrenheit`, via the `themes` package lane).
+#[test]
+fn ac_node_desktop_reads_double_model_fields() {
+    ui980::require_prepared();
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let at = manifest.join("../../examples/ui/003-converter/src/front/app.at");
+    let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("003 readable: {e}"));
+    let path = at.to_string_lossy().to_string();
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let bridge = NodeDesktopBridge::load(&src, &path, 2);
+    std::env::remove_var("AUTO_UI_ENGINE");
+    let bridge = bridge.expect("003 loads through the package lane");
+    let value = |instance: usize, name: &str| -> AceStateValue {
+        bridge
+            .states(instance)
+            .unwrap_or_else(|| panic!("instance {instance} has state"))
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value)
+            .unwrap_or_else(|| panic!("{name} in instance {instance}"))
+    };
+    for instance in [0usize, 1] {
+        assert_eq!(value(instance, "celsius"), AceStateValue::F64(0.0));
+        assert_eq!(value(instance, "fahrenheit"), AceStateValue::F64(32.0));
+        assert_eq!(
+            value(instance, "theme_name"),
+            AceStateValue::Str("Auto".to_string())
+        );
+        assert_eq!(value(instance, "dark_mode"), AceStateValue::Bool(false));
+    }
+}
+
 /// V-1165-INITFAIL: an instance whose `init` fails is released and stopped;
 /// the host stays alive and the failure is a named refusal, not a process end.
 #[test]
@@ -920,4 +955,216 @@ node LongStr {
     assert!(name(&engine).chars().all(|c| c == 'L'));
     engine.dispatch("i0", "Short", None).expect("clear");
     assert!(name(&engine).is_empty(), "the empty value reads back empty");
+}
+
+/// PLAN-1166 T-05: a component with a `use` of a package module hosts in the
+/// root lane — the package lane builds the module, the engine serves a state
+/// root, and the package identity is bound to the units the bridge supplied.
+#[test]
+fn ac_node_desktop_hosts_a_use_component_package() {
+    const THEMES: &str = r#"
+pub fn label() Str {
+    return "Auto"
+}
+"#;
+    const ENTRY: &str = r#"
+use themes.themes: label
+
+node Demo {
+    msg { Set }
+    model {
+        var name str = label()
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Set -> { .name = label() }
+    }
+}
+"#;
+    let units = |entry: &str| {
+        vec![
+            ace_core::source::packages::PackageModuleInput {
+                package: "themes".to_string(),
+                version: "0.1.0".to_string(),
+                id: "themes".to_string(),
+                source: THEMES.to_string(),
+                provider: None,
+            },
+            ace_core::source::packages::PackageModuleInput {
+                package: "app".to_string(),
+                version: "1.0.0".to_string(),
+                id: "app".to_string(),
+                source: entry.to_string(),
+                provider: None,
+            },
+        ]
+    };
+    let module_dir = tempfile::tempdir().expect("module directory");
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_package(
+        &units(ENTRY),
+        "app::app",
+        2,
+        Some(module_dir.path()),
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+    )
+    .expect("the use-component hosts in the package lane");
+    engine.run_init().expect("init");
+    let name = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine, id: &str| -> String {
+        match engine.read_all(id).expect("state")[0].1.clone() {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(&engine, "i0"), "Auto");
+    assert_eq!(name(&engine, "i1"), "Auto");
+    engine.dispatch("i0", "Set", None).expect("Set");
+    assert_eq!(name(&engine, "i0"), "Auto");
+    assert_eq!(name(&engine, "i1"), "Auto", "the other root is untouched");
+
+    // A bridge handed other package sources cannot reuse this module: the
+    // receipt names the units it was built from, and a reload checks them.
+    let mut changed = units(ENTRY);
+    changed[0].source = THEMES.replace("Auto", "Solarized");
+    let entry_sha = {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(ENTRY.as_bytes());
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let reused = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_from(
+        module_dir.path(),
+        "app",
+        1,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        &entry_sha,
+    )
+    .expect("the existing pair loads against its entry source");
+    let error = reused
+        .verify_units(&changed)
+        .expect_err("units built from other sources are refused");
+    assert!(error.contains("built from another source"), "{error}");
+}
+
+/// PLAN-1166 T-05: the bridge's package entry adopts the AC engine when the
+/// environment asks for it — the units the host resolved build the module.
+#[test]
+fn ac_node_desktop_bridge_adopts_the_package_engine() {
+    const THEMES: &str = r#"
+pub fn label() Str {
+    return "Auto"
+}
+"#;
+    const ENTRY: &str = r#"
+use themes.themes: label
+
+node Demo {
+    msg { Set }
+    model {
+        var name str = label()
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Set -> { .name = label() }
+    }
+}
+"#;
+    let units = vec![
+        ace_core::source::packages::PackageModuleInput {
+            package: "themes".to_string(),
+            version: "0.1.0".to_string(),
+            id: "themes".to_string(),
+            source: THEMES.to_string(),
+            provider: None,
+        },
+        ace_core::source::packages::PackageModuleInput {
+            package: "app".to_string(),
+            version: "1.0.0".to_string(),
+            id: "app".to_string(),
+            source: ENTRY.to_string(),
+            provider: None,
+        },
+    ];
+    // The env selects the arm for `load`; restored immediately after the load
+    // so the rest of the suite keeps its explicit `load_ac` calls.
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let bridge = NodeDesktopBridge::load_package(units, "app::app", 2);
+    std::env::remove_var("AUTO_UI_ENGINE");
+    let bridge = bridge.expect("a use page loads through the package lane");
+    let name = |instance: usize| -> String {
+        match bridge
+            .states(instance)
+            .expect("state")
+            .into_iter()
+            .find(|(n, _)| n == "name")
+            .expect("name")
+            .1
+        {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(0), "Auto");
+    assert_eq!(name(1), "Auto");
+}
+
+/// PLAN-1166 T-06 (D-1166-02): a handler whose payload is a borrowed `Str`
+/// crosses the root-mode frame as `(i64 ptr, i32 len)` and lands in the cell.
+#[test]
+fn ac_node_desktop_str_payload_crosses_the_handler_frame() {
+    const SOURCE: &str = r#"
+node Echo {
+    msg { Set(str) }
+    model {
+        var name str = "Auto"
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Set(v) -> { .name = v }
+    }
+}
+"#;
+    let mut engine = auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load(
+        SOURCE,
+        "echo.at",
+        1,
+        None,
+        auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+    )
+    .expect("the echo component builds");
+    engine.run_init().expect("init");
+    let name = |engine: &auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine| -> String {
+        match engine.read_all("i0").expect("state")[0].1.clone() {
+            AceStateValue::Str(value) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(name(&engine), "Auto");
+    engine
+        .dispatch(
+            "i0",
+            "Set",
+            Some(&[AceStateValue::Str("Solarized".to_string())]),
+        )
+        .expect("a borrowed str payload crosses");
+    assert_eq!(name(&engine), "Solarized");
+    engine
+        .dispatch("i0", "Set", Some(&[AceStateValue::Int(3)]))
+        .expect_err("an int cannot cross as a borrowed str");
+    assert_eq!(name(&engine), "Solarized");
 }

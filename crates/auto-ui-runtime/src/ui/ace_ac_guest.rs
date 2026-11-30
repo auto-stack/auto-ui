@@ -120,6 +120,33 @@ struct Cell {
     width: u64,
 }
 
+/// Whether the host can read one cell back: `bool`/integer/`float` cells ride
+/// four bytes, `double`/`f64` eight, `str` the owned (ptr, len) pair. The
+/// receipt spells the source type, so the width names the carrier family and
+/// the spelling picks the value.
+fn cell_readable(width: u64, spelling: &str) -> bool {
+    match width {
+        4 => matches!(
+            spelling,
+            "bool" | "int" | "i32" | "u32" | "i8" | "u8" | "char" | "float" | "f32"
+        ),
+        8 => matches!(spelling, "double" | "f64"),
+        16 => matches!(spelling, "str" | "Str" | "text"),
+        _ => false,
+    }
+}
+
+/// The state value of one scalar cell, read from its machine word (`width`
+/// bytes, zero-extended).
+fn scalar_value(cell: &Cell, word: u64) -> AceStateValue {
+    match (cell.width, cell.spelling.as_str()) {
+        (4, "bool") => AceStateValue::Bool((word as u32) != 0),
+        (4, "float" | "f32") => AceStateValue::F32(f32::from_bits(word as u32)),
+        (4, _) => AceStateValue::Int(word as u32 as i32),
+        _ => AceStateValue::F64(f64::from_bits(word)),
+    }
+}
+
 /// PLAN-1165: how the engine keeps instance state.
 enum StateMode {
     /// One mapped module copy per instance (the module's own data cells).
@@ -146,6 +173,8 @@ pub struct AcGuestEngine {
     state_root: Option<StateRoot>,
     /// Root mode: instances whose `init` failed (released and stopped).
     stopped: Vec<bool>,
+    /// Package mode: the receipt's `modules[]` (key -> source sha256).
+    receipt_units: std::collections::BTreeMap<String, String>,
     /// Handler calls that reached machine code.
     pub machine_dispatches: u64,
 }
@@ -189,6 +218,85 @@ impl AcGuestEngine {
                 Self::load_from(&dir, path, instances, binding, &sha256(src))
             }
         }
+    }
+
+    /// PLAN-1166 T-05: load a **package** entry — the module is built from the
+    /// entry module plus its `use` units through the package lane, then hosted
+    /// exactly like a single-source root module.
+    pub fn load_package(
+        units: &[ace_core::source::packages::PackageModuleInput],
+        entry: &str,
+        instances: usize,
+        module_dir: Option<&Path>,
+        binding: SourceBinding,
+    ) -> Result<Self, String> {
+        let entry_unit = units
+            .iter()
+            .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+            .ok_or_else(|| {
+                format!("ace.desktop.ac-module: entry module `{entry}` is not among the units")
+            })?;
+        let entry_sha = sha256(&entry_unit.source);
+        let dir = module_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| super::ace_node_desktop::stable_ui980_root().join("acmod"));
+        let runtime = std::env::var_os("ACE_TEXT_RUNTIME_LIB").ok_or_else(|| {
+            "ace.desktop.ac-module: ACE_TEXT_RUNTIME_LIB is not set; the package module cannot be built"
+                .to_string()
+        })?;
+        ace_native::acmod::build_root_package(
+            units,
+            entry,
+            ace_core::source::age_h0::LegacyWidgetAlias::Accept,
+            &CAPABILITIES
+                .iter()
+                .map(|c| c.to_string())
+                .chain(std::iter::once(
+                    ace_core::source::packages::PACKAGES_CAPABILITY.to_string(),
+                ))
+                .collect::<Vec<_>>(),
+            &dir,
+            &[PathBuf::from(runtime)],
+        )
+        .map_err(|e| format!("ace.desktop.ac-module: package build failed: {e}"))?;
+        let stem = entry.rsplit("::").next().unwrap_or(entry);
+        let mut engine = Self::load_from(&dir, stem, instances, binding, &entry_sha)?;
+        if binding == SourceBinding::Require {
+            engine.verify_units(units)?;
+        }
+        Ok(engine)
+    }
+
+    /// The receipt's `modules[]` must describe exactly the units the bridge
+    /// was handed: a module built against other package sources cannot pass as
+    /// this one (a reload of an existing pair calls this explicitly).
+    pub fn verify_units(
+        &self,
+        units: &[ace_core::source::packages::PackageModuleInput],
+    ) -> Result<(), String> {
+        let expected: std::collections::BTreeMap<String, String> = units
+            .iter()
+            .map(|unit| {
+                (
+                    format!("{}::{}", unit.package, unit.id),
+                    sha256(&unit.source),
+                )
+            })
+            .collect();
+        for (key, sha_expected) in &expected {
+            if let Some(actual) = self.receipt_units.get(key) {
+                if actual != sha_expected {
+                    return Err(format!(
+                        "ace.desktop.ac-module: unit `{key}` was built from another source (receipt {actual}, bridge {sha_expected})"
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "ace.desktop.ac-module: the receipt does not name unit `{key}`"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Load from an existing pair. The pair is verified exactly as the
@@ -285,16 +393,38 @@ impl AcGuestEngine {
             let state = receipt.state.clone().ok_or_else(|| {
                 "ace.desktop.ac-module: root mode without a state block".to_string()
             })?;
-            let frame_ok = |entry: &Entry, payload: bool| -> bool {
-                let mut expected = vec!["i64".to_string()];
-                if payload {
-                    expected.extend(entry.params.iter().skip(1).cloned());
+            // Root-mode payload words: `i32` scalars plus the borrowed `Str`
+            // pair `(i64 ptr, i32 len)`; at most three machine words after the
+            // leading state word (the fastcall register budget).
+            let payload_ok = |tail: &[String]| -> bool {
+                let mut words = 0usize;
+                let mut index = 0usize;
+                while index < tail.len() {
+                    match tail[index].as_str() {
+                        "i32" => {
+                            words += 1;
+                            index += 1;
+                        }
+                        "i64" if tail.get(index + 1).map(String::as_str) == Some("i32") => {
+                            // A borrowed `Str` pair (ptr, len).
+                            words += 2;
+                            index += 2;
+                        }
+                        // A wide scalar (f64/i64/u64) rides one i64 word.
+                        "i64" => {
+                            words += 1;
+                            index += 1;
+                        }
+                        _ => return false,
+                    }
                 }
+                words <= 3
+            };
+            let frame_ok = |entry: &Entry, payload: bool| -> bool {
+                let _ = payload;
                 entry.result == ["i32"]
                     && entry.params.starts_with(&["i64".to_string()])
-                    && entry.params == expected
-                    && entry.params[1..].iter().all(|p| p == "i32")
-                    && entry.params.len() <= 4
+                    && payload_ok(&entry.params[1..])
             };
             if !frame_ok(&init, false) {
                 return Err(format!(
@@ -316,14 +446,9 @@ impl AcGuestEngine {
             for row in value["cells"].as_array().into_iter().flatten() {
                 let width = row["width"].as_u64().unwrap_or(0);
                 let spelling = row["type"].as_str().unwrap_or_default().to_string();
-                let scalar = matches!(
-                    (width, spelling.as_str()),
-                    (4, "int" | "i32" | "bool") | (8, "f64")
-                );
-                let text = width == 16 && matches!(spelling.as_str(), "str" | "Str");
-                if !scalar && !text {
+                if !cell_readable(width, &spelling) {
                     return Err(format!(
-                        "ace.desktop.ac-module: state cell `{}` (`{spelling}`) has no host read-back in root mode",
+                        "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back in root mode",
                         row["name"].as_str().unwrap_or_default()
                     ));
                 }
@@ -356,6 +481,7 @@ impl AcGuestEngine {
                 roots,
                 state_root: Some(state),
                 stopped: vec![false; instances],
+                receipt_units: parse_receipt_units(&value),
                 machine_dispatches: 0,
             });
         }
@@ -384,12 +510,9 @@ impl AcGuestEngine {
         for row in value["cells"].as_array().into_iter().flatten() {
             let width = row["width"].as_u64().unwrap_or(0);
             let spelling = row["type"].as_str().unwrap_or_default().to_string();
-            if !matches!(
-                (width, spelling.as_str()),
-                (4, "int" | "i32" | "bool") | (8, "f64")
-            ) {
+            if !cell_readable(width, &spelling) {
                 return Err(format!(
-                    "ace.desktop.ac-module: state cell `{}` (`{spelling}`) has no host read-back",
+                    "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back",
                     row["name"].as_str().unwrap_or_default()
                 ));
             }
@@ -425,6 +548,7 @@ impl AcGuestEngine {
             roots: Vec::new(),
             state_root: None,
             stopped: Vec::new(),
+            receipt_units: std::collections::BTreeMap::new(),
             machine_dispatches: 0,
         };
         Ok(engine)
@@ -568,12 +692,12 @@ impl AcGuestEngine {
             // bytes, mapped and borrowed for `symbol`'s lifetime.
             let value = unsafe {
                 let address = symbol.address();
-                match (cell.width, cell.spelling.as_str()) {
-                    (4, "bool") => AceStateValue::Bool(*(address as *const i32) != 0),
-                    (4, _) => AceStateValue::Int(*(address as *const i32)),
-                    (_, "f64") => AceStateValue::F64(f64::from_bits(*(address as *const u64))),
-                    _ => return None,
-                }
+                let word = if cell.width == 4 {
+                    u64::from(*(address as *const u32))
+                } else {
+                    *(address as *const u64)
+                };
+                scalar_value(cell, word)
             };
             states.push((cell.name.clone(), value));
         }
@@ -619,27 +743,71 @@ impl AcGuestEngine {
         let params = self.handlers[handler].params.clone();
         let args = args.unwrap_or(&[]);
         if matches!(self.mode, StateMode::Root) {
-            let mut words = Vec::with_capacity(args.len());
-            for (param, arg) in params.iter().skip(1).zip(args) {
-                if param != "i32" {
-                    return Err(format!(
-                        "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{param}` is not supported by this arm"
-                    ));
-                }
-                words.push(match arg {
-                    AceStateValue::Int(value) => *value,
-                    AceStateValue::Bool(value) => i32::from(*value),
+            // Marshal the payload words from the receipt frame: `i32` scalars,
+            // and a `(i64 ptr, i32 len)` pair for a borrowed `Str`.
+            let mut words: Vec<RootWord> = Vec::with_capacity(args.len() + 1);
+            let tail = &params[1..];
+            let mut arg_index = 0usize;
+            let mut param_index = 0usize;
+            while param_index < tail.len() {
+                let arg = args.get(arg_index).ok_or_else(|| {
+                    format!(
+                        "ace.desktop.ac-module: acmod.call.rejected: the handler takes more value(s) than the event carries ({})",
+                        args.len()
+                    )
+                })?;
+                match tail[param_index].as_str() {
+                    "i32" => {
+                        words.push(match arg {
+                            AceStateValue::Int(value) => RootWord::I32(*value),
+                            AceStateValue::Bool(value) => RootWord::I32(i32::from(*value)),
+                            other => {
+                                return Err(format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
+                                ))
+                            }
+                        });
+                        param_index += 1;
+                    }
+                    "i64" if tail.get(param_index + 1).map(String::as_str) == Some("i32") => {
+                        match arg {
+                            AceStateValue::Str(text) => {
+                                words.push(RootWord::I64(text.as_ptr() as i64));
+                                words.push(RootWord::I32(text.len() as i32));
+                            }
+                            other => {
+                                return Err(format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as a borrowed `str`"
+                                ))
+                            }
+                        }
+                        param_index += 2;
+                    }
+                    "i64" => {
+                        words.push(match arg {
+                            AceStateValue::F64(value) => RootWord::I64(value.to_bits() as i64),
+                            AceStateValue::F32(value) => RootWord::I64(i64::from(value.to_bits())),
+                            AceStateValue::Int(value) => RootWord::I64(i64::from(*value)),
+                            other => {
+                                return Err(format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i64`"
+                                ))
+                            }
+                        });
+                        param_index += 1;
+                    }
                     other => {
                         return Err(format!(
-                            "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
+                            "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{other}` is not supported by this arm"
                         ))
                     }
-                });
+                }
+                arg_index += 1;
             }
-            let expected = params.len().saturating_sub(1);
-            if args.len() != expected {
+            if arg_index != args.len() {
                 return Err(format!(
-                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {expected} value(s), the event carries {}",
+                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {} value(s), the event carries {}",
+                    arg_index,
                     args.len()
                 ));
             }
@@ -825,6 +993,20 @@ fn sha256_placeholder(text: &str) -> String {
 /// A staging copy abandoned by a dead process is at least this old.
 const STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn parse_receipt_units(value: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    value["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row["key"].as_str()?.to_string(),
+                row["source_sha256"].as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
 fn strings(value: Option<&Vec<serde_json::Value>>) -> Vec<String> {
     value
         .into_iter()
@@ -962,20 +1144,53 @@ fn read_text(instance: &Mapped, thunk: &str) -> Result<String, String> {
 ///
 /// `symbol` must name an export whose frame is `(i64, i32…) -> i32`; `root`
 /// must be a buffer of the module's own `state.size` bytes.
-unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[i32]) -> i32 {
+/// One payload word of a root-mode entry frame (`i32` scalar or the `Str`
+/// pair's pointer half).
+#[derive(Clone, Copy, Debug)]
+enum RootWord {
+    I32(i32),
+    I64(i64),
+}
+
+unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[RootWord]) -> i32 {
     let entry = match module.symbol(symbol) {
         Ok(entry) => entry,
         Err(_) => return i32::MIN,
     };
+    use RootWord::{I32 as W32, I64 as W64};
     match words {
         [] => std::mem::transmute::<_, extern "C" fn(i64) -> i32>(entry.address())(root),
-        [a] => std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(entry.address())(root, *a),
-        [a, b] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(entry.address())(
-            root, *a, *b,
-        ),
-        [a, b, c] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32, i32) -> i32>(
+        [W32(a)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(entry.address())(root, *a)
+        }
+        [W32(a), W32(b)] => std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(
             entry.address(),
-        )(root, *a, *b, *c),
+        )(root, *a, *b),
+        [W32(a), W32(b), W32(c)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i32, i32) -> i32,
+        >(entry.address())(root, *a, *b, *c),
+        [W64(a)] => std::mem::transmute::<_, extern "C" fn(i64, i64) -> i32>(entry.address())(
+            root, *a,
+        ),
+        [W64(a), W64(b)] => std::mem::transmute::<_, extern "C" fn(i64, i64, i64) -> i32>(
+            entry.address(),
+        )(root, *a, *b),
+        [W32(a), W64(b)] => std::mem::transmute::<_, extern "C" fn(i64, i32, i64) -> i32>(
+            entry.address(),
+        )(root, *a, *b),
+        // A borrowed `Str` payload: `(i64 ptr, i32 len)`.
+        [W64(ptr), W32(len)] => std::mem::transmute::<_, extern "C" fn(i64, i64, i32) -> i32>(
+            entry.address(),
+        )(root, *ptr, *len),
+        [W64(ptr), W32(len), W32(a)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i64, i32, i32) -> i32,
+        >(entry.address())(root, *ptr, *len, *a),
+        [W32(a), W64(ptr), W32(len)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i64, i32) -> i32,
+        >(entry.address())(root, *a, *ptr, *len),
         _ => i32::MIN,
     }
 }
@@ -1023,11 +1238,7 @@ fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateVal
     if status != 0 || written <= 0 {
         return None;
     }
-    match cell.spelling.as_str() {
-        "bool" => Some(AceStateValue::Bool((word as i32) != 0)),
-        "f64" => Some(AceStateValue::F64(f64::from_bits(word as u64))),
-        _ => Some(AceStateValue::Int(word as i32)),
-    }
+    Some(scalar_value(cell, word as u64))
 }
 
 /// Copy one text leaf's bytes out of a root-mode instance through its thunk

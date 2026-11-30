@@ -222,6 +222,8 @@ mod ace_route;
 #[cfg(feature = "ace-bridge")]
 mod ace_route_desktop;
 #[cfg(feature = "ace-bridge")]
+pub use ace_route::ac_page_units;
+#[cfg(feature = "ace-bridge")]
 // PLAN-980 B-STATE：ACE 状态执行桥（组件面消费端）。
 pub mod ace_state_bridge;
 #[cfg(feature = "ace-bridge")]
