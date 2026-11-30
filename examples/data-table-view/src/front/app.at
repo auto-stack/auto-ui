@@ -1,0 +1,173 @@
+use auto.json
+use data_table_view.table_data: DataTableColumn, DataTableCell, DataTableRow
+
+fn demo_row(id str, name str, disabled bool) DataTableRow {
+    return DataTableRow { id: id, disabled: disabled, cells: [
+        DataTableCell {key: "amount", text: id},
+        DataTableCell {key: "name", text: name}
+    ] }
+}
+
+fn demo_before(a DataTableRow, b DataTableRow, key str, direction str) bool {
+    if key == "name" && a.cells[1].text != b.cells[1].text {
+        if direction == "desc" { return a.cells[1].text > b.cells[1].text }
+        return a.cells[1].text < b.cells[1].text
+    }
+    if key == "amount" && direction == "desc" { return a.id.to_int() > b.id.to_int() }
+    return a.id.to_int() < b.id.to_int()
+}
+
+widget App {
+    use { package: data_table_view from "../../../../packages/data-table-view" }
+    msg { Init, Publish, Sort(str), Select(str), Page(str), Theme, Mount, Ready, Loading, Empty, Fail,
+          DuplicateRow, DuplicateColumn, ChangeSameRevision, SwitchScope, Quit }
+    model {
+        var dark_mode bool = false
+        var mounted bool = true
+        var source List<DataTableRow> = []
+        var rows List<DataTableRow> = []
+        var columns List<DataTableColumn> = []
+        var selected str = ""
+        var sort_key str = ""
+        var sort_direction str = ""
+        var page int = 1
+        var page_size int = 2
+        var status str = "ready"
+        var total int = 0
+        var revision int = 0
+        var scope str = "demo"
+        var events int = 0
+        var last_request str = ""
+    }
+    view {
+        col (style: "w-full h-full p-3 gap-2 bg-background text-foreground") {
+            text "DataTableView demo" { style: "text-sm font-semibold" }
+            row (style: "items-center flex-wrap gap-1") {
+                button "Theme" { onclick: .Theme }
+                button "Mount table" { onclick: .Mount }
+                button "Ready" { onclick: .Ready }
+                button "Loading" { onclick: .Loading }
+                button "Empty" { onclick: .Empty }
+                button "Error" { onclick: .Fail }
+                button "Duplicate row" { onclick: .DuplicateRow }
+                button "Duplicate column" { onclick: .DuplicateColumn }
+                button "Same revision" { onclick: .ChangeSameRevision }
+                button "Switch scope" { onclick: .SwitchScope }
+                button "Exit demo" { onclick: .Quit }
+            }
+            text f"Application page ${.page} selected ${.selected} events ${.events}" { style: "text-sm" }
+            text .last_request { style: "text-xs truncate" }
+            if .mounted {
+                DataTableView (columns: .columns, rows: .rows, selectedId: .selected,
+                    sortKey: .sort_key, sortDirection: .sort_direction, page: .page, pageSize: .page_size,
+                    total: .total, revision: .revision, scopeId: .scope, status: .status,
+                    errorMessage: "Demo load failed", onsortRequested: .Sort($event),
+                    onselectionRequested: .Select($event), onpageRequested: .Page($event)) {}
+            }
+        }
+    }
+    on {
+        .Init -> {
+            .source = [demo_row("2", "Same", false), demo_row("10", "Same", false),
+                       demo_row("20", "Zebra", false), demo_row("3", "Apple", false)]
+            .Ready()
+        }
+        .Publish -> {
+            var ordered List<DataTableRow> = []
+            for item in .source { ordered.push(item) }
+            if .sort_key != "" {
+                var i int = 1
+                while i < ordered.len() {
+                    let current = ordered[i]
+                    var j int = i
+                    while j > 0 && demo_before(current, ordered[j - 1], .sort_key, .sort_direction) {
+                        ordered[j] = ordered[j - 1]
+                        j = j - 1
+                    }
+                    ordered[j] = current
+                    i = i + 1
+                }
+            }
+            var visible List<DataTableRow> = []
+            let start = (.page - 1) * .page_size
+            var index int = 0
+            for item in ordered {
+                if index >= start && index < start + .page_size { visible.push(item) }
+                index = index + 1
+            }
+            .rows = visible
+            .total = ordered.len()
+        }
+        .Sort(raw str) -> {
+            let request = json.parse(raw)
+            if request.scopeId == .scope && request.baseRevision == .revision {
+                .sort_key = request.key
+                .sort_direction = request.direction
+                .page = 1
+                .events = .events + 1
+                .last_request = raw
+                .revision = .revision + 1
+                .Publish()
+            }
+        }
+        .Select(raw str) -> {
+            let request = json.parse(raw)
+            if request.scopeId == .scope && request.baseRevision == .revision {
+                .selected = request.rowId
+                .last_request = raw
+                .events = .events + 1
+            }
+        }
+        .Page(raw str) -> {
+            let request = json.parse(raw)
+            if request.scopeId == .scope && request.baseRevision == .revision {
+                .page = request.page
+                .page_size = request.pageSize
+                .last_request = raw
+                .events = .events + 1
+                .revision = .revision + 1
+                .Publish()
+            }
+        }
+        .Theme -> { .dark_mode = !.dark_mode }
+        .Mount -> { .mounted = !.mounted }
+        .Ready -> {
+            .status = "ready"
+            .columns = [
+                DataTableColumn {key: "amount", label: "Amount", sortable: true, align: "right"},
+                DataTableColumn {key: "name", label: "Name · 完整的中文表格列名", sortable: true, align: "left"},
+                DataTableColumn {key: "note", label: "Note", sortable: false, align: "center"}
+            ]
+            .Publish()
+        }
+        .Loading -> { .status = "loading" }
+        .Empty -> {
+            .status = "empty"
+            .page = 1
+            .total = 0
+            .rows = []
+        }
+        .Fail -> { .status = "error" }
+        .DuplicateRow -> {
+            let duplicate = demo_row("2", "Duplicate", false)
+            .rows = [duplicate, duplicate]
+        }
+        .DuplicateColumn -> {
+            let duplicate = DataTableColumn {key: "amount", label: "Duplicate", sortable: true, align: "right"}
+            .columns = [duplicate, duplicate]
+        }
+        .ChangeSameRevision -> {
+            .rows = [demo_row("2", "Changed", true), demo_row("30", "Replacement", false)]
+        }
+        .SwitchScope -> {
+            .scope = if .scope == "demo" { "another-table" } else { "demo" }
+            .page = 1
+            .selected = ""
+            .Publish()
+        }
+        .Quit -> {
+            if Env.track() == "vm" { Process.exit(0) }
+            .mounted = false
+        }
+    }
+}

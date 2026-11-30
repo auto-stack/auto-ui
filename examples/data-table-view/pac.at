@@ -1,0 +1,14 @@
+name: "data-table-view-demo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "DataTableView"
+window: "420x560"
+
+dep data_table_view {
+    path: "../../packages/data-table-view"
+}
+
+dep pagination {
+    path: "../../packages/pagination"
+}
