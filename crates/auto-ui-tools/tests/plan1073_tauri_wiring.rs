@@ -150,23 +150,6 @@ fn p1073_generate_ui_tauri_runs_the_ace_vue_lane_with_backend_and_ipc() {
     }
     std::fs::remove_dir_all(&ws1).unwrap();
 
-    // ── ②b User ruling 2026-11-30: a handler that calls a contract function
-    //       (`use back.api: …`) is carried by the checked legacy body under a
-    //       named diagnostic, and the generated client call is awaited.
-    let ws1b = temp_project("proj", "tauri");
-    generate(&ws1b).expect("generate_ui(tauri) with the contract-call handler");
-    let app1b = std::fs::read_to_string(ws1b.join("gen/front/vue/src/App.vue")).unwrap();
-    assert!(
-        app1b.contains("import { add_note } from '@/lib/api'"),
-        "the generated client is imported: {}…",
-        &app1b[..app1b.len().min(400)]
-    );
-    assert!(
-        app1b.contains("await add_note("),
-        "the contract call is awaited in the handler: {}…",
-        &app1b[..app1b.len().min(400)]
-    );
-    std::fs::remove_dir_all(&ws1b).unwrap();
     std::fs::remove_dir_all(&base).unwrap();
 
     // ── ③ Key on, source the lane cannot derive: named refusal — the Tauri
@@ -183,5 +166,53 @@ fn p1073_generate_ui_tauri_runs_the_ace_vue_lane_with_backend_and_ipc() {
         "no partial lane output on refusal"
     );
     let _ = std::fs::remove_dir_all(ws2.parent().unwrap().join("lane-absent"));
+    std::env::remove_var("AUTO_UI_ACE_VUE");
+}
+
+/// User ruling 2026-11-30: a handler that calls a contract function
+/// (`use back.api: …`) is carried by the checked legacy body under a named
+/// diagnostic, and the generated client call is imported and awaited. Split
+/// from the lane on/off witness so each case stays well under 10s.
+#[test]
+fn p1073_lane_carries_contract_call_handlers() {
+    std::env::set_var("AUTO_UI_ACE_VUE", "1");
+    let ws = temp_project("carry", "tauri");
+    generate(&ws).expect("generate_ui(tauri) with the contract-call handler");
+    let app = std::fs::read_to_string(ws.join("gen/front/vue/src/App.vue")).unwrap();
+    assert!(
+        app.contains("import { add_note } from '@/lib/api'"),
+        "the generated client is imported: {}…",
+        &app[..app.len().min(400)]
+    );
+    assert!(
+        app.contains("await add_note("),
+        "the contract call is awaited in the handler: {}…",
+        &app[..app.len().min(400)]
+    );
+    std::fs::remove_dir_all(ws.parent().unwrap()).unwrap();
+    std::env::remove_var("AUTO_UI_ACE_VUE");
+}
+
+/// Review #3 (F-19): store-unit sources must keep the component-source prep
+/// (store inlining) — the predicate that selects prep excludes only the
+/// contract client import, and a contract import on top of a store unit does
+/// not skip it. 013-todo's app.at imports `todo_store`; generation stays green.
+#[test]
+fn p1073_store_unit_source_still_preps_and_generates() {
+    std::env::set_var("AUTO_UI_ACE_VUE", "1");
+    let root = std::env::temp_dir()
+        .join(format!("p1073-{}", std::process::id()))
+        .join("storeproj");
+    let _ = std::fs::remove_dir_all(&root);
+    let ex = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/013-todo");
+    copy_dir(&ex.join("src"), &root.join("src"));
+    std::fs::copy(ex.join("pac.at"), root.join("pac.at")).unwrap();
+    let report = generate(&root).unwrap_or_else(|e| panic!("store-unit source: {e}"));
+    assert!(report.files_written > 0, "{report:?}");
+    assert!(
+        root.join("gen/front/vue/src/App.vue").is_file(),
+        "the app SFC is generated"
+    );
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
     std::env::remove_var("AUTO_UI_ACE_VUE");
 }

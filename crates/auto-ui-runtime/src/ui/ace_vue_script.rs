@@ -832,11 +832,16 @@ fn generate_widget_with_lane_stores(
     // File-level `use <mod>.api: …` contract names: the widget compile sees
     // them blanked, so the caller supplies them; the raw source is the
     // fallback for the single-widget entry.
-    let api_names: Vec<String> = if contract_api_imports.is_empty() {
+    let mut api_names: Vec<String> = if contract_api_imports.is_empty() {
         api_contract_import_names(src)
     } else {
         contract_api_imports.to_vec()
     };
+    // A same-named local `fn` is the caller's own helper, not the client: drop
+    // the name so the handler stays hard-absent instead of silently calling
+    // the generated client.
+    let local_fns = local_fn_names(src);
+    api_names.retain(|name| !local_fns.iter().any(|f| f == name));
     let mut gen = auto_ui_compiler::ui_gen::VueGenerator::new();
     if !store_deps.is_empty() {
         gen = gen
@@ -1187,16 +1192,16 @@ fn generate_widget_with_lane_stores(
             Expr::Object(pairs) => pairs
                 .iter()
                 .any(|p| expr_contains_contract_call(&p.value, api)),
-            Expr::Block(body) => body.stmts.iter().any(|st| match st {
-                auto_lang_core::ast::Stmt::Expr(e) => expr_contains_contract_call(e, api),
-                _ => false,
-            }),
+            Expr::Block(body) => body
+                .stmts
+                .iter()
+                .any(|st| stmt_contains_contract_call(st, api)),
             Expr::If(if_expr) => if_expr.branches.iter().any(|b| {
                 expr_contains_contract_call(&b.cond, api)
-                    || b.body.stmts.iter().any(|st| match st {
-                        auto_lang_core::ast::Stmt::Expr(e) => expr_contains_contract_call(e, api),
-                        _ => false,
-                    })
+                    || b.body
+                        .stmts
+                        .iter()
+                        .any(|st| stmt_contains_contract_call(st, api))
             }),
             _ => false,
         }
@@ -1490,7 +1495,8 @@ fn api_contract_import_names(src: &str) -> Vec<String> {
             continue;
         };
         let head = head.trim().trim_end_matches(',').trim();
-        if !head.contains(".api") {
+        // Only `back.api` is the contract client; `utils.api` etc. are not.
+        if head != "back.api" {
             continue;
         }
         for name in tail.split(',') {
@@ -1498,6 +1504,27 @@ fn api_contract_import_names(src: &str) -> Vec<String> {
             if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 names.push(name.to_string());
             }
+        }
+    }
+    names
+}
+
+/// PLAN-1073：源里文件级 `fn <name>`（含 `pub`）名——同名时本地函数优先，
+/// 不把调用静默解析成生成客户端（fail-closed）。
+fn local_fn_names(src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let t = line.trim_start();
+        let t = t.strip_prefix("pub ").unwrap_or(t);
+        let Some(rest) = t.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            names.push(name);
         }
     }
     names

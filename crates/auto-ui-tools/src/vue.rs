@@ -8821,15 +8821,20 @@ fn ace_vue_sfcs(
         // PLAN-119：单元级 `use <unit>: <Store>` 的 app 先做组件面 prep（store 片断
         // 内联进源）再交逐 widget lane；否则 widget 侧 `store.X(args)` 未展开。
         let lane_source: String = {
-            // PLAN-1073：`use back.api: …` 是契约客户端导入，不是 store 单元
-            // ——它必须留在源里（旧道基稿据此生成 `@/lib/api` 导入与 `await`），
-            // 组件源 prep 会抹掉它。
+            // PLAN-1073：只有**单元** use（`use <unit>: <Name>`，非包形态
+            // `use { … }`、非契约客户端 `use back.api: …`）需要组件源 prep
+            // （store 片段内联）。prep 会抹掉全部 use 行，所以契约客户端导入
+            // 只在其缺席时才成立——store 单元源不走契约调用承载（见规范边界）。
             let has_store_use = content.lines().any(|line| {
                 let t = line.trim_start();
-                t.starts_with("use ")
-                    && t.contains(':')
-                    && !t.starts_with("use {")
-                    && !t.contains(".api")
+                let Some(rest) = t.strip_prefix("use ") else {
+                    return false;
+                };
+                if !rest.contains(':') || t.starts_with("use {") {
+                    return false;
+                }
+                let module = rest.split(':').next().unwrap_or("").trim();
+                !module.ends_with(".api")
             });
             if has_store_use {
                 project_root_of(at_path)
@@ -8839,6 +8844,9 @@ fn ace_vue_sfcs(
                         )
                         .ok()
                     })
+                    // store 单元源的 prep 输出保持自包含（prep 内联 store 并
+                    // 抹掉文件级 `use` 行）；重新前置 `use back.api …` 会让
+                    // 「包面」生成路径接管并报 `model has no field store`。
                     .map(|p| p.source)
                     .unwrap_or_else(|| content.to_string())
             } else {
