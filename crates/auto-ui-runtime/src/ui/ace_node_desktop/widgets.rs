@@ -1727,11 +1727,31 @@ impl Renderer<'_> {
                     .build()
             }
             "codeblock" => {
-                // PLAN-132：代码块是带圆角边框与 muted 底的容器（共用默认值）。
+                // PLAN-132：代码块是带圆角边框与 muted 底的容器（共用默认值）；
+                // 写了 `lang` 时带一行头部（语言标签 + Copy），与 Vue 通道和旧版参考一致。
                 let text = literal(el, "code").unwrap_or_default();
-                View::container(View::text_styled(text, "text-sm font-mono text-foreground"))
-                    .with_style(parsed)
-                    .build()
+                let body = View::text_styled(text, "text-sm font-mono text-foreground");
+                let block = match literal(el, "lang") {
+                    Some(lang) if !lang.is_empty() => {
+                        let copy = View::Button {
+                            label: "Copy".to_owned(),
+                            onclick: NodeDesktopMsg::BridgeTick,
+                            style: Style::parse("text-xs text-muted-foreground rounded-sm px-1").ok(),
+                            on_right_click: None,
+                            content: None,
+                            disabled: false,
+                            keyboard: None,
+                        };
+                        let header = View::row()
+                            .style("justify-between items-center border-b border-border pb-2")
+                            .child(View::text_styled(lang.to_owned(), "text-xs text-muted-foreground"))
+                            .child(copy)
+                            .build();
+                        View::col().spacing(8).child(header).child(body).build()
+                    }
+                    _ => body,
+                };
+                View::container(block).with_style(parsed).build()
             }
             _ if self.state.button_targets.contains_key(&key) => {
                 // PLAN-131 P4：带 authored onclick 的任意标签（如 command-item）按派发按钮渲染。
@@ -1829,6 +1849,26 @@ impl Renderer<'_> {
                             | StyleClass::ItemsCenter | StyleClass::JustifyCenter
                             | StyleClass::MinHeight(_) | StyleClass::Gap(_))
                     });
+                    // 以触发器为锚的浮层（sheet/dialog）其锚部件占满整行：把锚本身换成
+                    // 一行居中容器，触发器就落在预览区中央（旧版参考：Open 居中）。
+                    let children = children.into_iter().map(|child| match child {
+                        View::Popover {
+                            anchor: crate::ui::view::PopoverAnchor::Widget(anchor),
+                            content,
+                            placement,
+                            open,
+                            on_dismiss,
+                        } => View::Popover {
+                            anchor: crate::ui::view::PopoverAnchor::Widget(Box::new(
+                                View::row().style("justify-center").child(*anchor).build(),
+                            )),
+                            content,
+                            placement,
+                            open,
+                            on_dismiss,
+                        },
+                        other => other,
+                    }).collect::<Vec<_>>();
                     let inner = View::col().spacing(8).children(children);
                     let inner = if inner_style.classes.is_empty() { inner.build() } else { inner.with_style(inner_style).build() };
                     View::container(inner).with_style(parsed).build()
@@ -3420,3 +3460,4 @@ pub(super) fn plan132_default_classes(el: &ComponentViewElement) -> Option<Strin
     }
     auto_ui_compiler::style::base_defaults::tag_default(&el.tag).map(str::to_owned)
 }
+

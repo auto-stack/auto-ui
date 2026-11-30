@@ -568,7 +568,26 @@ impl FrameView<'_> {
             "codeblock" if children.is_empty() => {
                 let code = prop(element, "code").unwrap_or_default().to_owned();
                 let text_style = Style::parse("text-sm font-mono text-foreground").ok();
-                View::container(View::Text { content: code, style: text_style, selectable: true })
+                let body = View::Text { content: code, style: text_style, selectable: true };
+                // 写了 `lang` 时带一行头部（语言标签 + Copy），与组件面、Vue 通道一致。
+                let block = match prop(element, "lang") {
+                    Some(lang) if !lang.is_empty() => {
+                        let header = View::row()
+                            .style("justify-between items-center border-b border-border pb-2")
+                            .child(View::text_styled(lang.to_owned(), "text-xs text-muted-foreground"))
+                            .child(View::button_styled("Copy", NodeDesktopMsg::BridgeTick, "text-xs text-muted-foreground rounded-sm px-1"))
+                            .build();
+                        View::col().spacing(8).child(header).child(body).build()
+                    }
+                    _ => body,
+                };
+                View::container(block).with_style(style.unwrap_or_default()).build()
+            }
+            // PLAN-132：表格单元格是带内边距与下分隔线的容器，表头取 muted 底。
+            "th" | "td" if children.is_empty() => {
+                let text = label.unwrap_or_default().to_owned();
+                let text_style = Style::parse("text-sm text-foreground").ok();
+                View::container(View::Text { content: text, style: text_style, selectable: false })
                     .with_style(style.unwrap_or_default())
                     .build()
             }
@@ -753,7 +772,9 @@ impl FrameView<'_> {
         };
         let open = sheet_is_open(self.session, self.instance, &key)
             || prop(element, "open") == Some("true");
-        // 浮层以触发器为锚并原位渲染（锚留在文档流，面板/遮罩画在其上）。
+        // 浮层以触发器为锚并原位渲染（锚留在文档流，面板/遮罩画在其上）。锚部件
+        // 占满整行，所以把触发器放进一行居中容器——预览区里触发器落在中央。
+        let trigger_view = View::row().style("justify-center").child(trigger_view).build();
         View::Popover {
             anchor: PopoverAnchor::Widget(Box::new(trigger_view)),
             content: Box::new(panel),
