@@ -1,6 +1,6 @@
-# PLAN-093 r2 规范增量
+# DockLayout 与 DockPanel
 
-新增 `docs/specs/ui/dock-layout.md`。SD-01 对应 §1–2，SD-02 对应 §3–4，SD-03 对应 §5。
+交付来源为 [PLAN-093 r2](../../plans/archived/093-dock-layout-and-panels.md)。
 
 ## 1. 受控工作区
 
