@@ -1555,6 +1555,33 @@ pub fn generate_index_html(
     // None = 无声明，零注入）。由调用方经 theme_tree 收集。
     tree_themes_js: Option<&str>,
 ) -> String {
+    // PLAN-132：环境读取集中在这里；`generate_index_html_with_prefs` 只吃参数，
+    // 测试不再改进程环境变量（与并行读环境的用例互相干扰）。
+    let theme_env = std::env::var("AUTO_UI_THEME")
+        .ok()
+        .filter(|t| auto_ui_compiler::style::theme::THEME_PREFS.contains(&t.as_str()));
+    let accent_env = std::env::var("AUTO_UI_ACCENT")
+        .ok()
+        .filter(|a| auto_ui_compiler::style::theme::ACCENT_PRESETS.contains(&a.as_str()));
+    let pref = match theme_env.as_deref() {
+        Some("light") => "light",
+        Some("system") => "system",
+        _ => "dark",
+    };
+    generate_index_html_with_prefs(name, title, composed_theme, tree_themes_js, pref, theme_env, accent_env)
+}
+
+/// `theme_pref` 是 `theme_pref_from_env` 的等价结果（未设置/非法 → `dark`）。
+#[allow(clippy::too_many_arguments)]
+fn generate_index_html_with_prefs(
+    name: &str,
+    title: Option<&str>,
+    composed_theme: Option<&auto_ui_compiler::design_tokens::decl::ComposedTheme>,
+    tree_themes_js: Option<&str>,
+    theme_pref: &str,
+    theme_env: Option<String>,
+    accent_env: Option<String>,
+) -> String {
     // Plan 043 M5: the shadcn template ships fully-populated `.dark` tokens
     // in index.css; the handwritten ash-gui (and the shadcn default) render
     // dark. Without `class="dark"` on <html> the app falls back to the light
@@ -1564,7 +1591,7 @@ pub fn generate_index_html(
     // bootstrap pins `--primary` on <html> when AUTO_UI_ACCENT is set (inline
     // style beats every stylesheet, and a later runtime `applyAccent` — app
     // `accent_color` state — overwrites it again).
-    let dark_attr = if auto_ui_compiler::style::theme::theme_pref_from_env() == "dark" {
+    let dark_attr = if theme_pref == "dark" {
         r#" class="dark""#
     } else {
         ""
@@ -1575,12 +1602,6 @@ pub fn generate_index_html(
     // generated setup reads to seed declared dark_mode/accent_color refs.
     // Both are skipped when the env is unset so a widget's own initial
     // value stands untouched.
-    let theme_env = std::env::var("AUTO_UI_THEME")
-        .ok()
-        .filter(|t| auto_ui_compiler::style::theme::THEME_PREFS.contains(&t.as_str()));
-    let accent_env = std::env::var("AUTO_UI_ACCENT")
-        .ok()
-        .filter(|a| auto_ui_compiler::style::theme::ACCENT_PRESETS.contains(&a.as_str()));
     // Plan 672 条目 6 继承链: env 链（CLI > os-config > pac.at）未解析任何
     // theme 值 → OS 系统主题回退（与 iced PLAN-615 T-04 对称）——内联
     // matchMedia 解析脚本实时跟随；dark class 保留 dark 缺省（resolver 立即
@@ -16829,36 +16850,22 @@ mod plan132_first_frame_theme_tests {
     //! PLAN-132（AC-02）：index.html 首帧引导——system 模式的强调色两档都发布、
     //! 由系统脚本按实际明暗选用；显式模式钉对应档并声明 color-scheme。
     use super::*;
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn html_with(theme: Option<&str>, accent: Option<&str>) -> String {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-        let saved = (
-            std::env::var("AUTO_UI_THEME").ok(),
-            std::env::var("AUTO_UI_ACCENT").ok(),
-        );
-        unsafe {
-            match theme {
-                Some(value) => std::env::set_var("AUTO_UI_THEME", value),
-                None => std::env::remove_var("AUTO_UI_THEME"),
-            }
-            match accent {
-                Some(value) => std::env::set_var("AUTO_UI_ACCENT", value),
-                None => std::env::remove_var("AUTO_UI_ACCENT"),
-            }
-        }
-        let html = generate_index_html("demo", Some("Demo"), None, None::<&str>);
-        unsafe {
-            match saved.0.as_deref() {
-                Some(value) => std::env::set_var("AUTO_UI_THEME", value),
-                None => std::env::remove_var("AUTO_UI_THEME"),
-            }
-            match saved.1.as_deref() {
-                Some(value) => std::env::set_var("AUTO_UI_ACCENT", value),
-                None => std::env::remove_var("AUTO_UI_ACCENT"),
-            }
-        }
-        html
+        let pref = match theme {
+            Some("light") => "light",
+            Some("system") => "system",
+            _ => "dark",
+        };
+        generate_index_html_with_prefs(
+            "demo",
+            Some("Demo"),
+            None,
+            None::<&str>,
+            pref,
+            theme.map(str::to_owned),
+            accent.map(str::to_owned),
+        )
     }
 
     #[test]
