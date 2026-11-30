@@ -1,0 +1,31 @@
+use data_table_view.table_data: DataTableColumn, DataTableCell, DataTableRow
+
+fn browse_column(key str, label str, align str) DataTableColumn {
+    return DataTableColumn { key: key, label: label, align: align, sortable: true }
+}
+
+pub fn browse_columns(id str, first str, second str, third str, fourth str, fifth str, third_align str, fourth_align str) List<DataTableColumn> {
+    return [
+        browse_column("id", id, "right"), browse_column("col1", first, "left"),
+        browse_column("col2", second, "left"), browse_column("col3", third, third_align),
+        browse_column("col4", fourth, fourth_align), browse_column("col5", fifth, "left")
+    ]
+}
+
+pub fn copy_records(rows List) List {
+    var result List = []
+    for row in rows { result.push(row) }
+    return result
+}
+
+pub fn browse_row(item Val) DataTableRow {
+    let item_id = f"${item.id}"
+    return DataTableRow { id: item_id, disabled: false, cells: [
+        DataTableCell { key: "id", text: item_id },
+        DataTableCell { key: "col1", text: item.col1 },
+        DataTableCell { key: "col2", text: item.col2 },
+        DataTableCell { key: "col3", text: item.col3 },
+        DataTableCell { key: "col4", text: item.col4 },
+        DataTableCell { key: "col5", text: item.col5 }
+    ] }
+}

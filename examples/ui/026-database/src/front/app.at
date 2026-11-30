@@ -1,12 +1,55 @@
 // front/app.at — Database Studio SQLite 可视化客户端（Plan 439 M1-M3·App 轨道填洞 ③）
 //
-// 数据库对象树导航 + DataTable 深水区（分页/排序/搜索/类型徽章/万行窗口化）
+// 数据库对象树导航 + DataTableView（分页、排序、搜索和记录选择）
 // + 表结构（Schema/DDL）+ SQL 控制台（执行/耗时/错误反馈）+ 事务级编辑与提交。
 
 use components.tree_util: filter_tree, collect_ids, toggle_id
 // PLAN-047 T-03：官方主题族（无显式默认 → Auto/light；族/模式选择经
 // theme_name + design 数据绑定，测试经 autoui_fixture 驱动，B2 C-03）
 use themes.themes: Auto, Solarized
+use components.browse_data: browse_columns, browse_row, copy_records
+
+fn browse_text(row Val, key str) str {
+    if key == "col1" { return row.col1 }
+    if key == "col2" { return row.col2 }
+    if key == "col3" { return row.col3 }
+    if key == "col4" { return row.col4 }
+    if key == "col5" { return row.col5 }
+    return f"${row.id}"
+}
+
+fn browse_before(a Val, b Val, key str, direction str, table str) bool {
+    if key == "id" {
+        if direction == "desc" { return a.id > b.id }
+        return a.id < b.id
+    }
+    let left = browse_text(a, key)
+    let right = browse_text(b, key)
+    if (table == "products" && key == "col3") || (table == "orders" && key == "col4") {
+        let x = left.slice(1).to_float()
+        let y = right.slice(1).to_float()
+        if x != y {
+            if direction == "desc" { return x > y }
+            return x < y
+        }
+        return a.id < b.id
+    }
+    if (table == "products" && key == "col4") || (table == "categories" && key == "col3") {
+        let x = left.split(" ")[0].to_int()
+        let y = right.split(" ")[0].to_int()
+        if x != y {
+            if direction == "desc" { return x > y }
+            return x < y
+        }
+        return a.id < b.id
+    }
+    if left != right {
+        if direction == "desc" { return left > right }
+        return left < right
+    }
+    // Stable business identity also orders ties in descending sorts.
+    return a.id < b.id
+}
 
 // PLAN-637 B4 注记：本 demo 为 475 组件包形态（widget 内 use { package } 块），
 // 顶层 stylekit use 与之解析互斥（caption_text 判 undefined），caption ×4 暂留
@@ -14,16 +57,19 @@ use themes.themes: Auto, Solarized
 widget App {
     use { package: official from "./components" }
     use { package: tree_view from "../../../../../packages/tree-view" }
-    // PLAN-086：分页交互统一走官方 PaginationControl 包（repo 内兄弟路径，1-based 受控）。
-    use { package: pagination from "../../../../../packages/pagination" }
+    use { package: data_table_view from "../../../../../packages/data-table-view" }
     msg {
         Init,
+        Exit,
         SelectTab(str),
         SelectTable(str),
         SelectView(str),
         SelectIndex(str),
         PageChanged(str),
         SortCol(str),
+        PublishRows,
+        SelectRecord(str),
+        OpenRecord(str, int),
         SearchChanged(str),
         TreeFilterChanged(str),
         SetSql(str),
@@ -39,7 +85,7 @@ widget App {
         InputCityChanged(str),
         InputCountryChanged(str),
         SaveNewRow,
-        DeleteRow(int),
+        DeleteRow(str, int),
         CommitTx,
         RollbackTx,
         ResetDb
@@ -49,6 +95,7 @@ widget App {
         // PLAN-047 T-03：主题族/模式选择态（主题选择，非业务状态）
         var theme_name str = "Auto"
         var dark_mode bool = false
+        native_session bool = false
 
         // ---- 视图与导航状态 ----
         activeTab str = "data"          // "data" | "schema" | "console"
@@ -83,8 +130,6 @@ widget App {
         // ---- 分页与排序状态 ----
         page int = 1
         pageSize int = 10
-        totalPages int = 1
-        totalRows int = 91
         filteredCount int = 91
         showingText str = "Showing 1 - 10 of 91 rows"
         searchKw str = ""
@@ -92,7 +137,7 @@ widget App {
         sortDir str = "asc"
 
         // 列头排序指示
-        hId str = "ID ↑"
+        hId str = "ID"
         hCol1 str = "Company Name"
         hCol2 str = "Contact Name"
         hCol3 str = "City"
@@ -107,9 +152,20 @@ widget App {
 
         // ---- 活跃展示的数据切片 ----
         activeRows = []
+        browseRows = []
+        browseColumns = []
+        browseStatus str = "ready"
+        browseError str = ""
+        browseRevision int = 0
+        selectedId str = ""
+        selectedOnPage bool = false
+        openedRecord str = ""
 
         // ---- 事务与脏数据状态 ----
         dirtyCount int = 0
+        initialCustomers List = []
+        committedCustomers List = []
+        nextCustomerId int = 1
         showNewRowModal bool = false
         newName str = ""
         newContact str = ""
@@ -215,44 +271,16 @@ widget App {
 
     on {
         .Init -> {
-            // 初始化表头与元数据
-            .hId = "ID ↑"
-            .hCol1 = "Company Name"
-            .hCol2 = "Contact Name"
-            .hCol3 = "City"
-            .hCol4 = "Country"
-            .hCol5 = "Phone"
-
-            .schemaColumns = [
-                { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
-                { cid: 1, name: "company_name", type: "TEXT", notnull: "YES", dflt: "NULL", pk: "-" },
-                { cid: 2, name: "contact_name", type: "TEXT", notnull: "NO", dflt: "NULL", pk: "-" },
-                { cid: 3, name: "city", type: "TEXT", notnull: "NO", dflt: "NULL", pk: "-" },
-                { cid: 4, name: "country", type: "TEXT", notnull: "NO", dflt: "NULL", pk: "-" },
-                { cid: 5, name: "phone", type: "TEXT", notnull: "NO", dflt: "NULL", pk: "-" }
-            ]
-            .schemaIndexes = [
-                { name: "pk_customers", cols: "id", unique: "UNIQUE (PRIMARY KEY)" },
-                { name: "idx_customers_country", cols: "country", unique: "INDEX" }
-            ]
-            .schemaDdl = "CREATE TABLE customers (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  company_name TEXT NOT NULL,\n  contact_name TEXT,\n  city TEXT,\n  country TEXT,\n  phone TEXT\n);"
-            .tableStatsText = "Table: customers · 6 Columns · 15 Records in RAM (91 in DB) · ~14 KB"
-
-            // 载入初始数据行切片
-            var sl = []
-            var i = 0
-            for r in .customers {
-                if i < .pageSize {
-                    sl.push(r)
-                }
-                i = i + 1
+            .native_session = Env.track() == "vm"
+            .initialCustomers = copy_records(.customers)
+            .committedCustomers = copy_records(.customers)
+            for record in .customers {
+                if record.id >= .nextCustomerId { .nextCustomerId = record.id + 1 }
             }
-            .activeRows = sl
-            .totalRows = .customers.len()
-            .filteredCount = .customers.len()
-            .totalPages = 2
-            .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
+            .SelectTable("customers")
         }
+
+        .Exit -> { Process.exit(0) }
 
         .SelectTab(tab) -> {
             .activeTab = tab
@@ -265,16 +293,16 @@ widget App {
             .searchKw = ""
             .sortCol = "id"
             .sortDir = "asc"
+            .selectedId = ""
+            .showNewRowModal = false
 
             if tbl == "customers" {
-                .hId = "ID ↑"
+                .hId = "ID"
                 .hCol1 = "Company Name"
                 .hCol2 = "Contact Name"
                 .hCol3 = "City"
                 .hCol4 = "Country"
                 .hCol5 = "Phone"
-                .totalRows = .customers.len()
-                .filteredCount = .customers.len()
                 .schemaColumns = [
                     { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
                     { cid: 1, name: "company_name", type: "TEXT", notnull: "YES", dflt: "NULL", pk: "-" },
@@ -289,26 +317,15 @@ widget App {
                 ]
                 .schemaDdl = "CREATE TABLE customers (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  company_name TEXT NOT NULL,\n  contact_name TEXT,\n  city TEXT,\n  country TEXT,\n  phone TEXT\n);"
                 .tableStatsText = "Table: customers · 6 Columns · 15 Records in RAM · ~14 KB"
-                var sl = []
-                var i = 0
-                for r in .customers {
-                    if i < .pageSize { sl.push(r) }
-                    i = i + 1
-                }
-                .activeRows = sl
-                .totalPages = 2
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
             }
 
             if tbl == "products" {
-                .hId = "ID ↑"
+                .hId = "ID"
                 .hCol1 = "Product Name"
                 .hCol2 = "Category"
                 .hCol3 = "Unit Price"
                 .hCol4 = "Stock Level"
                 .hCol5 = "Status"
-                .totalRows = .products.len()
-                .filteredCount = .products.len()
                 .schemaColumns = [
                     { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
                     { cid: 1, name: "product_name", type: "TEXT", notnull: "YES", dflt: "NULL", pk: "-" },
@@ -323,26 +340,15 @@ widget App {
                 ]
                 .schemaDdl = "CREATE TABLE products (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  product_name TEXT NOT NULL,\n  category TEXT NOT NULL,\n  unit_price REAL NOT NULL DEFAULT 0.0,\n  units_in_stock INTEGER NOT NULL DEFAULT 0,\n  status TEXT NOT NULL DEFAULT 'Active'\n);"
                 .tableStatsText = "Table: products · 6 Columns · 12 Records in RAM · ~18 KB"
-                var sl = []
-                var i = 0
-                for r in .products {
-                    if i < .pageSize { sl.push(r) }
-                    i = i + 1
-                }
-                .activeRows = sl
-                .totalPages = 2
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
             }
 
             if tbl == "orders" {
-                .hId = "Order ID ↑"
+                .hId = "Order ID"
                 .hCol1 = "Customer"
                 .hCol2 = "Order Date"
                 .hCol3 = "Ship Country"
                 .hCol4 = "Freight"
                 .hCol5 = "Status"
-                .totalRows = .orders.len()
-                .filteredCount = .orders.len()
                 .schemaColumns = [
                     { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
                     { cid: 1, name: "customer_id", type: "TEXT", notnull: "YES", dflt: "NULL", pk: "-" },
@@ -357,26 +363,15 @@ widget App {
                 ]
                 .schemaDdl = "CREATE TABLE orders (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  customer_id TEXT NOT NULL,\n  order_date TEXT NOT NULL,\n  ship_country TEXT,\n  freight REAL DEFAULT 0.0,\n  status TEXT NOT NULL\n);"
                 .tableStatsText = "Table: orders · 6 Columns · 10 Records in RAM · ~12 KB"
-                var sl = []
-                var i = 0
-                for r in .orders {
-                    if i < .pageSize { sl.push(r) }
-                    i = i + 1
-                }
-                .activeRows = sl
-                .totalPages = 1
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
             }
 
             if tbl == "categories" {
-                .hId = "ID ↑"
+                .hId = "ID"
                 .hCol1 = "Category Name"
                 .hCol2 = "Description"
                 .hCol3 = "Total Products"
                 .hCol4 = "Status"
                 .hCol5 = "Extra"
-                .totalRows = .categories.len()
-                .filteredCount = .categories.len()
                 .schemaColumns = [
                     { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
                     { cid: 1, name: "name", type: "TEXT", notnull: "YES", dflt: "NULL", pk: "-" },
@@ -387,22 +382,15 @@ widget App {
                 ]
                 .schemaDdl = "CREATE TABLE categories (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  name TEXT NOT NULL,\n  description TEXT\n);"
                 .tableStatsText = "Table: categories · 3 Columns · 8 Records in RAM · ~6 KB"
-                var sl = []
-                for r in .categories { sl.push(r) }
-                .activeRows = sl
-                .totalPages = 1
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
             }
 
             if tbl == "employees" {
-                .hId = "ID ↑"
+                .hId = "ID"
                 .hCol1 = "First Name"
                 .hCol2 = "Last Name"
                 .hCol3 = "Title"
                 .hCol4 = "Department"
                 .hCol5 = "Extension"
-                .totalRows = .employees.len()
-                .filteredCount = .employees.len()
                 .schemaColumns = [
                     { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
                     { cid: 1, name: "first_name", type: "TEXT", notnull: "YES", dflt: "NULL", pk: "-" },
@@ -415,22 +403,15 @@ widget App {
                 ]
                 .schemaDdl = "CREATE TABLE employees (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  first_name TEXT NOT NULL,\n  last_name TEXT NOT NULL,\n  title TEXT,\n  department TEXT\n);"
                 .tableStatsText = "Table: employees · 5 Columns · 6 Records in RAM · ~8 KB"
-                var sl = []
-                for r in .employees { sl.push(r) }
-                .activeRows = sl
-                .totalPages = 1
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
             }
 
             if tbl == "audit_logs" {
-                .hId = "Log ID ↑"
+                .hId = "Log ID"
                 .hCol1 = "Timestamp"
                 .hCol2 = "Action"
                 .hCol3 = "User"
                 .hCol4 = "Client IP"
                 .hCol5 = "Result Code"
-                .totalRows = .audit_logs.len()
-                .filteredCount = .audit_logs.len()
                 .schemaColumns = [
                     { cid: 0, name: "id", type: "INTEGER", notnull: "YES", dflt: "NULL", pk: "PK" },
                     { cid: 1, name: "timestamp", type: "TEXT", notnull: "YES", dflt: "CURRENT_TIMESTAMP", pk: "-" },
@@ -445,21 +426,17 @@ widget App {
                 ]
                 .schemaDdl = "CREATE TABLE audit_logs (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  action TEXT NOT NULL,\n  user TEXT NOT NULL,\n  ip_address TEXT,\n  status TEXT NOT NULL\n);"
                 .tableStatsText = "Table: audit_logs · 6 Columns · 12 Records in RAM (10,000 in DB) · ~1.2 MB"
-                var sl = []
-                var i = 0
-                for r in .audit_logs {
-                    if i < .pageSize { sl.push(r) }
-                    i = i + 1
-                }
-                .activeRows = sl
-                .totalPages = 2
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
             }
+            .PublishRows()
         }
 
         .SelectView(viewName) -> {
             .activeTable = viewName
             .activeType = "view"
+            .sortCol = "id"
+            .sortDir = "asc"
+            .selectedId = ""
+            .showNewRowModal = false
             .page = 1
             .searchKw = ""
             .hId = "View ID"
@@ -477,118 +454,141 @@ widget App {
                 { cid: 3, name: "total", type: "REAL", notnull: "YES", dflt: "0.0", pk: "-" }
             ]
             .schemaIndexes = []
-            var sl = []
-            var i = 0
-            for r in .orders {
-                if i < .pageSize { sl.push(r) }
-                i = i + 1
-            }
-            .activeRows = sl
-            .totalRows = .orders.len()
-            .filteredCount = .orders.len()
-            .totalPages = 1
-            .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
+            .PublishRows()
         }
 
         .SelectIndex(idxName) -> {
             .activeTable = idxName
             .activeType = "index"
+            .page = 1
+            .searchKw = ""
+            .selectedId = ""
+            .showNewRowModal = false
             .activeTab = "schema"
             .tableStatsText = f"Index: ${idxName} · B-Tree Index"
             .schemaDdl = f"CREATE INDEX ${idxName} ON orders (customer_id);"
+            .PublishRows()
         }
 
-        // PLAN-086：统一受控分页入口——changed {page,pageSize} → 应用更新
-        // 受控值并按活动表重切片；显示页与真实行由同一 start/offset 推导。
-        .PageChanged(ev str) -> {
-            .page = json.parse(ev).page
-            .pageSize = json.parse(ev).pageSize
-            var start int = (.page - 1) * .pageSize
-            var sl = []
-            if .activeTable == "customers" {
-                var i = 0
-                for r in .customers {
-                    if i >= start && i < start + .pageSize { sl.push(r) }
-                    i = i + 1
-                }
+        .PublishRows -> {
+            .browseRevision = .browseRevision + 1
+            .openedRecord = ""
+            .selectedOnPage = false
+            .browseStatus = "ready"
+            .browseError = ""
+            var source List = []
+            var sort_table str = .activeTable
+            if .activeTable == "customers" { source = .customers }
+            if .activeTable == "products" { source = .products }
+            if .activeTable == "orders" { source = .orders }
+            if .activeTable == "categories" { source = .categories }
+            if .activeTable == "employees" { source = .employees }
+            if .activeTable == "audit_logs" { source = .audit_logs }
+            if .activeTable == "order_summary" && .activeType == "view" {
+                source = .orders
+                sort_table = "orders"
             }
-            if .activeTable == "products" {
-                var i2 = 0
-                for r in .products {
-                    if i2 >= start && i2 < start + .pageSize { sl.push(r) }
-                    i2 = i2 + 1
-                }
+            if .activeTable == "product_catalog" && .activeType == "view" {
+                source = .products
+                sort_table = "products"
             }
-            if .activeTable == "audit_logs" {
-                var i3 = 0
-                for r in .audit_logs {
-                    if i3 >= start && i3 < start + .pageSize { sl.push(r) }
-                    i3 = i3 + 1
-                }
+            if .activeType == "index" { .browseStatus = "empty" }
+            if .activeTable == "regions" {
+                .browseStatus = "error"
+                .browseError = f"Data unavailable for ${.activeTable}"
+                .tableStatsText = f"Table: ${.activeTable} · Data unavailable"
+                .schemaColumns = []
+                .schemaIndexes = []
+                .schemaDdl = ""
             }
-            .activeRows = sl
-            .showingText = f"Showing ${start + 1} - ${start + sl.len()} of ${.filteredCount} rows"
-        }
-
-        .SortCol(col) -> {
-            if .sortCol == col {
-                if .sortDir == "asc" {
-                    .sortDir = "desc"
-                } else {
-                    .sortDir = "asc"
-                }
+            if .browseStatus == "ready" {
+                let money_column = if sort_table == "products" { "right" } else { "left" }
+                let quantity_column = if sort_table == "products" || sort_table == "orders" { "right" } else { "left" }
+                .browseColumns = browse_columns(.hId, .hCol1, .hCol2, .hCol3, .hCol4, .hCol5, money_column, quantity_column)
             } else {
-                .sortCol = col
-                .sortDir = "asc"
+                .browseColumns = []
             }
-
-            // 更新指示箭头
-            if col == "id" {
-                if .sortDir == "asc" { .hId = "ID ↑" } else { .hId = "ID ↓" }
-            }
-            if col == "col1" {
-                if .sortDir == "asc" { .hCol1 = "Company Name ↑" } else { .hCol1 = "Company Name ↓" }
-            }
-
-            // 倒序重排当前切片（模拟排序）
-            var rev = []
-            var n = .activeRows.len()
-            var k = n - 1
-            while k >= 0 {
-                var j = 0
-                for r in .activeRows {
-                    if j == k {
-                        rev.push(r)
-                    }
-                    j = j + 1
+            var ordered List = []
+            for item in source {
+                if .searchKw == "" || item.col1.contains(.searchKw) || item.col2.contains(.searchKw) || item.col3.contains(.searchKw) || item.col4.contains(.searchKw) || item.col5.contains(.searchKw) {
+                    ordered.push(item)
                 }
-                k = k - 1
             }
-            .activeRows = rev
+            var sort_index int = 1
+            while sort_index < ordered.len() {
+                let current = ordered[sort_index]
+                var target int = sort_index
+                while target > 0 && browse_before(current, ordered[target - 1], .sortCol, .sortDir, sort_table) {
+                    ordered[target] = ordered[target - 1]
+                    target = target - 1
+                }
+                ordered[target] = current
+                sort_index = sort_index + 1
+            }
+            .filteredCount = ordered.len()
+            let remainder = .filteredCount % .pageSize
+            let pages = (.filteredCount - remainder) / .pageSize + (if remainder > 0 { 1 } else { 0 })
+            if pages == 0 { .page = 1 }
+            if pages > 0 && .page > pages { .page = pages }
+            let start = (.page - 1) * .pageSize
+            var records List = []
+            var visible List = []
+            var i int = 0
+            for item in ordered {
+                if i >= start && i < start + .pageSize {
+                    let item_id = f"${item.id}"
+                    records.push(item)
+                    visible.push(browse_row(item))
+                    if item_id == .selectedId { .selectedOnPage = true }
+                }
+                i = i + 1
+            }
+            .activeRows = records
+            .browseRows = visible
+            .showingText = if records.len() == 0 { "Showing 0 rows" } else { f"Showing ${start + 1} - ${start + records.len()} of ${.filteredCount} rows" }
+        }
+
+        .PageChanged(raw str) -> {
+            let request = json.parse(raw)
+            if request.scopeId == .activeType + "/" + .activeTable && request.baseRevision == .browseRevision {
+                .page = request.page
+                .pageSize = request.pageSize
+                .PublishRows()
+            }
+        }
+
+        .SortCol(raw str) -> {
+            let request = json.parse(raw)
+            if request.scopeId == .activeType + "/" + .activeTable && request.baseRevision == .browseRevision {
+                .sortCol = request.key
+                .sortDir = request.direction
+                .page = 1
+                .PublishRows()
+            }
         }
 
         .SearchChanged(kw) -> {
             .searchKw = kw
-            if kw == "" {
-                var sl = []
-                var i = 0
-                for r in .customers {
-                    if i < .pageSize { sl.push(r) }
-                    i = i + 1
-                }
-                .activeRows = sl
-                .filteredCount = .customers.len()
-                .showingText = f"Showing 1 - ${sl.len()} of ${.totalRows} rows"
-            } else {
-                var filtered = []
-                for r in .customers {
-                    if r.col1.contains(kw) || r.col2.contains(kw) || r.col3.contains(kw) || r.col4.contains(kw) {
-                        filtered.push(r)
+            .page = 1
+            .PublishRows()
+        }
+
+        .SelectRecord(raw str) -> {
+            let request = json.parse(raw)
+            if request.scopeId == .activeType + "/" + .activeTable && request.baseRevision == .browseRevision {
+                .selectedId = request.rowId
+                .selectedOnPage = true
+                .openedRecord = ""
+            }
+        }
+
+        .OpenRecord(id str, revision int) -> {
+            if revision == .browseRevision && id == .selectedId && .selectedOnPage {
+                for record in .activeRows {
+                    if f"${record.id}" == id {
+                        .openedRecord = f"Record ${id} · ${record.col1} · ${record.col2}"
                     }
                 }
-                .activeRows = filtered
-                .filteredCount = filtered.len()
-                .showingText = f"Filtered: ${filtered.len()} matches of ${.totalRows} rows"
             }
         }
 
@@ -702,45 +702,52 @@ widget App {
         .InputCountryChanged(v) -> { .newCountry = v }
 
         .SaveNewRow -> {
-            var newId = .customers.len() + 1
-            var r = { id: newId, col1: .newName, col2: .newContact, col3: .newCity, col4: .newCountry, col5: "N/A" }
-            .customers.push(r)
-            .activeRows.push(r)
-            .dirtyCount = .dirtyCount + 1
-            .showNewRowModal = false
-            .totalRows = .customers.len()
-            .txStatusMsg = f"1 row staged for insert (Uncommitted: ${.dirtyCount})"
+            if .activeType == "table" && .activeTable == "customers" {
+                let record = { id: .nextCustomerId, col1: .newName, col2: .newContact, col3: .newCity, col4: .newCountry, col5: "N/A" }
+                .nextCustomerId = .nextCustomerId + 1
+                .customers.push(record)
+                .dirtyCount = .dirtyCount + 1
+                .showNewRowModal = false
+                .txStatusMsg = f"1 row staged for insert (Uncommitted: ${.dirtyCount})"
+                .PublishRows()
+            }
         }
 
-        .DeleteRow(idx) -> {
-            var remaining = []
-            var j = 0
-            for r in .activeRows {
-                if j != idx {
-                    remaining.push(r)
+        .DeleteRow(id str, revision int) -> {
+            if revision == .browseRevision && .activeType == "table" && .activeTable == "customers" && id == .selectedId && .selectedOnPage {
+                var remaining List = []
+                for record in .customers {
+                    if f"${record.id}" != id { remaining.push(record) }
                 }
-                j = j + 1
+                if remaining.len() != .customers.len() {
+                    .customers = remaining
+                    .selectedId = ""
+                    .dirtyCount = .dirtyCount + 1
+                    .txStatusMsg = f"Row deleted (Uncommitted: ${.dirtyCount})"
+                    .PublishRows()
+                }
             }
-            .customers = remaining
-            .activeRows = remaining
-            .dirtyCount = .dirtyCount + 1
-            .totalRows = remaining.len()
-            .txStatusMsg = f"Row deleted (Uncommitted: ${.dirtyCount})"
         }
 
         .CommitTx -> {
+            .committedCustomers = copy_records(.customers)
             .dirtyCount = 0
             .txStatusMsg = "✓ Transaction COMMITTED: changes persisted to SQLite engine."
         }
 
         .RollbackTx -> {
+            .customers = copy_records(.committedCustomers)
             .dirtyCount = 0
             .txStatusMsg = "↺ Transaction ROLLED BACK: all uncommitted changes discarded."
+            .PublishRows()
         }
 
         .ResetDb -> {
+            .customers = copy_records(.initialCustomers)
+            .committedCustomers = copy_records(.initialCustomers)
             .dirtyCount = 0
             .txStatusMsg = "Database reset to initial demo snapshot."
+            .PublishRows()
         }
     }
 
@@ -784,6 +791,9 @@ widget App {
                         onclick: .ResetDb,
                         style: "px-2.5 py-1 text-xs rounded border border-border bg-background hover:bg-accent text-muted-foreground"
                     }
+                    if .native_session {
+                        button "Exit Database" { onclick: .Exit, style: "px-2.5 py-1.5 text-xs rounded border border-border" }
+                    }
                 }
             }
 
@@ -800,7 +810,7 @@ widget App {
                         }
                     }
                     col (style: "flex-1 overflow-y-auto p-2 min-h-0") {
-                        TreeView (nodes: .dbNodes, expanded: .dbExpanded, selected: .dbSelId, on_toggle: .DbToggle, on_select: .DbSelect, directory: true) {}
+                        TreeView (nodes: .dbNodes, expanded: .dbExpanded, selected: .dbSelId, ontoggle: .DbToggle($event), onselect: .DbSelect($event), directory: true) {}
                     }
                 }
 
@@ -846,15 +856,14 @@ widget App {
                                     }
                                     button "+ Add Row" {
                                         onclick: .ToggleNewRowModal,
+                                        disabled: .activeType != "table" || .activeTable != "customers",
                                         size: "sm",
                                         style: "h-8 px-2.5 text-xs rounded-md bg-primary text-primary-foreground font-medium hover:bg-primary/90"
                                     }
                                 }
 
-                                // PLAN-086：受控分页统一组件（1-based；行切片/搜索/排序仍归应用）。
                                 row (style: "items-center gap-1.5 shrink-0 text-xs") {
                                     text .showingText { style: "text-[11px] text-muted-foreground whitespace-nowrap" }
-                                    PaginationControl (page: .page, pageSize: .pageSize, total: .filteredCount, hideWhenSingle: false, showPageSize: true, pageSizes: [10, 25, 50], onchanged: .PageChanged($event)) {}
                                 }
                             }
 
@@ -875,49 +884,26 @@ widget App {
                                 }
                             }
 
-                            // DataTable 表格区
-                            col (style: "flex-1 border rounded-lg overflow-auto bg-card min-h-0 min-w-0") {
-                                table {
-                                    table-header {
-                                        table-row {
-                                            table-head (onclick: () => { .SortCol("id") }, text: .hId, style: "cursor-pointer select-none font-semibold px-2 py-1 text-xs w-16 whitespace-nowrap") {}
-                                            table-head (onclick: () => { .SortCol("col1") }, text: .hCol1, style: "cursor-pointer select-none font-semibold px-2 py-1 text-xs whitespace-nowrap") {}
-                                            table-head (text: .hCol2, style: "font-semibold px-2 py-1 text-xs whitespace-nowrap") {}
-                                            table-head (text: .hCol3, style: "font-semibold px-2 py-1 text-xs whitespace-nowrap") {}
-                                            table-head (text: .hCol4, style: "font-semibold px-2 py-1 text-xs whitespace-nowrap") {}
-                                            table-head (text: .hCol5, style: "font-semibold px-2 py-1 text-xs whitespace-nowrap") {}
-                                            table-head (text: "", style: "w-12 px-1 py-1") {}
-                                        }
-                                    }
-                                    table-body {
-                                        for i, r in .activeRows {
-                                            table-row (key: "ar-" + i) {
-                                                table-cell (text: f"${r.id}", style: "font-mono text-xs px-2 py-1 tabular-nums text-muted-foreground") {}
-                                                table-cell (text: r.col1, style: "text-xs px-2 py-1 font-medium") {}
-                                                table-cell (text: r.col2, style: "text-xs px-2 py-1") {}
-                                                table-cell (text: r.col3, style: "text-xs px-2 py-1") {}
-                                                table-cell (text: r.col4, style: "text-xs px-2 py-1") {}
-                                                table-cell {
-                                                    if r.col5 == "Active" || r.col5 == "Shipped" || r.col5 == "200 OK" {
-                                                        badge (text: r.col5, variant: "default") {}
-                                                    } else if r.col5 == "Discontinued" || r.col5 == "Processing" {
-                                                        badge (text: r.col5, variant: "secondary") {}
-                                                    } else {
-                                                        text r.col5 { style: "text-xs text-muted-foreground" }
-                                                    }
-                                                }
-                                                table-cell (style: "px-1 py-0.5 text-right") {
-                                                    button "🗑" {
-                                                        onclick: .DeleteRow(i),
-                                                        size: "sm",
-                                                        style: "h-6 w-6 p-0 text-xs text-destructive hover:bg-destructive/10 rounded"
-                                                    }
-                                                }
-                                            }
-                                        }
+                            row (style: "items-center gap-2 flex-wrap") {
+                                button "Open selected record" {
+                                    onclick: .OpenRecord(.selectedId, .browseRevision), disabled: !.selectedOnPage
+                                }
+                                if .activeType == "table" && .activeTable == "customers" {
+                                    button "Delete selected record" {
+                                        onclick: .DeleteRow(.selectedId, .browseRevision), disabled: !.selectedOnPage,
+                                        style: "text-destructive"
                                     }
                                 }
+                                if .openedRecord != "" {
+                                    text .openedRecord { style: "text-sm text-foreground" }
+                                }
                             }
+                            DataTableView (columns: .browseColumns, rows: .browseRows, selectedId: .selectedId,
+                                page: .page, pageSize: .pageSize, total: .filteredCount, status: .browseStatus,
+                                errorMessage: .browseError, sortKey: .sortCol, sortDirection: .sortDir,
+                                scopeId: .activeType + "/" + .activeTable, revision: .browseRevision,
+                                showPageSize: true, pageSizes: [10, 25, 50], onsortRequested: .SortCol($event),
+                                onselectionRequested: .SelectRecord($event), onpageRequested: .PageChanged($event)) {}
                         }
                     }
 

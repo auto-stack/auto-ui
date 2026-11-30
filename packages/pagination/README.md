@@ -31,6 +31,7 @@
 | `disabled` | `bool = false` | 全部按钮禁用 |
 | `showPageSize` | `bool = false` | 容量切换按钮组可见性 |
 | `pageSizes` | `List = [10, 25, 50]` | 容量候选（去重保序；非正数具名错误；当前 pageSize 不在候选时挂载期补尾） |
+| `eventContext` | `str = ""` | 宿主可为嵌套动作提供上下文。设置后 changed 携带 `context`，过期上下文不发动作。 |
 
 ## 事件
 

@@ -185,15 +185,23 @@ fn p113_026_vue_browser_evidence() {
     let sfc = multi.widgets.iter().find(|w| w.name == "App").expect("App SFC");
     for tok in [
         "Database Studio", "Data", "Schema", "SQL", "customers", "products", "orders",
-        "RunSql", "CommitTx", "RollbackTx", "v-for", ":class", "PaginationControl",
+        "RunSql", "CommitTx", "RollbackTx", "v-for", ":class", "DataTableView",
     ] {
         assert!(sfc.sfc.contains(tok), "generated App.vue missing `{tok}`");
     }
     assert!(stores.is_empty(), "026 has no store units: {stores:?}");
 
     // 站点脚手架。
-    let out = Path::new("D:/autostack/plan-artifacts/plan-113/sites/026-database");
-    let _ = std::fs::remove_dir_all(&out);
+    let root_dir = std::env::var_os("P113_026_ARTIFACT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("D:/autostack/plan-artifacts/plan-113/sites"));
+    std::fs::create_dir_all(&root_dir).expect("create browser evidence root");
+    let out = tempfile::Builder::new()
+        .prefix("026-database-")
+        .tempdir_in(&root_dir)
+        .expect("create isolated browser evidence directory")
+        .keep();
+    let out = out.as_path();
     std::fs::create_dir_all(out.join("components")).expect("mkdir components");
     std::fs::write(out.join("a2x_rt.mjs"), &multi.runtime_mjs).expect("write runtime");
     for w in &multi.widgets {
@@ -205,10 +213,11 @@ fn p113_026_vue_browser_evidence() {
                 .unwrap_or_else(|e| panic!("write components/{}.vue: {e}", w.name));
         }
     }
-    // 包组件 SFC（PaginationControl/TreeView/TreeIcon）走与 App 同一条 lane
+    // 包组件 SFC（DataTableView/PaginationControl/TreeView/TreeIcon）走与 App 同一条 lane
     // 产品道（`generate_sfcs_with_lane_product`——官方 ACE-VUE 组件腿同入口），
     // 落 src/components/{W}.vue 位；rt href=`../a2x_rt.mjs`（组件位相对引用）。
     for (rel, widget) in [
+        ("packages/data-table-view/data_table_view.at", "DataTableView"),
         ("packages/pagination/pagination_control.at", "PaginationControl"),
         ("packages/tree-view/tree_view.at", "TreeView"),
         ("packages/tree-view/tree_icon.at", "TreeIcon"),
