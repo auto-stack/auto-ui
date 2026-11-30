@@ -202,6 +202,23 @@ fn run_internal_vm_http_server(entry: &str) -> i32 {
             return 2;
         }
     };
+    // 与 `serve_vm` 同款模块搜索目录注入：split 模式 api.at 的 `use types`
+    // 从 `<工程>/src/front` 解析（评审 R-02）。工程根 = 入口所在 pac.at 目录。
+    let front = std::path::Path::new(entry)
+        .ancestors()
+        .find(|dir| dir.join("pac.at").is_file())
+        .map(|project| project.join("src").join("front"))
+        .or_else(|| std::env::current_dir().ok().map(|cwd| cwd.join("src").join("front")));
+    if let Some(front) = front.filter(|front| front.exists()) {
+        let joined = front.to_string_lossy().to_string();
+        let existing = std::env::var("AUTO_SOURCE_DIRS").unwrap_or_default();
+        let combined = if existing.is_empty() {
+            joined
+        } else {
+            format!("{existing};{joined}")
+        };
+        unsafe { std::env::set_var("AUTO_SOURCE_DIRS", combined) };
+    }
     auto_web::http_server::reset_serve_state();
     auto_web::install_http_service_host_if_absent();
     let launch = auto_web::service_launch(config);

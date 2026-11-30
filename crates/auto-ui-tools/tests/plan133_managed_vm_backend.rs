@@ -848,3 +848,43 @@ fn v04_plain_vm_app_keeps_the_in_process_session() {
     drop(backends);
     eprintln!("[plan133] v04 elapsed {:.3}s", started.elapsed().as_secs_f64());
 }
+
+/// 评审 R-02：`api.at` 经 `use types` 引用 `src/front/types.at`（split 模式
+/// 既有形态）——受管子进程与 AutoMan `serve_vm` 同款注入 `src/front` 模块
+/// 搜索目录后可解析，并经真实请求返回计算结果。
+#[test]
+fn v01_backend_imports_front_modules_like_the_service_entry() {
+    let started = Instant::now();
+    let scratch = scratch("v01-front");
+    let policy = [("dl-alpha", CRED_ALPHA)];
+    write_policy(&scratch.root, &policy);
+    let daemon = Daemon::start(&scratch.root, &policy, "dl.fpack/1");
+    write_manifest(&scratch.root, &[("dl-alpha", daemon.port)], "dl.fpack/1");
+    let port = free_port();
+    let app = write_app(&scratch.root, "dl-alpha", "dl-alpha", port, r#"
+use types
+
+#[api(method = "GET", path = "/api/limit")]
+pub fn limit() int {
+    return types.limit() * 2
+}
+"#);
+    std::fs::create_dir_all(app.join("src/front")).unwrap();
+    std::fs::write(app.join("src/front/types.at"), "pub fn limit() int { return 21 }
+").unwrap();
+    let output = write_output(&scratch.root, &[("dl-alpha".into(), app, port)]);
+
+    let backends = start(&output).expect("the managed backend resolves front modules");
+    let (status, body) = http(
+        &format!("http://127.0.0.1:{port}"),
+        "GET",
+        "/api/limit",
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!((status, body.trim()), (200, "42"));
+    drop(backends);
+    assert!(wait_closed(port));
+    eprintln!("[plan133] v01-front elapsed {:.3}s", started.elapsed().as_secs_f64());
+}

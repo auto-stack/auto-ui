@@ -461,10 +461,11 @@ fn absolute(path: &Path) -> AutoResult<PathBuf> {
         .map_err(|err| format!("resolve {}: {err}", full.display()).into())
 }
 
-/// 就绪裁决：子进程按 service 模式启动，bind 完成即翻 Ready——只认
-/// `/__auto/health/ready` 的 2xx（带服务身份），不以 TCP connect 冒充就绪。
-/// 子进程在就绪前退出、取消、或超出预算都是具名失败——不带着未就绪的端口
-/// 发布路由。
+/// 就绪裁决：子进程按 service 模式启动，bind 完成即翻 Ready。受管路径用
+/// 自有探针（不用 `probe_service_ready`——它为 Rust 生成后端把 404 也算就绪、
+/// 把 204 算未就绪）：只认 `/__auto/health/ready` 的 2xx，且回执的服务身份
+/// 必须就是本子进程（`bound` = 本 loopback 端口、`instance_id` = `svc-<pid>-…`）
+/// ——端口在启动前核验后仍可能被他人抢占，身份不符不得发布路由。
 fn wait_managed_ready(child: &crate::proc_host::TrackedChild, port: u16) -> Result<(), String> {
     let deadline = Instant::now() + READY_BUDGET;
     loop {
@@ -479,7 +480,7 @@ fn wait_managed_ready(child: &crate::proc_host::TrackedChild, port: u16) -> Resu
                 "受管 VM 后端在就绪前退出（status {status}）"
             ));
         }
-        if crate::rust_ui::probe_service_ready(port) == Some(true) {
+        if managed_ready(port, child.id) {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -490,6 +491,68 @@ fn wait_managed_ready(child: &crate::proc_host::TrackedChild, port: u16) -> Resu
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// `true` 当且仅当 `port` 上的 `/__auto/health/ready` 回 2xx 且服务身份是
+/// `pid` 起的那个 loopback 监听。非 HTTP 应答、非 2xx、坏 JSON、身份不符
+/// 一律 `false`（按未就绪继续等）。
+fn managed_ready(port: u16, pid: u32) -> bool {
+    use std::io::{Read, Write};
+    let Ok(address) = format!("127.0.0.1:{port}").parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(800))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    if stream
+        .write_all(
+            b"GET /__auto/health/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .is_err()
+    {
+        return false;
+    }
+    let mut raw = Vec::new();
+    let _ = stream.take(8192).read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw);
+    let status: u16 = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return false;
+    }
+    let Some((headers, raw_body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    // 服务面可以 chunked 回健康体（`Connection: close` 不保证定长）：解首块。
+    let body = if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        match chunked_first(raw_body.as_bytes()) {
+            Some(chunk) => String::from_utf8_lossy(&chunk).into_owned(),
+            None => return false,
+        }
+    } else {
+        raw_body.trim().to_string()
+    };
+    let Ok(identity) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return false;
+    };
+    identity["bound"].as_str() == Some(&format!("127.0.0.1:{port}"))
+        && identity["instance_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with(&format!("svc-{pid}-")))
+}
+
+/// 解 chunked 体的首块：`<十六进制长度>\r\n<字节>\r\n…`。
+fn chunked_first(mut raw: &[u8]) -> Option<Vec<u8>> {
+    let line_end = raw.windows(2).position(|w| w == b"\r\n")?;
+    let length = usize::from_str_radix(String::from_utf8_lossy(&raw[..line_end]).trim(), 16).ok()?;
+    raw = &raw[line_end + 2..];
+    Some(raw.get(..length)?.to_vec())
 }
 
 fn validate_assignments(
@@ -705,6 +768,102 @@ mod tests {
         let round: DesktopBackend =
             serde_json::from_value(serde_json::to_value(&managed).unwrap()).unwrap();
         assert!(round.managed_process());
+    }
+
+    /// PLAN-133 review R-01：起一个 loopback 桩监听，按 `respond(port)` 给出的
+    /// 状态行与应答体回包（`chunked` = 以 chunk 帧回包，`respond` 给出帧体）。
+    fn ready_stub_with(
+        chunked: bool,
+        respond: impl Fn(u16) -> (&'static str, String) + Send + 'static,
+    ) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 512];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let (status_line, body) = respond(port);
+                let framing = if chunked {
+                    format!("Transfer-Encoding: chunked")
+                } else {
+                    format!("Content-Length: {}", body.len())
+                };
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "{status_line}\r\nContent-Type: application/json\r\n{framing}\r\nConnection: close\r\n\r\n{body}"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        port
+    }
+
+    fn ready_stub(respond: impl Fn(u16) -> (&'static str, String) + Send + 'static) -> u16 {
+        ready_stub_with(false, respond)
+    }
+
+    /// 受管就绪只认 2xx 且身份是本子进程：404（Rust 生成后端的宽判）、204、
+    /// 他人监听（`instance_id`/`bound` 不符）、坏 JSON 一律不算就绪。
+    #[test]
+    fn managed_ready_requires_2xx_and_the_child_identity() {
+        let pid = std::process::id();
+        let identity = |status: &'static str, instance: String, bound: String| {
+            ready_stub(move |_port| {
+                (
+                    status,
+                    format!("{{\"instance_id\":\"{instance}\",\"bound\":\"{bound}\"}}"),
+                )
+            })
+        };
+        let not_ready = "HTTP/1.1 503 Service Unavailable";
+
+        // 正控：本子进程、本端口；chunked 健康体（真实服务面的回包形态）同判。
+        let positive = ready_stub(move |port| {
+            (
+                "HTTP/1.1 200 OK",
+                format!("{{\"instance_id\":\"svc-{pid}-18ec\",\"bound\":\"127.0.0.1:{port}\"}}"),
+            )
+        });
+        assert!(managed_ready(positive, pid));
+        let chunked = ready_stub_with(true, move |port| {
+            let body =
+                format!("{{\"instance_id\":\"svc-{pid}-18ec\",\"bound\":\"127.0.0.1:{port}\"}}");
+            ("HTTP/1.1 200 OK", format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len()))
+        });
+        assert!(managed_ready(chunked, pid), "chunked 健康体可判就绪");
+
+        assert!(
+            !managed_ready(identity(not_ready, format!("svc-{pid}-1"), "127.0.0.1:1".into()), pid),
+            "503 starting = 未就绪"
+        );
+        assert!(
+            !managed_ready(identity("HTTP/1.1 404 Not Found", format!("svc-{pid}-1"), "127.0.0.1:1".into()), pid),
+            "404（陌生监听者）不算就绪"
+        );
+        assert!(
+            !managed_ready(identity("HTTP/1.1 204 No Content", String::new(), String::new()), pid),
+            "204 无身份不算就绪"
+        );
+        let other_pid = ready_stub(move |port| {
+            (
+                "HTTP/1.1 200 OK",
+                format!("{{\"instance_id\":\"svc-{}-18ec\",\"bound\":\"127.0.0.1:{port}\"}}", pid + 1),
+            )
+        });
+        assert!(!managed_ready(other_pid, pid), "他人的服务实例不算本子进程");
+        let other_port = identity("HTTP/1.1 200 OK", format!("svc-{pid}-1"), "127.0.0.1:1".into());
+        assert!(!managed_ready(other_port, pid), "bound 不是本端口不算就绪");
+        let broken = ready_stub(|_| ("HTTP/1.1 200 OK", "not json".to_string()));
+        assert!(!managed_ready(broken, pid));
+        let unreachable = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            port
+        };
+        assert!(!managed_ready(unreachable, pid), "无监听 = 未就绪");
     }
 
     #[test]

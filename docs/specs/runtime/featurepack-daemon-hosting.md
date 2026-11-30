@@ -217,12 +217,16 @@ bundle JSON 无 `process` 字段按未声明处理。
    接口不符、受管配置不可读/无主体条目）、`NotDeclared`（未登记）一律具名
    拒绝——**不沿用** Rust 分支的「Offline 不阻断」降级，也不落入进程内后端。
 3. **子进程**：本工具二进制自身（`current_exe`）的 `--internal-vm-http-server
-   <api.at>` 臂，cwd = App 根。env：`AUTO_HTTP_PORT=<back_port>`，剔除
-   `AUTO_HTTP_BASE`，再按 §5 同序投递宿主配置（先剔除继承同名键再写值）。
+   <api.at>` 臂，cwd = App 根，并把 `<工程>/src/front` 注入 `AUTO_SOURCE_DIRS`
+   （与 `serve_vm` 同款：split 形态 `api.at` 的 `use types` 从前端目录解析）。
+   env：`AUTO_HTTP_PORT=<back_port>`，剔除 `AUTO_HTTP_BASE`，再按 §5 同序投递
+   宿主配置（先剔除继承同名键再写值）。
 4. **就绪**：子进程按 AutoMan `auto service --server vm` 的同一服务入口启动
    （`development` 档，监听 `127.0.0.1:<back_port>`），bind 完成即翻 Ready。宿主
-   只认 `GET /__auto/health/ready` 的 2xx（响应为服务身份：`instance_id`、
-   `bound`、`profile`、`config_hash`），不以 TCP connect 冒充就绪；预算 60s。
+   只认 `GET /__auto/health/ready` 的 2xx，且回执的服务身份必须就是本子进程
+   （`bound` = `127.0.0.1:<back_port>`、`instance_id` 以 `svc-<子进程 pid>-`
+   开头；定长或 chunked 体均可）。404（Rust 生成后端探针的宽判）、204、他人
+   监听、坏 JSON 一律按未就绪继续等；不以 TCP connect 冒充就绪；预算 60s。
 5. **路由**：就绪后才写 `desktop-proxies.json`——`{id, target:
    "http://127.0.0.1:<back_port>", strip: true}`，只含 URL 与路由标识；
    `/apps/<id>/api/...` 剥离前缀后直达该 App 自己的后端。
