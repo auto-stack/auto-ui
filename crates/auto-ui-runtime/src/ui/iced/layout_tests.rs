@@ -4572,3 +4572,38 @@ fn plan132_probe_grid_cell_row_button() {
         eprintln!("cell_style={cell_style} BTN {b:?} NEXT {n:?} CAP {c:?}");
     }
 }
+
+/// PLAN-132：闭合的浮层上点触发器必须落到触发器自身（它负责打开面板），不能被
+/// 浮层当作"锚上点击"dismiss 掉并捕获——真窗里 Sheet 的 Open 因此永远打不开。
+#[test]
+fn closed_popover_lets_the_anchor_button_receive_the_click() {
+    let closed = |open: bool| View::<PopMsg>::Popover {
+        anchor: PopoverAnchor::Widget(Box::new(View::Button {
+            keyboard: None,
+            label: "TRIGBTN".to_string(),
+            onclick: PopMsg::Trig,
+            disabled: false,
+            style: None,
+            on_right_click: None,
+            content: None,
+        })),
+        content: Box::new(View::<PopMsg>::Text {
+            content: "PANELITEM".to_owned(),
+            style: None,
+            selectable: false,
+        }),
+        placement: PopoverPlacement::BottomStart,
+        open,
+        on_dismiss: Some(PopMsg::Dismiss),
+    };
+    let mut ui = simulator(closed(false).into_iced());
+    ui.click("TRIGBTN").expect("trigger is clickable while the popover is closed");
+    let messages: Vec<PopMsg> = ui.into_messages().collect();
+    assert!(messages.contains(&PopMsg::Trig), "the trigger publishes: {messages:?}");
+    assert!(!messages.contains(&PopMsg::Dismiss), "a closed popover must not dismiss on its anchor: {messages:?}");
+
+    let mut open_ui = simulator(closed(true).into_iced());
+    open_ui.click("TRIGBTN").expect("trigger stays clickable while open");
+    let open_messages: Vec<PopMsg> = open_ui.into_messages().collect();
+    assert!(open_messages.contains(&PopMsg::Dismiss), "an open popover dismisses on its anchor: {open_messages:?}");
+}

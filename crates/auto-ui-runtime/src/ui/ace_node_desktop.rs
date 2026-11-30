@@ -6080,13 +6080,11 @@ impl Component for AceNodeDesktopWindow {
                     }
                 });
             }
-            // PLAN-132：sheet 开合只改宿主侧状态，只对当前会话生效。
+            // PLAN-132：sheet 开合只改宿主侧状态。状态本身按 (会话, 实例, 元素路径)
+            // 键控；不能要求它就是宿主当前选中的会话——路由页有自己的会话，否则切换
+            // 被静默丢弃（真窗实测：点击送达但面板不开）。
             NodeDesktopMsg::SheetToggle { session, instance, key } => {
-                with_bridge(|bridge| {
-                    if bridge.session == Some(session) {
-                        package_view::sheet_toggle(session, instance, &key);
-                    }
-                });
+                package_view::sheet_toggle(session, instance, &key);
             }
             NodeDesktopMsg::PackageShortcut { session, message } => {
                 with_bridge(|bridge| {
