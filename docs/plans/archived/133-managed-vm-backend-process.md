@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-133
-status: reviewed
+status: archived
 feature_name: AutoUI 桌面受管 VM 后端独立进程
 author: [Codex]
 created_at: 2026-11-30
 updated_at: 2026-11-30
 plan_revision: 1
-current_step: 5
+current_step: 6
 total_steps: 6
 depends_on: [PLAN-083]
 supersedes_spec_components: [docs/specs/runtime/featurepack-daemon-hosting.md]
@@ -101,7 +101,9 @@ touched_goals: []
   - 证据：见 §11（真实 `auto run --desktop` 回执、V-04、回归档、耗时表）与 §12（004 重验手册）。
 - [x] T-05 独立复审
   - owner_stage: review。复核 AC-01–04 与 SD-01。
-- [ ] T-06 合入规范并交接
+- [x] T-06 合入规范并交接
+  - owner_stage: merge。完成 AC-05，更新后续消费计划的依赖版本并按流程归档。
+  - 证据：见 §9 合并回执 `PLAN-133:r1`。AC-05 完成：SD-01 已在主干（`docs/specs/runtime/featurepack-daemon-hosting.md` §13），可钉框架提交 = 主干 `9e6ef8e1`（复审基线 `ee53ee6e` 的等价补丁 `962d8938` + 仅含 nextest 调度覆盖的 `9e6ef8e1`），004 重验入口 = §12。
   - owner_stage: merge。完成 AC-05，更新后续消费计划的依赖版本并按流程归档。
 
 ## 9. 复审记录
@@ -124,6 +126,15 @@ touched_goals: []
   - 真实入口复跑：`desktop-2-receipt.json` SHA256 `d72e2736b6005e79b3b10b7b1d39491b148adb399c26cafc224ae92db2ed1bec`（工具 SHA256 `230dd1f9…`，`ee53ee6e` 构建）：路由 9.02s 就绪、子进程 PID 17944 = 监听 PID、vite 路由 200 `principal dl-todo`、daemon 回执/租户正确、日志无凭据、桌面退出后端口关闭、daemon 存活。
   - R-03 处置：变异核验原始日志未留存——以复审者独立核对一致为据，记录为"当时观测、不可复现"；后续变异核验一律把输出落到 plan-artifacts。R-04/R-05：范围外/既有，记入 §10，不在本计划修复。
 - 2026-11-30 · stage review（修复后针对性复审）· review_scope final · reviewer = 同一独立复审子代理 · PLAN-133 r1 · outcome **pass** · worktree `D:/autostack/.wt/ui-133/auto-ui` · `codex/ui-133-dev` · reviewed `ee53ee6e46b07ac1121a5e80da9e6d529077b3f8` · base `3e357cd3` · deps `auto-lang fa42d2fa`、`auto-down 456c86a`、`auto-web 5d97406` · spec_inputs `docs/specs/runtime/featurepack-daemon-hosting.md` @ `ee53ee6e`（§13 = SD-01）· acceptance：AC-01 pass（v01、v01-front、`desktop-2-receipt.json` SHA256 `d72e2736…` 经其重算、工具 SHA256 `230dd1f9…` 与其测试所用同一二进制）、AC-02 pass、AC-03 pass（Rust 真后端运行证据边界同 R-04）、AC-04 pass、SD-01 pass、AC-05 merge-owned · findings：R-01/R-02 关闭；新增非阻断 **R-06** `chunked_first` 的 `from_str_radix` 接受前导 `+` 的块长度（宽松解析畸形帧，身份核验仍生效，不可能把路由发给陌生监听者）、**R-07**（fail-closed：过渡 1xx、前导 CRLF、chunk 扩展、跨 chunk 的 JSON 被拒后以 60s 具名超时收场；真实服务不对健康体发这些形态）· 复审自测：lib `desktop_backends::` 7 passed / 1 ignored，构建 1.34s + 测试 1.27s，墙钟 2.841s；`plan133_managed_vm_backend` 7 passed，构建 1.133s，测试 13.74s（cargo）/14.749s（墙钟）：v01-front 1.282、v01 1.397、v02 2.873、v03-config 6.308、v03-close 1.562、v03-port 0.085、v04 0.201；对 `managed_ready` 源文另做 22 例独立反例（无假接受）· pending_closeout_gates：`ee53ee6e` 上 auto-ui-tools 冻结统一回归（`--features ace-vue`）、AutoGet 004 AC-02 在钉定树上复跑 · next merge。
+
+- **合并回执 `PLAN-133:r1`**（2026-11-30）· stage merge · outcome pass：
+  - `prepared`：复审基线 `ee53ee6e`（r1 pass）；规范增量 = SD-01，目标 `docs/specs/runtime/featurepack-daemon-hosting.md`；delivery 候选 `f993cc37` = `ee53ee6e` + 仅一提交 `.config/nextest.toml`（给 `plan133_managed_vm_backend` 集成档 `threads-required = "num-cpus"`，PLAN-073 同纪律；实现/依赖未变，逐 delta 核对）。
+  - 统一冻结门（merge 所有）：`cargo nextest run -p auto-ui-tools --features ace-vue --no-fail-fast`（工作树 `f993cc37`，deps 同复审）——378 条：365 passed / 13 failed / 20 skipped，60.1s。13 条失败全在本计划未触及的文件：`rust_ui::tests::delivery_*`×6（"投影修剪不完整——producer 清单结构漂移"）、`delivery_projection_strip_and_idempotent`、`p980_delivery_projection_strips_runtime_ace_bridge`、`project_display_reader_tests::display_reader_v01_managed_corpus…`（语料 123 < 140）、`image_viewer_component::vendored_closure…`、`rust_ui::tests::test_shell_pack_lib_freshness`、`plan980_ace_vue_tool_wiring`、`plan124_ace_vue_routes`。**基线复现**：在 `3e357cd3` 上跑同一组 25 条 → 恰好同样 13 条失败（12 passed / 13 failed），故为主干既有红灯，非本计划引入，未静默豁免——如实留红，待 owner 另行路由。本计划 7 条集成 + 8 条单测全绿。占用检查：开跑前机器空闲（此前另有 Plan 1167 示例构建、Plan 132 测试在跑，等待约 4 分钟；一次在他人负载下开跑的尝试使本计划 5 条夹具用例因 daemon 探针预算被挤占而假红，已用上述调度覆盖收口）。
+  - `landed`：工作树 `D:/autostack/.wt/ui-133/auto-ui` 干净；`wt-guard.ps1` clean；`git rebase master` 后 range-diff `3e357cd3..f993cc37` vs `master..9e6ef8e1` 四提交全部 `=`（`0dfb9ecd→de1e43a1`、`561999be→dc014190`、`ee53ee6e→962d8938`、`f993cc37→9e6ef8e1`）；主检出 `git merge --ff-only codex/ui-133-dev`，`master = 9e6ef8e12f75450825f229360eea6bd9f716dd70`，无合并提交。
+  - `canonical_verified`：主干 `9e6ef8e1` 含 `docs/specs/runtime/featurepack-daemon-hosting.md` §13，SHA256 `191e469450d4b2ed8a56d7e9f7a19b297e768fde9ccbde3238968a7577622ceb`。
+  - `archived`：`docs/plans/archived/133-managed-vm-backend-process.md`，`status: archived`，T-01～T-06 全勾，`current_step: 6 / 6`，completion_kind = delivered。
+  - `cleaned`：落地后复核工作树干净、`wt-guard.ps1` 再次 clean，移除前再确认 `codex/ui-133-dev` 已是 `master` 祖先；`git worktree remove` auto-ui 工作树（首次因门测试在内存压力下中止遗留的孤儿 `auto-ui-tool.exe` PID 9848 占用 `target` 失败，确认其可执行文件在本工作树后结束该进程并删除残留目录）、`git branch -d codex/ui-133-dev`、移除组内三个只读 detached 兄弟树（auto-lang `fa42d2fa`、auto-down `456c86a`、auto-web `5d97406`）、删除空组目录 `D:/autostack/.wt/ui-133`；`git worktree list` 与分支列表均无 ui-133 残留。构建中间体（约 20 GB `target`）随工作树删除，未回收。`D:/autostack/plan-artifacts/plan-133/` 整域删除（含规划草稿、真实入口回执、合并门日志、复审探针），留存证据已全部折入本文件；注册表 `.retention/policy.json` 记为 deleted-at-merge，无具名持有。
+  - 部署观察（落地 ≠ 部署）：主检出 `target/debug/auto-ui-tool.exe`（`ccdd96b8…`，004 回执所记）早于本次交付，未重建；004 重验手册 §12 要求以 `--features ace-vue` 重建后使用。
 
 ## 10. 待澄清事项
 
@@ -200,7 +211,7 @@ touched_goals: []
    - 经 vite 的 `POST /apps/auto-get/api/dc/submit` 返回业务回执而非 `service_unconfigured`；daemon 侧有对应主体的回执。
    - 桌面退出后 `<back_port>` 关闭；daemon（若由 manifest 拉起）按既有 detached 语义存活。
 6. **预期具名失败**（任一即不应出现路由文件项）：daemon 未就绪/错版（`受管 VM 后端拒绝启动——…`）、policy 缺主体条目（含 `principal`，不含凭据值）、`api.at` 不可执行（`在就绪前退出`）、端口被占（`already in use`，占用者存活）。
-7. **参考脚本**：`D:/autostack/plan-artifacts/plan-133/t01/real_desktop.py`（参数：scratch、App 源、主题包、desktop-host、tool-exe、auto-exe），把 `GRANT_API`/`DL_TODO_DAEMON` 换成下载中心端点与派生键即可。
+7. **参考做法**：§11.1 的探针流程（隔离 `AUTO_DESKTOP_APPS` + `AUTO_OS_ROOT` 清单与 policy → `AUTO_UI_TOOL_BIN` 指向重建后的工具 → `auto run --desktop` → 读 `desktop-proxies.json` → 经 vite 前端端口 POST `/apps/<id>/api/...` → `netstat` 核对监听 PID = `--internal-vm-http-server` 子进程 → 结束桌面树后核对端口关闭、daemon 存活）；脚本本体已随 plan-artifacts 在合并时删除，按上述步骤重写即可（App 源可用 `examples/ui/013-todo` + 追加一个调用 daemon 的 `#[api]`）。
 
 ## 13. 关联说明
 
