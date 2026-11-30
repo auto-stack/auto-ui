@@ -2,7 +2,7 @@
 
 ## 通用组件扩展（2026-11-26）
 
-[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](093-dock-layout-and-panels.md) r2、0/8，接入 041 时协调 120。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
 | 新立计划 | 首版范围 |
 |---|---|
@@ -137,7 +137,7 @@ PromptDialog、TaskProgressDialog、CommandPalette、TagInput已分别补为094�
 | 090 | [MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) | 已交付 Windows 原生与 Vue；020/030 已迁移；Linux 原生延后 |
 | 091 | [AssetBrowser / AssetPicker](091-asset-browser-and-picker.md) | 从应用资源库选图片/附件；消费085/086/089 |
 | 092 | [PropertyInspector](092-property-inspector.md) | 通用设置/属性表单；消费087/088 |
-| 093 | [DockLayout / DockPanel](093-dock-layout-and-panels.md) | 单窗口工作台布局；041迁移等084/085 |
+| 093 | [DockLayout / DockPanel（归档）](archived/093-dock-layout-and-panels.md) | r2 已交付 `ddbfe910`，单窗口工作台和 041。[规范](../specs/ui/dock-layout.md) |
 
 087和089先作基础，088随后，090可独立；其余按具名依赖接续，不改变既有086→084的顺序。取号已在独占分配锁下复核当前及archived最大号后创建087–093；`.next-id`仍为提示，不能绕过扫描覆盖既有Plan。
 

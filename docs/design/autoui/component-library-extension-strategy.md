@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本：r6，2026-11-14。主责：auto-ui。084/086代码已交付归档；085及087–093仍drafting r2、0/8，094–097经再次复核为drafting r2、0/8。下一项优先085 TreeView；轻量交互批可独立从094开始。084的Linux验证/统一回归/DEBT-006仍显式待补，本轮只修计划/路线与引用，不启动实施。
+> 版本：r6，2026-11-14。主责：auto-ui。084/086代码已交付归档；085及087–092仍drafting r2、0/8，094–097经再次复核为drafting r2、0/8。下一项优先085 TreeView；轻量交互批可独立从094开始。084的Linux验证/统一回归/DEBT-006仍显式待补，本轮只修计划/路线与引用，不启动实施。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -42,7 +42,7 @@
 | CL-13 | 通用扩展批 NumericField / UnitField | Input/Button、number_field声明、示例数值设置 | 十进制草稿/验证/步进/范围、明确单位换算；原builtin兼容 | 已交付 [PLAN-087归档](../../plans/archived/087-numeric-and-unit-fields.md)，r3、6/8（T-07/08归复审/合并），交付45a80058；[Spec](../../specs/ui/numeric-fields.md)；[包](../../../packages/numeric-fields/README.md)；Win native+vue双轨门全绿，Linux轨not_run如实待补 |
 | CL-14 | 通用扩展批 PropertyInspector | 标准表单控件、087/088 | 数据描述的分组设置/属性面板；类型验证、默认值恢复、目标修订；无任意反射/eval | 已立 [PLAN-092](../../plans/092-property-inspector.md)，drafting r2，0/8 |
 | CL-15 | 通用扩展批 AssetBrowser / AssetPicker | 029 Gallery、085树、086分页、089图片预览 | 授权资源库分类/搜索/过滤/单选/预览；不复制本地FileDialog或文件服务 | 已归档 [PLAN-091](../../plans/archived/091-asset-browser-and-picker.md)（delivered r2，8/8：包 `packages/asset-browser/` + 规范 [docs/specs/ui/asset-browser.md](../specs/ui/asset-browser.md)；`examples/asset-picker/` + 029 Gallery 迁移 + Win native 18/18 & Vue 5/5 & tools 2/2 全绿；Linux native 无 runner 单列 `not_run`） |
-| CL-16 | 通用扩展批 DockLayout / DockPanel | resizable/tabs/slots、041布局 | 同窗口分割、标签分组、移靠/resize/隐藏恢复、布局数据保存；非OS窗口dock | 已立 [PLAN-093](../../plans/093-dock-layout-and-panels.md)，drafting r2，0/8 |
+| CL-16 | 通用扩展批 DockLayout / DockPanel | resizable/tabs/slots、041布局 | 同窗口分割、标签分组、移靠/resize/隐藏恢复、布局数据保存；非OS窗口dock | [PLAN-093 归档](../../plans/archived/093-dock-layout-and-panels.md)，r2 已交付 `ddbfe910`，[规范](../../specs/ui/dock-layout.md) · [正式包](../../../packages/dock-layout/README.md) |
 | CL-17 | 通用扩展批 MediaPlayer / TransportControls | 020/030媒体视口和控制条、现有video/mpv | 音视频普通播放/定位/音量/倍速、真实回灌/失败；不造解码器或媒体库 | [PLAN-090 归档](../../plans/archived/090-media-player-and-transport-controls.md)，r3，Windows 原生 VM 与 Vue；[规范](../../specs/ui/media-player.md)；[Linux 原生后续](../../plans/archived/090-media-player-and-transport-controls.md#10-待澄清事项) |
 | CL-18 | 专业储备 VectorField / TransformEditor | 后续复用087、AGE变换数据 | XY/XYZ及位置/旋转/缩放；等首次游戏/CAD对象编辑明确坐标/单位语义后设计 | 仅候选，未立计划 |
 | CL-19 | 专业储备 GradientEditor | 后续复用088、现有渐变绘制能力核验 | 色标/透明度/插值；等图像编辑或粒子/材质应用出现时讨论 | 仅候选，未立计划 |
@@ -98,7 +98,7 @@ CL-18…26当前只保留目的、来源和重新讨论的触发条件，不冻�
 | 090媒体播放 | 可独立 | 负责020/030控制条和实例媒体身份；业务列表/服务不搬迁 |
 | 091资源选择 | T-03等待085/086/089（089 pin=`5dbc3661`，消费 `packages/image-viewer/` + `docs/specs/ui/image-viewport.md`） | 消费029网格，复用图片预览；不另建文件系统服务 |
 | 092属性面板 | T-03等待087/088 | 先交普通设置消费，资源字段/反射/多对象编辑不纳本版 |
-| 093停靠布局 | 核心探针可独立，041迁移T-04等084/085 | 保留Editor文档/撤销/焦点和actions；与OS native_dock功能分开 |
+| 093停靠布局 | 已交付 `ddbfe910`，041 已接入 | 保留原文档、撤销、焦点与控制台操作 |
 
 新批首版控制范围：选色仅sRGB普通颜色；数值单位仅明确可换算组；资源库先单选；停靠只在单窗口；图片只查看变换；媒体不新造解码器；属性面板只支持列明的普通字段类型。专业领域计算仍由应用/AGE/媒体服务或未来专业内核持有。
 
