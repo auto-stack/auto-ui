@@ -1,18 +1,38 @@
+// front/app.at — Notes (PLAN-1073 fixture).
+//
+// The "Add" handler is the V-TS-CONSUMER-UI Tauri cell: it calls the contract
+// function `add_note` (declared by `use back.api: …`), which the generated
+// client maps to an in-process Tauri command, and shows the record the
+// backend returned. `Ping` is the lane-derived state-only control.
+use back.api: add_note
+
 widget App {
-    msg { Ping }
+    msg { Ping, Add }
 
     model {
         var title str = "notes"
+        var added int = 0
+        var last_id int = 0
+        var last_text str = "none"
     }
 
     view {
         col {
             text `Notes: ${.title}`
+            text `Added: ${.added}`
+            text `Last: ${.last_id} ${.last_text}`
             button "Ping" { onclick: .Ping }
+            button "Add" { onclick: .Add }
         }
     }
 
     on {
         .Ping -> { .title = "pong" }
+        .Add -> {
+            let note = add_note("from-ui")
+            .last_id = note.id
+            .last_text = note.title
+            .added = .added + 1
+        }
     }
 }

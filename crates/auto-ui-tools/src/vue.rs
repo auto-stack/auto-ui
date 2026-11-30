@@ -1288,9 +1288,12 @@ pub fn refresh_vite_config(output_dir: &std::path::Path, npm_deps: &[(String, St
         return;
     }
     let desktop_deps: Option<Vec<(String, String)>> = if desktop_mode() {
-        fs::read_to_string(output_dir.join("desktop-npm-deps.json")).ok()
+        fs::read_to_string(output_dir.join("desktop-npm-deps.json"))
+            .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-    } else { None };
+    } else {
+        None
+    };
     let npm_deps = desktop_deps.as_deref().unwrap_or(npm_deps);
     if let Err(e) = fs::write(&vite_cfg_path, generate_vite_config(npm_deps)) {
         println!("  ⚠ vite.config.ts refresh skipped: {}", e);
@@ -1315,16 +1318,27 @@ fn write_vue_sfc(path: &Path, code: &str) -> Result<bool, String> {
         return Ok(true);
     }
 
-    let (template, script) = code
-        .split_once("<script setup>\n")
-        .ok_or_else(|| format!("Checked Vue component {} has no setup script", path.display()))?;
+    let (template, script) = code.split_once("<script setup>\n").ok_or_else(|| {
+        format!(
+            "Checked Vue component {} has no setup script",
+            path.display()
+        )
+    })?;
     let (imports, body) = script
         .split_once(CHECKED_PACKAGE_VIEW_START)
         .and_then(|(imports, body)| {
-            body.strip_suffix("\n})();\n</script>\n").map(|body| (imports, body))
+            body.strip_suffix("\n})();\n</script>\n")
+                .map(|body| (imports, body))
         })
-        .ok_or_else(|| format!("Checked Vue component {} has no complete factory", path.display()))?;
-    let stem = path.file_stem().and_then(|stem| stem.to_str())
+        .ok_or_else(|| {
+            format!(
+                "Checked Vue component {} has no complete factory",
+                path.display()
+            )
+        })?;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
         .ok_or_else(|| format!("Invalid Vue component path {}", path.display()))?;
     let module = serde_json::to_string(&format!("./{stem}.ace.js")).expect("serialize module path");
     let sfc = format!(
@@ -1346,21 +1360,28 @@ fn write_vue_sfc(path: &Path, code: &str) -> Result<bool, String> {
 }
 
 fn imports_file_client(code: &str) -> bool {
-    code.lines().any(|line| line.starts_with("import {") && line.ends_with("from '@/lib/file-browser'"))
+    code.lines()
+        .any(|line| line.starts_with("import {") && line.ends_with("from '@/lib/file-browser'"))
 }
 
 fn generate_tsconfig(checked_package: bool) -> String {
     // Plan 053 M4: ES2020 → ES2021 — the codegen maps `.at` `replace` to
     // JS `replaceAll` (Rust str::replace is full-replace), which needs the
     // es2021 lib for vue-tsc. WebView2/Chromium supports it (Chrome 85+).
-    let mut config = String::from(r#"{
+    let mut config = String::from(
+        r#"{
   "compilerOptions": {
-"#);
+"#,
+    );
     // Checked ACE packages emit JavaScript in script setup and runtime modules.
-    if checked_package || (cfg!(feature = "ace-vue") && std::env::var("AUTO_UI_ACE_VUE").ok().as_deref() == Some("1")) {
+    if checked_package
+        || (cfg!(feature = "ace-vue")
+            && std::env::var("AUTO_UI_ACE_VUE").ok().as_deref() == Some("1"))
+    {
         config.push_str("    \"allowJs\": true,\n");
     }
-    config.push_str(r#"    "target": "ES2021",
+    config.push_str(
+        r#"    "target": "ES2021",
     "useDefineForClassFields": true,
     "module": "ESNext",
     "lib": ["ES2021", "DOM", "DOM.Iterable"],
@@ -1386,7 +1407,8 @@ fn generate_tsconfig(checked_package: bool) -> String {
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }
-"#);
+"#,
+    );
     if checked_package {
         config.replace(", \"src/**/*.vue\"", "")
     } else {
@@ -1626,10 +1648,12 @@ pub fn generate_index_html(
     };
     let tree_bootstrap = match tree_themes_js {
         Some(js) => {
-            format!("    <script>
+            format!(
+                "    <script>
     window.__AUTO_TREE_THEMES__ = {js};
     </script>
-")
+"
+            )
         }
         None => String::new(),
     };
@@ -1802,8 +1826,7 @@ Prism.languages.auto = {{
         //（非法 TS；routes+stores 项目 esbuild transform 直接 500，
         // 018-book-reader 原门 0/10 实录；非路由项目 base 自带尾换行不受影响）。
         store_ctx_import =
-            "\nimport { installAutoStoreContext } from './stores/__autoStoreContext'\n"
-                .to_string();
+            "\nimport { installAutoStoreContext } from './stores/__autoStoreContext'\n".to_string();
         store_ctx_install = "installAutoStoreContext(app)\n".to_string();
     }
     format!(
@@ -2522,9 +2545,7 @@ pub(crate) fn tree_index_css_for_app(app_at: &std::path::Path) -> Option<TreeInd
             panic!("树状主题收集/校验失败：{e}（index.css 不发布半成品）");
         }
     };
-    let tree = trees
-        .get("Auto")
-        .or_else(|| trees.values().next())?;
+    let tree = trees.get("Auto").or_else(|| trees.values().next())?;
     let light = tt::compose_mode(tree, false).ok()?;
     let dark = tt::compose_mode(tree, true).ok()?;
     let core = |t: &auto_ui_compiler::design_tokens::theme_tree::Tree| {
@@ -2903,8 +2924,14 @@ fn write_project_files(
     // PLAN-041 T-03: provide the per-App store context iff the project has
     // stores (the compiler drain writes src/stores/ before assembly).
     let project_has_stores = output_path.join("src").join("stores").is_dir();
-    let main_ts =
-        generate_main_ts(has_routes, uses_autodown, style_files, i18n, locale_files, project_has_stores);
+    let main_ts = generate_main_ts(
+        has_routes,
+        uses_autodown,
+        style_files,
+        i18n,
+        locale_files,
+        project_has_stores,
+    );
     // PLAN-063 Phase B T13b (KD 061 D29): i18n 实例独立模块随 main.ts 落盘。
     let i18n_instance_ts = generate_i18n_instance_ts(i18n, locale_files);
     if !i18n_instance_ts.is_empty() {
@@ -3850,8 +3877,7 @@ pub struct VueProject {
     /// PLAN-036 R-03：准入时冻结的官方包统一输入身份（None=未声明/未冻结）。
     /// receipt 写点与其重算值比对——生成期间合法换包 → 身份漂移 → receipt
     /// 置扣（并发改源不误签，对齐 Rust 轨 frozen-vs-current 语义）。
-    pub(crate) frozen_theme_identity:
-        Option<crate::theme_package::ThemePackageInputIdentity>,
+    pub(crate) frozen_theme_identity: Option<crate::theme_package::ThemePackageInputIdentity>,
     /// Project name
     pub name: String,
     /// PLAN-063 Phase B T13 (KD 061 D28): pac.at 可选 `title:` —
@@ -4089,7 +4115,10 @@ export default router
             write_ace_vue_runtime(&self.output_dir, rt)?;
         }
         if imports_file_client(&self.app_vue_code)
-            || self.components.iter().any(|(_, _, code, _)| imports_file_client(code))
+            || self
+                .components
+                .iter()
+                .any(|(_, _, code, _)| imports_file_client(code))
         {
             crate::run_vue::write_file_browser_client(&self.output_dir)?;
         }
@@ -4305,17 +4334,20 @@ export default router
             for (_dep_name, dep_front, _library_dep) in &dep_front_dirs {
                 Self::collect_at_files_recursive(dep_front, &mut prescan_files);
             }
-        // PLAN-010: 全工作区聚合 store 暴露面（store 真名 → 暴露方法名，
-        // 取各 store 的 handlers 键），经 opts 传实扫——多 store widget 的
-        // 裸 `store.Method()` 按归属路由（Blog app.at LoadFeed →
-        // ArticleStore）。解析失败静默跳过（surface 缺省=现状）。
+            // PLAN-010: 全工作区聚合 store 暴露面（store 真名 → 暴露方法名，
+            // 取各 store 的 handlers 键），经 opts 传实扫——多 store widget 的
+            // 裸 `store.Method()` 按归属路由（Blog app.at LoadFeed →
+            // ArticleStore）。解析失败静默跳过（surface 缺省=现状）。
             for path in &prescan_files {
                 if let Ok(text) = fs::read_to_string(path) {
                     if let Ok(ast) = auto_ui_compiler::parse_ui(&text) {
                         for stmt in ast.domain_stmts() {
                             if let auto_ui_dialect::UiStmt::StoreDecl(decl) = stmt {
-                                if let Ok(store) = auto_ui_compiler::aura::extract::extract_store_from_decl(&decl) {
-                                    let entry = store_surface.entry(store.name.clone()).or_default();
+                                if let Ok(store) =
+                                    auto_ui_compiler::aura::extract::extract_store_from_decl(&decl)
+                                {
+                                    let entry =
+                                        store_surface.entry(store.name.clone()).or_default();
                                     // PLAN-010: on-handler 键约定带前导点（`.Init`），
                                     // 归一化为方法名与调用侧一致。
                                     for name in store.handlers.keys() {
@@ -4400,9 +4432,8 @@ export default router
                     // lane 生成（一次；根/组件件按声明序对位——对位失败=具名
                     // 拒，不静默回落 legacy）。
                     let ace_products = {
-                        let app_content = fs::read_to_string(&app_at).map_err(|e| {
-                            format!("Failed to read {}: {}", app_at.display(), e)
-                        })?;
+                        let app_content = fs::read_to_string(&app_at)
+                            .map_err(|e| format!("Failed to read {}: {}", app_at.display(), e))?;
                         ace_vue_app_sfcs(&app_at, &app_content)?
                     };
                     if let Some(p) = &ace_products {
@@ -4433,8 +4464,8 @@ export default router
                         if i == 0 {
                             // First widget is the App root（④-A #8：产品件按
                             // 声明序对位；键未设=legacy 原道）。
-                            let root_code = pick_ace(0, &widget.name)?
-                                .unwrap_or_else(|| vue_code.clone());
+                            let root_code =
+                                pick_ace(0, &widget.name)?.unwrap_or_else(|| vue_code.clone());
                             all_components.push((
                                 "".to_string(),
                                 "app".to_string(),
@@ -4661,7 +4692,9 @@ export default router
 
         let pages_dir = front_dir.join("pages");
         let ace_packaged = ace_route_product.is_some();
-        let ace_routed = ace_route_product.as_ref().is_some_and(|product| !product.routes.is_empty());
+        let ace_routed = ace_route_product
+            .as_ref()
+            .is_some_and(|product| !product.routes.is_empty());
         let mut embedded_widget_sources = std::collections::BTreeSet::new();
         if let Some(product) = ace_route_product {
             ace_vue_rt = product.runtime_mjs;
@@ -4700,7 +4733,11 @@ export default router
         // 与 components/ 一样编译为独立组件 SFC（文件名 = widget 名）。
         // Routed ACE SFCs already bind their source package closures. Only the
         // standalone generators consume these directory-wide component products.
-        let component_dirs: &[&str] = if ace_packaged { &[] } else { &["components", "bps"] };
+        let component_dirs: &[&str] = if ace_packaged {
+            &[]
+        } else {
+            &["components", "bps"]
+        };
         for sub_dir in component_dirs {
             let components_at_dir = front_dir.join(sub_dir);
             if components_at_dir.exists() {
@@ -4712,7 +4749,9 @@ export default router
                 for path in comp_entries {
                     if path.extension().map(|e| e == "at").unwrap_or(false) {
                         let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-                        if file_name == "package.at" || route_embeds_widget_source(&embedded_widget_sources, &path) {
+                        if file_name == "package.at"
+                            || route_embeds_widget_source(&embedded_widget_sources, &path)
+                        {
                             continue;
                         }
                         match crate::shadcn_build::ui_build_shadcn_with_widgets_and_stores(
@@ -4732,7 +4771,10 @@ export default router
                                     auto_ui_compiler::ui_gen::api::collect_use_module_fns(
                                         &path, &comp_code,
                                     );
-                                let use_records = auto_ui_compiler::ui_gen::api::collect_use_module_records(&path, &comp_code);
+                                let use_records =
+                                    auto_ui_compiler::ui_gen::api::collect_use_module_records(
+                                        &path, &comp_code,
+                                    );
                                 // PLAN-075 (074-sink-mode G-6 未修面): 同文件模块 fn
                                 // (Plan 367 P2-4) 在本臂同病——逐 widget 裸重生成时
                                 // 文件顶层 fn 定义被丢弃,调用点有 emission 无定义
@@ -4875,7 +4917,10 @@ export default router
                         let sib_code = fs::read_to_string(&path).unwrap_or_default();
                         let (sib_use_fns, sib_imported_names) =
                             auto_ui_compiler::ui_gen::api::collect_use_module_fns(&path, &sib_code);
-                        let sib_use_records = auto_ui_compiler::ui_gen::api::collect_use_module_records(&path, &sib_code);
+                        let sib_use_records =
+                            auto_ui_compiler::ui_gen::api::collect_use_module_records(
+                                &path, &sib_code,
+                            );
                         let sib_module_fns = same_file_module_fns(&sib_code);
                         for widget in &widgets {
                             if let Some(ref routes) = widget.routes {
@@ -5001,7 +5046,11 @@ export default router
                                 &path,
                                 &dep_comp_code,
                             );
-                        let dep_use_records = auto_ui_compiler::ui_gen::api::collect_use_module_records(&path, &dep_comp_code);
+                        let dep_use_records =
+                            auto_ui_compiler::ui_gen::api::collect_use_module_records(
+                                &path,
+                                &dep_comp_code,
+                            );
                         // PLAN-075 (074-sink-mode G-6 未修面): dep 文件自身的
                         // 同文件模块 fn（Plan 367 P2-4）在重生成臂同样被丢弃——
                         // bp reference 携带文件顶层 fn 时调用点 TS2304（048
@@ -5109,7 +5158,9 @@ export default router
         // Plan 475: Merge npm_deps and styles from deps/*/pac.at
         // （PLAN-809 T-06c：本工程声明来自 VueReads；dep 自身 pac.at 的
         // 合并是跨文件读取，两路径共用。）
-        let mut npm_deps: Vec<_> = reads.npm_deps.into_iter()
+        let mut npm_deps: Vec<_> = reads
+            .npm_deps
+            .into_iter()
             .map(|dep| project_npm_file_path(root_dir, dep))
             .collect();
         let mut style_files = reads.style_files;
@@ -5123,7 +5174,8 @@ export default router
                 if let Ok(content) = fs::read_to_string(&p) {
                     for dep in parse_npm_deps(&content) {
                         if !npm_deps.iter().any(|(name, _)| name == &dep.0) {
-                            npm_deps.push(project_npm_file_path(p.parent().unwrap_or(root_dir), dep));
+                            npm_deps
+                                .push(project_npm_file_path(p.parent().unwrap_or(root_dir), dep));
                         }
                     }
                     for style in parse_style_files(&content) {
@@ -5759,8 +5811,11 @@ export default router
         }
         let css_path = self.output_dir.join("src/assets/index.css");
         if !css_path.exists() {
-            fs::write(&css_path, generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref()))
-                .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
+            fs::write(
+                &css_path,
+                generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref()),
+            )
+            .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
         }
         // PLAN-031 T-07（V-09）：无论本次是否重写 CSS，都刷新生成输入 receipt。
         self.write_theme_inputs_receipt()?;
@@ -5821,13 +5876,15 @@ export default router
             .map_err(|e| format!("Failed to write main.ts: {}", e))?;
 
         // Write index.css
-        let index_css_content = generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref());
+        let index_css_content =
+            generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref());
         fs::write(assets_dir.join("index.css"), &index_css_content)
             .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
         self.write_theme_inputs_receipt()?;
 
         // Write tsconfig.json
-        let tsconfig = generate_tsconfig(self.ace_routed || checked_package_sfc(&self.app_vue_code));
+        let tsconfig =
+            generate_tsconfig(self.ace_routed || checked_package_sfc(&self.app_vue_code));
         fs::write(output_path.join("tsconfig.json"), &tsconfig)
             .map_err(|e| format!("Failed to write tsconfig.json: {}", e))?;
 
@@ -5863,7 +5920,9 @@ export default router
     /// PLAN-036 R-03：生成期间合法换包 → 当前身份 ≠ 准入冻结身份 → receipt
     /// 置扣（不签新收据给旧产物；对齐 Rust 轨 frozen-vs-current 语义）。
     pub(crate) fn write_theme_inputs_receipt(&self) -> AutoResult<()> {
-        let Some(app_dir) = self.app_dir() else { return Ok(()) };
+        let Some(app_dir) = self.app_dir() else {
+            return Ok(());
+        };
         let current = crate::theme_package::resolve_theme_input_identity(&app_dir)
             .map_err(|e| format!("主题包生成输入解析失败（{}）：{e}", app_dir.display()))?;
         if let (Some(frozen), Some(cur)) = (&self.frozen_theme_identity, &current) {
@@ -5888,10 +5947,9 @@ export default router
                 Ok(())
             }
             Ok(None) => Ok(()),
-            Err(e) => Err(format!(
-                "主题包生成输入 receipt 写失败（声明包必须有可审计凭证）：{e}"
-            )
-            .into()),
+            Err(e) => {
+                Err(format!("主题包生成输入 receipt 写失败（声明包必须有可审计凭证）：{e}").into())
+            }
         }
     }
 
@@ -5928,18 +5986,15 @@ export default router
         // PLAN-047 T-03：dep 根感知收集——裸路径解析找不到 pac `dep themes
         // { path: … }` 的包根（详见 compiler collect_theme_trees_with_dep_roots
         // 头注），缺此回落 Solarized 等官方族在 Vue 轨零注入（016/018/024 实证）。
-        let dep_roots: Vec<(String, std::path::PathBuf)> = std::fs::read_to_string(
-            self.root_dir.join("pac.at"),
-        )
-        .map(|pac| {
-            parse_dep_roots_text(&pac)
-                .into_iter()
-                .filter_map(|(name, path)| {
-                    path.map(|p| (name, self.root_dir.join(p)))
+        let dep_roots: Vec<(String, std::path::PathBuf)> =
+            std::fs::read_to_string(self.root_dir.join("pac.at"))
+                .map(|pac| {
+                    parse_dep_roots_text(&pac)
+                        .into_iter()
+                        .filter_map(|(name, path)| path.map(|p| (name, self.root_dir.join(p))))
+                        .collect()
                 })
-                .collect()
-        })
-        .unwrap_or_default();
+                .unwrap_or_default();
         let trees = match tt::collect_named_themes_with_dep_roots(&app_at, &code, &dep_roots) {
             Ok(trees) => trees,
             Err(e) => panic!("树状主题收集/校验失败：{e}（首次挂载不发布半成品，C-11）"),
@@ -6041,7 +6096,8 @@ export default router
         let assets_dir = src_dir.join("assets");
         fs::create_dir_all(&assets_dir)
             .map_err(|e| format!("Failed to create src/assets: {}", e))?;
-        let index_css_content = generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref());
+        let index_css_content =
+            generate_index_css_with_tree(self.theme.as_ref(), self.tree_index_css().as_ref());
         let index_css_path = assets_dir.join("index.css");
         fs::write(&index_css_path, &index_css_content)
             .map_err(|e| format!("Failed to write src/assets/index.css: {}", e))?;
@@ -6065,7 +6121,8 @@ export default router
 
         // Regenerate tsconfig.json
         let tsconfig_path = self.output_dir.join("tsconfig.json");
-        let tsconfig = generate_tsconfig(self.ace_routed || checked_package_sfc(&self.app_vue_code));
+        let tsconfig =
+            generate_tsconfig(self.ace_routed || checked_package_sfc(&self.app_vue_code));
         fs::write(&tsconfig_path, &tsconfig)
             .map_err(|e| format!("Failed to write tsconfig.json: {}", e))?;
         println!("{}", "  ✓ Regenerated tsconfig.json".bright_green());
@@ -6325,7 +6382,8 @@ export default router
             // PLAN-053: each app retains its own client module. Missing glue
             // remains a rejection; one app never claims another app's API.
             let needs_api_client = corpus.contains("@/lib/api")
-                || corpus.contains("'@/api'") || corpus.contains("\"@/api\"");
+                || corpus.contains("'@/api'")
+                || corpus.contains("\"@/api\"");
             let api_glue = if needs_api_client {
                 let generated = app_root
                     .join("gen")
@@ -6348,7 +6406,9 @@ export default router
                     continue;
                 };
                 Some(fs::read_to_string(&source)?)
-            } else { None };
+            } else {
+                None
+            };
             // PLAN-053 bounded route extension: API-backed apps can reuse the
             // gallery memory-router face. Front-only route guards stay intact.
             let embedded_routes = vp.has_routes && needs_api_client;
@@ -6367,7 +6427,8 @@ export default router
             }
 
             let rewrite = |code: &str| desktop_app_code(code, &e.id, &vp);
-            if let Some(backend) = crate::desktop_backends::DesktopBackend::read(&e.id, &app_root)? {
+            if let Some(backend) = crate::desktop_backends::DesktopBackend::read(&e.id, &app_root)?
+            {
                 backend_rows.push(backend);
             }
             let app_dir = apps_src.join(&e.id);
@@ -6419,21 +6480,31 @@ export default router
             let app_dir = apps_src.join(&e.id);
             fs::create_dir_all(&app_dir)
                 .map_err(|e| format!("Failed to create {}: {}", app_dir.display(), e))?;
-            write_vue_sfc(&app_dir.join("App.vue"), &desktop_window_root(&rewrite(&vp.app_vue_code)))?;
+            write_vue_sfc(
+                &app_dir.join("App.vue"),
+                &desktop_window_root(&rewrite(&vp.app_vue_code)),
+            )?;
             // PLAN-015：注册表行展示名走 locale 链（zh=title_zh→title…）。
             // PLAN-024：mini 面旗标 + Mini.vue 落盘（根 widget 的 view mini）。
             if let Some((_, mcode)) = &vp.mini_face {
-                fs::write(app_dir.join("Mini.vue"), desktop_window_root(&rewrite(mcode))).map_err(|e| {
-                    format!("Failed to write {}/Mini.vue: {}", app_dir.display(), e)
-                })?;
+                fs::write(
+                    app_dir.join("Mini.vue"),
+                    desktop_window_root(&rewrite(mcode)),
+                )
+                .map_err(|e| format!("Failed to write {}/Mini.vue: {}", app_dir.display(), e))?;
             }
             if let Some(code) = api_glue {
                 fs::write(app_dir.join("lib_api.ts"), desktop_api_urls(&code, &e.id))?;
             }
             if embedded_routes {
-                emit_demo_route_face(&app_dir, &vp, &e.id, &|code| desktop_window_root(&rewrite(&code)));
+                emit_demo_route_face(&app_dir, &vp, &e.id, &|code| {
+                    desktop_window_root(&rewrite(&code))
+                });
                 fs::rename(app_dir.join("App.vue"), app_dir.join("Content.vue"))?;
-                fs::write(app_dir.join("App.vue"), desktop_routed_wrapper(!vp.store_files.is_empty()))?;
+                fs::write(
+                    app_dir.join("App.vue"),
+                    desktop_routed_wrapper(!vp.store_files.is_empty()),
+                )?;
             }
             registry_rows.push((
                 e.id.clone(),
@@ -6447,7 +6518,10 @@ export default router
         // App-referenced shadcn components are absent from the host's own
         // detection set — materialize them directly (idempotent, skips
         // existing files).
-        fs::write(self.output_dir.join("desktop-backends.json"), serde_json::to_string_pretty(&backend_rows)?)?;
+        fs::write(
+            self.output_dir.join("desktop-backends.json"),
+            serde_json::to_string_pretty(&backend_rows)?,
+        )?;
         if !shadcn_needed.is_empty() {
             let report = crate::vue_shadcn::materialize(&self.output_dir, &shadcn_needed)?;
             if report.written > 0 {
@@ -6476,8 +6550,14 @@ export default router
         crate::wm_assets::materialize(&self.output_dir)?;
 
         merge_host_npm_deps(&self.output_dir, &npm_merge)?;
-        fs::write(self.output_dir.join("desktop-npm-deps.json"), serde_json::to_string_pretty(&npm_merge)?)?;
-        fs::write(self.output_dir.join("vite.config.ts"), generate_vite_config(&npm_merge))?;
+        fs::write(
+            self.output_dir.join("desktop-npm-deps.json"),
+            serde_json::to_string_pretty(&npm_merge)?,
+        )?;
+        fs::write(
+            self.output_dir.join("vite.config.ts"),
+            generate_vite_config(&npm_merge),
+        )?;
 
         // Plan 516: 远程 App 条目（<apps_dir>/remote-apps.json；缺省空表）。
         let remote_rows = read_remote_apps(&apps_dir);
@@ -7075,7 +7155,11 @@ export default router
         self.npm_run_dev_with_env(args, &[])
     }
 
-    pub(crate) fn npm_run_dev_with_env(&self, args: Vec<String>, env: &[(&str, &str)]) -> AutoResult<()> {
+    pub(crate) fn npm_run_dev_with_env(
+        &self,
+        args: Vec<String>,
+        env: &[(&str, &str)],
+    ) -> AutoResult<()> {
         let pm = crate::pkg::display_name();
         println!();
         println!(
@@ -7668,8 +7752,7 @@ pub fn incremental_compile_changed(
                             shadcn,
                             default_classes,
                             Some(&store_surface),
-                        )
-                        {
+                        ) {
                             Ok((vue_code, widgets, stores)) => {
                                 store_files.extend(stores);
                                 for widget_name in &widgets {
@@ -7712,8 +7795,7 @@ pub fn incremental_compile_changed(
                             shadcn,
                             default_classes,
                             Some(&store_surface),
-                        )
-                        {
+                        ) {
                             Ok((_vue_code, widgets, _stores)) => {
                                 for widget_name in &widgets {
                                     sub_widget_names.push(widget_name.clone());
@@ -7760,13 +7842,13 @@ pub fn incremental_compile_changed(
                     }
                     let source_changed = cache.is_dirty(&path, hash);
                     match compile_at_to_vue(
-                            &path,
-                            &content,
-                            root_dir,
-                            shadcn,
-                            default_classes,
-                            Some(&store_surface),
-                        ) {
+                        &path,
+                        &content,
+                        root_dir,
+                        shadcn,
+                        default_classes,
+                        Some(&store_surface),
+                    ) {
                         Ok((vue_code, widgets, stores)) => {
                             store_files.extend(stores);
                             // PLAN-980 ④-A #9：ACE 键在场时 components/ 通道
@@ -7866,13 +7948,13 @@ pub fn incremental_compile_changed(
             let hash = hash_string(&content);
             let source_changed = cache.is_dirty(&path, hash);
             match compile_at_to_vue(
-                            &path,
-                            &content,
-                            root_dir,
-                            shadcn,
-                            default_classes,
-                            Some(&store_surface),
-                        ) {
+                &path,
+                &content,
+                root_dir,
+                shadcn,
+                default_classes,
+                Some(&store_surface),
+            ) {
                 Ok((vue_code, widgets, stores)) => {
                     store_files.extend(stores);
                     for widget_name in &widgets {
@@ -8084,10 +8166,13 @@ pub fn incremental_compile_changed(
             && (!product.routes.is_empty() || checked_package_sfc(&product.app))
         {
             auto_api_gen::generated_build::write_if_changed(
-                &output_dir.join("tsconfig.json"), generate_tsconfig(true).as_bytes(),
+                &output_dir.join("tsconfig.json"),
+                generate_tsconfig(true).as_bytes(),
             )?;
         }
-        if imports_file_client(&product.app) || product.pages.values().any(|code| imports_file_client(code)) {
+        if imports_file_client(&product.app)
+            || product.pages.values().any(|code| imports_file_client(code))
+        {
             crate::run_vue::write_file_browser_client(&output_dir)?;
         }
         let mut queue = |path: PathBuf, code: String, name: String| {
@@ -8238,7 +8323,10 @@ pub fn incremental_compile_changed(
         }
     }
     if changed_count > 0 {
-        println!("{} source files updated", changed_count.to_string().bright_yellow());
+        println!(
+            "{} source files updated",
+            changed_count.to_string().bright_yellow()
+        );
     } else {
         println!(
             "{}",
@@ -8414,7 +8502,10 @@ struct AceFront {
 }
 
 fn route_embeds_widget_source(sources: &std::collections::BTreeSet<PathBuf>, path: &Path) -> bool {
-    !sources.is_empty() && path.canonicalize().is_ok_and(|path| sources.contains(&path))
+    !sources.is_empty()
+        && path
+            .canonicalize()
+            .is_ok_and(|path| sources.contains(&path))
 }
 
 fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
@@ -8434,30 +8525,47 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             .parse_domain(&auto_ui_dialect::UiDialect)
             .ok()
             .map(auto_ui_dialect::UiCode);
-        let widgets = syntax.iter().flat_map(|code| code.domain_stmts()).filter_map(|statement| match statement {
-            auto_ui_dialect::UiStmt::WidgetDecl(widget) => Some(widget),
-            _ => None,
-        });
+        let widgets = syntax
+            .iter()
+            .flat_map(|code| code.domain_stmts())
+            .filter_map(|statement| match statement {
+                auto_ui_dialect::UiStmt::WidgetDecl(widget) => Some(widget),
+                _ => None,
+            });
         let mut widgets = widgets.peekable();
         let root = widgets.peek().copied();
         let has_routes = |widget: &auto_ui_dialect::ast::WidgetDecl| {
-            widget.routes.as_ref().is_some_and(|routes| !routes.routes.is_empty())
+            widget
+                .routes
+                .as_ref()
+                .is_some_and(|routes| !routes.routes.is_empty())
         };
         let is_routed = widgets.any(has_routes);
-        let imports_package = root.is_some_and(|root| root.ext_imports.iter().any(|import| {
-            matches!(import.kind, auto_ui_dialect::ast::ExtImportKind::Package)
-        }));
-        let has_timers = root.and_then(|root| root.timer.as_ref()).is_some_and(|timer| !timer.entries.is_empty());
-        let has_host_bindings = root.and_then(|root| root.bind.as_ref()).is_some_and(|bind| {
-            bind.bindings.iter().any(|item| {
-                matches!(item.key.trim_matches('"'), "file:list" | "file:mutate" | "file:open" | "widget:context")
-                    || auto_ui_dialect::preferences::is_preference_binding(&item.key)
-            })
+        let imports_package = root.is_some_and(|root| {
+            root.ext_imports
+                .iter()
+                .any(|import| matches!(import.kind, auto_ui_dialect::ast::ExtImportKind::Package))
         });
+        let has_timers = root
+            .and_then(|root| root.timer.as_ref())
+            .is_some_and(|timer| !timer.entries.is_empty());
+        let has_host_bindings = root
+            .and_then(|root| root.bind.as_ref())
+            .is_some_and(|bind| {
+                bind.bindings.iter().any(|item| {
+                    matches!(
+                        item.key.trim_matches('"'),
+                        "file:list" | "file:mutate" | "file:open" | "widget:context"
+                    ) || auto_ui_dialect::preferences::is_preference_binding(&item.key)
+                })
+            });
         // PLAN-120：入口导入同包 Store 的无路由应用在这里先不接管——已能经普通
         // lane 生成的应用保持原样；接管的时机在 `ace_vue_sfcs` 里那条 lane 报错
         // 或派生不出 handler 之后。
-        if !is_routed && !imports_package && !has_timers && !has_host_bindings
+        if !is_routed
+            && !imports_package
+            && !has_timers
+            && !has_host_bindings
             && !auto_ui_runtime::ui::ace_package_sfc::has_linked_front(&source)
         {
             return Ok(None);
@@ -8478,10 +8586,18 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             modules.sort();
             modules
         };
-        use auto_ui_runtime::ui::ace_package_sfc::{generate_linked_front_sfc, generate_routed_front_sfc};
+        use auto_ui_runtime::ui::ace_package_sfc::{
+            generate_linked_front_sfc, generate_routed_front_sfc,
+        };
         let product = if is_routed {
-            Some(generate_routed_front_sfc(&app_at, &source, &modules)?
-                .ok_or_else(|| format!("ace.route.admission: {} routes were not projected", app_at.display()))?)
+            Some(
+                generate_routed_front_sfc(&app_at, &source, &modules)?.ok_or_else(|| {
+                    format!(
+                        "ace.route.admission: {} routes were not projected",
+                        app_at.display()
+                    )
+                })?,
+            )
         } else {
             // PLAN-122：包面生成器交**组件面 prep 后**的源——与 AV `--source`
             // 同一准备（widget 模型列表定型、handler 等价改写、storage 仿真）；
@@ -8489,9 +8605,13 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             // 形态拒掉（028：`expected fn, found widget`）。路由/导入判定仍用
             // 上面的原始源 AST。
             let prepared = project_root_of(&app_at).and_then(|root| {
-                auto_ui_runtime::ui::ace_source_prep::prepare_vue_component_source(&root, &source).ok()
+                auto_ui_runtime::ui::ace_source_prep::prepare_vue_component_source(&root, &source)
+                    .ok()
             });
-            let package_source = prepared.as_ref().map(|p| p.source.as_str()).unwrap_or(source.as_str());
+            let package_source = prepared
+                .as_ref()
+                .map(|p| p.source.as_str())
+                .unwrap_or(source.as_str());
             generate_linked_front_sfc(&app_at, package_source, &modules)
                 .map_err(|error| format!("ace.package.app: {}: {error}", app_at.display()))?
         };
@@ -8502,12 +8622,16 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
             runtime_mjs: product.runtime_mjs,
             embedded_widget_sources: product.embedded_widget_sources,
             embedded_store_sources: product.embedded_store_sources,
-            routes: product.paths.into_iter().map(|(path, module)| AuraRoute {
-                widget_name: module.clone(),
-                path,
-                module,
-                params: Vec::new(),
-            }).collect(),
+            routes: product
+                .paths
+                .into_iter()
+                .map(|(path, module)| AuraRoute {
+                    widget_name: module.clone(),
+                    path,
+                    module,
+                    params: Vec::new(),
+                })
+                .collect(),
         }))
     }
     #[cfg(not(feature = "ace-vue"))]
@@ -8518,12 +8642,16 @@ fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
 }
 
 fn ace_router_file(routes: &[AuraRoute]) -> String {
-    let rows = routes.iter().map(|route| {
-        let path = serde_json::to_string(&route.path).expect("serialize route path");
-        let module = serde_json::to_string(&format!("@/pages/{}.vue", route.module))
-            .expect("serialize route module");
-        format!("  {{ path: {path}, component: () => import({module}) }}")
-    }).collect::<Vec<_>>().join(",\n");
+    let rows = routes
+        .iter()
+        .map(|route| {
+            let path = serde_json::to_string(&route.path).expect("serialize route path");
+            let module = serde_json::to_string(&format!("@/pages/{}.vue", route.module))
+                .expect("serialize route module");
+            format!("  {{ path: {path}, component: () => import({module}) }}")
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
     format!("import {{ createRouter, createWebHashHistory }} from 'vue-router'\n\nexport default createRouter({{\n  history: createWebHashHistory(),\n  strict: true,\n  sensitive: true,\n  routes: [\n{rows}\n  ],\n}})\n")
 }
 
@@ -8600,7 +8728,8 @@ fn ace_vue_sfcs(
     // handler（paint 的 21 个 handler 全在包面检查函数里）。生成件自包含
     // （子 widget 站点/通道已内联），故单件即根 App.vue。
     // PLAN-120：入口是否以 `use <unit>: <Store>` 导入同目录的纯 store 单元。
-    let imports_store = auto_ui_runtime::ui::ace_package_sfc::same_package_store_import(at_path).is_some();
+    let imports_store =
+        auto_ui_runtime::ui::ace_package_sfc::same_package_store_import(at_path).is_some();
     #[cfg(feature = "ace-vue")]
     if let Some(root) = project_root_of(at_path) {
         if let Ok(prepared) =
@@ -8644,10 +8773,14 @@ fn ace_vue_sfcs(
                 } else if imports_store {
                     // PLAN-120：别名写法 `use store: <Store>` 不带模块名，把同目录的
                     // 单元一并交上去，由包绑定按声明定位。
-                    fs::read_dir(at_path.parent().unwrap_or(at_path)).ok()
-                        .into_iter().flatten()
+                    fs::read_dir(at_path.parent().unwrap_or(at_path))
+                        .ok()
+                        .into_iter()
+                        .flatten()
                         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                        .filter(|path| path != at_path && path.extension().is_some_and(|ext| ext == "at"))
+                        .filter(|path| {
+                            path != at_path && path.extension().is_some_and(|ext| ext == "at")
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -8688,15 +8821,23 @@ fn ace_vue_sfcs(
         // PLAN-119：单元级 `use <unit>: <Store>` 的 app 先做组件面 prep（store 片断
         // 内联进源）再交逐 widget lane；否则 widget 侧 `store.X(args)` 未展开。
         let lane_source: String = {
+            // PLAN-1073：`use back.api: …` 是契约客户端导入，不是 store 单元
+            // ——它必须留在源里（旧道基稿据此生成 `@/lib/api` 导入与 `await`），
+            // 组件源 prep 会抹掉它。
             let has_store_use = content.lines().any(|line| {
                 let t = line.trim_start();
-                t.starts_with("use ") && t.contains(':') && !t.starts_with("use {")
+                t.starts_with("use ")
+                    && t.contains(':')
+                    && !t.starts_with("use {")
+                    && !t.contains(".api")
             });
             if has_store_use {
                 project_root_of(at_path)
                     .and_then(|root| {
-                        auto_ui_runtime::ui::ace_source_prep::prepare_component_source(&root, content)
-                            .ok()
+                        auto_ui_runtime::ui::ace_source_prep::prepare_component_source(
+                            &root, content,
+                        )
+                        .ok()
                     })
                     .map(|p| p.source)
                     .unwrap_or_else(|| content.to_string())
@@ -8729,14 +8870,23 @@ fn ace_vue_sfcs(
             // PLAN-120：入口导入同包 Store 的无路由应用由受检视图持有应用级
             // Store；它本来就不在普通 lane 的能力内，不算静默回落。
             if imports_store {
-                let store_modules: Vec<std::path::PathBuf> = fs::read_dir(at_path.parent().unwrap_or(at_path))
-                    .map_err(|e| auto_val::AutoError::from(format!("read front dir: {e}")))?
-                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                    .filter(|path| path != at_path && path.extension().is_some_and(|ext| ext == "at"))
-                    .collect();
-                if let Some(sfc) = auto_ui_runtime::ui::ace_package_sfc::non_routed_store_front(at_path, &store_modules)
-                    .map_err(|e| auto_val::AutoError::from(format!("ace.vue-lane-error: AUTO_UI_ACE_VUE=1 应用级 Store 生成失败：{e}")))?
-                {
+                let store_modules: Vec<std::path::PathBuf> =
+                    fs::read_dir(at_path.parent().unwrap_or(at_path))
+                        .map_err(|e| auto_val::AutoError::from(format!("read front dir: {e}")))?
+                        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                        .filter(|path| {
+                            path != at_path && path.extension().is_some_and(|ext| ext == "at")
+                        })
+                        .collect();
+                if let Some(sfc) = auto_ui_runtime::ui::ace_package_sfc::non_routed_store_front(
+                    at_path,
+                    &store_modules,
+                )
+                .map_err(|e| {
+                    auto_val::AutoError::from(format!(
+                        "ace.vue-lane-error: AUTO_UI_ACE_VUE=1 应用级 Store 生成失败：{e}"
+                    ))
+                })? {
                     return Ok(Some(AceVueProducts {
                         widgets: vec![(sfc.app_name, sfc.app)],
                         rt: sfc.runtime_mjs.unwrap_or_default(),
@@ -8752,8 +8902,10 @@ fn ace_vue_sfcs(
         }
         // PLAN-108 具名承载放行：缺席集中属 Http 效应族（闭合 VM 原生
         // Http.<verb> 集）的 handler 由旧道受检体承载（ts_adapter 的
-        // await fetch 受检映射），此处逐名打印诊断行——不静默回落，
-        // 名字/文件在案可审；非 Http 的缺席仍在上臂硬拒。
+        // await fetch 受检映射；PLAN-1073 起 `use <mod>.api: …` 的契约调用
+        // 调用同一承载道——由旧道受检体发 `await <client fn>(…)`），此处逐名
+        // 打印诊断行——不静默回落，名字/文件在案可审；其它域外调用的缺席
+        // 仍在上臂硬拒。
         let carried_detail: Vec<String> = multi
             .widgets
             .iter()
@@ -8762,7 +8914,7 @@ fn ace_vue_sfcs(
             .collect();
         if !carried_detail.is_empty() {
             eprintln!(
-                "ace.vue-lane-carried: {} 的 Http 效应 handler 由受检旧道体承载：{}",
+                "ace.vue-lane-carried: {} 的 Http 效应/契约调用 handler 由受检旧道体承载：{}",
                 at_path.display(),
                 carried_detail.join(", ")
             );
@@ -11402,42 +11554,78 @@ fn desktop_api_urls(code: &str, app_id: &str) -> String {
 /// A standalone screen-sized root must fit its desktop client area. Locate the
 /// template root even when optional overlay annotations are disabled.
 fn desktop_window_root(code: &str) -> String {
-    let Some(template) = code.rfind("\n<template>").or_else(|| code.find("<template>")) else { return code.to_string() };
+    let Some(template) = code
+        .rfind("\n<template>")
+        .or_else(|| code.find("<template>"))
+    else {
+        return code.to_string();
+    };
     let mut cursor = template + code[template..].find('>').unwrap() + 1;
     let (tag_start, tag_end) = loop {
-        let Some(offset) = code[cursor..].find('<') else { return code.to_string() };
+        let Some(offset) = code[cursor..].find('<') else {
+            return code.to_string();
+        };
         let start = cursor + offset;
         if code[start..].starts_with("<!--") {
-            let Some(end) = code[start..].find("-->") else { return code.to_string() };
+            let Some(end) = code[start..].find("-->") else {
+                return code.to_string();
+            };
             cursor = start + end + 3;
             continue;
         }
         let mut quote = None;
         let Some(end) = code[start..].char_indices().find_map(|(i, c)| {
-            if let Some(q) = quote { if c == q { quote = None; } }
-            else if c == '\'' || c == '"' { quote = Some(c); }
-            else if c == '>' { return Some(start + i); }
+            if let Some(q) = quote {
+                if c == q {
+                    quote = None;
+                }
+            } else if c == '\'' || c == '"' {
+                quote = Some(c);
+            } else if c == '>' {
+                return Some(start + i);
+            }
             None
-        }) else { return code.to_string() };
-        if code[start..end].starts_with("<template") { cursor = end + 1; continue; }
+        }) else {
+            return code.to_string();
+        };
+        if code[start..end].starts_with("<template") {
+            cursor = end + 1;
+            continue;
+        }
         break (start, end);
     };
-    let Some(class) = code[tag_start..tag_end].find(" class=\"") else { return code.to_string() };
+    let Some(class) = code[tag_start..tag_end].find(" class=\"") else {
+        return code.to_string();
+    };
     let start = tag_start + class + " class=\"".len();
-    let Some(end) = code[start..].find('"').map(|n| start + n) else { return code.to_string() };
-    if end > tag_end { return code.to_string(); }
+    let Some(end) = code[start..].find('"').map(|n| start + n) else {
+        return code.to_string();
+    };
+    if end > tag_end {
+        return code.to_string();
+    }
     let mut classes: Vec<&str> = code[start..end].split_whitespace().collect();
-    if !classes.iter().any(|c| matches!(*c, "min-h-screen" | "h-screen" | "w-screen")) {
+    if !classes
+        .iter()
+        .any(|c| matches!(*c, "min-h-screen" | "h-screen" | "w-screen"))
+    {
         return code.to_string();
     }
     for class in &mut classes {
         *class = match *class {
-            "min-h-screen" => "min-h-0", "h-screen" => "h-full", "w-screen" => "w-full",
-            "justify-center" => "justify-start", other => other,
+            "min-h-screen" => "min-h-0",
+            "h-screen" => "h-full",
+            "w-screen" => "w-full",
+            "justify-center" => "justify-start",
+            other => other,
         };
     }
-    if !classes.contains(&"h-full") { classes.push("h-full"); }
-    if !classes.iter().any(|c| c.starts_with("overflow-")) { classes.push("overflow-auto"); }
+    if !classes.contains(&"h-full") {
+        classes.push("h-full");
+    }
+    if !classes.iter().any(|c| c.starts_with("overflow-")) {
+        classes.push("overflow-auto");
+    }
     format!("{}{}{}", &code[..start], classes.join(" "), &code[end..])
 }
 
@@ -11446,19 +11634,35 @@ fn desktop_npm_version(app_output: &Path, version: &str) -> AutoResult<String> {
         if let Some(relative) = version.strip_prefix(prefix) {
             let resolved = fs::canonicalize(app_output.join(relative))?;
             let path = resolved.to_string_lossy().replace('\\', "/");
-            return Ok(format!("{prefix}{}", path.strip_prefix("//?/").unwrap_or(&path)));
+            return Ok(format!(
+                "{prefix}{}",
+                path.strip_prefix("//?/").unwrap_or(&path)
+            ));
         }
     }
     Ok(version.to_string())
 }
 
 fn desktop_routed_wrapper(has_stores: bool) -> String {
-    let context_import = if has_stores { "import { installAutoStoreContext } from './stores/__autoStoreContext'" } else { "" };
+    let context_import = if has_stores {
+        "import { installAutoStoreContext } from './stores/__autoStoreContext'"
+    } else {
+        ""
+    };
     // PLAN-057: the wrapper owns its store context — on unmount it releases
     // the context so the last-owner exit closes SSE/timers/watchers.
-    let context_install = if has_stores { "storeCtx = installAutoStoreContext(app)" } else { "" };
-    let context_release = if has_stores { "storeCtx?.release?.(); storeCtx = null" } else { "" };
-    format!(r#"<script setup lang="ts">
+    let context_install = if has_stores {
+        "storeCtx = installAutoStoreContext(app)"
+    } else {
+        ""
+    };
+    let context_release = if has_stores {
+        "storeCtx?.release?.(); storeCtx = null"
+    } else {
+        ""
+    };
+    format!(
+        r#"<script setup lang="ts">
 import {{ createApp, onMounted, onBeforeUnmount, ref }} from 'vue'
 import Content from './Content.vue'
 import {{ createAppRouter }} from './router'
@@ -11476,7 +11680,8 @@ onMounted(() => {{
 onBeforeUnmount(() => {{ app?.unmount(); app = null; {context_release} }})
 </script>
 <template><div ref="target" class="h-full w-full min-h-0 overflow-auto" /></template>
-"#)
+"#
+    )
 }
 
 fn desktop_app_code(code: &str, app_id: &str, project: &VueProject) -> String {
@@ -11488,16 +11693,25 @@ fn desktop_app_code(code: &str, app_id: &str, project: &VueProject) -> String {
     for (filename, _) in &project.store_files {
         let filename = filename.strip_prefix("stores/").unwrap_or(filename);
         let stem = filename.strip_suffix(".ts").unwrap_or(filename);
-        modules.push((format!("@/stores/{stem}"), format!("@/apps/{app_id}/stores/{stem}")));
+        modules.push((
+            format!("@/stores/{stem}"),
+            format!("@/apps/{app_id}/stores/{stem}"),
+        ));
     }
     for (_, _, _, widget) in &project.components {
-        modules.push((format!("@/components/{widget}.vue"), format!("@/apps/{app_id}/components/{widget}.vue")));
+        modules.push((
+            format!("@/components/{widget}.vue"),
+            format!("@/apps/{app_id}/components/{widget}.vue"),
+        ));
     }
     // Only modules owned by this app move. Host shadcn/ui/runtime imports stay
     // shared, and identical store/component names in other apps cannot win.
     for (source, target) in modules {
         for quote in ['\'', '"'] {
-            rewritten = rewritten.replace(&format!("{quote}{source}{quote}"), &format!("{quote}{target}{quote}"));
+            rewritten = rewritten.replace(
+                &format!("{quote}{source}{quote}"),
+                &format!("{quote}{target}{quote}"),
+            );
         }
     }
     rewritten
@@ -11513,7 +11727,10 @@ mod plan053_probes {
         let result = desktop_window_root(source);
         assert!(result.contains("min-h-0 justify-start h-full overflow-auto"));
         assert!(result.contains("<div class=\"h-screen\">canvas"));
-        assert_eq!(desktop_window_root("<div class=\"h-screen\">unmarked</div>"), "<div class=\"h-screen\">unmarked</div>");
+        assert_eq!(
+            desktop_window_root("<div class=\"h-screen\">unmarked</div>"),
+            "<div class=\"h-screen\">unmarked</div>"
+        );
         let without_overlay = "<template><div :class=\"mode > 0 ? 'x' : 'y'\" class=\"h-screen overflow-hidden\"><div class=\"h-screen\" /></div></template>";
         let result = desktop_window_root(without_overlay);
         assert!(result.contains("class=\"h-full overflow-hidden\""));
@@ -11528,21 +11745,37 @@ mod plan053_probes {
             let root = apps.join(id);
             fs::create_dir_all(root.join("src/front")).unwrap();
             fs::create_dir_all(root.join("src/back")).unwrap();
-            fs::write(root.join("pac.at"), format!("name: \"{id}\"\nscene: \"ui\"\nrender: \"vue\"\n")).unwrap();
-            fs::write(root.join("src/front/app.at"), "use my_store: MyStore\nwidget App { view { text \"hello\" } }\n").unwrap();
-            fs::write(root.join("src/front/my_store.at"), "use back.api: get_item\nstore MyStore { model { var items []int = [] } }\n").unwrap();
+            fs::write(
+                root.join("pac.at"),
+                format!("name: \"{id}\"\nscene: \"ui\"\nrender: \"vue\"\n"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("src/front/app.at"),
+                "use my_store: MyStore\nwidget App { view { text \"hello\" } }\n",
+            )
+            .unwrap();
+            fs::write(
+                root.join("src/front/my_store.at"),
+                "use back.api: get_item\nstore MyStore { model { var items []int = [] } }\n",
+            )
+            .unwrap();
             fs::write(root.join("src/back/api.at"), "#[api(method = \"GET\", path = \"/api/items\")]\npub fn get_item() []int { return [] }\n").unwrap();
             fs::write(root.join("src/back/api.ts"), format!("export async function get_item() {{ return fetch(`/api/items?owner={id}`) }}\n")).unwrap();
         }
         let mut host = VueProject::from_workspace(&apps.join("alpha")).unwrap();
         host.output_dir = tmp.path().join("host");
-        host.generate_desktop_host_from_roots(apps.clone(), Vec::new()).unwrap();
+        host.generate_desktop_host_from_roots(apps.clone(), Vec::new())
+            .unwrap();
         let src = host.output_dir.join("src");
         let registry = fs::read_to_string(src.join("apps-registry.ts")).unwrap();
         for id in ["alpha", "beta"] {
             assert!(registry.contains(&format!("./apps/{id}/App.vue")));
             let client = fs::read_to_string(src.join(format!("apps/{id}/lib_api.ts"))).unwrap();
-            assert!(client.contains(&format!("/apps/{id}/api/items?owner={id}")), "{client}");
+            assert!(
+                client.contains(&format!("/apps/{id}/api/items?owner={id}")),
+                "{client}"
+            );
             let stores = fs::read_dir(src.join(format!("apps/{id}/stores"))).unwrap();
             let mut saw_api = false;
             for store in stores {
@@ -11557,7 +11790,11 @@ mod plan053_probes {
         assert!(!src.join("lib/api.ts").exists());
         // Single-client control uses the identical path, without a stale shared
         // winner being necessary for correctness.
-        host.generate_desktop_host_from_roots(tmp.path().join("empty"), vec![("alpha".into(), apps.join("alpha"))]).unwrap();
+        host.generate_desktop_host_from_roots(
+            tmp.path().join("empty"),
+            vec![("alpha".into(), apps.join("alpha"))],
+        )
+        .unwrap();
         let registry = fs::read_to_string(src.join("apps-registry.ts")).unwrap();
         assert!(registry.contains("./apps/alpha/App.vue"));
         assert!(!registry.contains("./apps/beta/App.vue"));
@@ -11569,12 +11806,19 @@ mod plan053_probes {
         let apps = PathBuf::from(std::env::var_os("PLAN053_APPS").expect("PLAN053_APPS"));
         std::thread::Builder::new()
             .name("plan053-default-stack".into())
-            .stack_size(std::env::var("PLAN053_STACK").ok().and_then(|s| s.parse().ok()).unwrap_or(2 * 1024 * 1024))
+            .stack_size(
+                std::env::var("PLAN053_STACK")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(2 * 1024 * 1024),
+            )
             .spawn(move || {
                 if let Some(host_root) = std::env::var_os("PLAN053_HOST") {
                     let mut host = VueProject::from_workspace(Path::new(&host_root)).unwrap();
                     let output = tempfile::tempdir().unwrap();
-                    host.output_dir = std::env::var_os("PLAN053_OUTPUT").map(PathBuf::from).unwrap_or_else(|| output.path().to_path_buf());
+                    host.output_dir = std::env::var_os("PLAN053_OUTPUT")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| output.path().to_path_buf());
                     if std::env::var_os("PLAN053_OUTPUT").is_some() {
                         host.generate_scaffolding_only().unwrap();
                     }
@@ -11582,16 +11826,23 @@ mod plan053_probes {
                     eprintln!("PLAN053 extras: {extras:?}");
                     host.generate_desktop_host_from_roots(apps, extras).unwrap();
                     if let Ok(expected) = std::env::var("PLAN053_EXPECT_TARGETS") {
-                        let registry = fs::read_to_string(host.output_dir.join("src/apps-registry.ts")).unwrap();
+                        let registry =
+                            fs::read_to_string(host.output_dir.join("src/apps-registry.ts"))
+                                .unwrap();
                         for id in expected.split(',') {
-                            assert!(registry.contains(&format!("./apps/{id}/App.vue")), "missing target app {id}");
+                            assert!(
+                                registry.contains(&format!("./apps/{id}/App.vue")),
+                                "missing target app {id}"
+                            );
                         }
                     }
                     return;
                 }
                 let entries = auto_ui_compiler::app_registry::scan_apps(
                     &apps,
-                    &auto_ui_compiler::app_registry::ScanOptions { render: Some("vue".into()) },
+                    &auto_ui_compiler::app_registry::ScanOptions {
+                        render: Some("vue".into()),
+                    },
                 );
                 eprintln!("PLAN053 corpus size {}", entries.len());
                 assert!(!entries.is_empty(), "requires candidate app corpus");
@@ -11602,7 +11853,10 @@ mod plan053_probes {
                         Err(err) => eprintln!("PLAN053 rejected {}: {}", e.id, err),
                     }
                 }
-            }).unwrap().join().unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
 
@@ -12067,7 +12321,8 @@ mod tests {
         let app = output.path().join("App.vue");
         let factory = output.path().join("App.ace.js");
         let declaration = output.path().join("App.ace.d.ts");
-        let prefix = "<template><AcePackageView /></template>\n<script setup>\nimport { h } from 'vue'\n";
+        let prefix =
+            "<template><AcePackageView /></template>\n<script setup>\nimport { h } from 'vue'\n";
         let tail = "\nreturn { setup: () => () => h('p', 'ready') };\n})();\n</script>\n";
         let small = format!("{prefix}{CHECKED_PACKAGE_VIEW_START}{tail}");
         write_vue_sfc(&app, &small).unwrap();
@@ -12081,9 +12336,13 @@ mod tests {
         assert!(sfc.contains("const AcePackageView = createAcePackageView()"));
         assert!(sfc.contains("from \"./App.ace.js\""));
         let module = fs::read_to_string(&factory).unwrap();
-        assert!(module.starts_with("import { h } from 'vue'\nexport function createAcePackageView() {"));
+        assert!(
+            module.starts_with("import { h } from 'vue'\nexport function createAcePackageView() {")
+        );
         assert!(module.ends_with("return { setup: () => () => h('p', 'ready') };\n}\n"));
-        assert!(fs::read_to_string(&declaration).unwrap().contains("createAcePackageView(): Component"));
+        assert!(fs::read_to_string(&declaration)
+            .unwrap()
+            .contains("createAcePackageView(): Component"));
         assert!(!write_vue_sfc(&app, &large).unwrap());
 
         fs::remove_file(&factory).unwrap();
@@ -12595,8 +12854,14 @@ import { AlertDialogAction } from '@/components/ui/alert-dialog'
     #[test]
     fn vite_config_excludes_link_deps_from_include() {
         let deps = vec![
-            ("@autodown/editor".to_string(), "link:D:/p/editor".to_string()),
-            ("@autodown/engine".to_string(), "link:D:/p/engine".to_string()),
+            (
+                "@autodown/editor".to_string(),
+                "link:D:/p/editor".to_string(),
+            ),
+            (
+                "@autodown/engine".to_string(),
+                "link:D:/p/engine".to_string(),
+            ),
             ("mermaid".to_string(), "^11.0.0".to_string()),
         ];
         let cfg = generate_vite_config(&deps);
@@ -12624,7 +12889,11 @@ import { AlertDialogAction } from '@/components/ui/alert-dialog'
         assert!(!dir.join("vite.config.ts").exists());
 
         // Existing (stale) config is rewritten with the emitted contract
-        fs::write(dir.join("vite.config.ts"), "// stale pre-PLAN-050 template\n").unwrap();
+        fs::write(
+            dir.join("vite.config.ts"),
+            "// stale pre-PLAN-050 template\n",
+        )
+        .unwrap();
         refresh_vite_config(
             &dir,
             &[
@@ -13002,7 +13271,12 @@ render: \"vm\"
         assert!(components.contains(&"button".to_string()));
         let usage = VueDependencyUsage::detect(carousel_import);
         let pkg = generate_package_json("demo", false, false, &[], &usage);
-        for package in ["embla-carousel-vue", "@vueuse/core", "reka-ui", "class-variance-authority"] {
+        for package in [
+            "embla-carousel-vue",
+            "@vueuse/core",
+            "reka-ui",
+            "class-variance-authority",
+        ] {
             assert!(pkg.contains(&format!("\"{package}\"")), "{pkg}");
         }
     }
@@ -13378,7 +13652,9 @@ export default {{ }}
         ensure_natives_layer(&dir);
         assert!(!src.join("lib").join("natives.ts").exists());
         assert!(!src.join("natives.d.ts").exists());
-        assert!(!std::fs::read_to_string(src.join("main.ts")).unwrap().contains("/natives"));
+        assert!(!std::fs::read_to_string(src.join("main.ts"))
+            .unwrap()
+            .contains("/natives"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -13575,8 +13851,7 @@ styles: ["src/front/autodown-editor.css", "src/front/theme.css"]
     fn test_generate_main_ts_router_and_store_ctx_imports_on_separate_lines() {
         let main_ts = generate_main_ts(true, false, &[], &I18nConfig::default(), &[], true);
         assert!(
-            main_ts
-                .contains("import router from './router'\nimport { installAutoStoreContext }"),
+            main_ts.contains("import router from './router'\nimport { installAutoStoreContext }"),
             "routes+stores 项目的两条 import 必须分行（PLAN-047 回归锚）：\n{}",
             main_ts
         );
@@ -14097,8 +14372,8 @@ widget App {
             incremental_compile_changed(&root, None).expect("incremental compile must succeed");
 
         assert!(changed > 0, "expected changed files, got 0");
-        let app_vue = fs::read_to_string(tmp.join("gen/front/vue/src/App.vue"))
-            .expect("App.vue must exist");
+        let app_vue =
+            fs::read_to_string(tmp.join("gen/front/vue/src/App.vue")).expect("App.vue must exist");
         assert!(
             app_vue.contains("articleStore.LoadFeed()"),
             "LoadFeed 唯一归属 ArticleStore 必须路由到 facade:
@@ -16352,9 +16627,13 @@ dep themes {
     fn undeclared_app_generate_has_no_receipt() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        fs::write(root.join("pac.at"), "name: \"u\"
+        fs::write(
+            root.join("pac.at"),
+            "name: \"u\"
 version: \"0.1.0\"
-").unwrap();
+",
+        )
+        .unwrap();
         let front = root.join("src").join("front");
         fs::create_dir_all(&front).unwrap();
         fs::write(
@@ -16367,7 +16646,9 @@ version: \"0.1.0\"
         .unwrap();
         let project = VueProject::from_workspace(root).expect("load");
         let out = project.output_dir.clone();
-        project.generate().expect("undeclared generate keeps legacy behavior");
+        project
+            .generate()
+            .expect("undeclared generate keeps legacy behavior");
         assert!(
             !out.join(".theme-inputs.json").exists(),
             "未声明官方包 = 零 receipt 文件（旧行为）"
@@ -16415,7 +16696,10 @@ widget App {
         let err = project
             .generate()
             .expect_err("近名声明恶意包必须具名拒绝（R-01 端到端）");
-        assert!(format!("{err}").contains("主题包"), "应具名主题包错误: {err}");
+        assert!(
+            format!("{err}").contains("主题包"),
+            "应具名主题包错误: {err}"
+        );
     }
 
     /// R-03：准入冻结身份后生成期间合法换包 → receipt 置扣（具名失败，
@@ -16433,7 +16717,11 @@ widget App {
         // 生成期间合法换包：改色 + 清单 hash 同步。
         let themes_at = pkg_dir.join("themes.at");
         let src = fs::read_to_string(&themes_at).unwrap();
-        fs::write(&themes_at, src.replace("primary: \"#8b5cf6\"", "primary: \"#654321\"")).unwrap();
+        fs::write(
+            &themes_at,
+            src.replace("primary: \"#8b5cf6\"", "primary: \"#654321\""),
+        )
+        .unwrap();
         let new_hash = crate::theme_package::theme_file_sha256(&themes_at).unwrap();
         let manifest_path = pkg_dir.join("theme-package.json");
         let mut m: serde_json::Value =

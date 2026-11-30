@@ -15,8 +15,10 @@
 //!
 //! * `app-allowed.exe` — the generated capability (every contract command
 //!   granted to window `main`);
-//! * `app-denied.exe` — the same build with `allow-rename-note` revoked, the
-//!   negative control for the permission boundary.
+//! * `app-denied.exe` — the same build with `allow-rename-note` and
+//!   `allow-add-note` revoked: the negative control for the permission
+//!   boundary and for the UI-handler → client → backend chain (the "Add"
+//!   button cannot reach the backend).
 //!
 //! `stamp.json` binds the executables to their inputs: fixture sources,
 //! generator sources, toolchain versions and the two repository commits.
@@ -101,8 +103,8 @@ fn main() {
     let built = exe_path(&tauri_dir);
     std::fs::copy(&built, out_root.join("app-allowed.exe")).expect("copy allowed exe");
 
-    println!("▶ cargo build (denied: allow-rename-note revoked)");
-    let revoked = revoke(&allowed_cap, "allow-rename-note");
+    println!("▶ cargo build (denied: the contract command grants revoked)");
+    let revoked = revoke(&revoke(&allowed_cap, "allow-rename-note"), "allow-add-note");
     std::fs::write(&cap_path, &revoked).expect("write revoked capability");
     cargo_build(&tauri_dir);
     std::fs::copy(&built, out_root.join("app-denied.exe")).expect("copy denied exe");

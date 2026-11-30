@@ -87,6 +87,7 @@ async function connect(port, timeoutMs = 15000) {
 
 // Every expression runs in the page, so `window.__TAURI_INTERNALS__` is the
 // shell's own IPC bridge.
+const TEXTS = `[...document.querySelectorAll('*')].map(e => e.childElementCount === 0 ? e.textContent.trim() : '').filter(Boolean)`;
 const ip = (body) => `(async () => { try { return { ok: true, value: await (async () => (await (${body})) )() }; } catch (e) { return { ok: false, error: String(e) }; } })()`;
 const INVOKE = (cmd, args) => `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`;
 
@@ -194,6 +195,25 @@ const scenarios = {
     out.first = first;
     out.second = second;
   },
+  // Negative control for the UI-handler chain: the denied build has no grant
+  // for the command the handler calls, so the same click cannot produce the
+  // record.
+  async frontend_denied() {
+    return run('denied', async (c, app) => {
+      const after = await c.evaluate(`(async () => {
+        [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Add').click();
+        await new Promise(r => setTimeout(r, 800));
+        return ${TEXTS};
+      })()`);
+      if (after.some((t) => t.includes('Added: 1'))) throw new Error('the revoked command still reached the backend: ' + JSON.stringify(after));
+      if (!after.some((t) => t.includes('Added: 0')) || !after.some((t) => t.includes('Last: 0 none'))) {
+        throw new Error('state changed unexpectedly: ' + JSON.stringify(after));
+      }
+      out.state = after.filter((t) => t.includes('Added:') || t.includes('Last:'));
+      await closeWindow(app.child);
+      out.exit = await Promise.race([app.exited, sleep(8000).then(() => null)]);
+    });
+  },
   async frontend() {
     return run('allowed', async (c, app) => {
       await step('lane_ui_is_rendered', async () => {
@@ -201,6 +221,25 @@ const scenarios = {
         if (!dom.buttons.includes('Ping')) throw new Error(JSON.stringify(dom));
         if (!dom.texts.some((t) => t.includes('Notes: notes'))) throw new Error(JSON.stringify(dom));
         return dom;
+      });
+      await step('add_button_calls_backend', async () => {
+        const before = await c.evaluate(TEXTS);
+        if (!before.some((t) => t.includes('Added: 0')) || !before.some((t) => t.includes('Last: 0 none'))) {
+          throw new Error('initial state: ' + JSON.stringify(before));
+        }
+        const after = await c.evaluate(`(async () => {
+          [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Add').click();
+          for (let i = 0; i < 60; i++) {
+            await new Promise(r => setTimeout(r, 50));
+            const t = [...document.querySelectorAll('*')].map(e => e.childElementCount === 0 ? e.textContent.trim() : '').filter(Boolean);
+            if (t.some(x => x.includes('Added: 1'))) return t;
+          }
+          return [...document.querySelectorAll('*')].map(e => e.childElementCount === 0 ? e.textContent.trim() : '').filter(Boolean);
+        })()`);
+        if (!after.some((t) => t.includes('Added: 1'))) throw new Error('not updated: ' + JSON.stringify(after));
+        // The record the backend returned (fixture seeds are ids 1 and 2).
+        if (!after.some((t) => t.includes('Last: 3 from-ui'))) throw new Error('record not shown: ' + JSON.stringify(after));
+        return after.filter((t) => t.includes('Added:') || t.includes('Last:'));
       });
       await step('ping_updates_state', async () => {
         const after = await c.evaluate(`(async () => { [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Ping').click(); await new Promise(r => setTimeout(r, 200)); return [...document.querySelectorAll('*')].map(e => e.childElementCount === 0 ? e.textContent.trim() : '').filter(Boolean); })()`);

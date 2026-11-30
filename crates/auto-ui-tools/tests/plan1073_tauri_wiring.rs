@@ -12,6 +12,25 @@ use std::path::{Path, PathBuf};
 use auto_project_model::GenerationRequest;
 use auto_ui_tools::tool_ops::{generate_report_with, GenerateOptions};
 
+/// State-only source: the canonical lane on/off witness (the fixture itself
+/// calls the backend, which the lane carries instead of deriving).
+const STATE_ONLY: &str = "widget App {
+    msg { Ping }
+    model {
+        var title str = \"notes\"
+    }
+    view {
+        col {
+            text `Notes: ${.title}`
+            button \"Ping\" { onclick: .Ping }
+        }
+    }
+    on {
+        .Ping -> { .title = \"pong\" }
+    }
+}
+";
+
 const ABSENT_SRC: &str = "widget S {\n    msg Msg { Set(int) }\n\n    model {\n        var n int = 0\n    }\n\n    view {\n        col { text \"S\" }\n    }\n\n    on {\n        .Set(n) -> { .n = n }\n    }\n}\n";
 
 fn fixture() -> PathBuf {
@@ -107,6 +126,7 @@ fn p1073_generate_ui_tauri_runs_the_ace_vue_lane_with_backend_and_ipc() {
     //       1072 interface reached through `generate_ui("tauri")`).
     std::env::set_var("AUTO_UI_ACE_VUE", "1");
     let ws1 = temp_project("proj", "tauri");
+    std::fs::write(ws1.join("src/front/app.at"), STATE_ONLY).expect("state-only source");
     generate(&ws1).expect("generate_ui(tauri) with the lane key on");
     let app1 = std::fs::read_to_string(ws1.join("gen/front/vue/src/App.vue")).unwrap();
     assert!(
@@ -129,6 +149,24 @@ fn p1073_generate_ui_tauri_runs_the_ace_vue_lane_with_backend_and_ipc() {
         );
     }
     std::fs::remove_dir_all(&ws1).unwrap();
+
+    // ── ②b User ruling 2026-11-30: a handler that calls a contract function
+    //       (`use back.api: …`) is carried by the checked legacy body under a
+    //       named diagnostic, and the generated client call is awaited.
+    let ws1b = temp_project("proj", "tauri");
+    generate(&ws1b).expect("generate_ui(tauri) with the contract-call handler");
+    let app1b = std::fs::read_to_string(ws1b.join("gen/front/vue/src/App.vue")).unwrap();
+    assert!(
+        app1b.contains("import { add_note } from '@/lib/api'"),
+        "the generated client is imported: {}…",
+        &app1b[..app1b.len().min(400)]
+    );
+    assert!(
+        app1b.contains("await add_note("),
+        "the contract call is awaited in the handler: {}…",
+        &app1b[..app1b.len().min(400)]
+    );
+    std::fs::remove_dir_all(&ws1b).unwrap();
     std::fs::remove_dir_all(&base).unwrap();
 
     // ── ③ Key on, source the lane cannot derive: named refusal — the Tauri

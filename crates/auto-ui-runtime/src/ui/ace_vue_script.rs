@@ -787,8 +787,17 @@ fn generate_widget_with_lane(
     src: &str,
     path: &str,
     node_index: usize,
-) -> Result<(String, String, Vec<LaneHandlerBody>, Vec<String>, Vec<String>), String> {
-    generate_widget_with_lane_stores(decl, src, path, node_index, &[], &Default::default())
+) -> Result<
+    (
+        String,
+        String,
+        Vec<LaneHandlerBody>,
+        Vec<String>,
+        Vec<String>,
+    ),
+    String,
+> {
+    generate_widget_with_lane_stores(decl, src, path, node_index, &[], &Default::default(), &[])
 }
 
 /// PLAN-105 T-02（U03 013/015/016/022）：带 **store 依赖**的 widget 生成——
@@ -802,7 +811,17 @@ fn generate_widget_with_lane_stores(
     node_index: usize,
     store_deps: &[String],
     store_surface: &std::collections::HashMap<String, Vec<String>>,
-) -> Result<(String, String, Vec<LaneHandlerBody>, Vec<String>, Vec<String>), String> {
+    contract_api_imports: &[String],
+) -> Result<
+    (
+        String,
+        String,
+        Vec<LaneHandlerBody>,
+        Vec<String>,
+        Vec<String>,
+    ),
+    String,
+> {
     use auto_ui_dialect::UiStmt;
     let widget = auto_ui_compiler::aura::extract_widget_from_decl(decl)
         .map_err(|e| format!("extract: {e:?}"))?;
@@ -810,6 +829,14 @@ fn generate_widget_with_lane_stores(
     // VueGenerator 丢文件顶层 fn 定义（vue.rs 链 `same_file_module_fns`
     // 同病同修——PLAN-075 臂）；此处与该链同款收集（UiDialect→lower→
     // core Stmt::Fn→`extract_module_fn`），失败取 None=链上行为。
+    // File-level `use <mod>.api: …` contract names: the widget compile sees
+    // them blanked, so the caller supplies them; the raw source is the
+    // fallback for the single-widget entry.
+    let api_names: Vec<String> = if contract_api_imports.is_empty() {
+        api_contract_import_names(src)
+    } else {
+        contract_api_imports.to_vec()
+    };
     let mut gen = auto_ui_compiler::ui_gen::VueGenerator::new();
     if !store_deps.is_empty() {
         gen = gen
@@ -828,6 +855,13 @@ fn generate_widget_with_lane_stores(
         auto_ui_compiler::ui_gen::api::collect_use_module_fns(std::path::Path::new(path), src);
     if !use_fns.is_empty() {
         gen = gen.with_use_module_fns(use_fns, use_names);
+    }
+    // PLAN-1073：契约 API 导入（`use back.api: …`）——基稿据它生成
+    // `@/lib/api` 导入，调用点 `await`（承载 handler 体是旧道受检体）。
+    // 名字来自调用方（文件级 AST/源码扫描）；本件视图模板不涉。
+    // (computed above, before the generator is built)
+    if !api_names.is_empty() {
+        gen = gen.with_project_api_functions(api_names.clone());
     }
     let sfc = gen
         .generate_sfc(&widget)
@@ -873,228 +907,347 @@ fn generate_widget_with_lane_stores(
     // 区间、跳过=旧道）。计数失配（区间数 ≠ 带体 handler 数）=全体缺席
     //（fail-closed，不猜测配对）。
     let specs = pair_lambda_regions(src, &widget, specs);
-/// PLAN-108：expr 树内调用点递归检测——op_exempt 预扫描的完整形。旧扫描
-/// 只认 `Stmt::Expr(Expr::Call(_))`（裸调用表达式语句），`var x = f(...)`
-///（`Stmt::Store` 初始化子）与 `return f(...)` 漏检：域外调用进 ops 会把
-/// 整个 lane 编译打成 Err，兄弟 handler 全体缺席——#6p 的裁定意图是「豁免
-/// 含调用 handler、保全兄弟」。覆盖主 composite 变体递归；未列出的叶/罕见
-/// 变体默认无调用（欠豁免=旧行为，不过度豁免）。
-fn expr_contains_call(e: &auto_lang_core::ast::Expr) -> bool {
-    use auto_lang_core::ast::Expr;
-    match e {
-        Expr::Call(_) => true,
-        Expr::View(inner)
-        | Expr::Mut(inner)
-        | Expr::Move(inner)
-        | Expr::Take(inner)
-        | Expr::Unary(_, inner)
-        | Expr::Dot(inner, _)
-        | Expr::Some(inner)
-        | Expr::Ok(inner)
-        | Expr::Err(inner)
-        | Expr::BoxExpr(inner)
-        | Expr::ArcExpr(inner)
-        | Expr::Yield(inner)
-        | Expr::ErrorPropagate(inner)
-        | Expr::Await { expr: inner }
-        | Expr::Cast { expr: inner, .. }
-        | Expr::To { expr: inner, .. } => expr_contains_call(inner),
-        Expr::Index(a, i) => expr_contains_call(a) || expr_contains_call(i),
-        Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
-            expr_contains_call(l) || expr_contains_call(r)
+    /// PLAN-108：expr 树内调用点递归检测——op_exempt 预扫描的完整形。旧扫描
+    /// 只认 `Stmt::Expr(Expr::Call(_))`（裸调用表达式语句），`var x = f(...)`
+    ///（`Stmt::Store` 初始化子）与 `return f(...)` 漏检：域外调用进 ops 会把
+    /// 整个 lane 编译打成 Err，兄弟 handler 全体缺席——#6p 的裁定意图是「豁免
+    /// 含调用 handler、保全兄弟」。覆盖主 composite 变体递归；未列出的叶/罕见
+    /// 变体默认无调用（欠豁免=旧行为，不过度豁免）。
+    fn expr_contains_call(e: &auto_lang_core::ast::Expr) -> bool {
+        use auto_lang_core::ast::Expr;
+        match e {
+            Expr::Call(_) => true,
+            Expr::View(inner)
+            | Expr::Mut(inner)
+            | Expr::Move(inner)
+            | Expr::Take(inner)
+            | Expr::Unary(_, inner)
+            | Expr::Dot(inner, _)
+            | Expr::Some(inner)
+            | Expr::Ok(inner)
+            | Expr::Err(inner)
+            | Expr::BoxExpr(inner)
+            | Expr::ArcExpr(inner)
+            | Expr::Yield(inner)
+            | Expr::ErrorPropagate(inner)
+            | Expr::Await { expr: inner }
+            | Expr::Cast { expr: inner, .. }
+            | Expr::To { expr: inner, .. } => expr_contains_call(inner),
+            Expr::Index(a, i) => expr_contains_call(a) || expr_contains_call(i),
+            Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
+                expr_contains_call(l) || expr_contains_call(r)
+            }
+            Expr::Array(items) => items.iter().any(expr_contains_call),
+            Expr::Object(pairs) => pairs.iter().any(|p| expr_contains_call(&p.value)),
+            Expr::Block(body) => body.stmts.iter().any(stmt_contains_call),
+            Expr::If(if_expr) => {
+                if_expr.branches.iter().any(|b| {
+                    expr_contains_call(&b.cond) || b.body.stmts.iter().any(stmt_contains_call)
+                }) || if_expr
+                    .else_
+                    .as_ref()
+                    .is_some_and(|body| body.stmts.iter().any(stmt_contains_call))
+            }
+            _ => false,
         }
-        Expr::Array(items) => items.iter().any(expr_contains_call),
-        Expr::Object(pairs) => pairs.iter().any(|p| expr_contains_call(&p.value)),
-        Expr::Block(body) => body.stmts.iter().any(stmt_contains_call),
-        Expr::If(if_expr) => {
-            if_expr.branches.iter().any(|b| {
-                expr_contains_call(&b.cond) || b.body.stmts.iter().any(stmt_contains_call)
-            }) || if_expr
-                .else_
-                .as_ref()
-                .is_some_and(|body| body.stmts.iter().any(stmt_contains_call))
-        }
-        _ => false,
     }
-}
 
-fn stmt_contains_call(s: &auto_lang_core::ast::Stmt) -> bool {
-    use auto_lang_core::ast::Stmt;
-    match s {
-        Stmt::Expr(e) => expr_contains_call(e),
-        Stmt::Store(st) => expr_contains_call(&st.expr),
-        Stmt::Return(e) | Stmt::Reply(e) => expr_contains_call(e),
-        Stmt::Block(body) => body.stmts.iter().any(stmt_contains_call),
-        Stmt::If(if_stmt) => {
-            if_stmt.branches.iter().any(|b| {
-                expr_contains_call(&b.cond) || b.body.stmts.iter().any(stmt_contains_call)
-            }) || if_stmt
-                .else_
-                .as_ref()
-                .is_some_and(|body| body.stmts.iter().any(stmt_contains_call))
+    fn stmt_contains_call(s: &auto_lang_core::ast::Stmt) -> bool {
+        use auto_lang_core::ast::Stmt;
+        match s {
+            Stmt::Expr(e) => expr_contains_call(e),
+            Stmt::Store(st) => expr_contains_call(&st.expr),
+            Stmt::Return(e) | Stmt::Reply(e) => expr_contains_call(e),
+            Stmt::Block(body) => body.stmts.iter().any(stmt_contains_call),
+            Stmt::If(if_stmt) => {
+                if_stmt.branches.iter().any(|b| {
+                    expr_contains_call(&b.cond) || b.body.stmts.iter().any(stmt_contains_call)
+                }) || if_stmt
+                    .else_
+                    .as_ref()
+                    .is_some_and(|body| body.stmts.iter().any(stmt_contains_call))
+            }
+            _ => false,
         }
-        _ => false,
     }
-}
 
-/// PLAN-108：expr 树内 **Http 效应族**调用检测（`Http.<verb>` 限定调用，
-/// verb ∈ ts_adapter 受检映射的闭合集——get/get_msg/get/post/post_json/
-/// put/put_json/patch/patch_json/delete）。具名承载（carried）判定的唯一
-/// 有效原因；其它域外调用仍=具名缺席硬拒。
-fn expr_contains_http_effect(e: &auto_lang_core::ast::Expr) -> bool {
-    use auto_lang_core::ast::Expr;
-    const HTTP_VERBS: &[&str] = &[
-        "get", "get_json", "get_msg", "post", "post_json", "put", "put_json", "patch",
-        "patch_json", "delete",
-    ];
-    match e {
-        Expr::Call(call) => {
-            matches!(
-                call.name.as_ref(),
-                Expr::Dot(obj, verb)
-                    if matches!(obj.as_ref(), Expr::Ident(n) if n.as_str() == "Http")
-                        && HTTP_VERBS.contains(&verb.as_str())
-            ) || call
-                .args
-                .args
-                .iter()
-                .any(|a| expr_contains_http_effect(&a.get_expr().clone()))
-        }
-        Expr::View(inner)
-        | Expr::Mut(inner)
-        | Expr::Move(inner)
-        | Expr::Take(inner)
-        | Expr::Unary(_, inner)
-        | Expr::Dot(inner, _)
-        | Expr::Some(inner)
-        | Expr::Ok(inner)
-        | Expr::Err(inner)
-        | Expr::BoxExpr(inner)
-        | Expr::ArcExpr(inner)
-        | Expr::Yield(inner)
-        | Expr::ErrorPropagate(inner)
-        | Expr::Await { expr: inner }
-        | Expr::Cast { expr: inner, .. }
-        | Expr::To { expr: inner, .. } => expr_contains_http_effect(inner),
-        Expr::Index(a, i) => expr_contains_http_effect(a) || expr_contains_http_effect(i),
-        Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
-            expr_contains_http_effect(l) || expr_contains_http_effect(r)
-        }
-        Expr::Array(items) => items.iter().any(expr_contains_http_effect),
-        Expr::Object(pairs) => pairs.iter().any(|p| expr_contains_http_effect(&p.value)),
-        Expr::Block(body) => body.stmts.iter().any(stmt_contains_http_effect),
-        Expr::If(if_expr) => {
-            if_expr.branches.iter().any(|b| {
-                expr_contains_http_effect(&b.cond)
-                    || b.body.stmts.iter().any(stmt_contains_http_effect)
-            }) || if_expr
-                .else_
-                .as_ref()
-                .is_some_and(|body| body.stmts.iter().any(stmt_contains_http_effect))
-        }
-        _ => false,
-    }
-}
-
-
-/// PLAN-108：expr 树内 **非 Http 效应族**调用检测——承载判定的闭合集：
-/// 体里存在 Http 族之外的任何调用即不可承载（保持具名缺席硬拒）。
-fn expr_contains_non_http_call(e: &auto_lang_core::ast::Expr) -> bool {
-    use auto_lang_core::ast::Expr;
-    const HTTP_VERBS: &[&str] = &[
-        "get", "get_json", "get_msg", "post", "post_json", "put", "put_json", "patch",
-        "patch_json", "delete",
-    ];
-    match e {
-        Expr::Call(call) => {
-            let http_here = matches!(
-                call.name.as_ref(),
-                Expr::Dot(obj, verb)
-                    if matches!(obj.as_ref(), Expr::Ident(n) if n.as_str() == "Http")
-                        && HTTP_VERBS.contains(&verb.as_str())
-            );
-            !http_here
-                || call
+    /// PLAN-108：expr 树内 **Http 效应族**调用检测（`Http.<verb>` 限定调用，
+    /// verb ∈ ts_adapter 受检映射的闭合集——get/get_msg/get/post/post_json/
+    /// put/put_json/patch/patch_json/delete）。具名承载（carried）判定的唯一
+    /// 有效原因；其它域外调用仍=具名缺席硬拒。
+    fn expr_contains_http_effect(e: &auto_lang_core::ast::Expr) -> bool {
+        use auto_lang_core::ast::Expr;
+        const HTTP_VERBS: &[&str] = &[
+            "get",
+            "get_json",
+            "get_msg",
+            "post",
+            "post_json",
+            "put",
+            "put_json",
+            "patch",
+            "patch_json",
+            "delete",
+        ];
+        match e {
+            Expr::Call(call) => {
+                matches!(
+                    call.name.as_ref(),
+                    Expr::Dot(obj, verb)
+                        if matches!(obj.as_ref(), Expr::Ident(n) if n.as_str() == "Http")
+                            && HTTP_VERBS.contains(&verb.as_str())
+                ) || call
                     .args
                     .args
                     .iter()
-                    .any(|a| expr_contains_non_http_call(&a.get_expr().clone()))
+                    .any(|a| expr_contains_http_effect(&a.get_expr().clone()))
+            }
+            Expr::View(inner)
+            | Expr::Mut(inner)
+            | Expr::Move(inner)
+            | Expr::Take(inner)
+            | Expr::Unary(_, inner)
+            | Expr::Dot(inner, _)
+            | Expr::Some(inner)
+            | Expr::Ok(inner)
+            | Expr::Err(inner)
+            | Expr::BoxExpr(inner)
+            | Expr::ArcExpr(inner)
+            | Expr::Yield(inner)
+            | Expr::ErrorPropagate(inner)
+            | Expr::Await { expr: inner }
+            | Expr::Cast { expr: inner, .. }
+            | Expr::To { expr: inner, .. } => expr_contains_http_effect(inner),
+            Expr::Index(a, i) => expr_contains_http_effect(a) || expr_contains_http_effect(i),
+            Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
+                expr_contains_http_effect(l) || expr_contains_http_effect(r)
+            }
+            Expr::Array(items) => items.iter().any(expr_contains_http_effect),
+            Expr::Object(pairs) => pairs.iter().any(|p| expr_contains_http_effect(&p.value)),
+            Expr::Block(body) => body.stmts.iter().any(stmt_contains_http_effect),
+            Expr::If(if_expr) => {
+                if_expr.branches.iter().any(|b| {
+                    expr_contains_http_effect(&b.cond)
+                        || b.body.stmts.iter().any(stmt_contains_http_effect)
+                }) || if_expr
+                    .else_
+                    .as_ref()
+                    .is_some_and(|body| body.stmts.iter().any(stmt_contains_http_effect))
+            }
+            _ => false,
         }
-        Expr::View(inner)
-        | Expr::Mut(inner)
-        | Expr::Move(inner)
-        | Expr::Take(inner)
-        | Expr::Unary(_, inner)
-        | Expr::Dot(inner, _)
-        | Expr::Some(inner)
-        | Expr::Ok(inner)
-        | Expr::Err(inner)
-        | Expr::BoxExpr(inner)
-        | Expr::ArcExpr(inner)
-        | Expr::Yield(inner)
-        | Expr::ErrorPropagate(inner)
-        | Expr::Await { expr: inner }
-        | Expr::Cast { expr: inner, .. }
-        | Expr::To { expr: inner, .. } => expr_contains_non_http_call(inner),
-        Expr::Index(a, i) => expr_contains_non_http_call(a) || expr_contains_non_http_call(i),
-        Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
-            expr_contains_non_http_call(l) || expr_contains_non_http_call(r)
-        }
-        Expr::Array(items) => items.iter().any(expr_contains_non_http_call),
-        Expr::Object(pairs) => pairs.iter().any(|p| expr_contains_non_http_call(&p.value)),
-        Expr::Block(body) => body.stmts.iter().any(stmt_contains_non_http_call),
-        Expr::If(if_expr) => {
-            if_expr.branches.iter().any(|b| {
-                expr_contains_non_http_call(&b.cond)
-                    || b.body.stmts.iter().any(stmt_contains_non_http_call)
-            }) || if_expr
-                .else_
-                .as_ref()
-                .is_some_and(|body| body.stmts.iter().any(stmt_contains_non_http_call))
-        }
-        _ => false,
     }
-}
 
-fn stmt_contains_non_http_call(s: &auto_lang_core::ast::Stmt) -> bool {
-    use auto_lang_core::ast::Stmt;
-    match s {
-        Stmt::Expr(e) => expr_contains_non_http_call(e),
-        Stmt::Store(st) => expr_contains_non_http_call(&st.expr),
-        Stmt::Return(e) | Stmt::Reply(e) => expr_contains_non_http_call(e),
-        Stmt::Block(body) => body.stmts.iter().any(stmt_contains_non_http_call),
-        Stmt::If(if_stmt) => {
-            if_stmt.branches.iter().any(|b| {
-                expr_contains_non_http_call(&b.cond)
-                    || b.body.stmts.iter().any(stmt_contains_non_http_call)
-            }) || if_stmt
-                .else_
-                .as_ref()
-                .is_some_and(|body| body.stmts.iter().any(stmt_contains_non_http_call))
+    /// PLAN-108/PLAN-1073：expr 树内**域外**调用检测——承载判定的闭合集：
+    /// Http 效应族与契约 API 导入调用之外的任何调用都不可承载（具名缺席硬拒）。
+    fn expr_contains_foreign_call(e: &auto_lang_core::ast::Expr, api: &[String]) -> bool {
+        use auto_lang_core::ast::Expr;
+        const HTTP_VERBS: &[&str] = &[
+            "get",
+            "get_json",
+            "get_msg",
+            "post",
+            "post_json",
+            "put",
+            "put_json",
+            "patch",
+            "patch_json",
+            "delete",
+        ];
+        match e {
+            Expr::Call(call) => {
+                let http_here = matches!(
+                    call.name.as_ref(),
+                    Expr::Dot(obj, verb)
+                        if matches!(obj.as_ref(), Expr::Ident(n) if n.as_str() == "Http")
+                            && HTTP_VERBS.contains(&verb.as_str())
+                );
+                let contract_here = matches!(
+                    call.name.as_ref(),
+                    Expr::Ident(n) if api.iter().any(|c| c == n.as_str())
+                );
+                !(http_here || contract_here)
+                    || call
+                        .args
+                        .args
+                        .iter()
+                        .any(|a| expr_contains_foreign_call(&a.get_expr().clone(), api))
+            }
+            Expr::View(inner)
+            | Expr::Mut(inner)
+            | Expr::Move(inner)
+            | Expr::Take(inner)
+            | Expr::Unary(_, inner)
+            | Expr::Dot(inner, _)
+            | Expr::Some(inner)
+            | Expr::Ok(inner)
+            | Expr::Err(inner)
+            | Expr::BoxExpr(inner)
+            | Expr::ArcExpr(inner)
+            | Expr::Yield(inner)
+            | Expr::ErrorPropagate(inner)
+            | Expr::Await { expr: inner }
+            | Expr::Cast { expr: inner, .. }
+            | Expr::To { expr: inner, .. } => expr_contains_foreign_call(inner, api),
+            Expr::Index(a, i) => {
+                expr_contains_foreign_call(a, api) || expr_contains_foreign_call(i, api)
+            }
+            Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
+                expr_contains_foreign_call(l, api) || expr_contains_foreign_call(r, api)
+            }
+            Expr::Array(items) => items.iter().any(|e| expr_contains_foreign_call(e, api)),
+            Expr::Object(pairs) => pairs
+                .iter()
+                .any(|p| expr_contains_foreign_call(&p.value, api)),
+            Expr::Block(body) => body
+                .stmts
+                .iter()
+                .any(|st| stmt_contains_foreign_call(st, api)),
+            Expr::If(if_expr) => {
+                if_expr.branches.iter().any(|b| {
+                    expr_contains_foreign_call(&b.cond, api)
+                        || b.body
+                            .stmts
+                            .iter()
+                            .any(|st| stmt_contains_foreign_call(st, api))
+                }) || if_expr.else_.as_ref().is_some_and(|body| {
+                    body.stmts
+                        .iter()
+                        .any(|st| stmt_contains_foreign_call(st, api))
+                })
+            }
+            _ => false,
         }
-        _ => false,
     }
-}
 
-fn stmt_contains_http_effect(s: &auto_lang_core::ast::Stmt) -> bool {
-    use auto_lang_core::ast::Stmt;
-    match s {
-        Stmt::Expr(e) => expr_contains_http_effect(e),
-        Stmt::Store(st) => expr_contains_http_effect(&st.expr),
-        Stmt::Return(e) | Stmt::Reply(e) => expr_contains_http_effect(e),
-        Stmt::Block(body) => body.stmts.iter().any(stmt_contains_http_effect),
-        Stmt::If(if_stmt) => {
-            if_stmt.branches.iter().any(|b| {
-                expr_contains_http_effect(&b.cond)
-                    || b.body.stmts.iter().any(stmt_contains_http_effect)
-            }) || if_stmt
-                .else_
-                .as_ref()
-                .is_some_and(|body| body.stmts.iter().any(stmt_contains_http_effect))
+    fn stmt_contains_foreign_call(s: &auto_lang_core::ast::Stmt, api: &[String]) -> bool {
+        use auto_lang_core::ast::Stmt;
+        match s {
+            Stmt::Expr(e) => expr_contains_foreign_call(e, api),
+            Stmt::Store(st) => expr_contains_foreign_call(&st.expr, api),
+            Stmt::Return(e) | Stmt::Reply(e) => expr_contains_foreign_call(e, api),
+            Stmt::Block(body) => body
+                .stmts
+                .iter()
+                .any(|st| stmt_contains_foreign_call(st, api)),
+            Stmt::If(if_stmt) => {
+                if_stmt.branches.iter().any(|b| {
+                    expr_contains_foreign_call(&b.cond, api)
+                        || b.body
+                            .stmts
+                            .iter()
+                            .any(|st| stmt_contains_foreign_call(st, api))
+                }) || if_stmt.else_.as_ref().is_some_and(|body| {
+                    body.stmts
+                        .iter()
+                        .any(|st| stmt_contains_foreign_call(st, api))
+                })
+            }
+            _ => false,
         }
-        _ => false,
     }
-}
+
+    /// PLAN-1073：expr 树内契约 API 导入调用（承载的有效原因）。
+    fn expr_contains_contract_call(e: &auto_lang_core::ast::Expr, api: &[String]) -> bool {
+        use auto_lang_core::ast::Expr;
+        match e {
+            Expr::Call(call) => {
+                matches!(
+                    call.name.as_ref(),
+                    Expr::Ident(n) if api.iter().any(|c| c == n.as_str())
+                ) || call
+                    .args
+                    .args
+                    .iter()
+                    .any(|a| expr_contains_contract_call(&a.get_expr().clone(), api))
+            }
+            Expr::View(inner)
+            | Expr::Mut(inner)
+            | Expr::Move(inner)
+            | Expr::Take(inner)
+            | Expr::Unary(_, inner)
+            | Expr::Dot(inner, _)
+            | Expr::Some(inner)
+            | Expr::Ok(inner)
+            | Expr::Err(inner)
+            | Expr::BoxExpr(inner)
+            | Expr::ArcExpr(inner)
+            | Expr::Yield(inner)
+            | Expr::ErrorPropagate(inner)
+            | Expr::Await { expr: inner }
+            | Expr::Cast { expr: inner, .. }
+            | Expr::To { expr: inner, .. } => expr_contains_contract_call(inner, api),
+            Expr::Index(a, i) => {
+                expr_contains_contract_call(a, api) || expr_contains_contract_call(i, api)
+            }
+            Expr::Bina(l, _, r) | Expr::NullCoalesce(l, r) => {
+                expr_contains_contract_call(l, api) || expr_contains_contract_call(r, api)
+            }
+            Expr::Array(items) => items.iter().any(|e| expr_contains_contract_call(e, api)),
+            Expr::Object(pairs) => pairs
+                .iter()
+                .any(|p| expr_contains_contract_call(&p.value, api)),
+            Expr::Block(body) => body.stmts.iter().any(|st| match st {
+                auto_lang_core::ast::Stmt::Expr(e) => expr_contains_contract_call(e, api),
+                _ => false,
+            }),
+            Expr::If(if_expr) => if_expr.branches.iter().any(|b| {
+                expr_contains_contract_call(&b.cond, api)
+                    || b.body.stmts.iter().any(|st| match st {
+                        auto_lang_core::ast::Stmt::Expr(e) => expr_contains_contract_call(e, api),
+                        _ => false,
+                    })
+            }),
+            _ => false,
+        }
+    }
+
+    fn stmt_contains_contract_call(s: &auto_lang_core::ast::Stmt, api: &[String]) -> bool {
+        use auto_lang_core::ast::Stmt;
+        match s {
+            Stmt::Expr(e) => expr_contains_contract_call(e, api),
+            Stmt::Store(st) => expr_contains_contract_call(&st.expr, api),
+            Stmt::Return(e) | Stmt::Reply(e) => expr_contains_contract_call(e, api),
+            Stmt::Block(body) => body
+                .stmts
+                .iter()
+                .any(|st| stmt_contains_contract_call(st, api)),
+            Stmt::If(if_stmt) => {
+                if_stmt.branches.iter().any(|b| {
+                    expr_contains_contract_call(&b.cond, api)
+                        || b.body
+                            .stmts
+                            .iter()
+                            .any(|st| stmt_contains_contract_call(st, api))
+                }) || if_stmt.else_.as_ref().is_some_and(|body| {
+                    body.stmts
+                        .iter()
+                        .any(|st| stmt_contains_contract_call(st, api))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn stmt_contains_http_effect(s: &auto_lang_core::ast::Stmt) -> bool {
+        use auto_lang_core::ast::Stmt;
+        match s {
+            Stmt::Expr(e) => expr_contains_http_effect(e),
+            Stmt::Store(st) => expr_contains_http_effect(&st.expr),
+            Stmt::Return(e) | Stmt::Reply(e) => expr_contains_http_effect(e),
+            Stmt::Block(body) => body.stmts.iter().any(stmt_contains_http_effect),
+            Stmt::If(if_stmt) => {
+                if_stmt.branches.iter().any(|b| {
+                    expr_contains_http_effect(&b.cond)
+                        || b.body.stmts.iter().any(stmt_contains_http_effect)
+                }) || if_stmt
+                    .else_
+                    .as_ref()
+                    .is_some_and(|body| body.stmts.iter().any(stmt_contains_http_effect))
+            }
+            _ => false,
+        }
+    }
 
     // PLAN-980 WEB #6p：通道上下文（方言侧预扫描）——
     // - `op_exempt`：handler 体含**调用语句**（裸 `f(...)` 表达式语句）的
@@ -1141,38 +1294,45 @@ fn stmt_contains_http_effect(s: &auto_lang_core::ast::Stmt) -> bool {
     // - 编译整体失败：体除 Http 效应族外**无任何调用**（纯状态/Http 混合
     //   体——失败只可能由 Http 族符号引起；AST 可验证的闭合判定）。含其它
     //   域外调用的体保持 absent 硬拒。
+    // PLAN-1073（用户裁定：V-TS-CONSUMER-UI 的 Tauri 格必须由界面 handler
+    // 触发）：契约 API 导入调用（`use back.api: …`）是承载的有效原因——
+    // 与 Http 效应族同等。其它域外调用保持具名缺席硬拒。
     let handler_bodies_call_clean = |base: &str| {
         widget.handlers.iter().any(|(pattern, payload)| {
-            let pb = pattern.split('(').next().unwrap_or(pattern).trim_start_matches('.');
+            let pb = pattern
+                .split('(')
+                .next()
+                .unwrap_or(pattern)
+                .trim_start_matches('.');
             pb == base
                 && matches!(
                     payload,
                     auto_ui_compiler::aura::LogicPayload::AstStmts(stmts)
-                        if !stmts.iter().any(stmt_contains_non_http_call)
+                        if !stmts.iter().any(|st| stmt_contains_foreign_call(st, &api_names))
                 )
         })
     };
-    let (carried, absent): (Vec<String>, Vec<String>) =
-        absent.into_iter().partition(|pat| {
-            let base = pat.trim_start_matches('.');
-            if !handler_bodies_call_clean(base) {
-                return false;
-            }
-            // PLAN-108 F-1（review needs_fix 修复）：承载谓词对称化——
-            // 组件面 Http 准入（M1）后 lane 编译对 Http widget 整体成功，
-            // 纯状态兄弟（.Bump/.Tick 等）经「逐 handler 缺席」到达本判定；
-            // 两臂统一为「体 call-clean 且 widget 确有 Http 效应」（call-clean
-            // 已由外层 filter 保证）。无 Http 效应的 widget 的派生缺席保持
-            // 硬拒（失败另有原因，不得掩盖）。
-            let _ = compile_failed;
-            widget.handlers.values().any(|payload| {
-                matches!(
-                    payload,
-                    auto_ui_compiler::aura::LogicPayload::AstStmts(stmts)
-                        if stmts.iter().any(stmt_contains_http_effect)
-                )
-            })
-        });
+    let (carried, absent): (Vec<String>, Vec<String>) = absent.into_iter().partition(|pat| {
+        let base = pat.trim_start_matches('.');
+        if !handler_bodies_call_clean(base) {
+            return false;
+        }
+        // PLAN-108 F-1（review needs_fix 修复）：承载谓词对称化——
+        // 组件面 Http 准入（M1）后 lane 编译对 Http widget 整体成功，
+        // 纯状态兄弟（.Bump/.Tick 等）经「逐 handler 缺席」到达本判定；
+        // 两臂统一为「体 call-clean 且 widget 确有 Http 效应」（call-clean
+        // 已由外层 filter 保证）。无 Http 效应的 widget 的派生缺席保持
+        // 硬拒（失败另有原因，不得掩盖）。
+        let _ = compile_failed;
+        widget.handlers.values().any(|payload| {
+            matches!(
+                payload,
+                auto_ui_compiler::aura::LogicPayload::AstStmts(stmts)
+                    if stmts.iter().any(stmt_contains_http_effect)
+                        || stmts.iter().any(|st| stmt_contains_contract_call(st, &api_names))
+            )
+        })
+    });
     let spliced = if bodies.is_empty() {
         sfc
     } else {
@@ -1316,6 +1476,33 @@ fn a2x_identifiers(text: &str) -> Vec<String> {
 /// ④-A #8：rt import 插入参数化（href=产物相对 rt 的引用——App.vue 用
 /// `./a2x_rt.mjs`、src/components/ 下用 `../a2x_rt.mjs`）。零引用/已含时
 /// 原样返回。
+/// PLAN-1073：`.at` 源码里 `use <module>.api: a, b, c` 声明的契约函数名。
+/// 这些调用是生成客户端的入口（HTTP 或 Tauri invoke 由 profile 决定），
+/// 不是域外调用——承载判定把它们与 Http 效应族同等对待。
+fn api_contract_import_names(src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let line = line.trim_start();
+        let Some(rest) = line.strip_prefix("use ") else {
+            continue;
+        };
+        let Some((head, tail)) = rest.split_once(':') else {
+            continue;
+        };
+        let head = head.trim().trim_end_matches(',').trim();
+        if !head.contains(".api") {
+            continue;
+        }
+        for name in tail.split(',') {
+            let name = name.trim();
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 fn attach_rt_import(sfc: String, runtime_mjs: &str, href: &str) -> String {
     let exports: Vec<&str> = runtime_mjs
         .lines()
@@ -1438,7 +1625,7 @@ pub fn generate_sfcs_with_lane_product_stores(
     // ② 同文件顶层 `fn` 与 `use <unit>: fn` 模块函数合并为一个池，经
     //    `generate_store_composable_full` 的入口门控 + 闭包拉取内联
     //    （PLAN-671 ③ 同机制：跨文件 helper 如 `fmt.at` 的 `n1`/`rate` 及其被调 `n2`）。
-    let mut api_imports: Vec<String> = Vec::new();
+    let mut api_imports: Vec<String> = api_contract_import_names(src);
     for name in auto_ui_compiler::ui_gen::api::extract_api_imports_from_ast(
         &ast,
         Some(std::path::Path::new(path)),
@@ -1485,22 +1672,29 @@ pub fn generate_sfcs_with_lane_product_stores(
             // 个端点挂上去；端点名不进 `@/lib/api` 的 import 列表（生成器把它
             // 当作 SSE 消费面排除）。没有 back/api.at 或没有匹配 handler 时行为
             // 不变。
-            if let Some(root) =
-                std::path::Path::new(path).ancestors().find(|p| p.join("pac.at").is_file())
+            if let Some(root) = std::path::Path::new(path)
+                .ancestors()
+                .find(|p| p.join("pac.at").is_file())
             {
-                let endpoints =
-                    auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(
-                        &root.to_string_lossy(),
-                    );
+                let endpoints = auto_ui_compiler::ui_gen::api::resolve_stream_endpoints_for_project(
+                    &root.to_string_lossy(),
+                );
                 let handler_names: Vec<String> = store
                     .handlers
                     .keys()
-                    .map(|k| k.trim_start_matches('.').split('(').next().unwrap_or("").to_string())
+                    .map(|k| {
+                        k.trim_start_matches('.')
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
                     .collect();
                 for endpoint in &endpoints {
-                    let consumed = endpoint.variants.iter().any(|(_, action)| {
-                        handler_names.iter().any(|handler| handler == action)
-                    });
+                    let consumed = endpoint
+                        .variants
+                        .iter()
+                        .any(|(_, action)| handler_names.iter().any(|handler| handler == action));
                     if consumed && !store.api_imports.contains(&endpoint.fn_name) {
                         store.api_imports.push(endpoint.fn_name.clone());
                     }
@@ -1542,6 +1736,7 @@ pub fn generate_sfcs_with_lane_product_stores(
             wi,
             &store_deps,
             &store_surface,
+            &api_imports,
         )?;
         let href = if wi == 0 {
             rt_href_root

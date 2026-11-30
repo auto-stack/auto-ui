@@ -280,3 +280,55 @@ fn p1073_window_frontend_is_the_lane_product() {
     assert_eq!(report["exit"]["code"], 0, "{report}");
     assert_within_ten_seconds(&report);
 }
+
+/// User ruling 2026-11-30: the V-TS-CONSUMER-UI Tauri cell must be triggered
+/// from a generated UI handler. The fixture's "Add" button's `.at` handler
+/// calls the contract function `add_note`, which the generated client maps to
+/// the in-process Tauri command; the page must show the record the backend
+/// returned. The negative control is the same click on the build whose grant
+/// for that command is revoked — the chain is broken and the record cannot
+/// appear.
+#[test]
+fn p1073_window_ui_handler_calls_the_backend() {
+    gated!("ui handler → backend");
+    verified_stamp();
+    let positive = drive("frontend", "app-allowed.exe");
+    assert_all_steps_ok(&positive);
+    let value = |report: &Value, name: &str| {
+        report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap_or_else(|| panic!("missing step {name}: {report}"))["value"]
+            .clone()
+    };
+    let shown = value(&positive, "add_button_calls_backend");
+    let texts = shown.as_array().unwrap();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.as_str().unwrap_or("").contains("Last: 3 from-ui")),
+        "the record the backend returned is rendered: {shown}"
+    );
+    assert_eq!(positive["exit"]["code"], 0, "{positive}");
+
+    let negative = drive("frontend_denied", "app-denied.exe");
+    assert_all_steps_ok(&negative);
+    let state = negative["state"].as_array().expect("state");
+    assert!(
+        state
+            .iter()
+            .any(|t| t.as_str().unwrap_or("").contains("Added: 0")),
+        "the revoked command cannot reach the backend: {state:?}"
+    );
+    assert!(
+        state
+            .iter()
+            .any(|t| t.as_str().unwrap_or("").contains("Last: 0 none")),
+        "no record is shown: {state:?}"
+    );
+    assert_eq!(negative["exit"]["code"], 0, "{negative}");
+    assert_within_ten_seconds(&positive);
+    assert_within_ten_seconds(&negative);
+}
