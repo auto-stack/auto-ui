@@ -32,9 +32,8 @@ fn window_exe() -> PathBuf {
     manifest().join("../../target/debug/examples/ace_node_desktop_window.exe")
 }
 
-/// 表单四个输入的目标编号（buttons=12 之后；view 序：treeFilter, searchKw,
-/// newName, newContact, newCity, newCountry → 14..=17）。probe 实证钉版。
-const MODAL_INPUTS: [usize; 4] = [14, 15, 16, 17];
+/// 表单四个输入的目标编号。15 个按钮后的两个输入为 treeFilter 和 searchKw。
+const MODAL_INPUTS: [usize; 4] = [17, 18, 19, 20];
 
 fn run_bridge_window(tag: &str, db: &Path, script: &str) -> serde_json::Value {
     assert_eq!(
@@ -108,16 +107,27 @@ fn p113_026_sqlite_host_bridge_realdb() {
     // → 新增行回滚。tick 间隔 4（帧驱动， settle 后早退）。
     let [n_name, n_contact, n_city, n_country] = MODAL_INPUTS;
     let script = format!(
-        "4:click:0:6,8:click:0:10,\
-         12:click:0:9,16:click:0:10,\
-         20:click:0:3,\
+        "4:click:0:9,8:click:0:13,\
+         12:click:0:12,16:click:0:13,\
+         20:click:0:4,\
          24:type:0:{n_name}:BridgeTest Co,26:type:0:{n_contact}:Zhao Ping,28:type:0:{n_city}:Shanghai,30:type:0:{n_country}:China,\
-         34:click:0:5,38:click:0:0,\
-         42:click:0:3,\
+         34:click:0:6,38:click:0:0,\
+         42:click:0:4,\
          46:type:0:{n_name}:Rollback Co,48:type:0:{n_contact}:Jane Doe,50:type:0:{n_city}:Paris,52:type:0:{n_country}:France,\
-         56:click:0:5,60:click:0:1"
+         56:click:0:6,60:click:0:1"
     );
     let evidence = run_bridge_window("full", &db, &script);
+    for (target, message) in [
+        (0, "CommitTx"),
+        (1, "RollbackTx"),
+        (4, "ToggleNewRowModal"),
+        (6, "SaveNewRow"),
+        (9, "PresetSqlCustomers"),
+        (12, "PresetSqlError"),
+        (13, "RunSql"),
+    ] {
+        assert_eq!(evidence["buttons"][target]["msg"], message, "button {target}");
+    }
 
     // --- 桥 evidence：真实 SQL 结果层（与样本展示层独立） ---
     let seeds = events_named(&evidence, "seed");
