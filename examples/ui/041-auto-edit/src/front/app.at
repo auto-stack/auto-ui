@@ -20,7 +20,7 @@
 // 故编辑器写操作（set_text）留在根 handler（见 on 块 .ActNew）。
 
 use auto.json
-use dock_layout.layout_model: dock_apply, dock_validate_layout
+use dock_layout.layout_model: dock_apply, dock_group_for, dock_validate_layout
 use editor_store: EditorStore
 use status_bar: StatusBar
 use console_panel: ConsolePanel
@@ -305,7 +305,12 @@ widget App {
         .ActPaste -> { store.ActPaste() }
         .ActConsole -> {
             let operation str = if .store.console_open { "hide" } else { "move" }
-            let command = {type: operation, panelId: "console", targetGroupId: "documents", placement: "bottom"}
+            var target str = ""
+            if !.store.console_open && dock_validate_layout(.dock_layout_data, .dock_panels) == "" {
+                let current = json.parse(.dock_layout_data)
+                target = dock_group_for(current.nodes, "editor")
+            }
+            let command = {type: operation, panelId: "console", targetGroupId: target, placement: "bottom"}
             var candidate str = dock_apply(.dock_layout_data, .dock_default, .dock_panels, command)
             if candidate == "" && !.store.console_open {
                 candidate = dock_apply(.dock_layout_data, .dock_default, .dock_panels, {type: "restore", panelId: "console"})

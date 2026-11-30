@@ -713,7 +713,7 @@ widget App {
             row (style: "h-10 shrink-0") {
                 text .state
             }
-            mouse-area (style: "w-[400px] h-[200px]", coords: "400x200", sample-button-positions: true, onmousemove: .Track, onmouseup: .Finish, onmouseleave: .Cancel, onkeydown.escape.window: .Cancel) {
+            mouse-area (style: "w-[400px] h-[200px]", coords: "400x200", sample-button-positions: true, escape-active: .dragging, onmousemove: .Track, onmouseup: .Finish, onmouseleave: .Cancel, onkeydown.escape.window: .Cancel) {
                 row (style: "w-full h-full") {
                     mouse-area (style: "w-[40px] h-full", onmousedown: .Begin) {
                         col (style: "w-[40px] h-full bg-primary") { text "Handle" }

@@ -4729,12 +4729,7 @@ fn render_dynamic_view_inner(
             let inner: iced::Element<'static, IcedMessage> = ma.into();
             let wrapped: iced::Element<'static, IcedMessage> =
                 if let Some(handler) = on_move.filter(|_| !inspect_capture_active()) {
-                    let mut pa = crate::ui::iced::pointer_area::PointerArea::new(inner);
-                    if let Some((w, h)) = logical_extent {
-                        pa = pa.extent(w, h);
-                    }
-                    let f = std::sync::Arc::new(move |x: f32, y: f32| handler.call(x, y));
-                    pa.on_move(f).into()
+                    crate::ui::iced::pointer_area::with_move_handler(inner, handler, logical_extent, false)
                 } else {
                     inner
                 };

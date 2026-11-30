@@ -229,7 +229,14 @@ impl<'a> AuraViewBuilder<'a> {
             ) {
                 handler = handler.with_button_positions();
             }
-            if let Some(event) = events.get("onkeydown.escape.window") {
+            let escape_active = match props.get("escape-active") {
+                Some(AuraPropValue::Expr(condition)) => {
+                    matches!(self.resolve_expr_to_value(condition, bindings), Some(Value::Bool(true)))
+                }
+                Some(_) => false,
+                None => true,
+            };
+            if let Some(event) = events.get("onkeydown.escape.window").filter(|_| escape_active) {
                 handler = handler.with_escape(self.event_to_message_with(event, bindings));
             }
             handler

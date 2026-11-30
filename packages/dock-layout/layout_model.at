@@ -287,7 +287,7 @@ fn dock_swap_node(nodes List, id str, replacement) List {
     return result
 }
 
-fn dock_group_for(nodes List, panel_id str) str {
+pub fn dock_group_for(nodes List, panel_id str) str {
     var i int = 0
     while i < nodes.len() {
         let node = nodes[i]
@@ -481,7 +481,9 @@ pub fn dock_apply(raw str, default_raw str, panels List, command) str {
     let command_raw str = json.stringify(command)
     let op str = json.object_text(command_raw, "type", "")
     if op == "reset" {
-        if dock_validate_layout(default_raw, panels) == "" { return default_raw }
+        if dock_validate_layout(default_raw, panels) == "" {
+            return dock_encode_layout(json.parse(default_raw))
+        }
         return ""
     }
 

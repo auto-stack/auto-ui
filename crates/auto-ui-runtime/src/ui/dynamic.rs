@@ -4410,6 +4410,14 @@ fn scan_node_for_onkeydown(
             tag, events, children, ..
         } => {
             for (key, ev) in events {
+                // The mounted pointer area delivers Escape to its own instance.
+                // Registering a root shortcut would discard that instance scope.
+                if key == "onkeydown.escape.window"
+                    && matches!(tag.as_str(), "mouse-area" | "mouse_area" | "MouseArea")
+                    && events.keys().any(|event| event.split('.').next() == Some("onmousemove"))
+                {
+                    continue;
+                }
                 if let Some(rest) = key.strip_prefix("onkeydown.") {
                     if tag == "button" && rest.split('.').any(|modifier| modifier == "self") {
                         continue;

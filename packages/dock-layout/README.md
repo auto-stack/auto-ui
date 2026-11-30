@@ -51,3 +51,9 @@ DockLayout (layout: .workspace, defaultLayout: .initial_workspace,
 进入 `examples/dock-workbench`。用 `auto run -r vm` 启动原生窗口，或用 `auto gen -p` 生成 Vue 工程后在 `gen/front/vue` 安装依赖并运行 Vite。示例以应用 Storage 写入布局，可恢复控制台并重开检查。
 
 视觉和交互检查见[公共组件执行与视觉指南](../../docs/design/autoui/common-components-execution-and-visual-guide.md)。
+
+## 验证
+
+`cargo test --locked -p auto-ui-tools --test dock_layout_component` 检查两个组件的 Rust 和 Vue 生成。`tests/product/verify_dock_layout.py` 接收 `--auto-bin`、`--ui-tool-bin`、`--out-dir` 和 `--backend native|vue`。以相同参数运行一次 `--prepare`，再执行所需 `--case`。生成、依赖安装和产品验证各自计时。`reopen` 和 `editor-reopen` 接收前一次检查返回的 `--resume-storage`。
+
+Linux 指针和 041 用例通过专用 X11 显示发送实际输入。使用 `xvfb-run -a -s "-screen 0 1400x950x24"` 运行。Vue 用例需要 Playwright Chromium。原生测试在每次退出后检查会话进程和独立 MCP 端口。

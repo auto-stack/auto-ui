@@ -23,13 +23,17 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
         var approved_panels str = "[]"
         var problem str = ""
         var groups List = []
+        var group_count int = 0
         var handles List = []
+        var handle_count int = 0
         var mounted List = []
         var hidden_panels List = []
         var viewport_controller str = ""
         var viewport_w int = 0
         var viewport_h int = 0
         var canvas_style str = ""
+        var move_menu_style str = ""
+        var resize_menu_style str = ""
         var panels_open bool = false
         var menu_panel str = ""
         var pointer_x int = 0
@@ -63,18 +67,20 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
             }
             if .menu_panel != "" {
                 scroll (axis: "x", style: "w-full h-16 shrink-0 bg-muted") {
-                    grid (cols: .groups.len(), style: f"width: ${.groups.len() * 430}px; height: 56px;") {
-                        for group in .groups {
-                            col (style: "items-center px-1") {
-                                for tab in group.tabs {
-                                    if tab.active { text tab.title { style: "text-xs font-medium" } }
-                                }
-                                row (style: "items-center gap-1") {
-                                    button "移到左侧" { onclick: .Request(.generation, "move", .menu_panel, group.id, "left") }
-                                    button "移到右侧" { onclick: .Request(.generation, "move", .menu_panel, group.id, "right") }
-                                    button "移到上方" { onclick: .Request(.generation, "move", .menu_panel, group.id, "top") }
-                                    button "移到下方" { onclick: .Request(.generation, "move", .menu_panel, group.id, "bottom") }
-                                    button "并入标签组" { onclick: .Request(.generation, "move", .menu_panel, group.id, "tab") }
+                    col (style: .move_menu_style) {
+                        grid (cols: .group_count, style: "w-full") {
+                            for group in .groups {
+                                col (style: "items-center px-1") {
+                                    for tab in group.tabs {
+                                        if tab.active { text tab.title { style: "text-xs font-medium" } }
+                                    }
+                                    row (style: "items-center gap-1") {
+                                        button "移到左侧" { onclick: .Request(.generation, "move", .menu_panel, group.id, "left"), disabled: .disabled }
+                                        button "移到右侧" { onclick: .Request(.generation, "move", .menu_panel, group.id, "right"), disabled: .disabled }
+                                        button "移到上方" { onclick: .Request(.generation, "move", .menu_panel, group.id, "top"), disabled: .disabled }
+                                        button "移到下方" { onclick: .Request(.generation, "move", .menu_panel, group.id, "bottom"), disabled: .disabled }
+                                        button "并入标签组" { onclick: .Request(.generation, "move", .menu_panel, group.id, "tab"), disabled: .disabled }
+                                    }
                                 }
                             }
                         }
@@ -84,6 +90,7 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
             if .approved != "" {
                 scroll (axis: "both", controller: .viewport_controller, style: "flex-1 w-full min-h-0") {
                     mouse-area (style: .canvas_style, sample-button-positions: true,
+                        escape-active: .drag_panel != "" || .drag_handle >= 0,
                         onmousemove: .Pointer, onmouseup: .Release, onmouseleave: .Cancel,
                         onkeydown.escape.window: .Cancel) {
                         col (style: .canvas_style, positioned-children: true) {
@@ -97,21 +104,21 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
                             for group in .groups {
                                 col (key: f"${group.id}:${.generation}", style: group.rect) {
                                     col (style: "w-full h-8 bg-muted border-b border-border") {
-                                        grid (cols: group.tabs.len(), style: "w-full h-8") {
+                                        grid (cols: group.tabCount, style: "w-full h-8") {
                                             for tab in group.tabs {
                                                 row (style: "h-8 items-center") {
                                                     if tab.active && !.disabled {
-                                                        mouse-area (style: "w-5 h-8 cursor-grab", onmousedown.prevent: .StartMove(.generation, tab.id)) {
+                                                        mouse-area (style: "w-4 h-8 cursor-grab", onmousedown.prevent: .StartMove(.generation, tab.id)) {
                                                             icon (name: "grip-vertical", style: "w-4 h-4 text-muted-foreground") {}
                                                         }
                                                     }
-                                                    button (text: tab.title, disabled: .disabled,
+                                                    button (text: tab.title, title: tab.title, disabled: .disabled,
                                                         onclick: .Request(.generation, "activate", tab.id, "", ""),
-                                                        style: if tab.active { "h-8 px-1 text-xs font-semibold border-b border-primary" } else { "h-8 px-1 text-xs text-muted-foreground" }) {}
+                                                        style: if tab.active { "h-8 px-1 text-xs truncate font-semibold border-b border-primary" } else { "h-8 px-1 text-xs truncate text-muted-foreground" }) {}
                                                     if tab.active {
-                                                        button f"移动 ${tab.title}" { style: "h-7 px-1 text-xs", onclick: .Menu(.generation, tab.id), disabled: .disabled }
+                                                        button (icon: "move", title: f"移动 ${tab.title}", style: "h-6 w-5 p-0 shrink-0", onclick: .Menu(.generation, tab.id), disabled: .disabled) {}
                                                         if tab.closable {
-                                                            button f"隐藏 ${tab.title}" { style: "h-7 px-1 text-xs", onclick: .Request(.generation, "hide", tab.id, "", ""), disabled: .disabled }
+                                                            button (icon: "x", title: f"隐藏 ${tab.title}", style: "h-6 w-5 p-0 shrink-0", onclick: .Request(.generation, "hide", tab.id, "", ""), disabled: .disabled) {}
                                                         }
                                                     }
                                                 }
@@ -132,11 +139,13 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
                 }
                 if .handles.len() > 0 {
                     scroll (axis: "x", style: "w-full h-10 shrink-0 border-t border-border") {
-                        grid (cols: .handles.len(), style: f"width: ${.handles.len() * 206}px; height: 32px;") {
-                            for i, handle in .handles {
-                                row (key: f"${i}:${.generation}", style: "h-8 items-center gap-1") {
-                                    button f"缩小分割 ${i + 1}" { style: "px-2 text-xs", onclick: .Resize(.generation, i, -24), disabled: .disabled }
-                                    button f"扩大分割 ${i + 1}" { style: "px-2 text-xs", onclick: .Resize(.generation, i, 24), disabled: .disabled }
+                        col (style: .resize_menu_style) {
+                            grid (cols: .handle_count, style: "w-full h-8") {
+                                for i, handle in .handles {
+                                    row (key: f"${i}:${.generation}", style: "h-8 items-center gap-1") {
+                                        button f"缩小分割 ${handle.number}" { style: "px-2 text-xs", onclick: .Resize(.generation, i, -24), disabled: .disabled }
+                                        button f"扩大分割 ${handle.number}" { style: "px-2 text-xs", onclick: .Resize(.generation, i, 24), disabled: .disabled }
+                                    }
                                 }
                             }
                         }
@@ -200,9 +209,15 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
                 if .approved != "" {
                     let projection = dock_project(.approved, json.parse(.approved_panels), width, height)
                     .groups = projection.groups
+                    .group_count = projection.groups.len()
                     .handles = projection.handles
+                    .handle_count = projection.handles.len()
                     .mounted = projection.mounted
                     .canvas_style = f"position: relative; width: ${projection.width}px; height: ${projection.height}px;"
+                    let move_width int = projection.groups.len() * 430
+                    let resize_width int = projection.handles.len() * 206
+                    .move_menu_style = f"width: ${move_width}px; height: 56px;"
+                    .resize_menu_style = f"width: ${resize_width}px; height: 32px;"
                 } else {
                     .groups = []
                     .handles = []
@@ -217,7 +232,7 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
             }
         }
         .Request(gen int, kind str, panel_id str, group_id str, placement str) -> {
-            if !.disabled && gen == .generation && .seen_layout == .layout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
+            if !.disabled && gen == .generation && .seen_layout == .layout && .seen_default == .defaultLayout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
                 let command = {type: kind, panelId: panel_id, targetGroupId: group_id, placement: placement}
                 let packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
                 if packet != "" {
@@ -228,7 +243,7 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
             }
         }
         .Resize(gen int, index int, delta int) -> {
-            if !.disabled && gen == .generation && index >= 0 && index < .handles.len() && .seen_layout == .layout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
+            if !.disabled && gen == .generation && index >= 0 && index < .handles.len() && .seen_layout == .layout && .seen_default == .defaultLayout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
                 let split = .handles[index]
                 let command = {type: "resize", nodeId: split.nodeId, weights: dock_shift_weights(split, delta)}
                 let packet = dock_request(.approved, .defaultLayout, .panels, command, .seq + 1, .revision)
@@ -263,7 +278,7 @@ widget DockLayout (layout: str = "", defaultLayout: str = "", panels: List = [],
             let handle_index int = .drag_handle
             .drag_panel = ""
             .drag_handle = -1
-            if !.disabled && .seen_layout == .layout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
+            if !.disabled && .seen_layout == .layout && .seen_default == .defaultLayout && .seen_revision == .revision && .seen_panels == json.stringify(.panels) && .seen_slot_names == .__supplied_slot_names && .problem != "invalid_slot" {
                 let dx int = .pointer_x - .origin_x
                 let dy int = .pointer_y - .origin_y
                 var packet str = ""

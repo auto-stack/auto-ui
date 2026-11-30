@@ -2213,25 +2213,12 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 let inner: iced::Element<'static, M> = ma.into();
                 let wrapped: iced::Element<'static, M> =
                     if let Some(handler) = on_move.filter(|_| !inspect_capture_active()) {
-                        let mut pa = crate::ui::iced::pointer_area::PointerArea::new(inner);
-                        if handler.sample_button_positions {
-                            pa = pa.with_button_positions();
-                        }
-                        if let Some(escape) = &handler.escape {
-                            pa = pa.on_escape(escape());
-                        }
-                        if let Some((w, h)) = logical_extent {
-                            let sized = pointer_style
-                                .as_ref()
-                                .is_some_and(|is| is.width.is_some() || is.height.is_some());
-                            pa = if fills_bounds && !sized {
-                                pa.contained_extent(w, h)
-                            } else {
-                                pa.extent(w, h)
-                            };
-                        }
-                        let f = std::sync::Arc::new(move |x: f32, y: f32| handler.call(x, y));
-                        pa.on_move(f).into()
+                        let sized = pointer_style
+                            .as_ref()
+                            .is_some_and(|is| is.width.is_some() || is.height.is_some());
+                        crate::ui::iced::pointer_area::with_move_handler(
+                            inner, handler, logical_extent, fills_bounds && !sized,
+                        )
                     } else {
                         inner
                     };

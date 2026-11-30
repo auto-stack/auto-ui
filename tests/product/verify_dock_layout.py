@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import functools
+import http.client
 import http.server
 import json
 import os
@@ -21,32 +22,48 @@ REPO = Path(__file__).resolve().parents[2]
 WORKBENCH = "examples/dock-workbench"
 ISOLATION = "tests/product/fixtures/dock-layout"
 INPUTS = (WORKBENCH, ISOLATION, "packages/dock-layout")
+EDITOR = "examples/ui/041-auto-edit"
+EDITOR_INPUTS = (EDITOR, "examples/ui/stylekit", "packages/dock-layout", "packages/themes",
+                 "packages/tree-view", "packages/file-dialog", "packages/pagination")
+BLUEPRINTS = "packages/blueprints"
 STORAGE_KEY = "dock-workbench.primary.v1"
 CASE_BUDGET_SECONDS = 10
 
 
-def source_hashes():
+def editor_case(args):
+    return args.case in ("editor", "editor-reopen")
+
+
+def input_trees(args):
+    if editor_case(args):
+        return ((REPO, "auto-ui", EDITOR_INPUTS), (REPO.parent / "auto-lang", "auto-lang", (BLUEPRINTS,)))
+    return ((REPO, "", INPUTS),)
+
+
+def source_hashes(args):
     return {
-        file.relative_to(REPO).as_posix(): sha(file)
-        for path in INPUTS
-        for file in sorted((REPO / path).rglob("*.at"))
-        if not any(part in {".am", ".auto", "gen"} for part in file.relative_to(REPO / path).parts)
+        (Path(group) / file.relative_to(root)).as_posix(): sha(file)
+        for root, group, paths in input_trees(args)
+        for path in paths
+        for file in sorted((root / path).rglob("*.at"))
+        if not any(part in {".am", ".auto", "gen"} for part in file.relative_to(root / path).parts)
     }
 
 
 def fingerprints(args):
     return {
         "backend": args.backend,
-        "app": ISOLATION if args.case == "isolation" else WORKBENCH,
+        "app": EDITOR if editor_case(args) else ISOLATION if args.case == "isolation" else WORKBENCH,
         "tools": {"auto": sha(args.auto_bin), "ui": sha(args.ui_tool_bin)},
-        "source": source_hashes(),
+        "source": source_hashes(args),
     }
 
 
 def prepare(args):
-    for path in INPUTS:
-        shutil.copytree(REPO / path, args.out_dir / "source" / path, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("gen", "node_modules", ".auto", ".am"))
+    for root, group, paths in input_trees(args):
+        for path in paths:
+            shutil.copytree(root / path, args.out_dir / "source" / group / path, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("gen", "node_modules", "__pycache__", ".auto", ".am"))
     if args.backend == "vue":
         env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
         app = args.out_dir / "source" / (ISOLATION if args.case == "isolation" else WORKBENCH)
@@ -73,11 +90,13 @@ class NativeWorkbench(Session):
         self.log = (case_dir / f"session-{index}.log").open("wb")
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port), AUTO_UI_TOOL_BIN=str(args.ui_tool_bin),
                    AUTO_VM_STORAGE_FILE=str(self.storage))
+        env.pop("AUTO_OPEN_PATH", None)
         if os.name != "nt":
             env.pop("WAYLAND_DISPLAY", None)
         self.command = [str(args.auto_bin), "run", "-r", "vm"]
+        app_path = Path("auto-ui") / EDITOR if app == EDITOR else Path(app)
         self.process = subprocess.Popen(
-            self.command, cwd=args.out_dir / "source" / app, env=env, stdout=self.log,
+            self.command, cwd=args.out_dir / "source" / app_path, env=env, stdout=self.log,
             stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -85,6 +104,8 @@ class NativeWorkbench(Session):
         try:
             if app == ISOLATION:
                 self.wait(lambda tree: "笔记甲计数" in tree and "笔记乙计数" in tree, timeout=6)
+            elif app == EDITOR:
+                self.wait(lambda tree: "移动 编辑" in tree and "EXPLORER" in tree, timeout=6)
             else:
                 self.wait(lambda tree: "停靠工作台" in tree and "工作台笔记" in tree, timeout=6)
             self.owned |= set(owned_tree(self.process.pid))
@@ -97,31 +118,116 @@ class NativeWorkbench(Session):
     def press(self, label):
         if label != "退出夹具":
             return super().press(label)
-        if os.name == "nt":
-            # Wait for the last handler and paint before closing the live window.
-            self.call("autoui_state")
-            windows = windows_for(self.owned)
-            assert len(windows) == 1, windows
-            wnd = ctypes.c_void_p(windows[0]["handle"])
-            result = ctypes.c_size_t()
-            ctypes.windll.user32.SendMessageTimeoutW(wnd, 0x0010, 0, 0, 2, 1000, ctypes.byref(result))
-            assert self.process.wait(timeout=3) == 0, "Window close request failed"
-            return
+        quit_node = self.node("退出工作台")
+        request = json.dumps({"jsonrpc": "2.0", "id": "quit", "method": "tools/call", "params": {
+            "name": "autoui_action", "arguments": {"element_id": quit_node, "action": "press"},
+        }})
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=.8)
         try:
-            super().press("退出工作台")
-        except TimeoutError:
-            if self.process.poll() != 0:
-                raise
-            self.trace.append({"quit": "exit 0 before the MCP response was flushed"})
+            connection.request("POST", "/mcp", request, {"Content-Type": "application/json"})
+            response = json.load(connection.getresponse())
+            assert "error" not in response and not response.get("result", {}).get("isError"), response
+        except (TimeoutError, ConnectionError):
+            # A successful VM exit can close the socket before the reply is flushed.
+            self.trace.append({"quit": "no reply before the quit request timeout"})
+        finally:
+            connection.close()
+        assert self.process.wait(timeout=3) == 0, "The workbench quit action did not exit normally"
 
     def bounds_snap(self):
         return self.call("autoui_snapshot", include_styles=False, include_bounds=True)
+
+
+class X11Input:
+    """Deliver actual window events on the product case's private Xvfb display."""
+
+    def __init__(self, window):
+        from ctypes import c_char_p, c_int, c_uint, c_ulong, c_void_p
+
+        self.x11 = ctypes.CDLL("libX11.so.6")
+        self.xt = ctypes.CDLL("libXtst.so.6")
+        self.x11.XOpenDisplay.argtypes = [c_char_p]
+        self.x11.XOpenDisplay.restype = c_void_p
+        self.x11.XSetInputFocus.argtypes = [c_void_p, c_ulong, c_int, c_ulong]
+        self.x11.XStringToKeysym.argtypes = [c_char_p]
+        self.x11.XStringToKeysym.restype = c_ulong
+        self.x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+        self.x11.XSync.argtypes = [c_void_p, c_int]
+        self.x11.XCloseDisplay.argtypes = [c_void_p]
+        self.xt.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
+        self.xt.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+        self.xt.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+
+        info = subprocess.check_output(["xwininfo", "-id", window], encoding="utf-8",
+                                       env=dict(os.environ, LC_ALL="C"), timeout=1.5)
+        coordinates = dict(re.findall(r"Absolute upper-left ([XY]):\s*(-?\d+)", info))
+        self.x, self.y = int(coordinates["X"]), int(coordinates["Y"])
+        self.display = self.x11.XOpenDisplay(None)
+        assert self.display, "An X11 display is required"
+        self.window = int(window, 16)
+        self.x11.XSetInputFocus(self.display, self.window, 2, 0)
+        self.x11.XSync(self.display, 0)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.x11.XCloseDisplay(self.display)
+
+    def move(self, x, y):
+        assert self.xt.XTestFakeMotionEvent(self.display, 0, self.x + x, self.y + y, 0)
+        self.x11.XSync(self.display, 0)
+
+    def button(self, pressed):
+        assert self.xt.XTestFakeButtonEvent(self.display, 1, int(pressed), 0)
+        self.x11.XSync(self.display, 0)
+
+    def key(self, name):
+        symbol = self.x11.XStringToKeysym(name.encode())
+        keycode = self.x11.XKeysymToKeycode(self.display, symbol)
+        assert keycode, name
+        for pressed in (True, False):
+            assert self.xt.XTestFakeKeyEvent(self.display, keycode, int(pressed), 0)
+        self.x11.XSync(self.display, 0)
+
+    def close_window(self):
+        from ctypes import Structure, Union, POINTER, byref, c_char_p, c_int, c_long, c_ulong, c_void_p
+
+        class ClientMessage(Structure):
+            _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int), ("display", c_void_p),
+                        ("window", c_ulong), ("message_type", c_ulong), ("format", c_int), ("data", c_long * 5)]
+
+        class XEvent(Union):
+            _fields_ = [("message", ClientMessage), ("padding", c_long * 24)]
+
+        self.x11.XInternAtom.argtypes = [c_void_p, c_char_p, c_int]
+        self.x11.XInternAtom.restype = c_ulong
+        self.x11.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, POINTER(XEvent)]
+        event = XEvent()
+        event.message = ClientMessage(33, 0, 1, self.display, self.window,
+                                      self.x11.XInternAtom(self.display, b"WM_PROTOCOLS", 0), 32,
+                                      (c_long * 5)(self.x11.XInternAtom(self.display, b"WM_DELETE_WINDOW", 0)))
+        assert self.x11.XSendEvent(self.display, self.window, 0, 0, byref(event))
+        self.x11.XSync(self.display, 0)
 
 
 def stored_console(document):
     assert document["version"] == 1 and "console" not in document["hidden"], document
     group = next(node for node in document["nodes"] if node.get("active") == "console")
     assert "console" in group["panels"], group
+
+
+def capture_native(session, path):
+    if os.name == "nt":
+        from verify_media_player import Native
+
+        Native.capture(session).save(path)
+    else:
+        subprocess.run(["import", "-window", session.windows[0]["handle"], path], check=True, timeout=2)
+
+
+def read_layout(session):
+    return json.loads(json.loads(session.storage.read_text(encoding="utf-8"))[STORAGE_KEY])
 
 
 def native_workbench(args, case_dir):
@@ -138,17 +244,20 @@ def native_workbench(args, case_dir):
         assert new_resize != old_resize
         stale, message = session.call("autoui_action", allow_error=True, element_id=old_resize, action="press")
         assert stale and "VNode not found" in message, message
-        layout = json.loads(json.loads(session.storage.read_text(encoding="utf-8"))[STORAGE_KEY])
+        session.call("autoui_action", element_id=new_resize, action="press")
+        until = time.monotonic() + 1.5
+        while time.monotonic() <= until:
+            layout = read_layout(session)
+            weights = next(node["weights"] for node in layout["nodes"] if node["id"] == layout["root"])
+            if weights != [1600, 6200, 2200]:
+                break
+            time.sleep(.03)
+        assert weights[0] < 1600 and sum(weights) == 10000, weights
         stored_console(layout)
         snapshot = session.bounds_snap()
         (case_dir / "layout.txt").write_text(snapshot, encoding="utf-8")
-        if os.name == "nt":
-            from verify_media_player import Native
-
-            Native.capture(session).save(case_dir / "restored.png")
-        else:
-            subprocess.run(["import", "-window", session.windows[0]["handle"], case_dir / "restored.png"],
-                           check=True, timeout=2)
+        if os.name != "nt":
+            capture_native(session, case_dir / "restored.png")
         session.close()
     except Exception:
         if not session.log.closed:
@@ -173,16 +282,32 @@ def native_reopen(args, case_dir):
     return {"source_storage": str(args.resume_storage), "window": session.windows, "closed_port": session.port}
 
 
-def native_bad_version(args, case_dir):
-    invalid = '{"version":2,"root":null,"nodes":[],"hidden":[]}'
+def native_invalid_layout(args, case_dir):
+    invalid_cases = {
+        "bad-version": ({"version": 2, "root": None, "nodes": [], "hidden": []}, "unsupported_layout_version"),
+        "unknown-panel": ({"version": 1, "root": "tabs", "nodes": [
+            {"id": "tabs", "kind": "tabs", "panels": ["unregistered"], "active": "unregistered"},
+        ], "hidden": []}, "unknown_panel"),
+        "bad-weights": ({"version": 1, "root": "split", "nodes": [
+            {"id": "split", "kind": "split", "axis": "horizontal", "children": ["left", "right"], "weights": [1, 1]},
+            {"id": "left", "kind": "tabs", "panels": ["assets"], "active": "assets"},
+            {"id": "right", "kind": "tabs", "panels": ["notes"], "active": "notes"},
+        ], "hidden": ["console", "details", "preview"]}, "invalid_size"),
+        "duplicate-id": ({"version": 1, "root": "same", "nodes": [
+            {"id": "same", "kind": "tabs", "panels": ["notes"], "active": "notes"},
+            {"id": "same", "kind": "tabs", "panels": ["assets"], "active": "assets"},
+        ], "hidden": ["console", "details", "preview"]}, "invalid_layout"),
+    }
+    document, error = invalid_cases[args.case]
+    invalid = json.dumps(document)
     storage_file = case_dir / "storage.json"
     storage_file.write_text(json.dumps({STORAGE_KEY: invalid}), encoding="utf-8")
     session = NativeWorkbench(args, case_dir, 1)
     try:
-        session.wait(lambda tree: "unsupported_layout_version" in tree and "工作区文件" in tree)
+        session.wait(lambda tree: error in tree and "工作区文件" in tree)
         assert json.loads(storage_file.read_text(encoding="utf-8"))[STORAGE_KEY] == invalid
         session.press("重置布局")
-        session.wait(lambda tree: "工作区文件" in tree and "unsupported_layout_version" not in tree)
+        session.wait(lambda tree: "工作区文件" in tree and error not in tree)
         stored = json.loads(json.loads(storage_file.read_text(encoding="utf-8"))[STORAGE_KEY])
         assert stored["version"] == 1 and stored["hidden"] == ["console"], stored
         session.close()
@@ -190,7 +315,7 @@ def native_bad_version(args, case_dir):
         if not session.log.closed:
             session.cleanup_failure()
         raise
-    return {"restored_from_default": stored, "closed_port": session.port}
+    return {"rejected": error, "restored_from_default": stored, "closed_port": session.port}
 
 
 def native_isolation(args, case_dir):
@@ -222,6 +347,178 @@ def native_isolation(args, case_dir):
             session.cleanup_failure()
         raise
     return {"same_ids_isolated": True, "local_state_retained": True, "rejected": ["invalid_layout", "invalid_slot"],
+            "closed_port": session.port}
+
+
+def visible_dividers(image_path):
+    from PIL import Image
+
+    with Image.open(image_path) as image:
+        rgb = image.convert("RGB")
+        y = rgb.height // 2
+        pane = rgb.getpixel((rgb.width // 2, y))
+        edges = [x for x in range(100, rgb.width - 100) if rgb.getpixel((x, y)) != pane]
+        return [x for x in edges if x - 1 not in edges and all(x + i in edges for i in range(7))]
+
+
+def wait_dividers(session, path, predicate, timeout=2):
+    until = time.monotonic() + timeout
+    while time.monotonic() <= until:
+        capture_native(session, path)
+        edges = visible_dividers(path)
+        if predicate(edges):
+            return edges
+        time.sleep(.05)
+    raise AssertionError(f"Unexpected painted splitter edges: {edges}")
+
+
+def native_drag(args, case_dir):
+    session = NativeWorkbench(args, case_dir, 1)
+    try:
+        before = case_dir / "before.png"
+        baseline = session.storage.read_text(encoding="utf-8")
+        dividers = wait_dividers(session, before, lambda edges: len(edges) == 2)
+        first, second = dividers
+        with X11Input(session.windows[0]["handle"]) as pointer:
+            if args.case == "resize":
+                point, destination = (first + 4, 350), (first + 40, 350)
+            else:
+                point, destination = (first + 18, 87), (second + 32, 165)
+            pointer.move(*point)
+            pointer.button(True)
+            session.wait(lambda tree: "取消拖动" in tree, timeout=1.5)
+            pointer.move(*destination)
+            pointer.key("Escape")
+            session.wait(lambda tree: "取消拖动" not in tree, timeout=1.5)
+            pointer.button(False)
+            assert session.storage.read_text(encoding="utf-8") == baseline
+
+            pointer.move(*point)
+            pointer.button(True)
+            session.wait(lambda tree: "取消拖动" in tree, timeout=1.5)
+            pointer.move(*destination)
+            pointer.button(False)
+            session.wait(lambda tree: "取消拖动" not in tree, timeout=1.5)
+
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() <= deadline:
+            current = json.loads(session.storage.read_text(encoding="utf-8"))
+            if STORAGE_KEY in current:
+                break
+            time.sleep(.03)
+        layout = json.loads(current[STORAGE_KEY])
+        after = case_dir / "after.png"
+        if args.case == "resize":
+            weights = next(node["weights"] for node in layout["nodes"] if node["id"] == layout["root"])
+            assert sum(weights) == 10000 and weights[0] > 1600, weights
+            wait_dividers(session, after, lambda edges: edges and abs(edges[0] - first - 36) <= 1)
+        else:
+            moved_group = next(node for node in layout["nodes"] if node.get("active") == "notes")
+            assert any(node.get("children") == [moved_group["id"], "properties"] for node in layout["nodes"])
+            session.wait(lambda tree: "工作台笔记" in tree and "预览" in tree, timeout=1.5)
+            wait_dividers(session, after, lambda edges: len(edges) == 3)
+        session.close()
+    except Exception:
+        if not session.log.closed:
+            session.cleanup_failure()
+        raise
+    return {"pointer_cancelled_without_write": True, "dividers_before": dividers,
+            "dividers_after": visible_dividers(after), "layout": layout, "closed_port": session.port}
+
+
+class NativeEditor(NativeWorkbench):
+    def __init__(self, args, case_dir):
+        super().__init__(args, case_dir, 1, EDITOR)
+
+    def press(self, label):
+        if label != "退出夹具":
+            return Session.press(self, label)
+        dirty = '"*"' in self.snapshot()
+        with X11Input(self.windows[0]["handle"]) as window:
+            window.close_window()
+        if dirty:
+            self.wait(lambda tree: "不保存退出" in tree, timeout=1.5)
+            Session.press(self, "不保存退出")
+
+    def wait_state(self, predicate, timeout=2):
+        until = time.monotonic() + timeout
+        while time.monotonic() <= until:
+            state = self.call("autoui_state")
+            if predicate(state):
+                return state
+            time.sleep(.04)
+        raise AssertionError(state)
+
+    def stored_layout(self):
+        contents = json.loads(self.storage.read_text(encoding="utf-8"))
+        key = next(key for key in contents if key.startswith("auto-edit.workspace.dock.v1:"))
+        return json.loads(contents[key])
+
+
+def native_editor(args, case_dir):
+    session = NativeEditor(args, case_dir)
+    try:
+        session.call("autoui_keyboard", key="n", modifiers=["ctrl"])
+        session.wait_state(lambda state: 'title_active: "untitled.at"' in state)
+        with X11Input(session.windows[0]["handle"]) as keyboard:
+            keyboard.move(400, 185)
+            keyboard.button(True)
+            keyboard.button(False)
+            for character in "draft":
+                keyboard.key(character)
+            session.wait_state(lambda state: "col: 6 (int)" in state and "edits: 5 (int)" in state)
+            session.call("autoui_keyboard", key="j", modifiers=["ctrl"])
+            session.wait(lambda tree: "移动 控制台" in tree, timeout=2.5)
+            session.press("移动 编辑")
+            destinations = session.wait(lambda tree: "移到右侧" in tree, timeout=1.5)
+            target = re.search(r'button #(vnode_\d+) "移到右侧"', destinations)
+            assert target
+            session.call("autoui_action", element_id=target[1], action="press")
+            session.wait_state(lambda state: "dock_revision: 2 (int)" in state)
+            moved_edges = wait_dividers(session, case_dir / "editor-after-move.png", lambda edges: len(edges) == 2)
+            keyboard.key("End")
+            keyboard.key("x")
+            session.wait_state(lambda state: "col: 7 (int)" in state and "edits: 6 (int)" in state)
+
+        session.press("撤销")
+        undo = session.wait_state(lambda state: 'src_active: "draft"' in state and "col: 6 (int)" in state)
+        assert 'title_active: "untitled.at"' in undo
+        assert '"*"' in session.snapshot(), "The document should remain dirty after the second edit is undone"
+        (case_dir / "undo.txt").write_text(undo, encoding="utf-8")
+        layout = session.stored_layout()
+        editor_group = next(node for node in layout["nodes"] if node.get("active") == "editor")
+        assert any(node.get("axis") == "horizontal" and node.get("children") == ["files", editor_group["id"]]
+                   for node in layout["nodes"])
+        session.close()
+    except Exception:
+        if not session.log.closed:
+            session.cleanup_failure()
+        raise
+    return {"undo_text": "draft", "focus_preserved": True, "dirty": True, "layout": layout,
+            "painted_dividers": moved_edges, "storage_path": str(session.storage), "closed_port": session.port}
+
+
+def native_editor_reopen(args, case_dir):
+    shutil.copy2(args.resume_storage, case_dir / "storage.json")
+    session = NativeEditor(args, case_dir)
+    try:
+        session.wait(lambda tree: "移动 控制台" in tree, timeout=1.5)
+        layout = session.stored_layout()
+        assert "console" not in layout["hidden"] and "draft" not in json.dumps(layout)
+        fresh = session.wait_state(lambda state: 'title_active: "main.at"' in state)
+        assert "edits: 0 (int)" in fresh and 'src_active: "draft"' not in fresh
+        session.press("隐藏 控制台")
+        session.wait_state(lambda state: "console_open: false" in state)
+        session.press("面板")
+        session.wait(lambda tree: "恢复 控制台" in tree, timeout=1.5)
+        session.press("恢复 控制台")
+        session.wait_state(lambda state: "console_open: true" in state)
+        session.close()
+    except Exception:
+        if not session.log.closed:
+            session.cleanup_failure()
+        raise
+    return {"stored_layout": layout, "fresh_document": True, "console_hidden_and_restored": True,
             "closed_port": session.port}
 
 
@@ -292,7 +589,31 @@ def vue_drag(page, case_dir):
             "menu_and_drag_equivalent": True, "layout": layout}
 
 
-def vue_isolation(page):
+def vue_resize(page, case_dir):
+    note = page.get_by_placeholder("工作台笔记")
+    note.wait_for(timeout=2500)
+    handle = page.locator('[class~="bg-border"][class~="hover:bg-primary"]').first
+    before = note.bounding_box()
+    box = handle.bounding_box()
+    assert before and box and box["width"] == 7, box
+    x, y = box["x"] + box["width"] / 2, box["y"] + 90
+    page.mouse.move(x, y)
+    page.screenshot(path=case_dir / "hover-divider.png")
+    page.mouse.down()
+    page.mouse.move(x + 36, y, steps=5)
+    page.mouse.up()
+    page.wait_for_function("""([selector, original]) =>
+      document.querySelector(selector).getBoundingClientRect().x >= original + 35
+    """, arg=['textarea[placeholder="工作台笔记"]', before["x"]], timeout=1500)
+    after = note.bounding_box()
+    assert 35 <= after["x"] - before["x"] <= 37, (before, after)
+    layout = page.evaluate("(key) => JSON.parse(localStorage.getItem(key))", STORAGE_KEY)
+    split = next(node for node in layout["nodes"] if node["id"] == layout["root"])
+    assert sum(split["weights"]) == 10000 and split["weights"][0] > 1600
+    return {"handle": box, "before": before, "after": after, "layout": layout}
+
+
+def vue_isolation(page, case_dir):
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
 
@@ -301,6 +622,10 @@ def vue_isolation(page):
 
     button("笔记甲计数").click()
     text("笔记甲计数 1").wait_for(timeout=1500)
+    button("切换甲禁用").click()
+    assert button("重置布局").first.is_disabled() and button("重置布局").last.is_enabled()
+    page.screenshot(path=case_dir / "disabled.png")
+    button("切换甲禁用").click()
     old = button("移动 便笺甲").element_handle()
     button("隐藏 便笺甲").click()
     text("编辑甲内容").wait_for(timeout=1500)
@@ -315,7 +640,15 @@ def vue_isolation(page):
     text("工作区布局错误（invalid_slot）").wait_for(timeout=1500)
     assert text("笔记甲计数 1").is_visible() and text("笔记乙计数 0").is_visible()
     assert text("甲修订 2").is_visible() and text("乙修订 0").is_visible()
-    return {"same_ids_isolated": True, "local_state_retained": True, "rejected": ["invalid_layout", "invalid_slot"]}
+    page.screenshot(path=case_dir / "invalid-slot.png")
+    button("隐藏甲的全部面板").click()
+    button("恢复 便笺甲").wait_for(timeout=1500)
+    assert not text("笔记甲计数 1").is_visible() and text("笔记乙计数 0").is_visible()
+    page.screenshot(path=case_dir / "all-hidden.png")
+    button("恢复 便笺甲").click()
+    text("笔记甲计数 1").wait_for(timeout=1500)
+    return {"same_ids_isolated": True, "local_state_retained": True, "disabled_isolated": True,
+            "all_hidden_recovered": True, "rejected": ["invalid_layout", "invalid_slot"]}
 
 
 def vue_workbench(args, case_dir):
@@ -335,12 +668,9 @@ def vue_workbench(args, case_dir):
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.goto(f"http://127.0.0.1:{server.server_port}")
-                    if args.case == "drag":
-                        result = vue_drag(page, case_dir)
-                        assert not errors, errors
-                        return result
-                    if args.case == "isolation":
-                        result = vue_isolation(page)
+                    scenarios = {"drag": vue_drag, "resize": vue_resize, "isolation": vue_isolation}
+                    if args.case in scenarios:
+                        result = scenarios[args.case](page, case_dir)
                         assert not errors, errors
                         return result
                     notes = page.get_by_placeholder("工作台笔记")
@@ -374,20 +704,25 @@ def main():
     parser.add_argument("--ui-tool-bin", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--out-dir", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--backend", required=True, choices=("native", "vue"))
-    parser.add_argument("--case", choices=("restore", "drag", "reopen", "bad-version", "isolation"), default="restore")
+    invalid_cases = ("bad-version", "unknown-panel", "bad-weights", "duplicate-id")
+    parser.add_argument("--case", choices=("restore", "drag", "resize", "reopen", "isolation", "editor",
+                                           "editor-reopen", *invalid_cases), default="restore")
     parser.add_argument("--resume-storage", type=Path)
     parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
+    cases = {"native": {"restore": native_workbench, "reopen": native_reopen, "isolation": native_isolation,
+                         **dict.fromkeys(invalid_cases, native_invalid_layout)},
+             "vue": {name: vue_workbench for name in ("restore", "drag", "resize", "isolation")}}
+    if os.name != "nt":
+        cases["native"].update(drag=native_drag, resize=native_drag, editor=native_editor,
+                               **{"editor-reopen": native_editor_reopen})
+    if args.case not in cases[args.backend]:
+        parser.error(f"Case {args.case} is unavailable on the {args.backend} backend")
     if args.prepare:
         args.out_dir.mkdir(parents=True, exist_ok=True)
         prepare(args)
         return
-    cases = {"native": {"restore": native_workbench, "reopen": native_reopen, "bad-version": native_bad_version,
-                         "isolation": native_isolation},
-             "vue": {"restore": vue_workbench, "drag": vue_workbench, "isolation": vue_workbench}}
-    if args.case not in cases[args.backend]:
-        parser.error(f"Case {args.case} is unavailable on the {args.backend} backend")
-    if args.case == "reopen" and not args.resume_storage:
+    if args.case in ("reopen", "editor-reopen") and not args.resume_storage:
         parser.error("The reopen case requires the previous case's storage artifact")
     prepared = json.loads((args.out_dir / "prepared.json").read_text(encoding="utf-8"))
     if prepared != fingerprints(args):

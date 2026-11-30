@@ -25,6 +25,8 @@ use iced::{Element, Point, Rectangle, Size, Vector};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::ui::view::PointerMoveHandler;
+
 /// 时间闸:两次发布最小间隔(≈30Hz,Plan 499 目标采样率)。
 const MIN_INTERVAL_MS: u64 = 33;
 /// 量化步长:逻辑坐标按 0.5px 量化后比较,静止/亚像素移动不发布。
@@ -36,7 +38,6 @@ const QUANTIZE_STEP: f32 = 0.5;
 pub struct State {
     pub(crate) last_pub: Option<Instant>,
     pub(crate) last_logical: Option<(f32, f32)>,
-    left_button_down: bool,
 }
 
 /// 限频决策核心(纯函数,便于单测):给定量化后的逻辑坐标与上次发布记录,
@@ -69,6 +70,25 @@ pub fn to_logical(local: Point, bounds: &Rectangle, extent: Option<(f32, f32)>) 
         }
         _ => (local.x, local.y),
     }
+}
+
+pub(crate) fn with_move_handler<Message: Clone + 'static>(
+    content: Element<'static, Message>,
+    handler: PointerMoveHandler<Message>,
+    logical_extent: Option<(f32, f32)>,
+    contain: bool,
+) -> Element<'static, Message> {
+    let mut area = PointerArea::new(content);
+    area.sample_button_positions = handler.sample_button_positions;
+    area.on_escape = handler.escape.as_ref().map(|cancel| cancel());
+    if let Some((width, height)) = logical_extent {
+        area = if contain {
+            area.contained_extent(width, height)
+        } else {
+            area.extent(width, height)
+        };
+    }
+    area.on_move(Arc::new(move |x, y| handler.call(x, y))).into()
 }
 
 pub struct PointerArea<'a, Message>
@@ -124,15 +144,6 @@ where
         self
     }
 
-    pub(crate) fn with_button_positions(mut self) -> Self {
-        self.sample_button_positions = true;
-        self
-    }
-
-    pub(crate) fn on_escape(mut self, message: Message) -> Self {
-        self.on_escape = Some(message);
-        self
-    }
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for PointerArea<'_, Message>
@@ -212,23 +223,12 @@ where
             );
         let bounds = layout.bounds();
         if let Some(cancel) = &self.on_escape {
-            let state = tree.state.downcast_mut::<State>();
-            match event {
-                Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
-                    state.left_button_down = cursor.is_over(bounds) && cursor.is_over(*viewport);
-                }
-                Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                    state.left_button_down = false;
-                }
-                Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), ..
-                }) if state.left_button_down => {
-                    state.left_button_down = false;
-                    shell.publish(cancel.clone());
-                    shell.capture_event();
-                    return;
-                }
-                _ => {}
+            if matches!(event, Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), ..
+            })) {
+                shell.publish(cancel.clone());
+                shell.capture_event();
+                return;
             }
         }
         if let Some(on_move) = self.on_move.as_ref().filter(|_| movement || button_endpoint) {

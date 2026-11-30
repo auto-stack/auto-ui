@@ -89,7 +89,8 @@ pub fn dock_project(raw str, registry List, surface_w int, surface_h int) {
                     tab_index = tab_index + 1
                 }
                 let chrome = dock_rectangle(frame.x, frame.y, frame.w, 32)
-                groups.push({id: node.id, x: frame.x, y: frame.y, w: frame.w, h: frame.h, tabs: tabs, rect: chrome})
+                groups.push({id: node.id, x: frame.x, y: frame.y, w: frame.w, h: frame.h,
+                    tabs: tabs, tabCount: tabs.len(), rect: chrome})
             } else {
                 let horizontal = node.axis == "horizontal"
                 var limits List = []
@@ -116,8 +117,7 @@ pub fn dock_project(raw str, registry List, surface_w int, surface_h int) {
                         let hy = if horizontal { frame.y } else { frame.y + offset }
                         let hw = if horizontal { 7 } else { frame.w }
                         let hh = if horizontal { frame.h } else { 7 }
-                        let position = if horizontal { hx } else { hy }
-                        handles.push({nodeId: node.id, horizontal: horizontal, index: index, position: position,
+                        handles.push({nodeId: node.id, horizontal: horizontal, index: index, number: handles.len() + 1,
                             rect: dock_rectangle(hx, hy, hw, hh), lengths: sizes, limits: limits})
                         offset = offset + 7
                     }
