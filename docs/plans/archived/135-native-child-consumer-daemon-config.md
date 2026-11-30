@@ -38,3 +38,7 @@ AutoGet 的共享下载服务从 [PLAN-134](archived/134-consumer-scoped-daemon-
 ## 4. 工作记录
 
 - `stage: work | plan_id: PLAN-135 | plan_revision: r1 | outcome: pass | worktree: D:/autostack/.wt/ui-135/auto-ui | branch: plan-135-dev | base_commit: c1e6bc77 | task_ids: 改动与单测 | next_responsible_role: review`
+
+- 2026-12-01 · stage review | review_scope: final | plan_id: PLAN-135 | plan_revision: r1 | outcome: pass | worktree: D:/autostack/.wt/ui-135/auto-ui | reviewed_commit: b6b5879f（变基后 3834313f） | findings: 无阻塞；应修 2 条——消费 App 身份取调用方的启动名（按目录名启动且目录名≠注册 ID 时不匹配，记录为已知限制）、单测注释夸大覆盖范围（已改）；备注：进程内 App 对按 App 签发的服务仍拿不到地址（既有行为，非回归）。
+
+- `stage: merge | plan_id: PLAN-135 | plan_revision: r1 | outcome: pass | delivery_commit: master 快进 | spec: docs/specs/runtime/featurepack-daemon-hosting.md | archive: docs/plans/archived/135-native-child-consumer-daemon-config.md | next: done`
