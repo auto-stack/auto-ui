@@ -448,8 +448,10 @@ impl AcGuestEngine {
                 "ace.desktop.ac-module: root mode without a state block".to_string()
             })?;
             // Root-mode payload words: `i32` scalars plus the borrowed `Str`
-            // pair `(i64 ptr, i32 len)`; at most three machine words after the
-            // leading state word (the fastcall register budget).
+            // pair `(i64 ptr, i32 len)`. PLAN-1167 D-1167-07: the first three
+            // words ride the register shapes below; a longer payload takes the
+            // uniform word view, so the cap is the seven-word frame (state
+            // included: 8 machine arguments).
             let payload_ok = |tail: &[String]| -> bool {
                 let mut words = 0usize;
                 let mut index = 0usize;
@@ -472,7 +474,7 @@ impl AcGuestEngine {
                         _ => return false,
                     }
                 }
-                words <= 3
+                words <= 7
             };
             let frame_ok = |entry: &Entry, payload: bool| -> bool {
                 let _ = payload;
@@ -1325,6 +1327,24 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
             _,
             extern "C" fn(i64, i32, i64, i32) -> i32,
         >(entry.address())(root, *a, *ptr, *len),
+        // PLAN-1167 D-1167-07: a longer payload goes out as the uniform word
+        // frame. Win64 passes every integer argument in a 64-bit register slot
+        // (RCX/RDX/R8/R9) or an 8-byte stack slot, so a `u64` view of each
+        // word is exact for both `i32` and `i64`/pointer positions — the
+        // callee reads its own declared widths. Seven words is the frame cap
+        // (`state` + 7 = 8 machine arguments).
+        words if words.len() <= 7 => {
+            let mut slots = [0u64; 7];
+            for (slot, word) in slots.iter_mut().zip(words) {
+                *slot = match word {
+                    W32(value) => u64::from(*value as u32),
+                    W64(value) => *value as u64,
+                };
+            }
+            std::mem::transmute::<_, extern "C" fn(i64, u64, u64, u64, u64, u64, u64, u64) -> i32>(
+                entry.address(),
+            )(root, slots[0], slots[1], slots[2], slots[3], slots[4], slots[5], slots[6])
+        }
         _ => i32::MIN,
     }
 }
