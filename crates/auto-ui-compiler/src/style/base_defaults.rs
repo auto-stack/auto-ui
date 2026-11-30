@@ -73,6 +73,35 @@ pub fn tag_default(tag: &str) -> Option<&'static str> {
     TAG_DEFAULTS.iter().find(|row| row.tag == tag).map(|row| row.classes)
 }
 
+/// 键盘焦点环（PLAN-132 AC-05）。可聚焦的控件在 `:focus-visible` 时显示主题
+/// `ring` 色的两像素环，并去掉浏览器默认轮廓——默认轮廓是近黑的 1px
+/// `outline: auto`，深色主题下落在深底上几乎不可见。只在键盘聚焦时出现，
+/// 鼠标点击不显示（与组件库 Button/Input 的焦点合同一致）。
+pub const FOCUS_RING: &str = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+
+/// 自带焦点环的标签：按钮与表单控件。
+const FOCUSABLE: [&str; 7] = ["button", "input", "textarea", "checkbox", "slider", "select", "radio"];
+
+/// 标签的焦点环类串；不聚焦的标签返回 `None`。
+pub fn focus_ring(tag: &str) -> Option<&'static str> {
+    FOCUSABLE.contains(&tag).then_some(FOCUS_RING)
+}
+
+/// 受检渲染器消费的形态：`{"button": "…", …}`（合法 JS 对象字面量）。
+pub fn focus_ring_js() -> String {
+    let mut out = String::from("{");
+    for (index, tag) in FOCUSABLE.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("
+  {}: {},", js_string(tag), js_string(FOCUS_RING)));
+    }
+    out.push_str("
+}");
+    out
+}
+
 /// `button` 的默认类串：variant preset + size preset（PLAN-571/080 单一事实源）。
 /// 裸按钮（无 variant/size）得到空串——外观完全归显式类。
 pub fn button_default(variant: &str, size: &str) -> String {
@@ -166,6 +195,18 @@ mod tests {
             let parsed_all = style.classes.len() == row.classes.split_whitespace().count();
             assert!(dropped.is_empty() && parsed_all, "{}: dropped {dropped:?} from `{}`", row.tag, row.classes);
         }
+    }
+
+    #[test]
+    fn focus_ring_covers_the_focusable_controls_only() {
+        for tag in ["button", "input", "textarea", "checkbox", "slider", "select", "radio"] {
+            let ring = super::focus_ring(tag).expect("a focusable tag owns a focus ring");
+            assert!(ring.contains("focus-visible:ring-2 focus-visible:ring-ring"));
+        }
+        for tag in ["h1", "col", "card", "codeblock", "badge"] {
+            assert_eq!(super::focus_ring(tag), None, "{tag} is not focusable");
+        }
+        assert_eq!(super::focus_ring_js().matches(super::FOCUS_RING).count(), 7, "one row per focusable tag");
     }
 
     #[test]

@@ -272,12 +272,13 @@ widget SliderView {
 "#;
     let sfc = generate_package_sfc(&[unit("app", "main", source)], "app::main")
         .expect("slider widget generates through the package route");
+    // PLAN-132：滑块取共用默认（全宽 + 主题强调色）与共用焦点环。
+    let ring = auto_ui_compiler::style::base_defaults::FOCUS_RING;
     for expected in [
-        // PLAN-132：滑块取共用默认（全宽 + 主题强调色）。
-        r#"<input class="w-full accent-primary" type="range" min="0" max="100" step="1" value="50" />"#,
-        r#"<input class="w-full accent-primary" type="range" min="2" max="20" step="3" value="8" />"#,
+        format!(r#"<input class="w-full accent-primary {ring}" type="range" min="0" max="100" step="1" value="50" />"#),
+        format!(r#"<input class="w-full accent-primary {ring}" type="range" min="2" max="20" step="3" value="8" />"#),
     ] {
-        assert!(sfc.contains(expected), "missing {expected}: {sfc}");
+        assert!(sfc.contains(&expected), "missing {expected}: {sfc}");
     }
 }
 
@@ -332,12 +333,14 @@ widget Preview {
 fn p980_package_sfc_has_template_script_and_state() {
     let sfc = gen();
     assert!(sfc.contains("<template>"), "template block");
+    // PLAN-132：可聚焦控件带共用焦点环类，按钮的绑定与文字不变。
+    let ring = auto_ui_compiler::style::base_defaults::FOCUS_RING;
     assert!(
-        sfc.contains("<button @click=\"onInc\">+</button>"),
+        sfc.contains(&format!("<button class=\"{ring}\" @click=\"onInc\">+</button>")),
         "button + is bound to the generated handler: {sfc}"
     );
     assert!(
-        sfc.contains("<button @click=\"onReset\">Reset</button>"),
+        sfc.contains(&format!("<button class=\"{ring}\" @click=\"onReset\">Reset</button>")),
         "button Reset is bound"
     );
     assert!(

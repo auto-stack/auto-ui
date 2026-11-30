@@ -1757,14 +1757,44 @@ fn render_items(
                     }
                 }
                 append_conditional_classes(el, &mut classes, &mut bound_classes)?;
+                // PLAN-132（AC-05）：可聚焦控件带共用焦点环（`focus-visible:` 时主题
+                // ring 色）。此前没有任何焦点类，键盘焦点落到浏览器默认的近黑 1px
+                // 轮廓上，深色主题下几乎不可见。
+                if let Some(ring) = auto_ui_compiler::style::base_defaults::focus_ring(&el.tag) {
+                    classes.push(ring.to_owned());
+                }
+                // 禁用控件不响应指针并压暗一半：预设里的 `hover:` 不看禁用态，
+                // 不加这两条时"Disabled"按钮悬停照常变色，看起来与可用按钮一样。
+                if crate::ui::ace_widget_props::flag(el, "disabled") {
+                    classes.push("disabled:pointer-events-none disabled:opacity-50".to_owned());
+                }
                 ctx.push_str(&format!("<{tag}"));
                 if let Some(id) = crate::ui::ace_widget_props::literal(el, "id") {
                     ctx.push_str(&format!(" id=\"{}\"", escape_attr(id)));
                 }
+                // PLAN-132（AC-03）：`disabled`/`checked` 是真布尔属性（组件面要求
+                // 写布尔字面量），此前模板通道整个丢掉——"Disabled" 按钮仍响应悬停、
+                // 仍可 Tab 聚焦，`checked: true` 的复选框渲染成未选中。
+                if crate::ui::ace_widget_props::flag(el, "disabled") {
+                    ctx.push_str(" disabled");
+                }
                 if el.tag == "checkbox" {
                     ctx.push_str(" type=\"checkbox\"");
-                    if crate::ui::ace_widget_props::literal(el, "checked") == Some("true") {
+                    if crate::ui::ace_widget_props::flag(el, "checked") {
                         ctx.push_str(" checked");
+                    }
+                }
+                if el.tag == "input" {
+                    // 字面量属性照原样落到元素上（此前 placeholder/type/value 全丢）。
+                    for name in ["type", "placeholder", "value"] {
+                        if let Some(value) = crate::ui::ace_widget_props::literal(el, name) {
+                            ctx.push_str(&format!(" {name}=\"{}\"", escape_attr(value)));
+                        }
+                    }
+                }
+                if el.tag == "textarea" {
+                    if let Some(value) = crate::ui::ace_widget_props::literal(el, "placeholder") {
+                        ctx.push_str(&format!(" placeholder=\"{}\"", escape_attr(value)));
                     }
                 }
                 let scroll = el.tag == "scroll"
@@ -1869,6 +1899,51 @@ fn escape_attr(s: &str) -> String {
 mod plan132_checked_defaults_tests {
     use super::*;
 
+    /// PLAN-132（AC-03/05，Vue 模板通道）：禁用/选中布尔属性、输入框字面量属性
+    /// 与共用焦点环都要落到标记上。真实浏览器取证抓到此前 `disabled`/`checked`
+    /// 整个丢失（"Disabled" 按钮仍可悬停、可 Tab 聚焦），键盘焦点是浏览器默认
+    /// 的近黑 1px 轮廓。
+    #[test]
+    fn template_keeps_disabled_checked_input_attributes_and_the_focus_ring() {
+        let source = r#"widget Main {
+    view {
+        col {
+            button (text: "Off", variant: "primary", disabled: true, id: "b-off") {}
+            button (text: "On", variant: "primary", id: "b-on") {}
+            input (placeholder: "Email", type: "password", value: "secret", disabled: true, id: "f-off") {}
+            checkbox (checked: true, disabled: true, id: "c-on") {}
+            checkbox (id: "c-off") {}
+            h1 (text: "Title", id: "t") {}
+        }
+    }
+}
+"#;
+        let unit = ace_core::source::packages::PackageModuleInput {
+            package: "app".to_owned(),
+            version: "1.0.0".to_owned(),
+            id: "main".to_owned(),
+            source: source.to_owned(),
+            provider: None,
+        };
+        let sfc = generate_package_sfc(&[unit], "app::main").expect("package SFC");
+        let ring = auto_ui_compiler::style::base_defaults::FOCUS_RING;
+        let off = sfc.split("<button id=\"b-off\" disabled class=\"").nth(1).expect("the disabled button");
+        assert!(off.starts_with(&format!("{} {ring} disabled:pointer-events-none disabled:opacity-50", auto_ui_compiler::style::base_defaults::button_default("primary", ""))), "{off}");
+        assert!(sfc.contains("<button id=\"b-on\" class=\""), "{sfc}");
+        assert!(!sfc.contains("<button id=\"b-on\" disabled"), "{sfc}");
+        assert!(
+            sfc.contains("<input id=\"f-off\" disabled type=\"password\" placeholder=\"Email\" value=\"secret\" class=\""),
+            "{sfc}"
+        );
+        assert!(sfc.contains("<input id=\"c-on\" disabled type=\"checkbox\" checked class=\""), "{sfc}");
+        assert!(sfc.contains("<input id=\"c-off\" type=\"checkbox\" class=\""), "{sfc}");
+        assert!(!sfc.contains("id=\"c-off\" type=\"checkbox\" checked"), "{sfc}");
+        let on = sfc.split("<button id=\"b-on\" class=\"").nth(1).expect("the enabled button");
+        assert!(on.starts_with(&format!("{} {ring}", auto_ui_compiler::style::base_defaults::button_default("primary", ""))), "{on}");
+        let title = sfc.split("<h1 id=\"t\" class=\"").nth(1).expect("the heading");
+        assert!(!title.starts_with(&format!("{} {ring}", auto_ui_compiler::style::base_defaults::tag_default("h1").unwrap_or_default())), "a heading owns no focus ring: {title}");
+    }
+
     #[test]
     fn checked_sfc_embeds_shared_defaults_and_button_presets() {
         let source = "widget Main {
@@ -1890,6 +1965,8 @@ mod plan132_checked_defaults_tests {
         assert!(sfc.contains("const aceBaseDefaults = {"), "defaults table is embedded");
         assert!(sfc.contains("\"codeblock\": \"rounded-md border bg-muted p-4 font-mono text-sm text-foreground\""), "{sfc}");
         assert!(sfc.contains("const aceButtonPresets = {"), "button presets are embedded");
+        assert!(sfc.contains("const aceFocusRing = {"), "the focus ring table is embedded");
+        assert!(sfc.contains("\"button\": \"focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"), "buttons own the shared focus ring");
         assert!(sfc.contains("\"primary|\": \"bg-primary text-primary-foreground font-medium rounded-md hover:bg-primary/90 h-10 px-4\""), "a variant button without a size takes the default size");
         assert!(sfc.contains("\"|\": \"\""), "a bare button has no preset");
         assert!(sfc.contains("sharedDefault ?? layout[tag]"), "the shared table outranks the renderer's own table");

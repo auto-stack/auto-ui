@@ -1022,7 +1022,16 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   const buttonClasses = tag === 'button' && !explicit
     ? aceButtonPresets[`${properties.get('variant') ?? ''}|${properties.get('size') ?? ''}`] || undefined
     : undefined;
-  props.class = [sharedDefault ?? layout[tag], buttonClasses, properties.get('style'), properties.get('class')];
+  // PLAN-132（AC-05）：可聚焦控件带共用焦点环（aceFocusRing，与模板通道同一来源）；
+  // 禁用控件不响应指针并压暗。input/textarea/checkbox 的布尔与字面量属性在下方各自落 DOM。
+  const flagged = name => properties.get(name) === true || properties.get(name) === 'true';
+  const ring = aceFocusRing[tag];
+  props.class = [
+    sharedDefault ?? layout[tag], buttonClasses, properties.get('style'), properties.get('class'),
+    ...(ring ? [ring] : []),
+    ...(flagged('disabled') ? ['disabled:pointer-events-none disabled:opacity-50'] : []),
+  ];
+  if (flagged('disabled')) props.disabled = true;
   props.style = logicalBoxStyle(properties.get('coords'), props.class);
   if (tag === 'grid') {
     const cols = Number(properties.get('cols') ?? properties.get('columns'));
@@ -1177,7 +1186,8 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       ...props,
       type: 'checkbox',
       checked: properties.get('checked') === 'true',
-      disabled: click === null,
+      // 声明的 `disabled` 与"没有点击接收方"同样使复选框禁用。
+      disabled: click === null || properties.get('disabled') === 'true',
     });
   }
   if (tag === 'input' || tag === 'textarea') return h(tag, {

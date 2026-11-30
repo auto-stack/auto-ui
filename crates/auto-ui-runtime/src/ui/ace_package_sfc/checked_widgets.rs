@@ -153,9 +153,11 @@ pub(super) fn generate_compiled(
     writeln!(
         script,
         "const aceBaseDefaults = {};
-const aceButtonPresets = {};",
+const aceButtonPresets = {};
+const aceFocusRing = {};",
         auto_ui_compiler::style::base_defaults::render_defaults_js(),
-        button_presets
+        button_presets,
+        auto_ui_compiler::style::base_defaults::focus_ring_js()
     )
     .unwrap();
     script.push_str("const AcePackageView = (() => {\n");
