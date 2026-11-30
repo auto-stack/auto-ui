@@ -4699,6 +4699,15 @@ fn action_identity(view: &View<DynamicMessage>) -> Option<String> {
             on_toggle: Some(message),
             ..
         } => Some(format!("checkbox:{message:?}")),
+        // A bound submit target is part of the input's MCP identity.
+        View::Input {
+            on_submit: Some(message),
+            ..
+        } if matches!(
+            message,
+            DynamicMessage::Typed { args, .. } | DynamicMessage::TypedInst { args, .. }
+                if !args.is_empty()
+        ) => Some(format!("input:{message:?}")),
         _ => None,
     }
 }

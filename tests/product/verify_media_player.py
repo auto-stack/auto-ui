@@ -236,8 +236,8 @@ class Native(Session):
         self.call("autoui_action", element_id=node, action="press")
         return node
 
-    def verify_removed(self, node):
-        error, message = self.call("autoui_action", allow_error=True, element_id=node, action="press")
+    def verify_removed(self, node, action="press"):
+        error, message = self.call("autoui_action", allow_error=True, element_id=node, action=action)
         assert error and re.search(r"VNode not found|Stale action identity", message), message
 
     def resize(self, width=420, height=560):
@@ -310,7 +310,10 @@ class Native(Session):
         else:
             subprocess.run(["wmctrl", "-i", "-c", window], check=True, timeout=2)
         assert self.process.wait(timeout=5) == 0
-        assert not any(p.is_running() for p in self.owned), self.owned
+        import psutil
+
+        _, remaining = psutil.wait_procs(self.owned, timeout=1.0)
+        assert not remaining, remaining
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", self.port))
@@ -465,6 +468,59 @@ def playback(driver, server, report):
     case(report, "invalid-source-and-clear", bad_source)
 
 
+def verify_eof_and_rebind(driver, report):
+    def seek_after_eof():
+        driver.press("预览 WebM")
+        driver.wait_text("已暂停")
+        driver.fill_seek(23.5)
+        driver.press("定位")
+        driver.wait_time(23.3, 23.7)
+        driver.press("播放")
+        driver.wait_text("播放结束")
+        assert not driver.disabled("定位")
+        driver.fill_seek(10)
+        driver.press("定位")
+        driver.wait_time(9.9, 10.25)
+        driver.wait_text("已暂停")
+        driver.frame("seek-after-eof", 0)
+
+    def rebind():
+        if isinstance(driver, Native):
+            old_play = driver.node("播放")
+            old_seek = driver.node("定位")
+            old_input = driver.seek_input()
+        else:
+            old_play = driver.page.get_by_role("button", name="播放", exact=True).element_handle()
+            old_seek = driver.page.get_by_role("button", name="定位", exact=True).element_handle()
+            old_input = driver.page.get_by_placeholder("定位秒数").element_handle()
+
+        driver.press("试听 WAV")
+        assert "0 / 4 秒" in driver.wait_text("已暂停")
+        driver.verify_removed(old_play)
+        driver.verify_removed(old_seek)
+        if isinstance(driver, Native):
+            driver.verify_removed(old_input, "submit")
+        else:
+            driver.verify_removed(old_input)
+        driver.wait_time(0, 0.01)
+        driver.press("降低音量")
+        driver.wait_text("40%")
+        driver.press("播放")
+        driver.wait_text("正在播放")
+        if isinstance(driver, Native):
+            pause = driver.node("暂停")
+            driver.wait_time(.3, 3.9)
+            assert driver.node("暂停") == pause
+            driver.call("autoui_action", element_id=pause, action="press")
+        else:
+            driver.wait_time(.3, 3.9)
+            driver.press("暂停")
+        driver.wait_text("已暂停")
+
+    case(report, "seek-after-real-eof", seek_after_eof)
+    case(report, "source-change-rejects-held-control", rebind)
+
+
 def verify_native(args, app, server, results, start):
     stage = args.out_dir
     env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
@@ -493,21 +549,28 @@ def verify_native(args, app, server, results, start):
 
         case(results["cases"], "native-missing-libmpv", unavailable)
     else:
-        with child(command, app, env, stage / "native.log") as process:
-            driver = Native(process, port, stage, "native")
+        name = "native-eof" if args.check_eof_and_rebind else "native"
+        with child(command, app, env, stage / f"{name}.log") as process:
+            driver = Native(process, port, stage, name)
             results["windows"] = driver.windows
             driver.resize()
             results["startup_seconds"] = time.monotonic() - start
-            driver.screenshot("empty-light")
-            playback(driver, server, results["cases"])
-            driver.press("切换主题")
-            driver.wait_text("未选择媒体")
-            driver.screenshot("empty-dark")
+            if args.check_eof_and_rebind:
+                verify_eof_and_rebind(driver, results["cases"])
+            else:
+                driver.screenshot("empty-light")
+                playback(driver, server, results["cases"])
+                driver.press("切换主题")
+                driver.wait_text("未选择媒体")
+                driver.screenshot("empty-dark")
             cleanup = time.monotonic()
             driver.close_window()
             driver.save()
             results["cleanup"] = "native window, CLI and owned process tree closed"
             results["close_seconds"] = time.monotonic() - cleanup
+
+        if args.check_eof_and_rebind:
+            return
 
         def reopen():
             with child(command, app, env, stage / "native-reopen.log") as process:
@@ -520,36 +583,45 @@ def verify_native(args, app, server, results, start):
         case(results["cases"], "native-window-exit-and-reopen", reopen)
 
 
-def verify_vue(stage, server, results, start):
+def verify_vue(args, server, results, start):
+    stage = args.out_dir
     from playwright.sync_api import sync_playwright
     with sync_playwright() as playwright:
         channel = os.environ.get("PLAN090_CHROME_CHANNEL")
         with playwright.chromium.launch(channel=channel) as browser:
             results["browser"] = browser.version
-            page = browser.new_page(viewport={"width": 420, "height": 560})
-            url = f"http://127.0.0.1:{server.server_port}/"
-            page.goto(url, wait_until="domcontentloaded", timeout=3000)
-            driver = Browser(page, stage)
-            driver.wait_text("未选择媒体", timeout=3)
-            results["startup_seconds"] = time.monotonic() - start
-            driver.screenshot("empty-light")
-            playback(driver, server, results["cases"])
-            driver.press("切换主题")
-            page.wait_for_function("document.documentElement.classList.contains('dark')", timeout=1500)
-            driver.screenshot("empty-dark")
+            with browser.new_context(viewport={"width": 420, "height": 560}) as context:
+                page = context.new_page()
+                page.set_default_timeout(2500)
+                url = f"http://127.0.0.1:{server.server_port}/"
+                page.goto(url, wait_until="commit", timeout=3000)
+                driver = Browser(page, stage)
+                driver.wait_text("未选择媒体", timeout=3)
+                results["startup_seconds"] = time.monotonic() - start
+                if args.check_eof_and_rebind:
+                    try:
+                        verify_eof_and_rebind(driver, results["cases"])
+                    finally:
+                        page.close()
+                    return
+                driver.screenshot("empty-light")
+                playback(driver, server, results["cases"])
+                driver.press("切换主题")
+                page.wait_for_function("document.documentElement.classList.contains('dark')", timeout=1500)
+                driver.screenshot("empty-dark")
 
-            def reopen():
-                page.close()
-                with browser.new_context(viewport={"width": 420, "height": 560}) as fresh:
-                    new_page = fresh.new_page()
-                    new_page.goto(url, wait_until="domcontentloaded", timeout=3000)
-                    new_driver = Browser(new_page, stage)
-                    new_driver.wait_text("未选择媒体")
-                    new_driver.press("试听 WAV")
-                    new_page.wait_for_function(
-                        'document.querySelector("video").duration === 4', timeout=2000)
+                def reopen():
+                    page.close()
+                    with browser.new_context(viewport={"width": 420, "height": 560}) as fresh:
+                        new_page = fresh.new_page()
+                        new_page.goto(url, wait_until="commit", timeout=3000)
+                        new_driver = Browser(new_page, stage)
+                        new_driver.wait_text("未选择媒体")
+                        new_driver.press("试听 WAV")
+                        new_page.wait_for_function(
+                            'document.querySelector("video").duration === 4', timeout=2000)
 
-            case(results["cases"], "vue-page-exit-and-reopen", reopen)
+                case(results["cases"], "vue-page-exit-and-reopen", reopen)
 
 
 def verify(args):
@@ -573,14 +645,18 @@ def verify(args):
             if args.backend == "native":
                 verify_native(args, app, server, results, start)
             else:
-                verify_vue(stage, server, results, start)
+                verify_vue(args, server, results, start)
         elapsed = time.monotonic() - start
         if elapsed > 10:
             raise RuntimeError(f"verification wrapper exceeded 10 seconds ({elapsed:.3f}s)")
         results["result"] = "pass"
     finally:
         results["seconds"] = time.monotonic() - start
-        name = "unavailable-result.json" if args.expect_unavailable else "result.json"
+        name = "result.json"
+        if args.expect_unavailable:
+            name = "unavailable-result.json"
+        elif args.check_eof_and_rebind:
+            name = "eof-and-rebind-result.json"
         (stage / name).write_text(json.dumps(results, ensure_ascii=False, indent=2),
                                            encoding="utf-8")
 
@@ -592,11 +668,15 @@ def main():
     parser.add_argument("--out-dir", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--backend", required=True, choices=("native", "vue"))
     parser.add_argument("--prepare", action="store_true")
-    parser.add_argument("--expect-unavailable", action="store_true")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--expect-unavailable", action="store_true")
+    variant.add_argument("--check-eof-and-rebind", action="store_true")
     parser.add_argument("--ffmpeg", type=Path)
     args = parser.parse_args()
     if args.expect_unavailable and (args.backend != "native" or args.prepare):
         parser.error("--expect-unavailable is a Windows native verification run")
+    if args.check_eof_and_rebind and args.prepare:
+        parser.error("--check-eof-and-rebind consumes prepared materials")
     if args.backend == "native" and os.name != "nt":
         parser.error("native verification in PLAN-090 r3 requires Windows")
     (prepare if args.prepare else verify)(args)

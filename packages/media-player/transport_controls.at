@@ -1,7 +1,15 @@
+use auto.json
+
 widget TransportControls (src: str = "", resourceId: str = "", resourceRevision: str = "", label: str = "", revision: int = 0, mediaKind: str = "video", paused: bool = true, volume: int = 100, muted: bool = false, rate: float = 1.0, seekPosition: float = 0.0, seekRevision: int = 0, sessionKey: str = "", currentTime: float = 0.0, duration: float = 0.0, seekable: bool = false, playbackState: str = "idle", disabled: bool = false) {
-    msg { Play(str), Volume(int), Mute, Rate(int), SeekFraction(float), EditTime(str), CommitTime, "requested"(str), "error"(str) }
+    msg { Tick, Play(str, str), Volume(str, str), Mute(str), Rate(str, int), SeekFraction(str, float), EditTime(str, str), CommitTime(str), "requested"(str), "error"(str) }
 
     model {
+        var interval int = 50
+        var actionBinding str = ""
+        var actionBindings List<str> = []
+        var boundSrc str = ""
+        var boundResourceId str = ""
+        var boundResourceRevision str = ""
         var seq int = 0
         var timeInput str = ""
         var editSrc str = ""
@@ -12,6 +20,7 @@ widget TransportControls (src: str = "", resourceId: str = "", resourceRevision:
     }
 
     computed {
+        source_current => .actionBinding != "" && .boundSrc == .src && .boundResourceId == .resourceId && .boundResourceRevision == .resourceRevision
         locked => .disabled || .playbackState == "idle" || .playbackState == "unavailable"
         can_seek => !.disabled && .seekable && .duration > 0.0 && .duration - .duration >= 0.0 && .playbackState != "unavailable" && .playbackState != "error"
         active_edit => .editSrc == .src && .editId == .resourceId && .editResourceRevision == .resourceRevision && .editRevision == .revision
@@ -20,62 +29,80 @@ widget TransportControls (src: str = "", resourceId: str = "", resourceRevision:
     }
 
     view {
-        col (style: "w-full gap-2 rounded-lg border border-border bg-card px-3 py-2") {
-            row (style: "w-full items-center gap-2") {
-                if .playbackState == "playing" {
-                    button "暂停" { onclick: .Play("pause"), disabled: .locked || .paused, style: "h-8 rounded-md px-2 text-sm" }
-                } else {
-                    button "播放" { onclick: .Play("play"), disabled: .locked || (.playbackState == "paused" && !.paused), style: "h-8 rounded-md px-2 text-sm" }
+        for binding in .actionBindings key: binding {
+            if .source_current {
+                col (style: "w-full gap-2 rounded-lg border border-border bg-card px-3 py-2") {
+                    row (style: "w-full items-center gap-2") {
+                        if .playbackState == "playing" {
+                            button "暂停" { onclick: .Play(binding, "pause"), disabled: .locked || .paused, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        } else {
+                            button "播放" { onclick: .Play(binding, "play"), disabled: .locked || (.playbackState == "paused" && !.paused), style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        }
+                        if .duration > 0.0 {
+                            text f"${.currentTime} / ${.duration} 秒" { style: "text-xs tabular-nums text-muted-foreground" }
+                        } else {
+                            text "时长未知" { style: "text-xs text-muted-foreground" }
+                        }
+                        text .status { style: "text-xs text-muted-foreground" }
+                    }
+                    if .can_seek {
+                        progress (value: .progress_pct + 0.0, max: 100, onseek: .SeekFraction(binding, $0), style: "w-full h-2") {}
+                    } else {
+                        progress (value: .progress_pct + 0.0, max: 100, style: "w-full h-2") {}
+                    }
+                    row (style: "w-full items-center gap-2") {
+                        input (value: .timeInput, placeholder: "定位秒数", label: "定位秒数", oninput: .EditTime(binding, $event.target.value), onenter: .CommitTime(binding), disabled: !.can_seek, style: "h-8 w-28 rounded-md border border-border bg-background px-2 text-sm") {}
+                        button "定位" { onclick: .CommitTime(binding), disabled: !.can_seek, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        if .active_edit && .timeError != "" {
+                            text .timeError { style: "text-xs text-destructive" }
+                        }
+                    }
+                    row (style: "w-full flex-wrap items-center gap-2") {
+                        button "降低音量" { onclick: .Volume(binding, "down"), disabled: .locked || .volume <= 0, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        text f"${.volume}%" { style: "text-xs tabular-nums text-muted-foreground" }
+                        button "提高音量" { onclick: .Volume(binding, "up"), disabled: .locked || .volume >= 100, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        if .muted {
+                            button "取消静音" { onclick: .Mute(binding), disabled: .locked, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        } else {
+                            button "静音" { onclick: .Mute(binding), disabled: .locked, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        }
+                    }
+                    row (style: "w-full items-center gap-2") {
+                        text "倍速" { style: "text-xs text-muted-foreground" }
+                        button "0.5×" { onclick: .Rate(binding, 5), disabled: .locked || .rate == 0.5, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        button "1×" { onclick: .Rate(binding, 10), disabled: .locked || .rate == 1.0, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        button "1.5×" { onclick: .Rate(binding, 15), disabled: .locked || .rate == 1.5, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                        button "2×" { onclick: .Rate(binding, 20), disabled: .locked || .rate == 2.0, style: "h-8 rounded-md px-2 text-sm hover:bg-muted" }
+                    }
                 }
-                if .duration > 0.0 {
-                    text f"${.currentTime} / ${.duration} 秒" { style: "text-xs tabular-nums text-muted-foreground" }
-                } else {
-                    text "时长未知" { style: "text-xs text-muted-foreground" }
-                }
-                text .status { style: "text-xs text-muted-foreground" }
-            }
-            if .can_seek {
-                progress (value: .progress_pct + 0.0, max: 100, onseek: .SeekFraction($0), style: "w-full h-2") {}
-            } else {
-                progress (value: .progress_pct + 0.0, max: 100, style: "w-full h-2") {}
-            }
-            row (style: "w-full items-center gap-2") {
-                input (value: .timeInput, placeholder: "定位秒数", label: "定位秒数", oninput: .EditTime, onenter: .CommitTime, disabled: !.can_seek, style: "h-8 w-28 rounded-md border border-border bg-background px-2 text-sm") {}
-                button "定位" { onclick: .CommitTime, disabled: !.can_seek, style: "h-8 rounded-md px-2 text-sm" }
-                if .active_edit && .timeError != "" {
-                    text .timeError { style: "text-xs text-destructive" }
-                }
-            }
-            row (style: "w-full flex-wrap items-center gap-2") {
-                button "降低音量" { onclick: .Volume(0 - 10), disabled: .locked || .volume <= 0, style: "h-8 rounded-md px-2 text-sm" }
-                text f"${.volume}%" { style: "text-xs tabular-nums text-muted-foreground" }
-                button "提高音量" { onclick: .Volume(10), disabled: .locked || .volume >= 100, style: "h-8 rounded-md px-2 text-sm" }
-                if .muted {
-                    button "取消静音" { onclick: .Mute, disabled: .locked, style: "h-8 rounded-md px-2 text-sm" }
-                } else {
-                    button "静音" { onclick: .Mute, disabled: .locked, style: "h-8 rounded-md px-2 text-sm" }
-                }
-            }
-            row (style: "w-full items-center gap-2") {
-                text "倍速" { style: "text-xs text-muted-foreground" }
-                button "0.5×" { onclick: .Rate(5), disabled: .locked || .rate == 0.5, style: "h-8 rounded-md px-2 text-sm" }
-                button "1×" { onclick: .Rate(10), disabled: .locked || .rate == 1.0, style: "h-8 rounded-md px-2 text-sm" }
-                button "1.5×" { onclick: .Rate(15), disabled: .locked || .rate == 1.5, style: "h-8 rounded-md px-2 text-sm" }
-                button "2×" { onclick: .Rate(20), disabled: .locked || .rate == 2.0, style: "h-8 rounded-md px-2 text-sm" }
             }
         }
     }
 
     on {
-        .Play(action str) -> {
-            if !.locked && (action == "play" || action == "pause") {
+        .Tick -> {
+            if !.source_current {
+                .boundSrc = .src
+                .boundResourceId = .resourceId
+                .boundResourceRevision = .resourceRevision
+                .actionBinding = str.uuid()
+                .actionBindings = [.actionBinding]
+                .timeInput = ""
+                .timeError = ""
+                .editRevision = -1
+            }
+        }
+        .Play(binding str, action str) -> {
+            if binding == .actionBinding && .source_current && !.locked && (action == "play" || action == "pause") {
                 .seq = .seq + 1
                 ."requested"(json.stringify({seq: .seq, baseRevision: .revision, action: action, resourceId: .resourceId, resourceRevision: .resourceRevision}))
             }
         }
-        .Volume(delta int) -> {
-            if !.locked && .volume >= 0 && .volume <= 100 {
-                var target int = .volume + delta
+        .Volume(binding str, direction str) -> {
+            if binding == .actionBinding && .source_current && !.locked && .volume >= 0 && .volume <= 100 {
+                var target int = .volume
+                if direction == "down" { target = target - 10 }
+                if direction == "up" { target = target + 10 }
                 if target < 0 { target = 0 }
                 if target > 100 { target = 100 }
                 if target != .volume {
@@ -84,21 +111,21 @@ widget TransportControls (src: str = "", resourceId: str = "", resourceRevision:
                 }
             }
         }
-        .Mute -> {
-            if !.locked {
+        .Mute(binding str) -> {
+            if binding == .actionBinding && .source_current && !.locked {
                 .seq = .seq + 1
                 ."requested"(json.stringify({seq: .seq, baseRevision: .revision, action: "mute", muted: !.muted, resourceId: .resourceId, resourceRevision: .resourceRevision}))
             }
         }
-        .Rate(tenths int) -> {
+        .Rate(binding str, tenths int) -> {
             let target = tenths / 10.0
-            if !.locked && target != .rate && (target == 0.5 || target == 1.0 || target == 1.5 || target == 2.0) {
+            if binding == .actionBinding && .source_current && !.locked && target != .rate && (target == 0.5 || target == 1.0 || target == 1.5 || target == 2.0) {
                 .seq = .seq + 1
                 ."requested"(json.stringify({seq: .seq, baseRevision: .revision, action: "rate", rate: target, resourceId: .resourceId, resourceRevision: .resourceRevision}))
             }
         }
-        .SeekFraction(fraction float) -> {
-            if .can_seek && fraction - fraction >= 0.0 {
+        .SeekFraction(binding str, fraction float) -> {
+            if binding == .actionBinding && .source_current && .can_seek && fraction - fraction >= 0.0 {
                 var position float = fraction * .duration
                 if position < 0.0 { position = 0.0 }
                 if position > .duration { position = .duration }
@@ -106,8 +133,8 @@ widget TransportControls (src: str = "", resourceId: str = "", resourceRevision:
                 ."requested"(json.stringify({seq: .seq, baseRevision: .revision, action: "seek", position: position, resourceId: .resourceId, resourceRevision: .resourceRevision}))
             }
         }
-        .EditTime(value str) -> {
-            if .can_seek {
+        .EditTime(binding str, value str) -> {
+            if binding == .actionBinding && .source_current && .can_seek {
                 .timeInput = value
                 .editSrc = .src
                 .editId = .resourceId
@@ -116,8 +143,8 @@ widget TransportControls (src: str = "", resourceId: str = "", resourceRevision:
                 .timeError = ""
             }
         }
-        .CommitTime -> {
-            if .can_seek && .active_edit {
+        .CommitTime(binding str) -> {
+            if binding == .actionBinding && .source_current && .can_seek && .active_edit {
                 let input = .timeInput.trim()
                 let length = input.len()
                 var point bool = false

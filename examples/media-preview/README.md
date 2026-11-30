@@ -16,7 +16,7 @@ Windows VM 需要带 ACE Vue 和 mpv-widget 的 debug UI 工具、有效的 AUTO
 Playwright 使用已安装的 Chromium，也可设置 `PLAN090_CHROME_CHANNEL=chrome`
 使用已安装的 Chrome。测试通过普通按钮和输入触发控制，观察实际播放、画面、失败和退出重开。
 在 Windows native 验证命令增加 --expect-unavailable 可验证缺失 libmpv 的独立启动。
-`result.json` 记录材料指纹、用例结果和耗时。缺库对照写入 unavailable-result.json。
+`result.json` 记录材料指纹、用例结果和耗时。缺库对照写入 unavailable-result.json。两端均可用 --check-eof-and-rebind 复验真实结束后定位、旧动作拒绝和新动作对照，结果写入 eof-and-rebind-result.json。
 
 夹具由 FFmpeg 的 `lavfi` 正弦波和纯色源合成。WAV 为 4 秒 PCM s16le，
 WebM 为 24 秒 VP8/Opus，12 秒时由红切为蓝。损坏输入是纯文本。创建材料和

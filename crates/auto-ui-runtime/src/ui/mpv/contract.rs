@@ -233,8 +233,17 @@ impl MediaContract {
         }
 
         // ① Handle a source change before writing playback controls.
-        let restart = down.identity.is_some() && self.applied.paused && !down.paused
+        let replay = self.applied.paused
+            && !down.paused
             && (self.playback.ended || self.media_error.is_some());
+        // mpv unloads at EOF. Reopen the same resource for a fresh seek
+        // and let the tracked request wait for the new file's capabilities.
+        let seek_after_end = self.playback.ended
+            && down.src == self.applied.src
+            && down.identity == self.applied.identity
+            && down.seek_revision.is_some_and(|revision| revision > self.last_seek_revision)
+            && down.position.is_some_and(f64::is_finite);
+        let restart = down.identity.is_some() && (replay || seek_after_end);
         if let Some(src) = down.src.as_ref().filter(|_| {
             restart || down.src != self.applied.src || down.identity != self.applied.identity
         }) {
@@ -244,7 +253,9 @@ impl MediaContract {
             let had_active_source = self.loaded_src.take().is_some();
             self.last_seek_target = None;
             // Pending requests belonging to the previous load expire on replacement.
-            self.last_seek_revision = self.last_seek_revision.max(self.applied.seek_revision.unwrap_or(0));
+            if !seek_after_end {
+                self.last_seek_revision = self.last_seek_revision.max(self.applied.seek_revision.unwrap_or(0));
+            }
             self.last_time_update = None;
             self.last_play_state = None;
             self.media_error = None;
@@ -361,24 +372,26 @@ impl MediaContract {
             }
         }
 
-        // ③ seek：**只在「目标值本身变化」时下发**（理由见模块文档第 1 条）。
+        // ③ A tracked request is consumed once the current file can seek.
+        // During load (or just as EOF unloads the file), wait for its next state.
         if let Some(revision) = down.seek_revision {
-            if revision > self.last_seek_revision && self.playback.ready && !self.playback.ended {
-                self.last_seek_revision = revision;
+            if revision > self.last_seek_revision && self.playback.ready {
+                let target = down.position.filter(|p| p.is_finite());
                 let duration = engine.get_f64("duration").filter(|d| d.is_finite() && *d > 0.0);
-                if let Some((target, duration)) = down.position.filter(|p| p.is_finite()).zip(duration) {
-                    if engine.get_flag("seekable") == Some(true) {
-                        match engine.set_f64("time-pos", target.clamp(0.0, duration)) {
-                            Ok(()) => {
-                                self.generation = self.generation.wrapping_add(1);
-                                self.last_time_update = None;
-                                ops += 1;
-                                if self.control_error.as_ref().is_some_and(|(code, _)| *code == "seek_rejected") {
-                                    self.control_error = None;
-                                }
+                if let (Some((target, duration)), Some(true)) =
+                    (target.zip(duration), engine.get_flag("seekable"))
+                {
+                    self.last_seek_revision = revision;
+                    match engine.set_f64("time-pos", target.clamp(0.0, duration)) {
+                        Ok(()) => {
+                            self.generation = self.generation.wrapping_add(1);
+                            self.last_time_update = None;
+                            ops += 1;
+                            if self.control_error.as_ref().is_some_and(|(code, _)| *code == "seek_rejected") {
+                                self.control_error = None;
                             }
-                            Err(error) => self.control_error = Some(("seek_rejected", error)),
                         }
+                        Err(error) => self.control_error = Some(("seek_rejected", error)),
                     }
                 }
             }
