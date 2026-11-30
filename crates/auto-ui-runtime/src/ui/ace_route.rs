@@ -279,6 +279,19 @@ pub fn ac_page_units(
             paths.insert(format!("components::{id}"), path.clone());
         }
     }
+    // PLAN-1097 T-03b: fold authored/imported `style` declarations (literal,
+// alias, parameterised call) into quoted literals before the AGE package
+// face sees them (007's `style stat_value = section_title(…)`). The
+// component prep had this pass inline; the package entry did not.
+    let root = super::ace_source_prep::project_root_of(app);
+    let units: Vec<_> = units
+        .into_iter()
+        .map(|mut unit| {
+            unit.source =
+                super::ace_source_prep::fold_local_style_declarations(&unit.source, &root);
+            unit
+        })
+        .collect();
     // PLAN-1097 T-03b: the AV package lanes desugar widget f-strings (backtick
     // and `f"…"` forms) for every unit; the AC page entry did not, so 002's
     // `` `Counter: ${.count}` `` failed in the lexer. Same single helper.

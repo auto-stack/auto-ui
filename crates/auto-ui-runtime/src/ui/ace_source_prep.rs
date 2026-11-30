@@ -294,6 +294,160 @@ fn instantiate_style(def: &StyleDef, args_text: &str) -> Option<String> {
     }
 }
 
+/// PLAN-1097 T-03b: fold authored `style` declarations into quoted literals and
+/// blank the declaration lines, for the AC **package** units. The component
+/// prep has this pass inline; the package entry (`prepare_package_source`) did
+/// not run it, so 007-stats-board kept `style stat_value = section_title(…)`
+/// and the AGE face reported `source.age.style-call`.
+///
+/// Non-comment lines get whole-word replacements; declaration lines are blanked
+/// to the same length so the source spans stay put. Parameterised local
+/// declarations are resolved from the declaration order and the declared
+/// dependency styles (`pac.at` `dep` roots), exactly like the component pass.
+pub fn fold_local_style_declarations(src: &str, project_root: &Path) -> String {
+    if !src.contains("style ") {
+        return src.to_string();
+    }
+    let deps = pac_dep_roots(project_root);
+    let mut dep_styles: Vec<(String, StyleDef)> = Vec::new();
+    for (_, dep_root) in &deps {
+        let Ok(entries) = std::fs::read_dir(dep_root.join("src/front"))
+            .or_else(|_| std::fs::read_dir(dep_root))
+        else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("at") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for line in text.lines() {
+                if let Some((name, def)) = parse_style_decl(line.trim_start()) {
+                    dep_styles.push((name, def));
+                }
+            }
+        }
+    }
+    let mut known: Vec<(String, StyleDef)> = Vec::new();
+    let mut resolved: Vec<(String, String)> = Vec::new();
+    let mut parametric_locals: Vec<String> = Vec::new();
+    for line in src.lines() {
+        let t = line.trim_start();
+        if let Some((name, def @ StyleDef::Template(..))) = parse_style_decl(t) {
+            known.push((name.clone(), def));
+            parametric_locals.push(name);
+            continue;
+        }
+        let Some(rest) = t.strip_prefix("style ") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(lit) = extract_quoted_style_literal(value) {
+            known.push((name.to_string(), StyleDef::Literal(lit.clone())));
+            resolved.push((name.to_string(), lit));
+            continue;
+        }
+        let rhs = value.trim();
+        let (callee, args_text) = match rhs.find(|c: char| !(c.is_alphanumeric() || c == '_')) {
+            Some(0) => continue,
+            Some(i) if rhs[i..].starts_with('(') => {
+                let open = i;
+                let Some(close) = rhs.rfind(')') else {
+                    continue;
+                };
+                if close < open {
+                    continue;
+                }
+                (&rhs[..open], Some(rhs[open + 1..close].to_string()))
+            }
+            Some(i) => {
+                let after = rhs[i..].trim_start();
+                if !after.is_empty() && !after.starts_with("//") {
+                    continue;
+                }
+                (&rhs[..i], None)
+            }
+            None => (rhs, None),
+        };
+        let lookup = |n: &str| {
+            known
+                .iter()
+                .rev()
+                .chain(dep_styles.iter().rev())
+                .find(|(k, _)| k == n)
+                .map(|(_, d)| d.clone())
+        };
+        match (args_text, lookup(callee)) {
+            (None, Some(StyleDef::Literal(lit))) => {
+                known.push((name.to_string(), StyleDef::Literal(lit.clone())));
+                resolved.push((name.to_string(), lit));
+            }
+            (Some(args), Some(def)) => {
+                if let Some(lit) = instantiate_style(&def, &args) {
+                    known.push((name.to_string(), StyleDef::Literal(lit.clone())));
+                    resolved.push((name.to_string(), lit));
+                }
+            }
+            _ => {}
+        }
+    }
+    if resolved.is_empty() && parametric_locals.is_empty() {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        let t = body.trim_start();
+        if t.starts_with("style ") && t.contains('=') {
+            let key = t
+                .strip_prefix("style ")
+                .and_then(|rest| rest.split_once('='))
+                .map(|(k, _)| k.trim())
+                .unwrap_or("");
+            if resolved.iter().any(|(n, _)| key == n.as_str())
+                || parametric_locals
+                    .iter()
+                    .any(|n| key.starts_with(&format!("{n}(")))
+            {
+                out.push_str(&" ".repeat(body.len()));
+                out.push_str(nl);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    for (name, literal) in &resolved {
+        out = out
+            .split_inclusive('\n')
+            .map(|line| {
+                let t = line.trim_start();
+                if t.starts_with("//") || t.starts_with("use ") {
+                    // Comments keep the authored spelling; `use` lines name
+                    // the imported styles for the package binder and must not
+                    // be rewritten (the component pass blanks them first).
+                    line.to_string()
+                } else {
+                    replace_word(line, name, literal)
+                }
+            })
+            .collect();
+    }
+    out
+}
+
 fn style_literal(src: &str, name: &str) -> Option<String> {
     for line in src.lines() {
         let t = line.trim();
@@ -9323,6 +9477,46 @@ mod tests {
             1,
         )
         .unwrap_or_else(|e| panic!("013 must load through the AV bridge: {e}"));
+    }
+
+    /// PLAN-1097 T-03b: the AC package entry runs the same local-style folding
+    /// (`fold_local_style_declarations`) without the component prep. The
+    /// `use stylekit.styles:` line must stay intact for the package binder.
+    #[test]
+    fn plan1097_folds_local_styles_for_the_package_entry() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ui/007-stats-board");
+        let src = std::fs::read_to_string(root.join("src/front/app.at")).unwrap();
+        let folded = fold_local_style_declarations(&src, &root);
+        assert!(
+            folded.contains("\"font-semibold text-foreground text-sm\""),
+            "the parameterised dependency style must fold"
+        );
+        assert!(
+            folded.contains("\"text-xs text-muted-foreground\""),
+            "the dependency alias must fold"
+        );
+        for name in ["stat_value", "hint_sm"] {
+            assert!(
+                !folded
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(&format!("style {name} ="))),
+                "{name} declaration must be blanked"
+            );
+            assert!(
+                !folded.contains(&format!("style: {name}")),
+                "{name} use must be folded"
+            );
+        }
+        assert!(
+            folded.lines().any(|line| {
+                line.trim_start().starts_with("use stylekit.styles:") && line.contains("section_title")
+            }),
+            "the package `use` line must keep the imported style names"
+        );
+        fn comments(text: &str) -> Vec<&str> {
+            text.lines().filter(|line| line.trim_start().starts_with("//")).collect()
+        }
+        assert_eq!(comments(&src), comments(&folded));
     }
 
     /// PLAN-131：本地样式右值的三种折叠——参数化样式的调用、对导入样式的别名、
