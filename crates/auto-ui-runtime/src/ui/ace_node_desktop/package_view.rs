@@ -1155,10 +1155,6 @@ fn style(element: &WidgetElement) -> Option<Style> {
                 return (!classes.is_empty()).then(|| Style::parse(&classes).ok()).flatten();
             }
             let default = match element.tag.as_str() {
-                "h1" => "text-2xl font-semibold",
-                "h2" => "text-lg font-semibold",
-                "preview-card" => "rounded-md border p-4",
-                "codeblock" => "font-mono bg-muted p-2",
                 "alert-dialog-content" | "dialog-content" => {
                     "w-96 bg-background border border-border rounded-lg shadow-lg p-6 gap-4"
                 }
@@ -1168,8 +1164,6 @@ fn style(element: &WidgetElement) -> Option<Style> {
                 "alert-dialog-footer" | "dialog-footer" => "justify-end gap-2",
                 "alert-dialog-cancel" => "border bg-background text-foreground rounded-md px-4 py-2",
                 "alert-dialog-action" => "bg-primary text-primary-foreground rounded-md px-4 py-2",
-                // PLAN-132：其余标签取共用默认表（与 Vue 产品输出、组件面
-                // `widgets` 同一来源）。
                 _ => match auto_ui_compiler::style::base_defaults::tag_default(&element.tag) {
                     Some(classes) => classes,
                     None => return None,
@@ -1244,5 +1238,52 @@ pub(super) fn menubar_release_session(session: i32) {
         if let Some(open) = guard.as_mut() {
             open.retain(|(owner, _, _)| *owner != session);
         }
+    }
+}
+
+#[cfg(test)]
+mod plan132_package_view_defaults_tests {
+    //! PLAN-132：包面的标签默认值只能来自共用表。此前 `h1`/`h2` 等旧的手写分支排在
+    //! 共用表兜底之前，真窗里标题一直是 24px/18px（第 13 轮真窗探针实测）。
+    use super::*;
+    use ace_av::age_package::WidgetElement;
+
+    fn element(tag: &str, props: &[(&str, &str)]) -> WidgetElement {
+        WidgetElement {
+            tag: tag.to_owned(),
+            site: 0,
+            loop_key: None,
+            projected_slot: false,
+            label: None,
+            properties: props.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            value_field: None,
+            events: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    fn classes(tag: &str) -> Vec<String> {
+        style(&element(tag, &[])).expect("a default").classes.iter().map(|c| format!("{c:?}")).collect()
+    }
+
+    #[test]
+    fn headings_come_from_the_shared_table_not_stale_literals() {
+        assert!(classes("h1").contains(&"Text4Xl".to_owned()), "{:?}", classes("h1"));
+        assert!(classes("h1").contains(&"FontBold".to_owned()));
+        assert!(classes("h2").contains(&"Text3Xl".to_owned()), "{:?}", classes("h2"));
+        assert!(classes("h3").contains(&"TextXl".to_owned()));
+        assert!(classes("codeblock").contains(&"BackgroundColor(Muted)".to_owned()));
+        assert!(classes("preview-card").contains(&"JustifyCenter".to_owned()));
+        assert!(classes("table").contains(&"Border".to_owned()));
+    }
+
+    #[test]
+    fn explicit_style_replaces_the_default_and_bare_button_has_none() {
+        assert!(classes_of_explicit_h1().iter().all(|c| !c.contains("Text4Xl")));
+        assert!(style(&element("button", &[])).is_none(), "a bare button is chromeless");
+    }
+
+    fn classes_of_explicit_h1() -> Vec<String> {
+        style(&element("h1", &[("style", "text-sm")])).expect("explicit").classes.iter().map(|c| format!("{c:?}")).collect()
     }
 }
