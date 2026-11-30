@@ -4531,3 +4531,44 @@ fn plan132_row_wrapped_button_hugs_its_content() {
     eprintln!("OK {ok:?} NEXT {next:?}");
     assert!(next.0 < ok.0 + 200.0, "NEXT must sit right after the button: OK {ok:?} NEXT {next:?}");
 }
+
+/// PLAN-132 定位用：与包面一致的结构——网格单元 Fill 容器 → `gap-1` 单元格列 →
+/// 行包装按钮。按钮必须按内容取宽。
+#[test]
+fn plan132_probe_grid_cell_row_button() {
+    let button = |label: &str| {
+        View::row()
+            .child(View::Button {
+                label: label.to_owned(),
+                onclick: (),
+                style: Style::parse("bg-primary rounded-md").ok(),
+                on_right_click: None,
+                content: None,
+                disabled: false,
+                keyboard: None,
+            })
+            .child(styled_view("NEXT"))
+            .build()
+    };
+    for cell_style in ["gap-1", "w-full", ""] {
+        let wrapped = View::FocusTarget {
+            id: "btn".to_owned(),
+            activation: None,
+            keys: Vec::new(),
+            on_focus: None,
+            on_blur: None,
+            child: Box::new(button("BTN")),
+        };
+        let cell = View::col().style(cell_style).child(wrapped).child(styled_view("CAP")).build();
+        let cell = View::container(cell).style("flex-1 min-w-0").build();
+        let view = View::<()>::col()
+            .style("w-full")
+            .child(View::row().spacing(16).child(cell).child(View::empty()).build())
+            .build();
+        let mut ui = simulator(view.into_iced());
+        let b = bounds_of(&mut ui, "BTN");
+        let c = bounds_of(&mut ui, "CAP");
+        let n = bounds_of(&mut ui, "NEXT");
+        eprintln!("cell_style={cell_style} BTN {b:?} NEXT {n:?} CAP {c:?}");
+    }
+}

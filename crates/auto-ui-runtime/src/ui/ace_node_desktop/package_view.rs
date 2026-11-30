@@ -375,10 +375,25 @@ impl FrameView<'_> {
                 .unwrap_or_else(|| prop(element, "aria-label").unwrap_or_default().to_owned());
             let _ = label;
             children.clear();
-            let content = (!children.is_empty()).then(|| {
-                Box::new(View::row().spacing(6).children(children).build())
+            // PLAN-132：`icon` 属性渲染为图标（此前回落成图标名字面量）。
+            let mut icon_children = Vec::new();
+            if label.is_none() {
+                if let Some(icon) = prop(element, "icon") {
+                    icon_children.push(View::Image {
+                        src: format!("lucide:{icon}"),
+                        style: Style::parse("w-4 h-4").ok(),
+                    });
+                }
+            }
+            let content = (!children.is_empty() || !icon_children.is_empty()).then(|| {
+                icon_children.extend(children);
+                Box::new(View::row().spacing(6).children(icon_children).build())
             });
-            let text = text_label;
+            let text = if content.as_ref().is_some_and(|content| label.is_none()) {
+                prop(element, "aria-label").unwrap_or_default().to_owned()
+            } else {
+                text_label
+            };
             // PLAN-132：行内放置让按钮按内容取宽（列会把子项拉伸到整列，Vue 的
             // inline-flex 按钮不会撑满网格单元）。
             let button = View::row().child(View::Button {
@@ -535,7 +550,7 @@ impl FrameView<'_> {
             {
                 View::Text {
                     content: label.unwrap_or_default().to_owned(),
-                    style,
+                    style: style.map(text_style_without_margins),
                     selectable: false,
                 }
             }
@@ -976,6 +991,14 @@ fn pointer_events(
         logical_extent: None,
         style: None,
     }
+}
+
+/// PLAN-132：文本元素不支持边距类；带 `mt-*`/`mb-*` 的文本在 Iced 渲染时
+/// 会丢掉字号（h2 的 `mt-8` 让 30px 标题缩成正文大小）。标题/段落的垂直
+/// 间距由所在列的默认间距承担。
+fn text_style_without_margins(mut style: Style) -> Style {
+    style.classes.retain(|class| !format!("{class:?}").starts_with("Margin"));
+    style
 }
 
 fn first_text(items: &[WidgetViewItem]) -> Option<&str> {
