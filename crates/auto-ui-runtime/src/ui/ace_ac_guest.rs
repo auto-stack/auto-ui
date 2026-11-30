@@ -43,7 +43,11 @@ pub const ENGINE_AC: &str = "ac";
 /// runtime, `ACE_TEXT_RUNTIME_LIB`).
 pub const MODULE_DIR_ENV: &str = "AUTO_UI_ACMOD_DIR";
 
-const CAPABILITIES: [&str; 2] = ["ac.runtime.text.v1", "json.value/1"];
+const CAPABILITIES: [&str; 3] = [
+    "ac.runtime.text.v1",
+    "json.value/1",
+    "ac.source.page-only-type-bridge/1",
+];
 
 static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
 
