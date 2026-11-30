@@ -44,3 +44,11 @@ threads-required = 1
 [[profile.default.overrides]]
 filter = 'test(p073_t02) or test(p073_t05)'
 threads-required = "num-cpus"
+
+# PLAN-133：受管 VM 后端集成档（真子进程 + 受控 loopback daemon）——daemon
+# 健康探针的既有预算（首检 800ms/轮询 250ms）在全量并行重负载下会被同批
+# 重测试挤占（单跑/与 delivery 族并行均绿，全量档假红）。按 PLAN-073 同纪律
+# 独占槽位预算；不改任何用例、样本或断言。
+[[profile.default.overrides]]
+filter = 'test(/plan133_managed_vm_backend/)'
+threads-required = "num-cpus"
