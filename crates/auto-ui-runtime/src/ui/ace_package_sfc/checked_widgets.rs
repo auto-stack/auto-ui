@@ -134,6 +134,30 @@ pub(super) fn generate_compiled(
         )
         .unwrap();
     }
+    // PLAN-132：共用默认表（与 Iced 投影同一来源）。标签默认值与"variant × size"
+    // 的按钮预设都由 Rust 侧导出，渲染器只查表，不另写默认值。
+    let mut button_presets = String::from("{");
+    for variant in ["", "default", "primary", "submit", "secondary", "destructive", "outline", "ghost", "icon", "link"] {
+        for size in ["", "sm", "lg", "icon", "default"] {
+            if !button_presets.ends_with('{') {
+                button_presets.push(',');
+            }
+            button_presets.push_str(&format!(
+                "{:?}: {:?}",
+                format!("{variant}|{size}"),
+                auto_ui_compiler::style::base_defaults::button_default(variant, size)
+            ));
+        }
+    }
+    button_presets.push('}');
+    writeln!(
+        script,
+        "const aceBaseDefaults = {};
+const aceButtonPresets = {};",
+        auto_ui_compiler::style::base_defaults::render_defaults_js(),
+        button_presets
+    )
+    .unwrap();
     script.push_str("const AcePackageView = (() => {\n");
     if let Some(appearance) = &appearance {
         let palettes = auto_ui_compiler::design_tokens::registry::render_theme_palettes_js();

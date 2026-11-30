@@ -1015,10 +1015,14 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     'menubar-label': 'px-2 py-1 text-xs font-medium text-muted-foreground',
     badge: 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs',
   };
-  const buttonClasses = tag === 'button' && properties.get('variant') === 'outline'
-    ? 'inline-flex items-center justify-center rounded-md border border-input bg-background px-3 py-1 text-sm hover:bg-accent'
+  // PLAN-132：未写 style/class 的元素取共用默认表（aceBaseDefaults，与 Iced 投影同一
+  // 来源）；写了则整体替换默认值。按钮按 variant × size 查预设，裸按钮无预设。
+  const explicit = properties.has('style') || properties.has('class');
+  const sharedDefault = explicit ? undefined : aceBaseDefaults[tag];
+  const buttonClasses = tag === 'button' && !explicit
+    ? aceButtonPresets[`${properties.get('variant') ?? ''}|${properties.get('size') ?? ''}`] || undefined
     : undefined;
-  props.class = [layout[tag], buttonClasses, properties.get('style'), properties.get('class')];
+  props.class = [sharedDefault ?? layout[tag], buttonClasses, properties.get('style'), properties.get('class')];
   props.style = logicalBoxStyle(properties.get('coords'), props.class);
   if (tag === 'grid') {
     const cols = Number(properties.get('cols') ?? properties.get('columns'));

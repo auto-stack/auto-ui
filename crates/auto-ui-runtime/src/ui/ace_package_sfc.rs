@@ -1798,6 +1798,40 @@ fn escape_attr(s: &str) -> String {
     escape_html(s).replace('"', "&quot;")
 }
 
+/// PLAN-132（AC-03）：受检包 SFC 内嵌共用默认表与"variant × size"按钮预设，渲染器
+/// 只查表——与 Iced 投影同一来源，不再在 JS 里另写默认值。
+#[cfg(test)]
+mod plan132_checked_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn checked_sfc_embeds_shared_defaults_and_button_presets() {
+        let source = "widget Main {
+    view {
+        col { button (text: \"Go\", variant: \"primary\") {} }
+    }
+}
+";
+        let unit = ace_core::source::packages::PackageModuleInput {
+            package: "app".to_owned(),
+            version: "1.0.0".to_owned(),
+            id: "main".to_owned(),
+            source: source.to_owned(),
+            provider: None,
+        };
+        let sfc = super::checked_widgets::generate(&[unit], "app::main", &["ac.source.modules.packages/v1".to_owned()], None, false)
+            .expect("checked package SFC")
+            .source;
+        assert!(sfc.contains("const aceBaseDefaults = {"), "defaults table is embedded");
+        assert!(sfc.contains("\"codeblock\": \"rounded-md border bg-muted p-4 font-mono text-sm text-foreground\""), "{sfc}");
+        assert!(sfc.contains("const aceButtonPresets = {"), "button presets are embedded");
+        assert!(sfc.contains("\"primary|\": \"bg-primary text-primary-foreground font-medium rounded-md hover:bg-primary/90 h-10 px-4\""), "a variant button without a size takes the default size");
+        assert!(sfc.contains("\"|\": \"\""), "a bare button has no preset");
+        assert!(sfc.contains("sharedDefault ?? layout[tag]"), "the shared table outranks the renderer's own table");
+        assert!(sfc.contains("aceButtonPresets[`${properties.get('variant') ?? ''}|${properties.get('size') ?? ''}`]"), "buttons look up their preset");
+    }
+}
+
 #[cfg(test)]
 mod p980_cond_render_tests {
     //! PLAN-980 view-if 边界（静态核对两缺陷）的单元级判据：转义（含双引号
