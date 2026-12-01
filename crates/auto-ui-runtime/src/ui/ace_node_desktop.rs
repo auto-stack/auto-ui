@@ -2994,6 +2994,19 @@ impl NodeDesktopBridge {
             self.last_texts = vec![Vec::new(); instances];
         }
         engine.run_init()?;
+        // PLAN-1097 r36: `identities` can already be populated by the AV
+        // loader while `last_states` is still empty — the package lane returns
+        // its snapshot vector empty for a checked view (`if checked { break }`
+        // in `load_source`). Indexing `last_states[index]` then panicked
+        // (`index out of bounds: len is 0 but index is 0`) instead of
+        // refusing by name. Resize to the identity count first: a stateless
+        // source legitimately starts from an empty per-instance row.
+        if self.last_states.len() < self.identities.len() {
+            self.last_states.resize(self.identities.len(), Vec::new());
+        }
+        if self.last_texts.len() < self.identities.len() {
+            self.last_texts.resize(self.identities.len(), Vec::new());
+        }
         for (index, identity) in self.identities.iter().enumerate() {
             let states = engine.read_all(identity).ok_or_else(|| {
                 format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
