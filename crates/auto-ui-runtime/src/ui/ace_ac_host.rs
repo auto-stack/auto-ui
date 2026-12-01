@@ -195,7 +195,7 @@ impl HostRuntime {
     ) -> Box<Self> {
         Box::new(HostRuntime {
             provider,
-            table: Box::new(HostTable::new(SERVICES.len() as u32, 0, call)),
+            table: Box::new(HostTable::new(acmod_host::LEGACY_SERVICE_COUNT, 0, call)),
             instances: (0..instances)
                 .map(|_| InstanceHost {
                     generation: 1,
