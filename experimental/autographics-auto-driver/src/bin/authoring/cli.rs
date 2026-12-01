@@ -24,6 +24,16 @@ pub(super) fn run() {
         eprintln!("AC static project requires --open and either --ac-modules <directory> or --ac-load <directory>");
         std::process::exit(2);
     }
+    let ac_entry = value("--ac-entry");
+    if args.iter().any(|arg| arg == "--ac-entry")
+        && (ac_options.is_empty()
+            || ac_entry
+                .as_deref()
+                .is_none_or(|entry| entry.starts_with("--")))
+    {
+        eprintln!("--ac-entry requires a module name and AC static project mode");
+        std::process::exit(2);
+    }
     #[cfg(not(windows))]
     if !ac_options.is_empty() {
         eprintln!("AC static projects require Windows x64");
@@ -31,7 +41,7 @@ pub(super) fn run() {
     }
     #[cfg(windows)]
     let ac_modules = ac_options.first().and_then(|option| {
-        use autographics_auto_driver::authoring::ac_model_project::ModuleInput;
+        use autographics_auto_driver::authoring::ac_static_project::ModuleInput;
         let constructor = if *option == "--ac-modules" {
             ModuleInput::Build
         } else {
@@ -200,6 +210,8 @@ pub(super) fn run() {
         open: value("--open").map(PathBuf::from),
         #[cfg(windows)]
         ac_modules,
+        #[cfg(windows)]
+        ac_entry,
         behavior: value("--behavior"),
         behavior_api,
         spatial_probe: args
@@ -339,7 +351,12 @@ pub(super) fn run() {
             data.insert("document".into(), serde_json::json!(h.editor.document));
             #[cfg(windows)]
             if let Some(identity) = &app.ac_identity {
-                data.insert("ac_model_project".into(), serde_json::json!(identity));
+                let key = if identity.has_materials() {
+                    "ac_material_project"
+                } else {
+                    "ac_model_project"
+                };
+                data.insert(key.into(), serde_json::json!(identity));
             }
             data.insert("two".into(), serde_json::json!(two));
             data.insert("three".into(), serde_json::json!(three));

@@ -16,9 +16,9 @@ use ace_av_core::owned_text::StrArena;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
 use ace_core::source::age_resources::{
-    CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE, CAP_AGE2D_TILEMAP,
-    CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
-    MODEL3D_GLB_SYMBOL, SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
+    CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_RESOURCE, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE,
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_TRANSFORM_CLIPS, MODEL3D_GLB_SYMBOL, SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::{self, AcmodEntryKind};
@@ -45,6 +45,7 @@ pub(crate) enum AssetProfile {
     Pbr,
     Clips,
     Model,
+    Material,
 }
 
 impl AssetProfile {
@@ -52,6 +53,7 @@ impl AssetProfile {
         match self {
             Self::Map => &[CAP_AGE2D_TILEMAP],
             Self::Model => &[CAP_AGE3D_RESOURCE],
+            Self::Material => &[CAP_AGE2D_RESOURCE],
             Self::Scene => &[CAP_AGE3D_SCENE_ASSET],
             Self::Pbr => &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR],
             Self::Clips => &[
@@ -62,11 +64,12 @@ impl AssetProfile {
         }
     }
 
-    fn resource_symbol(self) -> &'static str {
+    fn resource_symbol(self) -> Option<&'static str> {
         match self {
-            Self::Map => TILE_MAP_LOAD_SYMBOL,
-            Self::Model => MODEL3D_GLB_SYMBOL,
-            Self::Scene | Self::Pbr | Self::Clips => SCENE_ASSET_LOAD_SYMBOL,
+            Self::Map => Some(TILE_MAP_LOAD_SYMBOL),
+            Self::Model => Some(MODEL3D_GLB_SYMBOL),
+            Self::Scene | Self::Pbr | Self::Clips => Some(SCENE_ASSET_LOAD_SYMBOL),
+            Self::Material => None,
         }
     }
 }
@@ -338,7 +341,7 @@ impl AcAssetModule {
         if let Some(binding) = &receipt.host {
             if !binding.bind_before_init()
                 || !binding.services.iter().all(|service| {
-                    service.symbol == profile.resource_symbol()
+                    Some(service.symbol.as_str()) == profile.resource_symbol()
                         || matches!(profile, AssetProfile::Map)
                             && receipt.graphics_hook.is_some()
                             && host::graphics_service_id(&service.symbol).is_some()
@@ -612,6 +615,9 @@ impl AssetHost {
                         let model = assets::decode_in(bytes, None, &models).map_err(error)?;
                         ImportedAsset::Model(model)
                     }
+                    AssetProfile::Material => {
+                        return Err(error("AC material profile has no file imports"))
+                    }
                 };
                 asset.insert(files)
             }
@@ -686,7 +692,7 @@ unsafe extern "system" fn asset_call(
             }
         };
     }
-    if host::service_id(context.profile.resource_symbol()) != Some(service) {
+    if context.profile.resource_symbol().and_then(host::service_id) != Some(service) {
         return host::ST_FRAME;
     }
     let frame = unsafe { &mut *frame };
@@ -917,7 +923,7 @@ impl AcAssetGuest {
         let origins = description
             .resources
             .iter()
-            .filter(|resource| resource.op == module.profile.resource_symbol())
+            .filter(|resource| Some(resource.op.as_str()) == module.profile.resource_symbol())
             .filter_map(|resource| {
                 let path = resource.symbol.as_ref()?;
                 let span = resource.path_span?;

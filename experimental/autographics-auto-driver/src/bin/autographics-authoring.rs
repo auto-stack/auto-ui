@@ -32,8 +32,8 @@ mod native_viewport3d;
 mod probes;
 use agp::renderer::target::WindowTarget;
 #[cfg(windows)]
-use autographics_auto_driver::authoring::ac_model_project::{
-    ModuleInput, NativeProjectIdentity, StaticModelProject,
+use autographics_auto_driver::authoring::ac_static_project::{
+    ModuleInput, NativeProjectIdentity, StaticProject,
 };
 use autographics_auto_driver::authoring::{document::Document, host::Host};
 use std::{
@@ -91,6 +91,8 @@ struct App {
     #[cfg(windows)]
     ac_modules: Option<ModuleInput>,
     #[cfg(windows)]
+    ac_entry: Option<String>,
+    #[cfg(windows)]
     ac_identity: Option<NativeProjectIdentity>,
     behavior: Option<String>,
     behavior_api: Option<autographics_auto_driver::authoring::behavior::Api>,
@@ -115,12 +117,12 @@ struct App {
 
 #[cfg(windows)]
 impl App {
-    fn open_native_model(&mut self) -> Result<Option<Host>, String> {
+    fn open_native_project(&mut self) -> Result<Option<Host>, String> {
         let Some(modules) = &self.ac_modules else {
             return Ok(None);
         };
         let path = self.open.as_deref().ok_or("AC project requires --open")?;
-        let project = StaticModelProject::load(path, modules)?;
+        let project = StaticProject::load(path, modules, self.ac_entry.as_deref().unwrap_or("main"))?;
         let mut host = Host::with_project(project.document, project.assets, None)?;
         host.storage = project.storage;
         self.ac_identity = Some(project.identity);
@@ -135,7 +137,7 @@ impl ApplicationHandler for App {
         }
         let result = (|| {
             #[cfg(windows)]
-            let ac_host = self.open_native_model()?;
+            let ac_host = self.open_native_project()?;
             #[cfg(not(windows))]
             let ac_host = None;
             let ordinary_open = ac_host.is_none();
