@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::renderer::{GpuDevice, WindowTarget};
-use autographics_auto_driver::tilemap::TileMapScene;
+#[cfg(windows)]
+use autographics_auto_driver::tilemap::AcTileMapModule;
+use autographics_auto_driver::tilemap::{PreparedTileMap, TileMapScene};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, WindowEvent};
@@ -17,10 +19,12 @@ struct Project {
     root: PathBuf,
     modules: Vec<(String, String)>,
     hook: Option<String>,
+    #[cfg(windows)]
+    ac: Option<std::rc::Rc<AcTileMapModule>>,
 }
 
 impl Project {
-    fn load(root: &Path, hook: Option<String>) -> Result<Self, String> {
+    fn load(root: &Path, hook: Option<String>, ac_output: Option<&Path>) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         let mut modules = Vec::new();
         for entry in root.read_dir().map_err(|error| error.to_string())? {
@@ -41,28 +45,53 @@ impl Project {
             }
         }
         modules.sort_by(|left, right| left.0.cmp(&right.0));
+        #[cfg(not(windows))]
+        if ac_output.is_some() {
+            return Err("the AC tile-map player requires Windows x64".into());
+        }
+        #[cfg(windows)]
+        let ac = ac_output
+            .map(|output| AcTileMapModule::build(modules.clone(), "main", output))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        if hook.is_some() && ac.is_some() {
+            return Err("tilemap.ac.gfx-hook: AC graphics hook is not bound".into());
+        }
         Ok(Self {
             root,
             modules,
             hook,
+            #[cfg(windows)]
+            ac,
         })
+    }
+
+    fn prepare(&self) -> Result<PreparedTileMap, String> {
+        #[cfg(windows)]
+        if let Some(module) = &self.ac {
+            return PreparedTileMap::prepare_ac(
+                std::rc::Rc::clone(module),
+                &self.root,
+                [16, 16],
+                0,
+            )
+            .map_err(|error| error.to_string());
+        }
+        PreparedTileMap::prepare(&self.modules, "main", &self.root, [16, 16], 0)
+            .map_err(|error| error.to_string())
     }
 
     fn mount(
         &self,
+        prepared: PreparedTileMap,
         runtime: &mut SurfaceRuntime,
         size: PhysicalSize<u32>,
     ) -> Result<TileMapScene, String> {
-        let mut scene = TileMapScene::mount(
-            runtime,
-            &self.modules,
-            "main",
-            &self.root,
-            [size.width.max(1) as f32, size.height.max(1) as f32],
-            [16, 16],
-            0,
-        )
-        .map_err(|error| error.to_string())?;
+        let pixels = [size.width.max(1) as f32, size.height.max(1) as f32];
+        let mut scene = prepared
+            .mount(runtime, pixels)
+            .map_err(|error| error.to_string())?;
         if let Some(hook) = self.hook.as_deref() {
             if let Err(error) = scene.set_graphics_tick(hook) {
                 scene.stop(runtime).map_err(|cleanup| cleanup.to_string())?;
@@ -148,14 +177,19 @@ impl Running {
         Ok(())
     }
 
-    fn check_lifecycle(&mut self, project: &Project) -> Result<(), String> {
+    fn check_lifecycle(&mut self, project: &Project, first: PreparedTileMap) -> Result<(), String> {
         let initial_presents = self.target.presented_frames();
         let started = std::time::Instant::now();
+        let mut first = Some(first);
         for round in 0..20 {
+            let prepared = match first.take() {
+                Some(prepared) => prepared,
+                None => project.prepare()?,
+            };
             let wanted = PhysicalSize::new(96 + round, 96 + round);
             let applied = self.window.request_inner_size(wanted).unwrap_or(wanted);
             self.resize(applied)?;
-            let scene = project.mount(&mut self.runtime, applied)?;
+            let scene = project.mount(prepared, &mut self.runtime, applied)?;
             let surface = scene.surface();
             self.scene = Some(scene);
             self.draw()?;
@@ -188,6 +222,7 @@ impl Running {
 
 struct App {
     project: Project,
+    prepared: Option<PreparedTileMap>,
     verify_lifecycle: bool,
     running: Option<Running>,
     error: Option<String>,
@@ -198,19 +233,25 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        let result = Running::open(event_loop, self.verify_lifecycle).and_then(|mut running| {
+        let result = self
+            .prepared
+            .take()
+            .ok_or("missing prepared map")
+            .map_err(str::to_owned);
+        let result = result.and_then(|prepared| {
+            let running = Running::open(event_loop, self.verify_lifecycle)?;
+            let running = self.running.insert(running);
             if self.verify_lifecycle {
-                running.check_lifecycle(&self.project)?;
+                running.check_lifecycle(&self.project, prepared)
             } else {
                 let size = running.window.inner_size();
-                running.scene = Some(self.project.mount(&mut running.runtime, size)?);
+                running.scene = Some(self.project.mount(prepared, &mut running.runtime, size)?);
                 running.window.request_redraw();
+                Ok(())
             }
-            Ok(running)
         });
-        match result {
-            Ok(running) => self.running = Some(running),
-            Err(error) => self.error = Some(error),
+        if let Err(error) = result {
+            self.error = Some(error);
         }
         if self.verify_lifecycle || self.error.is_some() {
             event_loop.exit();
@@ -255,10 +296,11 @@ impl ApplicationHandler for App {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let root = args
-        .next()
-        .ok_or("usage: age-map-player <project-dir> [--gfx-tick <function>]")?;
+    let root = args.next().ok_or(
+        "usage: age-map-player <project-dir> [--gfx-tick <function>] [--ac-modules <dir>]",
+    )?;
     let mut hook = None;
+    let mut ac_output = None;
     let mut verify_lifecycle = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -270,11 +312,18 @@ fn run() -> Result<(), String> {
                 );
             }
             Some("--verify-lifecycle") => verify_lifecycle = true,
+            Some("--ac-modules") => {
+                ac_output = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--ac-modules requires an output directory")?,
+                ));
+            }
             _ => return Err(format!("invalid option {arg:?}")),
         }
     }
-    let project = Project::load(Path::new(&root), hook)?;
+    let project = Project::load(Path::new(&root), hook, ac_output.as_deref())?;
     let mut app = App {
+        prepared: Some(project.prepare()?),
         project,
         verify_lifecycle,
         running: None,

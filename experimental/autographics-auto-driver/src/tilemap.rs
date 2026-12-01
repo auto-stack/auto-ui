@@ -23,10 +23,17 @@ use crate::age_session::AgeSession;
 use crate::authoring::document::Layer;
 use crate::authoring::gfx_host_arms::{HostRow, NeutralGfxHost};
 
+#[cfg(windows)]
+mod ac;
+#[cfg(windows)]
+pub use ac::AcTileMapModule;
+
 pub struct TileMapScene {
     session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<ac::AcTileMapGuest>,
     asset_root: PathBuf,
-    files: TileMapFiles,
+    files: Arc<TileMapFiles>,
     gfx: NeutralGfxHost,
     tick_hook: Option<String>,
     surface: SurfaceId,
@@ -34,6 +41,16 @@ pub struct TileMapScene {
     viewport_size: [u32; 2],
     origin_y: i32,
     generation: u64,
+}
+
+/// Checked source, projection and assets ready to be mounted on a device.
+pub struct PreparedTileMap {
+    session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<ac::AcTileMapGuest>,
+    files: Arc<TileMapFiles>,
+    asset_root: PathBuf,
+    projection: MapProjection,
 }
 
 impl TileMapScene {
@@ -46,10 +63,67 @@ impl TileMapScene {
         viewport_size: [u32; 2],
         origin_y: i32,
     ) -> Result<Self, MapError> {
+        PreparedTileMap::prepare(modules, entry, asset_root, viewport_size, origin_y)?
+            .mount(runtime, pixels)
+    }
+}
+
+impl PreparedTileMap {
+    pub fn prepare(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        viewport_size: [u32; 2],
+        origin_y: i32,
+    ) -> Result<Self, MapError> {
         let session = AgeSession::open_tilemap_modules(modules, entry, 1).map_err(av_error)?;
         let projection = projection(session.compiled(), viewport_size, origin_y)?;
-        let files = TileMapFiles::load(asset_root, &projection.path)?;
-        let mut gfx = NeutralGfxHost::new(rows(session.compiled())?, asset_root);
+        let files = Arc::new(TileMapFiles::load(asset_root, &projection.path)?);
+        Ok(Self {
+            session,
+            #[cfg(windows)]
+            ac: None,
+            files,
+            asset_root: asset_root.to_owned(),
+            projection,
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_ac(
+        module: Rc<AcTileMapModule>,
+        asset_root: &Path,
+        viewport_size: [u32; 2],
+        origin_y: i32,
+    ) -> Result<Self, MapError> {
+        let session = AgeSession::open_tilemap_modules(&module.sources, &module.entry, 1)
+            .map_err(av_error)?;
+        let guest = ac::AcTileMapGuest::open(module, asset_root)?;
+        let projection = ac_projection(session.compiled(), &guest, viewport_size, origin_y)?;
+        let files = guest.files(&projection.path)?;
+        Ok(Self {
+            session,
+            ac: Some(guest),
+            files,
+            asset_root: asset_root.to_owned(),
+            projection,
+        })
+    }
+
+    pub fn mount(
+        self,
+        runtime: &mut SurfaceRuntime,
+        pixels: [f32; 2],
+    ) -> Result<TileMapScene, MapError> {
+        let Self {
+            session,
+            #[cfg(windows)]
+            ac,
+            files,
+            asset_root,
+            projection,
+        } = self;
+        let mut gfx = NeutralGfxHost::new(rows(session.compiled())?, &asset_root);
         let mut game = Game2dContent::simple(runtime.gpu(), Color::rgb(0.0, 0.0, 0.0));
         let mut map = TileMapGpu::new(runtime.gpu(), OffscreenTarget::FORMAT)?;
         let generation = map.begin_generation()?;
@@ -73,20 +147,24 @@ impl TileMapScene {
             }
         };
         gfx.set_tilemap(Some(frame));
-        Ok(Self {
+        Ok(TileMapScene {
             session,
-            asset_root: asset_root.to_path_buf(),
+            #[cfg(windows)]
+            ac,
+            asset_root,
             files,
             gfx,
             tick_hook: None,
             surface,
             view,
-            viewport_size,
-            origin_y,
+            viewport_size: projection.viewport.size,
+            origin_y: projection.viewport.min[1],
             generation,
         })
     }
+}
 
+impl TileMapScene {
     pub fn surface(&self) -> SurfaceId {
         self.surface
     }
@@ -98,12 +176,26 @@ impl TileMapScene {
     /// Select an ordinary, argument-free Auto function in the entry module
     /// for the existing typed graphics callback lane.
     pub fn set_graphics_tick(&mut self, name: &str) -> Result<(), MapError> {
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return Err(MapError::new(
+                "tilemap.ac.gfx-hook",
+                "AC graphics hook is not bound",
+            ));
+        }
         gfx_definition(self.session.compiled(), name)?;
         self.tick_hook = Some(name.to_owned());
         Ok(())
     }
 
     pub fn tick(&mut self, runtime: &mut SurfaceRuntime) -> Result<Arc<TileMapFrame>, MapError> {
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return Err(MapError::new(
+                "tilemap.ac.tick",
+                "AC Tick publication is not bound",
+            ));
+        }
         let tick = self
             .session
             .generation()
@@ -148,6 +240,13 @@ impl TileMapScene {
         module: &str,
         source: &str,
     ) -> Result<Arc<TileMapFrame>, MapError> {
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return Err(MapError::new(
+                "tilemap.ac.update",
+                "AC package replacement is not bound",
+            ));
+        }
         let tick = self.session.generation();
         let previous_rows = rows(self.session.compiled())?;
         let (_, (files, generation, frame, gfx)) = self
@@ -174,7 +273,7 @@ impl TileMapScene {
                 Ok((files, generation, frame, gfx))
             })
             .map_err(av_error)?;
-        self.files = files;
+        self.files = Arc::new(files);
         self.generation = generation;
         self.gfx = gfx;
         Ok(frame)
@@ -186,7 +285,7 @@ impl TileMapScene {
         size: [u32; 2],
         origin_y: i32,
     ) -> Result<Arc<TileMapFrame>, MapError> {
-        let next = projection(self.session.compiled(), size, origin_y)?;
+        let next = self.current_projection(size, origin_y)?;
         let actors = actors(self.session.compiled(), &self.gfx, &self.files)?;
         let (generation, frame) = replace_projection(
             runtime,
@@ -209,12 +308,26 @@ impl TileMapScene {
     }
 
     pub fn stop(mut self, runtime: &mut SurfaceRuntime) -> Result<(), MapError> {
-        self.session
-            .stop()
-            .map_err(|error| MapError::new("tilemap.av", error))?;
+        #[cfg(windows)]
+        let uses_ac = self.ac.is_some();
+        #[cfg(not(windows))]
+        let uses_ac = false;
+        if !uses_ac {
+            self.session
+                .stop()
+                .map_err(|error| MapError::new("tilemap.av", error))?;
+        }
         self.gfx.set_tilemap(None);
         runtime.remove_view(self.view).map_err(surface_error)?;
         runtime.drop_surface(self.surface).map_err(surface_error)
+    }
+
+    fn current_projection(&self, size: [u32; 2], origin_y: i32) -> Result<MapProjection, MapError> {
+        #[cfg(windows)]
+        if let Some(guest) = &self.ac {
+            return ac_projection(self.session.compiled(), guest, size, origin_y);
+        }
+        projection(self.session.compiled(), size, origin_y)
     }
 }
 
@@ -232,7 +345,30 @@ fn projection(
     let (index, _) = map_component(compiled)?;
     let rows = observe_tilemap_rows(compiled, index, 0, &ExecLimits::default())
         .map_err(|error| MapError::new("tilemap.av", error))?;
-    let [low, high] = rows.as_slice() else {
+    project_rows(&rows, size, origin_y)
+}
+
+#[cfg(windows)]
+fn ac_projection(
+    compiled: &AgePackageCompilation,
+    guest: &ac::AcTileMapGuest,
+    size: [u32; 2],
+    origin_y: i32,
+) -> Result<MapProjection, MapError> {
+    let (index, _) = map_component(compiled)?;
+    let rows = ace_av::age_package::project_tilemap_rows(&compiled.description, index, |field| {
+        guest.camera(field)
+    })
+    .map_err(|error| MapError::new("tilemap.ac.projection", error))?;
+    project_rows(&rows, size, origin_y)
+}
+
+fn project_rows(
+    rows: &[ace_av::age_package::ObservedTileMapRow],
+    size: [u32; 2],
+    origin_y: i32,
+) -> Result<MapProjection, MapError> {
+    let [low, high] = rows else {
         return Err(MapError::new(
             "tilemap.layers",
             "expected two checked tilemap rows",
