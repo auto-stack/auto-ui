@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-11-17
 updated_at: 2026-12-01
 plan_revision: 2
-current_step: 9
+current_step: 10
 total_steps: 10
 depends_on: [auto-ui/PLAN-043, auto-lang/PLAN-985, auto-lang/PLAN-981]
 supersedes_spec_components: []
@@ -124,7 +124,7 @@ frontmatter为最终owner并集，不等整包依赖全部完成才做局部任�
 | T-07 / work | T-03..06完成 | 核本次全部受影响文件/必要consumer的冻结并集、health/格式/警告与SD候选；缺required不execution_done。 | AC-05 | [x] 两仓冻结基线、旧例相关文件与格式已核，合并固定组门待执行。 |
 | T-08 / review | work全齐/停写冻结SHA | 同一唯一树独立重建全部AC/Case/资源/旧例/Spec/后延；needs_fix回work，phase总绿不替本包。 | AC-06 | [x] r2 双仓 final pass，固定组归合并。 |
 | T-09 / merge | T-08 pass | 核正式来源/冻结门、沉淀已交AV与中立Spec、合入/归档，交AV能力包；AC/A2R仍具名待交，不签总三端。 | AC-07 | [x] 两仓 ff-only、canonical 验真、主源 GPU smoke 与归档。 |
-| T-10 / merge | T-09 | 全输出/缓存/测试目录对账，摘要折Plan，清自有scope/树/分支（fresh wt-guard clean），更新登记；不删其他repo同号scope。 | AC-08 | [ ] |
+| T-10 / merge | T-09 | 全输出/缓存/测试目录对账，摘要折Plan，清自有scope/树/分支（fresh wt-guard clean），更新登记；不删其他repo同号scope。 | AC-08 | [x] |
 
 两仓各一棵实施树 `D:/autostack/.wt/ui-100/{auto-ui,auto-lang}`，两仓分支均为 `codex/plan-ui-100-dev`。若编译需要，`auto-down` 在同组只读 detached。按 owner 现规约解析正式 SDK 和兄弟依赖，禁止 junction/symlink。自有材料为 `D:/autostack/plan-artifacts/plan-100/{auto-ui,auto-lang}/`，merge 只清本计划登记的内容。
 
@@ -212,6 +212,12 @@ stage: goal | plan_id: PLAN-100 | plan_revision: r2 | round: 6 | from: review | 
 - AutoUI `docs/specs/auto-graphics/scene-assets-and-material-import.md` blob `a1c71bb6650a63880cb62bd2533868b89d1dafc9`、SHA-256 `b1b437e31f6234ea4ae50b4c3b5372f7d6af1ffbb43bdf973d4dac853fb6e204`。auto-lang `docs/specs/ace-migration/age-scene-asset-av.md` blob `bb25845cde1657ce4ca543161a3cbd8e5fd0dc1e`、SHA-256 `5bce8a445756f6d431c2aa99fed121871b2c9a5bc1af39e66c18d5e0b37b98d8`。两份规范均在各自交付提交与主检出核一致。
 - 过落地门后，用绑定的调试 `age-scene-player` 读取主检出的 `tests/fixtures_plan100` 正式输入，实机 480×320 PNG，1.230572s，SHA-256 `52db740600757e45b5a7d0f2c2f696e4e0cd756627a40741861c938388aaaba7`。主检出当前无发布版 `age-scene-player.exe`，本次交付为源码与调试验证。交付来源为本包 AV 和共同引擎，AC、A2R 与 AG031 联合门按前置收据消费。
 - 归档 `docs/plans/archived/100-age-m2-scene-assets-and-material-import.md`，`completion_kind: delivered`。设计导航与计划 README 指向同一归档目标。T-10 保持待清理直到实际完成。README 同文件已有其他计划编辑，归档提交只纳入计划 100 行的路径与状态。
+
+2026-12-01 stage: merge | checkpoint: archived `7692defd49e931d6bf705b8a55fdca97ae797225`。实际归档、导航和 9/10（仅 T-10 待办）已检。清理盘点：登记的 `plan-100/auto-lang` 5412 文件、322441296 bytes（临时 fixed-group、目标平台 provider 与诊断）；`plan-100/auto-ui` 1886 文件、35070724 bytes（临时 SDK overlay、产品画面和日志）。两目录在同一登记 scope 下，零 reparse、无本计划活动进程。构建输出随 `ui-100` 实施树处理：driver `.sdk-source` 和调试 target、ACE `experimental/ace/target` 与根 `target`；只读 auto-down 为同组依赖。原始证据的结论已折入本节，无具名保留件。
+
+2026-12-01 stage: merge | checkpoint: cleaned。AutoUI、auto-lang 与只读 auto-down 工作树均经 fresh `wt-guard` 核为 clean 后移除。两仓 `codex/plan-ui-100-dev` 分支与 `D:/autostack/.wt/ui-100` 已清理。已登记的 `D:/autostack/plan-artifacts/plan-100`（7298 文件、357512020 bytes）移入 Windows 回收站，原路径核实不存在，保留登记项更新为 `deleted-at-merge`。源码与调试验收收据已归档，T-01 至 T-10 全部完成。
+
+stage: goal | plan_id: PLAN-100 | plan_revision: r2 | round: 7 | from: merge | to: done | status: archived | outcome: pass | worktree: cleaned | commit: AutoUI `5a55c9abd85877f9602ba034b75f0dbdb4e44c97`、auto-lang `0160b381bbf2f11ddeb48d2cb8a7ecf7342a2220` | next: done
 
 ## 10. 待澄清事项
 
