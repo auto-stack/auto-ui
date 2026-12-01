@@ -287,6 +287,13 @@ impl A2rGuestEngine {
         Ok(engine)
     }
 
+    /// Whether the module answers `msg` (the overlay dispatch gate).
+    pub fn has_handler(&self, msg: &str) -> bool {
+        self.handlers
+            .iter()
+            .any(|handler| handler.msg.as_deref() == Some(msg))
+    }
+
     pub fn stopped_instances(&self) -> Vec<usize> {
         self.stopped
             .iter()
