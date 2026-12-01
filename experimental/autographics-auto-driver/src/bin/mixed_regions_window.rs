@@ -51,7 +51,7 @@ struct App {
     /// PLAN-066 T-02 manual gate: record real OS events (human-run) without
     /// claiming an automatic pass.
     manual: bool,
-    report: PathBuf,
+    report: Option<PathBuf>,
     ui_path: String,
     world_path: String,
     ac_modules: Option<PathBuf>,
@@ -60,6 +60,7 @@ struct App {
     host: Option<MixedRegionsHost>,
     cursor_px: [f32; 2],
     frames: u64,
+    frame_limit: Option<u64>,
     started: Instant,
     phase: usize,
     /// PLAN-066 T-03: per-phase clock; state gates decide transitions instead of
@@ -117,8 +118,9 @@ impl App {
         manual: bool,
         ui_path: String,
         world_path: String,
-        report: PathBuf,
+        report: Option<PathBuf>,
         ac_modules: Option<PathBuf>,
+        frame_limit: Option<u64>,
     ) -> Self {
         Self {
             probe,
@@ -132,6 +134,7 @@ impl App {
             host: None,
             cursor_px: [-1.0, -1.0],
             frames: 0,
+            frame_limit,
             started: Instant::now(),
             phase: 0,
             phase_started: Instant::now(),
@@ -413,9 +416,10 @@ impl App {
             report["note"] = serde_json::json!(
                 "real OS input evidence only; never an automatic pass; N1..N6 conclusions and observer stay null until a human fills them"
             );
-            std::fs::create_dir_all(&self.report).ok();
+            let report_dir = self.report.as_ref().expect("manual report directory");
+            std::fs::create_dir_all(report_dir).ok();
             std::fs::write(
-                self.report.join("manual-native-gate.json"),
+                report_dir.join("manual-native-gate.json"),
                 serde_json::to_string_pretty(&report).unwrap(),
             )
             .expect("manual report");
@@ -431,6 +435,22 @@ impl App {
             )
         });
         let report = match state {
+            Some((texts, active, callbacks)) if !self.probe => {
+                self.passed = self.failure.is_none()
+                    && self.frames > 0
+                    && self.frame_limit.is_none_or(|limit| self.frames >= limit);
+                serde_json::json!({
+                    "schema": "autographics-mixed-regions-run/1",
+                    "title": TITLE,
+                    "behavior_backend": if self.ac_modules.is_some() { "ac" } else { "sdk" },
+                    "texts": texts,
+                    "active_regions": active,
+                    "frames": self.frames,
+                    "callbacks_total": callbacks,
+                    "failure": self.failure,
+                    "passed": self.passed,
+                })
+            }
             Some((texts, active, callbacks)) => {
                 let count = texts.get(0).cloned().unwrap_or_default();
                 let (p1x, p2x, m3tx) = self.scene_values();
@@ -439,17 +459,16 @@ impl App {
                     mark("idle_start").is_some() && mark("idle_start") == mark("idle_end");
                 let toggled = self.epochs_before_toggle != self.epochs_after_remount
                     && self.epochs_after_remount.iter().all(|e| e.is_some());
-                self.passed = !self.probe
-                    || (self.failure.is_none()
-                        && count == "202"
-                        && p1x == 24.0
-                        && p2x == 0.0
-                        && m3tx >= 0.0
-                        && active.len() == 4
-                        && active.iter().any(|k| k == P1)
-                        && active.iter().any(|k| k == STRIP)
-                        && toggled
-                        && idle_ok);
+                let probe_ok = count == "202"
+                    && p1x == 24.0
+                    && p2x == 0.0
+                    && m3tx >= 0.0
+                    && active.len() == 4
+                    && active.iter().any(|k| k == P1)
+                    && active.iter().any(|k| k == STRIP)
+                    && toggled
+                    && idle_ok;
+                self.passed = self.failure.is_none() && probe_ok;
                 serde_json::json!({
                     "title": TITLE,
                     "host_chain": "MixedRegionsHost (PLAN-054 metadata assembly)",
@@ -481,13 +500,15 @@ impl App {
             }
             _ => serde_json::json!({"passed": false, "reason": "missing app"}),
         };
-        std::fs::create_dir_all(&self.report).ok();
-        std::fs::write(
-            self.report.join("mixed-regions-native.json"),
-            serde_json::to_string_pretty(&report).unwrap(),
-        )
-        .expect("report");
-        eprintln!("MIXED-REGIONS NATIVE report: {report}");
+        if let Some(report_dir) = &self.report {
+            std::fs::create_dir_all(report_dir).expect("report directory");
+            std::fs::write(
+                report_dir.join("mixed-regions-native.json"),
+                serde_json::to_string_pretty(&report).unwrap(),
+            )
+            .expect("report");
+            eprintln!("MIXED-REGIONS NATIVE report: {report}");
+        }
         e.exit();
     }
 
@@ -668,14 +689,19 @@ impl App {
         let Some(host) = self.host.as_mut() else {
             return;
         };
-        if let Some(target) = self.target.as_mut() {
-            if let Err(err) = host.frame(Some(target)) {
-                eprintln!("FRAME ERROR: {err}");
-            }
-        } else if let Err(err) = host.frame(None) {
+        if let Err(err) = host.frame(self.target.as_mut()) {
             eprintln!("FRAME ERROR: {err}");
+            if self.frame_limit.is_some() {
+                self.failure = Some(err.to_string());
+                self.verify_and_finish(e);
+                return;
+            }
         }
         self.frames += 1;
+        if self.frame_limit.is_some_and(|limit| self.frames >= limit) {
+            self.verify_and_finish(e);
+            return;
+        }
         self.run_phase(e);
     }
 }
@@ -716,17 +742,22 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .cloned()
         .expect("--world <world.at>");
-    let report = args
-        .iter()
-        .position(|a| a == "--report")
-        .and_then(|i| args.get(i + 1))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from("D:/autostack/plan-artifacts/plan-054/auto-ui/t04/reports")
-        });
     let ac_build = option_path("--ac-build");
     let ac_modules = option_path("--ac-load");
     let collections = option_path("--collections-lib");
+    let frame_limit = args.iter().position(|arg| arg == "--frames").map(|index| {
+        args.get(index + 1)
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|count| *count != 0)
+            .expect("--frames requires a positive count")
+    });
+    let report = option_path("--report");
+    if frame_limit.is_some() {
+        assert!(
+            ac_modules.is_some() && !probe_flag && !manual && report.is_some(),
+            "--frames requires --ac-load and --report in an ordinary window"
+        );
+    }
     if let Some(out) = ac_build {
         assert!(ac_modules.is_none(), "choose one of --ac-build and --ac-load");
         #[cfg(windows)]
@@ -742,9 +773,14 @@ fn main() {
         return;
     }
     assert!(collections.is_none(), "--collections-lib requires --ac-build");
-    let mut app = App::new(probe_flag, manual, ui, world, report, ac_modules);
+    let report = report.or_else(|| {
+        (probe_flag || manual || ac_modules.is_none()).then(|| {
+            PathBuf::from("D:/autostack/plan-artifacts/plan-054/auto-ui/t04/reports")
+        })
+    });
+    let mut app = App::new(probe_flag, manual, ui, world, report, ac_modules, frame_limit);
     EventLoop::new().unwrap().run_app(&mut app).unwrap();
-    if probe_flag && !app.passed {
+    if (probe_flag || frame_limit.is_some()) && !app.passed {
         std::process::exit(1);
     }
 }

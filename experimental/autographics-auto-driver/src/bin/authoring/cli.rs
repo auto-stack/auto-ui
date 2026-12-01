@@ -375,6 +375,12 @@ pub(super) fn run() {
             );
             data.insert("play_runtime".into(), serde_json::json!(h.play.as_ref().map(|p|serde_json::json!({"state":format!("{:?}",p.state),"error":p.error,"trace":p.reports,"frame":p.last.as_ref().map(|f|&f.document)}))));
             data.insert(
+                "behavior_backend".into(),
+                serde_json::json!(h.play.as_ref().map(|play| {
+                    if play.ac_modules().is_some() { "ac" } else { "sdk" }
+                })),
+            );
+            data.insert(
                 "character_check".into(),
                 serde_json::json!(app.character_probe.is_some()),
             );
