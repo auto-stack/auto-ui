@@ -832,6 +832,14 @@ impl AcGuestEngine {
         self.host_receipt.is_some()
     }
 
+    /// PLAN-1172: the services the module's code calls, by symbol.
+    pub fn host_services(&self) -> Vec<String> {
+        self.host_receipt
+            .as_ref()
+            .map(|receipt| receipt.services.iter().map(|s| s.symbol.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// PLAN-1172: offer the host's provider. Every service the module's
     /// code touches must be served, with the catalog's signature, under a
     /// capability the host granted — checked here, before any handler.
@@ -1013,6 +1021,38 @@ impl AcGuestEngine {
         let index = self.instance_index(identity)?;
         if let Some(runtime) = self.host.as_mut() {
             runtime.grant(index);
+        }
+        Ok(())
+    }
+
+    /// PLAN-1172: let `identity` read files below `root` through the host.
+    pub fn host_grant_file_read(&mut self, identity: &str, root: &Path) -> Result<(), String> {
+        let index = self.instance_index(identity)?;
+        match self.host.as_mut() {
+            Some(runtime) => runtime.provider_mut().grant_file_read(index, root),
+            None => Err("ace.desktop.ac-module: ac.host.no-provider".to_string()),
+        }
+    }
+
+    /// PLAN-1172: let `identity` also perform `writes` below `root`.
+    pub fn host_grant_file_writes(
+        &mut self,
+        identity: &str,
+        root: &Path,
+        writes: auto_lang_core::file_session::FileWritePermissions,
+    ) -> Result<(), String> {
+        let index = self.instance_index(identity)?;
+        match self.host.as_mut() {
+            Some(runtime) => runtime.provider_mut().grant_file_writes(index, root, writes),
+            None => Err("ace.desktop.ac-module: ac.host.no-provider".to_string()),
+        }
+    }
+
+    /// PLAN-1172: take `identity`'s file root away.
+    pub fn host_revoke_file(&mut self, identity: &str) -> Result<(), String> {
+        let index = self.instance_index(identity)?;
+        if let Some(runtime) = self.host.as_mut() {
+            runtime.provider_mut().revoke_file(index);
         }
         Ok(())
     }

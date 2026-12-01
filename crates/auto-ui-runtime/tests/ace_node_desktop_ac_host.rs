@@ -55,6 +55,26 @@ fn grants() -> Vec<String> {
         .collect()
 }
 
+/// The file calls of the W2 pages (`File.read_text`/`File.write_text`).
+const FILES: &str = r#"
+node FileProbe {
+    msg { Read, Write, Outside }
+    model {
+        var s str = ""
+        var n int = 0
+    }
+    view { col { text "files" } }
+    on {
+        .Read -> { .s = File.read_text("note.txt") }
+        .Write -> {
+            File.write_text("out.txt", "written")
+            .n = .n + 1
+        }
+        .Outside -> { .s = File.read_text("../secret.txt") }
+    }
+}
+"#;
+
 fn skip_if_unprepared() -> bool {
     if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none() {
         eprintln!("SKIP: ACE_TEXT_RUNTIME_LIB is not set");
@@ -113,7 +133,12 @@ impl AcHostProvider for FakeHost {
         self.served.clone()
     }
 
-    fn start(&mut self, service: u32, args: &[HostArgValue]) -> Result<HostStart, i32> {
+    fn start(
+        &mut self,
+        _instance: usize,
+        service: u32,
+        args: &[HostArgValue],
+    ) -> Result<HostStart, i32> {
         self.seen.calls.lock().unwrap().push((service, args.to_vec()));
         if !self.served.contains(&service) {
             return Err(ace_native::acmod_host::ST_UNSUPPORTED);
@@ -434,4 +459,80 @@ hotel");
     assert_eq!(int_of(&engine, "i0", "col"), 4);
     assert_eq!(engine.host_provider_calls(), 4, "two calls per dispatch");
     code_editor_dispose(&key);
+}
+
+/// V-04 (files): the host's file services follow the checked grant —
+/// nothing is readable before a root is granted, a read-only grant refuses
+/// a write, a path outside the root is refused by name, and a granted
+/// write lands in the isolated fixture only.
+#[test]
+fn file_services_follow_the_checked_grant_of_the_instance() {
+    if skip_if_unprepared() {
+        return;
+    }
+    use auto_lang_core::file_session::FileWritePermissions;
+    use auto_ui_runtime::ui::ace_ac_host::{default_grants, UiAcHostProvider};
+    let fixture = tempfile::tempdir().expect("fixture root");
+    let root = fixture.path();
+    std::fs::write(root.join("note.txt"), "pinned").expect("note");
+    std::fs::write(root.join("../secret.txt"), "untouched").expect("secret");
+    let outside = root.parent().unwrap().join("secret.txt");
+
+    LOAD_SEQ.fetch_add(1, Ordering::SeqCst);
+    let path = format!("file-probe-{}.at", LOAD_SEQ.load(Ordering::SeqCst));
+    let mut engine = AcGuestEngine::load(FILES, &path, 2, None, SourceBinding::Require)
+        .unwrap_or_else(|e| panic!("the probe loads: {e}"));
+    assert_eq!(
+        engine.host_services(),
+        ["auto.widget.file.read-text.v1", "auto.widget.file.write-text.v1"]
+    );
+    engine
+        .set_host_provider(Box::new(UiAcHostProvider::new()), &default_grants())
+        .expect("the host serves files");
+    engine.run_init().expect("init");
+
+    // No grant yet: refused by name, nothing read.
+    let error = engine.dispatch("i0", "Read", None).expect_err("no grant");
+    assert!(error.contains("ac.host.denied"), "{error}");
+    assert_eq!(str_of(&engine, "i0", "s"), "");
+
+    // A read grant of the fixture root for i0 only.
+    engine
+        .host_grant_file_read("i0", root)
+        .expect("grant read");
+    assert!(matches!(
+        engine.dispatch("i0", "Read", None).expect("read"),
+        (DispatchOutcome::Delivered(_), _)
+    ));
+    assert_eq!(str_of(&engine, "i0", "s"), "pinned");
+    let error = engine.dispatch("i1", "Read", None).expect_err("i1 has no grant");
+    assert!(error.contains("ac.host.denied"), "{error}");
+
+    // Read-only: the write is refused and creates nothing.
+    let error = engine.dispatch("i0", "Write", None).expect_err("read-only");
+    assert!(error.contains("ac.host.denied"), "{error}");
+    assert!(!root.join("out.txt").exists());
+    assert_eq!(int_of(&engine, "i0", "n"), 0, "the handler rolled back");
+
+    // Outside the root: refused by name, the file is untouched.
+    let error = engine.dispatch("i0", "Outside", None).expect_err("outside");
+    assert!(error.contains("ac.host.denied"), "{error}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+
+    // A write grant: the write lands in the fixture.
+    engine
+        .host_grant_file_writes("i0", root, FileWritePermissions { create: true, ..Default::default() })
+        .expect("grant write");
+    assert!(matches!(
+        engine.dispatch("i0", "Write", None).expect("write"),
+        (DispatchOutcome::Delivered(_), _)
+    ));
+    assert_eq!(std::fs::read_to_string(root.join("out.txt")).unwrap(), "written");
+    assert_eq!(int_of(&engine, "i0", "n"), 1);
+
+    // Revocation takes the root away again.
+    engine.host_revoke_file("i0").expect("revoke");
+    let error = engine.dispatch("i0", "Read", None).expect_err("revoked");
+    assert!(error.contains("ac.host.denied"), "{error}");
+    std::fs::remove_file(&outside).ok();
 }

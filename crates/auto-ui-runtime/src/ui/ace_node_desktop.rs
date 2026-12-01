@@ -4194,6 +4194,36 @@ impl NodeDesktopBridge {
         }
     }
 
+    /// PLAN-1172: let the AC instance read files below `root` (the checked
+    /// file grant of the AV arm); writes and revocation follow the same way.
+    pub fn grant_ac_file_read(&mut self, instance: usize, root: &std::path::Path) -> Result<(), String> {
+        match self.engine.as_mut() {
+            Some(BridgeEngine::Ac(engine)) => engine.host_grant_file_read(&format!("i{instance}"), root),
+            _ => Err("ace.desktop: no AC engine".to_string()),
+        }
+    }
+
+    pub fn grant_ac_file_writes(
+        &mut self,
+        instance: usize,
+        root: &std::path::Path,
+        writes: auto_lang_core::file_session::FileWritePermissions,
+    ) -> Result<(), String> {
+        match self.engine.as_mut() {
+            Some(BridgeEngine::Ac(engine)) => {
+                engine.host_grant_file_writes(&format!("i{instance}"), root, writes)
+            }
+            _ => Err("ace.desktop: no AC engine".to_string()),
+        }
+    }
+
+    pub fn revoke_ac_file(&mut self, instance: usize) -> Result<(), String> {
+        match self.engine.as_mut() {
+            Some(BridgeEngine::Ac(engine)) => engine.host_revoke_file(&format!("i{instance}")),
+            _ => Err("ace.desktop: no AC engine".to_string()),
+        }
+    }
+
     /// Restore them for one instance.
     pub fn grant_ac_host(&mut self, instance: usize) -> Result<(), String> {
         match self.engine.as_mut() {
