@@ -229,6 +229,12 @@ Playwright（`examples/ui/ace-base-style-parity/tools/vue_states.mjs`）、真�
 
 2026-12-01 stage: goal | plan_id: PLAN-136 | plan_revision: r2 | round: 6 | from: reviewed | to: archived | status: archived | outcome: pass | worktree: D:/autostack/.wt/ui-136/auto-ui | commit: 0ed0b18b | next: cleanup
 
+2026-12-01 PLAN-136:r2 cleaned | 工作树 `D:/autostack/.wt/ui-136/auto-ui` 干净、全部提交已在 master（HEAD 是 master 祖先）；移除前 `wt-guard.ps1` 再次 clean；`git worktree remove` + `git branch -d plan-136-dev`（was `0ed0b18b`）；依赖只读树 `ui-136/auto-lang`、`auto-web`、`auto-down` 已移除；组目录 `D:/autostack/.wt/ui-136` 已删（空）；`git worktree list` 中无 ui-136 残留。构建中间体随工作树删除，不回收。scratch 范围 `D:/autostack/plan-artifacts/plan-136/` 已整体删除（证据已折叠进本文件 §8/§9），注册表 `.retention/policy.json` 记为 `deleted-at-merge`、无未解决问题持有。落地检查：主检出 `git status` 只剩开工前既有的四份他人文档改动；本计划不涉及发布件/部署，未触发任何 release 构建或重启（主检出的调试产物未重建，属过期观察）；批量回归到期检查——计划号 136 非 10 的倍数，不触发。final: T-01..T-06 全部完成，`current_step: 5`，`total_steps: 6`（T-05 终审由 review 阶段完成，T-06 由本阶段完成）。
+
+2026-12-01 stage: merge | plan_id: PLAN-136 | plan_revision: r2 | outcome: pass | delivery_commit `0ed0b18b` | canonical `docs/specs/ui/ace-base-style-parity.md` blob `462ab29d37a00a63728d4f234ed6522b298756db` | archive `docs/plans/archived/136-ace-gaps-and-overlay-focus-return.md` | cleanup 完成无残留 | pending merge-owned gates: 无（冻结门已跑，四条已知红项为既有）
+
+2026-12-01 stage: goal | plan_id: PLAN-136 | plan_revision: r2 | round: 7 | from: archived | to: archived | status: archived | outcome: pass | worktree: （已移除）| commit: 0ed0b18b（delivery）、e91de8d8（archive）| next: done
+
 ## 10. 待澄清事项
 
 - 无待决事项。Sheet 页间距对齐（r1 的 AC-03）按 2026-12-01 用户裁定另开计划；`table` 不纳入本计划；
