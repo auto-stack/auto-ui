@@ -1380,3 +1380,131 @@ widget App {
     assert_eq!(field_of(&bridge, 0, "st_items"), want);
     assert_eq!(field_of(&bridge, 1, "st_current"), AceStateValue::List(vec![]));
 }
+
+/// PLAN-1175 (V-01/V-02/V-03 AutoUI AC bridge): a two-instance AC package app
+/// with a `List<Dyn>` state cell (`var ranked List = []`) filled with mixed
+/// text/int/bool/object elements and a `Dyn` text display leaf.
+/// Verifies empty initial state, heterogeneous leaf read-back (never masked as
+/// a single int), list replacement, rollback on non-displayable `Dyn` object
+/// (`-1034`), and full isolation between instance 0 and instance 1.
+#[test]
+fn ac_node_desktop_reads_dyn_list_elements_and_text_display_with_two_instances() {
+    if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none()
+        || std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB").is_none()
+        || std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_none()
+    {
+        eprintln!("SKIP: prepared AC runtime / UI980 provider env vars are not set");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj = dir.path();
+    std::fs::create_dir_all(proj.join("src/front")).unwrap();
+    let app_at = proj.join("src/front/app.at");
+    std::fs::write(
+        &app_at,
+        r#"widget App {
+    msg { Fill, Replace, ShowBad }
+    model {
+        var ranked List = []
+        var label str = "(empty)"
+    }
+    view {
+        col {
+            button "Fill" { onclick: .Fill }
+            button "Replace" { onclick: .Replace }
+            button "ShowBad" { onclick: .ShowBad }
+        }
+    }
+    on {
+        .Fill -> {
+            let parsed List = json.parse("[\"alpha\", 42, true, {\"i\":7,\"name\":\"beta\"}]")
+            .ranked = parsed
+            let s0 str = __fstr(.ranked[0])
+            let s1 str = __fstr(.ranked[1])
+            let s2 str = __fstr(.ranked[2])
+            .label = s0 + "|" + s1 + "|" + s2
+        }
+        .Replace -> {
+            let next List = json.parse("[{\"i\":9,\"name\":\"gamma\"}]")
+            .ranked = next
+            .label = __fstr(.ranked[0].name)
+        }
+        .ShowBad -> {
+            .label = __fstr(.ranked[0])
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let prev = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let load = NodeDesktopBridge::load_app(&app_at, 2, &|s| s.to_string());
+    match prev {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    }
+    let mut bridge = load.expect("Dyn list + Dyn TextDisplay loads as AC");
+    bridge.open().expect("open");
+    assert_eq!(bridge.evidence()["engine"], "ac");
+
+    let field_of = |b: &NodeDesktopBridge, inst: usize, name: &str| -> AceStateValue {
+        b.states(inst)
+            .expect("instance states")
+            .into_iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("missing cell `{name}`"))
+    };
+
+    // 1) Initial empty state on both instances.
+    assert_eq!(field_of(&bridge, 0, "ranked"), AceStateValue::List(vec![]));
+    assert_eq!(field_of(&bridge, 1, "ranked"), AceStateValue::List(vec![]));
+
+    // 2) Fill on instance 0: mixed leaf types read back accurately; instance 1 isolated.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Fill", &[]),
+        auto_ui_runtime::ui::ace_node_desktop::StepOutcome::Dispatched { .. }
+    ));
+    assert_eq!(
+        field_of(&bridge, 0, "label"),
+        AceStateValue::Str("alpha|42|true".to_string())
+    );
+    let ranked0 = field_of(&bridge, 0, "ranked");
+    match &ranked0 {
+        AceStateValue::List(items) => {
+            assert_eq!(items.len(), 4, "{items:?}");
+            assert_eq!(items[0], AceStateValue::Str("alpha".to_string()));
+            assert_eq!(items[1], AceStateValue::Int(42));
+            assert_eq!(items[2], AceStateValue::Bool(true));
+            match &items[3] {
+                AceStateValue::Record(fields) => {
+                    assert!(fields.contains(&("i".to_string(), AceStateValue::Int(7))));
+                    assert!(fields.contains(&("name".to_string(), AceStateValue::Str("beta".to_string()))));
+                }
+                other => panic!("expected Record for element 3, got {other:?}"),
+            }
+        }
+        other => panic!("expected List, got {other:?}"),
+    }
+    assert_eq!(field_of(&bridge, 1, "ranked"), AceStateValue::List(vec![]), "instance 1 isolated");
+
+    // 3) Replace list and read back object field display; then fail on non-displayable Dyn object and verify rollback.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Replace", &[]),
+        auto_ui_runtime::ui::ace_node_desktop::StepOutcome::Dispatched { .. }
+    ));
+    assert_eq!(field_of(&bridge, 0, "label"), AceStateValue::Str("gamma".to_string()));
+    let bad = bridge.dispatch_typed(0, "ShowBad", &[]);
+    assert!(
+        matches!(
+            &bad,
+            auto_ui_runtime::ui::ace_node_desktop::StepOutcome::DispatchRefused(msg)
+                if msg.contains("-1034")
+        ),
+        "non-displayable Dyn object must fail cleanly with -1034: {bad:?}"
+    );
+    assert_eq!(field_of(&bridge, 0, "label"), AceStateValue::Str("gamma".to_string()), "rolled back");
+    assert_eq!(field_of(&bridge, 1, "ranked"), AceStateValue::List(vec![]), "instance 1 untouched");
+}

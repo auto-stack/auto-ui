@@ -172,6 +172,10 @@ enum ListElemKind {
     Scalar,
     Str,
     Record,
+    /// PLAN-1175: `Dyn` / `Object` list elements serialize as JSON UTF-8 in
+    /// `acmod.list.<n>.elem.v1` and decode to typed `AceStateValue` leaves.
+    Dyn,
+    Object,
 }
 
 /// Whether the host can read one cell back: `bool`/integer/`float` cells ride
@@ -528,9 +532,11 @@ impl AcGuestEngine {
                         "scalar" => ListElemKind::Scalar,
                         "str" => ListElemKind::Str,
                         "record" => ListElemKind::Record,
+                        "dyn" => ListElemKind::Dyn,
+                        "object" => ListElemKind::Object,
                         other => {
                             return Err(format!(
-                                "ace.desktop.ac-module: state cell `{}` has `{other}` elements; the host value model carries scalar/str/record list elements only",
+                                "ace.desktop.ac-module: state cell `{}` has `{other}` elements; the host value model carries scalar/str/record/dyn/object list elements only",
                                 row["name"].as_str().unwrap_or_default()
                             ))
                         }
@@ -1848,16 +1854,68 @@ fn read_root_list(
                             cursor += len;
                             AceStateValue::Str(text)
                         }
-                        ListElemKind::Record => return None,
+                        ListElemKind::Record | ListElemKind::Dyn | ListElemKind::Object => {
+                            return None
+                        }
                     };
                     fields.push((field.name.clone(), value));
                 }
                 AceStateValue::Record(fields)
             }
+            // PLAN-1175 (V-01): `Dyn` / `Object` list elements answer a JSON
+            // UTF-8 representation using the same probe/fill buffer protocol
+            // as `Str`; parse into the host's typed `AceStateValue` leaves.
+            ListElemKind::Dyn | ListElemKind::Object => {
+                let mut status: i32 = 0;
+                let needed = elem(root, index, 0, 0, &mut status as *mut i32 as i64);
+                if status != 0 || needed > 0 || needed == i32::MIN {
+                    return None;
+                }
+                let len = if needed == 0 { 0 } else { -needed };
+                let mut buf = vec![0u8; len as usize];
+                if !buf.is_empty() {
+                    let mut status: i32 = 0;
+                    let written = elem(
+                        root,
+                        index,
+                        buf.as_mut_ptr() as i64,
+                        buf.len() as i32,
+                        &mut status as *mut i32 as i64,
+                    );
+                    if status != 0 || written != len {
+                        return None;
+                    }
+                }
+                let parsed: serde_json::Value = serde_json::from_slice(&buf).ok()?;
+                json_to_ace_state_value(parsed)
+            }
         };
         values.push(value);
     }
     Some(AceStateValue::List(values))
+}
+
+fn json_to_ace_state_value(value: serde_json::Value) -> AceStateValue {
+    match value {
+        serde_json::Value::Null => AceStateValue::Str("nil".to_string()),
+        serde_json::Value::Bool(b) => AceStateValue::Bool(b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64().and_then(|v| i32::try_from(v).ok()) {
+                AceStateValue::Int(i)
+            } else {
+                AceStateValue::F64(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(s) => AceStateValue::Str(s),
+        serde_json::Value::Array(items) => {
+            AceStateValue::List(items.into_iter().map(json_to_ace_state_value).collect())
+        }
+        serde_json::Value::Object(map) => AceStateValue::Record(
+            map.into_iter()
+                .map(|(k, v)| (k, json_to_ace_state_value(v)))
+                .collect(),
+        ),
+    }
 }
 
 /// Read one root-mode cell through its field entry.
