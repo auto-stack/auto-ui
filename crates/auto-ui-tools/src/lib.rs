@@ -29,6 +29,7 @@ pub mod validate;
 // ---- PLAN-815 T-05: 托管执行闭包（协议循环/工作操作/进程托管/运行路径/
 // bin stdio 分离） ----
 pub mod host;
+pub mod iced_a2r;
 pub mod proc_host;
 pub mod run_vm;
 pub mod run_vue;

@@ -220,6 +220,10 @@ fn generate_profile(
             crate::rust_ui::generate_rust_ui_with_request(root, output, project, request)
                 .map_err(|e| ToolError::internal(format!("rust_ui generation failed: {e}")))?;
         }
+        "iced" => {
+            crate::iced_a2r::generate_iced_a2r_with_request(root, output, request)
+                .map_err(|e| ToolError::internal(format!("iced A2R generation failed: {e}")))?;
+        }
         "jet" => {
             crate::jet::generate_jet_project_with_request(root, output, project, request)
                 .map_err(|e| ToolError::internal(format!("jet generation failed: {e}")))?;
@@ -304,6 +308,9 @@ pub fn build_report_with(
         // legacy 主 pac 自扫=第二真源——F-815-T05-R4-04 根修）。
         "vue" => crate::vue::build_vue_project_with_request(&root, request).map_err(|e| e.into()),
         "rust" => crate::rust_ui::build_rust_ui_with_request(&root, request).map_err(|e| e.into()),
+        "iced" => {
+            crate::iced_a2r::build_iced_a2r_with_request(&root, request).map_err(|e| e.into())
+        }
         "jet" => crate::jet::build_jet_project_with_request(&root, request).map_err(|e| e.into()),
         "ark" => crate::ark::build_ark_project_with_request(&root, request).map_err(|e| e.into()),
         "vscode" => {
@@ -383,6 +390,7 @@ pub fn run_report_with(
             crate::rust_ui::run_rust_ui_with_request(&root, args.clone(), request)
                 .map(|_| proc_host::FlowEnd::Completed)
         }
+        "iced" => crate::iced_a2r::run_iced_a2r_with_request(&root, args.clone(), request),
         "jet" => crate::jet::run_jet_project_with_request(&root, args.clone(), request)
             .map(|_| proc_host::FlowEnd::Completed),
         "ark" => crate::ark::run_ark_project_with_request(&root, args.clone(), request)
@@ -447,6 +455,7 @@ pub fn profile_output_dirs(root: &Path, profile: &str) -> Vec<PathBuf> {
     let gen_front = |name: &str| root.join("gen").join("front").join(name);
     match profile {
         "vue" => vec![gen_front("vue")],
+        "iced" => vec![gen_front("iced")],
         "jet" => vec![gen_front("jet")],
         "ark" => vec![gen_front("ark")],
         "vscode" => vec![gen_front("vscode")],

@@ -191,7 +191,10 @@ fn has_sibling_units(entry: &Path) -> bool {
 }
 
 fn ace_desktop_selected() -> bool {
-    std::env::var("AUTO_UI_ENGINE").as_deref() == Ok("ace")
+    matches!(
+        std::env::var("AUTO_UI_ENGINE").ok().as_deref(),
+        Some("ace" | "a2r" | "ac")
+    )
 }
 
 fn desktop_file_manager_access(

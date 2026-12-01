@@ -686,6 +686,182 @@ fn resolve(lib: &Library, name: &str, symbols: &mut BTreeMap<String, usize>) -> 
     Ok(())
 }
 
+/// Emitted A2R Rust source + metadata (used by `auto gen --render iced`, zero `rustc`).
+pub struct EmittedA2rModule {
+    pub stem: String,
+    pub crate_name: String,
+    pub source_sha256: String,
+    pub lib_rs: String,
+    pub entries_json: Value,
+    pub cells_json: Value,
+}
+
+fn sanitize_crate_name(stem: &str) -> String {
+    format!("a2r_mod_{stem}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Emit the A2R Rust module source from a prepared component source without
+/// invoking `rustc` (`auto gen --render iced`). Fails before any disk writes.
+pub fn emit_module_source(src: &str, path: &str) -> Result<EmittedA2rModule, String> {
+    let program = compile_component_event_program_allow_stateless(
+        src,
+        path,
+        LegacyWidgetAlias::Accept,
+        &CAPABILITIES
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        None,
+        true,
+    )
+    .map_err(|ds| {
+        ds.iter()
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let source_sha = sha256(src.as_bytes());
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+    let module = ace_a2x_rust::assemble_event_program_module(&program, &source_sha, &source_sha)
+        .map_err(|e| format!("a2r.module: {e:?}"))?;
+    let entries_json = json!(module
+        .entries
+        .iter()
+        .map(|e| json!({
+            "ordinal": e.ordinal,
+            "symbol": e.symbol,
+            "def_id": e.def_id,
+            "kind": e.kind.as_str(),
+            "msg": e.msg,
+            "payload": e.payload,
+            "params": e.params,
+            "result": e.result,
+            "thunk": e.thunk,
+        }))
+        .collect::<Vec<_>>());
+    let cells_json = json!(module
+        .cells
+        .iter()
+        .map(|c| json!({
+            "name": c.name,
+            "type": c.spelling,
+            "width": c.width,
+            "symbol": c.symbol,
+        }))
+        .collect::<Vec<_>>());
+    Ok(EmittedA2rModule {
+        crate_name: sanitize_crate_name(&stem),
+        stem,
+        source_sha256: source_sha,
+        lib_rs: module.lib_rs,
+        entries_json,
+        cells_json,
+    })
+}
+
+/// Atomically build `<stem>.a2rmod.{rs,dll,json}` in `module_dir` (`auto build --render iced`).
+/// Compiles in a sibling staging directory and promotes only after `rustc` succeeds,
+/// so compile/link errors preserve any previously built artifacts byte-for-byte.
+pub fn build_module_atomic(
+    src: &str,
+    path: &str,
+    module_dir: &Path,
+) -> Result<(PathBuf, String), String> {
+    let emitted = emit_module_source(src, path)?;
+    std::fs::create_dir_all(module_dir)
+        .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
+    let stage = module_dir.join(format!(
+        ".staging-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&stage)
+        .map_err(|e| format!("a2r.module: create staging {}: {e}", stage.display()))?;
+    struct StageCleanup(PathBuf);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = StageCleanup(stage.clone());
+
+    let stem = &emitted.stem;
+    let stage_rs = stage.join(format!("{stem}.a2rmod.rs"));
+    std::fs::write(&stage_rs, &emitted.lib_rs)
+        .map_err(|e| format!("a2r.module: write {}: {e}", stage_rs.display()))?;
+    let stage_dll = stage.join(format!("{stem}.a2rmod.dll"));
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = std::process::Command::new(rustc)
+        .args([
+            "--edition",
+            "2021",
+            "--crate-name",
+            &emitted.crate_name,
+            "--crate-type",
+            "cdylib",
+            "-o",
+        ])
+        .arg(&stage_dll)
+        .arg(&stage_rs)
+        .current_dir(&stage)
+        .output()
+        .map_err(|e| format!("a2r.module: spawn rustc: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "a2r.module: rustc failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let bytes = std::fs::read(&stage_dll).map_err(|e| e.to_string())?;
+    let module_sha = sha256(&bytes);
+    let receipt = json!({
+        "abi": A2R_MODULE_ABI,
+        "module": {
+            "file": format!("{stem}.a2rmod.dll"),
+            "sha256": module_sha,
+            "producer": "ace-a2x-rust",
+        },
+        "source_sha256": emitted.source_sha256,
+        "input_hash": emitted.source_sha256,
+        "entries": emitted.entries_json,
+        "cells": emitted.cells_json,
+    });
+    let stage_json = stage.join(format!("{stem}.a2rmod.json"));
+    std::fs::write(
+        &stage_json,
+        serde_json::to_string_pretty(&receipt).unwrap(),
+    )
+    .map_err(|e| format!("a2r.module: write {}: {e}", stage_json.display()))?;
+
+    let final_rs = module_dir.join(format!("{stem}.a2rmod.rs"));
+    let final_dll = module_dir.join(format!("{stem}.a2rmod.dll"));
+    let final_json = module_dir.join(format!("{stem}.a2rmod.json"));
+    for (src_f, dst_f) in [
+        (&stage_rs, &final_rs),
+        (&stage_dll, &final_dll),
+        (&stage_json, &final_json),
+    ] {
+        std::fs::copy(src_f, dst_f)
+            .map_err(|e| format!("a2r.module: promote {}: {e}", dst_f.display()))?;
+    }
+    Ok((final_dll, module_sha))
+}
+
 /// Build the module from a component source into `module_dir`:
 /// `<stem>.a2rmod.rs` + `<stem>.a2rmod.dll` + `<stem>.a2rmod.json`.
 ///

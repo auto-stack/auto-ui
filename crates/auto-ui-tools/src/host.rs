@@ -49,16 +49,18 @@ use crate::validate;
 /// Renders the `run_ui` operation serves in this build (T-05 scope; the
 /// full profile matrix lands with T-06/T-07 — other renders get a named
 /// rejection before any side effect).
-pub const RUN_UI_SERVED_PROFILES: &[&str] = &["vue", "vm", "rust", "jet", "ark", "tauri", "vscode"];
+pub const RUN_UI_SERVED_PROFILES: &[&str] =
+    &["vue", "vm", "rust", "iced", "jet", "ark", "tauri", "vscode"];
 
 /// Renders the `generate_ui` operation serves in this build (T-06: full
 /// matrix — every generator closure lives in this crate since T-04).
-pub const GENERATE_UI_SERVED_PROFILES: &[&str] = &["vue", "rust", "jet", "ark", "tauri", "vscode"];
+pub const GENERATE_UI_SERVED_PROFILES: &[&str] =
+    &["vue", "rust", "iced", "jet", "ark", "tauri", "vscode"];
 
 /// Renders the `build_ui` operation serves in this build (T-06). `vm` has
 /// no separate build step (interpreted) — builds serve the compiled
 /// frontends only.
-pub const BUILD_UI_SERVED_PROFILES: &[&str] = &["vue", "rust", "jet", "ark", "vscode"];
+pub const BUILD_UI_SERVED_PROFILES: &[&str] = &["vue", "rust", "iced", "jet", "ark", "vscode"];
 
 /// The B-stage capability list: bounded A operations plus the real
 /// execution operations. `run_ui` is honestly cancellable and interactive;

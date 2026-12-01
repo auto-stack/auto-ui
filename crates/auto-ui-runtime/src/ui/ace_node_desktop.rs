@@ -7706,8 +7706,82 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
         auto_lang_core::file_session::FileWritePermissions,
     )>,
 ) -> Result<(), String> {
-    let bridge = NodeDesktopBridge::load(src, path, instances)?;
+    // Prepare real project sources (e.g. `use themes.themes:` in 001/002/005/010)
+    // identically to `ace_node_desktop_window`, using the nearest `pac.at` root.
+    let prepared = if auto_lang_core::use_scanner::scan_use_statements(src)
+        .iter()
+        .any(|import| import.module == "back.api")
+    {
+        src.to_string()
+    } else {
+        std::path::Path::new(path)
+            .ancestors()
+            .find(|p| p.join("pac.at").is_file())
+            .and_then(|root| {
+                crate::ui::ace_source_prep::prepare_component_source(root, src)
+                    .ok()
+                    .map(|p| p.source)
+            })
+            .unwrap_or_else(|| src.to_string())
+    };
+    let effective_instances = std::env::var("AUTO_UI_INSTANCES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(instances);
+    let bridge = NodeDesktopBridge::load(&prepared, path, effective_instances)?;
     run_node_desktop_window(bridge, access)
+}
+
+/// Parse minimal tick-script steps (`tick:click:inst:target`, `tick:clickmsg:inst:msg`,
+/// `tick:type:inst:target:text`, `tick:close`, `tick:late`, `tick:reopen`) for
+/// automated CLI window verification (`AUTO_UI_SCRIPT`).
+fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
+    let mut out = Vec::new();
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut fields = part.split(':');
+        let Some(tick) = fields.next().and_then(|t| t.parse::<usize>().ok()) else {
+            return Err(format!("AUTO_UI_SCRIPT: bad script entry `{part}`"));
+        };
+        let action = fields.next().unwrap_or("");
+        let step = match action {
+            "click" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                ScriptStep::Click { instance, target }
+            }
+            "clickmsg" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let message = fields.collect::<Vec<_>>().join(":");
+                if message.is_empty() {
+                    return Err("AUTO_UI_SCRIPT: clickmsg needs a message name".into());
+                }
+                ScriptStep::ClickMessage { instance, message }
+            }
+            "type" => {
+                let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let target = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let text = fields.collect::<Vec<_>>().join(":");
+                ScriptStep::TypeText {
+                    instance,
+                    target,
+                    text,
+                }
+            }
+            "close" => ScriptStep::Close,
+            "late" => ScriptStep::LateClick,
+            "reopen" => ScriptStep::Reopen,
+            other => {
+                return Err(format!("AUTO_UI_SCRIPT: unknown action `{other}`"));
+            }
+        };
+        out.push((tick, step));
+    }
+    Ok(out)
 }
 
 /// PLAN-1134（T-03，G-01）：**产品多单元**入口——`auto run` 对带兄弟单元的
@@ -7721,7 +7795,13 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
         auto_lang_core::file_session::FileWritePermissions,
     )>,
 ) -> Result<(), String> {
-    let bridge = NodeDesktopBridge::load_app(app_at, instances, &|source| source.to_string())?;
+    let effective_instances = std::env::var("AUTO_UI_INSTANCES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(instances);
+    let bridge =
+        NodeDesktopBridge::load_app(app_at, effective_instances, &|source| source.to_string())?;
     run_node_desktop_window(bridge, access)
 }
 
@@ -7733,15 +7813,74 @@ fn run_node_desktop_window(
         auto_lang_core::file_session::FileWritePermissions,
     )>,
 ) -> Result<(), String> {
+    if let Ok(spec) = std::env::var("AUTO_UI_SCRIPT") {
+        if !spec.trim().is_empty() {
+            bridge.install_script(parse_env_script(&spec)?);
+        }
+    }
     match access {
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
         None => bridge.open()?,
     };
     install_bridge(bridge);
+    // Optional automated CLI verification watcher: waits for scripted steps +
+    // min_frames (or hold_ms deadline), writes real bridge evidence JSON, then
+    // requests clean host exit so `run_app_with_theme` + `close_for_shutdown`
+    // complete normally.
+    let evidence_watcher = std::env::var("AUTO_UI_EVIDENCE_PATH")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .map(|evidence_path| {
+            let hold_ms = std::env::var("AUTO_UI_HOLD_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(10_000)
+                .max(1000);
+            let min_frames = std::env::var("AUTO_UI_MIN_FRAMES")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(4);
+            std::thread::spawn(move || -> Result<(), String> {
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(hold_ms);
+                let completed = loop {
+                    let settled = with_bridge(|b| b.script_settled()).unwrap_or(false);
+                    let frames = NODE_DESKTOP_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+                    if settled && frames >= min_frames {
+                        break true;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                };
+                if completed {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                let json = with_bridge(|b| b.evidence())
+                    .unwrap_or_else(|| serde_json::json!({"error": "bridge gone"}));
+                let write_res = std::fs::write(
+                    &evidence_path,
+                    serde_json::to_string_pretty(&json).unwrap_or_default(),
+                )
+                .map_err(|e| format!("write evidence `{evidence_path}`: {e}"));
+                crate::ui::iced::renderer::request_host_exit();
+                write_res?;
+                if !completed {
+                    return Err(format!(
+                        "node desktop verification deadline reached before min_frames={min_frames}"
+                    ));
+                }
+                Ok(())
+            })
+        });
     #[cfg(windows)]
     let _pointer_clock = crate::ui::iced::native_pointer_time::Capture::start();
-    use crate::ui::iced::renderer::{run_app_with_theme, shadcn_theme};
+    use crate::ui::iced::renderer::{
+        host_exit_window_begin, run_app_with_theme, shadcn_theme,
+    };
     use crate::ui::style::theme::{dark_mode, set_dark_mode, theme_pref_from_env};
+    host_exit_window_begin();
     let previous_dark = dark_mode();
     let dark = match theme_pref_from_env() {
         "light" => false,
@@ -7759,7 +7898,14 @@ fn run_node_desktop_window(
         .unwrap()
         .take();
     let close = bridge.map_or(Ok(()), |mut bridge| bridge.close_for_shutdown());
-    result.and(close)
+    let watcher_res = match evidence_watcher {
+        Some(handle) => match handle.join() {
+            Ok(r) => r,
+            Err(_) => Err("evidence watcher thread panicked".into()),
+        },
+        None => Ok(()),
+    };
+    result.and(close).and(watcher_res)
 }
 
 #[cfg(test)]

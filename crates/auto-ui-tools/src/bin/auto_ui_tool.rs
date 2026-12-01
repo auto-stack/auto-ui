@@ -161,7 +161,10 @@ fn run_internal_vm_session(entry: &str) -> i32 {
     match result {
         Ok(_) => 0,
         Err(e) => {
-            if std::env::var("AUTO_UI_ENGINE").ok().as_deref() == Some("ace") {
+            if matches!(
+                std::env::var("AUTO_UI_ENGINE").ok().as_deref(),
+                Some("ace" | "a2r" | "ac")
+            ) {
                 eprintln!("{}{e}", auto_ui_tools::proc_host::VM_SESSION_FATAL_PREFIX);
             } else {
                 eprintln!("vm session failed: {e}");
