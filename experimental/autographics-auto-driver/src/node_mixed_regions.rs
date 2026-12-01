@@ -19,6 +19,9 @@ use crate::node_ui::{
     RegionClaim, UiArtifact,
 };
 
+#[cfg(windows)]
+pub mod ac;
+
 /// 产物 schema 身份（与 pilot `NODE_UI_MIXED_REGIONS_SCHEMA` 逐字一致）。
 pub const NODE_UI_MIXED_REGIONS_SCHEMA: &str = "autographics.node-ui-mixed-regions/2";
 /// 每 def 区域上限（adapter 侧复检；与 049 冻结数字一致）。

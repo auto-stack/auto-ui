@@ -22,6 +22,9 @@ use serde::Deserialize;
 use std::collections::VecDeque;
 use std::path::Path;
 
+#[cfg(windows)]
+use ace_native::acmod::generated_world::{Argument, World};
+
 /// 产物 schema 身份（与 pilot `NODE_UI_SCHEMA` 逐字一致；两图隔离故各自
 /// 冻结，node_ui_storage 负面校验拼写漂移拒绝）。
 pub const NODE_UI_SCHEMA: &str = "autographics.node-ui/1";
@@ -625,7 +628,7 @@ impl<'a> UiPresentationView<'a> {
 /// 通用基础 UI 应用：固定 SDK Session ＋ 产物驱动的真实控件树。
 pub struct NodeUiApp {
     pub artifact: UiArtifact,
-    session: Session,
+    session: Behavior,
     /// 行为源受检快照（诊断/身份面）。
     pub snapshot: SourceSnapshot,
     queue: VecDeque<QueuedEvent>,
@@ -657,6 +660,67 @@ pub struct NodeUiApp {
     started: bool,
 }
 
+enum Behavior {
+    Sdk(Session),
+    #[cfg(windows)]
+    Generated { world: World, read_error: Option<String> },
+}
+
+impl Behavior {
+    fn call(&mut self, name: &str, args: &[Scalar]) -> Result<(), String> {
+        match self {
+            Self::Sdk(session) => session.call(name, args, ResultKind::Unit).map(|_| ()),
+            #[cfg(windows)]
+            Self::Generated { world, .. } => {
+                let argument = match args {
+                    [] => None,
+                    [Scalar::Int(value)] => Some(Argument::Int(*value)),
+                    [Scalar::Float(value)] => Some(Argument::Float(*value)),
+                    _ => return Err(format!("invalid AC arguments for {name}")),
+                };
+                world.command(name, argument).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn int(&mut self, name: &str, args: &[Scalar]) -> Result<i32, String> {
+        match self {
+            Self::Sdk(session) => session.int(name, args),
+            #[cfg(windows)]
+            Self::Generated { world, read_error } => {
+                if let Some(error) = read_error {
+                    return Err(error.clone());
+                }
+                let indices = args.iter().map(|arg| match arg {
+                    Scalar::Int(value) => Ok(*value),
+                    Scalar::Float(_) => Err(format!("invalid AC indices for {name}")),
+                }).collect::<Result<Vec<_>, _>>();
+                let result = indices.and_then(|indices| world.read(name, &indices).map_err(|e| e.to_string()));
+                if let Err(error) = &result {
+                    *read_error = Some(error.clone());
+                }
+                result
+            }
+        }
+    }
+
+    fn read_error(&self) -> Option<&str> {
+        match self {
+            Self::Sdk(_) => None,
+            #[cfg(windows)]
+            Self::Generated { read_error, .. } => read_error.as_deref(),
+        }
+    }
+
+    fn closed(&self) -> bool {
+        match self {
+            Self::Sdk(session) => session.closed(),
+            #[cfg(windows)]
+            Self::Generated { read_error, .. } => read_error.is_some(),
+        }
+    }
+}
+
 impl NodeUiApp {
     /// 从产物 JSON＋行为源构造（不启动 Run）。冻结消费合同：`main()` 在
     /// 任何其它调用前恰一次（全局数组字面量在此初始化）。
@@ -674,6 +738,27 @@ impl NodeUiApp {
         name: &str,
         api: Api,
     ) -> Result<Self, String> {
+        Self::new_with_behavior(artifact, world_at, name, api, None)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn new_with_machine(
+        artifact: UiArtifact,
+        world_at: &str,
+        name: &str,
+        machine: World,
+    ) -> Result<Self, String> {
+        Self::new_with_behavior(artifact, world_at, name, Api::MixedRegions2,
+            Some(Behavior::Generated { world: machine, read_error: None }))
+    }
+
+    fn new_with_behavior(
+        artifact: UiArtifact,
+        world_at: &str,
+        name: &str,
+        api: Api,
+        machine: Option<Behavior>,
+    ) -> Result<Self, String> {
         // 存储身份链（V-S05）：行为源 sha 必须与产物绑定一致；损坏副本在
         // 消费入口具名拒绝（修复后下一次实际 Run 恢复）。
         let world_sha = agp::renderer::capture::sha256_hex(world_at.as_bytes());
@@ -689,10 +774,12 @@ impl NodeUiApp {
             api,
         )
         .map_err(|e| format!("admission: {e}"))?;
-        let session = Session::new_with_diagnostics(&snapshot.source, |stage, e| {
-            snapshot.sdk_diagnostic(stage, e)
-        })
-        .map_err(|e| format!("compile: {e}"))?;
+        let session = match machine {
+            Some(machine) => machine,
+            None => Behavior::Sdk(Session::new_with_diagnostics(&snapshot.source, |stage, e| {
+                snapshot.sdk_diagnostic(stage, e)
+            }).map_err(|e| format!("compile: {e}"))?),
+        };
         let mut app = Self {
             artifact,
             session,
@@ -718,9 +805,17 @@ impl NodeUiApp {
     }
 
     fn build_rows(&mut self) -> Result<(), String> {
-        let root_def = self.artifact.root.clone();
-        let root = self
-            .artifact
+        self.rows = Self::artifact_rows(&self.artifact)?;
+        self.texts = self.rows
+            .iter()
+            .map(|r| vec![String::new(); self.artifact.defs[&r.def].texts])
+            .collect();
+        Ok(())
+    }
+
+    pub(crate) fn artifact_rows(artifact: &UiArtifact) -> Result<Vec<InstanceRow>, String> {
+        let root_def = artifact.root.clone();
+        let root = artifact
             .defs
             .get(&root_def)
             .ok_or("artifact root def missing")?;
@@ -736,8 +831,8 @@ impl NodeUiApp {
             is_root: true,
             elements: root.elements.clone(),
         }];
-        for inst in &self.artifact.instances {
-            let def = self.artifact.defs.get(&inst.node).ok_or_else(|| {
+        for inst in &artifact.instances {
+            let def = artifact.defs.get(&inst.node).ok_or_else(|| {
                 format!(
                     "instance '{}' references missing def '{}'",
                     inst.path, inst.node
@@ -751,12 +846,7 @@ impl NodeUiApp {
                 elements: def.elements.clone(),
             });
         }
-        self.texts = rows
-            .iter()
-            .map(|r| vec![String::new(); self.artifact.defs[&r.def].texts])
-            .collect();
-        self.rows = rows;
-        Ok(())
+        Ok(rows)
     }
 
     fn call_unit(&mut self, name: &str, args: &[Scalar]) -> Result<(), String> {
@@ -764,8 +854,8 @@ impl NodeUiApp {
             return Err(format!("session closed: {e}"));
         }
         self.callbacks += 1;
-        match self.session.call(name, args, ResultKind::Unit) {
-            Ok(_) => Ok(()),
+        match self.session.call(name, args) {
+            Ok(()) => Ok(()),
             Err(e) => {
                 let d = self.snapshot.diagnostic("node-ui/dispatch", name, &e);
                 self.error = Some(d.clone());
@@ -781,8 +871,7 @@ impl NodeUiApp {
         self.generation += 1;
         self.started = true;
         self.call_unit("app_start", &[])?;
-        self.accept_state();
-        Ok(())
+        self.accept_state()
     }
 
     /// 一个逻辑步（仅显式调用；重绘/layout 永不进入此处）。
@@ -791,8 +880,7 @@ impl NodeUiApp {
             return Err("step before start_run".into());
         }
         self.call_unit("app_update", &[Scalar::Float(dt)])?;
-        self.accept_state();
-        Ok(())
+        self.accept_state()
     }
 
     /// 入队一次控件事件（bounded；满则具名拒绝新事件——不无限追加）。
@@ -869,37 +957,46 @@ impl NodeUiApp {
                 }
             }
         }
-        if report.dispatched > 0 {
-            self.accept_state();
+        if report.dispatched > 0 && self.error.is_none() && self.accept_state().is_err() {
+            report.faults += 1;
         }
         report
     }
 
     /// 接受状态：从 VM 读回全部文字/条件/布局到缓存（一次性、有界；
     /// 故障后保留最后可用，不读）。
-    fn accept_state(&mut self) {
-        if self.error.is_some() {
-            return;
+    fn accept_state(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
         }
+        let (mut texts, mut conds, mut layout) =
+            (self.texts.clone(), self.conds.clone(), self.layout.clone());
         for row_i in 0..self.rows.len() {
             let row = self.rows[row_i].clone();
             let def = self.artifact.defs[&row.def].clone();
             for slot in 0..def.texts {
                 if let Some(text) = self.read_text(&row, slot) {
-                    self.texts[row_i][slot] = text;
+                    texts[row_i][slot] = text;
                 }
             }
             collect_bindings(
                 &row.elements,
                 &row.path,
                 row.is_root,
-                &mut self.session,
-                &mut self.conds,
-                &mut self.layout,
+                &mut |name| self.session.int(name, &[]).ok(),
+                &mut conds,
+                &mut layout,
                 &mut self.callbacks,
             );
         }
+        if let Some(error) = self.session.read_error() {
+            self.error = Some(error.to_owned());
+            self.queue.clear();
+            return Err(error.to_owned());
+        }
+        (self.texts, self.conds, self.layout) = (texts, conds, layout);
         self.rebuild_focus_ring();
+        Ok(())
     }
 
     /// 焦点环：树序收集可见且可用的按钮（键 = {path}#{name}）。
@@ -1084,7 +1181,7 @@ impl NodeUiApp {
     }
 
     pub fn session_closed(&self) -> bool {
-        self.session.closed()
+        self.error.is_some() || self.session.closed()
     }
 
     pub fn dropped_overflow(&self) -> usize {
@@ -1251,11 +1348,11 @@ fn lit0() -> ArtifactPropValue {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_bindings(
+pub(crate) fn collect_bindings(
     els: &[ArtifactElement],
     path: &str,
     is_root: bool,
-    session: &mut Session,
+    read: &mut dyn FnMut(&str) -> Option<i32>,
     conds: &mut std::collections::BTreeMap<String, bool>,
     layout: &mut std::collections::BTreeMap<String, f32>,
     callbacks: &mut u64,
@@ -1269,7 +1366,7 @@ fn collect_bindings(
             format!("get_{}_{}", path.replace('/', "_"), name)
         };
         callbacks_cell.set(callbacks_cell.get() + 1);
-        session.int(&getter, &[]).ok()
+        read(&getter)
     };
     let mut eval_cond =
         |field_get: &mut dyn FnMut(&str) -> Option<i32>, c: &ArtifactCond| -> Option<bool> {

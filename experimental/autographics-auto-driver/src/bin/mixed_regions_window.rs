@@ -54,6 +54,7 @@ struct App {
     report: PathBuf,
     ui_path: String,
     world_path: String,
+    ac_modules: Option<PathBuf>,
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
     host: Option<MixedRegionsHost>,
@@ -117,6 +118,7 @@ impl App {
         ui_path: String,
         world_path: String,
         report: PathBuf,
+        ac_modules: Option<PathBuf>,
     ) -> Self {
         Self {
             probe,
@@ -124,6 +126,7 @@ impl App {
             report,
             ui_path,
             world_path,
+            ac_modules,
             window: None,
             target: None,
             host: None,
@@ -450,6 +453,7 @@ impl App {
                 serde_json::json!({
                     "title": TITLE,
                     "host_chain": "MixedRegionsHost (PLAN-054 metadata assembly)",
+                    "behavior_backend": if self.ac_modules.is_some() { "ac" } else { "sdk" },
                     "count": count,
                     "post_resize_hit": count == "202",
                     "p1_x": p1x,
@@ -691,6 +695,13 @@ fn push_scale_pair(seen: &mut ManualSeen, new_scale: f64) -> (f64, f64) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let option_path = |flag: &str| {
+        args.iter().position(|arg| arg == flag).map(|index| {
+            PathBuf::from(args.get(index + 1)
+                .filter(|value| !value.starts_with("--"))
+                .unwrap_or_else(|| panic!("{flag} requires a path")))
+        })
+    };
     let probe_flag = args.iter().any(|a| a == "--probe");
     let manual = args.iter().any(|a| a == "--manual");
     let ui = args
@@ -713,7 +724,25 @@ fn main() {
         .unwrap_or_else(|| {
             PathBuf::from("D:/autostack/plan-artifacts/plan-054/auto-ui/t04/reports")
         });
-    let mut app = App::new(probe_flag, manual, ui, world, report);
+    let ac_build = option_path("--ac-build");
+    let ac_modules = option_path("--ac-load");
+    let collections = option_path("--collections-lib");
+    if let Some(out) = ac_build {
+        assert!(ac_modules.is_none(), "choose one of --ac-build and --ac-load");
+        #[cfg(windows)]
+        autographics_auto_driver::node_mixed_regions::ac::prebuild(
+            std::path::Path::new(&ui),
+            std::path::Path::new(&world),
+            &out,
+            &collections.expect("--ac-build requires --collections-lib"),
+        )
+        .expect("prebuild checked mixed-regions module");
+        #[cfg(not(windows))]
+        panic!("mixed-regions AC modules require Windows");
+        return;
+    }
+    assert!(collections.is_none(), "--collections-lib requires --ac-build");
+    let mut app = App::new(probe_flag, manual, ui, world, report, ac_modules);
     EventLoop::new().unwrap().run_app(&mut app).unwrap();
     if probe_flag && !app.passed {
         std::process::exit(1);
@@ -725,6 +754,23 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        let app = if let Some(modules) = &self.ac_modules {
+            #[cfg(windows)]
+            {
+                autographics_auto_driver::node_mixed_regions::ac::open(
+                    std::path::Path::new(&self.ui_path),
+                    std::path::Path::new(&self.world_path),
+                    modules,
+                )
+                .expect("load checked mixed-regions AC module")
+            }
+            #[cfg(not(windows))]
+            panic!("mixed-regions AC modules require Windows: {}", modules.display());
+        } else {
+            let ui_json = std::fs::read_to_string(&self.ui_path).expect("ui.json");
+            let world_at = std::fs::read_to_string(&self.world_path).expect("world.at");
+            MixedRegionsUiApp::new(&ui_json, &world_at, "plan054-window").expect("v2 app")
+        };
         let window = Arc::new(
             e.create_window(
                 Window::default_attributes()
@@ -737,10 +783,6 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
         let target =
             WindowTarget::new(&gpu, window.clone(), size.width.max(1), size.height.max(1)).unwrap();
-        let _ = &gpu;
-        let ui_json = std::fs::read_to_string(&self.ui_path).expect("ui.json");
-        let world_at = std::fs::read_to_string(&self.world_path).expect("world.at");
-        let app = MixedRegionsUiApp::new(&ui_json, &world_at, "plan054-window").expect("v2 app");
         let fmt = target.format();
         let host = MixedRegionsHost::new(gpu, app, LOGICAL, Some(fmt)).expect("v2 host");
         // F-SCALE-02（PLAN-076）：开窗即播种起始 scale 档（真实 winit 读回）。
