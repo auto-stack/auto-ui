@@ -51,6 +51,8 @@ language repository's `docs/specs/auto-ui/project.md`.
   from auto-lang byte-identically; source mapping, dependency resolution and
   preserved test obligations (SD-04).
 
+- [DataTableView](ui/data-table-view.md) — controlled ordering, selection, paging, and Database Studio integration (PLAN-127).
+
 ## Structure closure (PLAN-014)
 
 - [UI structure closure](ui/structure-closure.md) — the four-face module
