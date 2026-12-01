@@ -842,22 +842,36 @@ pub fn build_module_atomic(
         "cells": emitted.cells_json,
     });
     let stage_json = stage.join(format!("{stem}.a2rmod.json"));
-    std::fs::write(
-        &stage_json,
-        serde_json::to_string_pretty(&receipt).unwrap(),
-    )
-    .map_err(|e| format!("a2r.module: write {}: {e}", stage_json.display()))?;
+    std::fs::write(&stage_json, serde_json::to_string_pretty(&receipt).unwrap())
+        .map_err(|e| format!("a2r.module: write {}: {e}", stage_json.display()))?;
 
     let final_rs = module_dir.join(format!("{stem}.a2rmod.rs"));
     let final_dll = module_dir.join(format!("{stem}.a2rmod.dll"));
     let final_json = module_dir.join(format!("{stem}.a2rmod.json"));
+    // Snapshot prior artifacts so a mid-promote error (e.g. locked DLL) rolls
+    // back any already-copied files byte-for-byte.
+    let prior: Vec<(PathBuf, Option<Vec<u8>>)> = [&final_rs, &final_dll, &final_json]
+        .iter()
+        .map(|p| ((*p).clone(), std::fs::read(p).ok()))
+        .collect();
     for (src_f, dst_f) in [
         (&stage_rs, &final_rs),
         (&stage_dll, &final_dll),
         (&stage_json, &final_json),
     ] {
-        std::fs::copy(src_f, dst_f)
-            .map_err(|e| format!("a2r.module: promote {}: {e}", dst_f.display()))?;
+        if let Err(e) = std::fs::copy(src_f, dst_f) {
+            for (orig_path, orig_bytes) in &prior {
+                match orig_bytes {
+                    Some(b) => {
+                        let _ = std::fs::write(orig_path, b);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(orig_path);
+                    }
+                }
+            }
+            return Err(format!("a2r.module: promote {}: {e}", dst_f.display()));
+        }
     }
     Ok((final_dll, module_sha))
 }
@@ -868,29 +882,7 @@ pub fn build_module_atomic(
 /// This is the explicit build lane: the daily host tests load the published
 /// pair instead of invoking a compiler.
 pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf, String> {
-    let program = compile_component_event_program_allow_stateless(
-        src,
-        path,
-        LegacyWidgetAlias::Accept,
-        &CAPABILITIES
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>(),
-        None,
-        true,
-    )
-    .map_err(|ds| {
-        ds.iter()
-            .map(|d| format!("{}: {}", d.code, d.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
-    let source_sha = sha256(src.as_bytes());
-    let stem = Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
-    build_program_module(&program, &source_sha, &source_sha, &stem, module_dir, None)
+    build_module_atomic(src, path, module_dir).map(|(dll, _)| dll)
 }
 
 fn verify_package_units(

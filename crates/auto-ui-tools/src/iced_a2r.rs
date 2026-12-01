@@ -56,7 +56,32 @@ fn resolve_front_entry(root: &Path, request: &GenerationRequest) -> Result<PathB
 }
 
 #[cfg(feature = "ace-vue")]
+fn reject_sibling_units(entry: &Path) -> Result<(), String> {
+    let Some(dir) = entry.parent() else {
+        return Ok(());
+    };
+    let own = entry.file_name();
+    let has_sibling = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|item| {
+            let p = item.path();
+            p.file_name() != own && p.extension().is_some_and(|ext| ext == "at")
+        });
+    if has_sibling {
+        return Err(format!(
+            "ace.iced/multi-unit-unsupported: sibling .at units alongside {} are not yet served by single-entry iced A2R CLI (use package A2R / `auto run --render vm` with AUTO_UI_ENGINE=a2r)",
+            entry.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ace-vue")]
 fn prepare_entry(root: &Path, entry: &Path) -> Result<String, String> {
+    reject_sibling_units(entry)?;
     let raw = std::fs::read_to_string(entry)
         .map_err(|e| format!("ace.iced/read-entry {}: {e}", entry.display()))?;
     if auto_lang_core::use_scanner::scan_use_statements(&raw)
@@ -66,11 +91,9 @@ fn prepare_entry(root: &Path, entry: &Path) -> Result<String, String> {
         return Ok(raw);
     }
     if root.join("pac.at").is_file() {
-        Ok(
-            auto_ui_runtime::ui::ace_source_prep::prepare_component_source(root, &raw)
-                .map(|p| p.source)
-                .unwrap_or(raw),
-        )
+        auto_ui_runtime::ui::ace_source_prep::prepare_component_source(root, &raw)
+            .map(|p| p.source)
+            .map_err(|e| format!("ace.iced/source-prep: {e}"))
     } else {
         Ok(raw)
     }
@@ -139,8 +162,18 @@ pub fn generate_iced_a2r_with_request(
             "cells": emitted.cells_json,
         });
 
-        let tmp_rs = out_dir.join(format!(".{}.a2rmod.rs.tmp", emitted.stem));
-        let tmp_gen = out_dir.join(format!(".{}.a2rgen.json.tmp", emitted.stem));
+        let pid = std::process::id();
+        let tmp_rs = out_dir.join(format!(".{}.a2rmod.rs.{pid}.tmp", emitted.stem));
+        let tmp_gen = out_dir.join(format!(".{}.a2rgen.json.{pid}.tmp", emitted.stem));
+        struct TmpCleanup(Vec<PathBuf>);
+        impl Drop for TmpCleanup {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let _tmp_cleanup = TmpCleanup(vec![tmp_rs.clone(), tmp_gen.clone()]);
         std::fs::write(&tmp_rs, &emitted.lib_rs)
             .map_err(|e| format!("ace.iced/write {}: {e}", tmp_rs.display()))?;
         std::fs::write(
@@ -151,11 +184,9 @@ pub fn generate_iced_a2r_with_request(
         std::fs::rename(&tmp_rs, &rs_path)
             .or_else(|_| std::fs::copy(&tmp_rs, &rs_path).map(|_| ()))
             .map_err(|e| format!("ace.iced/promote {}: {e}", rs_path.display()))?;
-        let _ = std::fs::remove_file(&tmp_rs);
         std::fs::rename(&tmp_gen, &gen_path)
             .or_else(|_| std::fs::copy(&tmp_gen, &gen_path).map(|_| ()))
             .map_err(|e| format!("ace.iced/promote {}: {e}", gen_path.display()))?;
-        let _ = std::fs::remove_file(&tmp_gen);
 
         println!(
             "  ✓ Iced A2R generated: engine=a2r legacy_dispatches=0 source_sha256={} out={}",
