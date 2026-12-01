@@ -34,7 +34,7 @@ fn pagination_request(page int, page_size int, context str) str {
     return json.stringify({page: page, pageSize: page_size})
 }
 
-widget PaginationControl (page: int = 1, pageSize: int = 10, total: int = 0, hideWhenSingle: bool = true, compact: bool = false, disabled: bool = false, showPageSize: bool = false, pageSizes: List = [10, 25, 50], eventContext: str = "") {
+widget PaginationControl (page: int = 1, pageSize: int = 10, total: int = 0, hideWhenSingle: bool = true, compact: bool = false, disabled: bool = false, showPageSize: bool = false, pageSizes: List = [10, 25, 50], eventContext: str = "", wrap: bool = false) {
     msg { Init, First(str), Prev(str), Next(str), Last(str), SetSize(int, str), "changed"(str) }
     model {
         var size_candidates List<int> = []
@@ -65,18 +65,24 @@ widget PaginationControl (page: int = 1, pageSize: int = 10, total: int = 0, hid
                 text .config_error { style: "text-xs text-destructive whitespace-nowrap" }
             } else {
                 if .group_visible {
-                    row (style: "items-center gap-1 shrink-0 text-xs") {
-                        if !.compact {
-                            button (icon: "chevrons-left", title: "首页", onclick: .First(.eventContext), disabled: !.can_prev || .disabled) {}
-                        }
-                        button (icon: "chevron-left", title: "上一页", onclick: .Prev(.eventContext), disabled: !.can_prev || .disabled) {}
-                        text f"第 ${.current} / ${.page_count} 页" { style: "whitespace-nowrap text-muted-foreground px-1" }
-                        button (icon: "chevron-right", title: "下一页", onclick: .Next(.eventContext), disabled: !.can_next || .disabled) {}
-                        if !.compact {
-                            button (icon: "chevrons-right", title: "末页", onclick: .Last(.eventContext), disabled: !.can_next || .disabled) {}
+                    row (style: if .wrap { "w-full items-center gap-1 flex-wrap sm:justify-center text-xs" } else { "items-center gap-1 shrink-0 text-xs" }) {
+                        row (style: "items-center gap-1 shrink-0") {
+                            if !.compact {
+                                button (icon: "chevrons-left", title: "首页", onclick: .First(.eventContext),
+                                    disabled: !.can_prev || .disabled, class: if .wrap { "w-7 h-8 p-0" } else { "" }) {}
+                            }
+                            button (icon: "chevron-left", title: "上一页", onclick: .Prev(.eventContext),
+                                disabled: !.can_prev || .disabled, class: if .wrap { "w-7 h-8 p-0" } else { "" }) {}
+                            text f"第 ${.current} / ${.page_count} 页" { style: "whitespace-nowrap text-xs text-muted-foreground px-1" }
+                            button (icon: "chevron-right", title: "下一页", onclick: .Next(.eventContext),
+                                disabled: !.can_next || .disabled, class: if .wrap { "w-7 h-8 p-0" } else { "" }) {}
+                            if !.compact {
+                                button (icon: "chevrons-right", title: "末页", onclick: .Last(.eventContext),
+                                    disabled: !.can_next || .disabled, class: if .wrap { "w-7 h-8 p-0" } else { "" }) {}
+                            }
                         }
                         if .showPageSize {
-                            row (style: "items-center gap-0.5 ml-1") {
+                            row (style: if .wrap { "items-center gap-0.5 shrink-0" } else { "items-center gap-0.5 ml-1" }) {
                                 for size in .size_candidates {
                                     button f"${size}" { onclick: .SetSize(size, .eventContext), disabled: .disabled || size == .pageSize, style: "px-2 py-0.5 text-xs rounded-md" }
                                 }

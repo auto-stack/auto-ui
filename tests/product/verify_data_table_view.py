@@ -186,6 +186,43 @@ class Native(Session):
     def capture(self, name):
         self.screenshot(Path(name).stem)
 
+    def assert_column_geometry(self, heading, first_row_id, columns):
+        def cell_rects(lines, marker):
+            for index, line in enumerate(lines):
+                row = re.match(r"( +)row #\S+ @rect\(", line)
+                if not row:
+                    continue
+                indent = len(row[1])
+                end = index + 1
+                while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
+                    end += 1
+                if not any(marker in child for child in lines[index + 1:end]):
+                    continue
+                pattern = " " * (indent + 2) + r"container #\S+ @rect\((\d+),(\d+),(\d+),(\d+)\)"
+                rects = [tuple(map(int, match.groups())) for child in lines[index + 1:end]
+                         if (match := re.match(pattern, child))]
+                if rects:
+                    return rects
+            return []
+
+        deadline = time.monotonic() + 1
+        while True:
+            snapshot = self.call("autoui_snapshot", include_styles=False, include_bounds=True)
+            lines = snapshot.splitlines()
+            header = cell_rects(lines, f'"{heading}')
+            body = cell_rects(lines, f'"{first_row_id}\uee03{first_row_id}"')
+            if header and body:
+                break
+            require(time.monotonic() < deadline, f"missing layout bounds for {heading}: {[header, body]}")
+            time.sleep(.04)
+        for row in (header, body):
+            require(len(row) == columns and all(w > 0 and h > 0 for _, _, w, h in row), row)
+            require(max(y for _, y, _, _ in row) < min(y + h for _, y, _, h in row), row)
+            require(all(left[0] + left[2] <= right[0] + 1 for left, right in zip(row, row[1:])), row)
+        require(all(abs(th[0] - td[0]) <= 1 and abs(th[2] - td[2]) <= 1
+                    for th, td in zip(header, body)), [header, body])
+        return {"header": header, "first_row": body}
+
     def close(self, check_refusal=False):
         if self.is_demo or "Exit Database" in self.snapshot():
             try:
@@ -307,6 +344,73 @@ class Vue:
     def rows(self):
         query = "() => Array.from(document.querySelectorAll('tbody button[title]'), el => el.getAttribute('title'))"
         return self.page.evaluate(query) if self.page else self.browser.evaluate(query)
+
+    def database_layout(self, out_dir):
+        page = self.page
+        wide = page.evaluate("""async () => {
+            const table = document.querySelector('table');
+            const header = [...table.tHead.rows[0].cells];
+            const rows = [...table.tBodies[0].rows];
+            const textRight = element => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                return range.getBoundingClientRect().right;
+            };
+            const long = rows[5].cells[1].querySelector('span');
+            const cell = long.parentElement.getBoundingClientRect();
+            const box = long.getBoundingClientRect();
+            const active = document.activeElement;
+            await new Promise(requestAnimationFrame);
+            await Promise.allSettled(rows[0].getAnimations().map(animation => animation.finished));
+            return {
+                priceDelta: Math.abs(textRight(header[3].querySelector('button')) -
+                    textRight(rows[0].cells[3].querySelector('span'))),
+                stockDelta: Math.abs(textRight(header[4].querySelector('button')) -
+                    textRight(rows[0].cells[4].querySelector('span'))),
+                clipped: long.scrollWidth > long.clientWidth &&
+                    getComputedStyle(long).textOverflow === 'ellipsis' &&
+                    box.left >= cell.left && box.right <= cell.right &&
+                    long.title === long.textContent,
+                selected: table.querySelector('button[aria-pressed="true"]')?.title ?? "",
+                focused: active.title,
+                selectedFill: getComputedStyle(rows[0]).backgroundColor,
+                otherFill: getComputedStyle(rows[2]).backgroundColor,
+            };
+        }""")
+        require(wide["priceDelta"] <= 1 and wide["stockDelta"] <= 1 and wide["clipped"], wide)
+        require((wide["selected"], wide["focused"]) == ("3", "1") and
+                wide["selectedFill"] != wide["otherFill"], wide)
+        self.capture(str(out_dir / "wide.png"))
+
+        page.set_viewport_size({"width": 420, "height": 560})
+        narrow = page.evaluate("""() => {
+            const table = document.querySelector('table');
+            const viewport = table.closest('[data-reka-scroll-area-viewport]');
+            const pager = [...document.querySelectorAll('button')].filter(el =>
+                ['首页', '上一页', '下一页', '末页'].includes(el.title) ||
+                (!el.id && ['10', '25', '50'].includes(el.textContent.trim()))
+            );
+            const allVisible = pager.every(el => {
+                const {left, top, right, bottom} = el.getBoundingClientRect();
+                return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
+            });
+            return {allVisible, buttons: pager.length, viewport: viewport.clientWidth,
+                content: viewport.scrollWidth, pageOverflow: document.documentElement.scrollWidth > innerWidth};
+        }""")
+        require(narrow["buttons"] == 7 and narrow["allVisible"] and not narrow["pageOverflow"] and
+                narrow["content"] > narrow["viewport"] > 0, narrow)
+        self.capture(str(out_dir / "narrow.png"))
+        viewport = page.locator("[data-reka-scroll-area-viewport]")
+        viewport.hover(timeout=1500)
+        page.mouse.wheel(600, 0)
+        page.wait_for_function("""() => {
+            const table = document.querySelector('table');
+            const viewport = table.closest('[data-reka-scroll-area-viewport]');
+            const lastColumn = table.tHead.rows[0].cells[5].getBoundingClientRect();
+            return viewport.scrollLeft > 0 && lastColumn.right <= viewport.getBoundingClientRect().right + 1;
+        }""", timeout=1500)
+        self.capture(str(out_dir / "narrow-last-column.png"))
+        return {"wide": wide, "narrow": narrow}
 
     def row_text_contrast(self):
         query = """async () => {
@@ -588,11 +692,15 @@ def run_case(args, session, evidence):
     elif args.case == "visual":
         assert_rows(session, ["2", "10"])
         session.seen("完整的中文表格列名")
-        if isinstance(session, Vue):
+        if isinstance(session, Native):
+            evidence["light_columns"] = session.assert_column_geometry("Amount", "2", 3)
+        else:
             evidence["light_row_contrast"] = session.row_text_contrast()
         session.capture(str(args.out_dir / "light.png"))
         session.press("Theme")
-        if isinstance(session, Vue):
+        if isinstance(session, Native):
+            evidence["dark_columns"] = session.assert_column_geometry("Amount", "2", 3)
+        else:
             evidence["dark_row_contrast"] = session.row_text_contrast()
         session.capture(str(args.out_dir / "dark.png"))
     elif args.case == "statuses":
@@ -628,10 +736,30 @@ def run_case(args, session, evidence):
             require(instance_token(session) != evidence["emitted"], "remount reused the prior token")
     elif args.case == "database":
         session.choose_object("products")
+        sorted_products = ["3", "1", "2", "11", "5", "4", "6", "7", "10", "12"]
         run_steps(session, (
             ("seen", "Unit Price"), ("rows", [str(i) for i in range(1, 11)]),
-            ("press", "Unit Price"), ("rows", ["3", "1", "2", "11", "5", "4", "6", "7", "10", "12"]),
-            ("press", "下一页"), ("rows", ["8", "9"]),
+            ("press", "Unit Price"), ("rows", sorted_products),
+        ))
+        if isinstance(session, Native):
+            session.capture(str(args.out_dir / "wide.png"))
+            evidence["native_columns"] = session.assert_column_geometry("Unit Price", "3", 6)
+        elif session.page:
+            session.press("3")
+            session.key("ArrowDown")
+            evidence["layout"] = session.database_layout(args.out_dir)
+        run_steps(session, (("press", "下一页"), ("rows", ["8", "9"])))
+        if isinstance(session, Vue) and session.page:
+            session.capture(str(args.out_dir / "narrow-page2.png"))
+            session.press("25")
+            assert_rows(session, [*sorted_products, "8", "9"])
+            session.capture(str(args.out_dir / "narrow-size25.png"))
+            session.page.locator("button:not([id])").filter(has_text=re.compile(r"^10$")).click(timeout=1500)
+            assert_rows(session, sorted_products)
+            session.page.set_viewport_size({"width": 1150, "height": 820})
+            session.press("下一页")
+            assert_rows(session, ["8", "9"])
+        run_steps(session, (
             ("press", "8"), ("press", "Open selected record"),
             ("seen", "Record 8 · Northwoods Cranberry Sauce"),
             ("press", "Product Name"), ("rows", ["3", "1", "2", "4", "5", "6", "10", "9", "8", "11"]),

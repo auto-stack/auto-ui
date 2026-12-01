@@ -1,6 +1,6 @@
 # DataTableView
 
-Source: PLAN-127 r3 (SD-01 and SD-02). See the [package and demo instructions](../../../packages/data-table-view/README.md).
+Source: PLAN-127 r3 (SD-01 and SD-02) and r4 (SD-03). See the [package and demo instructions](../../../packages/data-table-view/README.md).
 
 ## Controlled page and requests
 
@@ -11,6 +11,10 @@ The caller owns the data, current page, total count, page size, selection and so
 Sort, selection and page requests are JSON strings containing instanceToken, scopeId, baseRevision and seq. Sort adds key and direction, selection adds rowId, and paging adds page and pageSize. A newly selected sort key starts ascending. Activating the current ascending key requests descending. The caller publishes updated sort and rows together. Unknown or unsortable columns and disabled rows do not emit requests.
 
 The token is unique to the mounted instance and stable during ordinary redraws. Action bindings are invalidated when the displayed action inputs change, including changes made without incrementing revision. Only current actions emit, and the caller validates requests against its current scope and revision. The current selection is projected by ID. The first cell is a focusable selection control, separate from the sort controls. Arrow Up/Down and Home/End move focus among enabled rows. Enter and Space activate the focused control.
+
+## Table layout
+
+Render a record as one horizontal row. Align each column header and its values to the same column and alignment. Keep long values inside their cells. The Vue renderer exposes clipped values in full on hover and lets users scroll horizontally within the table when a narrow pane cannot fit the columns. Pagination stays outside that viewport so navigation and page-size controls remain available without scrolling the columns. DataTableView opts in to wrapping its PaginationControl when space is constrained.
 
 ## Release gate
 

@@ -172,22 +172,22 @@ widget DataTableView (columns: List<DataTableColumn> = [], rows: List<DataTableR
             } else {
                 for epoch in .bindings key: epoch {
                     col (style: "w-full min-h-0 min-w-0 gap-2") {
-                        scroll (style: "w-full min-w-0 min-h-0 border border-border rounded-md") {
-                            table (style: "w-full table-fixed") {
+                        scroll (orientation: "both", style: "w-full min-w-0 min-h-0 border border-border rounded-md") {
+                            table (style: if .display_columns.len() > 3 { "w-full min-w-[36rem] table-fixed" } else { "w-full table-fixed" }) {
                                 table-header {
-                                    table-row (style: "items-center") {
+                                    table-row (style: "w-full items-center bg-muted/50") {
                                         for i, column in .display_columns key: column.key {
-                                            table-head (aria-sort: column.sortState, style: "px-1 py-1 min-w-0") {
+                                            table-head (aria-sort: column.sortState, style: "px-2 py-1 min-w-0") {
                                                 if column.sortable == true {
-                                                    button (id: f"dt-${.instance_token}-column-${i}", title: column.label,
+                                                    button (id: f"dt-${.instance_token}-column-${i}", title: column.label, variant: "ghost",
                                                         text: column.text,
                                                         onclick: .Sort(epoch, column.key), onfocus: .Focus(epoch, "column", column.key),
                                                         onblur: .Blur(epoch, "column", column.key),
                                                         onkeydown.enter.self.stop.prevent: .Sort(epoch, column.key),
                                                         onkeydown.space.self.stop.prevent: .Sort(epoch, column.key),
-                                                        class: "w-full min-w-0 min-h-8 h-auto px-1 text-xs font-semibold whitespace-normal " + column.justify + (if .focus_kind == "column" && .focus_id == column.key { " ring-1 ring-primary" } else { "" })) {}
+                                                        class: "w-full min-w-0 min-h-8 h-auto px-1 text-xs font-semibold text-foreground whitespace-normal " + column.justify + (if .focus_kind == "column" && .focus_id == column.key { " ring-1 ring-primary" } else { "" })) {}
                                                 } else {
-                                                    text column.label { class: "text-xs font-semibold truncate " + column.alignment }
+                                                    span (text: column.label, title: column.label, class: "block w-full px-1 text-xs font-semibold truncate " + column.alignment) {}
                                                 }
                                             }
                                         }
@@ -197,9 +197,9 @@ widget DataTableView (columns: List<DataTableColumn> = [], rows: List<DataTableR
                                     if .status == "ready" {
                                         for i, item in .display_rows key: item.id {
                                             table-row (
-                                                style: if item.id == .selectedId { "items-center bg-primary/15" } else { "items-center border-b border-border" }) {
+                                                style: if item.id == .selectedId { "w-full items-center bg-primary/15 hover:bg-primary/15" } else { "w-full items-center border-b border-border" }) {
                                                 for j, cell in item.cells {
-                                                    table-cell (style: "px-1 py-1 min-w-0") {
+                                                    table-cell (style: "px-2 py-1 min-w-0") {
                                                         if j == 0 {
                                                             button (id: f"dt-${.instance_token}-row-${i}", title: item.id, text: cell.text,
                                                                 disabled: item.disabled, variant: "ghost", aria-pressed: item.id == .selectedId,
@@ -213,7 +213,7 @@ widget DataTableView (columns: List<DataTableColumn> = [], rows: List<DataTableR
                                                                 onkeydown.space.self.stop.prevent: .Select(epoch, item.id),
                                                                 class: "w-full min-w-0 h-8 px-1 text-xs truncate " + cell.justify + (if .focus_kind == "row" && .focus_id == item.id { " ring-1 ring-primary" } else { "" })) {}
                                                         } else {
-                                                            text cell.text { class: "text-xs truncate " + cell.alignment }
+                                                            span (text: cell.text, title: cell.text, class: "block w-full px-1 text-xs truncate " + cell.alignment) {}
                                                         }
                                                     }
                                                 }
@@ -226,8 +226,11 @@ widget DataTableView (columns: List<DataTableColumn> = [], rows: List<DataTableR
                         if .status == "empty" || .rows.len() == 0 {
                             text "没有数据" { style: "p-2 text-sm text-muted-foreground" }
                         }
-                        PaginationControl (page: .page, pageSize: .pageSize, total: .total, hideWhenSingle: false,
-                            showPageSize: .showPageSize, pageSizes: .pageSizes, eventContext: epoch, onchanged: .Page($event)) {}
+                        col (style: "w-full min-w-0 shrink-0 py-1") {
+                            PaginationControl (page: .page, pageSize: .pageSize, total: .total, hideWhenSingle: false,
+                                showPageSize: .showPageSize, pageSizes: .pageSizes, wrap: true,
+                                eventContext: epoch, onchanged: .Page($event)) {}
+                        }
                     }
                 }
             }
