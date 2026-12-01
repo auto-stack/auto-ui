@@ -1,6 +1,7 @@
 //! Use a static project's native resource initializers with the authoring loader.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -10,8 +11,8 @@ use ace_av_core::contract::Value;
 use ace_core::source::{
     age_h0::LegacyWidgetAlias,
     age_package::{
-        compile_age_package, AgePackageComponent, AgePackageDescription, AgeResourceTarget,
-        AgeSceneElement, AgeViewExit,
+        compile_age_package, hierarchy_scene_read_name, AgePackageComponent, AgePackageDescription,
+        AgeResourceTarget, AgeSceneElement, AgeSceneRow, AgeViewExit,
     },
     age_resources::{
         CAP_AGE2D_RESOURCE, CAP_AGE3D_RESOURCE, MATERIAL2D_SCENE_RGBA, MODEL3D_GLB_SYMBOL,
@@ -22,7 +23,8 @@ use serde::Serialize;
 
 use super::{
     assets,
-    document::{Document, Kind},
+    document::{Dimension, Document, Kind},
+    host::Host,
     storage::Storage,
 };
 use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile};
@@ -45,11 +47,23 @@ pub struct NativeProjectIdentity {
     bindings: Vec<ModelBinding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     materials: Vec<MaterialBinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hierarchy: Vec<HierarchyBinding>,
 }
 
 impl NativeProjectIdentity {
     pub fn has_materials(&self) -> bool {
         !self.materials.is_empty()
+    }
+
+    pub fn report_key(&self) -> &'static str {
+        if !self.hierarchy.is_empty() {
+            "ac_hierarchy_project"
+        } else if self.has_materials() {
+            "ac_material_project"
+        } else {
+            "ac_model_project"
+        }
     }
 }
 
@@ -58,6 +72,14 @@ struct MaterialBinding {
     row: String,
     resource: String,
     rgba: [f32; 4],
+}
+
+#[derive(Serialize)]
+struct HierarchyBinding {
+    row: String,
+    parent: Option<u64>,
+    translation: [f32; 3],
+    visible: bool,
 }
 
 pub struct StaticProject {
@@ -94,6 +116,12 @@ fn read_source(path: &Path) -> Result<String, String> {
 }
 
 impl StaticProject {
+    pub fn into_host(self) -> Result<(Host, NativeProjectIdentity), String> {
+        let mut host = Host::with_project(self.document, self.assets, None)?;
+        host.storage = self.storage;
+        Ok((host, self.identity))
+    }
+
     pub fn load(scene: &Path, modules: &ModuleInput, entry: &str) -> Result<Self, String> {
         let root = scene
             .parent()
@@ -148,7 +176,14 @@ impl StaticProject {
         }
         let profile = match component.exits.as_slice() {
             [AgeViewExit::View2d] => AssetProfile::Material,
-            [AgeViewExit::View3d] if component.scene.iter().all(|row| row.kind == "model3d") => {
+            [AgeViewExit::View3d]
+                if component.scene.iter().all(|row| {
+                    matches!(
+                        row.kind.as_str(),
+                        "model3d" | "group3d" | "player3d" | "mob3d"
+                    )
+                }) =>
+            {
                 AssetProfile::Model
             }
             _ => return Err("AC static project requires shape2d or model3d rows".into()),
@@ -167,21 +202,22 @@ impl StaticProject {
         let machine_assets = guest.model_registry();
         let (mut document, assets, behavior, storage) =
             Storage::load_project(scene, &machine_assets)?;
-        if behavior.is_some()
-            || !document.groups.is_empty()
-            || document.assets.len() != machine_assets.len()
-        {
+        if behavior.is_some() || document.assets.len() != machine_assets.len() {
             return Err("AC product scene does not match its static source closure".into());
         }
         let mut identity = NativeProjectIdentity {
             module_sha256: guest.module_sha256().to_owned(),
             bindings: Vec::new(),
             materials: Vec::new(),
+            hierarchy: bind_hierarchy(component, &guest, &mut document)?,
         };
         if matches!(profile, AssetProfile::Material) {
             identity.materials = bind_materials(description, component, &guest, &mut document)?;
         } else {
             identity.bindings = bind_models(description, component, &guest, &document, &assets)?;
+            if document.groups.is_empty() && identity.bindings.len() != document.objects.len() {
+                return Err("AC model product rows differ from the static source closure".into());
+            }
         }
         Ok(Self {
             document,
@@ -219,11 +255,13 @@ fn bind_models(
     document: &Document,
     assets: &assets::Registry,
 ) -> Result<Vec<ModelBinding>, String> {
-    if document.objects.len() != component.scene.len() {
-        return Err("AC model product rows differ from the static source closure".into());
-    }
-    let mut bindings = Vec::with_capacity(document.objects.len());
-    for (row, object) in component.scene.iter().zip(&document.objects) {
+    let mut bindings = Vec::new();
+    for row in component.scene.iter().filter(|row| row.kind == "model3d") {
+        let object = document
+            .objects
+            .iter()
+            .find(|object| object.name == row.name)
+            .ok_or_else(|| format!("AC model product omits row {:?}", row.name))?;
         let AgeResourceTarget::Resource { module, name, port } =
             row_resource(component, &row.name, "model")?
         else {
@@ -244,8 +282,7 @@ fn bind_models(
             .model_at(path)
             .ok_or("model3d asset was not admitted by AC")?;
         let wanted = model.identity.key();
-        if object.name != row.name
-            || object.kind != Kind::Model
+        if object.kind != Kind::Model
             || object.resource.as_deref() != Some(wanted.as_str())
             || assets
                 .get(&wanted)
@@ -265,6 +302,124 @@ fn bind_models(
     Ok(bindings)
 }
 
+fn is_group(row: &AgeSceneRow) -> bool {
+    matches!(row.kind.as_str(), "group2d" | "group3d")
+}
+
+fn bind_hierarchy(
+    component: &AgePackageComponent,
+    guest: &AcAssetGuest,
+    document: &mut Document,
+) -> Result<Vec<HierarchyBinding>, String> {
+    let group_count = component.scene.iter().filter(|row| is_group(row)).count();
+    if document.groups.len() != group_count {
+        return Err("AC hierarchy groups differ from the static source closure".into());
+    }
+    if group_count == 0 {
+        return Ok(Vec::new());
+    }
+    if document.groups.len() + document.objects.len() != component.scene.len() {
+        return Err("AC hierarchy rows differ from the static source closure".into());
+    }
+
+    let state = guest.state();
+    let mut groups = vec![None; component.scene.len()];
+    let mut seen = BTreeSet::new();
+    let mut bindings = Vec::with_capacity(component.scene.len());
+    let dimension = if component.exits == [AgeViewExit::View2d] {
+        Dimension::Two
+    } else {
+        Dimension::Three
+    };
+    let axes = if dimension == Dimension::Two { 2 } else { 3 };
+    for (ordinal, row) in component.scene.iter().enumerate() {
+        let parent = row
+            .parent_row
+            .map(|parent| groups[parent].ok_or("AC hierarchy parent was not admitted"))
+            .transpose()?;
+        let read_name = hierarchy_scene_read_name(ordinal, &row.name);
+        let mut translation = [0.0; 3];
+        let mut visible = true;
+        let has_attr = |name| row.attrs.iter().any(|(key, _)| key == name);
+        if has_attr("position") {
+            for (axis, coordinate) in translation[..axes].iter_mut().enumerate() {
+                let Value::F32(value) = state.scene_value(&read_name, "position", Some(axis))?
+                else {
+                    return Err(format!(
+                        "AC hierarchy position is invalid for {:?}",
+                        row.name
+                    ));
+                };
+                *coordinate = value;
+            }
+        }
+        if has_attr("visible") {
+            let Value::Bool(value) = state.scene_value(&read_name, "visible", None)? else {
+                return Err(format!(
+                    "AC hierarchy visibility is invalid for {:?}",
+                    row.name
+                ));
+            };
+            visible = value;
+        }
+        let (id, target_parent, target_translation, target_visible) = if is_group(row) {
+            let group = document
+                .groups
+                .iter_mut()
+                .find(|group| group.name == row.name && group.dimension == dimension)
+                .ok_or_else(|| format!("AC hierarchy omits group {:?}", row.name))?;
+            groups[ordinal] = Some(group.id);
+            (
+                group.id,
+                group.parent,
+                &mut group.translation,
+                &mut group.visible,
+            )
+        } else {
+            let object = document
+                .objects
+                .iter_mut()
+                .find(|object| object.name == row.name)
+                .ok_or_else(|| format!("AC hierarchy omits object {:?}", row.name))?;
+            let kind_matches = match row.kind.as_str() {
+                "shape2d" => object.kind.is_2d(),
+                "player3d" => object.kind == Kind::Player,
+                "mob3d" => object.kind == Kind::Mob,
+                "model3d" => object.kind == Kind::Model,
+                _ => false,
+            };
+            if !kind_matches {
+                return Err(format!("AC hierarchy kind differs for {:?}", row.name));
+            }
+            (
+                object.id,
+                object.parent,
+                &mut object.translation,
+                &mut object.visible,
+            )
+        };
+        if !seen.insert(id)
+            || target_parent != parent
+            || *target_translation != translation
+            || *target_visible != visible
+        {
+            return Err(format!(
+                "generated hierarchy differs from AC scene row {:?}",
+                row.name
+            ));
+        }
+        *target_translation = translation;
+        *target_visible = visible;
+        bindings.push(HierarchyBinding {
+            row: row.name.clone(),
+            parent,
+            translation,
+            visible,
+        });
+    }
+    Ok(bindings)
+}
+
 fn bind_materials(
     description: &AgePackageDescription,
     component: &AgePackageComponent,
@@ -274,6 +429,7 @@ fn bind_materials(
     let mut targets = Vec::new();
     for row in &component.scene {
         match &row.element {
+            AgeSceneElement::Group2d => {}
             AgeSceneElement::Shape2d => {
                 targets.push((
                     row.name.clone(),

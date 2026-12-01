@@ -123,9 +123,8 @@ impl App {
         };
         let path = self.open.as_deref().ok_or("AC project requires --open")?;
         let project = StaticProject::load(path, modules, self.ac_entry.as_deref().unwrap_or("main"))?;
-        let mut host = Host::with_project(project.document, project.assets, None)?;
-        host.storage = project.storage;
-        self.ac_identity = Some(project.identity);
+        let (host, identity) = project.into_host()?;
+        self.ac_identity = Some(identity);
         Ok(Some(host))
     }
 }

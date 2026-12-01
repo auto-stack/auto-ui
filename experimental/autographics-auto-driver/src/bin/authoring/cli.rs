@@ -13,15 +13,18 @@ pub(super) fn run() {
         .into_iter()
         .filter(|option| args.iter().any(|arg| arg == option))
         .collect();
+    let ac_project_arguments = ["--open", "--inspect"]
+        .into_iter()
+        .filter(|option| args.iter().any(|arg| arg == option))
+        .collect::<Vec<_>>();
     if !ac_options.is_empty()
         && (ac_options.len() != 1
             || value(ac_options[0]).is_none_or(|path| path.starts_with("--"))
-            || value("--open").is_none_or(|path| path.starts_with("--"))
-            || args
-                .iter()
-                .any(|arg| arg == "--behavior" || arg == "--inspect"))
+            || ac_project_arguments.len() != 1
+            || value(ac_project_arguments[0]).is_none_or(|path| path.starts_with("--"))
+            || args.iter().any(|arg| arg == "--behavior"))
     {
-        eprintln!("AC static project requires --open and either --ac-modules <directory> or --ac-load <directory>");
+        eprintln!("AC static project requires --open or --inspect and either --ac-modules <directory> or --ac-load <directory>");
         std::process::exit(2);
     }
     let ac_entry = value("--ac-entry");
@@ -89,19 +92,42 @@ pub(super) fn run() {
     }
     if let Some(path) = value("--inspect") {
         let result = (|| {
-            let (doc, assets, code, _) =
-                autographics_auto_driver::authoring::storage::Storage::load_project(
-                    std::path::Path::new(&path),
-                    &Default::default(),
-                )?;
-            let mut h = Host::with_project(doc, assets, code)?;
+            let path = std::path::Path::new(&path);
+            let load = || {
+                let (doc, assets, code, _) =
+                    autographics_auto_driver::authoring::storage::Storage::load_project(
+                        path,
+                        &Default::default(),
+                    )?;
+                Host::with_project(doc, assets, code)
+            };
+            #[cfg(windows)]
+            let (mut h, identity) = if let Some(modules) = &ac_modules {
+                let (host, identity) = StaticProject::load(
+                    path,
+                    modules,
+                    ac_entry.as_deref().unwrap_or("main"),
+                )?
+                .into_host()?;
+                (host, Some(identity))
+            } else {
+                (load()?, None)
+            };
+            #[cfg(not(windows))]
+            let mut h = load()?;
             h.frame(None)?;
             let two = h.rt.capture(h.two, "reopen-2d").ok_or("2d capture")?.0;
             let three = h.rt.capture(h.three, "reopen-3d").ok_or("3d capture")?.0;
-            println!(
-                "{}",
-                serde_json::json!({"closure_verified":true,"document":h.editor.document,"hash":h.editor.document.hash()?,"two":two,"three":three,"history":h.editor.history(),"selection":h.editor.selection,"dirty":h.editor.dirty(),"world":h.editor.preview.objects,"interaction":h.interaction_snapshot()})
-            );
+            let report = serde_json::json!({"closure_verified":true,"document":h.editor.document,"hash":h.editor.document.hash()?,"two":two,"three":three,"history":h.editor.history(),"selection":h.editor.selection,"dirty":h.editor.dirty(),"world":h.editor.preview.objects,"interaction":h.interaction_snapshot()});
+            #[cfg(windows)]
+            let report = {
+                let mut report = report;
+                if let Some(identity) = identity {
+                    report[identity.report_key()] = serde_json::json!(identity);
+                }
+                report
+            };
+            println!("{report}");
             Ok::<_, String>(())
         })();
         if let Err(e) = result {
@@ -351,12 +377,7 @@ pub(super) fn run() {
             data.insert("document".into(), serde_json::json!(h.editor.document));
             #[cfg(windows)]
             if let Some(identity) = &app.ac_identity {
-                let key = if identity.has_materials() {
-                    "ac_material_project"
-                } else {
-                    "ac_model_project"
-                };
-                data.insert(key.into(), serde_json::json!(identity));
+                data.insert(identity.report_key().into(), serde_json::json!(identity));
             }
             data.insert("two".into(), serde_json::json!(two));
             data.insert("three".into(), serde_json::json!(three));
