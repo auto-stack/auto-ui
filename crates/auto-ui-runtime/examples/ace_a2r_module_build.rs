@@ -12,13 +12,19 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let at = manifest.join("../../examples/ui/ace-node-counter/src/front/app.at");
-    let src = std::fs::read_to_string(&at).expect("counter fixture readable");
-    let path = at.to_string_lossy().to_string();
+    let fixtures = [
+        manifest.join("../../examples/ui/ace-node-counter/src/front/app.at"),
+        manifest.join("tests/fixtures/plan1074/theme-counter.at"),
+    ];
     let out = manifest.join("../../target/ace-a2r-mod");
-    let dll = auto_ui_runtime::ui::ace_a2r_guest::build_module(&src, &path, &out)
-        .expect("A2R counter module builds");
-    let receipt = out.join("app.a2rmod.json");
-    println!("module: {}", dll.display());
-    println!("receipt: {}", receipt.display());
+    for at in fixtures {
+        let src = std::fs::read_to_string(&at).expect("fixture readable");
+        let path = at.to_string_lossy().to_string();
+        let dll = auto_ui_runtime::ui::ace_a2r_guest::build_module(&src, &path, &out)
+            .unwrap_or_else(|error| panic!("A2R module build for {}: {error}", at.display()));
+        let stem = at.file_stem().unwrap().to_string_lossy();
+        let receipt = out.join(format!("{stem}.a2rmod.json"));
+        println!("module: {}", dll.display());
+        println!("receipt: {}", receipt.display());
+    }
 }

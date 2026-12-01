@@ -1,0 +1,40 @@
+// PLAN-1074 T-02 (W3) fixture: the 002 counter's state shape without the
+// external `use themes.themes` package import — one int cell, one str cell,
+// one bool cell, an f-string text leaf and inline-lambda buttons. The
+// original 002 source keeps its package/design face; this fixture exercises
+// the A2R module's str/bool read-back and text interpolation.
+node ThemeCounter {
+    msg { Inc, Dec, ToggleDark, UseSolarized, UseAuto }
+
+    model {
+        var count int = 0
+        var theme_name str = "Auto"
+        var dark_mode bool = false
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col {
+            text "ThemeCounter"
+            row {
+                button "-" { onclick: .Dec }
+                button "+" { onclick: .Inc }
+                button "切换明暗" { onclick: .ToggleDark }
+                button "Auto" { onclick: .UseAuto }
+                button "Solarized" { onclick: .UseSolarized }
+            }
+        }
+    }
+
+    on {
+        .Inc -> { .count += 1 }
+        .Dec -> { .count -= 1 }
+        .ToggleDark -> { .dark_mode = !.dark_mode }
+        .UseAuto -> { .theme_name = "Auto" }
+        .UseSolarized -> { .theme_name = "Solarized" }
+    }
+}

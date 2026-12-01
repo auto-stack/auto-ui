@@ -225,7 +225,9 @@ impl A2rGuestEngine {
         let mut cells = Vec::with_capacity(8);
         for row in receipt["cells"].as_array().into_iter().flatten() {
             let width = row["width"].as_u64().unwrap_or(0);
-            if !matches!(width, 1 | 4 | 8) {
+            let spelling = row["type"].as_str().unwrap_or_default();
+            let str_cell = width == 16 && spelling == "str";
+            if !matches!(width, 1 | 4 | 8) && !str_cell {
                 return Err(format!(
                     "a2r.module.mismatch: cell `{}` has width {width}",
                     row["name"].as_str().unwrap_or_default()
@@ -233,7 +235,7 @@ impl A2rGuestEngine {
             }
             cells.push(Cell {
                 name: row["name"].as_str().unwrap_or_default().to_string(),
-                spelling: row["type"].as_str().unwrap_or_default().to_string(),
+                spelling: spelling.to_string(),
                 width: width as u32,
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
             });
@@ -338,6 +340,12 @@ impl A2rGuestEngine {
         let copy = self.instance(identity).ok()?;
         let mut states = Vec::with_capacity(self.cells.len());
         for cell in &self.cells {
+            if cell.spelling == "str" {
+                // A `str` cell is copied out through its byte-copy export.
+                let text = read_text(copy, &cell.symbol).ok()?;
+                states.push((cell.name.clone(), AceStateValue::Str(text)));
+                continue;
+            }
             let address = copy.address(&cell.symbol).ok()?;
             // Safety: the getter's frame is `() -> i64`, verified at load.
             let word = unsafe {

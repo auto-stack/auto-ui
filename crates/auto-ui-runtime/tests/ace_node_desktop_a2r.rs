@@ -49,6 +49,28 @@ fn load_counter(module_dir: &Path, instances: usize) -> NodeDesktopBridge {
         .expect("the counter loads as A2R")
 }
 
+fn theme_counter_fixture() -> (String, String) {
+    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan1074/theme-counter.at");
+    let src = std::fs::read_to_string(&at).expect("theme counter readable");
+    (src, at.to_string_lossy().to_string())
+}
+
+fn load_theme_counter(module_dir: &Path, instances: usize) -> NodeDesktopBridge {
+    let (src, path) = theme_counter_fixture();
+    NodeDesktopBridge::load_a2r(&src, &path, instances, Some(module_dir))
+        .expect("the theme counter loads as A2R")
+}
+
+fn state_of(bridge: &NodeDesktopBridge, instance: usize, name: &str) -> AceStateValue {
+    bridge
+        .states(instance)
+        .unwrap_or_else(|| panic!("instance {instance} live"))
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| panic!("no `{name}` field on instance {instance}"))
+}
+
 fn count_of(bridge: &NodeDesktopBridge, instance: usize) -> i32 {
     bridge
         .states(instance)
@@ -146,6 +168,62 @@ fn a2r_node_desktop_counter_runs_in_generated_rust() {
     // Six events, six handler calls in the generated Rust — a host that
     // filled the state from anywhere else cannot show this number.
     assert_eq!(bridge.evidence()["guest_dispatches"], 6);
+    assert!(bridge.errors.is_empty(), "errors: {:?}", bridge.errors);
+}
+
+#[test]
+fn a2r_node_desktop_str_and_bool_cells_read_back() {
+    ui980::require_prepared();
+    let dir = module_dir();
+    assert!(
+        dir.join("theme-counter.a2rmod.json").is_file(),
+        "PREPARATION_REQUIRED: build the module pair with `cargo run -p auto-ui-runtime --features ace-bridge --example ace_a2r_module_build`"
+    );
+    let mut bridge = load_theme_counter(&dir, 1);
+    let session = bridge.open().expect("open");
+
+    // Initial values come from the module: int/str/bool cells + static text.
+    assert_eq!(count_of(&bridge, 0), 0);
+    assert_eq!(
+        state_of(&bridge, 0, "theme_name"),
+        AceStateValue::Str("Auto".to_string())
+    );
+    assert_eq!(
+        state_of(&bridge, 0, "dark_mode"),
+        AceStateValue::Bool(false)
+    );
+    let (texts, _) = host_session_display(session).expect("session display");
+    assert_eq!(texts[0], vec!["ThemeCounter".to_string()]);
+
+    // Button order: 0=Dec, 1=Inc, 2=ToggleDark, 3=Auto, 4=Solarized.
+    push_event(0, 1);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 1, "Inc");
+    push_event(0, 0);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 0, "Dec");
+    push_event(0, 2);
+    bridge.step();
+    assert_eq!(
+        state_of(&bridge, 0, "dark_mode"),
+        AceStateValue::Bool(true),
+        "ToggleDark"
+    );
+    push_event(0, 4);
+    bridge.step();
+    assert_eq!(
+        state_of(&bridge, 0, "theme_name"),
+        AceStateValue::Str("Solarized".to_string()),
+        "UseSolarized"
+    );
+    push_event(0, 3);
+    bridge.step();
+    assert_eq!(
+        state_of(&bridge, 0, "theme_name"),
+        AceStateValue::Str("Auto".to_string()),
+        "UseAuto"
+    );
+    assert_eq!(bridge.evidence()["guest_dispatches"], 5);
     assert!(bridge.errors.is_empty(), "errors: {:?}", bridge.errors);
 }
 
