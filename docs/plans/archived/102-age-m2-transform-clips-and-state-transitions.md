@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-11-17
 updated_at: 2026-12-01
 plan_revision: 2
-current_step: 9
+current_step: 10
 total_steps: 10
 depends_on: [auto-ui/PLAN-034, auto-ui/PLAN-100, auto-lang/PLAN-985, auto-lang/PLAN-981]
 supersedes_spec_components: []
@@ -126,7 +126,7 @@ frontmatter为最终owner并集，不等整包依赖全部完成才做局部任�
 | T-07 / work | T-03..06完成 | 核本次全部受影响文件/必要consumer的冻结并集、health/格式/警告与SD候选；缺required不execution_done。 | AC-05 | [x] 两仓冻结 SHA、锁/格式、直接消费者及已知排除核对。 |
 | T-08 / review | work全齐/停写冻结SHA | 同一唯一树独立重建全部AC/Case/资源/旧例/Spec/后延；needs_fix回work，phase总绿不替本包。 | AC-06 | [x] 两仓冻结复审、正反控和规范见 §9。 |
 | T-09 / merge | T-08 pass | 核正式来源/冻结门、沉淀已交AV与中立Spec、合入/归档，交AV能力包；AC/A2R仍具名待交，不签总三端。 | AC-07 | [x] 两仓主线、规范、固定组与真实落主 GPU 结果见 §9。 |
-| T-10 / merge | T-09 | 全输出/缓存/测试目录对账，摘要折Plan，清自有scope/树/分支（fresh wt-guard clean），更新登记；不删其他repo同号scope。 | AC-08 | [ ] |
+| T-10 / merge | T-09 | 全输出/缓存/测试目录对账，摘要折Plan，清自有scope/树/分支（fresh wt-guard clean），更新登记；不删其他repo同号scope。 | AC-08 | [x] 双仓工作树、分支及自有材料已清理，登记已回读。 |
 
 唯一工作树为 `D:/autostack/.wt/ui-102/auto-ui` 和 `D:/autostack/.wt/ui-102/auto-lang`，两仓分支均为 `codex/plan-ui-102-dev`。同组 SDK 按 owner 现规约解析，禁止 junction/symlink。材料使用 `D:/autostack/plan-artifacts/plan-102/` 下独立的 `auto-ui`、`auto-lang` 两个范围。
 
@@ -196,6 +196,10 @@ stage: goal | plan_id: PLAN-102 | plan_revision: r2 | round: 4 | from: review | 
 2026-12-01 stage: merge | checkpoints: landed、canonical_verified | PLAN-102 r2。两仓先 AutoLang `06d8bf8222→7281ffbf80751d290bb5f006ced4249070d8639c`，再 AutoUI `bd15eac1→14d1038f034b848a3852194272c555a970db5f5d` 执行 `git merge --ff-only`。无合并提交，主线规范 blob 与已复审版本一致，依赖 SDK 保持冻结。用同 SHA 的调试 `age-scene-player` 读取 AutoUI 主检出的正式作者源，`--clips --tick 0.025 --send Pause --step 0.01` 实际 GPU 回读 480×320，1.728s，SHA-256 `beaf9272cca3d3721df7f26114f6d09cc8becd3d289306e63c1d8c3e780dd7c6`，与冻结证据一致。IF-AGE-GFX-AV/CLIP 正式交付。机器未安装该播放器的主线发布产物，本次完成源码与调试验收。
 
 2026-12-01 stage: merge | checkpoint: archived | PLAN-102 r2。计划归档到 `docs/plans/archived/102-age-m2-transform-clips-and-state-transitions.md`，导航从 AutoUI 计划 README 与扩展设计指向正式归档。T-01 至 T-09 共 9/10，T-10 待独立材料和工作树清理。
+
+2026-12-01 stage: merge | checkpoint: cleaned | PLAN-102 r2 | outcome: pass。归档提交 `34cd305beb7ca37fbd869a1ddac0119cb35c5081` 已在 AutoUI `master`。移除前两工作树、材料分别经 fresh `wt-guard.ps1` clean；`git worktree remove` 和 `git branch -d` 成功，已验证两树、两分支和空组均消失。材料范围 `plan-102/{auto-lang,auto-ui}` 共 5191 个文件、184525450 字节移入回收站，原路径已核不存在，登记回读为 `deleted-at-merge`。无留存 hold。两主检出在计划交付路径上干净，原有其他会话修改与根锁不在任何本计划提交中。本计划未触发 AutoLang 整仓批量回归。
+
+stage: goal | plan_id: PLAN-102 | plan_revision: r2 | round: 5 | from: merge | to: done | status: archived | outcome: pass | worktree: cleaned | commit: AutoLang `7281ffbf80751d290bb5f006ced4249070d8639c` / AutoUI `14d1038f034b848a3852194272c555a970db5f5d` | next: done
 
 ## 10. 待澄清事项
 
