@@ -9,19 +9,23 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use ace_av::age_package::project_scene_asset_rows;
+use ace_av_core::contract::Value;
+use ace_av_core::owned_text::StrArena;
 use ace_core::source::age_h0::LegacyWidgetAlias;
-use ace_core::source::age_package::AgePackageDescription;
+use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
 use ace_core::source::age_resources::{
-    CAP_AGE2D_TILEMAP, CAP_AGE3D_SCENE_ASSET, SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+    SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::{self, AcmodEntryKind, AcmodProduct};
 use ace_native::acmod_host::{self as host, HostArg, HostFrame, HostTable};
-use ace_native::acmod_load::{self, LoadedModule, Receipt};
+use ace_native::acmod_load::{self, LoadedModule, Receipt, SceneReadKind};
 use agp::render2d::tilemap::MapError;
 use agp::render2d::tilemap_gpu::TileMapFiles;
 
-use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
+use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::SceneAsset;
 
@@ -33,20 +37,28 @@ fn error(detail: impl Into<String>) -> MapError {
 pub(crate) enum AssetProfile {
     Map,
     Scene,
+    Pbr,
+    Clips,
 }
 
 impl AssetProfile {
-    fn capability(self) -> &'static str {
+    fn capabilities(self) -> &'static [&'static str] {
         match self {
-            Self::Map => CAP_AGE2D_TILEMAP,
-            Self::Scene => CAP_AGE3D_SCENE_ASSET,
+            Self::Map => &[CAP_AGE2D_TILEMAP],
+            Self::Scene => &[CAP_AGE3D_SCENE_ASSET],
+            Self::Pbr => &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR],
+            Self::Clips => &[
+                CAP_AGE3D_SCENE_ASSET,
+                CAP_AGE3D_OPAQUE_PBR,
+                CAP_AGE3D_TRANSFORM_CLIPS,
+            ],
         }
     }
 
     fn resource_symbol(self) -> &'static str {
         match self {
             Self::Map => TILE_MAP_LOAD_SYMBOL,
-            Self::Scene => SCENE_ASSET_LOAD_SYMBOL,
+            Self::Scene | Self::Pbr | Self::Clips => SCENE_ASSET_LOAD_SYMBOL,
         }
     }
 }
@@ -54,7 +66,7 @@ impl AssetProfile {
 pub struct AcAssetModule {
     pub(crate) sources: Vec<(String, String)>,
     pub(crate) entry: String,
-    profile: AssetProfile,
+    pub(crate) profile: AssetProfile,
     product: AcmodProduct,
     receipt: Receipt,
     loaded: LoadedModule,
@@ -151,12 +163,11 @@ impl AcAssetModule {
                 provider: None,
             })
             .collect();
-        let capabilities = [
-            PACKAGES_CAPABILITY,
-            "ac.runtime.text.v1",
-            profile.capability(),
-        ]
-        .map(str::to_owned);
+        let capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
+            .into_iter()
+            .chain(profile.capabilities().iter().copied())
+            .map(str::to_owned)
+            .collect();
         let product = acmod::build_root_package(
             &inputs,
             &format!("app::{entry}"),
@@ -224,6 +235,27 @@ impl AcAssetModule {
         Ok(unsafe { export.address() })
     }
 
+    fn candidate_entry(&self, message: &str) -> Result<CandidateEntry, MapError> {
+        let entry = self
+            .product
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.kind == AcmodEntryKind::Handler && entry.msg.as_deref() == Some(message)
+            })
+            .ok_or_else(|| error(format!("unknown AC scene message {message:?}")))?;
+        if entry.params != ["i64"] {
+            return Err(error(format!(
+                "unsupported AC scene message frame {message:?}"
+            )));
+        }
+        let symbol = self.receipt.candidate_symbols[entry.ordinal as usize]
+            .as_deref()
+            .ok_or_else(|| error(format!("missing AC candidate entry for {message:?}")))?;
+        // The source and receipt agree on the root-only handler and candidate ABI.
+        Ok(unsafe { std::mem::transmute(self.address(symbol)?) })
+    }
+
     fn camera(&self, root: i64, name: &str) -> Result<i32, String> {
         let cell = self
             .product
@@ -264,11 +296,13 @@ struct AssetHost {
     admitted: BTreeMap<String, ImportedAsset>,
     origins: BTreeMap<String, String>,
     scene_identities: BTreeSet<String>,
+    animated_paths: BTreeSet<String>,
     retained: [usize; 3],
     digest: [u8; host::ASSET_DIGEST_BYTES as usize],
     failure: Option<MapError>,
 }
 
+#[derive(Clone)]
 enum ImportedAsset {
     Map(Arc<TileMapFiles>),
     Scene(Arc<SceneAsset>),
@@ -284,12 +318,17 @@ impl AssetHost {
                     AssetProfile::Map => {
                         ImportedAsset::Map(Arc::new(TileMapFiles::load(&self.root, path)?))
                     }
-                    AssetProfile::Scene => {
+                    AssetProfile::Scene | AssetProfile::Pbr | AssetProfile::Clips => {
                         if count >= MAX_ASSETS {
                             return Err(error("resource limit: mounted scene asset count"));
                         }
                         let host = NeutralGfxHost::new(Vec::new(), &self.root);
-                        let imported = host.scene_asset(path).map_err(error)?;
+                        let imported = if self.animated_paths.contains(path) {
+                            host.animated_scene_asset(path)
+                        } else {
+                            host.scene_asset(path)
+                        }
+                        .map_err(error)?;
                         let digest = &imported.identity.closure_sha256;
                         if !self.scene_identities.contains(digest) {
                             let retained = [0, 1, 2].map(|index| {
@@ -389,6 +428,7 @@ type CandidateEntry = extern "C" fn(i64, i64, i64) -> i32;
 
 pub(crate) struct CandidateState<'a> {
     module: &'a AcAssetModule,
+    host: &'a RefCell<AssetHost>,
     root: i64,
 }
 
@@ -396,10 +436,86 @@ impl CandidateState<'_> {
     pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {
         self.module.camera(self.root, name)
     }
+
+    pub(crate) fn scene_value(
+        &self,
+        row: &str,
+        attr: &str,
+        axis: Option<usize>,
+    ) -> Result<Value, String> {
+        let read = self
+            .module
+            .receipt
+            .scene_reads
+            .iter()
+            .find(|read| (read.row.as_str(), read.attr.as_str(), read.axis) == (row, attr, axis))
+            .ok_or_else(|| format!("missing AC scene evaluator {row}.{attr}[{axis:?}]"))?;
+        let address = self
+            .module
+            .address(&read.symbol)
+            .map_err(|error| error.to_string())?;
+        // The verified scene read copies the scalar or owned text to the host.
+        let call: extern "C" fn(i64, i64, i32) -> i32 = unsafe { std::mem::transmute(address) };
+        let mut bytes = [0u8; 128];
+        let n = call(self.root, bytes.as_mut_ptr() as i64, bytes.len() as i32);
+        if read.kind == SceneReadKind::Text {
+            if let Ok(len) = usize::try_from(n) {
+                if let Some(text) = bytes.get(..len) {
+                    return Ok(Value::Str(StrArena::new().alloc(text)));
+                }
+            }
+            if let Some(cap) = n
+                .checked_neg()
+                .and_then(|cap| usize::try_from(cap).ok())
+                .filter(|cap| *cap > bytes.len() && *cap <= MAX_JSON)
+            {
+                let mut text = vec![0u8; cap];
+                let copied = call(self.root, text.as_mut_ptr() as i64, cap as i32);
+                if copied == cap as i32 {
+                    return Ok(Value::Str(StrArena::new().alloc(&text)));
+                }
+            }
+            return Err(format!(
+                "AC text evaluator returned invalid length or status {n}"
+            ));
+        }
+        if n != 4 {
+            if let Some(name) = ace_native::acmod_state::status_name(n) {
+                return Err(format!("AC scalar evaluator: {name} ({n})"));
+            }
+            return Err(format!(
+                "AC scalar evaluator returned invalid length or status {n}"
+            ));
+        }
+        let word = i32::from_le_bytes(bytes[..4].try_into().expect("four-byte carrier"));
+        match read.kind {
+            SceneReadKind::Int => Ok(Value::I32(word)),
+            SceneReadKind::Float => Ok(Value::F32(f32::from_bits(word as u32))),
+            SceneReadKind::Bool if word == 0 || word == 1 => Ok(Value::Bool(word != 0)),
+            _ => Err("invalid AC scene value carrier".into()),
+        }
+    }
+
+    pub(crate) fn scene_files(
+        &self,
+        path: &str,
+        animated: bool,
+    ) -> Result<Arc<SceneAsset>, String> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Scene(files)) if files.animation.is_some() == animated => {
+                Ok(Arc::clone(files))
+            }
+            Some(ImportedAsset::Scene(_)) => {
+                Err("unsupported: animations require explicit node animation profile".into())
+            }
+            _ => Err(format!("AC package did not admit scene {path:?}")),
+        }
+    }
 }
 
 struct CandidateCall<'a, F, T> {
     module: &'a AcAssetModule,
+    host: &'a RefCell<AssetHost>,
     check: Option<F>,
     result: Option<Result<T, MapError>>,
 }
@@ -416,10 +532,11 @@ where
     let result = catch_unwind(AssertUnwindSafe(|| {
         check(CandidateState {
             module: call.module,
+            host: call.host,
             root,
         })
     }))
-    .unwrap_or_else(|_| Err(error("tile-map candidate validation panicked")));
+    .unwrap_or_else(|_| Err(error("graphics candidate validation panicked")));
     let status = if result.is_ok() { 0 } else { host::ST_DENIED };
     call.result = Some(result);
     status
@@ -484,6 +601,27 @@ impl AcAssetGuest {
                 ))
             })
             .collect();
+        let mut animated_paths = BTreeSet::new();
+        if matches!(module.profile, AssetProfile::Clips) {
+            if let Some((index, component)) =
+                description
+                    .components
+                    .iter()
+                    .enumerate()
+                    .find(|(_, component)| {
+                        component.module == description.entry
+                            && component.exits.contains(&AgeViewExit::View3d)
+                    })
+            {
+                for row in project_scene_asset_rows(description, index).map_err(error)? {
+                    if component.scene.iter().any(|element| {
+                        element.name == row.name && matches!(&element.element, AgeSceneElement::SceneAsset(projection) if projection.has_clip)
+                    }) {
+                        animated_paths.insert(row.path);
+                    }
+                }
+            }
+        }
         let mut root = vec![0u64; (state.size as usize).div_ceil(8)];
         let host = Box::new(RefCell::new(AssetHost {
             root: asset_root.to_owned(),
@@ -491,6 +629,7 @@ impl AcAssetGuest {
             admitted: BTreeMap::new(),
             origins,
             scene_identities: BTreeSet::new(),
+            animated_paths,
             retained: [0; 3],
             digest: [0; host::ASSET_DIGEST_BYTES as usize],
             failure: None,
@@ -527,13 +666,21 @@ impl AcAssetGuest {
         } else {
             Err(error(format!(
                 "{} ({status})",
-                host::status_name(status).unwrap_or("ac.state.failure")
+                ace_native::acmod_state::status_name(status).unwrap_or("ac.state.failure")
             )))
         }
     }
 
     pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {
         self.module.camera(self.root.as_ptr() as i64, name)
+    }
+
+    pub(crate) fn state(&self) -> CandidateState<'_> {
+        CandidateState {
+            module: &self.module,
+            host: &self.host,
+            root: self.root.as_ptr() as i64,
+        }
     }
 
     pub(crate) fn replace_module(
@@ -565,31 +712,57 @@ impl AcAssetGuest {
     {
         let root = self.root.as_mut_ptr() as i64;
         let Some(tick) = self.module.tick else {
-            return check(CandidateState {
-                module: &self.module,
-                root,
-            });
+            return check(self.state());
+        };
+        self.candidate(tick, root, check)
+    }
+
+    pub(crate) fn send<T, F>(&mut self, message: &str, check: F) -> Result<T, MapError>
+    where
+        F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
+    {
+        let entry = self.module.candidate_entry(message)?;
+        let root = self.root.as_mut_ptr() as i64;
+        self.candidate(entry, root, check)
+    }
+
+    fn candidate<T, F>(&mut self, entry: CandidateEntry, root: i64, check: F) -> Result<T, MapError>
+    where
+        F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
+    {
+        let (admitted, identities, retained) = {
+            let host = self.host.borrow();
+            (
+                host.admitted.clone(),
+                host.scene_identities.clone(),
+                host.retained,
+            )
         };
         let mut call = CandidateCall {
             module: &self.module,
+            host: &self.host,
             check: Some(check),
             result: None,
         };
-        let status = tick(
+        let status = entry(
             root,
             (&mut call as *mut CandidateCall<'_, F, T>) as i64,
             check_candidate::<F, T> as *const () as i64,
         );
-        if let Some(failure) = self.host.borrow_mut().failure.take() {
-            return Err(failure);
+        let mut host = self.host.borrow_mut();
+        let failure = host.failure.take();
+        let result = match (failure, call.result) {
+            (Some(failure), _) | (None, Some(Err(failure))) => Err(failure),
+            (None, result) => Self::check(status).and_then(|()| {
+                result.ok_or_else(|| error("AC entry did not validate the candidate"))?
+            }),
+        };
+        if result.is_err() {
+            host.admitted = admitted;
+            host.scene_identities = identities;
+            host.retained = retained;
         }
-        match call.result {
-            Some(Err(failure)) => Err(failure),
-            result => {
-                Self::check(status)?;
-                result.ok_or_else(|| error("AC Life.Tick did not validate the candidate"))?
-            }
-        }
+        result
     }
 
     pub(crate) fn map_files(&self, path: &str) -> Result<Arc<TileMapFiles>, MapError> {
@@ -599,19 +772,27 @@ impl AcAssetGuest {
         }
     }
 
-    pub(crate) fn scene_files(&self, path: &str) -> Result<Arc<SceneAsset>, MapError> {
-        match self.host.borrow().admitted.get(path) {
-            Some(ImportedAsset::Scene(files)) => Ok(Arc::clone(files)),
-            _ => Err(error(format!("AC package did not admit scene {path:?}"))),
-        }
-    }
-
     pub(crate) fn reopen(
         &self,
         asset_root: &Path,
         description: &AgePackageDescription,
     ) -> Result<Self, MapError> {
         Self::open(Rc::clone(&self.module), asset_root, description)
+    }
+
+    pub(crate) fn same_scene_assets(&self, other: &Self) -> bool {
+        let current = self.host.borrow();
+        let next = other.host.borrow();
+        current.admitted.len() == next.admitted.len()
+            && current
+                .admitted
+                .iter()
+                .all(|(path, asset)| match (asset, next.admitted.get(path)) {
+                    (ImportedAsset::Scene(old), Some(ImportedAsset::Scene(new))) => {
+                        old.identity == new.identity
+                    }
+                    _ => false,
+                })
     }
 }
 

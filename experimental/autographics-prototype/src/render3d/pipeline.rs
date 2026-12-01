@@ -562,6 +562,33 @@ struct MirroredMeshes {
     shadow: [wgpu::RenderPipeline; 4],
 }
 
+pub struct StagedOpaquePbr<'a> {
+    pipeline: &'a mut MeshPipeline,
+    update: PbrUpdate,
+}
+
+enum PbrUpdate {
+    Unchanged,
+    Frame { resources: Option<PbrGpu>, frame: OpaquePbrFrame },
+    Clear,
+}
+
+impl StagedOpaquePbr<'_> {
+    pub fn publish(self) {
+        let pipeline = self.pipeline;
+        match self.update {
+            PbrUpdate::Unchanged => return,
+            PbrUpdate::Frame { resources: Some(resources), frame } => pipeline.pbr = Some((resources, frame)),
+            PbrUpdate::Frame { resources: None, frame } => {
+                let (_, current) = pipeline.pbr.as_mut().expect("staged PBR update reuses the existing resources");
+                *current = frame;
+            }
+            PbrUpdate::Clear => pipeline.pbr = None,
+        }
+        pipeline.opaque_pbr_revision = pipeline.opaque_pbr_revision.wrapping_add(1);
+    }
+}
+
 impl MeshPipeline {
     /// Update an optional bounded, depth-tested editor-only line pass.
     /// Invalid input leaves the previous state untouched; disabled means no draw or upload.
@@ -633,14 +660,23 @@ impl MeshPipeline {
     pub fn set_shadow_sabotage(&mut self, value: bool) {
         self.shadow_sabotage = value;
     }
-    /// Change the entire admitted PBR frame atomically. The optional GPU
-    /// state belongs to this mesh pipeline and is reused across value edits.
+    /// Change the admitted PBR frame, reusing GPU state across value edits.
     pub fn set_opaque_pbr(
         &mut self,
         gpu: &GpuDevice,
         frame: Option<OpaquePbrFrame>,
         instance_count: usize,
     ) -> Result<(), RendererError> {
+        self.stage_opaque_pbr(gpu, frame, instance_count)?.publish();
+        Ok(())
+    }
+
+    pub fn stage_opaque_pbr(
+        &mut self,
+        gpu: &GpuDevice,
+        frame: Option<OpaquePbrFrame>,
+        instance_count: usize,
+    ) -> Result<StagedOpaquePbr<'_>, RendererError> {
         if let Some(frame) = &frame {
             if self.device_ordinal != Some(gpu.token().ordinal) {
                 return Err(RendererError::ResourceReleased { key: "foreign PBR device epoch".into() });
@@ -649,23 +685,21 @@ impl MeshPipeline {
                 return Err(RendererError::ReportIo("PBR draw/material count mismatch".into()));
             }
         }
-        if self.pbr.as_ref().map(|(_, current)| current) == frame.as_ref() {
-            return Ok(());
-        }
-        if let Some(frame) = frame {
-            if let Some((_, current)) = &mut self.pbr {
-                *current = frame;
-            } else {
-                let resources = PbrGpu::new(
+        let update = if self.pbr.as_ref().map(|(_, current)| current) == frame.as_ref() {
+            PbrUpdate::Unchanged
+        } else if let Some(frame) = frame {
+            let resources = if self.pbr.is_none() {
+                Some(PbrGpu::new(
                     gpu.device(), SHADER, &self.color_layout, &self.texture_layout, self.target_format,
-                )?;
-                self.pbr = Some((resources, frame));
-            }
+                )?)
+            } else {
+                None
+            };
+            PbrUpdate::Frame { resources, frame }
         } else {
-            self.pbr = None;
-        }
-        self.opaque_pbr_revision = self.opaque_pbr_revision.wrapping_add(1);
-        Ok(())
+            PbrUpdate::Clear
+        };
+        Ok(StagedOpaquePbr { pipeline: self, update })
     }
 
     pub fn opaque_pbr_revision(&self) -> u64 {

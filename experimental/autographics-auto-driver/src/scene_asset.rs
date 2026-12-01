@@ -11,7 +11,7 @@ use ace_av::age_package::{
     ObservedOpaquePbr, ObservedSceneAssetRow, ObservedTransformClip,
 };
 #[cfg(windows)]
-use ace_av::age_package::project_scene_asset_rows;
+use ace_av::age_package::{project_opaque_pbr, project_scene_asset_rows, project_transform_clips};
 use ace_core::source::age_component::ScenarioOp;
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePbrMaterialBinding, AgeSceneElement, AgeViewExit,
@@ -19,13 +19,13 @@ use ace_core::source::age_package::{
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
 use agp::render3d::pbr::{DirectionalLight, DirectionalSet, OpaquePbrFrame, PbrMaterial};
-use agp::render3d::pipeline::{MeshInstance, MeshPipeline, MeshStore};
+use agp::render3d::pipeline::{MeshInstance, MeshPipeline, MeshStore, StagedOpaquePbr};
 use agp::renderer::{device::GpuDevice, target::OffscreenTarget};
 use glam::{Mat4, Vec3};
 
 use crate::age_session::AgeSession;
 #[cfg(windows)]
-use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile};
+use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::{SceneAsset, SceneIdentity};
@@ -61,6 +61,8 @@ pub struct SceneAssetSession {
     session: AgeSession,
     #[cfg(windows)]
     ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    ac_messages: Vec<String>,
     asset_root: PathBuf,
     surface: SurfaceId,
     view: ViewId,
@@ -143,23 +145,65 @@ impl PreparedSceneAsset {
         asset_root: &Path,
         module_output: &Path,
     ) -> Result<Self, String> {
+        Self::prepare_ac_profile(modules, entry, asset_root, module_output, AssetProfile::Scene)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_ac_pbr(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_ac_profile(modules, entry, asset_root, module_output, AssetProfile::Pbr)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_ac_animated(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_ac_profile(modules, entry, asset_root, module_output, AssetProfile::Clips)
+    }
+
+    #[cfg(windows)]
+    fn prepare_ac_profile(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+        profile: AssetProfile,
+    ) -> Result<Self, String> {
         let module = AcAssetModule::build_with_profile(
             modules.to_vec(),
             entry,
             module_output,
-            AssetProfile::Scene,
+            profile,
         )
         .map_err(|error| error.to_string())?;
-        Self::from_ac(module, asset_root)
+        Self::from_ac(module, asset_root, &[], &BTreeMap::new())
     }
 
     #[cfg(windows)]
-    fn from_ac(module: Rc<AcAssetModule>, asset_root: &Path) -> Result<Self, String> {
-        let session = AgeSession::open_scene_asset_modules(&module.sources, &module.entry)
-            .map_err(join)?;
-        let guest = AcAssetGuest::open(module, asset_root, &session.compiled().description)
+    fn from_ac(
+        module: Rc<AcAssetModule>,
+        asset_root: &Path,
+        messages: &[String],
+        previous: &BTreeMap<String, ScenePlayback>,
+    ) -> Result<Self, String> {
+        let open: fn(&[(String, String)], &str) -> Result<AgeSession, Vec<String>> = match module.profile {
+            AssetProfile::Scene => AgeSession::open_scene_asset_modules,
+            AssetProfile::Pbr => AgeSession::open_opaque_pbr_scene_modules,
+            AssetProfile::Clips => AgeSession::open_transform_clip_modules,
+            AssetProfile::Map => return Err("scene-asset.ac.profile: expected a 3D module".into()),
+        };
+        let session = open(&module.sources, &module.entry).map_err(join)?;
+        let mut guest = AcAssetGuest::open(module, asset_root, &session.compiled().description)
             .map_err(|error| error.to_string())?;
-        let current = project_ac_static(session.compiled(), &guest)?;
+        replay_scene_messages(&mut guest, messages)?;
+        let current = project_ac(session.compiled(), &guest.state(), previous)?;
         Ok(Self {
             session,
             ac: Some(guest),
@@ -217,6 +261,8 @@ impl PreparedSceneAsset {
             session,
             #[cfg(windows)]
             ac,
+            #[cfg(windows)]
+            ac_messages: Vec::new(),
             asset_root,
             surface,
             view,
@@ -254,10 +300,11 @@ impl SceneAssetSession {
         }
         #[cfg(windows)]
         if let Some(accepted) = &self.ac {
-            let guest = accepted
+            let mut guest = accepted
                 .reopen(&self.asset_root, &self.session.compiled().description)
                 .map_err(|error| error.to_string())?;
-            let scene = project_ac_static(self.session.compiled(), &guest)?;
+            replay_scene_messages(&mut guest, &self.ac_messages)?;
+            let scene = project_ac(self.session.compiled(), &guest.state(), &self.current.animations)?;
             return Ok(SceneAssetCandidate {
                 owner: self.session.pid(),
                 generation: self.generation,
@@ -304,7 +351,9 @@ impl SceneAssetSession {
             let module = accepted
                 .replace_module(module, source)
                 .map_err(|error| error.to_string())?;
-            let prepared = PreparedSceneAsset::from_ac(module, &self.asset_root)?;
+            let prepared = PreparedSceneAsset::from_ac(
+                module, &self.asset_root, &self.ac_messages, &self.current.animations,
+            )?;
             self.current = publish(runtime, self.surface, prepared.current)?;
             self.session = prepared.session;
             self.ac = prepared.ac;
@@ -329,8 +378,35 @@ impl SceneAssetSession {
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
         #[cfg(windows)]
-        if self.ac.is_some() {
-            return Err(format!("scene-asset.ac.event: unbound handler {message:?}"));
+        if let Some(guest) = &mut self.ac {
+            let compiled = self.session.compiled();
+            let previous = &self.current.animations;
+            // Authored events re-admit the resource closure. Keep the live
+            // root when the identity matches. A different closure comes
+            // with a newly initialized root and the accepted message history.
+            let mut refreshed = guest.reopen(&self.asset_root, &compiled.description)
+                .map_err(|error| error.to_string())?;
+            let changed = !guest.same_scene_assets(&refreshed);
+            let target = if changed {
+                replay_scene_messages(&mut refreshed, &self.ac_messages)?;
+                &mut refreshed
+            } else {
+                guest
+            };
+            self.current = runtime.with_scene3d_mut(self.surface, |scene, gpu| {
+                let staged = target.send(message, move |state| {
+                    let candidate = project_ac(compiled, &state, previous).map_err(scene_error)?;
+                    stage_scene(scene, gpu, candidate).map_err(scene_error)
+                }).map_err(|error| error.to_string())?;
+                Ok::<_, String>(staged.publish())
+            })
+            .ok_or("scene-asset.surface: missing current 3D projection")??;
+            if changed {
+                self.ac = Some(refreshed);
+            }
+            self.ac_messages.push(message.to_owned());
+            self.generation = next;
+            return Ok(());
         }
         let (_, scene) = self
             .session
@@ -394,6 +470,7 @@ impl SceneAssetSession {
         #[cfg(windows)]
         {
             self.ac = None;
+            self.ac_messages.clear();
         }
         self.current.draws.clear();
         self.current.animations.clear();
@@ -451,22 +528,41 @@ fn project(
 }
 
 #[cfg(windows)]
-fn project_ac_static(
+fn project_ac(
     compiled: &AgePackageCompilation,
-    guest: &AcAssetGuest,
+    state: &CandidateState<'_>,
+    previous: &BTreeMap<String, ScenePlayback>,
 ) -> Result<ProjectedScene, String> {
+    let description = &compiled.description;
     project_with(
         compiled,
-        &BTreeMap::new(),
+        previous,
         |index| {
             Ok(SceneRows {
-                assets: project_scene_asset_rows(&compiled.description, index)?,
-                clips: BTreeMap::new(),
-                pbr: None,
+                assets: project_scene_asset_rows(description, index)?,
+                clips: project_transform_clips(description, index, |row, attr, axis| {
+                    state.scene_value(row, attr, axis)
+                })?,
+                pbr: project_opaque_pbr(description, index, |row, attr, axis| {
+                    state.scene_value(row, attr, axis)
+                })?,
             })
         },
-        |path, _| guest.scene_files(path).map_err(|error| error.to_string()),
+        |path, animated| state.scene_files(path, animated),
     )
+}
+
+#[cfg(windows)]
+fn scene_error(detail: String) -> agp::render2d::tilemap::MapError {
+    agp::render2d::tilemap::MapError::new("scene-asset.ac", detail)
+}
+
+#[cfg(windows)]
+fn replay_scene_messages(guest: &mut AcAssetGuest, messages: &[String]) -> Result<(), String> {
+    for message in messages {
+        guest.send(message, |_| Ok(())).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 struct SceneRows {
@@ -720,14 +816,43 @@ fn publish(
 ) -> Result<ProjectedScene, String> {
     runtime
         .with_scene3d_mut(surface, |scene, gpu| {
-            let (store, instances) = stage(gpu, &scene.store, &candidate.draws)?;
-            scene
-                .mesh
-                .set_opaque_pbr(gpu, candidate.pbr.clone(), instances.len())
-                .map_err(|error| error.to_string())?;
-            scene.store = store;
-            scene.instances = instances;
-            Ok(candidate)
+            Ok(stage_scene(scene, gpu, candidate)?.publish())
         })
         .ok_or("scene-asset.surface: missing current 3D projection")?
+}
+
+struct StagedScene<'a> {
+    pbr: StagedOpaquePbr<'a>,
+    store: &'a mut MeshStore,
+    instances: &'a mut Vec<MeshInstance>,
+    next_store: MeshStore,
+    next_instances: Vec<MeshInstance>,
+    projection: ProjectedScene,
+}
+
+impl StagedScene<'_> {
+    fn publish(self) -> ProjectedScene {
+        self.pbr.publish();
+        *self.store = self.next_store;
+        *self.instances = self.next_instances;
+        self.projection
+    }
+}
+
+fn stage_scene<'a>(
+    scene: &'a mut Scene3dContent,
+    gpu: &GpuDevice,
+    projection: ProjectedScene,
+) -> Result<StagedScene<'a>, String> {
+    let (next_store, next_instances) = stage(gpu, &scene.store, &projection.draws)?;
+    let pbr = scene.mesh.stage_opaque_pbr(gpu, projection.pbr.clone(), next_instances.len())
+        .map_err(|error| error.to_string())?;
+    Ok(StagedScene {
+        pbr,
+        store: &mut scene.store,
+        instances: &mut scene.instances,
+        next_store,
+        next_instances,
+        projection,
+    })
 }

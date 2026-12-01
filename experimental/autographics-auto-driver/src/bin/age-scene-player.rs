@@ -73,10 +73,14 @@ fn run() -> Result<(), String> {
     let ac = ac_output
         .as_ref()
         .map(|output| {
-            if pbr || clips || !actions.is_empty() {
-                return Err("scene-asset.ac.profile: AC supports static asset mounting".into());
-            }
-            PreparedSceneAsset::prepare_ac(&modules, "main", &project, output)
+            let prepare = if clips {
+                PreparedSceneAsset::prepare_ac_animated
+            } else if pbr {
+                PreparedSceneAsset::prepare_ac_pbr
+            } else {
+                PreparedSceneAsset::prepare_ac
+            };
+            prepare(&modules, "main", &project, output)
         })
         .transpose()?;
     #[cfg(not(windows))]
