@@ -1,0 +1,185 @@
+//! PLAN-1074 T-02 (W3): the A2R guest arm of the Node desktop bridge.
+//!
+//! The 002-derived Node Counter runs as **generated Rust** behind the same
+//! window/session/evidence machinery the AV and AC arms use. Every
+//! expectation is an independent oracle: the 0→1→0→0 trajectory, two
+//! instances at 2:1, the display model the ui980 lane really received, and
+//! — what tells this arm apart from a host that merely reads the AV engine
+//! — a counter of the handler calls that reached the Rust module.
+//!
+//! Preparation (never inside a case): the ui980 provider
+//! (`ace_node_desktop_window --prep-only`, `ACE_NODE_DESKTOP_PREPARED_RUSTC`)
+//! and the module pair (`ace_a2r_module_build`, `target/ace-a2r-mod/`).
+//! The daily case loads the published pair; it never invokes rustc.
+
+#![cfg(all(windows, feature = "ace-bridge"))]
+
+#[path = "support/ui980.rs"]
+mod ui980;
+
+use auto_ui_runtime::ui::ace_node_desktop::{
+    host_session_display, host_session_stats, push_event, NodeDesktopBridge, StepOutcome,
+};
+use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
+use std::path::{Path, PathBuf};
+
+/// Button declaration order (the fixture's): 0=`-`(Dec), 1=Reset, 2=`+`(Inc).
+const TARGET_DEC: usize = 0;
+const TARGET_RESET: usize = 1;
+const TARGET_INC: usize = 2;
+
+fn counter_fixture() -> (String, String) {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let at = manifest.join("../../examples/ui/ace-node-counter/src/front/app.at");
+    let src = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("counter readable: {e}"));
+    let path = at.to_string_lossy().to_string();
+    (src, path)
+}
+
+fn module_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("AUTO_UI_A2RMOD_DIR") {
+        return PathBuf::from(dir);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ace-a2r-mod")
+}
+
+fn load_counter(module_dir: &Path, instances: usize) -> NodeDesktopBridge {
+    let (src, path) = counter_fixture();
+    NodeDesktopBridge::load_a2r(&src, &path, instances, Some(module_dir))
+        .expect("the counter loads as A2R")
+}
+
+fn count_of(bridge: &NodeDesktopBridge, instance: usize) -> i32 {
+    bridge
+        .states(instance)
+        .unwrap_or_else(|| panic!("instance {instance} live"))
+        .into_iter()
+        .find(|(n, _)| n == "count")
+        .map(|(_, v)| match v {
+            AceStateValue::Int(i) => i,
+            other => panic!("count is not int: {other:?}"),
+        })
+        .unwrap_or_else(|| panic!("no count field on instance {instance}"))
+}
+
+fn displayed_count(session: i32, instance: usize) -> String {
+    host_session_display(session)
+        .expect("session display")
+        .0
+        .get(instance)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a2r_node_desktop_counter_runs_in_generated_rust() {
+    ui980::require_prepared();
+    let dir = module_dir();
+    assert!(
+        dir.join("app.a2rmod.json").is_file() && dir.join("app.a2rmod.dll").is_file(),
+        "PREPARATION_REQUIRED: build the module pair with `cargo run -p auto-ui-runtime --features ace-bridge --example ace_a2r_module_build`"
+    );
+    let mut bridge = load_counter(&dir, 2);
+    let session = bridge.open().expect("open");
+    assert!(session >= 1);
+
+    // Initial state and texts come from the Rust module (init + thunks).
+    assert_eq!(count_of(&bridge, 0), 0);
+    assert_eq!(count_of(&bridge, 1), 0);
+    let (texts, _) = host_session_display(session).expect("session display");
+    assert_eq!(
+        texts,
+        vec![vec!["Counter".to_string()], vec!["Counter".to_string()]]
+    );
+    let evidence = bridge.evidence();
+    assert_eq!(evidence["engine"], "a2r");
+    assert_eq!(
+        evidence["module_sha256"].as_str().map(|s| s.len()),
+        Some(64),
+        "the module fingerprint is in the evidence: {evidence}"
+    );
+    assert_eq!(
+        evidence["guest_dispatches"], 0,
+        "nothing was dispatched yet"
+    );
+    let applies_before = host_session_stats(session).unwrap().applies;
+    assert!(applies_before >= 4, "initial FFI applies: {applies_before}");
+
+    // Trajectory 0→1→0→0: Inc → Dec → Reset.
+    push_event(0, TARGET_INC);
+    assert!(matches!(
+        bridge.step(),
+        StepOutcome::Dispatched { instance: 0, msg, .. } if msg == "Inc"
+    ));
+    assert_eq!(count_of(&bridge, 0), 1);
+    push_event(0, TARGET_DEC);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 0);
+    push_event(0, TARGET_RESET);
+    bridge.step();
+    assert_eq!(count_of(&bridge, 0), 0);
+
+    // Two instances at 2:1: i0 Inc×2, i1 Inc×1 — one module copy per
+    // instance, each with its own statics.
+    push_event(0, TARGET_INC);
+    bridge.step();
+    push_event(0, TARGET_INC);
+    bridge.step();
+    push_event(1, TARGET_INC);
+    assert!(matches!(
+        bridge.step(),
+        StepOutcome::Dispatched { instance: 1, msg, .. } if msg == "Inc"
+    ));
+    assert_eq!(count_of(&bridge, 0), 2, "instance 0 targeted 2");
+    assert_eq!(count_of(&bridge, 1), 1, "instance 1 targeted 1");
+
+    // The host's display model equals the module state (real FFI submits).
+    assert_eq!(displayed_count(session, 0), "Counter");
+    let applies_after = host_session_stats(session).unwrap().applies;
+    assert!(
+        applies_after > applies_before,
+        "event-driven applies: {applies_before} -> {applies_after}"
+    );
+    // Six events, six handler calls in the generated Rust — a host that
+    // filled the state from anywhere else cannot show this number.
+    assert_eq!(bridge.evidence()["guest_dispatches"], 6);
+    assert!(bridge.errors.is_empty(), "errors: {:?}", bridge.errors);
+}
+
+#[test]
+fn a2r_node_desktop_refuses_a_module_its_receipt_does_not_describe() {
+    ui980::require_prepared();
+    let dir = module_dir();
+    // A copy whose receipt names another source must be refused by name
+    // before any UI effect.
+    let scratch = std::env::temp_dir().join(format!("plan1074-a2r-bind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    std::fs::copy(dir.join("app.a2rmod.dll"), scratch.join("app.a2rmod.dll")).expect("dll copy");
+    let receipt = std::fs::read_to_string(dir.join("app.a2rmod.json")).expect("receipt");
+    let forged = receipt.replace(
+        &format!(
+            "\"source_sha256\": \"{}\"",
+            receipt
+                .split("\"source_sha256\": \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or("")
+        ),
+        "\"source_sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"",
+    );
+    std::fs::write(scratch.join("app.a2rmod.json"), forged).expect("forged receipt");
+    let (src, path) = counter_fixture();
+    let error = match NodeDesktopBridge::load_a2r(&src, &path, 1, Some(&scratch)) {
+        Ok(_) => panic!("a module built from another source must be refused"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("built from another source"),
+        "named refusal: {error}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

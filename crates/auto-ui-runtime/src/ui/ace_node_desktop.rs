@@ -66,6 +66,10 @@ enum BridgeEngine {
     /// (`AUTO_UI_ENGINE=ac`). Windows, scripts and evidence are the
     /// host's exactly as for the AV arm; only mount/read/dispatch differ.
     Ac(super::ace_ac_guest::AcGuestEngine),
+    /// PLAN-1074 T-02 (W3): the same component source as generated Rust
+    /// (`AUTO_UI_ENGINE=a2r`). Same host, same ABI shape; the producer is
+    /// `ace-a2x-rust` instead of machine code.
+    A2r(super::ace_a2r_guest::A2rGuestEngine),
 }
 
 impl BridgeEngine {
@@ -78,6 +82,7 @@ impl BridgeEngine {
             Self::Component(e) => e.mount(identity, initials),
             Self::Package(e) => e.mount(identity, initials),
             Self::Ac(e) => e.mount(identity, initials),
+            Self::A2r(e) => e.mount(identity, initials),
         }
     }
 
@@ -86,6 +91,7 @@ impl BridgeEngine {
             Self::Component(e) => e.read_all(identity),
             Self::Package(e) => e.read_all(identity),
             Self::Ac(e) => e.read_all(identity),
+            Self::A2r(e) => e.read_all(identity),
         }
     }
 
@@ -110,6 +116,7 @@ impl BridgeEngine {
             // The handler runs in machine code; state and texts are read
             // back from the mapped module after it returns.
             Self::Ac(e) => e.dispatch(identity, msg, args),
+            Self::A2r(e) => e.dispatch(identity, msg, args),
         }
     }
 }
@@ -2884,6 +2891,9 @@ impl NodeDesktopBridge {
                 super::ace_ac_guest::SourceBinding::Require,
             )?;
         }
+        if super::ace_a2r_guest::engine_selected() && !source_uses_packages(src) {
+            bridge.adopt_a2r_guest(src, instances, None)?;
+        }
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
     }
@@ -2917,6 +2927,119 @@ impl NodeDesktopBridge {
         bridge.adopt_ac_guest(src, instances, module_dir, super::ace_ac_guest::SourceBinding::Any)?;
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
+    }
+
+    /// PLAN-1074 T-02 (W3): load with the A2R guest arm whatever the
+    /// environment says. `module_dir` names the directory holding the source
+    /// pair (`None`: `AUTO_UI_A2RMOD_DIR`, else build).
+    pub fn load_a2r(
+        src: &str,
+        path: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
+        bridge.adopt_a2r_guest(src, instances, module_dir)?;
+        bridge.set_source_assets(std::path::Path::new(path));
+        Ok(bridge)
+    }
+
+    /// Test-only: `load_a2r` without binding the module to `src`.
+    pub fn load_a2r_unbound_module(
+        src: &str,
+        path: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
+        bridge.adopt_a2r_guest_unbound(src, instances, module_dir)?;
+        bridge.set_source_assets(std::path::Path::new(path));
+        Ok(bridge)
+    }
+
+    /// PLAN-1074 T-02 (W3): hand the bridge to the A2R guest arm. The
+    /// loader still projects the view through the AV front door (parsing,
+    /// not business); from here on state and texts come from the module.
+    fn adopt_a2r_guest(
+        &mut self,
+        src: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        self.adopt_a2r_guest_with(
+            src,
+            instances,
+            module_dir,
+            super::ace_a2r_guest::SourceBinding::Require,
+        )
+    }
+
+    fn adopt_a2r_guest_unbound(
+        &mut self,
+        src: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        self.adopt_a2r_guest_with(
+            src,
+            instances,
+            module_dir,
+            super::ace_a2r_guest::SourceBinding::Any,
+        )
+    }
+
+    fn adopt_a2r_guest_with(
+        &mut self,
+        src: &str,
+        instances: usize,
+        module_dir: Option<&std::path::Path>,
+        binding: super::ace_a2r_guest::SourceBinding,
+    ) -> Result<(), String> {
+        if self.expanded_static {
+            return Err(
+                "a2r.module.call.rejected: the view's text leaves are expanded from loop bodies; this arm cannot refresh them"
+                    .to_string(),
+            );
+        }
+        let engine = super::ace_a2r_guest::A2rGuestEngine::load(
+            src,
+            &self.path,
+            instances,
+            module_dir,
+            binding,
+        )?;
+        if self.identities.is_empty() {
+            self.identities = (0..instances).map(|i| format!("i{i}")).collect();
+            self.last_states = vec![Vec::new(); instances];
+            self.last_texts = vec![Vec::new(); instances];
+        }
+        if self.last_states.len() < self.identities.len() {
+            self.last_states.resize(self.identities.len(), Vec::new());
+        }
+        if self.last_texts.len() < self.identities.len() {
+            self.last_texts.resize(self.identities.len(), Vec::new());
+        }
+        for (index, identity) in self.identities.iter().enumerate() {
+            let states = engine.read_all(identity).ok_or_else(|| {
+                format!("a2r.module: state of `{identity}` could not be read back")
+            })?;
+            self.last_states[index] = states;
+            if self.text_leaf_count > 0 {
+                let texts = engine.read_texts(identity).ok_or_else(|| {
+                    format!("a2r.module: texts of `{identity}` could not be read back")
+                })?;
+                if texts.len() != self.text_leaf_count {
+                    return Err(format!(
+                        "a2r.module: the module has {} text leaf/thunks, the view projects {}",
+                        texts.len(),
+                        self.text_leaf_count
+                    ));
+                }
+                self.last_texts[index] = texts;
+            }
+        }
+        self.engine = Some(BridgeEngine::A2r(engine));
+        Ok(())
     }
 
     /// PLAN-1097 T-02: hand the bridge to the AC guest arm.
@@ -5705,16 +5828,23 @@ impl NodeDesktopBridge {
             // in machine code.
             "engine": match &self.engine {
                 Some(BridgeEngine::Ac(_)) => "ac",
+                Some(BridgeEngine::A2r(_)) => "a2r",
                 Some(BridgeEngine::Component(_)) => "av",
                 Some(BridgeEngine::Package(_)) => "package",
                 None => "static",
             },
             "module_sha256": match &self.engine {
                 Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.fingerprint()),
+                Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.fingerprint()),
                 _ => serde_json::Value::Null,
             },
             "machine_dispatches": match &self.engine {
                 Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.machine_dispatches),
+                _ => serde_json::Value::Null,
+            },
+            // PLAN-1074: handler calls that reached the generated Rust module.
+            "guest_dispatches": match &self.engine {
+                Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.guest_dispatches),
                 _ => serde_json::Value::Null,
             },
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),

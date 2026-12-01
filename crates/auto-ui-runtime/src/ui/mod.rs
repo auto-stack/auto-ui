@@ -163,6 +163,10 @@ pub mod ace_ac_guest;
 #[cfg(all(windows, feature = "ace-bridge"))]
 /// PLAN-1172: the host side of the AC guest's service table.
 pub mod ace_ac_host;
+#[cfg(all(windows, feature = "ace-bridge"))]
+/// PLAN-1074 T-02 (W3): the A2R guest arm — generated Rust behind the same
+/// engine surface the AC arm answers.
+pub mod ace_a2r_guest;
 #[cfg(feature = "ace-bridge")]
 // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 冻结合同；opt-in，仅测试入口安装）。
 pub mod ace_sqlite_bridge;
