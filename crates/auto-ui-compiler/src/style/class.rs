@@ -539,6 +539,9 @@ pub enum StyleClass {
     // ========== List ==========
     /// List style: list-none
     ListNone,
+    /// PLAN-136：list-disc——有序/无序列表的圆点标记。Iced 没有列表标记概念，
+    /// 适配器按声明式消费（空操作），`ul` 投影见到它在文本叶前画 `• `。
+    ListDisc,
 
     // ========== Position Offsets ==========
     /// Top offset: top-[Npx], -top-[Npx]
@@ -1254,6 +1257,9 @@ impl StyleClass {
         // ========== List Style ==========
         if class == "list-none" {
             return Ok(StyleClass::ListNone);
+        }
+        if class == "list-disc" {
+            return Ok(StyleClass::ListDisc);
         }
 
         // ========== Font Smoothing ==========

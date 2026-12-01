@@ -66,6 +66,17 @@ pub const TAG_DEFAULTS: &[TagDefault] = &[
     TagDefault { tag: "tr", classes: "flex flex-row" },
     TagDefault { tag: "th", classes: "text-sm font-medium text-left p-2 border-b bg-muted" },
     TagDefault { tag: "td", classes: "text-sm text-left p-2 border-b" },
+    // —— PLAN-136：两端缺项的默认分支（承接 PLAN-132 r4 的计划外裁定）。
+    // 结构控件（popover/tabs/tooltip）的默认行只覆盖外观；布局仍由既有投影
+    // 承担（组件面 `widgets.rs` 的 overlay/tabs、包面 `package_view`）。——
+    TagDefault { tag: "select", classes: "w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground" },
+    TagDefault { tag: "switch", classes: "inline-flex items-center rounded-full border border-input bg-input px-3 py-1 text-sm text-foreground" },
+    TagDefault { tag: "radio", classes: "h-4 w-4 rounded-full border border-primary accent-primary" },
+    TagDefault { tag: "a", classes: "text-primary underline" },
+    TagDefault { tag: "ul", classes: "flex flex-col gap-1 pl-6 list-disc" },
+    TagDefault { tag: "popover", classes: "rounded-md border bg-background p-4 shadow-md text-foreground" },
+    TagDefault { tag: "tabs", classes: "flex flex-col gap-2" },
+    TagDefault { tag: "tooltip", classes: "rounded-md border bg-background px-3 py-1.5 text-xs text-foreground shadow-md" },
 ];
 
 /// 未写 `style`/`class` 的标签的默认类串；不在表内的标签返回 `None`。
@@ -229,6 +240,18 @@ mod tests {
         assert!(js.contains("\n  \"h1\": \"text-4xl font-bold tracking-tight text-foreground\","));
         assert!(js.contains("\"codeblock\": \"rounded-md border bg-muted"));
         assert!(!js.contains("\\u"), "ascii-only defaults");
+    }
+
+    /// PLAN-136（AC-01）：PLAN-132 r4 列为计划外的八个缺项标签各有且仅有一行
+    /// 默认规则；`table` 按计划 §10 的默认裁定不纳入。
+    #[test]
+    fn plan136_gap_tags_each_own_one_default_row() {
+        for tag in ["select", "switch", "radio", "a", "ul", "popover", "tabs", "tooltip"] {
+            assert_eq!(TAG_DEFAULTS.iter().filter(|row| row.tag == tag).count(), 1, "{tag} needs exactly one default row");
+        }
+        assert!(tag_default("select").unwrap().contains("border border-input"), "select shares the input chrome");
+        assert!(tag_default("a").unwrap().contains("text-primary"), "links read in the accent color");
+        assert!(tag_default("ul").unwrap().contains("pl-6"), "lists keep room for markers");
     }
 
     #[test]
