@@ -575,6 +575,32 @@ unsafe fn call_words(address: usize, words: &[Word]) -> i32 {
         [W32(a), W32(b), W64(c)] => {
             std::mem::transmute::<_, extern "C" fn(i32, i32, i64) -> i32>(address)(*a, *b, *c)
         }
+        [W32(a), W32(b), W32(c), W32(d)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i32, i32, i32, i32) -> i32,
+        >(address)(*a, *b, *c, *d),
+        [W32(a), W32(b), W32(c), W32(d), W32(e)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i32, i32, i32, i32, i32) -> i32,
+        >(address)(*a, *b, *c, *d, *e),
+        [W32(a), W32(b), W32(c), W32(d), W32(e), W32(f)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32, i32, i32, i32, i32) -> i32>(address)(
+                *a, *b, *c, *d, *e, *f,
+            )
+        }
+        [W64(a), W32(b), W32(c), W32(d)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i32, i32) -> i32,
+        >(address)(*a, *b, *c, *d),
+        [W64(a), W32(b), W64(c), W32(d)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i64, i32) -> i32,
+        >(address)(*a, *b, *c, *d),
+        [W64(a), W32(b), W64(c), W32(d), W64(e), W32(f)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32, i64, i32, i64, i32) -> i32>(address)(
+                *a, *b, *c, *d, *e, *f,
+            )
+        }
         _ => i32::MIN,
     }
 }
