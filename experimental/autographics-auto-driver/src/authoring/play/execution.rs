@@ -193,7 +193,8 @@ mod native {
         snapshot: &'a SourceSnapshot,
         scene_digest: &'a str,
     ) -> Result<[(String, &'a str); 3], String> {
-        if snapshot.version != super::super::super::behavior::VERSION3 {
+        use super::super::super::behavior::{VERSION3, VERSION4};
+        if !matches!(snapshot.version.as_str(), VERSION3 | VERSION4) {
             return Err(format!(
                 "AC spatial playback has no checked frame contract for {}",
                 snapshot.version
