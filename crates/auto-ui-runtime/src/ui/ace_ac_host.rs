@@ -139,6 +139,21 @@ struct Dispatch {
     args: Vec<AceStateValue>,
     entries: BTreeMap<u32, Entry>,
     attempts: u32,
+    /// The highest sequence number the CURRENT attempt asked for.
+    reached: u32,
+}
+
+/// How the entry call of a replayed dispatch ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Replay {
+    /// Suspended again: the dispatch stays in flight.
+    Suspended,
+    /// Ended (committed or failed by its own status): the dispatch is gone.
+    Ended,
+    /// The entry committed, but the attempt did not revisit every call the
+    /// journal holds: an effect happened whose result nobody used. The
+    /// dispatch is gone and nothing is published.
+    Refused(i32),
 }
 
 struct InstanceHost {
@@ -235,6 +250,7 @@ impl HostRuntime {
             args: args.to_vec(),
             entries: BTreeMap::new(),
             attempts: 1,
+            reached: 0,
         });
         self.current = Some((instance, slot.suspended.len() - 1));
         Ok(slot.suspended.len() - 1)
@@ -288,6 +304,7 @@ impl HostRuntime {
         if !current.authorized {
             return acmod_host::ST_DENIED;
         }
+        let over_limit = current.suspended.len() > IN_FLIGHT_PER_INSTANCE;
         let Some(dispatch) = current.suspended.get_mut(index) else {
             return acmod_host::ST_REENTRY;
         };
@@ -296,6 +313,7 @@ impl HostRuntime {
             if entry.service != service || entry.key != key {
                 return acmod_host::ST_JOURNAL_MISMATCH;
             }
+            dispatch.reached = dispatch.reached.max(seq);
             let settled = entry.state.clone_result();
             return match settled {
                 Some(Ok(value)) => write_out(self, &value, frame),
@@ -306,13 +324,16 @@ impl HostRuntime {
         if dispatch.entries.len() >= JOURNAL_LIMIT {
             return acmod_host::ST_BUDGET;
         }
-        // Beyond the instance's in-flight limit a dispatch gives way at
-        // its next SUSPENDABLE call (see `end`): the host is not asked and
-        // nothing is issued. An immediate service still answers — a read
-        // during another dispatch's suspension is not blocked.
-        if SERVICES[service as usize].suspend && current.suspended.len() > IN_FLIGHT_PER_INSTANCE {
+        // Beyond the instance's in-flight limit a dispatch gives way (see
+        // `end`) at its next call that can suspend OR has an external
+        // effect: the host is not asked and nothing is issued — a dispatch
+        // that is about to be dropped must not leave a request, a file or
+        // an editor change behind. A read still answers.
+        let spec = &SERVICES[service as usize];
+        if (spec.suspend || spec.effect) && over_limit {
             return HOST_PENDING;
         }
+        dispatch.reached = dispatch.reached.max(seq);
         self.provider_calls += 1;
         let started = self.provider.start(instance, service, &args);
         let (state, answer) = match started {
@@ -393,26 +414,39 @@ impl HostRuntime {
             ));
         }
         let started = (dispatch.msg.clone(), dispatch.args.clone());
-        self.instances[instance].suspended[index].attempts += 1;
+        let dispatch = &mut self.instances[instance].suspended[index];
+        dispatch.attempts += 1;
+        dispatch.reached = 0;
         self.current = Some((instance, index));
         Ok(started)
     }
 
     /// The entry call of the current dispatch returned `status`. A commit
-    /// or a failure ends the dispatch; a suspension keeps it in flight.
-    pub fn replayed(&mut self, status: i32) -> bool {
+    /// or a failure ends the dispatch; a suspension keeps it in flight. A
+    /// commit that left journaled calls unvisited is refused by name: the
+    /// interleaved dispatches changed the handler's path, the effect of
+    /// the skipped call already happened, and its result would be lost.
+    pub fn replayed(&mut self, status: i32) -> Replay {
         let Some((instance, index)) = self.current.take() else {
-            return false;
+            return Replay::Ended;
         };
         self.lent.clear();
-        if status != acmod_host::SUSPENDED {
-            if let Some(slot) = self.instances.get_mut(instance) {
-                if index < slot.suspended.len() {
-                    slot.suspended.remove(index);
+        if status == acmod_host::SUSPENDED {
+            return Replay::Suspended;
+        }
+        let mut refused = None;
+        if let Some(slot) = self.instances.get_mut(instance) {
+            if index < slot.suspended.len() {
+                let dispatch = slot.suspended.remove(index);
+                if status == 0 && dispatch.entries.keys().any(|seq| *seq > dispatch.reached) {
+                    refused = Some(acmod_host::ST_JOURNAL_MISMATCH);
                 }
             }
         }
-        status == acmod_host::SUSPENDED
+        match refused {
+            Some(code) => Replay::Refused(code),
+            None => Replay::Ended,
+        }
     }
 
     /// The message of one in-flight dispatch.
@@ -589,6 +623,54 @@ fn write_out(runtime: &mut HostRuntime, value: &HostValue, frame: &mut HostFrame
     }
 }
 
+/// A capability's name without its version suffix (`http.client/1` →
+/// `http.client`, the form the receipt's `host_services[]` carries).
+pub fn capability_name(name: &str) -> &str {
+    name.split('/').next().unwrap_or(name)
+}
+
+/// Admit a module's host services against what the host offers — before
+/// any handler runs. Every service the module's code touches must be a
+/// catalog service the host serves, with the catalog's signature, under a
+/// capability the host granted.
+pub fn admit_services(
+    required: &[acmod_host::HostServiceReceipt],
+    grants: &[String],
+    served: &[u32],
+) -> Result<(), String> {
+    for service in required {
+        let Some(id) = acmod_host::service_id(&service.symbol) else {
+            return Err(format!(
+                "ace.desktop.ac-module: ac.host.service-missing: `{}` is not a catalog service of this host",
+                service.symbol
+            ));
+        };
+        let spec = &SERVICES[id as usize];
+        if spec.sig != service.sig {
+            return Err(format!(
+                "ace.desktop.ac-module: ac.host.signature: `{}` is `{}` in the module, `{}` in this host",
+                service.symbol, service.sig, spec.sig
+            ));
+        }
+        if !grants
+            .iter()
+            .any(|grant| capability_name(grant) == capability_name(&service.capability))
+        {
+            return Err(format!(
+                "ace.desktop.ac-module: ac.host.unauthorized: `{}` needs `{}`, which the host did not grant",
+                service.symbol, service.capability
+            ));
+        }
+        if !served.contains(&id) {
+            return Err(format!(
+                "ace.desktop.ac-module: ac.host.service-missing: `{}` is granted but not served",
+                service.symbol
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The capabilities the host grants by default to an AC module.
 /// The largest text a file service reads or writes (`widget.host/1`'s
 /// 1 MiB, the same ceiling as an HTTP body here).
@@ -620,6 +702,8 @@ pub struct UiAcHostProvider {
     /// One file session per instance: nothing is readable until the host
     /// grants a root (the checked file contract of the AV arm).
     files: Vec<std::sync::Arc<auto_lang_core::file_session::FileSession>>,
+    /// The write permissions each instance was granted alongside its root.
+    file_rights: Vec<auto_lang_core::file_session::FileWritePermissions>,
 }
 
 impl Default for UiAcHostProvider {
@@ -639,6 +723,7 @@ impl UiAcHostProvider {
             expired: Vec::new(),
             timeout: super::ace_state_bridge::checked_http_timeout(),
             files: Vec::new(),
+            file_rights: Vec::new(),
         }
     }
 
@@ -666,9 +751,14 @@ impl UiAcHostProvider {
         root: &std::path::Path,
         writes: auto_lang_core::file_session::FileWritePermissions,
     ) -> Result<(), String> {
-        self.file_session(instance)
+        let granted = self
+            .file_session(instance)
             .grant(root, writes)
-            .map_err(|error| format!("{error:?}"))
+            .map_err(|error| format!("{error:?}"));
+        if granted.is_ok() {
+            self.set_writes(instance, writes);
+        }
+        granted
     }
 
     /// Take `instance`'s file root away.
@@ -676,6 +766,25 @@ impl UiAcHostProvider {
         if let Some(session) = self.files.get(instance) {
             session.revoke();
         }
+        if let Some(writes) = self.file_rights.get_mut(instance) {
+            *writes = Default::default();
+        }
+    }
+
+    /// The write permissions granted to `instance` (none until a grant).
+    fn writes_of(&self, instance: usize) -> auto_lang_core::file_session::FileWritePermissions {
+        self.file_rights.get(instance).copied().unwrap_or_default()
+    }
+
+    fn set_writes(
+        &mut self,
+        instance: usize,
+        writes: auto_lang_core::file_session::FileWritePermissions,
+    ) {
+        while self.file_rights.len() <= instance {
+            self.file_rights.push(Default::default());
+        }
+        self.file_rights[instance] = writes;
     }
 
     /// The file family: every path is checked against the instance's grant.
@@ -726,7 +835,7 @@ impl UiAcHostProvider {
                 .map_err(denied),
             "auto.widget.file.read-text.v1" => bounded(&path, FILE_TEXT_LIMIT)
                 .map(|bytes| HostValue::Text(String::from_utf8_lossy(&bytes).into_owned())),
-            // Path arithmetic touches no file: the session only bounds it.
+            // Path arithmetic touches no file; a later use is checked.
             "auto.widget.fs.join.v1" => {
                 let base = Self::text(args, 0)?;
                 let more = Self::text(args, 1)?;
@@ -738,9 +847,14 @@ impl UiAcHostProvider {
                 if text.len() as u64 > FILE_TEXT_LIMIT {
                     return Err(acmod_host::ST_BUDGET);
                 }
-                // A new file is a `create` mutation of the session (the
-                // host must have granted it); an existing one is written
-                // through its authorized target.
+                // Creating or replacing a file needs the `create` grant
+                // (a read-only root refuses both); a new file is then a
+                // `create` mutation of the session, an existing one is
+                // written through its authorized target.
+                if !self.writes_of(instance).create {
+                    return Err(acmod_host::ST_DENIED);
+                }
+                let session = self.file_session(instance);
                 let exists = session
                     .with_open_target(&path, |target| Ok(target.is_file()))
                     .unwrap_or(false);
@@ -763,6 +877,24 @@ impl UiAcHostProvider {
             .map(|value| HostStart::Done(Ok(value)))
     }
 
+    /// What this host really serves: every HTTP service, the three editor
+    /// reads the shared widget host answers, the file reads and write, and
+    /// `fs.join`. The other editor services and `fs.tree` are refused at
+    /// admission (`ac.host.service-missing`), never inside a handler.
+    pub fn serves(symbol: &str) -> bool {
+        const SERVED: [&str; 6] = [
+            "auto.widget.editor.cursor-line.v1",
+            "auto.widget.editor.cursor-col.v1",
+            "auto.widget.editor.selection-len.v1",
+            "auto.widget.file.exists.v1",
+            "auto.widget.file.read-text.v1",
+            "auto.widget.file.write-text.v1",
+        ];
+        symbol.starts_with("auto.http.")
+            || symbol == "auto.widget.fs.join.v1"
+            || SERVED.contains(&symbol)
+    }
+
     /// The HTTP jobs issued so far (evidence).
     pub fn http_jobs_issued(&self) -> usize {
         self.issued.len() + self.expired.len()
@@ -782,13 +914,10 @@ use ace_av::component_event_sessions::HttpProvider as _;
 
 impl AcHostProvider for UiAcHostProvider {
     fn services(&self) -> Vec<u32> {
-        // HTTP and the editor; files are granted separately (T-04).
         SERVICES
             .iter()
             .enumerate()
-            .filter(|(_, spec)| {
-                spec.capability != "widget.host/1" || spec.symbol != "auto.widget.fs.tree.v1"
-            })
+            .filter(|(_, spec)| Self::serves(spec.symbol))
             .map(|(id, _)| id as u32)
             .collect()
     }
@@ -840,14 +969,23 @@ impl AcHostProvider for UiAcHostProvider {
             "auto.widget.editor.selection-len.v1" => {
                 editor.editor_selection_len(&key).map(HostValue::Int)
             }
+            // `services()` admits only the three reads above.
             _ => Err(ace_av_core::host::HostError::Io(format!(
-                "{} is not served by this host yet",
+                "{} is not served by this host",
                 spec.symbol
             ))),
         };
         answered
             .map_err(|_| acmod_host::ST_HOST_FAILURE)
             .map(|value| HostStart::Done(Ok(value)))
+    }
+
+    /// The dispatch is gone: the job's thread cannot be stopped, so its
+    /// answer is dropped and its slot reaped once it ends.
+    fn cancel(&mut self, job: u64) {
+        if self.issued.remove(&job).is_some() {
+            self.expired.push(job);
+        }
     }
 
     fn grant_file_read(&mut self, instance: usize, root: &std::path::Path) -> Result<(), String> {
@@ -906,5 +1044,176 @@ impl AcHostProvider for UiAcHostProvider {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake {
+        answer: Option<HostStart>,
+    }
+
+    impl AcHostProvider for Fake {
+        fn services(&self) -> Vec<u32> {
+            (0..SERVICES.len() as u32).collect()
+        }
+        fn start(
+            &mut self,
+            _instance: usize,
+            _service: u32,
+            _args: &[HostArgValue],
+        ) -> Result<HostStart, i32> {
+            match &self.answer {
+                Some(started) => Ok(match started {
+                    HostStart::Done(result) => HostStart::Done(result.clone()),
+                    HostStart::Job(job) => HostStart::Job(*job),
+                }),
+                None => Err(0),
+            }
+        }
+        fn poll(&mut self, _job: u64) -> Option<Result<HostValue, i32>> {
+            None
+        }
+    }
+
+    fn runtime(answer: Option<HostStart>) -> Box<HostRuntime> {
+        unsafe extern "system" fn noop(_: i64, _: u32, _: u32, _: *mut HostFrame) -> i32 {
+            0
+        }
+        HostRuntime::new(Box::new(Fake { answer }), 1, noop)
+    }
+
+    fn frame_with_text(text: &[u8]) -> (Vec<u8>, HostFrame) {
+        let mut frame = HostFrame {
+            argc: 1,
+            status: 0,
+            args: [acmod_host::HostArg {
+                kind: 0,
+                a: 0,
+                b: 0,
+            }; 4],
+            out: acmod_host::HostArg {
+                kind: 0,
+                a: 0,
+                b: 0,
+            },
+        };
+        frame.args[0] = acmod_host::HostArg {
+            kind: 1,
+            a: text.as_ptr() as u64,
+            b: text.len() as u64,
+        };
+        (Vec::new(), frame)
+    }
+
+    /// A table call outside any dispatch is re-entry, refused by name.
+    #[test]
+    fn a_table_call_outside_a_dispatch_is_refused_as_reentry() {
+        let mut runtime = runtime(None);
+        let (_keep, mut frame) = frame_with_text(b"x");
+        // Safety: the frame outlives the call.
+        let status = unsafe { runtime.on_call(0, 1, &mut frame) };
+        assert_eq!(status, acmod_host::ST_REENTRY);
+        assert_eq!(acmod_host::status_name(status), Some("ac.host.reentry"));
+    }
+
+    /// A text argument past the per-call budget is refused before the host
+    /// is asked.
+    #[test]
+    fn an_argument_past_the_text_budget_is_refused_before_the_host() {
+        let mut runtime = runtime(None);
+        runtime.set_bound(0, true);
+        assert_eq!(runtime.begin(0, "Fetch", &[]).unwrap(), 0);
+        let huge = vec![b'x'; TEXT_LIMIT + 1];
+        let (_keep, mut frame) = frame_with_text(&huge);
+        let get = acmod_host::service_id("auto.http.get.v1").unwrap();
+        // Safety: the frame and its text outlive the call.
+        let status = unsafe { runtime.on_call(get, 1, &mut frame) };
+        assert_eq!(status, acmod_host::ST_BUDGET);
+        assert_eq!(runtime.provider_calls, 0, "the host was not asked");
+    }
+
+    fn receipt(symbol: &str, sig: &str, capability: &str) -> acmod_host::HostServiceReceipt {
+        acmod_host::HostServiceReceipt {
+            symbol: symbol.to_string(),
+            sig: sig.to_string(),
+            capability: capability.to_string(),
+            suspend: false,
+        }
+    }
+
+    /// Admission: a signature that differs from the catalog, an ungranted
+    /// capability and an unserved service are each refused by name.
+    #[test]
+    fn admission_refuses_a_foreign_signature_an_ungranted_capability_and_an_unserved_service() {
+        let get = acmod_host::service_id("auto.http.get.v1").unwrap();
+        let all: Vec<u32> = (0..SERVICES.len() as u32).collect();
+        let grants: Vec<String> = ["http.client/1", "widget.editor/1", "widget.host/1"]
+            .iter()
+            .map(|g| g.to_string())
+            .collect();
+        assert_eq!(
+            admit_services(&[receipt("auto.http.get.v1", "(str)->i32", "http.client")], &grants, &all)
+                .unwrap_err(),
+            "ace.desktop.ac-module: ac.host.signature: `auto.http.get.v1` is `(str)->i32` in the module, `(str)->str` in this host"
+        );
+        let error = admit_services(
+            &[receipt("auto.http.get.v1", "(str)->str", "http.client")],
+            &["json.value/1".to_string()],
+            &all,
+        )
+        .unwrap_err();
+        assert!(error.contains("ac.host.unauthorized"), "{error}");
+        let error = admit_services(
+            &[receipt(
+                "auto.widget.fs.tree.v1",
+                "(str,i32)->str",
+                "widget.host",
+            )],
+            &grants,
+            &[get],
+        )
+        .unwrap_err();
+        assert!(error.contains("ac.host.service-missing"), "{error}");
+        assert!(admit_services(
+            &[receipt("auto.http.get.v1", "(str)->str", "http.client")],
+            &grants,
+            &[get]
+        )
+        .is_ok());
+    }
+
+    /// The default host lists exactly what it serves: no editor service it
+    /// would fail inside a handler, and not `fs.tree`.
+    #[test]
+    fn the_default_host_serves_exactly_what_it_lists() {
+        let served: Vec<&str> = UiAcHostProvider::new()
+            .services()
+            .into_iter()
+            .map(|id| SERVICES[id as usize].symbol)
+            .collect();
+        assert_eq!(
+            served,
+            [
+                "auto.http.get.v1",
+                "auto.http.get-json.v1",
+                "auto.http.post.v1",
+                "auto.http.post-json.v1",
+                "auto.http.put.v1",
+                "auto.http.put-json.v1",
+                "auto.http.patch.v1",
+                "auto.http.patch-json.v1",
+                "auto.http.delete.v1",
+                "auto.widget.editor.cursor-line.v1",
+                "auto.widget.editor.cursor-col.v1",
+                "auto.widget.editor.selection-len.v1",
+                "auto.widget.file.exists.v1",
+                "auto.widget.file.read-text.v1",
+                "auto.widget.file.write-text.v1",
+                "auto.widget.fs.join.v1",
+            ]
+        );
     }
 }

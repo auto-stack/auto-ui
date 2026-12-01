@@ -18,11 +18,12 @@
 
 use super::ace_state_bridge::{AceStateValue, DispatchOutcome};
 use ace_av::age_component::InitialValue;
-use ace_native::acmod_host::{HostTable, SERVICES};
+use ace_native::acmod_host::HostTable;
 use ace_native::acmod_load::{self, Receipt, StateRoot};
 
 use super::ace_ac_host::{
-    host_table_call, AcHostProvider, HostCompletion, HostFailure, HostRuntime,
+    admit_services, host_table_call, AcHostProvider, HostCompletion, HostFailure, HostRuntime,
+    Replay,
 };
 use super::ace_state_bridge::DropReason;
 use std::path::{Path, PathBuf};
@@ -853,39 +854,7 @@ impl AcGuestEngine {
         let Some(receipt) = self.host_receipt.as_ref() else {
             return Ok(());
         };
-        let served = provider.services();
-        for service in &receipt.services {
-            let Some(id) = ace_native::acmod_host::service_id(&service.symbol) else {
-                return Err(format!(
-                    "ace.desktop.ac-module: ac.host.service-missing: `{}` is not a catalog service of this host",
-                    service.symbol
-                ));
-            };
-            let spec = &SERVICES[id as usize];
-            if spec.sig != service.sig {
-                return Err(format!(
-                    "ace.desktop.ac-module: ac.host.signature: `{}` is `{}` in the module, `{}` in this host",
-                    service.symbol, service.sig, spec.sig
-                ));
-            }
-            // A capability is named with or without its version suffix
-            // (`http.client` in the receipt, `http.client/1` as a grant).
-            if !grants
-                .iter()
-                .any(|grant| capability_name(grant) == capability_name(&service.capability))
-            {
-                return Err(format!(
-                    "ace.desktop.ac-module: ac.host.unauthorized: `{}` needs `{}`, which the host did not grant",
-                    service.symbol, service.capability
-                ));
-            }
-            if !served.contains(&id) {
-                return Err(format!(
-                    "ace.desktop.ac-module: ac.host.service-missing: `{}` is granted but not served",
-                    service.symbol
-                ));
-            }
-        }
+        admit_services(&receipt.services, grants, &provider.services())?;
         self.host = Some(HostRuntime::new(
             provider,
             self.roots.len(),
@@ -980,8 +949,21 @@ impl AcGuestEngine {
             let module = self.shared.as_ref().expect("root mode maps one module");
             let root = self.roots[instance].as_mut_ptr() as i64;
             let status = unsafe { call_root_entry(module, root, &handler.symbol, &words) };
-            if runtime.replayed(status) {
-                continue;
+            match runtime.replayed(status) {
+                Replay::Suspended => continue,
+                Replay::Refused(code) => {
+                    let name = ace_native::acmod_host::status_name(code)
+                        .unwrap_or("ac.host.journal-mismatch");
+                    failures.push(HostFailure {
+                        identity,
+                        msg: msg.clone(),
+                        error: format!(
+                            "ace.desktop.ac-module: {name}: `{msg}` committed without revisiting every call it had issued"
+                        ),
+                    });
+                    continue;
+                }
+                Replay::Ended => {}
             }
             if status != 0 {
                 let name = ace_native::acmod_host::status_name(status)
@@ -1196,8 +1178,13 @@ impl AcGuestEngine {
             // PLAN-1172: a module with a host table dispatches through the
             // runtime (its journal), and may answer "suspended".
             let mut runtime = self.host.take();
-            if let Some(runtime) = runtime.as_mut() {
-                runtime.begin(index, msg, args)?;
+            // A refusal here leaves the runtime where it was.
+            let begun = runtime
+                .as_mut()
+                .map(|runtime| runtime.begin(index, msg, args));
+            if let Some(Err(error)) = begun {
+                self.host = runtime;
+                return Err(error);
             }
             let root = self.roots[index].as_mut_ptr() as i64;
             let status = unsafe { call_root_entry(module, root, &symbol, &words) };
@@ -1252,12 +1239,6 @@ impl AcGuestEngine {
         let texts = self.read_texts(identity);
         Ok((DispatchOutcome::Delivered(states), texts))
     }
-}
-
-/// A capability's name without its version suffix (`http.client/1` →
-/// `http.client`, the form the receipt's `host_services[]` carries).
-fn capability_name(name: &str) -> &str {
-    name.split('/').next().unwrap_or(name)
 }
 
 /// PLAN-1172: the payload words of one entry call, from the receipt frame.

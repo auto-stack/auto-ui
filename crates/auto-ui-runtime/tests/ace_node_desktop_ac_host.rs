@@ -48,6 +48,10 @@ fn get_service() -> u32 {
     service_id("auto.http.get.v1").unwrap()
 }
 
+fn file_service(symbol: &str) -> u32 {
+    service_id(symbol).unwrap()
+}
+
 fn grants() -> Vec<String> {
     [
         "http.client/1",
@@ -76,6 +80,59 @@ node FileProbe {
             .n = .n + 1
         }
         .Outside -> { .s = File.read_text("../secret.txt") }
+        .Overwrite -> {
+            File.write_text("note.txt", "OVERWRITTEN")
+            .n = .n + 1
+        }
+    }
+}
+"#;
+
+/// The journal integrity cases (review r1 R-02): the handler's path and
+/// its arguments depend on state an interleaved dispatch can change.
+const PATH: &str = r#"
+widget PathProbe {
+    msg { Fetch, Bump, Retarget }
+    model {
+        var s str = ""
+        var n int = 0
+        var url str = "first"
+    }
+    view { col { text "path" } }
+    on {
+        .Fetch -> { if .n == 0 { .s = Http.get(.url) } }
+        .Bump -> { .n = .n + 1 }
+        .Retarget -> { .url = "second" }
+    }
+}
+"#;
+
+/// Sixty-five sequential requests: one suspension each.
+fn many_requests() -> String {
+    let mut body = String::new();
+    for index in 1..=65 {
+        body.push_str(&format!(".s = Http.get(\"u{index}\")\n"));
+    }
+    format!(
+        "widget ManyProbe {{\n    msg {{ Go }}\n    model {{ var s str = \"\" }}\n    \
+         view {{ col {{ text \"many\" }} }}\n    on {{ .Go -> {{\n{body}    }} }}\n}}\n"
+    )
+}
+
+/// An immediate call with an external effect beside a suspendable one
+/// (review r1 R-07).
+const EFFECT: &str = r#"
+widget EffectProbe {
+    msg { Fetch, WriteThenFetch, Read }
+    model { var s str = "" }
+    view { col { text "effect" } }
+    on {
+        .Fetch -> { .s = Http.get("a") }
+        .WriteThenFetch -> {
+            File.write_text("out.txt", "x")
+            .s = Http.get("b")
+        }
+        .Read -> { .s = File.read_text("in.txt") }
     }
 }
 "#;
@@ -160,6 +217,9 @@ impl AcHostProvider for FakeHost {
         if service == line_service() {
             return Ok(HostStart::Done(Ok(HostValue::Int(self.line))));
         }
+        if service == file_service("auto.widget.file.read-text.v1") {
+            return Ok(HostStart::Done(Ok(HostValue::Text("read".to_string()))));
+        }
         let job = self.next_job;
         self.next_job += 1;
         self.seen.open.lock().unwrap().push_back(job);
@@ -213,11 +273,24 @@ fn int_of(engine: &AcGuestEngine, identity: &str, name: &str) -> i32 {
 
 /// A bound engine with the probe, `instances` roots and a fake host.
 fn adopted(instances: usize) -> (AcGuestEngine, Seen) {
+    adopted_source(PROBE, instances)
+}
+
+/// The same for another source.
+fn adopted_source(source: &str, instances: usize) -> (AcGuestEngine, Seen) {
     let seen = Seen::default();
-    let mut engine = load(PROBE, instances);
+    let mut engine = load(source, instances);
     engine
         .set_host_provider(
-            Box::new(FakeHost::new(&[line_service(), get_service()], &seen)),
+            Box::new(FakeHost::new(
+                &[
+                    line_service(),
+                    get_service(),
+                    file_service("auto.widget.file.read-text.v1"),
+                    file_service("auto.widget.file.write-text.v1"),
+                ],
+                &seen,
+            )),
             &grants(),
         )
         .expect("the offer is accepted");
@@ -447,13 +520,16 @@ fn the_code_editor_page_reads_the_real_cursor_through_the_host() {
     if skip_if_unprepared() {
         return;
     }
+    // The page as the widget gallery had it (sha256 955d84b26fda302e1006…),
+    // vendored so the case cannot pass by the live page being absent.
     let page = std::env::var("PLAN1172_CODE_EDITOR_PAGE").unwrap_or_else(|_| {
-        "D:/autostack/auto-os/widgets-gallery/src/front/pages/code-editor.at".to_string()
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/plan1172/code-editor.at")
+            .to_string_lossy()
+            .into_owned()
     });
-    let Ok(src) = std::fs::read_to_string(&page) else {
-        eprintln!("SKIP: the code-editor page is not at {page}");
-        return;
-    };
+    let src = std::fs::read_to_string(&page)
+        .unwrap_or_else(|error| panic!("the code-editor page is readable at {page}: {error}"));
     use auto_ui_runtime::ui::ace_ac_host::{default_grants, UiAcHostProvider};
     use auto_ui_runtime::ui::code_editor::{
         code_editor, code_editor_cursor, code_editor_dispose, code_editor_set_cursor,
@@ -566,6 +642,17 @@ fn file_services_follow_the_checked_grant_of_the_instance() {
     assert!(!root.join("out.txt").exists());
     assert_eq!(int_of(&engine, "i0", "n"), 0, "the handler rolled back");
 
+    // An EXISTING file is refused as well (review r1 R-01): creating or
+    // replacing both need the `create` grant.
+    let error = engine
+        .dispatch("i0", "Overwrite", None)
+        .expect_err("read-only cannot replace");
+    assert!(error.contains("ac.host.denied"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "pinned"
+    );
+    assert_eq!(int_of(&engine, "i0", "n"), 0);
     // Outside the root: refused by name, the file is untouched.
     let error = engine.dispatch("i0", "Outside", None).expect_err("outside");
     assert!(error.contains("ac.host.denied"), "{error}");
@@ -592,9 +679,165 @@ fn file_services_follow_the_checked_grant_of_the_instance() {
     );
     assert_eq!(int_of(&engine, "i0", "n"), 1);
 
+    // With the grant an existing file can be replaced.
+    assert!(matches!(
+        engine.dispatch("i0", "Overwrite", None).expect("replace"),
+        (DispatchOutcome::Delivered(_), _)
+    ));
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "OVERWRITTEN"
+    );
+    assert_eq!(int_of(&engine, "i0", "n"), 2);
+
     // Revocation takes the root away again.
     engine.host_revoke_file("i0").expect("revoke");
     let error = engine.dispatch("i0", "Read", None).expect_err("revoked");
     assert!(error.contains("ac.host.denied"), "{error}");
     std::fs::remove_file(&outside).ok();
+}
+
+/// Review r1 R-02: a replay whose path skips a call the journal holds is
+/// refused by name — the effect happened, its result would be lost. The
+/// control (no interleaved dispatch) commits.
+#[test]
+fn a_replay_that_skips_a_journaled_call_is_refused_by_name() {
+    if skip_if_unprepared() {
+        return;
+    }
+    let (mut engine, seen) = adopted_source(PATH, 1);
+    assert!(matches!(
+        engine.dispatch("i0", "Fetch", None).expect("fetch"),
+        (DispatchOutcome::InFlight, _)
+    ));
+    assert_eq!(seen.calls_of(get_service()), 1, "the request was issued");
+    assert!(matches!(
+        engine.dispatch("i0", "Bump", None).expect("bump"),
+        (DispatchOutcome::Delivered(_), _)
+    ));
+    seen.settle("first-answer");
+    let (done, failed) = engine.poll_host();
+    assert!(done.is_empty(), "nothing is published: {done:?}");
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].error.contains("ac.host.journal-mismatch"),
+        "{}",
+        failed[0].error
+    );
+    assert_eq!(str_of(&engine, "i0", "s"), "");
+    assert_eq!(engine.host_in_flight("i0"), 0);
+
+    // The control: the same handler without the interleaved write.
+    let (mut engine, seen) = adopted_source(PATH, 1);
+    assert!(matches!(
+        engine.dispatch("i0", "Fetch", None).expect("fetch"),
+        (DispatchOutcome::InFlight, _)
+    ));
+    seen.settle("first-answer");
+    let (done, failed) = engine.poll_host();
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(done.len(), 1);
+    assert_eq!(str_of(&engine, "i0", "s"), "first-answer");
+    assert_eq!(
+        seen.calls_of(get_service()),
+        1,
+        "the journal served the replay"
+    );
+}
+
+/// L3: a replay that asks a journaled sequence number with other arguments
+/// is refused by name.
+#[test]
+fn a_replay_that_changes_a_journaled_call_argument_is_refused_by_name() {
+    if skip_if_unprepared() {
+        return;
+    }
+    let (mut engine, seen) = adopted_source(PATH, 1);
+    assert!(matches!(
+        engine.dispatch("i0", "Fetch", None).expect("fetch"),
+        (DispatchOutcome::InFlight, _)
+    ));
+    assert!(matches!(
+        engine.dispatch("i0", "Retarget", None).expect("retarget"),
+        (DispatchOutcome::Delivered(_), _)
+    ));
+    seen.settle("first-answer");
+    let (done, failed) = engine.poll_host();
+    assert!(done.is_empty());
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].error.contains("-1110") && failed[0].error.contains("ac.host.journal-mismatch"),
+        "{}",
+        failed[0].error
+    );
+    assert_eq!(str_of(&engine, "i0", "s"), "");
+    assert_eq!(
+        seen.calls_of(get_service()),
+        1,
+        "the second URL was never requested"
+    );
+}
+
+/// The attempt limit: a dispatch that suspends on every replay is refused
+/// by name after the limit, not replayed forever.
+#[test]
+fn a_dispatch_that_suspends_past_the_attempt_limit_is_refused_by_name() {
+    if skip_if_unprepared() {
+        return;
+    }
+    let (mut engine, seen) = adopted_source(&many_requests(), 1);
+    assert!(matches!(
+        engine.dispatch("i0", "Go", None).expect("go"),
+        (DispatchOutcome::InFlight, _)
+    ));
+    let mut failures = Vec::new();
+    for _ in 0..64 {
+        seen.settle("ok");
+        let (done, failed) = engine.poll_host();
+        assert!(done.is_empty());
+        failures.extend(failed);
+    }
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].error.contains("ac.host.attempt-limit"),
+        "{}",
+        failures[0].error
+    );
+    assert_eq!(engine.host_in_flight("i0"), 0);
+    assert_eq!(str_of(&engine, "i0", "s"), "", "nothing committed");
+}
+
+/// Review r1 R-07: while a dispatch is suspended, a second one that would
+/// leave an external effect gives way BEFORE the effect — the host is not
+/// asked for the file write nor the request. A pure read still answers.
+#[test]
+fn a_dispatch_that_must_give_way_issues_no_external_effect() {
+    if skip_if_unprepared() {
+        return;
+    }
+    let write = file_service("auto.widget.file.write-text.v1");
+    let read = file_service("auto.widget.file.read-text.v1");
+    let (mut engine, seen) = adopted_source(EFFECT, 1);
+    assert!(matches!(
+        engine.dispatch("i0", "Fetch", None).expect("fetch"),
+        (DispatchOutcome::InFlight, _)
+    ));
+    let (outcome, _) = engine
+        .dispatch("i0", "WriteThenFetch", None)
+        .expect("gives way");
+    assert!(
+        matches!(outcome, DispatchOutcome::Dropped(DropReason::HttpBusy)),
+        "{outcome:?}"
+    );
+    assert_eq!(seen.calls_of(write), 0, "the file write was not issued");
+    assert_eq!(
+        seen.calls_of(get_service()),
+        1,
+        "no second request was issued"
+    );
+    // A read is not an effect: it answers during the suspension.
+    let (outcome, _) = engine.dispatch("i0", "Read", None).expect("read");
+    assert!(matches!(outcome, DispatchOutcome::Delivered(_)));
+    assert_eq!(str_of(&engine, "i0", "s"), "read");
+    assert_eq!(seen.calls_of(read), 1);
 }
