@@ -1,5 +1,5 @@
 {
-  "source": "auto-lang dc3f075d78: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
+  "source": "auto-lang 55cb4e9581: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
   "files": {
     "crates/auto-bindgen/Cargo.toml": "94e10952f2827058655e0ceaf2967c572df4d18df8ed7abc88342ef66e07dfbd",
     "crates/auto-bindgen/src/c_import.rs": "d77aa27c4458f59837494fce5cec20acd555bfcca1772e959a10349201372f35",
@@ -1460,7 +1460,7 @@
     "experimental/ace/crates/native/src/linux_exec.rs": "7385f160380ec31bcfc4847fc5c9dae05b483563b0e3d35d499f2d77c10829a7",
     "experimental/ace/crates/native/src/linux_support.rs": "157bfe0f9719146481fe67eb8e22f26e1da669f34bd2146c1ff2ea02f87da577",
     "experimental/ace/crates/native/src/linux_text_runtime.rs": "ca6ff5e048a8bed0353efc7b6fb0527fceced789ae4cbc1976e96bf42453fe3f",
-    "experimental/ace/crates/native/src/lower.rs": "f43c329f2d91503a16747aa035c5c5d8f63f7393788e3534c58dfe0e89d64f91",
+    "experimental/ace/crates/native/src/lower.rs": "c3935ee0142bfa7c93872c64e7700c5eed7da2b498810f4cb85a4b2235422a8d",
     "experimental/ace/crates/native/src/lower/host.rs": "da5db612b1f20ed61dc3f825999dc1335f1f67e39d8dcb1e861a10d4cb000669",
     "experimental/ace/crates/native/src/lower_arith.rs": "0ca9500889b48e4742314b0249f90a406c36f8d109785138ee8e8d406e7f4b21",
     "experimental/ace/crates/native/src/mn_target.rs": "8a466f3106cb3fab70355b71f859ccb433599ced89fc9673f609fef7b13e1785",
