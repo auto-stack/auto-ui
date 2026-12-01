@@ -13,6 +13,10 @@
 #       -OutDir D:/autostack/plan-artifacts/plan-132/gallery/open-state
 #       -OpenClick 944,491 -HoldMs 45000 -SettleMs 4000
 #
+# PLAN-136: a closed sheet now returns the focus to its trigger (a ring stays on
+# it), so "closed" here means "the panel is gone", not "byte-identical to fresh".
+# The ring itself is verified by focus_return.py.
+#
 # Outputs to -OutDir (default: plan-artifacts/plan-132/open-state):
 #   <prefix>-sheet-open-dark.png / -light.png   the sheet open in both themes
 #   <prefix>-sheet-closed-after-dark.png        the sheet closed again via its X

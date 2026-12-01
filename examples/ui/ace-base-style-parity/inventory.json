@@ -2,10 +2,11 @@
   "plan": "PLAN-132",
   "demo": "examples/ui/ace-base-style-parity",
   "source_sha256": {
-    "src/front/app.at": "77c3353a9359f8f11e1e2cf35f6265e456803b0623ae2d36242a287a09b87ed9",
+    "src/front/app.at": "a5f0edb0377422db6864071db7efc77c4ca1f77a6334405bf1d72c01cfbf30d1",
     "src/front/pages/overrides.at": "35a30097e9f29787d81597286d784fc548abca4dc1ff93a570c404310af81cf6",
     "src/front/pages/parity.at": "116ce85ec100902f600512563d50eeef812a23f93c55dc6eafff7322b224d257",
-    "src/front/pages/sheetpage.at": "012e7e21c21a71ba892ebf2ca92e7a712a6281a350bcdd26fea8c8af8c9f03d3"
+    "src/front/pages/sheetpage.at": "012e7e21c21a71ba892ebf2ca92e7a712a6281a350bcdd26fea8c8af8c9f03d3",
+    "src/front/pages/gaps.at": "f27e25dd4cbf55cddd52eee6a197d71fdf3cc3764cc9ae07418bb1118ac4d554"
   },
   "shared_rule": "crates/auto-ui-compiler/src/style/base_defaults.rs",
   "samples": [
@@ -764,34 +765,121 @@
       "explicit_override": false,
       "vue": "checked_widget_view",
       "iced": "widgets"
+    },
+    {
+      "id": "x-select",
+      "route": "/gaps",
+      "tag": "select",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-switch",
+      "route": "/gaps",
+      "tag": "switch",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-radio",
+      "route": "/gaps",
+      "tag": "radio",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-a",
+      "route": "/gaps",
+      "tag": "a",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-ul",
+      "route": "/gaps",
+      "tag": "ul",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-popover",
+      "route": "/gaps",
+      "tag": "popover",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-tabs",
+      "route": "/gaps",
+      "tag": "tabs",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
+    },
+    {
+      "id": "x-tooltip",
+      "route": "/gaps",
+      "tag": "tooltip",
+      "rule": "tag_default",
+      "states": [
+        "default"
+      ],
+      "variant": null,
+      "size": null,
+      "explicit_override": false,
+      "vue": "checked_widget_view",
+      "iced": "widgets"
     }
   ],
   "gaps": [
-    {
-      "tag": "select",
-      "note": "Vue 受检渲染器与 Iced widgets 均无 select 分支（通用容器回退）；样例 kitchen-sink/datatable 在用",
-      "status": "open"
-    },
-    {
-      "tag": "switch",
-      "note": "Vue 受检渲染器无 switch 分支；Iced widgets 无 switch 分支（toggle 另有）",
-      "status": "open"
-    },
-    {
-      "tag": "radio",
-      "note": "两端无 radio/radio-group 分支",
-      "status": "open"
-    },
-    {
-      "tag": "a",
-      "note": "两端无链接元素分支；路由链接经 link 派发",
-      "status": "open"
-    },
-    {
-      "tag": "ul",
-      "note": "两端无列表分支；li 退回通用容器",
-      "status": "open"
-    },
     {
       "tag": "table",
       "note": "Gallery 属性表使用 table/thead/tbody/tr/th/td；Iced 仅 th/td 文本化，Vue 无表格默认",
@@ -805,21 +893,6 @@
     {
       "tag": "sheet",
       "note": "Iced 仅 composite.rs 读 direction/placement（无 side），Vue 受检渲染器无 sheet 分支",
-      "status": "open"
-    },
-    {
-      "tag": "popover",
-      "note": "两端各自定位，未接共用表",
-      "status": "open"
-    },
-    {
-      "tag": "tabs",
-      "note": "两端各自渲染，未接共用表",
-      "status": "open"
-    },
-    {
-      "tag": "tooltip",
-      "note": "Iced 有分支，Vue 受检渲染器无",
       "status": "open"
     }
   ],

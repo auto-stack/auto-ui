@@ -1,0 +1,60 @@
+// pages/gaps.at - PLAN-136 AC-01：八个缺项标签的同源样本页。
+//
+// 本页带一行格式化文本，因而不是"纯字面量组合页"：两端都走共用默认表真正接
+// 入的两条通道——Vue 受检渲染器（aceBaseDefaults）与 Iced 包面
+// （package_view::style 的默认分支）。每个样本都不写 style/class，外观完全
+// 由默认行决定；外层 row/col 的间距只是定位，不属于样本。显式覆盖的对照见
+// overrides.at。
+
+widget GapsPage {
+    model { var picked str = "" }
+
+    view {
+        col {
+            h1 "Gaps"
+            text "PLAN-132 r4 列为计划外的八个标签：未写 style/class 时的默认外观。"
+            text f"picked: ${.picked}"
+
+            h2 "Controls"
+            row (style: "gap-6 items-center") {
+                col (style: "gap-2 w-64") {
+                    select (id: "x-select", placeholder: "Choose one") {
+                        select-item (text: "Apple", value: "apple") {}
+                        select-item (text: "Banana", value: "banana") {}
+                        select-item (text: "Cherry", value: "cherry") {}
+                    }
+                }
+                switch (id: "x-switch", checked: true, text: "Airplane mode") {}
+                radio (id: "x-radio", text: "Option") {}
+                a (id: "x-a", href: "https://example.com", text: "Link") {}
+            }
+
+            h2 "Structure"
+            row (style: "gap-10 items-start") {
+                col (style: "gap-6") {
+                    ul (id: "x-ul") {
+                        li "First item"
+                        li "Second item"
+                        li "Third item"
+                    }
+                    popover (id: "x-popover", open: true) {
+                        popover-trigger { button (text: "Open") {} }
+                        popover-content { text "Popover body" }
+                    }
+                }
+                col (style: "gap-6") {
+                    tabs (id: "x-tabs", default: "b") {
+                        tabs-trigger (text: "Account", value: "a") {}
+                        tabs-trigger (text: "Password", value: "b") {}
+                        tabs-content (value: "a") { text "Account panel" }
+                        tabs-content (value: "b") { text "Password panel" }
+                    }
+                    tooltip (id: "x-tooltip") {
+                        tooltip-trigger { button (text: "Hover me") {} }
+                        tooltip-content { text "Tooltip text" }
+                    }
+                }
+            }
+        }
+    }
+}

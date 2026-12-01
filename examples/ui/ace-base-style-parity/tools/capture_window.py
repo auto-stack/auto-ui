@@ -115,6 +115,8 @@ def main():
     ap.add_argument("--press", action="append", default=[], help="logical x,y client coords to really hold the pointer button down on while capturing")
     ap.add_argument("--wheel", action="append", default=[], help="notches:x,y — wheel notches (negative = down) at logical client x,y before capturing")
     ap.add_argument("--settle-ms", type=int, default=3500)
+    ap.add_argument("--step", action="append", default=[],
+                    help="ordered input: tap:x,y (one real click) | key:vk | park:x,y (move the pointer only) | pclick:x,y | pkey:vk (posted to the window) | wait:ms")
     ap.add_argument("--extra-env", action="append", default=[])
     a = ap.parse_args()
     env = dict(os.environ)
@@ -284,6 +286,96 @@ def main():
             user32.SetCursorPos(pt.x, pt.y)
             time.sleep(0.2)
             user32.mouse_event(0x0800, 0, 0, int(notches) * 120, 0)
+            time.sleep(0.8)
+        # PLAN-136: ordered real input for a multi-step flow (open a sheet, then
+        # press Escape or click its close button). `--click` precedes every click
+        # with an activation click on the page corner, which an open sheet's
+        # overlay would swallow as a dismiss, so `tap` sends exactly one click.
+        if a.step and not all(spec.startswith(("pclick:", "pkey:", "wait:")) for spec in a.step):
+            raise_window(hwnd)
+            time.sleep(0.8)
+            raise_window(hwnd)
+            time.sleep(0.3)
+            # The first real click on a just-activated window is often swallowed
+            # by the activation itself: open with one click on the page corner.
+            corner = wintypes.POINT(2, 2)
+            user32.ClientToScreen(hwnd, ctypes.byref(corner))
+            if user32.WindowFromPoint(corner) == hwnd:
+                user32.SetCursorPos(corner.x, corner.y)
+                time.sleep(0.15)
+                user32.mouse_event(0x0002, 0, 0, 0, 0)
+                user32.mouse_event(0x0004, 0, 0, 0, 0)
+                time.sleep(0.4)
+        for spec in a.step:
+            kind, _, value = spec.partition(":")
+            if kind == "wait":
+                time.sleep(int(value) / 1000.0)
+                continue
+            if kind == "key":
+                raise_window(hwnd)
+                time.sleep(0.3)
+                if not raise_window(hwnd):
+                    print("step key skipped: window not in the foreground", file=sys.stderr)
+                    a.skipped = True
+                    continue
+                user32.keybd_event(int(value), 0, 0, 0)
+                user32.keybd_event(int(value), 0, 2, 0)
+                time.sleep(0.6)
+                continue
+            if kind == "park":
+                # Move the pointer onto the page margin without clicking, so a
+                # hover look does not pass for (or mask) a focus ring.
+                hx, hy = (float(v) for v in value.split(","))
+                hpt = wintypes.POINT(int(hx), int(hy))
+                user32.ClientToScreen(hwnd, ctypes.byref(hpt))
+                user32.SetCursorPos(hpt.x, hpt.y)
+                time.sleep(0.6)
+                continue
+            if kind == "pkey":
+                # A posted key goes straight to the window (no foreground needed).
+                user32.PostMessageW(hwnd, 0x0100, int(value), 0)
+                time.sleep(0.08)
+                user32.PostMessageW(hwnd, 0x0101, int(value), 0)
+                time.sleep(0.8)
+                continue
+            if kind == "pclick":
+                # Posted mouse events in the window's own DPI space (see --click-method post).
+                cx, cy = (float(v) for v in value.split(","))
+                scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
+                px, py = int(cx * scale), int(cy * scale)
+                lparam = (py << 16) | (px & 0xFFFF)
+                user32.PostMessageW(hwnd, 0x0200, 0, lparam)
+                user32.PostMessageW(hwnd, 0x0201, 1, lparam)
+                time.sleep(0.08)
+                user32.PostMessageW(hwnd, 0x0202, 0, lparam)
+                time.sleep(0.8)
+                continue
+            if kind != "tap":
+                print(f"unknown step {spec!r}", file=sys.stderr)
+                a.skipped = True
+                continue
+            cx, cy = (float(v) for v in value.split(","))
+            pt = wintypes.POINT(int(cx), int(cy))
+            user32.ClientToScreen(hwnd, ctypes.byref(pt))
+            raise_window(hwnd)
+            top = user32.WindowFromPoint(pt)
+            if top != hwnd:
+                # Another window owns the foreground and SetForegroundWindow is
+                # refused: float ours above everything instead, so the global
+                # click lands on it (and activates it, which lets keys through).
+                user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+                time.sleep(0.5)
+                top = user32.WindowFromPoint(pt)
+            if top != hwnd:
+                title = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(top, title, 256)
+                print(f"step {spec} skipped: window not raised (topmost is {title.value!r})", file=sys.stderr)
+                a.skipped = True
+                continue
+            user32.SetCursorPos(pt.x, pt.y)
+            time.sleep(0.15)
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
             time.sleep(0.8)
         print("capture", hwnd, w, h, file=sys.stderr)
         ok, img = (printwindow(hwnd, w, h) if a.method == "printwindow" else grab(hwnd))

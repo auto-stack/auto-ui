@@ -69,8 +69,8 @@ def main():
 
     if "iced" in steps:
         for theme in ("dark", "light"):
-            for page in ("root", "sheet"):
-                nav = ["--script", "3:navigate:/sheet"] if page == "sheet" else []
+            for page in ("root", "sheet", "gaps"):
+                nav = ["--script", f"3:navigate:/{page}"] if page != "root" else []
                 run([py, os.path.join(HERE, "capture_window.py"), os.path.abspath(args.window_exe),
                      "--out", os.path.join(out, f"iced-{page}-{theme}.png"), f"--{theme}", "--size", args.size,
                      "--project", app_at, "--hold-ms", "7000", "--settle-ms", "2500", *nav], env=env)
@@ -89,19 +89,17 @@ def main():
         run([which("npx"), "vite", "build"], cwd=front, env=env)
         dist = os.path.join(front, "dist")
         for theme in ("dark", "light"):
-            for page, route in (("root", "/"), ("sheet", "/#/sheet")):
+            for page, route in (("root", "/"), ("sheet", "/#/sheet"), ("gaps", "/#/gaps")):
                 run([which("node"), os.path.join(HERE, "vue_shot.mjs"), dist.replace("\\", "/"),
                      os.path.join(out, f"vue-{page}-{theme}.png").replace("\\", "/"), route, theme], env=env)
 
     if "report" in steps:
         sets = []
         for theme in ("dark", "light"):
-            pairs = [os.path.join(out, f"vue-root-{theme}.png"), os.path.join(out, f"iced-root-{theme}.png")]
-            if all(os.path.exists(p) for p in pairs):
-                sets += ["--set", f"root-{theme}=" + ",".join(p.replace("\\", "/") for p in pairs)]
-            pairs = [os.path.join(out, f"vue-sheet-{theme}.png"), os.path.join(out, f"iced-sheet-{theme}.png")]
-            if all(os.path.exists(p) for p in pairs):
-                sets += ["--set", f"sheet-{theme}=" + ",".join(p.replace("\\", "/") for p in pairs)]
+            for page in ("root", "sheet", "gaps"):
+                pairs = [os.path.join(out, f"vue-{page}-{theme}.png"), os.path.join(out, f"iced-{page}-{theme}.png")]
+                if all(os.path.exists(p) for p in pairs):
+                    sets += ["--set", f"{page}-{theme}=" + ",".join(p.replace("\\", "/") for p in pairs)]
         run([py, os.path.join(HERE, "parity_report.py"), "--out", os.path.join(out, "report"), *sets], env=env)
 
     sources = {}
