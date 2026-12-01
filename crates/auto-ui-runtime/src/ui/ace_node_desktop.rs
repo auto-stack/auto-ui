@@ -4260,7 +4260,9 @@ impl NodeDesktopBridge {
         // host's tick ordinal); the AV arm synthesizes it inside the session.
         let tick_args_owned;
         let tick_args: Option<&[AceStateValue]> = match self.engine.as_ref() {
-            Some(BridgeEngine::Ac(_)) => {
+            // PLAN-1172: only when the Tick handler's frame takes it — a
+            // payload-less handler refused every tick before.
+            Some(BridgeEngine::Ac(engine)) if engine.handler_takes_payload("Tick") => {
                 tick_args_owned = [AceStateValue::Int(0)];
                 Some(&tick_args_owned[..])
             }

@@ -1,0 +1,293 @@
+//! PLAN-1172 (AC-HOST B layer): a real asynchronous HTTP handler of the AC
+//! guest, driven through the Node desktop bridge.
+//!
+//! The page is the original async probe (`032-handler-async-probe`): its
+//! `Load` handler posts to a slow endpoint and parks. Its acceptance is the
+//! plan's V-02/V-03: while the request is in flight the instance stays live
+//! (ticks keep counting, `Bump` answers at once), and when the answer
+//! arrives the handler commits exactly once — the server saw one request.
+//! A request past the checked timeout fails by name, and its late answer
+//! is dropped.
+//!
+//! Preparation (never inside a case): the text runtime
+//! (`ACE_TEXT_RUNTIME_LIB`) and the UI980 provider
+//! (`ace_node_desktop_window --prep-only`, `ACE_NODE_DESKTOP_PREPARED_RUSTC`).
+
+#![cfg(all(windows, feature = "ace-bridge"))]
+
+#[path = "support/ui980.rs"]
+mod ui980;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use auto_ui_runtime::ui::ace_node_desktop::{push_event, NodeDesktopBridge, StepOutcome};
+use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
+
+/// Button declaration order: 0 = "Start 65s request" (Load), 1 = Bump.
+const TARGET_LOAD: usize = 0;
+const TARGET_BUMP: usize = 1;
+/// The checked timeout the deadline case installs.
+const TIMEOUT_ENV: &str = "AUTO_UI_CHECKED_TIMEOUT_MS";
+
+/// The cases change a process-wide setting and share one port.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// A local endpoint that answers one line of text once the test releases
+/// it, and records every request it received.
+struct SlowServer {
+    requests: Arc<Mutex<Vec<String>>>,
+    release: Option<mpsc::Sender<()>>,
+    seen: mpsc::Receiver<()>,
+}
+
+impl SlowServer {
+    fn start(body: &'static str, port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind the probe port");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (release, hold) = mpsc::channel::<()>();
+        let (seen_tx, seen) = mpsc::channel::<()>();
+        let recorded = requests.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 2048];
+                loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            request.extend_from_slice(&buffer[..count]);
+                            let text = String::from_utf8_lossy(&request).into_owned();
+                            if let Some(position) = text.find("\r\n\r\n") {
+                                let length = text
+                                    .to_ascii_lowercase()
+                                    .find("content-length:")
+                                    .and_then(|at| text[at + 15..].split("\r\n").next())
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if request.len() >= position + 4 + length {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&request).into_owned());
+                let _ = seen_tx.send(());
+                // Hold the answer until the test releases it.
+                let _ = hold.recv();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+                let _ = stream.flush();
+                // One request per server: the listener leaves with the thread.
+                break;
+            }
+        });
+        SlowServer {
+            requests,
+            release: Some(release),
+            seen,
+        }
+    }
+
+    fn wait_request(&self) {
+        self.seen
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the handler's request reached the server")
+    }
+
+    fn answer(&mut self) {
+        self.release.take();
+    }
+
+    fn request_count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+}
+
+/// A free loopback port for this case (the page names one fixed port).
+fn free_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0))
+        .expect("bind an ephemeral port")
+        .local_addr()
+        .expect("address")
+        .port()
+}
+
+/// The probe page with its endpoint moved to `port`: the handler's call
+/// path is the page's own.
+fn probe_source(port: u16) -> (String, String) {
+    let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/ui/032-handler-async-probe/src/front/app.at");
+    let src = std::fs::read_to_string(&at).expect("the probe page is readable");
+    assert!(src.contains("127.0.0.1:7072"), "the page names its endpoint");
+    let src = src.replace("127.0.0.1:7072", &format!("127.0.0.1:{port}"));
+    (src, format!("async-probe-{port}.at"))
+}
+
+fn cell(bridge: &NodeDesktopBridge, name: &str) -> AceStateValue {
+    bridge
+        .states(0)
+        .expect("instance 0 live")
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| panic!("cell {name}"))
+}
+
+fn text(bridge: &NodeDesktopBridge, name: &str) -> String {
+    match cell(bridge, name) {
+        AceStateValue::Str(value) => value,
+        other => panic!("{name} is not str: {other:?}"),
+    }
+}
+
+fn int(bridge: &NodeDesktopBridge, name: &str) -> i32 {
+    match cell(bridge, name) {
+        AceStateValue::Int(value) => value,
+        other => panic!("{name} is not int: {other:?}"),
+    }
+}
+
+fn open_probe(port: u16) -> NodeDesktopBridge {
+    ui980::require_prepared();
+    let (src, path) = probe_source(port);
+    let mut bridge =
+        NodeDesktopBridge::load_ac(&src, &path, 1, None).expect("the probe page loads as AC");
+    bridge.open().expect("open");
+    bridge
+}
+
+fn skip_if_unprepared() -> bool {
+    if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none()
+        || std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_none()
+    {
+        eprintln!("SKIP: ACE_TEXT_RUNTIME_LIB / ACE_NODE_DESKTOP_PREPARED_RUSTC are not set");
+        return true;
+    }
+    false
+}
+
+/// Step until `ready` holds or the budget is spent; answers the last step.
+fn step_until(bridge: &mut NodeDesktopBridge, budget: Duration, ready: impl Fn(&NodeDesktopBridge) -> bool) -> StepOutcome {
+    let started = std::time::Instant::now();
+    let mut steps = 0u32;
+    loop {
+        steps += 1;
+        let outcome = bridge.step();
+        let _ = steps;
+        if ready(bridge) || started.elapsed() > budget {
+            return outcome;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// V-02/V-03 on the original async probe: the handler's HTTP POST parks the
+/// dispatch, the instance stays live meanwhile, and the replay commits once.
+#[test]
+fn an_async_http_handler_keeps_the_instance_live_and_commits_once() {
+    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if skip_if_unprepared() {
+        return;
+    }
+    let port = free_port();
+    let mut server = SlowServer::start("probe-answer", port);
+    let mut bridge = open_probe(port);
+    assert_eq!(text(&bridge, "result"), "(idle)");
+    assert_eq!(int(&bridge, "ticks"), 0);
+
+    push_event(0, TARGET_LOAD);
+    assert!(matches!(bridge.step(), StepOutcome::Idle), "the dispatch is in flight");
+    assert_eq!(text(&bridge, "result"), "(idle)", "nothing committed while pending");
+    server.wait_request();
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(requests[0].starts_with("POST /slow "), "the real request: {requests:?}");
+    assert!(requests[0].ends_with("q=1"), "the body crossed: {requests:?}");
+    assert_eq!(server.request_count(), 1);
+
+    // The instance is live: Bump answers at once, ticks keep counting.
+    push_event(0, TARGET_BUMP);
+    bridge.step();
+    assert_eq!(int(&bridge, "bumps"), 1, "Bump committed during the park");
+    // The bridge counts 20 ms of tick time per step: 13 steps reach the
+    // page's 250 ms interval.
+    for _ in 0..40 {
+        bridge.step();
+    }
+    assert!(int(&bridge, "ticks") >= 2, "ticks kept counting: {}", int(&bridge, "ticks"));
+    assert_eq!(text(&bridge, "result"), "(idle)");
+
+    // The answer arrives: one replay, one commit, no second request.
+    server.answer();
+    step_until(&mut bridge, Duration::from_secs(3), |bridge| text(bridge, "result") != "(idle)");
+    assert_eq!(text(&bridge, "result"), "probe-answer");
+    assert_eq!(server.request_count(), 1, "the effect happened exactly once");
+    let committed_loads = bridge
+        .dispatch_log
+        .iter()
+        .filter(|(instance, msg, _)| *instance == 0 && msg == "Load")
+        .count();
+    assert_eq!(committed_loads, 1, "the suspended dispatch published once");
+    assert!(bridge.errors.is_empty(), "errors: {:?}", bridge.errors);
+}
+
+/// V-03: a request past the checked timeout settles as a named deadline,
+/// nothing is committed, and the late answer is dropped.
+#[test]
+fn a_request_past_the_checked_timeout_fails_by_name_and_the_late_answer_is_dropped() {
+    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if skip_if_unprepared() {
+        return;
+    }
+    let previous = std::env::var_os(TIMEOUT_ENV);
+    std::env::set_var(TIMEOUT_ENV, "250");
+    let port = free_port();
+    let mut server = SlowServer::start("too-late", port);
+    let mut bridge = open_probe(port);
+    push_event(0, TARGET_LOAD);
+    assert!(matches!(bridge.step(), StepOutcome::Idle));
+    server.wait_request();
+    let outcome = step_until(&mut bridge, Duration::from_secs(3), |bridge| !bridge.errors.is_empty());
+    std::env::remove_var(TIMEOUT_ENV);
+    if let Some(value) = previous {
+        std::env::set_var(TIMEOUT_ENV, value);
+    }
+    assert!(
+        matches!(outcome, StepOutcome::Idle),
+        "a failed replay publishes nothing: {outcome:?}"
+    );
+    assert!(
+        bridge.errors.iter().any(|error| error.contains("ac.host.deadline")),
+        "the deadline is named: {:?}",
+        bridge.errors
+    );
+    assert_eq!(text(&bridge, "result"), "(idle)", "a failed replay commits nothing");
+    // The late answer cannot land: the dispatch is gone.
+    server.answer();
+    step_until(&mut bridge, Duration::from_millis(400), |_| false);
+    assert_eq!(text(&bridge, "result"), "(idle)");
+    assert_eq!(server.request_count(), 1);
+    let loads = bridge
+        .dispatch_log
+        .iter()
+        .filter(|(instance, msg, _)| *instance == 0 && msg == "Load")
+        .collect::<Vec<_>>();
+    // The failed replay leaves its named record (an empty snapshot, as the
+    // AV arm records a dropped completion) — never a published state.
+    assert_eq!(loads.len(), 1, "one failure record: {loads:?}");
+    assert!(loads[0].2.is_empty(), "no state was published: {loads:?}");
+    // The instance still serves.
+    push_event(0, TARGET_BUMP);
+    bridge.step();
+    assert_eq!(int(&bridge, "bumps"), 1);
+}

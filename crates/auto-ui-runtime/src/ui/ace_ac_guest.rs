@@ -818,6 +818,15 @@ impl AcGuestEngine {
         Ok(())
     }
 
+    /// PLAN-1172: whether the handler of `msg` takes a payload (its frame
+    /// carries more than the state word).
+    pub fn handler_takes_payload(&self, msg: &str) -> bool {
+        self.handlers
+            .iter()
+            .find(|handler| handler.msg.as_deref() == Some(msg))
+            .is_some_and(|handler| handler.params.len() > 1)
+    }
+
     /// PLAN-1172: whether the module calls host services.
     pub fn needs_host(&self) -> bool {
         self.host_receipt.is_some()
