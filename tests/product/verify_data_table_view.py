@@ -308,6 +308,50 @@ class Vue:
         query = "() => Array.from(document.querySelectorAll('tbody button[title]'), el => el.getAttribute('title'))"
         return self.page.evaluate(query) if self.page else self.browser.evaluate(query)
 
+    def row_text_contrast(self):
+        query = """async () => {
+            const row = document.querySelector('tbody tr');
+            const samples = [row.querySelector('button'), row.cells[1].firstElementChild || row.cells[1]];
+            await new Promise(requestAnimationFrame);
+            const transitions = samples.flatMap(element => element.getAnimations());
+            if (transitions.length) {
+                await Promise.race([
+                    Promise.allSettled(transitions.map(transition => transition.finished)),
+                    new Promise(resolve => setTimeout(resolve, 500)),
+                ]);
+            }
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d', {willReadFrequently: true});
+            const luminance = () => {
+                const pixels = Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+                const linear = pixels.map(value => {
+                    const channel = value / 255;
+                    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+                });
+                return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+            };
+            return samples.map(element => {
+                const layers = [];
+                for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+                    layers.unshift(getComputedStyle(ancestor).backgroundColor);
+                }
+                context.fillStyle = '#fff';
+                context.fillRect(0, 0, 1, 1);
+                for (const layer of layers) {
+                    context.fillStyle = layer;
+                    context.fillRect(0, 0, 1, 1);
+                }
+                const background = luminance();
+                context.fillStyle = getComputedStyle(element).color;
+                context.fillRect(0, 0, 1, 1);
+                const foreground = luminance();
+                return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+            });
+        }"""
+        ratios = self.page.evaluate(query) if self.page else self.browser.evaluate(query)
+        require(min(ratios) >= 4.5, f"table row text contrast is too low: {ratios}")
+        return ratios
+
     def seen(self, marker):
         if self.page:
             self.page.get_by_text(marker, exact=False).first.wait_for(timeout=1800)
@@ -544,8 +588,12 @@ def run_case(args, session, evidence):
     elif args.case == "visual":
         assert_rows(session, ["2", "10"])
         session.seen("完整的中文表格列名")
+        if isinstance(session, Vue):
+            evidence["light_row_contrast"] = session.row_text_contrast()
         session.capture(str(args.out_dir / "light.png"))
         session.press("Theme")
+        if isinstance(session, Vue):
+            evidence["dark_row_contrast"] = session.row_text_contrast()
         session.capture(str(args.out_dir / "dark.png"))
     elif args.case == "statuses":
         steps = (
