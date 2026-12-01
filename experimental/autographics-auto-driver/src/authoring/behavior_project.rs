@@ -89,16 +89,20 @@ impl CodePayload {
         api: behavior::Api,
     ) -> Result<Arc<Self>, String> {
         let s = SourceSnapshot::from_bytes_for(path, bytes, api)?;
+        let mut vm =
+            crate::Session::new_with_diagnostics(&s.source, |stage, e| s.sdk_diagnostic(stage, e))?;
+        // Compilation creates the VM but does not dispatch main/app_start/app_update.
+        vm.close();
+        Self::from_admitted_snapshot(s, api)
+    }
+
+    fn from_admitted_snapshot(s: SourceSnapshot, api: behavior::Api) -> Result<Arc<Self>, String> {
         let identity = CodeRef {
             format: "auto-source".into(),
             sha256: s.user_hash.clone(),
             byte_length: s.bytes.len(),
         };
         identity.validate()?;
-        let mut vm =
-            crate::Session::new_with_diagnostics(&s.source, |stage, e| s.sdk_diagnostic(stage, e))?;
-        // Compilation creates the VM but does not dispatch main/app_start/app_update.
-        vm.close();
         Ok(Arc::new(Self {
             identity,
             bytes: s.bytes.into(),
@@ -113,6 +117,20 @@ impl CodePayload {
         expected: &CodeRef,
         api: behavior::Api,
     ) -> Result<Arc<Self>, String> {
+        Self::from_bytes_for(path, Self::read_declared_code(path, expected)?, api)
+    }
+
+    pub(crate) fn load_declared_for_ac(
+        path: &Path,
+        expected: &CodeRef,
+        api: behavior::Api,
+    ) -> Result<Arc<Self>, String> {
+        let bytes = Self::read_declared_code(path, expected)?;
+        let snapshot = SourceSnapshot::from_bytes_for(path, bytes, api)?;
+        Self::from_admitted_snapshot(snapshot, api)
+    }
+
+    fn read_declared_code(path: &Path, expected: &CodeRef) -> Result<Vec<u8>, String> {
         expected.validate()?;
         let bytes = super::storage::read_code(path)?;
         if bytes.len() != expected.byte_length
@@ -123,7 +141,7 @@ impl CodePayload {
                 path.display()
             ));
         }
-        Self::from_bytes_for(path, bytes, api)
+        Ok(bytes)
     }
     pub fn read(path: &Path) -> Result<Arc<Self>, String> {
         let s = SourceSnapshot::read(path)?;

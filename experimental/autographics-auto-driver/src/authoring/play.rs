@@ -266,10 +266,19 @@ impl Play {
         actors: [Option<u64>; 2],
         snapshot: super::behavior::SourceSnapshot,
     ) -> Result<Self, String> {
+        Self::new_user_with_modules(e, actors, snapshot, None)
+    }
+
+    pub(crate) fn new_user_with_modules(
+        e: &Editor,
+        actors: [Option<u64>; 2],
+        snapshot: super::behavior::SourceSnapshot,
+        modules: Option<&Path>,
+    ) -> Result<Self, String> {
         if snapshot.version != super::behavior::VERSION {
             return Err("spatial behavior requires the actual-resource constructor".into());
         }
-        Self::new_user_with_spatial(e, actors, snapshot, None, None)
+        Self::new_user_with_spatial(e, actors, snapshot, None, modules)
     }
     /// The actual-resource constructor: the accepted document, its immutable
     /// payloads and the frozen spatial descriptor are the only inputs. Public so
@@ -321,7 +330,7 @@ impl Play {
     }
 
     #[cfg(windows)]
-    pub(crate) fn prebuild_spatial_ac(
+    pub(crate) fn prebuild_ac(
         e: &Editor,
         snapshot: &super::behavior::SourceSnapshot,
         out: &Path,

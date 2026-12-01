@@ -151,9 +151,11 @@ mod native {
             ("_ag_kinds", Int),
             ("_ag_parents", Int),
             ("_ag_resources", Int),
-            ("_ag_spatial_boxes", Float),
             ("_ag_worlds", Float),
         ]);
+        if api != Api::V1 {
+            tables.insert("_ag_spatial_boxes", Float);
+        }
         if character(api) == Some(Dim::TwoD) {
             tables.extend([
                 ("_ag_char_ids", Int),
@@ -243,6 +245,23 @@ mod native {
                 .map(|name| (name, Int)),
             );
         }
+        if api.node_animation() {
+            tables.extend([
+                ("_ag_vis_assets", Int),
+                ("_ag_vis_c", Int),
+                ("_ag_vis_counts", Int),
+                ("_ag_vis_ids", Int),
+                ("_ag_vis_l", Int),
+                ("_ag_vis_nodes", Int),
+                ("_ag_vis_p", Float),
+                ("_ag_vis_sc", Int),
+                ("_ag_vis_sg", Int),
+                ("_ag_vis_sl", Int),
+                ("_ag_vis_sp", Float),
+                ("_ag_vis_sy", Float),
+                ("_ag_vis_y", Float),
+            ]);
+        }
         tables
             .into_iter()
             .map(|(name, kind)| (name.to_owned(), kind))
@@ -268,9 +287,11 @@ mod native {
             ("_ag_append_field".into(), Frame::CallFloat),
             ("_ag_derive".into(), Frame::Call),
             ("_ag_tick".into(), call(&[Int, Float])),
-            ("_ag_spatial_reset".into(), Frame::CallInt),
-            ("_ag_spatial_config".into(), call(&[Int, Float])),
         ]);
+        if api != Api::V1 {
+            frames.insert("_ag_spatial_reset".into(), Frame::CallInt);
+            frames.insert("_ag_spatial_config".into(), call(&[Int, Float]));
+        }
         for name in [
             "_ag_profile",
             "_ag_version",
@@ -407,13 +428,36 @@ mod native {
                 },
             );
         }
+        if api.node_animation() {
+            frames.insert("_ag_vis_map".into(), call(&[Int, Int, Int, Int]));
+            for name in [
+                "_ag_vis_status",
+                "_ag_vis_count",
+                "_ag_vis_run",
+                "_ag_vis_tick",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            frames.insert("_ag_vis_pi".into(), Frame::Read(2));
+            frames.insert("_ag_vis_pf".into(), float_read(&[Int, Int]));
+            for (name, result) in [("_ag_vis_qi", Int), ("_ag_vis_qf", Float)] {
+                frames.insert(
+                    name.into(),
+                    Frame::Transaction {
+                        args: &[Int, Int],
+                        result,
+                    },
+                );
+            }
+        }
         frames
     }
 
     fn admitted_api(snapshot: &SourceSnapshot) -> Result<Api, String> {
         let api = Api::parse(&snapshot.version)?;
         match api {
-            Api::SegmentV3
+            Api::V1
+            | Api::SegmentV3
             | Api::SweepV4
             | Api::CharacterV1
             | Api::Character3V1
@@ -423,9 +467,10 @@ mod native {
             | Api::Objects3V1
             | Api::Triggers2V1
             | Api::Triggers3V1
-            | Api::Sprites2V1 => Ok(api),
+            | Api::Sprites2V1
+            | Api::NodeAnimation3V1 => Ok(api),
             _ => Err(format!(
-                "AC spatial playback has no checked frame contract for {}",
+                "AC playback has no checked frame contract for {}",
                 snapshot.version
             )),
         }

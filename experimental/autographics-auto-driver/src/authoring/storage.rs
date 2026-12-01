@@ -1,5 +1,7 @@
 //! Local same-volume single-writer saves. Rename commits; verification confirms.
 use super::{
+    behavior::Api,
+    behavior_project::{Code, CodePayload, CodeRef},
     document::{Document, MAX_FILE},
     session::{Editor, Stamp},
 };
@@ -10,6 +12,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 static SEQ: AtomicU64 = AtomicU64::new(1);
+pub type LoadedProject = (Document, super::assets::Registry, Option<Code>, Storage);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fault {
     #[default]
@@ -123,15 +126,24 @@ impl Storage {
     pub fn load_project(
         path: &Path,
         existing: &super::assets::Registry,
-    ) -> Result<
-        (
-            Document,
-            super::assets::Registry,
-            Option<super::behavior_project::Code>,
-            Self,
-        ),
-        String,
-    > {
+    ) -> Result<LoadedProject, String> {
+        Self::load_project_with(path, existing, CodePayload::load_declared_for)
+    }
+
+    /// Load the authored closure for precompiled playback. The native module
+    /// admission checks its digest and machine frame before a Run.
+    pub fn load_project_for_ac(
+        path: &Path,
+        existing: &super::assets::Registry,
+    ) -> Result<LoadedProject, String> {
+        Self::load_project_with(path, existing, CodePayload::load_declared_for_ac)
+    }
+
+    fn load_project_with(
+        path: &Path,
+        existing: &super::assets::Registry,
+        load_code: impl FnOnce(&Path, &CodeRef, Api) -> Result<Code, String>,
+    ) -> Result<LoadedProject, String> {
         super::assets::regular_path(path, false)?;
         let path = absolute(path)?;
         let bytes = read_limited(&path)?;
@@ -151,11 +163,7 @@ impl Storage {
                 .parent()
                 .ok_or("project root")?
                 .join(b.source.relative_path());
-            let c = super::behavior_project::CodePayload::load_declared_for(
-                &blob,
-                &b.source,
-                super::behavior::Api::parse(&b.api)?,
-            )?;
+            let c = load_code(&blob, &b.source, Api::parse(&b.api)?)?;
             super::behavior_project::validate_payload(&doc, Some(&c))?;
             Some(c)
         } else {

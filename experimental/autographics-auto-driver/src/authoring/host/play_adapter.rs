@@ -197,7 +197,18 @@ impl Host {
     pub fn prebuild_selected_ac_play(&self, out: &Path, collections: &Path) -> Result<(), String> {
         self.play_admission()?;
         let snapshot = self.selected_play_source()?.ok_or("AC Run requires a behavior source")?;
-        crate::authoring::play::Play::prebuild_spatial_ac(&self.editor, &snapshot, out, collections)
+        crate::authoring::play::Play::prebuild_ac(&self.editor, &snapshot, out, collections)
+    }
+
+    #[cfg(windows)]
+    pub fn prebuild_ac_play_snapshot(
+        &self,
+        snapshot: &crate::authoring::behavior::SourceSnapshot,
+        out: &Path,
+        collections: &Path,
+    ) -> Result<(), String> {
+        self.play_admission()?;
+        crate::authoring::play::Play::prebuild_ac(&self.editor, snapshot, out, collections)
     }
 
     #[cfg(windows)]
@@ -222,7 +233,7 @@ impl Host {
         snapshot: Option<crate::authoring::behavior::SourceSnapshot>,
     ) -> Result<(), String> {
         if self.ac_play_modules.is_some() && snapshot.is_none() {
-            return Err("AC playback requires an admitted spatial behavior".into());
+            return Err("AC playback requires an admitted behavior".into());
         }
         let begin = Instant::now();
         if self.play.is_some()
@@ -298,10 +309,12 @@ impl Host {
                     self.ac_play_modules.as_deref(),
                 )?
             } else {
-                if self.ac_play_modules.is_some() {
-                    return Err("AC playback requires an admitted spatial behavior".into());
-                }
-                crate::authoring::play::Play::new_user(&self.editor, actors, snapshot)?
+                crate::authoring::play::Play::new_user_with_modules(
+                    &self.editor,
+                    actors,
+                    snapshot,
+                    self.ac_play_modules.as_deref(),
+                )?
             }
         } else {
             crate::authoring::play::Play::new(&self.editor, actors, source)?

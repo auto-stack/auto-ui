@@ -195,7 +195,11 @@ impl ApplicationHandler for App {
                 h.ui_mut().path = p.to_string_lossy().into();
             }
             if let Some(p) = self.open.as_deref().filter(|_| ordinary_open) {
-                h.open(p)?;
+                if self.ac_play_modules.is_some() {
+                    h.open_for_ac(p)?;
+                } else {
+                    h.open(p)?;
+                }
                 h.settle()?;
             }
             if let Some(path) = &self.behavior {

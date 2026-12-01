@@ -105,7 +105,7 @@ pub(super) fn run() {
         let result = (|| {
             use autographics_auto_driver::authoring::storage::Storage;
             let project = PathBuf::from(value("--open").unwrap());
-            let (doc, assets, code, _) = Storage::load_project(&project, &Default::default())?;
+            let (doc, assets, code, _) = Storage::load_project_for_ac(&project, &Default::default())?;
             let mut host = Host::with_project(doc, assets, code)?;
             host.storage.path = Some(project);
             if let Some(behavior) = value("--behavior") {

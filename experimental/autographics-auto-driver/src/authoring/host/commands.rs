@@ -694,6 +694,19 @@ impl Host {
         Ok(())
     }
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        self.open_with(path, Storage::load_project)
+    }
+    pub fn open_for_ac(&mut self, path: &Path) -> Result<(), String> {
+        self.open_with(path, Storage::load_project_for_ac)
+    }
+    fn open_with(
+        &mut self,
+        path: &Path,
+        load: impl FnOnce(
+            &Path,
+            &crate::authoring::assets::Registry,
+        ) -> Result<crate::authoring::storage::LoadedProject, String>,
+    ) -> Result<(), String> {
         if self.play.is_some() {
             return Err("scene play busy".into());
         }
@@ -703,7 +716,7 @@ impl Host {
         if self.editor.dirty() || self.storage.unverified() {
             return Err("unsaved decision required".into());
         }
-        let (doc, assets, code, s) = Storage::load_project(path, &self.active_assets()?)?;
+        let (doc, assets, code, s) = load(path, &self.active_assets()?)?;
         self.editor.begin_open_project(doc, assets, code)?;
         self.opening = Some(s);
         self.sync_ui();
