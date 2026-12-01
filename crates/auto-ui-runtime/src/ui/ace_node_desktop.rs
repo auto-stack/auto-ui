@@ -2112,6 +2112,10 @@ pub struct NodeDesktopBridge {
     /// kept so an explicit A2R adoption can build/verify the package module.
     package_units: Option<Vec<PackageModuleInput>>,
     package_entry: Option<String>,
+    /// PLAN-1074: the A2R module overlaid on a package view — the package
+    /// engine keeps the full view/text projection, the module answers state
+    /// and handlers.
+    a2r_overlay: Option<super::ace_a2r_guest::A2rGuestEngine>,
 }
 
 /// view 树投影：文本叶计数 + 按钮目标（label=StrLit、onclick=.Msg）+
@@ -3321,7 +3325,7 @@ impl NodeDesktopBridge {
         let engine = super::ace_a2r_guest::A2rGuestEngine::load(
             src, &self.path, instances, module_dir, binding,
         )?;
-        self.adopt_a2r_engine(engine, instances)
+        self.adopt_a2r_engine(engine, instances, None)
     }
 
     /// Adopt a package entry (the original 002 shape): the module is built
@@ -3332,6 +3336,23 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
     ) -> Result<(), String> {
+        // The package engine already projects the page's full view (texts,
+        // list view data); keep that snapshot when the A2R module replaces
+        // it, so only the module's own scalar cells/leaves override it.
+        let host = match self.engine.as_ref() {
+            Some(BridgeEngine::Package(package)) => {
+                let ids: Vec<String> = (0..instances).map(|i| format!("i{i}")).collect();
+                Some((
+                    ids.iter()
+                        .map(|id| package.read_all(id).unwrap_or_default())
+                        .collect::<Vec<_>>(),
+                    ids.iter()
+                        .map(|id| package.texts(id).unwrap_or_default())
+                        .collect::<Vec<_>>(),
+                ))
+            }
+            _ => None,
+        };
         let engine = super::ace_a2r_guest::A2rGuestEngine::load_package(
             units,
             entry,
@@ -3339,14 +3360,34 @@ impl NodeDesktopBridge {
             None,
             super::ace_a2r_guest::SourceBinding::Require,
         )?;
-        self.adopt_a2r_engine(engine, instances)
+        self.adopt_a2r_engine(engine, instances, host)
     }
 
     fn adopt_a2r_engine(
         &mut self,
         engine: super::ace_a2r_guest::A2rGuestEngine,
         instances: usize,
+        host: Option<(
+            Vec<Vec<(String, super::ace_state_bridge::AceStateValue)>>,
+            Vec<Vec<String>>,
+        )>,
     ) -> Result<(), String> {
+        if let Some((states, texts)) = host {
+            for (index, row) in states.into_iter().enumerate() {
+                if index < self.last_states.len() || self.last_states.len() < instances {
+                    while self.last_states.len() <= index {
+                        self.last_states.push(Vec::new());
+                    }
+                    self.last_states[index] = row;
+                }
+            }
+            for (index, row) in texts.into_iter().enumerate() {
+                while self.last_texts.len() <= index {
+                    self.last_texts.push(Vec::new());
+                }
+                self.last_texts[index] = row;
+            }
+        }
         if self.identities.is_empty() {
             self.identities = (0..instances).map(|i| format!("i{i}")).collect();
             self.last_states = vec![Vec::new(); instances];
@@ -3854,6 +3895,7 @@ impl NodeDesktopBridge {
             sqlite_bridge: None,
             package_units: None,
             package_entry: None,
+            a2r_overlay: None,
         })
     }
 
@@ -4158,11 +4200,21 @@ impl NodeDesktopBridge {
             sqlite_bridge: None,
             package_units: Some(ac_units.clone()),
             package_entry: Some(entry.to_string()),
+            a2r_overlay: None,
         };
         if super::ace_ac_guest::engine_selected() {
             bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
         } else if super::ace_a2r_guest::engine_selected() {
-            bridge.adopt_a2r_guest_package(&ac_units, entry, instances)?;
+            // Keep the package engine (full view/text projection) and layer
+            // the A2R module on top for state/handlers.
+            let overlay = super::ace_a2r_guest::A2rGuestEngine::load_package(
+                &ac_units,
+                entry,
+                instances,
+                None,
+                super::ace_a2r_guest::SourceBinding::Require,
+            )?;
+            bridge.a2r_overlay = Some(overlay);
         }
         Ok(bridge)
     }
@@ -5590,20 +5642,34 @@ impl NodeDesktopBridge {
             .get(instance)
             .cloned()
             .or_else(|| self.states(instance));
-        let Some(engine) = self.engine.as_mut() else {
-            let msg = "static-face source has no event engine".to_string();
-            self.errors.push(msg.clone());
-            return StepOutcome::LaneError(msg);
-        };
+        let overlay_dispatch = self
+            .a2r_overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.has_handler(msg_name));
+        let package_checked =
+            matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
+        let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
         // PLAN-113 T-03：宿主桥在引擎派发**之前**镜像消息（app 面惰性
         if let (Some(bridge), Some(states)) =
             (self.sqlite_bridge.as_mut(), states_snapshot.as_ref())
         {
             bridge.notify(msg_name, states);
         }
-        let dispatch_result = engine.dispatch(identity, msg_name, args);
+        let dispatch_result = if overlay_dispatch {
+            self.a2r_overlay
+                .as_mut()
+                .expect("overlay handler checked above")
+                .dispatch(identity, msg_name, args)
+        } else {
+            let Some(engine) = self.engine.as_mut() else {
+                let msg = "static-face source has no event engine".to_string();
+                self.errors.push(msg.clone());
+                return StepOutcome::LaneError(msg);
+            };
+            engine.dispatch(identity, msg_name, args)
+        };
         match dispatch_result {
-            Ok((DispatchOutcome::Delivered(states), _)) if matches!(engine, BridgeEngine::Package(engine) if engine.has_checked_view()) => {
+            Ok((DispatchOutcome::Delivered(states), _)) if package_checked && !overlay_dispatch => {
                 self.publish_package_frame(instance, msg_name, states)
             }
             Ok((DispatchOutcome::Delivered(states), texts)) => {
@@ -5625,7 +5691,7 @@ impl NodeDesktopBridge {
                 }
             }
             Ok((DispatchOutcome::InFlight, _)) => {
-                if matches!(engine, BridgeEngine::Package(_)) {
+                if package_any {
                     self.set_package_worker_pending(instance, true);
                 }
                 // PLAN-108：Http 效应派发已上 worker 线程在途——本拍不阻塞；
@@ -6133,7 +6199,20 @@ impl NodeDesktopBridge {
 
     /// 当前各实例业务状态（AV 真值；证据/断言消费）。
     pub fn states(&self, instance: usize) -> Option<Vec<(String, AceStateValue)>> {
-        self.engine.as_ref()?.read_all(&self.identities[instance])
+        let identity = self.identities.get(instance)?;
+        let mut states = self.engine.as_ref()?.read_all(identity)?;
+        if let Some(overlay) = self.a2r_overlay.as_ref() {
+            if let Some(own) = overlay.read_all(identity) {
+                for (name, value) in own {
+                    if let Some(slot) = states.iter_mut().find(|(n, _)| *n == name) {
+                        *slot = (name, value);
+                    } else {
+                        states.push((name, value));
+                    }
+                }
+            }
+        }
+        Some(states)
     }
 
     /// 脚本是否已全部注入（e2e 收口观察面之一）。
@@ -6499,26 +6578,38 @@ impl NodeDesktopBridge {
             // PLAN-1097 T-02: which arm answered, and — for the AC arm — the
             // module's fingerprint and how many handler calls really ran
             // in machine code.
-            "engine": match &self.engine {
-                Some(BridgeEngine::Ac(_)) => "ac",
-                Some(BridgeEngine::A2r(_)) => "a2r",
-                Some(BridgeEngine::Component(_)) => "av",
-                Some(BridgeEngine::Package(_)) => "package",
-                None => "static",
+            "engine": if self.a2r_overlay.is_some() {
+                "a2r"
+            } else {
+                match &self.engine {
+                    Some(BridgeEngine::Ac(_)) => "ac",
+                    Some(BridgeEngine::A2r(_)) => "a2r",
+                    Some(BridgeEngine::Component(_)) => "av",
+                    Some(BridgeEngine::Package(_)) => "package",
+                    None => "static",
+                }
             },
-            "module_sha256": match &self.engine {
-                Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.fingerprint()),
-                Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.fingerprint()),
-                _ => serde_json::Value::Null,
+            "module_sha256": if let Some(overlay) = &self.a2r_overlay {
+                serde_json::json!(overlay.fingerprint())
+            } else {
+                match &self.engine {
+                    Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.fingerprint()),
+                    Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.fingerprint()),
+                    _ => serde_json::Value::Null,
+                }
             },
             "machine_dispatches": match &self.engine {
                 Some(BridgeEngine::Ac(engine)) => serde_json::json!(engine.machine_dispatches),
                 _ => serde_json::Value::Null,
             },
             // PLAN-1074: handler calls that reached the generated Rust module.
-            "guest_dispatches": match &self.engine {
-                Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.guest_dispatches),
-                _ => serde_json::Value::Null,
+            "guest_dispatches": if let Some(overlay) = &self.a2r_overlay {
+                serde_json::json!(overlay.guest_dispatches)
+            } else {
+                match &self.engine {
+                    Some(BridgeEngine::A2r(engine)) => serde_json::json!(engine.guest_dispatches),
+                    _ => serde_json::Value::Null,
+                }
             },
             "frames_rendered": NODE_DESKTOP_FRAMES.load(Ordering::Relaxed),
             "streams": self.stream_evidence(),
