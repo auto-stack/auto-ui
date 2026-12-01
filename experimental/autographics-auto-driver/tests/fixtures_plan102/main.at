@@ -1,0 +1,40 @@
+use resources: actor
+
+node Motion {
+    msg { Move; Pause; Resume; Seek; Reject }
+    model {
+        var selected str = "Idle"
+        var speed float = 1.0
+        var play bool = true
+        var serial int = 0
+        var phase float = 0.0
+    }
+    on {
+        .Move -> { .selected = "Move" }
+        .Pause -> { .play = false }
+        .Resume -> { .play = true }
+        .Seek -> { .serial = .serial + 1; .phase = 0.5 }
+        .Reject -> { .selected = "missing"; .speed = 4.0 }
+    }
+    view-3d {
+        model3d top {
+            asset: actor
+            instance: "actor"
+            position: (0.0, 0.35, 0.0)
+            clip: .selected
+            playing: .play
+            rate: .speed
+            looping: true
+            fade: 0.5
+            seek: .phase
+            seek_serial: .serial
+        }
+        model3d bottom {
+            asset: actor
+            instance: "actor"
+            position: (0.0, -0.35, 0.0)
+            clip: "Idle"
+            rate: 0.5
+        }
+    }
+}

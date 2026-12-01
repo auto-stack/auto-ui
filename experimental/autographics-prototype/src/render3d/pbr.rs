@@ -192,6 +192,18 @@ impl OpaquePbrFrame {
             materials,
         })
     }
+
+    pub fn has_shadow_caster(&self) -> bool {
+        self.lighting.caster.is_some()
+    }
+
+    pub fn update_shadow_bounds(&mut self, bounds: (Vec3, f32)) -> Result<(), PbrError> {
+        self.lighting = DirectionalSet::admit(
+            self.lighting.lights.clone(), self.lighting.caster,
+            self.lighting.ambient, self.lighting.eye, bounds,
+        )?;
+        Ok(())
+    }
 }
 
 pub(super) struct PbrGpu {

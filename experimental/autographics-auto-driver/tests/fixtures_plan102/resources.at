@@ -1,0 +1,1 @@
+let actor = scene3d.load("actor.gltf")

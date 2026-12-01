@@ -3,7 +3,9 @@
 // vendored ACE——从而不产生两份会漂移的逻辑）。
 use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::age_h0::LegacyWidgetAlias;
-use ace_core::source::age_resources::{CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET};
+use ace_core::source::age_resources::{
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+};
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, lifecycle_budget, select_exit, AgeLifecycleBudget,
     AgePackageCompilation, AgeSelectionError, AgeViewExit, AgeViewRequest,
@@ -137,6 +139,16 @@ impl AgeSession {
     ) -> Result<Self, Vec<String>> {
         Self::open_module_set(
             modules, entry, 1, Vec::new(), &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR],
+        )
+    }
+
+    pub fn open_transform_clip_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(
+            modules, entry, 1, Vec::new(),
+            &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_TRANSFORM_CLIPS],
         )
     }
 

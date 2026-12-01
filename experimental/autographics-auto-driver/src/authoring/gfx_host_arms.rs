@@ -229,6 +229,10 @@ impl NeutralGfxHost {
         super::scene_assets::SceneAsset::load(&self.asset_root, path)
     }
 
+    pub(crate) fn animated_scene_asset(&self, path: &str) -> Result<super::scene_assets::SceneAsset, String> {
+        super::scene_assets::SceneAsset::load_animated(&self.asset_root, path)
+    }
+
     pub fn rows(&self) -> &[HostRow] {
         &self.rows
     }

@@ -1,10 +1,12 @@
-//! Mount the checked static AGE scene through the shared 3D surface runtime.
+//! Mount checked AGE assets through the shared 3D surface runtime.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ace_av::age_package::{observe_opaque_pbr, observe_scene_asset_rows, ExecLimits};
+use ace_av::age_package::{
+    observe_opaque_pbr, observe_scene_asset_rows, observe_transform_clips, ExecLimits,
+};
 use ace_core::source::age_component::ScenarioOp;
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePbrMaterialBinding, AgeSceneElement, AgeViewExit,
@@ -21,15 +23,21 @@ use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::{SceneAsset, SceneIdentity};
 
+mod playback;
+use playback::ScenePlayback;
+
+#[derive(Clone)]
 struct SceneDraw {
     asset: Arc<SceneAsset>,
     primitive: usize,
     world: Mat4,
 }
 
+#[derive(Clone)]
 struct ProjectedScene {
     draws: Vec<SceneDraw>,
     pbr: Option<OpaquePbrFrame>,
+    animations: BTreeMap<String, ScenePlayback>,
 }
 
 /// An unpublished CPU candidate can be dropped without affecting the current
@@ -47,7 +55,7 @@ pub struct SceneAssetSession {
     view: ViewId,
     generation: u64,
     device: u64,
-    current: Vec<SceneDraw>,
+    current: ProjectedScene,
 }
 
 impl SceneAssetSession {
@@ -75,6 +83,18 @@ impl SceneAssetSession {
         Self::mount_session(runtime, session, asset_root, pixels, view_proj)
     }
 
+    pub fn mount_animated(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        pixels: [f32; 2],
+        view_proj: Mat4,
+    ) -> Result<Self, String> {
+        let session = AgeSession::open_transform_clip_modules(modules, entry).map_err(join)?;
+        Self::mount_session(runtime, session, asset_root, pixels, view_proj)
+    }
+
     fn mount_session(
         runtime: &mut SurfaceRuntime,
         session: AgeSession,
@@ -82,7 +102,7 @@ impl SceneAssetSession {
         pixels: [f32; 2],
         view_proj: Mat4,
     ) -> Result<Self, String> {
-        let current = project(session.compiled(), asset_root)?;
+        let current = project(session.compiled(), asset_root, &BTreeMap::new())?;
         if current.draws.is_empty() {
             return Err("scene-asset.component: mount needs at least one scene asset row".into());
         }
@@ -91,7 +111,7 @@ impl SceneAssetSession {
         let (store, instances) = stage(gpu, &MeshStore::default(), &current.draws)?;
         let mut mesh = MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
             .map_err(|error| error.to_string())?;
-        mesh.set_opaque_pbr(gpu, current.pbr, instances.len())
+        mesh.set_opaque_pbr(gpu, current.pbr.clone(), instances.len())
             .map_err(|error| error.to_string())?;
         let content = Scene3dContent {
             screen_overlay: None,
@@ -122,7 +142,7 @@ impl SceneAssetSession {
             view,
             generation: 0,
             device,
-            current: current.draws,
+            current,
         })
     }
 
@@ -140,7 +160,7 @@ impl SceneAssetSession {
 
     pub fn identities(&self) -> impl Iterator<Item = &SceneIdentity> {
         let mut seen = BTreeSet::new();
-        self.current.iter().filter_map(move |draw| {
+        self.current.draws.iter().filter_map(move |draw| {
             let identity = &draw.asset.identity;
             seen.insert(&identity.closure_sha256).then_some(identity)
         })
@@ -153,7 +173,7 @@ impl SceneAssetSession {
         Ok(SceneAssetCandidate {
             owner: self.session.pid(),
             generation: self.generation,
-            scene: project(self.session.compiled(), &self.asset_root)?,
+            scene: project(self.session.compiled(), &self.asset_root, &self.current.animations)?,
         })
     }
 
@@ -178,14 +198,15 @@ impl SceneAssetSession {
         source: &str,
     ) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
-        let (_, draws) = self
+        let (_, scene) = self
             .session
             .update_module_checked(module, source, |compiled| {
-                let candidate = project(compiled, &self.asset_root).map_err(|error| vec![error])?;
+                let candidate = project(compiled, &self.asset_root, &self.current.animations)
+                    .map_err(|error| vec![error])?;
                 publish(runtime, self.surface, candidate).map_err(|error| vec![error])
             })
             .map_err(join)?;
-        self.current = draws;
+        self.current = scene;
         self.generation = next;
         Ok(())
     }
@@ -194,7 +215,7 @@ impl SceneAssetSession {
     /// publishing the event history or modifying the current surface.
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
-        let (_, draws) = self
+        let (_, scene) = self
             .session
             .schedule_checked(
                 vec![ScenarioOp::Send {
@@ -202,13 +223,46 @@ impl SceneAssetSession {
                     msg: message.into(),
                 }],
                 |compiled| {
-                    let candidate =
-                        project(compiled, &self.asset_root).map_err(|error| vec![error])?;
+                    let candidate = project(compiled, &self.asset_root, &self.current.animations)
+                        .map_err(|error| vec![error])?;
                     publish(runtime, self.surface, candidate).map_err(|error| vec![error])
                 },
             )
             .map_err(join)?;
-        self.current = draws;
+        self.current = scene;
+        self.generation = next;
+        Ok(())
+    }
+
+    /// Advance this world's animations once. Drawing or adding a view does
+    /// not advance the clock and never reopens source or assets.
+    pub fn advance(&mut self, runtime: &mut SurfaceRuntime, elapsed: f32) -> Result<(), String> {
+        self.tick(runtime, elapsed, false)
+    }
+
+    pub fn step(&mut self, runtime: &mut SurfaceRuntime, elapsed: f32) -> Result<(), String> {
+        self.tick(runtime, elapsed, true)
+    }
+
+    fn tick(&mut self, runtime: &mut SurfaceRuntime, elapsed: f32, step: bool) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        if !elapsed.is_finite() || elapsed < 0.0 {
+            return Err("invalid: node animation world tick".into());
+        }
+        if elapsed == 0.0 || self.current.animations.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.current.clone();
+        for animation in candidate.animations.values_mut() {
+            animation.tick(elapsed, step, &mut candidate.draws)?;
+        }
+        if let Some(pbr) = &mut candidate.pbr {
+            if pbr.has_shadow_caster() {
+                pbr.update_shadow_bounds(shadow_bounds(&candidate.draws)?)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        self.current = publish(runtime, self.surface, candidate)?;
         self.generation = next;
         Ok(())
     }
@@ -220,7 +274,9 @@ impl SceneAssetSession {
                 .drop_viewed_surface(self.view)
                 .map_err(|error| error.to_string())
         })?;
-        self.current.clear();
+        self.current.draws.clear();
+        self.current.animations.clear();
+        self.current.pbr = None;
         Ok(())
     }
 
@@ -246,7 +302,11 @@ fn join(errors: Vec<String>) -> String {
     errors.join("\n")
 }
 
-fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<ProjectedScene, String> {
+fn project(
+    compiled: &AgePackageCompilation,
+    asset_root: &Path,
+    previous: &BTreeMap<String, ScenePlayback>,
+) -> Result<ProjectedScene, String> {
     let mut roots = compiled
         .description
         .components
@@ -274,6 +334,7 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Projec
         return Err("unsupported: this scene asset surface requires static asset rows".into());
     }
     let rows = observe_scene_asset_rows(compiled, index)?;
+    let clips = observe_transform_clips(compiled, index, 0, &ExecLimits::default())?;
     let pbr = observe_opaque_pbr(compiled, index, 0, &ExecLimits::default())?;
     let mut materials = BTreeMap::new();
     let mut lights = Vec::new();
@@ -312,21 +373,29 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Projec
     let mut draw_materials = Vec::new();
     let mut admitted = BTreeSet::new();
     let mut retained = [0; 3];
-    let mut assets = BTreeMap::<&str, Arc<SceneAsset>>::new();
+    let mut assets = BTreeMap::<(&str, bool), Arc<SceneAsset>>::new();
+    let mut animations = BTreeMap::new();
     for row in &rows {
-        let asset = if let Some(existing) = assets.get(row.path.as_str()) {
+        let controls = clips.get(&row.name);
+        let asset_key = (row.path.as_str(), controls.is_some());
+        let asset = if let Some(existing) = assets.get(&asset_key) {
             Arc::clone(existing)
         } else {
             if assets.len() >= MAX_ASSETS {
                 return Err("resource limit: mounted scene asset count".into());
             }
-            let imported = Arc::new(host.scene_asset(&row.path).map_err(|error| {
+            let asset = if controls.is_some() {
+                host.animated_scene_asset(&row.path)
+            } else {
+                host.scene_asset(&row.path)
+            };
+            let imported = Arc::new(asset.map_err(|error| {
                 format!(
                     "{} @{}..{}: {error}",
                     row.asset_module, row.path_span.start, row.path_span.end
                 )
             })?);
-            assets.insert(&row.path, Arc::clone(&imported));
+            assets.insert(asset_key, Arc::clone(&imported));
             imported
         };
         if admitted.insert(asset.identity.closure_sha256.clone()) {
@@ -340,20 +409,35 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Projec
                 return Err("resource limit: mounted scene closure union".into());
             }
         }
-        let parts = asset.select(&row.instance, row.position).map_err(|error| {
+        let selection_error = |error| {
             format!(
                 "{} @{}..{}: {error}",
                 root.module, row.instance_span.start, row.instance_span.end
             )
-        })?;
-        for (primitive, world) in parts {
-            if draws.len() == agp::render3d::pipeline::MAX_INSTANCES {
-                return Err("resource limit: scene draw instances".into());
+        };
+        let first = draws.len();
+        if let Some(controls) = controls {
+            let mut playback = ScenePlayback::prepare(
+                &asset, &row.instance, row.position, controls, previous.get(&row.name),
+            ).map_err(|error| format!("{} @{}..{}: {error}", root.module, controls.span.start, controls.span.end))?;
+            retained[1] += playback.pose_bytes();
+            if retained[1] > MAX_GEOMETRY {
+                return Err("resource limit: mounted scene animation pose union".into());
             }
+            playback.add_targets(&mut draws).map_err(selection_error)?;
+            animations.insert(row.name.clone(), playback);
+        } else {
+            let parts = asset.select(&row.instance, row.position).map_err(selection_error)?;
+            draws.extend(parts.map(|(primitive, world)| SceneDraw { asset: Arc::clone(&asset), primitive, world }));
+        }
+        if draws.len() > agp::render3d::pipeline::MAX_INSTANCES {
+            return Err("resource limit: scene draw instances".into());
+        }
+        for draw in &draws[first..] {
             if pbr.is_some() {
                 let material = match &row.pbr_material {
                     Some(AgePbrMaterialBinding::Imported) => {
-                        let values = &asset.model.meshes[primitive].material;
+                        let values = &asset.model.meshes[draw.primitive].material;
                         let [r, g, b, alpha] = values.base_color;
                         PbrMaterial::admit(
                             [r, g, b],
@@ -389,11 +473,6 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Projec
                 };
                 draw_materials.push(material);
             }
-            draws.push(SceneDraw {
-                asset: Arc::clone(&asset),
-                primitive,
-                world,
-            });
         }
     }
     let frame = if let Some(pbr) = pbr {
@@ -424,7 +503,7 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Projec
     } else {
         None
     };
-    Ok(ProjectedScene { draws, pbr: frame })
+    Ok(ProjectedScene { draws, pbr: frame, animations })
 }
 
 fn shadow_bounds(draws: &[SceneDraw]) -> Result<(Vec3, f32), &'static str> {
@@ -472,17 +551,17 @@ fn publish(
     runtime: &mut SurfaceRuntime,
     surface: SurfaceId,
     candidate: ProjectedScene,
-) -> Result<Vec<SceneDraw>, String> {
+) -> Result<ProjectedScene, String> {
     runtime
         .with_scene3d_mut(surface, |scene, gpu| {
             let (store, instances) = stage(gpu, &scene.store, &candidate.draws)?;
             scene
                 .mesh
-                .set_opaque_pbr(gpu, candidate.pbr, instances.len())
+                .set_opaque_pbr(gpu, candidate.pbr.clone(), instances.len())
                 .map_err(|error| error.to_string())?;
             scene.store = store;
             scene.instances = instances;
-            Ok(candidate.draws)
+            Ok(candidate)
         })
         .ok_or("scene-asset.surface: missing current 3D projection")?
 }

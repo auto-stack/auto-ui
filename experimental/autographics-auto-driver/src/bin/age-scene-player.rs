@@ -8,19 +8,46 @@ use glam::Mat4;
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr] [--send EVENT]";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips] [--send EVENT|--tick SECONDS|--step SECONDS]...";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
     let pbr = options.first().is_some_and(|arg| arg == "--pbr");
-    let options = &options[usize::from(pbr)..];
-    let message = match options {
-        [] => None,
-        [flag, event] if flag == "--send" => {
-            Some(event.to_str().ok_or("scene event name must be UTF-8")?)
-        }
-        _ => return Err(usage.into()),
-    };
+    let clips = options.first().is_some_and(|arg| arg == "--clips");
+    let options = &options[usize::from(pbr || clips)..];
+    enum Action<'a> {
+        Send(&'a str),
+        Tick(f32),
+        Step(f32),
+    }
+    let actions = options
+        .chunks(2)
+        .map(|pair| {
+            let [flag, value] = pair else {
+                return Err(usage);
+            };
+            let value = value
+                .to_str()
+                .ok_or("scene action argument must be UTF-8")?;
+            match flag.to_str() {
+                Some("--send") => Ok(Action::Send(value)),
+                Some(name @ ("--tick" | "--step")) if clips => {
+                    let seconds = value
+                        .parse::<f32>()
+                        .map_err(|_| "invalid animation seconds")?;
+                    if !seconds.is_finite() || seconds < 0.0 {
+                        return Err("invalid animation seconds");
+                    }
+                    Ok(if name == "--tick" {
+                        Action::Tick(seconds)
+                    } else {
+                        Action::Step(seconds)
+                    })
+                }
+                _ => Err(usage),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
     let modules = ["main", "resources"]
@@ -34,7 +61,9 @@ fn run() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
     let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
-    let mount: fn(_, _, _, _, _, _) -> Result<SceneAssetSession, String> = if pbr {
+    let mount: fn(_, _, _, _, _, _) -> Result<SceneAssetSession, String> = if clips {
+        SceneAssetSession::mount_animated
+    } else if pbr {
         SceneAssetSession::mount_pbr
     } else {
         SceneAssetSession::mount
@@ -47,8 +76,12 @@ fn run() -> Result<(), String> {
         [480.0, 320.0],
         Mat4::IDENTITY,
     )?;
-    if let Some(message) = message {
-        scene.send(&mut runtime, message)?;
+    for action in actions {
+        match action {
+            Action::Send(message) => scene.send(&mut runtime, message)?,
+            Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
+            Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
+        }
     }
     runtime
         .frame(None, &Default::default())

@@ -2,6 +2,9 @@
 //! Callers admit the enclosing GLB/geometry/texture closure separately and charge
 //! `cpu_bytes` to their existing asset union before retaining the payload.
 use glam::{Mat4, Quat, Vec3, Vec4};
+
+mod playback;
+pub use playback::{Playback, PlaybackControls};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -491,6 +494,15 @@ impl Animation {
         seconds: f32,
         looping: bool,
     ) -> Result<Vec<Mat4>, String> {
+        self.worlds(&self.locals(clip, seconds, looping)?)
+    }
+
+    fn locals(
+        &self,
+        clip: Option<usize>,
+        seconds: f32,
+        looping: bool,
+    ) -> Result<Vec<(Vec3, Quat, Vec3)>, String> {
         if !seconds.is_finite() || seconds < 0. {
             return Err(invalid("phase"));
         }
@@ -536,6 +548,10 @@ impl Animation {
                 }
             }
         }
+        Ok(local)
+    }
+
+    fn worlds(&self, local: &[(Vec3, Quat, Vec3)]) -> Result<Vec<Mat4>, String> {
         let mut worlds = vec![Mat4::IDENTITY; local.len()];
         for &i in &self.order {
             let (t, r, s) = local[i];

@@ -424,8 +424,22 @@ fn inspect(bytes: &[u8], animated: bool) -> Result<Plan, String> {
     inspect_profile(bytes, animated, false)
 }
 
-pub(super) fn inspect_scene_asset(bytes: &[u8]) -> Result<Plan, String> {
-    inspect_profile(bytes, false, true)
+pub(super) fn inspect_scene_asset(bytes: &[u8], animated: bool) -> Result<Plan, String> {
+    inspect_profile(bytes, animated, true)
+}
+
+impl Plan {
+    pub(super) fn animation_bytes(&self) -> usize {
+        self.animation_bytes
+    }
+
+    pub(super) fn animation(&self, bin: &[u8]) -> Result<agp::assets::node_animation::Animation, String> {
+        let animation = agp::assets::node_animation::Animation::from_parts(&self.j, bin)?;
+        if animation.cpu_bytes != self.animation_bytes {
+            return Err("invalid: animation preflight accounting drift".into());
+        }
+        Ok(animation)
+    }
 }
 
 fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool) -> Result<Plan, String> {
@@ -948,14 +962,7 @@ fn decode(
     // No key/output payload or decoded image/geometry exists before the full
     // closure + resident union gate. The immutable raw bytes cannot change.
     let animation = if animated {
-        let payload = agp::assets::node_animation::Animation::from_parts(
-            &plan.j,
-            g.blob.as_deref().ok_or("invalid: BIN")?,
-        )?;
-        if payload.cpu_bytes != plan.animation_bytes {
-            return Err("invalid: animation preflight accounting drift".into());
-        }
-        Some(Arc::new(payload))
+        Some(Arc::new(plan.animation(g.blob.as_deref().ok_or("invalid: BIN")?)?))
     } else {
         None
     };

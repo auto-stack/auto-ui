@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agp::assets::glb::{decode_primitive, MaterialDef, ModelData};
+use agp::assets::node_animation::Animation;
 use agp::assets::{textured::MeshVisual, ImageData};
 use agp::renderer::capture::sha256_hex;
 use glam::{Mat4, Vec3};
@@ -14,6 +15,7 @@ use serde_json::{json, Value};
 use super::{assets, document, textured_models};
 
 pub const SCENE_ASSET_VERSION: u32 = 1;
+const ANIMATED_SCENE_ASSET_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SceneAssetKey {
@@ -48,6 +50,7 @@ pub struct SceneNode {
     pub local: Mat4,
     pub world: Mat4,
     pub primitives: Vec<usize>,
+    source_index: usize,
 }
 
 #[derive(Debug)]
@@ -73,12 +76,21 @@ pub struct SceneAsset {
     pub primitives: Vec<ScenePrimitive>,
     pub materials: Vec<SceneMaterial>,
     pub model: ModelData,
+    pub(crate) animation: Option<Animation>,
     pub(crate) retained_bytes: [usize; 3],
 }
 
 impl SceneAsset {
     /// Load and validate the entire closure before returning any candidate.
     pub fn load(asset_root: &Path, path: &str) -> Result<Self, String> {
+        Self::load_profile(asset_root, path, false)
+    }
+
+    pub fn load_animated(asset_root: &Path, path: &str) -> Result<Self, String> {
+        Self::load_profile(asset_root, path, true)
+    }
+
+    fn load_profile(asset_root: &Path, path: &str, animated: bool) -> Result<Self, String> {
         assets::regular_path(asset_root, false)?;
         let root = asset_root
             .canonicalize()
@@ -101,7 +113,7 @@ impl SceneAsset {
             _ => return Err("unsupported: expected .glb or .gltf scene".into()),
         };
 
-        let plan = textured_models::inspect_scene_asset(prepared)?;
+        let plan = textured_models::inspect_scene_asset(prepared, animated)?;
         let doc = gltf::Gltf::from_slice(prepared).map_err(|error| format!("invalid: {error}"))?;
         let bin = doc.blob.as_deref().ok_or("invalid: missing scene BIN")?;
         let (image_refs, image_raws, _) =
@@ -113,7 +125,8 @@ impl SceneAsset {
                 image_bytes += image.width as usize * image.height as usize * 4;
             }
         }
-        if plan.cpu + image_bytes > assets::MAX_GEOMETRY
+        let cpu_bytes = plan.cpu + image_bytes + plan.animation_bytes();
+        if cpu_bytes > assets::MAX_GEOMETRY
             || plan.gpu + image_bytes > assets::MAX_GEOMETRY
         {
             return Err("resource limit: scene geometry and image union".into());
@@ -133,11 +146,21 @@ impl SceneAsset {
             };
             images.push(image);
         }
-        let identity = build_identity(&raw, &files.files)?;
+        let animation = animated.then(|| plan.animation(bin)).transpose()?;
+        if let Some(animation) = &animation {
+            let mut names = BTreeSet::new();
+            if animation.clips.is_empty()
+                || animation.clips.iter().any(|clip| clip.name.is_empty() || !names.insert(&clip.name))
+            {
+                return Err("invalid: animated scene requires nonempty unique clip names".into());
+            }
+        }
+        let version = if animated { ANIMATED_SCENE_ASSET_VERSION } else { SCENE_ASSET_VERSION };
+        let identity = build_identity(version, &raw, &files.files)?;
         let key = |path: String| SceneAssetKey {
             root_sha256: identity.root_sha256.clone(),
             subresource_path: path,
-            format_version: SCENE_ASSET_VERSION,
+            format_version: version,
         };
         let mut primitives = Vec::new();
         let materials = doc
@@ -210,6 +233,7 @@ impl SceneAsset {
                 parent,
                 local,
                 world,
+                source_index: node.index(),
                 primitives: node
                     .mesh()
                     .map_or_else(Vec::new, |mesh| mesh_parts[mesh.index()].clone().collect()),
@@ -229,7 +253,8 @@ impl SceneAsset {
             nodes,
             primitives,
             materials,
-            retained_bytes: [files.bytes, plan.cpu + image_bytes, plan.gpu + image_bytes],
+            animation,
+            retained_bytes: [files.bytes, cpu_bytes, plan.gpu + image_bytes],
         })
     }
 
@@ -239,7 +264,11 @@ impl SceneAsset {
         path: &str,
         expected: &SceneIdentity,
     ) -> Result<Self, String> {
-        let candidate = Self::load(asset_root, path)?;
+        let candidate = match expected.version {
+            SCENE_ASSET_VERSION => Self::load(asset_root, path)?,
+            ANIMATED_SCENE_ASSET_VERSION => Self::load_animated(asset_root, path)?,
+            _ => return Err("invalid: unsupported scene closure version".into()),
+        };
         if &candidate.identity != expected {
             return Err("invalid: persisted scene closure identity differs".into());
         }
@@ -251,6 +280,18 @@ impl SceneAsset {
         label: &str,
         offset: [f32; 3],
     ) -> Result<impl Iterator<Item = (usize, Mat4)> + '_, String> {
+        let translation = Mat4::from_translation(Vec3::from(offset));
+        let draws: Result<Vec<_>, String> = self.select_parts(label)?.into_iter().map(|(primitive, node)| {
+            let world = translation * self.nodes[node].world;
+            if !world.is_finite() {
+                return Err("invalid: nonfinite scene instance matrix".into());
+            }
+            Ok((primitive, world))
+        }).collect();
+        Ok(draws?.into_iter())
+    }
+
+    pub(crate) fn select_parts(&self, label: &str) -> Result<Vec<(usize, usize)>, String> {
         let mut matches = self
             .nodes
             .iter()
@@ -262,7 +303,6 @@ impl SceneAsset {
         if matches.next().is_some() {
             return Err(format!("invalid: scene node name {label:?} is ambiguous"));
         }
-        let translation = Mat4::from_translation(Vec3::from(offset));
         let mut subtree = BTreeSet::from([index]);
         let mut draws = Vec::new();
         for (child, node) in self.nodes.iter().enumerate().skip(index) {
@@ -270,16 +310,16 @@ impl SceneAsset {
                 break;
             }
             subtree.insert(child);
-            let world = translation * node.world;
-            if !world.is_finite() {
-                return Err("invalid: nonfinite scene instance matrix".into());
-            }
-            draws.extend(node.primitives.iter().map(|&primitive| (primitive, world)));
+            draws.extend(node.primitives.iter().map(|&primitive| (primitive, child)));
         }
         if draws.is_empty() {
             return Err(format!("invalid: scene node {label:?} has no mesh"));
         }
-        Ok(draws.into_iter())
+        Ok(draws)
+    }
+
+    pub(crate) fn animation_node(&self, node: usize) -> usize {
+        self.nodes[node].source_index
     }
 }
 
@@ -421,6 +461,7 @@ fn number(value: &Value, field: &str) -> Result<usize, String> {
 }
 
 fn build_identity(
+    version: u32,
     raw: &[u8],
     files: &BTreeMap<String, Arc<[u8]>>,
 ) -> Result<SceneIdentity, String> {
@@ -434,10 +475,10 @@ fn build_identity(
         })
         .collect();
     let payload =
-        serde_json::to_vec(&(SCENE_ASSET_VERSION, &root_sha256, raw.len(), &dependencies))
+        serde_json::to_vec(&(version, &root_sha256, raw.len(), &dependencies))
             .map_err(|error| error.to_string())?;
     Ok(SceneIdentity {
-        version: SCENE_ASSET_VERSION,
+        version,
         root_sha256,
         closure_sha256: sha256_hex(&payload),
         byte_length: raw.len(),
