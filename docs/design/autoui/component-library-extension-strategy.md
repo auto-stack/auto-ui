@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本 r10，2026-12-01。主责 auto-ui。127 r4 Phase 2 已落主归档。128–130 为 r1、0/8。平台补验按归档和债务记录跟踪。
+> 版本 r10，2026-12-01。主责 auto-ui。127 r4 Phase 2 已落主归档。128 已交付归档（`24b19668`），129–130 为 r1、0/8。平台补验按归档和债务记录跟踪。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -28,20 +28,20 @@
 | ID | 批次及组件 | 复用来源 | 首版边界与用途 | 当前阶段 / 合同 |
 |---|---|---|---|---|
 | CL-01 | 第一批 FileDialog 目录选择 / 保存模式 | `packages/file-dialog`、runtime `ui/file_dialog`、现有 Dialog 生命周期 | `singleDirectory` / `saveFile`；初始目录、默认文件名、扩展名、覆盖确认；实际写入仍归应用 | [PLAN-084归档](../../plans/archived/084-file-dialog-folder-and-save-modes.md)，r2、8/8，交付7ea71f0c；Linux（VMware）/统一回归/DEBT-006待补 |
-| CL-02 | 第一批 TreeView | 018 Reader、026 Database、027 File Manager、041 Editor 的受控树及 `tree_util` | 正式树包，稳定节点 ID、展开/选择、键盘、受控懒加载状态；不带文件系统业务 | 已立 [PLAN-085](../../plans/085-official-tree-view-component.md)，drafting r2，0/8 |
+| CL-02 | 第一批 TreeView | 018 Reader、026 Database、027 File Manager、041 Editor 的受控树及 `tree_util` | 正式树包，稳定节点 ID、展开、选择、键盘与受控懒加载 | [PLAN-085 归档](../../plans/archived/085-official-tree-view-component.md)，交付 `7827316c`，Linux 原生待补 |
 | CL-03 | 第一批 Pagination | 现有 `pagination` 声明族、FileDialog 分页、026 手工分页 | `PaginationControl` 统一受控入口；页码/总量/每页数量、边界、紧凑布局、单页隐藏；保留现有内置组件族 | [PLAN-086归档](../../plans/archived/086-shared-pagination-control.md) r2，代码交付765251b9；[Spec](../../specs/ui/pagination.md)已落主；Linux原生及统一回归待补，非跨平台全门通过 |
 | CL-04 | 第二批 PromptDialog | Dialog/Input/AlertDialog、027重命名/新建表单 | 受控单文本输入、本地与业务校验、确认/取消/提交锁。027 原生文件操作保留在应用内，Vue 维持只读 | [PLAN-094](../../plans/archived/094-prompt-dialog.md) r3 已交付，Windows Native VM 与 Vue 通过独立复审。[规范](../../specs/ui/prompt-dialog.md) · [正式包](../../../packages/prompt-dialog/README.md) |
 | CL-05 | 第二批 TaskProgressDialog | Progress/Dialog、Reader主检出导入和批处理状态（只读） | 确定/不确定进度、结果明细、请求取消/取消中/终态；首个消费者为应用持有的实际记录校验任务，Reader迁移另立产品计划 | [PLAN-095 归档](../../plans/archived/095-task-progress-dialog.md)，r3 已交付 `0423857c`，Windows Native VM 与 Vue 通过独立复审；[规范](../../specs/ui/task-progress-dialog.md) · [正式包](../../../packages/task-progress/README.md)；Linux 两门见 [DEBT-013](../../plans/debts.md) |
 | CL-06 | 第二批 CommandPalette | 现有Command族、028 Launcher搜索/选中/键盘 | local/provided 单一过滤来源、稳定 ID、分组、禁用和键盘提示。028 保留原评分、recent、环绕和宿主启动 | [PLAN-096](../../plans/archived/096-command-palette.md) r3 已交付 `a227015e`，Windows Native VM 与 Vue。真实 AutoOS Launcher 搜索后单次启动 Calculator。[规范](../../specs/ui/command-palette.md) · [正式包](../../../packages/command-palette/README.md) |
-| CL-07 | 第二批 TagInput | 015 Notes标签控件/store、Reader主检出book_detail（只读） | 标签增删、精确去重、静态建议、键盘/上限和修订确认；015真实存储消费，Reader后续独立迁移 | 已归档 [PLAN-097](../../plans/archived/097-tag-input.md)（delivered r2 @`4950ddd5`：包 `packages/tag-input/` + 规范 [docs/specs/ui/tag-input.md](../specs/ui/tag-input.md)；015-notes 迁移；Windows native/vue 独立复审通过，Linux 两轨按 084 §10 记 not_run 未宣称支持） |
-| CL-08 | 通用扩展批 ColorPicker / ColorDialog | 031 Paint 色板、Dialog、087数值输入 | 内嵌选色与对话框；sRGB/HEX/RGB/HSV、透明度、预览/提交/取消；实际Paint消费 | 已立 [PLAN-088](../../plans/088-color-picker-and-dialog.md)，drafting r2，0/8 |
-| CL-09 | 通用扩展批 ImageViewport / ImagePreviewDialog | 031局部ImageViewport、ImageSurface、029 Gallery | 缩放/平移/90°旋转/适应窗口、错误与modal；图片查看不扩成绘图或3D引擎 | 已归档 [PLAN-089](../../plans/archived/089-image-viewport-and-preview-dialog.md)（delivered r3 @`5dbc3661`，9/9：包 `packages/image-viewer/` + 规范 [docs/specs/ui/image-viewport.md](../specs/ui/image-viewport.md)；031/029 迁移 + 窄窗“更多”菜单；091 消费 pin=`5dbc3661`） |
+| CL-07 | 第二批 TagInput | 015 Notes标签控件/store、Reader主检出book_detail（只读） | 标签增删、精确去重、静态建议、键盘与数量上限。015 已接入，Reader 后续独立迁移 | [PLAN-097 归档](../../plans/archived/097-tag-input.md)，交付 `4950ddd5`，[TagInput 规范](../../specs/ui/tag-input.md)，Linux 两轨待补 |
+| CL-08 | 通用扩展批 ColorPicker / ColorDialog | 031 Paint 色板、Dialog、087数值输入 | 内嵌选色、sRGB/HEX/RGB/HSV、透明度与预览，Paint 实际消费 | [PLAN-088 归档](../../plans/archived/088-color-picker-and-dialog.md)，r3、8/8，交付 `35a0b67d` |
+| CL-09 | 通用扩展批 ImageViewport / ImagePreviewDialog | 031局部ImageViewport、ImageSurface、029 Gallery | 缩放、平移、90°旋转、适应窗口及模态预览 | [PLAN-089 归档](../../plans/archived/089-image-viewport-and-preview-dialog.md)，r3、9/9，交付 `5dbc3661`，[图片视口规范](../../specs/ui/image-viewport.md) |
 | CL-10 | DataTableView | 026 Database、正式 PaginationControl | 受控列、排序、选择与分页，应用在切页前排序全量结果 | [PLAN-127 归档](../../plans/archived/127-data-table-view.md)，r4 Phase 2 已交付。[规范](../../specs/ui/data-table-view.md)。Linux 两轨见 [DEBT-014](../../plans/debts.md#debt-014-datatableview-的-linux-平台验收)。 |
-| CL-11 | 能力补齐研究 Date/Time Picker | Calendar 声明及原生日历转换 | 核查日期、时间、区间、格式、键盘和双端语义，再决定组合组件 | 待调查 |
-| CL-12 | 储备研究 FontPicker / FontDialog | Reader 字号预设、字体资源及主题接口 | 先调查字体枚举、可用字体与回退；现有字号选择不等于完整字体选择器 | 待调查 |
-| CL-13 | 通用扩展批 NumericField / UnitField | Input/Button、number_field声明、示例数值设置 | 十进制草稿/验证/步进/范围、明确单位换算；原builtin兼容 | 已交付 [PLAN-087归档](../../plans/archived/087-numeric-and-unit-fields.md)，r3、6/8（T-07/08归复审/合并），交付45a80058；[Spec](../../specs/ui/numeric-fields.md)；[包](../../../packages/numeric-fields/README.md)；Win native+vue双轨门全绿，Linux轨not_run如实待补 |
-| CL-14 | 通用扩展批 PropertyInspector | 标准表单控件、087/088 | 数据描述的分组设置/属性面板；类型验证、默认值恢复、目标修订；无任意反射/eval | 已立 [PLAN-092](../../plans/092-property-inspector.md)，drafting r2，0/8 |
-| CL-15 | 通用扩展批 AssetBrowser / AssetPicker | 029 Gallery、085树、086分页、089图片预览 | 授权资源库分类/搜索/过滤/单选/预览；不复制本地FileDialog或文件服务 | 已归档 [PLAN-091](../../plans/archived/091-asset-browser-and-picker.md)（delivered r2，8/8：包 `packages/asset-browser/` + 规范 [docs/specs/ui/asset-browser.md](../specs/ui/asset-browser.md)；`examples/asset-picker/` + 029 Gallery 迁移 + Win native 18/18 & Vue 5/5 & tools 2/2 全绿；Linux native 无 runner 单列 `not_run`） |
+| CL-11 | DatePicker / DateRangePicker | 016 Calendar 日期运算和现有日历控件 | 单日期与范围、边界、手输、清空和键盘，时间选择留后续 | [PLAN-128](../../plans/archived/128-date-picker-and-date-range-picker.md)，已交付 `24b19668`，8/8 |
+| CL-12 | FontPicker | Reader 字体目录、宿主现有字体资源和主题 | 可用字体列表、搜索、实际预览和受控选择。交付阅读设置示例与 Reader 适配说明 | [PLAN-130](../../plans/130-font-picker.md)，drafting r1、0/8 |
+| CL-13 | 通用扩展批 NumericField / UnitField | Input/Button、number_field声明、示例数值设置 | 十进制草稿、验证、步进、范围与明确单位换算 | [PLAN-087 归档](../../plans/archived/087-numeric-and-unit-fields.md)，r3、8/8，交付 `45a80058`，Linux 待补 |
+| CL-14 | 通用扩展批 PropertyInspector | 标准表单控件、087/088 | 数据描述的分组设置、类型验证、默认值恢复与目标修订 | [PLAN-092 归档](../../plans/archived/092-property-inspector.md)，r2、8/8，交付 `ea9f9931`，遗留见归档 |
+| CL-15 | 通用扩展批 AssetBrowser / AssetPicker | 029 Gallery、085树、086分页、089图片预览 | 授权资源库的分类、搜索、过滤、单选和预览 | [PLAN-091 归档](../../plans/archived/091-asset-browser-and-picker.md)，r2、8/8，[AssetBrowser 规范](../../specs/ui/asset-browser.md)，Linux 原生待补 |
 | CL-16 | 通用扩展批 DockLayout / DockPanel | resizable/tabs/slots、041布局 | 同窗口分割、标签分组、移靠/resize/隐藏恢复、布局数据保存；非OS窗口dock | [PLAN-093 归档](../../plans/archived/093-dock-layout-and-panels.md)，r2 已交付 `ddbfe910`，[规范](../../specs/ui/dock-layout.md) · [正式包](../../../packages/dock-layout/README.md) |
 | CL-17 | 通用扩展批 MediaPlayer / TransportControls | 020/030媒体视口和控制条、现有video/mpv | 音视频普通播放/定位/音量/倍速、真实回灌/失败；不造解码器或媒体库 | [PLAN-090 归档](../../plans/archived/090-media-player-and-transport-controls.md)，r3，Windows 原生 VM 与 Vue；[规范](../../specs/ui/media-player.md)；[Linux 原生后续](../../plans/archived/090-media-player-and-transport-controls.md#10-待澄清事项) |
 | CL-18 | 专业储备 VectorField / TransformEditor | 后续复用087、AGE变换数据 | XY/XYZ及位置/旋转/缩放；等首次游戏/CAD对象编辑明确坐标/单位语义后设计 | 仅候选，未立计划 |
@@ -54,6 +54,7 @@
 | CL-25 | 专业储备 NodeGraphEditor | 后续通用图形交互和应用图模型 | 节点/端口/连线/分组；等材质/流程/脚本应用明确类型/连线规则后设计 | 仅候选，未立计划 |
 | CL-26 | 专业储备 CanvasViewport / SceneViewport | 已有Canvas/AGE混合区域；图片部分先由CL-09收拢 | 通用绘图/场景视口、坐标/选择覆盖层；等图像创作或游戏/CAD应用再设计，不重复图片查看器 | 仅候选，未立计划 |
 | CL-27 | CollectionView / Thumbnail | 091 的资源卡片和列表、027 的明细与网格、现有缩略图渲染 | 共用网格、列表、缩略图、焦点与条目动作。AssetBrowser 和 FileManager 均已迁移 | [PLAN-109（归档）](../../plans/archived/109-collection-view-and-thumbnail.md)，已交付 r2，`a6b16627` |
+| CL-28 | SearchField / FilterBar | 027 即时搜索、AssetBrowser 显式搜索和类型过滤 | 共用搜索、清空、筛选条件与结果状态，保留两个应用原查询语义 | [PLAN-129](../../plans/129-search-field-and-filter-bar.md)，drafting r1、0/8 |
 
 未标外仓的复用定位均为本仓相对路径：示例在 `examples/ui/`，schema 在 `crates/auto-ui-compiler/schema/aura.at`。Reader外仓只读来源在095/097 §4列出完整位置和版本。Blueprint 单源仍是语言仓 `packages/blueprints`，不得因抽取 UI 包而产生第二份可编辑通用工具实现。
 
@@ -75,7 +76,7 @@ CL-18…26当前只保留目的、来源和重新讨论的触发条件，不冻�
 
 ## 3. 第一批执行顺序和所有权
 
-原先086→084的代码交付链已完成：086交付 `765251b9`，084交付 `7ea71f0c`且归档8/8。**下一项建议085 TreeView**：四个现有消费者均有可复用局部实现，无尚未交付组件依赖，并为091 AssetBrowser提供前置；T-01先在当前084/086基线上核对027/041，保留其文件/保存业务。不因新组件计划跳过第一批剩余项，也不重开084/086。Linux/统一回归及084的DEBT-006依归档收据待补，代码交付不等于这些门已通过。
+第一批 084 FileDialog、085 TreeView、086 PaginationControl 均已交付。091 和 109 已在这些组件及 089 图片视口的基线上完成接入。Linux、统一回归和 DEBT-006 等遗留按归档收据跟踪。
 
 | 范围 | 唯一 owner | 交接规则 |
 |---|---|---|
@@ -88,23 +89,23 @@ CL-18…26当前只保留目的、来源和重新讨论的触发条件，不冻�
 
 ### 3.1 通用扩展批的依赖和建议顺序
 
-既有086→084代码已交，当前先085；085不等待新批组件。新批优先基础087和图片089，088消费087；090 已交付 Windows 原生与 Vue，Linux 原生按归档后续验收。下面依赖指评审交付的确切版本，T-01调查可以提前，但不能用复制实现绕过依赖。这里不授权自动启动实施会话。
+087、088、089、091、092 均已交付。090 已交付 Windows 原生与 Vue，Linux 原生接续见 CL-17。其余建议按 095、093 的次序核对；独立探针可按应用需求提前。实现前按归档收据核定消费版本。
 
 | Plan | 后续实施接续 | 同文件/状态owner协调 |
 |---|---|---|
-| 087数值输入 | 无新组件硬依赖，为088/092提供基础 | 独立普通设置夹具；不抢媒体/图片业务owner |
-| 088选色器 | T-03等待087 | 负责Paint选色和内容颜色兼容，不改主题全局状态 |
-| 089图片查看 | 可独立；087为可选复用 | 先迁031视口与029查看区，随后091重基线网格 |
-| 090媒体播放 | 可独立 | 负责020/030控制条和实例媒体身份；业务列表/服务不搬迁 |
-| 091资源选择 | T-03等待085/086/089（089 pin=`5dbc3661`，消费 `packages/image-viewer/` + `docs/specs/ui/image-viewport.md`） | 消费029网格，复用图片预览；不另建文件系统服务 |
-| 092属性面板 | T-03等待087/088 | 先交普通设置消费，资源字段/反射/多对象编辑不纳本版 |
+| 087数值输入 | 已交付，088/092 已消费 | 正式数值和单位输入 |
+| 088选色器 | 已交付，092 已消费 | Paint 选色和内容颜色兼容 |
+| 089图片查看 | 已交付，091 消费 `5dbc3661` | 031 视口和 029 查看区已迁移 |
+| 090媒体播放 | 可启动，020/030 接入前复核 [116 已交付基线](../../plans/archived/116-autoui-media-players-av-vue.md) | 通用播放控件、真实回灌与实例身份归 090 |
+| 091资源选择 | 已交付，109 已复用 | 029 库面和应用资源选择 |
+| 092属性面板 | 已基于 087/088 交付 | 通用设置与属性编辑 |
 | 093停靠布局 | 已交付 `ddbfe910`，041 已接入 | 保留原文档、撤销、焦点与控制台操作 |
 
 新批首版控制范围：选色仅sRGB普通颜色；数值单位仅明确可换算组；资源库先单选；停靠只在单窗口；图片只查看变换；媒体不新造解码器；属性面板只支持列明的普通字段类型。专业领域计算仍由应用/AGE/媒体服务或未来专业内核持有。
 
 ### 3.2 轻量交互批094–097的接续
 
-四项可分别进入各自T-01，无彼此或087的硬依赖。在轻量交互批内建议先094（单输入和明确消费路径），随后097；096和095按消费者需求接续，不要求等待多媒体组件。全路线下一项仍优先085，以上是四项内部顺序。各自复用现有基础机制，不借“统一交互”另造全局提交服务/任务引擎/命令总线/标签数据库。
+094、096、097 已交付。095 可独立从 T-01 启动，按真实任务读回验证进度和取消。
 
 | Plan | 首批消费者及复用owner | 关键交付边界 |
 |---|---|---|
@@ -118,6 +119,12 @@ CL-18…26当前只保留目的、来源和重新讨论的触发条件，不冻�
 ### 3.3 共用资源视图接续
 
 CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基线上复用集合视图，027 FileManager 保持真实目录、排序、权限与缩略图路径。Windows 原生 VM 与 Vue 验收记录见 [PLAN-109 归档](../../plans/archived/109-collection-view-and-thumbnail.md)。Linux 补验见 [DEBT-011](../../plans/debts.md#debt-011-collectionview-的-linux-平台验收)。
+
+### 3.4 数据与设置组件接续
+
+新增四项建议按 **127 表格 → 128 日期 → 129 搜索筛选 → 130 字体** 接续。四项 T-01 均可独立启动。127 从已交付的 086 分页、113 Database 和 126 VList 核验实际复用边界。128 复用 016 日期运算和可操作月格。129 在 091、109、114 已交付基线上迁移搜索和类型栏。130 先验收 AutoUI 阅读设置实例及真实字体预览，Reader 产品接入由后续消费计划承担。
+
+每项按 Windows/Linux native VM 和 Vue 分别记录普通 GUI、MCP、应用读回与无人值守退出重开。现有平台债务随对应收据跟踪。
 
 ## 4. 统一组件合同
 
@@ -175,10 +182,11 @@ Q-01 原始消费证据现可在Reader主检出的[实测报告及同目录截�
 | 2026-11-13 | 建立 CL-01…12；首批关联 084/085/086，确定 086→084 的联调依赖；补统一平台/MCP/视觉门和 Q-01 | 仅规划；三个 Plan r1、0/8；代码、Spec、应用副本均未变更 |
 | 2026-11-14 | r2：从创作工具候选中选7组通用组件，CL-08/09升为088/089，新增CL-13…17及087/090…093；专业CL-18…26仅登记，补日常用途、首版边界和依赖 | 新增7个Plan均drafting r1、0/8；仅计划/设计，无代码或产品测试 |
 | 2026-11-14 | r3：用户要求再次审核执行细节与生成界面图；087…093修为r2，补接口/消息样例/状态/反例/视觉规格和现有runner边界 | 七项仍drafting、0/8；文档与图像资产完成，实施/产品门未运行 |
-| 2026-11-14 | r4：补文件导航084–086图、CL-04…07轻量交互候选图和提示；084–086修r2并挂入视觉case；Color/Image复用既有参考 | 084/085及087–093仍drafting r2、0/8；086已开始实施，保留已完成T-01和owner记录；CL-04…07待立项。本次只补图/文档 |
+| 2026-11-14 | r4：补文件导航084–086图、CL-04…07轻量交互候选图和提示；084–086修r2并挂入视觉case；Color/Image复用既有参考 | 084/085及087–092仍drafting r2、0/8；086已开始实施，保留已完成T-01和owner记录；CL-04…07待立项。本次只补图/文档 |
 | 2026-11-14 | r5：CL-04…07分别补齐094–097，来源/接口/异步身份/真实消费/反例/平台MCP与无人值守门；引用既有四组件PNG，更新设计导航；对账086交付归档状态 | 四项drafting r1、0/8，计划静态自检，无组件实施/产品测试；086代码交付765251b9，Linux原生与统一回归仍待补 |
 
 | 2026-11-14 | r6：再次审查094–097并修r2，补挂载身份/显式确认、现有Init/焦点限制、保留跨组评分、GUI/MCP/IME证据分层与失败清理；对账084交付并推荐085 | 四项drafting r2、0/8；静态计划审核。084交付7ea71f0c/归档8/8，Linux（VMware）/统一回归/DEBT-006仍待补；无组件实施 |
 | 2026-11-16 | r7：CL-13/PLAN-087 交付——numeric-fields 官方包（NumericField/UnitField 十进制定点引擎）+examples/numeric-fields 消费示例+双轨产品门；编译器两处最小适配（a2ts range 助手内联、camelCase 事件名保形） | 087 delivered：r3，T-01…06 完成 6/8，交付45a80058归档；Win native（20+1not_run）/vue（21）门全绿；Linux not_run 待补；088/092 可消费 087 基础（版本/摘要见归档证据） |
 | 2026-11-20 | CL-27 / PLAN-109 CollectionView 与 Thumbnail 交付 | r2，`a6b16627`。Windows 原生与 Vue 通过，Linux 两轨按 DEBT-011 补验 |
+| 2026-11-26 | r9 对账原路线剩余 090/093/095，新增 127–130，并核对 116 与 126 交付状态 | 四项新计划均 r1、0/8，拟议产品门待实施 |
 | 2026-12-01 | r10 完成 127 的 DataTableView 定向修复 | Windows VM 和 Vue 回归通过，r4 已归档。 |

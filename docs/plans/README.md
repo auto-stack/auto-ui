@@ -1,13 +1,15 @@
 # auto-ui 计划管理
 
+[PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
+
 ## 通用组件扩展（2026-11-26）
 
-[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。新增 128–130 均为草案 r1、0/8，建议按表中顺序接续，各项 T-01 可独立启动。见 [组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
-| 新立计划 | 首版范围 |
+| 计划 | 范围与进度 |
 |---|---|
 | [127 DataTableView](archived/127-data-table-view.md) | r4 Phase 2 已落主归档。Windows VM 和 Vue 定向验收通过。Linux 两轨见 [DEBT-014](debts.md#debt-014-datatableview-的-linux-平台验收)。 |
-| [128 DatePicker / DateRangePicker](128-date-picker-and-date-range-picker.md) | r1、0/8。016 可操作月格、单日期与范围、手输与校验 |
+| [128 DatePicker / DateRangePicker](archived/128-date-picker-and-date-range-picker.md) | 已交付归档，r1，8/8，交付 `24b19668`。Windows VM 和 Vue 定向验收通过，016 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-015](debts.md#debt-015-datepicker--daterangepicker-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [129 SearchField / FilterBar](129-search-field-and-filter-bar.md) | r1、0/8。027 即时搜索、AssetBrowser 先输入后提交与类型筛选 |
 | [130 FontPicker](130-font-picker.md) | r1、0/8。字体列表、真实预览、受控选择及 Reader 适配说明 |
 
@@ -21,7 +23,7 @@
 |---|---|
 | 126 · VM 虚拟列表 | 已交付归档，8/8，交付 `8e31cd0e`。025 表体与显式 `row-height` 普通列表共用固定行高窗口化构建；同机 GL 同窗纯滚动 3.60×、刷新 2.57×，零回归。[交付收据](archived/126-autoui-virtualized-list-render.md) · [规范](../specs/runtime/virtualized-list-rendering.md) |
 
-## U02–U06 交付状态（2026-11-25）
+## U02–U06 交付状态（2026-11-26）
 
 按 AutoLang 980/1071 的原应用和 Widget 页逐项收 AV/Iced 与 A2Vue 证据。AutoUI 104 交 U02，105 汇总 U03，106–108 与 110–123 按下方归属交 U04–U06。共享代码按实际接口确定唯一修改方，后续消费者复用通过复审的版本。
 
@@ -46,18 +48,19 @@
 | 118 · Paint | 已归档，原样 Paint 的 AV 画布与 A2Vue 浏览器已交。 [交付收据](archived/118-autoui-paint-av-vue.md) |
 | 119 · Minesweeper | 已归档，038 的 AV 与 A2Vue 已交。 [交付收据](archived/119-autoui-minesweeper-av-vue.md) |
 | 122 · 028 Launcher | 11-25 双仓交付归档，r2，8/8。原 028 的 AV/Iced 和 A2Vue/Edge 收据已接收。 [交付收据](archived/122-autoui-launcher-av-vue.md) |
+| 110 · Chat | 11-26 双端交付归档，r2，8/8。原样 017 的 Iced 与 A2Vue 均已交，SSE 有实跑收据，T13 原源搜索过滤缺口具名。 [交付收据](archived/110-autoui-chat-av-vue.md) |
+| 115 · Video App | 11-26 双端交付归档，r2，10/10。已接收原样 019 的 AV/Iced 与 A2Vue 收据。 [交付收据](archived/115-autoui-video-app-av-vue.md) |
+| 121 · Blog Viewer | 11-25 双端交付归档，r3，15/15。原样 021 与 NavigationMenu 的 AV/Iced 和 A2Vue 收据已接收。 [交付收据](archived/121-autoui-blog-viewer-av-vue.md) |
+| 120 · Auto Edit | 执行中，r2，11/15。T-05 的 AV/Iced 双仓交付已落主，真实 FileDialog Confirm/Cancel 已验。T-06 A2Vue 浏览器待裁定。 [计划](120-autoui-auto-edit-av-vue.md) |
 
 ## 当前执行顺序
 
-U04–U06 的 17 项中，106、107、108、110、111、112、113、114、116、117、118、119、122、123 已归档。剩余 3 项为 121 执行中，以及 115、120 待开工。116、122 与 110 已满足原合入顺序，121 继续各自剩余验收。需要新开一项时先验 115。
+U04–U06 的 17 项中，106、107、108、110、111、112、113、114、115、116、117、118、119、121、122、123 已归档，剩余 **120**。通用组件按上方路线独立排程。
 
-1. **121 Blog Viewer（执行中，r3）。** 已接 116，原样 021 的 Iced 已挂载真实后端，NavigationMenu 两端已有回放。继续原编辑页发布、跨路由 Store 实例和受检路由动作的完整验证，尤其是 A2Vue 共享 Store 与动作接线，然后收双端终审。
-2. **110 Chat（已交付归档，8/8）。** 原 017 的 AV/Iced 与 A2Vue 双端已交：AV 真窗对真实后端（发送、T4/T5、联系人、Bot、关闭、断连恢复、显式路由 SSE），A2Vue 18/18（含跨标签 SSE）；T13 为原源既有缺口。[交付收据](archived/110-autoui-chat-av-vue.md)
-3. **115 Video App（待开工，下一项优先）。** 接 116 已交的包面媒体宿主和播放接口，直接验 019 门户、播放和坏源恢复。实际使用公共 TransportControls 时再核 090 的前置。
-4. **111 RealWorld（已交付归档，8/8）。** 原样 023 的 AV/Iced 与 A2Vue 双端已交：AV 真窗对真实后端（列表/详情/键入登录/失败码/关闭→重开），A2Vue 生成+冷构建+真实浏览器 12/12；规范增量落 `m2-age.md` §10（多 Store、记录字段、值语义与借用）。[交付收据](archived/111-autoui-realworld-av-vue.md)
-5. **120 Auto Edit（待开工，可先做编辑器与文件流程探针）。** 接 085 TreeView 与 084 FileDialog，验证 041 编辑、选区、保存和取消。原 ActOpen 使用 dialog_open；116 在 AV 对该调用提供取消行为，120 需实测真实选档及读写，再确定文件宿主的剩余交付。
-
-完整 W1 按原矩阵和具名裁定对账。112 的 025 按已批准的 VM 桌面入口单列，015 Notes 原样 AV 回放缺口继续单列。W1 齐后依次交 1097 W2/AC、1074 W3/A2R。A2Vue 各自正式交接，Web 按下节已归档接口复用。
+1. **120 Auto Edit（执行中，11/15，T-06 待裁定）。** 原样 041 的 AV/Iced 已交 W1，含真实 FileDialog 确认写出及取消。A2Vue 冷构建已有收据，正式 CLI 生成与真实 Chromium 挂载仍待解决。按计划记录裁定 G1 无路由工程的 Store 装配、G2 浏览器宿主、G3 menubar/toolbar，随后完成 T-06、T-07 终审和 T-08 归档。
+2. **完整 W1 AV 收据对账（可与 120 的 A2Vue 并行）。** 按原矩阵复核 1071 的 U01、104 的 U02、105 的 U03 和下表逐项 AV 收据，含 120 已交的阶段版本。112 的 025 按批准的 VM 桌面入口单列，015 Notes 原样 AV 回放缺口继续单列。A2Vue 按各计划独立验收。
+3. **AutoLang 1097 W2/AC（待开工，0/5）。** 已交同源输入可用于 AC 宿主最小切片；完整 W2 消费正式 W1 矩阵。
+4. **AutoLang 1074 W3/A2R（待开工，0/5）。** 接正式 W2，交 Iced 工程、冷构建和运行宿主，再交 982 联验真实 Iced CLI。
 
 ## U04–U06 逐例交付
 
@@ -70,13 +73,13 @@ U04–U06 的 17 项中，106、107、108、110、111、112、113、114、116、
 | U04 | [113](archived/113-autoui-database-av-vue.md) | 026-database | datatable、table | 已交付归档，8/8。026 的真实 SQLite 宿主桥、独立读回与 A2Vue 浏览器证据可消费。 |
 | U04 | [114](archived/114-autoui-file-manager-av-vue.md) | 027-file-manager | filetree、treeview | 已交付。原 027 与两棵树各有 AV/Iced 与 A2Vue 收据，向 123 交所用树与受检包接口。 |
 | U05 | [107](archived/107-autoui-u05-media-chart-and-paint-apps-av-vue.md) | 024-charts | area-chart、bar-chart、donut-chart、line-chart、flow-diagram | 已交付两端验收与图表接面，供 123 接续。 |
-| U05 | [115](115-autoui-video-app-av-vue.md) | 019-video-app | 依实际消费组件 | drafting。可接 116 已交媒体宿主，验原门户、播放和坏源恢复；090 按实际控件消费。 |
+| U05 | [115](archived/115-autoui-video-app-av-vue.md) | 019-video-app | 依实际消费组件 | 已归档，10/10。原样 019 的 AV/Iced 与 A2Vue 已交。 |
 | U05 | [116](archived/116-autoui-media-players-av-vue.md) | 020-music-player、030-video-player | 依实际消费组件 | 已归档。原样 020/030 的 AV/Iced 与 A2Vue 已交；030 的 AV 本地选档按取消契约。 |
 | U05 | [117](archived/117-autoui-image-apps-av-vue.md) | 029-photo-gallery、031-image-viewer | carousel | 已交付归档。Windows AV/Iced 与 A2Vue/Chrome 各 3/3，供 W1 和 A2Vue 接收。 |
 | U05 | [118](archived/118-autoui-paint-av-vue.md) | 031-paint | 依实际消费组件 | 已归档。原样 031 Paint 的 AV 画布和 A2Vue 浏览器已交。 |
 | U06 | [108](archived/108-autoui-u06-complex-interactive-apps-av-vue.md) | 032-handler-async-probe | 依实际消费组件 | 已交付归档。Iced 和 A2Vue 异步回放与组件面 AV 普通 HTTP 已交。 |
 | U06 | [119](archived/119-autoui-minesweeper-av-vue.md) | 038-minesweeper | 依实际消费组件 | 已归档。原样 038 的 AV 与 A2Vue 已交。 |
-| U06 | [120](120-autoui-auto-edit-av-vue.md) | 041-auto-edit | code-editor | drafting。接 084/085，先验编辑与选区；真实文件选择及读写需另行验证。 |
+| U06 | [120](120-autoui-auto-edit-av-vue.md) | 041-auto-edit | code-editor | executing，11/15。AV/Iced 阶段已交 W1；T-06 浏览器端的生成、宿主和菜单缺口待裁定。 |
 | U06 | [121](archived/121-autoui-blog-viewer-av-vue.md) | 021-blog-viewer | navigationmenu | r3 已交付归档。原样 021 和 NavigationMenu 的 AV/Iced 与 A2Vue 收据均已接收。 |
 | U06 | [122](archived/122-autoui-launcher-av-vue.md) | 028-launcher | command | r2 已交付。Windows AV/Iced 和 A2Vue/Edge 各接收一条原 028，双仓已合入。 |
 | U06 | [123](archived/123-autoui-layout-widgets-av-vue.md) | 布局和组合页 | absolute、alignment、center、col、flex、grid、grid-span、position、responsive、row、sizing、spacing、kitchen-sink | Windows AV/Iced 与 A2Vue 各 13/13。 |
@@ -93,7 +96,7 @@ U04–U06 的 17 项中，106、107、108、110、111、112、113、114、116、
 | 2 · 实际消费者前置（已交） | 982/EXEC 已交的接线与 980/WEB 的适用产物供 983 CONSUMERS。Vue U0 使用 980×982 的 002-counter 真 CLI 与浏览器收据 2c9c5f228；1072 已归档并沿同一产物身份接收。 |
 | 3 · 983 正式结果（已交） | 2026-11-19，r28 终审通过，AutoLang、AutoUI、AutoWeb、AutoMan 四仓已合入并归档。C0/C1/U0 按 r28 收据及裁定接收。 |
 
-982 整包仍在执行，可继续使用 983 的 AV Web 服务公开面。982 的图形 CLI 按实际使用的 1071 VM/AV 宿主与 1074 A2R 工程接口联合验收。AutoUI 的 W1、W2、W3 按各自证据链交付。106 等应用可复用 983 的适用端口，原应用各自验收。
+982 整包仍在执行，可使用 983 的 AV Web 服务公开面和 1072 已交 Vue 来源，继续自己的 Web CLI 与 SDK 验收。Iced 的 Gen/Build/Run 联验接 1074 的正式工程接口，1071 的 VM/AV 宿主收据按适用范围复用。106 等应用按实际使用接 983 的端口，原应用保各自行为验收。
 
 [983 归档与 r28 裁定](../../../auto-lang/docs/plans/archive/983-ace-m2-web.md) · [982 CLI/SDK 计划](../../../auto-lang/docs/plans/982-ace-m2-man-gen.md) · [1072 Vue Web 归档](../../../auto-lang/docs/plans/archive/1072-autoui-vue-web.md)
 

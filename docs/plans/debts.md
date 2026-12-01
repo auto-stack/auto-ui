@@ -268,3 +268,9 @@
 - **来源**为 PLAN-127 r3。用户于 2026-12-01 先后指定 Linux 原生与 Linux Vue 随统一 Linux 验收进行。
 - **状态**为两轨均 `deferred / not_run`。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_data_table_view.py` 运行 PLAN-127 §6 的 V-01…04 适用用例。原生使用 `--backend native` 和 `auto run -r vm`，Vue 使用 `--backend vue` 并分别记录 Playwright 和浏览器 MCP。覆盖独立表格、026 Database、正常和失效操作、实际业务读回、截图、退出重开和进程端口回收，每例运行时间不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+
+## DEBT-015 DatePicker / DateRangePicker 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
+
+- **来源**为 PLAN-128 r1。2026-12-01 用户授权四项实施时未指定 Linux runner 与浏览器 MCP 提供方。
+- **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已通过同一矩阵）。责任方为 AutoUI 统一 Linux 验收。
+- **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_date_picker_and_date_range_picker.py` 运行 `--backend native` 与 `--backend vue` 的适用用例（脚本在非 Windows 原生下显式返回 not_run），并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖单日期/范围提交、无效与越界、键盘、边界与配置错误、外部更新、负控、016 消费者、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
