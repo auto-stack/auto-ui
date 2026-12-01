@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本：r6，2026-11-14。主责：auto-ui。084/086代码已交付归档；085及087–092仍drafting r2、0/8，094–097经再次复核为drafting r2、0/8。下一项优先085 TreeView；轻量交互批可独立从094开始。084的Linux验证/统一回归/DEBT-006仍显式待补，本轮只修计划/路线与引用，不启动实施。
+> 版本 r10，2026-12-01。主责 auto-ui。127 r4 Phase 2 已落主归档。128–130 为 r1、0/8。平台补验按归档和债务记录跟踪。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -36,7 +36,7 @@
 | CL-07 | 第二批 TagInput | 015 Notes标签控件/store、Reader主检出book_detail（只读） | 标签增删、精确去重、静态建议、键盘/上限和修订确认；015真实存储消费，Reader后续独立迁移 | 已归档 [PLAN-097](../../plans/archived/097-tag-input.md)（delivered r2 @`4950ddd5`：包 `packages/tag-input/` + 规范 [docs/specs/ui/tag-input.md](../specs/ui/tag-input.md)；015-notes 迁移；Windows native/vue 独立复审通过，Linux 两轨按 084 §10 记 not_run 未宣称支持） |
 | CL-08 | 通用扩展批 ColorPicker / ColorDialog | 031 Paint 色板、Dialog、087数值输入 | 内嵌选色与对话框；sRGB/HEX/RGB/HSV、透明度、预览/提交/取消；实际Paint消费 | 已立 [PLAN-088](../../plans/088-color-picker-and-dialog.md)，drafting r2，0/8 |
 | CL-09 | 通用扩展批 ImageViewport / ImagePreviewDialog | 031局部ImageViewport、ImageSurface、029 Gallery | 缩放/平移/90°旋转/适应窗口、错误与modal；图片查看不扩成绘图或3D引擎 | 已归档 [PLAN-089](../../plans/archived/089-image-viewport-and-preview-dialog.md)（delivered r3 @`5dbc3661`，9/9：包 `packages/image-viewer/` + 规范 [docs/specs/ui/image-viewport.md](../specs/ui/image-viewport.md)；031/029 迁移 + 窄窗“更多”菜单；091 消费 pin=`5dbc3661`） |
-| CL-10 | DataTableView | 026 Database、正式 PaginationControl | 受控列、排序、选择与分页，应用在切页前排序全量结果 | [PLAN-127 归档](../../plans/archived/127-data-table-view.md)，r3 已交付。[规范](../../specs/ui/data-table-view.md)。Linux 两轨见 [DEBT-014](../../plans/debts.md#debt-014-datatableview-的-linux-平台验收)。 |
+| CL-10 | DataTableView | 026 Database、正式 PaginationControl | 受控列、排序、选择与分页，应用在切页前排序全量结果 | [PLAN-127 归档](../../plans/archived/127-data-table-view.md)，r4 Phase 2 已交付。[规范](../../specs/ui/data-table-view.md)。Linux 两轨见 [DEBT-014](../../plans/debts.md#debt-014-datatableview-的-linux-平台验收)。 |
 | CL-11 | 能力补齐研究 Date/Time Picker | Calendar 声明及原生日历转换 | 核查日期、时间、区间、格式、键盘和双端语义，再决定组合组件 | 待调查 |
 | CL-12 | 储备研究 FontPicker / FontDialog | Reader 字号预设、字体资源及主题接口 | 先调查字体枚举、可用字体与回退；现有字号选择不等于完整字体选择器 | 待调查 |
 | CL-13 | 通用扩展批 NumericField / UnitField | Input/Button、number_field声明、示例数值设置 | 十进制草稿/验证/步进/范围、明确单位换算；原builtin兼容 | 已交付 [PLAN-087归档](../../plans/archived/087-numeric-and-unit-fields.md)，r3、6/8（T-07/08归复审/合并），交付45a80058；[Spec](../../specs/ui/numeric-fields.md)；[包](../../../packages/numeric-fields/README.md)；Win native+vue双轨门全绿，Linux轨not_run如实待补 |
@@ -181,3 +181,4 @@ Q-01 原始消费证据现可在Reader主检出的[实测报告及同目录截�
 | 2026-11-14 | r6：再次审查094–097并修r2，补挂载身份/显式确认、现有Init/焦点限制、保留跨组评分、GUI/MCP/IME证据分层与失败清理；对账084交付并推荐085 | 四项drafting r2、0/8；静态计划审核。084交付7ea71f0c/归档8/8，Linux（VMware）/统一回归/DEBT-006仍待补；无组件实施 |
 | 2026-11-16 | r7：CL-13/PLAN-087 交付——numeric-fields 官方包（NumericField/UnitField 十进制定点引擎）+examples/numeric-fields 消费示例+双轨产品门；编译器两处最小适配（a2ts range 助手内联、camelCase 事件名保形） | 087 delivered：r3，T-01…06 完成 6/8，交付45a80058归档；Win native（20+1not_run）/vue（21）门全绿；Linux not_run 待补；088/092 可消费 087 基础（版本/摘要见归档证据） |
 | 2026-11-20 | CL-27 / PLAN-109 CollectionView 与 Thumbnail 交付 | r2，`a6b16627`。Windows 原生与 Vue 通过，Linux 两轨按 DEBT-011 补验 |
+| 2026-12-01 | r10 完成 127 的 DataTableView 定向修复 | Windows VM 和 Vue 回归通过，r4 已归档。 |

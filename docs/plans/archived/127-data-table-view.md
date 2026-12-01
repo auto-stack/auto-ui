@@ -5,11 +5,11 @@ feature_name: DataTableView 通用数据表格
 author: [Codex]
 created_at: 2026-11-26
 updated_at: 2026-12-01
-plan_revision: 3
-current_step: 8
-total_steps: 8
-supersedes_spec_components: []
-new_spec_components: [docs/specs/ui/data-table-view.md]
+plan_revision: 4
+current_step: 12
+total_steps: 13
+supersedes_spec_components: [docs/specs/ui/data-table-view.md, docs/specs/ui/pagination.md]
+new_spec_components: []
 touched_goals: []
 ---
 
@@ -18,6 +18,10 @@ touched_goals: []
 ## 0. 变更摘要
 
 将组件库路线 CL-10 纳入实施。r3 发布门为 Windows 原生 VM 与 Windows Vue。Linux 原生 VM 和 Linux Vue 交给统一 Linux 验收。目标见[组件扩展路线](../../design/autoui/component-library-extension-strategy.md)。
+
+### Phase 2 · 表格布局与窄窗复验（r4）
+
+2026-12-01 用户授权恢复 PLAN-127 并追加定向修复。r3 的交付与复审记录保留在 §9。Phase 2 对齐设计图中的表头和单元格、隔离长文本与相邻列，保证窄窗仍能访问表格和分页。Windows VM 与 Vue 使用相同的正式包入口验证。
 
 ## 1. 目标
 
@@ -36,6 +40,8 @@ SQL、CRUD、编辑权限、全量排序和数据查询继续由应用负责。�
 复用正式包的 package.at/pac.at 依赖机制、现有主题及标准控件。原生走实际 VM/Iced，Vue 走实际生成页和浏览器。遇到缺失机制先依据 T-01 探针选取最小通用接缝。以现有包导入和[原生验证规范](../../specs/runtime/native-vm-app-validation.md)的普通操作作为基线。
 
 ## 4. 需求分析与背景调查
+
+2026-12-01 用户以「请完成计划127」授权完成 r4 的复审、约定范围内修复、快进落主、归档与清理。保留已确认的 Windows 发布门和 DEBT-014。
 
 2026-12-01，用户以 `/goal 完成计划127` 授权在本计划范围内执行、独立复审、有界修复与合并归档。同日先后明确延后 Linux 原生和 Linux Vue，并授权修订后继续完成和合并。本版以 §6、§7 界定发布门，Linux 两轨统一补验见 [DEBT-014](../debts.md#debt-014-datatableview-的-linux-平台验收)。
 
@@ -59,12 +65,19 @@ SQL、CRUD、编辑权限、全量排序和数据查询继续由应用负责。�
 - 实例身份绑定真实挂载，重绘稳定，卸载重建不复用。仅事件 ACK 不足以验收，普通动作须在调用方读回相应状态。相同 revision 下若影响动作的实际内容改变，仍须废弃旧动作。错误、焦点、禁用和等待态可由界面及工具发现。
 - 样式用现有主题、字段和操作区。浅深色、长中文文案、420×560 窄窗按实际截图和操作核验，文字缺失按 Q-01 记录。消费方仍掌握正常页面布局。
 
+### Phase 2 视觉参考与修复边界
+
+[DataTableView 界面设计图](../../design/autoui/assets/127-datatable-view-reference-v1.png)供后续视觉改进参考。左侧展示 Database Studio 数据页中的列对齐、排序方向、选中底色、独立键盘焦点轮廓及分页布局。右侧分别展示深色、空态和加载失败。字段、示例数据、页数及截图上的视觉装饰可按应用调整，正式分页继续用 PaginationControl。
+
+参考图生成于 r3 交付之后。独立示例与 026 的首次对拍证据在 `D:/autostack/plan-artifacts/127-visual-comparison-2026-12-01/`。原生竖排行为使用早于 r3 的本机工具拍得。r3 源已将 table-row 接入可展开动态子节点的横排转换，Phase 2 先重建已绑定源码的工具核验。Vue 复现长文本越列、数值与表头错位、420×560 时每页条数不可见。表格处理列内截断及必要的横向滚动，翻页独立于表格滚动。用既有主题、控件与状态流核验中文表头、焦点、浅深色及窄窗。
+
 ### 规范增量
 
 | delta_id | add/modify/retire | docs/specs/... target | before/after rule | rationale | acceptance IDs |
 |---|---|---|---|---|---|
 | SD-01 | add | docs/specs/ui/data-table-view.md | 局部实现或已有基础标签 → 统一组件、受控数据、事件和失败语义 | 一个正式包供多个应用复用 | AC-01,AC-02 |
 | SD-02 | add | docs/specs/ui/data-table-view.md | 分散消费 → 真实应用接入、运行矩阵和自动验收 | 固定可交付范围与运行证据 | AC-03,AC-04,AC-05 |
+| SD-03 | modify | docs/specs/ui/data-table-view.md、docs/specs/ui/pagination.md | 补充列内容边界、窄窗表格滚动、独立分页及可选换行 | 防止可见控件仍无法有效读取或操作 | AC-08,AC-09 |
 
 拟实施树 `D:/autostack/.wt/ui-127/auto-ui`，分支 `codex/ui-127-data-table-view`。执行和复审使用同一树。T-01 产出新增 `docs/reviews/plan127/decisions.md`，记录最小夹具、实际依赖、命令、失败边界及下一可执行任务。
 
@@ -93,6 +106,8 @@ python tests/product/verify_data_table_view.py --auto-bin <cli> --ui-tool-bin <t
 - 由当前 live 树发现实际节点，走当前会话普通 action/type/keyboard，在应用状态或正常持久层读取结果。旧节点和失败用例配当前有效正例。原生通过正常工具操作，无系统前台焦点前置。驱动不使用直接改状态或调用内部 handler 模拟用户成功。
 - 无人值守脚本用隔离数据、独立端口/浏览器配置和有限等待。正常退出后验证本轮拥有的进程与端口释放，重开并触发一次有效动作。失败保留最后树、日志与截图并清理自有进程。每格 report.json 记录实际命令、程序与包版本摘要、断言、失败负控、视觉和重开。已关闭端口的 MCP 负控要求有界连接拒绝。缺运行或实际业务读回不得汇总为通过。
 
+Phase 2 定向验收复用现有 `visual` 与 `database` 产品入口。应用包与工具单独准备，运行阶段核对指纹。先验证旧工具与当前源码工具的原生布局差异，再在同一发布门上核对实际几何和应用读回。Vue 使用 Playwright 检查 026 的 1150×820、420×560，保留独立示例的浅深色视觉回归。Linux 两轨延续 DEBT-014 的跟踪。
+
 ## 7. 验收标准
 
 | ID | owner_stage | 可观察关闭条件 |
@@ -104,6 +119,10 @@ python tests/product/verify_data_table_view.py --auto-bin <cli> --ui-tool-bin <t
 | AC-05 | work | 无人值守生命周期、实际截图、受影响回归、正式包用法和增量提案可复核。 |
 | AC-06 | review | 独立复审按实际实现提交核对 AC-01…05 与 SD，必需条件均有证据。 |
 | AC-07 | merge | 以评审版本落主，沉淀正式规范及路线、归档和清理收据。 |
+| AC-08 | work | 使用绑定当前源码的 Windows VM 工具，独立示例与 026 中同条记录的单元格确实横排，宽窗数据与表头对应。用窗口渲染几何与截图核验，用 MCP 普通操作读回排序、选择及下一页。 |
+| AC-09 | work | 生成 Vue 宽窗同列数值和表头对齐，长文本限定在各自单元格。在 420×560 下，可查看各列，分页和每页条数控件可达，操作后的页面和行 ID 正确。用真实 DOM 布局断言和截图复验，保留选择与焦点的可区分性。 |
+| AC-10 | review | 以候选提交独立复审 Phase 2 的 AC-08/09、SD-03 及受影响回归。 |
+| AC-11 | merge | 以通过复审的提交落主并归档，收据明确 r3 与 Phase 2 的验证边界。 |
 
 ## 8. 执行步骤
 
@@ -125,6 +144,19 @@ python tests/product/verify_data_table_view.py --auto-bin <cli> --ui-tool-bin <t
   - owner_stage: review。依赖 T-01…06。用同一树核对版本、原消费回归与验收负控，逐项决定 AC-01…05、SD-01/02。AC-06。
 - [x] T-08 合并与归档
   - owner_stage: merge。依赖 T-07 pass。落主后核验规范字节、包版本、路线链接、归档和实际清理。AC-07。
+
+### Phase 2 · 定向修复
+
+- [x] T-09 绑定 Windows 工具并复现两端基线
+  - owner_stage: work。用 r3 源和钉版依赖重建 debug 工具并取得指纹。比较旧工具截图、当前工具正常窗口与源码。原生实现出现剩余布局错误时，定位到共享转换或组件并修复。AC-08。
+- [x] T-10 修复列对齐、长文本与窄窗分页
+  - owner_stage: work。复用 DataTableView、026 和 PaginationControl。修复长文本越列、数值列对齐和窄窗分页控件的可达性。保持受控行、排序与翻页事件兼容。AC-08/09。
+- [x] T-11 复拍并运行定向回归
+  - owner_stage: work。对拍 026 宽窗和 420×560 窄窗及独立示例。用真实窗口的渲染几何及生成 Vue 的 DOM 几何断言同排、列内边界、分页可见和普通操作读回。检查排序、选择与焦点及空/错误态。AC-08/09。
+- [x] T-12 复审 Phase 2
+  - owner_stage: review。按本阶段候选提交核对 AC-08/09 及 SD-03。AC-10。
+- [ ] T-13 合并与归档 Phase 2
+  - owner_stage: merge。落主并更新路线、规范和归档收据。AC-11。
 
 ## 9. 复审记录
 
@@ -241,6 +273,76 @@ stage: review | review_scope: final | reviewer_identity: 同会话工件重建 |
 2026-12-01 stage: merge | plan_id: PLAN-127 | plan_revision: r3 | outcome: pass | completion_kind: delivered | delivery_commit: `7c468fda46c70d68375aa6600c888a13af036699` | archive_commit: `f8357bb193cc47d95b1f811be75d29d1d44a9e2f` | checkpoint: cleaned | cleanup: 四个计划 worktree 均经 `wt-guard.ps1` 通过后移除，已合并分支与组目录移除，临时 WSL 源码副本和 Live 探针密钥移除。验收材料折入本计划后删除其专用目录，登记表更新为 `deleted-at-merge`，共 285189 个普通文件、8252819945 逻辑字节，hold 为空 | deferred: DEBT-014 两轨，`deferred / not_run` | deployment: 交付为仓库源码，检查时两个本地 release 可执行文件路径均无产物 | next: done
 
 stage: goal | plan_id: PLAN-127 | plan_revision: r3 | round: 4 | from: merge | to: done | status: archived | outcome: pass | commit: 7c468fda | next: done
+
+2026-12-01。stage: new / PLAN-127 r4 / outcome: pass / next: work/T-09。按用户本轮授权恢复原编号。旧步骤和收据保留，新增 T-09…13、AC-08…10、SD-03。Phase 2 以 auto-ui `158ed12e` 为基线，复用原工作树路径和分支名。当前 8/13。
+
+2026-12-01，T-09 完成。auto-ui `158ed12e`、auto-lang `65153b7c`、auto-down `456c86ac`、auto-web `5d974063`。debug 工具构建 138.466 秒，SHA-256 `7938cd7cad83a30f04438f27d9a9017e6f7c712c00cf6069e4e4dcc3a86bfcd5`。复用 r3 记录中的 auto CLI 工具。新工具与原 r3 源配对，独立示例 2.779 秒、026 5.454 秒，实际渲染快照的表头和记录列横坐标相同。026 翻页后观察到 ID 8、9，两个进程树均退出。旧工具竖排截图、重新绑定源码的实拍与几何分别保存在首次对拍目录和本轮 `plan-127/baseline-native-*`。
+
+### Phase 2 · 定向修复完成记录
+
+2026-12-01，T-10/T-11 完成。组件与 026 在 Vue 端保留固定表头列宽，对可显示长文本在单元格内省略并提供完整 hover 文本，数值单元格和表头对齐。窄窗将表格滚动与分页分离，026 的搜索和摘要按窗口宽度重排。DataTableView 启用 PaginationControl 的可选换行，原分页组件调用默认保持单行。选中底色在鼠标悬停时保留，键盘焦点仍可独立移动。共享原生行转换由 T-09 证明无需改动，组件样式在 Windows VM 上复拍。
+
+- AC-08 通过。独立示例浅色与深色各断言三列表头与正文同排。026 六列头和记录的 x 依次为 217、393、569、745、920、1096，逐列宽度一致。通过真实 MCP 操作排序、翻页、选择并打开记录。独立示例验证方向键改变焦点和 Enter 更新选中。
+- AC-09 通过。026 Vue 在 1150×820 两个数值列文字右边缘误差均为 0 CSS px。原对拍构建的负控分别偏离 102.922 和 79.125 px，未限制长文本溢出。候选的长名称省略、完整 tooltip、选中 ID 3 与聚焦 ID 1 均可读回。在 420×560 下视口为 258 px、表格为 576 px，用鼠标水平滚动读取末列。7 个分页控件均在视口内，下一页读回 ID 8、9，切 25 条后显示 12 条，切回 10 条继续原排序及分页操作。
+- 本阶段新增断言落在既有的 VM visual、VM database、Vue Playwright database 三个用例，依次用时 3.547、5.711、3.831 秒。各自检查真实横排与列边界、真实数据库布局与操作、Vue 实际文本边界和响应式分页。没有新增独立测试入口。初跑保留了原生帧尚未发布几何、Playwright 多个同名按钮及颜色过渡中间帧的失败收据，最终等待渲染帧和过渡完成，按分页按钮作用域操作。
+
+| Windows 实际范围 | 结果 | 独立准备秒 | 端到端秒 |
+| --- | --- | ---: | ---: |
+| VM MCP visual / statuses / keyboard / database | 4/4 | 0.381（共用 demo）/ 0.346（keyboard）/ 0.301（026） | 3.547 / 4.383 / 2.706 / 5.711 |
+| Vue Playwright visual / statuses / database | 3/3 | 15.641（共用 demo）/ 19.944（026） | 3.258 / 3.619 / 3.831 |
+| Vue 浏览器 MCP database | 1/1 | 复用 026 构建 | 5.525 |
+| auto-ui-tools data_table_view_component / pagination_component | 4/4 | 10.906（共用 debug 测试二进制） | 3.515 / 1.981 |
+| r3 旧 Vue 构建对几何断言的负控 | 1/1 命中会越列的基线 | 复用首次对拍构建 | 1.432 |
+
+表内端到端值包含用例自己的发现与清理，子阶段未单独采时。Linux 两轨仍记在 DEBT-014，统一回归及独立复审待续。收据及实拍在 `D:/autostack/plan-artifacts/plan-127/`。
+
+- `final-native-database/report.json`，SHA-256 `60062ef7d4a7af6566ab49cfbae857606e91ebc944584c4ec95dc0b05e15eb8e`。
+- `final-vue-database/report-playwright.json`，SHA-256 `7706c392f8e8d43f29e4df3b5614c98925a07486ab46359c38632eedb55187ff`。
+- `final-vue-database/report.json`，SHA-256 `7706c392f8e8d43f29e4df3b5614c98925a07486ab46359c38632eedb55187ff`。
+- `vue-old-layout-red.json`，SHA-256 `b367a92a27dad8f67363dde8808b2c1b7fc5d580c876428c87f2e174068d4d99`。
+
+stage: work | plan_id: PLAN-127 | plan_revision: r4 | outcome: pass | worktree_path: D:/autostack/.wt/ui-127/auto-ui | branch: codex/ui-127-data-table-view | base_commit: 158ed12e | code_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | dependency_revisions: auto-lang 65153b7c / auto-down 456c86ac / auto-web 5d974063 | task_ids: T-09…11 | evidence: AC-08/09、SD-03 | blockers: 无 | next_responsible_role: review/T-12
+
+### r4 终审
+
+沿同一工作树重新核对冻结提交及准备物指纹，审查为同会话独立重建证据，未指派另一位复审者。基础 AutoUI `158ed12ee45ac3746f19a9d6bf1db8c0255fe190`，审查 `a7d48e069877268bf149857ed44a759abe3d6a3f`。依赖 AutoLang `65153b7c`、AutoDown `456c86ac`、AutoWeb `5d974063`。运行的 debug 工具 SHA-256 沿用 T-09，构建生成的预备 Vue bundle 在测试启动时按 source/tools/bundle manifest 复核。两个模块规范的冻结增量 SHA-256 `34b522e3c88e976a964594130351293e89d64021e1a52d70b5abd2ea0324ef37`，基线源 SHA-256 为 DataTableView `7bd1bdf80cd5658e00905f57b16ed8fc54a4724d34a3abc261412f731d1298ca`、PaginationControl `36f71c9e0750f42e9ee28cf993c5e7c1a979549d36d52e18b84306b6c2b65e17`。
+
+| 复审范围 | 结果 | 端到端秒 |
+| --- | --- | --- |
+| Win VM database / business / database-scope / identity | 4/4 | 8.346 / 6.693 / 3.548 / 3.053 |
+| Vue Playwright database / business / database-scope / identity | 4/4 | 2.362 / 2.060 / 1.625 / 1.569 |
+| Vue 浏览器 MCP database | 1/1 | 4.154 |
+| 既有 PaginationControl 普通模式矩阵 VM / Vue（另验窄窗单排与 Vue compact） | 2/2 | 8.899 / 9.570 |
+| auto-ui-tools data_table_view_component / pagination_component | 4/4 | 3.095 / 1.732 |
+
+用例运行计时含发现与清理，细项未单独采时。DataTableView 使用准备好的 debug 二进制和 Vue bundle，原生独立准备每次小于 0.5 秒，Vue 使用同一构建复制并重新核对指纹。PaginationControl 已有夹具的生成与 Vite debug 准备为 8.288 秒。旧浏览器探针缺调试标记，点击内层 checkbox 还会同时触发该夹具的 v-model；按真实可见标签操作后原矩阵通过。此处没有新增测试入口。新增几何断言的既有 VM visual、VM database、Vue database 分别由当前有效凭证覆盖 3.547（复用）、8.346、2.362 秒。
+
+- AC-01/02/03/04/05 的变化受 §5 样式、应用容器和可选分页布局限定。测试正式包闭包，另外重跑消费方原业务、换表旧 ID 拒绝、同 revision 旧行和分页行为。其余原计划验证按原收据保留。Linux 两轨维持 DEBT-014。
+- AC-08 通过。VM 真窗口的头、身容器几何同排同列，排序、翻页、打开真实应用记录读回。在同一代码与 prepared identity 下复用独立示例的浅深色实际几何。
+- AC-09 通过。浏览器实际布局的两个数值列均为 0 CSS px 偏差，长文本省略与 title 可见。420×560 窄窗表格可滚至末列，7 个分页按钮可见，25 条选项和第 2 页结果均有消费方读回。浏览器 MCP 再验证实际排序、翻页及记录打开。工作记录里 final-vue-database/report.json 曾被 Playwright 重跑覆盖，本轮浏览器 MCP 收据独立保存于 review-vue-database/report.json（SHA-256 `3820d51ad9998936ce2882bc26d949eaababfa60542d31866f23dcd8f3a563fc`）。
+- AC-10 和 SD-03 通过。规范只补充已经验证的列宽、滚动、控件和可选换行规则。原计划 SD-01/02 保留历史。无代码问题待修。
+
+stage: review | review_scope: final | reviewer_identity: 同会话重新核对冻结实现与实测 | plan_id: PLAN-127 | plan_revision: r4 | outcome: pass | worktree_path: D:/autostack/.wt/ui-127/auto-ui | branch: codex/ui-127-data-table-view | reviewed_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | base_commit: 158ed12ee45ac3746f19a9d6bf1db8c0255fe190 | dependency_revisions: AutoLang 65153b7c / AutoDown 456c86ac / AutoWeb 5d974063 | acceptance_results: AC-08/09/10 与 SD-03 pass，受影响 AC-01…05 回归通过 | pending_closeout_gates: guarded fast-forward、主检出烟测、规范核验、归档和清理 | findings: 无 | next: merge
+
+stage: goal | plan_id: PLAN-127 | plan_revision: r4 | round: 1 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-127/auto-ui | commit: a7d48e069877268bf149857ed44a759abe3d6a3f | next: merge
+
+### r4 落主与归档核验
+
+`master` 经 `git merge --ff-only codex/ui-127-data-table-view` 从 `158ed12e` 线性前进到已复审提交 `a7d48e069877268bf149857ed44a759abe3d6a3f`。工作树 `wt-guard.ps1` 返回 0，rebase 无改写。规范的落主字节和冻结评审目标一致。设计参考图纳入版本控制，SHA-256 `81cb3a4c30fbaec00a3d5c9caf41d6a4037dd27638555848e5fb29613aa9fa1e`。
+
+- `docs/specs/ui/data-table-view.md` Git blob `7afdc2f0e300eed4f90d55f55e59a082871944d1`，SHA-256 `8290d7377f7457e5ba06da6d269b0aa2d6c8e97d8ea3e274d04f05558c863683`。
+- `docs/specs/ui/pagination.md` Git blob `7fcfc14b40f20758097b55f1886cc145750ae972`，SHA-256 `db6190e254242b208381a6611b0d5a32657c8fc5a6109217b72c1835f17dd0ce`。
+
+| 主检出烟测 | 结果 | 端到端秒 |
+| --- | --- | --- |
+| VM MCP database-scope，切换失败表和打开新表记录 | 1/1 | 3.541 |
+| 生成 Vue Playwright database，列布局、滚动、分页、跨页排序与打开记录 | 1/1 | 2.199 |
+
+复用已绑定来源的 debug 工具及冻结的 Vue bundle。Windows 路径显式准备，与启动发现、截图、关闭及资源清理区分，子阶段用时未单独计量。无新增测试。
+
+stage: merge | plan_id: PLAN-127 | plan_revision: r4 | checkpoint: prepared, landed, canonical_verified | reviewed_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | delivery_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | landing: master fast-forward 158ed12e → a7d48e06 | canonical_targets: docs/specs/ui/data-table-view.md, docs/specs/ui/pagination.md | next: archive
+
+stage: merge | plan_id: PLAN-127 | plan_revision: r4 | checkpoint: archived | completion_kind: delivered | delivery_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | archive: docs/plans/archived/127-data-table-view.md | navigation: 计划入口、CL-10、设计索引和正式规范均定位本计划及其规范 | pending: 工作树、分支和材料清理 | next: clean
 
 ## 10. 待澄清事项
 
