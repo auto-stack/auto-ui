@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-26
 updated_at: 2026-12-01
 plan_revision: 4
-current_step: 12
+current_step: 13
 total_steps: 13
 supersedes_spec_components: [docs/specs/ui/data-table-view.md, docs/specs/ui/pagination.md]
 new_spec_components: []
@@ -155,7 +155,7 @@ Phase 2 定向验收复用现有 `visual` 与 `database` 产品入口。应用�
   - owner_stage: work。对拍 026 宽窗和 420×560 窄窗及独立示例。用真实窗口的渲染几何及生成 Vue 的 DOM 几何断言同排、列内边界、分页可见和普通操作读回。检查排序、选择与焦点及空/错误态。AC-08/09。
 - [x] T-12 复审 Phase 2
   - owner_stage: review。按本阶段候选提交核对 AC-08/09 及 SD-03。AC-10。
-- [ ] T-13 合并与归档 Phase 2
+- [x] T-13 合并与归档 Phase 2
   - owner_stage: merge。落主并更新路线、规范和归档收据。AC-11。
 
 ## 9. 复审记录
@@ -343,6 +343,16 @@ stage: goal | plan_id: PLAN-127 | plan_revision: r4 | round: 1 | from: review | 
 stage: merge | plan_id: PLAN-127 | plan_revision: r4 | checkpoint: prepared, landed, canonical_verified | reviewed_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | delivery_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | landing: master fast-forward 158ed12e → a7d48e06 | canonical_targets: docs/specs/ui/data-table-view.md, docs/specs/ui/pagination.md | next: archive
 
 stage: merge | plan_id: PLAN-127 | plan_revision: r4 | checkpoint: archived | completion_kind: delivered | delivery_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | archive: docs/plans/archived/127-data-table-view.md | navigation: 计划入口、CL-10、设计索引和正式规范均定位本计划及其规范 | pending: 工作树、分支和材料清理 | next: clean
+
+### r4 清理与交付收据
+
+归档与 127 参考图提交 `ca64a0ea2cc6a25baac3b2ea7c40a520871ba63f`。归档时校验计划 ID、实际路径、引用、复审版本与 12/13 状态。随后在 `wt-guard.ps1` 对两个真实工作树均返回 0 后，移除 AutoUI 与 AutoLang 临时检出；已合并分支及空组目录已移除。两个只读依赖映射按目录联接本身解除，原 AutoDown 和 AutoWeb 仓库的 Git 数据均验存。
+
+证据摘要折入正文，已登记的 `plan-artifacts/plan-127` 目录按句柄边界清理，登记表状态为 `deleted-at-merge`、r4、holds 为空。清理 103781 个文件、11733 个目录和 2884 个重解析点，回收 65715533 字节非共享文件数据，用时 48.619 秒。清理前后核对分支、工作树、专用证据目录和主检出的正式规范。受影响的产品与包回归见本轮终审及主检出烟测。这次交付为仓库源码，主检出已有 debug 工具仍是 2026-11-30 15:46:04 构建，检查时主检出无对应 release 二进制和 026 的部署用 Vue bundle。
+
+stage: merge | plan_id: PLAN-127 | plan_revision: r4 | outcome: pass | completion_kind: delivered | checkpoint: cleaned | delivery_commit: a7d48e069877268bf149857ed44a759abe3d6a3f | archive_commit: ca64a0ea2cc6a25baac3b2ea7c40a520871ba63f | cleanup: guarded worktrees, merged branch, empty group and registered scratch scope verified removed | deferred: DEBT-014 Linux VM / Vue | next: done
+
+stage: goal | plan_id: PLAN-127 | plan_revision: r4 | round: 2 | from: merge | to: done | status: archived | outcome: pass | commit: a7d48e069877268bf149857ed44a759abe3d6a3f | next: done
 
 ## 10. 待澄清事项
 
