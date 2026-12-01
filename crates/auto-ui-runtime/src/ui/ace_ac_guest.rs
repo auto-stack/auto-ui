@@ -18,10 +18,12 @@
 
 use super::ace_state_bridge::{AceStateValue, DispatchOutcome};
 use ace_av::age_component::InitialValue;
-use ace_native::acmod_load::{self, Receipt, StateRoot};
 use ace_native::acmod_host::{HostTable, SERVICES};
+use ace_native::acmod_load::{self, Receipt, StateRoot};
 
-use super::ace_ac_host::{host_table_call, AcHostProvider, HostCompletion, HostFailure, HostRuntime};
+use super::ace_ac_host::{
+    host_table_call, AcHostProvider, HostCompletion, HostFailure, HostRuntime,
+};
 use super::ace_state_bridge::DropReason;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -884,7 +886,11 @@ impl AcGuestEngine {
                 ));
             }
         }
-        self.host = Some(HostRuntime::new(provider, self.roots.len(), host_table_call));
+        self.host = Some(HostRuntime::new(
+            provider,
+            self.roots.len(),
+            host_table_call,
+        ));
         Ok(())
     }
 
@@ -920,8 +926,8 @@ impl AcGuestEngine {
                 let table = runtime.table() as *const HostTable;
                 let status = bind(root, table as i64);
                 if status != 0 {
-                    let name = ace_native::acmod_host::status_name(status)
-                        .unwrap_or("ac.host.frame");
+                    let name =
+                        ace_native::acmod_host::status_name(status).unwrap_or("ac.host.frame");
                     return Err(format!(
                         "ace.desktop.ac-module: {name}: binding instance i{index} answered {status}"
                     ));
@@ -951,11 +957,18 @@ impl AcGuestEngine {
                 Err(error) => {
                     let msg = runtime.dispatch_msg(instance, index).unwrap_or_default();
                     runtime.drop_dispatch(instance, index);
-                    failures.push(HostFailure { identity, msg, error });
+                    failures.push(HostFailure {
+                        identity,
+                        msg,
+                        error,
+                    });
                     continue;
                 }
             };
-            let Some(handler) = self.handlers.iter().find(|handler| handler.msg.as_deref() == Some(&msg))
+            let Some(handler) = self
+                .handlers
+                .iter()
+                .find(|handler| handler.msg.as_deref() == Some(&msg))
             else {
                 runtime.drop_dispatch(instance, index);
                 continue;
@@ -986,7 +999,12 @@ impl AcGuestEngine {
             self.machine_dispatches += 1;
             let states = self.read_all(&identity).unwrap_or_default();
             let texts = self.read_texts(&identity);
-            completions.push(HostCompletion { identity, msg, states, texts });
+            completions.push(HostCompletion {
+                identity,
+                msg,
+                states,
+                texts,
+            });
         }
         self.host = Some(runtime);
         (completions, failures)
@@ -1043,7 +1061,9 @@ impl AcGuestEngine {
     ) -> Result<(), String> {
         let index = self.instance_index(identity)?;
         match self.host.as_mut() {
-            Some(runtime) => runtime.provider_mut().grant_file_writes(index, root, writes),
+            Some(runtime) => runtime
+                .provider_mut()
+                .grant_file_writes(index, root, writes),
             None => Err("ace.desktop.ac-module: ac.host.no-provider".to_string()),
         }
     }
@@ -1188,7 +1208,10 @@ impl AcGuestEngine {
                     ));
                 }
                 self.finish_dispatch(identity)?;
-                return Ok((DispatchOutcome::Delivered(self.read_all(identity).unwrap_or_default()), self.read_texts(identity)));
+                return Ok((
+                    DispatchOutcome::Delivered(self.read_all(identity).unwrap_or_default()),
+                    self.read_texts(identity),
+                ));
             };
             let kept = runtime.end(index, status);
             self.host = Some(runtime);
@@ -1218,7 +1241,10 @@ impl AcGuestEngine {
     }
 
     /// The tail of a committed dispatch: count it and read the instance.
-    fn finish_dispatch(&mut self, identity: &str) -> Result<(DispatchOutcome, Option<Vec<String>>), String> {
+    fn finish_dispatch(
+        &mut self,
+        identity: &str,
+    ) -> Result<(DispatchOutcome, Option<Vec<String>>), String> {
         self.machine_dispatches += 1;
         let states = self.read_all(identity).ok_or_else(|| {
             format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
@@ -1636,9 +1662,9 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
             _,
             extern "C" fn(i64, i32, i32, i32) -> i32,
         >(entry.address())(root, *a, *b, *c),
-        [W64(a)] => std::mem::transmute::<_, extern "C" fn(i64, i64) -> i32>(entry.address())(
-            root, *a,
-        ),
+        [W64(a)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i64) -> i32>(entry.address())(root, *a)
+        }
         [W64(a), W64(b)] => std::mem::transmute::<_, extern "C" fn(i64, i64, i64) -> i32>(
             entry.address(),
         )(root, *a, *b),
@@ -1673,7 +1699,9 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
             }
             std::mem::transmute::<_, extern "C" fn(i64, u64, u64, u64, u64, u64, u64, u64) -> i32>(
                 entry.address(),
-            )(root, slots[0], slots[1], slots[2], slots[3], slots[4], slots[5], slots[6])
+            )(
+                root, slots[0], slots[1], slots[2], slots[3], slots[4], slots[5], slots[6],
+            )
         }
         _ => i32::MIN,
     }
@@ -1694,7 +1722,12 @@ fn read_root_list(
         unsafe { std::mem::transmute(field.address()) };
     let mut len: i32 = 0;
     let mut status: i32 = 0;
-    let written = field(root, &mut len as *mut i32 as i64, 4, &mut status as *mut i32 as i64);
+    let written = field(
+        root,
+        &mut len as *mut i32 as i64,
+        4,
+        &mut status as *mut i32 as i64,
+    );
     if status != 0 || written != 4 || len < 0 {
         return None;
     }
@@ -1733,13 +1766,7 @@ fn read_root_list(
             ListElemKind::Str => {
                 let mut probe: i32 = 0;
                 let mut status: i32 = 0;
-                let needed = elem(
-                    root,
-                    index,
-                    0,
-                    0,
-                    &mut status as *mut i32 as i64,
-                );
+                let needed = elem(root, index, 0, 0, &mut status as *mut i32 as i64);
                 let _ = &mut probe;
                 if status != 0 || needed > 0 {
                     return None;
@@ -1820,14 +1847,14 @@ fn read_root_list(
                             if cursor + 4 > buf.len() {
                                 return None;
                             }
-                            let len = u32::from_le_bytes(
-                                buf[cursor..cursor + 4].try_into().ok()?,
-                            ) as usize;
+                            let len = u32::from_le_bytes(buf[cursor..cursor + 4].try_into().ok()?)
+                                as usize;
                             cursor += 4;
                             if cursor + len > buf.len() {
                                 return None;
                             }
-                            let text = String::from_utf8(buf[cursor..cursor + len].to_vec()).ok()?;
+                            let text =
+                                String::from_utf8(buf[cursor..cursor + len].to_vec()).ok()?;
                             cursor += len;
                             AceStateValue::Str(text)
                         }

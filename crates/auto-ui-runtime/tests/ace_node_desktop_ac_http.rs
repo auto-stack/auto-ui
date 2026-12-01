@@ -131,7 +131,10 @@ fn probe_source(port: u16) -> (String, String) {
     let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/ui/032-handler-async-probe/src/front/app.at");
     let src = std::fs::read_to_string(&at).expect("the probe page is readable");
-    assert!(src.contains("127.0.0.1:7072"), "the page names its endpoint");
+    assert!(
+        src.contains("127.0.0.1:7072"),
+        "the page names its endpoint"
+    );
     let src = src.replace("127.0.0.1:7072", &format!("127.0.0.1:{port}"));
     (src, format!("async-probe-{port}.at"))
 }
@@ -180,7 +183,11 @@ fn skip_if_unprepared() -> bool {
 }
 
 /// Step until `ready` holds or the budget is spent; answers the last step.
-fn step_until(bridge: &mut NodeDesktopBridge, budget: Duration, ready: impl Fn(&NodeDesktopBridge) -> bool) -> StepOutcome {
+fn step_until(
+    bridge: &mut NodeDesktopBridge,
+    budget: Duration,
+    ready: impl Fn(&NodeDesktopBridge) -> bool,
+) -> StepOutcome {
     let started = std::time::Instant::now();
     let mut steps = 0u32;
     loop {
@@ -198,7 +205,9 @@ fn step_until(bridge: &mut NodeDesktopBridge, budget: Duration, ready: impl Fn(&
 /// dispatch, the instance stays live meanwhile, and the replay commits once.
 #[test]
 fn an_async_http_handler_keeps_the_instance_live_and_commits_once() {
-    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if skip_if_unprepared() {
         return;
     }
@@ -209,12 +218,25 @@ fn an_async_http_handler_keeps_the_instance_live_and_commits_once() {
     assert_eq!(int(&bridge, "ticks"), 0);
 
     push_event(0, TARGET_LOAD);
-    assert!(matches!(bridge.step(), StepOutcome::Idle), "the dispatch is in flight");
-    assert_eq!(text(&bridge, "result"), "(idle)", "nothing committed while pending");
+    assert!(
+        matches!(bridge.step(), StepOutcome::Idle),
+        "the dispatch is in flight"
+    );
+    assert_eq!(
+        text(&bridge, "result"),
+        "(idle)",
+        "nothing committed while pending"
+    );
     server.wait_request();
     let requests = server.requests.lock().unwrap().clone();
-    assert!(requests[0].starts_with("POST /slow "), "the real request: {requests:?}");
-    assert!(requests[0].ends_with("q=1"), "the body crossed: {requests:?}");
+    assert!(
+        requests[0].starts_with("POST /slow "),
+        "the real request: {requests:?}"
+    );
+    assert!(
+        requests[0].ends_with("q=1"),
+        "the body crossed: {requests:?}"
+    );
     assert_eq!(server.request_count(), 1);
 
     // The instance is live: Bump answers at once, ticks keep counting.
@@ -226,14 +248,24 @@ fn an_async_http_handler_keeps_the_instance_live_and_commits_once() {
     for _ in 0..40 {
         bridge.step();
     }
-    assert!(int(&bridge, "ticks") >= 2, "ticks kept counting: {}", int(&bridge, "ticks"));
+    assert!(
+        int(&bridge, "ticks") >= 2,
+        "ticks kept counting: {}",
+        int(&bridge, "ticks")
+    );
     assert_eq!(text(&bridge, "result"), "(idle)");
 
     // The answer arrives: one replay, one commit, no second request.
     server.answer();
-    step_until(&mut bridge, Duration::from_secs(3), |bridge| text(bridge, "result") != "(idle)");
+    step_until(&mut bridge, Duration::from_secs(3), |bridge| {
+        text(bridge, "result") != "(idle)"
+    });
     assert_eq!(text(&bridge, "result"), "probe-answer");
-    assert_eq!(server.request_count(), 1, "the effect happened exactly once");
+    assert_eq!(
+        server.request_count(),
+        1,
+        "the effect happened exactly once"
+    );
     let committed_loads = bridge
         .dispatch_log
         .iter()
@@ -247,7 +279,9 @@ fn an_async_http_handler_keeps_the_instance_live_and_commits_once() {
 /// nothing is committed, and the late answer is dropped.
 #[test]
 fn a_request_past_the_checked_timeout_fails_by_name_and_the_late_answer_is_dropped() {
-    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if skip_if_unprepared() {
         return;
     }
@@ -259,7 +293,9 @@ fn a_request_past_the_checked_timeout_fails_by_name_and_the_late_answer_is_dropp
     push_event(0, TARGET_LOAD);
     assert!(matches!(bridge.step(), StepOutcome::Idle));
     server.wait_request();
-    let outcome = step_until(&mut bridge, Duration::from_secs(3), |bridge| !bridge.errors.is_empty());
+    let outcome = step_until(&mut bridge, Duration::from_secs(3), |bridge| {
+        !bridge.errors.is_empty()
+    });
     std::env::remove_var(TIMEOUT_ENV);
     if let Some(value) = previous {
         std::env::set_var(TIMEOUT_ENV, value);
@@ -269,11 +305,18 @@ fn a_request_past_the_checked_timeout_fails_by_name_and_the_late_answer_is_dropp
         "a failed replay publishes nothing: {outcome:?}"
     );
     assert!(
-        bridge.errors.iter().any(|error| error.contains("ac.host.deadline")),
+        bridge
+            .errors
+            .iter()
+            .any(|error| error.contains("ac.host.deadline")),
         "the deadline is named: {:?}",
         bridge.errors
     );
-    assert_eq!(text(&bridge, "result"), "(idle)", "a failed replay commits nothing");
+    assert_eq!(
+        text(&bridge, "result"),
+        "(idle)",
+        "a failed replay commits nothing"
+    );
     // The late answer cannot land: the dispatch is gone.
     server.answer();
     step_until(&mut bridge, Duration::from_millis(400), |_| false);
@@ -299,7 +342,9 @@ fn a_request_past_the_checked_timeout_fails_by_name_and_the_late_answer_is_dropp
 /// lane; the instance then serves a fresh request.
 #[test]
 fn a_closed_lane_cancels_the_parked_dispatch_and_the_late_answer_is_dropped() {
-    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if skip_if_unprepared() {
         return;
     }
@@ -316,7 +361,11 @@ fn a_closed_lane_cancels_the_parked_dispatch_and_the_late_answer_is_dropped() {
     for _ in 0..20 {
         assert!(matches!(bridge.step(), StepOutcome::Idle));
     }
-    assert_eq!(text(&bridge, "result"), "(idle)", "the late answer did not land");
+    assert_eq!(
+        text(&bridge, "result"),
+        "(idle)",
+        "the late answer did not land"
+    );
     assert!(
         bridge
             .dispatch_log

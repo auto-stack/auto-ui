@@ -49,10 +49,15 @@ fn get_service() -> u32 {
 }
 
 fn grants() -> Vec<String> {
-    ["http.client/1", "widget.editor/1", "widget.host/1", "json.value/1"]
-        .iter()
-        .map(|g| g.to_string())
-        .collect()
+    [
+        "http.client/1",
+        "widget.editor/1",
+        "widget.host/1",
+        "json.value/1",
+    ]
+    .iter()
+    .map(|g| g.to_string())
+    .collect()
 }
 
 /// The file calls of the W2 pages (`File.read_text`/`File.write_text`).
@@ -95,7 +100,12 @@ struct Seen {
 
 impl Seen {
     fn calls_of(&self, service: u32) -> usize {
-        self.calls.lock().unwrap().iter().filter(|(s, _)| *s == service).count()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, _)| *s == service)
+            .count()
     }
 
     /// Answer the oldest open job with a text.
@@ -139,7 +149,11 @@ impl AcHostProvider for FakeHost {
         service: u32,
         args: &[HostArgValue],
     ) -> Result<HostStart, i32> {
-        self.seen.calls.lock().unwrap().push((service, args.to_vec()));
+        self.seen
+            .calls
+            .lock()
+            .unwrap()
+            .push((service, args.to_vec()));
         if !self.served.contains(&service) {
             return Err(ace_native::acmod_host::ST_UNSUPPORTED);
         }
@@ -223,7 +237,10 @@ fn a_host_module_is_refused_before_any_handler_without_a_provider() {
     let error = engine.run_init().expect_err("no provider offered");
     assert!(error.contains("ac.host.no-provider"), "{error}");
     assert!(error.contains("auto.http.get.v1"), "{error}");
-    assert!(error.contains("auto.widget.editor.cursor-line.v1"), "{error}");
+    assert!(
+        error.contains("auto.widget.editor.cursor-line.v1"),
+        "{error}"
+    );
     assert_eq!(engine.host_provider_calls(), 0, "the host saw nothing");
 }
 
@@ -273,7 +290,11 @@ fn a_pending_call_stays_in_flight_and_the_replay_commits_once() {
     let (outcome, _) = engine.dispatch("i0", "Fetch", None).expect("dispatch");
     assert!(matches!(outcome, DispatchOutcome::InFlight), "{outcome:?}");
     assert_eq!(engine.host_in_flight("i0"), 1);
-    assert_eq!(str_of(&engine, "i0", "s"), "", "nothing adopted while pending");
+    assert_eq!(
+        str_of(&engine, "i0", "s"),
+        "",
+        "nothing adopted while pending"
+    );
     assert_eq!(seen.calls_of(get_service()), 1, "the call was issued once");
     // Nothing settled: the pump changes nothing.
     let (done, failed) = engine.poll_host();
@@ -301,7 +322,11 @@ fn a_pending_call_stays_in_flight_and_the_replay_commits_once() {
     assert_eq!(done[0].identity, "i0");
     assert_eq!(done[0].msg, "Fetch");
     assert_eq!(str_of(&engine, "i0", "s"), "snapshot");
-    assert_eq!(seen.calls_of(get_service()), 1, "the replay read the journal");
+    assert_eq!(
+        seen.calls_of(get_service()),
+        1,
+        "the replay read the journal"
+    );
     assert_eq!(engine.host_in_flight("i0"), 0);
     let (done, _) = engine.poll_host();
     assert!(done.is_empty(), "settled once");
@@ -319,7 +344,10 @@ fn suspended_dispatches_of_two_instances_do_not_mix() {
     assert!(matches!(outcome, DispatchOutcome::InFlight));
     let (outcome, _) = engine.dispatch("i1", "Fetch", None).expect("i1");
     assert!(matches!(outcome, DispatchOutcome::InFlight));
-    assert_eq!((engine.host_in_flight("i0"), engine.host_in_flight("i1")), (1, 1));
+    assert_eq!(
+        (engine.host_in_flight("i0"), engine.host_in_flight("i1")),
+        (1, 1)
+    );
     assert_eq!(seen.calls_of(get_service()), 2, "one request per instance");
     // The first job belongs to i0: only i0 commits now.
     seen.settle("first");
@@ -358,7 +386,11 @@ fn a_released_engine_cancels_its_open_jobs() {
         assert!(matches!(outcome, DispatchOutcome::InFlight));
         assert_eq!(seen.open.lock().unwrap().len(), 1);
     }
-    assert_eq!(seen.open.lock().unwrap().len(), 0, "the open job was cancelled");
+    assert_eq!(
+        seen.open.lock().unwrap().len(),
+        0,
+        "the open job was cancelled"
+    );
     assert_eq!(seen.cancelled.load(Ordering::SeqCst), 1);
 }
 
@@ -375,7 +407,11 @@ fn a_revoked_instance_is_refused_by_name_and_its_late_answer_is_dropped() {
     assert_eq!(engine.revoke_host_services(Some("i0")).expect("revoke"), 1);
     assert_eq!(engine.host_in_flight("i0"), 0, "the dispatch was dropped");
     assert_eq!(engine.host_in_flight("i1"), 0);
-    assert_eq!(seen.cancelled.load(Ordering::SeqCst), 1, "the job was cancelled");
+    assert_eq!(
+        seen.cancelled.load(Ordering::SeqCst),
+        1,
+        "the job was cancelled"
+    );
     // The cancelled job is gone from the host; nothing is left to settle
     // or replay.
     assert_eq!(seen.open.lock().unwrap().len(), 0);
@@ -388,7 +424,9 @@ fn a_revoked_instance_is_refused_by_name_and_its_late_answer_is_dropped() {
     assert!(error.contains("ac.host.denied"), "{error}");
     assert_eq!(seen.calls_of(get_service()), 1, "nothing reached the host");
     assert!(matches!(
-        engine.dispatch("i1", "Fetch", None).expect("i1 still served"),
+        engine
+            .dispatch("i1", "Fetch", None)
+            .expect("i1 still served"),
         (DispatchOutcome::InFlight, _)
     ));
     // The grant restores the services.
@@ -426,14 +464,17 @@ fn the_code_editor_page_reads_the_real_cursor_through_the_host() {
     let key = storage_key("gallery-editor");
     code_editor(&key, &CodeEditorConfig::default());
     // The registry clamps a cursor into the document: give it one.
-    code_editor_set_text(&key, "alpha
+    code_editor_set_text(
+        &key,
+        "alpha
 bravo
 charlie
 delta
 echo
 foxtrot
 golf
-hotel");
+hotel",
+    );
     assert!(code_editor_set_cursor(&key, 7, 3), "the cursor is set");
     assert_eq!(code_editor_cursor(&key), Some((7, 3, 0)));
 
@@ -447,13 +488,21 @@ hotel");
     engine.run_init().expect("init");
     assert_eq!(int_of(&engine, "i0", "line"), 1);
     assert_eq!(int_of(&engine, "i0", "col"), 1);
-    let (outcome, _) = engine.dispatch("i0", "CursorMoved", None).expect("CursorMoved");
+    let (outcome, _) = engine
+        .dispatch("i0", "CursorMoved", None)
+        .expect("CursorMoved");
     assert!(matches!(outcome, DispatchOutcome::Delivered(_)));
-    assert_eq!(int_of(&engine, "i0", "line"), 8, "the page adds 1 to the host's 0-based line");
+    assert_eq!(
+        int_of(&engine, "i0", "line"),
+        8,
+        "the page adds 1 to the host's 0-based line"
+    );
     assert_eq!(int_of(&engine, "i0", "col"), 3);
     // A later move is read back again: the value is the host's, not a copy.
     assert!(code_editor_set_cursor(&key, 2, 4));
-    let (outcome, _) = engine.dispatch("i0", "CursorMoved", None).expect("CursorMoved");
+    let (outcome, _) = engine
+        .dispatch("i0", "CursorMoved", None)
+        .expect("CursorMoved");
     assert!(matches!(outcome, DispatchOutcome::Delivered(_)));
     assert_eq!(int_of(&engine, "i0", "line"), 3);
     assert_eq!(int_of(&engine, "i0", "col"), 4);
@@ -484,7 +533,10 @@ fn file_services_follow_the_checked_grant_of_the_instance() {
         .unwrap_or_else(|e| panic!("the probe loads: {e}"));
     assert_eq!(
         engine.host_services(),
-        ["auto.widget.file.read-text.v1", "auto.widget.file.write-text.v1"]
+        [
+            "auto.widget.file.read-text.v1",
+            "auto.widget.file.write-text.v1"
+        ]
     );
     engine
         .set_host_provider(Box::new(UiAcHostProvider::new()), &default_grants())
@@ -497,15 +549,15 @@ fn file_services_follow_the_checked_grant_of_the_instance() {
     assert_eq!(str_of(&engine, "i0", "s"), "");
 
     // A read grant of the fixture root for i0 only.
-    engine
-        .host_grant_file_read("i0", root)
-        .expect("grant read");
+    engine.host_grant_file_read("i0", root).expect("grant read");
     assert!(matches!(
         engine.dispatch("i0", "Read", None).expect("read"),
         (DispatchOutcome::Delivered(_), _)
     ));
     assert_eq!(str_of(&engine, "i0", "s"), "pinned");
-    let error = engine.dispatch("i1", "Read", None).expect_err("i1 has no grant");
+    let error = engine
+        .dispatch("i1", "Read", None)
+        .expect_err("i1 has no grant");
     assert!(error.contains("ac.host.denied"), "{error}");
 
     // Read-only: the write is refused and creates nothing.
@@ -521,13 +573,23 @@ fn file_services_follow_the_checked_grant_of_the_instance() {
 
     // A write grant: the write lands in the fixture.
     engine
-        .host_grant_file_writes("i0", root, FileWritePermissions { create: true, ..Default::default() })
+        .host_grant_file_writes(
+            "i0",
+            root,
+            FileWritePermissions {
+                create: true,
+                ..Default::default()
+            },
+        )
         .expect("grant write");
     assert!(matches!(
         engine.dispatch("i0", "Write", None).expect("write"),
         (DispatchOutcome::Delivered(_), _)
     ));
-    assert_eq!(std::fs::read_to_string(root.join("out.txt")).unwrap(), "written");
+    assert_eq!(
+        std::fs::read_to_string(root.join("out.txt")).unwrap(),
+        "written"
+    );
     assert_eq!(int_of(&engine, "i0", "n"), 1);
 
     // Revocation takes the root away again.

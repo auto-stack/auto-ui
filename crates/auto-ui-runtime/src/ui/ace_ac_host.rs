@@ -20,9 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use ace_native::acmod_host::{
-    self, HostFrame, HostTable, SERVICES, HOST_PENDING,
-};
+use ace_native::acmod_host::{self, HostFrame, HostTable, HOST_PENDING, SERVICES};
 
 use super::ace_state_bridge::AceStateValue;
 
@@ -173,11 +171,7 @@ impl HostRuntime {
     ) -> Box<Self> {
         Box::new(HostRuntime {
             provider,
-            table: Box::new(HostTable::new(
-                SERVICES.len() as u32,
-                0,
-                call,
-            )),
+            table: Box::new(HostTable::new(SERVICES.len() as u32, 0, call)),
             instances: (0..instances)
                 .map(|_| InstanceHost {
                     generation: 1,
@@ -220,7 +214,12 @@ impl HostRuntime {
     }
 
     /// A new dispatch of `instance` is about to be called.
-    pub fn begin(&mut self, instance: usize, msg: &str, args: &[AceStateValue]) -> Result<usize, String> {
+    pub fn begin(
+        &mut self,
+        instance: usize,
+        msg: &str,
+        args: &[AceStateValue],
+    ) -> Result<usize, String> {
         let slot = self
             .instances
             .get_mut(instance)
@@ -273,12 +272,7 @@ impl HostRuntime {
     /// The table call: `call(ctx, service, seq, frame)`.
     ///
     /// Safety: `ctx` is this runtime, borrowed for the entry call only.
-    pub unsafe fn on_call(
-        &mut self,
-        service: u32,
-        seq: u32,
-        frame: &mut HostFrame,
-    ) -> i32 {
+    pub unsafe fn on_call(&mut self, service: u32, seq: u32, frame: &mut HostFrame) -> i32 {
         let Some((instance, index)) = self.current else {
             return acmod_host::ST_REENTRY;
         };
@@ -336,9 +330,14 @@ impl HostRuntime {
         let Some(dispatch) = current.suspended.get_mut(index) else {
             return acmod_host::ST_REENTRY;
         };
-        dispatch
-            .entries
-            .insert(seq, Entry { service, key, state });
+        dispatch.entries.insert(
+            seq,
+            Entry {
+                service,
+                key,
+                state,
+            },
+        );
         answer
     }
 
@@ -527,9 +526,8 @@ fn read_args(frame: &HostFrame) -> Result<Vec<HostArgValue>, i32> {
                     return Err(acmod_host::ST_BUDGET);
                 }
                 // Safety: the module lends the text for the call.
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(arg.a as *const u8, arg.b as usize)
-                };
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(arg.a as *const u8, arg.b as usize) };
                 HostArgValue::Text(String::from_utf8_lossy(bytes).into_owned())
             }
             2 => HostArgValue::Int(arg.a as i64),
@@ -612,7 +610,8 @@ pub fn default_grants() -> Vec<String> {
 /// is discarded when the provider is next polled.
 pub struct UiAcHostProvider {
     http: std::sync::Arc<std::sync::Mutex<super::ace_state_bridge::UiHttpProvider>>,
-    editor: std::sync::Arc<std::sync::Mutex<dyn ace_av::age_package::live_session::WidgetHostProvider>>,
+    editor:
+        std::sync::Arc<std::sync::Mutex<dyn ace_av::age_package::live_session::WidgetHostProvider>>,
     /// Job → when it was issued.
     issued: BTreeMap<u64, std::time::Instant>,
     /// Jobs answered `deadline` whose thread is still running.
@@ -654,11 +653,7 @@ impl UiAcHostProvider {
     }
 
     /// Let `instance` read below `root`.
-    pub fn grant_read(
-        &mut self,
-        instance: usize,
-        root: &std::path::Path,
-    ) -> Result<(), String> {
+    pub fn grant_read(&mut self, instance: usize, root: &std::path::Path) -> Result<(), String> {
         self.file_session(instance)
             .grant_read(root)
             .map_err(|error| format!("{error:?}"))
@@ -694,12 +689,10 @@ impl UiAcHostProvider {
         let session = self.file_session(instance);
         // The session names files by their absolute path; a module hands a
         // path relative to the granted root.
-        let root = session
-            .read_root()
-            .map_err(|error| {
-                eprintln!("ac.host.file: `{symbol}` refused: {error:?}");
-                acmod_host::ST_DENIED
-            })?;
+        let root = session.read_root().map_err(|error| {
+            eprintln!("ac.host.file: `{symbol}` refused: {error:?}");
+            acmod_host::ST_DENIED
+        })?;
         let path = if path.is_absolute() {
             path
         } else {
@@ -753,7 +746,9 @@ impl UiAcHostProvider {
                     .unwrap_or(false);
                 if !exists {
                     session
-                        .mutate(auto_lang_core::file_session::FileMutation::CreateFile(&path))
+                        .mutate(auto_lang_core::file_session::FileMutation::CreateFile(
+                            &path,
+                        ))
                         .map_err(denied)?;
                 }
                 session
@@ -836,15 +831,15 @@ impl AcHostProvider for UiAcHostProvider {
             .lock()
             .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
         let answered = match spec.symbol {
-            "auto.widget.editor.cursor-line.v1" => editor
-                .editor_cursor_line(&key)
-                .map(HostValue::Int),
-            "auto.widget.editor.cursor-col.v1" => editor
-                .editor_cursor_col(&key)
-                .map(HostValue::Int),
-            "auto.widget.editor.selection-len.v1" => editor
-                .editor_selection_len(&key)
-                .map(HostValue::Int),
+            "auto.widget.editor.cursor-line.v1" => {
+                editor.editor_cursor_line(&key).map(HostValue::Int)
+            }
+            "auto.widget.editor.cursor-col.v1" => {
+                editor.editor_cursor_col(&key).map(HostValue::Int)
+            }
+            "auto.widget.editor.selection-len.v1" => {
+                editor.editor_selection_len(&key).map(HostValue::Int)
+            }
             _ => Err(ace_av_core::host::HostError::Io(format!(
                 "{} is not served by this host yet",
                 spec.symbol
