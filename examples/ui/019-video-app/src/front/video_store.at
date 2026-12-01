@@ -29,25 +29,25 @@ store VideoStore {
     on {
         .Init -> {
             .loading = true
-            .all_categories = categories()
+            .all_categories = categories().await
             let filter_cat = if .active_category == "All" { "" } else { .active_category }
-            .videos = list_videos(filter_cat, .active_tab, .query)
+            .videos = list_videos(filter_cat, .active_tab, .query).await
             .loading = false
         }
         .SetCategory(c str) -> {
             .active_category = c
             let filter_cat = if c == "All" { "" } else { c }
-            .videos = list_videos(filter_cat, .active_tab, .query)
+            .videos = list_videos(filter_cat, .active_tab, .query).await
         }
         .SetTab(t str) -> {
             .active_tab = t
             let filter_cat = if .active_category == "All" { "" } else { .active_category }
-            .videos = list_videos(filter_cat, t, .query)
+            .videos = list_videos(filter_cat, t, .query).await
         }
         .SetQuery(q str) -> {
             .query = q
             let filter_cat = if .active_category == "All" { "" } else { .active_category }
-            .videos = list_videos(filter_cat, .active_tab, q)
+            .videos = list_videos(filter_cat, .active_tab, q).await
         }
         .ToggleSettings -> {
             .show_settings = !.show_settings

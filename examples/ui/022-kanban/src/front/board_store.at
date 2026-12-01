@@ -14,19 +14,19 @@ store BoardStore {
         .Init -> {
             // 先清 loading 再拉数：API 失败不留 Loading 死态（PLAN-684 同 018）
             .loading = false
-            .cards = all_cards()
+            .cards = all_cards().await
         }
         .AddCard(title str) -> {
-            create_card(title)
-            .cards = all_cards()
+            create_card(title).await
+            .cards = all_cards().await
         }
         .RemoveCard(id int) -> {
-            delete_card(id)
-            .cards = all_cards()
+            delete_card(id).await
+            .cards = all_cards().await
         }
         .MoveCard(id int, column str) -> {
-            move_card(id, column)
-            .cards = all_cards()
+            move_card(id, column).await
+            .cards = all_cards().await
         }
     }
 }

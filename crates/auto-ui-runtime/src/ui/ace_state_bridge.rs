@@ -1519,6 +1519,16 @@ impl UiHttpProvider {
         }
     }
 
+    /// PLAN-1173: attach (or detach) the in-process checked backend session
+    /// for `auto:back:` requests on an already-constructed provider (AC host).
+    pub(crate) fn set_backend(
+        &mut self,
+        backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>,
+    ) {
+        self.split_base = backend.is_none().then(checked_back_split_base).flatten();
+        self.backend = backend;
+    }
+
     /// PLAN-1134（T-03）：当前拓扑见证（工具箱/测试读取；生产路径只写不读）。
     pub fn topology_witness(&self) -> &TopologyWitness {
         &self.witness

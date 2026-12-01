@@ -88,7 +88,7 @@ store NotesStore {
             .search = ""
             .active_folder = "all"
             .active_tag = ""
-            .notes = list_notes()
+            .notes = list_notes().await
             .SeedVocab()
             .active_id = 0
             .LoadDraft()
@@ -206,11 +206,11 @@ store NotesStore {
 
         .SelectNote(i) -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
             }
             .dirty = false
@@ -230,11 +230,11 @@ store NotesStore {
 
         .SaveDraft -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
             }
             .dirty = false
@@ -244,11 +244,11 @@ store NotesStore {
 
         .NewNote -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
             }
             .dirty = false
@@ -260,8 +260,8 @@ store NotesStore {
                     f = .active_folder
                 }
             }
-            create_note("", "", f)
-            .notes = list_notes()
+            create_note("", "", f).await
+            .notes = list_notes().await
             .active_id = 0
             .LoadDraft()
             .ApplyFilter()
@@ -278,11 +278,11 @@ store NotesStore {
 
         .DeleteConfirmed -> {
             if .notes.len() > 0 {
-                delete_note(.notes[.active_id].id)
+                delete_note(.notes[.active_id].id).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .active_id = 0
                 .LoadDraft()
@@ -307,14 +307,14 @@ store NotesStore {
         .TogglePinActive -> {
             if .notes.len() > 0 {
                 if .dirty {
-                    update_note(.draft_id, .draft_title, .draft_body)
+                    update_note(.draft_id, .draft_title, .draft_body).await
                     .dirty = false
                 }
-                toggle_pin(.notes[.active_id].id)
+                toggle_pin(.notes[.active_id].id).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .LoadDraft()
                 .ApplyFilter()
@@ -325,19 +325,19 @@ store NotesStore {
         // 程序化输入不回填绑定状态，实证见 PLAN-616 T-05 执行记录）。
         .SetSearch(q) -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .dirty = false
             }
             .search = q
             if .search == "" {
-                .notes = list_notes()
+                .notes = list_notes().await
             } else {
-                .notes = search_notes(.search)
+                .notes = search_notes(.search).await
             }
             .active_id = 0
             .LoadDraft()
@@ -346,11 +346,11 @@ store NotesStore {
 
         .SelectFolder(f) -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .dirty = false
             }
@@ -362,11 +362,11 @@ store NotesStore {
 
         .SelectTag(t) -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .dirty = false
             }
@@ -378,11 +378,11 @@ store NotesStore {
 
         .ClearTag -> {
             if .dirty {
-                update_note(.draft_id, .draft_title, .draft_body)
+                update_note(.draft_id, .draft_title, .draft_body).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .dirty = false
             }
@@ -404,7 +404,7 @@ store NotesStore {
                 if exists == false {
                     tl.push(t)
                 }
-                update_tags(.notes[.active_id].id, tl)
+                update_tags(.notes[.active_id].id, tl).await
                 var dup bool = false
                 for e in .all_tags {
                     if e == t {
@@ -415,9 +415,9 @@ store NotesStore {
                     .all_tags.push(t)
                 }
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .LoadDraft()
                 .ApplyFilter()
@@ -432,11 +432,11 @@ store NotesStore {
                         tl.push(tg)
                     }
                 }
-                update_tags(.notes[.active_id].id, tl)
+                update_tags(.notes[.active_id].id, tl).await
                 if .search == "" {
-                    .notes = list_notes()
+                    .notes = list_notes().await
                 } else {
-                    .notes = search_notes(.search)
+                    .notes = search_notes(.search).await
                 }
                 .LoadDraft()
                 .ApplyFilter()
@@ -467,7 +467,7 @@ store NotesStore {
                         }
                         tl = tl2
                     }
-                    update_tags(.notes[.active_id].id, tl)
+                    update_tags(.notes[.active_id].id, tl).await
                     if req.action == "add" {
                         var dup bool = false
                         for e in .all_tags {
@@ -480,9 +480,9 @@ store NotesStore {
                         }
                     }
                     if .search == "" {
-                        .notes = list_notes()
+                        .notes = list_notes().await
                     } else {
-                        .notes = search_notes(.search)
+                        .notes = search_notes(.search).await
                     }
                     .tag_revision = .tag_revision + 1
                     .tag_response = json.stringify({

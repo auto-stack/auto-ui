@@ -1059,6 +1059,15 @@ impl AcGuestEngine {
         Ok(())
     }
 
+    /// PLAN-1173: attach the in-process checked backend session (`auto:back:`)
+    /// to the host provider when running a desktop package in merged topology.
+    pub fn set_app_backend(&mut self, spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
+        if let Some(runtime) = self.host.as_mut() {
+            runtime.provider_mut().set_app_backend(spec)?;
+        }
+        Ok(())
+    }
+
     /// PLAN-1172: in-flight suspended dispatches of one instance.
     pub fn host_in_flight(&self, identity: &str) -> usize {
         let index = self.instance_index(identity).unwrap_or(usize::MAX);

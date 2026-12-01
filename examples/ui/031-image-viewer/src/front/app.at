@@ -199,11 +199,11 @@ widget App {
             .view_state = "loading"
             .status = "Reading image metadata…"
             if .session_id != "" {
-                let _closed = close_session(.session_id)
+                let _closed = close_session(.session_id).await
             }
-            let session = open_file("../../tests/fixtures/scenic-320x240.png")
+            let session = open_file("../../tests/fixtures/scenic-320x240.png").await
             .session_id = session
-            .media_src = current_uri(session)
+            .media_src = current_uri(session).await
             .media_alt = "Selected image"
             .selected_name = "rgb-1x1.png"
             .selected_path = "tests/fixtures"
@@ -223,11 +223,11 @@ widget App {
             .view_state = "loading"
             .status = "Indexing directory…"
             if .session_id != "" {
-                let _closed = close_session(.session_id)
+                let _closed = close_session(.session_id).await
             }
-            let session = open_directory("../../tests/fixtures")
+            let session = open_directory("../../tests/fixtures").await
             .session_id = session
-            .media_src = current_uri(session)
+            .media_src = current_uri(session).await
             .media_alt = "Selected image"
             .selected_name = "Opening directory…"
             .selected_path = "tests/fixtures"
@@ -243,8 +243,8 @@ widget App {
         .SelectImage(i) -> {
             .selected_index = i
             if .session_id != "" {
-                request_view(.session_id, i, 1024, 768, 90)
-                .media_src = current_uri(.session_id)
+                request_view(.session_id, i, 1024, 768, 90).await
+                .media_src = current_uri(.session_id).await
                 .status = "Queued rendition"
             }
             .view_state = "loading"
@@ -281,9 +281,9 @@ widget App {
             if req.direction == "next" {
                 if .session_id != "" {
                     if .selected_index + 1 < .image_count {
-                        let _nav = navigate(.session_id, 1)
+                        let _nav = navigate(.session_id, 1).await
                         .selected_index = .selected_index + 1
-                        .media_src = current_uri(.session_id)
+                        .media_src = current_uri(.session_id).await
                         .fit_mode = "contain"
                         .zoom = 1.0
                         .offset_x = 0.0
@@ -298,9 +298,9 @@ widget App {
             } else {
                 if .session_id != "" {
                     if .selected_index > 0 {
-                        let _nav = navigate(.session_id, -1)
+                        let _nav = navigate(.session_id, -1).await
                         .selected_index = .selected_index - 1
-                        .media_src = current_uri(.session_id)
+                        .media_src = current_uri(.session_id).await
                         .fit_mode = "contain"
                         .zoom = 1.0
                         .offset_x = 0.0
@@ -314,7 +314,7 @@ widget App {
                 }
             }
         }
-        .RefreshStats -> { if .session_id != "" { .stats = image_stats(.session_id) } }
+        .RefreshStats -> { if .session_id != "" { .stats = image_stats(.session_id).await } }
         .PanLeft -> { .offset_x = .offset_x - 40.0; .fit_mode = "free" }
         .PanRight -> { .offset_x = .offset_x + 40.0; .fit_mode = "free" }
         .ToggleFullscreen -> { .is_fullscreen = !.is_fullscreen }
@@ -337,11 +337,11 @@ widget App {
                     .view_state = "loading"
                     .status = "Reading image metadata…"
                     if .session_id != "" {
-                        let _closed = close_session(.session_id)
+                        let _closed = close_session(.session_id).await
                     }
-                    let session = open_file(p)
+                    let session = open_file(p).await
                     .session_id = session
-                    .media_src = current_uri(session)
+                    .media_src = current_uri(session).await
                     .media_alt = p
                     .selected_name = p
                     .selected_path = ""
@@ -360,8 +360,8 @@ widget App {
             }
             if .view_state == "loading" {
                 if .session_id != "" {
-                    .media_src = current_uri(.session_id)
-                    let names_list = names(.session_id)
+                    .media_src = current_uri(.session_id).await
+                    let names_list = names(.session_id).await
                     .image_count = names_list.len()
                     var thumb_list = []
                     var j int = 0
@@ -371,7 +371,7 @@ widget App {
                     }
                     if names_list.len() > 0 {
                         .thumbnails = thumb_list
-                        .media_src = current_uri(.session_id)
+                        .media_src = current_uri(.session_id).await
                         if .selected_name == "Opening directory…" { .selected_name = names_list[0] }
                         .view_state = "ready"
                         .status = "Ready"
@@ -381,7 +381,7 @@ widget App {
         }
         .Close -> {
             if .session_id != "" {
-                let _closed = close_session(.session_id)
+                let _closed = close_session(.session_id).await
             }
             .view_state = "empty"
             .media_src = ""

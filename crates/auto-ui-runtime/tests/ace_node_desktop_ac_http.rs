@@ -382,3 +382,241 @@ fn a_closed_lane_cancels_the_parked_dispatch_and_the_late_answer_is_dropped() {
     assert_eq!(int(&bridge, "bumps"), 1);
     assert!(host_session_display(session).is_some());
 }
+
+/// PLAN-1173 (V-01/V-02/V-03 AutoUI AC bridge): a real `use back.api` +
+/// `store` package page loaded via `NodeDesktopBridge::load_app` under
+/// `AUTO_UI_ENGINE=ac`. Exercises:
+/// - `clone_store_handler_field_reads` preserving trailing `.await` on a
+///   store `.str` field argument (`create_card(.draft).await`);
+/// - bare awaited statement + awaited typed list read (`all_cards().await`);
+/// - live interaction (`Bump`) while suspended and exactly-once commit;
+/// - HTTP 500 error reply leaving committed state intact;
+/// - closing the lane while a request is in flight drops the late reply.
+#[test]
+fn a_back_api_package_page_awaits_through_the_ac_host_and_drops_late_replies_after_close() {
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if skip_if_unprepared() {
+        return;
+    }
+    ui980::require_prepared();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj = dir.path();
+    std::fs::create_dir_all(proj.join("src/back")).unwrap();
+    std::fs::create_dir_all(proj.join("src/front")).unwrap();
+    std::fs::write(
+        proj.join("src/back/api.at"),
+        r#"pub type Card = {
+    id: int
+    title: str
+}
+
+#[api(method = "GET", path = "/api/cards")]
+pub fn all_cards() []Card {
+    return []
+}
+
+#[api(method = "POST", path = "/api/cards")]
+pub fn create_card(title str) Card {
+    return Card { id: 1, title: title }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("src/front/board_store.at"),
+        r#"use back.api: all_cards, create_card, Card
+
+store BoardStore {
+    model {
+        var draft str = "alpha"
+        var cards []Card = []
+        var commits int = 0
+    }
+    msg { Create, Load }
+    on {
+        .Create -> {
+            create_card(.draft).await
+            .commits = .commits + 1
+        }
+        .Load -> {
+            .cards = all_cards().await
+            .commits = .commits + 1
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let app_at = proj.join("src/front/app.at");
+    std::fs::write(
+        &app_at,
+        r#"use board_store: BoardStore
+
+widget App {
+    msg { Create, Load, Bump }
+    model {
+        var bumps int = 0
+    }
+    view {
+        col {
+            button "Create" { onclick: .Create }
+            button "Load" { onclick: .Load }
+            button "Bump" { onclick: .Bump }
+            text .bumps {}
+        }
+    }
+    on {
+        .Create -> { store.Create() }
+        .Load -> { store.Load() }
+        .Bump -> { .bumps = .bumps + 1 }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    // Scripted HTTP server: each request notifies `seen_tx` and waits for
+    // `(status_line, json_body)` from `reply_rx`.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (seen_tx, seen_rx) = mpsc::channel::<String>();
+    let (reply_tx, reply_rx) = mpsc::channel::<(&'static str, &'static str)>();
+    let recorded = requests.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 2048];
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        request.extend_from_slice(&buffer[..count]);
+                        let text = String::from_utf8_lossy(&request).into_owned();
+                        if let Some(pos) = text.find("\r\n\r\n") {
+                            let len = text
+                                .to_ascii_lowercase()
+                                .find("content-length:")
+                                .and_then(|at| text[at + 15..].split("\r\n").next())
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if request.len() >= pos + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let head = text.lines().next().unwrap_or("").to_string();
+            recorded.lock().unwrap().push(text);
+            let _ = seen_tx.send(head);
+            let Ok((status, body)) = reply_rx.recv() else {
+                break;
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let prev_engine = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let origin = format!("http://127.0.0.1:{port}");
+    let rewrite = move |src: &str| src.replace("auto:back:", &origin);
+    let load = NodeDesktopBridge::load_app(&app_at, 1, &rewrite);
+    match prev_engine {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    }
+    let mut bridge = load.expect("package page with explicit .await loads as AC");
+    bridge.open().expect("open");
+    assert_eq!(bridge.evidence()["engine"], "ac");
+    assert_eq!(int(&bridge, "st_commits"), 0);
+
+    // 1) Dispatch Create: parks on bare awaited `create_card(.draft).await`; Bump stays live.
+    let step1 = bridge.dispatch_typed(0, "Create", &[]);
+    assert!(
+        matches!(step1, StepOutcome::Idle),
+        "expected Idle while POST in flight, got {step1:?}, errors={:?}",
+        bridge.errors,
+    );
+    let first = seen_rx.recv_timeout(Duration::from_secs(5)).expect("POST arrived");
+    assert!(first.starts_with("POST /api/cards "), "got: {first}");
+    let bump1 = bridge.dispatch_typed(0, "Bump", &[]);
+    assert!(
+        matches!(bump1, StepOutcome::Dispatched { .. }),
+        "Bump commits during park: {bump1:?}"
+    );
+    assert_eq!(int(&bridge, "bumps"), 1, "Bump commits during park");
+    assert_eq!(int(&bridge, "st_commits"), 0, "Create has not committed yet");
+
+    // Release POST 200 -> Create commits once.
+    reply_tx.send(("200 OK", r#"{"id":1,"title":"alpha"}"#)).unwrap();
+    step_until(&mut bridge, Duration::from_secs(3), |b| {
+        int(b, "st_commits") == 1 || !b.errors.is_empty()
+    });
+    assert!(bridge.errors.is_empty(), "errors after Create 200: {:?}", bridge.errors);
+    assert_eq!(int(&bridge, "st_commits"), 1);
+
+    // 2) Dispatch Load: parks on `.cards = all_cards().await` (GET /api/cards).
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Load", &[]),
+        StepOutcome::Idle
+    ));
+    let second = seen_rx.recv_timeout(Duration::from_secs(5)).expect("GET arrived");
+    assert!(second.starts_with("GET /api/cards"), "got: {second}");
+    assert_eq!(int(&bridge, "st_commits"), 1, "still parked on GET");
+
+    // Release GET 200 -> Load commits once with the decoded Card list.
+    reply_tx
+        .send(("200 OK", r#"[{"id":1,"title":"alpha"}]"#))
+        .unwrap();
+    step_until(&mut bridge, Duration::from_secs(3), |b| {
+        int(b, "st_commits") == 2 || !b.errors.is_empty()
+    });
+    assert!(bridge.errors.is_empty(), "errors after GET 200: {:?}", bridge.errors);
+    assert_eq!(int(&bridge, "st_commits"), 2);
+    let cards = format!("{:?}", cell(&bridge, "st_cards"));
+    assert!(cards.contains("alpha"), "decoded Card list read back: {cards}");
+    assert_eq!(requests.lock().unwrap().len(), 2, "1 POST + 1 GET total");
+
+    // 3) Negative control: HTTP 500 error reply fails without incrementing st_commits.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Create", &[]),
+        StepOutcome::Idle
+    ));
+    let err_req = seen_rx.recv_timeout(Duration::from_secs(5)).expect("error POST");
+    assert!(err_req.starts_with("POST /api/cards "));
+    reply_tx.send(("500 Internal Server Error", "boom")).unwrap();
+    step_until(&mut bridge, Duration::from_secs(3), |b| !b.errors.is_empty());
+    assert!(!bridge.errors.is_empty(), "500 must record an error");
+    assert_eq!(int(&bridge, "st_commits"), 2, "500 must not commit");
+
+    // 4) Negative control: close lane while in flight; late reply never lands.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Create", &[]),
+        StepOutcome::Idle
+    ));
+    let late_req = seen_rx.recv_timeout(Duration::from_secs(5)).expect("late POST");
+    assert!(late_req.starts_with("POST /api/cards "));
+    bridge.close_session().expect("close");
+    reply_tx.send(("200 OK", r#"{"id":2,"title":"late"}"#)).unwrap();
+    bridge.reopen().expect("reopen");
+    for _ in 0..15 {
+        assert!(matches!(bridge.step(), StepOutcome::Idle));
+    }
+    assert_eq!(int(&bridge, "st_commits"), 2, "late reply after close dropped");
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Bump", &[]),
+        StepOutcome::Dispatched { .. }
+    ));
+    assert_eq!(int(&bridge, "bumps"), 2, "reopened instance stays responsive");
+}
+

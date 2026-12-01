@@ -97,6 +97,12 @@ pub trait AcHostProvider: Send + Sync {
     }
     /// Take `instance`'s file root away.
     fn revoke_file(&mut self, _instance: usize) {}
+
+    /// PLAN-1173: attach the in-process checked backend session (`auto:back:`)
+    /// when a desktop package loads in merged topology.
+    fn set_app_backend(&mut self, _spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A suspended dispatch that replayed to a commit.
@@ -1026,6 +1032,16 @@ impl AcHostProvider for UiAcHostProvider {
 
     fn revoke_file(&mut self, instance: usize) {
         UiAcHostProvider::revoke_root(self, instance);
+    }
+
+    fn set_app_backend(&mut self, spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
+        let session = std::sync::Arc::new(crate::back_proxy::native_files::open_app(&spec)?);
+        let mut http = self
+            .http
+            .lock()
+            .map_err(|_| "ace.host.http: provider lock poisoned".to_string())?;
+        http.set_backend(Some(session));
+        Ok(())
     }
 
     fn poll(&mut self, job: u64) -> Option<Result<HostValue, i32>> {
