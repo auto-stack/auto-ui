@@ -160,6 +160,7 @@ pub mod ace_node_desktop;
 /// PLAN-1097 T-02: the AC guest arm of the Node desktop bridge (machine
 /// code behind the same engine surface the AV arm answers).
 pub mod ace_ac_guest;
+#[cfg(all(windows, feature = "ace-bridge"))]
 /// PLAN-1172: the host side of the AC guest's service table.
 pub mod ace_ac_host;
 #[cfg(feature = "ace-bridge")]

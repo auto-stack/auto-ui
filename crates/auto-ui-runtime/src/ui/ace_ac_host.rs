@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use ace_native::acmod_host::{
-    self, HostArg, HostFrame, HostTable, SERVICES, HOST_PENDING,
+    self, HostFrame, HostTable, SERVICES, HOST_PENDING,
 };
 
 use super::ace_state_bridge::AceStateValue;
@@ -515,25 +515,167 @@ fn write_out(runtime: &mut HostRuntime, value: &HostValue, frame: &mut HostFrame
     }
 }
 
-/// Evidence: the journal of one in-flight dispatch, by sequence number.
-pub fn journal_shape(runtime: &HostRuntime, instance: usize) -> Vec<(u32, bool)> {
-    runtime
-        .instances
-        .get(instance)
-        .map(|slot| {
-            slot.suspended
-                .iter()
-                .flat_map(|dispatch| {
-                    dispatch
-                        .entries
-                        .iter()
-                        .map(|(seq, entry)| (*seq, matches!(entry.state, EntryState::Pending { .. })))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// The capabilities the host grants by default to an AC module.
+pub fn default_grants() -> Vec<String> {
+    ["http.client/1", "widget.editor/1", "widget.host/1"]
+        .iter()
+        .map(|grant| grant.to_string())
+        .collect()
 }
 
-const _: () = {
-    assert!(std::mem::size_of::<HostArg>() == 24);
-};
+/// The host's own services, behind the same checked providers the AV arm
+/// uses: HTTP goes through [`super::ace_state_bridge::UiHttpProvider`]
+/// (one job thread per request; a scoped `auto:back:` URL reaches the
+/// checked backend), the editor through the shared
+/// [`super::ace_widget_host::UiWidgetHostProvider`]. A job older than the
+/// checked timeout settles as [`acmod_host::ST_DEADLINE`]; its late answer
+/// is discarded when the provider is next polled.
+pub struct UiAcHostProvider {
+    http: std::sync::Arc<std::sync::Mutex<super::ace_state_bridge::UiHttpProvider>>,
+    editor: std::sync::Arc<std::sync::Mutex<dyn ace_av::age_package::live_session::WidgetHostProvider>>,
+    /// Job → when it was issued.
+    issued: BTreeMap<u64, std::time::Instant>,
+    /// Jobs answered `deadline` whose thread is still running.
+    expired: Vec<u64>,
+    timeout: std::time::Duration,
+}
+
+impl Default for UiAcHostProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UiAcHostProvider {
+    pub fn new() -> Self {
+        UiAcHostProvider {
+            http: std::sync::Arc::new(std::sync::Mutex::new(
+                super::ace_state_bridge::UiHttpProvider::new(),
+            )),
+            editor: super::ace_widget_host::UiWidgetHostProvider::shared(),
+            issued: BTreeMap::new(),
+            expired: Vec::new(),
+            timeout: super::ace_state_bridge::checked_http_timeout(),
+        }
+    }
+
+    /// The HTTP jobs issued so far (evidence).
+    pub fn http_jobs_issued(&self) -> usize {
+        self.issued.len() + self.expired.len()
+    }
+
+    fn text(args: &[HostArgValue], index: usize) -> Result<String, i32> {
+        match args.get(index) {
+            Some(HostArgValue::Text(text)) => Ok(text.clone()),
+            Some(_) => Err(acmod_host::ST_FRAME),
+            None => Err(acmod_host::ST_FRAME),
+        }
+    }
+}
+
+// The checked HTTP provider's job surface (`http_start`/`http_poll`).
+use ace_av::component_event_sessions::HttpProvider as _;
+
+impl AcHostProvider for UiAcHostProvider {
+    fn services(&self) -> Vec<u32> {
+        // HTTP and the editor; files are granted separately (T-04).
+        SERVICES
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| {
+                spec.capability == "http.client/1" || spec.capability == "widget.editor/1"
+            })
+            .map(|(id, _)| id as u32)
+            .collect()
+    }
+
+    fn start(&mut self, service: u32, args: &[HostArgValue]) -> Result<HostStart, i32> {
+        let Some(spec) = SERVICES.get(service as usize) else {
+            return Err(acmod_host::ST_UNSUPPORTED);
+        };
+        if !self.services().contains(&service) {
+            return Err(acmod_host::ST_UNSUPPORTED);
+        }
+        if spec.capability == "http.client/1" {
+            let url = Self::text(args, 0)?;
+            let body = if spec.shape == acmod_host::Shape::Text2Text {
+                Some(Self::text(args, 1)?)
+            } else {
+                None
+            };
+            // The provider's job thread derives the verb from the symbol.
+            let job = self
+                .http
+                .lock()
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)?
+                .http_start(&spec.symbol, &url, body.as_deref());
+            self.issued.insert(job, std::time::Instant::now());
+            return Ok(HostStart::Job(job));
+        }
+        // The editor family: one text key, a number or a flag back.
+        let key = Self::text(args, 0)?;
+        let mut editor = self
+            .editor
+            .lock()
+            .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
+        let answered = match spec.symbol {
+            "auto.widget.editor.cursor-line.v1" => editor
+                .editor_cursor_line(&key)
+                .map(HostValue::Int),
+            "auto.widget.editor.cursor-col.v1" => editor
+                .editor_cursor_col(&key)
+                .map(HostValue::Int),
+            "auto.widget.editor.selection-len.v1" => editor
+                .editor_selection_len(&key)
+                .map(HostValue::Int),
+            _ => Err(ace_av_core::host::HostError::Io(format!(
+                "{} is not served by this host yet",
+                spec.symbol
+            ))),
+        };
+        answered
+            .map_err(|_| acmod_host::ST_HOST_FAILURE)
+            .map(|value| HostStart::Done(Ok(value)))
+    }
+
+    fn poll(&mut self, job: u64) -> Option<Result<HostValue, i32>> {
+        // Reap an expired job's thread once it ends: the answer is dropped.
+        if let Some(index) = self.expired.iter().position(|id| *id == job) {
+            let settled = self
+                .http
+                .lock()
+                .ok()
+                .and_then(|mut http| http.http_poll(job));
+            if settled.is_some() {
+                self.expired.remove(index);
+            }
+            return None;
+        }
+        let issued = self.issued.get(&job).copied();
+        let Some(issued) = issued else {
+            return Some(Err(acmod_host::ST_HOST_FAILURE));
+        };
+        if issued.elapsed() > self.timeout {
+            self.issued.remove(&job);
+            self.expired.push(job);
+            return Some(Err(acmod_host::ST_DEADLINE));
+        }
+        let answered = self
+            .http
+            .lock()
+            .ok()
+            .and_then(|mut http| http.http_poll(job));
+        answered.map(|result| {
+            self.issued.remove(&job);
+            match result {
+                Ok(text) => Ok(HostValue::Text(text)),
+                Err(ace_av::component_event_sessions::HttpFailure::Rejected(_)) => {
+                    Err(acmod_host::ST_DENIED)
+                }
+                Err(ace_av::component_event_sessions::HttpFailure::Request(_)) => {
+                    Err(acmod_host::ST_HOST_FAILURE)
+                }
+            }
+        })
+    }
+}

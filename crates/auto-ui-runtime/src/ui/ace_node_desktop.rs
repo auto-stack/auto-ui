@@ -2995,7 +2995,16 @@ impl NodeDesktopBridge {
         }
         // PLAN-1172: the host's services are offered before `init`, which
         // binds every instance's root.
-        if let Some((provider, grants)) = Self::take_staged_ac_host() {
+        let staged = Self::take_staged_ac_host().or_else(|| {
+            engine.needs_host().then(|| {
+                (
+                    Box::new(super::ace_ac_host::UiAcHostProvider::new())
+                        as Box<dyn super::ace_ac_host::AcHostProvider>,
+                    super::ace_ac_host::default_grants(),
+                )
+            })
+        });
+        if let Some((provider, grants)) = staged {
             engine.set_host_provider(provider, &grants)?;
         }
         engine.run_init()?;
