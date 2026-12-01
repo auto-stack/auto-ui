@@ -77,6 +77,9 @@ pub trait AcHostProvider: Send + Sync {
     fn poll(&mut self, job: u64) -> Option<Result<HostValue, i32>>;
     /// The dispatch is gone (dropped as busy, instance released).
     fn cancel(&mut self, _job: u64) {}
+    /// Called on every pump: let the provider drop what its cancelled jobs
+    /// left behind once their threads end.
+    fn reap(&mut self) {}
 
     /// File services (a host that serves them overrides these): let
     /// `instance` read below `root`.
@@ -366,6 +369,8 @@ impl HostRuntime {
     /// whose calls have all settled, as `(instance, index)`: each is ready
     /// for its replay.
     pub fn settle(&mut self) -> Vec<(usize, usize)> {
+        // A cancelled job has no dispatch left to poll it.
+        self.provider.reap();
         let mut ready = Vec::new();
         for instance in 0..self.instances.len() {
             let Some(slot) = self.instances.get_mut(instance) else {
@@ -895,8 +900,9 @@ impl UiAcHostProvider {
             || SERVED.contains(&symbol)
     }
 
-    /// The HTTP jobs issued so far (evidence).
-    pub fn http_jobs_issued(&self) -> usize {
+    /// The HTTP jobs still tracked: in flight, or cancelled with their
+    /// thread not yet reaped (evidence).
+    pub fn open_jobs(&self) -> usize {
         self.issued.len() + self.expired.len()
     }
 
@@ -986,6 +992,23 @@ impl AcHostProvider for UiAcHostProvider {
         if self.issued.remove(&job).is_some() {
             self.expired.push(job);
         }
+    }
+
+    fn reap(&mut self) {
+        // `http_poll` joins a finished thread and drops its answer.
+        let ended: Vec<u64> = self
+            .expired
+            .iter()
+            .copied()
+            .filter(|job| {
+                self.http
+                    .lock()
+                    .ok()
+                    .and_then(|mut http| http.http_poll(*job))
+                    .is_some()
+            })
+            .collect();
+        self.expired.retain(|job| !ended.contains(job));
     }
 
     fn grant_file_read(&mut self, instance: usize, root: &std::path::Path) -> Result<(), String> {
@@ -1183,6 +1206,48 @@ mod tests {
             &[get]
         )
         .is_ok());
+    }
+
+    /// R-12 (review r2): a cancelled job's thread cannot be stopped, but
+    /// its slot is reaped by the next pump once the thread ends.
+    #[test]
+    fn a_cancelled_job_is_reaped_by_the_next_pump() {
+        use ace_av::component_event_sessions::HttpProvider as _;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the request arrives");
+            let mut scratch = [0u8; 256];
+            let _ = std::io::Read::read(&mut stream, &mut scratch);
+            // Close without an answer: the client's read ends.
+            drop(stream);
+        });
+        let mut provider = UiAcHostProvider::new();
+        let get = acmod_host::service_id("auto.http.get.v1").unwrap();
+        let started = provider
+            .start(
+                0,
+                get,
+                &[HostArgValue::Text(format!("http://127.0.0.1:{port}/slow"))],
+            )
+            .expect("started");
+        let HostStart::Job(job) = started else {
+            panic!("an HTTP call is a job");
+        };
+        assert_eq!(provider.open_jobs(), 1);
+        provider.cancel(job);
+        assert_eq!(
+            provider.open_jobs(),
+            1,
+            "cancelled, its thread still tracked"
+        );
+        server.join().unwrap();
+        let started = std::time::Instant::now();
+        while provider.open_jobs() != 0 && started.elapsed() < std::time::Duration::from_secs(5) {
+            provider.reap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(provider.open_jobs(), 0, "the cancelled job was reaped");
     }
 
     /// The default host lists exactly what it serves: no editor service it
