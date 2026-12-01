@@ -113,6 +113,7 @@ pub(super) use native::prebuild;
 mod native {
     use super::{Editor, Path, ResultKind, Scalar, SourceSnapshot};
     use crate::authoring::behavior::Api;
+    use crate::authoring::runtime_objects::Dim;
     use ace_native::acmod::generated_world::{
         self, Argument, Frame, ScalarKind, World, WORLD_ENTRY,
     };
@@ -122,6 +123,22 @@ mod native {
     };
     use auto_val::Op;
     use std::collections::{BTreeMap, BTreeSet};
+
+    fn character(api: Api) -> Option<Dim> {
+        match api {
+            Api::CharacterV1 | Api::Camera2V1 => Some(Dim::TwoD),
+            Api::Character3V1 | Api::Camera3V1 => Some(Dim::ThreeD),
+            _ => api.objects(),
+        }
+    }
+
+    fn camera(api: Api) -> Option<Dim> {
+        if matches!(api, Api::CharacterV1 | Api::Character3V1) {
+            None
+        } else {
+            character(api)
+        }
+    }
 
     fn tables(api: Api) -> BTreeMap<String, ScalarKind> {
         use ScalarKind::{Float, Int};
@@ -137,7 +154,7 @@ mod native {
             ("_ag_spatial_boxes", Float),
             ("_ag_worlds", Float),
         ]);
-        if matches!(api, Api::CharacterV1 | Api::Camera2V1 | Api::Objects2V1) {
+        if character(api) == Some(Dim::TwoD) {
             tables.extend([
                 ("_ag_char_ids", Int),
                 ("_ag_char_member", Int),
@@ -146,7 +163,7 @@ mod native {
                 ("_ag_char_w", Float),
             ]);
         }
-        if matches!(api, Api::Character3V1 | Api::Camera3V1) {
+        if character(api) == Some(Dim::ThreeD) {
             tables.extend([
                 ("ag_char3_move::_ag_char3_eff", Int),
                 ("_ag_char3_ids", Int),
@@ -156,7 +173,7 @@ mod native {
                 ("_ag_char3_w", Float),
             ]);
         }
-        if api == Api::Objects2V1 {
+        if api.objects().is_some() {
             tables.extend([
                 ("_ag_obj_gen", Int),
                 ("_ag_obj_ids", Int),
@@ -168,6 +185,63 @@ mod native {
                 ("_ag_obj_y", Float),
                 ("_ag_obj_z", Float),
             ]);
+        }
+        if api.triggers().is_some() {
+            tables.extend([
+                ("_ag_trg_bg", Int),
+                ("_ag_trg_bound", Int),
+                ("_ag_trg_e_bg", Int),
+                ("_ag_trg_e_geo", Int),
+                ("_ag_trg_e_pair", Int),
+                ("_ag_trg_e_phase", Int),
+                ("_ag_trg_e_sg", Int),
+                ("_ag_trg_e_sk", Int),
+                ("_ag_trg_e_sr", Int),
+                ("_ag_trg_e_st", Int),
+                ("_ag_trg_ids", Int),
+                ("_ag_trg_nodes", Int),
+                ("_ag_trg_prev", Int),
+                ("_ag_trg_radius", Float),
+                ("_ag_trg_sg", Int),
+                ("_ag_trg_shape", Int),
+                ("_ag_trg_sk", Int),
+                ("_ag_trg_sr_id", Int),
+                ("_ag_trg_sr", Int),
+                ("_ag_trg_st", Int),
+                ("_ag_trg_subj_id", Int),
+                ("_ag_trg_subj", Int),
+            ]);
+        }
+        if api.sprites() {
+            tables.extend(
+                [
+                    "_ag_spr_ah",
+                    "_ag_spr_assets",
+                    "_ag_spr_aw",
+                    "_ag_spr_df",
+                    "_ag_spr_dh",
+                    "_ag_spr_dw",
+                    "_ag_spr_dx",
+                    "_ag_spr_dy",
+                    "_ag_spr_f",
+                    "_ag_spr_h",
+                    "_ag_spr_ids",
+                    "_ag_spr_nodes",
+                    "_ag_spr_sa",
+                    "_ag_spr_seen",
+                    "_ag_spr_sf",
+                    "_ag_spr_sgen",
+                    "_ag_spr_sh",
+                    "_ag_spr_sw",
+                    "_ag_spr_sx",
+                    "_ag_spr_sy",
+                    "_ag_spr_w",
+                    "_ag_spr_x",
+                    "_ag_spr_y",
+                ]
+                .into_iter()
+                .map(|name| (name, Int)),
+            );
         }
         tables
             .into_iter()
@@ -223,17 +297,17 @@ mod native {
         for name in ["_ag_local", "_ag_field"] {
             frames.insert(name.into(), float_read(&[Int, Int]));
         }
-        if matches!(api, Api::CharacterV1 | Api::Camera2V1 | Api::Objects2V1) {
+        if character(api) == Some(Dim::TwoD) {
             for name in ["_ag_char_map", "_ag_char_input"] {
                 frames.insert(name.into(), call(&[Int, Int]));
             }
         }
-        if matches!(api, Api::Character3V1 | Api::Camera3V1) {
+        if character(api) == Some(Dim::ThreeD) {
             for name in ["_ag_char3_map", "_ag_char3_input"] {
                 frames.insert(name.into(), call(&[Int, Int]));
             }
         }
-        if matches!(api, Api::Camera2V1 | Api::Objects2V1) {
+        if camera(api) == Some(Dim::TwoD) {
             for name in [
                 "_ag_cam2_status",
                 "_ag_cam2_target",
@@ -253,7 +327,7 @@ mod native {
                 frames.insert(name.into(), float_read(&[]));
             }
         }
-        if api == Api::Objects2V1 {
+        if api.objects().is_some() {
             frames.insert("_ag_obj_map".into(), call(&[Int, Int]));
             for name in [
                 "_ag_obj_status",
@@ -270,7 +344,7 @@ mod native {
                 frames.insert(name.into(), float_read(&[Int]));
             }
         }
-        if api == Api::Camera3V1 {
+        if camera(api) == Some(Dim::ThreeD) {
             frames.insert("_ag_cam3_basis".into(), call(&[Float, Float, Float, Float]));
             frames.insert("_ag_cam3_orbit".into(), call(&[Float, Float, Float]));
             for name in [
@@ -291,6 +365,48 @@ mod native {
                 frames.insert(name.into(), float_read(&[]));
             }
         }
+        if api.triggers().is_some() {
+            frames.insert("_ag_trg_map".into(), call(&[Int, Int]));
+            for name in [
+                "_ag_trg_status",
+                "_ag_trg_run",
+                "_ag_trg_tick",
+                "_ag_trg_count_v",
+                "_ag_trg_req_v",
+                "_ag_trg_req_tick_v",
+                "_ag_trg_seq_v",
+                "_ag_trg_zero",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            for index in 0..8 {
+                frames.insert(format!("_ag_trg_b{index}"), Frame::Read(1));
+                frames.insert(format!("_ag_trg_e{index}"), Frame::Read(1));
+            }
+            frames.insert("_ag_trg_b8".into(), float_read(&[Int]));
+        }
+        if api.sprites() {
+            for name in ["_ag_spr_map", "_ag_spr_img", "_ag_spr_defh"] {
+                frames.insert(name.into(), call(&[Int, Int, Int]));
+            }
+            frames.insert("_ag_spr_def".into(), call(&[Int, Int, Int, Int]));
+            for name in [
+                "_ag_spr_status",
+                "_ag_spr_count",
+                "_ag_spr_run",
+                "_ag_spr_tick",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            frames.insert("_ag_spr_pv".into(), Frame::Read(2));
+            frames.insert(
+                "_ag_spr_qv".into(),
+                Frame::Transaction {
+                    args: &[Int, Int],
+                    result: Int,
+                },
+            );
+        }
         frames
     }
 
@@ -303,7 +419,11 @@ mod native {
             | Api::Character3V1
             | Api::Camera2V1
             | Api::Camera3V1
-            | Api::Objects2V1 => Ok(api),
+            | Api::Objects2V1
+            | Api::Objects3V1
+            | Api::Triggers2V1
+            | Api::Triggers3V1
+            | Api::Sprites2V1 => Ok(api),
             _ => Err(format!(
                 "AC spatial playback has no checked frame contract for {}",
                 snapshot.version
@@ -313,7 +433,7 @@ mod native {
 
     fn float_locals(api: Api, author: &str) -> Result<BTreeSet<String>, String> {
         let mut locals = BTreeSet::new();
-        if !matches!(api, Api::Character3V1 | Api::Camera3V1) {
+        if character(api) != Some(Dim::ThreeD) {
             return Ok(locals);
         }
         let parsed = Parser::from(author)
