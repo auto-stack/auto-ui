@@ -281,9 +281,11 @@ impl HostRuntime {
         if dispatch.entries.len() >= JOURNAL_LIMIT {
             return acmod_host::ST_BUDGET;
         }
-        // Beyond the instance's in-flight limit this dispatch gives way
-        // (see `end`): the host is not asked, nothing is issued.
-        if current.suspended.len() > IN_FLIGHT_PER_INSTANCE {
+        // Beyond the instance's in-flight limit a dispatch gives way at
+        // its next SUSPENDABLE call (see `end`): the host is not asked and
+        // nothing is issued. An immediate service still answers — a read
+        // during another dispatch's suspension is not blocked.
+        if SERVICES[service as usize].suspend && current.suspended.len() > IN_FLIGHT_PER_INSTANCE {
             return HOST_PENDING;
         }
         drop(current);
