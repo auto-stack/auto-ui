@@ -31,6 +31,10 @@ mod native_viewport3d;
 #[path = "authoring/probes.rs"]
 mod probes;
 use agp::renderer::target::WindowTarget;
+#[cfg(windows)]
+use autographics_auto_driver::authoring::ac_model_project::{
+    ModuleInput, NativeProjectIdentity, StaticModelProject,
+};
 use autographics_auto_driver::authoring::{document::Document, host::Host};
 use std::{
     path::PathBuf,
@@ -84,6 +88,10 @@ struct App {
     frames: u64,
     limit: Option<u64>,
     open: Option<PathBuf>,
+    #[cfg(windows)]
+    ac_modules: Option<ModuleInput>,
+    #[cfg(windows)]
+    ac_identity: Option<NativeProjectIdentity>,
     behavior: Option<String>,
     behavior_api: Option<autographics_auto_driver::authoring::behavior::Api>,
     report: Option<PathBuf>,
@@ -104,12 +112,33 @@ struct App {
     before_pixels: Option<String>,
     passed: bool,
 }
+
+#[cfg(windows)]
+impl App {
+    fn open_native_model(&mut self) -> Result<Option<Host>, String> {
+        let Some(modules) = &self.ac_modules else {
+            return Ok(None);
+        };
+        let path = self.open.as_deref().ok_or("AC project requires --open")?;
+        let project = StaticModelProject::load(path, modules)?;
+        let mut host = Host::with_project(project.document, project.assets, None)?;
+        host.storage = project.storage;
+        self.ac_identity = Some(project.identity);
+        Ok(Some(host))
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, e: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         let result = (|| {
+            #[cfg(windows)]
+            let ac_host = self.open_native_model()?;
+            #[cfg(not(windows))]
+            let ac_host = None;
+            let ordinary_open = ac_host.is_none();
             let w = Arc::new(
                 e.create_window(
                     Window::default_attributes()
@@ -131,7 +160,9 @@ impl ApplicationHandler for App {
             {
                 native_interaction::place_window(&w)?;
             }
-            let mut h = if self.play_probe.is_some() && self.open.is_none() {
+            let mut h = if let Some(host) = ac_host {
+                host
+            } else if self.play_probe.is_some() && self.open.is_none() {
                 native_play::fixture(self.play_probe.as_ref().unwrap().path())?
             } else {
                 Host::new(
@@ -160,7 +191,7 @@ impl ApplicationHandler for App {
             if let Some(p) = &self.asset_save {
                 h.ui_mut().path = p.to_string_lossy().into();
             }
-            if let Some(p) = &self.open {
+            if let Some(p) = self.open.as_deref().filter(|_| ordinary_open) {
                 h.open(p)?;
                 h.settle()?;
             }

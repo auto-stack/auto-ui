@@ -9,6 +9,36 @@ pub(super) fn run() {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
+    let ac_options: Vec<_> = ["--ac-modules", "--ac-load"]
+        .into_iter()
+        .filter(|option| args.iter().any(|arg| arg == option))
+        .collect();
+    if !ac_options.is_empty()
+        && (ac_options.len() != 1
+            || value(ac_options[0]).is_none_or(|path| path.starts_with("--"))
+            || value("--open").is_none_or(|path| path.starts_with("--"))
+            || args
+                .iter()
+                .any(|arg| arg == "--behavior" || arg == "--inspect"))
+    {
+        eprintln!("AC static project requires --open and either --ac-modules <directory> or --ac-load <directory>");
+        std::process::exit(2);
+    }
+    #[cfg(not(windows))]
+    if !ac_options.is_empty() {
+        eprintln!("AC static projects require Windows x64");
+        std::process::exit(2);
+    }
+    #[cfg(windows)]
+    let ac_modules = ac_options.first().and_then(|option| {
+        use autographics_auto_driver::authoring::ac_model_project::ModuleInput;
+        let constructor = if *option == "--ac-modules" {
+            ModuleInput::Build
+        } else {
+            ModuleInput::Prebuilt
+        };
+        value(option).map(PathBuf::from).map(constructor)
+    });
     // A supplied option without its value must not become the default API.
     // The accepted value list is derived from Api::cli_name(), so a new profile
     // cannot be added without also becoming selectable here.
@@ -168,6 +198,8 @@ pub(super) fn run() {
         }),
         limit: value("--frames").map(|v| v.parse().expect("frames")),
         open: value("--open").map(PathBuf::from),
+        #[cfg(windows)]
+        ac_modules,
         behavior: value("--behavior"),
         behavior_api,
         spatial_probe: args
@@ -305,6 +337,10 @@ pub(super) fn run() {
             data.insert("passed".into(), serde_json::json!(app.passed));
             data.insert("error".into(), serde_json::json!(app.error));
             data.insert("document".into(), serde_json::json!(h.editor.document));
+            #[cfg(windows)]
+            if let Some(identity) = &app.ac_identity {
+                data.insert("ac_model_project".into(), serde_json::json!(identity));
+            }
             data.insert("two".into(), serde_json::json!(two));
             data.insert("three".into(), serde_json::json!(three));
             data.insert(

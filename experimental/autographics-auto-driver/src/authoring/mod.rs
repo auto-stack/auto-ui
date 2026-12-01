@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub mod ac_model_project;
 pub mod assets;
 pub mod scene_assets;
 pub mod behavior;

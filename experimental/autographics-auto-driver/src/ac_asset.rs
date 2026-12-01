@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,8 +17,8 @@ use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
 use ace_core::source::age_resources::{
     CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE, CAP_AGE2D_TILEMAP,
-    CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
-    SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
+    CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+    MODEL3D_GLB_SYMBOL, SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::{self, AcmodEntryKind};
@@ -28,7 +28,7 @@ use agp::render2d::tilemap::MapError;
 use agp::render2d::tilemap_gpu::TileMapFiles;
 use serde::{Deserialize, Serialize};
 
-use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
+use crate::authoring::assets::{self, MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::SceneAsset;
 
@@ -44,12 +44,14 @@ pub(crate) enum AssetProfile {
     Scene,
     Pbr,
     Clips,
+    Model,
 }
 
 impl AssetProfile {
     fn capabilities(self) -> &'static [&'static str] {
         match self {
             Self::Map => &[CAP_AGE2D_TILEMAP],
+            Self::Model => &[CAP_AGE3D_RESOURCE],
             Self::Scene => &[CAP_AGE3D_SCENE_ASSET],
             Self::Pbr => &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR],
             Self::Clips => &[
@@ -63,6 +65,7 @@ impl AssetProfile {
     fn resource_symbol(self) -> &'static str {
         match self {
             Self::Map => TILE_MAP_LOAD_SYMBOL,
+            Self::Model => MODEL3D_GLB_SYMBOL,
             Self::Scene | Self::Pbr | Self::Clips => SCENE_ASSET_LOAD_SYMBOL,
         }
     }
@@ -497,6 +500,7 @@ struct AssetHost {
 enum ImportedAsset {
     Map(Arc<TileMapFiles>),
     Scene(Arc<SceneAsset>),
+    Model(Arc<assets::Asset>),
 }
 
 impl ImportedAsset {
@@ -515,13 +519,56 @@ impl ImportedAsset {
                 sha256: asset.identity.closure_sha256.clone(),
                 byte_length: asset.identity.byte_length,
             },
+            Self::Model(asset) => AssetIdentity {
+                sha256: asset.identity.sha256.clone(),
+                byte_length: asset.identity.byte_length,
+            },
         }
     }
+}
+
+fn model_registry(admitted: &BTreeMap<String, ImportedAsset>) -> assets::Registry {
+    admitted
+        .values()
+        .filter_map(|asset| match asset {
+            ImportedAsset::Model(model) => Some((model.identity.key(), Arc::clone(model))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn model_path(root: &Path, declared: &str) -> Result<PathBuf, MapError> {
+    // A Gallery closure sits directly under the product directory. A source
+    // may name a sibling asset, but no path component may escape the product.
+    let mut relative = PathBuf::from("closure");
+    for component in Path::new(declared).components() {
+        match component {
+            Component::Normal(name) if !name.to_string_lossy().contains(':') => relative.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if relative.pop() => {}
+            _ => return Err(error("model3d.glb path escapes the product")),
+        }
+    }
+    if relative
+        .extension()
+        .and_then(|extension| extension.to_str())
+        != Some("glb")
+    {
+        return Err(error("model3d.glb requires a .glb file"));
+    }
+    let path = root.join(relative);
+    assets::regular_path(&path, false).map_err(error)?;
+    Ok(path)
 }
 
 impl AssetHost {
     fn load(&mut self, path: &str) -> Result<HostArg, MapError> {
         let count = self.admitted.len();
+        let models = if matches!(self.profile, AssetProfile::Model) {
+            model_registry(&self.admitted)
+        } else {
+            assets::Registry::default()
+        };
         let files = match self.admitted.entry(path.to_owned()) {
             Entry::Occupied(asset) => asset.into_mut(),
             Entry::Vacant(asset) => {
@@ -556,6 +603,15 @@ impl AssetHost {
                         }
                         ImportedAsset::Scene(Arc::new(imported))
                     }
+                    AssetProfile::Model => {
+                        if !self.origins.contains_key(path) || count >= MAX_ASSETS {
+                            return Err(error("model3d.glb needs a bounded declared path"));
+                        }
+                        let file = model_path(&self.root, path)?;
+                        let bytes = assets::read_blob(&file).map_err(error)?;
+                        let model = assets::decode_in(bytes, None, &models).map_err(error)?;
+                        ImportedAsset::Model(model)
+                    }
                 };
                 asset.insert(files)
             }
@@ -578,6 +634,11 @@ impl AssetHost {
                 self.digest
                     .copy_from_slice(files.identity.closure_sha256.as_bytes());
                 files.identity.byte_length
+            }
+            ImportedAsset::Model(model) => {
+                self.digest
+                    .copy_from_slice(model.identity.sha256.as_bytes());
+                model.identity.byte_length
             }
         };
         let length = i32::try_from(bytes)
@@ -902,15 +963,19 @@ impl AcAssetGuest {
         }));
         let context = (&*host as *const RefCell<AssetHost>) as i64;
         let table = Box::new(
-            if module
+            match module
                 .receipt
                 .host
                 .as_ref()
-                .is_some_and(|binding| binding.table_abi == host::GRAPHICS_TABLE_ABI_NAME)
+                .map(|host| host.table_abi.as_str())
             {
-                HostTable::with_graphics(context, asset_call)
-            } else {
-                HostTable::with_assets(context, asset_call)
+                Some(host::MODEL_TABLE_ABI_NAME) => {
+                    HostTable::with_model_assets(context, asset_call)
+                }
+                Some(host::GRAPHICS_TABLE_ABI_NAME) => {
+                    HostTable::with_graphics(context, asset_call)
+                }
+                _ => HostTable::with_assets(context, asset_call),
             },
         );
         if bind.is_some() {
@@ -945,6 +1010,21 @@ impl AcAssetGuest {
                 ace_native::acmod_state::status_name(status).unwrap_or("ac.state.failure")
             )))
         }
+    }
+
+    pub(crate) fn model_registry(&self) -> assets::Registry {
+        model_registry(&self.host.borrow().admitted)
+    }
+
+    pub(crate) fn model_at(&self, path: &str) -> Option<Arc<assets::Asset>> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Model(model)) => Some(Arc::clone(model)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn module_sha256(&self) -> &str {
+        &self.module.receipt.module_sha256
     }
 
     pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {

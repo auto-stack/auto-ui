@@ -224,7 +224,9 @@ impl PreparedSceneAsset {
             AssetProfile::Scene => AgeSession::open_scene_asset_modules,
             AssetProfile::Pbr => AgeSession::open_opaque_pbr_scene_modules,
             AssetProfile::Clips => AgeSession::open_transform_clip_modules,
-            AssetProfile::Map => return Err("scene-asset.ac.profile: expected a 3D module".into()),
+            AssetProfile::Map | AssetProfile::Model => {
+                return Err("scene-asset.ac.profile: expected a scene asset module".into());
+            }
         };
         let session = open(&module.sources, &module.entry).map_err(join)?;
         let mut guest = AcAssetGuest::open(module, asset_root, &session.compiled().description)
