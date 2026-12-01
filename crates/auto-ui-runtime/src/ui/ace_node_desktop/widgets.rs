@@ -1104,6 +1104,28 @@ impl Renderer<'_> {
                         action,
                     ),
                 };
+                // PLAN-136（AC-04）：触发器登记为可聚焦目标（共用焦点环由
+                // FocusTarget 画），并把它的焦点 id 记进回焦表——浮层关闭后
+                // 焦点回到这里（宿主在应用关闭动作时发布请求）。
+                let focus = super::package_view::focus_id(
+                    self.session,
+                    self.instance,
+                    &format!("ace-overlay-trigger:{key}"),
+                );
+                super::package_view::remember_trigger_focus(
+                    self.session,
+                    self.instance,
+                    &[key],
+                    Some(focus.clone()),
+                );
+                let trigger_view = WidgetView::FocusTarget {
+                    id: focus,
+                    activation: Some(self.action(Action::Overlay { key, open: !open })),
+                    keys: Vec::new(),
+                    on_focus: None,
+                    on_blur: None,
+                    child: Box::new(trigger_view),
+                };
                 if edge_placement(el).is_some() {
                     last_trigger = Some(trigger_view);
                     continue;
@@ -1725,6 +1747,47 @@ impl Renderer<'_> {
                 View::container(View::Text { content: text, style: text_style, selectable: false })
                     .with_style(parsed)
                     .build()
+            }
+            // PLAN-136（AC-01）：PLAN-132 r4 列为计划外的缺项标签的组件面分支——
+            // 外观取共用默认表（已解析进 `parsed`/`classes`），这里只决定发成
+            // 什么控件；带 authored onclick 的 `a` 落到下方的派发按钮臂。
+            "radio" => View::Radio {
+                label: self.label(el),
+                is_selected: flag(el, "checked"),
+                on_select: self
+                    .state
+                    .button_targets
+                    .get(&key)
+                    .map(|target| self.action(Action::DispatchButton(*target))),
+                style: Some(parsed),
+            },
+            "a" if !self.state.button_targets.contains_key(&key) => {
+                let text = self.label(el);
+                View::text_styled(text, classes)
+            }
+            "ul" | "ol" => {
+                // 默认行带 `list-disc` 时在 `li` 与文本叶前画圆点。
+                let disc = parsed.classes.iter().any(|class| *class == StyleClass::ListDisc);
+                let mut items = Vec::new();
+                for item in &el.items {
+                    match item {
+                        ComponentViewItem::Text(leaf) if disc => {
+                            let text = self
+                                .texts
+                                .next()
+                                .cloned()
+                                .or_else(|| self.display(&leaf.expr))
+                                .unwrap_or_default();
+                            items.push(View::text(format!("• {text}")));
+                        }
+                        ComponentViewItem::Element(child) if child.tag == "li" && disc => {
+                            let inner = self.items(std::slice::from_ref(item));
+                            items.push(View::row().spacing(4).child(View::text("•")).children(inner).build());
+                        }
+                        other => items.extend(self.items(std::slice::from_ref(other))),
+                    }
+                }
+                View::col().with_style(parsed).children(items).build()
             }
             "codeblock" => {
                 // PLAN-132：代码块是带圆角边框与 muted 底的容器（共用默认值）；
@@ -2870,6 +2933,43 @@ widget Preview {
         }
     }
 
+    /// PLAN-136（AC-04，组件面）：浮层触发器是带稳定 id 的焦点目标（共用焦点环
+    /// 画在它外侧），并把自己的 id 登记进回焦表；关闭后宿主据此发布焦点请求。
+    #[test]
+    fn plan136_overlay_trigger_is_a_focus_target_and_registers_for_focus_back() {
+        let source = r#"widget SheetPage {
+    view {
+        preview-card (id: "p") {
+            sheet (side: "right") {
+                sheet-trigger { button (text: "Open", variant: "outline") {} }
+                sheet-content { text "Body" }
+            }
+        }
+    }
+}"#;
+        let nodes = project_component_candidates(&source).expect("sheet view");
+        let tree = &nodes[0].view.tree;
+        let state = State::new(BTreeMap::new());
+        let closed = format!("{:?}", view(77, 0, tree, &[], &[], &state));
+        assert!(closed.contains("ace-package-focus/77/0/ace-panel-trigger:"), "the trigger is a focus target: {closed}");
+        assert!(closed.contains("FocusTarget {"), "wrapped as a focus target");
+        let (key, id) = super::super::package_view::trigger_focuses(77)
+            .into_iter()
+            .find(|(_, id)| id.contains("ace-panel-trigger"))
+            .expect("the trigger id is registered for focus return");
+        {
+            let mut host = super::super::host().write().ok().expect("host");
+            if host.get(77).is_none() {
+                host.sessions.push(super::super::HostSession::new(77, 1, 1));
+            }
+            host.get(77).unwrap().publish_focus(None);
+        }
+        super::super::package_view::focus_back(77, 0, &key);
+        let request = super::super::host().write().ok().and_then(|mut host| host.get(77).unwrap().focus_request.take())
+            .map(|request| format!("{request:?}")).expect("closing publishes a request");
+        assert!(request.contains(&id), "request {request} targets the trigger {id}");
+    }
+
     /// PLAN-131 P3：页面写 `hovercard`，子标签是 `hover-card-*`。
     #[test]
     fn hovercard_root_matches_its_hyphenated_children() {
@@ -2977,6 +3077,8 @@ widget Preview {
                 View::Button { label, .. } => out.push(label.clone()),
                 View::Column { children, .. } | View::Row { children, .. } => out.extend(labels_of(children)),
                 View::Container { child, .. } => out.extend(labels_of(std::slice::from_ref(&**child))),
+                // PLAN-136：浮层触发器包在焦点目标里（关闭回焦）。
+                View::FocusTarget { child, .. } => out.extend(labels_of(std::slice::from_ref(&**child))),
                 _ => {}
             }
         }
@@ -2989,6 +3091,7 @@ widget Preview {
                 View::Text { content, .. } => out.push(content.clone()),
                 View::Column { children, .. } | View::Row { children, .. } => texts_of(children, out),
                 View::Container { child, .. } => texts_of(std::slice::from_ref(&**child), out),
+                View::FocusTarget { child, .. } => texts_of(std::slice::from_ref(&**child), out),
                 _ => {}
             }
         }

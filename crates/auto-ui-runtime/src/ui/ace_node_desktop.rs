@@ -6119,6 +6119,16 @@ impl Component for AceNodeDesktopWindow {
                     if target.closed {
                         target.stale_rejected += 1;
                     } else if let Some(state) = target.widget_instances.get_mut(instance) {
+                        // PLAN-136（AC-04）：组件面的浮层（sheet/dialog/popover 族）
+                        // 关闭后把焦点交还给触发器；三条关闭路径（遮罩、Esc、
+                        // 关闭钮）都落到这一个关闭动作上。
+                        match &action {
+                            widgets::Action::Overlay { key, open: false }
+                            | widgets::Action::Collapsible { key, open: false, field: None } => {
+                                package_view::focus_back(session, instance, &[*key]);
+                            }
+                            _ => {}
+                        }
                         state.apply(action);
                     }
                 }

@@ -4631,3 +4631,25 @@ fn closed_popover_lets_the_anchor_button_receive_the_click() {
     let open_messages: Vec<PopMsg> = open_ui.into_messages().collect();
     assert!(open_messages.contains(&PopMsg::Dismiss), "an open popover dismisses on its anchor: {open_messages:?}");
 }
+
+/// PLAN-136（AC-01）：没有选择回调的 `Select` 也要按样式画边框与内边距——共用
+/// 默认行（`border … px-3 py-2`）此前到不了 Iced，只剩一行裸文字。
+#[test]
+fn plan136_static_select_applies_its_style() {
+    let select = |style: Option<Style>| {
+        View::<()>::col().child(View::Select {
+            options: vec!["Apple".to_string()],
+            selected_index: None,
+            placeholder: Some("Choose one".to_string()),
+            on_select: None,
+            style,
+        }).build()
+    };
+    let styled = Style::parse(auto_ui_compiler::style::base_defaults::tag_default("select").unwrap()).ok();
+    let mut plain = simulator(select(None).into_iced());
+    let mut with_style = simulator(select(styled).into_iced());
+    let (px, py, _, _) = bounds_of(&mut plain, "Choose one");
+    let (sx, sy, _, _) = bounds_of(&mut with_style, "Choose one");
+    assert!(px < 1.0 && py < 1.0, "unstyled text sits at the origin: {px},{py}");
+    assert!((sx - 12.0).abs() < 1.5 && (sy - 8.0).abs() < 1.5, "styled select pads its label by px-3 py-2: {sx},{sy}");
+}

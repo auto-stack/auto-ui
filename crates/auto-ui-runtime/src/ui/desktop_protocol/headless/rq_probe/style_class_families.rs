@@ -166,6 +166,7 @@ pub(crate) fn style_class_family(c: &StyleClass) -> &'static str {
         StyleClass::ShadowArbitrary(_) => "paint.shadow",
         StyleClass::Shrink0 => "layout",
         StyleClass::ListNone => "text",
+        StyleClass::ListDisc => "text",
         StyleClass::TopOffset(_) => "paint.fill",
         StyleClass::BottomOffset(_) => "layout",
         StyleClass::RightOffset(_) => "layout",

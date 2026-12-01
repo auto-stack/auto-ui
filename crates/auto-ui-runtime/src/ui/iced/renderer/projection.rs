@@ -1510,7 +1510,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 if textarea_needs_preview(&value) {
                     let el = oversized_textarea_preview(&value);
                     if let Some(ref s) = style {
-                        let is = IcedStyle::from_style(s);
+                        let is = IcedStyle::from_style(&s);
                         wrap_with_margin(el, &is)
                     } else {
                         el
@@ -1543,7 +1543,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     // hide the editor copy (caret rides the same color), leaving only
                     // the overlay; the placeholder stays a visible muted gray.
                     if let Some(ref s) = style {
-                        let is = IcedStyle::from_style(s);
+                        let is = IcedStyle::from_style(&s);
                         if let Some(fs) = effective_font_size(&is) {
                             editor = editor.size(fs);
                         }
@@ -1615,7 +1615,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         editor.into()
                     };
                     if let Some(ref s) = style {
-                        let is = IcedStyle::from_style(s);
+                        let is = IcedStyle::from_style(&s);
                         wrap_with_margin(el, &is)
                     } else {
                         el
@@ -2140,7 +2140,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     let (sw, sh) = style
                         .as_ref()
                         .map(|s| {
-                            let is = IcedStyle::from_style(s);
+                            let is = IcedStyle::from_style(&s);
                             (format!("{:?}", is.width), format!("{:?}", is.height))
                         })
                         .unwrap_or_else(|| ("None".into(), "None".into()));
@@ -2411,7 +2411,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 selected_index,
                 placeholder,
                 on_select,
-                style: _,
+                style,
             } => project_widget(|| {
                 let selected_value = selected_index.and_then(|i| options.get(i).cloned());
 
@@ -2442,7 +2442,22 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         let display_text = selected_value
                             .or(placeholder)
                             .unwrap_or_else(|| options.first().cloned().unwrap_or_default());
-                        text(display_text).into()
+                        // PLAN-136（AC-01）：没有选择回调的下拉此前是一行裸文字，
+                        // `style` 被整个忽略——共用默认行到不了 Iced。现在边框、
+                        // 内边距与字号都按解析出的样式画（与 input 同一形态）。
+                        let Some(s) = style else { return text(display_text).into() };
+                        let is = IcedStyle::from_style(&s);
+                        let mut label = text(display_text);
+                        if let Some(fs) = effective_font_size(&is) {
+                            label = label.size(fs);
+                        }
+                        if let Some(color) = is.text_color {
+                            label = label.color(color);
+                        }
+                        let el: iced::Element<'static, M> = label.into();
+                        let pad = iced_padding_from_is(&is, 0);
+                        let cs = build_container_style(&is);
+                        container(el).padding(pad).style(move |_theme| cs).into()
                     }
                 }
             }),

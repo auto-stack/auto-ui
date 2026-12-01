@@ -590,6 +590,7 @@ mod plan449_style_parity_dump {
             OutlineNone => out.push(("outline".into(), json!("none"))),
             BorderNone => out.push(("border-style".into(), json!("none"))),
             ListNone => out.push(("list-style".into(), json!("none"))),
+            ListDisc => out.push(("list-style".into(), json!("disc"))),
             Antialiased => out.push(("_antialiased".into(), json!("1"))),
             Truncate => {
                 out.push(("overflow".into(), json!("hidden")));

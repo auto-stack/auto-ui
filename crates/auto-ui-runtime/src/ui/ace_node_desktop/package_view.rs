@@ -7,7 +7,8 @@ use crate::ui::ace_package_bridge::PenPhase;
 use crate::ui::aura_view_builder::{rederive_layout, RederivedLayout};
 use crate::ui::iced::image_surface_input::ImageSurfaceCallback;
 use crate::ui::style::{SizeValue, StyleClass};
-use crate::ui::view::{PopoverAnchor, PopoverPlacement};
+use crate::ui::style::StyleClass as _;
+use crate::ui::view::{PopoverAnchor, PopoverPlacement, SelectCallback};
 use crate::ui::{Style, View};
 
 use super::{package_images::{PackageImages, SurfaceCallbacks}, AceStateValue, MediaKey, NodeDesktopMsg, PackageFrame};
@@ -391,11 +392,151 @@ impl FrameView<'_> {
                 style,
             };
         }
+        // PLAN-136（AC-01）：PLAN-132 r4 列为计划外的缺项标签在包面的投影——
+        // 外观取共用默认表（`style()` 的默认分支已解析进 `style`），这里只
+        // 决定发成什么控件。此前它们都退回通用列，默认行到了包面也显不出来。
+        if element.tag == "select" {
+            let options = select_options(element);
+            let placeholder = prop(element, "placeholder").map(str::to_owned);
+            let selected = prop(element, "value")
+                .and_then(|value| options.iter().position(|option| option == value));
+            let on_select = click.clone().map(|message| {
+                SelectCallback::new(move |_, _| message.clone())
+            });
+            return self.focusable(
+                View::Select { options, selected_index: selected, placeholder, on_select, style },
+                path,
+                click,
+            );
+        }
+        if element.tag == "radio" {
+            return View::Radio {
+                label: label.unwrap_or_default().to_owned(),
+                is_selected: prop(element, "checked") == Some("true"),
+                on_select: click,
+                style,
+            };
+        }
+        // 开关：胶囊按钮，圆点字形随 `checked` 翻转（与 Vue 受检渲染器同一形态）。
+        if element.tag == "switch" {
+            let checked = prop(element, "checked") == Some("true");
+            let glyph = if checked { "◉" } else { "○" };
+            let text = label
+                .filter(|label| !label.is_empty())
+                .map(|label| format!("{glyph} {label}"))
+                .unwrap_or_else(|| glyph.to_owned());
+            let activation = click.clone().unwrap_or(NodeDesktopMsg::BridgeTick);
+            let button = View::row()
+                .child(View::Button {
+                    label: text,
+                    onclick: activation.clone(),
+                    style,
+                    on_right_click: None,
+                    content: None,
+                    disabled: prop(element, "disabled") == Some("true"),
+                    keyboard: None,
+                })
+                .build();
+            return self.focusable(button, path, Some(activation));
+        }
+        // 链接：主色下划线的文字；带链接/点击目标时整段可点。
+        if element.tag == "a" {
+            let text = label
+                .map(str::to_owned)
+                .or_else(|| first_text(&element.children).map(str::to_owned))
+                .unwrap_or_else(|| prop(element, "href").unwrap_or_default().to_owned());
+            let view = if children.is_empty() {
+                View::Text {
+                    content: text,
+                    style: style.map(text_style_without_margins),
+                    selectable: false,
+                }
+            } else {
+                View::col().with_style(style.unwrap_or_default()).children(children).build()
+            };
+            let view = pointer_events(view, click.clone(), double_click, context_menu);
+            return self.focusable(view, path, click);
+        }
+        // 列表：默认行带 `list-disc` 时在每项前画圆点（Iced 没有列表标记）。
+        if matches!(element.tag.as_str(), "ul" | "ol") {
+            let disc = style.as_ref().is_some_and(|style| style.classes.contains(&StyleClass::ListDisc));
+            let mut items = Vec::new();
+            for (index, child) in element.children.iter().enumerate() {
+                match child {
+                    WidgetViewItem::Text(text) if disc => items.push(View::text(format!("• {text}"))),
+                    WidgetViewItem::Text(text) => items.push(View::text(text.clone())),
+                    WidgetViewItem::Element(child) => {
+                        path.push(index);
+                        let view = self.element(child, path, None);
+                        path.pop();
+                        if disc && child.tag == "li" {
+                            items.push(View::row().spacing(4).child(View::text("•")).child(view).build());
+                        } else {
+                            items.push(view);
+                        }
+                    }
+                    WidgetViewItem::Timer(_) => {}
+                }
+            }
+            return layout_view("ul", RederivedLayout::Column, style, items);
+        }
+        // 浮层族：popover 复用触发器 + 锚定面板（开合在宿主侧同一张表）；tooltip
+        // 的提示常显在触发器下方（包面没有悬停通道）。
+        if element.tag == "popover" {
+            return self.overlay(element, path, "popover", PopoverPlacement::BottomEnd);
+        }
+        if element.tag == "tooltip" {
+            let mut view = View::col().spacing(4);
+            for (index, child) in element.children.iter().enumerate() {
+                let WidgetViewItem::Element(child) = child else { continue };
+                path.push(index);
+                let rendered = self.element(child, path, None);
+                path.pop();
+                if child.tag == "tooltip-content" {
+                    view = view.child(View::col().with_style(style.clone().unwrap_or_default()).child(rendered).build());
+                } else {
+                    view = view.child(rendered);
+                }
+            }
+            return view.build();
+        }
+        // 标签页：触发条 + 激活面板（`default` 命中的触发器，否则第一个）；
+        // 包面没有页签状态表，静态展示。
+        if element.tag == "tabs" {
+            let triggers = element.children.iter().enumerate().filter_map(|(index, child)| {
+                match child {
+                    WidgetViewItem::Element(child) if child.tag == "tabs-trigger" => Some((index, child)),
+                    _ => None,
+                }
+            }).collect::<Vec<_>>();
+            let panels = element.children.iter().enumerate().filter_map(|(index, child)| {
+                match child {
+                    WidgetViewItem::Element(child) if child.tag == "tabs-content" => Some((index, child)),
+                    _ => None,
+                }
+            }).collect::<Vec<_>>();
+            let active = prop(element, "default")
+                .and_then(|default| triggers.iter().position(|(_, trigger)| prop(trigger, "value") == Some(default)))
+                .unwrap_or(0);
+            let mut bar = View::row().spacing(4);
+            for (index, trigger) in &triggers {
+                path.push(*index);
+                bar = bar.child(self.element(trigger, path, None));
+                path.pop();
+            }
+            let mut view = View::col().spacing(8).child(bar.build());
+            if let Some((index, panel)) = panels.get(active) {
+                path.push(*index);
+                view = view.child(self.element(panel, path, None));
+                path.pop();
+            }
+            return View::container(view.build()).with_style(style.unwrap_or_default()).build();
+        }
         // PLAN-120：menubar 条目是按钮；勾选条目按 `checked` 前置对勾。
         let checked_item = element.tag == "menubar-checkbox-item";
         // PLAN-132：按钮始终是按钮。没有点击目标时此前退化为通用列（variant
         // 预设永远显不出来）；现以空操作派发保留控件形态。
-        if element.tag == "button" && click.is_none() && link.is_none() {
+        if matches!(element.tag.as_str(), "button" | "tabs-trigger") && click.is_none() && link.is_none() {
             let text_label = label
                 .or_else(|| prop(element, "text"))
                 .map(str::to_owned)
@@ -788,6 +929,12 @@ impl FrameView<'_> {
                 let has_button = child.children.iter().any(|item| {
                     matches!(item, WidgetViewItem::Element(element) if element.tag == "button")
                 });
+                // PLAN-136（AC-04）：记下触发器的焦点 id——关闭后焦点回到它。
+                // 有按钮时取第一个按钮的 id（按钮的焦点目标按它自己的路径生成）。
+                let button_slot = child.children.iter().enumerate().position(|(_, item)| {
+                    matches!(item, WidgetViewItem::Element(element) if element.tag == "button")
+                });
+                let focus_path = button_slot.map(|index| path.iter().copied().chain([index]).collect::<Vec<_>>());
                 let view = if has_button {
                     View::col().children(self.items(&child.children, path, None)).build()
                 } else {
@@ -798,13 +945,20 @@ impl FrameView<'_> {
                         .or_else(|| first_text(&child.children))
                         .map(str::to_owned)
                         .unwrap_or_else(|| tag.to_owned());
-                    self.bare_button(&label)
+                    self.focusable(self.bare_button(&label), path, Some(toggle.clone()))
                 };
+                let focus = self
+                    .focus_target_id(focus_path.as_deref().unwrap_or(path), Some(&toggle))
+                    .map(|id| focus_id(self.session, self.instance, &id));
+                remember_trigger_focus(self.session, self.instance, &key, focus);
                 self.trigger_toggle = None;
                 path.pop();
                 view
             }
-            None => View::empty(),
+            None => {
+                remember_trigger_focus(self.session, self.instance, &key, None);
+                View::empty()
+            }
         };
         let Some((slot, child)) = content else {
             return trigger_view;
@@ -858,11 +1012,14 @@ impl FrameView<'_> {
                 .style("w-full h-64 bg-background border p-6 gap-4")
                 .children(panel)
                 .build(),
-            // shadcn DialogContent：居中卡片，最宽 28rem。
-            _ => View::col().spacing(16)
-                .style("w-full max-w-md rounded-lg border bg-background p-6 shadow-lg")
-                .children(panel)
-                .build(),
+            // shadcn DialogContent：居中卡片，最宽 28rem。popover 的面板外观取
+            // 共用默认行（PLAN-136），宽度沿用同一上限。
+            _ => {
+                let chrome = auto_ui_compiler::style::base_defaults::tag_default(tag)
+                    .map(|classes| format!("w-full max-w-md {classes}"))
+                    .unwrap_or_else(|| "w-full max-w-md rounded-lg border bg-background p-6 shadow-lg".to_owned());
+                View::col().spacing(16).style(&chrome).children(panel).build()
+            }
         };
         let open = sheet_is_open(self.session, self.instance, &key)
             || prop(element, "open") == Some("true");
@@ -1100,16 +1257,8 @@ impl FrameView<'_> {
     }
 
     fn focusable(&self, child: View<NodeDesktopMsg>, path: &[usize], activation: Option<NodeDesktopMsg>) -> View<NodeDesktopMsg> {
+        let Some(id) = self.focus_target_id(path, activation.as_ref()) else { return child };
         let control = self.frame.control(path);
-        let id = if self.routed && activation.is_some() {
-            self.frame.route_focus(path)
-        } else {
-            control.and_then(|control| control.focus.clone())
-        };
-        // PLAN-132（AC-05）：不在动作表里的按钮（没有处理器的按钮、Sheet 的
-        // 触发器）也要能用 Tab 聚合——按元素路径生成稳定 id。
-        let id = id.or_else(|| activation.as_ref().map(|_| Self::path_focus_id(path)));
-        let Some(id) = id else { return child };
         let input = matches!(&child, View::Input { .. });
         View::FocusTarget {
             id: focus_id(self.session, self.instance, &id),
@@ -1122,6 +1271,20 @@ impl FrameView<'_> {
             on_blur: control.filter(|control| control.on_blur).map(|_| self.notice(&id, false)),
             child: Box::new(child),
         }
+    }
+
+    /// 一个可聚焦元素的焦点目标 id（宿主命名空间里的原始 id，`focusable()` 与
+    /// 回焦表各自加一次 `focus_id` 前缀——不能叠加）。
+    fn focus_target_id(&self, path: &[usize], activation: Option<&NodeDesktopMsg>) -> Option<String> {
+        let control = self.frame.control(path);
+        let id = if self.routed && activation.is_some() {
+            self.frame.route_focus(path)
+        } else {
+            control.and_then(|control| control.focus.clone())
+        };
+        // PLAN-132（AC-05）：不在动作表里的按钮（没有处理器的按钮、Sheet 的
+        // 触发器）也要能用 Tab 聚合——按元素路径生成稳定 id。
+        id.or_else(|| activation.map(|_| Self::path_focus_id(path)))
     }
 
     /// 不在动作表里的按钮的焦点 id：按元素路径生成，视图重建后保持稳定。
@@ -1217,6 +1380,36 @@ fn text_style_without_margins(mut style: Style) -> Style {
     style
 }
 
+/// PLAN-136：`select` 的选项——直接的文本子项，或 shadcn 形态的 `select-item`
+/// （递归，保持原源顺序）。
+fn select_options(element: &WidgetElement) -> Vec<String> {
+    let mut options = Vec::new();
+    fn walk(items: &[WidgetViewItem], options: &mut Vec<String>) {
+        for item in items {
+            match item {
+                WidgetViewItem::Text(text) => {
+                    if !text.trim().is_empty() {
+                        options.push(text.clone());
+                    }
+                }
+                WidgetViewItem::Element(element) => {
+                    if matches!(element.tag.as_str(), "select-item" | "selectitem") {
+                        if let Some(text) = element.label.as_deref().or_else(|| prop(element, "text")) {
+                            options.push(text.to_owned());
+                        }
+                        continue;
+                    }
+                    walk(&element.children, options);
+                }
+                WidgetViewItem::Timer(_) => {}
+            }
+        }
+    }
+    walk(&element.children, &mut options);
+    options
+}
+
+
 fn first_text(items: &[WidgetViewItem]) -> Option<&str> {
     items.iter().find_map(|item| match item {
         WidgetViewItem::Text(text) => Some(text.as_str()),
@@ -1308,11 +1501,74 @@ fn sheet_toggle_reset() {
 
 /// PLAN-132：切换一个 sheet 的开合。
 pub(super) fn sheet_toggle(session: i32, instance: usize, key: &[usize]) {
-    let Ok(mut guard) = SHEET_OPEN.lock() else { return };
+    let Some(closed) = sheet_toggle_state(session, instance, key) else { return };
+    if closed {
+        focus_back(session, instance, key);
+    }
+}
+
+/// 翻转开合表；返回 `Some(true)` 表示这次是关闭。
+fn sheet_toggle_state(session: i32, instance: usize, key: &[usize]) -> Option<bool> {
+    let mut guard = SHEET_OPEN.lock().ok()?;
     let open = guard.get_or_insert_with(std::collections::BTreeSet::new);
     let full = (session, instance, key.to_vec());
-    if !open.remove(&full) {
+    Some(if open.remove(&full) {
+        true
+    } else {
         open.insert(full);
+        false
+    })
+}
+
+/// PLAN-136（AC-04）：浮层关闭后把键盘焦点交还给触发器。三条关闭路径（遮罩
+/// 点击、Esc、关闭钮）都发同一个 `SheetToggle`，所以回焦在这里统一发生；
+/// 目标 id 由 `overlay()` 渲染触发器时登记。请求经宿主既有的
+/// `publish_focus` → `take_focus_request` → `guarded_focus` 链路执行，只消费
+/// 一次；触发器已不在视图里时（页面切换）操作自然落空，不会留下悬置请求。
+pub(super) fn focus_back(session: i32, instance: usize, key: &[usize]) {
+    let target = trigger_focus(&(session, instance, key.to_vec()));
+    let Ok(mut host) = super::host().write() else { return };
+    if let Some(front) = host.get(session) {
+        front.publish_focus(target);
+    }
+}
+
+/// 每个 (会话, 实例, 浮层路径) 的触发器焦点 id；每次渲染触发器时刷新。
+static TRIGGER_FOCUS: std::sync::Mutex<Option<std::collections::BTreeMap<SheetKey, String>>> =
+    std::sync::Mutex::new(None);
+
+fn trigger_focus(key: &SheetKey) -> Option<String> {
+    TRIGGER_FOCUS.lock().ok()?.as_ref()?.get(key).cloned()
+}
+
+pub(super) fn remember_trigger_focus(session: i32, instance: usize, key: &[usize], focus: Option<String>) {
+    let Ok(mut guard) = TRIGGER_FOCUS.lock() else { return };
+    let map = guard.get_or_insert_with(std::collections::BTreeMap::new);
+    match focus {
+        Some(focus) => {
+            map.insert((session, instance, key.to_vec()), focus);
+        }
+        None => {
+            map.remove(&(session, instance, key.to_vec()));
+        }
+    }
+}
+
+/// 测试读面：某个会话上已登记的 (浮层路径, 触发器焦点 id)。
+#[cfg(test)]
+pub(super) fn trigger_focuses(session: i32) -> Vec<(Vec<usize>, String)> {
+    let Ok(mut guard) = TRIGGER_FOCUS.lock() else { return Vec::new() };
+    guard.get_or_insert_with(std::collections::BTreeMap::new)
+        .iter()
+        .filter(|((s, _, _), _)| *s == session)
+        .map(|((_, _, key), id)| (key.clone(), id.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+fn trigger_focus_reset() {
+    if let Ok(mut guard) = TRIGGER_FOCUS.lock() {
+        *guard = None;
     }
 }
 
@@ -1492,7 +1748,7 @@ mod plan132_package_view_defaults_tests {
         fn render(view: Vec<WidgetViewItem>, clicks: Vec<(Vec<usize>, usize)>) -> (View<NodeDesktopMsg>, Vec<View<NodeDesktopMsg>>, Found) {
             let frame = PackageFrame::for_test(view, clicks);
             let mut dialogs = Vec::new();
-            let root = super::super::view(1, 0, &frame, None, None, true, &mut dialogs, &Registry::default());
+            let root = super::view(1, 0, &frame, None, None, true, &mut dialogs, &Registry::default());
             let mut found = Found { popovers: Vec::new(), buttons: Vec::new() };
             walk(&root, &mut found);
             (root, dialogs, found)
@@ -1612,5 +1868,230 @@ mod plan132_package_view_defaults_tests {
 
     fn classes_of_explicit_h1() -> Vec<String> {
         style(&element("h1", &[("style", "text-sm")])).expect("explicit").classes.iter().map(|c| format!("{c:?}")).collect()
+    }
+}
+
+/// PLAN-136（AC-01/02）：八个缺项标签在包面各发成自己的控件，外观取共用默认
+/// 表；作者显式 `style` 整体替换默认值（沿用 PLAN-132 C-03）。
+#[cfg(test)]
+mod plan136_gap_tags_tests {
+    use super::*;
+    use ace_av::age_package::WidgetElement;
+
+    fn el(tag: &str, props: &[(&str, &str)], label: Option<&str>, children: Vec<WidgetViewItem>) -> WidgetElement {
+        WidgetElement {
+            tag: tag.to_owned(),
+            site: 0,
+            loop_key: None,
+            projected_slot: false,
+            label: label.map(str::to_owned),
+            properties: props.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            value_field: None,
+            events: Vec::new(),
+            children,
+        }
+    }
+
+    /// 只渲染一个根元素。不触碰宿主侧开合表（`SHEET_OPEN` 是进程级静态量，
+    /// 并行的 dialog 测试正依赖它）。
+    fn render(root: WidgetElement) -> View<NodeDesktopMsg> {
+        let frame = PackageFrame::for_test(vec![WidgetViewItem::Element(root)], vec![]);
+        let mut dialogs = Vec::new();
+        super::view(1, 0, &frame, None, None, true, &mut dialogs, &Registry::default())
+    }
+
+    /// 收集视图树里所有文字内容与按钮标签（按源顺序）。
+    fn labels(view: &View<NodeDesktopMsg>) -> Vec<String> {
+        let rendered = format!("{view:?}");
+        let mut found = Vec::new();
+        for needle in ["Text { content: \"", "Button { label: \""] {
+            for (at, _) in rendered.match_indices(needle) {
+                found.push(rendered[at + needle.len()..].split('"').next().unwrap_or_default().to_owned());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn gap_tags_take_their_look_from_the_shared_table_only() {
+        for tag in ["select", "switch", "radio", "a", "ul", "popover", "tabs", "tooltip"] {
+            let expected = auto_ui_compiler::style::base_defaults::tag_default(tag).expect("a default row");
+            let (parsed, dropped) = Style::parse_reported(expected);
+            assert!(dropped.is_empty(), "{tag}: {dropped:?}");
+            let actual = style(&el(tag, &[], None, vec![])).expect("a resolved default");
+            assert_eq!(actual.classes, parsed.classes, "{tag}: package surface must resolve the shared row");
+            // 显式样式整体替换默认值（C-03）。
+            let explicit = style(&el(tag, &[("style", "rounded border")], None, vec![])).unwrap();
+            assert_eq!(explicit.classes.len(), 2, "{tag}: explicit style replaces the default");
+        }
+    }
+
+    #[test]
+    fn select_is_a_select_with_its_options() {
+        let root = render(el("select", &[("placeholder", "Pick")], None, vec![
+            WidgetViewItem::Text("Apple".into()),
+            WidgetViewItem::Element(el("select-content", &[], None, vec![
+                WidgetViewItem::Element(el("select-item", &[("text", "Pear")], None, vec![])),
+            ])),
+        ]));
+        let View::Column { children, .. } = &root else { panic!("frame column") };
+        let [View::Select { options, placeholder, style, .. }] = children.as_slice() else {
+            panic!("a select: {children:?}")
+        };
+        assert_eq!(options, &["Apple", "Pear"]);
+        assert_eq!(placeholder.as_deref(), Some("Pick"));
+        assert!(style.as_ref().is_some_and(|style| style.classes.contains(&StyleClass::Border)));
+    }
+
+    #[test]
+    fn radio_switch_and_link_keep_their_own_shape() {
+        let View::Column { children, .. } = render(el("radio", &[], Some("Opt"), vec![])) else { panic!() };
+        assert!(matches!(&children[0], View::Radio { is_selected: false, style: Some(_), .. }));
+        let View::Column { children, .. } = render(el("radio", &[("checked", "true")], Some("Opt"), vec![])) else { panic!() };
+        assert!(matches!(&children[0], View::Radio { is_selected: true, .. }));
+
+        let View::Column { children, .. } = render(el("switch", &[("checked", "true")], Some("Airplane"), vec![])) else { panic!() };
+        let [View::FocusTarget { child, .. }] = children.as_slice() else { panic!("{:?}", children) };
+        let View::Row { children, .. } = child.as_ref() else { panic!() };
+        let [View::Button { label, style, .. }] = children.as_slice() else { panic!() };
+        assert_eq!(label, "◉ Airplane");
+        assert!(style.as_ref().is_some_and(|style| style.classes.contains(&StyleClass::RoundedFull)));
+
+        let View::Column { children, .. } = render(el("a", &[("href", "/x")], Some("Docs"), vec![])) else { panic!() };
+        let [View::Text { content, style, .. }] = children.as_slice() else { panic!("{:?}", children) };
+        assert_eq!(content, "Docs");
+        assert!(style.as_ref().is_some_and(|style| style.classes.contains(&StyleClass::Underline)));
+    }
+
+    #[test]
+    fn ul_draws_markers_only_when_the_row_says_list_disc() {
+        let root = render(el("ul", &[], None, vec![
+            WidgetViewItem::Text("One".into()),
+            WidgetViewItem::Element(el("li", &[], None, vec![WidgetViewItem::Text("Two".into())])),
+        ]));
+        let found = labels(&root);
+        assert!(found.iter().any(|text| text == "• One"), "{found:?}");
+        assert!(found.iter().any(|text| text == "•"), "li gets a separate marker: {found:?}");
+        assert!(found.iter().any(|text| text == "Two"), "{found:?}");
+
+        let root = render(el("ul", &[("style", "flex flex-col")], None, vec![WidgetViewItem::Text("One".into())]));
+        let found = labels(&root);
+        assert!(found.iter().any(|text| text == "One") && !found.iter().any(|text| text.contains('•')), "{found:?}");
+    }
+
+    #[test]
+    fn popover_and_tooltip_render_a_panel_with_the_shared_chrome() {
+        let popover = el("popover", &[("open", "true")], None, vec![
+            WidgetViewItem::Element(el("popover-trigger", &[], Some("Open"), vec![])),
+            WidgetViewItem::Element(el("popover-content", &[], None, vec![WidgetViewItem::Text("Body".into())])),
+        ]);
+        let View::Column { children, .. } = render(popover) else { panic!("frame column") };
+        let [View::Popover { open, content, .. }] = children.as_slice() else { panic!("popover is an anchored overlay: {children:?}") };
+        assert!(open);
+        let found = labels(&content);
+        assert!(found.iter().any(|text| text == "Body"), "{found:?}");
+
+        let tooltip = el("tooltip", &[], None, vec![
+            WidgetViewItem::Element(el("tooltip-trigger", &[], Some("Hover"), vec![])),
+            WidgetViewItem::Element(el("tooltip-content", &[], None, vec![WidgetViewItem::Text("Tip".into())])),
+        ]);
+        let found = labels(&render(tooltip));
+        assert!(found.iter().any(|text| text == "Tip"), "{found:?}");
+    }
+
+    #[test]
+    fn tabs_show_the_bar_and_the_default_panel() {
+        let tabs = el("tabs", &[("default", "b")], None, vec![
+            WidgetViewItem::Element(el("tabs-trigger", &[("value", "a")], Some("A"), vec![])),
+            WidgetViewItem::Element(el("tabs-trigger", &[("value", "b")], Some("B"), vec![])),
+            WidgetViewItem::Element(el("tabs-content", &[("value", "a")], None, vec![WidgetViewItem::Text("PANEL-A".into())])),
+            WidgetViewItem::Element(el("tabs-content", &[("value", "b")], None, vec![WidgetViewItem::Text("PANEL-B".into())])),
+        ]);
+        let found = labels(&render(tabs));
+        assert!(found.iter().any(|text| text == "A") && found.iter().any(|text| text == "B"), "{found:?}");
+        assert!(found.iter().any(|text| text == "PANEL-B") && !found.iter().any(|text| text == "PANEL-A"), "{found:?}");
+    }
+}
+
+/// PLAN-136（AC-04）：关闭回焦——写入 / 消费 / 作废。用本模块独占的会话号 76
+/// 与互不重叠的路径键，不重置任何进程级静态表（并行的 dialog 测试依赖它们）。
+#[cfg(test)]
+mod plan136_focus_back_tests {
+    use super::*;
+
+    fn el(tag: &str, label: Option<&str>, children: Vec<WidgetViewItem>) -> WidgetElement {
+        WidgetElement {
+            tag: tag.to_owned(),
+            site: 0,
+            loop_key: None,
+            projected_slot: false,
+            label: label.map(str::to_owned),
+            properties: Vec::new(),
+            value_field: None,
+            events: Vec::new(),
+            children,
+        }
+    }
+
+    /// col { text; sheet { sheet-trigger { button "Open" }; sheet-content { text } } }
+    /// ——sheet 落在路径 `[1]`。
+    fn frame() -> PackageFrame {
+        let sheet = el("sheet", None, vec![
+            WidgetViewItem::Element(el("sheet-trigger", None, vec![
+                WidgetViewItem::Element(el("button", Some("Open"), vec![])),
+            ])),
+            WidgetViewItem::Element(el("sheet-content", None, vec![WidgetViewItem::Text("Body".into())])),
+        ]);
+        PackageFrame::for_test(vec![WidgetViewItem::Element(el("col", None, vec![
+            WidgetViewItem::Text("above".into()),
+            WidgetViewItem::Element(sheet),
+        ]))], vec![])
+    }
+
+    fn render() -> View<NodeDesktopMsg> {
+        let frame = frame();
+        let mut dialogs = Vec::new();
+        super::view(76, 0, &frame, None, None, true, &mut dialogs, &Registry::default())
+    }
+
+    /// 会话 76 上挂起的一次性焦点请求（取走即清）。
+    fn take_focus() -> Option<String> {
+        let mut host = super::super::host().write().ok()?;
+        if host.get(76).is_none() {
+            host.sessions.push(super::super::HostSession::new(76, 1, 1));
+        }
+        host.get(76)?.focus_request.take().map(|request| format!("{request:?}"))
+    }
+
+    #[test]
+    fn closing_a_sheet_hands_the_focus_to_its_trigger_and_opening_does_not() {
+        let key = vec![0, 1];
+        let root = render();
+        let trigger = trigger_focus(&(76, 0, key.clone())).expect("the trigger is registered on render");
+        assert!(trigger.starts_with("ace-package-focus/76/0/"), "{trigger}");
+        // 登记的 id 必须就是视图树里触发器焦点目标的 id（前缀只能加一次）。
+        assert!(format!("{root:?}").contains(&format!("id: \"{trigger}\"")), "the registered id must match the rendered FocusTarget: {root:?}");
+        assert_eq!(take_focus(), None, "rendering alone publishes nothing");
+
+        assert_eq!(sheet_toggle_state(76, 0, &key), Some(false), "first toggle opens");
+        assert_eq!(take_focus(), None, "opening does not move the focus");
+
+        assert_eq!(sheet_toggle_state(76, 0, &key), Some(true), "second toggle closes");
+        // `sheet_toggle`（三条关闭路径发的都是它）在关闭时发布请求。
+        assert_eq!(sheet_toggle_state(76, 0, &key), Some(false), "reopen");
+        sheet_toggle(76, 0, &key);
+        let request = take_focus().expect("closing publishes a focus request");
+        assert!(request.contains(&trigger), "request {request} targets the trigger {trigger}");
+        assert_eq!(take_focus(), None, "the request is consumed once");
+    }
+
+    #[test]
+    fn a_close_without_a_rendered_trigger_leaves_no_request_behind() {
+        let key = vec![0, 3];
+        assert_eq!(trigger_focus(&(76, 0, key.clone())), None, "nothing rendered at this path");
+        assert_eq!(take_focus(), None);
+        assert_eq!(sheet_toggle_state(76, 0, &key), Some(false), "opens");
+        sheet_toggle(76, 0, &key);
+        assert_eq!(take_focus(), None, "no trigger to return to: no request, nothing stale");
     }
 }

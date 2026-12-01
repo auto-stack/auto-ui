@@ -1237,7 +1237,8 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       ? h(Component, { key: route.path })
       : h('pre', `ace.route.no-match: no route for ${route.path}`) });
   }
-  if ((tag === 'link' || tag === 'sidebar_menu_button') && aceRouting && properties.has('to')) {
+  // PLAN-136（AC-01）：`a` 与 `link` 同走路由链接；只有 `href` 的 `a` 是普通锚点。
+  if ((tag === 'link' || tag === 'sidebar_menu_button' || tag === 'a') && aceRouting && properties.has('to')) {
     const activeClass = tag === 'sidebar_menu_button' ? 'bg-accent text-accent-foreground' : 'router-link-active';
     return h(aceRouting.link, {
       ...props,
@@ -1257,6 +1258,54 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
         onKeydown: event => { if (event.key === 'Escape') close?.run(event); },
       }, children),
     ]);
+  }
+  if (tag === 'a') {
+    return h('a', { ...props, href: properties.get('href') ?? '#' }, children);
+  }
+  // PLAN-136（AC-01）：PLAN-132 r4 列为计划外的缺项标签在受检渲染器里补发射
+  // 分支——默认类串只取共用表（aceBaseDefaults，见 nativeWidgetNode 开头），
+  // 这里只决定"发成什么元素"。此前这些标签直接抛 unsupported element，
+  // 共用默认行到不了 DOM。
+  if (tag === 'select') {
+    // 选项：直接的文本子项，或 shadcn 形态的 select-item（递归，保持原源顺序）。
+    const options = [];
+    const textOf = item => item.properties.get('text') ?? item.children.filter(child => typeof child === 'string').join(' ');
+    const walk = items => {
+      for (const item of items) {
+        if (typeof item === 'string') { if (item.trim()) options.push(item.trim()); continue; }
+        if (item.tag === 'select-item' || item.tag === 'selectitem') { options.push(textOf(item)); continue; }
+        walk(item.children);
+      }
+    };
+    walk(element.children);
+    const value = properties.get('value') ?? properties.get('default');
+    return h('select', {
+      ...props,
+      disabled: props.disabled || click === null,
+      onChange: event => { for (const callback of listeners.get('onchange') ?? []) callback(event); },
+    }, (options.length ? options : [properties.get('placeholder') ?? 'Select']).map(option =>
+      h('option', { value: option, selected: value === undefined ? undefined : String(value) === option }, option)));
+  }
+  if (tag === 'switch') {
+    // 胶囊开关：与 Iced 投影同一形态（圆点字形 + 文字），`checked` 驱动 aria-checked。
+    const checked = properties.get('checked') === 'true';
+    const glyph = checked ? '◉' : '○';
+    return h('button', {
+      ...props, type: 'button', role: 'switch', 'aria-checked': String(checked),
+      disabled: props.disabled || click === null,
+    }, children.length ? [h('span', { 'aria-hidden': 'true' }, glyph), ' ', ...children] : [glyph]);
+  }
+  if (tag === 'radio') {
+    if (props['aria-label'] === undefined && children.every(child => typeof child === 'string')) {
+      const label = children.join(' ');
+      if (label) props['aria-label'] = label;
+    }
+    return h('input', {
+      ...props,
+      type: 'radio',
+      checked: properties.get('checked') === 'true',
+      disabled: click === null || properties.get('disabled') === 'true',
+    });
   }
   if (tag === 'popover') {
     if (properties.get('open') !== 'true') return null;
@@ -1332,7 +1381,15 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     // 图表的 SVG 原语（属性名保持原样：viewBox/d/stroke/…）。
     badge: 'span',
     svg: 'svg', path: 'path', line: 'line',
+    // PLAN-136：tabs/tooltip 族——根的默认外观取共用表；子件只决定元素类型。
+    'tabs-list': 'div', 'tabs-content': 'div',
+    'tooltip-trigger': 'span', 'tooltip-content': 'span',
+    'popover-trigger': 'span', 'popover-content': 'div',
+    'tabs-trigger': 'button',
   };
+  if (tag === 'tabs-trigger') {
+    return h('button', { type: 'button', ...props, 'aria-selected': properties.get('active') === 'true' }, children);
+  }
   if (Object.hasOwn(native, tag)) return h(native[tag], props, children);
   if (/^(div|span|p|strong|em|small|h[1-6]|section|article|header|aside|main|table|thead|tbody|tr|th|td|ul|ol|li)$/.test(tag)) {
     return h(tag, props, children);

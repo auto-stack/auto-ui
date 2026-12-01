@@ -1042,6 +1042,7 @@ pub fn native_style_token(class: &crate::ui::style::StyleClass) -> String {
         SC::RingInset => "ring-inset".into(),
         SC::BreakWords => "break-words".into(),
         SC::ListNone => "list-none".into(),
+        SC::ListDisc => "list-disc".into(),
         SC::AccentColor(_) => "accent-1".into(),
         SC::StrokeWidth(_) => "stroke-1".into(),
         _ => "native-unstyled".into(),

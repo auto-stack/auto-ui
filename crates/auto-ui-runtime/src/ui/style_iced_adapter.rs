@@ -1404,6 +1404,9 @@ impl IcedStyle {
             StyleClass::ListNone => {
                 // Iced doesn't have list style concept
             }
+            // PLAN-136：标记由 `ul` 投影在文本叶前画 `• `（见 ace_node_desktop 的
+            // package_view/widgets），适配器本身没有列表样式可消费。
+            StyleClass::ListDisc => {}
 
             // ========== Font Smoothing ==========
             StyleClass::Antialiased => {

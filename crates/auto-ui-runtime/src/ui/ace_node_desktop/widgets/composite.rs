@@ -151,6 +151,32 @@ impl Renderer<'_> {
             _ => "w-52 gap-2 p-3 rounded-md border bg-popover",
         };
         let panel = View::col().style(chrome).children(contents).build();
+        // PLAN-136（AC-04）：触发器登记为可聚焦目标（共用焦点环由 FocusTarget
+        // 画在它外侧），并把它的焦点 id 记进回焦表——浮层关闭后焦点回到这里
+        // （宿主在应用关闭动作时发布请求；三条关闭路径都落到关闭动作上）。
+        let focus = super::super::package_view::focus_id(
+            self.session,
+            self.instance,
+            &format!("ace-panel-trigger:{key}"),
+        );
+        super::super::package_view::remember_trigger_focus(
+            self.session,
+            self.instance,
+            &[key],
+            Some(focus.clone()),
+        );
+        let anchor = WidgetView::FocusTarget {
+            id: focus,
+            activation: Some(self.action(if open {
+                close_action.clone()
+            } else {
+                open_action.clone()
+            })),
+            keys: Vec::new(),
+            on_focus: None,
+            on_blur: None,
+            child: Box::new(anchor),
+        };
         let anchor = if kind == "hover-card" {
             View::MouseArea {
                 content: Box::new(anchor),
