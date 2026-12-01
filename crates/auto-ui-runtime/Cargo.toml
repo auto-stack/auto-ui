@@ -17,7 +17,7 @@ default = ["ui-iced"]
 # 剥除这些 optional path 行并把本 feature 改写为空（autodown-core 同型先例）。
 # PLAN-1119：+autodown——外壳网络文档只读视图复用既有 autodown 渲染面
 # （V-05 冻结命令 `--features ace-bridge` 单 feature 即含文档渲染）。
-ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-native", "dep:ace-a2x-ts", "dep:ase-m0", "autodown"]
+ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-native", "dep:ace-a2x-ts", "dep:ase-m0", "dep:libloading", "autodown"]
 ui = ["auto-ui-compiler/ui"]
 # PLAN-018（Design52 D）：稳定UI基线（解释器/image-pipeline/code-editor/
 # 剪贴板/对话框/native-dock/clipboard + iced后端依赖）恒在——deps非optional、
@@ -411,6 +411,10 @@ required-features = ["ace-bridge"]
 
 [[example]]
 name = "ace_a2r_axr0_build"
+required-features = ["ace-bridge"]
+
+[[example]]
+name = "ace_a2r_module_build"
 required-features = ["ace-bridge"]
 
 [[example]]

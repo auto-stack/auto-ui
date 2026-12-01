@@ -1,0 +1,950 @@
+//! PLAN-1074 T-02 (W3): the A2R guest backend of the Node desktop bridge.
+//!
+//! The AV arm interprets a component program; the AC arm runs the same
+//! source as machine code. This arm runs it as **generated Rust**: the
+//! shared component front door (`compile_component_event_program_*`) is
+//! lowered by `ace-a2x-rust` into a cdylib exporting a stable C surface
+//! (`a2r.mod/1`), and the host calls init/seed/handlers, reads cells and
+//! copies text leaves through it. Windows, sessions, generations and UI
+//! submission stay in `ace_node_desktop` exactly as the other arms.
+//!
+//! Evidence surface: `guest_dispatches` counts handler calls that really
+//! reached the Rust module, and the receipt binds the module bytes to the
+//! source SHA-256, so a host that filled state from anywhere else cannot
+//! pass as this arm.
+//!
+//! Named boundary (first slice): scalar model cells plus `int` payloads;
+//! host services (HTTP/editor/files) are not wired yet (`a2r.module.host-
+//! services`). The daily test consumes a module published by the explicit
+//! build lane; tests never invoke rustc.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ace_core::source::age_component::compile_component_event_program_allow_stateless;
+use ace_core::source::age_h0::LegacyWidgetAlias;
+use libloading::Library;
+use serde_json::{json, Value};
+
+use super::ace_state_bridge::{AceStateValue, DispatchOutcome};
+
+/// `AUTO_UI_ENGINE=a2r` selects this arm.
+pub const ENGINE_A2R: &str = "a2r";
+/// Directory holding the source pair `<stem>.a2rmod.dll` / `.a2rmod.json`.
+pub const MODULE_DIR_ENV: &str = "AUTO_UI_A2RMOD_DIR";
+/// ABI tag of the generated module.
+pub const A2R_MODULE_ABI: &str = "a2r.mod/1";
+
+const CAPABILITIES: [&str; 2] = ["ac.runtime.text.v1", "json.value/1"];
+
+static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn engine_selected() -> bool {
+    std::env::var("AUTO_UI_ENGINE").as_deref() == Ok(ENGINE_A2R)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Init,
+    Seed,
+    Handler,
+    Text,
+}
+
+struct Entry {
+    symbol: String,
+    msg: Option<String>,
+    params: Vec<String>,
+}
+
+struct Cell {
+    name: String,
+    spelling: String,
+    width: u32,
+    symbol: String,
+}
+
+/// One loaded module copy: per-instance copies keep the module's own
+/// statics private (the same isolation the AC module lane gets from one
+/// mapped image per instance).
+struct Copy {
+    lib: Option<Library>,
+    path: PathBuf,
+    symbols: BTreeMap<String, usize>,
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        // Unload before deleting: Windows refuses to delete a mapped image.
+        drop(self.lib.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Copy {
+    fn address(&self, symbol: &str) -> Result<usize, String> {
+        self.symbols
+            .get(symbol)
+            .copied()
+            .ok_or_else(|| format!("a2r.module.mismatch: `{symbol}` is not exported"))
+    }
+}
+
+/// The A2R guest engine: one receipt, one loaded Rust module copy per instance.
+pub struct A2rGuestEngine {
+    fingerprint: String,
+    init: Entry,
+    handlers: Vec<Entry>,
+    texts: Vec<String>,
+    cells: Vec<Cell>,
+    instances: Vec<Copy>,
+    stopped: Vec<bool>,
+    /// Handler calls that reached the Rust module.
+    pub guest_dispatches: u64,
+}
+
+impl A2rGuestEngine {
+    /// Load the source pair from `module_dir`, else `MODULE_DIR_ENV`, else
+    /// build it from the source.
+    pub fn load(
+        src: &str,
+        path: &str,
+        instances: usize,
+        module_dir: Option<&Path>,
+        binding: SourceBinding,
+    ) -> Result<Self, String> {
+        match module_dir
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
+        {
+            Some(dir) => Self::load_from(&dir, path, instances, binding, &sha256(src.as_bytes())),
+            None => {
+                let dir = super::ace_node_desktop::stable_ui980_root().join("a2rmod");
+                build_module(src, path, &dir)?;
+                Self::load_from(&dir, path, instances, binding, &sha256(src.as_bytes()))
+            }
+        }
+    }
+
+    /// Load a **package** entry: the entry module plus its `use`d units
+    /// (widgets/themes). The receipt binds every unit's SHA-256, so a stale
+    /// pair cannot serve a newer package graph.
+    pub fn load_package(
+        units: &[ace_core::source::packages::PackageModuleInput],
+        entry: &str,
+        instances: usize,
+        module_dir: Option<&Path>,
+        binding: SourceBinding,
+    ) -> Result<Self, String> {
+        let dir = module_dir
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
+            .unwrap_or_else(|| super::ace_node_desktop::stable_ui980_root().join("a2rmod"));
+        let stem = format!("{}_pkg", entry.replace("::", "_"));
+        let receipt_path = dir.join(format!("{stem}.a2rmod.json"));
+        if !receipt_path.is_file() {
+            build_package_module(units, entry, &dir)?;
+        }
+        if binding == SourceBinding::Require {
+            verify_package_units(&dir, &stem, units)?;
+        }
+        let entry_unit = units
+            .iter()
+            .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+            .ok_or_else(|| format!("a2r.module: entry `{entry}` is not among the units"))?;
+        let source_sha = sha256(entry_unit.source.as_bytes());
+        Self::load_from(&dir, &stem, instances, binding, &source_sha)
+    }
+
+    /// Load an existing pair, verifying the receipt against the module bytes
+    /// and the source.
+    pub fn load_from(
+        module_dir: &Path,
+        path: &str,
+        instances: usize,
+        binding: SourceBinding,
+        source_sha256: &str,
+    ) -> Result<Self, String> {
+        let stem = Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+        let dll = module_dir.join(format!("{stem}.a2rmod.dll"));
+        let receipt_path = module_dir.join(format!("{stem}.a2rmod.json"));
+        let text = std::fs::read_to_string(&receipt_path)
+            .map_err(|e| format!("a2r.module: read {}: {e}", receipt_path.display()))?;
+        let receipt: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("a2r.module: receipt is not JSON: {e}"))?;
+        let abi = receipt["abi"].as_str().unwrap_or("");
+        if abi != A2R_MODULE_ABI {
+            return Err(format!(
+                "a2r.module.mismatch: receipt abi `{abi}` is not `{A2R_MODULE_ABI}`"
+            ));
+        }
+        let bytes =
+            std::fs::read(&dll).map_err(|e| format!("a2r.module: read {}: {e}", dll.display()))?;
+        let declared = receipt["module"]["sha256"].as_str().unwrap_or("");
+        if declared.len() != 64 || !declared.eq_ignore_ascii_case(&sha256(&bytes)) {
+            return Err(format!(
+                "a2r.module.mismatch: the module bytes are not the receipt's module"
+            ));
+        }
+        if binding == SourceBinding::Require {
+            let built_from = receipt["source_sha256"].as_str().unwrap_or("");
+            if !built_from.eq_ignore_ascii_case(source_sha256) {
+                return Err(format!(
+                    "a2r.module.mismatch: the module was built from another source (receipt {built_from}, bridge {source_sha256})"
+                ));
+            }
+        }
+        let mut init = None;
+        let mut seed = None;
+        let mut handlers = Vec::with_capacity(8);
+        let mut texts = Vec::with_capacity(8);
+        for row in receipt["entries"].as_array().into_iter().flatten() {
+            let kind = match row["kind"].as_str().unwrap_or("") {
+                "init" => Kind::Init,
+                "seed" => Kind::Seed,
+                "handler" => Kind::Handler,
+                "text" => Kind::Text,
+                other => {
+                    return Err(format!(
+                        "a2r.module.mismatch: entry kind `{other}` is unknown"
+                    ))
+                }
+            };
+            let entry = Entry {
+                symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
+                msg: row["msg"].as_str().map(str::to_string),
+                params: strings(row["params"].as_array()),
+            };
+            if entry.symbol.is_empty() {
+                return Err("a2r.module.mismatch: an entry names no symbol".to_string());
+            }
+            match kind {
+                Kind::Init => {
+                    if init.replace(entry).is_some() {
+                        return Err("a2r.module.mismatch: more than one init entry".to_string());
+                    }
+                }
+                Kind::Seed => {
+                    if seed.replace(entry).is_some() {
+                        return Err("a2r.module.mismatch: more than one seed entry".to_string());
+                    }
+                }
+                Kind::Handler => handlers.push(entry),
+                Kind::Text => texts.push(entry.symbol),
+            }
+        }
+        let init = init.ok_or_else(|| "a2r.module.mismatch: no init entry".to_string())?;
+        let mut cells = Vec::with_capacity(8);
+        for row in receipt["cells"].as_array().into_iter().flatten() {
+            let width = row["width"].as_u64().unwrap_or(0);
+            let spelling = row["type"].as_str().unwrap_or_default();
+            let str_cell = width == 16 && matches!(spelling, "str" | "Str" | "text");
+            if !matches!(width, 1 | 4 | 8) && !str_cell {
+                return Err(format!(
+                    "a2r.module.mismatch: cell `{}` has width {width}",
+                    row["name"].as_str().unwrap_or_default()
+                ));
+            }
+            cells.push(Cell {
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                spelling: spelling.to_string(),
+                width: width as u32,
+                symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
+            });
+        }
+        std::fs::create_dir_all(module_dir)
+            .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
+        let mut loaded = Vec::with_capacity(instances);
+        for instance in 0..instances {
+            loaded.push(load_copy(module_dir, &stem, instance, &dll, &receipt)?);
+        }
+        let mut engine = Self {
+            fingerprint: sha256(&bytes),
+            init,
+            handlers,
+            texts,
+            cells,
+            instances: loaded,
+            stopped: vec![false; instances],
+            guest_dispatches: 0,
+        };
+        engine.run_init()?;
+        Ok(engine)
+    }
+
+    /// Whether the module answers `msg` (the overlay dispatch gate).
+    pub fn has_handler(&self, msg: &str) -> bool {
+        self.handlers
+            .iter()
+            .any(|handler| handler.msg.as_deref() == Some(msg))
+    }
+
+    pub fn stopped_instances(&self) -> Vec<usize> {
+        self.stopped
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stopped)| stopped.then_some(index))
+            .collect()
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    pub fn live_identities(&self) -> Vec<String> {
+        (0..self.instances.len())
+            .filter(|index| !self.stopped.get(*index).copied().unwrap_or(false))
+            .map(|index| format!("i{index}"))
+            .collect()
+    }
+
+    /// A2R modules carry no Tick synthesis rule in this slice.
+    pub fn tick_interval_ms(&self) -> Option<u32> {
+        None
+    }
+
+    fn instance(&self, identity: &str) -> Result<&Copy, String> {
+        let index = identity
+            .strip_prefix('i')
+            .and_then(|rest| rest.parse::<usize>().ok())
+            .ok_or_else(|| format!("a2r.module: identity `{identity}`"))?;
+        let copy = self
+            .instances
+            .get(index)
+            .ok_or_else(|| format!("a2r.module: identity `{identity}` is beyond the instances"))?;
+        if self.stopped.get(index).copied().unwrap_or(false) {
+            return Err(format!(
+                "a2r.module: instance `{identity}` stopped after a failed init"
+            ));
+        }
+        Ok(copy)
+    }
+
+    /// Run the module's init once on every instance.
+    pub fn run_init(&mut self) -> Result<(), String> {
+        for index in 0..self.instances.len() {
+            let status = {
+                let symbol = self.init.symbol.clone();
+                let copy = &self.instances[index];
+                // Safety: init's frame is `() -> i32`, verified at load.
+                unsafe {
+                    let init: extern "C" fn() -> i32 = std::mem::transmute(copy.address(&symbol)?);
+                    init()
+                }
+            };
+            if status != 0 {
+                self.stopped[index] = true;
+                return Err(format!(
+                    "a2r.module: init of instance i{index} failed with status {status}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mount(
+        &mut self,
+        _identity: &str,
+        initials: Vec<(String, ace_av::age_component::InitialValue)>,
+    ) -> Result<u64, String> {
+        if !initials.is_empty() {
+            return Err("a2r.module: the Rust module takes no host-supplied initials".to_string());
+        }
+        Ok(1)
+    }
+
+    /// Every state cell, read through its getter.
+    pub fn read_all(&self, identity: &str) -> Option<Vec<(String, AceStateValue)>> {
+        let copy = self.instance(identity).ok()?;
+        let mut states = Vec::with_capacity(self.cells.len());
+        for cell in &self.cells {
+            if matches!(cell.spelling.as_str(), "str" | "Str" | "text") {
+                // A `str` cell is copied out through its byte-copy export.
+                let text = read_text(copy, &cell.symbol).ok()?;
+                states.push((cell.name.clone(), AceStateValue::Str(text)));
+                continue;
+            }
+            let address = copy.address(&cell.symbol).ok()?;
+            // Safety: the getter's frame is `() -> i64`, verified at load.
+            let word = unsafe {
+                let getter: extern "C" fn() -> i64 = std::mem::transmute(address);
+                getter()
+            };
+            states.push((cell.name.clone(), scalar_value(cell, word)));
+        }
+        Some(states)
+    }
+
+    /// Every text leaf, copied out through its thunk.
+    pub fn read_texts(&self, identity: &str) -> Option<Vec<String>> {
+        let copy = self.instance(identity).ok()?;
+        let mut texts = Vec::with_capacity(self.texts.len());
+        for symbol in &self.texts {
+            texts.push(read_text(copy, symbol).ok()?);
+        }
+        Some(texts)
+    }
+
+    pub fn dispatch(
+        &mut self,
+        identity: &str,
+        msg: &str,
+        args: Option<&[AceStateValue]>,
+    ) -> Result<(DispatchOutcome, Option<Vec<String>>), String> {
+        let handler = self
+            .handlers
+            .iter()
+            .position(|handler| handler.msg.as_deref() == Some(msg))
+            .ok_or_else(|| format!("a2r.module.call.rejected: no handler for message `{msg}`"))?;
+        let symbol = self.handlers[handler].symbol.clone();
+        let params = self.handlers[handler].params.clone();
+        let args = args.unwrap_or(&[]);
+        if args.len() != params.len() {
+            return Err(format!(
+                "a2r.module.call.rejected: the handler takes {} value(s), the event carries {}",
+                params.len(),
+                args.len()
+            ));
+        }
+        let mut words = Vec::with_capacity(params.len());
+        let mut arg_index = 0usize;
+        let mut param_index = 0usize;
+        while param_index < params.len() {
+            let arg = args.get(arg_index).ok_or_else(|| {
+                format!(
+                    "a2r.module.call.rejected: the handler takes more value(s) than the event carries ({})",
+                    args.len()
+                )
+            })?;
+            match params[param_index].as_str() {
+                "i32" => {
+                    words.push(match arg {
+                        AceStateValue::Int(value) => Word::I32(*value),
+                        AceStateValue::Bool(value) => Word::I32(i32::from(*value)),
+                        other => {
+                            return Err(format!(
+                                "a2r.module.call.rejected: a `{other:?}` cannot cross as `i32`"
+                            ))
+                        }
+                    });
+                    param_index += 1;
+                }
+                "i64" if params.get(param_index + 1).map(String::as_str) == Some("i32") => {
+                    match arg {
+                        AceStateValue::Str(text) => {
+                            words.push(Word::I64(text.as_ptr() as i64));
+                            words.push(Word::I32(text.len() as i32));
+                        }
+                        other => {
+                            return Err(format!(
+                                "a2r.module.call.rejected: a `{other:?}` cannot cross as a borrowed `str`"
+                            ))
+                        }
+                    }
+                    param_index += 2;
+                }
+                "i64" => {
+                    words.push(match arg {
+                        AceStateValue::F64(value) => Word::I64(value.to_bits() as i64),
+                        AceStateValue::F32(value) => Word::I64(i64::from(value.to_bits())),
+                        AceStateValue::Int(value) => Word::I64(i64::from(*value)),
+                        other => {
+                            return Err(format!(
+                                "a2r.module.call.rejected: a `{other:?}` cannot cross as `i64`"
+                            ))
+                        }
+                    });
+                    param_index += 1;
+                }
+                other => {
+                    return Err(format!(
+                        "a2r.module.call.rejected: parameter carrier `{other}` is not supported by this arm"
+                    ))
+                }
+            }
+            arg_index += 1;
+        }
+        if arg_index != args.len() {
+            return Err(format!(
+                "a2r.module.call.rejected: the handler takes {} value(s), the event carries {}",
+                arg_index,
+                args.len()
+            ));
+        }
+        let address = {
+            let copy = self.instance(identity)?.address(&symbol)?;
+            copy
+        };
+        // Safety: the handler's frame is what the receipt states; the
+        // loader verified the export.
+        let status = unsafe { call_words(address, &words) };
+        if status != 0 {
+            return Err(format!(
+                "a2r.module.call.status: `{msg}` rolled back with status {status}"
+            ));
+        }
+        self.guest_dispatches += 1;
+        let states = self
+            .read_all(identity)
+            .ok_or_else(|| format!("a2r.module: state of `{identity}` could not be read back"))?;
+        let texts = self.read_texts(identity);
+        Ok((DispatchOutcome::Delivered(states), texts))
+    }
+
+    /// Host services are not wired in the first slice (named boundary).
+    pub fn grant_host_services(&mut self, _identity: &str) -> Result<(), String> {
+        Err("a2r.module.host-services: host services are not wired for the A2R arm yet".to_string())
+    }
+
+    pub fn host_grant_file_read(&mut self, _identity: &str, _root: &Path) -> Result<(), String> {
+        Err("a2r.module.host-services: file reads are not wired for the A2R arm yet".to_string())
+    }
+
+    pub fn host_revoke_file(&mut self, _identity: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn poll_host(&mut self) {}
+}
+
+fn strings(value: Option<&Vec<Value>>) -> Vec<String> {
+    value
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect()
+}
+
+fn scalar_value(cell: &Cell, word: i64) -> AceStateValue {
+    match (cell.width, cell.spelling.as_str()) {
+        (1, "bool") => AceStateValue::Bool(word != 0),
+        (4, "float" | "f32") => AceStateValue::F32(f32::from_bits(word as u32)),
+        (4, _) => AceStateValue::Int(word as u32 as i32),
+        _ => AceStateValue::F64(f64::from_bits(word as u64)),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Word {
+    I32(i32),
+    I64(i64),
+}
+
+unsafe fn call_words(address: usize, words: &[Word]) -> i32 {
+    use Word::{I32 as W32, I64 as W64};
+    match words {
+        [] => std::mem::transmute::<_, extern "C" fn() -> i32>(address)(),
+        [W32(a)] => std::mem::transmute::<_, extern "C" fn(i32) -> i32>(address)(*a),
+        [W64(a)] => std::mem::transmute::<_, extern "C" fn(i64) -> i32>(address)(*a),
+        [W32(a), W32(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32) -> i32>(address)(*a, *b)
+        }
+        [W32(a), W64(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i64) -> i32>(address)(*a, *b)
+        }
+        [W64(a), W32(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(address)(*a, *b)
+        }
+        [W64(a), W64(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i64) -> i32>(address)(*a, *b)
+        }
+        [W32(a), W32(b), W32(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32, i32) -> i32>(address)(*a, *b, *c)
+        }
+        [W64(a), W32(b), W32(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(address)(*a, *b, *c)
+        }
+        [W32(a), W64(b), W32(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i64, i32) -> i32>(address)(*a, *b, *c)
+        }
+        [W32(a), W32(b), W64(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32, i64) -> i32>(address)(*a, *b, *c)
+        }
+        [W32(a), W32(b), W32(c), W32(d)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i32, i32, i32, i32) -> i32,
+        >(address)(*a, *b, *c, *d),
+        [W32(a), W32(b), W32(c), W32(d), W32(e)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i32, i32, i32, i32, i32) -> i32,
+        >(address)(*a, *b, *c, *d, *e),
+        [W32(a), W32(b), W32(c), W32(d), W32(e), W32(f)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32, i32, i32, i32, i32) -> i32>(address)(
+                *a, *b, *c, *d, *e, *f,
+            )
+        }
+        [W64(a), W32(b), W32(c), W32(d)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i32, i32) -> i32,
+        >(address)(*a, *b, *c, *d),
+        [W64(a), W32(b), W64(c), W32(d)] => std::mem::transmute::<
+            _,
+            extern "C" fn(i64, i32, i64, i32) -> i32,
+        >(address)(*a, *b, *c, *d),
+        [W64(a), W32(b), W64(c), W32(d), W64(e), W32(f)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32, i64, i32, i64, i32) -> i32>(address)(
+                *a, *b, *c, *d, *e, *f,
+            )
+        }
+        _ => i32::MIN,
+    }
+}
+
+/// Copy one text leaf out through its `(out: *mut u8, cap: i32) -> i32` thunk.
+fn read_text(copy: &Copy, symbol: &str) -> Result<String, String> {
+    let address = copy.address(symbol)?;
+    // Safety: the thunk frame is the one the producer emits.
+    unsafe {
+        let thunk: extern "C" fn(*mut u8, i32) -> i32 = std::mem::transmute(address);
+        let needed = thunk(std::ptr::null_mut(), 0);
+        if needed <= i32::MIN / 2 {
+            return Err(format!(
+                "a2r.module: the guest could not produce a text (code {})",
+                needed - i32::MIN
+            ));
+        }
+        if needed == 0 {
+            return Ok(String::new());
+        }
+        if needed > 0 {
+            return Err(format!(
+                "a2r.module: text thunk reported {needed} without a buffer"
+            ));
+        }
+        let mut bytes = vec![0u8; (-needed) as usize];
+        let written = thunk(bytes.as_mut_ptr(), bytes.len() as i32);
+        if written < 0 || written as usize > bytes.len() {
+            return Err(format!(
+                "a2r.module: text thunk wrote {written} of {} bytes",
+                bytes.len()
+            ));
+        }
+        bytes.truncate(written as usize);
+        String::from_utf8(bytes).map_err(|e| format!("a2r.module: text is not UTF-8: {e}"))
+    }
+}
+
+fn load_copy(
+    module_dir: &Path,
+    stem: &str,
+    instance: usize,
+    dll: &Path,
+    receipt: &Value,
+) -> Result<Copy, String> {
+    let copy = module_dir.join(format!(
+        "{stem}.i{instance}.{}-{}.a2rmod.dll",
+        std::process::id(),
+        COPY_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&copy, std::fs::read(dll).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("a2r.module: write {}: {e}", copy.display()))?;
+    // Safety: the bytes are the receipt's module (verified before the copy).
+    let lib = unsafe { Library::new(&copy) }
+        .map_err(|e| format!("a2r.module: load {}: {e}", copy.display()))?;
+    let mut symbols = BTreeMap::new();
+    for row in receipt["entries"].as_array().into_iter().flatten() {
+        let name = row["symbol"].as_str().unwrap_or_default();
+        resolve(&lib, name, &mut symbols)?;
+        if let Some(thunk) = row["thunk"].as_str() {
+            resolve(&lib, thunk, &mut symbols)?;
+        }
+    }
+    for row in receipt["cells"].as_array().into_iter().flatten() {
+        let name = row["symbol"].as_str().unwrap_or_default();
+        resolve(&lib, name, &mut symbols)?;
+    }
+    Ok(Copy {
+        lib: Some(lib),
+        path: copy,
+        symbols,
+    })
+}
+
+fn resolve(lib: &Library, name: &str, symbols: &mut BTreeMap<String, usize>) -> Result<(), String> {
+    if name.is_empty() || symbols.contains_key(name) {
+        return Ok(());
+    }
+    let symbol = unsafe { lib.get::<unsafe extern "C" fn()>(name.as_bytes()) }
+        .map_err(|e| format!("a2r.module.mismatch: export `{name}`: {e}"))?;
+    let address = (*symbol) as usize;
+    symbols.insert(name.to_string(), address);
+    Ok(())
+}
+
+/// Build the module from a component source into `module_dir`:
+/// `<stem>.a2rmod.rs` + `<stem>.a2rmod.dll` + `<stem>.a2rmod.json`.
+///
+/// This is the explicit build lane: the daily host tests load the published
+/// pair instead of invoking a compiler.
+pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf, String> {
+    let program = compile_component_event_program_allow_stateless(
+        src,
+        path,
+        LegacyWidgetAlias::Accept,
+        &CAPABILITIES
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        None,
+        true,
+    )
+    .map_err(|ds| {
+        ds.iter()
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let source_sha = sha256(src.as_bytes());
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+    build_program_module(&program, &source_sha, &source_sha, &stem, module_dir, None)
+}
+
+fn verify_package_units(
+    dir: &Path,
+    stem: &str,
+    units: &[ace_core::source::packages::PackageModuleInput],
+) -> Result<(), String> {
+    let path = dir.join(format!("{stem}.a2rmod.json"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("a2r.module: read {}: {e}", path.display()))?;
+    let receipt: Value =
+        serde_json::from_str(&text).map_err(|e| format!("a2r.module: receipt is not JSON: {e}"))?;
+    let rows = receipt["units"].as_array().ok_or_else(|| {
+        "a2r.module.mismatch: the receipt does not name its package units".to_string()
+    })?;
+    let mut declared = BTreeMap::new();
+    for row in rows {
+        let key = row["key"].as_str().unwrap_or_default();
+        let sha = row["sha256"].as_str().unwrap_or_default();
+        declared.insert(key.to_string(), sha.to_string());
+    }
+    for unit in units {
+        let key = format!("{}::{}", unit.package, unit.id);
+        let expected = sha256(unit.source.as_bytes());
+        match declared.get(&key) {
+            Some(actual) if actual.eq_ignore_ascii_case(&expected) => {}
+            Some(_) => {
+                return Err(format!(
+                    "a2r.module.mismatch: unit `{key}` was built from another source; rebuild the module"
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "a2r.module.mismatch: the receipt does not name unit `{key}`"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The shared build spine: file set -> cdylib -> receipt.
+fn build_program_module(
+    program: &ace_core::source::age_component::ComponentEventProgram,
+    source_sha: &str,
+    input_hash: &str,
+    stem: &str,
+    module_dir: &Path,
+    units: Option<&[(String, String)]>,
+) -> Result<PathBuf, String> {
+    let module = ace_a2x_rust::assemble_event_program_module(program, source_sha, input_hash)
+        .map_err(|e| format!("a2r.module: {e:?}"))?;
+    std::fs::create_dir_all(module_dir)
+        .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
+    let lib_rs = module_dir.join(format!("{stem}.a2rmod.rs"));
+    std::fs::write(&lib_rs, &module.lib_rs)
+        .map_err(|e| format!("a2r.module: write {}: {e}", lib_rs.display()))?;
+    let dll = module_dir.join(format!("{stem}.a2rmod.dll"));
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let crate_name: String = format!("a2r_mod_{stem}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let output = std::process::Command::new(rustc)
+        .args([
+            "--edition",
+            "2021",
+            "--crate-name",
+            &crate_name,
+            "--crate-type",
+            "cdylib",
+            "-o",
+        ])
+        .arg(&dll)
+        .arg(&lib_rs)
+        .current_dir(module_dir)
+        .output()
+        .map_err(|e| format!("a2r.module: spawn rustc: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "a2r.module: rustc failed:
+{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let bytes = std::fs::read(&dll).map_err(|e| e.to_string())?;
+    let mut receipt = json!({
+        "abi": A2R_MODULE_ABI,
+        "module": {
+            "file": format!("{stem}.a2rmod.dll"),
+            "sha256": sha256(&bytes),
+            "producer": "ace-a2x-rust",
+        },
+        "source_sha256": source_sha,
+        "input_hash": input_hash,
+        "entries": module.entries.iter().map(|e| json!({
+            "ordinal": e.ordinal,
+            "symbol": e.symbol,
+            "def_id": e.def_id,
+            "kind": e.kind.as_str(),
+            "msg": e.msg,
+            "payload": e.payload,
+            "params": e.params,
+            "result": e.result,
+            "thunk": e.thunk,
+        })).collect::<Vec<_>>(),
+        "cells": module.cells.iter().map(|c| json!({
+            "name": c.name,
+            "type": c.spelling,
+            "width": c.width,
+            "symbol": c.symbol,
+        })).collect::<Vec<_>>(),
+    });
+    if let Some(units) = units {
+        receipt["units"] = json!(units
+            .iter()
+            .map(|(key, sha)| json!({ "key": key, "sha256": sha }))
+            .collect::<Vec<_>>());
+    }
+    let receipt_path = module_dir.join(format!("{stem}.a2rmod.json"));
+    std::fs::write(
+        &receipt_path,
+        serde_json::to_string_pretty(&receipt).unwrap(),
+    )
+    .map_err(|e| format!("a2r.module: write {}: {e}", receipt_path.display()))?;
+    Ok(dll)
+}
+
+/// Build the A2R module for a package entry (the original 002 shape: the
+/// entry app plus its `use`d widget/theme units).
+pub fn build_package_module(
+    units: &[ace_core::source::packages::PackageModuleInput],
+    entry: &str,
+    module_dir: &Path,
+) -> Result<PathBuf, String> {
+    let mut checked = ace_core::source::age_package::compile_age_package_event_program(
+        units,
+        entry,
+        LegacyWidgetAlias::Accept,
+        &PACKAGE_CAPABILITIES
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        None,
+        true,
+    )
+    .map_err(|ds| {
+        ds.iter()
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    // The package front door's globals plan covers the package graph; the
+    // event program's synthesized cell globals are added here (the same
+    // binder facts the single-source front door pins).
+    let mut plan = checked
+        .checked
+        .module_globals()
+        .cloned()
+        .unwrap_or_default();
+    for (index, symbol) in checked.cell_names.iter().enumerate() {
+        if !plan.facts.iter().any(|f| &f.symbol == symbol) {
+            plan.facts.push(ace_core::verify::GlobalFact {
+                symbol: symbol.clone(),
+                name: checked
+                    .fields
+                    .get(index)
+                    .map(|f| f.0.clone())
+                    .unwrap_or_else(|| symbol.clone()),
+                mutable: true,
+            });
+        }
+    }
+    checked.checked.set_module_globals(plan);
+    let entry_unit = units
+        .iter()
+        .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+        .ok_or_else(|| format!("a2r.module: entry `{entry}` is not among the units"))?;
+    let source_sha = sha256(entry_unit.source.as_bytes());
+    let unit_map: Vec<(String, String)> = units
+        .iter()
+        .map(|unit| {
+            (
+                format!("{}::{}", unit.package, unit.id),
+                sha256(unit.source.as_bytes()),
+            )
+        })
+        .collect();
+    let program = ace_core::source::age_component::ComponentEventProgram {
+        checked: checked.checked,
+        fields: checked.fields,
+        handlers: checked.handlers,
+        text_def_ids: checked.text_def_ids,
+        init_def_id: "d___age_ev_init".to_string(),
+        seed_def_id: "d___age_ev_seed".to_string(),
+        cell_names: checked.cell_names,
+        text_leaf_count: checked.text_leaf_count,
+        list_fields: checked.list_fields,
+        absent_handlers: checked.absent_handlers,
+        hir_profile: checked.hir_profile,
+    };
+    // The package key keeps `::` apart from the single-source stem: two
+    // entries named `app` (one standalone, one package) never share a pair.
+    let stem: String = format!("{}_pkg", entry.replace("::", "_"));
+    let stem = stem.as_str();
+    build_program_module(
+        &program,
+        &source_sha,
+        &checked.input_hash,
+        stem,
+        module_dir,
+        Some(&unit_map),
+    )
+}
+
+const PACKAGE_CAPABILITIES: [&str; 3] = [
+    "ac.runtime.text.v1",
+    "json.value/1",
+    ace_core::source::packages::PACKAGES_CAPABILITY,
+];
+
+/// Source binding policy, mirroring the AC arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceBinding {
+    Require,
+    Any,
+}
