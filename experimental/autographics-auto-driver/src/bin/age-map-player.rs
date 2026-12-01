@@ -24,7 +24,12 @@ struct Project {
 }
 
 impl Project {
-    fn load(root: &Path, hook: Option<String>, ac_output: Option<&Path>) -> Result<Self, String> {
+    fn load(
+        root: &Path,
+        hook: Option<String>,
+        ac_output: Option<&Path>,
+        ac_prebuilt: Option<&Path>,
+    ) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         let mut modules = Vec::new();
         for entry in root.read_dir().map_err(|error| error.to_string())? {
@@ -46,14 +51,21 @@ impl Project {
         }
         modules.sort_by(|left, right| left.0.cmp(&right.0));
         #[cfg(not(windows))]
-        if ac_output.is_some() {
+        if ac_output.is_some() || ac_prebuilt.is_some() {
             return Err("the AC tile-map player requires Windows x64".into());
         }
         #[cfg(windows)]
-        let ac = ac_output
-            .map(|output| AcTileMapModule::build(modules.clone(), "main", output))
-            .transpose()
-            .map_err(|error| error.to_string())?;
+        let ac = match (ac_output, ac_prebuilt) {
+            (Some(output), None) => {
+                AcTileMapModule::build(modules.clone(), "main", output).map(Some)
+            }
+            (None, Some(directory)) => {
+                AcTileMapModule::load(modules.clone(), "main", directory).map(Some)
+            }
+            (None, None) => Ok(None),
+            (Some(_), Some(_)) => return Err("choose one of --ac-modules or --ac-load".into()),
+        }
+        .map_err(|error| error.to_string())?;
         #[cfg(windows)]
         if hook.is_some() && ac.is_some() {
             return Err("tilemap.ac.gfx-hook: AC graphics hook is not bound".into());
@@ -317,10 +329,11 @@ impl ApplicationHandler for App {
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let root = args.next().ok_or(
-        "usage: age-map-player <project-dir> [--gfx-tick <function>] [--ac-modules <dir>]",
+        "usage: age-map-player <project-dir> [--gfx-tick <function>] [--ac-modules <dir>|--ac-load <dir>]",
     )?;
     let mut hook = None;
     let mut ac_output = None;
+    let mut ac_prebuilt = None;
     let mut verify_lifecycle = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -338,10 +351,20 @@ fn run() -> Result<(), String> {
                         .ok_or("--ac-modules requires an output directory")?,
                 ));
             }
+            Some("--ac-load") => {
+                ac_prebuilt = Some(PathBuf::from(
+                    args.next().ok_or("--ac-load requires a module directory")?,
+                ));
+            }
             _ => return Err(format!("invalid option {arg:?}")),
         }
     }
-    let project = Project::load(Path::new(&root), hook, ac_output.as_deref())?;
+    let project = Project::load(
+        Path::new(&root),
+        hook,
+        ac_output.as_deref(),
+        ac_prebuilt.as_deref(),
+    )?;
     let mut app = App {
         prepared: Some(project.prepare()?),
         project,

@@ -3,23 +3,29 @@ use std::path::PathBuf;
 
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::renderer::device::GpuDevice;
+#[cfg(windows)]
+use autographics_auto_driver::scene_asset::SceneAssetProfile;
 use autographics_auto_driver::scene_asset::{PreparedSceneAsset, SceneAssetSession};
 use glam::Mat4;
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips] [--ac-modules DIR] [--send EVENT|--tick SECONDS|--step SECONDS]...";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips] [--ac-modules DIR|--ac-load DIR] [--send EVENT|--tick SECONDS|--step SECONDS]...";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
     let pbr = options.first().is_some_and(|arg| arg == "--pbr");
     let clips = options.first().is_some_and(|arg| arg == "--clips");
     let options = &options[usize::from(pbr || clips)..];
-    let (ac_output, options) = if options.first().is_some_and(|arg| arg == "--ac-modules") {
-        let output = options.get(1).ok_or(usage)?;
-        (Some(PathBuf::from(output)), &options[2..])
-    } else {
-        (None, options)
+    let (ac_input, options) = match options.first().and_then(|arg| arg.to_str()) {
+        Some(flag @ ("--ac-modules" | "--ac-load")) => {
+            let directory = options.get(1).ok_or(usage)?;
+            (
+                Some((flag == "--ac-load", PathBuf::from(directory))),
+                &options[2..],
+            )
+        }
+        _ => (None, options),
     };
     enum Action<'a> {
         Send(&'a str),
@@ -55,7 +61,7 @@ fn run() -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     #[cfg(not(windows))]
-    if ac_output.is_some() {
+    if ac_input.is_some() {
         return Err("the AC scene player requires Windows x64".into());
     }
     let project = PathBuf::from(project);
@@ -70,9 +76,19 @@ fn run() -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     #[cfg(windows)]
-    let ac = ac_output
+    let ac = ac_input
         .as_ref()
-        .map(|output| {
+        .map(|(prebuilt, directory)| {
+            if *prebuilt {
+                let profile = if clips {
+                    SceneAssetProfile::Clips
+                } else if pbr {
+                    SceneAssetProfile::Pbr
+                } else {
+                    SceneAssetProfile::Static
+                };
+                return PreparedSceneAsset::load_ac(&modules, "main", &project, directory, profile);
+            }
             let prepare = if clips {
                 PreparedSceneAsset::prepare_ac_animated
             } else if pbr {
@@ -80,7 +96,7 @@ fn run() -> Result<(), String> {
             } else {
                 PreparedSceneAsset::prepare_ac
             };
-            prepare(&modules, "main", &project, output)
+            prepare(&modules, "main", &project, directory)
         })
         .transpose()?;
     #[cfg(not(windows))]

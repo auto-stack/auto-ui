@@ -80,6 +80,14 @@ pub struct PreparedSceneAsset {
     current: ProjectedScene,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub enum SceneAssetProfile {
+    Static,
+    Pbr,
+    Clips,
+}
+
 impl SceneAssetSession {
     pub fn mount(
         runtime: &mut SurfaceRuntime,
@@ -137,6 +145,25 @@ impl SceneAssetSession {
 }
 
 impl PreparedSceneAsset {
+    #[cfg(windows)]
+    pub fn load_ac(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_directory: &Path,
+        profile: SceneAssetProfile,
+    ) -> Result<Self, String> {
+        let profile = match profile {
+            SceneAssetProfile::Static => AssetProfile::Scene,
+            SceneAssetProfile::Pbr => AssetProfile::Pbr,
+            SceneAssetProfile::Clips => AssetProfile::Clips,
+        };
+        let module = AcAssetModule::load_with_profile(
+            modules.to_vec(), entry, module_directory, profile,
+        ).map_err(|error| error.to_string())?;
+        Self::from_ac(module, asset_root, &[], &BTreeMap::new())
+    }
+
     /// Prepare the static source and make the resource requests from AC.
     #[cfg(windows)]
     pub fn prepare_ac(

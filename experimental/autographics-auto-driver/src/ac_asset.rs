@@ -1,7 +1,7 @@
 //! The Windows AC graphics asset guest. The renderer consumes the exact files
 //! admitted by the package's machine-code resource initializer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -19,11 +19,12 @@ use ace_core::source::age_resources::{
     SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
-use ace_native::acmod::{self, AcmodEntryKind, AcmodProduct};
+use ace_native::acmod::{self, AcmodEntryKind};
 use ace_native::acmod_host::{self as host, HostArg, HostFrame, HostTable};
 use ace_native::acmod_load::{self, LoadedModule, Receipt, SceneReadKind};
 use agp::render2d::tilemap::MapError;
 use agp::render2d::tilemap_gpu::TileMapFiles;
+use serde::{Deserialize, Serialize};
 
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
@@ -67,14 +68,37 @@ pub struct AcAssetModule {
     pub(crate) sources: Vec<(String, String)>,
     pub(crate) entry: String,
     pub(crate) profile: AssetProfile,
-    product: AcmodProduct,
     receipt: Receipt,
     loaded: LoadedModule,
     tick: Option<CandidateEntry>,
-    output_root: PathBuf,
-    text_runtime: PathBuf,
+    compiler: Option<BuildContext>,
+    frozen_assets: Option<AssetManifest>,
+    wrote_assets: Cell<bool>,
     // The revision directory can be removed after the library is unmapped.
     _revision: Option<RevisionOutput>,
+}
+
+const ASSET_MANIFEST_ABI: &str = "age.ac.assets/1";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AssetManifest {
+    abi: String,
+    module_sha256: String,
+    assets: BTreeMap<String, AssetIdentity>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct AssetIdentity {
+    sha256: String,
+    byte_length: usize,
+}
+
+#[derive(Clone)]
+struct BuildContext {
+    output_root: PathBuf,
+    text_runtime: PathBuf,
 }
 
 struct RevisionOutput {
@@ -139,20 +163,66 @@ impl AcAssetModule {
         let output = output
             .canonicalize()
             .map_err(|failure| error(failure.to_string()))?;
-        Self::build_revision(sources, entry, output, text, profile, None)
+        let compiler = BuildContext {
+            output_root: output,
+            text_runtime: text,
+        };
+        Self::build_revision(sources, entry, compiler, profile, None)
+    }
+
+    /// Load a prebuilt map after verifying every authored module.
+    pub fn load(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        directory: &Path,
+    ) -> Result<Rc<Self>, MapError> {
+        Self::load_with_profile(sources, entry, directory, AssetProfile::Map)
+    }
+
+    pub(crate) fn load_with_profile(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        directory: &Path,
+        profile: AssetProfile,
+    ) -> Result<Rc<Self>, MapError> {
+        if !cfg!(target_arch = "x86_64") {
+            return Err(error("the AC asset player requires Windows x64"));
+        }
+        if Path::new(entry).file_name().and_then(|name| name.to_str()) != Some(entry) {
+            return Err(error("invalid AC package entry file name"));
+        }
+        let directory = directory
+            .canonicalize()
+            .map_err(|failure| error(failure.to_string()))?;
+        let receipt = std::fs::read_to_string(directory.join(format!("{entry}.acmod.json")))
+            .map_err(|failure| error(failure.to_string()))?;
+        let path = directory.join(format!("{entry}.acmod.dll"));
+        let manifest = std::fs::read(directory.join(format!("{entry}.ac-assets.json")))
+            .map_err(|failure| error(failure.to_string()))?;
+        let manifest: AssetManifest = serde_json::from_slice(&manifest)
+            .map_err(|failure| error(format!("invalid AC asset manifest: {failure}")))?;
+        Self::load_product(
+            sources,
+            entry,
+            profile,
+            &path,
+            &receipt,
+            None,
+            None,
+            Some(manifest),
+        )
     }
 
     fn build_revision(
         sources: Vec<(String, String)>,
         entry: &str,
-        output_root: PathBuf,
-        text_runtime: PathBuf,
+        compiler: BuildContext,
         profile: AssetProfile,
         mut revision: Option<RevisionOutput>,
     ) -> Result<Rc<Self>, MapError> {
         let output = revision
             .as_ref()
-            .map_or(&output_root, |revision| &revision.path);
+            .map_or(&compiler.output_root, |revision| &revision.path);
         let inputs: Vec<_> = sources
             .iter()
             .map(|(id, source)| PackageModuleInput {
@@ -174,14 +244,53 @@ impl AcAssetModule {
             LegacyWidgetAlias::Reject,
             &capabilities,
             output,
-            std::slice::from_ref(&text_runtime),
+            std::slice::from_ref(&compiler.text_runtime),
         )
         .map_err(|failure| error(failure.to_string()))?;
         if let Some(revision) = &mut revision {
             revision.files = Some((product.module_path.clone(), product.receipt_path.clone()));
         }
-        let receipt = acmod_load::parse_receipt(&product.receipt_json)
+        Self::load_product(
+            sources,
+            entry,
+            profile,
+            &product.module_path,
+            &product.receipt_json,
+            Some(compiler),
+            revision,
+            None,
+        )
+    }
+
+    fn load_product(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        profile: AssetProfile,
+        path: &Path,
+        receipt_json: &str,
+        compiler: Option<BuildContext>,
+        revision: Option<RevisionOutput>,
+        frozen_assets: Option<AssetManifest>,
+    ) -> Result<Rc<Self>, MapError> {
+        let receipt = acmod_load::parse_receipt(receipt_json)
             .map_err(|failure| error(failure.to_string()))?;
+        if receipt.state.is_none() {
+            return Err(error("AC asset products require a state root"));
+        }
+        let modules: Vec<_> = sources
+            .iter()
+            .map(|(id, source)| (format!("app::{id}"), source.as_str()))
+            .collect();
+        receipt
+            .verify_package_sources(&format!("app::{entry}"), &modules)
+            .map_err(|failure| error(failure.to_string()))?;
+        if frozen_assets.as_ref().is_some_and(|manifest| {
+            manifest.abi != ASSET_MANIFEST_ABI || manifest.module_sha256 != receipt.module_sha256
+        }) {
+            return Err(error(
+                "prebuilt AC asset manifest does not match the module",
+            ));
+        }
         if let Some(binding) = &receipt.host {
             if !binding.bind_before_init()
                 || binding.services.len() != 1
@@ -190,40 +299,66 @@ impl AcAssetModule {
                 return Err(error("unexpected AC asset host services"));
             }
         }
-        let loaded = LoadedModule::load(&product.module_path, &receipt)
-            .map_err(|failure| error(failure.to_string()))?;
-        let tick = product
-            .entries
-            .iter()
-            .find(|entry| {
-                matches!(profile, AssetProfile::Map) && entry.msg.as_deref() == Some("Life.Tick")
-            })
-            .map(|entry| {
-                if entry.kind != AcmodEntryKind::Handler || entry.params != ["i64"] {
-                    return Err(error("unsupported AC Life.Tick frame"));
-                }
-                let symbol = receipt.candidate_symbols[entry.ordinal as usize]
-                    .as_deref()
-                    .ok_or_else(|| error("missing AC Life.Tick candidate entry"))?;
-                let export = loaded
-                    .symbol(symbol)
-                    .map_err(|failure| error(failure.to_string()))?;
-                // The receipt binds a root-only handler with two candidate words.
-                Ok(unsafe { std::mem::transmute(export.address()) })
-            })
-            .transpose()?;
-        Ok(Rc::new(Self {
+        let loaded =
+            LoadedModule::load(path, &receipt).map_err(|failure| error(failure.to_string()))?;
+        let mut module = Self {
             sources,
             entry: entry.into(),
             profile,
-            product,
             receipt,
             loaded,
-            tick,
-            output_root,
-            text_runtime,
+            tick: None,
+            compiler,
+            frozen_assets,
+            wrote_assets: Cell::new(false),
             _revision: revision,
-        }))
+        };
+        if matches!(profile, AssetProfile::Map)
+            && module
+                .receipt
+                .entries
+                .iter()
+                .any(|entry| entry.message.as_deref() == Some("Life.Tick"))
+        {
+            module.tick = Some(module.candidate_entry("Life.Tick")?);
+        }
+        Ok(Rc::new(module))
+    }
+
+    fn bind_asset_identities(&self, host: &AssetHost) -> Result<(), MapError> {
+        if self.frozen_assets.is_none() && (self._revision.is_some() || self.wrote_assets.get()) {
+            return Ok(());
+        }
+        let assets: BTreeMap<_, _> = host
+            .admitted
+            .iter()
+            .map(|(path, asset)| (path.clone(), asset.identity()))
+            .collect();
+        if let Some(frozen) = &self.frozen_assets {
+            if assets != frozen.assets {
+                return Err(error("prebuilt AC asset closure differs from the manifest"));
+            }
+        } else if let Some(compiler) = &self.compiler {
+            let path = compiler
+                .output_root
+                .join(format!("{}.ac-assets.json", self.entry));
+            let manifest = AssetManifest {
+                abi: ASSET_MANIFEST_ABI.to_owned(),
+                module_sha256: self.receipt.module_sha256.clone(),
+                assets,
+            };
+            let contents = serde_json::to_vec_pretty(&manifest)
+                .map_err(|failure| error(failure.to_string()))?;
+            let staged = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::write(&staged, contents).map_err(|failure| error(failure.to_string()))?;
+            let published = std::fs::rename(&staged, &path);
+            if published.is_err() {
+                let _ = std::fs::remove_file(&staged);
+            }
+            published.map_err(|failure| error(failure.to_string()))?;
+            self.wrote_assets.set(true);
+        }
+        Ok(())
     }
 
     fn address(&self, symbol: &str) -> Result<*const (), MapError> {
@@ -236,20 +371,21 @@ impl AcAssetModule {
     }
 
     fn candidate_entry(&self, message: &str) -> Result<CandidateEntry, MapError> {
-        let entry = self
-            .product
+        let (ordinal, entry) = self
+            .receipt
             .entries
             .iter()
-            .find(|entry| {
-                entry.kind == AcmodEntryKind::Handler && entry.msg.as_deref() == Some(message)
+            .enumerate()
+            .find(|(_, entry)| {
+                entry.kind == AcmodEntryKind::Handler && entry.message.as_deref() == Some(message)
             })
             .ok_or_else(|| error(format!("unknown AC scene message {message:?}")))?;
-        if entry.params != ["i64"] {
+        if entry.params != ["i64"] || entry.result != ["i32"] {
             return Err(error(format!(
                 "unsupported AC scene message frame {message:?}"
             )));
         }
-        let symbol = self.receipt.candidate_symbols[entry.ordinal as usize]
+        let symbol = self.receipt.candidate_symbols[ordinal]
             .as_deref()
             .ok_or_else(|| error(format!("missing AC candidate entry for {message:?}")))?;
         // The source and receipt agree on the root-only handler and candidate ABI.
@@ -258,13 +394,13 @@ impl AcAssetModule {
 
     fn camera(&self, root: i64, name: &str) -> Result<i32, String> {
         let cell = self
-            .product
+            .receipt
             .cells
             .iter()
             .find(|cell| {
                 cell.name == name
                     && cell.width == 4
-                    && matches!(cell.spelling.as_str(), "int" | "i32")
+                    && matches!(cell.type_name.as_str(), "int" | "i32")
             })
             .ok_or_else(|| format!("missing AC integer camera field {name:?}"))?;
         let address = self
@@ -306,6 +442,26 @@ struct AssetHost {
 enum ImportedAsset {
     Map(Arc<TileMapFiles>),
     Scene(Arc<SceneAsset>),
+}
+
+impl ImportedAsset {
+    fn identity(&self) -> AssetIdentity {
+        match self {
+            Self::Map(files) => AssetIdentity {
+                sha256: files
+                    .asset
+                    .sha256()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+                byte_length: files.asset.byte_length(),
+            },
+            Self::Scene(asset) => AssetIdentity {
+                sha256: asset.identity.closure_sha256.clone(),
+                byte_length: asset.identity.byte_length,
+            },
+        }
+    }
 }
 
 impl AssetHost {
@@ -562,10 +718,14 @@ impl AcAssetGuest {
             .as_ref()
             .ok_or_else(|| error("missing AC state root"))?;
         let init = module
-            .product
+            .receipt
             .entries
             .iter()
-            .find(|entry| entry.kind == AcmodEntryKind::Init && entry.params == ["i64"])
+            .find(|entry| {
+                entry.kind == AcmodEntryKind::Init
+                    && entry.params == ["i64"]
+                    && entry.result == ["i32"]
+            })
             .ok_or_else(|| error("missing AC init entry"))?;
         if state.align as usize > std::mem::align_of::<u64>() {
             return Err(error("AC root alignment exceeds the host carrier"));
@@ -657,6 +817,7 @@ impl AcAssetGuest {
             return Err(failure);
         }
         Self::check(status)?;
+        guest.module.bind_asset_identities(&guest.host.borrow())?;
         Ok(guest)
     }
 
@@ -689,18 +850,21 @@ impl AcAssetGuest {
         source: &str,
     ) -> Result<Rc<AcAssetModule>, MapError> {
         let module = &self.module;
+        let compiler = module
+            .compiler
+            .as_ref()
+            .ok_or_else(|| error("prebuilt AC module cannot compile source edits"))?;
         let mut sources = module.sources.clone();
         let (_, text) = sources
             .iter_mut()
             .find(|(name, _)| name == id)
             .ok_or_else(|| MapError::new("source.session.module-unknown", id))?;
         *text = source.to_owned();
-        let revision = RevisionOutput::new(&module.output_root)?;
+        let revision = RevisionOutput::new(&compiler.output_root)?;
         AcAssetModule::build_revision(
             sources,
             &module.entry,
-            module.output_root.clone(),
-            module.text_runtime.clone(),
+            compiler.clone(),
             module.profile,
             Some(revision),
         )
