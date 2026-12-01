@@ -262,6 +262,18 @@ mod native {
                 ("_ag_vis_y", Float),
             ]);
         }
+        if api.audio() {
+            tables.extend([
+                ("_ag_audio_ord", Int),
+                ("_ag_audio_cue", Int),
+                ("_ag_audio_gain", Float),
+                ("_ag_audio_vk", Int),
+                ("_ag_audio_ve", Int),
+            ]);
+        }
+        if api.hud() {
+            tables.extend([("_ag_hud_chars", Int), ("_ag_hud_put::codes", Int)]);
+        }
         tables
             .into_iter()
             .map(|(name, kind)| (name.to_owned(), kind))
@@ -450,6 +462,26 @@ mod native {
                 );
             }
         }
+        if api.audio() {
+            frames.insert("_ag_audio_config".into(), Frame::CallInt);
+            for name in [
+                "_ag_audio_run",
+                "_ag_audio_tick",
+                "_ag_audio_bundle_id",
+                "_ag_audio_count",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            frames.insert("_ag_audio_i".into(), Frame::Read(2));
+            frames.insert("_ag_audio_g".into(), float_read(&[Int]));
+        }
+        if api.hud() {
+            frames.insert("_ag_hud_config".into(), call(&[Int, Int, Int]));
+            frames.insert("_ag_hud_config_code".into(), call(&[Int, Int]));
+            frames.insert("_ag_hud_visible".into(), Frame::Read(1));
+            frames.insert("_ag_hud_length".into(), Frame::Read(1));
+            frames.insert("_ag_hud_code".into(), Frame::Read(2));
+        }
         frames
     }
 
@@ -468,7 +500,8 @@ mod native {
             | Api::Triggers2V1
             | Api::Triggers3V1
             | Api::Sprites2V1
-            | Api::NodeAnimation3V1 => Ok(api),
+            | Api::NodeAnimation3V1
+            | Api::Hud2V1 => Ok(api),
             _ => Err(format!(
                 "AC playback has no checked frame contract for {}",
                 snapshot.version

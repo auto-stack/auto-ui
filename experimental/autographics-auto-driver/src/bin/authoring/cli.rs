@@ -84,6 +84,11 @@ pub(super) fn run() {
         .filter(|option| args.iter().any(|arg| arg == option))
         .collect();
     let valid_path = |flag| value(flag).is_some_and(|path| !path.starts_with("--"));
+    let ac_play_start = args.iter().any(|arg| arg == "--ac-play-start");
+    if ac_play_start && !ac_play_options.contains(&"--ac-play-load") {
+        eprintln!("--ac-play-start requires --ac-play-load <dir>");
+        std::process::exit(2);
+    }
     if !ac_play_options.is_empty()
         && (ac_play_options.len() != 1
             || !valid_path(ac_play_options[0])
@@ -286,6 +291,8 @@ pub(super) fn run() {
         ac_entry,
         #[cfg(windows)]
         ac_play_modules: value("--ac-play-load").map(PathBuf::from),
+        #[cfg(windows)]
+        ac_play_start,
         behavior: value("--behavior"),
         behavior_api,
         spatial_probe: args
@@ -323,6 +330,17 @@ pub(super) fn run() {
     }
     // Every event-loop return (limit, close, initialization failure, or oracle) shares this gate.
     app.finalize_checks();
+    #[cfg(windows)]
+    if app.ac_play_start {
+        if let Some(play) = app
+            .host
+            .as_ref()
+            .and_then(|host| host.play.as_ref())
+            .filter(|play| play.state == autographics_auto_driver::authoring::play::State::Faulted)
+        {
+            app.error = Some(play.error.clone().unwrap_or_else(|| "AC playback faulted".into()));
+        }
+    }
     if let Some(path) = &app.report {
         if let Some(h) = app.host.as_mut() {
             let mut times: Vec<_> = h.frame_us.iter().skip(1).copied().collect();

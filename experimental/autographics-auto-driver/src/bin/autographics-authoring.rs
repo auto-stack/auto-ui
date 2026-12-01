@@ -96,6 +96,8 @@ struct App {
     ac_identity: Option<NativeProjectIdentity>,
     #[cfg(windows)]
     ac_play_modules: Option<PathBuf>,
+    #[cfg(windows)]
+    ac_play_start: bool,
     behavior: Option<String>,
     behavior_api: Option<autographics_auto_driver::authoring::behavior::Api>,
     report: Option<PathBuf>,
@@ -404,6 +406,15 @@ impl ApplicationHandler for App {
                 if let Err(error) = h.frame(self.target.as_mut()) {
                     self.error = Some(error);
                     e.exit();
+                }
+                #[cfg(windows)]
+                if self.frames == 0 && self.ac_play_start && self.error.is_none() {
+                    // Let the initial resize and DPI events establish the
+                    // viewport before Run can be paused by a viewport change.
+                    if let Err(error) = h.start_selected_play() {
+                        self.error = Some(error);
+                        e.exit();
+                    }
                 }
                 if self.interaction_probe && !h.gesture_active() && h.fail_resource {
                     h.fail_resource = false;
