@@ -41,6 +41,19 @@
 | `th` / `td` | `text-sm font-medium text-left p-2 border-b bg-muted` / `text-sm text-left p-2 border-b` |
 | `separator` / `badge` / `progress` | `w-full h-px bg-border` / `inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold` / `h-2 w-full overflow-hidden rounded-full bg-primary/20` |
 
+缺项补齐（PLAN-136，承接 PLAN-132 r4 计划外裁定）：
+
+| 标签 | 默认类串 | 两端落点 |
+|---|---|---|
+| `select` | `w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground` | 与 input 同一外观；Iced 侧无选择回调的静态下拉也按此行画容器（此前投影忽略 `style`，只有一行裸文字） |
+| `switch` | `inline-flex items-center rounded-full border border-input bg-input px-3 py-1 text-sm text-foreground` | 两端都是胶囊按钮，圆点字形随 `checked` 翻转（`◉`/`○`） |
+| `radio` | `h-4 w-4 rounded-full border border-primary accent-primary` | 原生单选 / Iced `View::Radio` |
+| `a` | `text-primary underline` | `to` 走路由链接，`href` 走普通锚点；Iced 侧是主色下划线文字 |
+| `ul` | `flex flex-col gap-1 pl-6 list-disc` | `list-disc` 是解析器新增的标记类（与 `list-none` 同构）：Vue 取浏览器圆点，Iced 由投影在 `li` 与文本叶前画 `• ` |
+| `popover` | `rounded-md border bg-background p-4 shadow-md text-foreground` | 结构控件：默认行只管面板外观；包面复用触发器 + 锚定面板，开合在宿主侧同一张表 |
+| `tabs` | `flex flex-col gap-2` | 结构控件：包面画触发条 + `default` 命中的面板；触发器是无处理器的按钮 |
+| `tooltip` | `rounded-md border bg-background px-3 py-1.5 text-xs text-foreground shadow-md` | 结构控件：包面没有悬停通道，提示常显在触发器下方 |
+
 按钮：
 
 | 条件 | 结果 |
@@ -95,7 +108,8 @@
 | Vue 模板生成器（AV `widget` 页） | `auto-ui-runtime/src/ui/ace_package_sfc.rs` | 通用元素发射点 `plan132_default_classes`；`text`→`span`；`id` 透传 |
 | Iced 包面（路由页） | `ace_node_desktop/package_view.rs` | `style()` 的默认分支；无点击目标的按钮保持为按钮 |
 | Iced 组件面 | `ace_node_desktop/widgets.rs` | `items()` 的单一取类点；组合面板 `widgets/composite.rs` 的触发器 |
-| Vue 受检渲染器（包面） | `ace_package_sfc/checked_widgets.rs` + `checked_widget_view.js` | 生成时内嵌 `aceBaseDefaults` 与 `aceButtonPresets`（variant × size）；渲染器查表，共用表优先于其残留的逐标签项 |
+| Vue 受检渲染器（包面） | `ace_package_sfc/checked_widgets.rs` + `checked_widget_view.js` | 生成时内嵌 `aceBaseDefaults` 与 `aceButtonPresets`（variant × size）；渲染器查表，共用表优先于其残留的逐标签项。PLAN-136 补了 select/switch/radio/a/tabs/tooltip 族的发射分支（此前直接抛 unsupported element，默认行到不了 DOM） |
+| Vue 组件通道（纯字面量页） | `ace_package_sfc/builtin_widgets.rs` → `auto-ui-compiler `ui_gen::vue``（`VueGenerator::new_shadcn`） | **不接共用表**：含 sheet/select/popover 等的纯字面量页走 shadcn 组件与该生成器自己的预设（见 §6 Sheet 页差异归属） |
 
 三条 Iced 路径都从同一张表取值；同一个页面可能同时经过多条（PLAN-132 实证：
 路由后的页面上，代码块、表格、预览卡由包面渲染，Sheet 的触发器与面板由组合面板
@@ -116,9 +130,16 @@
 - 关闭态浮层不拦截锚点击：关闭的浮层要把锚区域的按下放行给触发器（它负责打开），
   打开态才按"点触发器 = 关闭"处理（回归锚 `closed_popover_lets_the_anchor_button_receive_the_click`）。
 - 交互态取证：`tools/capture-sheet-open.ps1` 用真实点击拍打开/关闭两态并自动判定；
-  实测暗/浅两档均能打开、点面板右上关闭钮后页面与全新关闭页**逐字节相同**。
-  **关闭后焦点不回到触发器**（关闭页与全新页逐字节相同即为此合同）；需要回焦时由作者
-  在 `onclose` 里显式请求。
+  实测暗/浅两档均能打开、点面板右上关闭钮后关闭。
+- **关闭后焦点回到触发器**（PLAN-136，SD-02）：遮罩点击、Esc、关闭钮三条关闭路径
+  都把键盘焦点交还给触发器，触发器显示共用焦点环；关闭页除触发器处的环外与全新页
+  逐像素一致（真窗取证 `tools/focus_return.py`，PLAN-136 第 1 轮）。实现：触发器
+  渲染时把焦点 id 记进按 (会话, 实例, 元素路径) 键控的回焦表，关闭动作（包面
+  `SheetToggle`、组件面 `Collapsible`/`Overlay`）在宿主发布一次性焦点请求，经既有
+  `publish_focus` → `take_focus_request` → `guarded_focus` 链路执行；触发器已不在
+  视图里时请求自然落空，不留悬置请求。文本型触发器（只有文字的 `sheet-trigger`）
+  也登记为可聚焦目标。适用范围：Sheet 与触发器驱动的 Dialog（包面与组件面两条
+  浮层路径）；`drawer`/`alert-dialog` 未纳入（PLAN-136 §10 默认裁定）。
 - **模态宿主是整个窗口**：窗口根入口用 `popover::VirtualWindowScope::window_host` 包住
   （`renderer/devtools.rs` 的 `view_iced` 与 `renderer/projection.rs` 的根），其中的模态
   弹层越过往下滚动槽的裁剪，遮罩铺满客户区、面板贴窗口边缘。两个例外仍取
@@ -147,9 +168,10 @@
 
 - 清单：`examples/ui/ace-base-style-parity/inventory.json`——每个样本一行，绑定路由、
   标签、规则、两端渲染器；单端缺分支的标签在行上以 `missing_branch` 具名登记；
-  两端均无分支的标签登记在 `gaps`（当前：select、switch、radio、a、ul、table、
-  popover、tabs、tooltip；table 的默认值已入表，Vue 模板通道与 Iced 组件面已接，
-  Vue 受检渲染器与 Iced 包面的表格未单独验证）。
+  两端均无分支的标签登记在 `gaps`（当前：table、dialog、sheet。PLAN-136 补齐了
+  select、switch、radio、a、ul、popover、tabs、tooltip 八项，样本在 `/gaps` 页；
+  table 的默认值已入表，Vue 模板通道与 Iced 组件面已接，Vue 受检渲染器与 Iced
+  包面的表格未单独验证）。
 - 反向核对：`crates/auto-ui-runtime/tests/plan132_base_style_inventory.rs` 把清单、
   Demo 源、两端渲染器三方互锁。
 - 对拍：`examples/ui/ace-base-style-parity/tools/parity_report.py` 输出 Vue 左/Iced 右
@@ -173,4 +195,17 @@
     Demo 去掉该类后两端同宽（第 14 轮），渲染器的网格填充行为本身未改；
   - 原生控件外观差异：浏览器复选框深色底色在对拍调色板里留一个未配对色（原生控件，
     非主题令牌）；
-  - Sheet 页在 Vue 侧走 shadcn 组件通道，布局间距与 Iced 不同（差异像素比约 74%）。
+  - **Sheet 页差异归属**（PLAN-136 SD-03；`tools/sheet_blocks.py` 按页面视觉块切分差异掩码，
+    暗色档，整页 71.8%）：全部归 **Vue 组件通道**——含 `sheet` 的纯字面量页在 Vue 侧由
+    `builtin_widgets.rs` → `ui_gen::vue`（`new_shadcn`）生成，该通道不接共用表。
+
+    | 块（逻辑 y） | 占整页差异 | 归属 |
+    |---|---|---|
+    | preview-card（330–660） | 35.6% | 组件通道把 `preview-card` 画成 Plan 409/411 的源码查看器（Auto/Vue 页签 + 代码，默认展开）；Iced 是共用表的居中卡片 |
+    | Properties + table（660–1100） | 47.5% | 组件通道的 table 默认值（`border-collapse`、`th/td px-4 py-2`）与共用表行不同；表头底色与行高随之不同 |
+    | Installation + codeblock（150–290） | 14.6% | 组件通道代码块底色 `zinc-950/27272a`（共用表是 `bg-muted`） |
+    | 标题 + 段落（0–150） | 1.6% | 组件通道把段落排在 h1 之前；标题带 `mb-4/mt-8 text-primary`（共用表：无外边距、`text-foreground`） |
+    | Simple 标题（290–330） | 0.7% | 同上标题外边距与色 |
+
+    这些块在 PLAN-136 的文件范围内无法对齐（改动点是 `auto-ui_compiler::ui_gen::vue` 的
+    默认值与 preview-card 语义，牵动 17 处钉住旧字符串的测试），具名登记为未关闭项。
