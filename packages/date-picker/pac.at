@@ -1,0 +1,6 @@
+name: "date_picker"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "DatePicker"
+title_zh: "日期选择"

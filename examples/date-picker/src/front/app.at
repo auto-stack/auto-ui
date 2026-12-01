@@ -1,0 +1,128 @@
+// app.at — examples/date-picker 独立消费者（PLAN-128 T-03）。
+//
+// 应用持有业务日期、边界、today 与修订号；组件只持有草稿与请求锁。
+// changed 回调按 baseRevision 核对后写回并递增修订，读回面板显示应用
+// 实际持有的值，供产品门在正常控件与 MCP 树上读回。
+// * 单日期：初值 2024-02-29；范围：初值 2024-02-28 … 2024-03-01。
+// * today 固定为 2024-02-14（夹具值，不读本地时钟）。
+// * 边界默认无界；按钮可设置 2024-02-10 … 2024-03-15 或制造 min>max。
+
+use auto.json
+use themes.themes: Auto
+
+widget App {
+    use { package: date_picker from "../../../../packages/date-picker" }
+
+    msg { Init, ToggleTheme, Exit, RequestDate(str), RequestRange(str), Sink(str), ExternalDate, ExternalRange, SetBounds, ClearBounds, BadBounds, ToggleDisabled, ToggleReadOnly }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var runtime_track str = ""
+
+        var date_value str = "2024-02-29"
+        var rev_date int = 0
+        var count_date int = 0
+        var last_date str = ""
+
+        var range_start str = "2024-02-28"
+        var range_end str = "2024-03-01"
+        var rev_range int = 0
+        var count_range int = 0
+        var last_range str = ""
+
+        var min_date str = ""
+        var max_date str = ""
+        var today str = "2024-02-14"
+        var disabled_all bool = false
+        var read_only_all bool = false
+        var errors_seen int = 0
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col (style: "w-full h-full gap-3 p-4 bg-background text-foreground overflow-y-auto") {
+            row (style: "items-center justify-between gap-2") {
+                text "DatePicker 日期选择" { style: "text-lg font-semibold" }
+                button "切换明暗" { onclick: .ToggleTheme }
+            }
+
+            col (style: "rounded-md border border-border p-3 gap-2") {
+                text "单日期（DatePicker）" { style: "text-sm font-semibold" }
+                DatePicker (value: .date_value, minDate: .min_date, maxDate: .max_date, today: .today,
+                    revision: .rev_date, disabled: .disabled_all, readOnly: .read_only_all,
+                    label: "日期", placeholder: "YYYY-MM-DD",
+                    onchanged: .RequestDate, onerror: .Sink) {}
+                text f"单日期读回：${.date_value}" { style: "text-xs text-muted-foreground" }
+            }
+
+            col (style: "rounded-md border border-border p-3 gap-2") {
+                text "日期范围（DateRangePicker）" { style: "text-sm font-semibold" }
+                DateRangePicker (startDate: .range_start, endDate: .range_end, minDate: .min_date, maxDate: .max_date,
+                    today: .today, revision: .rev_range, disabled: .disabled_all, readOnly: .read_only_all,
+                    label: "日期范围",
+                    onchanged: .RequestRange, onerror: .Sink) {}
+                text f"范围读回：${.range_start} … ${.range_end}" { style: "text-xs text-muted-foreground" }
+            }
+
+            col (style: "rounded-md border border-border p-3 gap-2") {
+                text "应用读回" { style: "text-sm font-semibold" }
+                text f"修订：单 ${.rev_date} / 范 ${.rev_range}；事件：单 ${.count_date} / 范 ${.count_range}；配置错误 ${.errors_seen}" { style: "text-xs text-muted-foreground" }
+                text f"边界：${.min_date} … ${.max_date}；今日 ${.today}" { style: "text-xs text-muted-foreground" }
+                text f"最近单日期事件：${.last_date}" { style: "text-xs text-muted-foreground" }
+                text f"最近范围事件：${.last_range}" { style: "text-xs text-muted-foreground" }
+                row (style: "flex-wrap items-center gap-2") {
+                    button "外部更新单日期" { onclick: .ExternalDate }
+                    button "外部清空范围" { onclick: .ExternalRange }
+                    button "设置边界" { onclick: .SetBounds }
+                    button "错误边界" { onclick: .BadBounds }
+                    button "清除边界" { onclick: .ClearBounds }
+                    button "禁用切换" { onclick: .ToggleDisabled }
+                    button "只读切换" { onclick: .ToggleReadOnly }
+                }
+            }
+
+            if .runtime_track == "vm" { button "退出示例" { onclick: .Exit } }
+        }
+    }
+
+    on {
+        .Init -> { .runtime_track = Env.track() }
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+        .Sink(payload) -> { .errors_seen = .errors_seen + 1 }
+        .Exit -> { if .runtime_track == "vm" { Process.exit(0) } }
+
+        .RequestDate(payload) -> {
+            let req = json.parse(payload)
+            .last_date = payload
+            if req.baseRevision == .rev_date {
+                .date_value = req["value"]
+                .rev_date = .rev_date + 1
+                .count_date = .count_date + 1
+            }
+        }
+
+        .RequestRange(payload) -> {
+            let req = json.parse(payload)
+            .last_range = payload
+            if req.baseRevision == .rev_range {
+                .range_start = req["startDate"]
+                .range_end = req["endDate"]
+                .rev_range = .rev_range + 1
+                .count_range = .count_range + 1
+            }
+        }
+
+        .ExternalDate -> { .date_value = "2025-01-01"; .rev_date = .rev_date + 1 }
+        .ExternalRange -> { .range_start = ""; .range_end = ""; .rev_range = .rev_range + 1 }
+        .SetBounds -> { .min_date = "2024-02-10"; .max_date = "2024-03-15" }
+        .BadBounds -> { .min_date = "2024-03-15"; .max_date = "2024-02-10" }
+        .ClearBounds -> { .min_date = ""; .max_date = "" }
+        .ToggleDisabled -> { .disabled_all = !.disabled_all }
+        .ToggleReadOnly -> { .read_only_all = !.read_only_all }
+    }
+}

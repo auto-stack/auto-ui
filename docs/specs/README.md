@@ -53,6 +53,8 @@ language repository's `docs/specs/auto-ui/project.md`.
 
 - [DataTableView](ui/data-table-view.md) — controlled ordering, selection, paging, and Database Studio integration (PLAN-127).
 
+- [DatePicker / DateRangePicker](ui/date-picker.md) — controlled gregorian single-date and range selection with draft/confirm semantics, keyboard grid navigation and the VM/Vue delivery gates (PLAN-128).
+
 ## Structure closure (PLAN-014)
 
 - [UI structure closure](ui/structure-closure.md) — the four-face module

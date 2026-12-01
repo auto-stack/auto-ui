@@ -1,0 +1,4 @@
+name: "date-picker"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI controlled DatePicker and DateRangePicker components (PLAN-128)"

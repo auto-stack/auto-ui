@@ -22,3 +22,8 @@ dep stylekit {
 dep themes {
     path: "../../../packages/themes"
 }
+
+# PLAN-128 T-04：月格导航/日期选择迁入正式包。
+dep date_picker {
+    path: "../../../packages/date-picker"
+}

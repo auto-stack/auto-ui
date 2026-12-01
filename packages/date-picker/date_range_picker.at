@@ -1,0 +1,436 @@
+// date_range_picker.at — DateRangePicker 受控日期范围选择（PLAN-128）。
+//
+// 与 date_picker.at 同一交互模型：调用方持有 startDate/endDate/minDate/
+// maxDate/today/revision；组件持有两端草稿、视图月、键盘光标与请求锁。
+// * changed(str)：{instanceToken, seq, baseRevision, startDate, endDate,
+//   action: set|clear}。范围两端要么均空要么都合法；半空、反序、越界零事件。
+// * 点选：首次点选只定起点（不写业务）；再点选落终点——点在起点之前时
+//   两端排正后等待确认。手输反序以错误提示留草稿。
+// * 外部 revision/当前值/边界真实变化废弃旧草稿与未决动作。
+// * 性能：锁定、月格与翻页边界都读 Tick 维护的缓存（见 date_picker.at）。
+
+use auto.json
+use date_util: idiv, date_valid, date_year, date_month, date_day, format_date, to_serial, from_serial, add_days, in_bounds, week_offset, weekday_of, weekday_header, build_grid, config_code_of, config_message_of, range_error_of
+
+widget DateRangePicker (startDate: str = "", endDate: str = "", minDate: str = "", maxDate: str = "", today: str = "", revision: int = 0, disabled: bool = false, readOnly: bool = false, allowClear: bool = true, weekStart: str = "sun", label: str = "", startPlaceholder: str = "", endPlaceholder: str = "", errorMessage: str = "") {
+    msg { Tick, EditStart(str), EditEnd(str), Apply, Cancel, Clear, Toggle, PrevMonth, NextMonth, PickDay(str), Key(str, str), "changed"(str), "error"(str) }
+
+    model {
+        var interval int = 50
+        var instance_token str = ""
+        var seq int = 0
+        var base_revision int = 0
+        var base_start str = ""
+        var base_end str = ""
+        var base_signature str = ""
+        var seeded bool = false
+        var draft_start str = ""
+        var draft_end str = ""
+        var open bool = false
+        var view_year int = 2000
+        var view_month int = 1
+        var cursor str = ""
+        var key_anchor str = ""
+        var input_err str = ""
+        var pending bool = false
+        var awaiting bool = false
+        var sent_start str = ""
+        var sent_end str = ""
+        var config_code str = ""
+        var config_message str = ""
+        var config_signature str = ""
+        var config_seen bool = false
+        var cells_cache List = []
+        var cells_key str = ""
+        var can_prev_cache bool = false
+        var can_next_cache bool = false
+    }
+
+    computed {
+        locked => .disabled || .readOnly || .config_code != ""
+        range_valid => .draft_start != "" && .draft_end != "" && range_error_of(.draft_start, .draft_end, .minDate, .maxDate) == ""
+        start_err => if .draft_start != "" && !date_valid(.draft_start) { "请输入有效日期（YYYY-MM-DD）" } else if .draft_start != "" && !in_bounds(.draft_start, .minDate, .maxDate) { "日期超出允许范围" } else { "" }
+        end_err => if .draft_end != "" && !date_valid(.draft_end) { "请输入有效日期（YYYY-MM-DD）" } else if .draft_end != "" && !in_bounds(.draft_end, .minDate, .maxDate) { "日期超出允许范围" } else { "" }
+        range_err => if .input_err != "" { .input_err } else if .draft_start != "" && .draft_end != "" && date_valid(.draft_start) && date_valid(.draft_end) && to_serial(.draft_start) > to_serial(.draft_end) { "开始日期不能晚于结束日期" } else { "" }
+        can_apply => .range_valid && !.locked && !.pending
+        can_clear => .allowClear && (.startDate != "" || .endDate != "") && !.locked && !.pending
+        field_caption => if .label == "" { "日期范围" } else { .label }
+        start_placeholder => if .startPlaceholder == "" { "开始日期" } else { .startPlaceholder }
+        end_placeholder => if .endPlaceholder == "" { "结束日期" } else { .endPlaceholder }
+        view_label => "" + .view_year + "年" + .view_month + "月"
+        weekdays => weekday_header(.weekStart)
+        cells => .cells_cache
+        can_prev => .can_prev_cache
+        can_next => .can_next_cache
+        tg_id => f"dr-${.instance_token}-tg"
+    }
+
+    view {
+        col (style: "w-full gap-1.5") {
+            if .label != "" {
+                text .label { style: "text-sm font-medium" }
+            }
+            if .config_message != "" {
+                text .config_message { style: "text-xs font-medium text-destructive" }
+            }
+            row (style: "items-center gap-1.5") {
+                input (value: .draft_start, placeholder: .start_placeholder, label: "开始日期", validationMessage: .start_err,
+                    oninput: .EditStart, onenter: .Apply, disabled: .locked,
+                    style: "h-8 min-w-0 flex-1 rounded-md bg-muted/40 px-2 text-sm") {}
+                text "至" { style: "text-xs text-muted-foreground shrink-0" }
+                input (value: .draft_end, placeholder: .end_placeholder, label: "结束日期", validationMessage: .end_err,
+                    oninput: .EditEnd, onenter: .Apply, disabled: .locked,
+                    style: "h-8 min-w-0 flex-1 rounded-md bg-muted/40 px-2 text-sm") {}
+                button (icon: "calendar", title: if .open { "收起日历" } else { "打开日历" }, onclick: .Toggle,
+                    onkeydown.escape.self.prevent: .Cancel,
+                    disabled: .locked, id: .tg_id, style: "h-8 w-8 shrink-0 rounded-md hover:bg-accent") {}
+            }
+            if .open {
+                col (style: "rounded-md border border-border bg-card p-2 gap-1") {
+                    row (style: "items-center justify-between") {
+                        button (icon: "chevron-left", title: "上一月", onclick: .PrevMonth, disabled: !.can_prev || .locked,
+                            onkeydown.escape.self.prevent: .Cancel, id: f"dr-${.instance_token}-prev", style: "h-8 w-8 p-0") {}
+                        text .view_label { style: "text-sm font-semibold" }
+                        button (icon: "chevron-right", title: "下一月", onclick: .NextMonth, disabled: !.can_next || .locked,
+                            onkeydown.escape.self.prevent: .Cancel, id: f"dr-${.instance_token}-next", style: "h-8 w-8 p-0") {}
+                    }
+                    grid (cols: 7, gap: 0) {
+                        for w in .weekdays {
+                            grid-item {
+                                text w { style: "h-6 text-center text-xs font-medium text-muted-foreground" }
+                            }
+                        }
+                        for c in .cells key: c.date {
+                            grid-item {
+                                button (text: c.label, id: f"dr-${.instance_token}-${c.date}", title: c.date,
+                                    disabled: !c.usable || .locked, class: c.style, onclick: .PickDay(c.date),
+                                    onkeydown.left.self.prevent: .Key(c.date, "left"),
+                                    onkeydown.right.self.prevent: .Key(c.date, "right"),
+                                    onkeydown.up.self.prevent: .Key(c.date, "up"),
+                                    onkeydown.down.self.prevent: .Key(c.date, "down"),
+                                    onkeydown.enter.self.prevent: .Key(c.date, "enter"),
+                                    onkeydown.space.self.prevent: .Key(c.date, "enter"),
+                                    onkeydown.escape.self.prevent: .Cancel) {}
+                            }
+                        }
+                    }
+                    if .range_err != "" {
+                        text .range_err { style: "text-xs text-destructive" }
+                    }
+                    row (style: "items-center justify-between gap-2 pt-1") {
+                        button "清除" (onclick: .Clear, disabled: !.can_clear, id: f"dr-${.instance_token}-clear") {}
+                        row (style: "items-center gap-2") {
+                            button "取消" (onclick: .Cancel, onkeydown.escape.self.prevent: .Cancel, id: f"dr-${.instance_token}-cancel") {}
+                            button "应用" (onclick: .Apply, disabled: !.can_apply, id: f"dr-${.instance_token}-apply") {}
+                        }
+                    }
+                }
+            }
+            if .errorMessage != "" {
+                text .errorMessage { style: "text-xs text-destructive" }
+            }
+        }
+    }
+
+    on {
+        .Tick -> {
+            if .instance_token == "" {
+                .instance_token = str.uuid()
+            }
+
+            // 具名配置错误：只在配置签名变化时重算并通知一次。
+            var config_sig str = .startDate + "|" + .endDate + "|" + .minDate + "|" + .maxDate + "|" + .today + "|" + .weekStart
+            if config_sig != .config_signature || !.config_seen {
+                .config_seen = true
+                .config_signature = config_sig
+                var code str = config_code_of("", .minDate, .maxDate, .today, .weekStart)
+                if code == "" && ((.startDate != "" && !date_valid(.startDate)) || (.endDate != "" && !date_valid(.endDate))) {
+                    code = "invalid-value"
+                }
+                if code != .config_code {
+                    .config_code = code
+                    .config_message = config_message_of(code)
+                    if code != "" {
+                        ."error"(json.stringify({code: code, message: .config_message}))
+                    }
+                }
+            }
+
+            var signature str = .minDate + "|" + .maxDate
+            if !.seeded {
+                .seeded = true
+                .draft_start = .startDate
+                .draft_end = .endDate
+                .cursor = .startDate
+                .base_start = .startDate
+                .base_end = .endDate
+                .base_revision = .revision
+                .base_signature = signature
+                if .startDate != "" && date_valid(.startDate) {
+                    .view_year = date_year(.startDate)
+                    .view_month = date_month(.startDate)
+                } else if .today != "" && date_valid(.today) {
+                    .view_year = date_year(.today)
+                    .view_month = date_month(.today)
+                } else if .minDate != "" && date_valid(.minDate) {
+                    .view_year = date_year(.minDate)
+                    .view_month = date_month(.minDate)
+                } else if .maxDate != "" && date_valid(.maxDate) {
+                    .view_year = date_year(.maxDate)
+                    .view_month = date_month(.maxDate)
+                } else {
+                    .view_year = 2000
+                    .view_month = 1
+                }
+            } else {
+                if .pending && (.draft_start != .sent_start || .draft_end != .sent_end) {
+                    .pending = false
+                }
+                if .startDate != .base_start || .endDate != .base_end || .revision != .base_revision || signature != .base_signature {
+                    var confirmed bool = false
+                    // 以「等待应用反映」标记判定确认；用户的新编辑只清请求锁，
+                    // 不能让刚应用回的值被当成外部替换而丢弃新草稿。
+                    if .awaiting && .startDate == .sent_start && .endDate == .sent_end {
+                        confirmed = true
+                    }
+                    .pending = false
+                    .awaiting = false
+                    if !confirmed {
+                        .draft_start = .startDate
+                        .draft_end = .endDate
+                        .cursor = .startDate
+                        .input_err = ""
+                        .key_anchor = ""
+                        if .startDate != "" && date_valid(.startDate) {
+                            .view_year = date_year(.startDate)
+                            .view_month = date_month(.startDate)
+                        }
+                    }
+                    .base_start = .startDate
+                    .base_end = .endDate
+                    .base_revision = .revision
+                    .base_signature = signature
+                }
+            }
+
+            var grid_key str = "" + .view_year + "|" + .view_month + "|" + .weekStart + "|" + .today + "|" + .draft_start + "|" + .draft_end + "|" + .cursor + "|" + .minDate + "|" + .maxDate
+            if grid_key != .cells_key {
+                .cells_key = grid_key
+                .cells_cache = build_grid(.view_year, .view_month, .weekStart, .today, .draft_start, .draft_end, .cursor, .minDate, .maxDate)
+                var month_serial int = to_serial(format_date(.view_year, .view_month, 1))
+                var floor_serial int = 0
+                if .minDate != "" && date_valid(.minDate) {
+                    floor_serial = to_serial(format_date(date_year(.minDate), date_month(.minDate), 1))
+                }
+                var ceiling_serial int = to_serial("9999-12-01")
+                if .maxDate != "" && date_valid(.maxDate) {
+                    ceiling_serial = to_serial(format_date(date_year(.maxDate), date_month(.maxDate), 1))
+                }
+                .can_prev_cache = month_serial > floor_serial
+                .can_next_cache = month_serial < ceiling_serial
+            }
+        }
+
+        .EditStart(v) -> {
+            if .locked { return }
+            .draft_start = v
+            .input_err = ""
+            .key_anchor = ""
+            if v != "" && date_valid(v) {
+                .cursor = v
+                .view_year = date_year(v)
+                .view_month = date_month(v)
+            }
+        }
+
+        .EditEnd(v) -> {
+            if .locked { return }
+            .draft_end = v
+            .input_err = ""
+            .key_anchor = ""
+            if v != "" && date_valid(v) {
+                .cursor = v
+                .view_year = date_year(v)
+                .view_month = date_month(v)
+            }
+        }
+
+        .Apply -> {
+            // 应用已反映上一请求：就地解锁，不等下一次 Tick（快速连击不被 50ms 窗口吞掉）。
+            if .pending && .awaiting && .startDate == .sent_start && .endDate == .sent_end {
+                .pending = false
+                .awaiting = false
+                .base_start = .startDate
+                .base_end = .endDate
+                .base_revision = .revision
+            }
+                        if .locked || .pending { return }
+            var err str = range_error_of(.draft_start, .draft_end, .minDate, .maxDate)
+            if err != "" {
+                .input_err = err
+                return
+            }
+            if .draft_start == .startDate && .draft_end == .endDate {
+                .input_err = ""
+                return
+            }
+            .seq = .seq + 1
+            .pending = true
+            .awaiting = true
+            .sent_start = .draft_start
+            .sent_end = .draft_end
+            .input_err = ""
+            try {
+                ."changed"(json.stringify({
+                    instanceToken: .instance_token, seq: .seq, baseRevision: .base_revision,
+                    startDate: .draft_start, endDate: .draft_end, action: "set"
+                }))
+            } catch {}
+        }
+
+        .Clear -> {
+            // 应用已反映上一请求：就地解锁，不等下一次 Tick（快速连击不被 50ms 窗口吞掉）。
+            if .pending && .awaiting && .startDate == .sent_start && .endDate == .sent_end {
+                .pending = false
+                .awaiting = false
+                .base_start = .startDate
+                .base_end = .endDate
+                .base_revision = .revision
+            }
+                        if .locked || .pending || !.allowClear { return }
+            if .startDate == "" && .endDate == "" { return }
+            .seq = .seq + 1
+            .pending = true
+            .awaiting = true
+            .sent_start = ""
+            .sent_end = ""
+            .draft_start = ""
+            .draft_end = ""
+            .cursor = ""
+            .input_err = ""
+            try {
+                ."changed"(json.stringify({
+                    instanceToken: .instance_token, seq: .seq, baseRevision: .base_revision,
+                    startDate: "", endDate: "", action: "clear"
+                }))
+            } catch {}
+        }
+
+        .Cancel -> {
+            if .locked { return }
+            .draft_start = .base_start
+            .draft_end = .base_end
+            .cursor = .base_start
+            .key_anchor = ""
+            .input_err = ""
+            .pending = false
+            .awaiting = false
+            .open = false
+            if .base_start != "" && date_valid(.base_start) {
+                .view_year = date_year(.base_start)
+                .view_month = date_month(.base_start)
+            }
+            if Env.track() == "vm" {
+                ui.focus("EditStart")
+            }
+        }
+
+        .Toggle -> {
+            if .locked { return }
+            .open = !.open
+            .key_anchor = ""
+            if .open && .draft_start != "" && date_valid(.draft_start) {
+                .cursor = .draft_start
+                .view_year = date_year(.draft_start)
+                .view_month = date_month(.draft_start)
+            }
+        }
+
+        .PrevMonth -> {
+            if .locked || !.can_prev { return }
+            var total int = .view_year * 12 + (.view_month - 1) - 1
+            if total < 0 { total = 0 }
+            .view_year = idiv(total, 12)
+            .view_month = total % 12 + 1
+        }
+
+        .NextMonth -> {
+            if .locked || !.can_next { return }
+            var total int = .view_year * 12 + (.view_month - 1) + 1
+            .view_year = idiv(total, 12)
+            .view_month = total % 12 + 1
+        }
+
+        // ── 点选：无起点或两端齐全 → 新起点；只有起点 → 落终点，反序则排正 ──
+        .PickDay(d) -> {
+            if .locked { return }
+            if !date_valid(d) || !in_bounds(d, .minDate, .maxDate) { return }
+            .cursor = d
+            .key_anchor = ""
+            .input_err = ""
+            if .draft_start == "" || (.draft_start != "" && .draft_end != "") {
+                .draft_start = d
+                .draft_end = ""
+            } else {
+                var previous str = .draft_start
+                .draft_end = d
+                if date_valid(previous) && to_serial(d) < to_serial(previous) {
+                    .draft_start = d
+                    .draft_end = previous
+                }
+            }
+        }
+
+        .Key(d, key) -> {
+            if .locked { return }
+            var base str = d
+            if d == .key_anchor && .cursor != "" {
+                base = .cursor
+            }
+            .key_anchor = d
+            if key == "enter" {
+                // Enter 与点选同一规则（handler 内不能调用另一 handler）。
+                if date_valid(base) && in_bounds(base, .minDate, .maxDate) {
+                    .cursor = base
+                    .input_err = ""
+                    if .draft_start == "" || (.draft_start != "" && .draft_end != "") {
+                        .draft_start = base
+                        .draft_end = ""
+                    } else {
+                        var previous str = .draft_start
+                        .draft_end = base
+                        if date_valid(previous) && to_serial(base) < to_serial(previous) {
+                            .draft_start = base
+                            .draft_end = previous
+                        }
+                    }
+                }
+                return
+            }
+            if !date_valid(base) { return }
+            var step int = 0
+            if key == "left" { step = -1 }
+            if key == "right" { step = 1 }
+            if key == "up" { step = -7 }
+            if key == "down" { step = 7 }
+            if step == 0 { return }
+            var target str = add_days(base, step)
+            if !in_bounds(target, .minDate, .maxDate) { return }
+            .cursor = target
+            var moved bool = false
+            if date_year(target) != .view_year || date_month(target) != .view_month {
+                var first str = format_date(.view_year, .view_month, 1)
+                let col int = (weekday_of(.view_year, .view_month, 1) + 7 - week_offset(.weekStart)) % 7
+                let z int = to_serial(target) - to_serial(first) + col
+                if z < 0 || z > 41 {
+                    moved = true
+                    .view_year = date_year(target)
+                    .view_month = date_month(target)
+                }
+            }
+            if moved && Env.track() == "vm" {
+                ui.focus(f"[id='dr-${.instance_token}-${target}']")
+            }
+        }
+    }
+}

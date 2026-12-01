@@ -1,23 +1,24 @@
+use auto.json
 use calendar_store: CalendarStore
-use calendar_util: build_month_grid, month_name
 
 // PLAN-037 T-02：接入官方主题包。family 选择经 theme_name + design 绑定；
-// 模式仍由既有 dark_mode（store 主权 → App 镜像）承担；今天/选中/其他月
-// 身份色与月份业务零改动（换肤不改变日期/选中/事件）。
+// 模式仍由既有 dark_mode（store 主权 → App 镜像）承担。
 use themes.themes: Auto, Solarized
 
 use stylekit.styles: caption_text
-style nav_round_btn = "w-10 h-10 rounded-full hover:bg-accent text-foreground font-bold"
 style settings_label = "text-xs text-muted-foreground font-medium"
 style theme_btn_idle = "flex-1 py-1 px-2 text-xs font-medium rounded-md text-muted-foreground hover:bg-accent border border-border bg-transparent transition-colors"
 style theme_btn_active = "flex-1 py-1 px-2 text-xs font-medium rounded-md bg-primary text-primary-foreground transition-colors"
 
 widget App {
+    // PLAN-128 T-04：月格导航与日期选择迁入正式包 DatePicker；应用持有
+    // 已选日/今天与业务确认（revision），组件只持有草稿与视图月。
+    use { package: date_picker from "../../../../../packages/date-picker" }
+
     msg {
-        PrevMonth,
-        NextMonth,
+        Init,
         Today,
-        SelectDay(str),
+        ApplyDate(str),
         ToggleSettings,
         ToggleDarkMode,
         SetTheme(str),
@@ -29,9 +30,8 @@ widget App {
         var accent_color str = "indigo"
         // PLAN-037：主题族选择（默认 Auto；pac `theme: "light"` 显式默认保留）
         var theme_name str = "Auto"
-        // Plan 448 F: weekday header as a list + for (replacing seven
-        // hand-unrolled grid-item lines).
-        var weekday_labels = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        // PLAN-128：应用侧修订号，随每次已确认选择递增。
+        var revision int = 0
     }
 
     // 主题/模式选择器（C-14：数据绑定，同帧校验发布；PLAN-037）
@@ -40,74 +40,36 @@ widget App {
         mode: if .dark_mode { "dark" } else { "light" }
     }
 
-    // Plan 522: derived grid as computed — month_name / build_month_grid are
-    // use-imported module fns; the vue SFC transpiles them into the script
-    // (no more ×4 handler recalc chain in the store).
-    computed {
-        month_label => month_name(.store.month)
-        days => build_month_grid(.store.year, .store.month, .store.today, .store.selected_date)
-    }
-
     view {
         col {
             style: "min-h-screen bg-muted/30 p-4 items-center justify-center"
             col {
-                style: "w-[448px] p-6 bg-card border border-border rounded-2xl shadow-lg"
+                style: "w-[448px] p-6 bg-card border border-border rounded-2xl shadow-lg gap-4"
 
-                // Header (Nav + Title)
+                // Header (Title + Today)
                 row {
                     style: "w-full items-center justify-between"
-                    button "<" {
-                        onclick: .PrevMonth
-                        variant: "ghost"
-                        style: nav_round_btn
-                    }
                     col {
-                        style: "items-center"
-                        text .month_label { style: "text-2xl font-bold text-foreground" }
-                        text f"${.store.year}" { style: "text-sm text-muted-foreground" }
+                        style: "items-start"
+                        text "日历" { style: "text-2xl font-bold text-foreground" }
+                        text "月份导航与日期选择由 DatePicker 提供" { style: "text-sm text-muted-foreground" }
                     }
-                    row {
-                        style: "gap-2 items-center"
-                        button "Today" {
-                            onclick: .Today
-                            variant: "ghost"
-                            style: "px-3 h-10 rounded-full hover:bg-accent text-foreground text-sm font-semibold"
-                        }
-                        button ">" {
-                            onclick: .NextMonth
-                            variant: "ghost"
-                            style: nav_round_btn
-                        }
+                    button "Today" {
+                        onclick: .Today
+                        variant: "ghost"
+                        style: "px-3 h-10 rounded-full hover:bg-accent text-foreground text-sm font-semibold"
                     }
                 }
 
-                // Weekday headers
-                grid {
-                    cols: 7
-                    gap: 0
-                    style: "w-full mt-4"
-                    for d in .weekday_labels {
-                        grid-item { text d { style: "text-xs font-semibold text-muted-foreground text-center py-2" } }
-                    }
-                }
-
-                // Days Grid
-                grid {
-                    cols: 7
-                    gap: 0
-                    style: "w-full mt-2"
-                    for cell in .days {
-                        grid-item {
-                            button cell.label { variant: "ghost", onclick: .SelectDay(cell.date), class: cell.cell_class }
-                        }
-                    }
-                }
+                // PLAN-128：月格、上一月/下一月、键盘与输入校验均在包内。
+                DatePicker (value: .store.selected_date, today: .store.today, revision: .revision,
+                    allowClear: false, defaultOpen: true, placeholder: "YYYY-MM-DD",
+                    onchanged: .ApplyDate) {}
 
                 // Settings popup (015-notes style)
                 if .store.show_settings {
                     col {
-                        style: "mt-4 p-3.5 bg-card border border-border rounded-xl gap-3 shadow-lg"
+                        style: "p-3.5 bg-card border border-border rounded-xl gap-3 shadow-lg"
                         row {
                             style: "items-center justify-between"
                             text "Settings" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
@@ -162,7 +124,7 @@ widget App {
 
                 // Footer: Settings button in bottom-left + selected date display
                 row {
-                    style: "w-full items-center justify-between mt-4 pt-3 border-t border-border"
+                    style: "w-full items-center justify-between pt-3 border-t border-border"
                     button "⚙ Settings" {
                         onclick: .ToggleSettings
                         variant: "ghost"
@@ -187,20 +149,17 @@ widget App {
             .accent_color = .store.accent_color
         }
 
-        .PrevMonth -> {
-            store.PrevMonth()
-        }
-
-        .NextMonth -> {
-            store.NextMonth()
-        }
-
         .Today -> {
             store.Today()
         }
 
-        .SelectDay(date) -> {
-            store.SelectDay(date)
+        // PLAN-128：应用按 baseRevision 核对后写回已选日并递增修订。
+        .ApplyDate(payload) -> {
+            let req = json.parse(payload)
+            if req.baseRevision == .revision {
+                store.ApplyDate(req["value"])
+                .revision = .revision + 1
+            }
         }
 
         .ToggleSettings -> {

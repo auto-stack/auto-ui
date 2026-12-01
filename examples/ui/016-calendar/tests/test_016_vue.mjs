@@ -63,15 +63,15 @@ async function main() {
   const calState = () => page.evaluate(() => {
     const st = document.querySelector('#app').__vue_app__._instance.setupState;
     const store = st.store && (st.store.value ?? st.store);
-    return {
-      year: String(store.year), month: String(store.month),
-      selected: String(store.selected_date),
-    };
+    return { selected: String(store.selected_date) };
   });
+  // PLAN-128: the package owns the view month; read it from the rendered label.
+  const viewMonth = async () => (await page.locator('text=/^\\d{4}年\\d{1,2}月$/').first().textContent()).trim();
+  const pickDay = async (title) => { await page.locator(`button[title="${title}"]`).first().click(); };
 
   // Original business markers.
   const body = await page.textContent('body');
-  for (const marker of ['Today', 'Selected:', 'Su', 'Mo']) {
+  for (const marker of ['Today', 'Selected:', '日', '一']) {
     check(`content marker: ${marker}`, body.includes(marker));
   }
   await page.screenshot({ path: path.join(outDir, '016_vue_initial.png'), fullPage: true });
@@ -80,12 +80,15 @@ async function main() {
   check('boot Auto/light bg = 0 0% 100% (pac theme:"light" preserved)',
     (await themeRoot()) === '0 0% 100%');
 
-  // Select day 15.
-  const before = await calState();
-  await page.getByRole('button', { name: '15', exact: true }).first().click();
+  // Pick day 15 (draft) and confirm through 应用.
+  const before = await viewMonth();
+  await pickDay('2026-06-15');
+  await page.waitForTimeout(200);
+  check('day click only drafts', (await calState()).selected === '2026-06-17');
+  await page.getByRole('button', { name: '应用', exact: true }).click();
   await page.waitForTimeout(400);
   const afterSel = await calState();
-  check('day 15 selected updates store', afterSel.selected.includes('-15'), afterSel.selected);
+  check('day 15 confirmed updates store', afterSel.selected.includes('-15'), afterSel.selected);
 
   // Theme 2x2 with selection preservation.
   await drive('Solarized', true);
@@ -95,14 +98,14 @@ async function main() {
   await page.screenshot({ path: path.join(outDir, '016_vue_solarized_dark.png'), fullPage: true });
 
   // Month nav across theme: advance and come back, selection intact.
-  await page.getByRole('button', { name: '>', exact: true }).click();
+  await page.getByRole('button', { name: '下一月', exact: true }).click();
   await page.waitForTimeout(400);
-  const afterNext = await calState();
-  check('NextMonth advances under dark theme', afterNext.month !== before.month || afterNext.year !== before.year,
-    `${before.year}-${before.month} -> ${afterNext.year}-${afterNext.month}`);
-  check('selection preserved across nav+theme', afterNext.selected === afterSel.selected);
-  await page.getByRole('button', { name: '<', exact: true }).click();
+  const afterNext = await viewMonth();
+  check('下一月 advances under dark theme', afterNext === '2026年7月', `${before} -> ${afterNext}`);
+  check('selection preserved across nav+theme', (await calState()).selected === afterSel.selected);
+  await page.getByRole('button', { name: '上一月', exact: true }).click();
   await page.waitForTimeout(400);
+  check('上一月 returns', (await viewMonth()) === before);
 
   for (const [t, d] of [['Solarized', false], ['Auto', true], ['Auto', false]]) {
     await drive(t, d);

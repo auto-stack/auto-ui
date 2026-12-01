@@ -1,5 +1,12 @@
 # 016-calendar — Month-View Calendar
 
+> **PLAN-128（2026-12-01）**：月格、上一月/下一月导航与日期选择由正式包
+> [`DatePicker`](../../../packages/date-picker/README.md) 提供（`defaultOpen: true`）。
+> 应用只持有已选日/今天与确认修订号（`store.selected_date`、`revision`），点选日期先写草稿，
+> 「应用」后经 `changed` 写回 store。`calendar_util.at` 与 store 的 `year/month` 已删除。
+> 回归：`tests/test_016_vm.py`（17/17）；`tests/test_016_vue.mjs` 已同步到新控件。
+> 下文为历史设计说明，示例代码不再反映当前 `app.at`。
+
 A month-view calendar grid with 7 columns, date cells, event highlights, and previous/next month navigation.
 
 ## Concepts

@@ -1,0 +1,15 @@
+name: "date-picker-demo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "DatePicker 日期选择"
+title_zh: "日期选择"
+window: "480x680"
+
+dep date_picker {
+    path: "../../packages/date-picker"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

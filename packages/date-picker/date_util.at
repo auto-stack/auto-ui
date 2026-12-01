@@ -1,0 +1,336 @@
+// date_util.at — DatePicker / DateRangePicker 共享日期运算（PLAN-128）。
+//
+// 全部为纯 Auto（无 #[vm]），VM 与 Vue 同源计算。日期是无时区的公历日历值，
+// 规范文本固定为 YYYY-MM-DD，首版范围 0001-01-01 … 9999-12-31。
+// * 解析只接受规范文本：长度 10、第 5/8 位为 "-"、其余全为数字，且日存在。
+// * 相邻日与加减天数用公历序号（days_from_civil）计算，不依赖本地时钟。
+// * 除法一律走 idiv（先减余数再除），保证 VM 整数除与 JS 浮点除同得整数。
+
+/// 非负整数除：VM 整数除与 JS 浮点除同得整数。
+pub fn idiv(a int, b int) int {
+    return (a - a % b) / b
+}
+
+pub fn is_leap(y int) bool {
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+pub fn days_in_month(y int, m int) int {
+    let dim [12]int = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if m == 2 && is_leap(y) {
+        return 29
+    }
+    return dim[m - 1]
+}
+
+/// 单个数字字符 → 0..9；非数字 → -1。
+pub fn digit_of(ch str) int {
+    if ch == "0" { return 0 }
+    if ch == "1" { return 1 }
+    if ch == "2" { return 2 }
+    if ch == "3" { return 3 }
+    if ch == "4" { return 4 }
+    if ch == "5" { return 5 }
+    if ch == "6" { return 6 }
+    if ch == "7" { return 7 }
+    if ch == "8" { return 8 }
+    if ch == "9" { return 9 }
+    return -1
+}
+
+/// 从 from 起取 count 个数字字符组成整数；含非数字 → -1。
+pub fn digits_num(s str, from int, count int) int {
+    var n int = 0
+    var i int = 0
+    while i < count {
+        let dg int = digit_of(s.substr(from + i, 1))
+        if dg < 0 {
+            return -1
+        }
+        n = n * 10 + dg
+        i = i + 1
+    }
+    return n
+}
+
+/// 规范文本且日存在（1900-02-29 / 2023-02-29 为 false，2000-02-29 为 true）。
+pub fn date_valid(s str) bool {
+    if s.len() != 10 {
+        return false
+    }
+    if s.substr(4, 1) != "-" || s.substr(7, 1) != "-" {
+        return false
+    }
+    let y int = digits_num(s, 0, 4)
+    let m int = digits_num(s, 5, 2)
+    let d int = digits_num(s, 8, 2)
+    if y < 1 || m < 1 || m > 12 || d < 1 {
+        return false
+    }
+    return d <= days_in_month(y, m)
+}
+
+pub fn date_year(s str) int {
+    return digits_num(s, 0, 4)
+}
+
+pub fn date_month(s str) int {
+    return digits_num(s, 5, 2)
+}
+
+pub fn date_day(s str) int {
+    return digits_num(s, 8, 2)
+}
+
+/// 年份补零到 4 位，月/日补零到 2 位。
+pub fn format_date(y int, m int, d int) str {
+    var ys str = y.to_string()
+    while ys.len() < 4 {
+        ys = "0" + ys
+    }
+    var ms str = m.to_string()
+    if m < 10 {
+        ms = "0" + ms
+    }
+    var ds str = d.to_string()
+    if d < 10 {
+        ds = "0" + ds
+    }
+    return ys + "-" + ms + "-" + ds
+}
+
+/// Sakamoto 星期：0=周日 … 6=周六。
+pub fn weekday_of(y int, m int, d int) int {
+    let t [12]int = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    var yy int = y
+    if m < 3 {
+        yy = y - 1
+    }
+    let sum int = yy + idiv(yy, 4) - idiv(yy, 100) + idiv(yy, 400) + t[m - 1] + d
+    return sum % 7
+}
+
+/// 公历序号（days_from_civil，0001-01-01 = 0）。输入须已通过 date_valid。
+pub fn to_serial(s str) int {
+    let y int = date_year(s)
+    let m int = date_month(s)
+    let d int = date_day(s)
+    var yy int = y
+    if m <= 2 {
+        yy = y - 1
+    }
+    let era int = idiv(yy, 400)
+    let yoe int = yy - era * 400
+    var mp int = m + 9
+    if m > 2 {
+        mp = m - 3
+    }
+    let doy int = idiv(153 * mp + 2, 5) + d - 1
+    let doe int = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+/// 公历序号 → 日期（序号须落在 0001-01-01 … 9999-12-31 内）。
+pub fn from_serial(z int) str {
+    var zz int = z + 719468
+    let era int = idiv(zz, 146097)
+    let doe int = zz - era * 146097
+    let yoe int = idiv(doe - idiv(doe, 1460) + idiv(doe, 36524) - idiv(doe, 146096), 365)
+    var y int = yoe + era * 400
+    let doy int = doe - (365 * yoe + idiv(yoe, 4) - idiv(yoe, 100))
+    let mp int = idiv(5 * doy + 2, 153)
+    let d int = doy - idiv(153 * mp + 2, 5) + 1
+    var m int = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return format_date(y, m, d)
+}
+
+pub fn max_serial() int {
+    return to_serial("9999-12-31")
+}
+
+/// s 加 n 天，结果夹在公历范围内。输入须有效。
+pub fn add_days(s str, n int) str {
+    var z int = to_serial(s) + n
+    if z < 0 {
+        z = 0
+    }
+    if z > max_serial() {
+        z = max_serial()
+    }
+    return from_serial(z)
+}
+
+/// 上下界均包含；空串表示无界。输入须有效。
+pub fn in_bounds(s str, lo str, hi str) bool {
+    let z int = to_serial(s)
+    if lo != "" && date_valid(lo) && z < to_serial(lo) {
+        return false
+    }
+    if hi != "" && date_valid(hi) && z > to_serial(hi) {
+        return false
+    }
+    return true
+}
+
+/// 周起始列偏移：周一 = 1，其余（默认周日）= 0。
+pub fn week_offset(ws str) int {
+    if ws == "mon" {
+        return 1
+    }
+    return 0
+}
+
+/// 星期表头按周起始轮转。
+pub fn weekday_header(ws str) -> [7]str {
+    if ws == "mon" {
+        return ["一", "二", "三", "四", "五", "六", "日"]
+    }
+    return ["日", "一", "二", "三", "四", "五", "六"]
+}
+
+/// 单元格状态：base/other/today/range/end/disabled/focus 互斥优先级合成样式。
+pub fn cell_style(s str, in_month bool, td str, sel str, sel_end str, in_range bool, cur str, usable bool) str {
+    var st str = "h-8 w-8 rounded-md p-0 text-sm justify-center "
+    if s == sel || (sel_end != "" && s == sel_end) {
+        st = st + "bg-primary text-primary-foreground font-semibold"
+    } else {
+        if in_range {
+            st = st + "bg-primary/15 text-foreground"
+        } else {
+            if in_month {
+                st = st + "text-foreground hover:bg-accent"
+            } else {
+                st = st + "text-muted-foreground hover:bg-accent"
+            }
+        }
+        if s == td && td != "" {
+            st = st + " font-semibold underline"
+        }
+        if usable == false {
+            st = st + " opacity-40"
+        }
+    }
+    if cur != "" && s == cur {
+        st = st + " ring-2 ring-primary ring-offset-1 ring-offset-background"
+    }
+    return st
+}
+
+/// 42 格（6 周）月格。每格 {id, date, label, inMonth, usable, style}：
+/// id 等于日期（公历范围外的补位格用 none-<序号>），生成器以 item.id 作为
+/// Vue keyed 列表的键，所以高亮变化重建对象时 DOM 按日期复用、焦点不丢；
+/// 原生按 id 保留焦点。sel_end 非空表示范围高亮；lo/hi 之外不可用。
+pub fn build_grid(y int, m int, ws str, td str, sel str, sel_end str, cur str, lo str, hi str) List {
+    var cells = []
+    let first str = format_date(y, m, 1)
+    let col int = (weekday_of(y, m, 1) + 7 - week_offset(ws)) % 7
+    let z0 int = to_serial(first) - col
+    let maxz int = max_serial()
+    var loz int = -1
+    if lo != "" && date_valid(lo) {
+        loz = to_serial(lo)
+    }
+    var hiz int = maxz + 1
+    if hi != "" && date_valid(hi) {
+        hiz = to_serial(hi)
+    }
+    var range_lo int = -1
+    var range_hi int = -1
+    if sel != "" && sel_end != "" && date_valid(sel) && date_valid(sel_end) {
+        range_lo = to_serial(sel)
+        range_hi = to_serial(sel_end)
+    }
+    var i int = 0
+    while i < 42 {
+        let z int = z0 + i
+        var usable bool = z >= 0 && z <= maxz && z >= loz && z <= hiz
+        if lo != "" && loz < 0 {
+            usable = false
+        }
+        if hi != "" && hiz > maxz {
+            usable = false
+        }
+        var s str = ""
+        var cell_id str = "none-" + i.to_string()
+        if z >= 0 && z <= maxz {
+            s = from_serial(z)
+            cell_id = s
+        }
+        let in_m bool = s != "" && date_month(s) == m && date_year(s) == y
+        var label str = ""
+        if s != "" {
+            label = date_day(s).to_string()
+        }
+        // 区间内：严格介于两端之间（按公历序号比较）。
+        var in_range bool = z > range_lo && z < range_hi
+        cells.push({
+            id: cell_id, date: s, label: label, inMonth: in_m, usable: usable,
+            style: cell_style(s, in_m, td, sel, sel_end, in_range, cur, usable)
+        })
+        i = i + 1
+    }
+    return cells
+}
+
+/// 配置错误码：受控值无效 > 边界无效 > today 无效 > weekStart 无效 > min > max。
+pub fn config_code_of(cur str, lo str, hi str, td str, ws str) str {
+    if cur != "" && !date_valid(cur) {
+        return "invalid-value"
+    }
+    if (lo != "" && !date_valid(lo)) || (hi != "" && !date_valid(hi)) {
+        return "invalid-bounds"
+    }
+    if td != "" && !date_valid(td) {
+        return "invalid-today"
+    }
+    if ws != "sun" && ws != "mon" {
+        return "invalid-week-start"
+    }
+    if lo != "" && hi != "" && to_serial(lo) > to_serial(hi) {
+        return "min-after-max"
+    }
+    return ""
+}
+
+/// 配置错误码 → 可见文本（与 pagination 同形：`date-picker: …`）。
+pub fn config_message_of(code str) str {
+    if code == "invalid-value" {
+        return "date-picker: 当前值不是有效日期（YYYY-MM-DD）"
+    }
+    if code == "invalid-bounds" {
+        return "date-picker: minDate/maxDate 不是有效日期"
+    }
+    if code == "invalid-today" {
+        return "date-picker: today 不是有效日期"
+    }
+    if code == "invalid-week-start" {
+        return "date-picker: weekStart 只能为 sun 或 mon"
+    }
+    if code == "min-after-max" {
+        return "date-picker: minDate 不能晚于 maxDate"
+    }
+    return ""
+}
+
+/// 范围草稿两端的输入错误：半空、无效、反序分别具名；合法为空串。
+pub fn range_error_of(start str, end str, lo str, hi str) str {
+    if start == "" || end == "" {
+        return "请填写开始和结束日期"
+    }
+    if !date_valid(start) || !date_valid(end) {
+        return "请输入有效日期（YYYY-MM-DD）"
+    }
+    if to_serial(start) > to_serial(end) {
+        return "开始日期不能晚于结束日期"
+    }
+    if !in_bounds(start, lo, hi) || !in_bounds(end, lo, hi) {
+        return "日期超出允许范围"
+    }
+    return ""
+}
