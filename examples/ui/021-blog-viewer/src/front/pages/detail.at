@@ -144,7 +144,7 @@ widget detail {
     on {
         .Init -> {
             .post_id = router.param("id").to_int()
-            .article = get_post(.post_id)
+            .article = get_post(.post_id).await
             if .article != None {
                 .paragraphs = .article.body.split("\n\n")
             }
@@ -156,7 +156,7 @@ widget detail {
         }
         .Clap -> {
             store.ClapPost(.post_id)
-            .article = get_post(.post_id)
+            .article = get_post(.post_id).await
         }
         .AskDelete -> {
             .show_delete_confirm = true

@@ -1262,3 +1262,121 @@ node ListProbe {
         "{record_states:?}"
     );
 }
+
+/// PLAN-1174 (V-01/V-02 AutoUI AC bridge): a two-instance AC package app whose
+/// store declares BOTH a bare `var items = []` (uniquely projected to
+/// `List<Article>`) AND an optional record `var current ?Article = None`.
+/// Verifies `None` -> `Some(Article)` -> `None` read-back and full isolation
+/// between instance 0 and instance 1.
+#[test]
+fn ac_node_desktop_projects_bare_store_list_and_optional_record_with_two_instances() {
+    if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none()
+        || std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB").is_none()
+        || std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_none()
+    {
+        eprintln!("SKIP: prepared AC runtime / UI980 provider env vars are not set");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj = dir.path();
+    std::fs::create_dir_all(proj.join("src/front")).unwrap();
+    std::fs::write(
+        proj.join("src/front/blog_store.at"),
+        r#"pub type Article {
+    id int
+    title str
+}
+
+store BlogStore {
+    model {
+        var items = []
+        var current ?Article = None
+    }
+    msg { Select, Clear }
+    on {
+        .Select -> {
+            .items.push(Article { id: 7, title: "Hello" })
+            .current = Some(Article { id: 7, title: "Hello" })
+        }
+        .Clear -> {
+            .current = None
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let app_at = proj.join("src/front/app.at");
+    std::fs::write(
+        &app_at,
+        r#"use blog_store: BlogStore, Article
+
+widget App {
+    msg { Select, Clear }
+    model {
+        var ready bool = true
+    }
+    view {
+        col {
+            button "Select" { onclick: .Select }
+            button "Clear" { onclick: .Clear }
+        }
+    }
+    on {
+        .Select -> { store.Select() }
+        .Clear -> { store.Clear() }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let prev = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let load = NodeDesktopBridge::load_app(&app_at, 2, &|s| s.to_string());
+    match prev {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    }
+    let mut bridge = load.expect("store bare list + optional record loads as AC");
+    bridge.open().expect("open");
+    assert_eq!(bridge.evidence()["engine"], "ac");
+
+    let field_of = |b: &NodeDesktopBridge, inst: usize, name: &str| -> AceStateValue {
+        b.states(inst)
+            .expect("instance states")
+            .into_iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("missing cell `{name}`"))
+    };
+
+    // 1) Both instances start empty (`[]` and `None`).
+    assert_eq!(field_of(&bridge, 0, "st_items"), AceStateValue::List(vec![]));
+    assert_eq!(field_of(&bridge, 0, "st_current"), AceStateValue::List(vec![]));
+    assert_eq!(field_of(&bridge, 1, "st_items"), AceStateValue::List(vec![]));
+    assert_eq!(field_of(&bridge, 1, "st_current"), AceStateValue::List(vec![]));
+
+    // 2) Select on instance 0: both bare list and optional record read back Article{7, "Hello"}; instance 1 stays empty.
+    let want = AceStateValue::List(vec![AceStateValue::Record(vec![
+        ("id".to_string(), AceStateValue::Int(7)),
+        ("title".to_string(), AceStateValue::Str("Hello".to_string())),
+    ])]);
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Select", &[]),
+        auto_ui_runtime::ui::ace_node_desktop::StepOutcome::Dispatched { .. }
+    ));
+    assert_eq!(field_of(&bridge, 0, "st_items"), want);
+    assert_eq!(field_of(&bridge, 0, "st_current"), want);
+    assert_eq!(field_of(&bridge, 1, "st_items"), AceStateValue::List(vec![]), "instance 1 isolated");
+    assert_eq!(field_of(&bridge, 1, "st_current"), AceStateValue::List(vec![]), "instance 1 isolated");
+
+    // 3) Clear on instance 0: optional record returns to None (`[]`); bare list keeps its row; instance 1 untouched.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "Clear", &[]),
+        auto_ui_runtime::ui::ace_node_desktop::StepOutcome::Dispatched { .. }
+    ));
+    assert_eq!(field_of(&bridge, 0, "st_current"), AceStateValue::List(vec![]));
+    assert_eq!(field_of(&bridge, 0, "st_items"), want);
+    assert_eq!(field_of(&bridge, 1, "st_current"), AceStateValue::List(vec![]));
+}

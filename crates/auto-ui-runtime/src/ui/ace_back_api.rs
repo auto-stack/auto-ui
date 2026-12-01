@@ -29,6 +29,288 @@ impl BackendTarget {
     }
 }
 
+/// PLAN-1174 (V-01): project bare `var <field> = []` store model fields whose
+/// assignments uniquely match a checked `GET <path> -> []Record` endpoint in
+/// `src/back/api.at` (017-chat `contacts`/`messages`, 018-book-reader `books`).
+///
+/// Any field with zero matching endpoints, an unknown/ambiguous path, or
+/// conflicting record types across assignments is left untouched as bare `[]`
+/// so the checked front door rejects it by name.
+pub(super) fn project_store_http_lists(app_at: &Path, units: &mut [PackageModuleInput]) {
+    let Some(path) = app_at
+        .ancestors()
+        .skip(1)
+        .take(3)
+        .find_map(auto_lang_core::config::resolve_back_api)
+    else {
+        return;
+    };
+    let Ok(source) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(ast) = auto_lang_core::Parser::from(source.as_str()).parse() else {
+        return;
+    };
+    let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
+    let contract = ApiContract::build(&api);
+
+    // Map unique 0-arg GET paths -> (fn_name, record_name) when returning `[]Record`.
+    // Ambiguous paths (>1 matching endpoint) map to `None`.
+    let mut by_path: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
+    for endpoint in &contract.endpoints {
+        if endpoint.method != "GET"
+            || endpoint.response != ResponseKind::Json
+            || !endpoint.params.is_empty()
+            || !identifier(&endpoint.fn_name)
+        {
+            continue;
+        }
+        let trimmed = endpoint.response_decl.trim();
+        let response_decl = trimmed
+            .strip_prefix('~')
+            .map(str::trim)
+            .or_else(|| {
+                trimmed
+                    .strip_prefix("Future<")
+                    .and_then(|rest| rest.strip_suffix('>'))
+                    .map(str::trim)
+            })
+            .unwrap_or(trimmed);
+        let Some(JsonType::List(inner)) = JsonType::parse(response_decl, &api.types) else {
+            continue;
+        };
+        let JsonType::Record(record) = inner.as_ref() else {
+            continue;
+        };
+        if record_fields(&api.types, record).is_err() {
+            continue;
+        }
+        let key = endpoint.path.trim().to_string();
+        by_path
+            .entry(key)
+            .and_modify(|slot| *slot = None)
+            .or_insert_with(|| Some((endpoint.fn_name.clone(), record.clone())));
+    }
+    let unique_endpoints: BTreeMap<String, (String, String)> = by_path
+        .into_iter()
+        .filter_map(|(path, pair)| pair.map(|p| (path, p)))
+        .collect();
+    if unique_endpoints.is_empty() {
+        return;
+    }
+
+    // Track (store_unit_id, store_name, added_back_api_items) so consumer units
+    // that import the store also receive the `use back.api:` symbols.
+    let mut propagated: Vec<(String, String, Vec<String>)> = Vec::new();
+
+    for unit in units.iter_mut() {
+        if unit.package == PACKAGE || unit.source.contains("widget ") {
+            continue;
+        }
+        let store_name = unit.source.lines().find_map(|line| {
+            let rest = line.trim_start().strip_prefix("store ")?;
+            let name = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()?;
+            identifier(name).then(|| name.to_string())
+        });
+        let Some(store_name) = store_name else {
+            continue;
+        };
+        let mut bare_fields: Vec<String> = Vec::new();
+        let mut in_model = false;
+        let mut model_depth = 0usize;
+        for line in unit.source.lines() {
+            let t = line.trim();
+            if !in_model {
+                if t.starts_with("model") && t.contains('{') {
+                    in_model = true;
+                    model_depth = t.matches('{').count().saturating_sub(t.matches('}').count());
+                }
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("var ") {
+                if let Some((name, init)) = rest.split_once('=') {
+                    let name = name.trim();
+                    let init = init.split("//").next().unwrap_or(init).trim();
+                    if identifier(name) && init == "[]" {
+                        bare_fields.push(name.to_string());
+                    }
+                }
+            }
+            model_depth = model_depth + t.matches('{').count();
+            model_depth = model_depth.saturating_sub(t.matches('}').count());
+            if model_depth == 0 {
+                break;
+            }
+        }
+        if bare_fields.is_empty() {
+            continue;
+        }
+
+        // Verify each bare field has a unique record type across all assignments.
+        let mut field_plans: Vec<(String, String, Vec<(String, String)>)> = Vec::new();
+        for field in &bare_fields {
+            let assign_prefix = format!(".{field} = ");
+            let mut record: Option<String> = None;
+            let mut rewrites: Vec<(String, String)> = Vec::new();
+            let mut valid = true;
+            let mut saw_any = false;
+            for line in unit.source.lines() {
+                let code = line.split("//").next().unwrap_or(line).trim();
+                let Some(rhs) = code.strip_prefix(&assign_prefix) else {
+                    continue;
+                };
+                saw_any = true;
+                let rhs = rhs.trim();
+                let Some(arg) = rhs
+                    .strip_prefix("Http.get_json(\"")
+                    .and_then(|s| s.strip_suffix("\")"))
+                else {
+                    valid = false;
+                    break;
+                };
+                let Some((fn_name, rec_name)) = unique_endpoints.get(arg) else {
+                    valid = false;
+                    break;
+                };
+                match &record {
+                    None => record = Some(rec_name.clone()),
+                    Some(prev) if prev == rec_name => {}
+                    Some(_) => {
+                        valid = false;
+                        break;
+                    }
+                }
+                let pair = (arg.to_string(), fn_name.clone());
+                if !rewrites.contains(&pair) {
+                    rewrites.push(pair);
+                }
+            }
+            if valid && saw_any {
+                if let Some(rec_name) = record {
+                    field_plans.push((field.clone(), rec_name, rewrites));
+                }
+            }
+        }
+        if field_plans.is_empty() {
+            continue;
+        }
+
+        let mut added_items: Vec<String> = Vec::new();
+        let mut out = String::with_capacity(unit.source.len() + 128);
+        for line in unit.source.split_inclusive('\n') {
+            let trimmed_end = line.trim_end_matches(['\n', '\r']);
+            let nl = &line[trimmed_end.len()..];
+            let indent = &trimmed_end[..trimmed_end.len() - trimmed_end.trim_start().len()];
+            let t = trimmed_end.trim();
+            let mut replaced = None;
+            for (field, rec_name, rewrites) in &field_plans {
+                if let Some(rest) = t.strip_prefix(&format!("var {field}")) {
+                    let after_name = rest.trim_start();
+                    if let Some(after_eq) = after_name.strip_prefix('=') {
+                        let code = after_eq.split("//").next().unwrap_or(after_eq).trim();
+                        if code == "[]" {
+                            replaced = Some(format!("{indent}var {field} List<{rec_name}> = []{nl}"));
+                            if !added_items.contains(rec_name) {
+                                added_items.push(rec_name.clone());
+                            }
+                            break;
+                        }
+                    }
+                }
+                for (url, fn_name) in rewrites {
+                    let needle = format!(".{field} = Http.get_json(\"{url}\")");
+                    if t == needle {
+                        replaced = Some(format!("{indent}.{field} = {fn_name}().await{nl}"));
+                        if !added_items.contains(fn_name) {
+                            added_items.push(fn_name.clone());
+                        }
+                        break;
+                    }
+                }
+                if replaced.is_some() {
+                    break;
+                }
+            }
+            match replaced {
+                Some(line) => out.push_str(&line),
+                None => out.push_str(line),
+            }
+        }
+        unit.source = add_back_api_imports(&out, &added_items);
+        propagated.push((unit.id.clone(), store_name, added_items));
+    }
+
+    if propagated.is_empty() {
+        return;
+    }
+    for unit in units.iter_mut() {
+        if unit.package == PACKAGE {
+            continue;
+        }
+        let mut to_add: Vec<String> = Vec::new();
+        for (store_id, store_name, items) in &propagated {
+            if unit.id == *store_id {
+                continue;
+            }
+            let imports_store = unit.source.lines().any(|line| {
+                let Some(rest) = line.trim_start().strip_prefix("use ") else {
+                    return false;
+                };
+                let Some((module, syms)) = rest.split_once(':') else {
+                    return false;
+                };
+                let module = module.trim();
+                (module == store_id || module == "store" || module.ends_with(&format!(".{store_id}")))
+                    && syms.split(',').any(|s| s.trim() == store_name)
+            });
+            if imports_store {
+                for item in items {
+                    if !to_add.contains(item) {
+                        to_add.push(item.clone());
+                    }
+                }
+            }
+        }
+        if !to_add.is_empty() {
+            unit.source = add_back_api_imports(&unit.source, &to_add);
+        }
+    }
+}
+
+fn add_back_api_imports(src: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        return src.to_string();
+    }
+    let prefix = format!("use {PACKAGE}.{MODULE}: ");
+    let mut lines: Vec<String> = src.split_inclusive('\n').map(str::to_string).collect();
+    if let Some(pos) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with(&prefix))
+    {
+        let existing = lines[pos].trim_end_matches(['\r', '\n']);
+        let nl = &lines[pos][existing.len()..];
+        let mut list: Vec<String> = existing
+            .split_once(':')
+            .map(|(_, rhs)| {
+                rhs.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for item in items {
+            if !list.contains(item) {
+                list.push(item.clone());
+            }
+        }
+        lines[pos] = format!("{prefix}{}{nl}", list.join(", "));
+        return lines.concat();
+    }
+    let mut out = format!("{prefix}{}\n", items.join(", "));
+    out.push_str(src);
+    out
+}
+
 pub(super) fn append_contract(
     app_at: &Path,
     units: &mut Vec<PackageModuleInput>,
@@ -1337,5 +1619,115 @@ mod plan1135_gallery_api_tests {
             );
         }
         assert!(!generated.contains("~~"), "single layer only:\n{generated}");
+    }
+}
+
+#[cfg(test)]
+mod plan1174_store_projection_tests {
+    use super::*;
+
+    fn unit(id: &str, source: &str) -> PackageModuleInput {
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }
+    }
+
+    /// PLAN-1174 V-01 positive: 017-chat and 018-book-reader bare `[]` store
+    /// fields project to their unique checked `List<Record>` contracts.
+    #[test]
+    fn p1174_projects_017_and_018_bare_store_lists_from_unique_back_api() {
+        let chat_app = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/ui/017-chat/src/front/app.at");
+        let chat_store = std::fs::read_to_string(
+            chat_app.parent().unwrap().join("chat_store.at"),
+        )
+        .unwrap();
+        let chat_entry = std::fs::read_to_string(&chat_app).unwrap();
+        let mut units = vec![unit("app", &chat_entry), unit("chat_store", &chat_store)];
+        project_store_http_lists(&chat_app, &mut units);
+        assert!(
+            units[1].source.contains("var contacts List<Contact> = []"),
+            "{}",
+            units[1].source
+        );
+        assert!(
+            units[1].source.contains("var messages List<Message> = []"),
+            "{}",
+            units[1].source
+        );
+        assert!(
+            units[1].source.contains(".contacts = list_contacts().await"),
+            "{}",
+            units[1].source
+        );
+        assert!(
+            units[0].source.contains("use back.api:") && units[0].source.contains("Contact"),
+            "{}",
+            units[0].source
+        );
+
+        let book_app = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/ui/018-book-reader/src/front/app.at");
+        let book_store = std::fs::read_to_string(
+            book_app.parent().unwrap().join("book_store.at"),
+        )
+        .unwrap();
+        let book_entry = std::fs::read_to_string(&book_app).unwrap();
+        let mut units = vec![unit("app", &book_entry), unit("book_store", &book_store)];
+        project_store_http_lists(&book_app, &mut units);
+        assert!(
+            units[1].source.contains("var books List<Book> = []"),
+            "{}",
+            units[1].source
+        );
+        assert!(
+            units[1].source.contains(".books = list_books().await"),
+            "{}",
+            units[1].source
+        );
+    }
+
+    /// PLAN-1174 V-01 negative: bare list with unknown endpoint or conflicting
+    /// record types across assignments stays unprojected bare `[]`.
+    #[test]
+    fn p1174_leaves_unknown_or_conflicting_bare_store_lists_unprojected() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src/front")).unwrap();
+        std::fs::write(
+            dir.path().join("src/back/api.at"),
+            r#"pub type A = { id: int }
+pub type B = { id: int }
+#[api(method = "GET", path = "/api/a")]
+pub fn list_a() []A { return [] }
+#[api(method = "GET", path = "/api/b")]
+pub fn list_b() []B { return [] }
+"#,
+        )
+        .unwrap();
+        let app_at = dir.path().join("src/front/app.at");
+        let store = r#"store Mixed {
+    model {
+        var unknown = []
+        var conflict = []
+    }
+    msg { Load }
+    on {
+        .Load -> {
+            .unknown = Http.get_json("/api/missing")
+            .conflict = Http.get_json("/api/a")
+            .conflict = Http.get_json("/api/b")
+        }
+    }
+}
+"#;
+        let mut units = vec![unit("mixed", store)];
+        project_store_http_lists(&app_at, &mut units);
+        assert!(units[0].source.contains("var unknown = []"), "{}", units[0].source);
+        assert!(units[0].source.contains("var conflict = []"), "{}", units[0].source);
     }
 }

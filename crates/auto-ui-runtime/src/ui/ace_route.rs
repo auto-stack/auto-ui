@@ -305,6 +305,10 @@ pub fn ac_page_units(
     for unit in &mut units {
         unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
     }
+    // PLAN-1174: project bare `var xs = []` store fields whose assignments
+    // uniquely match a checked `GET -> []Record` contract in `src/back/api.at`
+    // before `append_contract` collects `use back.api` imports.
+    super::ace_back_api::project_store_http_lists(app, &mut units);
     // The page's backend contract travels with its units in the product chain
     // (`load_front_package`); the census/probe entry adds it here too, else
     // `use back.api` pages report a missing module.

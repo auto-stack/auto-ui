@@ -3983,6 +3983,9 @@ impl NodeDesktopBridge {
             )?;
             package_paths.extend(appended);
         }
+        // PLAN-1174: project bare `var xs = []` store fields whose assignments
+        // uniquely match a checked `GET -> []Record` contract in `src/back/api.at`.
+        super::ace_back_api::project_store_http_lists(app_at, &mut units);
         let backend = match super::ace_back_api::append_contract(
             app_at,
             &mut units,
