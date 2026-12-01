@@ -1,7 +1,7 @@
 // pages/gaps.at - PLAN-136 AC-01：八个缺项标签的同源样本页。
 //
 // 本页带一行格式化文本，因而不是"纯字面量组合页"：两端都走共用默认表真正接
-// 入的两条通道——Vue 受检渲染器（aceBaseDefaults）与 Iced 包面
+// 入的两条通道——Vue 模板通道（ace_package_sfc.rs 的通用发射点）与 Iced 包面
 // （package_view::style 的默认分支）。每个样本都不写 style/class，外观完全
 // 由默认行决定；外层 row/col 的间距只是定位，不属于样本。显式覆盖的对照见
 // overrides.at。

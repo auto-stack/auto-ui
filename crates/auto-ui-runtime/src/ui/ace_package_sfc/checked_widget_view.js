@@ -1720,15 +1720,15 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     }
 
     // PLAN-136: a `tabs` mounts the panel its `default` names (else the first one);
-// the checked renderer has no page state, so the other panels are not rendered.
-function mountedChildren(element) {
-  if (element.tag !== 'tabs') return element.children;
-  const panels = element.children.filter(child => child.tag === 'tabs-content');
-  if (panels.length <= 1) return element.children;
-  const wanted = element.properties.get('default');
-  const active = panels.find(panel => panel.properties.get('value') === wanted) ?? panels[0];
-  return element.children.filter(child => child.tag !== 'tabs-content' || child === active);
-}
+  // the checked renderer has no page state, so the other panels are not rendered.
+  function mountedChildren(element) {
+    if (element.tag !== 'tabs') return element.children;
+    const panels = element.children.filter(child => child.tag === 'tabs-content');
+    if (panels.length <= 1) return element.children;
+    const wanted = element.properties.get('default');
+    const active = panels.find(panel => panel.properties.get('value') === wanted) ?? panels[0];
+    return element.children.filter(child => child.tag !== 'tabs-content' || child === active);
+  }
 
 function render(items, owner, parentPath, suppliedSlot) {
       const siteOccurrences = new Map();

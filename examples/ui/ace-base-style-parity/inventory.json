@@ -6,7 +6,7 @@
     "src/front/pages/overrides.at": "35a30097e9f29787d81597286d784fc548abca4dc1ff93a570c404310af81cf6",
     "src/front/pages/parity.at": "116ce85ec100902f600512563d50eeef812a23f93c55dc6eafff7322b224d257",
     "src/front/pages/sheetpage.at": "012e7e21c21a71ba892ebf2ca92e7a712a6281a350bcdd26fea8c8af8c9f03d3",
-    "src/front/pages/gaps.at": "f27e25dd4cbf55cddd52eee6a197d71fdf3cc3764cc9ae07418bb1118ac4d554"
+    "src/front/pages/gaps.at": "b283b545bcc2350fd2ab4838051c3c62296eced2d62da5a18c999e4b5b7e8654"
   },
   "shared_rule": "crates/auto-ui-compiler/src/style/base_defaults.rs",
   "samples": [
@@ -777,7 +777,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -791,7 +791,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -805,7 +805,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -819,7 +819,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -833,7 +833,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -847,7 +847,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -861,7 +861,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     },
     {
@@ -875,7 +875,7 @@
       "variant": null,
       "size": null,
       "explicit_override": false,
-      "vue": "checked_widget_view",
+      "vue": "ace_package_sfc",
       "iced": "package_view"
     }
   ],

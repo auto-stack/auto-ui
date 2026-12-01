@@ -1692,7 +1692,7 @@ fn render_items(
                     "slider" | "checkbox" | "radio" => "input",
                     "switch" => "button",
                     "select-item" | "selectitem" => "option",
-                    "popover" | "popover-content" | "tabs" | "tabs-content" => "div",
+                    "popover" | "popover-content" | "tabs" | "tabs-content" | "tooltip-content" => "div",
                     "tooltip" | "popover-trigger" | "tooltip-trigger" | "tabs-trigger" => "span",
                     other => other,
                 };
@@ -1863,10 +1863,26 @@ fn render_items(
                 }
                 if el.tag == "radio" {
                     // 单选框不装子内容：标签走 aria-label（与复选框同一口径）。
+                    // 子项是单个 `text "label"` 元素或单个文本叶时，它就是标签。
+                    let literal_label = |expr: &ace_core::source::ast::Expr| match &expr.kind {
+                        ace_core::source::ast::ExprKind::StrLit(value) => Some(value.clone()),
+                        _ => None,
+                    };
+                    let content: Vec<&ComponentViewItem> = el.items.iter()
+                        .filter(|item| !matches!(item, ComponentViewItem::Entry(_)))
+                        .collect();
+                    let leaf = match content.as_slice() {
+                        [ComponentViewItem::Text(leaf)] => literal_label(&leaf.expr),
+                        [ComponentViewItem::Element(child)] if child.tag == "text" => {
+                            child.label.as_ref().and_then(literal_label)
+                        }
+                        _ => None,
+                    };
                     let label = el.label.as_ref().and_then(|label| match &label.kind {
                         ace_core::source::ast::ExprKind::StrLit(value) => Some(value.clone()),
                         _ => None,
-                    }).or_else(|| crate::ui::ace_widget_props::literal(el, "text").map(str::to_owned));
+                    }).or(leaf)
+                        .or_else(|| crate::ui::ace_widget_props::literal(el, "text").map(str::to_owned));
                     ctx.push_str(" />");
                     // 可见的标签文字跟在单选框后面（与复选框的 aria-label 不同：
                     // 单选的标签必须在控件之外）。
@@ -2011,6 +2027,7 @@ mod plan132_checked_defaults_tests {
             select (id: "s") { select-item (text: "Apple", value: "apple") {} }
             switch (id: "w", checked: true, text: "Airplane mode") {}
             radio (id: "r", text: "Option") {}
+            radio (id: "r2") { text "Child label" }
             tabs (id: "t", default: "b") {
                 tabs-trigger (text: "A", value: "a") {}
                 tabs-content (value: "a") { text "PANEL-A" }
@@ -2034,10 +2051,15 @@ mod plan132_checked_defaults_tests {
         assert!(switch.contains("rounded-full mr-2 bg-primary\"></span>Airplane mode"), "{switch}");
         assert!(sfc.contains("<input id=\"r\" type=\"radio\" class=\"") && sfc.contains("<span>Option</span>"), "{sfc}");
         assert!(sfc.contains("<span>Option</span>"), "the radio label stays visible beside it: {sfc}");
+        assert!(sfc.contains("<span>Child label</span>"), "a child text leaf is a radio label too: {sfc}");
         assert!(sfc.contains("<div class=\"flex flex-row gap-2\"><span>A</span>"), "tab triggers sit in a row: {sfc}");
         assert!(sfc.contains("PANEL-B") && !sfc.contains("PANEL-A"), "only the default panel: {sfc}");
         assert!(sfc.contains("flex flex-col gap-1 items-start"), "structural roots stack their children: {sfc}");
-        for raw in ["<switch", "<radio", "<popover", "<tabs ", "<tabs-content", "<popover-content"] {
+        // 八个标签及其子件：一个都不能以原始标签名漏到标记里。
+        for raw in [
+            "<switch", "<radio", "<popover", "<popover-trigger", "<popover-content", "<tabs", "<tabs-trigger",
+            "<tabs-content", "<tooltip", "<tooltip-trigger", "<tooltip-content", "<select-item", "<ul-",
+        ] {
             assert!(!sfc.contains(raw), "raw custom element {raw} leaked: {sfc}");
         }
     }
