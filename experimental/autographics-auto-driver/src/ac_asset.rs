@@ -46,6 +46,7 @@ pub(crate) enum AssetProfile {
     Clips,
     Model,
     Material,
+    Editor,
 }
 
 impl AssetProfile {
@@ -54,6 +55,7 @@ impl AssetProfile {
             Self::Map => &[CAP_AGE2D_TILEMAP],
             Self::Model => &[CAP_AGE3D_RESOURCE],
             Self::Material => &[CAP_AGE2D_RESOURCE],
+            Self::Editor => &[CAP_AGE2D_RESOURCE, CAP_AGE3D_RESOURCE],
             Self::Scene => &[CAP_AGE3D_SCENE_ASSET],
             Self::Pbr => &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR],
             Self::Clips => &[
@@ -69,7 +71,7 @@ impl AssetProfile {
             Self::Map => Some(TILE_MAP_LOAD_SYMBOL),
             Self::Model => Some(MODEL3D_GLB_SYMBOL),
             Self::Scene | Self::Pbr | Self::Clips => Some(SCENE_ASSET_LOAD_SYMBOL),
-            Self::Material => None,
+            Self::Material | Self::Editor => None,
         }
     }
 }
@@ -615,8 +617,8 @@ impl AssetHost {
                         let model = assets::decode_in(bytes, None, &models).map_err(error)?;
                         ImportedAsset::Model(model)
                     }
-                    AssetProfile::Material => {
-                        return Err(error("AC material profile has no file imports"))
+                    AssetProfile::Material | AssetProfile::Editor => {
+                        return Err(error("this AC static project has no file imports"))
                     }
                 };
                 asset.insert(files)

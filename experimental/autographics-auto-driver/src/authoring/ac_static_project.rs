@@ -23,11 +23,11 @@ use serde::Serialize;
 
 use super::{
     assets,
-    document::{Dimension, Document, Kind},
+    document::{Dimension, Document, Kind, Object},
     host::Host,
     storage::Storage,
 };
-use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile};
+use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 
 pub enum ModuleInput {
     Build(PathBuf),
@@ -49,6 +49,8 @@ pub struct NativeProjectIdentity {
     materials: Vec<MaterialBinding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     hierarchy: Vec<HierarchyBinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    editor: Vec<EditorBinding>,
 }
 
 impl NativeProjectIdentity {
@@ -57,7 +59,9 @@ impl NativeProjectIdentity {
     }
 
     pub fn report_key(&self) -> &'static str {
-        if !self.hierarchy.is_empty() {
+        if !self.editor.is_empty() {
+            "ac_editor_project"
+        } else if !self.hierarchy.is_empty() {
             "ac_hierarchy_project"
         } else if self.has_materials() {
             "ac_material_project"
@@ -79,6 +83,15 @@ struct HierarchyBinding {
     row: String,
     parent: Option<u64>,
     translation: [f32; 3],
+    visible: bool,
+}
+
+#[derive(Serialize)]
+struct EditorBinding {
+    row: String,
+    translation: [f32; 3],
+    scale: [f32; 3],
+    rgba: [f32; 4],
     visible: bool,
 }
 
@@ -186,6 +199,17 @@ impl StaticProject {
             {
                 AssetProfile::Model
             }
+            [AgeViewExit::View2d, AgeViewExit::View3d]
+            | [AgeViewExit::View3d, AgeViewExit::View2d]
+                if component.scene.iter().all(|row| {
+                    matches!(
+                        row.kind.as_str(),
+                        "shape2d" | "player3d" | "mob3d" | "cylinder3d"
+                    )
+                }) =>
+            {
+                AssetProfile::Editor
+            }
             _ => return Err("AC static project requires shape2d or model3d rows".into()),
         };
         let module = match modules {
@@ -209,14 +233,23 @@ impl StaticProject {
             module_sha256: guest.module_sha256().to_owned(),
             bindings: Vec::new(),
             materials: Vec::new(),
-            hierarchy: bind_hierarchy(component, &guest, &mut document)?,
+            hierarchy: Vec::new(),
+            editor: Vec::new(),
         };
-        if matches!(profile, AssetProfile::Material) {
-            identity.materials = bind_materials(description, component, &guest, &mut document)?;
+        if matches!(profile, AssetProfile::Editor) {
+            identity.editor = bind_editor_objects(component, &guest, &mut document)?;
         } else {
-            identity.bindings = bind_models(description, component, &guest, &document, &assets)?;
-            if document.groups.is_empty() && identity.bindings.len() != document.objects.len() {
-                return Err("AC model product rows differ from the static source closure".into());
+            identity.hierarchy = bind_hierarchy(component, &guest, &mut document)?;
+            if matches!(profile, AssetProfile::Material) {
+                identity.materials = bind_materials(description, component, &guest, &mut document)?;
+            } else {
+                identity.bindings =
+                    bind_models(description, component, &guest, &document, &assets)?;
+                if document.groups.is_empty() && identity.bindings.len() != document.objects.len() {
+                    return Err(
+                        "AC model product rows differ from the static source closure".into(),
+                    );
+                }
             }
         }
         Ok(Self {
@@ -306,6 +339,107 @@ fn is_group(row: &AgeSceneRow) -> bool {
     matches!(row.kind.as_str(), "group2d" | "group3d")
 }
 
+fn read_floats(
+    state: &CandidateState<'_>,
+    row: &str,
+    attr: &str,
+    out: &mut [f32],
+) -> Result<(), String> {
+    for (axis, coordinate) in out.iter_mut().enumerate() {
+        let Value::F32(value) = state.scene_value(row, attr, Some(axis))? else {
+            return Err(format!("AC {row}.{attr}[{axis}] did not return Float"));
+        };
+        *coordinate = value;
+    }
+    Ok(())
+}
+
+fn bind_editor_objects(
+    component: &AgePackageComponent,
+    guest: &AcAssetGuest,
+    document: &mut Document,
+) -> Result<Vec<EditorBinding>, String> {
+    if !document.groups.is_empty() || document.objects.len() != component.scene.len() {
+        return Err("AC editor rows differ from the static source closure".into());
+    }
+    let state = guest.state();
+    let mut seen = BTreeSet::new();
+    let mut bindings = Vec::with_capacity(component.scene.len());
+    for (ordinal, row) in component.scene.iter().enumerate() {
+        let kind = match row.kind.as_str() {
+            "shape2d" => match row
+                .cpu
+                .iter()
+                .find(|(attr, _)| attr == "kind")
+                .and_then(|(_, value)| value.as_symbol())
+            {
+                Some("quad") => Kind::Quad,
+                Some("circle") => Kind::Circle,
+                _ => {
+                    return Err(format!(
+                        "AC editor shape {:?} requires circle or quad",
+                        row.name
+                    ))
+                }
+            },
+            "player3d" => Kind::Player,
+            "mob3d" => Kind::Mob,
+            "cylinder3d" => Kind::Cylinder,
+            _ => return Err(format!("unsupported AC editor row {:?}", row.name)),
+        };
+        let object = document
+            .objects
+            .iter_mut()
+            .find(|object| object.name == row.name)
+            .ok_or_else(|| format!("AC editor omits object {:?}", row.name))?;
+        if !seen.insert(object.id) || object.kind != kind || object.parent.is_some() {
+            return Err(format!("AC editor row identity differs for {:?}", row.name));
+        }
+        let native = hierarchy_scene_read_name(ordinal, &row.name);
+        let mut projected = Object::new(object.id, kind);
+        for (attr, out) in [
+            ("position", projected.translation.as_mut_slice()),
+            ("scale", projected.scale.as_mut_slice()),
+            ("rgba", projected.rgba.as_mut_slice()),
+        ] {
+            if row.attrs.iter().any(|(key, _)| key == attr) {
+                read_floats(&state, &native, attr, out)?;
+            }
+        }
+        if row.attrs.iter().any(|(key, _)| key == "visible") {
+            let Value::Bool(value) = state.scene_value(&native, "visible", None)? else {
+                return Err(format!(
+                    "AC editor visibility is invalid for {:?}",
+                    row.name
+                ));
+            };
+            projected.visible = value;
+        }
+        if object.translation != projected.translation
+            || object.scale != projected.scale
+            || object.rgba != projected.rgba
+            || object.visible != projected.visible
+        {
+            return Err(format!(
+                "generated editor data differs from AC scene row {:?}",
+                row.name
+            ));
+        }
+        object.translation = projected.translation;
+        object.scale = projected.scale;
+        object.rgba = projected.rgba;
+        object.visible = projected.visible;
+        bindings.push(EditorBinding {
+            row: row.name.clone(),
+            translation: object.translation,
+            scale: object.scale,
+            rgba: object.rgba,
+            visible: object.visible,
+        });
+    }
+    Ok(bindings)
+}
+
 fn bind_hierarchy(
     component: &AgePackageComponent,
     guest: &AcAssetGuest,
@@ -342,16 +476,7 @@ fn bind_hierarchy(
         let mut visible = true;
         let has_attr = |name| row.attrs.iter().any(|(key, _)| key == name);
         if has_attr("position") {
-            for (axis, coordinate) in translation[..axes].iter_mut().enumerate() {
-                let Value::F32(value) = state.scene_value(&read_name, "position", Some(axis))?
-                else {
-                    return Err(format!(
-                        "AC hierarchy position is invalid for {:?}",
-                        row.name
-                    ));
-                };
-                *coordinate = value;
-            }
+            read_floats(&state, &read_name, "position", &mut translation[..axes])?;
         }
         if has_attr("visible") {
             let Value::Bool(value) = state.scene_value(&read_name, "visible", None)? else {
@@ -475,14 +600,7 @@ fn bind_materials(
         }
         let resource = format!("{module}::{name}");
         let mut rgba = [0.0; 4];
-        for (axis, channel) in rgba.iter_mut().enumerate() {
-            let Value::F32(value) =
-                state.scene_value(&resource, MATERIAL2D_SCENE_RGBA, Some(axis))?
-            else {
-                return Err(format!("AC material {resource} did not return Float"));
-            };
-            *channel = value;
-        }
+        read_floats(&state, &resource, MATERIAL2D_SCENE_RGBA, &mut rgba)?;
         if object.rgba != rgba {
             return Err(format!(
                 "generated color differs from AC material for shape {row:?}"
