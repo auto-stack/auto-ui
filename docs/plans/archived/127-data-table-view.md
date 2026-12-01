@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-11-26
 updated_at: 2026-12-01
 plan_revision: 3
-current_step: 7
+current_step: 8
 total_steps: 8
 supersedes_spec_components: []
 new_spec_components: [docs/specs/ui/data-table-view.md]
@@ -123,7 +123,7 @@ python tests/product/verify_data_table_view.py --auto-bin <cli> --ui-tool-bin <t
   - owner_stage: work。依赖 T-05。产出包 README、可运行导入示例、`docs/reviews/plan127/` 证据及 SD-01/02 提案。AC-05。
 - [x] T-07 独立复审
   - owner_stage: review。依赖 T-01…06。用同一树核对版本、原消费回归与验收负控，逐项决定 AC-01…05、SD-01/02。AC-06。
-- [ ] T-08 合并与归档
+- [x] T-08 合并与归档
   - owner_stage: merge。依赖 T-07 pass。落主后核验规范字节、包版本、路线链接、归档和实际清理。AC-07。
 
 ## 9. 复审记录
@@ -237,6 +237,10 @@ stage: review | review_scope: final | reviewer_identity: 同会话工件重建 |
 2026-12-01 stage: merge | plan_id: PLAN-127 | plan_revision: r3 | checkpoint: prepared, landed, canonical_verified | reviewed: `e6d1db7b634ac3c5e543e06f5d64ce8bb6d651c4` | delivery_commit: `7c468fda46c70d68375aa6600c888a13af036699` | landing: `git merge --ff-only codex/ui-127-data-table-view`，master 从 `a47d2615` 快进 | canonical: `docs/specs/ui/data-table-view.md` Git blob `5a06453adf853954fe988066b5b7a4b35d2024f1`，SHA-256 `7bd1bdf80cd5658e00905f57b16ed8fc54a4724d34a3abc261412f731d1298ca` | package: `data-table-view` 0.1.0 | 主检出复用已绑定的 debug 工具和隔离包，native database-scope 通过 4.076 秒，Vue Playwright database 通过 4.132 秒 | next: archive
 
 2026-12-01 stage: merge | plan_id: PLAN-127 | plan_revision: r3 | checkpoint: archived | completion_kind: delivered | archive: `docs/plans/archived/127-data-table-view.md` | navigation: 计划入口、CL-10 和正式规范 | pending: 工作树、分支和材料清理 | next: clean
+
+2026-12-01 stage: merge | plan_id: PLAN-127 | plan_revision: r3 | outcome: pass | completion_kind: delivered | delivery_commit: `7c468fda46c70d68375aa6600c888a13af036699` | archive_commit: `f8357bb193cc47d95b1f811be75d29d1d44a9e2f` | checkpoint: cleaned | cleanup: 四个计划 worktree 均经 `wt-guard.ps1` 通过后移除，已合并分支与组目录移除，临时 WSL 源码副本和 Live 探针密钥移除。验收材料折入本计划后删除其专用目录，登记表更新为 `deleted-at-merge`，共 285189 个普通文件、8252819945 逻辑字节，hold 为空 | deferred: DEBT-014 两轨，`deferred / not_run` | deployment: 交付为仓库源码，检查时两个本地 release 可执行文件路径均无产物 | next: done
+
+stage: goal | plan_id: PLAN-127 | plan_revision: r3 | round: 4 | from: merge | to: done | status: archived | outcome: pass | commit: 7c468fda | next: done
 
 ## 10. 待澄清事项
 
