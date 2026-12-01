@@ -140,6 +140,36 @@ impl A2rGuestEngine {
         }
     }
 
+    /// Load a **package** entry: the entry module plus its `use`d units
+    /// (widgets/themes). The receipt binds every unit's SHA-256, so a stale
+    /// pair cannot serve a newer package graph.
+    pub fn load_package(
+        units: &[ace_core::source::packages::PackageModuleInput],
+        entry: &str,
+        instances: usize,
+        module_dir: Option<&Path>,
+        binding: SourceBinding,
+    ) -> Result<Self, String> {
+        let dir = module_dir
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
+            .unwrap_or_else(|| super::ace_node_desktop::stable_ui980_root().join("a2rmod"));
+        let stem = format!("{}_pkg", entry.replace("::", "_"));
+        let receipt_path = dir.join(format!("{stem}.a2rmod.json"));
+        if !receipt_path.is_file() {
+            build_package_module(units, entry, &dir)?;
+        }
+        if binding == SourceBinding::Require {
+            verify_package_units(&dir, &stem, units)?;
+        }
+        let entry_unit = units
+            .iter()
+            .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+            .ok_or_else(|| format!("a2r.module: entry `{entry}` is not among the units"))?;
+        let source_sha = sha256(entry_unit.source.as_bytes());
+        Self::load_from(&dir, &stem, instances, binding, &source_sha)
+    }
+
     /// Load an existing pair, verifying the receipt against the module bytes
     /// and the source.
     pub fn load_from(
@@ -226,7 +256,7 @@ impl A2rGuestEngine {
         for row in receipt["cells"].as_array().into_iter().flatten() {
             let width = row["width"].as_u64().unwrap_or(0);
             let spelling = row["type"].as_str().unwrap_or_default();
-            let str_cell = width == 16 && spelling == "str";
+            let str_cell = width == 16 && matches!(spelling, "str" | "Str" | "text");
             if !matches!(width, 1 | 4 | 8) && !str_cell {
                 return Err(format!(
                     "a2r.module.mismatch: cell `{}` has width {width}",
@@ -340,7 +370,7 @@ impl A2rGuestEngine {
         let copy = self.instance(identity).ok()?;
         let mut states = Vec::with_capacity(self.cells.len());
         for cell in &self.cells {
-            if cell.spelling == "str" {
+            if matches!(cell.spelling.as_str(), "str" | "Str" | "text") {
                 // A `str` cell is copied out through its byte-copy export.
                 let text = read_text(copy, &cell.symbol).ok()?;
                 states.push((cell.name.clone(), AceStateValue::Str(text)));
@@ -388,22 +418,70 @@ impl A2rGuestEngine {
                 args.len()
             ));
         }
-        let mut words = Vec::with_capacity(args.len());
-        for (param, arg) in params.iter().zip(args) {
-            if param != "i32" {
-                return Err(format!(
-                    "a2r.module.call.rejected: parameter carrier `{param}` is not supported by this arm"
-                ));
-            }
-            words.push(match arg {
-                AceStateValue::Int(value) => *value,
-                AceStateValue::Bool(value) => i32::from(*value),
+        let mut words = Vec::with_capacity(params.len());
+        let mut arg_index = 0usize;
+        let mut param_index = 0usize;
+        while param_index < params.len() {
+            let arg = args.get(arg_index).ok_or_else(|| {
+                format!(
+                    "a2r.module.call.rejected: the handler takes more value(s) than the event carries ({})",
+                    args.len()
+                )
+            })?;
+            match params[param_index].as_str() {
+                "i32" => {
+                    words.push(match arg {
+                        AceStateValue::Int(value) => Word::I32(*value),
+                        AceStateValue::Bool(value) => Word::I32(i32::from(*value)),
+                        other => {
+                            return Err(format!(
+                                "a2r.module.call.rejected: a `{other:?}` cannot cross as `i32`"
+                            ))
+                        }
+                    });
+                    param_index += 1;
+                }
+                "i64" if params.get(param_index + 1).map(String::as_str) == Some("i32") => {
+                    match arg {
+                        AceStateValue::Str(text) => {
+                            words.push(Word::I64(text.as_ptr() as i64));
+                            words.push(Word::I32(text.len() as i32));
+                        }
+                        other => {
+                            return Err(format!(
+                                "a2r.module.call.rejected: a `{other:?}` cannot cross as a borrowed `str`"
+                            ))
+                        }
+                    }
+                    param_index += 2;
+                }
+                "i64" => {
+                    words.push(match arg {
+                        AceStateValue::F64(value) => Word::I64(value.to_bits() as i64),
+                        AceStateValue::F32(value) => Word::I64(i64::from(value.to_bits())),
+                        AceStateValue::Int(value) => Word::I64(i64::from(*value)),
+                        other => {
+                            return Err(format!(
+                                "a2r.module.call.rejected: a `{other:?}` cannot cross as `i64`"
+                            ))
+                        }
+                    });
+                    param_index += 1;
+                }
                 other => {
                     return Err(format!(
-                        "a2r.module.call.rejected: a `{other:?}` cannot cross as `i32`"
+                        "a2r.module.call.rejected: parameter carrier `{other}` is not supported by this arm"
                     ))
                 }
-            });
+            }
+            arg_index += 1;
+        }
+        if arg_index != args.len() {
+            return Err(format!(
+                "a2r.module.call.rejected: the handler takes {} value(s), the event carries {}",
+                arg_index,
+                args.len()
+            ));
         }
         let address = {
             let copy = self.instance(identity)?.address(&symbol)?;
@@ -458,13 +536,41 @@ fn scalar_value(cell: &Cell, word: i64) -> AceStateValue {
     }
 }
 
-unsafe fn call_words(address: usize, words: &[i32]) -> i32 {
+#[derive(Clone, Copy, Debug)]
+enum Word {
+    I32(i32),
+    I64(i64),
+}
+
+unsafe fn call_words(address: usize, words: &[Word]) -> i32 {
+    use Word::{I32 as W32, I64 as W64};
     match words {
         [] => std::mem::transmute::<_, extern "C" fn() -> i32>(address)(),
-        [a] => std::mem::transmute::<_, extern "C" fn(i32) -> i32>(address)(*a),
-        [a, b] => std::mem::transmute::<_, extern "C" fn(i32, i32) -> i32>(address)(*a, *b),
-        [a, b, c] => {
+        [W32(a)] => std::mem::transmute::<_, extern "C" fn(i32) -> i32>(address)(*a),
+        [W64(a)] => std::mem::transmute::<_, extern "C" fn(i64) -> i32>(address)(*a),
+        [W32(a), W32(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32) -> i32>(address)(*a, *b)
+        }
+        [W32(a), W64(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i64) -> i32>(address)(*a, *b)
+        }
+        [W64(a), W32(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32) -> i32>(address)(*a, *b)
+        }
+        [W64(a), W64(b)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i64) -> i32>(address)(*a, *b)
+        }
+        [W32(a), W32(b), W32(c)] => {
             std::mem::transmute::<_, extern "C" fn(i32, i32, i32) -> i32>(address)(*a, *b, *c)
+        }
+        [W64(a), W32(b), W32(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i64, i32, i32) -> i32>(address)(*a, *b, *c)
+        }
+        [W32(a), W64(b), W32(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i64, i32) -> i32>(address)(*a, *b, *c)
+        }
+        [W32(a), W32(b), W64(c)] => {
+            std::mem::transmute::<_, extern "C" fn(i32, i32, i64) -> i32>(address)(*a, *b, *c)
         }
         _ => i32::MIN,
     }
@@ -575,12 +681,63 @@ pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf,
             .join("; ")
     })?;
     let source_sha = sha256(src.as_bytes());
-    let module = ace_a2x_rust::assemble_event_program_module(&program, &source_sha, &source_sha)
-        .map_err(|e| format!("a2r.module: {e:?}"))?;
     let stem = Path::new(path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+    build_program_module(&program, &source_sha, &source_sha, &stem, module_dir, None)
+}
+
+fn verify_package_units(
+    dir: &Path,
+    stem: &str,
+    units: &[ace_core::source::packages::PackageModuleInput],
+) -> Result<(), String> {
+    let path = dir.join(format!("{stem}.a2rmod.json"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("a2r.module: read {}: {e}", path.display()))?;
+    let receipt: Value =
+        serde_json::from_str(&text).map_err(|e| format!("a2r.module: receipt is not JSON: {e}"))?;
+    let rows = receipt["units"].as_array().ok_or_else(|| {
+        "a2r.module.mismatch: the receipt does not name its package units".to_string()
+    })?;
+    let mut declared = BTreeMap::new();
+    for row in rows {
+        let key = row["key"].as_str().unwrap_or_default();
+        let sha = row["sha256"].as_str().unwrap_or_default();
+        declared.insert(key.to_string(), sha.to_string());
+    }
+    for unit in units {
+        let key = format!("{}::{}", unit.package, unit.id);
+        let expected = sha256(unit.source.as_bytes());
+        match declared.get(&key) {
+            Some(actual) if actual.eq_ignore_ascii_case(&expected) => {}
+            Some(_) => {
+                return Err(format!(
+                    "a2r.module.mismatch: unit `{key}` was built from another source; rebuild the module"
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "a2r.module.mismatch: the receipt does not name unit `{key}`"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The shared build spine: file set -> cdylib -> receipt.
+fn build_program_module(
+    program: &ace_core::source::age_component::ComponentEventProgram,
+    source_sha: &str,
+    input_hash: &str,
+    stem: &str,
+    module_dir: &Path,
+    units: Option<&[(String, String)]>,
+) -> Result<PathBuf, String> {
+    let module = ace_a2x_rust::assemble_event_program_module(program, source_sha, input_hash)
+        .map_err(|e| format!("a2r.module: {e:?}"))?;
     std::fs::create_dir_all(module_dir)
         .map_err(|e| format!("a2r.module: create {}: {e}", module_dir.display()))?;
     let lib_rs = module_dir.join(format!("{stem}.a2rmod.rs"));
@@ -615,12 +772,13 @@ pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf,
         .map_err(|e| format!("a2r.module: spawn rustc: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "a2r.module: rustc failed:\n{}",
+            "a2r.module: rustc failed:
+{}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
     let bytes = std::fs::read(&dll).map_err(|e| e.to_string())?;
-    let receipt = json!({
+    let mut receipt = json!({
         "abi": A2R_MODULE_ABI,
         "module": {
             "file": format!("{stem}.a2rmod.dll"),
@@ -628,7 +786,7 @@ pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf,
             "producer": "ace-a2x-rust",
         },
         "source_sha256": source_sha,
-        "input_hash": source_sha,
+        "input_hash": input_hash,
         "entries": module.entries.iter().map(|e| json!({
             "ordinal": e.ordinal,
             "symbol": e.symbol,
@@ -647,6 +805,12 @@ pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf,
             "symbol": c.symbol,
         })).collect::<Vec<_>>(),
     });
+    if let Some(units) = units {
+        receipt["units"] = json!(units
+            .iter()
+            .map(|(key, sha)| json!({ "key": key, "sha256": sha }))
+            .collect::<Vec<_>>());
+    }
     let receipt_path = module_dir.join(format!("{stem}.a2rmod.json"));
     std::fs::write(
         &receipt_path,
@@ -655,6 +819,77 @@ pub fn build_module(src: &str, path: &str, module_dir: &Path) -> Result<PathBuf,
     .map_err(|e| format!("a2r.module: write {}: {e}", receipt_path.display()))?;
     Ok(dll)
 }
+
+/// Build the A2R module for a package entry (the original 002 shape: the
+/// entry app plus its `use`d widget/theme units).
+pub fn build_package_module(
+    units: &[ace_core::source::packages::PackageModuleInput],
+    entry: &str,
+    module_dir: &Path,
+) -> Result<PathBuf, String> {
+    let checked = ace_core::source::age_package::compile_age_package_event_program(
+        units,
+        entry,
+        LegacyWidgetAlias::Accept,
+        &PACKAGE_CAPABILITIES
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>(),
+        None,
+        true,
+    )
+    .map_err(|ds| {
+        ds.iter()
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let entry_unit = units
+        .iter()
+        .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+        .ok_or_else(|| format!("a2r.module: entry `{entry}` is not among the units"))?;
+    let source_sha = sha256(entry_unit.source.as_bytes());
+    let unit_map: Vec<(String, String)> = units
+        .iter()
+        .map(|unit| {
+            (
+                format!("{}::{}", unit.package, unit.id),
+                sha256(unit.source.as_bytes()),
+            )
+        })
+        .collect();
+    let program = ace_core::source::age_component::ComponentEventProgram {
+        checked: checked.checked,
+        fields: checked.fields,
+        handlers: checked.handlers,
+        text_def_ids: checked.text_def_ids,
+        init_def_id: "d___age_ev_init".to_string(),
+        seed_def_id: "d___age_ev_seed".to_string(),
+        cell_names: checked.cell_names,
+        text_leaf_count: checked.text_leaf_count,
+        list_fields: checked.list_fields,
+        absent_handlers: checked.absent_handlers,
+        hir_profile: checked.hir_profile,
+    };
+    // The package key keeps `::` apart from the single-source stem: two
+    // entries named `app` (one standalone, one package) never share a pair.
+    let stem: String = format!("{}_pkg", entry.replace("::", "_"));
+    let stem = stem.as_str();
+    build_program_module(
+        &program,
+        &source_sha,
+        &checked.input_hash,
+        stem,
+        module_dir,
+        Some(&unit_map),
+    )
+}
+
+const PACKAGE_CAPABILITIES: [&str; 3] = [
+    "ac.runtime.text.v1",
+    "json.value/1",
+    ace_core::source::packages::PACKAGES_CAPABILITY,
+];
 
 /// Source binding policy, mirroring the AC arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

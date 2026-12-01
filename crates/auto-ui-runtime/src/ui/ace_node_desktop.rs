@@ -26,23 +26,28 @@
 //! 自己的测试/exe）；本模块 = r13 新范围（通用项目入口 + 实际 UI-FFI 效果与
 //! typed 事件）。001/002 完整主题/选择/全部组件与 Widgets 归 W1 B-AV。
 
-use crate::ui::ace_package_bridge::{MediaKey, PackageEventInput, PackageFocusNotice, PackageFrame, PackageQueuedAction, PackageStateEngine};
-use crate::ui::ace_state_bridge::EventTerminal;
+use super::ace_route::{
+    front_package_units, front_route_modules, package_candidates, route_candidates, RouteAction,
+    RouteModulePaths, RouteNavigation, RouteTable,
+};
+use super::ace_route_desktop::{route_links, DesktopRoutes, RouteHandlers, RouteLink};
 /// PLAN-118：canvas 笔事件阶段（脚本 `pen:` 步与视图回调共用）。
 pub use crate::ui::ace_package_bridge::PenPhase;
-use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
-use super::ace_route::{front_package_units, front_route_modules, package_candidates, route_candidates, RouteAction, RouteModulePaths, RouteNavigation, RouteTable};
-use super::ace_route_desktop::{DesktopRoutes, RouteHandlers, RouteLink, route_links};
-use crate::ui::ace_state_bridge::{
-    AceStateEngine, AceStateValue, DispatchOutcome, EngineExecutionAudit,
-    DropReason,
+use crate::ui::ace_package_bridge::{
+    MediaKey, PackageEventInput, PackageFocusNotice, PackageFrame, PackageQueuedAction,
+    PackageStateEngine,
 };
+use crate::ui::ace_state_bridge::EventTerminal;
+use crate::ui::ace_state_bridge::{
+    AceStateEngine, AceStateValue, DispatchOutcome, DropReason, EngineExecutionAudit,
+};
+use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
 use crate::ui::{Component, View};
+use ace_av::age_component::ComponentFieldValue;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use ace_av::age_component::ComponentFieldValue;
 
 use ace_av::age_component::InitialValue as EngineInitialValue;
 use ace_av::age_component::{
@@ -52,10 +57,10 @@ use ace_av::age_component::{
 };
 use ace_core::source::packages::PackageModuleInput;
 
-mod widgets;
 mod package_images;
 mod package_view;
 pub(crate) mod package_viewport;
+mod widgets;
 pub use widgets::Action as WidgetAction;
 
 /// PLAN-980 ④-A #2b：桥的后端面——组件面单源引擎 / AGE 包闭包引擎。
@@ -105,13 +110,18 @@ impl BridgeEngine {
             Self::Component(e) => match args {
                 Some(args) => e.dispatch_with_args(identity, msg, args),
                 None => e.dispatch(identity, msg),
-            }.map(|outcome| (outcome, None)),
+            }
+            .map(|outcome| (outcome, None)),
             Self::Package(e) if e.has_checked_view() => match args {
                 Some(args) => e.dispatch_with_args(identity, msg, args),
                 None => e.dispatch(identity, msg),
-            }.map(|outcome| (outcome, None)),
+            }
+            .map(|outcome| (outcome, None)),
             Self::Package(e) => e.dispatch_snapshot(identity, msg, args).map(|snapshot| {
-                (DispatchOutcome::Delivered(snapshot.states), Some(snapshot.texts))
+                (
+                    DispatchOutcome::Delivered(snapshot.states),
+                    Some(snapshot.texts),
+                )
             }),
             // The handler runs in machine code; state and texts are read
             // back from the mapped module after it returns.
@@ -280,7 +290,8 @@ pub fn stable_ui980_root() -> PathBuf {
 static UI980_PROVIDER_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn ensure_ui980_provider() -> Result<PathBuf, String> {
-    let mut cached = UI980_PROVIDER_PATH.lock()
+    let mut cached = UI980_PROVIDER_PATH
+        .lock()
         .map_err(|_| "ui980 provider path lock was poisoned".to_string())?;
     if let Some(path) = cached.as_ref() {
         return Ok(path.clone());
@@ -447,7 +458,10 @@ impl HostSession {
     }
 
     fn publish_focus(&mut self, target: Option<String>) {
-        let expected = self.focus_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let expected = self
+            .focus_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         self.focus_request = target.map(|target| {
             crate::ui::component::FocusRequest::new(target, Arc::clone(&self.focus_epoch), expected)
         });
@@ -705,12 +719,7 @@ fn queue_session_event(id: i32, instance: usize, target: usize, scripted: bool) 
 /// operation is in flight. It needs a published frame for the instance. A
 /// message a media element binds is delivered as that element's report (what
 /// a pointer on a seek bar produces), with the argument as the payload.
-fn push_script_package_event(
-    id: i32,
-    instance: usize,
-    message: String,
-    args: Vec<AceStateValue>,
-) {
+fn push_script_package_event(id: i32, instance: usize, message: String, args: Vec<AceStateValue>) {
     let mut host = host().write().unwrap();
     let Some(session) = host.get(id) else {
         return;
@@ -731,7 +740,11 @@ fn push_script_package_event(
             action: None,
             input: PackageEventInput::Activation,
             typed: None,
-            media: Some(QueuedMedia { path, key, generation }),
+            media: Some(QueuedMedia {
+                path,
+                key,
+                generation,
+            }),
             payload: args.into_iter().next(),
             structure: frame.structure(),
             scripted: true,
@@ -774,18 +787,20 @@ fn push_package_media(
         Some((frame.revision, target, frame.structure()))
     });
     match bound {
-        Some((revision, target, structure)) => session.package_events.push_back(QueuedPackageEvent {
-            instance,
-            revision,
-            target,
-            action: None,
-            input: PackageEventInput::Activation,
-            typed: None,
-            media: Some(media),
-            payload,
-            structure,
-            scripted: false,
-        }),
+        Some((revision, target, structure)) => {
+            session.package_events.push_back(QueuedPackageEvent {
+                instance,
+                revision,
+                target,
+                action: None,
+                input: PackageEventInput::Activation,
+                typed: None,
+                media: Some(media),
+                payload,
+                structure,
+                scripted: false,
+            })
+        }
         None => session.stale_rejected += 1,
     }
 }
@@ -800,7 +815,13 @@ fn count_taken_event(id: Option<i32>) {
     }
 }
 
-fn push_package_event(id: i32, instance: usize, revision: u64, target: usize, input: PackageEventInput) {
+fn push_package_event(
+    id: i32,
+    instance: usize,
+    revision: u64,
+    target: usize,
+    input: PackageEventInput,
+) {
     queue_package_event(id, instance, revision, target, input, false);
 }
 
@@ -816,18 +837,30 @@ fn queue_package_event(
     if let Some(session) = host.get(id) {
         if session.closed {
             session.late_dropped += 1;
-        } else if let Some(frame) = session.package_frame(instance).filter(|frame| {
-            frame.revision == revision && frame.accepts_target(target, &input)
-        }) {
+        } else if let Some(frame) = session
+            .package_frame(instance)
+            .filter(|frame| frame.revision == revision && frame.accepts_target(target, &input))
+        {
             // Ordinary clicks may wait for the worker already processing this
             // frame. Clicks queued before a worker starts retain their frame-only semantics.
             let action = frame.queued_action(target).filter(|_| {
                 session.package_workers_pending[instance]
-                    || !frame.actions()[target].source.key.eq_ignore_ascii_case("onclick")
+                    || !frame.actions()[target]
+                        .source
+                        .key
+                        .eq_ignore_ascii_case("onclick")
             });
             session.package_events.push_back(QueuedPackageEvent {
-                instance, revision, target, action, input, typed: None,
-                media: None, payload: None, structure: frame.structure(), scripted,
+                instance,
+                revision,
+                target,
+                action,
+                input,
+                typed: None,
+                media: None,
+                payload: None,
+                structure: frame.structure(),
+                scripted,
             });
         } else {
             session.stale_rejected += 1;
@@ -842,11 +875,14 @@ fn push_package_focus(id: i32, instance: usize, revision: u64, control: String, 
         session.late_dropped += 1;
         return;
     }
-    let notice = session.package_frame(instance)
+    let notice = session
+        .package_frame(instance)
         .filter(|frame| frame.revision == revision)
         .and_then(|frame| frame.focus_notice(control, gained));
     if let Some(notice) = notice {
-        session.package_focus_notices.push_back((instance, revision, notice));
+        session
+            .package_focus_notices
+            .push_back((instance, revision, notice));
     } else {
         session.stale_rejected += 1;
     }
@@ -900,7 +936,10 @@ fn push_script_pen(
     y: f32,
     phase: crate::ui::ace_package_bridge::PenPhase,
 ) {
-    let revision = host().write().unwrap().get(id)
+    let revision = host()
+        .write()
+        .unwrap()
+        .get(id)
         .and_then(|session| session.package_frame(instance))
         .map(|frame| frame.revision);
     if let Some(revision) = revision {
@@ -922,16 +961,32 @@ fn push_script_click_message(id: i32, instance: usize, message: &str) {
         .unwrap()
         .get(id)
         .and_then(|session| session.package_frame(instance))
-        .map(|frame| (frame.revision, frame.action_rows().iter()
-            .find(|row| row.message == message && !row.disabled)
-            .map(|row| row.target)));
+        .map(|frame| {
+            (
+                frame.revision,
+                frame
+                    .action_rows()
+                    .iter()
+                    .find(|row| row.message == message && !row.disabled)
+                    .map(|row| row.target),
+            )
+        });
     match resolved {
         Some((revision, Some(target))) => {
-            queue_package_event(id, instance, revision, target, PackageEventInput::Activation, true);
+            queue_package_event(
+                id,
+                instance,
+                revision,
+                target,
+                PackageEventInput::Activation,
+                true,
+            );
         }
         Some((revision, None)) => {
             // 命中不到：记进诊断（不静默吞），脚本作者据此把步距拉开。
-            eprintln!("ace.desktop.script: no enabled action `{message}` yet (revision {revision})");
+            eprintln!(
+                "ace.desktop.script: no enabled action `{message}` yet (revision {revision})"
+            );
         }
         None => {}
     }
@@ -940,11 +995,21 @@ fn push_script_click_message(id: i32, instance: usize, message: &str) {
 /// PLAN-120（T-15）：脚本步的受检编辑器内容变化——与 Iced 编辑器
 /// `on_change` 发出的 `PackageEditorChange` 同一条队列事件。
 fn push_script_editor_change(id: i32, instance: usize, target: usize) {
-    let revision = host().write().unwrap().get(id)
+    let revision = host()
+        .write()
+        .unwrap()
+        .get(id)
         .and_then(|session| session.package_frame(instance))
         .map(|frame| frame.revision);
     if let Some(revision) = revision {
-        queue_package_event(id, instance, revision, target, PackageEventInput::EditorChange, true);
+        queue_package_event(
+            id,
+            instance,
+            revision,
+            target,
+            PackageEventInput::EditorChange,
+            true,
+        );
     }
 }
 
@@ -959,11 +1024,21 @@ pub fn push_editor_change(instance: usize, target: usize) {
 }
 
 fn push_script_click(id: i32, instance: usize, target: usize) {
-    let revision = host().write().unwrap().get(id)
+    let revision = host()
+        .write()
+        .unwrap()
+        .get(id)
         .and_then(|session| session.package_frame(instance))
         .map(|frame| frame.revision);
     if let Some(revision) = revision {
-        queue_package_event(id, instance, revision, target, PackageEventInput::Activation, true);
+        queue_package_event(
+            id,
+            instance,
+            revision,
+            target,
+            PackageEventInput::Activation,
+            true,
+        );
     } else {
         queue_session_event(id, instance, target, true);
     }
@@ -972,21 +1047,76 @@ fn push_script_click(id: i32, instance: usize, target: usize) {
 /// Admit package input through the same revisioned queue in both desktop hosts.
 pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
     match message {
-        NodeDesktopMsg::PackageClick { session, instance, revision, target } => {
+        NodeDesktopMsg::PackageClick {
+            session,
+            instance,
+            revision,
+            target,
+        } => {
             // PLAN-120：任一受检点击都收起该实例打开的菜单。
             crate::ui::ace_node_desktop::package_view::menubar_close_instance(session, instance);
-            push_package_event(session, instance, revision, target, PackageEventInput::Activation);
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::Activation,
+            );
         }
-        NodeDesktopMsg::PackageEditorChange { session, instance, revision, target } => {
-            push_package_event(session, instance, revision, target, PackageEventInput::EditorChange);
+        NodeDesktopMsg::PackageEditorChange {
+            session,
+            instance,
+            revision,
+            target,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::EditorChange,
+            );
         }
-        NodeDesktopMsg::PackagePointer { session, instance, revision, target, x, y } => {
-            push_package_event(session, instance, revision, target, PackageEventInput::Pointer { x, y });
+        NodeDesktopMsg::PackagePointer {
+            session,
+            instance,
+            revision,
+            target,
+            x,
+            y,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::Pointer { x, y },
+            );
         }
-        NodeDesktopMsg::PackageHit { session, instance, revision, target, id } => {
-            push_package_event(session, instance, revision, target, PackageEventInput::Hit(id));
+        NodeDesktopMsg::PackageHit {
+            session,
+            instance,
+            revision,
+            target,
+            id,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::Hit(id),
+            );
         }
-        NodeDesktopMsg::PackagePen { session, instance, revision, target, x, y, phase } => {
+        NodeDesktopMsg::PackagePen {
+            session,
+            instance,
+            revision,
+            target,
+            x,
+            y,
+            phase,
+        } => {
             push_package_event(
                 session,
                 instance,
@@ -995,16 +1125,63 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
                 PackageEventInput::Pen { x, y, phase },
             );
         }
-        NodeDesktopMsg::PackageText { session, instance, revision, target, text } => {
-            push_package_event(session, instance, revision, target, PackageEventInput::Text(text));
+        NodeDesktopMsg::PackageText {
+            session,
+            instance,
+            revision,
+            target,
+            text,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::Text(text),
+            );
         }
-        NodeDesktopMsg::PackageImageSurface { session, instance, revision, target, carry } => {
-            push_package_event(session, instance, revision, target, PackageEventInput::ImageSurface(carry));
+        NodeDesktopMsg::PackageImageSurface {
+            session,
+            instance,
+            revision,
+            target,
+            carry,
+        } => {
+            push_package_event(
+                session,
+                instance,
+                revision,
+                target,
+                PackageEventInput::ImageSurface(carry),
+            );
         }
-        NodeDesktopMsg::PackageMedia { session, instance, path, key, generation, payload, .. } => {
-            push_package_media(session, instance, QueuedMedia { path, key, generation }, payload);
+        NodeDesktopMsg::PackageMedia {
+            session,
+            instance,
+            path,
+            key,
+            generation,
+            payload,
+            ..
+        } => {
+            push_package_media(
+                session,
+                instance,
+                QueuedMedia {
+                    path,
+                    key,
+                    generation,
+                },
+                payload,
+            );
         }
-        NodeDesktopMsg::PackageFocus { session, instance, revision, control, gained } => {
+        NodeDesktopMsg::PackageFocus {
+            session,
+            instance,
+            revision,
+            control,
+            gained,
+        } => {
             push_package_focus(session, instance, revision, control, gained);
         }
         _ => return false,
@@ -1015,7 +1192,8 @@ pub(crate) fn queue_package_message(message: NodeDesktopMsg) -> bool {
 pub(crate) fn selected_package_view() -> Option<View<NodeDesktopMsg>> {
     let frame = current_session(|session| {
         (!session.package_frames.is_empty()).then(|| host_frame(session))
-    }).flatten()?;
+    })
+    .flatten()?;
     let mut dialogs = Vec::new();
     let content = render_host_frame(frame, None, false, &mut dialogs);
     Some(View::col().child(content).children(dialogs).build())
@@ -1470,15 +1648,16 @@ impl ButtonPayload {
             ExprKind::IntLit(value) => AceStateValue::Int(*value),
             ExprKind::BoolLit(value) => AceStateValue::Bool(*value),
             ExprKind::Var(name) => return Ok(Self::State(name.name.clone())),
-            ExprKind::Field { base, name }
-                if matches!(&base.kind, ExprKind::Var(id) if id.name == "self") =>
+            ExprKind::Field { base, name } if matches!(&base.kind, ExprKind::Var(id) if id.name == "self") =>
             {
                 return Ok(Self::State(name.name.clone()));
             }
-            _ => return Err(format!(
-                "ace.desktop.event-payload: cannot evaluate button argument @{}..{}",
-                expr.span.start, expr.span.end,
-            )),
+            _ => {
+                return Err(format!(
+                    "ace.desktop.event-payload: cannot evaluate button argument @{}..{}",
+                    expr.span.start, expr.span.end,
+                ))
+            }
         };
         Ok(Self::Value(value))
     }
@@ -1558,32 +1737,61 @@ fn stream_origin(origin: &str) -> Option<(String, u16)> {
 }
 
 /// Refill the body buffer; `Ok(false)` means the read timed out (the caller re-checks the stop flag).
-fn refill_body(reader: &mut std::io::BufReader<std::net::TcpStream>, body: &mut Vec<u8>, chunked: bool) -> std::io::Result<bool> {
+fn refill_body(
+    reader: &mut std::io::BufReader<std::net::TcpStream>,
+    body: &mut Vec<u8>,
+    chunked: bool,
+) -> std::io::Result<bool> {
     use std::io::{BufRead, Read};
     if !chunked {
         let mut line = Vec::new();
         return match reader.read_until(b'\n', &mut line) {
-            Ok(0) => Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed")),
+            Ok(0) => Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "stream closed",
+            )),
             Ok(_) => {
                 body.extend_from_slice(&line);
                 Ok(true)
             }
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(false)
+            }
             Err(error) => Err(error),
         };
     }
     let mut size = String::new();
     // A zero-size chunk ends a chunked body; an idle read times out first.
     match reader.read_line(&mut size) {
-        Ok(0) => return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed")),
+        Ok(0) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "stream closed",
+            ))
+        }
         Ok(_) => {}
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Ok(false)
+        }
         Err(error) => return Err(error),
     }
     let length = usize::from_str_radix(size.trim().split(';').next().unwrap_or(""), 16)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     if length == 0 {
-        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream ended"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "stream ended",
+        ));
     }
     let mut data = vec![0u8; length + 2];
     reader.read_exact(&mut data)?;
@@ -1604,13 +1812,19 @@ fn read_event_stream(
     let mut line = String::new();
     reader.read_line(&mut line)?;
     if !line.contains(" 200 ") {
-        return Err(std::io::Error::new(std::io::ErrorKind::Other, format!("stream refused: {}", line.trim())));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("stream refused: {}", line.trim()),
+        ));
     }
     let mut chunked = false;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed in its head"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "stream closed in its head",
+            ));
         }
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
@@ -1632,11 +1846,16 @@ fn read_event_stream(
                 continue;
             }
             if body.len() == scanned && !chunked {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream closed"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "stream closed",
+                ));
             }
             continue;
         };
-        let text = String::from_utf8_lossy(&body[scanned..scanned + end]).trim_end_matches('\r').to_owned();
+        let text = String::from_utf8_lossy(&body[scanned..scanned + end])
+            .trim_end_matches('\r')
+            .to_owned();
         scanned += end + 1;
         if text.is_empty() {
             if !data.is_empty() {
@@ -1650,8 +1869,16 @@ fn read_event_stream(
 }
 
 /// One endpoint reader: connects, reads until the stream ends, reconnects until stopped.
-fn spawn_stream_reader(hub: Arc<StreamHub>, endpoint: usize, origin: &str, path: &str, discriminator: String) {
-    let Some((host, port)) = stream_origin(origin) else { return };
+fn spawn_stream_reader(
+    hub: Arc<StreamHub>,
+    endpoint: usize,
+    origin: &str,
+    path: &str,
+    discriminator: String,
+) {
+    let Some((host, port)) = stream_origin(origin) else {
+        return;
+    };
     let path = path.to_owned();
     std::thread::Builder::new()
         .name("ace-stream".into())
@@ -1722,17 +1949,28 @@ pub enum ScriptStep {
         instance: usize,
         target: usize,
     },
-    ClickPage { instance: usize, target: usize },
+    ClickPage {
+        instance: usize,
+        target: usize,
+    },
     /// PLAN-1134（T-04，AC-04）：按**消息名**点击当前帧里第一个该消息的可用动作。
     /// 目标编号会随帧变化（打开对话框、行数变化都会重排），脚本要驱动
     /// "选中行 → 结束进程 → 确认/取消"这类多帧流程时只能用消息名定位。
-    ClickMessage { instance: usize, message: String },
+    ClickMessage {
+        instance: usize,
+        message: String,
+    },
 
     /// PLAN-120（T-15）：受检编辑器内容变化（目标=编辑器 `oninput` 的受检
     /// 事件编号；不带文本载荷——处理器读注册表）。与 Iced 编辑器 `on_change`
     /// 发的是同一条消息。
-    Edit { instance: usize, target: usize },
-    Navigate { path: String },
+    Edit {
+        instance: usize,
+        target: usize,
+    },
+    Navigate {
+        path: String,
+    },
     /// PLAN-118：canvas tap 脚本步（逻辑坐标 → 场景 hit_test → onhit 载荷）。
     Tap {
         instance: usize,
@@ -1755,7 +1993,11 @@ pub enum ScriptStep {
         target: usize,
         text: String,
     },
-    TypePageText { instance: usize, target: usize, text: String },
+    TypePageText {
+        instance: usize,
+        target: usize,
+        text: String,
+    },
     /// PLAN-116 T-03：typed 宿主事件（入口实例的消息 + 一个数值载荷）。宿主元素
     /// 的上行事件（进度条拖动 → `SeekFraction(ratio)`）没有按钮，真实指针与脚本
     /// 注入同一边界。
@@ -1770,9 +2012,16 @@ pub enum ScriptStep {
     LateClick,
     /// PLAN-131：按序号激活 widget tree 上的第 N 个控件（与键盘/指针同一条
     /// 派发路径：取该控件的 `Action` 应用到实例状态）。
-    Control { instance: usize, index: usize },
+    Control {
+        instance: usize,
+        index: usize,
+    },
     /// PLAN-131 P5：向第 N 个输入控件键入全文（与真实键入同一条 `Action::Input` 路径）。
-    TypeControl { instance: usize, index: usize, text: String },
+    TypeControl {
+        instance: usize,
+        index: usize,
+        text: String,
+    },
     /// PLAN-115：操作 `<video controls>` 的原生控件条（playpause / seek / mute）——
     /// 与真实点击同一条通道（`VideoHostBridge` → GPU 准备阶段应用到引擎）。
     /// 只在 `mpv-widget` 构建里存在（控件条依赖该 feature 的运行时通道）。
@@ -1792,7 +2041,9 @@ pub enum SendValue {
     Text(String),
 }
 
-fn route_navigation(request: &ace_av::age_package::live_session::WidgetNavigationRequest) -> RouteNavigation {
+fn route_navigation(
+    request: &ace_av::age_package::live_session::WidgetNavigationRequest,
+) -> RouteNavigation {
     use ace_av::age_package::live_session::WidgetNavigationRequest;
     match request {
         WidgetNavigationRequest::Push(path) => RouteNavigation::Push(path.clone()),
@@ -1857,6 +2108,10 @@ pub struct NodeDesktopBridge {
     /// PLAN-113 T-03：真实 SQLite 宿主桥（V-03 冻结合同；opt-in，测试入口
     /// `--sqlite-db` 安装；默认 None 零行为变化）。
     sqlite_bridge: Option<crate::ui::ace_sqlite_bridge::SqliteHostBridge>,
+    /// PLAN-1074: the package graph the bridge was built from (entry + units),
+    /// kept so an explicit A2R adoption can build/verify the package module.
+    package_units: Option<Vec<PackageModuleInput>>,
+    package_entry: Option<String>,
 }
 
 /// view 树投影：文本叶计数 + 按钮目标（label=StrLit、onclick=.Msg）+
@@ -1870,9 +2125,7 @@ struct ViewShape {
 }
 
 /// PLAN-131 T-22：事件位上的内联 lambda（`oninput: () => {…}`，语句面完整）。
-fn is_event_lambda(
-    item: &ace_core::source::age_component::ComponentViewItem,
-) -> bool {
+fn is_event_lambda(item: &ace_core::source::age_component::ComponentViewItem) -> bool {
     matches!(
         item,
         ace_core::source::age_component::ComponentViewItem::Entry(entry)
@@ -1977,8 +2230,14 @@ fn project_view_shape(
                             .filter(|sub| is_event_lambda(sub))
                             .position(|sub| matches!(sub, ComponentViewItem::Entry(entry) if entry.key.eq_ignore_ascii_case("oninput")));
                         if let Some(pos) = pos {
-                            let msg = ace_core::source::age_component::view_lambda_message(lambda_base + pos);
-                            shape.inputs.push(InputSpec { field, msg, numeric: false });
+                            let msg = ace_core::source::age_component::view_lambda_message(
+                                lambda_base + pos,
+                            );
+                            shape.inputs.push(InputSpec {
+                                field,
+                                msg,
+                                numeric: false,
+                            });
                         }
                     }
                 } else if el.tag == "button" {
@@ -2007,8 +2266,12 @@ fn project_view_shape(
                                         continue;
                                     }
                                     msg = Some(name.name.clone());
-                                    payload = Some(args.iter().map(ButtonPayload::from_arg)
-                                        .collect::<Result<Vec<_>, _>>()?);
+                                    payload =
+                                        Some(
+                                            args.iter()
+                                                .map(ButtonPayload::from_arg)
+                                                .collect::<Result<Vec<_>, _>>()?,
+                                        );
                                     continue;
                                 }
                                 if let ace_core::source::age_component::ComponentEntryValue::Expr(
@@ -2026,8 +2289,26 @@ fn project_view_shape(
                             }
                         }
                     }
+                    if msg.is_none() {
+                        // PLAN-1074: an inline `onclick: () => {…}` is a
+                        // hidden view-lambda handler (the 002 count buttons);
+                        // its sequence is the view traversal order.
+                        if let Some(pos) = el
+                            .items
+                            .iter()
+                            .filter(|sub| is_event_lambda(sub))
+                            .position(|sub| matches!(sub, ComponentViewItem::Entry(entry) if entry.key.eq_ignore_ascii_case("onclick")))
+                        {
+                            msg = Some(ace_core::source::age_component::view_lambda_message(lambda_base + pos));
+                            payload = None;
+                        }
+                    }
                     if let Some(msg) = msg {
-                        shape.buttons.push(ButtonSpec { label, msg, payload });
+                        shape.buttons.push(ButtonSpec {
+                            label,
+                            msg,
+                            payload,
+                        });
                         shape.button_spans.push(el.span.start);
                     }
                 } else if el.tag == "checkbox" {
@@ -2049,8 +2330,12 @@ fn project_view_shape(
                                         continue;
                                     }
                                     msg = Some(name.name.clone());
-                                    payload = Some(args.iter().map(ButtonPayload::from_arg)
-                                        .collect::<Result<Vec<_>, _>>()?);
+                                    payload =
+                                        Some(
+                                            args.iter()
+                                                .map(ButtonPayload::from_arg)
+                                                .collect::<Result<Vec<_>, _>>()?,
+                                        );
                                     continue;
                                 }
                                 if let ace_core::source::age_component::ComponentEntryValue::Expr(
@@ -2066,6 +2351,17 @@ fn project_view_shape(
                                     }
                                 }
                             }
+                        }
+                    }
+                    if msg.is_none() {
+                        if let Some(pos) = el
+                            .items
+                            .iter()
+                            .filter(|sub| is_event_lambda(sub))
+                            .position(|sub| matches!(sub, ComponentViewItem::Entry(entry) if entry.key.eq_ignore_ascii_case("onclick")))
+                        {
+                            msg = Some(ace_core::source::age_component::view_lambda_message(lambda_base + pos));
+                            payload = None;
                         }
                     }
                     if let Some(msg) = msg {
@@ -2090,8 +2386,12 @@ fn project_view_shape(
                                         continue;
                                     }
                                     msg = Some(name.name.clone());
-                                    payload = Some(args.iter().map(ButtonPayload::from_arg)
-                                        .collect::<Result<Vec<_>, _>>()?);
+                                    payload =
+                                        Some(
+                                            args.iter()
+                                                .map(ButtonPayload::from_arg)
+                                                .collect::<Result<Vec<_>, _>>()?,
+                                        );
                                     continue;
                                 }
                                 if let ace_core::source::age_component::ComponentEntryValue::Expr(
@@ -2136,7 +2436,11 @@ fn project_view_shape(
                                 })
                             })
                             .unwrap_or_else(|| el.tag.clone());
-                        shape.buttons.push(ButtonSpec { label, msg, payload });
+                        shape.buttons.push(ButtonSpec {
+                            label,
+                            msg,
+                            payload,
+                        });
                         shape.button_spans.push(el.span.start);
                     }
                     project_view_shape(&el.items, shape, in_loop, lambdas)?;
@@ -2148,7 +2452,9 @@ fn project_view_shape(
 }
 
 /// PLAN-131：子树里第一个可显示的文字（`text: "…"` 字面量或裸文本叶），只看不消费。
-fn first_text_literal(items: &[ace_core::source::age_component::ComponentViewItem]) -> Option<String> {
+fn first_text_literal(
+    items: &[ace_core::source::age_component::ComponentViewItem],
+) -> Option<String> {
     use ace_core::source::age_component::{ComponentEntryValue, ComponentViewItem};
     use ace_core::source::ast::ExprKind;
     for item in items {
@@ -2365,12 +2671,10 @@ fn desktop_view_loop_keeps_item_order_and_optional_index() {
     }
 }
 "#;
-    let indexed = source
-        .replace("for item", "for index, item")
-        .replace(
-            "text item.label {}",
-            "if index == 0 { text \"index=0\" {} }\n            text item.label {}",
-        );
+    let indexed = source.replace("for item", "for index, item").replace(
+        "text item.label {}",
+        "if index == 0 { text \"index=0\" {} }\n            text item.label {}",
+    );
     for (source, expected) in [
         (source, vec!["first", "second"]),
         (indexed.as_str(), vec!["index=0", "first", "second"]),
@@ -2698,12 +3002,16 @@ fn eval_view_cond(
             op: UnaryOp::Not,
             operand,
         } => Ok(!eval_view_cond(operand, states)?),
-        ExprKind::Binary { op: BinOp::And, lhs, rhs } => {
-            Ok(eval_view_cond(lhs, states)? && eval_view_cond(rhs, states)?)
-        }
-        ExprKind::Binary { op: BinOp::Or, lhs, rhs } => {
-            Ok(eval_view_cond(lhs, states)? || eval_view_cond(rhs, states)?)
-        }
+        ExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => Ok(eval_view_cond(lhs, states)? && eval_view_cond(rhs, states)?),
+        ExprKind::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => Ok(eval_view_cond(lhs, states)? || eval_view_cond(rhs, states)?),
         ExprKind::Binary { op, lhs, rhs } => {
             let l = cond_atom(lhs, states)?;
             let r = cond_atom(rhs, states)?;
@@ -2726,8 +3034,10 @@ fn unsupported_widget_condition(
     use ace_core::source::age_component::ComponentViewItem;
     items.iter().find_map(|item| match item {
         ComponentViewItem::Cond(condition) if !inside_svg => Some(condition.span),
-        ComponentViewItem::Cond(condition) => unsupported_widget_condition(&condition.then_items, true)
-            .or_else(|| unsupported_widget_condition(&condition.else_items, true)),
+        ComponentViewItem::Cond(condition) => {
+            unsupported_widget_condition(&condition.then_items, true)
+                .or_else(|| unsupported_widget_condition(&condition.else_items, true))
+        }
         ComponentViewItem::Element(element) => {
             unsupported_widget_condition(&element.items, inside_svg || element.tag == "svg")
         }
@@ -2853,7 +3163,10 @@ fn on_widget_stack<T: Send>(
 /// through the package lane, whose bridge adopts the AC engine with the units
 /// the host resolved.
 fn source_uses_packages(src: &str) -> bool {
-    let Ok(candidates) = package_candidates(src) else {
+    // The same placeholder normalization `load_source` applies: the raw UI
+    // source's backtick/event spellings are not the ACE projection input.
+    let normalized = super::ace_widget_packages::normalize_package_module_placeholders(src);
+    let Ok(candidates) = package_candidates(&normalized) else {
         return false;
     };
     candidates
@@ -2908,7 +3221,12 @@ impl NodeDesktopBridge {
         module_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
-        bridge.adopt_ac_guest(src, instances, module_dir, super::ace_ac_guest::SourceBinding::Require)?;
+        bridge.adopt_ac_guest(
+            src,
+            instances,
+            module_dir,
+            super::ace_ac_guest::SourceBinding::Require,
+        )?;
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
     }
@@ -2924,7 +3242,12 @@ impl NodeDesktopBridge {
         module_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let mut bridge = on_widget_stack("compile", || Self::load_source(src, path, instances))?;
-        bridge.adopt_ac_guest(src, instances, module_dir, super::ace_ac_guest::SourceBinding::Any)?;
+        bridge.adopt_ac_guest(
+            src,
+            instances,
+            module_dir,
+            super::ace_ac_guest::SourceBinding::Any,
+        )?;
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
     }
@@ -3002,12 +3325,40 @@ impl NodeDesktopBridge {
             );
         }
         let engine = super::ace_a2r_guest::A2rGuestEngine::load(
-            src,
-            &self.path,
-            instances,
-            module_dir,
-            binding,
+            src, &self.path, instances, module_dir, binding,
         )?;
+        self.adopt_a2r_engine(engine, instances)
+    }
+
+    /// Adopt a package entry (the original 002 shape): the module is built
+    /// from the entry unit plus its `use`d units.
+    fn adopt_a2r_guest_package(
+        &mut self,
+        units: &[PackageModuleInput],
+        entry: &str,
+        instances: usize,
+    ) -> Result<(), String> {
+        if self.expanded_static {
+            return Err(
+                "a2r.module.call.rejected: the view's text leaves are expanded from loop bodies; this arm cannot refresh them"
+                    .to_string(),
+            );
+        }
+        let engine = super::ace_a2r_guest::A2rGuestEngine::load_package(
+            units,
+            entry,
+            instances,
+            None,
+            super::ace_a2r_guest::SourceBinding::Require,
+        )?;
+        self.adopt_a2r_engine(engine, instances)
+    }
+
+    fn adopt_a2r_engine(
+        &mut self,
+        engine: super::ace_a2r_guest::A2rGuestEngine,
+        instances: usize,
+    ) -> Result<(), String> {
         if self.identities.is_empty() {
             self.identities = (0..instances).map(|i| format!("i{i}")).collect();
             self.last_states = vec![Vec::new(); instances];
@@ -3168,20 +3519,28 @@ impl NodeDesktopBridge {
 
     /// Open the component lane used by the opt-in SQLite message mirror.
     pub fn load_sqlite_component(src: &str, path: &str, instances: usize) -> Result<Self, String> {
-        let mut bridge = on_widget_stack("compile", || Self::load_component_source(src, path, instances))?;
+        let mut bridge = on_widget_stack("compile", || {
+            Self::load_component_source(src, path, instances)
+        })?;
         bridge.set_source_assets(std::path::Path::new(path));
         Ok(bridge)
     }
 
     fn load_source(src: &str, path: &str, instances: usize) -> Result<Self, String> {
-        use ace_core::source::age_package::{FILE_LIST_BINDING, FILE_MUTATE_BINDING, FILE_OPEN_BINDING};
+        use ace_core::source::age_package::{
+            FILE_LIST_BINDING, FILE_MUTATE_BINDING, FILE_OPEN_BINDING,
+        };
         // Preserve typed child-event bindings on the package front door.
         let package_source = super::ace_widget_packages::normalize_package_module_placeholders(src);
         let package_src = package_source.as_str();
         if let Ok(candidates) = package_candidates(package_src) {
-            if candidates.first().is_some_and(|node| node.members.iter().any(|row| row.role == "route")) {
+            if candidates
+                .first()
+                .is_some_and(|node| node.members.iter().any(|row| row.role == "route"))
+            {
                 let app = std::path::Path::new(path);
-                let (units, paths) = front_package_units(app, package_src, &front_route_modules(app)?)?;
+                let (units, paths) =
+                    front_package_units(app, package_src, &front_route_modules(app)?)?;
                 return Self::load_front_package(
                     app,
                     units,
@@ -3190,11 +3549,19 @@ impl NodeDesktopBridge {
                     &(str::to_string as fn(&str) -> String),
                 );
             }
-            if candidates.iter().any(|node| !node.package_imports.is_empty())
-                || candidates.first().is_some_and(|node| node.members.iter().any(|row| {
-                    row.role == "timer" || (row.role == "bind"
-                        && matches!(row.name.as_str(), FILE_LIST_BINDING | FILE_MUTATE_BINDING | FILE_OPEN_BINDING))
-                }))
+            if candidates
+                .iter()
+                .any(|node| !node.package_imports.is_empty())
+                || candidates.first().is_some_and(|node| {
+                    node.members.iter().any(|row| {
+                        row.role == "timer"
+                            || (row.role == "bind"
+                                && matches!(
+                                    row.name.as_str(),
+                                    FILE_LIST_BINDING | FILE_MUTATE_BINDING | FILE_OPEN_BINDING
+                                ))
+                    })
+                })
             {
                 let mut units = vec![ace_core::source::packages::PackageModuleInput {
                     package: "app".into(),
@@ -3211,9 +3578,16 @@ impl NodeDesktopBridge {
                 )?;
                 let source = std::path::Path::new(path);
                 let backend = super::ace_back_api::append_contract(
-                    source, &mut units, super::ace_back_api::BackendTarget::Scoped,
+                    source,
+                    &mut units,
+                    super::ace_back_api::BackendTarget::Scoped,
                 )?;
-                let mut bridge = Self::load_package_paths(units, "app::app", instances, RouteModulePaths::new())?;
+                let mut bridge = Self::load_package_paths(
+                    units,
+                    "app::app",
+                    instances,
+                    RouteModulePaths::new(),
+                )?;
                 if let Some(back_entry) = backend {
                     let Some(BridgeEngine::Package(engine)) = bridge.engine.as_mut() else {
                         return Err("checked backend requires a live desktop package".into());
@@ -3221,8 +3595,14 @@ impl NodeDesktopBridge {
                     // PLAN-1134（T-03）：split 下同一 `checked-desktop` 会话在
                     // 回环代理上运行，这里不挂进程内会话。
                     if super::ace_state_bridge::checked_back_split_base().is_none() {
-                        let spec = crate::back_proxy::SessionSpec { app_id: "checked-desktop".into(), back_entry };
-                        engine.set_file_backend(spec, source.parent().unwrap_or(std::path::Path::new(".")));
+                        let spec = crate::back_proxy::SessionSpec {
+                            app_id: "checked-desktop".into(),
+                            back_entry,
+                        };
+                        engine.set_file_backend(
+                            spec,
+                            source.parent().unwrap_or(std::path::Path::new(".")),
+                        );
                     }
                 }
                 return Ok(bridge);
@@ -3232,7 +3612,8 @@ impl NodeDesktopBridge {
     }
 
     fn load_component_source(src: &str, path: &str, instances: usize) -> Result<Self, String> {
-        let standalone_source = super::ace_widget_packages::normalize_event_placeholders(src, false);
+        let standalone_source =
+            super::ace_widget_packages::normalize_event_placeholders(src, false);
         let src = standalone_source.as_str();
         // PLAN-104：harness 不消费 style 面（A2Vue 覆盖样式）；空白化保字节长。
         // PLAN-105 T-02：**先用原源**投影（本地/内联样式可解析），仅当原源投影
@@ -3243,9 +3624,7 @@ impl NodeDesktopBridge {
             Err(ds) => {
                 // 只有样式解析类失败才退回空白化；其它具名拒（store/结构/语法）
                 // 必须原样透出——否则会被空白化路径的次生错误掩盖。
-                let style_only = ds
-                    .iter()
-                    .all(|d| d.code == "source.age.style-call");
+                let style_only = ds.iter().all(|d| d.code == "source.age.style-call");
                 if style_only {
                     project_component_candidates(&blank_style_surface(src))
                         .map_err(|ds| diags(&ds))?
@@ -3308,9 +3687,9 @@ impl NodeDesktopBridge {
                         // 字段类型解析后作为隐藏 handler 的载荷）。带名消息的输入保持
                         // 原规则（复审 S2）。
                         Some(AceStateValue::F64(_) | AceStateValue::F32(_))
-                            if spec
-                                .msg
-                                .starts_with(ace_core::source::age_component::VIEW_LAMBDA_MSG_PREFIX) => {}
+                            if spec.msg.starts_with(
+                                ace_core::source::age_component::VIEW_LAMBDA_MSG_PREFIX,
+                            ) => {}
                         Some(AceStateValue::Bool(_)) => {}
                         _ => {
                             return Err(format!(
@@ -3471,6 +3850,8 @@ impl NodeDesktopBridge {
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
+            package_units: None,
+            package_entry: None,
         })
     }
 
@@ -3488,7 +3869,9 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
     ) -> Result<Self, String> {
-        on_widget_stack("compile", || Self::load_package_paths(units, entry, instances, RouteModulePaths::new()))
+        on_widget_stack("compile", || {
+            Self::load_package_paths(units, entry, instances, RouteModulePaths::new())
+        })
     }
 
     /// Load a multi-unit application the way the product builds it: the entry
@@ -3533,7 +3916,11 @@ impl NodeDesktopBridge {
         // PLAN-1146：`use { package: … }` 可以声明在任一兄弟单元里（015 的
         // `editor.at` 导入 `tag_input`），逐个应用单元收集；解析不出候选的
         // 单元（纯 store）没有视图，跳过。
-        let importers: Vec<(std::path::PathBuf, String, Vec<ace_core::source::age_component::ComponentNode>)> = units
+        let importers: Vec<(
+            std::path::PathBuf,
+            String,
+            Vec<ace_core::source::age_component::ComponentNode>,
+        )> = units
             .iter()
             .filter(|unit| unit.package == "app")
             .filter_map(|unit| {
@@ -3547,12 +3934,15 @@ impl NodeDesktopBridge {
             .collect();
         let mut package_paths = BTreeMap::new();
         for (path, source, nodes) in &importers {
-            let appended =
-                super::ace_widget_packages::append_widget_packages(path, source, nodes, &mut units)?;
+            let appended = super::ace_widget_packages::append_widget_packages(
+                path, source, nodes, &mut units,
+            )?;
             package_paths.extend(appended);
         }
         let backend = match super::ace_back_api::append_contract(
-            app_at, &mut units, super::ace_back_api::BackendTarget::Scoped,
+            app_at,
+            &mut units,
+            super::ace_back_api::BackendTarget::Scoped,
         )? {
             Some(path) => {
                 // PLAN-1146（015）：生成的后端绑定也是一个单元，宿主的地址改写
@@ -3576,7 +3966,8 @@ impl NodeDesktopBridge {
             // 回环 HTTP（`AUTO_UI_CHECKED_BACK_SPLIT` 是唯一开关）。
             if super::ace_state_bridge::checked_back_split_base().is_none() {
                 engine.set_app_backend(crate::back_proxy::SessionSpec {
-                    app_id: "checked-desktop".into(), back_entry,
+                    app_id: "checked-desktop".into(),
+                    back_entry,
                 });
             }
         }
@@ -3603,28 +3994,38 @@ impl NodeDesktopBridge {
         instances: usize,
         paths: RouteModulePaths,
     ) -> Result<Self, String> {
-        let unit = units.iter().find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
+        let unit = units
+            .iter()
+            .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
             .ok_or_else(|| format!("entry module `{entry}` is not in the package units"))?;
         let candidates = route_candidates(unit, &units)?;
-        let node = candidates.first()
+        let node = candidates
+            .first()
             .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
         // A desktop session admits only the page it is about to mount.
         let Some(table) = RouteTable::from_root(node, &units, unit, false)? else {
             return Self::load_package_leaf(units, entry, instances);
         };
-        let prepared = super::ace_route::prepare_page(&unit.source, &candidates, Some(&Default::default()))?;
+        let prepared =
+            super::ace_route::prepare_page(&unit.source, &candidates, Some(&Default::default()))?;
         let mut shell_units = table.entry_units(&units, entry);
         shell_units[0].source = prepared.source;
         if let Some(path) = paths.get(entry) {
             let source = shell_units[0].source.clone();
             let nodes = route_candidates(&shell_units[0], &shell_units)?;
-            super::ace_widget_packages::append_widget_packages(path, &source, &nodes, &mut shell_units)?;
+            super::ace_widget_packages::append_widget_packages(
+                path,
+                &source,
+                &nodes,
+                &mut shell_units,
+            )?;
         }
         let mut bridge = Self::load_package_leaf(shell_units, entry, instances)?;
         let links = if bridge.has_checked_package_view() {
             Vec::new()
         } else {
-            if let Some(span) = ace_core::source::age_component::view_contains_cond(&node.view.tree) {
+            if let Some(span) = ace_core::source::age_component::view_contains_cond(&node.view.tree)
+            {
                 return Err(format!(
                     "ace.desktop.view-cond-unsupported: conditional routed shell at byte {}",
                     span.start
@@ -3651,24 +4052,26 @@ impl NodeDesktopBridge {
         let checked = engine.has_checked_view();
         let mut shape = ViewShape::default();
         if !checked {
-        project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
-        let rejected_condition = if shape.inputs.is_empty() {
-            unsupported_widget_condition(&node.view.tree, false)
-        } else {
-            ace_core::source::age_component::view_contains_cond(&node.view.tree)
-        };
-        if let Some(sp) = rejected_condition {
-            return Err(format!(
+            project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
+            let rejected_condition = if shape.inputs.is_empty() {
+                unsupported_widget_condition(&node.view.tree, false)
+            } else {
+                ace_core::source::age_component::view_contains_cond(&node.view.tree)
+            };
+            if let Some(sp) = rejected_condition {
+                return Err(format!(
                 "ace.desktop.view-cond-unsupported: view 条件项 @{}..{} 本腿未承载（桌面渲染语义待后续刀；不静默展开）",
                 sp.start, sp.end
             ));
-        }
+            }
         }
         let identities: Vec<String> = (0..instances).map(|i| format!("i{i}")).collect();
         let mut last_states = Vec::new();
         let mut last_texts = Vec::with_capacity(instances);
         for id in &identities {
-            if checked { break; }
+            if checked {
+                break;
+            }
             engine.mount(id, Vec::new())?;
             let snapshot = engine.read_snapshot(id).unwrap_or_default();
             if snapshot.texts.len() != shape.text_leaf_count {
@@ -3735,8 +4138,14 @@ impl NodeDesktopBridge {
             route_button_spans: Vec::new(),
             control_events: 0,
             package_route_handlers: None,
-            shortcuts: if checked { super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages) } else { Default::default() },
-            actions: node.members.iter()
+            shortcuts: if checked {
+                super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages)
+            } else {
+                Default::default()
+            },
+            actions: node
+                .members
+                .iter()
                 .filter(|row| row.role == "actions")
                 .find_map(|row| row.text.as_deref())
                 .map(super::ace_actions::parse)
@@ -3745,9 +4154,13 @@ impl NodeDesktopBridge {
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
+            package_units: Some(ac_units.clone()),
+            package_entry: Some(entry.to_string()),
         };
         if super::ace_ac_guest::engine_selected() {
             bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
+        } else if super::ace_a2r_guest::engine_selected() {
+            bridge.adopt_a2r_guest_package(&ac_units, entry, instances)?;
         }
         Ok(bridge)
     }
@@ -3761,11 +4174,17 @@ impl NodeDesktopBridge {
             // 受检会话的 `last_states` 在装载时为空，读当前真值。
             self.states(0)?
                 .iter()
-                .find(|(key, _)| key == name || *key == format!("st_{name}") || key.strip_prefix("st_") == Some(name))
+                .find(|(key, _)| {
+                    key == name
+                        || *key == format!("st_{name}")
+                        || key.strip_prefix("st_") == Some(name)
+                })
                 .and_then(|(_, value)| match value {
                     AceStateValue::Int(value) => Some(super::ace_condition::Value::Int(*value)),
                     AceStateValue::Bool(value) => Some(super::ace_condition::Value::Bool(*value)),
-                    AceStateValue::Str(value) => Some(super::ace_condition::Value::Str(value.clone())),
+                    AceStateValue::Str(value) => {
+                        Some(super::ace_condition::Value::Str(value.clone()))
+                    }
                     AceStateValue::F32(_)
                     | AceStateValue::F64(_)
                     | AceStateValue::List(_)
@@ -3783,12 +4202,25 @@ impl NodeDesktopBridge {
         self.route_activation.take()
     }
 
-    pub(super) fn restore_route_activation(&self, instance: usize, action: &PackageQueuedAction) -> bool {
-        let Some(session) = self.session else { return false };
+    pub(super) fn restore_route_activation(
+        &self,
+        instance: usize,
+        action: &PackageQueuedAction,
+    ) -> bool {
+        let Some(session) = self.session else {
+            return false;
+        };
         let mut host = host().write().unwrap();
-        let Some(front) = host.get(session) else { return false };
-        let Some(frame) = front.package_frame(instance) else { return false };
-        let Some(focus) = frame.queued_action_target(action).and_then(|target| frame.activation_focus(target)) else {
+        let Some(front) = host.get(session) else {
+            return false;
+        };
+        let Some(frame) = front.package_frame(instance) else {
+            return false;
+        };
+        let Some(focus) = frame
+            .queued_action_target(action)
+            .and_then(|target| frame.activation_focus(target))
+        else {
             return false;
         };
         front.publish_focus(Some(package_view::focus_id(session, instance, &focus)));
@@ -3805,7 +4237,8 @@ impl NodeDesktopBridge {
     }
 
     pub(super) fn set_routed_store_owner(
-        &mut self, owner: Option<Arc<ace_av::age_package::live_session::WidgetStoreOwner>>,
+        &mut self,
+        owner: Option<Arc<ace_av::age_package::live_session::WidgetStoreOwner>>,
     ) {
         if let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() {
             engine.set_routed_store_owner(owner);
@@ -3823,8 +4256,13 @@ impl NodeDesktopBridge {
             }
         }
         for link in links {
-            self.route_actions.insert(self.buttons.len(), RouteAction::literal(link.destination));
-            self.buttons.push(ButtonSpec { label: link.label, msg: "navigate".into(), payload: None });
+            self.route_actions
+                .insert(self.buttons.len(), RouteAction::literal(link.destination));
+            self.buttons.push(ButtonSpec {
+                label: link.label,
+                msg: "navigate".into(),
+                payload: None,
+            });
             self.route_button_spans.push(link.span_start);
         }
     }
@@ -3868,7 +4306,9 @@ impl NodeDesktopBridge {
         for instance in 0..self.instances {
             match self.dispatch_event(instance, "Init", None) {
                 StepOutcome::Dispatched { .. } => {}
-                StepOutcome::DispatchRefused(error) | StepOutcome::LaneError(error) => return Err(error),
+                StepOutcome::DispatchRefused(error) | StepOutcome::LaneError(error) => {
+                    return Err(error)
+                }
                 StepOutcome::Idle => return Err("page Init did not dispatch".into()),
             }
         }
@@ -3956,7 +4396,9 @@ impl NodeDesktopBridge {
 
     fn require_closed_lane(&self) -> Result<(), String> {
         if let Some(session) = self.session {
-            return Err(format!("ace.desktop.session-already-open: session {session} is still open"));
+            return Err(format!(
+                "ace.desktop.session-already-open: session {session} is still open"
+            ));
         }
         Ok(())
     }
@@ -3966,7 +4408,11 @@ impl NodeDesktopBridge {
         let (frames, mounted_here) = self.mount_package_views()?;
         let mut initial_navigation = VecDeque::new();
         if mounted_here && self.package_route_handlers.is_some() {
-            initial_navigation.extend(frames.iter().flat_map(|frame| frame.navigation_requests.iter().map(route_navigation)));
+            initial_navigation.extend(
+                frames
+                    .iter()
+                    .flat_map(|frame| frame.navigation_requests.iter().map(route_navigation)),
+            );
         }
         let session = match av_call(&format!("ui_open(\"open\", {}, 0)", self.instances)) {
             Ok(session) => session,
@@ -4037,12 +4483,20 @@ impl NodeDesktopBridge {
                     .iter()
                     .map(|i| (i.field.clone(), i.numeric))
                     .collect();
-                let focus = frames.iter().enumerate().rev().find_map(|(instance, frame)| {
-                    frame.focus_target().map(|target| package_view::focus_id(session, instance, target))
-                });
+                let focus = frames
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(instance, frame)| {
+                        frame
+                            .focus_target()
+                            .map(|target| package_view::focus_id(session, instance, target))
+                    });
                 s.package_frames = frames;
                 if !s.package_frames.is_empty() {
-                    s.package_images = Some(Arc::new(package_images::PackageImages::new(self.public_assets.clone())));
+                    s.package_images = Some(Arc::new(package_images::PackageImages::new(
+                        self.public_assets.clone(),
+                    )));
                 }
                 s.publish_focus(focus);
                 // PLAN-131：带 authored 按钮的预览页也走控件视图——按钮在控件树里
@@ -4103,7 +4557,9 @@ impl NodeDesktopBridge {
         if !engine.has_checked_view() {
             return Ok((Vec::new(), false));
         }
-        let retained = self.identities.iter()
+        let retained = self
+            .identities
+            .iter()
             .filter_map(|id| engine.package_frame(id))
             .collect::<Vec<_>>();
         if !retained.is_empty() {
@@ -4139,7 +4595,10 @@ impl NodeDesktopBridge {
         // 文本叶（AV 真值）逐实例逐叶提交（view 即载荷，显式句柄）。
         for i in 0..self.instances {
             for leaf in 0..self.text_leaf_count {
-                let text = self.last_texts.get(i).and_then(|row| row.get(leaf))
+                let text = self
+                    .last_texts
+                    .get(i)
+                    .and_then(|row| row.get(leaf))
                     .map_or("", String::as_str);
                 let rc = av_call(&format!(
                     "ui_apply_text({}, {}, 0)",
@@ -4236,7 +4695,11 @@ impl NodeDesktopBridge {
             let mut completions: Vec<_> = completions.collect();
             completions.sort_by_key(|completion| completion.generation);
             for completion in completions {
-                let Some(instance) = self.identities.iter().position(|id| id == &completion.identity) else {
+                let Some(instance) = self
+                    .identities
+                    .iter()
+                    .position(|id| id == &completion.identity)
+                else {
                     continue;
                 };
                 match completion.result {
@@ -4251,8 +4714,10 @@ impl NodeDesktopBridge {
                     }
                     Err(reason) => {
                         // 迟到丢弃 / worker 失败：具名记录（取消与迟到隔离面）。
-                        self.dispatch_log.push((instance, completion.msg.clone(), Vec::new()));
-                        self.errors.push(format!("http completion dropped: {reason}"));
+                        self.dispatch_log
+                            .push((instance, completion.msg.clone(), Vec::new()));
+                        self.errors
+                            .push(format!("http completion dropped: {reason}"));
                     }
                 }
             }
@@ -4277,7 +4742,9 @@ impl NodeDesktopBridge {
         } else {
             (shell_outcome, VecDeque::new())
         };
-        let result = actions.into_iter().try_for_each(|action| routes.navigate(action, self.instances));
+        let result = actions
+            .into_iter()
+            .try_for_each(|action| routes.navigate(action, self.instances));
         if let Some(page) = routes.page_mut() {
             page.refresh_routed_store_frames();
         }
@@ -4296,10 +4763,7 @@ impl NodeDesktopBridge {
     /// and not yet initialized cannot take one. Checked before any handler:
     /// a service the module calls but the host neither serves, signs or
     /// granted is a named refusal of the load.
-    pub fn stage_ac_host(
-        provider: Box<dyn super::ace_ac_host::AcHostProvider>,
-        grants: &[String],
-    ) {
+    pub fn stage_ac_host(provider: Box<dyn super::ace_ac_host::AcHostProvider>, grants: &[String]) {
         STAGED_AC_HOST.with(|slot| {
             *slot.borrow_mut() = Some((provider, grants.to_vec()));
         });
@@ -4319,9 +4783,15 @@ impl NodeDesktopBridge {
 
     /// PLAN-1172: let the AC instance read files below `root` (the checked
     /// file grant of the AV arm); writes and revocation follow the same way.
-    pub fn grant_ac_file_read(&mut self, instance: usize, root: &std::path::Path) -> Result<(), String> {
+    pub fn grant_ac_file_read(
+        &mut self,
+        instance: usize,
+        root: &std::path::Path,
+    ) -> Result<(), String> {
         match self.engine.as_mut() {
-            Some(BridgeEngine::Ac(engine)) => engine.host_grant_file_read(&format!("i{instance}"), root),
+            Some(BridgeEngine::Ac(engine)) => {
+                engine.host_grant_file_read(&format!("i{instance}"), root)
+            }
             _ => Err("ace.desktop: no AC engine".to_string()),
         }
     }
@@ -4356,8 +4826,7 @@ impl NodeDesktopBridge {
     }
 
     /// The staged offer, taken by the next AC adoption.
-    fn take_staged_ac_host(
-    ) -> Option<(Box<dyn super::ace_ac_host::AcHostProvider>, Vec<String>)> {
+    fn take_staged_ac_host() -> Option<(Box<dyn super::ace_ac_host::AcHostProvider>, Vec<String>)> {
         STAGED_AC_HOST.with(|slot| slot.borrow_mut().take())
     }
 }
@@ -4496,7 +4965,9 @@ impl NodeDesktopBridge {
         let target = (code % 1000) as usize - 1;
         if let Some(action) = self.route_actions.get(&target) {
             let Some(state) = self.last_states.get(instance) else {
-                return StepOutcome::DispatchRefused(format!("ace.route.event: unknown instance {instance}"));
+                return StepOutcome::DispatchRefused(format!(
+                    "ace.route.event: unknown instance {instance}"
+                ));
             };
             return match action.native(state) {
                 Ok(navigation) => {
@@ -4524,9 +4995,15 @@ impl NodeDesktopBridge {
             match &button.payload {
                 Some(payload) => {
                     let Some(state) = self.last_states.get(instance) else {
-                        return StepOutcome::DispatchRefused(format!("unknown instance {instance}"));
+                        return StepOutcome::DispatchRefused(format!(
+                            "unknown instance {instance}"
+                        ));
                     };
-                    match payload.iter().map(|arg| arg.read(state)).collect::<Result<_, _>>() {
+                    match payload
+                        .iter()
+                        .map(|arg| arg.read(state))
+                        .collect::<Result<_, _>>()
+                    {
                         Ok(args) => Plan::Typed { msg, args },
                         Err(error) => return StepOutcome::DispatchRefused(error),
                     }
@@ -4659,8 +5136,15 @@ impl NodeDesktopBridge {
         let Some((instance, revision, taken)) = ({
             let mut host = host().write().unwrap();
             host.get(session).and_then(|front| {
-                if let Some(position) = front.package_events.iter().position(|event| ready(event.instance)) {
-                    let event = front.package_events.remove(position).expect("ready package event");
+                if let Some(position) = front
+                    .package_events
+                    .iter()
+                    .position(|event| ready(event.instance))
+                {
+                    let event = front
+                        .package_events
+                        .remove(position)
+                        .expect("ready package event");
                     front.polled += 1;
                     if event.scripted {
                         front.consumed_events += 1;
@@ -4673,7 +5157,9 @@ impl NodeDesktopBridge {
                         }
                         // A media report follows its binding across revisions.
                         (None, Some(media), payload) => frame.and_then(|frame| {
-                            media.target(frame).map(|target| Taken::Media { target, payload })
+                            media
+                                .target(frame)
+                                .map(|target| Taken::Media { target, payload })
                         }),
                         (None, None, _) => frame.and_then(|frame| {
                             // A scripted click is checked against the events of the frame, so
@@ -4688,7 +5174,10 @@ impl NodeDesktopBridge {
                             } else {
                                 frame.queued_action_target(event.action.as_ref()?)?
                             };
-                            Some(Taken::Frame { target, input: event.input })
+                            Some(Taken::Frame {
+                                target,
+                                input: event.input,
+                            })
                         }),
                     };
                     let Some(taken) = taken else {
@@ -4697,28 +5186,54 @@ impl NodeDesktopBridge {
                     };
                     return Some((event.instance, frame?.revision, taken));
                 }
-                let first = front.package_focus_notices.iter().position(|(instance, _, _)| ready(*instance));
+                let first = front
+                    .package_focus_notices
+                    .iter()
+                    .position(|(instance, _, _)| ready(*instance));
                 let Some(first) = first else {
-                    let (instance, revision, target) = front.package_images.as_ref()?.next_event(|instance, notice| {
-                        if !ready(instance) {
-                            return None;
-                        }
-                        let frame = front.package_frame(instance)?;
-                        frame.queued_action_target(notice).map(|target| (frame.revision, target))
-                    })?;
+                    let (instance, revision, target) =
+                        front
+                            .package_images
+                            .as_ref()?
+                            .next_event(|instance, notice| {
+                                if !ready(instance) {
+                                    return None;
+                                }
+                                let frame = front.package_frame(instance)?;
+                                frame
+                                    .queued_action_target(notice)
+                                    .map(|target| (frame.revision, target))
+                            })?;
                     front.polled += 1;
-                    return Some((instance, revision, Taken::Frame { target, input: PackageEventInput::Activation }));
+                    return Some((
+                        instance,
+                        revision,
+                        Taken::Frame {
+                            target,
+                            input: PackageEventInput::Activation,
+                        },
+                    ));
                 };
                 let (instance, revision, _) = &front.package_focus_notices[first];
-                let position = front.package_focus_notices.iter()
+                let position = front
+                    .package_focus_notices
+                    .iter()
                     .skip(first)
                     .take_while(|(root, frame, _)| root == instance && frame == revision)
-                    .position(|(_, _, notice)| !notice.gained()).map_or(first, |offset| first + offset);
+                    .position(|(_, _, notice)| !notice.gained())
+                    .map_or(first, |offset| first + offset);
                 let (instance, _, notice) = front.package_focus_notices.remove(position)?;
                 front.polled += 1;
                 let target = front.package_frame(instance).and_then(|frame| {
                     frame.focus_notice_target(&notice).map(|target| {
-                        (instance, frame.revision, Taken::Frame { target, input: PackageEventInput::Activation })
+                        (
+                            instance,
+                            frame.revision,
+                            Taken::Frame {
+                                target,
+                                input: PackageEventInput::Activation,
+                            },
+                        )
                     })
                 });
                 if target.is_none() {
@@ -4755,18 +5270,23 @@ impl NodeDesktopBridge {
             Taken::Frame { target, input } => (target, input),
         };
         if let Some(frame) = engine.package_frame(id) {
-            if self.package_route_handlers.is_some() && matches!(input, PackageEventInput::Activation) {
-                self.route_activation = frame.queued_action(target).map(|action| (instance, action));
+            if self.package_route_handlers.is_some()
+                && matches!(input, PackageEventInput::Activation)
+            {
+                self.route_activation =
+                    frame.queued_action(target).map(|action| (instance, action));
             }
             if let Some(path) = frame.navigation_target(target) {
                 if self.package_route_handlers.is_some() {
-                    self.route_requests.push_back(RouteNavigation::Push(path.to_owned()));
+                    self.route_requests
+                        .push_back(RouteNavigation::Push(path.to_owned()));
                 }
                 return StepOutcome::Idle;
             }
-            if let Some(action) = frame.action_message(target).and_then(|message| {
-                self.package_route_handlers.as_ref()?.get(message)
-            }) {
+            if let Some(action) = frame
+                .action_message(target)
+                .and_then(|message| self.package_route_handlers.as_ref()?.get(message))
+            {
                 return match action.native(frame.model_values()) {
                     Ok(navigation) => {
                         self.route_requests.push_back(navigation);
@@ -4806,16 +5326,22 @@ impl NodeDesktopBridge {
         let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
             unreachable!("package timers require a package engine");
         };
-        let Some((instance, message, outcome)) = engine.dispatch_due_timer(std::time::Instant::now()) else {
+        let Some((instance, message, outcome)) =
+            engine.dispatch_due_timer(std::time::Instant::now())
+        else {
             return StepOutcome::Idle;
         };
         match outcome {
-            Ok(DispatchOutcome::Delivered(states)) => self.publish_package_frame(instance, &message, states),
+            Ok(DispatchOutcome::Delivered(states)) => {
+                self.publish_package_frame(instance, &message, states)
+            }
             Ok(DispatchOutcome::InFlight) => {
                 self.set_package_worker_pending(instance, true);
                 StepOutcome::Idle
             }
-            Ok(DispatchOutcome::Dropped(reason)) => StepOutcome::DispatchRefused(format!("{reason:?}")),
+            Ok(DispatchOutcome::Dropped(reason)) => {
+                StepOutcome::DispatchRefused(format!("{reason:?}"))
+            }
             Err(error) => {
                 self.errors.push(error.clone());
                 StepOutcome::DispatchRefused(error)
@@ -4824,20 +5350,35 @@ impl NodeDesktopBridge {
     }
 
     fn publish_package_frame(
-        &mut self, instance: usize, message: &str, states: Vec<(String, AceStateValue)>,
+        &mut self,
+        instance: usize,
+        message: &str,
+        states: Vec<(String, AceStateValue)>,
     ) -> StepOutcome {
         let Some(BridgeEngine::Package(engine)) = self.engine.as_ref() else {
             unreachable!("publishing a package frame requires a package engine");
         };
-        let frame = engine.package_frame(&self.identities[instance]).expect("checked dispatch produced a frame");
-        let states: Vec<_> = states.iter().map(|(name, value)| (name.clone(), state_display(value))).collect();
+        let frame = engine
+            .package_frame(&self.identities[instance])
+            .expect("checked dispatch produced a frame");
+        let states: Vec<_> = states
+            .iter()
+            .map(|(name, value)| (name.clone(), state_display(value)))
+            .collect();
         self.replace_package_frame(instance, frame);
-        self.dispatch_log.push((instance, message.to_owned(), states.clone()));
-        StepOutcome::Dispatched { instance, msg: message.to_owned(), states }
+        self.dispatch_log
+            .push((instance, message.to_owned(), states.clone()));
+        StepOutcome::Dispatched {
+            instance,
+            msg: message.to_owned(),
+            states,
+        }
     }
 
     fn refresh_routed_store_frames(&mut self) {
-        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else { return };
+        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+            return;
+        };
         for (instance, result) in engine.refresh_routed_stores() {
             match result {
                 Ok(frame) => self.replace_package_frame(instance, frame),
@@ -4851,10 +5392,18 @@ impl NodeDesktopBridge {
             let mut host = host().write().unwrap();
             if let Some(front) = host.get(session) {
                 let editor = frame.legacy_input_focus();
-                let previous_editor = front.package_frame(instance).and_then(PackageFrame::legacy_input_focus);
+                let previous_editor = front
+                    .package_frame(instance)
+                    .and_then(PackageFrame::legacy_input_focus);
                 let same_editor = editor.is_some() && editor == previous_editor;
-                let focus = frame.focus_target().map(|target| package_view::focus_id(session, instance, target))
-                    .or_else(|| editor.filter(|_| !same_editor).map(|(_, target)| target.to_owned()));
+                let focus = frame
+                    .focus_target()
+                    .map(|target| package_view::focus_id(session, instance, target))
+                    .or_else(|| {
+                        editor
+                            .filter(|_| !same_editor)
+                            .map(|(_, target)| target.to_owned())
+                    });
                 let pending_before = front.package_focus_notices.len();
                 front.package_focus_notices.retain(|(root, _, notice)| {
                     *root != instance || frame.focus_notice_target(notice).is_some()
@@ -4862,15 +5411,17 @@ impl NodeDesktopBridge {
                 front.stale_rejected += (pending_before - front.package_focus_notices.len()) as u64;
                 let pending_before = front.package_events.len();
                 front.package_events.retain(|event| {
-                    event.instance != instance || match (&event.action, &event.media) {
-                        (Some(notice), _) => frame.queued_action_target(notice).is_some(),
-                        (_, Some(media)) => media.target(&frame).is_some(),
-                        _ => true,
-                    }
+                    event.instance != instance
+                        || match (&event.action, &event.media) {
+                            (Some(notice), _) => frame.queued_action_target(notice).is_some(),
+                            (_, Some(media)) => media.target(&frame).is_some(),
+                            _ => true,
+                        }
                 });
                 front.stale_rejected += (pending_before - front.package_events.len()) as u64;
                 if self.package_route_handlers.is_some() {
-                    self.route_requests.extend(frame.navigation_requests.iter().map(route_navigation));
+                    self.route_requests
+                        .extend(frame.navigation_requests.iter().map(route_navigation));
                 }
                 front.package_frames[instance] = frame;
                 if focus.is_some() || !same_editor {
@@ -4909,7 +5460,13 @@ impl NodeDesktopBridge {
         handler: &str,
         payload: &str,
     ) -> Result<u64, String> {
-        self.dispatch_child(instance, node, position, handler, &[AceStateValue::Str(payload.to_owned())])
+        self.dispatch_child(
+            instance,
+            node,
+            position,
+            handler,
+            &[AceStateValue::Str(payload.to_owned())],
+        )
     }
 
     /// PLAN-1135: hand a mounted child's handler its arguments, the way a
@@ -4925,7 +5482,10 @@ impl NodeDesktopBridge {
         if !self.can_dispatch_to_current_lane() {
             return Err("no current display lane".into());
         }
-        let identity = self.identities.get(instance).ok_or_else(|| format!("unknown instance {instance}"))?;
+        let identity = self
+            .identities
+            .get(instance)
+            .ok_or_else(|| format!("unknown instance {instance}"))?;
         let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
             return Err("the child event path needs the package lane".into());
         };
@@ -4936,7 +5496,9 @@ impl NodeDesktopBridge {
             }
             // An instance owner publishes the frame when the event settles.
             DispatchOutcome::InFlight => {}
-            DispatchOutcome::Dropped(reason) => return Err(format!("child message dropped: {reason:?}")),
+            DispatchOutcome::Dropped(reason) => {
+                return Err(format!("child message dropped: {reason:?}"))
+            }
         }
         // The revision the delivery left behind, for the caller's change detection.
         Ok(self.package_revision(instance).unwrap_or(0))
@@ -4946,7 +5508,11 @@ impl NodeDesktopBridge {
     /// The projector does this for every frame it builds; headless callers do it
     /// themselves before feeding a read-back.
     pub fn publish_viewport_targets(instance: usize) {
-        if let Some(Some((id, targets))) = current_session(|session| session.package_frame(instance).map(|frame| (session.id, package_viewport::resolve(frame)))) {
+        if let Some(Some((id, targets))) = current_session(|session| {
+            session
+                .package_frame(instance)
+                .map(|frame| (session.id, package_viewport::resolve(frame)))
+        }) {
             package_viewport::publish(id, instance, targets);
         }
     }
@@ -4960,7 +5526,9 @@ impl NodeDesktopBridge {
     pub fn package_revision(&mut self, instance: usize) -> Option<u64> {
         let identity = self.identities.get(instance)?;
         match self.engine.as_ref()? {
-            BridgeEngine::Package(engine) => engine.package_frame(identity).map(|frame| frame.revision),
+            BridgeEngine::Package(engine) => {
+                engine.package_frame(identity).map(|frame| frame.revision)
+            }
             _ => None,
         }
     }
@@ -4973,7 +5541,9 @@ impl NodeDesktopBridge {
 
     /// Grant the trusted host's selected operations to a mounted instance.
     pub fn grant_file_access(
-        &self, instance: usize, root: &std::path::Path,
+        &self,
+        instance: usize,
+        root: &std::path::Path,
         writes: auto_lang_core::file_session::FileWritePermissions,
     ) -> Result<(), String> {
         let (engine, identity) = self.file_instance(instance)?;
@@ -4989,7 +5559,10 @@ impl NodeDesktopBridge {
         let Some(BridgeEngine::Package(engine)) = self.engine.as_ref() else {
             return Err("ace.desktop.file-session: no checked widget package is mounted".into());
         };
-        let identity = self.identities.get(instance).ok_or("ace.desktop.file-session: unknown instance")?;
+        let identity = self
+            .identities
+            .get(instance)
+            .ok_or("ace.desktop.file-session: unknown instance")?;
         Ok((engine, identity))
     }
 
@@ -5021,15 +5594,14 @@ impl NodeDesktopBridge {
             return StepOutcome::LaneError(msg);
         };
         // PLAN-113 T-03：宿主桥在引擎派发**之前**镜像消息（app 面惰性
-        if let (Some(bridge), Some(states)) = (self.sqlite_bridge.as_mut(), states_snapshot.as_ref())
+        if let (Some(bridge), Some(states)) =
+            (self.sqlite_bridge.as_mut(), states_snapshot.as_ref())
         {
             bridge.notify(msg_name, states);
         }
         let dispatch_result = engine.dispatch(identity, msg_name, args);
         match dispatch_result {
-            Ok((DispatchOutcome::Delivered(states), _))
-                if matches!(engine, BridgeEngine::Package(engine) if engine.has_checked_view()) =>
-            {
+            Ok((DispatchOutcome::Delivered(states), _)) if matches!(engine, BridgeEngine::Package(engine) if engine.has_checked_view()) => {
                 self.publish_package_frame(instance, msg_name, states)
             }
             Ok((DispatchOutcome::Delivered(states), texts)) => {
@@ -5127,7 +5699,11 @@ impl NodeDesktopBridge {
     /// `kind\u{1F}msg\u{1F}position\u{1F}duration_ms` 四段）。载荷中途被
     /// 改写变短（不应发生：prep 只生成追加赋值）时水位线重置，避免漏投。
     fn consume_checked_toast_tail(&mut self, instance: usize, payload: &str) {
-        let watermark = self.checked_toast_watermark.get(&instance).copied().unwrap_or(0);
+        let watermark = self
+            .checked_toast_watermark
+            .get(&instance)
+            .copied()
+            .unwrap_or(0);
         if payload.len() < watermark {
             self.checked_toast_watermark.insert(instance, 0);
             return;
@@ -5335,7 +5911,11 @@ impl NodeDesktopBridge {
                     }
                 }
                 ScriptStep::ClickPage { instance, target } => {
-                    if let Some(session) = self.routes.as_ref().and_then(|routes| routes.page_session()) {
+                    if let Some(session) = self
+                        .routes
+                        .as_ref()
+                        .and_then(|routes| routes.page_session())
+                    {
                         push_script_click(session, instance, target);
                     }
                 }
@@ -5344,12 +5924,23 @@ impl NodeDesktopBridge {
                         self.route_requests.push_back(RouteNavigation::Push(path));
                     }
                 }
-                ScriptStep::Tap { instance, target, x, y } => {
+                ScriptStep::Tap {
+                    instance,
+                    target,
+                    x,
+                    y,
+                } => {
                     if let Some(session) = self.session {
                         push_script_tap(session, instance, target, x, y);
                     }
                 }
-                ScriptStep::Pen { instance, target, x, y, phase } => {
+                ScriptStep::Pen {
+                    instance,
+                    target,
+                    x,
+                    y,
+                    phase,
+                } => {
                     if let Some(session) = self.session {
                         push_script_pen(session, instance, target, x, y, phase);
                     }
@@ -5369,12 +5960,24 @@ impl NodeDesktopBridge {
                         self.queue_text(instance, target, &text, true);
                     }
                 }
-                ScriptStep::TypePageText { instance, target, text } => {
-                    if let Some(session) = self.routes.as_ref().and_then(|routes| routes.page_session()) {
+                ScriptStep::TypePageText {
+                    instance,
+                    target,
+                    text,
+                } => {
+                    if let Some(session) = self
+                        .routes
+                        .as_ref()
+                        .and_then(|routes| routes.page_session())
+                    {
                         push_script_text(session, instance, target, &text);
                     }
                 }
-                ScriptStep::Send { instance, message, value } => {
+                ScriptStep::Send {
+                    instance,
+                    message,
+                    value,
+                } => {
                     // PLAN-120（T-15）：unit 消息（`msg` 里没有载荷）不塞实参——
                     // 否则派发在入口处以 `entry expects 0 args` 具名拒。脚本语法
                     // 仍要求写出数值位，对 0 元消息直接忽略。
@@ -5394,7 +5997,8 @@ impl NodeDesktopBridge {
                         push_script_package_event(session, instance, message, args);
                     } else {
                         count_taken_event(self.session);
-                        if let StepOutcome::DispatchRefused(reason) | StepOutcome::LaneError(reason) =
+                        if let StepOutcome::DispatchRefused(reason)
+                        | StepOutcome::LaneError(reason) =
                             self.dispatch_typed(instance, &message, &args)
                         {
                             self.errors
@@ -5418,7 +6022,11 @@ impl NodeDesktopBridge {
                         let target = host.sessions.iter().find(|entry| entry.id == session)?;
                         let tree = target.widget_tree.as_deref()?;
                         let state = target.widget_instances.get(instance)?;
-                        let texts = target.texts.get(instance).map(Vec::as_slice).unwrap_or_default();
+                        let texts = target
+                            .texts
+                            .get(instance)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
                         let values = target
                             .widget_values
                             .get(instance)
@@ -5436,7 +6044,9 @@ impl NodeDesktopBridge {
                         Some(action) => {
                             if let Some(session) = self.session {
                                 let mut host = host().write().unwrap();
-                                if let Some(target) = host.sessions.iter_mut().find(|entry| entry.id == session) {
+                                if let Some(target) =
+                                    host.sessions.iter_mut().find(|entry| entry.id == session)
+                                {
                                     if let Some(state) = target.widget_instances.get_mut(instance) {
                                         state.apply(action);
                                     }
@@ -5448,13 +6058,21 @@ impl NodeDesktopBridge {
                         )),
                     }
                 }
-                ScriptStep::TypeControl { instance, index, text } => {
+                ScriptStep::TypeControl {
+                    instance,
+                    index,
+                    text,
+                } => {
                     let found = self.session.and_then(|session| {
                         let host = host().read().ok()?;
                         let target = host.sessions.iter().find(|entry| entry.id == session)?;
                         let tree = target.widget_tree.as_deref()?;
                         let state = target.widget_instances.get(instance)?;
-                        let texts = target.texts.get(instance).map(Vec::as_slice).unwrap_or_default();
+                        let texts = target
+                            .texts
+                            .get(instance)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
                         let values = target
                             .widget_values
                             .get(instance)
@@ -5466,7 +6084,9 @@ impl NodeDesktopBridge {
                         Some(key) => {
                             if let Some(session) = self.session {
                                 let mut host = host().write().unwrap();
-                                if let Some(target) = host.sessions.iter_mut().find(|entry| entry.id == session) {
+                                if let Some(target) =
+                                    host.sessions.iter_mut().find(|entry| entry.id == session)
+                                {
                                     if let Some(state) = target.widget_instances.get_mut(instance) {
                                         state.apply(widgets::Action::Input { key, text });
                                     }
@@ -5527,8 +6147,14 @@ impl NodeDesktopBridge {
             .filter(|(_, step)| {
                 matches!(
                     step,
-                    ScriptStep::Click { .. } | ScriptStep::ClickPage { .. } | ScriptStep::Edit { .. } | ScriptStep::TypeText { .. }
-                        | ScriptStep::TypePageText { .. } | ScriptStep::Pen { .. } | ScriptStep::Tap { .. } | ScriptStep::Send { .. }
+                    ScriptStep::Click { .. }
+                        | ScriptStep::ClickPage { .. }
+                        | ScriptStep::Edit { .. }
+                        | ScriptStep::TypeText { .. }
+                        | ScriptStep::TypePageText { .. }
+                        | ScriptStep::Pen { .. }
+                        | ScriptStep::Tap { .. }
+                        | ScriptStep::Send { .. }
                 )
             })
             .count()
@@ -5536,7 +6162,11 @@ impl NodeDesktopBridge {
         self.script_done()
             && !self.package_http_in_flight()
             && host().read().is_ok_and(|host| {
-                host.sessions.iter().map(|s| s.consumed_events).sum::<usize>() >= expected_events
+                host.sessions
+                    .iter()
+                    .map(|s| s.consumed_events)
+                    .sum::<usize>()
+                    >= expected_events
             })
     }
 
@@ -5544,19 +6174,28 @@ impl NodeDesktopBridge {
     pub fn package_http_in_flight(&self) -> bool {
         matches!(&self.engine, Some(BridgeEngine::Package(engine))
             if self.identities.iter().any(|identity| engine.http_pending(identity)))
-            || self.routes.as_deref().and_then(DesktopRoutes::page)
+            || self
+                .routes
+                .as_deref()
+                .and_then(DesktopRoutes::page)
                 .is_some_and(Self::package_http_in_flight)
     }
 
     /// PLAN-1134（T-02）：包车道事件台账（序号、消息、终态），仅当前引擎。
     pub fn package_event_log(&self) -> Vec<(u64, String, String)> {
-        self.package_event_ledger().into_iter().map(|(seq, msg, terminal, _)| (seq, msg, terminal)).collect()
+        self.package_event_ledger()
+            .into_iter()
+            .map(|(seq, msg, terminal, _)| (seq, msg, terminal))
+            .collect()
     }
 
     /// PLAN-1134（AC-01）：同上，另带 `latched`（派发时该实例已有请求在途）——
     /// `latched=true` 且终态 `Ok` 即"门闩释放前提交"的直接证据。
     pub fn package_event_ledger(&self) -> Vec<(u64, String, String, bool)> {
-        self.package_event_rows().into_iter().map(|row| (row.seq, row.msg, row.terminal, row.latched)).collect()
+        self.package_event_rows()
+            .into_iter()
+            .map(|row| (row.seq, row.msg, row.terminal, row.latched))
+            .collect()
     }
 
     /// PLAN-1134（AC-01）：台账行（含实例标识、门闩状态与派发/结算时刻）。
@@ -5581,12 +6220,22 @@ impl NodeDesktopBridge {
         overrides: &[(String, String)],
     ) {
         let Some(BridgeEngine::Package(engine)) = &self.engine else {
-            self.errors.push("ace.desktop.stream: streams need the checked package lane".into());
+            self.errors
+                .push("ace.desktop.stream: streams need the checked package lane".into());
             return;
         };
-        let messages = self.identities.first().map(|identity| engine.payload_messages(identity)).unwrap_or_default();
+        let messages = self
+            .identities
+            .first()
+            .map(|identity| engine.payload_messages(identity))
+            .unwrap_or_default();
         let hub = StreamHub {
-            status: Mutex::new(endpoints.iter().map(|endpoint| StreamStatus::new(&endpoint.path)).collect()),
+            status: Mutex::new(
+                endpoints
+                    .iter()
+                    .map(|endpoint| StreamStatus::new(&endpoint.path))
+                    .collect(),
+            ),
             ..StreamHub::default()
         };
         let mut routes = Vec::new();
@@ -5604,12 +6253,23 @@ impl NodeDesktopBridge {
                     .find(|(message, _)| *message == target)
                     .map(|(_, fields)| fields.clone())
                     .unwrap_or_default();
-                routes.push(StreamRoute { endpoint: index, tag: tag.clone(), message: target, fields });
+                routes.push(StreamRoute {
+                    endpoint: index,
+                    tag: tag.clone(),
+                    message: target,
+                    fields,
+                });
             }
         }
         let hub = Arc::new(hub);
         for (index, endpoint) in endpoints.iter().enumerate() {
-            spawn_stream_reader(hub.clone(), index, origin, &endpoint.path, endpoint.discriminator.clone());
+            spawn_stream_reader(
+                hub.clone(),
+                index,
+                origin,
+                &endpoint.path,
+                endpoint.discriminator.clone(),
+            );
         }
         self.streams = Some(hub);
         self.stream_routes = routes;
@@ -5625,7 +6285,9 @@ impl NodeDesktopBridge {
             .find(|route| route.endpoint == endpoint && route.tag == tag)
             .cloned()
         else {
-            hub.status.lock().ok()?[endpoint].skipped.fetch_add(1, Ordering::Relaxed);
+            hub.status.lock().ok()?[endpoint]
+                .skipped
+                .fetch_add(1, Ordering::Relaxed);
             return None;
         };
         if self.session.is_none() {
@@ -5649,7 +6311,9 @@ impl NodeDesktopBridge {
             }
         });
         match dispatch {
-            Ok(DispatchOutcome::Delivered(states)) => Some(self.publish_package_frame(0, &route.message, states)),
+            Ok(DispatchOutcome::Delivered(states)) => {
+                Some(self.publish_package_frame(0, &route.message, states))
+            }
             Ok(DispatchOutcome::InFlight) => {
                 self.set_package_worker_pending(0, true);
                 Some(StepOutcome::Idle)
@@ -5663,7 +6327,10 @@ impl NodeDesktopBridge {
                 None
             }
             Ok(DispatchOutcome::Dropped(reason)) => {
-                let error = format!("ace.desktop.stream: event `{tag}` to `{}` was dropped: {reason:?}", route.message);
+                let error = format!(
+                    "ace.desktop.stream: event `{tag}` to `{}` was dropped: {reason:?}",
+                    route.message
+                );
                 self.errors.push(error.clone());
                 Some(StepOutcome::DispatchRefused(error))
             }
@@ -5675,8 +6342,12 @@ impl NodeDesktopBridge {
     }
 
     fn stream_evidence(&self) -> serde_json::Value {
-        let Some(hub) = &self.streams else { return serde_json::Value::Null };
-        let Ok(status) = hub.status.lock() else { return serde_json::Value::Null };
+        let Some(hub) = &self.streams else {
+            return serde_json::Value::Null;
+        };
+        let Ok(status) = hub.status.lock() else {
+            return serde_json::Value::Null;
+        };
         serde_json::Value::Array(status.iter().map(|status| serde_json::json!({
             "path": status.path,
             "connected": status.connected.load(Ordering::Relaxed),
@@ -5860,17 +6531,32 @@ impl NodeDesktopBridge {
 
 /// PLAN-110（Q8）：流事件的一个字段（按载荷记录的声明序取值）。
 fn stream_field(field: &str, data: &serde_json::Value) -> Result<ComponentFieldValue, String> {
-    let value = data.get(field).ok_or_else(|| format!("ace.desktop.stream: event has no field `{field}`"))?;
+    let value = data
+        .get(field)
+        .ok_or_else(|| format!("ace.desktop.stream: event has no field `{field}`"))?;
     Ok(match value {
-        serde_json::Value::Null => return Err(format!("ace.desktop.stream: field `{field}` is null")),
+        serde_json::Value::Null => {
+            return Err(format!("ace.desktop.stream: field `{field}` is null"))
+        }
         serde_json::Value::Bool(value) => ComponentFieldValue::Bool(*value),
-        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => ComponentFieldValue::Int(
-            number.as_i64().and_then(|value| i32::try_from(value).ok()).ok_or_else(|| format!("ace.desktop.stream: field `{field}` is out of int range"))?,
-        ),
-        serde_json::Value::Number(number) => ComponentFieldValue::F32(number.as_f64().unwrap_or_default() as f32),
+        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => {
+            ComponentFieldValue::Int(
+                number
+                    .as_i64()
+                    .and_then(|value| i32::try_from(value).ok())
+                    .ok_or_else(|| {
+                        format!("ace.desktop.stream: field `{field}` is out of int range")
+                    })?,
+            )
+        }
+        serde_json::Value::Number(number) => {
+            ComponentFieldValue::F32(number.as_f64().unwrap_or_default() as f32)
+        }
         serde_json::Value::String(value) => ComponentFieldValue::Str(value.clone()),
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            return Err(format!("ace.desktop.stream: field `{field}` is not a scalar"))
+            return Err(format!(
+                "ace.desktop.stream: field `{field}` is not a scalar"
+            ))
         }
     })
 }
@@ -5912,8 +6598,14 @@ mod plan110_stream_tests {
 ";
         let mut sources = vec![
             ("nested", nested.to_string()),
-            ("003", std::fs::read_to_string(ui_root.join("003-converter/src/front/app.at")).unwrap()),
-            ("010", std::fs::read_to_string(ui_root.join("010-contact-form/src/front/app.at")).unwrap()),
+            (
+                "003",
+                std::fs::read_to_string(ui_root.join("003-converter/src/front/app.at")).unwrap(),
+            ),
+            (
+                "010",
+                std::fs::read_to_string(ui_root.join("010-contact-form/src/front/app.at")).unwrap(),
+            ),
         ];
         let gallery = Path::new("D:/autostack/auto-os/widgets-gallery/src/front/pages");
         for name in ["dialog.at", "tabs.at", "form.at", "menubar.at"] {
@@ -5922,19 +6614,28 @@ mod plan110_stream_tests {
             }
         }
         for (name, src) in &sources {
-            let node = project_component_candidates(src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let node =
+                project_component_candidates(src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let node = &node[0];
             let expected = view_lambda_entries(node).len();
             let mut shape = ViewShape::default();
-            project_view_shape(&node.view.tree, &mut shape, false, &mut 0)
-                .expect("view shape");
+            project_view_shape(&node.view.tree, &mut shape, false, &mut 0).expect("view shape");
             let mut counted = 0usize;
-            project_view_shape(&node.view.tree, &mut ViewShape::default(), false, &mut counted)
-                .expect("view shape");
+            project_view_shape(
+                &node.view.tree,
+                &mut ViewShape::default(),
+                false,
+                &mut counted,
+            )
+            .expect("view shape");
             assert_eq!(counted, expected, "{name}: lambda total");
             if *name == "003" {
                 let msgs: Vec<&str> = shape.inputs.iter().map(|i| i.msg.as_str()).collect();
-                assert_eq!(msgs, ["__age_view_lambda_0", "__age_view_lambda_1"], "each 003 input maps to its own lambda");
+                assert_eq!(
+                    msgs,
+                    ["__age_view_lambda_0", "__age_view_lambda_1"],
+                    "each 003 input maps to its own lambda"
+                );
                 assert_eq!(shape.inputs[0].field, "celsius");
                 assert_eq!(shape.inputs[1].field, "fahrenheit");
             }
@@ -5946,7 +6647,11 @@ mod plan110_stream_tests {
                 assert_eq!(fields, ["b", "b", "q"], "nested: inputs found");
                 assert_eq!(
                     msgs,
-                    ["__age_view_lambda_2", "__age_view_lambda_3", "__age_view_lambda_4"],
+                    [
+                        "__age_view_lambda_2",
+                        "__age_view_lambda_3",
+                        "__age_view_lambda_4"
+                    ],
                     "nested: each input maps to its own lambda"
                 );
             }
@@ -5961,7 +6666,8 @@ mod plan110_stream_tests {
     /// 回环 mock：读走整份请求头后回固定响应，再关闭连接（与真实服务端同序）。
     fn serve(reply: Vec<u8>) -> std::net::TcpStream {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
-        let client = std::net::TcpStream::connect(listener.local_addr().expect("bound address")).expect("client");
+        let client = std::net::TcpStream::connect(listener.local_addr().expect("bound address"))
+            .expect("client");
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("one connection");
             let mut head = Vec::new();
@@ -5979,7 +6685,9 @@ mod plan110_stream_tests {
     }
 
     fn request(mut stream: std::net::TcpStream) -> std::net::TcpStream {
-        stream.write_all(b"GET /api/stream HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        stream
+            .write_all(b"GET /api/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("request");
         stream
     }
 
@@ -5997,7 +6705,11 @@ mod plan110_stream_tests {
         reply.extend_from_slice(b": keepalive\r\n");
         reply.extend_from_slice(b"data: {\"event\":\"Typing\",\r\ndata: \"name\":\"Bo\"}\n\n");
         let (ended, events) = read(request(serve(reply)));
-        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof, "a closed stream ends the reader; events {events:?}");
+        assert_eq!(
+            ended.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof,
+            "a closed stream ends the reader; events {events:?}"
+        );
         assert_eq!(
             events,
             [
@@ -6023,9 +6735,14 @@ mod plan110_stream_tests {
 
     #[test]
     fn reader_refuses_a_non_200_response() {
-        let (ended, events) = read(request(serve(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec())));
+        let (ended, events) = read(request(serve(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        )));
         let refused = ended.unwrap_err().to_string();
-        assert!(refused.contains("stream refused: HTTP/1.1 404"), "{refused}");
+        assert!(
+            refused.contains("stream refused: HTTP/1.1 404"),
+            "{refused}"
+        );
         assert!(events.is_empty());
     }
 
@@ -6044,7 +6761,10 @@ mod plan110_stream_tests {
         assert_eq!(fields[2], Ok(ComponentFieldValue::Str("hi".into())));
         assert_eq!(fields[3], Ok(ComponentFieldValue::Bool(true)));
         assert!(matches!(fields[4], Ok(ComponentFieldValue::F32(_))));
-        assert!(fields[5].as_ref().unwrap_err().contains("no field `missing`"));
+        assert!(fields[5]
+            .as_ref()
+            .unwrap_err()
+            .contains("no field `missing`"));
         assert!(StreamStatus::new("/api/stream").path == "/api/stream");
     }
 }
@@ -6145,8 +6865,16 @@ pub enum NodeDesktopMsg {
         instance: usize,
         target: usize,
     },
-    SessionClick { session: i32, instance: usize, target: usize },
-    SessionType { session: i32, instance: usize, target: usize },
+    SessionClick {
+        session: i32,
+        instance: usize,
+        target: usize,
+    },
+    SessionType {
+        session: i32,
+        instance: usize,
+        target: usize,
+    },
     Pointer {
         session: i32,
         instance: usize,
@@ -6159,13 +6887,33 @@ pub enum NodeDesktopMsg {
         message: String,
         arg: Option<AceStateValue>,
     },
-    PackageClick { session: i32, instance: usize, revision: u64, target: usize },
+    PackageClick {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+    },
     /// PLAN-120（T-15）：受检编辑器内容变化（`oninput` 目标；不带文本载荷）。
-    PackageEditorChange { session: i32, instance: usize, revision: u64, target: usize },
+    PackageEditorChange {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+    },
     /// PLAN-120：menubar 的开合。`target` 为空时切换菜单，否则收起。
-    MenubarAction { session: i32, instance: usize, revision: u64, menu: Vec<usize>, target: Option<usize> },
+    MenubarAction {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        menu: Vec<usize>,
+        target: Option<usize>,
+    },
     /// PLAN-132：sheet 的开合（宿主侧状态，按元素路径）。触发器与关闭钮都发它。
-    SheetToggle { session: i32, instance: usize, key: Vec<usize> },
+    SheetToggle {
+        session: i32,
+        instance: usize,
+        key: Vec<usize>,
+    },
     PackagePointer {
         session: i32,
         instance: usize,
@@ -6192,7 +6940,13 @@ pub enum NodeDesktopMsg {
         y: f32,
         phase: crate::ui::ace_package_bridge::PenPhase,
     },
-    PackageText { session: i32, instance: usize, revision: u64, target: usize, text: String },
+    PackageText {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        target: usize,
+        text: String,
+    },
     PackageImageSurface {
         session: i32,
         instance: usize,
@@ -6200,8 +6954,17 @@ pub enum NodeDesktopMsg {
         target: usize,
         carry: ImageSurfaceCarry,
     },
-    PackageFocus { session: i32, instance: usize, revision: u64, control: String, gained: bool },
-    PackageShortcut { session: i32, message: String },
+    PackageFocus {
+        session: i32,
+        instance: usize,
+        revision: u64,
+        control: String,
+        gained: bool,
+    },
+    PackageShortcut {
+        session: i32,
+        message: String,
+    },
     /// A controlled media element or seek bar of a checked package reports
     /// (time, duration, play state, end, error, seek position).
     PackageMedia {
@@ -6214,7 +6977,11 @@ pub enum NodeDesktopMsg {
         generation: u64,
         payload: Option<AceStateValue>,
     },
-    Widget { session: i32, instance: usize, action: WidgetAction },
+    Widget {
+        session: i32,
+        instance: usize,
+        action: WidgetAction,
+    },
     BridgeTick,
 }
 
@@ -6227,22 +6994,38 @@ impl Component for AceNodeDesktopWindow {
     type Msg = NodeDesktopMsg;
 
     fn take_focus_request(&mut self) -> Option<crate::ui::component::FocusRequest> {
-        let page = with_bridge(|bridge| bridge.routes.as_deref().and_then(DesktopRoutes::page_session)).flatten();
+        let page = with_bridge(|bridge| {
+            bridge
+                .routes
+                .as_deref()
+                .and_then(DesktopRoutes::page_session)
+        })
+        .flatten();
         let mut host = host().write().ok()?;
         let current = host.current;
         page.into_iter().chain(current).find_map(|session| {
             let front = host.get(session)?;
-            if front.closed { return None }
+            if front.closed {
+                return None;
+            }
             front.focus_request.take()
         })
     }
 
     fn key_bindings(&self) -> std::collections::HashMap<String, String> {
-        let mut bindings = with_bridge(|bridge| bridge.shortcuts.clone().into_iter().collect::<std::collections::HashMap<_, _>>())
-            .unwrap_or_default();
+        let mut bindings = with_bridge(|bridge| {
+            bridge
+                .shortcuts
+                .clone()
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+        .unwrap_or_default();
         if widget_keyboard_session().is_some() {
             for key in widgets::KEYS {
-                bindings.entry(key.to_string()).or_insert_with(|| key.to_string());
+                bindings
+                    .entry(key.to_string())
+                    .or_insert_with(|| key.to_string());
             }
         }
         bindings
@@ -6258,12 +7041,17 @@ impl Component for AceNodeDesktopWindow {
             })
         })
         .flatten()
-        .or_else(|| with_bridge(|bridge| {
-            let session = bridge.session?;
-            let message = bridge.shortcuts.get(key)?.clone();
-            // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
-            bridge.action_enabled(&message).then(|| NodeDesktopMsg::PackageShortcut { session, message })
-        }).flatten())
+        .or_else(|| {
+            with_bridge(|bridge| {
+                let session = bridge.session?;
+                let message = bridge.shortcuts.get(key)?.clone();
+                // PLAN-120：动作声明了 `enabled_if` 且当前为假时不派发。
+                bridge
+                    .action_enabled(&message)
+                    .then(|| NodeDesktopMsg::PackageShortcut { session, message })
+            })
+            .flatten()
+        })
     }
 
     #[cfg(windows)]
@@ -6282,7 +7070,8 @@ impl Component for AceNodeDesktopWindow {
     #[cfg(windows)]
     fn native_accessibility_message(&self, request: accesskit::ActionRequest) -> Option<Self::Msg> {
         with_widget_view(|session, tree, texts, values, state| {
-            let action = widgets::accessibility_action(session, tree, texts, values, state, request)?;
+            let action =
+                widgets::accessibility_action(session, tree, texts, values, state, request)?;
             Some(NodeDesktopMsg::Widget {
                 session,
                 instance: 0,
@@ -6301,22 +7090,37 @@ impl Component for AceNodeDesktopWindow {
                 let text = crate::ui::iced::renderer::last_input_text();
                 with_bridge(|b| b.inject_text(instance, target, &text));
             }
-            NodeDesktopMsg::SessionClick { session, instance, target } => {
+            NodeDesktopMsg::SessionClick {
+                session,
+                instance,
+                target,
+            } => {
                 push_session_event(session, instance, target);
             }
-            NodeDesktopMsg::SessionType { session, instance, target } => {
+            NodeDesktopMsg::SessionType {
+                session,
+                instance,
+                target,
+            } => {
                 let text = crate::ui::iced::renderer::last_input_text();
                 with_bridge(|bridge| {
                     if bridge.session == Some(session) {
                         bridge.inject_text(instance, target, &text);
-                    } else if let Some(page) = bridge.routes.as_mut().and_then(|routes| routes.page_mut()) {
+                    } else if let Some(page) =
+                        bridge.routes.as_mut().and_then(|routes| routes.page_mut())
+                    {
                         if page.session == Some(session) {
                             page.inject_text(instance, target, &text);
                         }
                     }
                 });
             }
-            NodeDesktopMsg::Pointer { session, instance, message, coordinates } => {
+            NodeDesktopMsg::Pointer {
+                session,
+                instance,
+                message,
+                coordinates,
+            } => {
                 let args = coordinates.map(|(x, y)| [AceStateValue::F32(x), AceStateValue::F32(y)]);
                 with_bridge(|bridge| {
                     bridge.dispatch_host_event(
@@ -6328,7 +7132,12 @@ impl Component for AceNodeDesktopWindow {
                     )
                 });
             }
-            NodeDesktopMsg::MediaEvent { session, instance, message, arg } => {
+            NodeDesktopMsg::MediaEvent {
+                session,
+                instance,
+                message,
+                arg,
+            } => {
                 with_bridge(|bridge| {
                     bridge.dispatch_host_event(
                         session,
@@ -6360,7 +7169,13 @@ impl Component for AceNodeDesktopWindow {
                 queue_package_message(message);
             }
             // PLAN-120：menubar 的开合只改宿主侧状态，只对当前会话生效。
-            NodeDesktopMsg::MenubarAction { session, instance, menu, target, .. } => {
+            NodeDesktopMsg::MenubarAction {
+                session,
+                instance,
+                menu,
+                target,
+                ..
+            } => {
                 with_bridge(|bridge| {
                     if bridge.session == Some(session) {
                         package_view::menubar_toggle(session, instance, &menu, target);
@@ -6370,7 +7185,11 @@ impl Component for AceNodeDesktopWindow {
             // PLAN-132：sheet 开合只改宿主侧状态。状态本身按 (会话, 实例, 元素路径)
             // 键控；不能要求它就是宿主当前选中的会话——路由页有自己的会话，否则切换
             // 被静默丢弃（真窗实测：点击送达但面板不开）。
-            NodeDesktopMsg::SheetToggle { session, instance, key } => {
+            NodeDesktopMsg::SheetToggle {
+                session,
+                instance,
+                key,
+            } => {
                 package_view::sheet_toggle(session, instance, &key);
             }
             NodeDesktopMsg::PackageShortcut { session, message } => {
@@ -6383,7 +7202,11 @@ impl Component for AceNodeDesktopWindow {
                     }
                 });
             }
-            NodeDesktopMsg::Widget { session, instance, action } => {
+            NodeDesktopMsg::Widget {
+                session,
+                instance,
+                action,
+            } => {
                 if let WidgetAction::DispatchButton(target) = action {
                     push_session_event(session, instance, target);
                     return;
@@ -6398,7 +7221,11 @@ impl Component for AceNodeDesktopWindow {
                         // 关闭钮）都落到这一个关闭动作上。
                         match &action {
                             widgets::Action::Overlay { key, open: false }
-                            | widgets::Action::Collapsible { key, open: false, field: None } => {
+                            | widgets::Action::Collapsible {
+                                key,
+                                open: false,
+                                field: None,
+                            } => {
                                 package_view::focus_back(session, instance, &[*key]);
                             }
                             _ => {}
@@ -6430,9 +7257,14 @@ impl Component for AceNodeDesktopWindow {
         }
         let mounted = with_bridge(|bridge| {
             bridge.routes.as_ref().map(|routes| {
-                (routes.outlet_after(), routes.page_session(), routes.error().map(str::to_owned))
+                (
+                    routes.outlet_after(),
+                    routes.page_session(),
+                    routes.error().map(str::to_owned),
+                )
             })
-        }).flatten();
+        })
+        .flatten();
         let Some(shell) = current_session(host_frame) else {
             return View::col()
                 .padding(30)
@@ -6443,9 +7275,13 @@ impl Component for AceNodeDesktopWindow {
         let outlet = mounted.map(|(after, page_id, diagnostic)| {
             let page = page_id.and_then(|id| {
                 let host = host().read().ok()?;
-                host.sessions.iter().find(|session| session.id == id && !session.closed).map(host_frame)
+                host.sessions
+                    .iter()
+                    .find(|session| session.id == id && !session.closed)
+                    .map(host_frame)
             });
-            let view = page.map(|frame| render_host_frame(frame, None, true, &mut dialogs))
+            let view = page
+                .map(|frame| render_host_frame(frame, None, true, &mut dialogs))
                 .or_else(|| diagnostic.map(View::text))
                 .unwrap_or_else(View::empty);
             (after, view)
@@ -6513,7 +7349,10 @@ impl NodeDesktopBridge {
 
 fn widget_keyboard_session() -> Option<i32> {
     let page = with_bridge(|bridge| {
-        bridge.routes.as_deref().and_then(DesktopRoutes::page_session)
+        bridge
+            .routes
+            .as_deref()
+            .and_then(DesktopRoutes::page_session)
     })
     .flatten();
     let host = host().read().ok()?;
@@ -6542,7 +7381,11 @@ fn with_widget_view<R>(
     let tree = target.widget_tree.as_deref()?;
     let state = target.widget_instances.first()?;
     let texts = target.texts.first().map(Vec::as_slice).unwrap_or_default();
-    let values = target.widget_values.first().map(AsRef::as_ref).unwrap_or_default();
+    let values = target
+        .widget_values
+        .first()
+        .map(AsRef::as_ref)
+        .unwrap_or_default();
     Some(f(session, tree, texts, values, state))
 }
 
@@ -6587,116 +7430,162 @@ fn render_host_frame(
     dialogs: &mut Vec<View<NodeDesktopMsg>>,
 ) -> View<NodeDesktopMsg> {
     let HostFrame {
-        id, generation, texts, states, buttons, inputs, visibility, labels, widget_tree,
-        widget_instances, widget_values, package_frames, package_images,
+        id,
+        generation,
+        texts,
+        states,
+        buttons,
+        inputs,
+        visibility,
+        labels,
+        widget_tree,
+        widget_instances,
+        widget_values,
+        package_frames,
+        package_images,
     } = frame;
     if widget_tree.is_none() && !package_frames.is_empty() {
-let actions = with_bridge(|bridge| bridge.actions.clone()).unwrap_or_default();
+        let actions = with_bridge(|bridge| bridge.actions.clone()).unwrap_or_default();
         if let [frame] = package_frames.as_slice() {
             if (!routed || outlet.is_some()) && package_view::owns_viewport(frame) {
                 let page = outlet.as_ref().map(|(_, page)| page);
-                return package_view::view(id, 0, frame, package_images.as_deref(), page, routed, dialogs, &actions);
+                return package_view::view(
+                    id,
+                    0,
+                    frame,
+                    package_images.as_deref(),
+                    page,
+                    routed,
+                    dialogs,
+                    &actions,
+                );
             }
         }
-        let views = package_frames.iter().enumerate()
-            .map(|(index, frame)| {
-                let page = if index == 0 { outlet.take().map(|(_, page)| page) } else { None };
-                package_view::view(id, index, frame, package_images.as_deref(), page.as_ref(), routed, dialogs, &actions)
-            });
+        let views = package_frames.iter().enumerate().map(|(index, frame)| {
+            let page = if index == 0 {
+                outlet.take().map(|(_, page)| page)
+            } else {
+                None
+            };
+            package_view::view(
+                id,
+                index,
+                frame,
+                package_images.as_deref(),
+                page.as_ref(),
+                routed,
+                dialogs,
+                &actions,
+            )
+        });
         let content = View::col().children(views).build();
-        return if routed { content } else { View::scrollable(content).build() };
+        return if routed {
+            content
+        } else {
+            View::scrollable(content).build()
+        };
     }
     if let Some(tree) = widget_tree {
-        let children = widget_instances
-            .iter()
-            .enumerate()
-            .map(|(instance, widget_state)| {
-                let text = texts.get(instance).map(Vec::as_slice).unwrap_or_default();
-                let values = widget_values.get(instance).map(AsRef::as_ref).unwrap_or_default();
-                let rendered = widgets::view(id, instance, &tree, text, values, widget_state);
-                let source_buttons = widget_state.source_button_count();
-                if source_buttons == buttons.len() {
-                    return rendered;
-                }
-                let extra = buttons.iter().enumerate().skip(source_buttons).map(|(target, (label, _))| {
-                    View::button_styled(
-                        label.clone(),
-                        NodeDesktopMsg::SessionClick { session: id, instance, target },
-                        "px-3 py-1.5 rounded-lg bg-primary text-primary-foreground",
-                    )
+        let children =
+            widget_instances
+                .iter()
+                .enumerate()
+                .map(|(instance, widget_state)| {
+                    let text = texts.get(instance).map(Vec::as_slice).unwrap_or_default();
+                    let values = widget_values
+                        .get(instance)
+                        .map(AsRef::as_ref)
+                        .unwrap_or_default();
+                    let rendered = widgets::view(id, instance, &tree, text, values, widget_state);
+                    let source_buttons = widget_state.source_button_count();
+                    if source_buttons == buttons.len() {
+                        return rendered;
+                    }
+                    let extra = buttons.iter().enumerate().skip(source_buttons).map(
+                        |(target, (label, _))| {
+                            View::button_styled(
+                                label.clone(),
+                                NodeDesktopMsg::SessionClick {
+                                    session: id,
+                                    instance,
+                                    target,
+                                },
+                                "px-3 py-1.5 rounded-lg bg-primary text-primary-foreground",
+                            )
+                        },
+                    );
+                    View::col().child(rendered).children(extra).build()
                 });
-                View::col().child(rendered).children(extra).build()
-            });
         return View::scrollable(View::col().children(children).build()).build();
     }
     let mut root = View::col().spacing(10).child(View::text_styled(
         &format!("session generation {generation}"),
         "text-sm",
     ));
-        for i in 0..texts.len().max(states.len()) {
-            let mut col = View::col().spacing(6);
-            col = col.child(View::text_styled(
-                &format!("instance {i}"),
-                "text-lg font-semibold",
-            ));
-            for (leaf, text) in texts.get(i).into_iter().flatten().enumerate() {
-                if outlet.as_ref().is_some_and(|(after, _)| *after == leaf) {
-                    col = col.child(outlet.take().expect("outlet present").1);
-                }
-                // PLAN-104：条件分支的隐藏叶不渲染（可见性按实例状态求值）。
-                let shown = visibility
-                    .get(i)
-                    .and_then(|row| row.get(leaf))
-                    .copied()
-                    .unwrap_or(true);
-                if shown {
-                    col = col.child(View::text(format!("t{leaf}: {text}")));
-                }
+    for i in 0..texts.len().max(states.len()) {
+        let mut col = View::col().spacing(6);
+        col = col.child(View::text_styled(
+            &format!("instance {i}"),
+            "text-lg font-semibold",
+        ));
+        for (leaf, text) in texts.get(i).into_iter().flatten().enumerate() {
+            if outlet.as_ref().is_some_and(|(after, _)| *after == leaf) {
+                col = col.child(outlet.take().expect("outlet present").1);
             }
-            for (_slot, (name, value)) in states.get(i).into_iter().flatten().enumerate() {
-                col = col.child(View::text(format!("{name} = {value}")));
+            // PLAN-104：条件分支的隐藏叶不渲染（可见性按实例状态求值）。
+            let shown = visibility
+                .get(i)
+                .and_then(|row| row.get(leaf))
+                .copied()
+                .unwrap_or(true);
+            if shown {
+                col = col.child(View::text(format!("t{leaf}: {text}")));
             }
-            // PLAN-104：元素 label（`h2 .title` / `span "✓"` 族）展示行——仅显示。
-            for label in labels.get(i).into_iter().flatten() {
-                col = col.child(View::text(format!("· {label}")));
-            }
-            // B-AV U01：输入目标（受控单向数据流——显示值=该实例状态行，
-            // 键入→Type 消息→typed 队列→AV 重放→apply→回显）。
-            for (idx, (field, _numeric)) in inputs.iter().enumerate() {
-                let value = states
-                    .get(i)
-                    .and_then(|row| row.iter().find(|(n, _)| n == field).map(|(_, v)| v.clone()))
-                    .unwrap_or_default();
-                col = col.child(
-                    View::input(format!("{field}:"))
-                        .value(value)
-                        .on_change(NodeDesktopMsg::SessionType {
-                            session: id,
-                            instance: i,
-                            target: buttons.len() + idx,
-                        })
-                        .build(),
-                );
-            }
-            let mut row = View::row().spacing(8);
-            for (target, (label, _msg)) in buttons.iter().enumerate() {
-                row = row.child(View::button_styled(
-                    label.clone(),
-                    NodeDesktopMsg::SessionClick {
+        }
+        for (_slot, (name, value)) in states.get(i).into_iter().flatten().enumerate() {
+            col = col.child(View::text(format!("{name} = {value}")));
+        }
+        // PLAN-104：元素 label（`h2 .title` / `span "✓"` 族）展示行——仅显示。
+        for label in labels.get(i).into_iter().flatten() {
+            col = col.child(View::text(format!("· {label}")));
+        }
+        // B-AV U01：输入目标（受控单向数据流——显示值=该实例状态行，
+        // 键入→Type 消息→typed 队列→AV 重放→apply→回显）。
+        for (idx, (field, _numeric)) in inputs.iter().enumerate() {
+            let value = states
+                .get(i)
+                .and_then(|row| row.iter().find(|(n, _)| n == field).map(|(_, v)| v.clone()))
+                .unwrap_or_default();
+            col = col.child(
+                View::input(format!("{field}:"))
+                    .value(value)
+                    .on_change(NodeDesktopMsg::SessionType {
                         session: id,
                         instance: i,
-                        target,
-                    },
-                    "px-3 py-1.5 rounded-lg bg-primary text-primary-foreground",
-                ));
-            }
-            col = col.child(row.build());
-            if let Some((_, page)) = outlet.take() {
-                col = col.child(page);
-            }
-            root = root.child(col.build());
+                        target: buttons.len() + idx,
+                    })
+                    .build(),
+            );
         }
-        root.build()
+        let mut row = View::row().spacing(8);
+        for (target, (label, _msg)) in buttons.iter().enumerate() {
+            row = row.child(View::button_styled(
+                label.clone(),
+                NodeDesktopMsg::SessionClick {
+                    session: id,
+                    instance: i,
+                    target,
+                },
+                "px-3 py-1.5 rounded-lg bg-primary text-primary-foreground",
+            ));
+        }
+        col = col.child(row.build());
+        if let Some((_, page)) = outlet.take() {
+            col = col.child(page);
+        }
+        root = root.child(col.build());
+    }
+    root.build()
 }
 
 /// MIN-A-UI 入口（`AUTO_UI_ENGINE=ace` 消费）：装载→open（FFI 实效果）→
@@ -6709,7 +7598,10 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     src: &str,
     path: &str,
     instances: usize,
-    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+    access: Option<(
+        &std::path::Path,
+        auto_lang_core::file_session::FileWritePermissions,
+    )>,
 ) -> Result<(), String> {
     let bridge = NodeDesktopBridge::load(src, path, instances)?;
     run_node_desktop_window(bridge, access)
@@ -6721,7 +7613,10 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
 pub(crate) fn run_ace_node_desktop_app_ui_with_access(
     app_at: &std::path::Path,
     instances: usize,
-    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+    access: Option<(
+        &std::path::Path,
+        auto_lang_core::file_session::FileWritePermissions,
+    )>,
 ) -> Result<(), String> {
     let bridge = NodeDesktopBridge::load_app(app_at, instances, &|source| source.to_string())?;
     run_node_desktop_window(bridge, access)
@@ -6730,7 +7625,10 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
 /// 装载完成后的公共收尾：打开会话、跑真窗、关闭。
 fn run_node_desktop_window(
     mut bridge: NodeDesktopBridge,
-    access: Option<(&std::path::Path, auto_lang_core::file_session::FileWritePermissions)>,
+    access: Option<(
+        &std::path::Path,
+        auto_lang_core::file_session::FileWritePermissions,
+    )>,
 ) -> Result<(), String> {
     match access {
         Some((root, writes)) => bridge.open_with_file_access(root, writes)?,
@@ -6751,8 +7649,12 @@ fn run_node_desktop_window(
     let result = run_app_with_theme::<AceNodeDesktopWindow>(shadcn_theme(dark))
         .map_err(|e| format!("node desktop window: {e:?}"));
     set_dark_mode(previous_dark);
-    let bridge = BRIDGE.get().expect("installed desktop bridge")
-        .write().unwrap().take();
+    let bridge = BRIDGE
+        .get()
+        .expect("installed desktop bridge")
+        .write()
+        .unwrap()
+        .take();
     let close = bridge.map_or(Ok(()), |mut bridge| bridge.close_for_shutdown());
     result.and(close)
 }
@@ -6845,25 +7747,28 @@ mod style_blank_tests {
         }
     }
 }
-    #[test]
-    fn blank_inline_entry_keeps_braces() {
-        let src = "widget App {\n    view { col {\n        text \"x\" { style: settings_label }\n    } }\n}\n";
-        let out = blank_style_surface(src);
-        assert_eq!(out.len(), src.len(), "width preserved");
-        assert!(!out.contains("settings_label"), "inline style ref blanked");
-        assert_eq!(out.matches('{').count(), src.matches('{').count());
-        assert_eq!(out.matches('}').count(), src.matches('}').count());
-    }
+#[test]
+fn blank_inline_entry_keeps_braces() {
+    let src = "widget App {\n    view { col {\n        text \"x\" { style: settings_label }\n    } }\n}\n";
+    let out = blank_style_surface(src);
+    assert_eq!(out.len(), src.len(), "width preserved");
+    assert!(!out.contains("settings_label"), "inline style ref blanked");
+    assert_eq!(out.matches('{').count(), src.matches('{').count());
+    assert_eq!(out.matches('}').count(), src.matches('}').count());
+}
 
-    #[test]
-    fn blank_multiline_conditional_style() {
-        let src = "widget App {\n    button \"b\" {\n        style: if .a {\n            active_style\n        } else {\n            idle_style\n        }\n    }\n}\n";
-        let out = blank_style_surface(src);
-        assert_eq!(out.len(), src.len(), "width preserved");
-        assert!(!out.contains("active_style"), "then arm blanked");
-        assert!(!out.contains("idle_style"), "else arm blanked");
-        assert!(!out.contains("if .a"), "the conditional block disappears whole");
-        // 条件块的两个 `{`/`}` 一并消失；元素自身的大括号保留。
-        assert_eq!(out.matches('{').count(), src.matches('{').count() - 2);
-        assert_eq!(out.matches('}').count(), src.matches('}').count() - 2);
-    }
+#[test]
+fn blank_multiline_conditional_style() {
+    let src = "widget App {\n    button \"b\" {\n        style: if .a {\n            active_style\n        } else {\n            idle_style\n        }\n    }\n}\n";
+    let out = blank_style_surface(src);
+    assert_eq!(out.len(), src.len(), "width preserved");
+    assert!(!out.contains("active_style"), "then arm blanked");
+    assert!(!out.contains("idle_style"), "else arm blanked");
+    assert!(
+        !out.contains("if .a"),
+        "the conditional block disappears whole"
+    );
+    // 条件块的两个 `{`/`}` 一并消失；元素自身的大括号保留。
+    assert_eq!(out.matches('{').count(), src.matches('{').count() - 2);
+    assert_eq!(out.matches('}').count(), src.matches('}').count() - 2);
+}

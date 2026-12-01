@@ -19,7 +19,7 @@ node ThemeCounter {
 
     view {
         col {
-            text "ThemeCounter"
+            text `Count: ${.count}`
             row {
                 button "-" { onclick: .Dec }
                 button "+" { onclick: .Inc }
