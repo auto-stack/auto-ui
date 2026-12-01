@@ -64,7 +64,6 @@ enum Kind {
 }
 
 struct Entry {
-    kind: Kind,
     symbol: String,
     msg: Option<String>,
     params: Vec<String>,
@@ -107,7 +106,6 @@ impl Copy {
 pub struct A2rGuestEngine {
     fingerprint: String,
     init: Entry,
-    seed: Option<Entry>,
     handlers: Vec<Entry>,
     texts: Vec<String>,
     cells: Vec<Cell>,
@@ -228,7 +226,6 @@ impl A2rGuestEngine {
                 }
             };
             let entry = Entry {
-                kind,
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
                 msg: row["msg"].as_str().map(str::to_string),
                 params: strings(row["params"].as_array()),
@@ -279,7 +276,6 @@ impl A2rGuestEngine {
         let mut engine = Self {
             fingerprint: sha256(&bytes),
             init,
-            seed,
             handlers,
             texts,
             cells,
