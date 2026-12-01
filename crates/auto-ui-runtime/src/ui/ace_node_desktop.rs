@@ -3318,12 +3318,6 @@ impl NodeDesktopBridge {
         module_dir: Option<&std::path::Path>,
         binding: super::ace_a2r_guest::SourceBinding,
     ) -> Result<(), String> {
-        if self.expanded_static {
-            return Err(
-                "a2r.module.call.rejected: the view's text leaves are expanded from loop bodies; this arm cannot refresh them"
-                    .to_string(),
-            );
-        }
         let engine = super::ace_a2r_guest::A2rGuestEngine::load(
             src, &self.path, instances, module_dir, binding,
         )?;
@@ -3338,12 +3332,6 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
     ) -> Result<(), String> {
-        if self.expanded_static {
-            return Err(
-                "a2r.module.call.rejected: the view's text leaves are expanded from loop bodies; this arm cannot refresh them"
-                    .to_string(),
-            );
-        }
         let engine = super::ace_a2r_guest::A2rGuestEngine::load_package(
             units,
             entry,
@@ -3379,14 +3367,18 @@ impl NodeDesktopBridge {
                 let texts = engine.read_texts(identity).ok_or_else(|| {
                     format!("a2r.module: texts of `{identity}` could not be read back")
                 })?;
-                if texts.len() != self.text_leaf_count {
+                if texts.len() == self.text_leaf_count {
+                    self.last_texts[index] = texts;
+                } else if !self.expanded_static {
                     return Err(format!(
                         "a2r.module: the module has {} text leaf/thunks, the view projects {}",
                         texts.len(),
                         self.text_leaf_count
                     ));
                 }
-                self.last_texts[index] = texts;
+                // Loop-expanded leaves are view data, not state: the loader's
+                // expanded texts stay authoritative when the module emits
+                // fewer thunks than the projected view.
             }
         }
         self.engine = Some(BridgeEngine::A2r(engine));
