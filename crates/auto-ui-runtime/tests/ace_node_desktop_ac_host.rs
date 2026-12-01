@@ -373,3 +373,65 @@ fn a_revoked_instance_is_refused_by_name_and_its_late_answer_is_dropped() {
         (DispatchOutcome::InFlight, _)
     ));
 }
+
+/// V-04: the original `widgets/code-editor` page reads the cursor of its
+/// real editor through the host table. The production editor registry is
+/// the host state: a cursor the test sets is what the page's `Ln/Col`
+/// cells show after a `CursorMoved` dispatch, and a move refreshes them.
+#[cfg(feature = "code-editor")]
+#[test]
+fn the_code_editor_page_reads_the_real_cursor_through_the_host() {
+    if skip_if_unprepared() {
+        return;
+    }
+    let page = std::env::var("PLAN1172_CODE_EDITOR_PAGE").unwrap_or_else(|_| {
+        "D:/autostack/auto-os/widgets-gallery/src/front/pages/code-editor.at".to_string()
+    });
+    let Ok(src) = std::fs::read_to_string(&page) else {
+        eprintln!("SKIP: the code-editor page is not at {page}");
+        return;
+    };
+    use auto_ui_runtime::ui::ace_ac_host::{default_grants, UiAcHostProvider};
+    use auto_ui_runtime::ui::code_editor::{
+        code_editor, code_editor_cursor, code_editor_dispose, code_editor_set_cursor,
+        code_editor_set_text, ensure_font_system_call, storage_key, CodeEditorConfig,
+    };
+    // The production editor registry needs the text system initialised.
+    ensure_font_system_call();
+    let key = storage_key("gallery-editor");
+    code_editor(&key, &CodeEditorConfig::default());
+    // The registry clamps a cursor into the document: give it one.
+    code_editor_set_text(&key, "alpha
+bravo
+charlie
+delta
+echo
+foxtrot
+golf
+hotel");
+    assert!(code_editor_set_cursor(&key, 7, 3), "the cursor is set");
+    assert_eq!(code_editor_cursor(&key), Some((7, 3, 0)));
+
+    LOAD_SEQ.fetch_add(1, Ordering::SeqCst);
+    let path = format!("code-editor-{}.at", LOAD_SEQ.load(Ordering::SeqCst));
+    let mut engine = AcGuestEngine::load(&src, &path, 1, None, SourceBinding::Require)
+        .unwrap_or_else(|e| panic!("the page loads as AC: {e}"));
+    engine
+        .set_host_provider(Box::new(UiAcHostProvider::new()), &default_grants())
+        .expect("the host serves the editor");
+    engine.run_init().expect("init");
+    assert_eq!(int_of(&engine, "i0", "line"), 1);
+    assert_eq!(int_of(&engine, "i0", "col"), 1);
+    let (outcome, _) = engine.dispatch("i0", "CursorMoved", None).expect("CursorMoved");
+    assert!(matches!(outcome, DispatchOutcome::Delivered(_)));
+    assert_eq!(int_of(&engine, "i0", "line"), 8, "the page adds 1 to the host's 0-based line");
+    assert_eq!(int_of(&engine, "i0", "col"), 3);
+    // A later move is read back again: the value is the host's, not a copy.
+    assert!(code_editor_set_cursor(&key, 2, 4));
+    let (outcome, _) = engine.dispatch("i0", "CursorMoved", None).expect("CursorMoved");
+    assert!(matches!(outcome, DispatchOutcome::Delivered(_)));
+    assert_eq!(int_of(&engine, "i0", "line"), 3);
+    assert_eq!(int_of(&engine, "i0", "col"), 4);
+    assert_eq!(engine.host_provider_calls(), 4, "two calls per dispatch");
+    code_editor_dispose(&key);
+}
