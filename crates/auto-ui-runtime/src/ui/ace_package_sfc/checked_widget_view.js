@@ -1289,11 +1289,15 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   if (tag === 'switch') {
     // 胶囊开关：与 Iced 投影同一形态（圆点字形 + 文字），`checked` 驱动 aria-checked。
     const checked = properties.get('checked') === 'true';
-    const glyph = checked ? '◉' : '○';
+    // The thumb is drawn, not a glyph: the web font has no ◉/○ and would fall back.
+    const thumb = h('span', {
+      'aria-hidden': 'true',
+      class: ['inline-block h-3 w-3 shrink-0 rounded-full', checked ? 'bg-primary' : 'bg-muted-foreground', children.length ? 'mr-2' : ''],
+    });
     return h('button', {
       ...props, type: 'button', role: 'switch', 'aria-checked': String(checked),
       disabled: props.disabled || click === null,
-    }, children.length ? [h('span', { 'aria-hidden': 'true' }, glyph), ' ', ...children] : [glyph]);
+    }, [thumb, ...children]);
   }
   if (tag === 'radio') {
     if (props['aria-label'] === undefined && children.every(child => typeof child === 'string')) {
@@ -1305,7 +1309,11 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       type: 'radio',
       checked: properties.get('checked') === 'true',
       disabled: click === null || properties.get('disabled') === 'true',
-    });
+    }, undefined);
+  }
+  if (tag === 'tooltip') {
+    // No hover channel in the checked renderer: the tip stays visible under its trigger.
+    return h('span', { ...props, class: [...(props.class ?? []), 'inline-flex flex-col gap-1 items-start'] }, children);
   }
   if (tag === 'popover') {
     if (properties.get('open') !== 'true') return null;
@@ -1313,7 +1321,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     const popY = Number(properties.get('y') ?? 0);
     return h('div', {
       ...props,
-      class: [...(props.class ?? []), 'fixed z-50'].filter(Boolean),
+      class: [...(props.class ?? []), 'fixed z-50 flex flex-col gap-1'].filter(Boolean),
       style: {
         ...(props.style ?? {}),
         left: `${Number.isFinite(popX) ? popX : 0}px`,
@@ -1711,7 +1719,18 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
       return children;
     }
 
-    function render(items, owner, parentPath, suppliedSlot) {
+    // PLAN-136: a `tabs` mounts the panel its `default` names (else the first one);
+// the checked renderer has no page state, so the other panels are not rendered.
+function mountedChildren(element) {
+  if (element.tag !== 'tabs') return element.children;
+  const panels = element.children.filter(child => child.tag === 'tabs-content');
+  if (panels.length <= 1) return element.children;
+  const wanted = element.properties.get('default');
+  const active = panels.find(panel => panel.properties.get('value') === wanted) ?? panels[0];
+  return element.children.filter(child => child.tag !== 'tabs-content' || child === active);
+}
+
+function render(items, owner, parentPath, suppliedSlot) {
       const siteOccurrences = new Map();
       return items.map(element => {
         if (typeof element === 'string') return element;
@@ -1902,7 +1921,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
           });
           listeners.set(property, callbacks);
         }
-        return nativeWidgetNode(element, render(element.children, owner, path, suppliedSlot), click, close, listeners,
+        return nativeWidgetNode(element, render(mountedChildren(element), owner, path, suppliedSlot), click, close, listeners,
           registerFocusTarget(frame, owner, element.properties.get('id')), path, activation, owner.model,
               checkedViewportHooks(frame, owner, element, dispatch, () => current));
       });

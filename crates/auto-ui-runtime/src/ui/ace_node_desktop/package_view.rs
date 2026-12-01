@@ -483,7 +483,8 @@ impl FrameView<'_> {
         // 浮层族：popover 复用触发器 + 锚定面板（开合在宿主侧同一张表）；tooltip
         // 的提示常显在触发器下方（包面没有悬停通道）。
         if element.tag == "popover" {
-            return self.overlay(element, path, "popover", PopoverPlacement::BottomEnd);
+            let explicit = prop(element, "style").or_else(|| prop(element, "class")).map(|_| style.clone()).flatten();
+            return self.overlay_styled(element, path, "popover", PopoverPlacement::BottomEnd, explicit);
         }
         if element.tag == "tooltip" {
             let mut view = View::col().spacing(4);
@@ -902,6 +903,19 @@ impl FrameView<'_> {
         tag: &str,
         placement: PopoverPlacement,
     ) -> View<NodeDesktopMsg> {
+        self.overlay_styled(element, path, tag, placement, None)
+    }
+
+    /// PLAN-136（R-03）：作者写了 `style`/`class` 的 popover，面板外观整体取作者的
+    /// （C-03）；没写才取共用默认行。
+    fn overlay_styled(
+        &mut self,
+        element: &WidgetElement,
+        path: &mut Vec<usize>,
+        tag: &str,
+        placement: PopoverPlacement,
+        explicit: Option<Style>,
+    ) -> View<NodeDesktopMsg> {
         let trigger_tag = format!("{tag}-trigger");
         let content_tag = format!("{tag}-content");
         let close_tag = format!("{tag}-close");
@@ -1015,6 +1029,9 @@ impl FrameView<'_> {
             // shadcn DialogContent：居中卡片，最宽 28rem。popover 的面板外观取
             // 共用默认行（PLAN-136），宽度沿用同一上限。
             _ => {
+                if let Some(explicit) = explicit {
+                    return View::col().spacing(16).with_style(explicit).children(panel).build();
+                }
                 let chrome = auto_ui_compiler::style::base_defaults::tag_default(tag)
                     .map(|classes| format!("w-full max-w-md {classes}"))
                     .unwrap_or_else(|| "w-full max-w-md rounded-lg border bg-background p-6 shadow-lg".to_owned());
@@ -1526,10 +1543,10 @@ fn sheet_toggle_state(session: i32, instance: usize, key: &[usize]) -> Option<bo
 /// `publish_focus` → `take_focus_request` → `guarded_focus` 链路执行，只消费
 /// 一次；触发器已不在视图里时（页面切换）操作自然落空，不会留下悬置请求。
 pub(super) fn focus_back(session: i32, instance: usize, key: &[usize]) {
-    let target = trigger_focus(&(session, instance, key.to_vec()));
+    let Some(target) = trigger_focus(&(session, instance, key.to_vec())) else { return };
     let Ok(mut host) = super::host().write() else { return };
     if let Some(front) = host.get(session) {
-        front.publish_focus(target);
+        front.publish_focus(Some(target));
     }
 }
 
@@ -1997,6 +2014,17 @@ mod plan136_gap_tags_tests {
         ]);
         let found = labels(&render(tooltip));
         assert!(found.iter().any(|text| text == "Tip"), "{found:?}");
+    }
+
+    /// R-03：作者显式 `style` 的 popover，面板整体取作者的类，不带共用默认行。
+    #[test]
+    fn an_explicitly_styled_popover_panel_drops_the_shared_default() {
+        let styled = el("popover", &[("open", "true"), ("style", "rounded-full bg-card p-2")], None, vec![
+            WidgetViewItem::Element(el("popover-content", &[], None, vec![WidgetViewItem::Text("Body".into())])),
+        ]);
+        let panel = format!("{:?}", render(styled));
+        assert!(panel.contains("RoundedFull") && panel.contains("BackgroundColor(Surface)") && panel.contains("Padding(Fixed(2))"), "{panel}");
+        assert!(!panel.contains("ShadowMd"), "the shared row's shadow must not survive an explicit style: {panel}");
     }
 
     #[test]

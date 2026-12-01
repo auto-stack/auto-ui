@@ -1684,11 +1684,16 @@ fn render_items(
                     render_progress(el, ctx)?;
                     continue;
                 }
+                // PLAN-136：缺项标签发成真实的 HTML 元素——此前 `switch`/`radio`/
+                // `popover` 等按原标签名输出，浏览器当成未知的内联自定义元素。
                 let tag = match el.tag.as_str() {
                     "col" | "row" | "scroll" | "mouse-area" | "card" => "div",
                     "text" => "span",
-                    "slider" => "input",
-                    "checkbox" => "input",
+                    "slider" | "checkbox" | "radio" => "input",
+                    "switch" => "button",
+                    "select-item" | "selectitem" => "option",
+                    "popover" | "popover-content" | "tabs" | "tabs-content" => "div",
+                    "tooltip" | "popover-trigger" | "tooltip-trigger" | "tabs-trigger" => "span",
                     other => other,
                 };
                 let mut classes: Vec<String> = Vec::new();
@@ -1784,6 +1789,24 @@ fn render_items(
                         ctx.push_str(" checked");
                     }
                 }
+                if el.tag == "radio" {
+                    ctx.push_str(" type=\"radio\"");
+                    if crate::ui::ace_widget_props::flag(el, "checked") {
+                        ctx.push_str(" checked");
+                    }
+                }
+                if el.tag == "switch" {
+                    ctx.push_str(" type=\"button\" role=\"switch\"");
+                    let checked = crate::ui::ace_widget_props::flag(el, "checked");
+                    ctx.push_str(&format!(" aria-checked=\"{checked}\""));
+                }
+                // 结构控件的根是块级容器，触发器与内容各占一行。
+                if el.tag == "popover" {
+                    classes.push("w-full max-w-md".to_owned());
+                }
+                if matches!(el.tag.as_str(), "popover" | "tooltip") {
+                    classes.push("flex flex-col gap-1 items-start".to_owned());
+                }
                 if el.tag == "input" {
                     // 字面量属性照原样落到元素上（此前 placeholder/type/value 全丢）。
                     for name in ["type", "placeholder", "value"] {
@@ -1838,7 +1861,28 @@ fn render_items(
                     }
                     _ => {}
                 }
+                if el.tag == "radio" {
+                    // 单选框不装子内容：标签走 aria-label（与复选框同一口径）。
+                    let label = el.label.as_ref().and_then(|label| match &label.kind {
+                        ace_core::source::ast::ExprKind::StrLit(value) => Some(value.clone()),
+                        _ => None,
+                    }).or_else(|| crate::ui::ace_widget_props::literal(el, "text").map(str::to_owned));
+                    ctx.push_str(" />");
+                    // 可见的标签文字跟在单选框后面（与复选框的 aria-label 不同：
+                    // 单选的标签必须在控件之外）。
+                    if let Some(label) = label {
+                        ctx.push_str("<span>");
+                        ctx.push_str(&escape_html(&label));
+                        ctx.push_str("</span>");
+                    }
+                    continue;
+                }
                 ctx.push_str(">");
+                if el.tag == "switch" {
+                    // 指示点画出来，不依赖字体里的 ◉/○。
+                    let thumb = if crate::ui::ace_widget_props::flag(el, "checked") { "bg-primary" } else { "bg-muted-foreground" };
+                    ctx.push_str(&format!("<span aria-hidden=\"true\" class=\"inline-block h-3 w-3 shrink-0 rounded-full mr-2 {thumb}\"></span>"));
+                }
                 if let Some(label) = &el.label {
                     if let ace_core::source::ast::ExprKind::StrLit(s) = &label.kind {
                         ctx.push_str(&escape_html(s));
@@ -1852,7 +1896,33 @@ fn render_items(
                     ctx.push_str(&escape_html(label));
                 }
                 ctx.scroll_depth += usize::from(scroll);
-                let children = render_items(&el.items, ctx);
+                // PLAN-136：`tabs` 只输出 `default` 命中的面板（否则第一个）——
+                // 模板通道没有页签状态，其余面板不渲染。
+                let mounted;
+                let items: &[ComponentViewItem] = if el.tag == "tabs" {
+                    mounted = mounted_tab_items(el);
+                    &mounted
+                } else {
+                    &el.items
+                };
+                let children = if el.tag == "tabs" {
+                    // 触发条横排，面板另起一行。
+                    let mut row = Vec::new();
+                    let mut rest = Vec::new();
+                    for item in items {
+                        if matches!(item, ComponentViewItem::Element(child) if child.tag == "tabs-trigger") {
+                            row.push(item.clone());
+                        } else {
+                            rest.push(item.clone());
+                        }
+                    }
+                    ctx.push_str("<div class=\"flex flex-row gap-2\">");
+                    render_items(&row, ctx)?;
+                    ctx.push_str("</div>");
+                    render_items(&rest, ctx)
+                } else {
+                    render_items(items, ctx)
+                };
                 ctx.scroll_depth -= usize::from(scroll);
                 children?;
                 ctx.push_str(&format!("</{tag}>"));
@@ -1861,6 +1931,33 @@ fn render_items(
         }
     }
     Ok(())
+}
+
+/// PLAN-136：`tabs` 要输出的子项——`tabs-content` 只留 `default` 命中的那个。
+fn mounted_tab_items(el: &ace_core::source::age_component::ComponentViewElement) -> Vec<ace_core::source::age_component::ComponentViewItem> {
+    use ace_core::source::age_component::ComponentViewItem;
+    let is_panel = |item: &ComponentViewItem| {
+        matches!(item, ComponentViewItem::Element(panel) if panel.tag == "tabs-content")
+    };
+    let value_of = |item: &ComponentViewItem| match item {
+        ComponentViewItem::Element(panel) => {
+            crate::ui::ace_widget_props::literal(panel, "value").map(str::to_owned)
+        }
+        _ => None,
+    };
+    let panel_indexes: Vec<usize> = el.items.iter().enumerate()
+        .filter(|(_, item)| is_panel(item))
+        .map(|(index, _)| index)
+        .collect();
+    let wanted = crate::ui::ace_widget_props::literal(el, "default").map(str::to_owned);
+    let active = wanted.as_ref().and_then(|wanted| {
+        panel_indexes.iter().copied().find(|index| value_of(&el.items[*index]).as_deref() == Some(wanted.as_str()))
+    })
+        .or_else(|| panel_indexes.first().copied());
+    el.items.iter().enumerate()
+        .filter(|(index, item)| !is_panel(item) || Some(*index) == active)
+        .map(|(_, item)| item.clone())
+        .collect()
 }
 
 /// PLAN-132：标签在未写 `style`/`class` 时得到的共用默认类串。按钮按
@@ -1903,6 +2000,48 @@ mod plan132_checked_defaults_tests {
     /// 与共用焦点环都要落到标记上。真实浏览器取证抓到此前 `disabled`/`checked`
     /// 整个丢失（"Disabled" 按钮仍可悬停、可 Tab 聚焦），键盘焦点是浏览器默认
     /// 的近黑 1px 轮廓。
+    /// PLAN-136（R-02，模板通道）：缺项标签发成真实的 HTML 元素——单选框是不带
+    /// 子内容的 `<input type="radio">`，开关是带圆点的按钮，`tabs` 只输出默认面板，
+    /// `select-item` 是 `<option>`，结构控件的根是块级容器。
+    #[test]
+    fn template_emits_the_gap_tags_as_real_elements() {
+        let source = r#"widget Main {
+    view {
+        col {
+            select (id: "s") { select-item (text: "Apple", value: "apple") {} }
+            switch (id: "w", checked: true, text: "Airplane mode") {}
+            radio (id: "r", text: "Option") {}
+            tabs (id: "t", default: "b") {
+                tabs-trigger (text: "A", value: "a") {}
+                tabs-content (value: "a") { text "PANEL-A" }
+                tabs-content (value: "b") { text "PANEL-B" }
+            }
+            popover (id: "p") { popover-trigger { text "Open" } popover-content { text "Body" } }
+        }
+    }
+}"#;
+        let unit = ace_core::source::packages::PackageModuleInput {
+            package: "app".to_owned(),
+            version: "1.0.0".to_owned(),
+            id: "main".to_owned(),
+            source: source.to_owned(),
+            provider: None,
+        };
+        let sfc = generate_package_sfc(&[unit], "app::main").expect("package SFC");
+        assert!(sfc.contains("<option>Apple</option>"), "{sfc}");
+        let switch = sfc.split("<button id=\"w\"").nth(1).expect("switch is a button");
+        assert!(switch.starts_with(" type=\"button\" role=\"switch\" aria-checked=\"true\" class=\""), "{switch}");
+        assert!(switch.contains("rounded-full mr-2 bg-primary\"></span>Airplane mode"), "{switch}");
+        assert!(sfc.contains("<input id=\"r\" type=\"radio\" class=\"") && sfc.contains("<span>Option</span>"), "{sfc}");
+        assert!(sfc.contains("<span>Option</span>"), "the radio label stays visible beside it: {sfc}");
+        assert!(sfc.contains("<div class=\"flex flex-row gap-2\"><span>A</span>"), "tab triggers sit in a row: {sfc}");
+        assert!(sfc.contains("PANEL-B") && !sfc.contains("PANEL-A"), "only the default panel: {sfc}");
+        assert!(sfc.contains("flex flex-col gap-1 items-start"), "structural roots stack their children: {sfc}");
+        for raw in ["<switch", "<radio", "<popover", "<tabs ", "<tabs-content", "<popover-content"] {
+            assert!(!sfc.contains(raw), "raw custom element {raw} leaked: {sfc}");
+        }
+    }
+
     #[test]
     fn template_keeps_disabled_checked_input_attributes_and_the_focus_ring() {
         let source = r#"widget Main {

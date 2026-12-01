@@ -2209,9 +2209,10 @@ mod tests {
         );
     }
 
-    /// 负控（防通配放行）：list-disc 的 marker 渲染未接 → 必须保持拒绝。
-    /// list-none 精确放行不得开放 "list-" 前缀族（StyleClass 无 ListDisc
-    /// 变体——编译轨 parse 失败丢弃；解释轨原始 token "list-disc" 仍拒）。
+    /// 负控（防通配放行）：native 队列臂没有 marker 渲染 → list-disc 必须保持拒绝。
+    /// list-none 精确放行不得开放 "list-" 前缀族。PLAN-136 起 StyleClass 有
+    /// ListDisc 变体（Iced 适配器 no-op，圆点由 ace_node_desktop 的 ul 投影画），
+    /// 但 native 队列集未扩容，解释轨原始 token "list-disc" 在此仍拒。
     #[test]
     fn p077_list_disc_still_rejected() {
         let coverage = Coverage::native_queue_set();

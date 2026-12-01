@@ -102,7 +102,6 @@ const UNSUPPORTED: &[(&str, &str, &str)] = &[
     ("prefix:", "-space-x-", "负 spacing:iced 间距不可负"),
     ("prefix:", "-space-y-", "负 spacing:iced 间距不可负"),
     // ---- typography:永久 ----
-    ("=", "list-disc", "列表 marker 渲染:文本块职责未接(仅 list-none 已接)"),
     ("=", "list-decimal", "列表 marker 渲染:文本块职责未接"),
     ("=", "list-inside", "列表 marker 位置:无 marker 渲染"),
     ("=", "list-outside", "列表 marker 位置:无 marker 渲染"),
@@ -306,6 +305,7 @@ const PARSED_ONLY_ALLOWED: &[(&str, &str, &str)] = &[
     ("prefix:", "backdrop-", "G8 声明冻结:渲染端视觉 no-op(渲染分期,KNOWN-DEBT planned-debt)"),
     // 文本组(T5 激活断言)
     ("=", "list-none", "列表 marker 移除:文本块无 marker 渲染,无操作语义"),
+    ("=", "list-disc", "列表 marker:适配器无操作,由 ace_node_desktop 的 ul 投影在 li 前画圆点(PLAN-136)"),
     ("=", "antialiased", "字体平滑宿主接管,无操作语义"),
     ("=", "break-words", "cosmic-text 默认词断行,无操作语义"),
     ("=", "no-underline", "装饰重置语义:单类差分不可见(仅对先序 underline 有意义)"),

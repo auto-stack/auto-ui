@@ -46,12 +46,12 @@
 | 标签 | 默认类串 | 两端落点 |
 |---|---|---|
 | `select` | `w-full border border-input bg-background rounded-md px-3 py-2 text-sm text-foreground` | 与 input 同一外观；Iced 侧无选择回调的静态下拉也按此行画容器（此前投影忽略 `style`，只有一行裸文字） |
-| `switch` | `inline-flex items-center rounded-full border border-input bg-input px-3 py-1 text-sm text-foreground` | 两端都是胶囊按钮，圆点字形随 `checked` 翻转（`◉`/`○`） |
+| `switch` | `inline-flex items-center rounded-full border border-input bg-input px-3 py-1 text-sm text-foreground` | 两端都是胶囊按钮；指示点随 `checked` 翻转——Vue 受检渲染器画一个圆点（字体无关），Iced 用 `◉`/`○` 字形 |
 | `radio` | `h-4 w-4 rounded-full border border-primary accent-primary` | 原生单选 / Iced `View::Radio` |
 | `a` | `text-primary underline` | `to` 走路由链接，`href` 走普通锚点；Iced 侧是主色下划线文字 |
 | `ul` | `flex flex-col gap-1 pl-6 list-disc` | `list-disc` 是解析器新增的标记类（与 `list-none` 同构）：Vue 取浏览器圆点，Iced 由投影在 `li` 与文本叶前画 `• ` |
 | `popover` | `rounded-md border bg-background p-4 shadow-md text-foreground` | 结构控件：默认行只管面板外观；包面复用触发器 + 锚定面板，开合在宿主侧同一张表 |
-| `tabs` | `flex flex-col gap-2` | 结构控件：包面画触发条 + `default` 命中的面板；触发器是无处理器的按钮 |
+| `tabs` | `flex flex-col gap-2` | 结构控件：包面与 Vue 受检渲染器都只挂载 `default` 命中的面板（否则第一个），触发条是无处理器的按钮。组件面（`widgets.rs::tabs`）与组合面板的内部外观仍是各自的手写值，不取共用行 |
 | `tooltip` | `rounded-md border bg-background px-3 py-1.5 text-xs text-foreground shadow-md` | 结构控件：包面没有悬停通道，提示常显在触发器下方 |
 
 按钮：
@@ -105,13 +105,14 @@
 
 | 渲染器 | 位置 | 接入点 |
 |---|---|---|
-| Vue 模板生成器（AV `widget` 页） | `auto-ui-runtime/src/ui/ace_package_sfc.rs` | 通用元素发射点 `plan132_default_classes`；`text`→`span`；`id` 透传 |
+| Vue 模板生成器（AV `widget` 页；Demo 各页在 Vue 侧走这里） | `auto-ui-runtime/src/ui/ace_package_sfc.rs` | 通用元素发射点 `plan132_default_classes`；`text`→`span`；`id` 透传。PLAN-136 把缺项标签发成真实元素：`radio`→`<input type=radio>`（标签走 aria-label）、`switch`→带圆点的 `<button role=switch>`、`select-item`→`<option>`、`popover`/`tooltip`/`tabs` 的根是块级容器、`tabs` 只输出 `default` 命中的面板 |
 | Iced 包面（路由页） | `ace_node_desktop/package_view.rs` | `style()` 的默认分支；无点击目标的按钮保持为按钮 |
 | Iced 组件面 | `ace_node_desktop/widgets.rs` | `items()` 的单一取类点；组合面板 `widgets/composite.rs` 的触发器 |
-| Vue 受检渲染器（包面） | `ace_package_sfc/checked_widgets.rs` + `checked_widget_view.js` | 生成时内嵌 `aceBaseDefaults` 与 `aceButtonPresets`（variant × size）；渲染器查表，共用表优先于其残留的逐标签项。PLAN-136 补了 select/switch/radio/a/tabs/tooltip 族的发射分支（此前直接抛 unsupported element，默认行到不了 DOM） |
+| Vue 受检渲染器（包面） | `ace_package_sfc/checked_widgets.rs` + `checked_widget_view.js` | 生成时内嵌 `aceBaseDefaults` 与 `aceButtonPresets`（variant × size）；渲染器查表，共用表优先于其残留的逐标签项。PLAN-136 补了 select/switch/radio/a/tabs/tooltip 族的发射分支（此前直接抛 unsupported element），与模板通道同一形态 |
 | Vue 组件通道（纯字面量页） | `ace_package_sfc/builtin_widgets.rs` → `auto-ui-compiler `ui_gen::vue``（`VueGenerator::new_shadcn`） | **不接共用表**：含 sheet/select/popover 等的纯字面量页走 shadcn 组件与该生成器自己的预设（见 §6 Sheet 页差异归属） |
 
-三条 Iced 路径都从同一张表取值；同一个页面可能同时经过多条（PLAN-132 实证：
+三条 Iced 路径都从同一张表取值（PLAN-136 新增的八行里，组件面只对 `select`/`switch`
+取表，`tabs`/`popover`/`tooltip` 的内部外观仍是组件面自己的值）；同一个页面可能同时经过多条（PLAN-132 实证：
 路由后的页面上，代码块、表格、预览卡由包面渲染，Sheet 的触发器与面板由组合面板
 路径渲染），修改时每条都要覆盖，并以真窗截图为准、单测定位。
 
@@ -133,12 +134,13 @@
   实测暗/浅两档均能打开、点面板右上关闭钮后关闭。
 - **关闭后焦点回到触发器**（PLAN-136，SD-02）：遮罩点击、Esc、关闭钮三条关闭路径
   都把键盘焦点交还给触发器，触发器显示共用焦点环；关闭页除触发器处的环外与全新页
-  逐像素一致（真窗取证 `tools/focus_return.py`，PLAN-136 第 1 轮）。实现：触发器
+  逐像素一致（真窗取证 `tools/focus_return.py`）。实现：触发器
   渲染时把焦点 id 记进按 (会话, 实例, 元素路径) 键控的回焦表，关闭动作（包面
   `SheetToggle`、组件面 `Collapsible`/`Overlay`）在宿主发布一次性焦点请求，经既有
   `publish_focus` → `take_focus_request` → `guarded_focus` 链路执行；触发器已不在
   视图里时请求自然落空，不留悬置请求。文本型触发器（只有文字的 `sheet-trigger`）
-  也登记为可聚焦目标。适用范围：Sheet 与触发器驱动的 Dialog（包面与组件面两条
+  也登记为可聚焦目标。组件面只对开合记在宿主侧的浮层回焦（`Collapsible` 未绑定模型
+  字段、`Overlay`）；开合绑定到状态字段的浮层由作者的状态驱动，不在此列。适用范围：Sheet 与触发器驱动的 Dialog（包面与组件面两条
   浮层路径）；`drawer`/`alert-dialog` 未纳入（PLAN-136 §10 默认裁定）。
 - **模态宿主是整个窗口**：窗口根入口用 `popover::VirtualWindowScope::window_host` 包住
   （`renderer/devtools.rs` 的 `view_iced` 与 `renderer/projection.rs` 的根），其中的模态

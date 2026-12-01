@@ -778,7 +778,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-switch",
@@ -792,7 +792,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-radio",
@@ -806,7 +806,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-a",
@@ -820,7 +820,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-ul",
@@ -834,7 +834,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-popover",
@@ -848,7 +848,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-tabs",
@@ -862,7 +862,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     },
     {
       "id": "x-tooltip",
@@ -876,7 +876,7 @@
       "size": null,
       "explicit_override": false,
       "vue": "checked_widget_view",
-      "iced": "widgets"
+      "iced": "package_view"
     }
   ],
   "gaps": [
