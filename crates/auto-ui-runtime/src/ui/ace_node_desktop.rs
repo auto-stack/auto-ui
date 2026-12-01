@@ -4182,6 +4182,26 @@ impl NodeDesktopBridge {
         });
     }
 
+    /// PLAN-1172: revoke the AC arm's host services (one instance, or all).
+    /// In-flight dispatches are dropped; later calls are refused by name.
+    pub fn revoke_ac_host(&mut self, instance: Option<usize>) -> Result<usize, String> {
+        match self.engine.as_mut() {
+            Some(BridgeEngine::Ac(engine)) => {
+                let identity = instance.map(|index| format!("i{index}"));
+                engine.revoke_host_services(identity.as_deref())
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Restore them for one instance.
+    pub fn grant_ac_host(&mut self, instance: usize) -> Result<(), String> {
+        match self.engine.as_mut() {
+            Some(BridgeEngine::Ac(engine)) => engine.grant_host_services(&format!("i{instance}")),
+            _ => Ok(()),
+        }
+    }
+
     /// The staged offer, taken by the next AC adoption.
     fn take_staged_ac_host(
     ) -> Option<(Box<dyn super::ace_ac_host::AcHostProvider>, Vec<String>)> {
@@ -5075,6 +5095,11 @@ impl NodeDesktopBridge {
             return Err(format!("ui_close refused: {rc}"));
         }
         self.session = None;
+        // PLAN-1172: a closed lane cancels what the AC guest has in flight;
+        // the answers of the old session have no journal to land in.
+        if let Some(BridgeEngine::Ac(engine)) = self.engine.as_mut() {
+            engine.cancel_in_flight();
+        }
         if release_mount {
             self.release_package_views();
         }

@@ -123,6 +123,9 @@ struct Dispatch {
 struct InstanceHost {
     generation: u64,
     bound: bool,
+    /// The host still lets this instance call its services (a revocation
+    /// turns it off and cancels what is in flight).
+    authorized: bool,
     suspended: Vec<Dispatch>,
 }
 
@@ -156,6 +159,7 @@ impl HostRuntime {
                 .map(|_| InstanceHost {
                     generation: 1,
                     bound: false,
+                    authorized: true,
                     suspended: Vec::new(),
                 })
                 .collect(),
@@ -263,6 +267,10 @@ impl HostRuntime {
         let Some(current) = self.instances.get_mut(instance) else {
             return acmod_host::ST_REENTRY;
         };
+        // A revoked instance is refused by name before anything is issued.
+        if !current.authorized {
+            return acmod_host::ST_DENIED;
+        }
         let Some(dispatch) = current.suspended.get_mut(index) else {
             return acmod_host::ST_REENTRY;
         };
@@ -411,6 +419,52 @@ impl HostRuntime {
             }
         }
         true
+    }
+
+    /// Revoke (`None` = every instance): in-flight dispatches are dropped
+    /// and their jobs cancelled; further calls are refused by name until
+    /// `grant` restores them.
+    pub fn revoke(&mut self, instance: Option<usize>) -> usize {
+        let mut dropped = 0;
+        for index in 0..self.instances.len() {
+            if instance.is_some_and(|only| only != index) {
+                continue;
+            }
+            self.instances[index].authorized = false;
+            while !self.instances[index].suspended.is_empty() {
+                self.drop_dispatch(index, 0);
+                dropped += 1;
+            }
+            self.instances[index].generation += 1;
+        }
+        dropped
+    }
+
+    /// Restore an instance's services after a revocation.
+    pub fn grant(&mut self, instance: usize) {
+        if let Some(slot) = self.instances.get_mut(instance) {
+            slot.authorized = true;
+        }
+    }
+
+    /// Cancel everything still in flight: the lane is closing. The late
+    /// answers of the cancelled jobs have no journal to land in.
+    pub fn cancel_all(&mut self) -> usize {
+        let mut dropped = 0;
+        for slot in self.instances.iter_mut() {
+            while !slot.suspended.is_empty() {
+                let dispatch = slot.suspended.remove(0);
+                for entry in dispatch.entries.values() {
+                    if let EntryState::Pending { job } = entry.state {
+                        self.provider.cancel(job);
+                    }
+                }
+                dropped += 1;
+            }
+            slot.generation += 1;
+        }
+        self.current = None;
+        dropped
     }
 
     /// Cancel everything still in flight (the engine is going away) and

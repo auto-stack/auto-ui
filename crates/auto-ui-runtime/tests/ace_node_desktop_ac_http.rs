@@ -24,7 +24,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auto_ui_runtime::ui::ace_node_desktop::{push_event, NodeDesktopBridge, StepOutcome};
+use auto_ui_runtime::ui::ace_node_desktop::{
+    host_session_display, push_event, NodeDesktopBridge, StepOutcome,
+};
 use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
 
 /// Button declaration order: 0 = "Start 65s request" (Load), 1 = Bump.
@@ -290,4 +292,44 @@ fn a_request_past_the_checked_timeout_fails_by_name_and_the_late_answer_is_dropp
     push_event(0, TARGET_BUMP);
     bridge.step();
     assert_eq!(int(&bridge, "bumps"), 1);
+}
+
+/// V-03: closing the lane cancels the parked dispatch. The answer that
+/// arrives after the close cannot write state or publish in the reopened
+/// lane; the instance then serves a fresh request.
+#[test]
+fn a_closed_lane_cancels_the_parked_dispatch_and_the_late_answer_is_dropped() {
+    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if skip_if_unprepared() {
+        return;
+    }
+    let port = free_port();
+    let mut server = SlowServer::start("after-close", port);
+    let mut bridge = open_probe(port);
+    push_event(0, TARGET_LOAD);
+    assert!(matches!(bridge.step(), StepOutcome::Idle));
+    server.wait_request();
+
+    bridge.close_session().expect("close");
+    server.answer();
+    let session = bridge.reopen().expect("reopen");
+    for _ in 0..20 {
+        assert!(matches!(bridge.step(), StepOutcome::Idle));
+    }
+    assert_eq!(text(&bridge, "result"), "(idle)", "the late answer did not land");
+    assert!(
+        bridge
+            .dispatch_log
+            .iter()
+            .all(|(instance, msg, _)| *instance != 0 || msg != "Load"),
+        "the closed session's Load published nothing: {:?}",
+        bridge.dispatch_log
+    );
+    assert_eq!(server.request_count(), 1);
+    // The reopened lane serves: the instance is alive (the page names its
+    // endpoint, so a fresh request is shown through Bump here).
+    push_event(0, TARGET_BUMP);
+    assert!(matches!(bridge.step(), StepOutcome::Dispatched { .. }));
+    assert_eq!(int(&bridge, "bumps"), 1);
+    assert!(host_session_display(session).is_some());
 }

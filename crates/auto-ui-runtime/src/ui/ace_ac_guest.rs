@@ -984,6 +984,39 @@ impl AcGuestEngine {
         (completions, failures)
     }
 
+    /// PLAN-1172: the lane is closing. Everything in flight is cancelled —
+    /// a closed window's late answers must not write state or publish.
+    /// Answers how many dispatches were dropped.
+    pub fn cancel_in_flight(&mut self) -> usize {
+        self.host
+            .as_mut()
+            .map(|runtime| runtime.cancel_all())
+            .unwrap_or(0)
+    }
+
+    /// PLAN-1172: revoke the host services of one instance (`None` =
+    /// every instance): in-flight dispatches are dropped and later calls
+    /// are refused by name until `grant_host_services` restores them.
+    pub fn revoke_host_services(&mut self, instance: Option<&str>) -> Result<usize, String> {
+        let index = match instance {
+            Some(identity) => Some(self.instance_index(identity)?),
+            None => None,
+        };
+        let Some(runtime) = self.host.as_mut() else {
+            return Ok(0);
+        };
+        Ok(runtime.revoke(index))
+    }
+
+    /// PLAN-1172: restore an instance's host services after a revocation.
+    pub fn grant_host_services(&mut self, identity: &str) -> Result<(), String> {
+        let index = self.instance_index(identity)?;
+        if let Some(runtime) = self.host.as_mut() {
+            runtime.grant(index);
+        }
+        Ok(())
+    }
+
     /// PLAN-1172: in-flight suspended dispatches of one instance.
     pub fn host_in_flight(&self, identity: &str) -> usize {
         let index = self.instance_index(identity).unwrap_or(usize::MAX);

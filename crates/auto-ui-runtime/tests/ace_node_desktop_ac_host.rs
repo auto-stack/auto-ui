@@ -336,3 +336,40 @@ fn a_released_engine_cancels_its_open_jobs() {
     assert_eq!(seen.open.lock().unwrap().len(), 0, "the open job was cancelled");
     assert_eq!(seen.cancelled.load(Ordering::SeqCst), 1);
 }
+
+/// A revocation drops what is in flight and refuses later calls by name
+/// until the services are granted again (V-03: revoke).
+#[test]
+fn a_revoked_instance_is_refused_by_name_and_its_late_answer_is_dropped() {
+    if skip_if_unprepared() {
+        return;
+    }
+    let (mut engine, seen) = adopted(2);
+    let (outcome, _) = engine.dispatch("i0", "Fetch", None).expect("fetch");
+    assert!(matches!(outcome, DispatchOutcome::InFlight));
+    assert_eq!(engine.revoke_host_services(Some("i0")).expect("revoke"), 1);
+    assert_eq!(engine.host_in_flight("i0"), 0, "the dispatch was dropped");
+    assert_eq!(engine.host_in_flight("i1"), 0);
+    assert_eq!(seen.cancelled.load(Ordering::SeqCst), 1, "the job was cancelled");
+    // The cancelled job is gone from the host; nothing is left to settle
+    // or replay.
+    assert_eq!(seen.open.lock().unwrap().len(), 0);
+    let (done, failed) = engine.poll_host();
+    assert!(done.is_empty() && failed.is_empty());
+    assert_eq!(str_of(&engine, "i0", "s"), "");
+    // Further calls are refused by name; the other instance is untouched.
+    let error = engine.dispatch("i0", "Fetch", None).expect_err("refused");
+    assert!(error.contains("-1103"), "{error}");
+    assert!(error.contains("ac.host.denied"), "{error}");
+    assert_eq!(seen.calls_of(get_service()), 1, "nothing reached the host");
+    assert!(matches!(
+        engine.dispatch("i1", "Fetch", None).expect("i1 still served"),
+        (DispatchOutcome::InFlight, _)
+    ));
+    // The grant restores the services.
+    engine.grant_host_services("i0").expect("grant");
+    assert!(matches!(
+        engine.dispatch("i0", "Fetch", None).expect("served again"),
+        (DispatchOutcome::InFlight, _)
+    ));
+}
