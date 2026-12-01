@@ -150,6 +150,18 @@ impl Host {
     }
     pub fn start_selected_play(&mut self) -> Result<(), String> {
         self.play_admission()?;
+        if let Some(source) = self.selected_play_source()? {
+            self.start_program("", Some(source))
+        } else {
+            let source = self
+                .play_source_for_probe
+                .clone()
+                .unwrap_or_else(|| crate::authoring::play::SOURCE.into());
+            self.start_play(&source)
+        }
+    }
+
+    fn selected_play_source(&self) -> Result<Option<crate::authoring::behavior::SourceSnapshot>, String> {
         if self.project_default && self.editor.document.behavior.is_some() {
             let code = self
                 .editor
@@ -167,7 +179,7 @@ impl Host {
                     &self.editor.document.behavior.as_ref().unwrap().api,
                 )?,
             )?;
-            self.start_program("", Some(source))
+            Ok(Some(source))
         } else if self.ui().behavior_user && !self.project_default {
             let path = crate::authoring::behavior::resolve(
                 Path::new(&self.ui().behavior_path),
@@ -175,14 +187,27 @@ impl Host {
             )?;
             let api = self.ui().behavior_api;
             let source = crate::authoring::behavior::SourceSnapshot::read_for(&path, api)?;
-            self.start_program("", Some(source))
+            Ok(Some(source))
         } else {
-            let source = self
-                .play_source_for_probe
-                .clone()
-                .unwrap_or_else(|| crate::authoring::play::SOURCE.into());
-            self.start_play(&source)
+            Ok(None)
         }
+    }
+
+    #[cfg(windows)]
+    pub fn prebuild_selected_ac_play(&self, out: &Path, collections: &Path) -> Result<(), String> {
+        self.play_admission()?;
+        let snapshot = self.selected_play_source()?.ok_or("AC Run requires a behavior source")?;
+        crate::authoring::play::Play::prebuild_spatial_ac(&self.editor, &snapshot, out, collections)
+    }
+
+    #[cfg(windows)]
+    pub fn select_ac_play_modules(&mut self, modules: std::path::PathBuf) -> Result<(), String> {
+        self.play_admission()?;
+        if !modules.is_dir() {
+            return Err(format!("AC playback directory is unavailable: {}", modules.display()));
+        }
+        self.ac_play_modules = Some(modules);
+        Ok(())
     }
     pub fn start_user_snapshot(
         &mut self,
@@ -196,6 +221,9 @@ impl Host {
         source: &str,
         snapshot: Option<crate::authoring::behavior::SourceSnapshot>,
     ) -> Result<(), String> {
+        if self.ac_play_modules.is_some() && snapshot.is_none() {
+            return Err("AC playback requires an admitted spatial behavior".into());
+        }
         let begin = Instant::now();
         if self.play.is_some()
             || self.editor.pending()
@@ -262,13 +290,17 @@ impl Host {
                     crate::authoring::spatial::Descriptor::build(&self.editor.document, |o| {
                         self.model(o)
                     })?;
-                crate::authoring::play::Play::new_user_spatial(
+                crate::authoring::play::Play::new_user_spatial_with_modules(
                     &self.editor,
                     actors,
                     snapshot,
                     descriptor,
+                    self.ac_play_modules.as_deref(),
                 )?
             } else {
+                if self.ac_play_modules.is_some() {
+                    return Err("AC playback requires an admitted spatial behavior".into());
+                }
                 crate::authoring::play::Play::new_user(&self.editor, actors, snapshot)?
             }
         } else {
@@ -596,11 +628,12 @@ impl Host {
                 crate::authoring::spatial::Descriptor::build(&self.editor.document, |o| {
                     self.model(o)
                 })?;
-            let fresh = crate::authoring::play::Play::new_user_spatial(
+            let fresh = crate::authoring::play::Play::new_user_spatial_with_modules(
                 &self.editor,
                 old.actors,
                 snapshot,
                 descriptor,
+                old.ac_modules(),
             )?;
             self.check_play_cpu_budget(&fresh)?;
             if fresh.audio_cues.is_some() {

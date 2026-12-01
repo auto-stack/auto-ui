@@ -79,6 +79,52 @@ pub(super) fn run() {
             )
         }
     };
+    let ac_play_options: Vec<_> = ["--ac-play-build", "--ac-play-load"]
+        .into_iter()
+        .filter(|option| args.iter().any(|arg| arg == option))
+        .collect();
+    let valid_path = |flag| value(flag).is_some_and(|path| !path.starts_with("--"));
+    if !ac_play_options.is_empty()
+        && (ac_play_options.len() != 1
+            || !valid_path(ac_play_options[0])
+            || !valid_path("--open")
+            || !ac_options.is_empty()
+            || args.iter().any(|arg| arg == "--inspect")
+            || (ac_play_options[0] == "--ac-play-build" && !valid_path("--collections-lib")))
+    {
+        eprintln!("AC playback requires --open and either --ac-play-build <dir> --collections-lib <path> or --ac-play-load <dir>");
+        std::process::exit(2);
+    }
+    #[cfg(not(windows))]
+    if !ac_play_options.is_empty() {
+        eprintln!("AC playback requires Windows x64");
+        std::process::exit(2);
+    }
+    #[cfg(windows)]
+    if let Some(out) = value("--ac-play-build") {
+        let result = (|| {
+            use autographics_auto_driver::authoring::storage::Storage;
+            let project = PathBuf::from(value("--open").unwrap());
+            let (doc, assets, code, _) = Storage::load_project(&project, &Default::default())?;
+            let mut host = Host::with_project(doc, assets, code)?;
+            host.storage.path = Some(project);
+            if let Some(behavior) = value("--behavior") {
+                if let Some(api) = behavior_api {
+                    host.select_behavior_api(api)?;
+                }
+                host.select_behavior(Some(behavior))?;
+            }
+            host.prebuild_selected_ac_play(
+                std::path::Path::new(&out),
+                std::path::Path::new(&value("--collections-lib").unwrap()),
+            )
+        })();
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if args.iter().any(|v| {
         v == "--spatial-check"
             || v == "--segment-check"
@@ -238,6 +284,8 @@ pub(super) fn run() {
         ac_modules,
         #[cfg(windows)]
         ac_entry,
+        #[cfg(windows)]
+        ac_play_modules: value("--ac-play-load").map(PathBuf::from),
         behavior: value("--behavior"),
         behavior_api,
         spatial_probe: args

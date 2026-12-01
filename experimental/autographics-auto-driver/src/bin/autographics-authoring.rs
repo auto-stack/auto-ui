@@ -94,6 +94,8 @@ struct App {
     ac_entry: Option<String>,
     #[cfg(windows)]
     ac_identity: Option<NativeProjectIdentity>,
+    #[cfg(windows)]
+    ac_play_modules: Option<PathBuf>,
     behavior: Option<String>,
     behavior_api: Option<autographics_auto_driver::authoring::behavior::Api>,
     report: Option<PathBuf>,
@@ -201,6 +203,10 @@ impl ApplicationHandler for App {
                     h.select_behavior_api(api)?;
                 }
                 h.select_behavior(Some(path.clone()))?;
+            }
+            #[cfg(windows)]
+            if let Some(modules) = &self.ac_play_modules {
+                h.select_ac_play_modules(modules.clone())?;
             }
             let size = w.inner_size();
             h.resize(size.width, size.height);

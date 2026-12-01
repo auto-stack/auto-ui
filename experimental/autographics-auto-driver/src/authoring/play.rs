@@ -2,6 +2,8 @@
 #[cfg(test)]
 #[path = "play_audio_tests.rs"]
 mod audio_admission_tests;
+mod execution;
+use execution::Execution;
 use super::{
     assets,
     document::{Document, Object},
@@ -14,9 +16,10 @@ use super::{
     },
     session::Editor,
 };
-use crate::{Progress, ResultKind, Scalar, Session};
+use crate::{Progress, ResultKind, Scalar};
 use std::{
     collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicI32, Ordering},
     time::{Duration, Instant},
 };
@@ -212,7 +215,8 @@ pub struct Play {
     pub reports: VecDeque<TickReport>,
     base: Document,
     order: Vec<Node>,
-    vm: Option<Session>,
+    vm: Option<Execution>,
+    ac_modules: Option<PathBuf>,
     queue: VecDeque<Call>,
     read: Vec<Scalar>,
     active: bool,
@@ -255,7 +259,7 @@ pub struct Play {
 }
 impl Play {
     pub fn new(e: &Editor, actors: [Option<u64>; 2], source: &str) -> Result<Self, String> {
-        Self::new_program(e, actors, source, None)
+        Self::new_program(e, actors, source, None, None)
     }
     pub fn new_user(
         e: &Editor,
@@ -265,7 +269,7 @@ impl Play {
         if snapshot.version != super::behavior::VERSION {
             return Err("spatial behavior requires the actual-resource constructor".into());
         }
-        Self::new_user_with_spatial(e, actors, snapshot, None)
+        Self::new_user_with_spatial(e, actors, snapshot, None, None)
     }
     /// The actual-resource constructor: the accepted document, its immutable
     /// payloads and the frozen spatial descriptor are the only inputs. Public so
@@ -276,6 +280,16 @@ impl Play {
         actors: [Option<u64>; 2],
         snapshot: super::behavior::SourceSnapshot,
         descriptor: super::spatial::Descriptor,
+    ) -> Result<Self, String> {
+        Self::new_user_spatial_with_modules(e, actors, snapshot, descriptor, None)
+    }
+
+    pub(crate) fn new_user_spatial_with_modules(
+        e: &Editor,
+        actors: [Option<u64>; 2],
+        snapshot: super::behavior::SourceSnapshot,
+        descriptor: super::spatial::Descriptor,
+        modules: Option<&Path>,
     ) -> Result<Self, String> {
         if snapshot.version != super::behavior::VERSION2
             && snapshot.version != super::behavior::VERSION3
@@ -303,13 +317,24 @@ impl Play {
             return Err("spatial constructor API mismatch".into());
         }
         descriptor.validate(&e.document)?;
-        Self::new_user_with_spatial(e, actors, snapshot, Some(descriptor))
+        Self::new_user_with_spatial(e, actors, snapshot, Some(descriptor), modules)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prebuild_spatial_ac(
+        e: &Editor,
+        snapshot: &super::behavior::SourceSnapshot,
+        out: &Path,
+        collections: &Path,
+    ) -> Result<(), String> {
+        execution::prebuild(e, snapshot, out, collections)
     }
     fn new_user_with_spatial(
         e: &Editor,
         actors: [Option<u64>; 2],
         mut snapshot: super::behavior::SourceSnapshot,
         descriptor: Option<super::spatial::Descriptor>,
+        modules: Option<&Path>,
     ) -> Result<Self, String> {
         let api = super::behavior::Api::parse(&snapshot.version)?;
         if api != super::behavior::Api::Topdown2V1
@@ -345,7 +370,7 @@ impl Play {
         }
         snapshot.base_scene = Some(base);
         let source = snapshot.source.clone();
-        let mut play = Self::new_program(e, actors, &source, Some(snapshot))?;
+        let mut play = Self::new_program(e, actors, &source, Some(snapshot), modules)?;
         if let Some(descriptor) = descriptor {
             let position = play
                 .queue
@@ -637,6 +662,7 @@ impl Play {
         actors: [Option<u64>; 2],
         source: &str,
         user_source: Option<super::behavior::SourceSnapshot>,
+        modules: Option<&Path>,
     ) -> Result<Self, String> {
         if e.pending() {
             return Err("pending transaction".into());
@@ -687,14 +713,8 @@ impl Play {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| "run identity exhausted")?;
         let started = Instant::now();
-        let vm = if let Some(snapshot) = &user_source {
-            Session::new_with_diagnostics(source, |stage, error| {
-                snapshot.sdk_diagnostic(stage, error)
-            })?
-        } else {
-            Session::new(source)?
-        };
-        let compile_us = vm.compile_us;
+        let vm = Execution::open(e, source, user_source.as_ref(), modules)?;
+        let compile_us = vm.compile_us();
         let ord = |id: Option<u64>| {
             id.and_then(|id| order.iter().position(|n| n.id == id))
                 .map(|v| v as i32)
@@ -768,6 +788,7 @@ impl Play {
             base: e.document.clone(),
             order,
             vm: Some(vm),
+            ac_modules: modules.map(Path::to_owned),
             queue,
             read: vec![],
             active: false,
@@ -821,17 +842,16 @@ impl Play {
         })
     }
     pub fn callback_high_water(&self) -> Option<(u64, usize)> {
-        self.vm
-            .as_ref()
-            .map(|s| (s.max_call_steps, s.max_call_slices))
+        self.vm.as_ref().and_then(Execution::callback_high_water)
     }
     pub fn spatial_scans(&self) -> usize {
         self.spatial.as_ref().map_or(0, |d| d.local_scans)
     }
     pub fn owner_probe(&self) -> Option<Box<dyn Fn() -> bool>> {
-        self.vm
-            .as_ref()
-            .map(|v| Box::new(v.owner_probe()) as Box<dyn Fn() -> bool>)
+        self.vm.as_ref().map(Execution::owner_probe)
+    }
+    pub fn ac_modules(&self) -> Option<&Path> {
+        self.ac_modules.as_deref()
     }
     pub fn pending(&self) -> bool {
         self.transaction.is_some()
@@ -1011,7 +1031,7 @@ impl Play {
     }
     /// PLAN-058 T-05 (AV-phase GPU chain): one bounded host-side call into the
     /// world script by name (scalar args, int result — same rules as
-    /// [`Session::int`]). This is the presentation data channel: the host
+    /// [`crate::Session::int`]). This is the presentation data channel: the host
     /// applies externally computed facts (e.g. the AGE AV row position) to the
     /// render world without re-running any business in the render path. Only
     /// the scalar/VM face exists; AGE-backed sessions carry no script surface.
@@ -2155,7 +2175,7 @@ mod deadline_tests {
             assert!(snapshot.source.contains(from), "{from}");
             let source = snapshot.source.replace(from, to);
             let mut p =
-                Play::new_program(&e, [None, None], &source, Some(snapshot.clone())).unwrap();
+                Play::new_program(&e, [None, None], &source, Some(snapshot.clone()), None).unwrap();
             let owner = p.owner_probe().unwrap();
             let end = Instant::now() + Duration::from_secs(31);
             let error = loop {
