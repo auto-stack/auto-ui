@@ -2,11 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ace_av::age_package::{
     observe_opaque_pbr, observe_scene_asset_rows, observe_transform_clips, ExecLimits,
+    ObservedOpaquePbr, ObservedSceneAssetRow, ObservedTransformClip,
 };
+#[cfg(windows)]
+use ace_av::age_package::project_scene_asset_rows;
 use ace_core::source::age_component::ScenarioOp;
 use ace_core::source::age_package::{
     AgePackageCompilation, AgePbrMaterialBinding, AgeSceneElement, AgeViewExit,
@@ -19,6 +24,8 @@ use agp::renderer::{device::GpuDevice, target::OffscreenTarget};
 use glam::{Mat4, Vec3};
 
 use crate::age_session::AgeSession;
+#[cfg(windows)]
+use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile};
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::{SceneAsset, SceneIdentity};
@@ -46,15 +53,28 @@ pub struct SceneAssetCandidate {
     owner: u64,
     generation: u64,
     scene: ProjectedScene,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
 }
 
 pub struct SceneAssetSession {
     session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
     asset_root: PathBuf,
     surface: SurfaceId,
     view: ViewId,
     generation: u64,
     device: u64,
+    current: ProjectedScene,
+}
+
+/// Checked source and resource closure awaiting a 3D surface.
+pub struct PreparedSceneAsset {
+    session: AgeSession,
+    #[cfg(windows)]
+    ac: Option<AcAssetGuest>,
+    asset_root: PathBuf,
     current: ProjectedScene,
 }
 
@@ -103,6 +123,64 @@ impl SceneAssetSession {
         view_proj: Mat4,
     ) -> Result<Self, String> {
         let current = project(session.compiled(), asset_root, &BTreeMap::new())?;
+        PreparedSceneAsset {
+            session,
+            #[cfg(windows)]
+            ac: None,
+            asset_root: asset_root.to_owned(),
+            current,
+        }
+        .mount(runtime, pixels, view_proj)
+    }
+}
+
+impl PreparedSceneAsset {
+    /// Prepare the static source and make the resource requests from AC.
+    #[cfg(windows)]
+    pub fn prepare_ac(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        let module = AcAssetModule::build_with_profile(
+            modules.to_vec(),
+            entry,
+            module_output,
+            AssetProfile::Scene,
+        )
+        .map_err(|error| error.to_string())?;
+        Self::from_ac(module, asset_root)
+    }
+
+    #[cfg(windows)]
+    fn from_ac(module: Rc<AcAssetModule>, asset_root: &Path) -> Result<Self, String> {
+        let session = AgeSession::open_scene_asset_modules(&module.sources, &module.entry)
+            .map_err(join)?;
+        let guest = AcAssetGuest::open(module, asset_root, &session.compiled().description)
+            .map_err(|error| error.to_string())?;
+        let current = project_ac_static(session.compiled(), &guest)?;
+        Ok(Self {
+            session,
+            ac: Some(guest),
+            asset_root: asset_root.to_owned(),
+            current,
+        })
+    }
+
+    pub fn mount(
+        self,
+        runtime: &mut SurfaceRuntime,
+        pixels: [f32; 2],
+        view_proj: Mat4,
+    ) -> Result<SceneAssetSession, String> {
+        let Self {
+            session,
+            #[cfg(windows)]
+            ac,
+            asset_root,
+            current,
+        } = self;
         if current.draws.is_empty() {
             return Err("scene-asset.component: mount needs at least one scene asset row".into());
         }
@@ -135,9 +213,11 @@ impl SceneAssetSession {
                 return Err(error.to_string());
             }
         };
-        Ok(Self {
+        Ok(SceneAssetSession {
             session,
-            asset_root: asset_root.to_owned(),
+            #[cfg(windows)]
+            ac,
+            asset_root,
             surface,
             view,
             generation: 0,
@@ -145,7 +225,9 @@ impl SceneAssetSession {
             current,
         })
     }
+}
 
+impl SceneAssetSession {
     pub fn surface(&self) -> SurfaceId {
         self.surface
     }
@@ -170,10 +252,25 @@ impl SceneAssetSession {
         if self.session.is_stopped() {
             return Err("scene-asset.stopped: this scene is closed".into());
         }
+        #[cfg(windows)]
+        if let Some(accepted) = &self.ac {
+            let guest = accepted
+                .reopen(&self.asset_root, &self.session.compiled().description)
+                .map_err(|error| error.to_string())?;
+            let scene = project_ac_static(self.session.compiled(), &guest)?;
+            return Ok(SceneAssetCandidate {
+                owner: self.session.pid(),
+                generation: self.generation,
+                scene,
+                ac: Some(guest),
+            });
+        }
         Ok(SceneAssetCandidate {
             owner: self.session.pid(),
             generation: self.generation,
             scene: project(self.session.compiled(), &self.asset_root, &self.current.animations)?,
+            #[cfg(windows)]
+            ac: None,
         })
     }
 
@@ -187,6 +284,10 @@ impl SceneAssetSession {
         }
         let next = self.next_generation(runtime)?;
         self.current = publish(runtime, self.surface, candidate.scene)?;
+        #[cfg(windows)]
+        {
+            self.ac = candidate.ac;
+        }
         self.generation = next;
         Ok(())
     }
@@ -198,6 +299,18 @@ impl SceneAssetSession {
         source: &str,
     ) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
+        #[cfg(windows)]
+        if let Some(accepted) = &self.ac {
+            let module = accepted
+                .replace_module(module, source)
+                .map_err(|error| error.to_string())?;
+            let prepared = PreparedSceneAsset::from_ac(module, &self.asset_root)?;
+            self.current = publish(runtime, self.surface, prepared.current)?;
+            self.session = prepared.session;
+            self.ac = prepared.ac;
+            self.generation = next;
+            return Ok(());
+        }
         let (_, scene) = self
             .session
             .update_module_checked(module, source, |compiled| {
@@ -215,6 +328,10 @@ impl SceneAssetSession {
     /// publishing the event history or modifying the current surface.
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
         let next = self.next_generation(runtime)?;
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return Err(format!("scene-asset.ac.event: unbound handler {message:?}"));
+        }
         let (_, scene) = self
             .session
             .schedule_checked(
@@ -274,6 +391,10 @@ impl SceneAssetSession {
                 .drop_viewed_surface(self.view)
                 .map_err(|error| error.to_string())
         })?;
+        #[cfg(windows)]
+        {
+            self.ac = None;
+        }
         self.current.draws.clear();
         self.current.animations.clear();
         self.current.pbr = None;
@@ -307,6 +428,59 @@ fn project(
     asset_root: &Path,
     previous: &BTreeMap<String, ScenePlayback>,
 ) -> Result<ProjectedScene, String> {
+    let host = NeutralGfxHost::new(Vec::new(), asset_root);
+    project_with(
+        compiled,
+        previous,
+        |index| {
+            Ok(SceneRows {
+                assets: observe_scene_asset_rows(compiled, index)?,
+                clips: observe_transform_clips(compiled, index, 0, &ExecLimits::default())?,
+                pbr: observe_opaque_pbr(compiled, index, 0, &ExecLimits::default())?,
+            })
+        },
+        |path, animated| {
+            let asset = if animated {
+                host.animated_scene_asset(path)
+            } else {
+                host.scene_asset(path)
+            };
+            asset.map(Arc::new)
+        },
+    )
+}
+
+#[cfg(windows)]
+fn project_ac_static(
+    compiled: &AgePackageCompilation,
+    guest: &AcAssetGuest,
+) -> Result<ProjectedScene, String> {
+    project_with(
+        compiled,
+        &BTreeMap::new(),
+        |index| {
+            Ok(SceneRows {
+                assets: project_scene_asset_rows(&compiled.description, index)?,
+                clips: BTreeMap::new(),
+                pbr: None,
+            })
+        },
+        |path, _| guest.scene_files(path).map_err(|error| error.to_string()),
+    )
+}
+
+struct SceneRows {
+    assets: Vec<ObservedSceneAssetRow>,
+    clips: BTreeMap<String, ObservedTransformClip>,
+    pbr: Option<ObservedOpaquePbr>,
+}
+
+fn project_with(
+    compiled: &AgePackageCompilation,
+    previous: &BTreeMap<String, ScenePlayback>,
+    read_rows: impl FnOnce(usize) -> Result<SceneRows, String>,
+    mut load: impl FnMut(&str, bool) -> Result<Arc<SceneAsset>, String>,
+) -> Result<ProjectedScene, String> {
     let mut roots = compiled
         .description
         .components
@@ -333,9 +507,7 @@ fn project(
     }) {
         return Err("unsupported: this scene asset surface requires static asset rows".into());
     }
-    let rows = observe_scene_asset_rows(compiled, index)?;
-    let clips = observe_transform_clips(compiled, index, 0, &ExecLimits::default())?;
-    let pbr = observe_opaque_pbr(compiled, index, 0, &ExecLimits::default())?;
+    let SceneRows { assets: rows, clips, pbr } = read_rows(index)?;
     let mut materials = BTreeMap::new();
     let mut lights = Vec::new();
     if let Some(pbr) = &pbr {
@@ -368,7 +540,6 @@ fn project(
             );
         }
     }
-    let host = NeutralGfxHost::new(Vec::new(), asset_root);
     let mut draws = Vec::new();
     let mut draw_materials = Vec::new();
     let mut admitted = BTreeSet::new();
@@ -384,17 +555,12 @@ fn project(
             if assets.len() >= MAX_ASSETS {
                 return Err("resource limit: mounted scene asset count".into());
             }
-            let asset = if controls.is_some() {
-                host.animated_scene_asset(&row.path)
-            } else {
-                host.scene_asset(&row.path)
-            };
-            let imported = Arc::new(asset.map_err(|error| {
+            let imported = load(&row.path, controls.is_some()).map_err(|error| {
                 format!(
                     "{} @{}..{}: {error}",
                     row.asset_module, row.path_span.start, row.path_span.end
                 )
-            })?);
+            })?;
             assets.insert(asset_key, Arc::clone(&imported));
             imported
         };

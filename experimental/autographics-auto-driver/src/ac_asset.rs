@@ -1,8 +1,8 @@
-//! The Windows AC tile-map guest. The renderer consumes the exact files
+//! The Windows AC graphics asset guest. The renderer consumes the exact files
 //! admitted by the package's machine-code resource initializer.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ace_core::source::age_h0::LegacyWidgetAlias;
-use ace_core::source::age_resources::{CAP_AGE2D_TILEMAP, TILE_MAP_LOAD_SYMBOL};
+use ace_core::source::age_package::AgePackageDescription;
+use ace_core::source::age_resources::{
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_SCENE_ASSET, SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
+};
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use ace_native::acmod::{self, AcmodEntryKind, AcmodProduct};
 use ace_native::acmod_host::{self as host, HostArg, HostFrame, HostTable};
@@ -18,13 +21,40 @@ use ace_native::acmod_load::{self, LoadedModule, Receipt};
 use agp::render2d::tilemap::MapError;
 use agp::render2d::tilemap_gpu::TileMapFiles;
 
+use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
+use crate::authoring::gfx_host_arms::NeutralGfxHost;
+use crate::authoring::scene_assets::SceneAsset;
+
 fn error(detail: impl Into<String>) -> MapError {
-    MapError::new("tilemap.ac", detail)
+    MapError::new("age.ac.asset", detail)
 }
 
-pub struct AcTileMapModule {
-    pub(super) sources: Vec<(String, String)>,
-    pub(super) entry: String,
+#[derive(Clone, Copy)]
+pub(crate) enum AssetProfile {
+    Map,
+    Scene,
+}
+
+impl AssetProfile {
+    fn capability(self) -> &'static str {
+        match self {
+            Self::Map => CAP_AGE2D_TILEMAP,
+            Self::Scene => CAP_AGE3D_SCENE_ASSET,
+        }
+    }
+
+    fn resource_symbol(self) -> &'static str {
+        match self {
+            Self::Map => TILE_MAP_LOAD_SYMBOL,
+            Self::Scene => SCENE_ASSET_LOAD_SYMBOL,
+        }
+    }
+}
+
+pub struct AcAssetModule {
+    pub(crate) sources: Vec<(String, String)>,
+    pub(crate) entry: String,
+    profile: AssetProfile,
     product: AcmodProduct,
     receipt: Receipt,
     loaded: LoadedModule,
@@ -68,15 +98,24 @@ impl Drop for RevisionOutput {
     }
 }
 
-impl AcTileMapModule {
+impl AcAssetModule {
     /// Prepare once before starting the scene. Each mount gets its own root.
     pub fn build(
         sources: Vec<(String, String)>,
         entry: &str,
         output: &Path,
     ) -> Result<Rc<Self>, MapError> {
+        Self::build_with_profile(sources, entry, output, AssetProfile::Map)
+    }
+
+    pub(crate) fn build_with_profile(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        output: &Path,
+        profile: AssetProfile,
+    ) -> Result<Rc<Self>, MapError> {
         if !cfg!(target_arch = "x86_64") {
-            return Err(error("the AC tile-map player requires Windows x64"));
+            return Err(error("the AC asset player requires Windows x64"));
         }
         let text = std::env::var_os("ACE_TEXT_RUNTIME_LIB")
             .map(PathBuf::from)
@@ -88,7 +127,7 @@ impl AcTileMapModule {
         let output = output
             .canonicalize()
             .map_err(|failure| error(failure.to_string()))?;
-        Self::build_revision(sources, entry, output, text, None)
+        Self::build_revision(sources, entry, output, text, profile, None)
     }
 
     fn build_revision(
@@ -96,6 +135,7 @@ impl AcTileMapModule {
         entry: &str,
         output_root: PathBuf,
         text_runtime: PathBuf,
+        profile: AssetProfile,
         mut revision: Option<RevisionOutput>,
     ) -> Result<Rc<Self>, MapError> {
         let output = revision
@@ -111,8 +151,12 @@ impl AcTileMapModule {
                 provider: None,
             })
             .collect();
-        let capabilities =
-            [PACKAGES_CAPABILITY, "ac.runtime.text.v1", CAP_AGE2D_TILEMAP].map(str::to_owned);
+        let capabilities = [
+            PACKAGES_CAPABILITY,
+            "ac.runtime.text.v1",
+            profile.capability(),
+        ]
+        .map(str::to_owned);
         let product = acmod::build_root_package(
             &inputs,
             &format!("app::{entry}"),
@@ -127,22 +171,22 @@ impl AcTileMapModule {
         }
         let receipt = acmod_load::parse_receipt(&product.receipt_json)
             .map_err(|failure| error(failure.to_string()))?;
-        let binding = receipt
-            .host
-            .as_ref()
-            .ok_or_else(|| error("missing asset table"))?;
-        if !binding.bind_before_init()
-            || binding.services.len() != 1
-            || binding.services[0].symbol != TILE_MAP_LOAD_SYMBOL
-        {
-            return Err(error("unexpected AC tile-map host services"));
+        if let Some(binding) = &receipt.host {
+            if !binding.bind_before_init()
+                || binding.services.len() != 1
+                || binding.services[0].symbol != profile.resource_symbol()
+            {
+                return Err(error("unexpected AC asset host services"));
+            }
         }
         let loaded = LoadedModule::load(&product.module_path, &receipt)
             .map_err(|failure| error(failure.to_string()))?;
         let tick = product
             .entries
             .iter()
-            .find(|entry| entry.msg.as_deref() == Some("Life.Tick"))
+            .find(|entry| {
+                matches!(profile, AssetProfile::Map) && entry.msg.as_deref() == Some("Life.Tick")
+            })
             .map(|entry| {
                 if entry.kind != AcmodEntryKind::Handler || entry.params != ["i64"] {
                     return Err(error("unsupported AC Life.Tick frame"));
@@ -160,6 +204,7 @@ impl AcTileMapModule {
         Ok(Rc::new(Self {
             sources,
             entry: entry.into(),
+            profile,
             product,
             receipt,
             loaded,
@@ -215,32 +260,77 @@ impl AcTileMapModule {
 
 struct AssetHost {
     root: PathBuf,
-    admitted: BTreeMap<String, Arc<TileMapFiles>>,
+    profile: AssetProfile,
+    admitted: BTreeMap<String, ImportedAsset>,
+    origins: BTreeMap<String, String>,
+    scene_identities: BTreeSet<String>,
+    retained: [usize; 3],
     digest: [u8; host::ASSET_DIGEST_BYTES as usize],
     failure: Option<MapError>,
 }
 
+enum ImportedAsset {
+    Map(Arc<TileMapFiles>),
+    Scene(Arc<SceneAsset>),
+}
+
 impl AssetHost {
     fn load(&mut self, path: &str) -> Result<HostArg, MapError> {
-        let files = match self.admitted.get(path) {
-            Some(files) => Arc::clone(files),
-            None => {
-                let files = Arc::new(TileMapFiles::load(&self.root, path)?);
-                self.admitted.insert(path.into(), Arc::clone(&files));
-                files
+        let count = self.admitted.len();
+        let files = match self.admitted.entry(path.to_owned()) {
+            Entry::Occupied(asset) => asset.into_mut(),
+            Entry::Vacant(asset) => {
+                let files = match self.profile {
+                    AssetProfile::Map => {
+                        ImportedAsset::Map(Arc::new(TileMapFiles::load(&self.root, path)?))
+                    }
+                    AssetProfile::Scene => {
+                        if count >= MAX_ASSETS {
+                            return Err(error("resource limit: mounted scene asset count"));
+                        }
+                        let host = NeutralGfxHost::new(Vec::new(), &self.root);
+                        let imported = host.scene_asset(path).map_err(error)?;
+                        let digest = &imported.identity.closure_sha256;
+                        if !self.scene_identities.contains(digest) {
+                            let retained = [0, 1, 2].map(|index| {
+                                self.retained[index].saturating_add(imported.retained_bytes[index])
+                            });
+                            if retained[0] > MAX_RAW_TOTAL
+                                || retained[1] > MAX_GEOMETRY
+                                || retained[2] > MAX_GEOMETRY
+                            {
+                                return Err(error("resource limit: mounted scene closure union"));
+                            }
+                            self.scene_identities.insert(digest.clone());
+                            self.retained = retained;
+                        }
+                        ImportedAsset::Scene(Arc::new(imported))
+                    }
+                };
+                asset.insert(files)
             }
         };
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        for (&byte, digits) in files
-            .asset
-            .sha256()
-            .iter()
-            .zip(self.digest.chunks_exact_mut(2))
-        {
-            digits[0] = HEX[usize::from(byte >> 4)];
-            digits[1] = HEX[usize::from(byte & 15)];
-        }
-        let length = i32::try_from(files.asset.byte_length())
+        let bytes = match files {
+            ImportedAsset::Map(files) => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                for (&byte, digits) in files
+                    .asset
+                    .sha256()
+                    .iter()
+                    .zip(self.digest.chunks_exact_mut(2))
+                {
+                    digits[0] = HEX[usize::from(byte >> 4)];
+                    digits[1] = HEX[usize::from(byte & 15)];
+                }
+                files.asset.byte_length()
+            }
+            ImportedAsset::Scene(files) => {
+                self.digest
+                    .copy_from_slice(files.identity.closure_sha256.as_bytes());
+                files.identity.byte_length
+            }
+        };
+        let length = i32::try_from(bytes)
             .map_err(|_| error("asset length exceeds the AC identity carrier"))?;
         Ok(HostArg {
             kind: host::ASSET_IDENTITY_RESULT,
@@ -256,7 +346,7 @@ unsafe extern "system" fn asset_call(
     _sequence: u32,
     frame: *mut HostFrame,
 ) -> i32 {
-    if frame.is_null() || context == 0 || host::service_id(TILE_MAP_LOAD_SYMBOL) != Some(service) {
+    if frame.is_null() || context == 0 {
         return host::ST_FRAME;
     }
     // Only this module's synchronous call can reach the pinned host.
@@ -264,6 +354,9 @@ unsafe extern "system" fn asset_call(
     let Ok(mut context) = context.try_borrow_mut() else {
         return host::ST_REENTRY;
     };
+    if host::service_id(context.profile.resource_symbol()) != Some(service) {
+        return host::ST_FRAME;
+    }
     let argument = frame.args[0];
     if frame.argc != 1 || argument.kind != 1 || argument.a == 0 || argument.b > 64 * 1024 {
         return host::ST_FRAME;
@@ -279,6 +372,11 @@ unsafe extern "system" fn asset_call(
             0
         }
         Err(failure) => {
+            let failure = if let Some(origin) = context.origins.get(path) {
+                MapError::new(failure.code, format!("{origin}: {}", failure.detail))
+            } else {
+                failure
+            };
             context.failure = Some(failure);
             host::ST_HOST_FAILURE
         }
@@ -286,21 +384,22 @@ unsafe extern "system" fn asset_call(
 }
 
 type RootEntry = extern "C" fn(i64) -> i32;
+type BindEntry = extern "C" fn(i64, i64) -> i32;
 type CandidateEntry = extern "C" fn(i64, i64, i64) -> i32;
 
-pub(super) struct CandidateState<'a> {
-    module: &'a AcTileMapModule,
+pub(crate) struct CandidateState<'a> {
+    module: &'a AcAssetModule,
     root: i64,
 }
 
 impl CandidateState<'_> {
-    pub(super) fn camera(&self, name: &str) -> Result<i32, String> {
+    pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {
         self.module.camera(self.root, name)
     }
 }
 
 struct CandidateCall<'a, F, T> {
-    module: &'a AcTileMapModule,
+    module: &'a AcAssetModule,
     check: Option<F>,
     result: Option<Result<T, MapError>>,
 }
@@ -326,26 +425,25 @@ where
     status
 }
 
-pub(super) struct AcTileMapGuest {
-    module: Rc<AcTileMapModule>,
+pub(crate) struct AcAssetGuest {
+    module: Rc<AcAssetModule>,
     root: Vec<u64>,
     host: Box<RefCell<AssetHost>>,
     table: Box<HostTable>,
     release: RootEntry,
 }
 
-impl AcTileMapGuest {
-    pub(super) fn open(module: Rc<AcTileMapModule>, asset_root: &Path) -> Result<Self, MapError> {
+impl AcAssetGuest {
+    pub(crate) fn open(
+        module: Rc<AcAssetModule>,
+        asset_root: &Path,
+        description: &AgePackageDescription,
+    ) -> Result<Self, MapError> {
         let state = module
             .receipt
             .state
             .as_ref()
             .ok_or_else(|| error("missing AC state root"))?;
-        let binding = module
-            .receipt
-            .host
-            .as_ref()
-            .ok_or_else(|| error("missing AC binding"))?;
         let init = module
             .product
             .entries
@@ -356,23 +454,44 @@ impl AcTileMapGuest {
             return Err(error("AC root alignment exceeds the host carrier"));
         }
         // These export frames are declared by the checked builder and receipt.
-        let (open, release, bind, initialize): (
-            RootEntry,
-            RootEntry,
-            extern "C" fn(i64, i64) -> i32,
-            RootEntry,
-        ) = unsafe {
+        let (open, release, initialize): (RootEntry, RootEntry, RootEntry) = unsafe {
             (
                 std::mem::transmute(module.address(&state.open_entry)?),
                 std::mem::transmute(module.address(&state.release_entry)?),
-                std::mem::transmute(module.address(&binding.bind_entry)?),
                 std::mem::transmute(module.address(&init.symbol)?),
             )
         };
+        let bind: Option<BindEntry> = module
+            .receipt
+            .host
+            .as_ref()
+            .map(|binding| {
+                let address = module.address(&binding.bind_entry)?;
+                // A verified host binding declares the `(root, table)` frame.
+                Ok::<BindEntry, MapError>(unsafe { std::mem::transmute(address) })
+            })
+            .transpose()?;
+        let origins = description
+            .resources
+            .iter()
+            .filter(|resource| resource.op == module.profile.resource_symbol())
+            .filter_map(|resource| {
+                let path = resource.symbol.as_ref()?;
+                let span = resource.path_span?;
+                Some((
+                    path.clone(),
+                    format!("{} @{}..{}", resource.module, span.start, span.end),
+                ))
+            })
+            .collect();
         let mut root = vec![0u64; (state.size as usize).div_ceil(8)];
         let host = Box::new(RefCell::new(AssetHost {
             root: asset_root.to_owned(),
+            profile: module.profile,
             admitted: BTreeMap::new(),
+            origins,
+            scene_identities: BTreeSet::new(),
+            retained: [0; 3],
             digest: [0; host::ASSET_DIGEST_BYTES as usize],
             failure: None,
         }));
@@ -380,7 +499,9 @@ impl AcTileMapGuest {
             (&*host as *const RefCell<AssetHost>) as i64,
             asset_call,
         ));
-        Self::check(open(root.as_mut_ptr() as i64))?;
+        if bind.is_some() {
+            Self::check(open(root.as_mut_ptr() as i64))?;
+        }
         let mut guest = Self {
             module,
             root,
@@ -389,7 +510,9 @@ impl AcTileMapGuest {
             release,
         };
         let root = guest.root.as_mut_ptr() as i64;
-        Self::check(bind(root, (&*guest.table as *const HostTable) as i64))?;
+        if let Some(bind) = bind {
+            Self::check(bind(root, (&*guest.table as *const HostTable) as i64))?;
+        }
         let status = initialize(root);
         if let Some(failure) = guest.host.borrow_mut().failure.take() {
             return Err(failure);
@@ -409,15 +532,15 @@ impl AcTileMapGuest {
         }
     }
 
-    pub(super) fn camera(&self, name: &str) -> Result<i32, String> {
+    pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {
         self.module.camera(self.root.as_ptr() as i64, name)
     }
 
-    pub(super) fn replace_module(
+    pub(crate) fn replace_module(
         &self,
         id: &str,
         source: &str,
-    ) -> Result<Rc<AcTileMapModule>, MapError> {
+    ) -> Result<Rc<AcAssetModule>, MapError> {
         let module = &self.module;
         let mut sources = module.sources.clone();
         let (_, text) = sources
@@ -426,16 +549,17 @@ impl AcTileMapGuest {
             .ok_or_else(|| MapError::new("source.session.module-unknown", id))?;
         *text = source.to_owned();
         let revision = RevisionOutput::new(&module.output_root)?;
-        AcTileMapModule::build_revision(
+        AcAssetModule::build_revision(
             sources,
             &module.entry,
             module.output_root.clone(),
             module.text_runtime.clone(),
+            module.profile,
             Some(revision),
         )
     }
 
-    pub(super) fn tick<T, F>(&mut self, check: F) -> Result<T, MapError>
+    pub(crate) fn tick<T, F>(&mut self, check: F) -> Result<T, MapError>
     where
         F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
     {
@@ -468,17 +592,30 @@ impl AcTileMapGuest {
         }
     }
 
-    pub(super) fn files(&self, path: &str) -> Result<Arc<TileMapFiles>, MapError> {
-        self.host
-            .borrow()
-            .admitted
-            .get(path)
-            .cloned()
-            .ok_or_else(|| error(format!("AC package did not admit {path:?}")))
+    pub(crate) fn map_files(&self, path: &str) -> Result<Arc<TileMapFiles>, MapError> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Map(files)) => Ok(Arc::clone(files)),
+            _ => Err(error(format!("AC package did not admit map {path:?}"))),
+        }
+    }
+
+    pub(crate) fn scene_files(&self, path: &str) -> Result<Arc<SceneAsset>, MapError> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Scene(files)) => Ok(Arc::clone(files)),
+            _ => Err(error(format!("AC package did not admit scene {path:?}"))),
+        }
+    }
+
+    pub(crate) fn reopen(
+        &self,
+        asset_root: &Path,
+        description: &AgePackageDescription,
+    ) -> Result<Self, MapError> {
+        Self::open(Rc::clone(&self.module), asset_root, description)
     }
 }
 
-impl Drop for AcTileMapGuest {
+impl Drop for AcAssetGuest {
     fn drop(&mut self) {
         (self.release)(self.root.as_mut_ptr() as i64);
     }

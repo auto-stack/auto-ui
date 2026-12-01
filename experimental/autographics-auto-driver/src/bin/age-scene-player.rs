@@ -3,18 +3,24 @@ use std::path::PathBuf;
 
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::renderer::device::GpuDevice;
-use autographics_auto_driver::scene_asset::SceneAssetSession;
+use autographics_auto_driver::scene_asset::{PreparedSceneAsset, SceneAssetSession};
 use glam::Mat4;
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips] [--send EVENT|--tick SECONDS|--step SECONDS]...";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips] [--ac-modules DIR] [--send EVENT|--tick SECONDS|--step SECONDS]...";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
     let pbr = options.first().is_some_and(|arg| arg == "--pbr");
     let clips = options.first().is_some_and(|arg| arg == "--clips");
     let options = &options[usize::from(pbr || clips)..];
+    let (ac_output, options) = if options.first().is_some_and(|arg| arg == "--ac-modules") {
+        let output = options.get(1).ok_or(usage)?;
+        (Some(PathBuf::from(output)), &options[2..])
+    } else {
+        (None, options)
+    };
     enum Action<'a> {
         Send(&'a str),
         Tick(f32),
@@ -48,6 +54,10 @@ fn run() -> Result<(), String> {
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(not(windows))]
+    if ac_output.is_some() {
+        return Err("the AC scene player requires Windows x64".into());
+    }
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
     let modules = ["main", "resources"]
@@ -59,6 +69,18 @@ fn run() -> Result<(), String> {
                 .map_err(|error| format!("{}: {error}", path.display()))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(windows)]
+    let ac = ac_output
+        .as_ref()
+        .map(|output| {
+            if pbr || clips || !actions.is_empty() {
+                return Err("scene-asset.ac.profile: AC supports static asset mounting".into());
+            }
+            PreparedSceneAsset::prepare_ac(&modules, "main", &project, output)
+        })
+        .transpose()?;
+    #[cfg(not(windows))]
+    let ac: Option<PreparedSceneAsset> = None;
     let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
     let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
     let mount: fn(_, _, _, _, _, _) -> Result<SceneAssetSession, String> = if clips {
@@ -68,14 +90,17 @@ fn run() -> Result<(), String> {
     } else {
         SceneAssetSession::mount
     };
-    let mut scene = mount(
-        &mut runtime,
-        &modules,
-        "main",
-        &project,
-        [480.0, 320.0],
-        Mat4::IDENTITY,
-    )?;
+    let mut scene = match ac {
+        Some(prepared) => prepared.mount(&mut runtime, [480.0, 320.0], Mat4::IDENTITY)?,
+        None => mount(
+            &mut runtime,
+            &modules,
+            "main",
+            &project,
+            [480.0, 320.0],
+            Mat4::IDENTITY,
+        )?,
+    };
     for action in actions {
         match action {
             Action::Send(message) => scene.send(&mut runtime, message)?,

@@ -24,14 +24,14 @@ use crate::authoring::document::Layer;
 use crate::authoring::gfx_host_arms::{HostRow, NeutralGfxHost};
 
 #[cfg(windows)]
-mod ac;
+use crate::ac_asset::AcAssetGuest;
 #[cfg(windows)]
-pub use ac::AcTileMapModule;
+pub use crate::ac_asset::AcAssetModule as AcTileMapModule;
 
 pub struct TileMapScene {
     session: AgeSession,
     #[cfg(windows)]
-    ac: Option<ac::AcTileMapGuest>,
+    ac: Option<AcAssetGuest>,
     #[cfg(windows)]
     ac_tick: u64,
     asset_root: PathBuf,
@@ -49,7 +49,7 @@ pub struct TileMapScene {
 pub struct PreparedTileMap {
     session: AgeSession,
     #[cfg(windows)]
-    ac: Option<ac::AcTileMapGuest>,
+    ac: Option<AcAssetGuest>,
     files: Arc<TileMapFiles>,
     asset_root: PathBuf,
     projection: MapProjection,
@@ -100,11 +100,11 @@ impl PreparedTileMap {
     ) -> Result<Self, MapError> {
         let session = AgeSession::open_tilemap_modules(&module.sources, &module.entry, 1)
             .map_err(av_error)?;
-        let guest = ac::AcTileMapGuest::open(module, asset_root)?;
+        let guest = AcAssetGuest::open(module, asset_root, &session.compiled().description)?;
         let projection = ac_projection(session.compiled(), viewport_size, origin_y, |name| {
             guest.camera(name)
         })?;
-        let files = guest.files(&projection.path)?;
+        let files = guest.map_files(&projection.path)?;
         Ok(Self {
             session,
             ac: Some(guest),

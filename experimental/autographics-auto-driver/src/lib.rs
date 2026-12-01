@@ -8,6 +8,8 @@ use auto_lang_core::{
 use std::time::{Duration, Instant};
 
 pub mod age_session;
+#[cfg(windows)]
+mod ac_asset;
 pub mod tilemap;
 pub mod scene_asset;
 use age_session::AgeSession;

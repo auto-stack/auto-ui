@@ -1,5 +1,5 @@
 {
-  "source": "auto-lang 8e639e43d2: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
+  "source": "auto-lang 6742ee563e: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
   "files": {
     "crates/auto-bindgen/Cargo.toml": "94e10952f2827058655e0ceaf2967c572df4d18df8ed7abc88342ef66e07dfbd",
     "crates/auto-bindgen/src/c_import.rs": "d77aa27c4458f59837494fce5cec20acd555bfcca1772e959a10349201372f35",
@@ -495,14 +495,14 @@
     "experimental/ace/crates/av/src/age_component.rs": "f0ceed1c8c03470ce8ea4514268317691c5260e2f5639eaf49f9816b29211969",
     "experimental/ace/crates/av/src/age_gfx.rs": "d6ad7c76915510b15eaf51c363664f6cc077f34ea94bac089ba1aeaaa2f25036",
     "experimental/ace/crates/av/src/age_h0.rs": "0e6c305b996f2e70a902656821cbcee9d7cd87d07d5b379ba896dba0edcc9221",
-    "experimental/ace/crates/av/src/age_package.rs": "9120b95f56f6d261db1600cdc76c9c43e806c3b37d723aac6a4e2938c4c31f35",
+    "experimental/ace/crates/av/src/age_package.rs": "92a9f67072313bbed07b18d2040355b3d6716dad57a2891f472dc3ea3793d55a",
     "experimental/ace/crates/av/src/age_package/live_session.rs": "dc841d6ea452f1585192c5468086ecf049571c3dcec6b3ca145602fd7dc42b87",
     "experimental/ace/crates/av/src/age_package/live_session/children.rs": "db65cdf51dbb91e3157c336f86bcb5b9174d781aa5ac9d56a03a075700fec134",
     "experimental/ace/crates/av/src/age_package/live_session/store.rs": "ac368365f72db3b2628c9dd7f1fe0bcc7fae8075842b7ad5b99d40c579793ea0",
     "experimental/ace/crates/av/src/age_package/live_session/watch.rs": "bab95bd684199029786e163fa7fbefc544e0aad836703c95b142e2b7082d2223",
     "experimental/ace/crates/av/src/age_package/live_view.rs": "41fa4c4c23a498b9a1328c5c63b43ff2cab5486bac7c2084b080d89a9a6ea134",
     "experimental/ace/crates/av/src/age_package/opaque_pbr.rs": "b0076d7cef76c6bd19c1041ec1b3102edf3ca2510a80d8f90175f7f1cc17b854",
-    "experimental/ace/crates/av/src/age_package/scene_asset.rs": "17a1c91d5b1187dbb9749e8422f44de7497f7cbbc982f1b508f1edb162735480",
+    "experimental/ace/crates/av/src/age_package/scene_asset.rs": "d1718931f0a6466e397c9772be2a365e00f4e09ab83940eacdc67873a36b812c",
     "experimental/ace/crates/av/src/age_package/scene_values.rs": "e0d802463c0cbb000adc8a05b8927c82127ea127dfa249adeef03c9c0e760609",
     "experimental/ace/crates/av/src/age_package/tilemap.rs": "c0e503bfa2fba4b5d2cbab6304520e5d37044be624eb7bca14525ed04a4d01cb",
     "experimental/ace/crates/av/src/age_package/transform_clips.rs": "7a92753af3e7c815ff0544e8751f208edba99b9101fce02d9f6f3ed896b4d108",
