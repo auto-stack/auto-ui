@@ -262,3 +262,9 @@
 - **状态**为待补验。Linux native 与 Linux Vue 均记录为 `not_run`；`tests/product/verify_task_progress_dialog.py` 目前只为 Windows 准备，非 Windows 主机记 `not_run`。
 - **责任方**为 AutoUI 统一 Linux 开发与验收。
 - **关闭条件**为在 VMware 的目标自制发行版上（不走 WSL/WSLg）为 runner 补齐 Linux 的窗口归属、MCP 工具二进制和浏览器 MCP 接入，运行 PLAN-095 §6 的 Linux 适用用例：真实窗口或浏览器、MCP 操作、应用读回、失败清理、退出重开，单用例不超过 10 秒，并记录工具和源码版本。在此之前不声称 TaskProgressDialog 已在 Linux 上验证。
+
+## DEBT-014 DataTableView 的 Linux 平台验收
+
+- **来源**为 PLAN-127 r3。用户于 2026-12-01 先后指定 Linux 原生与 Linux Vue 随统一 Linux 验收进行。
+- **状态**为两轨均 `deferred / not_run`。责任方为 AutoUI 统一 Linux 验收。
+- **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_data_table_view.py` 运行 PLAN-127 §6 的 V-01…04 适用用例。原生使用 `--backend native` 和 `auto run -r vm`，Vue 使用 `--backend vue` 并分别记录 Playwright 和浏览器 MCP。覆盖独立表格、026 Database、正常和失效操作、实际业务读回、截图、退出重开和进程端口回收，每例运行时间不超过 10 秒。补验收据记录实际命令、源码和工具版本。
