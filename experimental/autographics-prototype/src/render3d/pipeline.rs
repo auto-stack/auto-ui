@@ -11,6 +11,8 @@ use crate::renderer::error::RendererError;
 use glam::{camera::rh::view::look_at_mat4, Mat4, Vec3};
 use std::collections::HashMap;
 
+use super::pbr::{OpaquePbrFrame, PbrGpu};
+
 pub const SHADOW_MAP_SIZE: u32 = 2048;
 pub const MAX_INSTANCES: usize = 512;
 
@@ -533,9 +535,13 @@ pub struct MeshPipeline {
     editor_grid_enabled: bool,
     editor_grid_revision: u64,
     shadow_sabotage: bool,
+    pbr: Option<(PbrGpu, OpaquePbrFrame)>,
+    opaque_pbr_revision: u64,
     color_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     color_bind_group: wgpu::BindGroup,
+    color_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
     shadow_bind_group: wgpu::BindGroup,
     camera_buf: wgpu::Buffer,
     light_buf: wgpu::Buffer,
@@ -627,11 +633,51 @@ impl MeshPipeline {
     pub fn set_shadow_sabotage(&mut self, value: bool) {
         self.shadow_sabotage = value;
     }
+    /// Change the entire admitted PBR frame atomically. The optional GPU
+    /// state belongs to this mesh pipeline and is reused across value edits.
+    pub fn set_opaque_pbr(
+        &mut self,
+        gpu: &GpuDevice,
+        frame: Option<OpaquePbrFrame>,
+        instance_count: usize,
+    ) -> Result<(), RendererError> {
+        if let Some(frame) = &frame {
+            if self.device_ordinal != Some(gpu.token().ordinal) {
+                return Err(RendererError::ResourceReleased { key: "foreign PBR device epoch".into() });
+            }
+            if frame.materials.len() != instance_count {
+                return Err(RendererError::ReportIo("PBR draw/material count mismatch".into()));
+            }
+        }
+        if self.pbr.as_ref().map(|(_, current)| current) == frame.as_ref() {
+            return Ok(());
+        }
+        if let Some(frame) = frame {
+            if let Some((_, current)) = &mut self.pbr {
+                *current = frame;
+            } else {
+                let resources = PbrGpu::new(
+                    gpu.device(), SHADER, &self.color_layout, &self.texture_layout, self.target_format,
+                )?;
+                self.pbr = Some((resources, frame));
+            }
+        } else {
+            self.pbr = None;
+        }
+        self.opaque_pbr_revision = self.opaque_pbr_revision.wrapping_add(1);
+        Ok(())
+    }
+
+    pub fn opaque_pbr_revision(&self) -> u64 {
+        self.opaque_pbr_revision
+    }
+
     pub fn owned_buffer_bytes(&self) -> u64 {
         self.camera_buf.size()
             + self.light_buf.size()
             + self.instance_buf.size()
             + self.editor_grid_owned_bytes()
+            + self.pbr.as_ref().map_or(0, |(resources, _)| resources.owned_bytes())
     }
     pub fn owned_depth_texture_bytes(&self) -> u64 {
         u64::from(SHADOW_MAP_SIZE) * u64::from(SHADOW_MAP_SIZE) * 4
@@ -1005,9 +1051,13 @@ impl MeshPipeline {
             editor_grid_enabled: false,
             editor_grid_revision: 0,
             shadow_sabotage: false,
+            pbr: None,
+            opaque_pbr_revision: 0,
             color_pipeline,
             shadow_pipeline,
             color_bind_group,
+            color_layout,
+            texture_layout,
             shadow_bind_group,
             camera_buf,
             light_buf,
@@ -1065,7 +1115,9 @@ impl MeshPipeline {
         instances: &[MeshInstance],
         shadows: bool,
     ) -> Render3dStats {
-        let shadows = shadows && !self.shadow_sabotage;
+        let caster = self.pbr.as_ref().and_then(|(_, frame)| frame.lighting.shadow());
+        let shadows = shadows && !self.shadow_sabotage && (self.pbr.is_none() || caster.is_some());
+        let light = caster.as_ref().unwrap_or(light);
         // Ensure a depth buffer matching the target.
         match &self.depth {
             Some((w, h, _)) if *w == width && *h == height => {}
@@ -1116,13 +1168,18 @@ impl MeshPipeline {
 
         // Instance buffer, grouped by mesh for one draw per mesh group.
         let mut model_bytes: Vec<u8> = Vec::with_capacity(instances.len() * 64);
+        let mut material_words = Vec::new();
         let mut groups: Vec<(&GpuMesh, bool, u32, u32)> = Vec::new();
-        for inst in instances {
+        for (index, inst) in instances.iter().enumerate() {
             if let Some(mesh) = store.get(&inst.mesh.0, &inst.mesh.1) {
                 if model_bytes.len() / 64 >= MAX_INSTANCES {
                     break;
                 }
                 let first = (model_bytes.len() / 64) as u32;
+                if let Some((_, frame)) = &self.pbr {
+                    let Some(material) = frame.materials.get(index) else { break };
+                    material_words.push(material.words());
+                }
                 model_bytes.extend_from_slice(&mat4_bytes(&inst.model));
                 let flip = self.mirrored.is_some() && inst.model.determinant() < 0.0;
                 match groups.last_mut() {
@@ -1134,6 +1191,9 @@ impl MeshPipeline {
         if !model_bytes.is_empty() {
             queue.write_buffer(&self.instance_buf, 0, &model_bytes);
             self.uploads.record(model_bytes.len() as u64);
+        }
+        if let Some((resources, frame)) = &self.pbr {
+            self.uploads.record(resources.write(queue, frame, &material_words));
         }
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1200,16 +1260,22 @@ impl MeshPipeline {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.color_pipeline);
             pass.set_bind_group(0, &self.color_bind_group, &[]);
+            if let Some((resources, _)) = &self.pbr {
+                pass.set_bind_group(1, &resources.binding, &[]);
+            }
             for (mesh, flip, first, count) in &groups {
                 let kind = usize::from(mesh.texture.is_some()) * 2 + usize::from(mesh.double_sided);
                 let standard = [&self.color_pipeline, &self.color_double, &self.color_texture, &self.color_texture_double];
-                let pipeline = self.mirrored.as_ref().filter(|_| *flip)
-                    .map_or(standard[kind], |mirrored| &mirrored.color[kind]);
+                let pipeline = if let Some((resources, _)) = &self.pbr {
+                    resources.pipeline(kind, *flip)
+                } else {
+                    self.mirrored.as_ref().filter(|_| *flip)
+                        .map_or(standard[kind], |mirrored| &mirrored.color[kind])
+                };
                 pass.set_pipeline(pipeline);
                 if let Some(binding) = &mesh.texture_bind_group {
-                    pass.set_bind_group(1, binding, &[]);
+                    pass.set_bind_group(if self.pbr.is_some() { 2 } else { 1 }, binding, &[]);
                 }
                 pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                 pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);

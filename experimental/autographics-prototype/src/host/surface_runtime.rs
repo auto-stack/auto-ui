@@ -1669,6 +1669,10 @@ fn scene_fingerprint(scene: &Scene3dContent) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scene.mesh.editor_grid_revision().hash(&mut hasher);
+    let pbr_revision = scene.mesh.opaque_pbr_revision();
+    if pbr_revision != 0 {
+        pbr_revision.hash(&mut hasher);
+    }
     for c in scene.view_proj.to_cols_array() {
         c.to_bits().hash(&mut hasher);
     }

@@ -4,13 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ace_av::age_package::observe_scene_asset_rows;
-use ace_core::source::age_package::{AgePackageCompilation, AgeSceneElement, AgeViewExit};
+use ace_av::age_package::{observe_opaque_pbr, observe_scene_asset_rows, ExecLimits};
+use ace_core::source::age_component::ScenarioOp;
+use ace_core::source::age_package::{
+    AgePackageCompilation, AgePbrMaterialBinding, AgeSceneElement, AgeViewExit,
+};
 use agp::core::composition::{SurfaceId, ViewId};
 use agp::host::surface_runtime::{Scene3dContent, SurfaceContent, SurfaceRuntime};
+use agp::render3d::pbr::{DirectionalLight, DirectionalSet, OpaquePbrFrame, PbrMaterial};
 use agp::render3d::pipeline::{MeshInstance, MeshPipeline, MeshStore};
 use agp::renderer::{device::GpuDevice, target::OffscreenTarget};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 use crate::age_session::AgeSession;
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
@@ -23,12 +27,17 @@ struct SceneDraw {
     world: Mat4,
 }
 
+struct ProjectedScene {
+    draws: Vec<SceneDraw>,
+    pbr: Option<OpaquePbrFrame>,
+}
+
 /// An unpublished CPU candidate can be dropped without affecting the current
 /// scene. It may only be published by the session and generation that made it.
 pub struct SceneAssetCandidate {
     owner: u64,
     generation: u64,
-    draws: Vec<SceneDraw>,
+    scene: ProjectedScene,
 }
 
 pub struct SceneAssetSession {
@@ -51,19 +60,44 @@ impl SceneAssetSession {
         view_proj: Mat4,
     ) -> Result<Self, String> {
         let session = AgeSession::open_scene_asset_modules(modules, entry).map_err(join)?;
+        Self::mount_session(runtime, session, asset_root, pixels, view_proj)
+    }
+
+    pub fn mount_pbr(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        pixels: [f32; 2],
+        view_proj: Mat4,
+    ) -> Result<Self, String> {
+        let session = AgeSession::open_opaque_pbr_scene_modules(modules, entry).map_err(join)?;
+        Self::mount_session(runtime, session, asset_root, pixels, view_proj)
+    }
+
+    fn mount_session(
+        runtime: &mut SurfaceRuntime,
+        session: AgeSession,
+        asset_root: &Path,
+        pixels: [f32; 2],
+        view_proj: Mat4,
+    ) -> Result<Self, String> {
         let current = project(session.compiled(), asset_root)?;
-        if current.is_empty() {
+        if current.draws.is_empty() {
             return Err("scene-asset.component: mount needs at least one scene asset row".into());
         }
         let gpu = runtime.gpu();
         let device = gpu.token().ordinal;
-        let (store, instances) = stage(gpu, &MeshStore::default(), &current)?;
+        let (store, instances) = stage(gpu, &MeshStore::default(), &current.draws)?;
+        let mut mesh = MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
+            .map_err(|error| error.to_string())?;
+        mesh.set_opaque_pbr(gpu, current.pbr, instances.len())
+            .map_err(|error| error.to_string())?;
         let content = Scene3dContent {
             screen_overlay: None,
             text_overlay: None,
             hud_overlay: None,
-            mesh: MeshPipeline::new_scene(gpu, OffscreenTarget::FORMAT)
-                .map_err(|error| error.to_string())?,
+            mesh,
             store,
             instances,
             sky: [0.015, 0.018, 0.028, 1.0],
@@ -88,7 +122,7 @@ impl SceneAssetSession {
             view,
             generation: 0,
             device,
-            current,
+            current: current.draws,
         })
     }
 
@@ -119,7 +153,7 @@ impl SceneAssetSession {
         Ok(SceneAssetCandidate {
             owner: self.session.pid(),
             generation: self.generation,
-            draws: project(self.session.compiled(), &self.asset_root)?,
+            scene: project(self.session.compiled(), &self.asset_root)?,
         })
     }
 
@@ -132,8 +166,7 @@ impl SceneAssetSession {
             return Err("scene-asset.stale-candidate: owner or generation changed".into());
         }
         let next = self.next_generation(runtime)?;
-        publish(runtime, self.surface, &candidate.draws)?;
-        self.current = candidate.draws;
+        self.current = publish(runtime, self.surface, candidate.scene)?;
         self.generation = next;
         Ok(())
     }
@@ -148,10 +181,32 @@ impl SceneAssetSession {
         let (_, draws) = self
             .session
             .update_module_checked(module, source, |compiled| {
-                let draws = project(compiled, &self.asset_root).map_err(|error| vec![error])?;
-                publish(runtime, self.surface, &draws).map_err(|error| vec![error])?;
-                Ok(draws)
+                let candidate = project(compiled, &self.asset_root).map_err(|error| vec![error])?;
+                publish(runtime, self.surface, candidate).map_err(|error| vec![error])
             })
+            .map_err(join)?;
+        self.current = draws;
+        self.generation = next;
+        Ok(())
+    }
+
+    /// Execute an authored event and admit the resulting scene before
+    /// publishing the event history or modifying the current surface.
+    pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        let next = self.next_generation(runtime)?;
+        let (_, draws) = self
+            .session
+            .schedule_checked(
+                vec![ScenarioOp::Send {
+                    instance: 0,
+                    msg: message.into(),
+                }],
+                |compiled| {
+                    let candidate =
+                        project(compiled, &self.asset_root).map_err(|error| vec![error])?;
+                    publish(runtime, self.surface, candidate).map_err(|error| vec![error])
+                },
+            )
             .map_err(join)?;
         self.current = draws;
         self.generation = next;
@@ -160,10 +215,11 @@ impl SceneAssetSession {
 
     pub fn close(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
         self.check_device(runtime)?;
-        runtime
-            .drop_viewed_surface(self.view)
-            .map_err(|error| error.to_string())?;
-        self.session.stop()?;
+        self.session.stop_checked(|| {
+            runtime
+                .drop_viewed_surface(self.view)
+                .map_err(|error| error.to_string())
+        })?;
         self.current.clear();
         Ok(())
     }
@@ -190,7 +246,7 @@ fn join(errors: Vec<String>) -> String {
     errors.join("\n")
 }
 
-fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Vec<SceneDraw>, String> {
+fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<ProjectedScene, String> {
     let mut roots = compiled
         .description
         .components
@@ -206,16 +262,54 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Vec<Sc
     if roots.next().is_some() {
         return Err("scene-asset.component: entry must select one scene asset node".into());
     }
-    if root
-        .scene
-        .iter()
-        .any(|row| !matches!(row.element, AgeSceneElement::SceneAsset(_)))
-    {
+    if root.scene.iter().any(|row| {
+        !matches!(
+            row.element,
+            AgeSceneElement::SceneAsset(_)
+                | AgeSceneElement::PbrMaterial
+                | AgeSceneElement::PbrDirectionalLight
+                | AgeSceneElement::PbrDirectionalSet
+        )
+    }) {
         return Err("unsupported: this scene asset surface requires static asset rows".into());
     }
     let rows = observe_scene_asset_rows(compiled, index)?;
+    let pbr = observe_opaque_pbr(compiled, index, 0, &ExecLimits::default())?;
+    let mut materials = BTreeMap::new();
+    let mut lights = Vec::new();
+    if let Some(pbr) = &pbr {
+        for (name, m) in &pbr.materials {
+            let material = PbrMaterial::admit(
+                m.base_color_linear,
+                m.metallic,
+                m.roughness,
+                m.emissive,
+                m.alpha,
+            )
+            .map_err(|error| {
+                format!(
+                    "{} @{}..{}: {name}: {error}",
+                    pbr.module, m.span.start, m.span.end
+                )
+            })?;
+            materials.insert(name.as_str(), material);
+        }
+        for light in &pbr.lights {
+            lights.push(
+                DirectionalLight::admit(light.direction, light.color, light.energy).map_err(
+                    |error| {
+                        format!(
+                            "{} @{}..{}: {error}",
+                            pbr.module, light.span.start, light.span.end
+                        )
+                    },
+                )?,
+            );
+        }
+    }
     let host = NeutralGfxHost::new(Vec::new(), asset_root);
     let mut draws = Vec::new();
+    let mut draw_materials = Vec::new();
     let mut admitted = BTreeSet::new();
     let mut retained = [0; 3];
     let mut assets = BTreeMap::<&str, Arc<SceneAsset>>::new();
@@ -256,6 +350,45 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Vec<Sc
             if draws.len() == agp::render3d::pipeline::MAX_INSTANCES {
                 return Err("resource limit: scene draw instances".into());
             }
+            if pbr.is_some() {
+                let material = match &row.pbr_material {
+                    Some(AgePbrMaterialBinding::Imported) => {
+                        let values = &asset.model.meshes[primitive].material;
+                        let [r, g, b, alpha] = values.base_color;
+                        PbrMaterial::admit(
+                            [r, g, b],
+                            values.metallic,
+                            values.roughness,
+                            [0.0; 3],
+                            alpha,
+                        )
+                        .map_err(|error| {
+                            format!(
+                                "{} @{}..{}: imported material {}: {error}",
+                                root.module,
+                                row.instance_span.start,
+                                row.instance_span.end,
+                                values.name,
+                            )
+                        })?
+                    }
+                    Some(AgePbrMaterialBinding::Named(name)) => {
+                        *materials.get(name.as_str()).ok_or_else(|| {
+                            format!(
+                                "{}: missing checked PBR material for {}",
+                                root.module, row.name
+                            )
+                        })?
+                    }
+                    None => {
+                        return Err(format!(
+                            "{}: missing checked PBR binding for {}",
+                            root.module, row.name
+                        ))
+                    }
+                };
+                draw_materials.push(material);
+            }
             draws.push(SceneDraw {
                 asset: Arc::clone(&asset),
                 primitive,
@@ -263,7 +396,53 @@ fn project(compiled: &AgePackageCompilation, asset_root: &Path) -> Result<Vec<Sc
             });
         }
     }
-    Ok(draws)
+    let frame = if let Some(pbr) = pbr {
+        let wrap = |error| {
+            format!(
+                "{} @{}..{}: {error}",
+                pbr.module, pbr.span.start, pbr.span.end
+            )
+        };
+        let caster = pbr
+            .shadow_caster
+            .map(usize::try_from)
+            .transpose()
+            .map_err(|_| {
+                wrap("unsupported PBR: shadow caster index must be nonnegative".to_owned())
+            })?;
+        let bounds = if caster.is_some() {
+            shadow_bounds(&draws).map_err(|error| wrap(error.to_owned()))?
+        } else {
+            (Vec3::ZERO, 1.0)
+        };
+        let lighting = DirectionalSet::admit(lights, caster, pbr.ambient, pbr.eye, bounds)
+            .map_err(|error| wrap(error.to_string()))?;
+        Some(
+            OpaquePbrFrame::admit(lighting, draw_materials)
+                .map_err(|error| wrap(error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    Ok(ProjectedScene { draws, pbr: frame })
+}
+
+fn shadow_bounds(draws: &[SceneDraw]) -> Result<(Vec3, f32), &'static str> {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for draw in draws {
+        for &position in &draw.asset.model.meshes[draw.primitive].positions {
+            let position = draw.world.transform_point3(Vec3::from_array(position));
+            if !position.is_finite() {
+                return Err("invalid PBR: non-finite world shadow bounds");
+            }
+            min = min.min(position);
+            max = max.max(position);
+        }
+    }
+    let center = min * 0.5 + max * 0.5;
+    let radius = (max * 0.5 - min * 0.5).length();
+    Ok((center, (radius * 1.01).max(0.01)))
 }
 
 fn stage(
@@ -292,14 +471,18 @@ fn stage(
 fn publish(
     runtime: &mut SurfaceRuntime,
     surface: SurfaceId,
-    draws: &[SceneDraw],
-) -> Result<(), String> {
+    candidate: ProjectedScene,
+) -> Result<Vec<SceneDraw>, String> {
     runtime
         .with_scene3d_mut(surface, |scene, gpu| {
-            let (store, instances) = stage(gpu, &scene.store, draws)?;
+            let (store, instances) = stage(gpu, &scene.store, &candidate.draws)?;
+            scene
+                .mesh
+                .set_opaque_pbr(gpu, candidate.pbr, instances.len())
+                .map_err(|error| error.to_string())?;
             scene.store = store;
             scene.instances = instances;
-            Ok(())
+            Ok(candidate.draws)
         })
         .ok_or("scene-asset.surface: missing current 3D projection")?
 }

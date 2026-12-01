@@ -3,7 +3,7 @@
 // vendored ACE——从而不产生两份会漂移的逻辑）。
 use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::age_h0::LegacyWidgetAlias;
-use ace_core::source::age_resources::{CAP_AGE2D_TILEMAP, CAP_AGE3D_SCENE_ASSET};
+use ace_core::source::age_resources::{CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET};
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, lifecycle_budget, select_exit, AgeLifecycleBudget,
     AgePackageCompilation, AgeSelectionError, AgeViewExit, AgeViewRequest,
@@ -129,6 +129,15 @@ impl AgeSession {
         entry: &str,
     ) -> Result<Self, Vec<String>> {
         Self::open_module_set(modules, entry, 1, Vec::new(), &[CAP_AGE3D_SCENE_ASSET])
+    }
+
+    pub fn open_opaque_pbr_scene_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(
+            modules, entry, 1, Vec::new(), &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR],
+        )
     }
 
     fn open_module_set(
@@ -478,10 +487,17 @@ impl AgeSession {
 
     /// 停止：冻结最后观察值（停止期间的调度/编辑都被拒）。
     pub fn stop(&mut self) -> Result<(), String> {
+        self.stop_checked(|| Ok(()))
+    }
+
+    /// Prepare the stopping snapshot before releasing a host-owned surface.
+    pub fn stop_checked(&mut self, release: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         if !self.active {
             return Ok(());
         }
-        self.last_observed = Some(self.observe()?);
+        let observed = self.observe()?;
+        release()?;
+        self.last_observed = Some(observed);
         self.stopped = true;
         self.active = false;
         self.stops += 1;

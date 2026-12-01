@@ -1,0 +1,46 @@
+use resources: room
+node PbrDemo {
+    msg { Boost, Glow, Reject }
+    model {
+        var power float = 0.4
+        var blue float = 0.02
+        var grit float = 1.0
+    }
+    on {
+        .Boost -> { .power = .power + 0.4 }
+        .Glow -> { .blue = .blue + 0.1 }
+        .Reject -> { .grit = 0.039 }
+    }
+    view-3d {
+        pbrMaterial painted {
+            base_color_linear: (0.8, 0.2, 0.3)
+            metallic: 0.0
+            roughness: .grit
+            emissive: (0.0, 0.0, .blue)
+        }
+        directionalSet lights {
+            ambient: (0.04, 0.04, 0.04)
+            eye: (0.0, 0.0, 10000.0)
+        }
+        directionalLight redKey {
+            direction: (0.0, 0.0, 1.0)
+            color: (1.0, 0.0, 0.0)
+            energy: .power
+        }
+        directionalLight greenFill {
+            direction: (0.0, 0.0, 1.0)
+            color: (0.0, 1.0, 0.0)
+            energy: 0.6
+        }
+        model3d left {
+            asset: room
+            instance: "left"
+            pbr: painted
+        }
+        model3d right {
+            asset: room
+            instance: "right"
+            pbr: imported
+        }
+    }
+}

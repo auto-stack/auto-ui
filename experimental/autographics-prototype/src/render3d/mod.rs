@@ -11,6 +11,7 @@ pub mod camera;
 pub mod collision;
 pub mod editor_grid;
 pub mod light;
+pub mod pbr;
 pub mod pipeline;
 pub mod procedural;
 
