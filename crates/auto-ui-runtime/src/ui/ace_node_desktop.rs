@@ -3362,23 +3362,33 @@ impl NodeDesktopBridge {
             let states = engine.read_all(identity).ok_or_else(|| {
                 format!("a2r.module: state of `{identity}` could not be read back")
             })?;
-            self.last_states[index] = states;
+            // View-data fields the module does not serve (list/record values)
+            // keep the loader's projected value; the module's scalar cells
+            // override their own fields.
+            let mut merged = self.last_states[index].clone();
+            for (name, value) in states {
+                if let Some(slot) = merged.iter_mut().find(|(n, _)| *n == name) {
+                    *slot = (name, value);
+                } else {
+                    merged.push((name, value));
+                }
+            }
+            self.last_states[index] = merged;
             if self.text_leaf_count > 0 {
                 let texts = engine.read_texts(identity).ok_or_else(|| {
                     format!("a2r.module: texts of `{identity}` could not be read back")
                 })?;
                 if texts.len() == self.text_leaf_count {
                     self.last_texts[index] = texts;
-                } else if !self.expanded_static {
+                } else if self.last_texts[index].is_empty() {
                     return Err(format!(
                         "a2r.module: the module has {} text leaf/thunks, the view projects {}",
                         texts.len(),
                         self.text_leaf_count
                     ));
                 }
-                // Loop-expanded leaves are view data, not state: the loader's
-                // expanded texts stay authoritative when the module emits
-                // fewer thunks than the projected view.
+                // View-data / loop-expanded leaves keep the loader's texts;
+                // the module's own leaves override when they match the view.
             }
         }
         self.engine = Some(BridgeEngine::A2r(engine));
