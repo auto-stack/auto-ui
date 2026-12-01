@@ -106,7 +106,7 @@ U04–U06 的 17 项中，106、107、108、110、111、112、113、114、116、
 | [UI099 AGE M2图块地图与分块图层AV扩展](archived/099-age-m2-tilemap-chunks-and-layers.md) | 已交中立实现与 AV；AC→A2R 沿 981/1068，AG031 分阶段接收 |
 | [UI100 AGE M2场景资源与材质导入AV扩展](archived/100-age-m2-scene-assets-and-material-import.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；已归档 |
 | [UI101 AGE M2不透明基础PBR与多灯AV扩展](archived/101-age-m2-opaque-pbr-and-multi-light.md) | 已交中立实现与 AV；AC、A2R 及 AG031 联合验收按原阶段接续 |
-| [UI102 AGE M2动画播放状态与片段过渡AV扩展](102-age-m2-transform-clips-and-state-transitions.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；0/10 |
+| [UI102 AGE M2动画播放状态与片段过渡AV扩展](archived/102-age-m2-transform-clips-and-state-transitions.md) | 已交公共实现与 AV，AC、A2R 和 AG031 联合验收按各自阶段接续 |
 
 新版AutoForge四份首批合同在其独立仓[计划索引](../../../auto-forge/docs/plans/README.md)，不重复通用组件、原游戏/研究、语言/后端计划。新增cap/Forge不增加985/A前置，原UI-W1/2/3不等待所有cap。下方旧日期排期是历史快照，不能据此重开已交计划或倒置阶段依赖。
 
