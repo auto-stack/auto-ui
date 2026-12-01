@@ -151,6 +151,13 @@ impl PreparedTileMap {
             }
         };
         gfx.set_tilemap(Some(frame));
+        #[cfg(windows)]
+        let tick_hook = ac
+            .as_ref()
+            .and_then(AcAssetGuest::graphics_hook)
+            .map(str::to_owned);
+        #[cfg(not(windows))]
+        let tick_hook = None;
         Ok(TileMapScene {
             session,
             #[cfg(windows)]
@@ -160,7 +167,7 @@ impl PreparedTileMap {
             asset_root,
             files,
             gfx,
-            tick_hook: None,
+            tick_hook,
             surface,
             view,
             viewport_size: projection.viewport.size,
@@ -183,11 +190,13 @@ impl TileMapScene {
     /// for the existing typed graphics callback lane.
     pub fn set_graphics_tick(&mut self, name: &str) -> Result<(), MapError> {
         #[cfg(windows)]
-        if self.ac.is_some() {
-            return Err(MapError::new(
-                "tilemap.ac.gfx-hook",
-                "AC graphics hook is not bound",
-            ));
+        if let Some(guest) = &self.ac {
+            if guest.graphics_hook() != Some(name) {
+                return Err(MapError::new(
+                    "tilemap.ac.gfx-hook",
+                    format!("the AC module did not bind {name:?}"),
+                ));
+            }
         }
         gfx_definition(self.session.compiled(), name)?;
         self.tick_hook = Some(name.to_owned());
@@ -207,6 +216,7 @@ impl TileMapScene {
             let viewport_size = self.viewport_size;
             let origin_y = self.origin_y;
             let generation = self.generation;
+            let has_hook = self.tick_hook.is_some();
             let (frame, gfx) = runtime.update_tilemap(self.surface, |gpu, map| {
                 let (staged, host) = guest.tick(move |state| {
                     let next = ac_projection(compiled, viewport_size, origin_y, |name| {
@@ -222,6 +232,14 @@ impl TileMapScene {
                     gfx.set_tilemap(Some(Arc::clone(&pending)));
                     gfx.clear_tick_observations();
                     gfx.clear_calls();
+                    if has_hook {
+                        gfx = with_graphics_tick(tick, gfx, |session| {
+                            let callback = session
+                                .begin_callback()
+                                .map_err(|error| MapError::new("tilemap.gfx-hook", error))?;
+                            state.run_graphics_hook(callback)
+                        })?;
+                    }
                     let actors = actors(compiled, &gfx, files)?;
                     let staged = map.stage_with_actors(gpu, pending, &files.atlases, &actors)?;
                     Ok((staged, gfx))
@@ -657,13 +675,24 @@ fn execute_graphics_tick(
     gfx: NeutralGfxHost,
 ) -> Result<NeutralGfxHost, MapError> {
     let def = gfx_definition(compiled, hook)?;
+    with_graphics_tick(tick, gfx, |session| {
+        session
+            .run_def(&compiled.checked, &def)
+            .map(|_| ())
+            .map_err(|error| MapError::new("tilemap.gfx-hook", error))
+    })
+}
+
+fn with_graphics_tick(
+    tick: u64,
+    gfx: NeutralGfxHost,
+    execute: impl FnOnce(&mut AgeGfxSession) -> Result<(), MapError>,
+) -> Result<NeutralGfxHost, MapError> {
     let staged = Rc::new(RefCell::new(gfx));
     let mut session =
         AgeGfxSession::after_tick(Box::new(StagedGraphics(Rc::clone(&staged))), tick - 1);
     session.begin_tick();
-    session
-        .run_def(&compiled.checked, &def)
-        .map_err(|error| MapError::new("tilemap.gfx-hook", error))?;
+    execute(&mut session)?;
     session.stop();
     Rc::try_unwrap(staged)
         .map(RefCell::into_inner)

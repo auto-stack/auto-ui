@@ -56,9 +56,11 @@ impl Project {
         }
         #[cfg(windows)]
         let ac = match (ac_output, ac_prebuilt) {
-            (Some(output), None) => {
-                AcTileMapModule::build(modules.clone(), "main", output).map(Some)
+            (Some(output), None) => match hook.as_deref() {
+                Some(name) => AcTileMapModule::build_hooked(modules.clone(), "main", output, name),
+                None => AcTileMapModule::build(modules.clone(), "main", output),
             }
+            .map(Some),
             (None, Some(directory)) => {
                 AcTileMapModule::load(modules.clone(), "main", directory).map(Some)
             }
@@ -67,8 +69,12 @@ impl Project {
         }
         .map_err(|error| error.to_string())?;
         #[cfg(windows)]
-        if hook.is_some() && ac.is_some() {
-            return Err("tilemap.ac.gfx-hook: AC graphics hook is not bound".into());
+        if let (Some(name), Some(module)) = (hook.as_deref(), &ac) {
+            if module.graphics_hook() != Some(name) {
+                return Err(format!(
+                    "tilemap.ac.gfx-hook: the AC module did not bind {name:?}"
+                ));
+            }
         }
         Ok(Self {
             root,

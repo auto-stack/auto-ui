@@ -9,13 +9,15 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use ace_av::age_gfx::AgeGfxHost;
 use ace_av::age_package::project_scene_asset_rows;
 use ace_av_core::contract::Value;
 use ace_av_core::owned_text::StrArena;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{AgePackageDescription, AgeSceneElement, AgeViewExit};
 use ace_core::source::age_resources::{
-    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+    CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE, CAP_AGE2D_TILEMAP,
+    CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
     SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
@@ -29,6 +31,8 @@ use serde::{Deserialize, Serialize};
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
 use crate::authoring::scene_assets::SceneAsset;
+
+mod graphics;
 
 fn error(detail: impl Into<String>) -> MapError {
     MapError::new("age.ac.asset", detail)
@@ -98,7 +102,8 @@ struct AssetIdentity {
 #[derive(Clone)]
 struct BuildContext {
     output_root: PathBuf,
-    text_runtime: PathBuf,
+    support_libs: Vec<PathBuf>,
+    hook: Option<String>,
 }
 
 struct RevisionOutput {
@@ -144,11 +149,30 @@ impl AcAssetModule {
         Self::build_with_profile(sources, entry, output, AssetProfile::Map)
     }
 
+    pub fn build_hooked(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        output: &Path,
+        hook: &str,
+    ) -> Result<Rc<Self>, MapError> {
+        Self::build_authored(sources, entry, output, AssetProfile::Map, Some(hook))
+    }
+
     pub(crate) fn build_with_profile(
         sources: Vec<(String, String)>,
         entry: &str,
         output: &Path,
         profile: AssetProfile,
+    ) -> Result<Rc<Self>, MapError> {
+        Self::build_authored(sources, entry, output, profile, None)
+    }
+
+    fn build_authored(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        output: &Path,
+        profile: AssetProfile,
+        hook: Option<&str>,
     ) -> Result<Rc<Self>, MapError> {
         if !cfg!(target_arch = "x86_64") {
             return Err(error("the AC asset player requires Windows x64"));
@@ -163,9 +187,14 @@ impl AcAssetModule {
         let output = output
             .canonicalize()
             .map_err(|failure| error(failure.to_string()))?;
+        let mut support_libs = vec![text];
+        if let Some(collections) = std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB") {
+            support_libs.push(PathBuf::from(collections));
+        }
         let compiler = BuildContext {
             output_root: output,
-            text_runtime: text,
+            support_libs,
+            hook: hook.map(str::to_owned),
         };
         Self::build_revision(sources, entry, compiler, profile, None)
     }
@@ -233,18 +262,30 @@ impl AcAssetModule {
                 provider: None,
             })
             .collect();
-        let capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
+        let mut capabilities: Vec<_> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
             .into_iter()
             .chain(profile.capabilities().iter().copied())
             .map(str::to_owned)
             .collect();
-        let product = acmod::build_root_package(
+        if compiler.hook.is_some() {
+            capabilities.extend(
+                [
+                    CAP_AGE2D_QUERY,
+                    CAP_AGE2D_INPUT,
+                    CAP_AGE2D_SCENE,
+                    CAP_AGE2D_SPRITE,
+                ]
+                .map(str::to_owned),
+            );
+        }
+        let product = acmod::build_root_package_with_hook(
             &inputs,
             &format!("app::{entry}"),
             LegacyWidgetAlias::Reject,
             &capabilities,
             output,
-            std::slice::from_ref(&compiler.text_runtime),
+            &compiler.support_libs,
+            compiler.hook.as_deref(),
         )
         .map_err(|failure| error(failure.to_string()))?;
         if let Some(revision) = &mut revision {
@@ -293,8 +334,12 @@ impl AcAssetModule {
         }
         if let Some(binding) = &receipt.host {
             if !binding.bind_before_init()
-                || binding.services.len() != 1
-                || binding.services[0].symbol != profile.resource_symbol()
+                || !binding.services.iter().all(|service| {
+                    service.symbol == profile.resource_symbol()
+                        || matches!(profile, AssetProfile::Map)
+                            && receipt.graphics_hook.is_some()
+                            && host::graphics_service_id(&service.symbol).is_some()
+                })
             {
                 return Err(error("unexpected AC asset host services"));
             }
@@ -313,16 +358,25 @@ impl AcAssetModule {
             wrote_assets: Cell::new(false),
             _revision: revision,
         };
-        if matches!(profile, AssetProfile::Map)
-            && module
+        if matches!(profile, AssetProfile::Map) {
+            if module
                 .receipt
                 .entries
                 .iter()
                 .any(|entry| entry.message.as_deref() == Some("Life.Tick"))
-        {
-            module.tick = Some(module.candidate_entry("Life.Tick")?);
+            {
+                module.tick = Some(module.candidate_entry("Life.Tick")?);
+            } else if module.receipt.graphics_hook.is_some() {
+                let entry = module.address(ace_native::acmod_state::GRAPHICS_CANDIDATE_SYMBOL)?;
+                // A verified hook receipt also names its graphics-only epoch.
+                module.tick = Some(unsafe { std::mem::transmute(entry) });
+            }
         }
         Ok(Rc::new(module))
+    }
+
+    pub fn graphics_hook(&self) -> Option<&str> {
+        self.receipt.graphics_hook.as_deref()
     }
 
     fn bind_asset_identities(&self, host: &AssetHost) -> Result<(), MapError> {
@@ -436,6 +490,7 @@ struct AssetHost {
     retained: [usize; 3],
     digest: [u8; host::ASSET_DIGEST_BYTES as usize],
     failure: Option<MapError>,
+    graphics: Option<Box<dyn AgeGfxHost>>,
 }
 
 #[derive(Clone)]
@@ -545,13 +600,35 @@ unsafe extern "system" fn asset_call(
         return host::ST_FRAME;
     }
     // Only this module's synchronous call can reach the pinned host.
-    let (frame, context) = unsafe { (&mut *frame, &*(context as *const RefCell<AssetHost>)) };
+    let context = unsafe { &*(context as *const RefCell<AssetHost>) };
     let Ok(mut context) = context.try_borrow_mut() else {
         return host::ST_REENTRY;
     };
+    if let Some(spec) = host::SERVICES
+        .get(service as usize)
+        .filter(|spec| spec.shape == host::Shape::Graphics)
+    {
+        let Some(provider) = context.graphics.as_mut() else {
+            return host::ST_UNBOUND;
+        };
+        // Only graphics IDs use the extended frame. Earlier services take
+        // the original frame even when the instance binds table/3.
+        let frame = unsafe { &mut *frame.cast::<host::GraphicsFrame>() };
+        return match unsafe { graphics::dispatch(&mut **provider, spec.symbol, frame) } {
+            Ok(()) => 0,
+            Err(fault) => {
+                context.failure = Some(MapError::new(
+                    "tilemap.gfx-hook",
+                    format!("age-gfx.{}: {}", fault.code, fault.message,),
+                ));
+                host::ST_HOST_FAILURE
+            }
+        };
+    }
     if host::service_id(context.profile.resource_symbol()) != Some(service) {
         return host::ST_FRAME;
     }
+    let frame = unsafe { &mut *frame };
     let argument = frame.args[0];
     if frame.argc != 1 || argument.kind != 1 || argument.a == 0 || argument.b > 64 * 1024 {
         return host::ST_FRAME;
@@ -591,6 +668,30 @@ pub(crate) struct CandidateState<'a> {
 impl CandidateState<'_> {
     pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {
         self.module.camera(self.root, name)
+    }
+
+    pub(crate) fn run_graphics_hook(&self, provider: Box<dyn AgeGfxHost>) -> Result<(), MapError> {
+        let address = self
+            .module
+            .address(ace_native::acmod_state::GRAPHICS_HOOK_SYMBOL)?;
+        // The loader verified the hook's scalar copy-out export.
+        let hook: extern "C" fn(i64, i64, i32) -> i32 = unsafe { std::mem::transmute(address) };
+        self.host.borrow_mut().graphics = Some(provider);
+        let mut ignored = 0u32;
+        let status = hook(self.root, (&mut ignored as *mut u32) as i64, 4);
+        let mut host = self.host.borrow_mut();
+        host.graphics = None;
+        if let Some(fault) = host.failure.take() {
+            return Err(fault);
+        }
+        if status != 4 {
+            let name = ace_native::acmod_state::status_name(status).unwrap_or("invalid result");
+            return Err(MapError::new(
+                "tilemap.gfx-hook",
+                format!("{name} ({status})"),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn scene_value(
@@ -686,11 +787,15 @@ where
         return host::ST_FRAME;
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        check(CandidateState {
+        let candidate = check(CandidateState {
             module: call.module,
             host: call.host,
             root,
-        })
+        })?;
+        if call.module.frozen_assets.is_some() {
+            call.module.bind_asset_identities(&call.host.borrow())?;
+        }
+        Ok(candidate)
     }))
     .unwrap_or_else(|_| Err(error("graphics candidate validation panicked")));
     let status = if result.is_ok() { 0 } else { host::ST_DENIED };
@@ -793,11 +898,21 @@ impl AcAssetGuest {
             retained: [0; 3],
             digest: [0; host::ASSET_DIGEST_BYTES as usize],
             failure: None,
+            graphics: None,
         }));
-        let table = Box::new(HostTable::with_assets(
-            (&*host as *const RefCell<AssetHost>) as i64,
-            asset_call,
-        ));
+        let context = (&*host as *const RefCell<AssetHost>) as i64;
+        let table = Box::new(
+            if module
+                .receipt
+                .host
+                .as_ref()
+                .is_some_and(|binding| binding.table_abi == host::GRAPHICS_TABLE_ABI_NAME)
+            {
+                HostTable::with_graphics(context, asset_call)
+            } else {
+                HostTable::with_assets(context, asset_call)
+            },
+        );
         if bind.is_some() {
             Self::check(open(root.as_mut_ptr() as i64))?;
         }
@@ -834,6 +949,10 @@ impl AcAssetGuest {
 
     pub(crate) fn camera(&self, name: &str) -> Result<i32, String> {
         self.module.camera(self.root.as_ptr() as i64, name)
+    }
+
+    pub(crate) fn graphics_hook(&self) -> Option<&str> {
+        self.module.graphics_hook()
     }
 
     pub(crate) fn state(&self) -> CandidateState<'_> {
