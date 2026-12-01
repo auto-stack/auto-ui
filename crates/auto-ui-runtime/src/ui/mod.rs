@@ -160,6 +160,8 @@ pub mod ace_node_desktop;
 /// PLAN-1097 T-02: the AC guest arm of the Node desktop bridge (machine
 /// code behind the same engine surface the AV arm answers).
 pub mod ace_ac_guest;
+/// PLAN-1172: the host side of the AC guest's service table.
+pub mod ace_ac_host;
 #[cfg(feature = "ace-bridge")]
 // PLAN-113 T-03：真实 SQLite 宿主桥（V-03 冻结合同；opt-in，仅测试入口安装）。
 pub mod ace_sqlite_bridge;

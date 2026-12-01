@@ -19,6 +19,10 @@
 use super::ace_state_bridge::{AceStateValue, DispatchOutcome};
 use ace_av::age_component::InitialValue;
 use ace_native::acmod_load::{self, Receipt, StateRoot};
+use ace_native::acmod_host::{HostTable, SERVICES};
+
+use super::ace_ac_host::{host_table_call, AcHostProvider, HostCompletion, HostFailure, HostRuntime};
+use super::ace_state_bridge::DropReason;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,10 +47,16 @@ pub const ENGINE_AC: &str = "ac";
 /// runtime, `ACE_TEXT_RUNTIME_LIB`).
 pub const MODULE_DIR_ENV: &str = "AUTO_UI_ACMOD_DIR";
 
-const CAPABILITIES: [&str; 3] = [
+const CAPABILITIES: [&str; 6] = [
     "ac.runtime.text.v1",
     "json.value/1",
     "ac.source.page-only-type-bridge/1",
+    // PLAN-1172: the host services a module may name. Admission here only
+    // lets the code compile; whether an instance may CALL them is decided
+    // per host grant when the table is bound (`set_host_provider`).
+    "http.client/1",
+    "widget.editor/1",
+    "widget.host/1",
 ];
 
 static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -240,6 +250,10 @@ pub struct AcGuestEngine {
     receipt_units: std::collections::BTreeMap<String, String>,
     /// Handler calls that reached machine code.
     pub machine_dispatches: u64,
+    /// PLAN-1172: the receipt's host binding (a module that touches a host
+    /// service) and, once the host offered a provider, the bound runtime.
+    host_receipt: Option<acmod_load::HostBinding>,
+    host: Option<Box<HostRuntime>>,
     /// PLAN-1167 D-1167-05: the Tick synthesis interval — Some(250) when the
     /// module has a `Tick` handler and an `interval` model cell (the AV
     /// component rule), None otherwise.
@@ -599,6 +613,8 @@ impl AcGuestEngine {
                 stopped: vec![false; instances],
                 receipt_units: parse_receipt_units(&value),
                 machine_dispatches: 0,
+                host_receipt: receipt.host.clone(),
+                host: None,
                 tick_interval_ms,
             });
         }
@@ -669,6 +685,8 @@ impl AcGuestEngine {
             stopped: Vec::new(),
             receipt_units: std::collections::BTreeMap::new(),
             machine_dispatches: 0,
+            host_receipt: None,
+            host: None,
             tick_interval_ms,
         };
         Ok(engine)
@@ -794,7 +812,184 @@ impl AcGuestEngine {
                 }
             }
         }
+        // PLAN-1172: the roots are open — bind the host table before the
+        // first handler. A refusal names the service and stops the load.
+        self.bind_instances()?;
         Ok(())
+    }
+
+    /// PLAN-1172: whether the module calls host services.
+    pub fn needs_host(&self) -> bool {
+        self.host_receipt.is_some()
+    }
+
+    /// PLAN-1172: offer the host's provider. Every service the module's
+    /// code touches must be served, with the catalog's signature, under a
+    /// capability the host granted — checked here, before any handler.
+    pub fn set_host_provider(
+        &mut self,
+        provider: Box<dyn AcHostProvider>,
+        grants: &[String],
+    ) -> Result<(), String> {
+        let Some(receipt) = self.host_receipt.as_ref() else {
+            return Ok(());
+        };
+        let served = provider.services();
+        for service in &receipt.services {
+            let Some(id) = ace_native::acmod_host::service_id(&service.symbol) else {
+                return Err(format!(
+                    "ace.desktop.ac-module: ac.host.service-missing: `{}` is not a catalog service of this host",
+                    service.symbol
+                ));
+            };
+            let spec = &SERVICES[id as usize];
+            if spec.sig != service.sig {
+                return Err(format!(
+                    "ace.desktop.ac-module: ac.host.signature: `{}` is `{}` in the module, `{}` in this host",
+                    service.symbol, service.sig, spec.sig
+                ));
+            }
+            // A capability is named with or without its version suffix
+            // (`http.client` in the receipt, `http.client/1` as a grant).
+            if !grants
+                .iter()
+                .any(|grant| capability_name(grant) == capability_name(&service.capability))
+            {
+                return Err(format!(
+                    "ace.desktop.ac-module: ac.host.unauthorized: `{}` needs `{}`, which the host did not grant",
+                    service.symbol, service.capability
+                ));
+            }
+            if !served.contains(&id) {
+                return Err(format!(
+                    "ace.desktop.ac-module: ac.host.service-missing: `{}` is granted but not served",
+                    service.symbol
+                ));
+            }
+        }
+        self.host = Some(HostRuntime::new(provider, self.roots.len(), host_table_call));
+        Ok(())
+    }
+
+    /// PLAN-1172: bind every live instance's root to the host table.
+    fn bind_instances(&mut self) -> Result<(), String> {
+        let Some(receipt) = self.host_receipt.clone() else {
+            return Ok(());
+        };
+        let Some(mut runtime) = self.host.take() else {
+            let services: Vec<&str> = receipt.services.iter().map(|s| s.symbol.as_str()).collect();
+            return Err(format!(
+                "ace.desktop.ac-module: ac.host.no-provider: the module calls host services ({}) and the host offered none",
+                services.join(", ")
+            ));
+        };
+        let outcome = (|| -> Result<(), String> {
+            let module = self
+                .shared
+                .as_ref()
+                .ok_or_else(|| "ace.desktop.ac-module: no shared module".to_string())?;
+            let entry = module
+                .symbol(&receipt.bind_entry)
+                .map_err(|error| format!("ace.desktop.ac-module: bind entry: {error}"))?;
+            // Safety: the bind export's frame is `(state, table) -> i32`.
+            let bind: extern "C" fn(i64, i64) -> i32 =
+                unsafe { std::mem::transmute(entry.address()) };
+            for index in 0..self.roots.len() {
+                if self.stopped.get(index).copied().unwrap_or(false) {
+                    runtime.set_bound(index, false);
+                    continue;
+                }
+                let root = self.roots[index].as_mut_ptr() as i64;
+                let table = runtime.table() as *const HostTable;
+                let status = bind(root, table as i64);
+                if status != 0 {
+                    let name = ace_native::acmod_host::status_name(status)
+                        .unwrap_or("ac.host.frame");
+                    return Err(format!(
+                        "ace.desktop.ac-module: {name}: binding instance i{index} answered {status}"
+                    ));
+                }
+                runtime.set_bound(index, true);
+            }
+            Ok(())
+        })();
+        self.host = Some(runtime);
+        outcome
+    }
+
+    /// PLAN-1172: settle finished host jobs and replay the dispatches that
+    /// are ready. A commit reads state and texts back exactly as a direct
+    /// dispatch does; a failure is named.
+    pub fn poll_host(&mut self) -> (Vec<HostCompletion>, Vec<HostFailure>) {
+        let mut completions = Vec::new();
+        let mut failures = Vec::new();
+        let Some(mut runtime) = self.host.take() else {
+            return (completions, failures);
+        };
+        let ready = runtime.settle();
+        for (instance, index) in ready {
+            let identity = format!("i{instance}");
+            let (msg, args) = match runtime.begin_replay(instance, index) {
+                Ok(started) => (started.0.to_string(), started.1.to_vec()),
+                Err(error) => {
+                    let msg = runtime.dispatch_msg(instance, index).unwrap_or_default();
+                    runtime.drop_dispatch(instance, index);
+                    failures.push(HostFailure { identity, msg, error });
+                    continue;
+                }
+            };
+            let Some(handler) = self.handlers.iter().find(|handler| handler.msg.as_deref() == Some(&msg))
+            else {
+                runtime.drop_dispatch(instance, index);
+                continue;
+            };
+            let Ok(words) = marshal_words(&handler.params, &args) else {
+                runtime.drop_dispatch(instance, index);
+                continue;
+            };
+            let module = self.shared.as_ref().expect("root mode maps one module");
+            let root = self.roots[instance].as_mut_ptr() as i64;
+            let status = unsafe { call_root_entry(module, root, &handler.symbol, &words) };
+            if runtime.replayed(status) {
+                continue;
+            }
+            if status != 0 {
+                let name = ace_native::acmod_host::status_name(status)
+                    .map(|name| format!(" ({name})"))
+                    .unwrap_or_default();
+                failures.push(HostFailure {
+                    identity,
+                    msg: msg.clone(),
+                    error: format!(
+                        "ace.desktop.ac-module: acmod.call.status: `{msg}` rolled back with status {status}{name}"
+                    ),
+                });
+                continue;
+            }
+            self.machine_dispatches += 1;
+            let states = self.read_all(&identity).unwrap_or_default();
+            let texts = self.read_texts(&identity);
+            completions.push(HostCompletion { identity, msg, states, texts });
+        }
+        self.host = Some(runtime);
+        (completions, failures)
+    }
+
+    /// PLAN-1172: in-flight suspended dispatches of one instance.
+    pub fn host_in_flight(&self, identity: &str) -> usize {
+        let index = self.instance_index(identity).unwrap_or(usize::MAX);
+        self.host
+            .as_ref()
+            .map(|runtime| runtime.in_flight(index))
+            .unwrap_or(0)
+    }
+
+    /// PLAN-1172: calls the provider really received (side effects issued).
+    pub fn host_provider_calls(&self) -> u64 {
+        self.host
+            .as_ref()
+            .map(|runtime| runtime.provider_calls)
+            .unwrap_or(0)
     }
 
     pub fn mount(
@@ -885,72 +1080,7 @@ impl AcGuestEngine {
         if matches!(self.mode, StateMode::Root) {
             // Marshal the payload words from the receipt frame: `i32` scalars,
             // and a `(i64 ptr, i32 len)` pair for a borrowed `Str`.
-            let mut words: Vec<RootWord> = Vec::with_capacity(args.len() + 1);
-            let tail = &params[1..];
-            let mut arg_index = 0usize;
-            let mut param_index = 0usize;
-            while param_index < tail.len() {
-                let arg = args.get(arg_index).ok_or_else(|| {
-                    format!(
-                        "ace.desktop.ac-module: acmod.call.rejected: the handler takes more value(s) than the event carries ({})",
-                        args.len()
-                    )
-                })?;
-                match tail[param_index].as_str() {
-                    "i32" => {
-                        words.push(match arg {
-                            AceStateValue::Int(value) => RootWord::I32(*value),
-                            AceStateValue::Bool(value) => RootWord::I32(i32::from(*value)),
-                            other => {
-                                return Err(format!(
-                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
-                                ))
-                            }
-                        });
-                        param_index += 1;
-                    }
-                    "i64" if tail.get(param_index + 1).map(String::as_str) == Some("i32") => {
-                        match arg {
-                            AceStateValue::Str(text) => {
-                                words.push(RootWord::I64(text.as_ptr() as i64));
-                                words.push(RootWord::I32(text.len() as i32));
-                            }
-                            other => {
-                                return Err(format!(
-                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as a borrowed `str`"
-                                ))
-                            }
-                        }
-                        param_index += 2;
-                    }
-                    "i64" => {
-                        words.push(match arg {
-                            AceStateValue::F64(value) => RootWord::I64(value.to_bits() as i64),
-                            AceStateValue::F32(value) => RootWord::I64(i64::from(value.to_bits())),
-                            AceStateValue::Int(value) => RootWord::I64(i64::from(*value)),
-                            other => {
-                                return Err(format!(
-                                    "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i64`"
-                                ))
-                            }
-                        });
-                        param_index += 1;
-                    }
-                    other => {
-                        return Err(format!(
-                            "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{other}` is not supported by this arm"
-                        ))
-                    }
-                }
-                arg_index += 1;
-            }
-            if arg_index != args.len() {
-                return Err(format!(
-                    "ace.desktop.ac-module: acmod.call.rejected: the handler takes {} value(s), the event carries {}",
-                    arg_index,
-                    args.len()
-                ));
-            }
+            let words = marshal_words(&params, args)?;
             let index = self.instance_index(identity)?;
             if self.stopped.get(index).copied().unwrap_or(false) {
                 return Err(format!(
@@ -961,11 +1091,39 @@ impl AcGuestEngine {
                 .shared
                 .as_ref()
                 .ok_or_else(|| "ace.desktop.ac-module: no shared module".to_string())?;
+            // PLAN-1172: a module with a host table dispatches through the
+            // runtime (its journal), and may answer "suspended".
+            let mut runtime = self.host.take();
+            if let Some(runtime) = runtime.as_mut() {
+                runtime.begin(index, msg, args)?;
+            }
             let root = self.roots[index].as_mut_ptr() as i64;
             let status = unsafe { call_root_entry(module, root, &symbol, &words) };
+            let Some(mut runtime) = runtime else {
+                if status != 0 {
+                    return Err(format!(
+                        "ace.desktop.ac-module: acmod.call.status: `{msg}` rolled back with status {status}"
+                    ));
+                }
+                self.finish_dispatch(identity)?;
+                return Ok((DispatchOutcome::Delivered(self.read_all(identity).unwrap_or_default()), self.read_texts(identity)));
+            };
+            let kept = runtime.end(index, status);
+            self.host = Some(runtime);
+            if status == ace_native::acmod_host::SUSPENDED {
+                // A second suspended dispatch gives way, as the AV arm's
+                // busy rule: silent, nothing published, no job started.
+                if !kept {
+                    return Ok((DispatchOutcome::Dropped(DropReason::HttpBusy), None));
+                }
+                return Ok((DispatchOutcome::InFlight, None));
+            }
             if status != 0 {
+                let name = ace_native::acmod_host::status_name(status)
+                    .map(|name| format!(" ({name})"))
+                    .unwrap_or_default();
                 return Err(format!(
-                    "ace.desktop.ac-module: acmod.call.status: `{msg}` rolled back with status {status}"
+                    "ace.desktop.ac-module: acmod.call.status: `{msg}` rolled back with status {status}{name}"
                 ));
             }
         } else {
@@ -974,6 +1132,11 @@ impl AcGuestEngine {
             // and the loader admitted (`() -> i32`, or up to three `i32` words).
             unsafe { call_entry(instance, &symbol, &params, args)? };
         }
+        self.finish_dispatch(identity)
+    }
+
+    /// The tail of a committed dispatch: count it and read the instance.
+    fn finish_dispatch(&mut self, identity: &str) -> Result<(DispatchOutcome, Option<Vec<String>>), String> {
         self.machine_dispatches += 1;
         let states = self.read_all(identity).ok_or_else(|| {
             format!("ace.desktop.ac-module: state of `{identity}` could not be read back")
@@ -983,8 +1146,89 @@ impl AcGuestEngine {
     }
 }
 
+/// A capability's name without its version suffix (`http.client/1` →
+/// `http.client`, the form the receipt's `host_services[]` carries).
+fn capability_name(name: &str) -> &str {
+    name.split('/').next().unwrap_or(name)
+}
+
+/// PLAN-1172: the payload words of one entry call, from the receipt frame.
+fn marshal_words(params: &[String], args: &[AceStateValue]) -> Result<Vec<RootWord>, String> {
+    let mut words: Vec<RootWord> = Vec::with_capacity(args.len() + 1);
+    let tail = &params[1..];
+    let mut arg_index = 0usize;
+    let mut param_index = 0usize;
+    while param_index < tail.len() {
+        let arg = args.get(arg_index).ok_or_else(|| {
+            format!(
+                "ace.desktop.ac-module: acmod.call.rejected: the handler takes more value(s) than the event carries ({})",
+                args.len()
+            )
+        })?;
+        match tail[param_index].as_str() {
+            "i32" => {
+                words.push(match arg {
+                    AceStateValue::Int(value) => RootWord::I32(*value),
+                    AceStateValue::Bool(value) => RootWord::I32(i32::from(*value)),
+                    other => {
+                        return Err(format!(
+                            "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i32`"
+                        ))
+                    }
+                });
+                param_index += 1;
+            }
+            "i64" if tail.get(param_index + 1).map(String::as_str) == Some("i32") => {
+                match arg {
+                    AceStateValue::Str(text) => {
+                        words.push(RootWord::I64(text.as_ptr() as i64));
+                        words.push(RootWord::I32(text.len() as i32));
+                    }
+                    other => {
+                        return Err(format!(
+                            "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as a borrowed `str`"
+                        ))
+                    }
+                }
+                param_index += 2;
+            }
+            "i64" => {
+                words.push(match arg {
+                    AceStateValue::F64(value) => RootWord::I64(value.to_bits() as i64),
+                    AceStateValue::F32(value) => RootWord::I64(i64::from(value.to_bits())),
+                    AceStateValue::Int(value) => RootWord::I64(i64::from(*value)),
+                    other => {
+                        return Err(format!(
+                            "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i64`"
+                        ))
+                    }
+                });
+                param_index += 1;
+            }
+            other => {
+                return Err(format!(
+                    "ace.desktop.ac-module: acmod.call.rejected: parameter carrier `{other}` is not supported by this arm"
+                ))
+            }
+        }
+        arg_index += 1;
+    }
+    if arg_index != args.len() {
+        return Err(format!(
+            "ace.desktop.ac-module: acmod.call.rejected: the handler takes {} value(s), the event carries {}",
+            arg_index,
+            args.len()
+        ));
+    }
+    Ok(words)
+}
+
 impl Drop for AcGuestEngine {
     fn drop(&mut self) {
+        // PLAN-1172: nothing settles after this — a late job has no journal.
+        if let Some(mut runtime) = self.host.take() {
+            runtime.release();
+        }
         if !matches!(self.mode, StateMode::Root) {
             return;
         }

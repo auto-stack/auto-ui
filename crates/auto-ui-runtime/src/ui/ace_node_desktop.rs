@@ -2993,6 +2993,11 @@ impl NodeDesktopBridge {
             self.last_states = vec![Vec::new(); instances];
             self.last_texts = vec![Vec::new(); instances];
         }
+        // PLAN-1172: the host's services are offered before `init`, which
+        // binds every instance's root.
+        if let Some((provider, grants)) = Self::take_staged_ac_host() {
+            engine.set_host_provider(provider, &grants)?;
+        }
         engine.run_init()?;
         // PLAN-1097 r36: `identities` can already be populated by the AV
         // loader while `last_states` is still empty — the package lane returns
@@ -4120,6 +4125,7 @@ impl NodeDesktopBridge {
                 }
             }
         }
+        self.step_ac_host();
         self.step_component_ticks();
         let shell_outcome = self.step_lane();
         let Some(routes) = self.routes.as_mut() else {
@@ -4150,6 +4156,78 @@ impl NodeDesktopBridge {
         }
         self.refresh_routed_store_frames();
         outcome
+    }
+
+    /// PLAN-1172: offer the AC arm its host services. A module is adopted
+    /// (and its `init` runs) inside its `load*`, so the offer is staged on
+    /// this thread and the next AC adoption takes it; one already adopted
+    /// and not yet initialized cannot take one. Checked before any handler:
+    /// a service the module calls but the host neither serves, signs or
+    /// granted is a named refusal of the load.
+    pub fn stage_ac_host(
+        provider: Box<dyn super::ace_ac_host::AcHostProvider>,
+        grants: &[String],
+    ) {
+        STAGED_AC_HOST.with(|slot| {
+            *slot.borrow_mut() = Some((provider, grants.to_vec()));
+        });
+    }
+
+    /// The staged offer, taken by the next AC adoption.
+    fn take_staged_ac_host(
+    ) -> Option<(Box<dyn super::ace_ac_host::AcHostProvider>, Vec<String>)> {
+        STAGED_AC_HOST.with(|slot| slot.borrow_mut().take())
+    }
+}
+
+thread_local! {
+    /// PLAN-1172: the host services offered to the next AC adoption.
+    static STAGED_AC_HOST: std::cell::RefCell<
+        Option<(Box<dyn super::ace_ac_host::AcHostProvider>, Vec<String>)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+impl NodeDesktopBridge {
+    /// PLAN-1172: settle the AC arm's host jobs and replay what is ready.
+    /// A commit publishes exactly as a direct dispatch does; a failure is
+    /// recorded by name. A late result has no journal to land in.
+    fn step_ac_host(&mut self) {
+        let (completions, failures) = match self.engine.as_mut() {
+            Some(BridgeEngine::Ac(engine)) => engine.poll_host(),
+            _ => return,
+        };
+        for failure in failures {
+            let Some(instance) = self
+                .identities
+                .iter()
+                .position(|id| id == &failure.identity)
+            else {
+                continue;
+            };
+            self.dispatch_log
+                .push((instance, failure.msg.clone(), Vec::new()));
+            self.errors.push(failure.error);
+        }
+        for completion in completions {
+            let Some(instance) = self
+                .identities
+                .iter()
+                .position(|id| id == &completion.identity)
+            else {
+                continue;
+            };
+            let snapshot: Vec<(String, String)> = completion
+                .states
+                .iter()
+                .map(|(n, v)| (n.clone(), state_display(v)))
+                .collect();
+            self.dispatch_log
+                .push((instance, completion.msg.clone(), snapshot));
+            if let Err(e) = self.refresh_texts(instance, completion.texts) {
+                self.errors.push(format!("text refresh: {e}"));
+            }
+            let _ = self.diff_and_apply(instance, &completion.states);
+        }
     }
 
     /// PLAN-108：组件面 Tick 合成——程序含 `.Tick`+`interval` 时按间隔
