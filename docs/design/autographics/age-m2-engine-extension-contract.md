@@ -8,7 +8,7 @@
 |---|---|---|---|
 | [UI099 MAP](../../plans/archived/099-age-m2-tilemap-chunks-and-layers.md) | 055/AG022预算与截断证据，058移动/query/sprite、022图集 | map数据/可见chunk/layer批绘、同Tick空间投影、资源/身份 | 64²×2层、16²块，4个空间resident块（两层共8 layer-chunk）/2048quad；跨块与255/256/257非截断，CPU/ROI/上传各有证据 |
 | [UI100 ASSET](../../plans/archived/100-age-m2-scene-assets-and-material-import.md) | GLB/贴图/模型模板、MeshStore/SpriteStore staged/pin | scene/subresource身份、依赖闭包/材质元数据/候选图 | 两node共享mesh、两material、不同TRS，冷/暖上传/坏依赖恢复 |
-| [UI101 PBR](../../plans/101-age-m2-opaque-pbr-and-multi-light.md) | 080 LightParams/单硬阴影、034材质/贴图 | 明确GGX BRDF/颜色空间与1..4方向灯、一caster | 独立解析`.97/pi`样本/多色贡献/GPU ROI、第五灯/透明/坏值拒绝 |
+| [UI101 PBR](../../plans/archived/101-age-m2-opaque-pbr-and-multi-light.md) | 080 LightParams/单硬阴影、034材质/贴图 | 明确GGX BRDF/颜色空间与1..4方向灯、一caster | 独立解析`.97/pi`样本/多色贡献/GPU ROI、第五灯/透明/坏值拒绝 |
 | [UI102 CLIP](../../plans/102-age-m2-transform-clips-and-state-transitions.md) | 006/022/034朝向/帧；现node_animation通用TRS/LINEAR/STEP/短弧/层级采样、资源/时钟 | 复用通用TRS采样器；新增播放状态/两clip过渡与Schema/AV接入 | t=.25→x2.5、两clip半混7.5；双view不双Tick、pause/seek/loop/失败恢复 |
 
 这四项不是新游戏/新编辑器，不复制AG029/030内容。普通Node夹具由每包I任务提供；真正增强混合样例由AG031原T-04补在现showcase中，只验证组合，不抵各包独立分母。UI080已交T-04作者链保原有限数值/Light范围，新PBR不重写其历史。
