@@ -1,9 +1,12 @@
 //! The Windows AC tile-map guest. The renderer consumes the exact files
 //! admitted by the package's machine-code resource initializer.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ace_core::source::age_h0::LegacyWidgetAlias;
@@ -25,6 +28,44 @@ pub struct AcTileMapModule {
     product: AcmodProduct,
     receipt: Receipt,
     loaded: LoadedModule,
+    tick: Option<CandidateEntry>,
+    output_root: PathBuf,
+    text_runtime: PathBuf,
+    // The revision directory can be removed after the library is unmapped.
+    _revision: Option<RevisionOutput>,
+}
+
+struct RevisionOutput {
+    path: PathBuf,
+    files: Option<(PathBuf, PathBuf)>,
+}
+
+impl RevisionOutput {
+    fn new(parent: &Path) -> Result<Self, MapError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = parent.join(format!(
+                "revision-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path, files: None }),
+                Err(failure) if failure.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(failure) => return Err(error(failure.to_string())),
+            }
+        }
+    }
+}
+
+impl Drop for RevisionOutput {
+    fn drop(&mut self) {
+        if let Some((module, receipt)) = &self.files {
+            let _ = std::fs::remove_file(module);
+            let _ = std::fs::remove_file(receipt);
+        }
+        let _ = std::fs::remove_dir(&self.path);
+    }
 }
 
 impl AcTileMapModule {
@@ -43,6 +84,23 @@ impl AcTileMapModule {
         let text = text
             .canonicalize()
             .map_err(|failure| error(failure.to_string()))?;
+        std::fs::create_dir_all(output).map_err(|failure| error(failure.to_string()))?;
+        let output = output
+            .canonicalize()
+            .map_err(|failure| error(failure.to_string()))?;
+        Self::build_revision(sources, entry, output, text, None)
+    }
+
+    fn build_revision(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        output_root: PathBuf,
+        text_runtime: PathBuf,
+        mut revision: Option<RevisionOutput>,
+    ) -> Result<Rc<Self>, MapError> {
+        let output = revision
+            .as_ref()
+            .map_or(&output_root, |revision| &revision.path);
         let inputs: Vec<_> = sources
             .iter()
             .map(|(id, source)| PackageModuleInput {
@@ -61,9 +119,12 @@ impl AcTileMapModule {
             LegacyWidgetAlias::Reject,
             &capabilities,
             output,
-            &[text],
+            std::slice::from_ref(&text_runtime),
         )
         .map_err(|failure| error(failure.to_string()))?;
+        if let Some(revision) = &mut revision {
+            revision.files = Some((product.module_path.clone(), product.receipt_path.clone()));
+        }
         let receipt = acmod_load::parse_receipt(&product.receipt_json)
             .map_err(|failure| error(failure.to_string()))?;
         let binding = receipt
@@ -78,12 +139,34 @@ impl AcTileMapModule {
         }
         let loaded = LoadedModule::load(&product.module_path, &receipt)
             .map_err(|failure| error(failure.to_string()))?;
+        let tick = product
+            .entries
+            .iter()
+            .find(|entry| entry.msg.as_deref() == Some("Life.Tick"))
+            .map(|entry| {
+                if entry.kind != AcmodEntryKind::Handler || entry.params != ["i64"] {
+                    return Err(error("unsupported AC Life.Tick frame"));
+                }
+                let symbol = receipt.candidate_symbols[entry.ordinal as usize]
+                    .as_deref()
+                    .ok_or_else(|| error("missing AC Life.Tick candidate entry"))?;
+                let export = loaded
+                    .symbol(symbol)
+                    .map_err(|failure| error(failure.to_string()))?;
+                // The receipt binds a root-only handler with two candidate words.
+                Ok(unsafe { std::mem::transmute(export.address()) })
+            })
+            .transpose()?;
         Ok(Rc::new(Self {
             sources,
             entry: entry.into(),
             product,
             receipt,
             loaded,
+            tick,
+            output_root,
+            text_runtime,
+            _revision: revision,
         }))
     }
 
@@ -94,6 +177,39 @@ impl AcTileMapModule {
             .map_err(|failure| error(failure.to_string()))?;
         // The loaded module is retained by every guest that uses an export.
         Ok(unsafe { export.address() })
+    }
+
+    fn camera(&self, root: i64, name: &str) -> Result<i32, String> {
+        let cell = self
+            .product
+            .cells
+            .iter()
+            .find(|cell| {
+                cell.name == name
+                    && cell.width == 4
+                    && matches!(cell.spelling.as_str(), "int" | "i32")
+            })
+            .ok_or_else(|| format!("missing AC integer camera field {name:?}"))?;
+        let address = self
+            .address(&cell.symbol)
+            .map_err(|failure| failure.to_string())?;
+        // Root field readers borrow the instance and write to caller storage.
+        let read: extern "C" fn(i64, i64, i32, i64) -> i32 =
+            unsafe { std::mem::transmute(address) };
+        let mut value = 0i32;
+        let mut status = 0i32;
+        let len = read(
+            root,
+            (&mut value as *mut i32) as i64,
+            4,
+            (&mut status as *mut i32) as i64,
+        );
+        if len != 4 || status != 0 {
+            return Err(format!(
+                "AC camera {name:?} returned {len} bytes, status {status}"
+            ));
+        }
+        Ok(value)
     }
 }
 
@@ -144,7 +260,10 @@ unsafe extern "system" fn asset_call(
         return host::ST_FRAME;
     }
     // Only this module's synchronous call can reach the pinned host.
-    let (frame, context) = unsafe { (&mut *frame, &mut *(context as *mut AssetHost)) };
+    let (frame, context) = unsafe { (&mut *frame, &*(context as *const RefCell<AssetHost>)) };
+    let Ok(mut context) = context.try_borrow_mut() else {
+        return host::ST_REENTRY;
+    };
     let argument = frame.args[0];
     if frame.argc != 1 || argument.kind != 1 || argument.a == 0 || argument.b > 64 * 1024 {
         return host::ST_FRAME;
@@ -167,11 +286,50 @@ unsafe extern "system" fn asset_call(
 }
 
 type RootEntry = extern "C" fn(i64) -> i32;
+type CandidateEntry = extern "C" fn(i64, i64, i64) -> i32;
+
+pub(super) struct CandidateState<'a> {
+    module: &'a AcTileMapModule,
+    root: i64,
+}
+
+impl CandidateState<'_> {
+    pub(super) fn camera(&self, name: &str) -> Result<i32, String> {
+        self.module.camera(self.root, name)
+    }
+}
+
+struct CandidateCall<'a, F, T> {
+    module: &'a AcTileMapModule,
+    check: Option<F>,
+    result: Option<Result<T, MapError>>,
+}
+
+unsafe extern "system" fn check_candidate<F, T>(context: i64, root: i64) -> i32
+where
+    F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
+{
+    // The checked entry calls back synchronously while this context is live.
+    let call = unsafe { &mut *(context as *mut CandidateCall<'_, F, T>) };
+    let Some(check) = call.check.take() else {
+        return host::ST_FRAME;
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        check(CandidateState {
+            module: call.module,
+            root,
+        })
+    }))
+    .unwrap_or_else(|_| Err(error("tile-map candidate validation panicked")));
+    let status = if result.is_ok() { 0 } else { host::ST_DENIED };
+    call.result = Some(result);
+    status
+}
 
 pub(super) struct AcTileMapGuest {
     module: Rc<AcTileMapModule>,
     root: Vec<u64>,
-    host: Box<AssetHost>,
+    host: Box<RefCell<AssetHost>>,
     table: Box<HostTable>,
     release: RootEntry,
 }
@@ -212,14 +370,14 @@ impl AcTileMapGuest {
             )
         };
         let mut root = vec![0u64; (state.size as usize).div_ceil(8)];
-        let mut host = Box::new(AssetHost {
+        let host = Box::new(RefCell::new(AssetHost {
             root: asset_root.to_owned(),
             admitted: BTreeMap::new(),
             digest: [0; host::ASSET_DIGEST_BYTES as usize],
             failure: None,
-        });
+        }));
         let table = Box::new(HostTable::with_assets(
-            (&mut *host as *mut AssetHost) as i64,
+            (&*host as *const RefCell<AssetHost>) as i64,
             asset_call,
         ));
         Self::check(open(root.as_mut_ptr() as i64))?;
@@ -233,7 +391,7 @@ impl AcTileMapGuest {
         let root = guest.root.as_mut_ptr() as i64;
         Self::check(bind(root, (&*guest.table as *const HostTable) as i64))?;
         let status = initialize(root);
-        if let Some(failure) = guest.host.failure.take() {
+        if let Some(failure) = guest.host.borrow_mut().failure.take() {
             return Err(failure);
         }
         Self::check(status)?;
@@ -252,42 +410,67 @@ impl AcTileMapGuest {
     }
 
     pub(super) fn camera(&self, name: &str) -> Result<i32, String> {
-        let cell = self
-            .module
-            .product
-            .cells
-            .iter()
-            .find(|cell| {
-                cell.name == name
-                    && cell.width == 4
-                    && matches!(cell.spelling.as_str(), "int" | "i32")
-            })
-            .ok_or_else(|| format!("missing AC integer camera field {name:?}"))?;
-        let address = self
-            .module
-            .address(&cell.symbol)
-            .map_err(|failure| failure.to_string())?;
-        // Root field readers borrow the instance and write to caller storage.
-        let read: extern "C" fn(i64, i64, i32, i64) -> i32 =
-            unsafe { std::mem::transmute(address) };
-        let mut value = 0i32;
-        let mut status = 0i32;
-        let len = read(
-            self.root.as_ptr() as i64,
-            (&mut value as *mut i32) as i64,
-            4,
-            (&mut status as *mut i32) as i64,
+        self.module.camera(self.root.as_ptr() as i64, name)
+    }
+
+    pub(super) fn replace_module(
+        &self,
+        id: &str,
+        source: &str,
+    ) -> Result<Rc<AcTileMapModule>, MapError> {
+        let module = &self.module;
+        let mut sources = module.sources.clone();
+        let (_, text) = sources
+            .iter_mut()
+            .find(|(name, _)| name == id)
+            .ok_or_else(|| MapError::new("source.session.module-unknown", id))?;
+        *text = source.to_owned();
+        let revision = RevisionOutput::new(&module.output_root)?;
+        AcTileMapModule::build_revision(
+            sources,
+            &module.entry,
+            module.output_root.clone(),
+            module.text_runtime.clone(),
+            Some(revision),
+        )
+    }
+
+    pub(super) fn tick<T, F>(&mut self, check: F) -> Result<T, MapError>
+    where
+        F: FnOnce(CandidateState<'_>) -> Result<T, MapError>,
+    {
+        let root = self.root.as_mut_ptr() as i64;
+        let Some(tick) = self.module.tick else {
+            return check(CandidateState {
+                module: &self.module,
+                root,
+            });
+        };
+        let mut call = CandidateCall {
+            module: &self.module,
+            check: Some(check),
+            result: None,
+        };
+        let status = tick(
+            root,
+            (&mut call as *mut CandidateCall<'_, F, T>) as i64,
+            check_candidate::<F, T> as *const () as i64,
         );
-        if len != 4 || status != 0 {
-            return Err(format!(
-                "AC camera {name:?} returned {len} bytes, status {status}"
-            ));
+        if let Some(failure) = self.host.borrow_mut().failure.take() {
+            return Err(failure);
         }
-        Ok(value)
+        match call.result {
+            Some(Err(failure)) => Err(failure),
+            result => {
+                Self::check(status)?;
+                result.ok_or_else(|| error("AC Life.Tick did not validate the candidate"))?
+            }
+        }
     }
 
     pub(super) fn files(&self, path: &str) -> Result<Arc<TileMapFiles>, MapError> {
         self.host
+            .borrow()
             .admitted
             .get(path)
             .cloned()

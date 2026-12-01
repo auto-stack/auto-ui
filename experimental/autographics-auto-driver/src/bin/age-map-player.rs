@@ -180,6 +180,10 @@ impl Running {
     fn check_lifecycle(&mut self, project: &Project, first: PreparedTileMap) -> Result<(), String> {
         let initial_presents = self.target.presented_frames();
         let started = std::time::Instant::now();
+        #[cfg(windows)]
+        let verify_tick = project.ac.is_some();
+        #[cfg(not(windows))]
+        let verify_tick = false;
         let mut first = Some(first);
         for round in 0..20 {
             let prepared = match first.take() {
@@ -193,6 +197,19 @@ impl Running {
             let surface = scene.surface();
             self.scene = Some(scene);
             self.draw()?;
+            if verify_tick {
+                let scene = self.scene.as_mut().ok_or("missing live scene")?;
+                let next = scene
+                    .tick(&mut self.runtime)
+                    .map_err(|error| error.to_string())?;
+                if next.tick() != 1 {
+                    return Err(format!(
+                        "expected the first committed Tick, got {}",
+                        next.tick()
+                    ));
+                }
+                self.draw()?;
+            }
             let resized = PhysicalSize::new(applied.width + 1, applied.height + 1);
             self.resize(resized)?;
             let scene = self.scene.as_mut().ok_or("missing live scene")?;
@@ -209,8 +226,11 @@ impl Running {
             }
         }
         let presented = self.target.presented_frames() - initial_presents;
-        if presented != 40 {
-            return Err(format!("expected 40 native presentations, got {presented}"));
+        let expected = if verify_tick { 60 } else { 40 };
+        if presented != expected {
+            return Err(format!(
+                "expected {expected} native presentations, got {presented}"
+            ));
         }
         println!(
             "20 map runs completed on one native wgpu window, {presented} presentations in {:.3}s",

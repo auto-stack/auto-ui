@@ -32,6 +32,8 @@ pub struct TileMapScene {
     session: AgeSession,
     #[cfg(windows)]
     ac: Option<ac::AcTileMapGuest>,
+    #[cfg(windows)]
+    ac_tick: u64,
     asset_root: PathBuf,
     files: Arc<TileMapFiles>,
     gfx: NeutralGfxHost,
@@ -99,7 +101,9 @@ impl PreparedTileMap {
         let session = AgeSession::open_tilemap_modules(&module.sources, &module.entry, 1)
             .map_err(av_error)?;
         let guest = ac::AcTileMapGuest::open(module, asset_root)?;
-        let projection = ac_projection(session.compiled(), &guest, viewport_size, origin_y)?;
+        let projection = ac_projection(session.compiled(), viewport_size, origin_y, |name| {
+            guest.camera(name)
+        })?;
         let files = guest.files(&projection.path)?;
         Ok(Self {
             session,
@@ -151,6 +155,8 @@ impl PreparedTileMap {
             session,
             #[cfg(windows)]
             ac,
+            #[cfg(windows)]
+            ac_tick: 0,
             asset_root,
             files,
             gfx,
@@ -190,11 +196,41 @@ impl TileMapScene {
 
     pub fn tick(&mut self, runtime: &mut SurfaceRuntime) -> Result<Arc<TileMapFrame>, MapError> {
         #[cfg(windows)]
-        if self.ac.is_some() {
-            return Err(MapError::new(
-                "tilemap.ac.tick",
-                "AC Tick publication is not bound",
-            ));
+        if let Some(guest) = &mut self.ac {
+            let tick = self
+                .ac_tick
+                .checked_add(1)
+                .ok_or_else(|| MapError::new("tilemap.tick", "tick counter exhausted"))?;
+            let compiled = self.session.compiled();
+            let mut gfx = self.gfx.clone();
+            let files = &*self.files;
+            let viewport_size = self.viewport_size;
+            let origin_y = self.origin_y;
+            let generation = self.generation;
+            let (frame, gfx) = runtime.update_tilemap(self.surface, |gpu, map| {
+                let (staged, host) = guest.tick(move |state| {
+                    let next = ac_projection(compiled, viewport_size, origin_y, |name| {
+                        state.camera(name)
+                    })?;
+                    let pending = map.prepare(
+                        Arc::clone(&files.asset),
+                        generation,
+                        tick,
+                        next.viewport,
+                        next.layers,
+                    )?;
+                    gfx.set_tilemap(Some(Arc::clone(&pending)));
+                    gfx.clear_tick_observations();
+                    gfx.clear_calls();
+                    let actors = actors(compiled, &gfx, files)?;
+                    let staged = map.stage_with_actors(gpu, pending, &files.atlases, &actors)?;
+                    Ok((staged, gfx))
+                })?;
+                Ok((staged.publish(), host))
+            })?;
+            self.gfx = gfx;
+            self.ac_tick = tick;
+            return Ok(frame);
         }
         let tick = self
             .session
@@ -241,11 +277,9 @@ impl TileMapScene {
         source: &str,
     ) -> Result<Arc<TileMapFrame>, MapError> {
         #[cfg(windows)]
-        if self.ac.is_some() {
-            return Err(MapError::new(
-                "tilemap.ac.update",
-                "AC package replacement is not bound",
-            ));
+        if let Some(guest) = &self.ac {
+            let candidate = guest.replace_module(module, source)?;
+            return self.update_ac(runtime, candidate);
         }
         let tick = self.session.generation();
         let previous_rows = rows(self.session.compiled())?;
@@ -279,6 +313,48 @@ impl TileMapScene {
         Ok(frame)
     }
 
+    #[cfg(windows)]
+    fn update_ac(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        module: Rc<AcTileMapModule>,
+    ) -> Result<Arc<TileMapFrame>, MapError> {
+        let PreparedTileMap {
+            session, ac, files, ..
+        } = PreparedTileMap::prepare_ac(
+            module,
+            &self.asset_root,
+            self.viewport_size,
+            self.origin_y,
+        )?;
+        let mut guest = ac.expect("AC preparation owns a root");
+        // The new source interprets the accepted Tick history from its own
+        // initial values. This root can only access its admitted assets.
+        for _ in 0..self.ac_tick {
+            guest.tick(|_| Ok(()))?;
+        }
+        let compiled = session.compiled();
+        let next = ac_projection(compiled, self.viewport_size, self.origin_y, |name| {
+            guest.camera(name)
+        })?;
+        let next_rows = rows(compiled)?;
+        let mut gfx = if next_rows == rows(self.session.compiled())? {
+            self.gfx.clone()
+        } else {
+            NeutralGfxHost::new(next_rows, &self.asset_root)
+        };
+        let actors = actors(compiled, &gfx, &files)?;
+        let (generation, frame) =
+            replace_projection(runtime, self.surface, &files, &next, self.ac_tick, &actors)?;
+        gfx.set_tilemap(Some(Arc::clone(&frame)));
+        self.session = session;
+        self.ac = Some(guest);
+        self.files = files;
+        self.gfx = gfx;
+        self.generation = generation;
+        Ok(frame)
+    }
+
     pub fn set_viewport(
         &mut self,
         runtime: &mut SurfaceRuntime,
@@ -292,7 +368,7 @@ impl TileMapScene {
             self.surface,
             &self.files,
             &next,
-            self.session.generation(),
+            self.tick_number(),
             &actors,
         )?;
         self.generation = generation;
@@ -325,9 +401,19 @@ impl TileMapScene {
     fn current_projection(&self, size: [u32; 2], origin_y: i32) -> Result<MapProjection, MapError> {
         #[cfg(windows)]
         if let Some(guest) = &self.ac {
-            return ac_projection(self.session.compiled(), guest, size, origin_y);
+            return ac_projection(self.session.compiled(), size, origin_y, |name| {
+                guest.camera(name)
+            });
         }
         projection(self.session.compiled(), size, origin_y)
+    }
+
+    fn tick_number(&self) -> u64 {
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return self.ac_tick;
+        }
+        self.session.generation()
     }
 }
 
@@ -351,15 +437,13 @@ fn projection(
 #[cfg(windows)]
 fn ac_projection(
     compiled: &AgePackageCompilation,
-    guest: &ac::AcTileMapGuest,
     size: [u32; 2],
     origin_y: i32,
+    read_camera: impl FnMut(&str) -> Result<i32, String>,
 ) -> Result<MapProjection, MapError> {
     let (index, _) = map_component(compiled)?;
-    let rows = ace_av::age_package::project_tilemap_rows(&compiled.description, index, |field| {
-        guest.camera(field)
-    })
-    .map_err(|error| MapError::new("tilemap.ac.projection", error))?;
+    let rows = ace_av::age_package::project_tilemap_rows(&compiled.description, index, read_camera)
+        .map_err(|error| MapError::new("tilemap.ac.projection", error))?;
     project_rows(&rows, size, origin_y)
 }
 

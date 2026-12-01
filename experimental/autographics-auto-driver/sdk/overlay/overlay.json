@@ -1,5 +1,5 @@
 {
-  "source": "auto-lang b6ea033b00: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
+  "source": "auto-lang 8e639e43d2: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
   "files": {
     "crates/auto-bindgen/Cargo.toml": "94e10952f2827058655e0ceaf2967c572df4d18df8ed7abc88342ef66e07dfbd",
     "crates/auto-bindgen/src/c_import.rs": "d77aa27c4458f59837494fce5cec20acd555bfcca1772e959a10349201372f35",
@@ -1417,11 +1417,11 @@
     "experimental/ace/crates/native/examples/collections_inventory.rs": "bf9d796d9b6ba3cefa08a825bb4e71aeb3420e591a47590bca6731176009ac36",
     "experimental/ace/crates/native/examples/language_lane_matrix.rs": "d171470181941092ab8f1b0493be46bec3698514756db2e3c8386939d5fce9b1",
     "experimental/ace/crates/native/examples/language_mir_dump.rs": "31231410623b024191653dc176fa5de2d92ca042fa677626d8110f1b41ea3518",
-    "experimental/ace/crates/native/src/acmod.rs": "07a5fcd99d7c2ea31ecf3494b6505d19455d944d6dce2776848fa2db98a0f5ab",
+    "experimental/ace/crates/native/src/acmod.rs": "37d53ba0d40f67ecf8b4bd5bd2fb4685bbde4a9f2d3e59bd5904afc30fc2a36d",
     "experimental/ace/crates/native/src/acmod_host.rs": "887042a97bd5863ab24f61369cf988c406bd323fe90ff8e7a1da3ee6a5d0f016",
-    "experimental/ace/crates/native/src/acmod_load.rs": "4210a1ed646132f33251f67cf4a8beccbf35ef0b3f39cdf38664395fb12664f2",
+    "experimental/ace/crates/native/src/acmod_load.rs": "813faddd1c4225eccab958be33769ec373125be8d580935e66040f4d8a51e15c",
     "experimental/ace/crates/native/src/acmod_publish.rs": "113a381eb2b1240e5221812abec202aa82de3af558a73ace8cc4e3430a47068c",
-    "experimental/ace/crates/native/src/acmod_state.rs": "0a4ab18c2058dcc3cc1259f0cf29c8d090756f73e1581b66c38888b8e459a13f",
+    "experimental/ace/crates/native/src/acmod_state.rs": "27b5005ad4e3a4ba77a35283e3599311489547ae5a5f54be883185e412a88dec",
     "experimental/ace/crates/native/src/acmod_thunk.rs": "94df643393185e97fdba724f9a2ab723f4359691aa8686353d0af26c66528d5c",
     "experimental/ace/crates/native/src/backend.rs": "aa4b920d4c21c1aa1a85093d1d2acf396394330ae54d0426e1a5026cbf54c702",
     "experimental/ace/crates/native/src/bin/ac-native.rs": "f2be5691a46f92d3ebe8fd91f95b53feacded46dfd1844090d214cd4cae82613",

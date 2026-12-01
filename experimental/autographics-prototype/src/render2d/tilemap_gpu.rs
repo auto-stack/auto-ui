@@ -59,6 +59,30 @@ pub struct TileMapGpu {
     actors: Vec<SpriteCmd>,
 }
 
+/// Fully admitted draw and collision data. Dropping it keeps the accepted map.
+pub struct StagedTileMap<'a> {
+    map: &'a mut TileMapGpu,
+    stream: TileMapStream,
+    frame: Arc<TileMapFrame>,
+    store: SpriteStore,
+    layers: [Vec<SpriteCmd>; 2],
+    actors: Vec<SpriteCmd>,
+}
+
+impl StagedTileMap<'_> {
+    pub fn publish(self) -> Arc<TileMapFrame> {
+        let map = self.map;
+        if map.store.keys().any(|key| self.store.get(key).is_none()) {
+            map.pipeline.invalidate_bind_groups();
+        }
+        map.stream = self.stream;
+        map.store = self.store;
+        map.layers = self.layers;
+        map.actors = self.actors;
+        self.frame
+    }
+}
+
 impl TileMapGpu {
     pub fn new(gpu: &GpuDevice, format: wgpu::TextureFormat) -> Result<Self, MapError> {
         let pipeline = SpritePipeline::new_with_capacity(gpu, format, MAX_VISIBLE_QUADS)
@@ -110,11 +134,24 @@ impl TileMapGpu {
         atlases: &[ImageData],
         actors: &[MapSprite],
     ) -> Result<Arc<TileMapFrame>, MapError> {
+        Ok(self
+            .stage_with_actors(gpu, frame, atlases, actors)?
+            .publish())
+    }
+
+    pub fn stage_with_actors(
+        &mut self,
+        gpu: &GpuDevice,
+        frame: Arc<TileMapFrame>,
+        atlases: &[ImageData],
+        actors: &[MapSprite],
+    ) -> Result<StagedTileMap<'_>, MapError> {
+        let mut stream = self.stream.clone();
         let mut actors_next = Vec::with_capacity(actors.len().min(MAX_SPRITES));
         let mut store = self.store.staged();
         let mut layers: [Vec<SpriteCmd>; 2] = Default::default();
         let mut keep = BTreeSet::new();
-        let published = self.stream.publish(frame, |frame| {
+        let frame = stream.publish(frame, |frame| {
             if self.pipeline.device_ordinal != Some(gpu.token().ordinal) {
                 return Err(MapError::new(
                     "tilemap.device",
@@ -219,13 +256,14 @@ impl TileMapGpu {
             }
             Ok(())
         })?;
-        if self.store.keys().any(|key| !keep.contains(key)) {
-            self.pipeline.invalidate_bind_groups();
-        }
-        self.store = store;
-        self.layers = layers;
-        self.actors = actors_next;
-        Ok(published)
+        Ok(StagedTileMap {
+            map: self,
+            stream,
+            frame,
+            store,
+            layers,
+            actors: actors_next,
+        })
     }
 
     /// Activate a new generation only if both projection and GPU admission pass.
