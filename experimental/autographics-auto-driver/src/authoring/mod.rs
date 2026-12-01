@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod scene_assets;
 pub mod behavior;
 pub mod behavior_project;
 pub mod behavior_source_map;

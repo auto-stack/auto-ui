@@ -163,7 +163,11 @@ pub fn validate_ref(a: &AssetRef) -> Result<(), String> {
     Ok(())
 }
 fn json(bytes: &[u8]) -> Result<(Value, usize), String> {
-    if bytes.len() > assets::MAX_RAW {
+    bounded_json(bytes, assets::MAX_RAW)
+}
+
+fn bounded_json(bytes: &[u8], max_raw: usize) -> Result<(Value, usize), String> {
+    if bytes.len() > max_raw {
         return Err("resource limit: GLB 8MiB".into());
     }
     if bytes.len() < 28
@@ -349,10 +353,10 @@ fn scratch(j: &Value, bytes: &[u8], end: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 #[derive(Clone)]
-struct Material {
-    image: Option<usize>,
-    sampling: Sampling,
-    double: bool,
+pub(super) struct Material {
+    pub(super) image: Option<usize>,
+    pub(super) sampling: Sampling,
+    pub(super) double: bool,
     offset: [f32; 2],
     scale: [f32; 2],
     rotation: f32,
@@ -408,18 +412,34 @@ fn sampling(v: &Value) -> Result<Sampling, String> {
     }
     Ok(s)
 }
-struct Plan {
+pub(super) struct Plan {
     j: Value,
     scratch: Vec<u8>,
-    cpu: usize,
-    gpu: usize,
-    materials: Vec<Material>,
+    pub(super) cpu: usize,
+    pub(super) gpu: usize,
+    pub(super) materials: Vec<Material>,
     animation_bytes: usize,
 }
 fn inspect(bytes: &[u8], animated: bool) -> Result<Plan, String> {
-    let (mut j, end) = json(bytes)?;
-    extensions(&j, "")?;
-    if animated {
+    inspect_profile(bytes, animated, false)
+}
+
+pub(super) fn inspect_scene_asset(bytes: &[u8]) -> Result<Plan, String> {
+    inspect_profile(bytes, false, true)
+}
+
+fn inspect_profile(bytes: &[u8], animated: bool, scene_asset: bool) -> Result<Plan, String> {
+    let (mut j, end) = if scene_asset {
+        bounded_json(bytes, assets::MAX_RAW_TOTAL + assets::MAX_JSON + 28)?
+    } else {
+        json(bytes)?
+    };
+    if scene_asset {
+        assets::reject_features(&j)?;
+    } else {
+        extensions(&j, "")?;
+    }
+    if animated || scene_asset {
         // glTF optional arrays are empty by definition. The animated profile
         // also admits untextured TRS fixtures; original identity bytes stay raw.
         let object = j.as_object_mut().ok_or("invalid: GLB JSON object")?;
@@ -460,13 +480,16 @@ fn inspect(bytes: &[u8], animated: bool) -> Result<Plan, String> {
         }
     }
     let clean = scratch(&j, bytes, end)?;
-    let (_, cpu, gpu, _) = assets::preflight(&clean)?;
+    let (_, cpu, gpu, _) = assets::preflight_static(&clean, scene_asset)?;
     // Fixed Kenney meshes carry unused tangents. Check their semantic type
     // before typed reading, after the common all-accessor span validation.
     let bin = g.blob.as_deref().ok_or("invalid: BIN")?;
     for mesh in g.meshes() {
         for p in mesh.primitives() {
             if let Some(t) = p.get(&gltf::Semantic::Tangents) {
+                if scene_asset {
+                    return Err("unsupported: scene asset tangent semantic".into());
+                }
                 if t.data_type() != gltf::accessor::DataType::F32
                     || t.dimensions() != gltf::accessor::Dimensions::Vec4
                     || t.normalized()
@@ -490,7 +513,7 @@ fn inspect(bytes: &[u8], animated: bool) -> Result<Plan, String> {
         }
     }
     let images = array(&j, "images")?;
-    if (images.is_empty() && !animated) || images.len() > 8 {
+    if (images.is_empty() && !animated && !scene_asset) || images.len() > 8 {
         return Err("resource limit: declared images".into());
     }
     let mut image_sources = BTreeSet::new();
@@ -632,8 +655,8 @@ fn inspect(bytes: &[u8], animated: bool) -> Result<Plan, String> {
         materials,
     })
 }
-type RawImages = (Vec<ImageRef>, Vec<Arc<[u8]>>, BTreeMap<String, Arc<[u8]>>);
-fn image_inputs(
+pub(super) type RawImages = (Vec<ImageRef>, Vec<Arc<[u8]>>, BTreeMap<String, Arc<[u8]>>);
+pub(super) fn image_inputs(
     plan: &Plan,
     bytes: &[u8],
     mut external: impl FnMut(&str) -> Result<Arc<[u8]>, String>,

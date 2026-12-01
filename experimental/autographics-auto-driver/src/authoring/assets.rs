@@ -419,7 +419,7 @@ fn u32_at(b: &[u8], at: usize) -> Result<usize, String> {
             .unwrap(),
     ) as usize)
 }
-fn reject_features(v: &Value) -> Result<(), String> {
+pub(super) fn reject_features(v: &Value) -> Result<(), String> {
     match v {
         Value::Object(m) => {
             for (k, v) in m {
@@ -474,7 +474,16 @@ fn span(
 }
 /// Predicted parts/CPU/GPU arrays and whether the sole scene needs selection.
 pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), String> {
-    if bytes.len() > MAX_RAW {
+    preflight_static(bytes, false)
+}
+
+/// The scene profile keeps mesh-local geometry and selects u16/u32 at upload.
+pub(super) fn preflight_static(
+    bytes: &[u8],
+    scene_asset: bool,
+) -> Result<(usize, usize, usize, bool), String> {
+    let max_raw = if scene_asset { MAX_RAW_TOTAL + MAX_JSON + 28 } else { MAX_RAW };
+    if bytes.len() > max_raw {
         return Err("resource limit: asset 8MiB".into());
     }
     if bytes.len() < 28
@@ -600,7 +609,9 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
                 }
             }
             if let Some(a) = p.indices() {
-                if !matches!(a.data_type(), DataType::U8 | DataType::U16 | DataType::U32)
+                let index_type = matches!(a.data_type(), DataType::U16 | DataType::U32)
+                    || (!scene_asset && a.data_type() == DataType::U8);
+                if !index_type
                     || a.dimensions() != Dimensions::Scalar
                     || a.normalized()
                 {
@@ -664,8 +675,12 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
                 .iter()
                 .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
             || p.base_color_factor()[3] != 1.0
-            || p.metallic_factor() != 0.0
-            || p.roughness_factor() != 1.0
+            || if scene_asset {
+                !(0.0..=1.0).contains(&p.metallic_factor())
+                    || !(0.0..=1.0).contains(&p.roughness_factor())
+            } else {
+                p.metallic_factor() != 0.0 || p.roughness_factor() != 1.0
+            }
             || material.emissive_factor() != [0.0; 3]
             || p.base_color_texture().is_some()
             || p.metallic_roughness_texture().is_some()
@@ -704,7 +719,8 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
                 .get(&gltf::Semantic::Normals)
                 .ok_or("invalid: NORMAL required")?;
             let count = pos.count();
-            if count == 0 || count > 65536 || norm.count() != count {
+            let max_vertices = if scene_asset { 262144 } else { 65536 };
+            if count == 0 || count > max_vertices || norm.count() != count {
                 return Err("resource limit: primitive vertices/normals".into());
             }
             if let Some(uv) = p.get(&gltf::Semantic::TexCoords(0)) {
@@ -730,7 +746,7 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
             }
             if let Some(idx) = reader.read_indices() {
                 for i in idx.into_u32() {
-                    if i > 65535 || i as usize >= count {
+                    if (!scene_asset && i > u16::MAX as u32) || i as usize >= count {
                         return Err("invalid: u16/vertex index range".into());
                     }
                 }
@@ -742,7 +758,11 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
             }
             vertices += count;
             indices += ic;
-            gpu_bytes += count * 40 + ((ic * 2 + 3) & !3);
+            if scene_asset {
+                gpu_bytes += count * 48 + ic * 4;
+            } else {
+                gpu_bytes += count * 40 + ((ic * 2 + 3) & !3);
+            }
             parts += 1;
             if parts > 16 || vertices > 262144 || indices > 786432 {
                 return Err("resource limit: declared mesh geometry".into());
@@ -793,7 +813,7 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
                 return Err("invalid: finite affine transform required".into());
             }
             let det = Mat3::from_mat4(m).determinant();
-            if !det.is_finite() || det <= 0.0 {
+            if !det.is_finite() || (!scene_asset && det <= 0.0) {
                 return Err("unsupported: singular/mirrored node transform".into());
             }
             world = m * world;
@@ -802,8 +822,7 @@ pub(super) fn preflight(bytes: &[u8]) -> Result<(usize, usize, usize, bool), Str
         let det = Mat3::from_mat4(world).determinant();
         if !world.is_finite()
             || !det.is_finite()
-            || det <= 0.0
-            || !Mat3::from_mat4(world).inverse().is_finite()
+            || (!scene_asset && (det <= 0.0 || !Mat3::from_mat4(world).inverse().is_finite()))
         {
             return Err("invalid: transformed geometry matrix".into());
         }

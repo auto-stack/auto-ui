@@ -3,19 +3,22 @@
 // vendored ACE——从而不产生两份会漂移的逻辑）。
 use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::age_h0::LegacyWidgetAlias;
+use ace_core::source::age_resources::{CAP_AGE2D_TILEMAP, CAP_AGE3D_SCENE_ASSET};
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, lifecycle_budget, select_exit, AgeLifecycleBudget,
     AgePackageCompilation, AgeSelectionError, AgeViewExit, AgeViewRequest,
 };
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 
-pub use ace_av::age_package::{ObservedAgeComponent, ObservedAgePackage, ObservedTileMapRow};
+pub use ace_av::age_package::{
+    ObservedAgeComponent, ObservedAgePackage, ObservedSceneAssetRow, ObservedTileMapRow,
+};
 
 /// 一个已打开（已受检）的 AGE Session。
 pub struct AgeSession {
     compiled: AgePackageCompilation,
     instances: usize,
-    map_capability: bool,
+    capabilities: &'static [&'static str],
     /// R63-3: keep the open-time scenario ops so a body update re-evaluates with
     /// the SAME schedule (a 5-Tick session must not silently become 0-Tick).
     ops: Vec<ace_core::source::age_component::ScenarioOp>,
@@ -80,7 +83,7 @@ impl AgeSession {
         Ok(Self {
             compiled,
             instances,
-            map_capability: false,
+            capabilities: &[],
             ops,
             source: src.to_string(),
             modules: vec![("main".into(), src.to_string())],
@@ -110,7 +113,7 @@ impl AgeSession {
         instances: usize,
         ops: Vec<ace_core::source::age_component::ScenarioOp>,
     ) -> Result<Self, Vec<String>> {
-        Self::open_module_set(modules, entry, instances, ops, false)
+        Self::open_module_set(modules, entry, instances, ops, &[])
     }
 
     pub fn open_tilemap_modules(
@@ -118,7 +121,14 @@ impl AgeSession {
         entry: &str,
         instances: usize,
     ) -> Result<Self, Vec<String>> {
-        Self::open_module_set(modules, entry, instances, Vec::new(), true)
+        Self::open_module_set(modules, entry, instances, Vec::new(), &[CAP_AGE2D_TILEMAP])
+    }
+
+    pub fn open_scene_asset_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), &[CAP_AGE3D_SCENE_ASSET])
     }
 
     fn open_module_set(
@@ -126,11 +136,11 @@ impl AgeSession {
         entry: &str,
         instances: usize,
         ops: Vec<ace_core::source::age_component::ScenarioOp>,
-        map_capability: bool,
+        capabilities: &'static [&'static str],
     ) -> Result<Self, Vec<String>> {
         Self::validate_modules(modules, entry)?;
         let compiled =
-            Self::compile_modules(modules, entry, instances, ops.clone(), map_capability)?;
+            Self::compile_modules(modules, entry, instances, ops.clone(), capabilities)?;
         let source = modules
             .iter()
             .map(|(_, src)| src.as_str())
@@ -139,7 +149,7 @@ impl AgeSession {
         Ok(Self {
             compiled,
             instances,
-            map_capability,
+            capabilities,
             ops,
             source,
             modules: modules.to_vec(),
@@ -193,7 +203,7 @@ impl AgeSession {
             &self.entry,
             self.instances,
             self.ops.clone(),
-            self.map_capability,
+            self.capabilities,
         )?;
         let value = check(&next)?;
         self.compiled = next;
@@ -420,7 +430,7 @@ impl AgeSession {
             &self.entry,
             self.instances,
             next_ops.clone(),
-            self.map_capability,
+            self.capabilities,
         )?;
         let value = check(&next)?;
         self.ops = next_ops;
@@ -490,7 +500,7 @@ impl AgeSession {
             &self.entry,
             self.instances,
             Vec::new(),
-            self.map_capability,
+            self.capabilities,
         )?;
         self.compiled = next;
         self.ops.clear();
@@ -537,7 +547,7 @@ impl AgeSession {
             "main",
             instances,
             ops,
-            false,
+            &[],
         )
     }
 
@@ -548,12 +558,12 @@ impl AgeSession {
         entry: &str,
         instances: usize,
         ops: Vec<ace_core::source::age_component::ScenarioOp>,
-        map_capability: bool,
+        capabilities: &[&str],
     ) -> Result<AgePackageCompilation, Vec<String>> {
-        let mut capabilities = vec![PACKAGES_CAPABILITY.to_owned()];
-        if map_capability {
-            capabilities.push(ace_core::source::age_resources::CAP_AGE2D_TILEMAP.to_owned());
-        }
+        let capabilities: Vec<_> = std::iter::once(PACKAGES_CAPABILITY)
+            .chain(capabilities.iter().copied())
+            .map(str::to_owned)
+            .collect();
         let scenario = ComponentScenario { instances, ops };
         let inputs: Vec<PackageModuleInput> = modules
             .iter()
@@ -574,7 +584,13 @@ impl AgeSession {
         )
         .map_err(|ds| {
             ds.iter()
-                .map(|d| format!("{}: {}", d.code, d.message))
+                .map(|d| {
+                    if capabilities.iter().any(|cap| cap == CAP_AGE3D_SCENE_ASSET) {
+                        format!("{} @{}..{}: {}", d.code, d.span.start, d.span.end, d.message)
+                    } else {
+                        format!("{}: {}", d.code, d.message)
+                    }
+                })
                 .collect::<Vec<_>>()
         })
     }

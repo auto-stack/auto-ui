@@ -32,7 +32,7 @@ use super::{
 };
 use ace_av::age_gfx::{AgeGfxFault, AgeGfxHost, AgeGfxReturn};
 use ace_av_core::contract::{StrHandle, Value};
-use ace_core::source::age_resources::TILE_MAP_LOAD_SYMBOL;
+use ace_core::source::age_resources::{SCENE_ASSET_LOAD_SYMBOL, TILE_MAP_LOAD_SYMBOL};
 use agp::render2d::tilemap::{TileMapAsset, TileMapFrame};
 use std::{
     path::{Component, Path, PathBuf},
@@ -223,6 +223,10 @@ impl NeutralGfxHost {
     /// The render and query owners share the same immutable Tick projection.
     pub fn set_tilemap(&mut self, frame: Option<Arc<TileMapFrame>>) {
         self.tilemap = frame;
+    }
+
+    pub(crate) fn scene_asset(&self, path: &str) -> Result<super::scene_assets::SceneAsset, String> {
+        super::scene_assets::SceneAsset::load(&self.asset_root, path)
     }
 
     pub fn rows(&self) -> &[HostRow] {
@@ -697,6 +701,17 @@ impl NeutralGfxHost {
                     GfxValue::I32(image.height),
                 ]))
             }
+            SCENE_ASSET_LOAD_SYMBOL => {
+                let [GfxArg::Str(path)] = args else {
+                    return Err(GfxFault::new("age-gfx.bad-args", "scene3d.load takes one path"));
+                };
+                let asset = self.scene_asset(path)
+                    .map_err(|error| GfxFault::new("age-gfx.scene-asset", error))?;
+                Ok(GfxReturn::Record(vec![
+                    GfxValue::Str(asset.identity.closure_sha256.clone()),
+                    GfxValue::I32(asset.identity.byte_length as i32),
+                ]))
+            }
             TILE_MAP_LOAD_SYMBOL => {
                 let [GfxArg::Str(path)] = args else {
                     return Err(GfxFault::new(
@@ -745,16 +760,13 @@ pub fn timed_dispatch(
 fn av_str(value: &Value) -> Option<String> {
     match value {
         Value::Str(handle) => Some(String::from_utf8_lossy(handle.bytes()).into_owned()),
-        // The AV lane passes literal resource/leaf names as borrowed views; the
-        // fixture's names are ASCII, so scalar indices equal byte offsets.
+        // AV view indices count Unicode scalars, including in asset paths.
         Value::StrView(view) => {
             let bytes = match &view.src {
-                ace_av_core::contract::StrViewSrc::Share(handle) => handle.bytes().to_vec(),
-                ace_av_core::contract::StrViewSrc::Static { buf } => buf.to_vec(),
+                ace_av_core::contract::StrViewSrc::Share(handle) => handle.bytes(),
+                ace_av_core::contract::StrViewSrc::Static { buf } => buf,
             };
-            let (start, end) = (view.start as usize, view.end as usize);
-            bytes
-                .get(start..end)
+            ace_av_core::owned_text::view_bytes(bytes, view).ok()
                 .map(|slice| String::from_utf8_lossy(slice).into_owned())
         }
         _ => None,
@@ -877,7 +889,7 @@ impl AgeGfxHost for NeutralGfxHost {
         // complete AGE_PORT_FIELDS-ordered record.
         if matches!(
             symbol,
-            SEGMENT_SYMBOL | SWEEP_SYMBOL | IMAGE_SYMBOL | TILE_MAP_LOAD_SYMBOL
+            SEGMENT_SYMBOL | SWEEP_SYMBOL | IMAGE_SYMBOL | TILE_MAP_LOAD_SYMBOL | SCENE_ASSET_LOAD_SYMBOL
         ) {
             return match self.dispatch_args(symbol, &mapped) {
                 Ok(GfxReturn::Record(fields)) => Ok(AgeGfxReturn::Record(

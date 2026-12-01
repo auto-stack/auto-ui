@@ -1,0 +1,446 @@
+//! The versioned static scene import profile and its content identities.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use agp::assets::glb::{decode_primitive, MaterialDef, ModelData};
+use agp::assets::{textured::MeshVisual, ImageData};
+use agp::renderer::capture::sha256_hex;
+use glam::{Mat4, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::{assets, document, textured_models};
+
+pub const SCENE_ASSET_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SceneAssetKey {
+    pub root_sha256: String,
+    pub subresource_path: String,
+    pub format_version: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SceneDependency {
+    pub uri: String,
+    pub sha256: String,
+    pub byte_length: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SceneIdentity {
+    pub version: u32,
+    pub root_sha256: String,
+    pub closure_sha256: String,
+    pub byte_length: usize,
+    pub dependencies: Vec<SceneDependency>,
+}
+
+#[derive(Debug)]
+pub struct SceneNode {
+    pub key: SceneAssetKey,
+    pub label: Option<String>,
+    pub parent: Option<usize>,
+    pub local: Mat4,
+    pub world: Mat4,
+    pub primitives: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub struct ScenePrimitive {
+    pub key: SceneAssetKey,
+    pub mesh_label: Option<String>,
+    pub material: Option<SceneAssetKey>,
+}
+
+#[derive(Debug)]
+pub struct SceneMaterial {
+    pub key: SceneAssetKey,
+    pub label: Option<String>,
+    pub values: MaterialDef,
+}
+
+#[derive(Debug)]
+pub struct SceneAsset {
+    pub identity: SceneIdentity,
+    pub scene: SceneAssetKey,
+    pub scene_label: Option<String>,
+    pub nodes: Vec<SceneNode>,
+    pub primitives: Vec<ScenePrimitive>,
+    pub materials: Vec<SceneMaterial>,
+    pub model: ModelData,
+    pub(crate) retained_bytes: [usize; 3],
+}
+
+impl SceneAsset {
+    /// Load and validate the entire closure before returning any candidate.
+    pub fn load(asset_root: &Path, path: &str) -> Result<Self, String> {
+        assets::regular_path(asset_root, false)?;
+        let root = asset_root
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let source = inside_root(&root, &root, path)?;
+        let raw = assets::read_blob(&source)?;
+        let mut files = DependencyReader {
+            root: &root,
+            directory: source.parent().ok_or("invalid: scene directory")?,
+            files: BTreeMap::new(),
+            bytes: raw.len(),
+        };
+        let packed;
+        let prepared = match source.extension().and_then(|ext| ext.to_str()) {
+            Some("glb") => raw.as_slice(),
+            Some("gltf") => {
+                packed = pack_external_buffers(&raw, &mut files)?;
+                &packed
+            }
+            _ => return Err("unsupported: expected .glb or .gltf scene".into()),
+        };
+
+        let plan = textured_models::inspect_scene_asset(prepared)?;
+        let doc = gltf::Gltf::from_slice(prepared).map_err(|error| format!("invalid: {error}"))?;
+        let bin = doc.blob.as_deref().ok_or("invalid: missing scene BIN")?;
+        let (image_refs, image_raws, _) =
+            textured_models::image_inputs(&plan, prepared, |uri| files.read(uri))?;
+        let mut hashes = BTreeSet::new();
+        let mut image_bytes = 0usize;
+        for image in &image_refs {
+            if hashes.insert(&image.sha256) {
+                image_bytes += image.width as usize * image.height as usize * 4;
+            }
+        }
+        if plan.cpu + image_bytes > assets::MAX_GEOMETRY
+            || plan.gpu + image_bytes > assets::MAX_GEOMETRY
+        {
+            return Err("resource limit: scene geometry and image union".into());
+        }
+        let mut decoded = BTreeMap::<String, Arc<ImageData>>::new();
+        let mut images = Vec::with_capacity(image_refs.len());
+        for (reference, bytes) in image_refs.iter().zip(image_raws) {
+            let image = if let Some(image) = decoded.get(&reference.sha256) {
+                Arc::clone(image)
+            } else {
+                let image = Arc::new(agp::assets::decode_png_bytes(&bytes, &reference.sha256)?);
+                if image.rgba.chunks_exact(4).any(|pixel| pixel[3] != 255) {
+                    return Err("unsupported: opaque model PNG required".into());
+                }
+                decoded.insert(reference.sha256.clone(), Arc::clone(&image));
+                image
+            };
+            images.push(image);
+        }
+        let identity = build_identity(&raw, &files.files)?;
+        let key = |path: String| SceneAssetKey {
+            root_sha256: identity.root_sha256.clone(),
+            subresource_path: path,
+            format_version: SCENE_ASSET_VERSION,
+        };
+        let mut primitives = Vec::new();
+        let materials = doc
+            .materials()
+            .filter_map(|material| {
+                let pbr = material.pbr_metallic_roughness();
+                Some(SceneMaterial {
+                    key: key(format!("materials/{}", material.index()?)),
+                    label: material.name().map(str::to_owned),
+                    values: MaterialDef {
+                        name: material.name().unwrap_or("material").to_owned(),
+                        base_color: pbr.base_color_factor(),
+                        metallic: pbr.metallic_factor(),
+                        roughness: pbr.roughness_factor(),
+                    },
+                })
+            })
+            .collect();
+        let mut mesh_parts = Vec::new();
+        let mut mesh_data = Vec::new();
+        for mesh in doc.meshes() {
+            let first = mesh_data.len();
+            for primitive in mesh.primitives() {
+                let path = format!("meshes/{}/primitives/{}", mesh.index(), primitive.index());
+                let mut data = decode_primitive(&primitive, |_| Some(bin), path.clone())
+                    .map_err(|error| error.to_string())?;
+                let material = primitive.material().index();
+                let visual = material.and_then(|index| plan.materials.get(index));
+                let uv = primitive
+                    .reader(|_| Some(bin))
+                    .read_tex_coords(0)
+                    .map(|coords| coords.into_f32().collect())
+                    .unwrap_or_else(|| vec![[0.0; 2]; data.positions.len()]);
+                data.visual = Some(MeshVisual {
+                    uv,
+                    image: visual
+                        .and_then(|entry| entry.image)
+                        .map(|index| Arc::clone(&images[index])),
+                    sampling: visual.map(|entry| entry.sampling).unwrap_or_default(),
+                    double_sided: visual.is_some_and(|entry| entry.double),
+                    node_index: usize::MAX,
+                    mesh_index: mesh.index(),
+                    primitive_index: primitive.index(),
+                    world: Mat4::IDENTITY.to_cols_array_2d(),
+                });
+                primitives.push(ScenePrimitive {
+                    key: key(path),
+                    mesh_label: mesh.name().map(str::to_owned),
+                    material: material.map(|index| key(format!("materials/{index}"))),
+                });
+                mesh_data.push(data);
+            }
+            mesh_parts.push(first..mesh_data.len());
+        }
+        let scene = doc
+            .default_scene()
+            .or_else(|| doc.scenes().next())
+            .ok_or("invalid: scene required")?;
+        let scene_path = format!("scenes/{}", scene.index());
+        let mut nodes = Vec::<SceneNode>::new();
+        let mut pending: Vec<_> = scene.nodes().map(|node| (node, None)).collect();
+        pending.reverse();
+        while let Some((node, parent)) = pending.pop() {
+            let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+            let world = parent.map_or(local, |index: usize| nodes[index].world * local);
+            let index = nodes.len();
+            nodes.push(SceneNode {
+                key: key(format!("{scene_path}/nodes/{}", node.index())),
+                label: node.name().map(str::to_owned),
+                parent,
+                local,
+                world,
+                primitives: node
+                    .mesh()
+                    .map_or_else(Vec::new, |mesh| mesh_parts[mesh.index()].clone().collect()),
+            });
+            let children: Vec<_> = node.children().collect();
+            pending.extend(children.into_iter().rev().map(|child| (child, Some(index))));
+        }
+        let scene_key = key(scene_path);
+        Ok(Self {
+            model: ModelData {
+                source_sha256: identity.closure_sha256.clone(),
+                meshes: mesh_data,
+            },
+            identity,
+            scene: scene_key,
+            scene_label: scene.name().map(str::to_owned),
+            nodes,
+            primitives,
+            materials,
+            retained_bytes: [files.bytes, plan.cpu + image_bytes, plan.gpu + image_bytes],
+        })
+    }
+
+    /// Revalidate raw bytes and dependencies before using a persisted identity.
+    pub fn restore(
+        asset_root: &Path,
+        path: &str,
+        expected: &SceneIdentity,
+    ) -> Result<Self, String> {
+        let candidate = Self::load(asset_root, path)?;
+        if &candidate.identity != expected {
+            return Err("invalid: persisted scene closure identity differs".into());
+        }
+        Ok(candidate)
+    }
+
+    pub fn select(
+        &self,
+        label: &str,
+        offset: [f32; 3],
+    ) -> Result<impl Iterator<Item = (usize, Mat4)> + '_, String> {
+        let mut matches = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.label.as_deref() == Some(label));
+        let (index, _) = matches
+            .next()
+            .ok_or_else(|| format!("invalid: scene has no node named {label:?}"))?;
+        if matches.next().is_some() {
+            return Err(format!("invalid: scene node name {label:?} is ambiguous"));
+        }
+        let translation = Mat4::from_translation(Vec3::from(offset));
+        let mut subtree = BTreeSet::from([index]);
+        let mut draws = Vec::new();
+        for (child, node) in self.nodes.iter().enumerate().skip(index) {
+            if child != index && !node.parent.is_some_and(|parent| subtree.contains(&parent)) {
+                break;
+            }
+            subtree.insert(child);
+            let world = translation * node.world;
+            if !world.is_finite() {
+                return Err("invalid: nonfinite scene instance matrix".into());
+            }
+            draws.extend(node.primitives.iter().map(|&primitive| (primitive, world)));
+        }
+        if draws.is_empty() {
+            return Err(format!("invalid: scene node {label:?} has no mesh"));
+        }
+        Ok(draws.into_iter())
+    }
+}
+
+struct DependencyReader<'a> {
+    root: &'a Path,
+    directory: &'a Path,
+    files: BTreeMap<String, Arc<[u8]>>,
+    bytes: usize,
+}
+
+impl DependencyReader<'_> {
+    fn read(&mut self, uri: &str) -> Result<Arc<[u8]>, String> {
+        if let Some(existing) = self.files.get(uri) {
+            return Ok(Arc::clone(existing));
+        }
+        if self.files.len() >= assets::MAX_ASSETS {
+            return Err("resource limit: scene dependency count".into());
+        }
+        let path = inside_root(self.root, self.directory, uri)?;
+        let bytes: Arc<[u8]> = assets::read_blob(&path)?.into();
+        self.bytes += bytes.len();
+        if self.bytes > assets::MAX_RAW_TOTAL {
+            return Err("resource limit: scene dependency bytes".into());
+        }
+        self.files.insert(uri.to_owned(), Arc::clone(&bytes));
+        Ok(bytes)
+    }
+}
+
+fn inside_root(root: &Path, directory: &Path, path: &str) -> Result<PathBuf, String> {
+    if path.is_empty()
+        || path.len() > 256
+        || path
+            .chars()
+            .any(|c| c.is_control() || "\\:%?#\"<>|*".contains(c))
+        || path.split('/').any(|part| {
+            let device = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+            part.is_empty()
+                || matches!(part, "." | "..")
+                || part.ends_with([' ', '.'])
+                || matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || ((device.starts_with("COM") || device.starts_with("LPT"))
+                    && matches!(
+                        &device[3..],
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    ))
+        })
+    {
+        return Err(format!(
+            "unsupported: local asset path inside root required: {path:?}"
+        ));
+    }
+    let candidate = directory.join(path);
+    assets::regular_path(&candidate, false)?;
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|error| format!("io: {path}: {error}"))?;
+    if !canonical.starts_with(root) {
+        return Err(format!("unsupported: asset path escapes root: {path:?}"));
+    }
+    Ok(canonical)
+}
+
+fn pack_external_buffers(raw: &[u8], files: &mut DependencyReader<'_>) -> Result<Vec<u8>, String> {
+    if raw.len() > assets::MAX_JSON {
+        return Err("resource limit: glTF JSON 1MiB".into());
+    }
+    let mut json = document::unique_json(raw)?;
+    assets::reject_features(&json)?;
+    let buffers = json["buffers"]
+        .as_array()
+        .filter(|buffers| !buffers.is_empty())
+        .ok_or("invalid: external glTF buffers required")?;
+    if buffers.len() > assets::MAX_ASSETS {
+        return Err("resource limit: glTF buffer count".into());
+    }
+    let mut addresses = Vec::new();
+    let mut bin = Vec::new();
+    for buffer in buffers {
+        let uri = buffer["uri"]
+            .as_str()
+            .ok_or("unsupported: local external buffer required")?;
+        let bytes = files.read(uri)?;
+        let length = number(&buffer["byteLength"], "buffer byteLength")?;
+        if length == 0 || length != bytes.len() {
+            return Err(format!("invalid: buffer {uri:?} length"));
+        }
+        bin.resize((bin.len() + 3) & !3, 0);
+        addresses.push((bin.len(), length));
+        if bin.len() + length > assets::MAX_RAW_TOTAL {
+            return Err("resource limit: expanded buffer bytes".into());
+        }
+        bin.extend_from_slice(&bytes);
+    }
+    let views = json["bufferViews"]
+        .as_array_mut()
+        .ok_or("invalid: bufferViews required")?;
+    for view in views {
+        let index = number(&view["buffer"], "bufferView buffer")?;
+        let (base, buffer_length) = *addresses
+            .get(index)
+            .ok_or("invalid: bufferView buffer index")?;
+        let offset = view
+            .get("byteOffset")
+            .map_or(Ok(0), |n| number(n, "bufferView byteOffset"))?;
+        let length = number(&view["byteLength"], "bufferView byteLength")?;
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > buffer_length)
+        {
+            return Err("invalid: bufferView exceeds its original external buffer".into());
+        }
+        view["buffer"] = json!(0);
+        view["byteOffset"] = json!(base + offset);
+    }
+    json["buffers"] = json!([{ "byteLength": bin.len() }]);
+    let mut json = serde_json::to_vec(&json).map_err(|error| error.to_string())?;
+    json.resize((json.len() + 3) & !3, b' ');
+    bin.resize((bin.len() + 3) & !3, 0);
+    let total = 28 + json.len() + bin.len();
+    let mut packed = Vec::with_capacity(total);
+    packed.extend_from_slice(b"glTF");
+    packed.extend_from_slice(&2_u32.to_le_bytes());
+    packed.extend_from_slice(&(total as u32).to_le_bytes());
+    packed.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    packed.extend_from_slice(b"JSON");
+    packed.extend(json);
+    packed.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    packed.extend_from_slice(b"BIN\0");
+    packed.extend(bin);
+    Ok(packed)
+}
+
+fn number(value: &Value, field: &str) -> Result<usize, String> {
+    value
+        .as_u64()
+        .and_then(|value| value.try_into().ok())
+        .ok_or_else(|| format!("invalid: {field}"))
+}
+
+fn build_identity(
+    raw: &[u8],
+    files: &BTreeMap<String, Arc<[u8]>>,
+) -> Result<SceneIdentity, String> {
+    let root_sha256 = sha256_hex(raw);
+    let dependencies: Vec<_> = files
+        .iter()
+        .map(|(uri, bytes)| SceneDependency {
+            uri: uri.clone(),
+            sha256: sha256_hex(bytes),
+            byte_length: bytes.len(),
+        })
+        .collect();
+    let payload =
+        serde_json::to_vec(&(SCENE_ASSET_VERSION, &root_sha256, raw.len(), &dependencies))
+            .map_err(|error| error.to_string())?;
+    Ok(SceneIdentity {
+        version: SCENE_ASSET_VERSION,
+        root_sha256,
+        closure_sha256: sha256_hex(&payload),
+        byte_length: raw.len(),
+        dependencies,
+    })
+}

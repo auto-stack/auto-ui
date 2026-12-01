@@ -22,6 +22,7 @@ pub struct GpuMesh {
     pub device_ordinal: Option<u64>,
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
+    pub index_format: wgpu::IndexFormat,
     pub index_count: u32,
 }
 
@@ -65,6 +66,25 @@ impl MeshStore {
         model: &ModelData,
         mesh_index: usize,
     ) -> Result<(String, u32), RendererError> {
+        self.get_or_upload_indexed(gpu, model, mesh_index, false)
+    }
+
+    pub fn get_or_upload_scene(
+        &mut self,
+        gpu: &GpuDevice,
+        model: &ModelData,
+        mesh_index: usize,
+    ) -> Result<(String, u32), RendererError> {
+        self.get_or_upload_indexed(gpu, model, mesh_index, true)
+    }
+
+    fn get_or_upload_indexed(
+        &mut self,
+        gpu: &GpuDevice,
+        model: &ModelData,
+        mesh_index: usize,
+        allow_u32: bool,
+    ) -> Result<(String, u32), RendererError> {
         // Resource-key misses must not bypass the host generation check.
         // Native handles from separate wgpu Instances can compare equal;
         // the host token, rather than that comparison, is the public proof.
@@ -78,22 +98,19 @@ impl MeshStore {
             ));
         }
         self.device_ordinal = Some(gpu.token().ordinal);
-        let key = (
-            model.source_sha256.clone(),
-            model
-                .meshes
-                .get(mesh_index)
-                .ok_or_else(|| RendererError::ReportIo("mesh index".into()))?
-                .name
-                .clone(),
-        );
+        let mesh = model.meshes.get(mesh_index)
+            .ok_or_else(|| RendererError::ReportIo("mesh index".into()))?;
+        let key = (model.source_sha256.clone(), mesh.name.clone());
         if let Some(existing) = self.meshes.get(&key) {
+            if !allow_u32 && existing.index_format == wgpu::IndexFormat::Uint32 {
+                return Err(RendererError::ReportIo(format!("mesh '{}' exceeds u16 index range", mesh.name)));
+            }
             if existing.device_ordinal != Some(gpu.token().ordinal) {
                 return Err(RendererError::ReportIo("mesh device mismatch".into()));
             }
             return Ok((key.1.clone(), existing.index_count));
         }
-        let result = self.get_or_upload_with(gpu.device(), gpu.queue(), model, mesh_index)?;
+        let result = self.upload_indexed_with(gpu.device(), gpu.queue(), model, mesh_index, allow_u32)?;
         std::sync::Arc::get_mut(self.meshes.get_mut(&key).unwrap())
             .unwrap()
             .device_ordinal = Some(gpu.token().ordinal);
@@ -107,6 +124,17 @@ impl MeshStore {
         queue: &wgpu::Queue,
         model: &ModelData,
         mesh_index: usize,
+    ) -> Result<(String, u32), RendererError> {
+        self.upload_indexed_with(device, queue, model, mesh_index, false)
+    }
+
+    fn upload_indexed_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        model: &ModelData,
+        mesh_index: usize,
+        allow_u32: bool,
     ) -> Result<(String, u32), RendererError> {
         if self.device.as_ref().is_some_and(|old| old != device) {
             return Err(RendererError::ReportIo(
@@ -130,6 +158,9 @@ impl MeshStore {
         }
         let key = (model.source_sha256.clone(), mesh.name.clone());
         if let Some(m) = self.meshes.get(&key) {
+            if !allow_u32 && m.index_format == wgpu::IndexFormat::Uint32 {
+                return Err(RendererError::ReportIo(format!("mesh '{}' exceeds u16 index range", mesh.name)));
+            }
             return Ok((mesh.name.clone(), m.index_count));
         }
         let visual = mesh.visual.as_ref();
@@ -164,16 +195,20 @@ impl MeshStore {
                 verts.extend_from_slice(&visual.unwrap().uv[i]);
             }
         }
-        if mesh.indices.iter().any(|i| *i > u16::MAX as u32) {
-            return Err(RendererError::ReportIo(format!(
-                "mesh '{}' exceeds u16 index range (this slice targets the small frozen GLBs)",
-                mesh.name
-            )));
-        }
-        let mut indices: Vec<u8> = Vec::with_capacity(mesh.indices.len() * 2);
-        for idx in &mesh.indices {
-            indices.extend_from_slice(&(*idx as u16).to_ne_bytes());
-        }
+        let (index_format, mut indices) = if mesh.indices.iter().any(|i| *i > u16::MAX as u32) {
+            if !allow_u32 {
+                return Err(RendererError::ReportIo(format!("mesh '{}' exceeds u16 index range", mesh.name)));
+            }
+            (
+                wgpu::IndexFormat::Uint32,
+                mesh.indices.iter().flat_map(|index| index.to_ne_bytes()).collect::<Vec<_>>(),
+            )
+        } else {
+            (
+                wgpu::IndexFormat::Uint16,
+                mesh.indices.iter().flat_map(|index| (*index as u16).to_ne_bytes()).collect(),
+            )
+        };
         // Queue writes require four-byte alignment; draw count excludes padding.
         indices.resize((indices.len() + 3) & !3, 0);
         device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -262,6 +297,7 @@ impl MeshStore {
                 device_ordinal: None,
                 vertex_buf,
                 index_buf,
+                index_format,
                 index_count,
             }),
         );
@@ -414,6 +450,10 @@ fn transformed_normal(model: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     let b = model[1].xyz;
     let c = model[2].xyz;
     let determinant = dot(a, cross(b, c));
+    if (determinant == 0.0) {
+        let cofactor = cross(b, c) * normal.x + cross(c, a) * normal.y + cross(a, b) * normal.z;
+        return normalize(select(normal, cofactor, dot(cofactor, cofactor) > 0.0));
+    }
     return normalize((cross(b, c) * normal.x + cross(c, a) * normal.y + cross(a, b) * normal.z) / determinant);
 }
 
@@ -487,6 +527,7 @@ pub struct MeshPipeline {
     shadow_double: wgpu::RenderPipeline,
     shadow_texture: wgpu::RenderPipeline,
     shadow_texture_double: wgpu::RenderPipeline,
+    mirrored: Option<MirroredMeshes>,
     target_format: wgpu::TextureFormat,
     editor_grid: Option<super::editor_grid::EditorGrid>,
     editor_grid_enabled: bool,
@@ -508,6 +549,11 @@ pub struct MeshPipeline {
     /// content (review r2 F04: the old `Scene3d` branch returned `None` and
     /// silently passed the ownership check).
     pub device_ordinal: Option<u64>,
+}
+
+struct MirroredMeshes {
+    color: [wgpu::RenderPipeline; 4],
+    shadow: [wgpu::RenderPipeline; 4],
 }
 
 impl MeshPipeline {
@@ -600,11 +646,25 @@ impl MeshPipeline {
         Ok(out)
     }
 
+    pub fn new_scene(gpu: &GpuDevice, target_format: wgpu::TextureFormat) -> Result<Self, RendererError> {
+        let mut out = Self::new_with_profile(gpu.device(), target_format, true)?;
+        out.device_ordinal = Some(gpu.token().ordinal);
+        Ok(out)
+    }
+
     /// Raw-device variant (Iced seam).
     pub fn new_with(
         device: &wgpu::Device,
         _queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
+    ) -> Result<Self, RendererError> {
+        Self::new_with_profile(device, target_format, false)
+    }
+
+    fn new_with_profile(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        scene_asset: bool,
     ) -> Result<Self, RendererError> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("agp3d"),
@@ -852,7 +912,7 @@ impl MeshPipeline {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attributes,
         };
-        let make_color = |textured: bool, double: bool| {
+        let make_color = |textured: bool, double: bool, front_face| {
             let plain_layout = mk_layout("model double sided color", &color_layout);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("model visual color"),
@@ -878,6 +938,7 @@ impl MeshPipeline {
                     targets: &[color_target.clone()],
                 }),
                 primitive: wgpu::PrimitiveState {
+                    front_face,
                     cull_mode: if double { None } else { Some(wgpu::Face::Back) },
                     ..Default::default()
                 },
@@ -887,7 +948,7 @@ impl MeshPipeline {
                 cache: None,
             })
         };
-        let make_shadow = |textured: bool, double: bool| {
+        let make_shadow = |textured: bool, double: bool, front_face| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("model visual shadow"),
                 layout: Some(&mk_layout("model visual shadow layout", &shadow_layout)),
@@ -903,6 +964,7 @@ impl MeshPipeline {
                 },
                 fragment: None,
                 primitive: wgpu::PrimitiveState {
+                    front_face,
                     cull_mode: if double { None } else { Some(wgpu::Face::Back) },
                     ..Default::default()
                 },
@@ -912,12 +974,17 @@ impl MeshPipeline {
                 cache: None,
             })
         };
-        let color_double = make_color(false, true);
-        let color_texture = make_color(true, false);
-        let color_texture_double = make_color(true, true);
-        let shadow_double = make_shadow(false, true);
-        let shadow_texture = make_shadow(true, false);
-        let shadow_texture_double = make_shadow(true, true);
+        let ccw = wgpu::FrontFace::Ccw;
+        let color_double = make_color(false, true, ccw);
+        let color_texture = make_color(true, false, ccw);
+        let color_texture_double = make_color(true, true, ccw);
+        let shadow_double = make_shadow(false, true, ccw);
+        let shadow_texture = make_shadow(true, false, ccw);
+        let shadow_texture_double = make_shadow(true, true, ccw);
+        let mirrored = scene_asset.then(|| MirroredMeshes {
+            color: std::array::from_fn(|i| make_color(i >= 2, i % 2 == 1, wgpu::FrontFace::Cw)),
+            shadow: std::array::from_fn(|i| make_shadow(i >= 2, i % 2 == 1, wgpu::FrontFace::Cw)),
+        });
         if let Some(msg) = crate::renderer::pipeline::pop_error_scope_blocking(device) {
             return Err(RendererError::BadShader {
                 stage: "3d mesh",
@@ -932,6 +999,7 @@ impl MeshPipeline {
             shadow_double,
             shadow_texture,
             shadow_texture_double,
+            mirrored,
             target_format,
             editor_grid: None,
             editor_grid_enabled: false,
@@ -1048,7 +1116,7 @@ impl MeshPipeline {
 
         // Instance buffer, grouped by mesh for one draw per mesh group.
         let mut model_bytes: Vec<u8> = Vec::with_capacity(instances.len() * 64);
-        let mut groups: Vec<(&GpuMesh, u32, u32)> = Vec::new(); // (mesh, first, count)
+        let mut groups: Vec<(&GpuMesh, bool, u32, u32)> = Vec::new();
         for inst in instances {
             if let Some(mesh) = store.get(&inst.mesh.0, &inst.mesh.1) {
                 if model_bytes.len() / 64 >= MAX_INSTANCES {
@@ -1056,9 +1124,10 @@ impl MeshPipeline {
                 }
                 let first = (model_bytes.len() / 64) as u32;
                 model_bytes.extend_from_slice(&mat4_bytes(&inst.model));
+                let flip = self.mirrored.is_some() && inst.model.determinant() < 0.0;
                 match groups.last_mut() {
-                    Some((g, _, count)) if std::ptr::eq(*g, mesh) => *count += 1,
-                    _ => groups.push((mesh, first, 1)),
+                    Some((g, same_face, _, count)) if std::ptr::eq(*g, mesh) && *same_face == flip => *count += 1,
+                    _ => groups.push((mesh, flip, first, 1)),
                 }
             }
         }
@@ -1089,15 +1158,14 @@ impl MeshPipeline {
             });
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-            for (mesh, first, count) in &groups {
-                pass.set_pipeline(match (mesh.texture.is_some(), mesh.double_sided) {
-                    (true, true) => &self.shadow_texture_double,
-                    (true, false) => &self.shadow_texture,
-                    (false, true) => &self.shadow_double,
-                    (false, false) => &self.shadow_pipeline,
-                });
+            for (mesh, flip, first, count) in &groups {
+                let kind = usize::from(mesh.texture.is_some()) * 2 + usize::from(mesh.double_sided);
+                let standard = [&self.shadow_pipeline, &self.shadow_double, &self.shadow_texture, &self.shadow_texture_double];
+                let pipeline = self.mirrored.as_ref().filter(|_| *flip)
+                    .map_or(standard[kind], |mirrored| &mirrored.shadow[kind]);
+                pass.set_pipeline(pipeline);
                 pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint16);
+                pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
                 pass.draw_indexed(0..mesh.index_count, 0, *first..*first + *count);
             }
         }
@@ -1134,18 +1202,17 @@ impl MeshPipeline {
             });
             pass.set_pipeline(&self.color_pipeline);
             pass.set_bind_group(0, &self.color_bind_group, &[]);
-            for (mesh, first, count) in &groups {
-                pass.set_pipeline(match (mesh.texture.is_some(), mesh.double_sided) {
-                    (true, true) => &self.color_texture_double,
-                    (true, false) => &self.color_texture,
-                    (false, true) => &self.color_double,
-                    (false, false) => &self.color_pipeline,
-                });
+            for (mesh, flip, first, count) in &groups {
+                let kind = usize::from(mesh.texture.is_some()) * 2 + usize::from(mesh.double_sided);
+                let standard = [&self.color_pipeline, &self.color_double, &self.color_texture, &self.color_texture_double];
+                let pipeline = self.mirrored.as_ref().filter(|_| *flip)
+                    .map_or(standard[kind], |mirrored| &mirrored.color[kind]);
+                pass.set_pipeline(pipeline);
                 if let Some(binding) = &mesh.texture_bind_group {
                     pass.set_bind_group(1, binding, &[]);
                 }
                 pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint16);
+                pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
                 pass.draw_indexed(0..mesh.index_count, 0, *first..*first + *count);
                 draws += 1;
             }

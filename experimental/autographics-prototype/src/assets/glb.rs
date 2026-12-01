@@ -122,56 +122,24 @@ fn collect_node(
     if let Some(mesh) = node.mesh() {
         let name = mesh.name().unwrap_or("mesh").to_string();
         for (i, primitive) in mesh.primitives().enumerate() {
-            let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|d| &d.0[..]));
-            let positions: Vec<[f32; 3]> = reader
-                .read_positions()
-                .ok_or_else(|| AssetError::Parse(format!("{name}#{i}: no POSITION")))?
-                .collect();
-            let raw_normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .ok_or_else(|| AssetError::Parse(format!("{name}#{i}: no NORMAL")))?
-                .collect();
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(gltf::mesh::util::ReadIndices::U16(it)) => it.map(|v| v as u32).collect(),
-                Some(gltf::mesh::util::ReadIndices::U32(it)) => it.collect(),
-                Some(gltf::mesh::util::ReadIndices::U8(it)) => it.map(|v| v as u32).collect(),
-                None => (0..positions.len() as u32).collect(),
-            };
+            let mut mesh = decode_primitive(
+                &primitive,
+                |buffer| buffers.get(buffer.index()).map(|d| &d.0[..]),
+                format!("{name}#{i}"),
+            )?;
 
             // Bake the node transform into the vertices (positions w=1,
             // normals through the inverse-transpose rotation part).
             let normal_matrix = Mat3::from_mat4(global).inverse().transpose();
-            let positions: Vec<[f32; 3]> = positions
-                .iter()
-                .map(|p| {
-                    let v = global * Vec4::new(p[0], p[1], p[2], 1.0);
-                    [v.x, v.y, v.z]
-                })
-                .collect();
-            let normals: Vec<[f32; 3]> = raw_normals
-                .iter()
-                .map(|n| {
-                    let v = normal_matrix * Vec3::new(n[0], n[1], n[2]);
-                    let v = v.normalize_or_zero();
-                    [v.x, v.y, v.z]
-                })
-                .collect();
-
-            let material = primitive.material();
-            let pbr = material.pbr_metallic_roughness();
-            out.push(MeshData {
-                visual: None,
-                name: format!("{name}#{i}"),
-                positions,
-                normals,
-                indices,
-                material: MaterialDef {
-                    name: material.name().unwrap_or("material").to_string(),
-                    base_color: pbr.base_color_factor(),
-                    metallic: pbr.metallic_factor(),
-                    roughness: pbr.roughness_factor(),
-                },
-            });
+            for point in &mut mesh.positions {
+                let v = global * Vec4::new(point[0], point[1], point[2], 1.0);
+                *point = [v.x, v.y, v.z];
+            }
+            for normal in &mut mesh.normals {
+                let v = normal_matrix * Vec3::from(*normal);
+                *normal = v.normalize_or_zero().to_array();
+            }
+            out.push(mesh);
         }
     }
     let _ = doc;
@@ -179,4 +147,40 @@ fn collect_node(
         collect_node(doc, buffers, &child, global, out)?;
     }
     Ok(())
+}
+
+/// Read one already-admitted primitive in mesh-local coordinates.
+pub fn decode_primitive<'doc, 'data>(
+    primitive: &'doc gltf::Primitive<'doc>,
+    buffer: impl Clone + Fn(gltf::Buffer<'doc>) -> Option<&'data [u8]>,
+    name: String,
+) -> Result<MeshData, AssetError> {
+    let reader = primitive.reader(buffer);
+    let positions: Vec<_> = reader
+        .read_positions()
+        .ok_or_else(|| AssetError::Parse(format!("{name}: no POSITION")))?
+        .collect();
+    let normals = reader
+        .read_normals()
+        .ok_or_else(|| AssetError::Parse(format!("{name}: no NORMAL")))?
+        .collect();
+    let indices = match reader.read_indices() {
+        Some(indices) => indices.into_u32().collect(),
+        None => (0..positions.len() as u32).collect(),
+    };
+    let material = primitive.material();
+    let pbr = material.pbr_metallic_roughness();
+    Ok(MeshData {
+        visual: None,
+        name,
+        positions,
+        normals,
+        indices,
+        material: MaterialDef {
+            name: material.name().unwrap_or("material").to_string(),
+            base_color: pbr.base_color_factor(),
+            metallic: pbr.metallic_factor(),
+            roughness: pbr.roughness_factor(),
+        },
+    })
 }

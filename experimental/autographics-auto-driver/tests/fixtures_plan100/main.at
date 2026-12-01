@@ -1,0 +1,14 @@
+use resources: room
+node AssetDemo {
+    view-3d {
+        model3d left {
+            asset: room
+            instance: "left"
+            position: (0.0, 0.0, 0.0)
+        }
+        model3d right {
+            asset: room
+            instance: "right"
+        }
+    }
+}

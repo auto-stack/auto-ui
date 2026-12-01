@@ -70,6 +70,7 @@ fn staged_same_device_last_pin_u16_boundary_and_aligned_actual_draw() {
         .add_surface(
             [800.0, 400.0],
             SurfaceContent::Scene3d(Box::new(Scene3dContent {
+                hud_overlay: None,
                 store,
                 mesh,
                 instances: vec![MeshInstance {

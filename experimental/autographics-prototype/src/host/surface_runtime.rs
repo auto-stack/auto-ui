@@ -809,10 +809,30 @@ impl SurfaceRuntime {
                     .next()
                     .unwrap_or(CompositionError::UnknownSurface(id))
             })?;
-        if self.slots.remove(&id).is_some() {
+        self.drop_surface_slot(id);
+        Ok(())
+    }
+
+    /// Close a view and its surface atomically. If another owner still views
+    /// or mounts the surface, the closing view stays live for a later retry.
+    pub fn drop_viewed_surface(&mut self, view: ViewId) -> Result<(), CompositionError> {
+        let surface = self.graph.view(view)?.desc.surface;
+        self.graph
+            .submit(&[
+                CompositionChange::RemoveView(view),
+                CompositionChange::RemoveSurface(surface),
+            ])
+            .map_err(|errors| {
+                errors.into_iter().next().unwrap_or(CompositionError::UnknownView(view))
+            })?;
+        self.drop_surface_slot(surface);
+        Ok(())
+    }
+
+    fn drop_surface_slot(&mut self, surface: SurfaceId) {
+        if self.slots.remove(&surface).is_some() {
             self.stats.target_drops += 1;
         }
-        Ok(())
     }
 
     /// Resize a surface transactionally: the new GPU target is prepared (and

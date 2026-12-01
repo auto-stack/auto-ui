@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 pub mod age_session;
 pub mod tilemap;
+pub mod scene_asset;
 use age_session::AgeSession;
 #[derive(Clone, Copy, Debug)]
 pub enum Scalar {

@@ -1,0 +1,1 @@
+let room = scene3d.load("assets/room.gltf")
