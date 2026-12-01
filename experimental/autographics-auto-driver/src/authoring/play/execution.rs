@@ -116,7 +116,12 @@ mod native {
     use ace_native::acmod::generated_world::{
         self, Argument, Frame, ScalarKind, World, WORLD_ENTRY,
     };
-    use std::collections::BTreeMap;
+    use auto_lang_core::{
+        ast::{Expr, Stmt, StoreKind, Type},
+        parser::Parser,
+    };
+    use auto_val::Op;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn tables(api: Api) -> BTreeMap<String, ScalarKind> {
         use ScalarKind::{Float, Int};
@@ -139,6 +144,16 @@ mod native {
                 ("_ag_char_nodes", Int),
                 ("_ag_char_solids", Int),
                 ("_ag_char_w", Float),
+            ]);
+        }
+        if matches!(api, Api::Character3V1 | Api::Camera3V1) {
+            tables.extend([
+                ("ag_char3_move::_ag_char3_eff", Int),
+                ("_ag_char3_ids", Int),
+                ("_ag_char3_member", Int),
+                ("_ag_char3_nodes", Int),
+                ("_ag_char3_solids", Int),
+                ("_ag_char3_w", Float),
             ]);
         }
         if api == Api::Objects2V1 {
@@ -213,6 +228,11 @@ mod native {
                 frames.insert(name.into(), call(&[Int, Int]));
             }
         }
+        if matches!(api, Api::Character3V1 | Api::Camera3V1) {
+            for name in ["_ag_char3_map", "_ag_char3_input"] {
+                frames.insert(name.into(), call(&[Int, Int]));
+            }
+        }
         if matches!(api, Api::Camera2V1 | Api::Objects2V1) {
             for name in [
                 "_ag_cam2_status",
@@ -250,20 +270,96 @@ mod native {
                 frames.insert(name.into(), float_read(&[Int]));
             }
         }
+        if api == Api::Camera3V1 {
+            frames.insert("_ag_cam3_basis".into(), call(&[Float, Float, Float, Float]));
+            frames.insert("_ag_cam3_orbit".into(), call(&[Float, Float, Float]));
+            for name in [
+                "_ag_cam3_status",
+                "_ag_cam3_target",
+                "_ag_cam3_run",
+                "_ag_cam3_tick",
+                "_ag_cam3_proj_v",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            for name in [
+                "_ag_cam3_yaw_v",
+                "_ag_cam3_pitch_v",
+                "_ag_cam3_dist_v",
+                "_ag_cam3_size_v",
+            ] {
+                frames.insert(name.into(), float_read(&[]));
+            }
+        }
         frames
     }
 
     fn admitted_api(snapshot: &SourceSnapshot) -> Result<Api, String> {
         let api = Api::parse(&snapshot.version)?;
         match api {
-            Api::SegmentV3 | Api::SweepV4 | Api::CharacterV1 | Api::Camera2V1 | Api::Objects2V1 => {
-                Ok(api)
-            }
+            Api::SegmentV3
+            | Api::SweepV4
+            | Api::CharacterV1
+            | Api::Character3V1
+            | Api::Camera2V1
+            | Api::Camera3V1
+            | Api::Objects2V1 => Ok(api),
             _ => Err(format!(
                 "AC spatial playback has no checked frame contract for {}",
                 snapshot.version
             )),
         }
+    }
+
+    fn float_locals(api: Api, author: &str) -> Result<BTreeSet<String>, String> {
+        let mut locals = BTreeSet::new();
+        if !matches!(api, Api::Character3V1 | Api::Camera3V1) {
+            return Ok(locals);
+        }
+        let parsed = Parser::from(author)
+            .parse()
+            .map_err(|e| format!("generated movement layout: {e:?}"))?;
+        for statement in parsed.stmts {
+            let Stmt::Fn(function) = statement else {
+                continue;
+            };
+            let mut integer_differences = BTreeSet::new();
+            let mut float_factors = BTreeSet::new();
+            for statement in &function.body.stmts {
+                match statement {
+                    Stmt::Store(store) if matches!(store.kind, StoreKind::Var) => {
+                        match (&store.ty, &store.expr) {
+                            (Type::Unknown, Expr::Bina(left, Op::Sub, right))
+                                if matches!(left.as_ref(), Expr::Ident(_))
+                                    && matches!(right.as_ref(), Expr::Ident(_)) =>
+                            {
+                                integer_differences.insert(store.name.as_str());
+                            }
+                            (_, Expr::Float(..)) => {
+                                float_factors.insert(store.name.as_str());
+                            }
+                            _ => {}
+                        }
+                    }
+                    Stmt::Expr(Expr::Bina(target, Op::Asn, value)) => {
+                        let Expr::Ident(name) = target.as_ref() else {
+                            continue;
+                        };
+                        let Expr::Bina(left, Op::Mul, factor) = value.as_ref() else {
+                            continue;
+                        };
+                        if integer_differences.contains(name.as_str())
+                            && matches!(left.as_ref(), Expr::Ident(left) if left == name)
+                            && matches!(factor.as_ref(), Expr::Ident(factor) if float_factors.contains(factor.as_str()))
+                        {
+                            locals.insert(format!("{}::{name}", function.name));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(locals)
     }
 
     fn sources<'a>(
@@ -286,12 +382,16 @@ mod native {
     ) -> Result<(), String> {
         let api = admitted_api(snapshot)?;
         let snapshot = SourceSnapshot::from_bytes_for(&snapshot.path, snapshot.bytes.clone(), api)?;
-        generated_world::build_with_tables(
-            &sources(&snapshot, &editor.document.hash()?)?,
+        let scene_digest = editor.document.hash()?;
+        let sources = sources(&snapshot, &scene_digest)?;
+        let locals = float_locals(api, sources[1].1)?;
+        generated_world::build_with_layout(
+            &sources,
             &frames(api),
             out,
             collections_lib,
             &tables(api),
+            &locals.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         .map_err(|e| e.to_string())
     }
@@ -302,11 +402,15 @@ mod native {
         path: &Path,
     ) -> Result<World, String> {
         let api = admitted_api(snapshot)?;
-        World::open_with_tables(
+        let scene_digest = editor.document.hash()?;
+        let sources = sources(snapshot, &scene_digest)?;
+        let locals = float_locals(api, sources[1].1)?;
+        World::open_with_layout(
             path,
-            &sources(snapshot, &editor.document.hash()?)?,
+            &sources,
             &frames(api),
             &tables(api),
+            &locals.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         .map_err(|e| e.to_string())
     }
