@@ -6,7 +6,7 @@
 
 | 新立计划 | 首版范围 |
 |---|---|
-| [127 DataTableView](127-data-table-view.md) | r1、0/8。026 数据表、受控排序与选择、086 分页，核验可选 126 固定行高虚拟化 |
+| [127 DataTableView](archived/127-data-table-view.md) | r4 Phase 2 已落主归档。Windows VM 和 Vue 定向验收通过。Linux 两轨见 [DEBT-014](debts.md#debt-014-datatableview-的-linux-平台验收)。 |
 | [128 DatePicker / DateRangePicker](128-date-picker-and-date-range-picker.md) | r1、0/8。016 可操作月格、单日期与范围、手输与校验 |
 | [129 SearchField / FilterBar](129-search-field-and-filter-bar.md) | r1、0/8。027 即时搜索、AssetBrowser 先输入后提交与类型筛选 |
 | [130 FontPicker](130-font-picker.md) | r1、0/8。字体列表、真实预览、受控选择及 Reader 适配说明 |

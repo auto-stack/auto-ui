@@ -114,6 +114,11 @@ impl VueGenerator {
         match normalized_tag.as_str() {
             // === Button ===
             "button" => {
+                if let Some(AuraPropValue::Expr(expr)) = props.get("aria-pressed") {
+                    if let Ok(value) = self.expr_to_vue_bound_value(expr) {
+                        attrs.push(format!(":aria-pressed=\"{}\"", value));
+                    }
+                }
                 // Handle variant prop (default, secondary, destructive, outline, ghost, link)
                 // `submit` 是行为语义（form submit 布线，extract 层消费），
                 // 非视觉变体——不下发 shadcn Button（其 variant 表无此值）。
@@ -1800,6 +1805,13 @@ impl VueGenerator {
             }
 
             "table_head" | "table_cell" => {
+                if normalized_tag == "table_head" {
+                    if let Some(AuraPropValue::Expr(expr)) = props.get("aria-sort") {
+                        if let Ok(value) = self.expr_to_vue_bound_value(expr) {
+                            attrs.push(format!(":aria-sort=\"{}\"", value));
+                        }
+                    }
+                }
                 // class
                 self.push_style_class(&mut attrs, props);
                 // text becomes slot content

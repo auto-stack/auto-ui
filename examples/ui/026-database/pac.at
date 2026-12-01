@@ -33,3 +33,7 @@ dep pagination {
 dep tree_view {
     path: "../../../packages/tree-view"
 }
+
+dep data_table_view {
+    path: "../../../packages/data-table-view"
+}

@@ -1,0 +1,39 @@
+pub type DataTableColumn {
+    key str
+    label str
+    align str
+    sortable bool
+}
+
+pub type DataTableCell {
+    key str
+    text str
+}
+
+pub type DataTableRow {
+    id str
+    cells List<DataTableCell>
+    disabled bool
+}
+
+pub type TableDisplayColumn {
+    key str
+    label str
+    text str
+    sortState str
+    sortable bool
+    alignment str
+    justify str
+}
+
+pub type TableDisplayCell {
+    text str
+    alignment str
+    justify str
+}
+
+pub type TableDisplayRow {
+    id str
+    disabled bool
+    cells List<TableDisplayCell>
+}

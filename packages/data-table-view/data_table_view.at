@@ -1,0 +1,341 @@
+use auto.json
+use table_data: DataTableColumn, DataTableRow, TableDisplayRow, TableDisplayCell, TableDisplayColumn
+
+fn table_state_signature(parts List) str { return json.stringify(parts) }
+
+fn table_column(columns List<DataTableColumn>, key str) int {
+    var i int = 0
+    for column in columns {
+        if column.key == key { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn table_row(rows List<DataTableRow>, id str) int {
+    var i int = 0
+    for row in rows {
+        if row.id == id { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn table_problem(columns List<DataTableColumn>, rows List<DataTableRow>, status str) str {
+    if status != "ready" && status != "loading" && status != "empty" && status != "error" {
+        return "DataTableView: invalid_status"
+    }
+    var i int = 0
+    for column in columns {
+        if column.key == "" { return "DataTableView: empty_column_key" }
+        if table_column(columns, column.key) != i { return "DataTableView: duplicate_column_key" }
+        i = i + 1
+    }
+    i = 0
+    for row in rows {
+        if row.id == "" { return "DataTableView: empty_row_id" }
+        if table_row(rows, row.id) != i { return "DataTableView: duplicate_row_id" }
+        i = i + 1
+    }
+    return ""
+}
+
+fn table_signature(columns List<DataTableColumn>, rows List<DataTableRow>) str {
+    // Use ordered primitive values so each independently supplied record is
+    // compared by value on both tracks. Lengths distinguish nested boundaries.
+    var parts List<str> = []
+    parts.push(columns.len().str())
+    for column in columns {
+        parts.push(column.key)
+        parts.push(column.label)
+        parts.push(column.align)
+        parts.push(if column.sortable == true { "sortable" } else { "fixed" })
+    }
+    parts.push(rows.len().str())
+    for row in rows {
+        parts.push(row.id)
+        parts.push(if row.disabled { "disabled" } else { "enabled" })
+        parts.push(row.cells.len().str())
+        for cell in row.cells {
+            parts.push(cell.key)
+            parts.push(cell.text)
+        }
+    }
+    return json.stringify(parts)
+}
+
+fn table_display(columns List<DataTableColumn>, rows List<DataTableRow>) List<TableDisplayRow> {
+    var result List<TableDisplayRow> = []
+    for row in rows {
+        var projected List<TableDisplayCell> = []
+        for column in columns {
+            var value str = "—"
+            for input in row.cells {
+                if input.key == column.key { value = input.text }
+            }
+            projected.push(TableDisplayCell { text: value, alignment: table_alignment(column.align), justify: table_justify(column.align) })
+        }
+        result.push(TableDisplayRow { id: row.id, disabled: row.disabled, cells: projected })
+    }
+    return result
+}
+
+fn table_alignment(align str) str {
+    if align == "right" { return "text-right" }
+    if align == "center" { return "text-center" }
+    return "text-left"
+}
+
+fn table_justify(align str) str {
+    if align == "right" { return "justify-end" }
+    if align == "center" { return "justify-center" }
+    return "justify-start"
+}
+
+fn table_header(label str, key str, sort_key str, direction str) str {
+    if key == sort_key {
+        if direction == "asc" { return label + " ↑" }
+        if direction == "desc" { return label + " ↓" }
+    }
+    return label
+}
+
+fn table_sort_aria(key str, sort_key str, direction str) str {
+    if key == sort_key {
+        if direction == "asc" { return "ascending" }
+        if direction == "desc" { return "descending" }
+    }
+    return "none"
+}
+
+fn table_columns(columns List<DataTableColumn>, sort_key str, direction str) List<TableDisplayColumn> {
+    var projected List<TableDisplayColumn> = []
+    for column in columns {
+        projected.push(TableDisplayColumn {key: column.key, label: column.label, sortable: column.sortable,
+            text: table_header(column.label, column.key, sort_key, direction), sortState: table_sort_aria(column.key, sort_key, direction),
+            alignment: table_alignment(column.align), justify: table_justify(column.align)})
+    }
+    return projected
+}
+
+fn table_neighbor(rows List<DataTableRow>, id str, step int) int {
+    var index int = if step == 0 { 0 }
+        else if step == 2 { rows.len() - 1 }
+        else { table_row(rows, id) + step }
+    let direction int = if step < 0 || step == 2 { -1 } else { 1 }
+    while index >= 0 && index < rows.len() {
+        if !rows[index].disabled { return index }
+        index = index + direction
+    }
+    return -1
+}
+
+widget DataTableView (columns: List<DataTableColumn> = [], rows: List<DataTableRow> = [], selectedId: str = "", sortKey: str = "", sortDirection: str = "", page: int = 1, pageSize: int = 10, total: int = 0, status: str = "ready", errorMessage: str = "", revision: int = 0, scopeId: str = "", showPageSize: bool = false, pageSizes: List = [10, 25, 50]) {
+    use { package: pagination from "../pagination" }
+
+    msg {
+        Init, Tick, Refresh, Sort(str, str), Select(str, str), Page(str),
+        Focus(str, str, str), Blur(str, str, str), RestoreFocus, Move(str, str, int),
+        "sortRequested"(str), "selectionRequested"(str), "pageRequested"(str)
+    }
+    model {
+        var interval int = 120
+        var instance_token str = ""
+        var generation int = 0
+        var binding str = ""
+        var bindings List<str> = []
+        var seen_signature str = ""
+        var seen_scope str = ""
+        var config_error str = ""
+        var seq int = 0
+        var display_columns List<TableDisplayColumn> = []
+        var display_rows List<TableDisplayRow> = []
+        var focus_kind str = ""
+        var focus_id str = ""
+    }
+    computed {
+        signature => table_state_signature([.scopeId, .revision, .page, .pageSize, .total, .sortKey, .sortDirection, .status, .showPageSize, .pageSizes, table_signature(.columns, .rows)])
+        accepts_actions => .instance_token != "" && .seen_signature == table_state_signature([.scopeId, .revision, .page, .pageSize, .total, .sortKey, .sortDirection, .status, .showPageSize, .pageSizes, table_signature(.columns, .rows)]) && table_problem(.columns, .rows, .status) == "" && (.status == "ready" || .status == "empty")
+    }
+    view {
+        col (style: "w-full min-h-0 min-w-0 gap-2 text-foreground") {
+            if .config_error != "" {
+                text .config_error { style: "p-2 text-sm text-destructive" }
+            } else if .status == "loading" {
+                text "正在加载数据…" { style: "p-2 text-sm text-muted-foreground" }
+            } else if .status == "error" {
+                if .errorMessage == "" {
+                    text "数据加载失败" { style: "p-2 text-sm text-destructive" }
+                } else {
+                    text .errorMessage { style: "p-2 text-sm text-destructive" }
+                }
+            } else {
+                for epoch in .bindings key: epoch {
+                    col (style: "w-full min-h-0 min-w-0 gap-2") {
+                        scroll (orientation: "both", style: "w-full min-w-0 min-h-0 border border-border rounded-md") {
+                            table (style: if .display_columns.len() > 3 { "w-full min-w-[36rem] table-fixed" } else { "w-full table-fixed" }) {
+                                table-header {
+                                    table-row (style: "w-full items-center bg-muted/50") {
+                                        for i, column in .display_columns key: column.key {
+                                            table-head (aria-sort: column.sortState, style: "px-2 py-1 min-w-0") {
+                                                if column.sortable == true {
+                                                    button (id: f"dt-${.instance_token}-column-${i}", title: column.label, variant: "ghost",
+                                                        text: column.text,
+                                                        onclick: .Sort(epoch, column.key), onfocus: .Focus(epoch, "column", column.key),
+                                                        onblur: .Blur(epoch, "column", column.key),
+                                                        onkeydown.enter.self.stop.prevent: .Sort(epoch, column.key),
+                                                        onkeydown.space.self.stop.prevent: .Sort(epoch, column.key),
+                                                        class: "w-full min-w-0 min-h-8 h-auto px-1 text-xs font-semibold text-foreground whitespace-normal " + column.justify + (if .focus_kind == "column" && .focus_id == column.key { " ring-1 ring-primary" } else { "" })) {}
+                                                } else {
+                                                    span (text: column.label, title: column.label, class: "block w-full px-1 text-xs font-semibold truncate " + column.alignment) {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                table-body {
+                                    if .status == "ready" {
+                                        for i, item in .display_rows key: item.id {
+                                            table-row (
+                                                style: if item.id == .selectedId { "w-full items-center bg-primary/15 hover:bg-primary/15" } else { "w-full items-center border-b border-border" }) {
+                                                for j, cell in item.cells {
+                                                    table-cell (style: "px-2 py-1 min-w-0") {
+                                                        if j == 0 {
+                                                            button (id: f"dt-${.instance_token}-row-${i}", title: item.id, text: cell.text,
+                                                                disabled: item.disabled, variant: "ghost", aria-pressed: item.id == .selectedId,
+                                                                onclick: .Select(epoch, item.id), onfocus: .Focus(epoch, "row", item.id),
+                                                                onblur: .Blur(epoch, "row", item.id),
+                                                                onkeydown.up.self.prevent: .Move(epoch, item.id, -1),
+                                                                onkeydown.down.self.prevent: .Move(epoch, item.id, 1),
+                                                                onkeydown.home.self.prevent: .Move(epoch, item.id, 0),
+                                                                onkeydown.end.self.prevent: .Move(epoch, item.id, 2),
+                                                                onkeydown.enter.self.stop.prevent: .Select(epoch, item.id),
+                                                                onkeydown.space.self.stop.prevent: .Select(epoch, item.id),
+                                                                class: "w-full min-w-0 h-8 px-1 text-xs truncate " + cell.justify + (if .focus_kind == "row" && .focus_id == item.id { " ring-1 ring-primary" } else { "" })) {}
+                                                        } else {
+                                                            span (text: cell.text, title: cell.text, class: "block w-full px-1 text-xs truncate " + cell.alignment) {}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if .status == "empty" || .rows.len() == 0 {
+                            text "没有数据" { style: "p-2 text-sm text-muted-foreground" }
+                        }
+                        col (style: "w-full min-w-0 shrink-0 py-1") {
+                            PaginationControl (page: .page, pageSize: .pageSize, total: .total, hideWhenSingle: false,
+                                showPageSize: .showPageSize, pageSizes: .pageSizes, wrap: true,
+                                eventContext: epoch, onchanged: .Page($event)) {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    watch {
+        .columns, .rows, .scopeId, .revision, .page, .pageSize, .total, .sortKey, .sortDirection, .status, .showPageSize, .pageSizes -> {
+            .Refresh()
+        }
+    }
+    on {
+        .Init -> {
+            if .instance_token == "" { .instance_token = str.uuid() }
+            .Refresh()
+        }
+        .Tick -> { .Refresh() }
+        .Refresh -> {
+            let current_signature = .signature
+            if .instance_token != "" && current_signature != .seen_signature {
+                .seen_signature = current_signature
+                .config_error = table_problem(.columns, .rows, .status)
+                if .scopeId != .seen_scope || .status != "ready" || .config_error != "" {
+                    .focus_kind = ""
+                    .focus_id = ""
+                }
+                .seen_scope = .scopeId
+                .generation = .generation + 1
+                .binding = f"${.instance_token}-${.generation}"
+                .bindings = [.binding]
+                if .config_error == "" {
+                    .display_columns = table_columns(.columns, .sortKey, .sortDirection)
+                    .display_rows = table_display(.columns, .rows)
+                } else {
+                    .display_columns = []
+                    .display_rows = []
+                }
+                .RestoreFocus()
+            }
+        }
+        .Sort(epoch str, key str) -> {
+            if epoch == .binding && .accepts_actions {
+                let index = table_column(.columns, key)
+                if index >= 0 && .columns[index].sortable {
+                    let direction = if key == .sortKey && .sortDirection == "asc" { "desc" } else { "asc" }
+                    .seq = .seq + 1
+                    ."sortRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId,
+                        baseRevision: .revision, seq: .seq, key: key, direction: direction}))
+                }
+            }
+        }
+        .Select(epoch str, id str) -> {
+            if epoch == .binding && .accepts_actions && .status == "ready" {
+                let index = table_row(.rows, id)
+                if index >= 0 && !.rows[index].disabled {
+                    .seq = .seq + 1
+                    ."selectionRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId,
+                        baseRevision: .revision, seq: .seq, rowId: id}))
+                }
+            }
+        }
+        .Page(raw str) -> {
+            let request = json.parse(raw)
+            if request.context == .binding && .accepts_actions {
+                .seq = .seq + 1
+                ."pageRequested"(json.stringify({instanceToken: .instance_token, scopeId: .scopeId,
+                    baseRevision: .revision, seq: .seq, page: request.page, pageSize: request.pageSize}))
+            }
+        }
+        .Focus(epoch str, kind str, id str) -> {
+            if epoch == .binding && .accepts_actions {
+                .focus_kind = kind
+                .focus_id = id
+            }
+        }
+        .Blur(epoch str, kind str, id str) -> {
+            if epoch == .binding && kind == .focus_kind && id == .focus_id {
+                .focus_kind = ""
+                .focus_id = ""
+            }
+        }
+        .RestoreFocus -> {
+            var index int = -1
+            if .focus_kind == "column" {
+                index = table_column(.columns, .focus_id)
+                if index >= 0 && !.columns[index].sortable { index = -1 }
+            } else if .focus_kind == "row" {
+                index = table_row(.rows, .focus_id)
+                if index >= 0 && .rows[index].disabled { index = -1 }
+            }
+            if index >= 0 {
+                ui.focus(f"[id='dt-${.instance_token}-${.focus_kind}-${index}']")
+            } else {
+                .focus_kind = ""
+                .focus_id = ""
+            }
+        }
+        .Move(epoch str, id str, step int) -> {
+            if epoch == .binding && .accepts_actions && .status == "ready" {
+                let index = table_neighbor(.rows, id, step)
+                if index >= 0 {
+                    .focus_kind = "row"
+                    .focus_id = .rows[index].id
+                    .RestoreFocus()
+                }
+            }
+        }
+    }
+}

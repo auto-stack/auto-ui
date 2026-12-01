@@ -22,6 +22,7 @@ tools 门 `crates/auto-ui-tools/tests/pagination_component.rs`。
 | `pageSize` | `int = 10` | 每页条数；`<=0` 具名配置错误 |
 | `total` | `int = 0` | 条目数（不是页数）；`0` 是正常空结果（pageCount=1）；`<0` 具名配置错误 |
 | `hideWhenSingle` | `bool = true` | `pageCount<=1` 时整个分页组（含容量按钮）不入可操作树；需要空/单页仍改容量的消费者显式传 `false` |
+| `wrap` | `bool = false` | 空间不足时可将导航与每页条数换行，同时保留页边界和事件语义。 |
 | `compact` | `bool = false` | 紧凑布局：仅上/下 + 当前/总页；常规模式加首/末 |
 | `disabled` | `bool = false` | 全部按钮禁用 |
 | `showPageSize` | `bool = false` | 页容量切换按钮组可见性 |
@@ -67,7 +68,7 @@ native 消费者必须依赖 build 轨负例门）。包组件不得命名 `pagi
 - Win native VM：真实窗口（NVM-01…06）、MCP 快照/操作、四状态、跨层 oracle、
   卸载后旧 id 拒绝、退出/端口回收/重开（`tests/product/verify_pagination.py`）。
 - Vue：vite + 真实浏览器（playwright）同一矩阵。
-- 视觉：浅/深主题、窄窗（420×560）分页单行、按钮名称/tooltip 与禁用清楚
+- 视觉：浅/深主题、窄窗（420×560）默认分页单行，启用 wrap 后控件可换行、按钮名称/tooltip 与禁用清楚
   （视觉参考 §2.3）。V-08 截图带 sha256 入 report.json。
 - Linux native 轨：门脚本已适配（`WINIT_UNIX_BACKEND=x11`）；无 runner 环境不记
   通过（PLAN-086 交付时显式记录未运行）。

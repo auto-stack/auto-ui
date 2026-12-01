@@ -47,7 +47,8 @@ pub fn tv_total_nodes(nodes List) int {
     }
     while stack.len() > 0 {
         var top int = stack.len() - 1
-        var nd = stack.remove(top)
+        var nd = stack[top]
+        stack.remove(top)
         n = n + 1
         var kids List = nd.children
         var k int = kids.len()
@@ -112,7 +113,8 @@ pub fn tv_duplicate_id(nodes List) Str {
     }
     while stack.len() > 0 {
         var top int = stack.len() - 1
-        var nd = stack.remove(top)
+        var nd = stack[top]
+        stack.remove(top)
         let id str = nd.id
         if id == "" {
             // Distinguishable from the "no duplicate" sentinel by construction:
@@ -150,7 +152,8 @@ pub fn tv_count_rows(nodes List, expanded List, disabled List) int {
     }
     while stack.len() > 0 {
         var top int = stack.len() - 1
-        var nd = stack.remove(top)
+        var nd = stack[top]
+        stack.remove(top)
         if !tv_member(disabled, nd.id) {
             n = n + 1
         }
@@ -240,7 +243,8 @@ pub fn tv_derive_rows(nodes List, expanded List, selected str, disabled List, lo
     }
     while seed.len() > 0 {
         var stop int = seed.len() - 1
-        var entry = seed.remove(stop)
+        var entry = seed[stop]
+        seed.remove(stop)
         var nd = entry[0]
         var lvl int = entry[1]
         var kids List = nd.children
@@ -314,14 +318,14 @@ pub fn tv_derive_rows(nodes List, expanded List, selected str, disabled List, lo
 }
 
 /// 焦点序 → 节点 ID（越界/无行返回空串，调用方不得据此发空 ID 回调）。
-pub fn tv_focus_id(rows List, index int) Str {
+pub fn tv_focus_id(visible List, index int) Str {
     if index < 0 {
         return ""
     }
-    if index >= rows.len() {
+    if index >= visible.len() {
         return ""
     }
-    return rows[index].id
+    return visible[index].id
 }
 
 /// 展开状态下当前焦点节点的可见父节点 ID（无父/父不可见返回空串）。
@@ -339,8 +343,10 @@ pub fn tv_visible_parent(nodes List, expanded List, target str) Str {
     }
     while stack.len() > 0 {
         var top int = stack.len() - 1
-        var nd = stack.remove(top)
-        var par Str = parents.remove(top)
+        var nd = stack[top]
+        stack.remove(top)
+        var par Str = parents[top]
+        parents.remove(top)
         let id str = nd.id
         if id == target {
             parent = par
@@ -382,8 +388,10 @@ pub fn tv_struct_parent(nodes List, target str) Str {
     }
     while stack.len() > 0 {
         var top int = stack.len() - 1
-        var nd = stack.remove(top)
-        var par Str = parents.remove(top)
+        var nd = stack[top]
+        stack.remove(top)
+        var par Str = parents[top]
+        parents.remove(top)
         let id str = nd.id
         if id == target {
             parent = par
@@ -404,16 +412,16 @@ pub fn tv_struct_parent(nodes List, target str) Str {
 }
 /// 焦点修复：当前焦点 ID 仍可见则保留其序号；否则回落到最近可用可见祖先，
 /// 再否则首个可用行；无可用行返回 0。绝不改业务 `selected`。
-pub fn tv_repair_focus(rows List, nodes List, expanded List, focus_id str, fallback int) int {
+pub fn tv_repair_focus(visible List, nodes List, expanded List, prior_focus str, fallback int) int {
     // Resolve by ID first: an index captured on an earlier frame is stale after
     // any insertion, removal or collapse. This is what makes focus survive
     // data updates instead of silently pointing at a different row.
     var i int = 0
-    while i < rows.len() {
-        var r = rows[i]
+    while i < visible.len() {
+        var r = visible[i]
         if !r.disabled {
             let id str = r.id
-            if id == focus_id {
+            if id == prior_focus {
                 return i
             }
         }
@@ -425,11 +433,11 @@ pub fn tv_repair_focus(rows List, nodes List, expanded List, focus_id str, fallb
     // Structural parent, NOT `tv_visible_parent`: after a collapse the focused
     // child is gone from `expanded`, so the visibility-filtered walk cannot find
     // it and the repair would silently do nothing (re-review F-05).
-    var anc Str = tv_struct_parent(nodes, focus_id)
+    var anc Str = tv_struct_parent(nodes, prior_focus)
     if anc != "" {
         var j int = 0
-        while j < rows.len() {
-            var rj = rows[j]
+        while j < visible.len() {
+            var rj = visible[j]
             if !rj.disabled {
                 let id str = rj.id
                 if id == anc {
@@ -442,16 +450,16 @@ pub fn tv_repair_focus(rows List, nodes List, expanded List, focus_id str, fallb
     // Otherwise the previous index if it still exists, else the first reachable
     // row, else 0 (no reachable row at all).
     if fallback >= 0 {
-        if fallback < rows.len() {
-            var rf = rows[fallback]
+        if fallback < visible.len() {
+            var rf = visible[fallback]
             if !rf.disabled {
                 return fallback
             }
         }
     }
     var k int = 0
-    while k < rows.len() {
-        var rk = rows[k]
+    while k < visible.len() {
+        var rk = visible[k]
         if !rk.disabled {
             return k
         }
@@ -461,10 +469,10 @@ pub fn tv_repair_focus(rows List, nodes List, expanded List, focus_id str, fallb
 }
 
 /// 首/末可用行的键盘序号（无可用行返回 -1）。
-pub fn tv_first_reachable(rows List) int {
+pub fn tv_first_reachable(visible List) int {
     var i int = 0
-    while i < rows.len() {
-        if !rows[i].disabled {
+    while i < visible.len() {
+        if !visible[i].disabled {
             return i
         }
         i = i + 1
@@ -472,10 +480,10 @@ pub fn tv_first_reachable(rows List) int {
     return -1
 }
 
-pub fn tv_last_reachable(rows List) int {
-    var i int = rows.len() - 1
+pub fn tv_last_reachable(visible List) int {
+    var i int = visible.len() - 1
     while i >= 0 {
-        if !rows[i].disabled {
+        if !visible[i].disabled {
             return i
         }
         i = i - 1
@@ -484,8 +492,8 @@ pub fn tv_last_reachable(rows List) int {
 }
 
 /// 下一个可用行序号（方向 +1/-1，到边界返回原序号 = 不动）。
-pub fn tv_step_reachable(rows List, from int, forward bool) int {
-    var n int = rows.len()
+pub fn tv_step_reachable(visible List, from int, forward bool) int {
+    var n int = visible.len()
     if n == 0 {
         return 0
     }
@@ -493,7 +501,7 @@ pub fn tv_step_reachable(rows List, from int, forward bool) int {
     if forward {
         i = i + 1
         while i < n {
-            if !rows[i].disabled {
+            if !visible[i].disabled {
                 return i
             }
             i = i + 1
@@ -502,7 +510,7 @@ pub fn tv_step_reachable(rows List, from int, forward bool) int {
     }
     i = i - 1
     while i >= 0 {
-        if !rows[i].disabled {
+        if !visible[i].disabled {
             return i
         }
         i = i - 1

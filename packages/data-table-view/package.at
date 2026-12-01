@@ -1,0 +1,4 @@
+name: "data-table-view"
+version: "0.1.0"
+namespace: "auto"
+description: "Controlled text data table with selection, sorting and pagination"

@@ -1424,7 +1424,7 @@ impl<'a> AuraViewBuilder<'a> {
                 self.set_layout_events(&mut v, events, bindings); // Plan 490 G4
                 v
             }
-            "row" => {
+            "row" | "tr" | "table-row" => {
                 let mut v =
                     self.convert_row_tracked_ctx(props, children, path, id_map, probe, bindings);
                 self.set_layout_events(&mut v, events, bindings); // Plan 490 G4
