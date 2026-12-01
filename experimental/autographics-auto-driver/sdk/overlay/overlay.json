@@ -1,5 +1,5 @@
 {
-  "source": "auto-lang 99c5212453: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
+  "source": "auto-lang fdb8adc7d7: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
   "files": {
     "crates/auto-bindgen/Cargo.toml": "94e10952f2827058655e0ceaf2967c572df4d18df8ed7abc88342ef66e07dfbd",
     "crates/auto-bindgen/src/c_import.rs": "d77aa27c4458f59837494fce5cec20acd555bfcca1772e959a10349201372f35",
@@ -1180,13 +1180,13 @@
     "experimental/ace/crates/core/src/source/modules/binding.rs": "c17bb9034216f381915d7287585e36312ae6addeaf0aaff28a991848eb212266",
     "experimental/ace/crates/core/src/source/modules/edit.rs": "23f0bb19945948ba561297626fc310e2d3211cad2e4b5fbd14562d075aa313fc",
     "experimental/ace/crates/core/src/source/packages.rs": "85d9536c35c86f72f44f6da6b8a8cdcc05d1bc85672a39297a67c66ff1cc4bfa",
-    "experimental/ace/crates/core/src/source/packages/binding.rs": "f23447448b6278adb3f05a4ea822d8a190cd9c715e30ab631d2eacdde7a6bd4e",
+    "experimental/ace/crates/core/src/source/packages/binding.rs": "1ef9c9525ad8a604fd11e91b231ad92a222efee81db51300648e8a7c44b44eca",
     "experimental/ace/crates/core/src/source/packages/provider_sources.rs": "1427a0cbf98de96a34d76cb0108831557ed7564501e211d5338533908a62fadb",
     "experimental/ace/crates/core/src/source/packages/stdlib.rs": "eee625391521be90802bd15e0f0bf762a134251ae27b9441086963b19ccf4489",
     "experimental/ace/crates/core/src/source/parser.rs": "af8cc69e5246abee88006964433d0c4e4eaea8e1c7803a8be40ba723c7bfd9b8",
     "experimental/ace/crates/core/src/source/platform_io.rs": "2456a8bf022c0dedf4b364f1db868969fe3a809f71160a0c9ae4cc28f567436c",
     "experimental/ace/crates/core/src/source/py.rs": "60558b070fed03ebebaa3931c9f35c52a8ed43395618778886561b37d750230c",
-    "experimental/ace/crates/core/src/source/resolve.rs": "85dad4344e2618265ce0d34e7dec88cf76d24809d26bd7327cb3d552262f1465",
+    "experimental/ace/crates/core/src/source/resolve.rs": "126fd19377e3926a071cd7210191a3d358148fc1c613a10ff53f15eceea798da",
     "experimental/ace/crates/core/src/source/resolve_instances.rs": "7750b211226b3e0ec31942d371183167e624d88d897693e784c73c2cf6041a52",
     "experimental/ace/crates/core/src/source/sched_desugar.rs": "2c6587ebf89e713d5faa70cf5b947beeb9d4191e6cb50ca27f6df7fbc1970afe",
     "experimental/ace/crates/core/src/source/shell_ops.rs": "fbb5a13e2594e2004122def295dbac2b9089ece55d855b3ead094cf79f091a9a",

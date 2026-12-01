@@ -112,14 +112,15 @@ pub(super) use native::prebuild;
 #[cfg(windows)]
 mod native {
     use super::{Editor, Path, ResultKind, Scalar, SourceSnapshot};
+    use crate::authoring::behavior::Api;
     use ace_native::acmod::generated_world::{
         self, Argument, Frame, ScalarKind, World, WORLD_ENTRY,
     };
     use std::collections::BTreeMap;
 
-    fn tables() -> BTreeMap<String, ScalarKind> {
+    fn tables(api: Api) -> BTreeMap<String, ScalarKind> {
         use ScalarKind::{Float, Int};
-        [
+        let mut tables = BTreeMap::from([
             ("_ag_dimensions", Int),
             ("_ag_effective", Int),
             ("_ag_fields", Float),
@@ -130,15 +131,42 @@ mod native {
             ("_ag_resources", Int),
             ("_ag_spatial_boxes", Float),
             ("_ag_worlds", Float),
-        ]
-        .into_iter()
-        .map(|(name, kind)| (name.to_owned(), kind))
-        .collect()
+        ]);
+        if matches!(api, Api::CharacterV1 | Api::Camera2V1 | Api::Objects2V1) {
+            tables.extend([
+                ("_ag_char_ids", Int),
+                ("_ag_char_member", Int),
+                ("_ag_char_nodes", Int),
+                ("_ag_char_solids", Int),
+                ("_ag_char_w", Float),
+            ]);
+        }
+        if api == Api::Objects2V1 {
+            tables.extend([
+                ("_ag_obj_gen", Int),
+                ("_ag_obj_ids", Int),
+                ("_ag_obj_live", Int),
+                ("_ag_obj_nodes", Int),
+                ("_ag_obj_tmpl", Int),
+                ("_ag_obj_vis", Int),
+                ("_ag_obj_x", Float),
+                ("_ag_obj_y", Float),
+                ("_ag_obj_z", Float),
+            ]);
+        }
+        tables
+            .into_iter()
+            .map(|(name, kind)| (name.to_owned(), kind))
+            .collect()
     }
 
-    fn frames() -> BTreeMap<String, Frame> {
+    fn frames(api: Api) -> BTreeMap<String, Frame> {
         use ScalarKind::{Float, Int};
         let call = |args| Frame::Scalar { args, result: None };
+        let float_read = |args| Frame::Scalar {
+            args,
+            result: Some(Float),
+        };
         let mut frames = BTreeMap::from([
             ("app_start".into(), Frame::Call),
             ("app_update".into(), Frame::CallFloat),
@@ -178,28 +206,70 @@ mod native {
             frames.insert(name.into(), Frame::Read(1));
         }
         for name in ["_ag_local", "_ag_field"] {
-            frames.insert(
-                name.into(),
-                Frame::Scalar {
-                    args: &[Int, Int],
-                    result: Some(Float),
-                },
-            );
+            frames.insert(name.into(), float_read(&[Int, Int]));
+        }
+        if matches!(api, Api::CharacterV1 | Api::Camera2V1 | Api::Objects2V1) {
+            for name in ["_ag_char_map", "_ag_char_input"] {
+                frames.insert(name.into(), call(&[Int, Int]));
+            }
+        }
+        if matches!(api, Api::Camera2V1 | Api::Objects2V1) {
+            for name in [
+                "_ag_cam2_status",
+                "_ag_cam2_target",
+                "_ag_cam2_run",
+                "_ag_cam2_tick",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            for name in [
+                "_ag_cam2_min_x_v",
+                "_ag_cam2_min_y_v",
+                "_ag_cam2_max_x_v",
+                "_ag_cam2_max_y_v",
+                "_ag_cam2_view_w_v",
+                "_ag_cam2_view_h_v",
+            ] {
+                frames.insert(name.into(), float_read(&[]));
+            }
+        }
+        if api == Api::Objects2V1 {
+            frames.insert("_ag_obj_map".into(), call(&[Int, Int]));
+            for name in [
+                "_ag_obj_status",
+                "_ag_obj_count",
+                "_ag_obj_run",
+                "_ag_obj_tick",
+            ] {
+                frames.insert(name.into(), Frame::Read(0));
+            }
+            for name in ["_ag_obj_gv", "_ag_obj_tv", "_ag_obj_vv"] {
+                frames.insert(name.into(), Frame::Read(1));
+            }
+            for name in ["_ag_obj_xv", "_ag_obj_yv", "_ag_obj_zv"] {
+                frames.insert(name.into(), float_read(&[Int]));
+            }
         }
         frames
+    }
+
+    fn admitted_api(snapshot: &SourceSnapshot) -> Result<Api, String> {
+        let api = Api::parse(&snapshot.version)?;
+        match api {
+            Api::SegmentV3 | Api::SweepV4 | Api::CharacterV1 | Api::Camera2V1 | Api::Objects2V1 => {
+                Ok(api)
+            }
+            _ => Err(format!(
+                "AC spatial playback has no checked frame contract for {}",
+                snapshot.version
+            )),
+        }
     }
 
     fn sources<'a>(
         snapshot: &'a SourceSnapshot,
         scene_digest: &'a str,
     ) -> Result<[(String, &'a str); 3], String> {
-        use super::super::super::behavior::{VERSION3, VERSION4};
-        if !matches!(snapshot.version.as_str(), VERSION3 | VERSION4) {
-            return Err(format!(
-                "AC spatial playback has no checked frame contract for {}",
-                snapshot.version
-            ));
-        }
         let author = std::str::from_utf8(&snapshot.bytes).map_err(|e| e.to_string())?;
         Ok([
             (WORLD_ENTRY.to_owned(), &snapshot.source),
@@ -214,17 +284,14 @@ mod native {
         out: &Path,
         collections_lib: &Path,
     ) -> Result<(), String> {
-        let snapshot = SourceSnapshot::from_bytes_for(
-            &snapshot.path,
-            snapshot.bytes.clone(),
-            super::super::super::behavior::Api::parse(&snapshot.version)?,
-        )?;
+        let api = admitted_api(snapshot)?;
+        let snapshot = SourceSnapshot::from_bytes_for(&snapshot.path, snapshot.bytes.clone(), api)?;
         generated_world::build_with_tables(
             &sources(&snapshot, &editor.document.hash()?)?,
-            &frames(),
+            &frames(api),
             out,
             collections_lib,
-            &tables(),
+            &tables(api),
         )
         .map_err(|e| e.to_string())
     }
@@ -234,11 +301,12 @@ mod native {
         snapshot: &SourceSnapshot,
         path: &Path,
     ) -> Result<World, String> {
+        let api = admitted_api(snapshot)?;
         World::open_with_tables(
             path,
             &sources(snapshot, &editor.document.hash()?)?,
-            &frames(),
-            &tables(),
+            &frames(api),
+            &tables(api),
         )
         .map_err(|e| e.to_string())
     }
