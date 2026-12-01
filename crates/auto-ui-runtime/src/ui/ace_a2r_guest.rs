@@ -823,7 +823,7 @@ pub fn build_package_module(
     entry: &str,
     module_dir: &Path,
 ) -> Result<PathBuf, String> {
-    let checked = ace_core::source::age_package::compile_age_package_event_program(
+    let mut checked = ace_core::source::age_package::compile_age_package_event_program(
         units,
         entry,
         LegacyWidgetAlias::Accept,
@@ -840,6 +840,28 @@ pub fn build_package_module(
             .collect::<Vec<_>>()
             .join("; ")
     })?;
+    // The package front door's globals plan covers the package graph; the
+    // event program's synthesized cell globals are added here (the same
+    // binder facts the single-source front door pins).
+    let mut plan = checked
+        .checked
+        .module_globals()
+        .cloned()
+        .unwrap_or_default();
+    for (index, symbol) in checked.cell_names.iter().enumerate() {
+        if !plan.facts.iter().any(|f| &f.symbol == symbol) {
+            plan.facts.push(ace_core::verify::GlobalFact {
+                symbol: symbol.clone(),
+                name: checked
+                    .fields
+                    .get(index)
+                    .map(|f| f.0.clone())
+                    .unwrap_or_else(|| symbol.clone()),
+                mutable: true,
+            });
+        }
+    }
+    checked.checked.set_module_globals(plan);
     let entry_unit = units
         .iter()
         .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)

@@ -358,3 +358,61 @@ fn a2r_node_desktop_refuses_a_module_its_receipt_does_not_describe() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The package lane (entry + `use`d units) builds, loads and serves state and
+/// text. Explicit build lane: it invokes rustc, so it is `#[ignore]`d for the
+/// daily tier.
+#[test]
+#[ignore = "explicit build lane: invokes rustc"]
+fn plan1074_package_module_builds_and_loads() {
+    use ace_core::source::packages::PackageModuleInput;
+    use auto_ui_runtime::ui::ace_a2r_guest::{A2rGuestEngine, SourceBinding};
+
+    let helper = "pub fn label(n int) str { return \"x\" }
+";
+    let app = "use helper.label
+node C {
+    msg { Inc }
+    model { var count int = 0 }
+    view { text label(count) }
+    on { .Inc -> { .count += 1 } }
+}
+";
+    let units = vec![
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app.into(),
+            provider: None,
+        },
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "helper".into(),
+            source: helper.into(),
+            provider: None,
+        },
+    ];
+    let dir = std::env::temp_dir().join(format!("plan1074-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    auto_ui_runtime::ui::ace_a2r_guest::build_package_module(&units, "app::app", &dir)
+        .expect("package module builds");
+    let mut engine =
+        A2rGuestEngine::load_package(&units, "app::app", 1, Some(&dir), SourceBinding::Require)
+            .expect("package module loads");
+    assert_eq!(
+        engine.read_all("i0"),
+        Some(vec![("count".to_string(), AceStateValue::Int(0))])
+    );
+    assert_eq!(engine.read_texts("i0"), Some(vec!["x".to_string()]));
+    let (outcome, texts) = engine.dispatch("i0", "Inc", None).expect("dispatch");
+    match outcome {
+        auto_ui_runtime::ui::ace_state_bridge::DispatchOutcome::Delivered(states) => {
+            assert_eq!(states, vec![("count".to_string(), AceStateValue::Int(1))]);
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(texts, Some(vec!["x".to_string()]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
