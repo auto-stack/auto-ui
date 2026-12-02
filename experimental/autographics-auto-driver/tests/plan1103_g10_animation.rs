@@ -557,7 +557,7 @@ fn app_update(dt float) {
 "#;
 
 #[test]
-#[ignore = "A2R control world faults API 45; D-1103-06"]
+#[ignore = "A2R visual-pose mapping faults 45; D-1103-06"]
 fn g10b_original_four_clips_source_gpu_independent_f64_reference() {
     let dir = materialize("g10-animation", "fourclips");
     let (doc, registry, _, _) =
