@@ -10697,8 +10697,11 @@ mod tests {
     #[test]
     fn launch_ace_daemon_probe_reconnects_after_offline() {
         let _ledger = AceLedgerGuard::acquire();
-        // ensure_daemon_if_declared("autoos") 在 Running 分支会写 ENV_DAEMON：
-        // 用 Drop 守卫还原，panic 时亦不残留进程级 env。
+        // 与同文件 `launch_app_daemon_*` 共用 ENV_DAEMON_TEST_LOCK（先取锁再快照
+        // ENV_DAEMON，Drop 在持锁期间还原，避免并行用例竞态）。
+        let _env_serial = ENV_DAEMON_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         struct DaemonEnvGuard(Option<std::ffi::OsString>);
         impl Drop for DaemonEnvGuard {
             fn drop(&mut self) {
