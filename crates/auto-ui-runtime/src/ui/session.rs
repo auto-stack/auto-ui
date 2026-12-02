@@ -2906,9 +2906,8 @@ pub struct AceLaunch {
 
 /// PLAN-064 B-HOST-I：ACE 启动器——返回待 spawn 的命令（不自行 spawn）。
 /// `Err` = 宿主侧具名拒绝（错二进制/错身份/缺候选），会话原样上报。
-pub type AceLauncher = std::sync::Arc<
-    dyn Fn(&AceLaunch) -> Result<std::process::Command, String> + Send + Sync,
->;
+pub type AceLauncher =
+    std::sync::Arc<dyn Fn(&AceLaunch) -> Result<std::process::Command, String> + Send + Sync>;
 
 /// PLAN-064 B-HOST-I：一条 ACE 派发台账记录（每个 `launch:"ace"` App 实例一行）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4849,8 +4848,7 @@ impl DesktopSession {
             .app_resolver
             .clone()
             .ok_or_else(|| refuse("ACE 派发拒绝：app registry unavailable".into()))?;
-        let spec = resolver(name)
-            .ok_or_else(|| refuse("ACE 派发拒绝：app not found".into()))?;
+        let spec = resolver(name).ok_or_else(|| refuse("ACE 派发拒绝：app not found".into()))?;
         self.ace_dispatch_reap();
         // 稳定 ID 单实例/激活：同 id 已有在跑实例 → 聚焦其槽位，不起第二进程。
         if let Some(slot) = self
@@ -4865,22 +4863,20 @@ impl DesktopSession {
                 crate::ui::native_dock::NativeSlotId(slot),
             ));
         }
-        let launcher = self.desktop.ace_launcher.clone().ok_or_else(|| {
-            refuse("ACE 派发拒绝：宿主未注入启动器（不回退旧 VM）".into())
-        })?;
+        let launcher = self
+            .desktop
+            .ace_launcher
+            .clone()
+            .ok_or_else(|| refuse("ACE 派发拒绝：宿主未注入启动器（不回退旧 VM）".into()))?;
         let host_env = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::Child, Some(name));
         let (child_name, _app_root) = Self::outproc_child_identity(&spec, name);
         let launch = AceLaunch {
             app: name.to_string(),
             child_name,
             title: spec.title.clone().unwrap_or_else(|| name.to_string()),
-            entry: spec
-                .source_path
-                .as_deref()
-                .map(std::path::PathBuf::from),
+            entry: spec.source_path.as_deref().map(std::path::PathBuf::from),
         };
-        let mut cmd = launcher(&launch)
-            .map_err(|e| refuse(format!("宿主启动器拒绝：{e}")))?;
+        let mut cmd = launcher(&launch).map_err(|e| refuse(format!("宿主启动器拒绝：{e}")))?;
         if let Some(env) = host_env.as_ref() {
             crate::ui::osconfig_daemon::apply_host_env(&mut cmd, env);
         }
@@ -4898,9 +4894,7 @@ impl DesktopSession {
                 cmd.env_remove(&key);
             }
         }
-        let child = cmd
-            .spawn()
-            .map_err(|e| refuse(format!("启动失败：{e}")))?;
+        let child = cmd.spawn().map_err(|e| refuse(format!("启动失败：{e}")))?;
         let pid = child.id();
         self.desktop.outproc_children.push(child);
         // 等子进程的真实顶层窗口出现（冷启含引擎/provider 预热；预算内
@@ -4930,7 +4924,9 @@ impl DesktopSession {
                 self.host.as_ref().and_then(|h| {
                     h.wm.native_slots
                         .values()
-                        .find(|s| s.pid == pid && s.state == crate::ui::native_dock::SlotState::Docked)
+                        .find(|s| {
+                            s.pid == pid && s.state == crate::ui::native_dock::SlotState::Docked
+                        })
                         .map(|s| (s.id.0, s.hwnd.0))
                 })
             })
@@ -5017,7 +5013,11 @@ impl DesktopSession {
             let slot_gone = record.slot.is_some_and(|slot| {
                 self.host
                     .as_ref()
-                    .map(|h| !h.wm.native_slots.contains_key(&crate::ui::native_dock::NativeSlotId(slot)))
+                    .map(|h| {
+                        !h.wm
+                            .native_slots
+                            .contains_key(&crate::ui::native_dock::NativeSlotId(slot))
+                    })
                     .unwrap_or(true)
             });
             if exited.contains(&record.pid) || slot_gone {
@@ -10328,6 +10328,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// PLAN-064 B-HOST-I：派发台账是进程级共享状态——触及它的用例串行，
+    /// 并经 Drop 守卫在 panic 时也清空。
+    static ACE_LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct AceLedgerGuard(std::sync::MutexGuard<'static, ()>);
+
+    impl AceLedgerGuard {
+        fn acquire() -> Self {
+            publish_ace_ledger(&[]);
+            Self(
+                ACE_LEDGER_TEST_LOCK
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            )
+        }
+    }
+
+    impl Drop for AceLedgerGuard {
+        fn drop(&mut self) {
+            publish_ace_ledger(&[]);
+        }
+    }
+
     /// PLAN-064 B-HOST-I 的 ACE 派发测试会话：注册表只认 `probe`。
     fn ace_session() -> DesktopSession {
         let mut ds = t4_session_with_resolver();
@@ -10376,11 +10399,7 @@ mod tests {
         );
         assert!(err.contains("未注入启动器"), "{err}");
         assert!(ds.desktop.outproc_children.is_empty());
-        assert_eq!(
-            ds.apps.len(),
-            apps_before,
-            "ACE 拒绝臂不得装载旧 VM 组件"
-        );
+        assert_eq!(ds.apps.len(), apps_before, "ACE 拒绝臂不得装载旧 VM 组件");
         let err = ds.launch_app_ace("ghost").unwrap_err();
         assert!(err.contains("app not found"), "{err}");
     }
@@ -10398,7 +10417,10 @@ mod tests {
             Err("auto-ui-tool.exe 身份失配".to_string())
         }));
         let err = ds.launch_app_ace("probe").unwrap_err();
-        assert!(err.contains("宿主启动器拒绝：auto-ui-tool.exe 身份失配"), "{err}");
+        assert!(
+            err.contains("宿主启动器拒绝：auto-ui-tool.exe 身份失配"),
+            "{err}"
+        );
         assert!(ds.desktop.outproc_children.is_empty());
     }
 
@@ -10406,6 +10428,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn launch_ace_child_exiting_before_window_is_reclaimed() {
+        let _ledger = AceLedgerGuard::acquire();
         let started = std::time::Instant::now();
         let mut ds = ace_session();
         ds.desktop.ace_launcher = Some(std::sync::Arc::new(|_: &AceLaunch| {
@@ -10423,7 +10446,10 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(5),
             "提前退出须即时返回，不耗尽开窗预算"
         );
-        assert!(ds.desktop.outproc_children.is_empty(), "失败子进程句柄须回收");
+        assert!(
+            ds.desktop.outproc_children.is_empty(),
+            "失败子进程句柄须回收"
+        );
         assert!(ds.desktop.ace_apps.is_empty());
         assert!(crate::ui::session::ace_dispatch_ledger().is_empty());
     }
@@ -10432,6 +10458,7 @@ mod tests {
     /// 重发台账（宿主探针据此观察关闭回收）。
     #[test]
     fn ace_dispatch_tick_delivers_boot_launch_once_and_reaps() {
+        let _ledger = AceLedgerGuard::acquire();
         let mut ds = ace_session();
         ds.desktop.boot_launch = vec!["probe".to_string(), "probe2".to_string()];
         ds.desktop.ace_apps.push(AceAppRecord {
@@ -10462,6 +10489,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ace_dispatch_reap_prunes_handle_when_slot_gone_before_exit() {
+        let _ledger = AceLedgerGuard::acquire();
         let mut ds = ace_session();
         // 单进程长活体（无子进程），便于干净收尾。
         let child = std::process::Command::new("ping.exe")

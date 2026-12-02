@@ -81,8 +81,7 @@ pub fn run_ace_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     auto_ui_runtime::vm_sys_kill::install_vm_sys_kill_gate_from_env().map_err(|error| {
         auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;
-    let code = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read file: {}", e))?;
+    let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
     if !ace_desktop_selected() {
         return Err(format!(
             "ace entry {path} requires AUTO_UI_ENGINE=ace|a2r|ac (no legacy VM fallback)"
@@ -964,46 +963,88 @@ Connection: close
 
 #[cfg(test)]
 mod plan064_ace_entry_tests {
+    /// 进程级 env 是共享状态：两条用例串行，并经 Drop 守卫在 panic 时也还原。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvGuard {
+        engine: Option<std::ffi::OsString>,
+        policy: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn install(engine: Option<&str>, policy: Option<&str>) -> Self {
+            let guard = Self {
+                engine: std::env::var_os("AUTO_UI_ENGINE"),
+                policy: std::env::var_os(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV),
+            };
+            Self::apply("AUTO_UI_ENGINE", engine);
+            Self::apply(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV, policy);
+            guard
+        }
+
+        fn apply(key: &str, value: Option<&str>) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            let restore = |key: &str, value: &Option<std::ffi::OsString>| match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            };
+            restore("AUTO_UI_ENGINE", &self.engine);
+            restore(
+                auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+                &self.policy,
+            );
+        }
+    }
+
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// PLAN-064 B-HOST-I：专用入口在未选中 ACE 车道时具名拒——不落旧 VM 的
     /// 动态 UI 车道（复审 P1 的回归面：通用入口 `run_entry_file` 的判据不放宽）。
     #[test]
     fn ace_entry_without_ace_lane_is_named_refusal() {
+        let _serial = lock();
+        let _guard = EnvGuard::install(None, None);
         let dir = std::env::temp_dir().join(format!("p064-ace-entry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let entry = dir.join("app.at");
         std::fs::write(&entry, "node Hello { view { text \"Hello\" {} } }").unwrap();
-        let saved = std::env::var_os("AUTO_UI_ENGINE");
-        std::env::remove_var("AUTO_UI_ENGINE");
         let err = super::run_ace_entry_file(entry.to_str().unwrap()).unwrap_err();
-        if let Some(value) = saved {
-            std::env::set_var("AUTO_UI_ENGINE", value);
-        }
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            err.to_string().contains("requires AUTO_UI_ENGINE=ace|a2r|ac"),
+            err.to_string()
+                .contains("requires AUTO_UI_ENGINE=ace|a2r|ac"),
             "{err}"
         );
         // 通用入口的 UI 判据不认 Node 源（放宽它才会波及经它启动的后端）。
         assert!(!auto_ui_runtime::has_ui_keywords(
             "node Hello { view { text \"Hello\" {} } }"
         ));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 复审 P1：专用入口同样装结束进程授权门——非法策略与通用入口一样在
     /// 启动时封闭失败（PLAN-112 不变量对 ACE 子进程同样成立）。
     #[test]
     fn ace_entry_fails_closed_on_invalid_sys_kill_policy_like_generic_entry() {
-        const KEY: &str = auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV;
-        let saved = std::env::var_os(KEY);
-        std::env::set_var(KEY, "bogus");
-        let ace = super::run_ace_entry_file("does-not-matter.at");
-        let generic = super::run_entry_file("does-not-matter.at");
-        match &saved {
-            Some(value) => std::env::set_var(KEY, value),
-            None => std::env::remove_var(KEY),
-        }
-        let ace = ace.unwrap_err().to_string();
-        let generic = generic.unwrap_err().to_string();
+        let _serial = lock();
+        let _guard = EnvGuard::install(None, Some("bogus"));
+        let ace = super::run_ace_entry_file("does-not-matter.at")
+            .unwrap_err()
+            .to_string();
+        let generic = super::run_entry_file("does-not-matter.at")
+            .unwrap_err()
+            .to_string();
         assert!(ace.contains("sys kill policy"), "{ace}");
         assert!(generic.contains("sys kill policy"), "{generic}");
     }
