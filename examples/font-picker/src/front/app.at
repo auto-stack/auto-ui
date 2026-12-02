@@ -1,0 +1,228 @@
+// app.at — examples/font-picker 独立消费者（PLAN-130 T-03）。
+//
+// 应用持有字体目录、已授权资源键映射、最终 selectedId 与业务确认；组件只持有
+// 搜索草稿、活跃预览候选与实例身份。selectionRequested 按 baseRevision 与 scopeId
+// 核对后写回并递增修订；读回面板显示应用实际持有的值。
+// * 正例：Inter（内置）、Georgia（系统衬线）、Consolas（系统等宽，经 previewKey）。
+// * 反例：已卸载（unavailable）、导入中（loading）、未知 previewKey。
+// * 应用动作：撤权/恢复 Georgia、注入未知 previewKey、切换禁用、重复 ID 配置错误、
+//   外部设置选中、卸载重开、切换明暗、退出。
+
+use auto.json
+use themes.themes: Auto
+
+/// 应用侧字体目录（Reader 的 fonts_list 形态：id/label/family/来源/状态）。
+fn build_catalog(fp_revoked bool, fp_broken bool) List {
+    var ga_state str = "available"
+    var ga_err str = ""
+    if fp_revoked {
+        ga_state = "unavailable"
+        ga_err = "字体授权已撤销"
+    }
+    let mono_key str = if fp_broken { "unknown-mono-key" } else { "mono-system" }
+    return [
+        {id: "inter", label: "Inter", family: "Inter", sourceLabel: "内置", state: "available", cjkSupported: false},
+        {id: "georgia", label: "Georgia", family: "Georgia", sourceLabel: "系统衬线", state: ga_state, errorMessage: ga_err},
+        {id: "consolas", label: "Consolas", family: "Consolas", sourceLabel: "系统等宽", previewKey: mono_key, state: "available", cjkSupported: true},
+        {id: "archive", label: "Archive Serif", family: "Archive Serif", sourceLabel: "已卸载", state: "unavailable", errorMessage: "字体文件已被移除"},
+        {id: "pending", label: "Pending Display", family: "Pending Display", sourceLabel: "导入中", state: "loading"}
+    ]
+}
+
+/// 应用把 selectedId 映射为实际内容字体族（Reader 的 font_family 映射等价面）。
+fn content_family(fp_selected str) str {
+    if fp_selected == "georgia" { return "Georgia" }
+    if fp_selected == "consolas" { return "Consolas" }
+    if fp_selected == "archive" { return "Archive Serif" }
+    if fp_selected == "pending" { return "Pending Display" }
+    return "Inter"
+}
+
+widget App {
+    use { package: font_picker from "../../../../packages/font-picker" }
+
+    msg {
+        Init, Tick, ToggleTheme, Exit, RequestSelect(str), Sink(str), Cancelled(str),
+        RevokeGeorgia, RestoreGeorgia, BreakPreviewKey, FixPreviewKey,
+        ToggleDisabled, BadCatalog, GoodCatalog, ExternalSelect, ToggleMounted
+    }
+
+    timer {
+        Tick (every_ms: 100, when: .ticking)
+    }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var runtime_track str = ""
+        var mounted bool = true
+        var ticking bool = false
+
+        var selected str = "inter"
+        var revision int = 0
+        var scope str = "app-fonts"
+        var disabled bool = false
+        var events int = 0
+        var cancels int = 0
+        var last_event str = ""
+        var errors int = 0
+        var last_error str = ""
+        var persisted str = "inter"
+        var persisted_note str = "已保存：inter"
+
+        var preview_resolved str = "{\"mono-system\":\"Consolas\",\"serif-system\":\"Georgia\"}"
+        var revoked bool = false
+        var broken_key bool = false
+        var cjk_prompt str = ""
+
+        var fonts List = []
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    computed {
+        content_style => content_family(.selected)
+    }
+
+    view {
+        col (style: "w-full h-full gap-3 p-4 bg-background text-foreground overflow-y-auto") {
+            row (style: "items-center justify-between gap-2") {
+                text "FontPicker 字体选择与预览" { style: "text-lg font-semibold" }
+                button "切换明暗" { onclick: .ToggleTheme }
+            }
+
+            if .mounted {
+                FontPicker (fonts: .fonts, selectedId: .selected, revision: .revision,
+                    scopeId: .scope, disabled: .disabled, resolvedKeys: .preview_resolved,
+                    sampleText: "The quiet morning\nAa Bb Cc 0123456789 中文样本",
+                    label: "选择字体", confirmLabel: "使用字体", cancelLabel: "取消",
+                    onselectionRequested: .RequestSelect,
+                    oncancelled: .Cancelled, onerror: .Sink) {}
+            }
+
+            col (style: "rounded-md border border-border p-3 gap-2") {
+                text "应用读回" { style: "text-sm font-semibold" }
+                text f"已选字体 id：${.selected}" { style: "text-xs text-muted-foreground" }
+                text f"持久化：${.persisted}（${.persisted_note}）" { style: "text-xs text-muted-foreground" }
+                text f"修订：${.revision}；作用域：${.scope}；事件 ${.events}；取消 ${.cancels}；配置错误 ${.errors}" { style: "text-xs text-muted-foreground" }
+                text f"最近事件：${.last_event}" { style: "text-xs text-muted-foreground break-all" }
+                text f"最近错误：${.last_error}" { style: "text-xs text-muted-foreground break-all" }
+                row (style: "flex-wrap items-center gap-2") {
+                    button "撤权 Georgia" { onclick: .RevokeGeorgia }
+                    button "恢复 Georgia" { onclick: .RestoreGeorgia }
+                    button "未知 previewKey" { onclick: .BreakPreviewKey }
+                    button "修复 previewKey" { onclick: .FixPreviewKey }
+                    button "禁用切换" { onclick: .ToggleDisabled }
+                    button "重复 ID 配置" { onclick: .BadCatalog }
+                    button "恢复目录" { onclick: .GoodCatalog }
+                    button "外部设为 Consolas" { onclick: .ExternalSelect }
+                    button "卸载重开" { onclick: .ToggleMounted }
+                }
+                // 内容字体生效面：应用把 selectedId 映射到实际内容字体族。
+                col (style: "rounded-md border border-border bg-card p-3 gap-1") {
+                    text "内容预览（应用选中的字体）" { style: "text-xs font-medium text-muted-foreground" }
+                    text "阅读正文按应用选中的字体渲染。" (style: "text-lg text-foreground", fontFamily: .content_style) {}
+                    text "第二章 · 清晨的河流" (style: "text-sm text-muted-foreground", fontFamily: .content_style) {}
+                }
+            }
+
+            if .runtime_track == "vm" { button "退出示例" { onclick: .Exit } }
+        }
+    }
+
+    on {
+        .Init -> {
+            .runtime_track = Env.track()
+            .ticking = true
+            .fonts = build_catalog(.revoked, .broken_key)
+        }
+
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+        .Exit -> { if .runtime_track == "vm" { Process.exit(0) } }
+
+        // FontPicker：按 baseRevision 与 scope 核对后写回（旧请求零修改）。
+        .RequestSelect(payload str) -> {
+            let req = json.parse(payload)
+            .last_event = payload
+            if req.baseRevision == .revision && req.scopeId == .scope {
+                let fid str = "" + req.fontId
+                var known bool = false
+                var i int = 0
+                while i < .fonts.len() {
+                    if ("" + .fonts[i].id) == fid { known = true }
+                    i = i + 1
+                }
+                if known {
+                    .selected = fid
+                    .revision = .revision + 1
+                    .events = .events + 1
+                    // 真实持久层：应用自己的偏好存取。
+                    .persisted = fid
+                    .persisted_note = "已保存：" + fid
+                } else {
+                    .last_error = "未知字体 id：" + fid
+                }
+            }
+        }
+
+        .Cancelled(payload str) -> {
+            .cancels = .cancels + 1
+            .last_event = payload
+        }
+
+        .Sink(payload str) -> {
+            .errors = .errors + 1
+            let err = json.parse(payload)
+            .last_error = "" + err.code
+        }
+
+        .RevokeGeorgia -> {
+            .revoked = true
+            .fonts = build_catalog(.revoked, .broken_key)
+            .revision = .revision + 1
+        }
+
+        .RestoreGeorgia -> {
+            .revoked = false
+            .fonts = build_catalog(.revoked, .broken_key)
+            .revision = .revision + 1
+        }
+
+        .BreakPreviewKey -> {
+            .broken_key = true
+            .preview_resolved = "{}"
+            .fonts = build_catalog(.revoked, .broken_key)
+            .revision = .revision + 1
+        }
+
+        .FixPreviewKey -> {
+            .broken_key = false
+            .preview_resolved = "{\"mono-system\":\"Consolas\",\"serif-system\":\"Georgia\"}"
+            .fonts = build_catalog(.revoked, .broken_key)
+            .revision = .revision + 1
+        }
+
+        .ToggleDisabled -> { .disabled = !.disabled }
+
+        .BadCatalog -> {
+            .fonts = [
+                {id: "inter", label: "Inter", family: "Inter", sourceLabel: "内置", state: "available"},
+                {id: "inter", label: "Inter Duplicate", family: "Inter", sourceLabel: "用户导入", state: "available"}
+            ]
+        }
+
+        .GoodCatalog -> { .fonts = build_catalog(.revoked, .broken_key) }
+
+        .ExternalSelect -> {
+            .selected = "consolas"
+            .persisted = "consolas"
+            .persisted_note = "已保存：consolas"
+            .revision = .revision + 1
+        }
+
+        .ToggleMounted -> { .mounted = !.mounted }
+    }
+}

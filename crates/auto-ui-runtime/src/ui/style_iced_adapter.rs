@@ -154,7 +154,10 @@ pub struct IcedStyle {
     // Typography (L2)
     pub font_size: Option<IcedFontSize>,
     pub font_weight: Option<IcedFontWeight>,
-    pub font_family: Option<String>, // "serif" | "sans" | "mono"
+    pub font_family: Option<String>, // "serif" | "sans" | "mono" | CSS font-family stack
+    /// True only when `font-mono` class was applied (legacy code-highlight cue);
+    /// explicit `StyleClass::FontFamily(...)` clears it so prose previews stay plain text.
+    pub is_code_mono: bool,
     pub text_align: Option<IcedTextAlign>,
     /// truncate / whitespace-nowrap:单行渲染(iced Wrapping::None),
     /// renderer 侧配合 clip 容器实现 CSS truncate 语义。
@@ -425,6 +428,7 @@ impl IcedStyle {
             font_size: None,
             font_weight: None,
             font_family: None,
+            is_code_mono: false,
             text_align: None,
             wrap_none: false,
             truncate_flag: false,
@@ -1011,12 +1015,19 @@ impl IcedStyle {
             }
             StyleClass::FontSerif => {
                 self.font_family = Some("serif".to_string());
+                self.is_code_mono = false;
             }
             StyleClass::FontSans => {
                 self.font_family = Some("sans".to_string());
+                self.is_code_mono = false;
             }
             StyleClass::FontMono => {
                 self.font_family = Some("mono".to_string());
+                self.is_code_mono = true;
+            }
+            StyleClass::FontFamily(family) => {
+                self.font_family = Some(family.clone());
+                self.is_code_mono = false;
             }
             StyleClass::FontMedium => {
                 self.font_weight = Some(IcedFontWeight::Medium);

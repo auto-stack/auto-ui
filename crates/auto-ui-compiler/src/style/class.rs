@@ -406,6 +406,9 @@ pub enum StyleClass {
     /// Font family: font-mono (L2) — iced maps to Monospace
     FontMono,
 
+    /// Explicit font-family stack from `style_obj: { fontFamily: ... }` (PLAN-130)
+    FontFamily(String),
+
     /// Text alignment: text-center (L2)
     TextCenter,
 

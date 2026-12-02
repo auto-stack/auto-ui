@@ -63,6 +63,7 @@ impl<'a> AuraViewBuilder<'a> {
             .or_else(|| self.extract_string_with(props, "style", bindings))
             .and_then(|s| Style::parse(&s).ok())
             .or_else(|| self.extract_style(props));
+        style = self.merge_text_font_family(style, props, bindings);
 
         // Apply default heading styles, merging with user-provided styles.
         // Plan 409 §8: headings carry the theme color (text-primary) so page
@@ -402,6 +403,7 @@ impl<'a> AuraViewBuilder<'a> {
                                     | StyleClass::FontSerif
                                     | StyleClass::FontSans
                                     | StyleClass::FontMono
+                                    | StyleClass::FontFamily(_)
                                     | StyleClass::TextColor(_)
                             )
                         })

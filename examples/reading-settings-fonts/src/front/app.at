@@ -1,0 +1,210 @@
+// app.at — examples/reading-settings-fonts 阅读设置字体面板消费者（PLAN-130 T-04）。
+//
+// Reader 适配映射（与 auto-reader `reading_page.at` 的字体面板逐项对照）：
+// * 目录来源：`GET /api/library/fonts` 的 {font_id, name, ...} → 本示例的
+//   {id, label, family, sourceLabel, state}；族/来源由应用补足。
+// * 选中值：`pf_font_family` 的 "serif" | "sans" | "mono" | "custom:<font_id>"；
+//   组件只发 fontId，应用把 "custom:" 前缀与默认族回退留在这里。
+// * 持久化：`POST /api/library/prefs/reading/set`（values_json {font_family: ...}）
+//   → 本示例的 `persisted` 字段与读回文本。
+// * 重复选择当前自定义字体回到默认 serif（Reader FontPick 现状）；
+//   移除当前字体同样回落 serif 并重存偏好。
+// * 导入/注册/删除、权限与资源寿命仍由应用持有；组件不触达持久层。
+
+use auto.json
+use themes.themes: Auto
+
+/// 应用侧目录：默认族 + 受管字体（imported=false 表示已撤权/卸载）。
+fn reading_catalog(fp_imported bool) List {
+    var custom_state str = "available"
+    if !fp_imported {
+        custom_state = "unavailable"
+    }
+    return [
+        {id: "serif", label: "衬线", family: "Georgia", sourceLabel: "默认族", state: "available"},
+        {id: "sans", label: "无衬线", family: "Inter", sourceLabel: "默认族", state: "available"},
+        {id: "mono", label: "等宽", family: "Consolas", sourceLabel: "默认族", state: "available", cjkSupported: true},
+        {id: "f0a1", label: "汉仪书宋", family: "HYShuSong", sourceLabel: "用户导入", state: custom_state, errorMessage: "字体已卸载"},
+        {id: "f0b2", label: "Source Serif 4", family: "Source Serif 4", sourceLabel: "用户导入", state: custom_state, errorMessage: "字体已卸载"}
+    ]
+}
+
+/// Reader 的 font_family 取值 → 内容实际字体族（custom: 前缀在此消化）。
+fn reading_family(fp_family str, fp_imported bool) str {
+    if fp_family == "serif" { return "Georgia" }
+    if fp_family == "sans" { return "Inter" }
+    if fp_family == "mono" { return "Consolas" }
+    if !fp_imported { return "Georgia" }
+    if fp_family == "custom:f0a1" { return "HYShuSong" }
+    if fp_family == "custom:f0b2" { return "Source Serif 4" }
+    return "Georgia"
+}
+
+widget App {
+    use { package: font_picker from "../../../../packages/font-picker" }
+
+    msg {
+        Init, Tick, ToggleTheme, Exit, RequestSelect(str), Sink(str), Cancelled(str),
+        ToggleImported, RemoveCurrent, ResetPanel, ToggleMounted
+    }
+
+    timer {
+        Tick (every_ms: 100, when: .ticking)
+    }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var runtime_track str = ""
+        var mounted bool = true
+        var ticking bool = false
+
+        // Reader 侧偏好（pf_font_family 等价面）。
+        var font_family str = "serif"
+        var revision int = 0
+        var scope str = "reading-settings"
+        var imported bool = true
+        var chosen_id str = "serif"
+        var persisted str = "serif"
+        var persist_note str = "已保存 font_family=serif"
+        var events int = 0
+        var cancels int = 0
+        var last_event str = ""
+        var errors int = 0
+        var last_error str = ""
+
+        var fonts List = []
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    computed {
+        body_style => reading_family(.font_family, .imported)
+        family_label => .font_family
+    }
+
+    view {
+        col (style: "w-full h-full gap-3 p-4 bg-background text-foreground overflow-y-auto") {
+            row (style: "items-center justify-between gap-2") {
+                text "阅读设置 · 字体" { style: "text-lg font-semibold" }
+                button "切换明暗" { onclick: .ToggleTheme }
+            }
+
+            if .mounted {
+                FontPicker (fonts: .fonts, selectedId: .chosen_id, revision: .revision,
+                    scopeId: .scope, resolvedKeys: "{}",
+                    sampleText: "清晨的河流\nThe quiet morning 0123456789",
+                    label: "字体", confirmLabel: "使用字体", cancelLabel: "取消",
+                    layout: "narrow",
+                    onselectionRequested: .RequestSelect,
+                    oncancelled: .Cancelled, onerror: .Sink) {}
+            }
+
+            col (style: "rounded-md border border-border p-3 gap-2") {
+                text "阅读设置读回" { style: "text-sm font-semibold" }
+                text f"font_family：${.family_label}" { style: "text-xs text-muted-foreground" }
+                text f"持久化：${.persisted}（${.persist_note}）" { style: "text-xs text-muted-foreground" }
+                text f"修订：${.revision}；事件 ${.events}；取消 ${.cancels}；配置错误 ${.errors}" { style: "text-xs text-muted-foreground" }
+                text f"最近事件：${.last_event}" { style: "text-xs text-muted-foreground break-all" }
+                text f"最近错误：${.last_error}" { style: "text-xs text-muted-foreground break-all" }
+                row (style: "flex-wrap items-center gap-2") {
+                    button "卸载字体" { onclick: .ToggleImported }
+                    button "移除当前字体" { onclick: .RemoveCurrent }
+                    button "重置字体面板" { onclick: .ResetPanel }
+                    button "卸载重开" { onclick: .ToggleMounted }
+                }
+                // 正文重排面：应用按 font_family 选定实际内容字体。
+                col (style: "rounded-md border border-border bg-card p-3 gap-2") {
+                    text "第一章 · 清晨的河流" (style: "text-xl font-semibold text-foreground", fontFamily: .body_style) {}
+                    text "河水在清晨的薄雾里缓慢地转弯，岸边的芦苇被风压得很低。" (style: "text-base leading-relaxed text-foreground", fontFamily: .body_style) {}
+                }
+            }
+
+            if .runtime_track == "vm" { button "退出示例" { onclick: .Exit } }
+        }
+    }
+
+    on {
+        .Init -> {
+            .runtime_track = Env.track()
+            .ticking = true
+            .fonts = reading_catalog(.imported)
+        }
+
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+        .Exit -> { if .runtime_track == "vm" { Process.exit(0) } }
+
+        .RequestSelect(payload str) -> {
+            let req = json.parse(payload)
+            .last_event = payload
+            if req.baseRevision == .revision && req.scopeId == .scope {
+                let fid str = "" + req.fontId
+                // Reader FontPick：再次点选当前自定义字体 → 回到默认 serif。
+                if fid == "f0a1" || fid == "f0b2" {
+                    if .font_family == "custom:" + fid {
+                        .font_family = "serif"
+                        .chosen_id = "serif"
+                    } else {
+                        .font_family = "custom:" + fid
+                        .chosen_id = fid
+                    }
+                } else {
+                    .font_family = fid
+                    .chosen_id = fid
+                }
+                .revision = .revision + 1
+                .events = .events + 1
+                .persisted = .font_family
+                .persist_note = "已保存 font_family=" + .font_family
+            }
+        }
+
+        .Cancelled(payload str) -> {
+            .cancels = .cancels + 1
+            .last_event = payload
+        }
+
+        .Sink(payload str) -> {
+            .errors = .errors + 1
+            .last_error = payload
+        }
+
+        .ToggleImported -> {
+            .imported = !.imported
+            .fonts = reading_catalog(.imported)
+            if !.imported {
+                // 受管字体撤权：当前自定义字体回落默认 serif 并重存偏好。
+                if .font_family == "custom:f0a1" || .font_family == "custom:f0b2" {
+                    .font_family = "serif"
+                    .chosen_id = "serif"
+                    .persisted = "serif"
+                    .persist_note = "已保存 font_family=serif（字体不可用回落）"
+                }
+            }
+            .revision = .revision + 1
+        }
+
+        .RemoveCurrent -> {
+            if .font_family == "custom:f0a1" || .font_family == "custom:f0b2" {
+                .font_family = "serif"
+                .chosen_id = "serif"
+                .persisted = "serif"
+                .persist_note = "已保存 font_family=serif（移除当前字体）"
+            }
+            .revision = .revision + 1
+        }
+
+        .ResetPanel -> {
+            .font_family = "serif"
+            .chosen_id = "serif"
+            .persisted = "serif"
+            .persist_note = "已保存 font_family=serif（重置）"
+            .revision = .revision + 1
+        }
+
+        .ToggleMounted -> { .mounted = !.mounted }
+    }
+}

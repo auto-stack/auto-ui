@@ -18,6 +18,78 @@ fn project_widget<M>(build: impl FnOnce() -> iced::Element<'static, M>) -> iced:
     build()
 }
 
+fn intern_font_family_name(name: &str) -> Option<&'static str> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    const MAX_INTERNED: usize = 512;
+    static INTERNED: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let map = INTERNED.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    if let Some(&existing) = guard.get(name) {
+        return Some(existing);
+    }
+    if guard.len() >= MAX_INTERNED {
+        return None;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    guard.insert(name.to_string(), leaked);
+    Some(leaked)
+}
+
+fn fontdb_has_family(name: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<(usize, HashSet<String>)>> = OnceLock::new();
+    let Ok(mut system) = iced::advanced::graphics::text::font_system().write() else {
+        return false;
+    };
+    let face_count = system.raw().db_mut().faces().count();
+    let cache = CACHE.get_or_init(|| Mutex::new((0, HashSet::new())));
+    let mut guard = cache.lock().unwrap();
+    if guard.0 != face_count {
+        let mut names = HashSet::new();
+        for face in system.raw().db_mut().faces() {
+            for (fam, _) in &face.families {
+                names.insert(fam.to_ascii_lowercase());
+            }
+        }
+        guard.0 = face_count;
+        guard.1 = names;
+    }
+    guard.1.contains(&name.to_ascii_lowercase())
+}
+
+/// PLAN-130: resolve a CSS font-family stack or generic token (`serif`/`sans`/`mono`)
+/// into an `iced::font::Family`, picking the first concrete family present in cosmic-text's
+/// fontdb or falling back along the declared CSS stack.
+pub(crate) fn resolve_iced_font_family(spec: &str) -> iced::font::Family {
+    let candidates: Vec<&str> = spec
+        .split(',')
+        .map(|part| part.trim().trim_matches(|c| c == '\'' || c == '"').trim())
+        .filter(|part| !part.is_empty())
+        .collect();
+    for (idx, cand) in candidates.iter().enumerate() {
+        match cand.to_ascii_lowercase().as_str() {
+            "serif" | "ui-serif" => return iced::font::Family::Serif,
+            "sans" | "sans-serif" | "ui-sans-serif" | "system-ui" => {
+                return iced::font::Family::SansSerif;
+            }
+            "mono" | "monospace" | "ui-monospace" => return iced::font::Family::Monospace,
+            "cursive" => return iced::font::Family::Cursive,
+            "fantasy" => return iced::font::Family::Fantasy,
+            _ => {
+                if idx + 1 == candidates.len() || fontdb_has_family(cand) {
+                    if let Some(interned) = intern_font_family_name(cand) {
+                        return iced::font::Family::Name(interned);
+                    }
+                    return iced::font::Family::SansSerif;
+                }
+            }
+        }
+    }
+    iced::font::Family::SansSerif
+}
+
 impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
     fn into_iced(self) -> iced::Element<'static, M> {
         match self {
@@ -207,13 +279,19 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         if is.line_through {
                             span = span.strikethrough(true);
                         }
-                        if is.font_family.as_deref() == Some("mono") {
+                        if let Some(ref family) = is.font_family {
+                            let weight = is
+                                .font_weight
+                                .as_ref()
+                                .map(font_weight_to_iced)
+                                .unwrap_or(iced::Font::DEFAULT);
                             span = span.font(iced::Font {
-                                family: iced::font::Family::Monospace,
-                                ..iced::Font::DEFAULT
+                                family: resolve_iced_font_family(family),
+                                weight: weight.weight,
+                                stretch: weight.stretch,
+                                style: weight.style,
                             });
-                        }
-                        if matches!(is.font_weight, Some(IcedFontWeight::Bold)) {
+                        } else if matches!(is.font_weight, Some(IcedFontWeight::Bold)) {
                             span = span.font(iced::Font {
                                 weight: iced::font::Weight::Bold,
                                 ..iced::Font::DEFAULT
@@ -261,9 +339,10 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 ..
             } => project_widget(|| {
                 // Plan 409 §10 续 20: font-mono 的 Text 当代码 → Rich 语法高亮。
+                // PLAN-130: 显式 style_obj fontFamily 走普通文本投影，不劫持为代码高亮。
                 let is_code = style
                     .as_ref()
-                    .map(|s| IcedStyle::from_style(s).font_family.as_deref() == Some("mono"))
+                    .map(|s| IcedStyle::from_style(s).is_code_mono)
                     .unwrap_or(false);
                 if is_code {
                     // Plan 442 A6: codeblock 携带的 lang-<token> class 决定
@@ -362,11 +441,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             st = st.font(font_weight_to_iced(weight));
                         }
                         if let Some(ref family) = iced_style.font_family {
-                            let fam = match family.as_str() {
-                                "serif" => iced::font::Family::Serif,
-                                "mono" => iced::font::Family::Monospace,
-                                _ => iced::font::Family::SansSerif,
-                            };
+                            let fam = resolve_iced_font_family(family);
                             let weight = iced_style
                                 .font_weight
                                 .as_ref()
@@ -433,11 +508,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         span = span.font(font_weight_to_iced(weight));
                     }
                     if let Some(ref family) = iced_style.font_family {
-                        let fam = match family.as_str() {
-                            "serif" => iced::font::Family::Serif,
-                            "mono" => iced::font::Family::Monospace,
-                            _ => iced::font::Family::SansSerif,
-                        };
+                        let fam = resolve_iced_font_family(family);
                         let weight = iced_style
                             .font_weight
                             .as_ref()
@@ -498,13 +569,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         if let Some(ref weight) = iced_style.font_weight {
                             text_widget = text_widget.font(font_weight_to_iced(weight));
                         }
-                        // Apply font family (font-serif/sans/mono)
+                        // Apply font family (font-serif/sans/mono or style_obj fontFamily stack)
                         if let Some(ref family) = iced_style.font_family {
-                            let fam = match family.as_str() {
-                                "serif" => iced::font::Family::Serif,
-                                "mono" => iced::font::Family::Monospace,
-                                _ => iced::font::Family::SansSerif,
-                            };
+                            let fam = resolve_iced_font_family(family);
                             let weight = iced_style
                                 .font_weight
                                 .as_ref()

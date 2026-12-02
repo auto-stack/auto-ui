@@ -906,7 +906,7 @@ pub fn native_style_token(class: &crate::ui::style::StyleClass) -> String {
         SC::Text8Xl => "text-8xl".into(),
         SC::Text9Xl => "text-9xl".into(),
         SC::FontBold | SC::FontMedium | SC::FontNormal => "font-bold".into(),
-        SC::FontSerif | SC::FontSans | SC::FontMono => "font-sans".into(),
+        SC::FontSerif | SC::FontSans | SC::FontMono | SC::FontFamily(_) => "font-sans".into(),
         SC::TextCenter => "text-center".into(),
         SC::TextLeft => "text-left".into(),
         SC::TextRight => "text-right".into(),

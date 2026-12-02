@@ -1,0 +1,6 @@
+name: "font_picker"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "FontPicker"
+title_zh: "字体选择"

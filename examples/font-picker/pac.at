@@ -1,0 +1,20 @@
+// pac.at — examples/font-picker 独立消费者（PLAN-130 T-03）。
+//
+// 应用持有字体目录、授权资源映射、最终选中 id 与业务确认；组件只持有搜索草稿、
+// 活跃预览候选与请求代次。读回面板显示应用实际持有的值，供产品门在正常控件与
+// MCP 树上读回。
+name: "font-picker-demo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "FontPicker 字体选择与预览"
+title_zh: "字体选择"
+window: "720x620"
+
+dep font_picker {
+    path: "../../packages/font-picker"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

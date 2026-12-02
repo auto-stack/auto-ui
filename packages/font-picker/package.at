@@ -1,0 +1,4 @@
+name: "font-picker"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI controlled FontPicker component with search and real font preview (PLAN-130)"
