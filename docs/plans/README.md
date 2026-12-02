@@ -10,7 +10,7 @@
 |---|---|
 | [127 DataTableView](archived/127-data-table-view.md) | r4 Phase 2 已落主归档。Windows VM 和 Vue 定向验收通过。Linux 两轨见 [DEBT-014](debts.md#debt-014-datatableview-的-linux-平台验收)。 |
 | [128 DatePicker / DateRangePicker](archived/128-date-picker-and-date-range-picker.md) | 已交付归档，r1，8/8，交付 `24b19668`。Windows VM 和 Vue 定向验收通过，016 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-015](debts.md#debt-015-datepicker--daterangepicker-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
-| [129 SearchField / FilterBar](129-search-field-and-filter-bar.md) | r1、0/8。027 即时搜索、AssetBrowser 先输入后提交与类型筛选 |
+| [129 SearchField / FilterBar](archived/129-search-field-and-filter-bar.md) | 已交付归档，r1，8/8，交付 `3cdc168c`。Windows VM 和 Vue 定向验收通过，027 与 AssetBrowser 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-016](debts.md#debt-016-searchfield--filterbar-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [130 FontPicker](130-font-picker.md) | r1、0/8。字体列表、真实预览、受控选择及 Reader 适配说明 |
 
 ## 共用资源视图（2026-11-20）

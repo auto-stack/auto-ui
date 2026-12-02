@@ -274,3 +274,9 @@
 - **来源**为 PLAN-128 r1。2026-12-01 用户授权四项实施时未指定 Linux runner 与浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已通过同一矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_date_picker_and_date_range_picker.py` 运行 `--backend native` 与 `--backend vue` 的适用用例（脚本在非 Windows 原生下显式返回 not_run），并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖单日期/范围提交、无效与越界、键盘、边界与配置错误、外部更新、负控、016 消费者、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+
+## DEBT-016 SearchField / FilterBar 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
+
+- **来源**为 PLAN-129 r1。2026-11-26 制定计划与 2026-12-02 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
+- **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 8 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
+- **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_search_field_and_filter_bar.py` 运行 `--backend native` 与 `--backend vue` 的适用用例（脚本在非 Windows 原生下显式返回 not_run），并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖 live/submit 对照、组合输入、草稿保留、完整筛选映射、配置错误、负控、027 与 AssetBrowser 消费者、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
