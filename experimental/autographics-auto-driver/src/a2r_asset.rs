@@ -1,34 +1,52 @@
-//! PLAN-1103: the AGE A2R asset guest.
+//! PLAN-1103 / PLAN-1187: the AGE A2R asset & graphics host guest.
 //!
 //! Same products, same host services, different producer: the package event
 //! program is lowered by `ace-a2x-rust` into a Rust cdylib (`a2r.mod/1`)
 //! instead of machine code. The host keeps the resource admission, GPU and
-//! scene machinery; the generated module owns init, resources, state and
-//! handlers. Scene reads (material RGBA / hierarchy / editor transforms) are
-//! exported by ordinal and consumed by the existing static-project binder.
+//! scene machinery; the generated module owns init, resources, state,
+//! handlers, graphics hook (`a2r.hook.v1`) and camera exports
+//! (`a2r.camera.<name>.v1`).
+//!
+//! A2R state lives in per-DLL statics (no state-root buffer). Each guest
+//! instance loads its own uniquely named DLL copy so multiple instances stay
+//! isolated within the same process, and failed candidates / module updates
+//! recover cleanly by reopening or rebuilding a fresh module copy.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use ace_av::age_gfx::AgeGfxHost;
 use ace_av::age_package::project_scene_asset_rows;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{
     compile_age_package, compile_age_package_event_program, hierarchy_scene_read_name,
-    AgePackageDescription, AgeSceneElement, AgeViewExit,
+    AgePackageDescription, AgeSceneElement, AgeTileMapCamera, AgeViewExit,
+};
+use ace_core::source::age_resources::{
+    CAP_AGE2D_INPUT, CAP_AGE2D_QUERY, CAP_AGE2D_SCENE, CAP_AGE2D_SPRITE,
 };
 use ace_core::source::packages::{
     PackageModuleInput, GENERATED_WORLD_CAPABILITY, PACKAGES_CAPABILITY,
 };
 use ace_native::acmod_host::{self as host};
+use agp::render2d::tilemap::MapError;
+use agp::render2d::tilemap_gpu::TileMapFiles;
 use serde::{Deserialize, Serialize};
 
-use crate::ac_asset::{asset_call, model_registry, AssetHost, AssetProfile};
+use crate::ac_asset::{asset_call, model_registry, AssetHost, AssetProfile, ImportedAsset};
 use crate::authoring::assets;
+use crate::authoring::scene_assets::SceneAsset;
 
 const MODULE_ABI: &str = "a2r.mod/1";
+const ASSET_MANIFEST_ABI: &str = "age.a2r.assets/1";
+
+fn map_error(detail: impl Into<String>) -> MapError {
+    MapError::new("age.a2r.asset", detail)
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct A2rReceipt {
@@ -40,6 +58,10 @@ pub struct A2rReceipt {
     pub cells: Vec<A2rCell>,
     #[serde(default)]
     pub scene_reads: Vec<A2rSceneRead>,
+    #[serde(default)]
+    pub graphics_hook: Option<String>,
+    #[serde(default)]
+    pub cameras: Vec<A2rCamera>,
     pub units: Vec<A2rUnit>,
 }
 
@@ -78,10 +100,70 @@ pub struct A2rSceneRead {
     pub symbol: String,
 }
 
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct A2rCamera {
+    pub name: String,
+    pub symbol: String,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct A2rUnit {
     pub key: String,
     pub sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AssetManifest {
+    abi: String,
+    module_sha256: String,
+    assets: BTreeMap<String, AssetIdentity>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct AssetIdentity {
+    sha256: String,
+    byte_length: usize,
+}
+
+#[derive(Clone)]
+struct BuildContext {
+    output_root: PathBuf,
+    hook: Option<String>,
+    cameras: Vec<String>,
+}
+
+struct RevisionOutput {
+    path: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+impl RevisionOutput {
+    fn new(parent: &Path) -> Result<Self, MapError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = parent.join(format!(
+                "a2r-revision-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path, files: Vec::new() }),
+                Err(failure) if failure.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(failure) => return Err(map_error(failure.to_string())),
+            }
+        }
+    }
+}
+
+impl Drop for RevisionOutput {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = std::fs::remove_file(file);
+        }
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 pub struct A2rAssetModule {
@@ -91,6 +173,10 @@ pub struct A2rAssetModule {
     pub receipt: A2rReceipt,
     pub description: AgePackageDescription,
     directory: PathBuf,
+    compiler: Option<BuildContext>,
+    frozen_assets: Option<AssetManifest>,
+    wrote_assets: Cell<bool>,
+    _revision: Option<RevisionOutput>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -104,20 +190,65 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn caps_for(profile: AssetProfile) -> Vec<String> {
+fn caps_for(profile: AssetProfile, has_hook: bool) -> Vec<String> {
     let mut caps: Vec<String> = [PACKAGES_CAPABILITY, "ac.runtime.text.v1"]
         .into_iter()
         .chain(profile.capabilities().iter().copied())
         .map(str::to_owned)
         .collect();
+    if has_hook {
+        caps.extend(
+            [
+                CAP_AGE2D_QUERY,
+                CAP_AGE2D_INPUT,
+                CAP_AGE2D_SCENE,
+                CAP_AGE2D_SPRITE,
+            ]
+            .map(str::to_owned),
+        );
+    }
     caps.push(GENERATED_WORLD_CAPABILITY.to_string());
     caps
+}
+
+fn description_cameras(description: &AgePackageDescription) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    for component in &description.components {
+        if component.module != description.entry {
+            continue;
+        }
+        for row in &component.scene {
+            if let AgeSceneElement::TileMap(tilemap) = &row.element {
+                if let AgeTileMapCamera::ModelField(field) = &tilemap.camera_x {
+                    if seen.insert(field.clone()) {
+                        names.push(field.clone());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn entry_stem(entry: &str) -> String {
+    entry
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn module_program(
     units: &[PackageModuleInput],
     entry: &str,
     profile: AssetProfile,
+    has_hook: bool,
 ) -> Result<
     (
         ace_core::source::age_component::ComponentEventProgram,
@@ -125,7 +256,7 @@ fn module_program(
     ),
     String,
 > {
-    let caps = caps_for(profile);
+    let caps = caps_for(profile, has_hook);
     let mut checked = compile_age_package_event_program(
         units,
         &format!("app::{entry}"),
@@ -174,6 +305,28 @@ fn module_program(
     ))
 }
 
+fn asset_identity_of(asset: &ImportedAsset) -> AssetIdentity {
+    match asset {
+        ImportedAsset::Map(files) => AssetIdentity {
+            sha256: files
+                .asset
+                .sha256()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            byte_length: files.asset.byte_length(),
+        },
+        ImportedAsset::Scene(asset) => AssetIdentity {
+            sha256: asset.identity.closure_sha256.clone(),
+            byte_length: asset.identity.byte_length,
+        },
+        ImportedAsset::Model(asset) => AssetIdentity {
+            sha256: asset.identity.sha256.clone(),
+            byte_length: asset.identity.byte_length,
+        },
+    }
+}
+
 impl A2rAssetModule {
     pub fn build(
         sources: Vec<(String, String)>,
@@ -181,7 +334,7 @@ impl A2rAssetModule {
         output: &Path,
         profile: AssetProfile,
     ) -> Result<Rc<Self>, String> {
-        Self::build_with_hook(sources, entry, output, profile, None)
+        Self::build_with_exports(sources, entry, output, profile, None, &[])
     }
 
     pub fn build_with_hook(
@@ -191,8 +344,39 @@ impl A2rAssetModule {
         profile: AssetProfile,
         hook: Option<&str>,
     ) -> Result<Rc<Self>, String> {
+        Self::build_with_exports(sources, entry, output, profile, hook, &[])
+    }
+
+    pub fn build_with_exports(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        output: &Path,
+        profile: AssetProfile,
+        hook: Option<&str>,
+        cameras: &[&str],
+    ) -> Result<Rc<Self>, String> {
         std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
         let output = output.canonicalize().map_err(|e| e.to_string())?;
+        let compiler = BuildContext {
+            output_root: output,
+            hook: hook.map(str::to_owned),
+            cameras: cameras.iter().map(|c| (*c).to_owned()).collect(),
+        };
+        Self::build_revision(sources, entry, compiler, profile, None)
+    }
+
+    fn build_revision(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        compiler: BuildContext,
+        profile: AssetProfile,
+        mut revision: Option<RevisionOutput>,
+    ) -> Result<Rc<Self>, String> {
+        let output = revision
+            .as_ref()
+            .map_or(&compiler.output_root, |rev| &rev.path)
+            .clone();
+        let has_hook = compiler.hook.is_some();
         let units: Vec<PackageModuleInput> = sources
             .iter()
             .map(|(id, source)| PackageModuleInput {
@@ -207,34 +391,34 @@ impl A2rAssetModule {
             &units,
             &format!("app::{entry}"),
             LegacyWidgetAlias::Reject,
-            &caps_for(profile),
+            &caps_for(profile, has_hook),
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
         .description;
-        let (program, input_hash) = module_program(&units, entry, profile)
+        let (program, input_hash) = module_program(&units, entry, profile, has_hook)
             .map_err(|diagnostics| format!("a2r asset event program: {diagnostics:?}"))?;
         let source_sha = sources
             .iter()
             .find(|(id, _)| id == entry)
             .map(|(_, source)| sha256_hex(source.as_bytes()))
             .unwrap_or_default();
-        let assembled = ace_a2x_rust::assemble_event_program_module_with_hook(
+        let camera_owned: Vec<String> = if !compiler.cameras.is_empty() {
+            compiler.cameras.clone()
+        } else if matches!(profile, AssetProfile::Map) {
+            description_cameras(&description)
+        } else {
+            Vec::new()
+        };
+        let camera_refs: Vec<&str> = camera_owned.iter().map(String::as_str).collect();
+        let assembled = ace_a2x_rust::assemble_event_program_module_with_exports(
             &program,
             &source_sha,
             &input_hash,
-            hook,
+            compiler.hook.as_deref(),
+            &camera_refs,
         )
         .map_err(|reject| format!("a2r module: {reject:?}"))?;
-        let stem: String = entry
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let stem = entry_stem(entry);
         let rs_path = output.join(format!("{stem}.a2rmod.rs"));
         std::fs::write(&rs_path, &assembled.lib_rs).map_err(|e| e.to_string())?;
         let dll_path = output.join(format!("{stem}.a2rmod.dll"));
@@ -304,6 +488,15 @@ impl A2rAssetModule {
                     symbol: r.symbol.clone(),
                 })
                 .collect(),
+            graphics_hook: assembled.graphics_hook.clone(),
+            cameras: assembled
+                .cameras
+                .iter()
+                .map(|c| A2rCamera {
+                    name: c.name.clone(),
+                    symbol: c.symbol.clone(),
+                })
+                .collect(),
             units: sources
                 .iter()
                 .map(|(id, source)| A2rUnit {
@@ -312,11 +505,15 @@ impl A2rAssetModule {
                 })
                 .collect(),
         };
+        let receipt_path = output.join(format!("{stem}.a2rmod.json"));
         std::fs::write(
-            output.join(format!("{stem}.a2rmod.json")),
+            &receipt_path,
             serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
+        if let Some(rev) = &mut revision {
+            rev.files.extend([rs_path, dll_path, receipt_path]);
+        }
         Ok(Rc::new(Self {
             sources,
             entry: entry.to_string(),
@@ -324,6 +521,10 @@ impl A2rAssetModule {
             receipt,
             description,
             directory: output,
+            compiler: Some(compiler),
+            frozen_assets: None,
+            wrote_assets: Cell::new(false),
+            _revision: revision,
         }))
     }
 
@@ -334,16 +535,7 @@ impl A2rAssetModule {
         profile: AssetProfile,
     ) -> Result<Rc<Self>, String> {
         let directory = directory.canonicalize().map_err(|e| e.to_string())?;
-        let stem: String = entry
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let stem = entry_stem(entry);
         let text = std::fs::read_to_string(directory.join(format!("{stem}.a2rmod.json")))
             .map_err(|e| e.to_string())?;
         let receipt: A2rReceipt = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -367,6 +559,21 @@ impl A2rAssetModule {
                 ));
             }
         }
+        let manifest_path = directory.join(format!("{stem}.a2r-assets.json"));
+        let frozen_assets = if manifest_path.exists() {
+            let raw = std::fs::read(&manifest_path).map_err(|e| e.to_string())?;
+            let manifest: AssetManifest = serde_json::from_slice(&raw)
+                .map_err(|e| format!("invalid A2R asset manifest: {e}"))?;
+            if manifest.abi != ASSET_MANIFEST_ABI
+                || manifest.module_sha256 != receipt.module.sha256
+            {
+                return Err("a2r.module.mismatch: prebuilt A2R asset manifest does not match the module".into());
+            }
+            Some(manifest)
+        } else {
+            None
+        };
+        let has_hook = receipt.graphics_hook.is_some();
         let units: Vec<PackageModuleInput> = sources
             .iter()
             .map(|(id, source)| PackageModuleInput {
@@ -381,7 +588,7 @@ impl A2rAssetModule {
             &units,
             &format!("app::{entry}"),
             LegacyWidgetAlias::Reject,
-            &caps_for(profile),
+            &caps_for(profile, has_hook),
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
         .description;
@@ -392,11 +599,57 @@ impl A2rAssetModule {
             receipt,
             description,
             directory,
+            compiler: None,
+            frozen_assets,
+            wrote_assets: Cell::new(false),
+            _revision: None,
         }))
     }
 
     pub fn module_sha256(&self) -> &str {
         &self.receipt.module.sha256
+    }
+
+    pub fn graphics_hook(&self) -> Option<&str> {
+        self.receipt.graphics_hook.as_deref()
+    }
+
+    pub fn cameras(&self) -> &[A2rCamera] {
+        &self.receipt.cameras
+    }
+
+    fn bind_asset_identities(&self, host: &AssetHost) -> Result<(), String> {
+        if self.frozen_assets.is_none() && (self._revision.is_some() || self.wrote_assets.get()) {
+            return Ok(());
+        }
+        let assets: BTreeMap<_, _> = host
+            .admitted
+            .iter()
+            .map(|(path, asset)| (path.clone(), asset_identity_of(asset)))
+            .collect();
+        if let Some(frozen) = &self.frozen_assets {
+            if assets != frozen.assets {
+                return Err("prebuilt A2R asset closure differs from the manifest".into());
+            }
+        } else if let Some(compiler) = &self.compiler {
+            let stem = entry_stem(&self.entry);
+            let path = compiler.output_root.join(format!("{stem}.a2r-assets.json"));
+            let manifest = AssetManifest {
+                abi: ASSET_MANIFEST_ABI.to_owned(),
+                module_sha256: self.receipt.module.sha256.clone(),
+                assets,
+            };
+            let contents = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+            let staged = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::write(&staged, contents).map_err(|e| e.to_string())?;
+            let published = std::fs::rename(&staged, &path);
+            if published.is_err() {
+                let _ = std::fs::remove_file(&staged);
+            }
+            published.map_err(|e| e.to_string())?;
+            self.wrote_assets.set(true);
+        }
+        Ok(())
     }
 }
 
@@ -408,13 +661,16 @@ struct A2rHostArg {
     b: u64,
 }
 
+/// Must stay layout-identical with `A2rHostFrame` in `ace-a2x-rust::rt`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct A2rHostFrame {
     argc: u32,
     status: i32,
-    args: [A2rHostArg; 4],
+    args: [A2rHostArg; 8],
     out: A2rHostArg,
+    results: [u32; 32],
+    result_count: u32,
 }
 
 #[repr(C)]
@@ -432,26 +688,61 @@ unsafe extern "system" fn a2r_call(
     sequence: u32,
     frame: *mut A2rHostFrame,
 ) -> i32 {
+    if frame.is_null() {
+        return host::ST_FRAME;
+    }
     let frame = unsafe { &mut *frame };
-    let mut host = ace_native::acmod_host::HostFrame {
+    if host::SERVICES
+        .get(service as usize)
+        .is_some_and(|spec| spec.shape == host::Shape::Graphics)
+    {
+        if frame.argc as usize > host::GRAPHICS_MAX_ARGS {
+            return host::ST_FRAME;
+        }
+        let mut gfx = host::GraphicsFrame {
+            argc: frame.argc,
+            result_count: 0,
+            args: [host::HostArg::default(); host::GRAPHICS_MAX_ARGS],
+            results: [0; host::GRAPHICS_MAX_RESULTS],
+        };
+        for (target, source) in gfx.args.iter_mut().zip(frame.args.iter()) {
+            *target = host::HostArg {
+                kind: source.kind,
+                a: source.a,
+                b: source.b,
+            };
+        }
+        let status = asset_call(
+            context,
+            service,
+            sequence,
+            (&mut gfx as *mut host::GraphicsFrame).cast(),
+        );
+        frame.status = status;
+        let count = (gfx.result_count as usize).min(host::GRAPHICS_MAX_RESULTS);
+        frame.result_count = count as u32;
+        frame.results[..count].copy_from_slice(&gfx.results[..count]);
+        return status;
+    }
+    let mut host_frame = host::HostFrame {
         argc: frame.argc,
         status: frame.status,
-        args: [ace_native::acmod_host::HostArg::default(); 4],
-        out: ace_native::acmod_host::HostArg::default(),
+        args: [host::HostArg::default(); 4],
+        out: host::HostArg::default(),
     };
-    for (target, source) in host.args.iter_mut().zip(frame.args.iter()) {
-        *target = ace_native::acmod_host::HostArg {
+    for (target, source) in host_frame.args.iter_mut().zip(frame.args.iter()) {
+        *target = host::HostArg {
             kind: source.kind,
             a: source.a,
             b: source.b,
         };
     }
-    let status = asset_call(context, service, sequence, &mut host);
-    frame.status = host.status;
+    let status = asset_call(context, service, sequence, &mut host_frame);
+    frame.status = host_frame.status;
     frame.out = A2rHostArg {
-        kind: host.out.kind,
-        a: host.out.a,
-        b: host.out.b,
+        kind: host_frame.out.kind,
+        a: host_frame.out.a,
+        b: host_frame.out.b,
     };
     status
 }
@@ -469,6 +760,7 @@ unsafe extern "system" fn a2r_resolve(name: *const u8, len: i32) -> i32 {
 
 type InitEntry = extern "C" fn() -> i32;
 type BindEntry = extern "C" fn(i64, i64) -> i32;
+type HandlerEntry = extern "C" fn() -> i32;
 type SceneScalar = extern "C" fn() -> i64;
 type SceneText = extern "C" fn(*mut u8, i32) -> i32;
 type CellEntry = extern "C" fn() -> i64;
@@ -486,6 +778,7 @@ pub struct A2rAssetGuest {
 
 impl A2rAssetGuest {
     pub fn open(module: Rc<A2rAssetModule>, asset_root: &Path) -> Result<Self, String> {
+        static NEXT_COPY: AtomicU64 = AtomicU64::new(0);
         let stem = module
             .receipt
             .module
@@ -547,9 +840,11 @@ impl A2rAssetGuest {
             resolve: Some(a2r_resolve),
         });
         let source = module.directory.join(&module.receipt.module.file);
-        let copy = module
-            .directory
-            .join(format!("{stem}.{}.a2rmod.dll", std::process::id()));
+        let copy_id = NEXT_COPY.fetch_add(1, Ordering::Relaxed);
+        let copy = module.directory.join(format!(
+            "{stem}.{}.{copy_id}.a2rmod.dll",
+            std::process::id()
+        ));
         std::fs::copy(&source, &copy).map_err(|e| e.to_string())?;
         let library = Some(
             unsafe { libloading::Library::new(&copy) }
@@ -577,7 +872,7 @@ impl A2rAssetGuest {
                 .ok()
                 .map(|symbol| *symbol)
         };
-        let mut guest = Self {
+        let guest = Self {
             module,
             copy,
             library,
@@ -599,15 +894,84 @@ impl A2rAssetGuest {
             }
             return Err(format!("a2r module: init status {status}"));
         }
+        guest.module.bind_asset_identities(&guest.host.borrow())?;
         Ok(guest)
     }
 
-    fn scene_symbol(&self, row: &str, attr: &str, axis: Option<u32>) -> Option<&A2rSceneRead> {
-        self.module
+    pub fn reopen(&self, asset_root: &Path) -> Result<Self, String> {
+        Self::open(Rc::clone(&self.module), asset_root)
+    }
+
+    pub fn graphics_hook(&self) -> Option<&str> {
+        self.module.graphics_hook()
+    }
+
+    pub fn camera(&self, name: &str) -> Result<i32, String> {
+        let library = self.library.as_ref().ok_or("a2r guest is closed")?;
+        if let Some(cam) = self.module.receipt.cameras.iter().find(|c| c.name == name) {
+            let getter: CellEntry = unsafe {
+                *library
+                    .get(cam.symbol.as_bytes())
+                    .map_err(|e| format!("A2R camera `{name}` symbol {}: {e}", cam.symbol))?
+            };
+            return Ok(getter() as i32);
+        }
+        let direct = format!("a2r.camera.{name}.v1");
+        if let Ok(symbol) = unsafe { library.get::<CellEntry>(direct.as_bytes()) } {
+            let getter: CellEntry = *symbol;
+            return Ok(getter() as i32);
+        }
+        let cell = self
+            .module
             .receipt
-            .scene_reads
+            .cells
             .iter()
-            .find(|read| (read.row.as_str(), read.attr.as_str(), read.axis) == (row, attr, axis))
+            .find(|cell| {
+                cell.name == name
+                    && cell.width == 4
+                    && matches!(cell.ty.as_str(), "int" | "i32")
+            })
+            .ok_or_else(|| format!("missing A2R integer camera field {name:?}"))?;
+        let getter: CellEntry = unsafe {
+            *library
+                .get(cell.symbol.as_bytes())
+                .map_err(|e| format!("A2R camera `{name}` cell {}: {e}", cell.symbol))?
+        };
+        Ok(getter() as i32)
+    }
+
+    pub fn map_files(&self, path: &str) -> Result<Arc<TileMapFiles>, MapError> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Map(files)) => Ok(Arc::clone(files)),
+            _ => Err(map_error(format!("A2R package did not admit map {path:?}"))),
+        }
+    }
+
+    pub fn scene_files(&self, path: &str, animated: bool) -> Result<Arc<SceneAsset>, String> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Scene(files)) if files.animation.is_some() == animated => {
+                Ok(Arc::clone(files))
+            }
+            Some(ImportedAsset::Scene(_)) => {
+                Err("unsupported: animations require explicit node animation profile".into())
+            }
+            _ => Err(format!("A2R package did not admit scene {path:?}")),
+        }
+    }
+
+    pub fn same_scene_assets(&self, other: &Self) -> bool {
+        let current = self.host.borrow();
+        let next = other.host.borrow();
+        current.admitted.len() == next.admitted.len()
+            && current
+                .admitted
+                .iter()
+                .all(|(path, asset)| match (asset, next.admitted.get(path)) {
+                    (ImportedAsset::Scene(old), Some(ImportedAsset::Scene(new))) => {
+                        old.identity == new.identity
+                    }
+                    _ => false,
+                })
     }
 
     pub fn call_hook(&mut self) -> Result<(), String> {
@@ -618,8 +982,145 @@ impl A2rAssetGuest {
         if status == 0 {
             Ok(())
         } else {
+            if let Some(fault) = self.host.borrow_mut().failure.take() {
+                return Err(fault.to_string());
+            }
             Err(format!("a2r graphics hook failed with status {status}"))
         }
+    }
+
+    pub fn run_graphics_hook(&self, provider: Box<dyn AgeGfxHost>) -> Result<(), MapError> {
+        let hook = self.hook.ok_or_else(|| {
+            MapError::new("tilemap.a2r.gfx-hook", "a2r module has no graphics hook")
+        })?;
+        self.host.borrow_mut().graphics = Some(provider);
+        let status = hook();
+        let mut host = self.host.borrow_mut();
+        host.graphics = None;
+        if let Some(fault) = host.failure.take() {
+            return Err(fault);
+        }
+        if status != 0 {
+            return Err(MapError::new(
+                "tilemap.gfx-hook",
+                format!("a2r graphics hook failed with status {status}"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn dispatch_message(&mut self, message: &str) -> Result<(), MapError> {
+        let entry = self
+            .module
+            .receipt
+            .entries
+            .iter()
+            .find(|entry| entry.kind == "handler" && entry.msg.as_deref() == Some(message))
+            .ok_or_else(|| map_error(format!("unknown A2R scene message {message:?}")))?;
+        if !entry.params.is_empty() {
+            return Err(map_error(format!(
+                "unsupported A2R scene message frame {message:?}"
+            )));
+        }
+        let library = self
+            .library
+            .as_ref()
+            .ok_or_else(|| map_error("a2r guest is closed"))?;
+        let call: HandlerEntry = unsafe {
+            *library
+                .get(entry.symbol.as_bytes())
+                .map_err(|e| map_error(format!("A2R handler `{message}`: {e}")))?
+        };
+        let status = call();
+        if let Some(failure) = self.host.borrow_mut().failure.take() {
+            return Err(failure);
+        }
+        if status != 0 {
+            return Err(map_error(format!(
+                "A2R handler `{message}` failed with status {status}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn dispatch_tick(&mut self) -> Result<(), MapError> {
+        let has_tick = self
+            .module
+            .receipt
+            .entries
+            .iter()
+            .any(|entry| entry.kind == "handler" && entry.msg.as_deref() == Some("Life.Tick"));
+        if has_tick {
+            self.dispatch_message("Life.Tick")?;
+        }
+        Ok(())
+    }
+
+    /// Execute one tick candidate (`Life.Tick` + host check). If either fails,
+    /// rebuild a clean DLL instance and replay `accepted_ticks` so per-DLL
+    /// static state never leaks a rejected candidate.
+    pub fn tick_with<T, F>(
+        &mut self,
+        asset_root: &Path,
+        accepted_ticks: u64,
+        check: F,
+    ) -> Result<T, MapError>
+    where
+        F: FnOnce(&Self) -> Result<T, MapError>,
+    {
+        let outcome = self.dispatch_tick().and_then(|()| check(self));
+        if outcome.is_err() {
+            if let Ok(mut restored) = self.reopen(asset_root) {
+                let mut ok = true;
+                for _ in 0..accepted_ticks {
+                    if restored.dispatch_tick().is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    *self = restored;
+                }
+            }
+        }
+        outcome
+    }
+
+    /// Rebuild a new A2R module from an edited unit source. Prebuilt modules
+    /// (`--a2r-load`) have no build context and refuse source edits by name.
+    pub fn replace_module(
+        &self,
+        id: &str,
+        source: &str,
+    ) -> Result<Rc<A2rAssetModule>, MapError> {
+        let module = &self.module;
+        let compiler = module
+            .compiler
+            .as_ref()
+            .ok_or_else(|| map_error("prebuilt A2R module cannot compile source edits"))?;
+        let mut sources = module.sources.clone();
+        let (_, text) = sources
+            .iter_mut()
+            .find(|(name, _)| name == id)
+            .ok_or_else(|| MapError::new("source.session.module-unknown", id))?;
+        *text = source.to_owned();
+        let revision = RevisionOutput::new(&compiler.output_root)?;
+        A2rAssetModule::build_revision(
+            sources,
+            &module.entry,
+            compiler.clone(),
+            module.profile,
+            Some(revision),
+        )
+        .map_err(map_error)
+    }
+
+    fn scene_symbol(&self, row: &str, attr: &str, axis: Option<u32>) -> Option<&A2rSceneRead> {
+        self.module
+            .receipt
+            .scene_reads
+            .iter()
+            .find(|read| (read.row.as_str(), read.attr.as_str(), read.axis) == (row, attr, axis))
     }
 
     pub fn scene_value(
@@ -695,7 +1196,7 @@ impl A2rAssetGuest {
 
     pub fn model_at(&self, path: &str) -> Option<Arc<assets::Asset>> {
         match self.host.borrow().admitted.get(path) {
-            Some(crate::ac_asset::ImportedAsset::Model(model)) => Some(Arc::clone(model)),
+            Some(ImportedAsset::Model(model)) => Some(Arc::clone(model)),
             _ => None,
         }
     }

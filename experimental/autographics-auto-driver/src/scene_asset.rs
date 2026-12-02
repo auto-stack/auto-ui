@@ -25,6 +25,8 @@ use glam::{Mat4, Vec3};
 
 use crate::age_session::AgeSession;
 #[cfg(windows)]
+use crate::a2r_asset::{A2rAssetGuest, A2rAssetModule};
+#[cfg(windows)]
 use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState};
 use crate::authoring::assets::{MAX_ASSETS, MAX_GEOMETRY, MAX_RAW_TOTAL};
 use crate::authoring::gfx_host_arms::NeutralGfxHost;
@@ -55,6 +57,8 @@ pub struct SceneAssetCandidate {
     scene: ProjectedScene,
     #[cfg(windows)]
     ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
 }
 
 pub struct SceneAssetSession {
@@ -63,6 +67,10 @@ pub struct SceneAssetSession {
     ac: Option<AcAssetGuest>,
     #[cfg(windows)]
     ac_messages: Vec<String>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
+    #[cfg(windows)]
+    a2r_messages: Vec<String>,
     asset_root: PathBuf,
     surface: SurfaceId,
     view: ViewId,
@@ -76,6 +84,8 @@ pub struct PreparedSceneAsset {
     session: AgeSession,
     #[cfg(windows)]
     ac: Option<AcAssetGuest>,
+    #[cfg(windows)]
+    a2r: Option<A2rAssetGuest>,
     asset_root: PathBuf,
     current: ProjectedScene,
 }
@@ -137,6 +147,8 @@ impl SceneAssetSession {
             session,
             #[cfg(windows)]
             ac: None,
+            #[cfg(windows)]
+            a2r: None,
             asset_root: asset_root.to_owned(),
             current,
         }
@@ -236,6 +248,98 @@ impl PreparedSceneAsset {
         Ok(Self {
             session,
             ac: Some(guest),
+            a2r: None,
+            asset_root: asset_root.to_owned(),
+            current,
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn load_a2r(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_directory: &Path,
+        profile: SceneAssetProfile,
+    ) -> Result<Self, String> {
+        let profile = match profile {
+            SceneAssetProfile::Static => AssetProfile::Scene,
+            SceneAssetProfile::Pbr => AssetProfile::Pbr,
+            SceneAssetProfile::Clips => AssetProfile::Clips,
+        };
+        let module = A2rAssetModule::load(modules.to_vec(), entry, module_directory, profile)?;
+        Self::from_a2r(module, asset_root, &[], &BTreeMap::new())
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_a2r(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_a2r_profile(modules, entry, asset_root, module_output, AssetProfile::Scene)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_a2r_pbr(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_a2r_profile(modules, entry, asset_root, module_output, AssetProfile::Pbr)
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_a2r_animated(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_a2r_profile(modules, entry, asset_root, module_output, AssetProfile::Clips)
+    }
+
+    #[cfg(windows)]
+    fn prepare_a2r_profile(
+        modules: &[(String, String)],
+        entry: &str,
+        asset_root: &Path,
+        module_output: &Path,
+        profile: AssetProfile,
+    ) -> Result<Self, String> {
+        let module = A2rAssetModule::build(modules.to_vec(), entry, module_output, profile)?;
+        Self::from_a2r(module, asset_root, &[], &BTreeMap::new())
+    }
+
+    #[cfg(windows)]
+    fn from_a2r(
+        module: Rc<A2rAssetModule>,
+        asset_root: &Path,
+        messages: &[String],
+        previous: &BTreeMap<String, ScenePlayback>,
+    ) -> Result<Self, String> {
+        let open: fn(&[(String, String)], &str) -> Result<AgeSession, Vec<String>> =
+            match module.profile {
+                AssetProfile::Scene => AgeSession::open_scene_asset_modules,
+                AssetProfile::Pbr => AgeSession::open_opaque_pbr_scene_modules,
+                AssetProfile::Clips => AgeSession::open_transform_clip_modules,
+                AssetProfile::Map
+                | AssetProfile::Model
+                | AssetProfile::Material
+                | AssetProfile::Editor => {
+                    return Err("scene-asset.a2r.profile: expected a scene asset module".into());
+                }
+            };
+        let session = open(&module.sources, &module.entry).map_err(join)?;
+        let mut guest = A2rAssetGuest::open(module, asset_root)?;
+        replay_a2r_messages(&mut guest, messages)?;
+        let current = project_a2r(session.compiled(), &guest, previous)?;
+        Ok(Self {
+            session,
+            ac: None,
+            a2r: Some(guest),
             asset_root: asset_root.to_owned(),
             current,
         })
@@ -251,6 +355,8 @@ impl PreparedSceneAsset {
             session,
             #[cfg(windows)]
             ac,
+            #[cfg(windows)]
+            a2r,
             asset_root,
             current,
         } = self;
@@ -292,6 +398,10 @@ impl PreparedSceneAsset {
             ac,
             #[cfg(windows)]
             ac_messages: Vec::new(),
+            #[cfg(windows)]
+            a2r,
+            #[cfg(windows)]
+            a2r_messages: Vec::new(),
             asset_root,
             surface,
             view,
@@ -313,6 +423,30 @@ impl SceneAssetSession {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn backend(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.a2r.is_some() {
+            return "a2r";
+        }
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return "ac";
+        }
+        "av"
+    }
+
+    pub fn module_sha256(&self) -> Option<&str> {
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            return Some(guest.module_sha256());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.ac {
+            return Some(guest.module_sha256());
+        }
+        None
     }
 
     pub fn identities(&self) -> impl Iterator<Item = &SceneIdentity> {
@@ -339,6 +473,20 @@ impl SceneAssetSession {
                 generation: self.generation,
                 scene,
                 ac: Some(guest),
+                a2r: None,
+            });
+        }
+        #[cfg(windows)]
+        if let Some(accepted) = &self.a2r {
+            let mut guest = accepted.reopen(&self.asset_root)?;
+            replay_a2r_messages(&mut guest, &self.a2r_messages)?;
+            let scene = project_a2r(self.session.compiled(), &guest, &self.current.animations)?;
+            return Ok(SceneAssetCandidate {
+                owner: self.session.pid(),
+                generation: self.generation,
+                scene,
+                ac: None,
+                a2r: Some(guest),
             });
         }
         Ok(SceneAssetCandidate {
@@ -347,6 +495,8 @@ impl SceneAssetSession {
             scene: project(self.session.compiled(), &self.asset_root, &self.current.animations)?,
             #[cfg(windows)]
             ac: None,
+            #[cfg(windows)]
+            a2r: None,
         })
     }
 
@@ -363,6 +513,7 @@ impl SceneAssetSession {
         #[cfg(windows)]
         {
             self.ac = candidate.ac;
+            self.a2r = candidate.a2r;
         }
         self.generation = next;
         Ok(())
@@ -386,6 +537,23 @@ impl SceneAssetSession {
             self.current = publish(runtime, self.surface, prepared.current)?;
             self.session = prepared.session;
             self.ac = prepared.ac;
+            self.generation = next;
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if let Some(accepted) = &self.a2r {
+            let module = accepted
+                .replace_module(module, source)
+                .map_err(|error| error.to_string())?;
+            let prepared = PreparedSceneAsset::from_a2r(
+                module,
+                &self.asset_root,
+                &self.a2r_messages,
+                &self.current.animations,
+            )?;
+            self.current = publish(runtime, self.surface, prepared.current)?;
+            self.session = prepared.session;
+            self.a2r = prepared.a2r;
             self.generation = next;
             return Ok(());
         }
@@ -434,6 +602,29 @@ impl SceneAssetSession {
                 self.ac = Some(refreshed);
             }
             self.ac_messages.push(message.to_owned());
+            self.generation = next;
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if let Some(guest) = &self.a2r {
+            let compiled = self.session.compiled();
+            let previous = &self.current.animations;
+            // Reopen a fresh A2R DLL copy so asset closures are re-admitted
+            // and a rejected event leaves the live instance completely untouched.
+            let mut candidate_guest = guest.reopen(&self.asset_root)?;
+            replay_a2r_messages(&mut candidate_guest, &self.a2r_messages)?;
+            candidate_guest
+                .dispatch_message(message)
+                .map_err(|error| error.to_string())?;
+            let candidate = project_a2r(compiled, &candidate_guest, previous)?;
+            self.current = runtime
+                .with_scene3d_mut(self.surface, |scene, gpu| {
+                    let staged = stage_scene(scene, gpu, candidate)?;
+                    Ok::<_, String>(staged.publish())
+                })
+                .ok_or("scene-asset.surface: missing current 3D projection")??;
+            self.a2r = Some(candidate_guest);
+            self.a2r_messages.push(message.to_owned());
             self.generation = next;
             return Ok(());
         }
@@ -500,6 +691,8 @@ impl SceneAssetSession {
         {
             self.ac = None;
             self.ac_messages.clear();
+            self.a2r = None;
+            self.a2r_messages.clear();
         }
         self.current.draws.clear();
         self.current.animations.clear();
@@ -590,6 +783,41 @@ fn scene_error(detail: String) -> agp::render2d::tilemap::MapError {
 fn replay_scene_messages(guest: &mut AcAssetGuest, messages: &[String]) -> Result<(), String> {
     for message in messages {
         guest.send(message, |_| Ok(())).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn project_a2r(
+    compiled: &AgePackageCompilation,
+    guest: &A2rAssetGuest,
+    previous: &BTreeMap<String, ScenePlayback>,
+) -> Result<ProjectedScene, String> {
+    let description = &compiled.description;
+    project_with(
+        compiled,
+        previous,
+        |index| {
+            Ok(SceneRows {
+                assets: project_scene_asset_rows(description, index)?,
+                clips: project_transform_clips(description, index, |row, attr, axis| {
+                    guest.scene_value(row, attr, axis)
+                })?,
+                pbr: project_opaque_pbr(description, index, |row, attr, axis| {
+                    guest.scene_value(row, attr, axis)
+                })?,
+            })
+        },
+        |path, animated| guest.scene_files(path, animated),
+    )
+}
+
+#[cfg(windows)]
+fn replay_a2r_messages(guest: &mut A2rAssetGuest, messages: &[String]) -> Result<(), String> {
+    for message in messages {
+        guest
+            .dispatch_message(message)
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }

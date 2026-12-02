@@ -6,8 +6,10 @@ use std::sync::Arc;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::renderer::{GpuDevice, WindowTarget};
 #[cfg(windows)]
-use autographics_auto_driver::tilemap::AcTileMapModule;
+use autographics_auto_driver::tilemap::{A2rTileMapModule, AcTileMapModule};
 use autographics_auto_driver::tilemap::{PreparedTileMap, TileMapScene};
+#[cfg(windows)]
+use autographics_auto_driver::AssetProfile;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, WindowEvent};
@@ -21,6 +23,8 @@ struct Project {
     hook: Option<String>,
     #[cfg(windows)]
     ac: Option<std::rc::Rc<AcTileMapModule>>,
+    #[cfg(windows)]
+    a2r: Option<std::rc::Rc<A2rTileMapModule>>,
 }
 
 impl Project {
@@ -29,6 +33,8 @@ impl Project {
         hook: Option<String>,
         ac_output: Option<&Path>,
         ac_prebuilt: Option<&Path>,
+        a2r_output: Option<&Path>,
+        a2r_prebuilt: Option<&Path>,
     ) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         let mut modules = Vec::new();
@@ -50,9 +56,24 @@ impl Project {
             }
         }
         modules.sort_by(|left, right| left.0.cmp(&right.0));
+        let selected = [
+            ac_output.is_some(),
+            ac_prebuilt.is_some(),
+            a2r_output.is_some(),
+            a2r_prebuilt.is_some(),
+        ]
+        .into_iter()
+        .filter(|flag| *flag)
+        .count();
+        if selected > 1 {
+            return Err(
+                "choose at most one of --ac-modules, --ac-load, --a2r-modules, or --a2r-load"
+                    .into(),
+            );
+        }
         #[cfg(not(windows))]
-        if ac_output.is_some() || ac_prebuilt.is_some() {
-            return Err("the AC tile-map player requires Windows x64".into());
+        if selected > 0 {
+            return Err("the AC/A2R tile-map player requires Windows x64".into());
         }
         #[cfg(windows)]
         let ac = match (ac_output, ac_prebuilt) {
@@ -65,14 +86,39 @@ impl Project {
                 AcTileMapModule::load(modules.clone(), "main", directory).map(Some)
             }
             (None, None) => Ok(None),
-            (Some(_), Some(_)) => return Err("choose one of --ac-modules or --ac-load".into()),
+            (Some(_), Some(_)) => unreachable!(),
         }
         .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let a2r = match (a2r_output, a2r_prebuilt) {
+            (Some(output), None) => A2rTileMapModule::build_with_hook(
+                modules.clone(),
+                "main",
+                output,
+                AssetProfile::Map,
+                hook.as_deref(),
+            )
+            .map(Some),
+            (None, Some(directory)) => {
+                A2rTileMapModule::load(modules.clone(), "main", directory, AssetProfile::Map)
+                    .map(Some)
+            }
+            (None, None) => Ok(None),
+            (Some(_), Some(_)) => unreachable!(),
+        }?;
         #[cfg(windows)]
         if let (Some(name), Some(module)) = (hook.as_deref(), &ac) {
             if module.graphics_hook() != Some(name) {
                 return Err(format!(
                     "tilemap.ac.gfx-hook: the AC module did not bind {name:?}"
+                ));
+            }
+        }
+        #[cfg(windows)]
+        if let (Some(name), Some(module)) = (hook.as_deref(), &a2r) {
+            if module.graphics_hook() != Some(name) {
+                return Err(format!(
+                    "tilemap.a2r.gfx-hook: the A2R module did not bind {name:?}"
                 ));
             }
         }
@@ -82,10 +128,42 @@ impl Project {
             hook,
             #[cfg(windows)]
             ac,
+            #[cfg(windows)]
+            a2r,
         })
     }
 
+    fn backend(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.a2r.is_some() {
+            return "a2r";
+        }
+        #[cfg(windows)]
+        if self.ac.is_some() {
+            return "ac";
+        }
+        "av"
+    }
+
+    fn module_sha256(&self) -> Option<&str> {
+        #[cfg(windows)]
+        if let Some(module) = &self.a2r {
+            return Some(module.module_sha256());
+        }
+        None
+    }
+
     fn prepare(&self) -> Result<PreparedTileMap, String> {
+        #[cfg(windows)]
+        if let Some(module) = &self.a2r {
+            return PreparedTileMap::prepare_a2r(
+                std::rc::Rc::clone(module),
+                &self.root,
+                [16, 16],
+                0,
+            )
+            .map_err(|error| error.to_string());
+        }
         #[cfg(windows)]
         if let Some(module) = &self.ac {
             return PreparedTileMap::prepare_ac(
@@ -199,7 +277,7 @@ impl Running {
         let initial_presents = self.target.presented_frames();
         let started = std::time::Instant::now();
         #[cfg(windows)]
-        let verify_tick = project.ac.is_some();
+        let verify_tick = project.ac.is_some() || project.a2r.is_some();
         #[cfg(not(windows))]
         let verify_tick = false;
         let mut first = Some(first);
@@ -250,9 +328,14 @@ impl Running {
                 "expected {expected} native presentations, got {presented}"
             ));
         }
+        let sha = project
+            .module_sha256()
+            .map(|digest| format!(" module_sha256={digest}"))
+            .unwrap_or_default();
         println!(
-            "20 map runs completed on one native wgpu window, {presented} presentations in {:.3}s",
+            "20 map runs completed on one native wgpu window, {presented} presentations in {:.3}s backend={}{sha}",
             started.elapsed().as_secs_f64(),
+            project.backend(),
         );
         Ok(())
     }
@@ -335,11 +418,13 @@ impl ApplicationHandler for App {
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let root = args.next().ok_or(
-        "usage: age-map-player <project-dir> [--gfx-tick <function>] [--ac-modules <dir>|--ac-load <dir>]",
+        "usage: age-map-player <project-dir> [--gfx-tick <function>] [--ac-modules <dir>|--ac-load <dir>|--a2r-modules <dir>|--a2r-load <dir>]",
     )?;
     let mut hook = None;
     let mut ac_output = None;
     let mut ac_prebuilt = None;
+    let mut a2r_output = None;
+    let mut a2r_prebuilt = None;
     let mut verify_lifecycle = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -362,6 +447,18 @@ fn run() -> Result<(), String> {
                     args.next().ok_or("--ac-load requires a module directory")?,
                 ));
             }
+            Some("--a2r-modules") => {
+                a2r_output = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--a2r-modules requires an output directory")?,
+                ));
+            }
+            Some("--a2r-load") => {
+                a2r_prebuilt = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--a2r-load requires a module directory")?,
+                ));
+            }
             _ => return Err(format!("invalid option {arg:?}")),
         }
     }
@@ -370,6 +467,8 @@ fn run() -> Result<(), String> {
         hook,
         ac_output.as_deref(),
         ac_prebuilt.as_deref(),
+        a2r_output.as_deref(),
+        a2r_prebuilt.as_deref(),
     )?;
     let mut app = App {
         prepared: Some(project.prepare()?),
