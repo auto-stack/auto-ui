@@ -1,12 +1,13 @@
 ---
 plan_id: PLAN-130
-status: reviewed
+status: archived
+completion_kind: delivered
 feature_name: FontPicker 字体选择与预览
 author: [Codex]
 created_at: 2026-11-26
 updated_at: 2026-12-02
 plan_revision: 1
-current_step: 7
+current_step: 8
 total_steps: 8
 supersedes_spec_components: []
 new_spec_components: [docs/specs/ui/font-picker.md]
@@ -17,7 +18,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-将组件库路线 CL-12 纳入实施。目标与进度登记见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。当前为 r1，6/8（T-01…T-06 已完成，待 T-07 复审）。
+将组件库路线 CL-12 纳入实施。目标与进度登记见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。当前为 r1，8/8，已归档，交付 `74e8a391`（复审 `531809ee` 的 rebase 等价提交）。
 
 ## 1. 目标
 
@@ -122,10 +123,18 @@ python tests/product/verify_font_picker.py --auto-bin <cli> --ui-tool-bin <tool>
   - owner_stage: work。依赖 T-05。产出包 README、可运行导入示例、`docs/reviews/plan130/` 证据及 SD-01/02 提案。AC-05。
 - [x] T-07 独立复审 [✅ 2026-12-02 final pass（实施会话内自审，见 §9）；AC-06 pass，AC-04 partial（Linux 两轨 / Vue MCP 驱动 / 原生 Escape 记 not_run，合并阶段登记债务）]
   - owner_stage: review。依赖 T-01…06。用同一树核对版本、原消费回归与验收负控，逐项决定 AC-01…05、SD-01/02。AC-06。
-- [ ] T-08 合并与归档
+- [x] T-08 合并与归档 [✅ 2026-12-02 落主 `74e8a391`、规范字节核验、债务登记、归档与清理完成]
   - owner_stage: merge。依赖 T-07 pass。落主后核验规范字节、包版本、路线链接、归档和实际清理。AC-07。
 
 ## 9. 复审记录
+
+2026-12-02。stage: merge | PLAN-130:r1 | outcome: **pass** | checkpoints: `prepared`, `landed`, `canonical_verified`, `archived`, `cleaned`（wt-guard clean，移除 `D:/autostack/.wt/ui-130/{auto-ui,auto-lang,auto-down,auto-web}` 与空组目录，删分支 `codex/ui-130-font-picker`，删除 `D:/autostack/plan-artifacts/plan-130/` 并刷新 `.retention/policy.json`，无 hold）| delivery_commit `74e8a3912dfaacd239e832d8465a266bd8724cc0`（rebase 自 reviewed `531809ee` 到 master `9b9101a8`，`git range-diff master..531809ee master..74e8a391` 3/3 提交全等：`84c3323c→73b4f723`、`c066583e→bdf29769`、`531809ee→74e8a391`；`--ff-only` 落主无合并提交）| canonical `docs/specs/ui/font-picker.md` sha256 前 16 位 `56983af10b06e361`（工作树 CRLF 视图为 `afd023cc17b10404`，落地 blob 为 LF——内容等价，`git show 74e8a391:` 取哈希）、`docs/specs/README.md` 索引行 `c827400457fcf88b` | archived `docs/plans/archived/130-font-picker.md` | 平台债务见 [debts.md](../debts.md#debt-017-fontpicker-的-linux-平台验收与-vue-浏览器-mcp-驱动)。
+
+- 合并阶段实测（复用冻结提交上的本会话证据，rebase 经 `range-diff` 证明补丁全等，输入/依赖/配置未变）：tools 门 `cargo nextest run -p auto-ui-tools --test font_picker_component` 12/12（0.24–5.26 s，全部 ≤10 s）；受影响回归 `cargo nextest run -p auto-ui-runtime --lib plan449` 2/2（0.084 s）；`cargo nextest run -p auto-ui-compiler` 325/326（唯一失败 `vue_theme_container::theme_widget_projects_vars_to_container_root` 为基线既有，涉事 `script.rs`/测试文件在本计划 diff 中零改动）。产品门 Windows native 10/10（2.54–5.79 s）、Windows Vue 10/10（2.74–4.01 s），逐例计时见 `docs/reviews/plan130/evidence.md`。
+- 机器占用与未重复构建：落主时另一会话正在编译（cargo/rustc 进程 13:18–13:22 起），按 test-discipline 未启动竞争构建；rebase 补丁全等，故复用已冻结基线证据，`wt-guard.ps1` 报 clean。
+- 证据折叠：`docs/reviews/plan130/{decisions,evidence}.md` 随交付提交落主；原始 scratch `D:/autostack/plan-artifacts/plan-130/` 在归档后整域删除并刷新 `.retention/policy.json`，无保留 hold。
+- 落地产物新鲜度观察（不隐式触发 release 构建）：主检出 `D:/autostack/auto-ui/target/debug/auto-ui-tool.exe` 早于本计划在 `auto-ui-compiler` 新增的 `fontFamily` 发射接缝；后续在主检出执行 `auto gen` / Vue 构建前需按需增量重编 `auto-ui-tool`。
+- 输入漂移观察（不属本计划）：主检出 `Cargo.lock` 自本会话开始即为另一位写入者的未提交刷新（HEAD 的锁无法 `--locked` 解析当前路径依赖）；本计划提交未包含该文件，落主后主检出仍保留该未提交改动。
 
 2026-12-02。stage: review | review_scope: final | reviewer：实施会话内自审（无独立上下文；结论由已提交代码、原始 report.json 与门输出重建，未采用实施摘要）| PLAN-130 r1 | outcome: **pass** | worktree `D:/autostack/.wt/ui-130/auto-ui` | branch `codex/ui-130-font-picker` | reviewed_commit `531809ee4ad56962b937c7b76cbd4320a2fd0461` | base `e9d4212a`（master 复审时已前进到 `16819b66`，本分支不含他人提交）| deps auto-lang `c7261b5334` / auto-down `456c86a` / auto-web `5d97406` | spec_inputs `docs/specs/ui/font-picker.md`（sha256 前 16 位 `afd023cc17b10404`，工作树内已备未发布）、`docs/specs/README.md`（`c827400457fcf88b`）| acceptance_results：AC-01 pass（移根闭包 + strict 缺依赖具名失败 + 双端生成）；AC-02 pass（tools 门 12/12 覆盖 §5 正反例：预览解析与失败占位、同名按 ID、键盘跳过、搜索折叠、同 revision 内容变化废弃旧动作、撤权失效、重复 ID 配置错误、禁用零事件、双实例、重开新身份）；AC-03 pass（`examples/reading-settings-fonts` 原生产品门读回 `custom:f0a1`→`serif` 回退与持久化）；AC-04 **partial**（Windows native 10/10、Windows Vue 10/10；Linux native / Linux Vue 无 runner、Vue 浏览器 MCP 驱动无提供方配置、原生 Escape 无 `onkeydown.escape` 接缝 → 记 not_run，对应轨道保持开放）；AC-05 pass（exit/reopen 生命周期与进程/端口回收、关闭端口有界拒绝、420×560 浅/深截图、负控、README 与规范；受影响回归 `plan449` 2/2 通过）| pending_closeout_gates：冻结基线统一回归（空闲机）、Linux 两轨与 Vue 浏览器 MCP 驱动（合并阶段登记债务）| findings：无未关闭的合同内缺陷。基线既有红：`auto-ui-compiler::vue_theme_container::theme_widget_projects_vars_to_container_root`（该断言来自 Plan 031/033，所涉 `ui_gen/vue/script.rs` 与测试文件在本计划 diff 中零改动，本计划新增的 `fontFamily`/`StyleClass::FontFamily` 路径该 fixture 不触发）| evidence：`docs/reviews/plan130/{decisions,evidence}.md`、`D:/autostack/plan-artifacts/plan-130/*/report.json`
 

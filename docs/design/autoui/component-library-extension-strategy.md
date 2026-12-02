@@ -38,7 +38,7 @@
 | CL-09 | 通用扩展批 ImageViewport / ImagePreviewDialog | 031局部ImageViewport、ImageSurface、029 Gallery | 缩放、平移、90°旋转、适应窗口及模态预览 | [PLAN-089 归档](../../plans/archived/089-image-viewport-and-preview-dialog.md)，r3、9/9，交付 `5dbc3661`，[图片视口规范](../../specs/ui/image-viewport.md) |
 | CL-10 | DataTableView | 026 Database、正式 PaginationControl | 受控列、排序、选择与分页，应用在切页前排序全量结果 | [PLAN-127 归档](../../plans/archived/127-data-table-view.md)，r4 Phase 2 已交付。[规范](../../specs/ui/data-table-view.md)。Linux 两轨见 [DEBT-014](../../plans/debts.md#debt-014-datatableview-的-linux-平台验收)。 |
 | CL-11 | DatePicker / DateRangePicker | 016 Calendar 日期运算和现有日历控件 | 单日期与范围、边界、手输、清空和键盘，时间选择留后续 | [PLAN-128](../../plans/archived/128-date-picker-and-date-range-picker.md)，已交付 `24b19668`，8/8 |
-| CL-12 | FontPicker | Reader 字体目录、宿主现有字体资源和主题 | 可用字体列表、搜索、实际预览和受控选择。交付阅读设置示例与 Reader 适配说明 | [PLAN-130](../../plans/130-font-picker.md)，drafting r1、0/8 |
+| CL-12 | FontPicker | Reader 字体目录、宿主现有字体资源和主题 | 可用字体列表、搜索、实际预览和受控选择。交付阅读设置示例与 Reader 适配说明 | [PLAN-130](../../plans/archived/130-font-picker.md)，delivered r1、8/8（`74e8a391`） |
 | CL-13 | 通用扩展批 NumericField / UnitField | Input/Button、number_field声明、示例数值设置 | 十进制草稿、验证、步进、范围与明确单位换算 | [PLAN-087 归档](../../plans/archived/087-numeric-and-unit-fields.md)，r3、8/8，交付 `45a80058`，Linux 待补 |
 | CL-14 | 通用扩展批 PropertyInspector | 标准表单控件、087/088 | 数据描述的分组设置、类型验证、默认值恢复与目标修订 | [PLAN-092 归档](../../plans/archived/092-property-inspector.md)，r2、8/8，交付 `ea9f9931`，遗留见归档 |
 | CL-15 | 通用扩展批 AssetBrowser / AssetPicker | 029 Gallery、085树、086分页、089图片预览 | 授权资源库的分类、搜索、过滤、单选和预览 | [PLAN-091 归档](../../plans/archived/091-asset-browser-and-picker.md)，r2、8/8，[AssetBrowser 规范](../../specs/ui/asset-browser.md)，Linux 原生待补 |
