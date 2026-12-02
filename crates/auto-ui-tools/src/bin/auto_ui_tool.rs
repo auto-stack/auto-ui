@@ -37,6 +37,11 @@ fn main() {
         [flag, entry] if flag == "--internal-vm-exec" => {
             std::process::exit(run_internal_vm_session(entry));
         }
+        // PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口——同 `--internal-vm-exec`
+        // 的会话体（stdin `q` 收口、退出码），入口一律交 ACE 分支（Node 源可达）。
+        [flag, entry] if flag == "--internal-vm-exec-ace" => {
+            std::process::exit(run_internal_vm_session_ace(entry));
+        }
         // PLAN-133 T-01/T-02：受管 VM HTTP 后端臂——桌面启动器（`DesktopBackends`）
         // 为显式 `back_process: "managed"` 的 App 起的独立子进程。与 AutoMan
         // `auto service --server vm` 同一服务入口（service 模式，Ready 翻转带
@@ -176,6 +181,34 @@ fn run_internal_vm_session(entry: &str) -> i32 {
                 let _ = std::fs::write(&dump, format!("vm session failed: {e:?}
 "));
             }
+            1
+        }
+    }
+}
+
+/// PLAN-064 B-HOST-I：`--internal-vm-exec-ace` 的会话体——与
+/// [`run_internal_vm_session`] 同构，仅入口换成 `run_ace_entry_file`（通用
+/// 入口会把 Node 源送进解释器；而放宽通用入口会波及经它启动的后端）。
+fn run_internal_vm_session_ace(entry: &str) -> i32 {
+    auto_ui_runtime::ui::iced::renderer::host_exit_window_begin();
+    std::thread::Builder::new()
+        .name("vm-session-stdin".into())
+        .spawn(|| {
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if trimmed == "q" || trimmed == "quit" || trimmed == "exit" {
+                    auto_ui_runtime::ui::iced::renderer::request_host_exit();
+                }
+            }
+        })
+        .expect("spawn vm stdin watcher");
+    match auto_ui_tools::run_vm::run_ace_entry_file(entry) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("{}{e}", auto_ui_tools::proc_host::VM_SESSION_FATAL_PREFIX);
             1
         }
     }

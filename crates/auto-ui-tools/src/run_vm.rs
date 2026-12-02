@@ -35,11 +35,7 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     })?;
     let launch = auto_lang_core::vm::host_capabilities::http_service::current_http_service_launch();
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
-    // PLAN-064 B-HOST-I：ACE 桌面车道被显式选中（AUTO_UI_ENGINE=ace|a2r|ac）
-    // 时，入口一律交 ACE 分支——Node 源（`node X {…}`，无 widget/app 行）同样
-    // 是 UI 入口；此前它落入下方通用解释器并以语法错退出。出面源仍由 ACE
-    // 面具名拒（VM_SESSION_FATAL），不静默回退旧 VM。
-    if auto_ui_runtime::has_ui_keywords(&code) || ace_desktop_selected() {
+    if auto_ui_runtime::has_ui_keywords(&code) {
         return execute_vm_entry(&code, Some(path));
     }
     let path = path.to_string();
@@ -62,6 +58,30 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
         Ok(r) => r,
         Err(_) => Err("execution thread panicked".into()),
     }
+}
+
+/// PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口（`--internal-vm-exec-ace`）。
+///
+/// 与 [`run_entry_file`] 的差别只有一处：**入口一律交 ACE 分支**，不先按
+/// `has_ui_keywords`（仅 `widget`/`app` 行）筛选——Node 源（`node X {…}`）在
+/// 通用入口下会被当成普通程序送进解释器并以语法错退出。约束：
+/// - 未显式选中 ACE 车道（`AUTO_UI_ENGINE=ace|a2r|ac`）即具名拒——本入口
+///   不落旧 VM 的动态 UI 车道；
+/// - 非 UI 源由 ACE 面具名拒（`VM_SESSION_FATAL`），不静默回退。
+///
+/// 不并入 [`run_entry_file`]：那条通用入口还被后端启动路径
+/// （`start_vm_server`、受管 VM HTTP 后端）用来跑非 UI 的 `api.at`，它们继承
+/// 进程环境；在那里放宽会把后端错误地送进 ACE UI 车道。
+pub fn run_ace_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
+    let code = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read file: {}", e))?;
+    if !ace_desktop_selected() {
+        return Err(format!(
+            "ace entry {path} requires AUTO_UI_ENGINE=ace|a2r|ac (no legacy VM fallback)"
+        )
+        .into());
+    }
+    execute_vm_entry(&code, Some(path))
 }
 
 /// 执行动态 UI 入口：托管时交宿主主线程，未托管在当前线程（= CLI 的
@@ -931,5 +951,33 @@ Connection: close
         std::fs::write(dir.join("notes.txt"), "ignored").unwrap();
         assert!(has_sibling_units(&entry), "non-.at siblings must not matter");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod plan064_ace_entry_tests {
+    /// PLAN-064 B-HOST-I：专用入口在未选中 ACE 车道时具名拒——不落旧 VM 的
+    /// 动态 UI 车道（复审 P1 的回归面：通用入口 `run_entry_file` 的判据不放宽）。
+    #[test]
+    fn ace_entry_without_ace_lane_is_named_refusal() {
+        let dir = std::env::temp_dir().join(format!("p064-ace-entry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("app.at");
+        std::fs::write(&entry, "node Hello { view { text \"Hello\" {} } }").unwrap();
+        let saved = std::env::var_os("AUTO_UI_ENGINE");
+        std::env::remove_var("AUTO_UI_ENGINE");
+        let err = super::run_ace_entry_file(entry.to_str().unwrap()).unwrap_err();
+        if let Some(value) = saved {
+            std::env::set_var("AUTO_UI_ENGINE", value);
+        }
+        assert!(
+            err.to_string().contains("requires AUTO_UI_ENGINE=ace|a2r|ac"),
+            "{err}"
+        );
+        // 通用入口的 UI 判据不认 Node 源（放宽它才会波及经它启动的后端）。
+        assert!(!auto_ui_runtime::has_ui_keywords(
+            "node Hello { view { text \"Hello\" {} } }"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

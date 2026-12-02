@@ -5008,6 +5008,10 @@ impl DesktopSession {
             .into_iter()
             .filter(|pid| self.ace_child_exited(*pid))
             .collect();
+        // 已退出的 ACE 子进程句柄即时回收（不等桌面退出——长会话不累积）。
+        self.desktop
+            .outproc_children
+            .retain(|child| !exited.contains(&child.id()));
         let mut changed = false;
         for record in self.desktop.ace_apps.iter_mut() {
             if record.state != AceAppState::Docked {
