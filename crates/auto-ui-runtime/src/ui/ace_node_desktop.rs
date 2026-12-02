@@ -2033,9 +2033,11 @@ pub enum ScriptStep {
     },
 }
 
-/// A scripted event's one numeric payload.
+/// A scripted event's payload (unit, numeric, or text).
 #[derive(Clone, Debug)]
 pub enum SendValue {
+    /// PLAN-144: explicit zero-argument event (`tick:send:inst:Msg`).
+    Unit,
     Int(i64),
     Float(f64),
     /// PLAN-120（T-15）：文本载荷（`TreeSelect(str)`/`TreeToggle(str)` 这类
@@ -6066,10 +6068,11 @@ impl NodeDesktopBridge {
                     // 仍要求写出数值位，对 0 元消息直接忽略。
                     let unit_message = matches!(&self.engine, Some(BridgeEngine::Package(engine))
                         if engine.message_arity(&message) == Some(0));
-                    let args = if unit_message {
+                    let args = if unit_message || matches!(value, SendValue::Unit) {
                         Vec::new()
                     } else {
                         vec![match value {
+                            SendValue::Unit => unreachable!(),
                             SendValue::Int(value) => AceStateValue::Int(value as i32),
                             SendValue::Float(value) => AceStateValue::F32(value as f32),
                             SendValue::Text(value) => AceStateValue::Str(value.clone()),

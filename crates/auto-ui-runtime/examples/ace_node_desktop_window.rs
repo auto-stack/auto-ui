@@ -611,17 +611,18 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
             "send" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let message = fields.next().unwrap_or("").to_owned();
-                let Some(number) = fields.next() else {
-                    eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
-                    std::process::exit(2);
-                };
-                let value = match number.parse::<f64>() {
-                    Ok(value) if number.contains('.') => SendValue::Float(value),
-                    Ok(value) => SendValue::Int(value as i64),
-                    Err(_) => {
-                        eprintln!("ace_node_desktop_window: bad script entry `{part}`: send needs a number");
-                        std::process::exit(2);
-                    }
+                let value = match fields.next() {
+                    None | Some("") => SendValue::Unit,
+                    Some(number) => match number.parse::<f64>() {
+                        Ok(value) if number.contains('.') => SendValue::Float(value),
+                        Ok(value) => SendValue::Int(value as i64),
+                        Err(_) => {
+                            eprintln!(
+                                "ace_node_desktop_window: bad script entry `{part}`: send needs a number"
+                            );
+                            std::process::exit(2);
+                        }
+                    },
                 };
                 ScriptStep::Send { instance, message, value }
             }
