@@ -138,7 +138,7 @@ pub fn render_defaults_js() -> String {
         if index > 0 {
             out.push(',');
         }
-        out.push_str(&format!("\n  {}: {},", js_string(tag), js_string(classes)));
+        out.push_str(&format!("\n  {}: {}", js_string(tag), js_string(classes)));
     }
     out.push_str("\n}");
     out

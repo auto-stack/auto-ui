@@ -222,6 +222,12 @@ fn non_routed_store_product(
     let modules: &[PathBuf] = if owns_modules { modules } else { &siblings };
     let (mut scoped, _) = front_package_units(app_at, &raw, modules)?;
     scoped = super::ace_source_prep::prepare_store_units(scoped);
+    for unit in &mut scoped {
+        unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
+    }
+    // PLAN-984 B-EDIT: non-routed Store apps with `src/back/api.at` (such as
+    // standalone auto-edit) need the same checked backend contract as routed apps.
+    back_api::append_contract(app_at, &mut scoped, back_api::BackendTarget::App)?;
     let candidates = route_candidates(&scoped[0], &scoped)?;
     let app_name = candidates.first().ok_or("no AGE node candidate in the entry module")?.name.name.clone();
     let widget_paths = append_widget_packages(app_at, &raw, &candidates, &mut scoped)?;

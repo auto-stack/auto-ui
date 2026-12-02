@@ -286,14 +286,14 @@ impl LivePackage {
             };
             (session, frame)
         } else if self.uses_http() {
-            let session = self.program.open_with_http_worker(
+            let session = self.program.open_with_http_worker_and_host(
                 generation,
                 viewport,
                 &limits,
                 Arc::new(Mutex::new(crate::ui::ace_state_bridge::UiHttpProvider::with_backend(backend))),
+                Arc::clone(&widget_host),
                 crate::ui::ace_state_bridge::checked_http_timeout(),
             )?;
-            session.set_widget_host(Arc::clone(&widget_host));
             let frame = session.transaction(|| restore(&session, &mut file_dialog))?;
             (session, frame)
         } else {

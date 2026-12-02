@@ -129,6 +129,11 @@ impl PackageEventInput {
             Self::Activation if !motion && action.input_value.is_none() => {
                 action.source.args.iter().map(AceStateValue::from).collect()
             }
+            // PLAN-984 B-EDIT: code_editor `oninput` (e.g. `.SrcChanged(i)`) carries
+            // its authored call args (like tab index `i`) and no text payload.
+            Self::EditorChange if action.editor_change && action.input_value.is_none() => {
+                action.source.args.iter().map(AceStateValue::from).collect()
+            }
             Self::ImageSurface(ImageSurfaceCarry::Wheel { delta_y, .. }) if delta_y.is_finite() => {
                 vec![AceStateValue::F32(delta_y)]
             }
@@ -380,7 +385,7 @@ impl PackageStateEngine {
         if !has_entry_view && component.members.iter().any(|row| row.role == "timer") {
             return Err("ace.desktop.timer-view: timers require an ordinary checked entry view".into());
         }
-        let timers: Vec<_> = component.members.iter().filter(|row| row.role == "timer")
+        let mut timers: Vec<_> = component.members.iter().filter(|row| row.role == "timer")
             .map(|row| PackageTimer {
                 interval: Duration::from_millis(
                     row.num.and_then(widget_timer_interval_ms).expect("checked timer interval").into(),
@@ -388,6 +393,40 @@ impl PackageStateEngine {
                 message: row.name.clone(),
             })
             .collect();
+        // PLAN-984 B-EDIT: legacy `.Tick` + `var interval int = <ms>` contract
+        // (mirrors AceComponentBridge::tick_interval_ms; drives auto-edit's
+        // deferred `RunPendingLoad` + `ConsumeOpen` tick loop on Package lane).
+        if timers.is_empty()
+            && has_entry_view
+            && component.handler_msgs.iter().any(|name| name == "Tick")
+            && component
+                .fields
+                .iter()
+                .any(|(f, _)| matches!(f.as_str(), "interval" | "st_interval"))
+        {
+            let ms = units
+                .iter()
+                .find(|u| format!("{}::{}", u.package, u.id) == entry)
+                .and_then(|u| {
+                    u.source.lines().find_map(|line| {
+                        let t = line.trim();
+                        let rest = t
+                            .strip_prefix("var interval int =")
+                            .or_else(|| t.strip_prefix("var interval ="))?;
+                        rest.split("//")
+                            .next()?
+                            .trim()
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&v| v > 0)
+                    })
+                })
+                .unwrap_or(100);
+            timers.push(PackageTimer {
+                interval: Duration::from_millis(ms.max(20)),
+                message: "Tick".into(),
+            });
+        }
         let checked_views = compiled.first_widget_ref().is_some() || has_entry_view;
         let file_directory = FileDirectoryBinding::from_package(&compiled, component)?;
         let file_mutation = FileMutationBinding::from_component(component)?;
