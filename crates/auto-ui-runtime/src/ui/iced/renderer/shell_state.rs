@@ -3588,6 +3588,31 @@ fn execute_dock_native(
     push_desktop_toast(state, "success", &format!("已收编 {title}"));
 }
 
+/// PLAN-064 B-HOST-I：ACE 派发子进程按 pid 收编（`execute_dock_native` 同体：
+/// 定位→登记槽位→剥样式→几何→DockConfirmed）。成功判据 = 该 pid 的原生
+/// 槽位进入 `Docked`；拒绝/失败由 `execute_dock_native` 具名 toast，本函数
+/// 返回 false（调用臂据此终止子进程）。
+#[cfg(windows)]
+pub(crate) fn dock_native_by_pid(
+    state: &mut crate::ui::session::DesktopSession,
+    pid: u32,
+) -> bool {
+    execute_dock_native(state, crate::ui::session::NativeTarget::ByPid(pid));
+    state.host.as_ref().is_some_and(|h| {
+        h.wm.native_slots.values().any(|s| {
+            s.pid == pid && s.state == crate::ui::native_dock::SlotState::Docked
+        })
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dock_native_by_pid(
+    _state: &mut crate::ui::session::DesktopSession,
+    _pid: u32,
+) -> bool {
+    false
+}
+
 /// dock 失败统一出口：状态机走 Rejected 终态（注册表自动移除）+ toast。
 #[cfg(windows)]
 fn dock_fail(
@@ -4540,6 +4565,12 @@ pub(super) fn execute_launch_app(state: &mut crate::ui::session::DesktopSession,
         return;
     }
     match state.launch_app(name) {
+        // PLAN-064 B-HOST-I：`launch:"ace"` 的具名失败只通知——不走下方
+        // `show_launch_unavailable`（它经旧 VM 构造占位页；ACE 派发失败
+        // 不落旧 VM）。
+        Err(err) if err.starts_with(crate::ui::session::ACE_DISPATCH_ERROR_PREFIX) => {
+            push_notification(state, "error", &err);
+        }
         // PLAN-002 N3（用户复核裁定 2026-09-09）：启动成功不再发通知——
         // toast 层逐动态视图面各渲染一份（shell + 每 app 窗，见 412 toast
         // 双层 Stack），启动成功弹满屏属噪音；通知中心历史/未读一并不再

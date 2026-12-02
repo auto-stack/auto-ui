@@ -1212,6 +1212,8 @@ pub(crate) use style_widgets::{
 pub(crate) use subscriptions::{DevToolsTab, InspectorSubTab};
 mod devtools;
 mod shell_state;
+// PLAN-064 B-HOST-I：ACE 派发臂（`ui::session`）按 pid 收编子进程窗口的入口。
+pub(crate) use shell_state::dock_native_by_pid;
 
 /// Sentinel event name for hot-reload tick messages.
 const HOT_RELOAD_EVENT: &str = "__hot_reload";

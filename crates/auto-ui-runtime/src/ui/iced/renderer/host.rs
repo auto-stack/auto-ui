@@ -177,7 +177,7 @@ pub fn run_dynamic_iced_multi(components: Vec<DynamicComponent>) -> AppResult<St
 }
 
 /// Plan 463：desktop 模式运行选项（I3 配置位族；独立模式忽略）。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DesktopOptions {
     /// T3：全屏无框桌面（`Settings{fullscreen, decorations:false}`）。
     pub fullscreen: bool,
@@ -207,6 +207,31 @@ pub struct DesktopOptions {
     /// `None` + env `AUTO_DESKTOP_RQHOST=1` = pid 派生名（多桌面实例
     /// 隔离）；两者缺席 = 不孵化（行为零变化）。
     pub rqhost_endpoint: Option<String>,
+    /// PLAN-064 B-HOST-I：ACE 派发启动器（宿主注入——OS 持启动与授权边界：
+    /// 选二进制/参数/环境，错二进制具名拒）。`apps.manifest` 声明
+    /// `launch:"ace"` 的 App 经它拉起子进程，真实窗口按 pid 收编为原生
+    /// 槽位。None = 未接线，`launch:"ace"` 具名拒，不回退旧 VM。
+    pub ace_launcher: Option<crate::ui::session::AceLauncher>,
+    /// PLAN-064 B-HOST-I：开机启动项（桌面注册表 id；首个服务拍依次
+    /// LaunchApp）。空 = 零行为变化。
+    pub boot_launch: Vec<String>,
+}
+
+impl std::fmt::Debug for DesktopOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // PLAN-064 B-HOST-I：启动器是函数指针，只报是否接线。
+        f.debug_struct("DesktopOptions")
+            .field("fullscreen", &self.fullscreen)
+            .field("apps_dir", &self.apps_dir)
+            .field("shell_pack", &self.shell_pack)
+            .field("extra_app_roots", &self.extra_app_roots)
+            .field("hole_mode", &self.hole_mode)
+            .field("pixels", &self.pixels)
+            .field("rqhost_endpoint", &self.rqhost_endpoint)
+            .field("ace_launcher", &self.ace_launcher.is_some())
+            .field("boot_launch", &self.boot_launch)
+            .finish()
+    }
 }
 
 /// Plan 462 T5：desktop 模式入口 —— 单宿主 OS 窗口承载 N 个虚拟窗口
@@ -684,6 +709,9 @@ fn run_session(
                 // Plan 494：真洞模式位（`shell.native.hole` storage >
                 // DesktopOptions 程序位取或；缺席 = off）。
                 session.desktop.hole_mode = opts.hole_mode || load_native_hole_mode();
+                // PLAN-064 B-HOST-I：ACE 派发启动器与开机启动项（宿主注入）。
+                session.desktop.ace_launcher = opts.ace_launcher.clone();
+                session.desktop.boot_launch = opts.boot_launch.clone();
                 // PLAN-044 T-04：桌面快捷方式缺键自愈（`shell.desktop.icons`
                 // 缺/空 → 播种 DEFAULT_DESKTOP_ICONS 预置集并落盘；有键
                 // no-op，幂等）。
@@ -5067,6 +5095,11 @@ fn run_session(
                     // Plan 464 T4：帧泵期排空（463 排空 #1 上移后的空闲期
                     // 兜底；shell/launcher 命令至多 400ms 达）。
                     DesktopEvent::ServiceTick => {
+                        // PLAN-064 B-HOST-I：ACE 派发服务拍——回收已退出
+                        // 实例；首个服务拍交出开机启动项（逐个 LaunchApp）。
+                        for id in state.ace_dispatch_tick() {
+                            execute_launch_app(state, &id);
+                        }
                         // Plan 488 步骤 5：宿主窗重建自愈——HWND 变化时重挂
                         // 拖入目标（幂等直返，400ms 节拍）。
                         #[cfg(all(windows, feature = "native-dnd"))]
