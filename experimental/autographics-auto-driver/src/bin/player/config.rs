@@ -21,6 +21,8 @@ pub struct PlayerConfig {
     pub scene: String,
     pub profile: String,
     pub display: Display,
+    #[serde(default)]
+    pub ac_modules: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,8 +36,8 @@ pub struct Display {
 impl PlayerConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("player.json unreadable: {e}"))?;
-        let config: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("player.json invalid: {e}"))?;
+        let config: Self =
+            serde_json::from_slice(&bytes).map_err(|e| format!("player.json invalid: {e}"))?;
         config.validate()?;
         Ok(config)
     }
@@ -75,6 +77,19 @@ impl PlayerConfig {
                 "player.json display size {w}x{h} outside {MIN_SIZE}..={MAX_SIZE}"
             ));
         }
+        if let Some(ac) = &self.ac_modules {
+            let ac_path = Path::new(ac);
+            if ac.is_empty()
+                || !ac_path.is_relative()
+                || ac.contains("..")
+                || ac.starts_with('/')
+                || ac.starts_with('\\')
+            {
+                return Err(format!(
+                    "player.json ac_modules {ac:?} must be a relative directory under the exe directory without '..'"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -96,6 +111,27 @@ impl PlayerConfig {
             return Err("scene escapes the exe root".into());
         }
         Ok(canonical)
+    }
+
+    /// Optional precompiled native AC module directory under the exe root.
+    pub fn ac_modules_path(&self, root: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(rel) = &self.ac_modules else {
+            return Ok(None);
+        };
+        let path = root.join(rel);
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("ac_modules {rel:?} missing under exe root: {e}"))?;
+        let root = root
+            .canonicalize()
+            .map_err(|e| format!("exe root missing: {e}"))?;
+        if !canonical.starts_with(&root) {
+            return Err("ac_modules escapes the exe root".into());
+        }
+        if !canonical.is_dir() {
+            return Err(format!("ac_modules {rel:?} is not a directory"));
+        }
+        Ok(Some(canonical))
     }
 }
 
@@ -125,8 +161,7 @@ mod tests {
 
     #[test]
     fn valid_config_parses_and_resolves_relative_scene() {
-        let config: PlayerConfig =
-            serde_json::from_value(base()).expect("valid config");
+        let config: PlayerConfig = serde_json::from_value(base()).expect("valid config");
         config.validate().expect("validated");
         assert!(config.two_d());
         let root = std::env::temp_dir().join("age-player-config-root");
@@ -168,5 +203,29 @@ mod tests {
         let mut raw = base();
         raw["extra"] = serde_json::json!(1);
         assert!(serde_json::from_value::<PlayerConfig>(raw).is_err());
+    }
+
+    #[test]
+    fn ac_modules_field_resolves_under_root_and_rejects_bad_paths() {
+        let mut raw = base();
+        raw["ac_modules"] = serde_json::json!("data/ac");
+        let config: PlayerConfig = serde_json::from_value(raw).expect("valid ac config");
+        config.validate().expect("validated");
+        let root = std::env::temp_dir().join(format!("age-player-ac-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/ac")).unwrap();
+        let resolved = config
+            .ac_modules_path(&root)
+            .expect("resolved")
+            .expect("ac_modules present");
+        assert!(resolved.starts_with(root.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        for bad in ["", "../ac", "C:/abs/ac", "/root/ac"] {
+            let mut bad_raw = base();
+            bad_raw["ac_modules"] = serde_json::json!(bad);
+            let cfg: PlayerConfig = serde_json::from_value(bad_raw).expect("parsed");
+            assert!(cfg.validate().is_err(), "ac_modules {bad:?} must fail");
+        }
     }
 }
