@@ -66,6 +66,7 @@ pub fn render(
         return list;
     }
 
+    let overlay = core.ape_frame(&config.lang);
     let mut editor = core.editor_lock();
 
     // ── gutter width (line numbers + fold column) ─────────────────────────
@@ -197,7 +198,10 @@ pub fn render(
                 }
             }
 
-            let attrs = b.lines.get(run.line_i).map(|l| l.attrs_list());
+            let ape_attrs = overlay.as_ref().map(|overlay| {
+                overlay.attrs(run.line_i, run.text.len(), theme)
+            });
+            let attrs = ape_attrs.as_ref().or_else(|| b.lines.get(run.line_i).map(|l| l.attrs_list()));
             push_run_pieces(
                 &run,
                 attrs,

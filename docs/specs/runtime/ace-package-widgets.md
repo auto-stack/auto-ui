@@ -482,3 +482,9 @@ one depending on the entry, so a change to defaults must cover all three.
 The `tools/parity_report.py` script in `examples/ui/ace-base-style-parity`
 stitches Vue (left) and Iced (right) captures and reports their
 differences; use a 1600×1100 logical viewport.
+
+## Native code editor syntax extensions
+
+The Windows native code editor can route an `ape:.toml` language hint to the local APE catalog identified by `AUTO_APE_ROOT`. A background worker prepares each selected generation once and annotates document snapshots. Rendering accepts output for the current editor instance, document revision and package generation. UTF-8 ranges are projected onto visible editor lines using cosmic-text line boundaries, including CR and CRLF. Colors come from the active editor theme.
+
+Version publication discards retired replies and cached overlays, including those held by inactive tabs. The code editor keeps ownership of its buffer, selection and undo stack. While no provider or accepted result is available, the editor draws the text in its base style. An `ape-av` build additionally admits Auto source and ABC providers through the same extension point.

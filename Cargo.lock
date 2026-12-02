@@ -280,6 +280,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ace-session-host"
+version = "0.1.0"
+dependencies = [
+ "ace-av",
+ "ace-av-core",
+ "ace-core",
+ "auto-ace-session",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ace-source-cte"
 version = "0.1.0"
 dependencies = [
@@ -901,6 +914,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "628d228f918ac3b82fe590352cc719d30664a0c13ca3a60266fe02c7132d480a"
 
 [[package]]
+name = "auto-ace-session"
+version = "0.1.0"
+
+[[package]]
+name = "auto-ape"
+version = "0.1.0"
+dependencies = [
+ "ace-av-core",
+ "ace-core",
+ "ace-lowering",
+ "ace-source-query",
+ "auto-atom",
+ "auto-val",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "auto-api-gen"
 version = "0.1.0"
 dependencies = [
@@ -1039,10 +1073,10 @@ dependencies = [
  "ace-core",
  "ace-foreign-contract",
  "ace-lowering",
+ "ace-session-host",
  "ace-source-cte",
  "ace-source-query",
  "auto-lang-core",
- "base64 0.22.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1055,6 +1089,7 @@ dependencies = [
  "a2r-std",
  "ace-semantics-contract",
  "ansi_term",
+ "auto-ace-session",
  "auto-ast",
  "auto-atom",
  "auto-bindgen",
@@ -1287,6 +1322,7 @@ dependencies = [
  "ace-source-query",
  "arboard",
  "ase-m0",
+ "auto-ape",
  "auto-lang-ace-host",
  "auto-lang-core",
  "auto-media-core",

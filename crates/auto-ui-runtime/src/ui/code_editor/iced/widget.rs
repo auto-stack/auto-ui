@@ -397,6 +397,9 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
                 // Refresh the IME input area every frame (cheap when the
                 // rect is unchanged).
                 shell.request_input_method(&self.ime_request(bounds));
+                if let Some(interval) = self.core.ape_redraw_interval() {
+                    shell.request_redraw_at(std::time::Instant::now() + interval);
+                }
                 return;
             }
             _ => None,

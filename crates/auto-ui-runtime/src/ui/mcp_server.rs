@@ -1772,6 +1772,39 @@ fn dispatch_tool_static(
         "autoui_exists" => tool_exists(shared, args),
         "autoui_press_sequence" => tool_press_sequence(shared, args),
         "autoui_editor_state" => tool_editor_state(shared, args),
+        #[cfg(feature = "code-editor")]
+        "autoui_ape_state" if std::env::var_os("AUTO_APE_ROOT").is_some()
+            && std::env::var("AUTOUI_TEST_FIXTURES").as_deref() == Ok("1") => {
+            use crate::ui::code_editor::core::{
+                code_editor_with, with_font_system, EditorInput, EditorKey, EditorModifiers, NullClipboard,
+            };
+            let result = args.get("key").and_then(|value| value.as_str()).and_then(|key| {
+                code_editor_with(key, |core| {
+                    if let Some(key) = args.get("type_key").and_then(|value| value.as_str()) {
+                        let mut chars = key.chars();
+                        if let (Some(key), None) = (chars.next(), chars.next()) {
+                            with_font_system(|fonts| {
+                                core.handle_input(fonts, EditorInput::FocusGained, &mut NullClipboard);
+                                core.handle_input(
+                                    fonts,
+                                    EditorInput::KeyPressed {
+                                        key: EditorKey::Char(key),
+                                        text: Some(key.to_string()),
+                                        modifiers: EditorModifiers::none(),
+                                    },
+                                    &mut NullClipboard,
+                                );
+                            });
+                        }
+                    }
+                    core.ape_probe()
+                })
+            });
+            match result {
+                Some(value) => text_result(value.to_string()),
+                None => error_result("APE editor key not found"),
+            }
+        },
         "autoui_desktop" => tool_desktop(shared, args),
         "autoui_scroll_state" => tool_scroll_state(shared, args),
         "autoui_visibility" => tool_visibility(shared, args),
