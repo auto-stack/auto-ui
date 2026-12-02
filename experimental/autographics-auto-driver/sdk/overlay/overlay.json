@@ -1,5 +1,5 @@
 {
-  "source": "auto-lang 8a2bd78af5: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
+  "source": "auto-lang dc6d2fc286: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
   "files": {
     "crates/auto-bindgen/Cargo.toml": "94e10952f2827058655e0ceaf2967c572df4d18df8ed7abc88342ef66e07dfbd",
     "crates/auto-bindgen/src/c_import.rs": "d77aa27c4458f59837494fce5cec20acd555bfcca1772e959a10349201372f35",
@@ -142,10 +142,10 @@
     "experimental/ace/crates/a2x-rust/src/coll.rs": "05ad7c6679fa1a17f5e91a0ad0291701d205ce608e771d9c4856e077abdb682e",
     "experimental/ace/crates/a2x-rust/src/foreign_bridge.rs": "2cbc2929a1252535f84fff555348458edb596137e4ddabb2ba8ba6d38bf700db",
     "experimental/ace/crates/a2x-rust/src/lib.rs": "4af7211e56826e5116689ba65889a6d8987228e8c7013d15f3fc6d3044e1edc6",
-    "experimental/ace/crates/a2x-rust/src/lower.rs": "5404e2100e171d714ee81a0bb030d7650ce4732ab85460c7717398137e4697b0",
-    "experimental/ace/crates/a2x-rust/src/lower_coll.rs": "99af12d057a0793bb4ab97010f28de148840626b2210b4e24e60b639f099ecc3",
+    "experimental/ace/crates/a2x-rust/src/lower.rs": "344b9ef23c9b041a557003039e0762380383f2c013a5feed551c3fcb442adf3d",
+    "experimental/ace/crates/a2x-rust/src/lower_coll.rs": "11b23b5f54dade9ac85e47cbda3e9227f1c2413b224859f357430c36d9fab790",
     "experimental/ace/crates/a2x-rust/src/module.rs": "c36fe77504f8f5d36e5e3d2448440ad65814137b34ee5f27517854e56b46ca28",
-    "experimental/ace/crates/a2x-rust/src/print.rs": "0210826161fa2627cea1ac055922b5f6eef9c24482b7334a08593ca3dca8bab3",
+    "experimental/ace/crates/a2x-rust/src/print.rs": "d8846227492760a0e89bb8aaf02a27936c595393140fcc0a8b08a386f4985c88",
     "experimental/ace/crates/a2x-rust/src/provider.rs": "260679283295d24f5d34d80402bbe56d0220708c87784a1f8ce31de3ac1909b8",
     "experimental/ace/crates/a2x-rust/src/rt.rs": "e012119d26a20e42671a68bc34be5c26e15fac022e2e4836a25117772f667da2",
     "experimental/ace/crates/a2x-rust/src/sched_rt.txt": "42ea193eed6cc162572716cc88f15ea96eaf692cedd612cb85693f1666efd7f7",
