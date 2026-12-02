@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use ace_a2x_core::Ty;
 use ace_a2x_rust::{lower_language_program, print_program};
 use ace_core::source::ast::TypeWord;
-use ace_core::source::packages::{PackageModuleInput, GENERATED_WORLD_CAPABILITY, PACKAGES_CAPABILITY};
+use ace_core::source::packages::{
+    PackageModuleInput, GENERATED_WORLD_CAPABILITY, PACKAGES_CAPABILITY,
+};
 use ace_core::source::SourceProfile;
 use ace_core::verify::ModuleGlobalsPlan;
 use ace_native::acmod::generated_world::{Frame, ScalarKind, WORLD_ENTRY};
@@ -64,23 +66,34 @@ fn arg_expr(ty: Ty, words: &mut usize) -> Option<String> {
         Ty::I32 | Ty::I8 | Ty::U8 | Ty::U32 => format!("p{index}"),
         Ty::Bool => format!("(p{index} != 0)"),
         Ty::F32 => format!("f32::from_bits(p{index} as u32)"),
-        Ty::I64 | Ty::U64 => format!("((p{index} as u32 as u64) | ((p{} as u32 as u64) << 32))", index + 1),
+        Ty::I64 | Ty::U64 => format!(
+            "((p{index} as u32 as u64) | ((p{} as u32 as u64) << 32))",
+            index + 1
+        ),
         Ty::F64 => format!(
             "f64::from_bits((p{index} as u32 as u64) | ((p{} as u32 as u64) << 32))",
             index + 1
         ),
         _ => return None,
     };
-    *words += if matches!(ty, Ty::I64 | Ty::U64 | Ty::F64) { 2 } else { 1 };
+    *words += if matches!(ty, Ty::I64 | Ty::U64 | Ty::F64) {
+        2
+    } else {
+        1
+    };
     Some(expr)
 }
 
 fn result_body(ty: Ty, call: &str) -> Option<(String, &'static str)> {
     Some(match ty {
-        Ty::Unit => (format!("match {call} {{ Ok(_) => 0, Err(_) => -1 }}"), "i32"),
-        Ty::I32 | Ty::I8 | Ty::U8 | Ty::U32 | Ty::I64 | Ty::U64 => {
-            (format!("match {call} {{ Ok(v) => v as i64, Err(_) => i64::MIN }}"), "i64")
-        }
+        Ty::Unit => (
+            format!("match {call} {{ Ok(_) => 0, Err(_) => -1 }}"),
+            "i32",
+        ),
+        Ty::I32 | Ty::I8 | Ty::U8 | Ty::U32 | Ty::I64 | Ty::U64 => (
+            format!("match {call} {{ Ok(v) => v as i64, Err(_) => i64::MIN }}"),
+            "i64",
+        ),
         Ty::F32 | Ty::F64 => (
             format!("match {call} {{ Ok(v) => v.to_bits() as i64, Err(_) => i64::MIN }}"),
             "i64",
@@ -168,8 +181,8 @@ pub(super) fn build(
             })
             .collect(),
     });
-    let view = ace_a2x_core::SemanticView::from_checked(&checked)
-        .map_err(|e| format!("view: {e:?}"))?;
+    let view =
+        ace_a2x_core::SemanticView::from_checked(&checked).map_err(|e| format!("view: {e:?}"))?;
     let app_start = view
         .functions()
         .iter()
@@ -210,8 +223,9 @@ pub(super) fn build(
         let mut words = 0usize;
         let mut args = Vec::with_capacity(function.params.len());
         for param in &function.params {
-            let expr = arg_expr(param.ty, &mut words)
-                .ok_or_else(|| format!("world frame `{name}` param type `{}`", param.ty.as_str()))?;
+            let expr = arg_expr(param.ty, &mut words).ok_or_else(|| {
+                format!("world frame `{name}` param type `{}`", param.ty.as_str())
+            })?;
             args.push(expr);
         }
         let expected = arg_count(*frame);
@@ -222,8 +236,12 @@ pub(super) fn build(
             ));
         }
         let call = format!("{}({})", function.name, args.join(", "));
-        let (body, ret) = result_body(function.result, &call)
-            .ok_or_else(|| format!("world frame `{name}` result type `{}`", function.result.as_str()))?;
+        let (body, ret) = result_body(function.result, &call).ok_or_else(|| {
+            format!(
+                "world frame `{name}` result type `{}`",
+                function.result.as_str()
+            )
+        })?;
         let params: Vec<String> = (0..expected).map(|i| format!("p{i}: i32")).collect();
         lib.push_str(&format!(
             "#[export_name = \"a2r.world.{name}.v1\"]\npub extern \"C\" fn a2r_world_{name}({}) -> {ret} {{\n    {body}\n}}\n\n",
@@ -304,8 +322,8 @@ impl A2rWorld {
         source: &str,
         frames: &BTreeMap<String, Frame>,
     ) -> Result<Self, String> {
-        let receipt_text = std::fs::read_to_string(dir.join("world.a2rmod.json"))
-            .map_err(|e| e.to_string())?;
+        let receipt_text =
+            std::fs::read_to_string(dir.join("world.a2rmod.json")).map_err(|e| e.to_string())?;
         let receipt: Receipt = serde_json::from_str(&receipt_text).map_err(|e| e.to_string())?;
         if receipt.abi != A2R_WORLD_ABI {
             return Err(format!("a2r.world.mismatch: abi `{}`", receipt.abi));
@@ -362,11 +380,7 @@ impl A2rWorld {
             .ok_or_else(|| format!("unknown generated entry {name:?}"))
     }
 
-    pub fn invoke(
-        &mut self,
-        name: &str,
-        args: &[Arg],
-    ) -> Result<Option<Arg>, String> {
+    pub fn invoke(&mut self, name: &str, args: &[Arg]) -> Result<Option<Arg>, String> {
         let is_init = name == "main";
         if is_init == self.initialized {
             return Err("generated world requires main exactly once".into());

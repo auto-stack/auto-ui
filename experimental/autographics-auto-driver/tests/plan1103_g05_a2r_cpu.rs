@@ -51,19 +51,37 @@ fn extra_frames() -> Vec<(&'static str, Frame)> {
     ]
 }
 
-fn int(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, name: &str, args: &[Arg]) -> i32 {
-    w.invoke(name, args).expect("invoke").map(|v| match v {
-        Arg::Int(v) => v,
-        other => panic!("expected int from {name}, got {other:?}"),
-    }).expect("int result")
+fn int(
+    w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld,
+    name: &str,
+    args: &[Arg],
+) -> i32 {
+    w.invoke(name, args)
+        .expect("invoke")
+        .map(|v| match v {
+            Arg::Int(v) => v,
+            other => panic!("expected int from {name}, got {other:?}"),
+        })
+        .expect("int result")
 }
-fn float(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, name: &str, args: &[Arg]) -> f32 {
-    w.invoke(name, args).expect("invoke").map(|v| match v {
-        Arg::Float(v) => v,
-        other => panic!("expected float from {name}, got {other:?}"),
-    }).expect("float result")
+fn float(
+    w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld,
+    name: &str,
+    args: &[Arg],
+) -> f32 {
+    w.invoke(name, args)
+        .expect("invoke")
+        .map(|v| match v {
+            Arg::Float(v) => v,
+            other => panic!("expected float from {name}, got {other:?}"),
+        })
+        .expect("float result")
 }
-fn call(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, name: &str, args: &[Arg]) {
+fn call(
+    w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld,
+    name: &str,
+    args: &[Arg],
+) {
     w.invoke(name, args).expect("invoke");
 }
 
@@ -78,37 +96,72 @@ fn p1103_g05_segment_a2r_cpu_oracle() {
         .nth(1)
         .and_then(|r| r.split('"').next())
         .expect("scene source sha");
-    assert_eq!(scene_sha, agp::renderer::capture::sha256_hex(world.as_bytes()));
-    assert_eq!(scene_rows(&scene).len(), 7, "prepended character + six original rows");
+    assert_eq!(
+        scene_sha,
+        agp::renderer::capture::sha256_hex(world.as_bytes())
+    );
+    assert_eq!(
+        scene_rows(&scene).len(),
+        7,
+        "prepended character + six original rows"
+    );
     assert!(scene.contains("\"runner.body\"") && scene.contains("\"actors\""));
     assert!(scene.contains("\"autographics.objects2d/1\""));
     let closure = world_path.parent().unwrap().join("closure");
     assert_eq!(
-        std::fs::read_dir(&closure).unwrap().filter(|e| e.as_ref().unwrap().path().extension().and_then(|s| s.to_str()) == Some("at")).count(),
+        std::fs::read_dir(&closure)
+            .unwrap()
+            .filter(|e| e
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .and_then(|s| s.to_str())
+                == Some("at"))
+            .count(),
         9,
         "original closure has nine modules"
     );
-    let snap = SourceSnapshot::from_bytes_for(&world_path, world.clone().into_bytes(), Api::Objects2V1)
-        .expect("admission");
+    let snap =
+        SourceSnapshot::from_bytes_for(&world_path, world.clone().into_bytes(), Api::Objects2V1)
+            .expect("admission");
     let mut snap = snap;
-    snap.source.push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
+    snap.source
+        .push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
     let out = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/g05-cpu-a2r");
     let _ = std::fs::remove_dir_all(&out);
     Play::prebuild_a2r_with(&snap, &out, &extra_frames()).expect("A2R world build");
     let mut w = Play::open_a2r_with(&snap, &out, &extra_frames()).expect("A2R world open");
     call(&mut w, "main", &[]);
-    call(&mut w, "_ag_reset", &[Arg::Int(1), Arg::Int(-1), Arg::Int(-1)]);
+    call(
+        &mut w,
+        "_ag_reset",
+        &[Arg::Int(1), Arg::Int(-1), Arg::Int(-1)],
+    );
     let rows = scene_rows(&scene);
     call(&mut w, "_ag_spatial_reset", &[Arg::Int(rows.len() as i32)]);
     for (n, (kind, _, _, pos, visible, hx, hy)) in rows.iter().enumerate() {
-        call(&mut w, "_ag_identity", &[Arg::Int(n as i32 + 1), Arg::Int(*kind), Arg::Int(2), Arg::Int(-1)]);
+        call(
+            &mut w,
+            "_ag_identity",
+            &[
+                Arg::Int(n as i32 + 1),
+                Arg::Int(*kind),
+                Arg::Int(2),
+                Arg::Int(-1),
+            ],
+        );
         call(&mut w, "_ag_visibility", &[Arg::Int(*visible as i32)]);
         call(&mut w, "_ag_bind_resource", &[Arg::Int(0)]);
         for v in [pos[0], pos[1], 0., 1., 1., 1., 0., 0., 1., 1., 1., 0.] {
             call(&mut w, "_ag_append_field", &[Arg::Float(v)]);
         }
         for (i, v) in [1.0, -*hx, -*hy, 0.0, *hx, *hy, 0.0].iter().enumerate() {
-            call(&mut w, "_ag_spatial_config", &[Arg::Int((n * 7 + i) as i32), Arg::Float(*v)]);
+            call(
+                &mut w,
+                "_ag_spatial_config",
+                &[Arg::Int((n * 7 + i) as i32), Arg::Float(*v)],
+            );
         }
     }
     for n in 0..rows.len() {
@@ -124,7 +177,11 @@ fn p1103_g05_segment_a2r_cpu_oracle() {
         call(&mut w, "_ag_char_input", &[Arg::Int(0), Arg::Int(0)]);
         call(&mut w, "_ag_tick", &[Arg::Int(tick), Arg::Float(DT)]);
         assert_eq!(int(&mut w, "_ag_status", &[]), 0, "tick {tick} green");
-        assert_eq!(int(&mut w, "probe_credit", &[]), 13, "13 credits at tick {tick}");
+        assert_eq!(
+            int(&mut w, "probe_credit", &[]),
+            13,
+            "13 credits at tick {tick}"
+        );
     }
     // Start pose (runner -40, target face -20, reach 20): t=1, node=2, px=-20.
     let (hit, node, t, px, nx) = oracle_cast(&boxes, 1, -40.0, 0.0, -20.0, 0.0);
@@ -133,15 +190,39 @@ fn p1103_g05_segment_a2r_cpu_oracle() {
     assert!(approx(t, 1.0, 1e-6), "t {t}");
     assert!(approx(px, -20.0, 1e-3), "px {px}");
     assert!(approx(nx, -1.0, 0.0), "nx {nx}");
-    assert!(approx(float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(0)]), -90.0, 1e-3));
-    assert!(approx(float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(1)]), 60.0, 1e-3));
-    assert!(approx(float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]), -170.0, 1e-3));
-    assert!(approx(float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(1)]), 95.0, 1e-3));
+    assert!(approx(
+        float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(0)]),
+        -90.0,
+        1e-3
+    ));
+    assert!(approx(
+        float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(1)]),
+        60.0,
+        1e-3
+    ));
+    assert!(approx(
+        float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]),
+        -170.0,
+        1e-3
+    ));
+    assert!(approx(
+        float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(1)]),
+        95.0,
+        1e-3
+    ));
     assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(4)]), 1, "door visible");
-    assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 1, "marker visible");
+    assert_eq!(
+        int(&mut w, "ag_visible", &[Arg::Int(3)]),
+        1,
+        "marker visible"
+    );
 
     // Walk right and check the oracle at the receipt checkpoints.
-    call(&mut w, "_ag_action", &[Arg::Int(2), Arg::Int(1), Arg::Int(0), Arg::Int(0)]);
+    call(
+        &mut w,
+        "_ag_action",
+        &[Arg::Int(2), Arg::Int(1), Arg::Int(0), Arg::Int(0)],
+    );
     for tick in 1..=120i32 {
         call(&mut w, "_ag_char_input", &[Arg::Int(0), Arg::Int(0)]);
         call(&mut w, "_ag_tick", &[Arg::Int(tick), Arg::Float(DT)]);
@@ -149,10 +230,35 @@ fn p1103_g05_segment_a2r_cpu_oracle() {
         {
             let ax = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
             let (hit, node, t, px, _) = oracle_cast(&boxes, 1, ax, 0.0, ax + 20.0, 0.0);
-            assert!(approx(float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(0)]), -100.0 + node as f32 * 5.0, 1e-3), "marker x tick {tick} ax {ax}");
-            assert!(approx(float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(1)]), 50.0 + t * 10.0, 1e-3), "marker y tick {tick}");
-            assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(4)]), hit, "door==hit tick {tick}");
-            assert!(approx(float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]), -150.0 + px, 1e-3), "point tick {tick}");
+            assert!(
+                approx(
+                    float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(0)]),
+                    -100.0 + node as f32 * 5.0,
+                    1e-3
+                ),
+                "marker x tick {tick} ax {ax}"
+            );
+            assert!(
+                approx(
+                    float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(1)]),
+                    50.0 + t * 10.0,
+                    1e-3
+                ),
+                "marker y tick {tick}"
+            );
+            assert_eq!(
+                int(&mut w, "ag_visible", &[Arg::Int(4)]),
+                hit,
+                "door==hit tick {tick}"
+            );
+            assert!(
+                approx(
+                    float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]),
+                    -150.0 + px,
+                    1e-3
+                ),
+                "point tick {tick}"
+            );
         }
     }
 }
@@ -298,8 +404,6 @@ fn oracle_cast(
     (found, target, fraction, px, nx)
 }
 
-
-
 fn oracle_sweep_x(
     mover_half_x: f32,
     mover_cy: f32,
@@ -396,17 +500,27 @@ fn approx(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
 
-fn open_world(product: &str, tag: &str) -> (autographics_auto_driver::authoring::play::a2r_world::A2rWorld, String) {
+fn open_world(
+    product: &str,
+    tag: &str,
+) -> (
+    autographics_auto_driver::authoring::play::a2r_world::A2rWorld,
+    String,
+) {
     let root = std::env::var_os("AGE_EXAMPLES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("D:/autostack/age-examples"));
     let base = root.join(format!("examples/g05-queries/g05-2d/generated/{product}"));
     let scene = std::fs::read_to_string(base.join("scene.agscene")).expect("scene");
     let world = std::fs::read_to_string(base.join("world.at")).expect("world");
-    let mut snap = SourceSnapshot::from_bytes_for(&base.join("world.at"), world.into_bytes(), Api::Objects2V1)
-        .expect("admission");
-    snap.source.push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
-    let out = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-cpu-{tag}"));
+    let mut snap =
+        SourceSnapshot::from_bytes_for(&base.join("world.at"), world.into_bytes(), Api::Objects2V1)
+            .expect("admission");
+    snap.source
+        .push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
+    let out = PathBuf::from(format!(
+        "D:/autostack/plan-artifacts/plan-1103/g05-cpu-{tag}"
+    ));
     let _ = std::fs::remove_dir_all(&out);
     Play::prebuild_a2r_with(&snap, &out, &extra_frames()).expect("A2R world build");
     let w = Play::open_a2r_with(&snap, &out, &extra_frames()).expect("A2R world open");
@@ -422,14 +536,27 @@ fn seed(
     call(w, "_ag_reset", &[Arg::Int(run), Arg::Int(-1), Arg::Int(-1)]);
     call(w, "_ag_spatial_reset", &[Arg::Int(rows.len() as i32)]);
     for (n, (kind, _, _, pos, visible, hx, hy)) in rows.iter().enumerate() {
-        call(w, "_ag_identity", &[Arg::Int(n as i32 + 1), Arg::Int(*kind), Arg::Int(2), Arg::Int(-1)]);
+        call(
+            w,
+            "_ag_identity",
+            &[
+                Arg::Int(n as i32 + 1),
+                Arg::Int(*kind),
+                Arg::Int(2),
+                Arg::Int(-1),
+            ],
+        );
         call(w, "_ag_visibility", &[Arg::Int(*visible as i32)]);
         call(w, "_ag_bind_resource", &[Arg::Int(0)]);
         for v in [pos[0], pos[1], 0., 1., 1., 1., 0., 0., 1., 1., 1., 0.] {
             call(w, "_ag_append_field", &[Arg::Float(v)]);
         }
         for (i, v) in [1.0, -*hx, -*hy, 0.0, *hx, *hy, 0.0].iter().enumerate() {
-            call(w, "_ag_spatial_config", &[Arg::Int((n * 7 + i) as i32), Arg::Float(*v)]);
+            call(
+                w,
+                "_ag_spatial_config",
+                &[Arg::Int((n * 7 + i) as i32), Arg::Float(*v)],
+            );
         }
     }
     for n in 0..rows.len() {
@@ -440,10 +567,7 @@ fn seed(
     call(w, "_ag_start", &[]);
 }
 
-fn tick(
-    w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld,
-    step: i32,
-) {
+fn tick(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, step: i32) {
     call(w, "_ag_char_input", &[Arg::Int(0), Arg::Int(0)]);
     call(w, "_ag_tick", &[Arg::Int(step), Arg::Float(DT)]);
 }
@@ -454,7 +578,11 @@ fn set_action(
     x: i32,
     y: i32,
 ) {
-    call(w, "_ag_action", &[Arg::Int(space), Arg::Int(x), Arg::Int(y), Arg::Int(0)]);
+    call(
+        w,
+        "_ag_action",
+        &[Arg::Int(space), Arg::Int(x), Arg::Int(y), Arg::Int(0)],
+    );
 }
 
 #[test]
@@ -468,7 +596,11 @@ fn p1103_g05_sweep_a2r_cpu_oracle() {
     assert_eq!(int(&mut w, "probe_credit", &[]), 23, "sweep credits 23");
     let start = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
     assert!((start + 40.0).abs() < 1e-3, "runner start {start}");
-    assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(4)]), 0, "door hidden on zero request");
+    assert_eq!(
+        int(&mut w, "ag_visible", &[Arg::Int(4)]),
+        0,
+        "door hidden on zero request"
+    );
     assert!((float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(0)]) + 100.0).abs() < 1e-3);
     assert!((float(&mut w, "ag_local", &[Arg::Int(3), Arg::Int(1)]) - 50.0).abs() < 1e-3);
 
@@ -481,11 +613,22 @@ fn p1103_g05_sweep_a2r_cpu_oracle() {
         let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
         assert!(x >= last - 1e-3, "advances toward the wall: {x} >= {last}");
         last = x;
-        assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(4)]), 1, "door visible tick {step}");
-        assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 1, "origin snapshot invariant tick {step}");
+        assert_eq!(
+            int(&mut w, "ag_visible", &[Arg::Int(4)]),
+            1,
+            "door visible tick {step}"
+        );
+        assert_eq!(
+            int(&mut w, "ag_visible", &[Arg::Int(3)]),
+            1,
+            "origin snapshot invariant tick {step}"
+        );
     }
     let stopped = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
-    assert!((stopped + 25.02).abs() < 2e-3, "receipt stop -25.02: {stopped}");
+    assert!(
+        (stopped + 25.02).abs() < 2e-3,
+        "receipt stop -25.02: {stopped}"
+    );
     for step in 9..=12 {
         tick(&mut w, step);
         let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
@@ -522,7 +665,11 @@ fn p1103_g05_changed_and_vertical_a2r_cpu() {
     tick(&mut w10, 1);
     assert_eq!(int(&mut w10, "_ag_status", &[]), 0);
     assert!((float(&mut w10, "ag_local", &[Arg::Int(3), Arg::Int(0)]) + 105.0).abs() < 1e-3);
-    assert_eq!(int(&mut w10, "ag_visible", &[Arg::Int(4)]), 0, "reach10 misses");
+    assert_eq!(
+        int(&mut w10, "ag_visible", &[Arg::Int(4)]),
+        0,
+        "reach10 misses"
+    );
 
     let (mut v, scene) = open_world("segment", "vertical");
     seed(&mut v, &scene_rows(&scene), 3);
@@ -535,8 +682,14 @@ fn p1103_g05_changed_and_vertical_a2r_cpu() {
     assert!((float(&mut v, "ag_local", &[Arg::Int(3), Arg::Int(1)]) - 60.0).abs() < 1e-3);
 }
 
-fn open_source(world: &str, scene: &str, tag: &str) -> autographics_auto_driver::authoring::play::a2r_world::A2rWorld {
-    let dir = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-src-{tag}"));
+fn open_source(
+    world: &str,
+    scene: &str,
+    tag: &str,
+) -> autographics_auto_driver::authoring::play::a2r_world::A2rWorld {
+    let dir = PathBuf::from(format!(
+        "D:/autostack/plan-artifacts/plan-1103/g05-src-{tag}"
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("scripts")).unwrap();
     let sha = scene
@@ -547,10 +700,17 @@ fn open_source(world: &str, scene: &str, tag: &str) -> autographics_auto_driver:
         .to_string();
     std::fs::write(dir.join("scene.agscene"), scene).unwrap();
     std::fs::write(dir.join("scripts").join(format!("{sha}.at")), world).unwrap();
-    let mut snap = SourceSnapshot::from_bytes_for(&dir.join("world.at"), world.as_bytes().to_vec(), Api::Objects2V1)
-        .expect("admission");
-    snap.source.push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
-    let out = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-src-mod-{tag}"));
+    let mut snap = SourceSnapshot::from_bytes_for(
+        &dir.join("world.at"),
+        world.as_bytes().to_vec(),
+        Api::Objects2V1,
+    )
+    .expect("admission");
+    snap.source
+        .push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
+    let out = PathBuf::from(format!(
+        "D:/autostack/plan-artifacts/plan-1103/g05-src-mod-{tag}"
+    ));
     let _ = std::fs::remove_dir_all(&out);
     Play::prebuild_a2r_with(&snap, &out, &extra_frames()).expect("build");
     Play::open_a2r_with(&snap, &out, &extra_frames()).expect("open")
@@ -589,7 +749,11 @@ fn app_update(dt float) {main_lifetick(dt)}
     let mut wrong = open_source(WRONG, &scene, "wrong");
     seed(&mut wrong, &rows, 1);
     tick(&mut wrong, 1);
-    assert_eq!(int(&mut wrong, "_ag_status", &[]), 13, "wrong-kind token 13");
+    assert_eq!(
+        int(&mut wrong, "_ag_status", &[]),
+        13,
+        "wrong-kind token 13"
+    );
 }
 
 #[test]
@@ -633,10 +797,22 @@ fn p1103_g05_sweep_overlap_blocks_a2r() {
     seed(&mut base, &rows, 3);
     tick(&mut base, 1);
     assert_eq!(int(&mut base, "_ag_status", &[]), 0);
-    assert!(approx(float(&mut base, "ag_world", &[Arg::Int(1), Arg::Int(0)]), 19.5, 1e-3));
-    assert_eq!(int(&mut base, "ag_visible", &[Arg::Int(3)]), 1, "overlap snapshot ok");
+    assert!(approx(
+        float(&mut base, "ag_world", &[Arg::Int(1), Arg::Int(0)]),
+        19.5,
+        1e-3
+    ));
+    assert_eq!(
+        int(&mut base, "ag_visible", &[Arg::Int(3)]),
+        1,
+        "overlap snapshot ok"
+    );
     assert!(float(&mut base, "ag_local", &[Arg::Int(5), Arg::Int(0)]).is_finite());
     set_action(&mut base, 2, 1, 0);
     tick(&mut base, 2);
-    assert!(approx(float(&mut base, "ag_world", &[Arg::Int(1), Arg::Int(0)]), 19.5, 1e-3));
+    assert!(approx(
+        float(&mut base, "ag_world", &[Arg::Int(1), Arg::Int(0)]),
+        19.5,
+        1e-3
+    ));
 }

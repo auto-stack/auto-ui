@@ -18,13 +18,16 @@ fn product() -> PathBuf {
 }
 
 fn start(scene: &PathBuf) -> Host {
-    start_with(scene, &PathBuf::from("D:/autostack/plan-artifacts/plan-1103/g05-play"))
+    start_with(
+        scene,
+        &PathBuf::from("D:/autostack/plan-artifacts/plan-1103/g05-play"),
+    )
 }
 
 fn start_with(scene: &PathBuf, modules: &PathBuf) -> Host {
     std::env::set_var("AUTO_UI_PLAY_A2R", "1");
-    let (doc, assets, code, _) = Storage::load_project(scene, &Default::default())
-        .unwrap_or_else(|e| panic!("load: {e}"));
+    let (doc, assets, code, _) =
+        Storage::load_project(scene, &Default::default()).unwrap_or_else(|e| panic!("load: {e}"));
     let mut h = Host::with_project(doc, assets, code).expect("host");
     h.select_ac_play_modules(modules.clone()).expect("modules");
     h.start_selected_play().expect("start");
@@ -34,7 +37,16 @@ fn start_with(scene: &PathBuf, modules: &PathBuf) -> Host {
 }
 
 fn runner(h: &Host) -> [f32; 3] {
-    h.play.as_ref().unwrap().last.as_ref().expect("frame").nodes.get(&2).expect("runner").translation
+    h.play
+        .as_ref()
+        .unwrap()
+        .last
+        .as_ref()
+        .expect("frame")
+        .nodes
+        .get(&2)
+        .expect("runner")
+        .translation
 }
 
 fn door_visible(h: &Host) -> bool {
@@ -54,7 +66,13 @@ fn one_step(h: &mut Host, x: i32) {
     {
         let p = h.play.as_mut().unwrap();
         let _ = p.resume();
-        p.dispatch(Action { space: 2, x, y: 0, toggle: false }).expect("dispatch");
+        p.dispatch(Action {
+            space: 2,
+            x,
+            y: 0,
+            toggle: false,
+        })
+        .expect("dispatch");
     }
     h.pause_play("");
     settle(h);
@@ -71,9 +89,19 @@ fn p1103_g05_a2r_render_settle_step_pause_and_fresh_rounds() {
 
     one_step(&mut h, 1);
     let after = runner(&h);
-    assert!((after[0] + 39.0).abs() < 1e-3, "one Step advances exactly one tick: {after:?}");
+    assert!(
+        (after[0] + 39.0).abs() < 1e-3,
+        "one Step advances exactly one tick: {after:?}"
+    );
     assert!(door_visible(&h), "door visible after the query");
-    let first = h.play.as_ref().unwrap().reports.front().map(|r| r.elapsed_us).unwrap_or(0);
+    let first = h
+        .play
+        .as_ref()
+        .unwrap()
+        .reports
+        .front()
+        .map(|r| r.elapsed_us)
+        .unwrap_or(0);
     let steady_max = h
         .play
         .as_ref()
@@ -85,13 +113,19 @@ fn p1103_g05_a2r_render_settle_step_pause_and_fresh_rounds() {
         .max()
         .unwrap_or(0);
     println!("A2R host ticks: first {first}us, steady max {steady_max}us");
-    assert!(steady_max < 8000, "steady host tick cap (max {steady_max}us)");
+    assert!(
+        steady_max < 8000,
+        "steady host tick cap (max {steady_max}us)"
+    );
 
     // Paused frames advance nothing.
     for _ in 0..5 {
         h.frame(None).expect("paused frame");
     }
-    assert!((runner(&h)[0] - after[0]).abs() < 1e-6, "paused frames do nothing");
+    assert!(
+        (runner(&h)[0] - after[0]).abs() < 1e-6,
+        "paused frames do nothing"
+    );
 
     // 20 fresh runs: each starts at the declared pose with the door hidden.
     for _ in 0..20 {

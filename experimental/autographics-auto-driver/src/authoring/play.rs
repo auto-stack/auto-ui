@@ -1,10 +1,9 @@
 //! Driver-local retained Auto world. Publication is explicit, after GPU preparation.
+pub mod a2r_world;
 #[cfg(test)]
 #[path = "play_audio_tests.rs"]
 mod audio_admission_tests;
-pub mod a2r_world;
 mod execution;
-use execution::Execution;
 use super::{
     assets,
     document::{Document, Object},
@@ -18,6 +17,7 @@ use super::{
     session::Editor,
 };
 use crate::{Progress, ResultKind, Scalar};
+use execution::Execution;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},

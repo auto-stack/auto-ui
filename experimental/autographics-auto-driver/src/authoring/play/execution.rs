@@ -122,7 +122,9 @@ impl Execution {
 pub(super) use native::{prebuild, prebuild_a2r_source_with};
 
 #[cfg(windows)]
-pub(super) fn a2r_frames(api: super::super::behavior::Api) -> std::collections::BTreeMap<String, ace_native::acmod::generated_world::Frame> {
+pub(super) fn a2r_frames(
+    api: super::super::behavior::Api,
+) -> std::collections::BTreeMap<String, ace_native::acmod::generated_world::Frame> {
     native::frames(api)
 }
 
@@ -718,14 +720,12 @@ mod native {
                         Scalar::Float(value) => a2r_world::Arg::Float(value),
                     })
                     .collect();
-                world
-                    .invoke(name, &payload)
-                    .map(|result| {
-                        result.map(|value| match value {
-                            a2r_world::Arg::Int(value) => Scalar::Int(value),
-                            a2r_world::Arg::Float(value) => Scalar::Float(value),
-                        })
+                world.invoke(name, &payload).map(|result| {
+                    result.map(|value| match value {
+                        a2r_world::Arg::Int(value) => Scalar::Int(value),
+                        a2r_world::Arg::Float(value) => Scalar::Float(value),
                     })
+                })
             }
         }
     }

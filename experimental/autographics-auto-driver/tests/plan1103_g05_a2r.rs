@@ -8,11 +8,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use autographics_auto_driver::authoring::{
-    host::Host,
-    play::Action,
-    storage::Storage,
-};
+use autographics_auto_driver::authoring::{host::Host, play::Action, storage::Storage};
 
 fn paths() -> (PathBuf, PathBuf) {
     let root = std::env::var_os("AGE_EXAMPLES")
