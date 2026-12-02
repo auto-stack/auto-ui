@@ -416,3 +416,130 @@ node C {
     assert_eq!(texts, Some(vec!["x".to_string()]));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// PLAN-142 V-03: a package entry with static scene values keeps them through
+/// the package front door. The DLL built by the real `build_package_module`
+/// exports one `a2r.scene.<ordinal>.v1` per checked `EventSceneValue`, in
+/// compiler registration (declaration) order; each call decodes from the
+/// generator's `f32` bit pattern to the authored source literal. Explicit build
+/// lane: it invokes rustc, so it is `#[ignore]`d for the daily tier.
+#[test]
+#[ignore = "explicit build lane: invokes rustc"]
+fn plan142_package_module_exports_scene_values() {
+    use ace_core::source::age_h0::LegacyWidgetAlias;
+    use ace_core::source::age_package::compile_age_package_event_program;
+    use ace_core::source::ast::TypeWord;
+    use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
+
+    struct DirGuard(PathBuf);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // No model/msg/on: `append_static_scene_reads` runs for a static hierarchy
+    // node under the existing `PACKAGE_CAPABILITIES` (no external assets).
+    // All six authored coordinates are distinct non-zero dyadic floats so any
+    // reordering, zero-fill, or error-sentinel truncation fails immediately.
+    let app = "node Main {
+    view-2d {
+        group2d root {
+            position: (20.0, 12.5)
+            group2d child {
+                position: (-3.25, 7.5)
+                shape2d leaf {
+                    kind: quad
+                    position: (5.0, -1.5)
+                    size: (10.0, 10.0)
+                }
+            }
+        }
+    }
+}
+";
+    let units = vec![PackageModuleInput {
+        package: "app".into(),
+        version: "1.0.0".into(),
+        id: "app".into(),
+        source: app.into(),
+        provider: None,
+    }];
+    let caps: Vec<String> = ["ac.runtime.text.v1", "json.value/1", PACKAGES_CAPABILITY]
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    let checked = compile_age_package_event_program(
+        &units,
+        "app::app",
+        LegacyWidgetAlias::Accept,
+        &caps,
+        None,
+        true,
+    )
+    .expect("scene package compiles under existing PACKAGE_CAPABILITIES");
+
+    // Independent oracle: authored source literals paired with compiler
+    // registration coordinates (row, attr, axis).
+    let expected: [(&str, &str, usize, f32); 6] = [
+        ("0:root", "position", 0, 20.0),
+        ("0:root", "position", 1, 12.5),
+        ("1:child", "position", 0, -3.25),
+        ("1:child", "position", 1, 7.5),
+        ("2:leaf", "position", 0, 5.0),
+        ("2:leaf", "position", 1, -1.5),
+    ];
+    assert_eq!(
+        checked.scene_values.len(),
+        expected.len(),
+        "compiler registers one EventSceneValue per authored coordinate"
+    );
+
+    let dir = std::env::temp_dir().join(format!("plan142-scene-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _cleanup = DirGuard(dir.clone());
+
+    let dll = auto_ui_runtime::ui::ace_a2r_guest::build_package_module(&units, "app::app", &dir)
+        .expect("scene package module builds");
+    unsafe {
+        let lib = libloading::Library::new(&dll).expect("scene module loads");
+        let init: libloading::Symbol<unsafe extern "C" fn() -> i32> =
+            lib.get(b"a2r.init.v1\0").expect("a2r.init.v1 is exported");
+        assert_eq!(init(), 0, "a2r.init.v1 succeeds");
+
+        for (ordinal, (entry, &(exp_row, exp_attr, exp_axis, exp_value))) in
+            checked.scene_values.iter().zip(expected.iter()).enumerate()
+        {
+            assert_eq!(entry.row, exp_row, "ordinal {ordinal} row");
+            assert_eq!(entry.attr, exp_attr, "ordinal {ordinal} attr");
+            assert_eq!(entry.axis, Some(exp_axis), "ordinal {ordinal} axis");
+            assert_eq!(entry.ty, TypeWord::Float, "ordinal {ordinal} type");
+
+            let symbol = format!("a2r.scene.{ordinal}.v1\0");
+            let read: libloading::Symbol<unsafe extern "C" fn() -> i64> = lib
+                .get(symbol.as_bytes())
+                .unwrap_or_else(|e| panic!("{exp_row}.{exp_attr}[{exp_axis}] ({symbol:?}) is exported: {e}"));
+            let raw = read();
+            assert_ne!(
+                raw,
+                i64::MIN,
+                "{exp_row}.{exp_attr}[{exp_axis}] evaluator returned error sentinel"
+            );
+            let bits = u32::try_from(raw).unwrap_or_else(|_| {
+                panic!("{exp_row}.{exp_attr}[{exp_axis}] returned out-of-range f32 bit pattern: {raw}")
+            });
+            let actual = f32::from_bits(bits);
+            assert_eq!(
+                actual.to_bits(),
+                exp_value.to_bits(),
+                "{exp_row}.{exp_attr}[{exp_axis}] reads back exact source literal bits ({actual} vs {exp_value})"
+            );
+        }
+
+        let extra = format!("a2r.scene.{}.v1\0", checked.scene_values.len());
+        assert!(
+            lib.get::<libloading::Symbol<()>>(extra.as_bytes()).is_err(),
+            "no extra scene read `{extra}` is exported"
+        );
+    }
+}
