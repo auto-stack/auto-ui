@@ -137,6 +137,17 @@ struct Cell {
     width: u64,
     /// A list cell's element shape (PLAN-1167 T-02); None for scalar/str cells.
     element: Option<ListElement>,
+    /// PLAN-1190: a record state cell's serialized read-back shape; None for
+    /// non-record cells.
+    record: Option<RecordCell>,
+}
+
+/// PLAN-1190: one record state cell's serialized host read-back descriptor.
+#[derive(Clone, Debug)]
+struct RecordCell {
+    record_size: u64,
+    fields: Vec<ElementField>,
+    symbol: String,
 }
 
 /// One list element's read-back shape.
@@ -591,7 +602,52 @@ impl AcGuestEngine {
                 } else {
                     None
                 };
-                if element.is_none() && !cell_readable(width, &spelling) {
+                let record = if element.is_none() {
+                    if let Some(rec) = row.get("record") {
+                        let symbol = row["record_entry"].as_str().unwrap_or_default();
+                        if symbol.is_empty() {
+                            return Err(format!(
+                                "ace.desktop.ac-module: record cell `{}` names no record frame",
+                                row["name"].as_str().unwrap_or_default()
+                            ));
+                        }
+                        let fields = rec["fields"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|field| {
+                                let kind = match field["kind"].as_str().unwrap_or_default() {
+                                    "str" => ListElemKind::Str,
+                                    "list" => ListElemKind::List,
+                                    _ => ListElemKind::Scalar,
+                                };
+                                ElementField {
+                                    name: field["name"].as_str().unwrap_or_default().to_string(),
+                                    kind,
+                                    type_name: field["type"].as_str().unwrap_or("int").to_string(),
+                                    width: field["width"].as_u64().unwrap_or(0),
+                                    offset: field["offset"].as_u64().unwrap_or(0),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        if fields.is_empty() {
+                            return Err(format!(
+                                "ace.desktop.ac-module: record cell `{}` publishes no field descriptors",
+                                row["name"].as_str().unwrap_or_default()
+                            ));
+                        }
+                        Some(RecordCell {
+                            record_size: rec["record_size"].as_u64().unwrap_or(width),
+                            fields,
+                            symbol: symbol.to_string(),
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if element.is_none() && record.is_none() && !cell_readable(width, &spelling) {
                     return Err(format!(
                         "ace.desktop.ac-module: state cell `{}` (`{spelling}`, {width} bytes) has no host read-back in root mode",
                         row["name"].as_str().unwrap_or_default()
@@ -607,6 +663,7 @@ impl AcGuestEngine {
                         .to_string(),
                     width,
                     element,
+                    record,
                 });
             }
             std::fs::create_dir_all(module_dir)
@@ -672,6 +729,7 @@ impl AcGuestEngine {
                 symbol: row["symbol"].as_str().unwrap_or_default().to_string(),
                 width,
                 element: None,
+                record: None,
             });
         }
 
@@ -1840,68 +1898,7 @@ fn read_root_list(
                         return None;
                     }
                 }
-                let mut cursor = image;
-                let mut fields = Vec::with_capacity(element.fields.len());
-                for field in &element.fields {
-                    let value = match field.kind {
-                        ListElemKind::Scalar => {
-                            let at = field.offset as usize;
-                            let width = field.width as usize;
-                            if at + width > image || !matches!(width, 4 | 8) {
-                                return None;
-                            }
-                            let bits = if width == 4 {
-                                u32::from_le_bytes(buf[at..at + 4].try_into().ok()?) as u64
-                            } else {
-                                u64::from_le_bytes(buf[at..at + 8].try_into().ok()?)
-                            };
-                            match (field.type_name.as_str(), width) {
-                                ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
-                                ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
-                                ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
-                                ("int", _) => AceStateValue::Int(bits as u32 as i32),
-                                // i64/u64 have no host value form yet; fail
-                                // closed rather than truncate.
-                                _ => return None,
-                            }
-                        }
-                        ListElemKind::Str => {
-                            if cursor + 4 > buf.len() {
-                                return None;
-                            }
-                            let len = u32::from_le_bytes(buf[cursor..cursor + 4].try_into().ok()?)
-                                as usize;
-                            cursor += 4;
-                            if cursor + len > buf.len() {
-                                return None;
-                            }
-                            let text =
-                                String::from_utf8(buf[cursor..cursor + len].to_vec()).ok()?;
-                            cursor += len;
-                            AceStateValue::Str(text)
-                        }
-                        ListElemKind::List => {
-                            if cursor + 4 > buf.len() {
-                                return None;
-                            }
-                            let len = u32::from_le_bytes(buf[cursor..cursor + 4].try_into().ok()?)
-                                as usize;
-                            cursor += 4;
-                            if cursor + len > buf.len() {
-                                return None;
-                            }
-                            let parsed: serde_json::Value =
-                                serde_json::from_slice(&buf[cursor..cursor + len]).ok()?;
-                            cursor += len;
-                            json_to_ace_state_value(parsed)
-                        }
-                        ListElemKind::Record | ListElemKind::Dyn | ListElemKind::Object => {
-                            return None
-                        }
-                    };
-                    fields.push((field.name.clone(), value));
-                }
-                AceStateValue::Record(fields)
+                decode_record_bytes(&buf, image, &element.fields)?
             }
             // PLAN-1175 (V-01): `Dyn` / `Object` list elements answer a JSON
             // UTF-8 representation using the same probe/fill buffer protocol
@@ -1961,10 +1958,114 @@ fn json_to_ace_state_value(value: serde_json::Value) -> AceStateValue {
     }
 }
 
+/// Decode a packed record read-back answer (`record_size` raw scalar image
+/// followed by trailing `(u32 LE length, bytes)` entries for `Str`/`List`
+/// fields in declaration order) into `AceStateValue::Record`.
+fn decode_record_bytes(
+    buf: &[u8],
+    image: usize,
+    field_defs: &[ElementField],
+) -> Option<AceStateValue> {
+    if buf.len() < image {
+        return None;
+    }
+    let mut cursor = image;
+    let mut fields = Vec::with_capacity(field_defs.len());
+    for field in field_defs {
+        let value = match field.kind {
+            ListElemKind::Scalar => {
+                let at = field.offset as usize;
+                let width = field.width as usize;
+                if at + width > image || !matches!(width, 4 | 8) {
+                    return None;
+                }
+                let bits = if width == 4 {
+                    u32::from_le_bytes(buf[at..at + 4].try_into().ok()?) as u64
+                } else {
+                    u64::from_le_bytes(buf[at..at + 8].try_into().ok()?)
+                };
+                match (field.type_name.as_str(), width) {
+                    ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
+                    ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
+                    ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
+                    ("int", _) => AceStateValue::Int(bits as u32 as i32),
+                    // i64/u64 have no host value form yet; fail closed rather
+                    // than truncate.
+                    _ => return None,
+                }
+            }
+            ListElemKind::Str => {
+                if cursor + 4 > buf.len() {
+                    return None;
+                }
+                let len = u32::from_le_bytes(buf[cursor..cursor + 4].try_into().ok()?) as usize;
+                cursor += 4;
+                if cursor + len > buf.len() {
+                    return None;
+                }
+                let text = String::from_utf8(buf[cursor..cursor + len].to_vec()).ok()?;
+                cursor += len;
+                AceStateValue::Str(text)
+            }
+            ListElemKind::List => {
+                if cursor + 4 > buf.len() {
+                    return None;
+                }
+                let len = u32::from_le_bytes(buf[cursor..cursor + 4].try_into().ok()?) as usize;
+                cursor += 4;
+                if cursor + len > buf.len() {
+                    return None;
+                }
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&buf[cursor..cursor + len]).ok()?;
+                cursor += len;
+                json_to_ace_state_value(parsed)
+            }
+            ListElemKind::Record | ListElemKind::Dyn | ListElemKind::Object => return None,
+        };
+        fields.push((field.name.clone(), value));
+    }
+    Some(AceStateValue::Record(fields))
+}
+
+/// PLAN-1190: read one record state cell through its serialized record frame.
+fn read_root_record(module: &Mapped, root: i64, record: &RecordCell) -> Option<AceStateValue> {
+    let symbol = module.symbol(&record.symbol).ok()?;
+    let frame: extern "C" fn(i64, i64, i32, i64) -> i32 =
+        unsafe { std::mem::transmute(symbol.address()) };
+    let mut status: i32 = 0;
+    let needed = frame(root, 0, 0, &mut status as *mut i32 as i64);
+    if status != 0 || needed > 0 || needed == i32::MIN {
+        return None;
+    }
+    let total = if needed == 0 { 0 } else { -needed } as usize;
+    let image = record.record_size as usize;
+    if total < image {
+        return None;
+    }
+    let mut buf = vec![0u8; total];
+    if total > 0 {
+        let mut status: i32 = 0;
+        let written = frame(
+            root,
+            buf.as_mut_ptr() as i64,
+            buf.len() as i32,
+            &mut status as *mut i32 as i64,
+        );
+        if status != 0 || written as usize != total {
+            return None;
+        }
+    }
+    decode_record_bytes(&buf, image, &record.fields)
+}
+
 /// Read one root-mode cell through its field entry.
 fn read_root_cell(module: &Mapped, root: i64, cell: &Cell) -> Option<AceStateValue> {
     if let Some(element) = &cell.element {
         return read_root_list(module, root, cell, element);
+    }
+    if let Some(record) = &cell.record {
+        return read_root_record(module, root, record);
     }
     let symbol = module.symbol(&cell.symbol).ok()?;
     // Safety: the field frame is `(state, out, cap, status) -> i32`; `out` is

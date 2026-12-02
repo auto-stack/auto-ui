@@ -1317,6 +1317,69 @@ node Notes {
     );
 }
 
+/// PLAN-1190 (023 `st_me: User`): a record state cell with scalar and `str`
+/// fields loads on the state-root lane and reads back as `AceStateValue::Record`
+/// both initially and after a handler replaces it.
+#[test]
+fn ac_node_desktop_reads_a_record_state_cell() {
+    const SOURCE: &str = r#"
+type User {
+    id int
+    email str
+    username str
+    bio str
+}
+
+node Profile {
+    msg { Login }
+    model {
+        var me User = User { id: 0, email: "", username: "guest", bio: "" }
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Login -> {
+            .me = User { id: 7, email: "a@b.c", username: "ada", bio: "hi" }
+        }
+    }
+}
+"#;
+    use auto_ui_runtime::ui::ace_ac_guest::{AcGuestEngine, SourceBinding};
+    let mut engine = AcGuestEngine::load(SOURCE, "profile.at", 1, None, SourceBinding::Require)
+        .expect("a record state cell has a host read-back frame");
+    engine.run_init().expect("init");
+    let read_me = |engine: &AcGuestEngine| -> Vec<(String, AceStateValue)> {
+        let state = engine.read_all("i0").expect("state");
+        assert_eq!(state.len(), 1);
+        match state[0].1.clone() {
+            AceStateValue::Record(fields) => fields,
+            other => panic!("expected Record, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        read_me(&engine),
+        vec![
+            ("id".into(), AceStateValue::Int(0)),
+            ("email".into(), AceStateValue::Str("".into())),
+            ("username".into(), AceStateValue::Str("guest".into())),
+            ("bio".into(), AceStateValue::Str("".into())),
+        ]
+    );
+    engine.dispatch("i0", "Login", None).expect("login");
+    assert_eq!(
+        read_me(&engine),
+        vec![
+            ("id".into(), AceStateValue::Int(7)),
+            ("email".into(), AceStateValue::Str("a@b.c".into())),
+            ("username".into(), AceStateValue::Str("ada".into())),
+            ("bio".into(), AceStateValue::Str("hi".into())),
+        ]
+    );
+}
+
 /// V-1167-READ (host): a `[]str` model field reads back from the state root as
 /// `AceStateValue::List` through the length/element frames; a record-element
 /// list is refused by name (no host value form yet).
