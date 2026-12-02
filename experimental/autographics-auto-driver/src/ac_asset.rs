@@ -39,7 +39,7 @@ fn error(detail: impl Into<String>) -> MapError {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AssetProfile {
+pub enum AssetProfile {
     Map,
     Scene,
     Pbr,
@@ -50,7 +50,7 @@ pub(crate) enum AssetProfile {
 }
 
 impl AssetProfile {
-    fn capabilities(self) -> &'static [&'static str] {
+    pub fn capabilities(self) -> &'static [&'static str] {
         match self {
             Self::Map => &[CAP_AGE2D_TILEMAP],
             Self::Model => &[CAP_AGE3D_RESOURCE],
@@ -66,7 +66,7 @@ impl AssetProfile {
         }
     }
 
-    fn resource_symbol(self) -> Option<&'static str> {
+    pub fn resource_symbol(self) -> Option<&'static str> {
         match self {
             Self::Map => Some(TILE_MAP_LOAD_SYMBOL),
             Self::Model => Some(MODEL3D_GLB_SYMBOL),
@@ -148,6 +148,10 @@ impl Drop for RevisionOutput {
 }
 
 impl AcAssetModule {
+    pub(crate) fn module_sha256(&self) -> &str {
+        &self.receipt.module_sha256
+    }
+
     /// Prepare once before starting the scene. Each mount gets its own root.
     pub fn build(
         sources: Vec<(String, String)>,
@@ -488,21 +492,21 @@ impl AcAssetModule {
     }
 }
 
-struct AssetHost {
-    root: PathBuf,
-    profile: AssetProfile,
-    admitted: BTreeMap<String, ImportedAsset>,
-    origins: BTreeMap<String, String>,
-    scene_identities: BTreeSet<String>,
-    animated_paths: BTreeSet<String>,
-    retained: [usize; 3],
-    digest: [u8; host::ASSET_DIGEST_BYTES as usize],
-    failure: Option<MapError>,
-    graphics: Option<Box<dyn AgeGfxHost>>,
+pub(crate) struct AssetHost {
+    pub(crate) root: PathBuf,
+    pub(crate) profile: AssetProfile,
+    pub(crate) admitted: BTreeMap<String, ImportedAsset>,
+    pub(crate) origins: BTreeMap<String, String>,
+    pub(crate) scene_identities: BTreeSet<String>,
+    pub(crate) animated_paths: BTreeSet<String>,
+    pub(crate) retained: [usize; 3],
+    pub(crate) digest: [u8; host::ASSET_DIGEST_BYTES as usize],
+    pub(crate) failure: Option<MapError>,
+    pub(crate) graphics: Option<Box<dyn AgeGfxHost>>,
 }
 
 #[derive(Clone)]
-enum ImportedAsset {
+pub(crate) enum ImportedAsset {
     Map(Arc<TileMapFiles>),
     Scene(Arc<SceneAsset>),
     Model(Arc<assets::Asset>),
@@ -532,7 +536,7 @@ impl ImportedAsset {
     }
 }
 
-fn model_registry(admitted: &BTreeMap<String, ImportedAsset>) -> assets::Registry {
+pub(crate) fn model_registry(admitted: &BTreeMap<String, ImportedAsset>) -> assets::Registry {
     admitted
         .values()
         .filter_map(|asset| match asset {
@@ -659,7 +663,7 @@ impl AssetHost {
     }
 }
 
-unsafe extern "system" fn asset_call(
+pub(crate) unsafe extern "system" fn asset_call(
     context: i64,
     service: u32,
     _sequence: u32,

@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 pub mod age_session;
 #[cfg(windows)]
 mod ac_asset;
+#[cfg(windows)]
+pub mod a2r_asset;
+#[cfg(windows)]
+pub use ac_asset::AssetProfile;
 pub mod tilemap;
 pub mod scene_asset;
 use age_session::AgeSession;

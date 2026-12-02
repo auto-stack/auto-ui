@@ -9,7 +9,7 @@ pub(super) fn run() {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    let ac_options: Vec<_> = ["--ac-modules", "--ac-load"]
+    let ac_options: Vec<_> = ["--ac-modules", "--ac-load", "--a2r-modules", "--a2r-load"]
         .into_iter()
         .filter(|option| args.iter().any(|arg| arg == option))
         .collect();
@@ -24,7 +24,7 @@ pub(super) fn run() {
             || value(ac_project_arguments[0]).is_none_or(|path| path.starts_with("--"))
             || args.iter().any(|arg| arg == "--behavior"))
     {
-        eprintln!("AC static project requires --open or --inspect and either --ac-modules <directory> or --ac-load <directory>");
+        eprintln!("AC/A2R static project requires --open or --inspect and exactly one of --ac-modules/--ac-load/--a2r-modules/--a2r-load <directory>");
         std::process::exit(2);
     }
     let ac_entry = value("--ac-entry");
@@ -45,10 +45,11 @@ pub(super) fn run() {
     #[cfg(windows)]
     let ac_modules = ac_options.first().and_then(|option| {
         use autographics_auto_driver::authoring::ac_static_project::ModuleInput;
-        let constructor = if *option == "--ac-modules" {
-            ModuleInput::Build
-        } else {
-            ModuleInput::Prebuilt
+        let constructor: fn(PathBuf) -> ModuleInput = match *option {
+            "--ac-modules" => ModuleInput::Build,
+            "--ac-load" => ModuleInput::Prebuilt,
+            "--a2r-modules" => ModuleInput::A2rBuild,
+            _ => ModuleInput::A2rPrebuilt,
         };
         value(option).map(PathBuf::from).map(constructor)
     });

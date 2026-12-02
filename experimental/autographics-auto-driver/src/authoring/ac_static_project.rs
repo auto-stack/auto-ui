@@ -32,6 +32,40 @@ use crate::ac_asset::{AcAssetGuest, AcAssetModule, AssetProfile, CandidateState}
 pub enum ModuleInput {
     Build(PathBuf),
     Prebuilt(PathBuf),
+    /// PLAN-1103: build/load a generated Rust A2R module instead of machine code.
+    A2rBuild(PathBuf),
+    A2rPrebuilt(PathBuf),
+}
+
+/// PLAN-1103: the scene reads both producers expose to the static binder.
+pub(crate) trait StaticReads {
+    fn scene_value(&self, row: &str, attr: &str, axis: Option<usize>) -> Result<Value, String>;
+    fn model_registry(&self) -> assets::Registry;
+    fn model_at(&self, path: &str) -> Option<std::sync::Arc<assets::Asset>>;
+}
+
+impl StaticReads for crate::a2r_asset::A2rAssetGuest {
+    fn scene_value(&self, row: &str, attr: &str, axis: Option<usize>) -> Result<Value, String> {
+        crate::a2r_asset::A2rAssetGuest::scene_value(self, row, attr, axis)
+    }
+    fn model_registry(&self) -> assets::Registry {
+        crate::a2r_asset::A2rAssetGuest::model_registry(self)
+    }
+    fn model_at(&self, path: &str) -> Option<std::sync::Arc<assets::Asset>> {
+        crate::a2r_asset::A2rAssetGuest::model_at(self, path)
+    }
+}
+
+impl StaticReads for AcAssetGuest {
+    fn scene_value(&self, row: &str, attr: &str, axis: Option<usize>) -> Result<Value, String> {
+        self.state().scene_value(row, attr, axis)
+    }
+    fn model_registry(&self) -> assets::Registry {
+        AcAssetGuest::model_registry(self)
+    }
+    fn model_at(&self, path: &str) -> Option<std::sync::Arc<assets::Asset>> {
+        AcAssetGuest::model_at(self, path)
+    }
 }
 
 #[derive(Serialize)]
@@ -212,17 +246,56 @@ impl StaticProject {
             }
             _ => return Err("AC static project requires shape2d or model3d rows".into()),
         };
-        let module = match modules {
+        let (guest, module_sha256): (Box<dyn StaticReads>, String) = match modules {
             ModuleInput::Build(output) => {
-                AcAssetModule::build_with_profile(sources, entry, output, profile)
+                let module = AcAssetModule::build_with_profile(
+                    sources.clone(),
+                    entry,
+                    output,
+                    profile,
+                )
+                .map_err(|error| error.to_string())?;
+                let sha = module.module_sha256().to_owned();
+                let guest = AcAssetGuest::open(module, root, description)
+                    .map_err(|error| error.to_string())?;
+                (Box::new(guest), sha)
             }
             ModuleInput::Prebuilt(directory) => {
-                AcAssetModule::load_with_profile(sources, entry, directory, profile)
+                let module = AcAssetModule::load_with_profile(
+                    sources.clone(),
+                    entry,
+                    directory,
+                    profile,
+                )
+                .map_err(|error| error.to_string())?;
+                let sha = module.module_sha256().to_owned();
+                let guest = AcAssetGuest::open(module, root, description)
+                    .map_err(|error| error.to_string())?;
+                (Box::new(guest), sha)
             }
-        }
-        .map_err(|error| error.to_string())?;
-        let guest =
-            AcAssetGuest::open(module, root, description).map_err(|error| error.to_string())?;
+            ModuleInput::A2rBuild(output) => {
+                let module = crate::a2r_asset::A2rAssetModule::build(
+                    sources.clone(),
+                    entry,
+                    output,
+                    profile,
+                )?;
+                let sha = module.module_sha256().to_owned();
+                let guest = crate::a2r_asset::A2rAssetGuest::open(module, root)?;
+                (Box::new(guest), sha)
+            }
+            ModuleInput::A2rPrebuilt(directory) => {
+                let module = crate::a2r_asset::A2rAssetModule::load(
+                    sources.clone(),
+                    entry,
+                    directory,
+                    profile,
+                )?;
+                let sha = module.module_sha256().to_owned();
+                let guest = crate::a2r_asset::A2rAssetGuest::open(module, root)?;
+                (Box::new(guest), sha)
+            }
+        };
         let machine_assets = guest.model_registry();
         let (mut document, assets, behavior, storage) =
             Storage::load_project(scene, &machine_assets)?;
@@ -230,21 +303,22 @@ impl StaticProject {
             return Err("AC product scene does not match its static source closure".into());
         }
         let mut identity = NativeProjectIdentity {
-            module_sha256: guest.module_sha256().to_owned(),
+            module_sha256,
             bindings: Vec::new(),
             materials: Vec::new(),
             hierarchy: Vec::new(),
             editor: Vec::new(),
         };
         if matches!(profile, AssetProfile::Editor) {
-            identity.editor = bind_editor_objects(component, &guest, &mut document)?;
+            identity.editor = bind_editor_objects(component, &*guest, &mut document)?;
         } else {
-            identity.hierarchy = bind_hierarchy(component, &guest, &mut document)?;
+            identity.hierarchy = bind_hierarchy(component, &*guest, &mut document)?;
             if matches!(profile, AssetProfile::Material) {
-                identity.materials = bind_materials(description, component, &guest, &mut document)?;
+                identity.materials =
+                    bind_materials(description, component, &*guest, &mut document)?;
             } else {
                 identity.bindings =
-                    bind_models(description, component, &guest, &document, &assets)?;
+                    bind_models(description, component, &*guest, &document, &assets)?;
                 if document.groups.is_empty() && identity.bindings.len() != document.objects.len() {
                     return Err(
                         "AC model product rows differ from the static source closure".into(),
@@ -284,7 +358,7 @@ fn row_resource<'a>(
 fn bind_models(
     description: &AgePackageDescription,
     component: &AgePackageComponent,
-    guest: &AcAssetGuest,
+    guest: &dyn StaticReads,
     document: &Document,
     assets: &assets::Registry,
 ) -> Result<Vec<ModelBinding>, String> {
@@ -313,7 +387,7 @@ fn bind_models(
             .ok_or("model3d row needs a declared GLB path")?;
         let model = guest
             .model_at(path)
-            .ok_or("model3d asset was not admitted by AC")?;
+            .ok_or("model3d asset was not admitted")?;
         let wanted = model.identity.key();
         if object.kind != Kind::Model
             || object.resource.as_deref() != Some(wanted.as_str())
@@ -340,13 +414,13 @@ fn is_group(row: &AgeSceneRow) -> bool {
 }
 
 fn read_floats(
-    state: &CandidateState<'_>,
+    guest: &dyn StaticReads,
     row: &str,
     attr: &str,
     out: &mut [f32],
 ) -> Result<(), String> {
     for (axis, coordinate) in out.iter_mut().enumerate() {
-        let Value::F32(value) = state.scene_value(row, attr, Some(axis))? else {
+        let Value::F32(value) = guest.scene_value(row, attr, Some(axis))? else {
             return Err(format!("AC {row}.{attr}[{axis}] did not return Float"));
         };
         *coordinate = value;
@@ -356,13 +430,12 @@ fn read_floats(
 
 fn bind_editor_objects(
     component: &AgePackageComponent,
-    guest: &AcAssetGuest,
+    guest: &dyn StaticReads,
     document: &mut Document,
 ) -> Result<Vec<EditorBinding>, String> {
     if !document.groups.is_empty() || document.objects.len() != component.scene.len() {
         return Err("AC editor rows differ from the static source closure".into());
     }
-    let state = guest.state();
     let mut seen = BTreeSet::new();
     let mut bindings = Vec::with_capacity(component.scene.len());
     for (ordinal, row) in component.scene.iter().enumerate() {
@@ -403,11 +476,11 @@ fn bind_editor_objects(
             ("rgba", projected.rgba.as_mut_slice()),
         ] {
             if row.attrs.iter().any(|(key, _)| key == attr) {
-                read_floats(&state, &native, attr, out)?;
+                read_floats(guest, &native, attr, out)?;
             }
         }
         if row.attrs.iter().any(|(key, _)| key == "visible") {
-            let Value::Bool(value) = state.scene_value(&native, "visible", None)? else {
+            let Value::Bool(value) = guest.scene_value(&native, "visible", None)? else {
                 return Err(format!(
                     "AC editor visibility is invalid for {:?}",
                     row.name
@@ -442,7 +515,7 @@ fn bind_editor_objects(
 
 fn bind_hierarchy(
     component: &AgePackageComponent,
-    guest: &AcAssetGuest,
+    guest: &dyn StaticReads,
     document: &mut Document,
 ) -> Result<Vec<HierarchyBinding>, String> {
     let group_count = component.scene.iter().filter(|row| is_group(row)).count();
@@ -456,7 +529,6 @@ fn bind_hierarchy(
         return Err("AC hierarchy rows differ from the static source closure".into());
     }
 
-    let state = guest.state();
     let mut groups = vec![None; component.scene.len()];
     let mut seen = BTreeSet::new();
     let mut bindings = Vec::with_capacity(component.scene.len());
@@ -476,10 +548,10 @@ fn bind_hierarchy(
         let mut visible = true;
         let has_attr = |name| row.attrs.iter().any(|(key, _)| key == name);
         if has_attr("position") {
-            read_floats(&state, &read_name, "position", &mut translation[..axes])?;
+            read_floats(guest, &read_name, "position", &mut translation[..axes])?;
         }
         if has_attr("visible") {
-            let Value::Bool(value) = state.scene_value(&read_name, "visible", None)? else {
+            let Value::Bool(value) = guest.scene_value(&read_name, "visible", None)? else {
                 return Err(format!(
                     "AC hierarchy visibility is invalid for {:?}",
                     row.name
@@ -548,7 +620,7 @@ fn bind_hierarchy(
 fn bind_materials(
     description: &AgePackageDescription,
     component: &AgePackageComponent,
-    guest: &AcAssetGuest,
+    guest: &dyn StaticReads,
     document: &mut Document,
 ) -> Result<Vec<MaterialBinding>, String> {
     let mut targets = Vec::new();
@@ -589,7 +661,6 @@ fn bind_materials(
     if document.objects.len() != targets.len() {
         return Err("AC material product rows differ from the static source closure".into());
     }
-    let state = guest.state();
     let mut bindings = Vec::with_capacity(targets.len());
     for ((row, target), object) in targets.into_iter().zip(&mut document.objects) {
         let AgeResourceTarget::Resource { module, name, port } = target else {
@@ -600,7 +671,7 @@ fn bind_materials(
         }
         let resource = format!("{module}::{name}");
         let mut rgba = [0.0; 4];
-        read_floats(&state, &resource, MATERIAL2D_SCENE_RGBA, &mut rgba)?;
+        read_floats(guest, &resource, MATERIAL2D_SCENE_RGBA, &mut rgba)?;
         if object.rgba != rgba {
             return Err(format!(
                 "generated color differs from AC material for shape {row:?}"
