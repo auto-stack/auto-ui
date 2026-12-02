@@ -3302,8 +3302,13 @@ fn prepare_component_source_for_target(
         // 包），空白化会让包面把包子组件当未声明（PLAN-117 T-01 实证：
         // 031 的 ImageViewport `$event` 与 029 的 AssetBrowser props 均因
         // 导入被空白而 child-event-site / 记录字面量拒绝）。
-        // Retain the standard JSON module for the checked package linker.
-        if t.starts_with("use { package:") || (uses_widget_packages && module == "std.json") {
+        // Retain the standard JSON module and local component helper modules
+        // (e.g. `use components.tree_util: ...` in widgets-gallery treeview /
+        // filetree) for the checked package linker.
+        if t.starts_with("use { package:")
+            || (uses_widget_packages
+                && (module == "std.json" || (!handled && module.starts_with("components."))))
+        {
             out.push_str(body);
             out.push_str(nl);
             continue;

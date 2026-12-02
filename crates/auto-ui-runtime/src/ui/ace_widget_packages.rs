@@ -452,6 +452,39 @@ fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>)
             if tail.is_empty() {
                 continue;
             }
+            // PLAN-1190（027 `components/collection_items.at` `use fs_util: is_image_ext`）：
+            // 同目录兄弟模块单段导入（`tail.len() == 1` 且 `<base>/<name>.at` 存在）
+            // 归属当前单元所在包，与多段路径导入走同一装载与版本解析。
+            if tail.len() == 1 {
+                let sibling_path = base.join(format!("{package}.at"));
+                if sibling_path.is_file() {
+                    let cur_pkg = units[index - 1].package.clone();
+                    let key = (cur_pkg.clone(), package.clone());
+                    if !known.contains(&key) {
+                        let source = std::fs::read_to_string(&sibling_path).map_err(|error| {
+                            format!(
+                                "ace.widget.project-dependency: {}: {error}",
+                                sibling_path.display()
+                            )
+                        })?;
+                        let source = promote_module_fns_to_public(
+                            &normalize_package_module_placeholders(&source),
+                        );
+                        let dir = sibling_path.parent().expect("resolved module has a directory");
+                        let version = project_package_version(dir).unwrap_or_else(|| "1.0.0".into());
+                        known.insert(key);
+                        roots.push(dir.to_path_buf());
+                        units.push(PackageModuleInput {
+                            package: cur_pkg,
+                            version,
+                            id: package.clone(),
+                            source,
+                            provider: None,
+                        });
+                    }
+                    continue;
+                }
+            }
             let module = tail[..tail.len() - 1].join(".");
             let key = (package.clone(), module.clone());
             if known.contains(&key) {
