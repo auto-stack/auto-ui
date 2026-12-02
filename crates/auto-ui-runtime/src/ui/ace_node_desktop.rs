@@ -4258,6 +4258,8 @@ impl NodeDesktopBridge {
                     }
                     AceStateValue::F32(_)
                     | AceStateValue::F64(_)
+                    | AceStateValue::I64(_)
+                    | AceStateValue::U64(_)
                     | AceStateValue::List(_)
                     | AceStateValue::Record(_) => None,
                 })
@@ -4724,6 +4726,12 @@ impl NodeDesktopBridge {
             // PLAN-131 T-18：f64 同走显示车道（宿主显示模型只有 str 车道），
             // 值语义仍在引擎里按 f64 执行。
             AceStateValue::F64(v) => {
+                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+            }
+            AceStateValue::I64(v) => {
+                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+            }
+            AceStateValue::U64(v) => {
                 format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
             }
         };
@@ -6912,6 +6920,8 @@ fn state_json(value: &AceStateValue) -> serde_json::Value {
         AceStateValue::F64(v) => serde_json::Number::from_f64(*v)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
+        AceStateValue::I64(v) => serde_json::json!(v),
+        AceStateValue::U64(v) => serde_json::json!(v),
         // PLAN-1167: lists are evidence as JSON arrays (element order kept);
         // a record element is an object in field declaration order.
         AceStateValue::List(values) => {
@@ -6934,6 +6944,8 @@ fn state_display(v: &AceStateValue) -> String {
         AceStateValue::Str(s) => s.clone(),
         AceStateValue::F32(f) => format!("{f}"),
         AceStateValue::F64(f) => format!("{f}"),
+        AceStateValue::I64(i) => i.to_string(),
+        AceStateValue::U64(u) => u.to_string(),
         // PLAN-1167: the display channel is a string; a list renders its
         // elements deterministically (`[a, b]`).
         AceStateValue::List(values) => format!(

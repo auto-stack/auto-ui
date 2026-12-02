@@ -1380,6 +1380,71 @@ node Profile {
     );
 }
 
+/// PLAN-1190 (027 `FileManagerRow`): a `List<Record>` state cell with `u64`
+/// and `i64` fields reads back losslessly as `AceStateValue::U64`/`I64`.
+#[test]
+fn ac_node_desktop_reads_u64_and_i64_record_list_fields() {
+    if std::env::var("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB").is_err()
+        || std::env::var("ACE_TEXT_RUNTIME_LIB").is_err()
+    {
+        eprintln!("SKIP: ACE runtime libs are not set");
+        return;
+    }
+    const SOURCE: &str = r#"
+type EntryRow {
+    name str
+    size u64
+    modified i64
+}
+
+node FileProbe {
+    msg { Bump }
+    model {
+        var rows []EntryRow = [EntryRow { name: "photo.png", size: (1048576).to(u64), modified: (-42).to(i64) }]
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Bump -> {
+            .rows = [EntryRow { name: "big.bin", size: (2147483647).to(u64), modified: (-999).to(i64) }]
+        }
+    }
+}
+"#;
+    use auto_ui_runtime::ui::ace_ac_guest::{AcGuestEngine, SourceBinding};
+    let mut engine = AcGuestEngine::load(SOURCE, "file_probe.at", 1, None, SourceBinding::Require)
+        .expect("record list with u64/i64 fields must load");
+    engine.run_init().expect("init");
+    let state = engine.read_all("i0").expect("initial state");
+    assert_eq!(
+        state,
+        vec![(
+            "rows".into(),
+            AceStateValue::List(vec![AceStateValue::Record(vec![
+                ("name".into(), AceStateValue::Str("photo.png".into())),
+                ("size".into(), AceStateValue::U64(1_048_576)),
+                ("modified".into(), AceStateValue::I64(-42)),
+            ])])
+        )]
+    );
+    engine.dispatch("i0", "Bump", None).expect("bump");
+    let after = engine.read_all("i0").expect("updated state");
+    assert_eq!(
+        after,
+        vec![(
+            "rows".into(),
+            AceStateValue::List(vec![AceStateValue::Record(vec![
+                ("name".into(), AceStateValue::Str("big.bin".into())),
+                ("size".into(), AceStateValue::U64(2_147_483_647)),
+                ("modified".into(), AceStateValue::I64(-999)),
+            ])])
+        )]
+    );
+}
+
 /// V-1167-READ (host): a `[]str` model field reads back from the state root as
 /// `AceStateValue::List` through the length/element frames; a record-element
 /// list is refused by name (no host value form yet).

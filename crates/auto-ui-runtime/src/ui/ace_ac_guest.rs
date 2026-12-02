@@ -216,6 +216,8 @@ fn scalar_value(cell: &Cell, word: u64) -> AceStateValue {
         (4, "bool") => AceStateValue::Bool((word as u32) != 0),
         (4, "float" | "f32") => AceStateValue::F32(f32::from_bits(word as u32)),
         (4, _) => AceStateValue::Int(word as u32 as i32),
+        (8, "i64") => AceStateValue::I64(word as i64),
+        (8, "u64") => AceStateValue::U64(word),
         _ => AceStateValue::F64(f64::from_bits(word)),
     }
 }
@@ -1367,6 +1369,8 @@ fn marshal_words(params: &[String], args: &[AceStateValue]) -> Result<Vec<RootWo
                     AceStateValue::F64(value) => RootWord::I64(value.to_bits() as i64),
                     AceStateValue::F32(value) => RootWord::I64(i64::from(value.to_bits())),
                     AceStateValue::Int(value) => RootWord::I64(i64::from(*value)),
+                    AceStateValue::I64(value) => RootWord::I64(*value),
+                    AceStateValue::U64(value) => RootWord::I64(*value as i64),
                     other => {
                         return Err(format!(
                             "ace.desktop.ac-module: acmod.call.rejected: a `{other:?}` cannot cross as `i64`"
@@ -1986,11 +1990,11 @@ fn decode_record_bytes(
                 };
                 match (field.type_name.as_str(), width) {
                     ("bool", _) => AceStateValue::Bool((bits as u32) != 0),
-                    ("float", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
+                    ("float" | "f32", _) => AceStateValue::F32(f32::from_bits(bits as u32)),
                     ("f64", _) => AceStateValue::F64(f64::from_bits(bits)),
-                    ("int", _) => AceStateValue::Int(bits as u32 as i32),
-                    // i64/u64 have no host value form yet; fail closed rather
-                    // than truncate.
+                    ("int" | "i32", _) => AceStateValue::Int(bits as u32 as i32),
+                    ("i64", 8) => AceStateValue::I64(bits as i64),
+                    ("u64", 8) => AceStateValue::U64(bits),
                     _ => return None,
                 }
             }
