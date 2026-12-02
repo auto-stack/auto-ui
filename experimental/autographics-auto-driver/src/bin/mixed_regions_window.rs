@@ -55,6 +55,7 @@ struct App {
     ui_path: String,
     world_path: String,
     ac_modules: Option<PathBuf>,
+    a2r: bool,
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
     host: Option<MixedRegionsHost>,
@@ -120,6 +121,7 @@ impl App {
         world_path: String,
         report: Option<PathBuf>,
         ac_modules: Option<PathBuf>,
+        a2r: bool,
         frame_limit: Option<u64>,
     ) -> Self {
         Self {
@@ -129,6 +131,7 @@ impl App {
             ui_path,
             world_path,
             ac_modules,
+            a2r,
             window: None,
             target: None,
             host: None,
@@ -222,10 +225,7 @@ impl App {
             entry["count_text"] = serde_json::json!(h.app().ui.texts(0).first().cloned());
             entry["callbacks"] = serde_json::json!(h.app().ui.callbacks);
             entry["active_regions"] = serde_json::json!(h.active_keys());
-            entry["epochs"] = serde_json::json!([
-                h.region_epoch(P1),
-                h.region_epoch(STRIP),
-            ]);
+            entry["epochs"] = serde_json::json!([h.region_epoch(P1), h.region_epoch(STRIP),]);
         }
         self.manual_checkpoints.push(entry);
     }
@@ -368,18 +368,12 @@ impl App {
                 "N1",
                 serde_json::json!({ "tabs": seen.tabs, "enters": seen.enters }),
             );
-            record.observe_checklist(
-                "N2",
-                serde_json::json!({ "clicks": seen.clicks }),
-            );
+            record.observe_checklist("N2", serde_json::json!({ "clicks": seen.clicks }));
             record.observe_checklist(
                 "N3",
                 serde_json::json!({ "focus_lost": seen.focus_lost, "enters": seen.enters }),
             );
-            record.observe_checklist(
-                "N4",
-                serde_json::json!({ "cursor_left": seen.cursor_left }),
-            );
+            record.observe_checklist("N4", serde_json::json!({ "cursor_left": seen.cursor_left }));
             record.observe_checklist(
                 "N5",
                 serde_json::json!({
@@ -399,7 +393,8 @@ impl App {
             let mut report = record.to_value();
             // Legacy face (PLAN-066 T-02 consumers) keeps its field names.
             report["title"] = serde_json::json!(TITLE);
-            report["mode_note"] = serde_json::json!("manual-gate (PLAN-066 T-02; PLAN-071 T-04 evidence schema)");
+            report["mode_note"] =
+                serde_json::json!("manual-gate (PLAN-066 T-02; PLAN-071 T-04 evidence schema)");
             report["observed"] = serde_json::json!({
                 "tabs": seen.tabs,
                 "enters": seen.enters,
@@ -442,7 +437,7 @@ impl App {
                 serde_json::json!({
                     "schema": "autographics-mixed-regions-run/1",
                     "title": TITLE,
-                    "behavior_backend": if self.ac_modules.is_some() { "ac" } else { "sdk" },
+                    "behavior_backend": if self.a2r { "a2r" } else if self.ac_modules.is_some() { "ac" } else { "sdk" },
                     "texts": texts,
                     "active_regions": active,
                     "frames": self.frames,
@@ -472,7 +467,7 @@ impl App {
                 serde_json::json!({
                     "title": TITLE,
                     "host_chain": "MixedRegionsHost (PLAN-054 metadata assembly)",
-                    "behavior_backend": if self.ac_modules.is_some() { "ac" } else { "sdk" },
+                    "behavior_backend": if self.a2r { "a2r" } else if self.ac_modules.is_some() { "ac" } else { "sdk" },
                     "count": count,
                     "post_resize_hit": count == "202",
                     "p1_x": p1x,
@@ -723,9 +718,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let option_path = |flag: &str| {
         args.iter().position(|arg| arg == flag).map(|index| {
-            PathBuf::from(args.get(index + 1)
-                .filter(|value| !value.starts_with("--"))
-                .unwrap_or_else(|| panic!("{flag} requires a path")))
+            PathBuf::from(
+                args.get(index + 1)
+                    .filter(|value| !value.starts_with("--"))
+                    .unwrap_or_else(|| panic!("{flag} requires a path")),
+            )
         })
     };
     let probe_flag = args.iter().any(|a| a == "--probe");
@@ -743,7 +740,33 @@ fn main() {
         .cloned()
         .expect("--world <world.at>");
     let ac_build = option_path("--ac-build");
-    let ac_modules = option_path("--ac-load");
+    let mut ac_modules = option_path("--ac-load");
+    let a2r_build = option_path("--a2r-build");
+    if let Some(out) = a2r_build {
+        assert!(
+            ac_modules.is_none(),
+            "choose one of --a2r-build and --ac-load"
+        );
+        #[cfg(windows)]
+        autographics_auto_driver::node_mixed_regions::ac::build_a2r(
+            std::path::Path::new(&ui),
+            std::path::Path::new(&world),
+            &out,
+        )
+        .expect("prebuild checked mixed-regions A2R module");
+        #[cfg(not(windows))]
+        panic!("mixed-regions A2R modules require Windows");
+        return;
+    }
+    let a2r_load = option_path("--a2r-load");
+    assert!(
+        !(a2r_load.is_some() && ac_modules.is_some()),
+        "choose one of --a2r-load and --ac-load"
+    );
+    let a2r = a2r_load.is_some();
+    if let Some(modules) = a2r_load {
+        ac_modules = Some(modules);
+    }
     let collections = option_path("--collections-lib");
     let frame_limit = args.iter().position(|arg| arg == "--frames").map(|index| {
         args.get(index + 1)
@@ -759,7 +782,10 @@ fn main() {
         );
     }
     if let Some(out) = ac_build {
-        assert!(ac_modules.is_none(), "choose one of --ac-build and --ac-load");
+        assert!(
+            ac_modules.is_none(),
+            "choose one of --ac-build and --ac-load"
+        );
         #[cfg(windows)]
         autographics_auto_driver::node_mixed_regions::ac::prebuild(
             std::path::Path::new(&ui),
@@ -772,13 +798,24 @@ fn main() {
         panic!("mixed-regions AC modules require Windows");
         return;
     }
-    assert!(collections.is_none(), "--collections-lib requires --ac-build");
+    assert!(
+        collections.is_none(),
+        "--collections-lib requires --ac-build"
+    );
     let report = report.or_else(|| {
-        (probe_flag || manual || ac_modules.is_none()).then(|| {
-            PathBuf::from("D:/autostack/plan-artifacts/plan-054/auto-ui/t04/reports")
-        })
+        (probe_flag || manual || ac_modules.is_none())
+            .then(|| PathBuf::from("D:/autostack/plan-artifacts/plan-054/auto-ui/t04/reports"))
     });
-    let mut app = App::new(probe_flag, manual, ui, world, report, ac_modules, frame_limit);
+    let mut app = App::new(
+        probe_flag,
+        manual,
+        ui,
+        world,
+        report,
+        ac_modules,
+        a2r,
+        frame_limit,
+    );
     EventLoop::new().unwrap().run_app(&mut app).unwrap();
     if (probe_flag || frame_limit.is_some()) && !app.passed {
         std::process::exit(1);
@@ -793,15 +830,26 @@ impl ApplicationHandler for App {
         let app = if let Some(modules) = &self.ac_modules {
             #[cfg(windows)]
             {
-                autographics_auto_driver::node_mixed_regions::ac::open(
-                    std::path::Path::new(&self.ui_path),
-                    std::path::Path::new(&self.world_path),
-                    modules,
-                )
+                if self.a2r {
+                    autographics_auto_driver::node_mixed_regions::ac::open_a2r(
+                        std::path::Path::new(&self.ui_path),
+                        std::path::Path::new(&self.world_path),
+                        modules,
+                    )
+                } else {
+                    autographics_auto_driver::node_mixed_regions::ac::open(
+                        std::path::Path::new(&self.ui_path),
+                        std::path::Path::new(&self.world_path),
+                        modules,
+                    )
+                }
                 .expect("load checked mixed-regions AC module")
             }
             #[cfg(not(windows))]
-            panic!("mixed-regions AC modules require Windows: {}", modules.display());
+            panic!(
+                "mixed-regions AC modules require Windows: {}",
+                modules.display()
+            );
         } else {
             let ui_json = std::fs::read_to_string(&self.ui_path).expect("ui.json");
             let world_at = std::fs::read_to_string(&self.world_path).expect("world.at");
@@ -984,7 +1032,11 @@ mod scale_track_tests {
         assert_eq!(push_scale_pair(&mut seen, 2.5), (2.0, 2.5));
         assert_eq!(push_scale_pair(&mut seen, 1.25), (2.5, 1.25));
         assert_eq!(seen.scale_factor_changed, vec![(2.0, 2.5), (2.5, 1.25)]);
-        assert_eq!(seen.last_scale, Some(1.25), "tracker follows the last real factor");
+        assert_eq!(
+            seen.last_scale,
+            Some(1.25),
+            "tracker follows the last real factor"
+        );
         // f64 保真（F-076-R2-02）：非 f32 精确档（Windows 自定义缩放 113%）
         // 原值存储不截断——截断会在单档会话裂出两条"档"，反常解除单档门。
         let mut exotic = ManualSeen::default();

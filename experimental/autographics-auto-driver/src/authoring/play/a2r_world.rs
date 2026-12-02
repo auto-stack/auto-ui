@@ -106,6 +106,15 @@ fn result_body(ty: Ty, call: &str) -> Option<(String, &'static str)> {
     })
 }
 
+/// Build an A2R module for a self-contained generated world (mixed regions).
+pub fn build_generated_world(
+    source: &str,
+    frames: &BTreeMap<String, Frame>,
+    out: &Path,
+) -> Result<(), String> {
+    build(source, frames, out, &BTreeMap::new(), &[])
+}
+
 /// Build the A2R world cdylib for an assembled behavior source.
 ///
 /// `source` is the behavior-assembly combined source; `tables` and
@@ -243,8 +252,13 @@ pub(super) fn build(
             )
         })?;
         let params: Vec<String> = (0..expected).map(|i| format!("p{i}: i32")).collect();
+        let prelude = if name == "_ag_tick" {
+            "a2x_coll_reset_budget(); "
+        } else {
+            ""
+        };
         lib.push_str(&format!(
-            "#[export_name = \"a2r.world.{name}.v1\"]\npub extern \"C\" fn a2r_world_{name}({}) -> {ret} {{\n    {body}\n}}\n\n",
+            "#[export_name = \"a2r.world.{name}.v1\"]\npub extern \"C\" fn a2r_world_{name}({}) -> {ret} {{\n    {prelude}{body}\n}}\n\n",
             params.join(", ")
         ));
         entries.push(name.clone());

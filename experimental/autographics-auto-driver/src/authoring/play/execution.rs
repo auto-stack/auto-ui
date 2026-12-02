@@ -521,7 +521,9 @@ mod native {
             | Api::Triggers3V1
             | Api::Sprites2V1
             | Api::NodeAnimation3V1
-            | Api::Hud2V1 => Ok(api),
+            | Api::Hud2V1
+            | Api::Audio2V1
+            | Api::Audio3V1 => Ok(api),
             _ => Err(format!(
                 "AC playback has no checked frame contract for {}",
                 snapshot.version
