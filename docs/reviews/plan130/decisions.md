@@ -32,19 +32,27 @@ auto-down `456c86a`、auto-web `5d97406`。执行日期 2026-12-02。
   `None`（`props.rs:163/230/274/345`、`tracked.rs:3924`）——Vue 端能用，VM 端不可达。
 - 结论：**模板局部动态字体绑定在原生侧缺失**，这是本计划要补的最小通用接缝。
 
-### 2. Vue 侧 `style_obj: { fontFamily: … }` 已原生可用
+### 2. Vue 侧已有内联样式通道，但组件文本没有字体入口
 
-`crates/auto-ui-compiler/src/ui_gen/vue/tags.rs:377-392` 的 `style_obj_to_vue`
-把每个绑定投影为 `({ fontFamily: <expr> } as any)`，并由
-`template_media.rs:3170-3177`、`shadcn_attrs.rs:66-68` 落成 `:style`。
-浏览器原生 CSS 字体栈直接生效，无需新机制。
+`style_obj` 在语法层可用（`ui_gen/vue/tags.rs:377-392` 投影为 `:style`），但：
+- 它不是任何元素**声明过的** prop（`schema/aura.at` 无 `style_obj`），生成期会报
+  S001 drift；
+- 原生 `aura_view_builder` 完全不消费 `StyleBinding`（`props.rs`/`tracked.rs` 返回 `None`），
+  所以 Vue 能显示、VM 不能，属于双端分叉而不是可复用接缝；
+- `text` / `label` 在生成器里走 **shadcn typography 臂**
+  （`ui_gen/vue/shadcn_attrs.rs:959-1001`），不经过通用元素属性循环，即使补 `style_obj`
+  也不会被发射。
+
+结论：如果把字体预览建在 `style_obj` 上，双端必有一端失效。改用一等 `fontFamily` prop。
 
 ### 3. 最小通用接缝（T-02 实施的共享改动）
 
 | 位置 | 改动 |
 |---|---|
+| `auto-ui-compiler/schema/aura.at` | `text` / `label` 声明 `fontFamily`（`union:string,state_ref`） |
+| `ui_gen/vue/shadcn_attrs.rs` | typography 臂新增 `push_font_family`：发射 `:style="'font-family:' + (expr)"`（已有动态 `:style` 时按 CSS 文本拼接） |
 | `auto-ui-compiler/src/style/class.rs` | 新增 `StyleClass::FontFamily(String)`（`font-serif/sans/mono` 保持原义） |
-| `aura_view_builder/props.rs` | 新增 `merge_style_obj_font`：从 `style_obj` 取 `fontFamily`/`font-family`，求值后追加 `StyleClass::FontFamily` |
+| `aura_view_builder/props.rs` | 新增 `merge_text_font_family`：把 `fontFamily` prop 求值后追加 `StyleClass::FontFamily` |
 | `aura_view_builder/tags_controls.rs` / `tracked.rs` | 文本落样式时调用该合并（`font-family` 同时进入按钮标签白名单） |
 | `style_iced_adapter.rs` | `IcedStyle` 增 `is_code_mono`；`FontFamily(_)` 写入 `font_family` 并清 `is_code_mono` |
 | `iced/renderer/projection.rs` | 新增 `resolve_iced_font_family`：按 CSS 栈顺序取第一个存在于 cosmic-text fontdb 的族，generic 关键字映射到 iced generic；`font-mono` 专属的 syntect 代码高亮改看 `is_code_mono` |
@@ -52,14 +60,23 @@ auto-down `456c86a`、auto-web `5d97406`。执行日期 2026-12-02。
 
 取舍说明：
 
-- **不改 schema**：`text`/`label` 不新增 `fontFamily` prop，避免第二套字体通道；
-  `style_obj` 是既有语法，Vue 端已经这样用，原生补齐即达成双端同源。
+- **不改 schema 之外的第二套通道**：`fontFamily` 就是文本的字体入口，Vue 发射内联样式、
+  原生解析同一字符串，双端语义同源；`style_obj` 不再承担字体职责。
 - **`Family::Name` 泄漏治理**：`resolve_iced_font_family` 用进程级 intern 表
-  （上限 512 项）把动态族名转成 `&'static str`，避免逐帧泄漏。
-- **fontdb 探测**：按 `faces().count()` 缓存族名集合，避免逐帧扫描；
-  未命中时按 CSS 栈继续尝试下一个候选，最后回落 generic。
-- **代码高亮不回归**：`font-mono` 文本的 syntect 高亮仍是唯一触发条件；
-  显式 `fontFamily: "Consolas"` 只换字体，不劫持成代码块（`is_code_mono == false`）。
+  （上限 512 项）把动态族名转成 `&'static str`。
+- **fontdb 探测**：按 `faces().count()` 缓存族名集合，未命中时按 CSS 栈继续尝试下一个候选，
+  最后回落 generic。
+- **代码高亮不回归**：`font-mono` 文本的 syntect 高亮仍是唯一触发条件；显式
+  `fontFamily: "Consolas"` 只换字体，不劫持成代码块（`is_code_mono == false`）。
+
+### 3.1 实现期发现的双端差异（已修）
+
+- Vue 缺失字段读成 `"undefined"` 字面量，VM 抛错被 catch 成 `""`：`fp_str_field` 统一折叠
+  `undefined`/`null`/`nil`，否则 Vue 上每条记录都被当成"未知 previewKey：undefined"。
+- `text` 不能用 `text (...)` 写位置参数（`(` 是 props 列表）；条件文案用 computed 字段承载。
+- List prop 在 `computed` 里 `.len()` 为 0（prop 是 VmRef）：目录空态与行数改为 Sync 内缓存。
+- 逐字段 `stringify`+`parse` 让 50 ms Tick 每轮 park（约 27k 步）：改为直接成员访问，
+  并按 `catalog|query|active` 签名缓存已建行，空闲帧只算一次签名。
 
 ### 4. 键盘、焦点与 IME 接缝（复用既有能力，无需新机制）
 
