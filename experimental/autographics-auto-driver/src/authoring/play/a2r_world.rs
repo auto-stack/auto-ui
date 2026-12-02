@@ -106,6 +106,15 @@ fn result_body(ty: Ty, call: &str) -> Option<(String, &'static str)> {
     })
 }
 
+/// Build an A2R module for a self-contained generated world (mixed regions).
+pub fn build_generated_world(
+    source: &str,
+    frames: &BTreeMap<String, Frame>,
+    out: &Path,
+) -> Result<(), String> {
+    build(source, frames, out, &BTreeMap::new(), &[])
+}
+
 /// Build the A2R world cdylib for an assembled behavior source.
 ///
 /// `source` is the behavior-assembly combined source; `tables` and

@@ -663,7 +663,12 @@ pub struct NodeUiApp {
 enum Behavior {
     Sdk(Session),
     #[cfg(windows)]
-    Generated { world: World, read_error: Option<String> },
+    Generated {
+        world: World,
+        read_error: Option<String>,
+    },
+    #[cfg(windows)]
+    A2r(crate::authoring::play::a2r_world::A2rWorld),
 }
 
 impl Behavior {
@@ -680,6 +685,19 @@ impl Behavior {
                 };
                 world.command(name, argument).map_err(|e| e.to_string())
             }
+            #[cfg(windows)]
+            Self::A2r(world) => {
+                let converted = args
+                    .iter()
+                    .map(|arg| match arg {
+                        Scalar::Int(value) => crate::authoring::play::a2r_world::Arg::Int(*value),
+                        Scalar::Float(value) => {
+                            crate::authoring::play::a2r_world::Arg::Float(*value)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                world.invoke(name, &converted).map(|_| ())
+            }
         }
     }
 
@@ -691,15 +709,82 @@ impl Behavior {
                 if let Some(error) = read_error {
                     return Err(error.clone());
                 }
-                let indices = args.iter().map(|arg| match arg {
-                    Scalar::Int(value) => Ok(*value),
-                    Scalar::Float(_) => Err(format!("invalid AC indices for {name}")),
-                }).collect::<Result<Vec<_>, _>>();
-                let result = indices.and_then(|indices| world.read(name, &indices).map_err(|e| e.to_string()));
+                let indices = args
+                    .iter()
+                    .map(|arg| match arg {
+                        Scalar::Int(value) => Ok(*value),
+                        Scalar::Float(_) => Err(format!("invalid AC indices for {name}")),
+                    })
+                    .collect::<Result<Vec<_>, _>>();
+                let result = indices
+                    .and_then(|indices| world.read(name, &indices).map_err(|e| e.to_string()));
                 if let Err(error) = &result {
                     *read_error = Some(error.clone());
                 }
                 result
+            }
+            #[cfg(windows)]
+            Self::A2r(world) => {
+                let converted = args
+                    .iter()
+                    .map(|arg| match arg {
+                        Scalar::Int(value) => crate::authoring::play::a2r_world::Arg::Int(*value),
+                        Scalar::Float(value) => {
+                            crate::authoring::play::a2r_world::Arg::Float(*value)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                match world.invoke(name, &converted)? {
+                    Some(crate::authoring::play::a2r_world::Arg::Int(value)) => Ok(value),
+                    _ => Err(format!("{name} did not return an int")),
+                }
+            }
+        }
+    }
+
+    fn float(&mut self, name: &str, args: &[Scalar]) -> Result<f32, String> {
+        match self {
+            Self::Sdk(session) => session.float(name, args),
+            #[cfg(windows)]
+            Self::Generated { world, read_error } => {
+                if let Some(error) = read_error {
+                    return Err(error.clone());
+                }
+                let indices = args
+                    .iter()
+                    .map(|arg| match arg {
+                        Scalar::Int(value) => Ok(*value),
+                        Scalar::Float(_) => Err(format!("invalid AC indices for {name}")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let arguments: Vec<Argument> = indices.iter().copied().map(Argument::Int).collect();
+                let result = world
+                    .invoke(name, &arguments)
+                    .map_err(|e| e.to_string())
+                    .and_then(|value| match value {
+                        Some(Argument::Float(value)) => Ok(value),
+                        _ => Err(format!("{name} did not return a float")),
+                    });
+                if let Err(error) = &result {
+                    *read_error = Some(error.clone());
+                }
+                result
+            }
+            #[cfg(windows)]
+            Self::A2r(world) => {
+                let converted = args
+                    .iter()
+                    .map(|arg| match arg {
+                        Scalar::Int(value) => crate::authoring::play::a2r_world::Arg::Int(*value),
+                        Scalar::Float(value) => {
+                            crate::authoring::play::a2r_world::Arg::Float(*value)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                match world.invoke(name, &converted)? {
+                    Some(crate::authoring::play::a2r_world::Arg::Float(value)) => Ok(value),
+                    _ => Err(format!("{name} did not return a float")),
+                }
             }
         }
     }
@@ -709,6 +794,8 @@ impl Behavior {
             Self::Sdk(_) => None,
             #[cfg(windows)]
             Self::Generated { read_error, .. } => read_error.as_deref(),
+            #[cfg(windows)]
+            Self::A2r(_) => None,
         }
     }
 
@@ -717,6 +804,8 @@ impl Behavior {
             Self::Sdk(session) => session.closed(),
             #[cfg(windows)]
             Self::Generated { read_error, .. } => read_error.is_some(),
+            #[cfg(windows)]
+            Self::A2r(_) => false,
         }
     }
 }
@@ -738,7 +827,7 @@ impl NodeUiApp {
         name: &str,
         api: Api,
     ) -> Result<Self, String> {
-        Self::new_with_behavior(artifact, world_at, name, api, None)
+        Self::new_with_behavior(artifact, world_at, name, api, None, false)
     }
 
     #[cfg(windows)]
@@ -748,8 +837,35 @@ impl NodeUiApp {
         name: &str,
         machine: World,
     ) -> Result<Self, String> {
-        Self::new_with_behavior(artifact, world_at, name, Api::MixedRegions2,
-            Some(Behavior::Generated { world: machine, read_error: None }))
+        Self::new_with_behavior(
+            artifact,
+            world_at,
+            name,
+            Api::MixedRegions2,
+            Some(Behavior::Generated {
+                world: machine,
+                read_error: None,
+            }),
+            false,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn new_with_a2r_machine(
+        artifact: UiArtifact,
+        world_at: &str,
+        name: &str,
+        api: Api,
+        machine: crate::authoring::play::a2r_world::A2rWorld,
+    ) -> Result<Self, String> {
+        Self::new_with_behavior(
+            artifact,
+            world_at,
+            name,
+            api,
+            Some(Behavior::A2r(machine)),
+            true,
+        )
     }
 
     fn new_with_behavior(
@@ -758,6 +874,7 @@ impl NodeUiApp {
         name: &str,
         api: Api,
         machine: Option<Behavior>,
+        skip_main: bool,
     ) -> Result<Self, String> {
         // 存储身份链（V-S05）：行为源 sha 必须与产物绑定一致；损坏副本在
         // 消费入口具名拒绝（修复后下一次实际 Run 恢复）。
@@ -776,9 +893,12 @@ impl NodeUiApp {
         .map_err(|e| format!("admission: {e}"))?;
         let session = match machine {
             Some(machine) => machine,
-            None => Behavior::Sdk(Session::new_with_diagnostics(&snapshot.source, |stage, e| {
-                snapshot.sdk_diagnostic(stage, e)
-            }).map_err(|e| format!("compile: {e}"))?),
+            None => Behavior::Sdk(
+                Session::new_with_diagnostics(&snapshot.source, |stage, e| {
+                    snapshot.sdk_diagnostic(stage, e)
+                })
+                .map_err(|e| format!("compile: {e}"))?,
+            ),
         };
         let mut app = Self {
             artifact,
@@ -800,13 +920,16 @@ impl NodeUiApp {
             started: false,
         };
         app.build_rows()?;
-        app.call_unit("main", &[])?;
+        if !skip_main {
+            app.call_unit("main", &[])?;
+        }
         Ok(app)
     }
 
     fn build_rows(&mut self) -> Result<(), String> {
         self.rows = Self::artifact_rows(&self.artifact)?;
-        self.texts = self.rows
+        self.texts = self
+            .rows
             .iter()
             .map(|r| vec![String::new(); self.artifact.defs[&r.def].texts])
             .collect();

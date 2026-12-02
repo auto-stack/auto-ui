@@ -128,6 +128,39 @@ pub fn open(ui: &Path, world: &Path, modules: &Path) -> Result<MixedRegionsUiApp
     Ok(MixedRegionsUiApp { ui })
 }
 
+/// Build the A2R generated-world module for a mixed-region product.
+pub fn build_a2r(ui: &Path, world: &Path, out: &Path) -> Result<(), String> {
+    let input = Input::read(ui, world)?;
+    crate::authoring::play::a2r_world::build_generated_world(
+        &input.sources[0].1,
+        &input.frames,
+        out,
+    )
+}
+
+/// Open the mixed-region product through an A2R module instead of the AC VM.
+pub fn open_a2r(ui: &Path, world: &Path, modules: &Path) -> Result<MixedRegionsUiApp, String> {
+    let input = Input::read(ui, world)?;
+    let mut machine = crate::authoring::play::a2r_world::A2rWorld::open(
+        modules,
+        &input.sources[0].1,
+        &input.frames,
+    )?;
+    machine.invoke("main", &[])?;
+    let name = world
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("world");
+    let ui = NodeUiApp::new_with_a2r_machine(
+        input.artifact,
+        &input.sources[0].1,
+        name,
+        crate::authoring::behavior::Api::MixedRegions2,
+        machine,
+    )?;
+    Ok(MixedRegionsUiApp { ui })
+}
+
 fn callback_frames(artifact: &UiArtifact) -> Result<BTreeMap<String, Frame>, String> {
     let mut frames = BTreeMap::from([
         ("app_start".into(), Frame::Call),
