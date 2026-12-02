@@ -606,8 +606,8 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Pen { instance, target, x, y, phase }
             }
-            // PLAN-116 T-03：typed 宿主事件——tick:send:实例:消息:数值（带小数点
-            // 按 float 载荷，否则按 int）。
+            // PLAN-116 T-03 / PLAN-144：typed 宿主事件——tick:send:实例:消息[:数值]
+            // （省略数值位或空串按零参 SendValue::Unit；带小数点按 float，否则按 int）。
             "send" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let message = fields.next().unwrap_or("").to_owned();

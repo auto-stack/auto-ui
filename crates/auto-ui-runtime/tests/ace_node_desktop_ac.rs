@@ -1643,3 +1643,110 @@ fn ac_node_desktop_dispatches_inline_view_lambdas_from_the_package_face() {
     assert_eq!(f_of(&bridge2, 0), 32.0, "a refused dispatch commits nothing");
     assert_eq!(f_of(&bridge2, 1), 32.0, "instance 1 isolated");
 }
+
+/// PLAN-144 V-W2-05: `ScriptStep::Send` with `SendValue::Unit` dispatches a
+/// zero-arg AC handler while preserving strict `acmod.call.rejected` refusal
+/// for mismatched arity in both directions (Int -> 0-arg, Unit -> 1-arg).
+#[test]
+fn plan144_script_send_unit_and_arity_rejection() {
+    use auto_ui_runtime::ui::ace_node_desktop::{ScriptStep, SendValue};
+
+    if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none()
+        || std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_none()
+    {
+        eprintln!("SKIP: ACE_TEXT_RUNTIME_LIB / ACE_NODE_DESKTOP_PREPARED_RUSTC not set");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = dir.path().join("send_unit/src/front/app.at");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    std::fs::write(
+        &app,
+        r#"widget App {
+    msg {
+        Inc
+        Set(int)
+    }
+    model {
+        var count int = 0
+    }
+    view {
+        col {
+            text "{count}"
+        }
+    }
+    on {
+        .Inc -> { .count = .count + 1 }
+        .Set(v) -> { .count = v }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let prev = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let mut bridge = NodeDesktopBridge::load_app(&app, 1, &|s| s.to_string())
+        .expect("load AC bridge");
+    match prev {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    }
+    bridge.open().expect("open");
+
+    let count_of = |b: &NodeDesktopBridge| -> i32 {
+        match b.states(0).expect("state").into_iter().find(|(k, _)| k == "count") {
+            Some((_, AceStateValue::Int(v))) => v,
+            other => panic!("count is not an int cell: {other:?}"),
+        }
+    };
+    assert_eq!(count_of(&bridge), 0);
+
+    // (a) Unit -> 0-arg handler succeeds; (b) Int -> 0-arg handler is refused;
+    // (c) Unit -> 1-arg handler is refused; (d) Int -> 1-arg handler succeeds.
+    bridge.install_script(vec![
+        (1, ScriptStep::Send { instance: 0, message: "Inc".into(), value: SendValue::Unit }),
+        (2, ScriptStep::Send { instance: 0, message: "Inc".into(), value: SendValue::Int(0) }),
+        (3, ScriptStep::Send { instance: 0, message: "Set".into(), value: SendValue::Unit }),
+        (4, ScriptStep::Send { instance: 0, message: "Set".into(), value: SendValue::Int(42) }),
+    ]);
+
+    let errors_of = |b: &NodeDesktopBridge| -> Vec<String> {
+        b.evidence()["errors"]
+            .as_array()
+            .expect("errors array")
+            .iter()
+            .map(|v| v.as_str().unwrap_or("").to_string())
+            .collect()
+    };
+
+    bridge.step();
+    assert_eq!(count_of(&bridge), 1, "Unit payload dispatches 0-arg Inc");
+    assert!(
+        errors_of(&bridge).is_empty(),
+        "no error on valid Unit dispatch: {:?}",
+        errors_of(&bridge)
+    );
+
+    bridge.step();
+    assert_eq!(count_of(&bridge), 1, "Int payload on 0-arg Inc must not commit");
+    let errs2 = errors_of(&bridge);
+    assert!(
+        errs2.iter().any(|e| e.contains("acmod.call.rejected")),
+        "Int payload on 0-arg Inc must record acmod.call.rejected: {errs2:?}"
+    );
+    let err_count_after_2 = errs2.len();
+
+    bridge.step();
+    assert_eq!(count_of(&bridge), 1, "Unit payload on 1-arg Set must not commit");
+    let errs3 = errors_of(&bridge);
+    assert!(
+        errs3.len() > err_count_after_2
+            && errs3[err_count_after_2..].iter().any(|e| e.contains("acmod.call.rejected")),
+        "Unit payload on 1-arg Set must record acmod.call.rejected: {errs3:?}"
+    );
+
+    bridge.step();
+    assert_eq!(count_of(&bridge), 42, "Int(42) payload dispatches 1-arg Set");
+}

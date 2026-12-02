@@ -6063,9 +6063,9 @@ impl NodeDesktopBridge {
                     message,
                     value,
                 } => {
-                    // PLAN-120（T-15）：unit 消息（`msg` 里没有载荷）不塞实参——
-                    // 否则派发在入口处以 `entry expects 0 args` 具名拒。脚本语法
-                    // 仍要求写出数值位，对 0 元消息直接忽略。
+                    // PLAN-120（T-15）/ PLAN-144：unit 消息（`SendValue::Unit` 或
+                    // Package 侧 0 元消息）不塞实参，避免入口以 `entry expects 0 args`
+                    // 或 `acmod.call.rejected` 拒收；AC 侧带非空载荷仍保持严格 arity 校验。
                     let unit_message = matches!(&self.engine, Some(BridgeEngine::Package(engine))
                         if engine.message_arity(&message) == Some(0));
                     let args = if unit_message || matches!(value, SendValue::Unit) {
