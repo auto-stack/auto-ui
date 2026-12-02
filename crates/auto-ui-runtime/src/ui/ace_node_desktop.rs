@@ -7755,8 +7755,8 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
 }
 
 /// Parse minimal tick-script steps (`tick:click:inst:target`, `tick:clickmsg:inst:msg`,
-/// `tick:type:inst:target:text`, `tick:close`, `tick:late`, `tick:reopen`) for
-/// automated CLI window verification (`AUTO_UI_SCRIPT`).
+/// `tick:type:inst:target:text`, `tick:send:inst:msg[:value]`, `tick:close`,
+/// `tick:late`, `tick:reopen`) for automated CLI window verification (`AUTO_UI_SCRIPT`).
 fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
     let parse_u = |raw: Option<&str>, label: &str, part: &str| -> Result<usize, String> {
         raw.ok_or_else(|| format!("AUTO_UI_SCRIPT: missing {label} in `{part}`"))?
@@ -7796,6 +7796,34 @@ fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
                     text,
                 }
             }
+            "send" => {
+                // `tick:send:instance:Message[:value]`：向该实例的受控入口送消息。
+                // 无值 = unit；整数 = int；有限浮点 = float；其余 = str（保留含冒号文本）。
+                let instance = parse_u(fields.next(), "instance", part)?;
+                let message = fields
+                    .next()
+                    .filter(|m| !m.is_empty())
+                    .ok_or_else(|| format!("AUTO_UI_SCRIPT: missing message in `{part}`"))?;
+                let raw = fields.collect::<Vec<_>>().join(":");
+                let value = if raw.is_empty() {
+                    SendValue::Unit
+                } else if let Ok(num) = raw.parse::<i64>() {
+                    SendValue::Int(num)
+                } else if let Ok(num) = raw.parse::<f64>() {
+                    if num.is_finite() {
+                        SendValue::Float(num)
+                    } else {
+                        SendValue::Text(raw)
+                    }
+                } else {
+                    SendValue::Text(raw)
+                };
+                ScriptStep::Send {
+                    instance,
+                    message: message.to_string(),
+                    value,
+                }
+            }
             "close" => ScriptStep::Close,
             "late" => ScriptStep::LateClick,
             "reopen" => ScriptStep::Reopen,
@@ -7808,9 +7836,167 @@ fn parse_env_script(spec: &str) -> Result<Vec<(usize, ScriptStep)>, String> {
     Ok(out)
 }
 
+/// 解析 `pac.at` 单行标量值：支持成对 `"..."` / `'...'` 引号串或非空白裸路径；
+/// 未闭合引号返回 `None`（避免静默截断）。
+fn parse_pac_scalar_value(raw: &str) -> Option<String> {
+    let val = raw.trim();
+    if let Some(rest) = val.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(rest[..end].to_string());
+    }
+    if let Some(rest) = val.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        return Some(rest[..end].to_string());
+    }
+    // 裸值：剥离行尾注释并拒非字符串字面量（如 `false`/`true`）。
+    let without_slash = val.split_once("//").map_or(val, |(head, _)| head);
+    let bare = without_slash
+        .split_once('#')
+        .map_or(without_slash, |(head, _)| head)
+        .trim();
+    if bare.is_empty() || matches!(bare, "true" | "false" | "null" | "nil") {
+        return None;
+    }
+    Some(bare.to_string())
+}
+
+/// PLAN-064 A20：读取项目 `pac.at` 顶层 `media_root:` 声明。先按当前目录解析相对
+/// `app_at` 路径再向上定位 `pac.at`；仅当 `pac.at` 显式声明合法字符串 `media_root:`
+/// 时返回 `Some((app_id, pac_root))`（空串 → `None`）；非媒体项目返回 `None`（零行为变化）。
+fn resolve_pac_media_decl(app_at: &std::path::Path) -> Option<(String, Option<String>)> {
+    let abs_app = if app_at.is_absolute() {
+        app_at.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(app_at)
+    };
+    let project = abs_app.ancestors().find(|p| p.join("pac.at").is_file())?;
+    let pac = std::fs::read_to_string(project.join("pac.at")).ok()?;
+    let mut name: Option<String> = None;
+    let mut media_root: Option<Option<String>> = None;
+    let mut in_block_comment = false;
+    for (idx, raw_line) in pac.lines().enumerate() {
+        let raw = if idx == 0 {
+            raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line)
+        } else {
+            raw_line
+        };
+        if in_block_comment {
+            if raw.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if raw.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        if line.starts_with("/*") {
+            if !line.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let Some(parsed) = parse_pac_scalar_value(val) else {
+            continue;
+        };
+        match key {
+            "name" if !parsed.is_empty() => name = Some(parsed),
+            "media_root" => {
+                let root = (!parsed.trim().is_empty()).then_some(parsed);
+                media_root = Some(root);
+            }
+            _ => {}
+        }
+    }
+    let root = media_root?;
+    let app_id = name
+        .or_else(|| {
+            project
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "media-app".to_string());
+    Some((app_id, root))
+}
+
+/// PLAN-064 A20：受检回环媒体代理守卫——Drop 时调用 `remove_app(&app_id)` 摘除
+/// 媒体路由，防止长驻进程或早退路径继续对外提供陈旧媒体索引。
+struct PacMediaProxyGuard {
+    proxy: crate::back_proxy::RunningProxy,
+    app_id: String,
+}
+
+impl Drop for PacMediaProxyGuard {
+    fn drop(&mut self) {
+        self.proxy.remove_app(&self.app_id);
+    }
+}
+
+/// PLAN-064 A20：为声明了 `media_root:` 的项目启动临时端口回环媒体代理并构造
+/// `/api/` 前缀重写器。根解析严格遵循 `AUTO_MEDIA_ROOT` 优先 → `pac.at` `media_root`
+/// → 诚实空（与 `030-video-player/SPEC.md` 一致）；非媒体项目返回 `Ok(None)`。
+fn start_pac_media_proxy(
+    app_at: &std::path::Path,
+) -> Result<Option<(PacMediaProxyGuard, Box<dyn Fn(&str) -> String + Sync>)>, String> {
+    let env_root = std::env::var("AUTO_MEDIA_ROOT").ok();
+    start_pac_media_proxy_with_env_root(app_at, env_root.as_deref())
+}
+
+fn start_pac_media_proxy_with_env_root(
+    app_at: &std::path::Path,
+    env_root: Option<&str>,
+) -> Result<Option<(PacMediaProxyGuard, Box<dyn Fn(&str) -> String + Sync>)>, String> {
+    let Some((app_id, pac_media_root)) = resolve_pac_media_decl(app_at) else {
+        return Ok(None);
+    };
+    let effective_root = env_root
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or(pac_media_root);
+    // 分配 OS 临时端口，避免占用 DEFAULT_PROXY_PORT (3358)。
+    let ephemeral_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|addr| addr.port())
+        .unwrap_or(0);
+    let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port,
+        sessions: Vec::new(),
+        native_media: vec![crate::back_proxy::NativeMediaApp {
+            app_id: app_id.clone(),
+            media_root: effective_root,
+        }],
+        native_photos: Vec::new(),
+    })
+    .map_err(|error| format!("ace media back proxy start failed: {error}"))?;
+    let origin = format!("http://127.0.0.1:{}", proxy.port);
+    eprintln!(
+        "[ace-desktop] media proxy for `{app_id}` at {}",
+        proxy.base_url_for(&app_id)
+    );
+    let rewrite_app_id = app_id.clone();
+    let rewrite: Box<dyn Fn(&str) -> String + Sync> = Box::new(move |source| {
+        auto_lang_core::back_prefix::prefix_api_url_literals(source, &origin, &rewrite_app_id)
+    });
+    Ok(Some((PacMediaProxyGuard { proxy, app_id }, rewrite)))
+}
+
 /// PLAN-1134（T-03，G-01）：**产品多单元**入口——`auto run` 对带兄弟单元的
 /// 工程走 `load_app`（入口 + `src/front` 兄弟单元 + store 预处理 + 后端契约），
 /// 而不是单源 `load`。单文件源仍走 `load`；两条路都不静默回退旧 VM。
+/// PLAN-064 A20：仅对 `pac.at` 声明 `media_root:` 的项目启临时端口回环媒体代理
+/// 并按 `prefix_api_url_literals` 前缀化 `Http.*` 相对 `/api/`；其余非媒体应用
+/// 保持恒等重写（继续沿 `UiHttpProvider` 的受检 split/merged 路由，零行为变化）。
 pub(crate) fn run_ace_node_desktop_app_ui_with_access(
     app_at: &std::path::Path,
     instances: usize,
@@ -7824,8 +8010,14 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .unwrap_or(instances);
-    let bridge =
-        NodeDesktopBridge::load_app(app_at, effective_instances, &|source| source.to_string())?;
+    let (_media_proxy_guard, rewrite): (
+        Option<PacMediaProxyGuard>,
+        Box<dyn Fn(&str) -> String + Sync>,
+    ) = match start_pac_media_proxy(app_at)? {
+        Some((guard, rewrite)) => (Some(guard), rewrite),
+        None => (None, Box::new(|source| source.to_string())),
+    };
+    let bridge = NodeDesktopBridge::load_app(app_at, effective_instances, rewrite.as_ref())?;
     run_node_desktop_window(bridge, access)
 }
 
@@ -8054,4 +8246,201 @@ fn blank_multiline_conditional_style() {
     // 条件块的两个 `{`/`}` 一并消失；元素自身的大括号保留。
     assert_eq!(out.matches('{').count(), src.matches('{').count() - 2);
     assert_eq!(out.matches('}').count(), src.matches('}').count() - 2);
+}
+
+#[cfg(test)]
+mod p064_a20_media_proxy_tests {
+    use super::{
+        parse_env_script, resolve_pac_media_decl, start_pac_media_proxy_with_env_root, ScriptStep,
+        SendValue,
+    };
+    use std::io::{Read, Write};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "p064-a20-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn resolve_pac_media_decl_handles_quotes_bom_comments_and_ignores_non_media() {
+        let tmp = TempDirGuard::new("pac-media");
+        let front = tmp.0.join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        let app_at = front.join("app.at");
+        std::fs::write(&app_at, "widget App {}\n").unwrap();
+
+        // 非媒体项目（无 media_root 键）→ None（零行为变化）。
+        std::fs::write(tmp.0.join("pac.at"), "name: \"calculator\"\nscene: \"ui\"\n").unwrap();
+        assert_eq!(resolve_pac_media_decl(&app_at), None);
+
+        // 非字符串字面量或未闭合引号不激活媒体代理。
+        std::fs::write(tmp.0.join("pac.at"), "name: \"bad\"\nmedia_root: false\n").unwrap();
+        assert_eq!(resolve_pac_media_decl(&app_at), None);
+        std::fs::write(tmp.0.join("pac.at"), "name: \"bad\"\nmedia_root: \"unclosed\n").unwrap();
+        assert_eq!(resolve_pac_media_decl(&app_at), None);
+
+        // UTF-8 BOM + 块注释 + 空串 media_root → Some(("video-player", None))。
+        std::fs::write(
+            tmp.0.join("pac.at"),
+            "\u{feff}/* header\ncomment */\nname: \"video-player\"\nmedia_root: \"\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_pac_media_decl(&app_at),
+            Some(("video-player".to_string(), None))
+        );
+
+        // 单引号 / 裸路径均正确解析。
+        std::fs::write(
+            tmp.0.join("pac.at"),
+            "name: 'video-player'\nmedia_root: 'D:/Clips'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_pac_media_decl(&app_at),
+            Some(("video-player".to_string(), Some("D:/Clips".to_string())))
+        );
+        std::fs::write(
+            tmp.0.join("pac.at"),
+            "name: video-player\nmedia_root: D:/BareClips // trailing\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_pac_media_decl(&app_at),
+            Some(("video-player".to_string(), Some("D:/BareClips".to_string())))
+        );
+    }
+
+    #[test]
+    fn start_pac_media_proxy_rewrites_serves_scan_and_unregisters_on_drop() {
+        let proj = TempDirGuard::new("proj");
+        let media = TempDirGuard::new("media");
+        let front = proj.0.join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        let app_at = front.join("app.at");
+        std::fs::write(&app_at, "widget App {}\n").unwrap();
+        std::fs::write(media.0.join("clip.mp4"), b"synthetic-mp4-bytes").unwrap();
+
+        // 非媒体项目：返回 None，不启代理。
+        std::fs::write(proj.0.join("pac.at"), "name: \"calc\"\nscene: \"ui\"\n").unwrap();
+        assert!(start_pac_media_proxy_with_env_root(&app_at, None)
+            .unwrap()
+            .is_none());
+
+        // 媒体项目：经生产函数启动临时端口代理、前缀化重写并服务扫描（不受宿主环境 AUTO_MEDIA_ROOT 干扰）。
+        let media_str = media.0.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            proj.0.join("pac.at"),
+            format!("name: \"video-player\"\nmedia_root: \"{media_str}\"\n"),
+        )
+        .unwrap();
+        let (guard, rewrite) = start_pac_media_proxy_with_env_root(&app_at, None)
+            .expect("start media proxy")
+            .expect("media app activates proxy");
+        let port = guard.proxy.port;
+        assert_ne!(port, 3358, "should bind an ephemeral port rather than default 3358");
+
+        let rewritten = rewrite("let data = Http.get_json(\"/api/media/scan\")");
+        let expected_url = format!("http://127.0.0.1:{port}/apps/video-player/api/media/scan");
+        assert!(
+            rewritten.contains(&expected_url),
+            "unexpected rewrite: {rewritten}"
+        );
+        // 确认未双写 `/apps/video-player/apps/video-player`。
+        assert!(!rewritten.contains("/apps/video-player/apps/video-player"));
+        // 非 Http 字面量保持原样。
+        assert_eq!(rewrite("text \"/api/label\" {}"), "text \"/api/label\" {}");
+
+        let fetch_scan = |p: u16| -> String {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", p)).expect("connect");
+            stream
+                .write_all(
+                    b"GET /apps/video-player/api/media/scan HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp
+        };
+        let resp = fetch_scan(port);
+        assert!(resp.starts_with("HTTP/1.1 200"), "resp: {resp}");
+        assert!(resp.contains("clip.mp4"), "scan body missing clip.mp4: {resp}");
+
+        // Drop 守卫后该 app 路由被摘除（不再返回 200）。
+        drop(guard);
+        let after = fetch_scan(port);
+        assert!(
+            !after.starts_with("HTTP/1.1 200"),
+            "media route must be unregistered after guard drop: {after}"
+        );
+
+        // 显式 env_root (AUTO_MEDIA_ROOT) 优先于 pac.at 非空 media_root。
+        let override_dir = TempDirGuard::new("override");
+        std::fs::write(override_dir.0.join("override.mp4"), b"override-bytes").unwrap();
+        let override_str = override_dir.0.to_string_lossy().replace('\\', "/");
+        let (guard2, _) = start_pac_media_proxy_with_env_root(&app_at, Some(&override_str))
+            .expect("start override proxy")
+            .expect("override proxy activates");
+        let resp2 = fetch_scan(guard2.proxy.port);
+        assert!(resp2.starts_with("HTTP/1.1 200"), "resp2: {resp2}");
+        assert!(
+            resp2.contains("override.mp4") && !resp2.contains("clip.mp4"),
+            "AUTO_MEDIA_ROOT must override pac.at media_root: {resp2}"
+        );
+        drop(guard2);
+    }
+
+    #[test]
+    fn parse_env_script_supports_send_variants_and_rejects_malformed() {
+        let steps = parse_env_script(
+            "2:send:0:TogglePlay,3:send:0:SeekFraction:0.5,4:send:0:SelectIndex:-2,5:send:0:OnMediaError:err:decode,6:send:0:Label:NaN,7:send:0:Delta:-0.25",
+        )
+        .expect("parse send steps");
+        assert_eq!(steps.len(), 6);
+        assert!(matches!(
+            &steps[0],
+            (2, ScriptStep::Send { instance: 0, message, value: SendValue::Unit }) if message == "TogglePlay"
+        ));
+        assert!(matches!(
+            &steps[1],
+            (3, ScriptStep::Send { instance: 0, message, value: SendValue::Float(v) }) if message == "SeekFraction" && (*v - 0.5).abs() < 1e-9
+        ));
+        assert!(matches!(
+            &steps[2],
+            (4, ScriptStep::Send { instance: 0, message, value: SendValue::Int(-2) }) if message == "SelectIndex"
+        ));
+        assert!(matches!(
+            &steps[3],
+            (5, ScriptStep::Send { instance: 0, message, value: SendValue::Text(t) }) if message == "OnMediaError" && t == "err:decode"
+        ));
+        assert!(matches!(
+            &steps[4],
+            (6, ScriptStep::Send { instance: 0, message, value: SendValue::Text(t) }) if message == "Label" && t == "NaN"
+        ));
+        assert!(matches!(
+            &steps[5],
+            (7, ScriptStep::Send { instance: 0, message, value: SendValue::Float(v) }) if message == "Delta" && (*v + 0.25).abs() < 1e-9
+        ));
+        assert!(parse_env_script("2:send:0:").is_err());
+        assert!(parse_env_script("2:send:0").is_err());
+        assert!(parse_env_script("2:send").is_err());
+    }
 }
