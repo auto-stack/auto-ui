@@ -273,7 +273,7 @@ widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", 
             if .locked { return }
             .draft = v
             if .mode == "live" {
-                let current_filters str = sf_canonical_filters(.groups, .filters)
+                let current_filters str = if .awaiting { .requested_filters } else { sf_canonical_filters(.groups, .filters) }
                 if v == .requested_text && current_filters == .requested_filters { return }
                 .seq = .seq + 1
                 .awaiting = true
@@ -296,7 +296,7 @@ widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", 
             .draft = v
             if .composing { return }
             if .mode == "live" {
-                let current_filters str = sf_canonical_filters(.groups, .filters)
+                let current_filters str = if .awaiting { .requested_filters } else { sf_canonical_filters(.groups, .filters) }
                 if v == .requested_text && current_filters == .requested_filters { return }
                 .seq = .seq + 1
                 .awaiting = true
@@ -315,7 +315,7 @@ widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", 
         .Submit(epoch int) -> {
             .Sync()
             if .locked || epoch != .action_epoch { return }
-            let current_filters str = sf_canonical_filters(.groups, .filters)
+            let current_filters str = if .awaiting { .requested_filters } else { sf_canonical_filters(.groups, .filters) }
             if .draft == .value && (!.awaiting || .draft == .requested_text) { return }
             if .awaiting && .draft == .requested_text && current_filters == .requested_filters { return }
             .seq = .seq + 1
@@ -339,7 +339,7 @@ widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", 
                 .requested_text = ""
                 return
             }
-            let current_filters str = sf_canonical_filters(.groups, .filters)
+            let current_filters str = if .awaiting { .requested_filters } else { sf_canonical_filters(.groups, .filters) }
             .seq = .seq + 1
             .awaiting = true
             .requested_text = ""
@@ -360,8 +360,11 @@ widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", 
             if gi < 0 { return }
             if optionId != "" && sf_option_index(.groups[gi], optionId) < 0 { return }
             if sf_is_option_disabled(.groups, groupId, optionId) { return }
-            if sf_selected(.filters, groupId) == optionId { return }
-            let next_filters str = sf_with_filter_json(.groups, .filters, groupId, optionId)
+            // 未决期间以已请求的完整映射为基准：应用尚未写回前再点另一组，新请求仍带上
+            // 未决的首个选择（消息始终附完整 filters）。
+            let current_filters str = if .awaiting { .requested_filters } else { sf_canonical_filters(.groups, .filters) }
+            if sf_selected(current_filters, groupId) == optionId { return }
+            let next_filters str = sf_with_filter_json(.groups, current_filters, groupId, optionId)
             .seq = .seq + 1
             .awaiting = true
             .requested_text = .value
@@ -379,7 +382,7 @@ widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", 
             .Sync()
             if .locked || epoch != .action_epoch { return }
             .draft = ""
-            let current_filters str = sf_canonical_filters(.groups, .filters)
+            let current_filters str = if .awaiting { .requested_filters } else { sf_canonical_filters(.groups, .filters) }
             if .value == "" && current_filters == "{}" && (!.awaiting || (.requested_text == "" && .requested_filters == "{}")) {
                 .requested_text = ""
                 .requested_filters = "{}"

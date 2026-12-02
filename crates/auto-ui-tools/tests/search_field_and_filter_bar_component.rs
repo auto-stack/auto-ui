@@ -539,6 +539,53 @@ fn filter_bar_preserves_uncommitted_draft_on_filter_and_writeback_and_emits_full
     assert_eq!(reset["filters"], serde_json::json!({}));
 }
 
+// ── R-1：未决期间连续动作携带完整筛选映射 ───────────────────────────────────
+
+#[test]
+fn pending_picks_accumulate_into_the_complete_filter_map_before_writeback() {
+    let mut model = mount_bar(&consumer());
+    tick(&mut model, "FilterBar");
+    let ep = epoch(&model, "FilterBar");
+
+    // Two group picks before the app writes anything back: the second request
+    // carries both selections, and the same option is not re-requested.
+    send_args(&mut model, "FilterBar", "Pick", &[Arg::Int(ep), Arg::Str("kind"), Arg::Str("image")]);
+    send_args(&mut model, "FilterBar", "Pick", &[Arg::Int(ep), Arg::Str("source"), Arg::Str("remote")]);
+    let second = payload(&model, "bar_last");
+    assert_eq!(
+        second["filters"],
+        serde_json::json!({"kind": "image", "source": "remote"}),
+        "a pick issued before the first writeback must keep the pending selection"
+    );
+    assert_eq!(second["reason"], "filter");
+    send_args(&mut model, "FilterBar", "Pick", &[Arg::Int(ep), Arg::Str("kind"), Arg::Str("image")]);
+    assert_eq!(root_int(&model, "bar_events"), 2, "re-picking the pending option must stay silent");
+
+    // A clear and a typed submit issued while still pending also carry both selections.
+    send_args(&mut model, "FilterBar", "Edit", &[Arg::Str("lake")]);
+    send_args(&mut model, "FilterBar", "Submit", &[Arg::Int(ep)]);
+    let submit = payload(&model, "bar_last");
+    assert_eq!(submit["text"], "lake");
+    assert_eq!(submit["filters"], serde_json::json!({"kind": "image", "source": "remote"}));
+    send_args(&mut model, "FilterBar", "Clear", &[Arg::Int(ep)]);
+    let clear = payload(&model, "bar_last");
+    assert_eq!(clear["text"], "");
+    assert_eq!(clear["filters"], serde_json::json!({"kind": "image", "source": "remote"}));
+
+    // The app writes the complete map back once: the component rebases on it.
+    model
+        .write_state("bar_filters", Value::str(r#"{"kind":"image","source":"remote"}"#))
+        .unwrap();
+    let rev = root_int(&model, "bar_rev");
+    model.write_state("bar_rev", Value::Int(rev + 1)).unwrap();
+    tick(&mut model, "FilterBar");
+    assert_eq!(text(&model, "FilterBar", "awaiting"), "false");
+    let ep2 = epoch(&model, "FilterBar");
+    send_args(&mut model, "FilterBar", "Pick", &[Arg::Int(ep2), Arg::Str("source"), Arg::Str("local")]);
+    let after = payload(&model, "bar_last");
+    assert_eq!(after["filters"], serde_json::json!({"kind": "image", "source": "local"}));
+}
+
 // ── V-01：FilterBar named config errors ────────────────────────────────────
 
 #[test]

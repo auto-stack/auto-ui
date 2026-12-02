@@ -79,11 +79,26 @@ collection-view 的参数化样式调用待办、`components::vm_provider` 清�
 | 窄窗浅色 | `0-narrow-light.png` `c936dae8cf886299` | `narrow-light.png` `95321bfa4f157f33` |
 | 窄窗深色 | `0-narrow-dark.png` `2a955517baf3a799` | `narrow-dark.png` `fa49820db51d99da` |
 
+## 复审 R-1 修复（2026-12-02）
+
+- 发现：`FilterBar.Pick` 以受控 prop `filters` 组装下一条请求；应用尚未写回第一次点选时再点另一组，
+  第二条请求的 `filters` 丢失未决的首个选择（实测 `{"source":"remote"}`）。同因路径：live `Edit`、
+  `Submit`、`Clear`。
+- 修复：未决（`awaiting`）期间以已请求的完整映射 `requested_filters` 为基准组装后续动作；
+  应用写回后 `Sync` 重基线，回到受控 prop。
+- 永久回归：tools 门 `pending_picks_accumulate_into_the_complete_filter_map_before_writeback`
+  （写回前连点两组 → 第二条带两项；重选未决项零新增；未决期间的提交与清空带两项；写回后基于新映射），
+  0.140 s，debug/test profile。
+- 修复后重跑：tools 门 12/12（合计 2.539 s，单例 0.082–2.538 s）；受影响产品用例
+  `native filter-submit` 3.659 s、`native asset-browser` 4.581 s、`vue filter-submit` 4.502 s。
+  其余用例的代码路径未变，复用上表证据。
+
 ## 实测中修正的缺陷（均由上表用例复验）
 
 - `SearchField`/`FilterBar` 基线同步：`view()` 会触发隐式 Tick，应用在两次 Tick 之间同步接受，
   原先的「确认/重基线」分支会冲掉用户等待期间的草稿。改为未决期间按「接受 / 拒绝或外部替换 /
   仍在等待」三分，并把外部同步移到每个处理器入口（`Sync`）。
+- `FilterBar` 未决期间的动作基准（复审 R-1）：见上节。
 - `FilterBar` 的 `action_epoch`：本实例请求被应用正常确认时不得递增，否则紧随其后的动作
   （筛选后立即清空）被当作旧动作丢弃。真实 AssetBrowser 流程实测发现并修正。
 - Vue IME：普通 `<input>` 的 `@input` 在组合期间触发而 `.at` 无组合事件，真实 Chromium 序列
