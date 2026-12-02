@@ -3589,6 +3589,9 @@ fn render_dynamic_view_inner(
                         .map(|m| (m.widget.clone(), m.event.clone()))
                 });
             let mut input_widget = build_input_shape::<IcedMessage>(
+                input_primary
+                    .as_ref()
+                    .map(|(w, e)| (w.as_str(), e.as_str())),
                 &placeholder,
                 &value,
                 width,
@@ -5077,7 +5080,9 @@ where
         // PLAN-132（AC-05）：组件根入口的键盘焦点遍历（Tab/Shift+Tab）。iced
         // 0.14 没有内置遍历，不包这一层时按 Tab 没有任何反应。
         // PLAN-132（AC-09）：窗口根宿主——其中的模态弹层（Sheet/Dialog）以整窗为宿主。
-        let host = crate::ui::iced::popover::VirtualWindowScope::window_host(view.into_iced());
+        let host = crate::ui::iced::popover::VirtualWindowScope::window_host(
+            crate::ui::iced::focus_target::with_input_focus_frame(|| view.into_iced()),
+        );
         crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(host).into()
     }
 }
@@ -5471,10 +5476,16 @@ where
         #[cfg(not(feature = "ace-bridge"))]
         let viewport = iced::Task::none();
         let focus = self.inner.take_focus_request().map_or_else(iced::Task::none, |request| {
-            iced::advanced::widget::operate(request.operation())
-                .chain(iced_runtime::task::effect(iced_runtime::Action::Window(
-                    iced_runtime::window::Action::RedrawAll,
-                )))
+            let select_op = request.select_all_operation();
+            let task = iced::advanced::widget::operate(request.operation());
+            let task = if let Some(sel) = select_op {
+                task.chain(iced::advanced::widget::operate(sel))
+            } else {
+                task
+            };
+            task.chain(iced_runtime::task::effect(iced_runtime::Action::Window(
+                iced_runtime::window::Action::RedrawAll,
+            )))
         });
         #[cfg(windows)]
         if let Some(window) = self.accessible_window {
@@ -5508,9 +5519,10 @@ fn window_accessibility_root() -> accesskit::TreeUpdate {
     }
 }
 
-#[cfg(windows)]
 impl<C: Component> Drop for TickWrap<C> {
     fn drop(&mut self) {
+        crate::ui::iced::focus_target::clear_input_focus();
+        #[cfg(windows)]
         if let Some(window) = self.accessible_window {
             super::native_accessibility::remove(window);
         }
@@ -7628,4 +7640,37 @@ fn format_insets(ei: &crate::ui::debug::EdgeInsets) -> String {
         "{:.0} / {:.0} / {:.0} / {:.0}",
         ei.top, ei.right, ei.bottom, ei.left
     )
+}
+
+#[cfg(test)]
+mod tick_wrap_focus_tests {
+    use super::TickWrap;
+    use crate::ui::component::Component;
+    use crate::ui::iced::focus_target::{is_input_focused, report_input_focus_status};
+    use crate::ui::View;
+
+    #[derive(Debug, Default)]
+    struct DummyWindow;
+
+    impl Component for DummyWindow {
+        type Msg = ();
+        fn on(&mut self, _msg: Self::Msg) {}
+        fn view(&self) -> View<Self::Msg> {
+            View::empty()
+        }
+    }
+
+    #[test]
+    fn tick_wrap_drop_clears_reported_input_focus() {
+        let id = "auto_input_tick_wrap_drop_0_false";
+        report_input_focus_status(id, true);
+        assert!(is_input_focused(id));
+        {
+            let _wrap = TickWrap::<DummyWindow>::default();
+        }
+        assert!(
+            !is_input_focused(id),
+            "closing a TickWrap window must clear stale input focus"
+        );
+    }
 }

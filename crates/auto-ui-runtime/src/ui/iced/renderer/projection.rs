@@ -1519,6 +1519,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 ..
             } => project_widget(|| {
                 let mut input_widget = build_input_shape(
+                    None,
                     &placeholder,
                     &value,
                     width,

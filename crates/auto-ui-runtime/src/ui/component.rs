@@ -191,15 +191,33 @@ pub struct FocusRequest {
     target: String,
     epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     expected: u64,
+    select_all: bool,
 }
 
 impl FocusRequest {
-    pub(crate) fn new(
+    /// Request focus on `target` while the shared frame epoch equals `expected`.
+    pub fn new(
         target: String,
         epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
         expected: u64,
     ) -> Self {
-        Self { target, epoch, expected }
+        Self {
+            target,
+            epoch,
+            expected,
+            select_all: false,
+        }
+    }
+
+    /// Also select all text in `target` after focusing, under the same frame epoch guard.
+    pub fn with_select_all(mut self) -> Self {
+        self.select_all = true;
+        self
+    }
+
+    /// Whether this focus request also selects all text in the target input.
+    pub fn select_all(&self) -> bool {
+        self.select_all
     }
 
     #[cfg(feature = "ui-iced")]
@@ -209,5 +227,16 @@ impl FocusRequest {
             self.epoch,
             self.expected,
         )
+    }
+
+    #[cfg(feature = "ui-iced")]
+    pub fn select_all_operation<T>(&self) -> Option<impl iced::advanced::widget::Operation<T>> {
+        self.select_all.then(|| {
+            crate::ui::iced::focus_target::guarded_select_all(
+                iced::widget::Id::from(self.target.clone()),
+                std::sync::Arc::clone(&self.epoch),
+                self.expected,
+            )
+        })
     }
 }

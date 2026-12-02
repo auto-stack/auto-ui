@@ -505,6 +505,7 @@ pub fn guarded_unfocus<T>(
         ) {
             if self.generation.load(std::sync::atomic::Ordering::Acquire) == self.expected {
                 state.unfocus();
+                clear_input_focus();
             }
         }
         fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<T>)) {
@@ -581,6 +582,95 @@ pub fn guarded_select_all<T>(
         }
     }
     SelectAll { target, generation, expected }
+}
+
+static FOCUSED_INPUT_ID: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+fn focused_input_lock() -> &'static std::sync::Mutex<Option<String>> {
+    FOCUSED_INPUT_ID.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 记录当前拥有焦点的 `text_input` 稳定 Id（由 `View::Input` 样式回调上报）。
+pub fn report_input_focus_status(id: &str, focused: bool) {
+    if let Ok(mut guard) = focused_input_lock().lock() {
+        if focused {
+            if guard.as_deref() != Some(id) {
+                *guard = Some(id.to_string());
+            }
+        } else if guard.as_deref() == Some(id) {
+            *guard = None;
+        }
+    }
+}
+
+/// 清除当前记录的输入框焦点（如关窗、模态清焦或视图卸载）。
+pub(crate) fn clear_input_focus() {
+    if let Ok(mut guard) = focused_input_lock().lock() {
+        *guard = None;
+    }
+}
+
+/// 查询指定 Id 的 `text_input` 当前是否处于聚焦状态。
+pub fn is_input_focused(id: &str) -> bool {
+    focused_input_lock()
+        .lock()
+        .ok()
+        .is_some_and(|guard| guard.as_deref() == Some(id))
+}
+
+thread_local! {
+    static INPUT_FRAME_TRACKER: std::cell::RefCell<Option<(String, bool)>> =
+        const { std::cell::RefCell::new(None) };
+    static INPUT_FRAME_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 在单帧视图投影期间跟踪当前已聚焦的输入框是否仍在视图树中；
+/// 若切页、关闭或替换视图后该输入框已不在新帧内，则清除过期焦点记录。
+pub(crate) fn with_input_focus_frame<R>(f: impl FnOnce() -> R) -> R {
+    let depth = INPUT_FRAME_DEPTH.with(|d| {
+        let cur = d.get();
+        d.set(cur + 1);
+        cur
+    });
+    let active = depth == 0;
+    if active {
+        let current = focused_input_lock()
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        INPUT_FRAME_TRACKER.with(|t| {
+            *t.borrow_mut() = current.map(|id| (id, false));
+        });
+    }
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            INPUT_FRAME_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            if self.0 {
+                let stale = INPUT_FRAME_TRACKER.with(|t| {
+                    t.borrow_mut()
+                        .take()
+                        .and_then(|(id, seen)| (!seen).then_some(id))
+                });
+                if let Some(id) = stale {
+                    report_input_focus_status(&id, false);
+                }
+            }
+        }
+    }
+    let _guard = Guard(active);
+    f()
+}
+
+pub(crate) fn note_input_projected(id: &str) {
+    INPUT_FRAME_TRACKER.with(|t| {
+        if let Some((tracked, seen)) = t.borrow_mut().as_mut() {
+            if tracked == id {
+                *seen = true;
+            }
+        }
+    });
 }
 
 #[cfg(test)]

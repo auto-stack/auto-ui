@@ -2219,16 +2219,25 @@ pub(super) fn scrollbar_style() -> scrollable::Style {
 /// 的 focusable 逐个置焦(focusable.rs),共享 Id 即一次聚焦全置焦:
 /// 未捕获 Tab→__focus_prompt / __focus_input / refocus 等路径任一触发,
 /// 多 input 视图即双焦点+键盘双投递(上游 auto-musk 011)。
+pub(super) fn derive_input_id_str(
+    primary: Option<(&str, &str)>,
+    placeholder: &str,
+    width: Option<u16>,
+    password: bool,
+) -> String {
+    match primary {
+        Some((widget, event)) => format!("auto_input_{}_{}", widget, event),
+        None => crate::ui::view::fallback_input_id(placeholder, width, password),
+    }
+}
+
 pub(super) fn derive_input_id(
     primary: Option<(&str, &str)>,
     placeholder: &str,
     width: Option<u16>,
     password: bool,
 ) -> iced::widget::Id {
-    match primary {
-        Some((widget, event)) => format!("auto_input_{}_{}", widget, event).into(),
-        None => crate::ui::view::fallback_input_id(placeholder, width, password).into(),
-    }
+    derive_input_id_str(primary, placeholder, width, password).into()
 }
 
 /// Build a `TextInput` shape: placeholder, value, and width. The width logic
@@ -2238,6 +2247,7 @@ pub(super) fn derive_input_id(
 /// `on_input`/`on_submit`, since text-capture wiring is inherently mode-
 /// specific (generic `M` vs `IcedMessage`).
 pub(super) fn build_input_shape<M: Clone + Debug + 'static>(
+    primary: Option<(&str, &str)>,
     placeholder: &str,
     value: &str,
     width: Option<u16>,
@@ -2251,7 +2261,9 @@ pub(super) fn build_input_shape<M: Clone + Debug + 'static>(
     // 状态。泛型路径(无 widget+event 主键可取)以 placeholder+width+
     // password 三元组派生稳定 Id;VM 主路径在 render_dynamic_view 以
     // widget+event 主键再派生(见 derive_input_id)。
-    input_widget = input_widget.id(derive_input_id(None, placeholder, width, password));
+    let focus_track_id = derive_input_id_str(primary, placeholder, width, password);
+    crate::ui::iced::focus_target::note_input_projected(&focus_track_id);
+    input_widget = input_widget.id(iced::widget::Id::from(focus_track_id.clone()));
     if password {
         input_widget = input_widget.secure(true);
     }
@@ -2344,14 +2356,22 @@ pub(super) fn build_input_shape<M: Clone + Debug + 'static>(
             crate::ui::style_iced_adapter::resolve_semantic_rgb(&crate::ui::style::Color::Primary)
                 .map(|(r, g, b)| iced::Color::from_rgb8(r, g, b))
                 .unwrap_or(iced::Color::from_rgb8(59, 130, 246));
-        let focus_border_width = (border_width + 1.0).max(2.0);
+        let focus_border_width = if border_width == 0.0 {
+            0.0
+        } else {
+            (border_width + 1.0).max(2.0)
+        };
         // PLAN-132：外层焦点目标画环（主题 ring 色、外扩 2px）时，聚焦态保持原边框。
         let ring_outside = crate::ui::iced::focus_target::focus_ring_is_outside();
 
         input_widget = input_widget.style(move |_theme, status| {
-            let is_focused = !ring_outside
-                && matches!(status, iced::widget::text_input::Status::Focused { .. });
-            let active_border_color = if is_focused {
+            let widget_focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
+            crate::ui::iced::focus_target::report_input_focus_status(
+                &focus_track_id,
+                widget_focused,
+            );
+            let is_focused = !ring_outside && widget_focused;
+            let active_border_color = if is_focused && focus_border_width > 0.0 {
                 focus_border_color
             } else if border_width > 0.0 {
                 border_color
