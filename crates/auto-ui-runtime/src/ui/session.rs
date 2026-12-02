@@ -2920,6 +2920,12 @@ pub struct AceAppRecord {
     pub hwnd: Option<isize>,
     pub title: String,
     pub state: AceAppState,
+    /// 同一 `app` 的启动世代（1 起；关后重开递进，用于区分旧已退与新在跑行）。
+    pub generation: u32,
+    /// 该在跑实例被激活/聚焦的次数（首次启动 = 1；稳定 ID 单实例重激活递增）。
+    pub activations: u32,
+    /// 若该 App 声明了 `daemon` 且启动时就绪，记录命中的 daemon 基址（重连取证）。
+    pub daemon_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2949,6 +2955,28 @@ fn publish_ace_ledger(records: &[AceAppRecord]) {
     {
         *ledger = records.to_vec();
     }
+}
+
+static ACE_PENDING_LAUNCHES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::OnceLock::new();
+
+/// PLAN-064 B-HOST-I：向运行中的桌面会话投递一次 `LaunchApp` 请求（供宿主
+/// 探针/外部激活触发稳定 ID 单实例聚焦或关后重开；下一 `ServiceTick` 消费）。
+pub fn request_ace_launch(app: impl Into<String>) {
+    if let Ok(mut queue) = ACE_PENDING_LAUNCHES
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+    {
+        queue.push(app.into());
+    }
+}
+
+fn take_pending_ace_launches() -> Vec<String> {
+    ACE_PENDING_LAUNCHES
+        .get()
+        .and_then(|q| q.lock().ok())
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default()
 }
 
 /// PLAN-064 B-HOST-I：`launch:"ace"` 失败的具名前缀——调用臂据此跳过旧 VM
@@ -4884,13 +4912,16 @@ impl DesktopSession {
         let spec = resolver(name).ok_or_else(|| refuse("ACE 派发拒绝：app not found".into()))?;
         self.ace_dispatch_reap();
         // 稳定 ID 单实例/激活：同 id 已有在跑实例 → 聚焦其槽位，不起第二进程。
-        if let Some(slot) = self
+        if let Some(idx) = self
             .desktop
             .ace_apps
             .iter()
-            .find(|r| r.app == name && r.state == AceAppState::Docked)
-            .and_then(|r| r.slot)
+            .rposition(|r| r.app == name && r.state == AceAppState::Docked && r.slot.is_some())
         {
+            let slot = self.desktop.ace_apps[idx].slot.expect("checked");
+            self.desktop.ace_apps[idx].activations =
+                self.desktop.ace_apps[idx].activations.saturating_add(1);
+            publish_ace_ledger(&self.desktop.ace_apps);
             self.wm_focus_native_slot(crate::ui::native_dock::NativeSlotId(slot));
             return Ok(WmState::native_slot_pseudo_wid(
                 crate::ui::native_dock::NativeSlotId(slot),
@@ -4902,6 +4933,13 @@ impl DesktopSession {
             .clone()
             .ok_or_else(|| refuse("ACE 派发拒绝：宿主未注入启动器（不回退旧 VM）".into()))?;
         let host_env = self.ensure_daemon_if_declared(&spec, DaemonEnvDelivery::Child, Some(name));
+        let daemon_url = spec
+            .daemon
+            .as_ref()
+            .and_then(|_| match &self.desktop.osconfig_status {
+                crate::ui::osconfig_daemon::DaemonStatus::Running(url) => Some(url.clone()),
+                _ => None,
+            });
         let (child_name, _app_root) = Self::outproc_child_identity(&spec, name);
         let launch = AceLaunch {
             app: name.to_string(),
@@ -4978,6 +5016,15 @@ impl DesktopSession {
             eprintln!("[session] {err}");
             return Err(err);
         };
+        let generation = self
+            .desktop
+            .ace_apps
+            .iter()
+            .filter(|r| r.app == name)
+            .map(|r| r.generation)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let record = AceAppRecord {
             app: name.to_string(),
             pid,
@@ -4985,6 +5032,9 @@ impl DesktopSession {
             slot: Some(slot),
             title: launch.title.clone(),
             state: AceAppState::Docked,
+            generation,
+            activations: 1,
+            daemon_url,
         };
         eprintln!(
             "[session] ace dispatched app={name} pid={pid} slot={slot} entry={}",
@@ -5069,15 +5119,18 @@ impl DesktopSession {
         }
     }
 
-    /// PLAN-064 B-HOST-I：服务拍——先回收，再在首个服务拍交出到期的开机
-    /// 启动项（调用臂逐个 `LaunchApp`）。空项/已交付 = 空_vec，零行为变化。
+    /// PLAN-064 B-HOST-I：服务拍——先回收，再交付开机启动项（仅一次）与
+    /// 宿主投递的运行期启动请求（单实例激活 / 关后重开）。均空 = 零行为变化。
     pub fn ace_dispatch_tick(&mut self) -> Vec<String> {
         self.ace_dispatch_reap();
-        if self.desktop.boot_launch_done {
-            return Vec::new();
-        }
-        self.desktop.boot_launch_done = true;
-        std::mem::take(&mut self.desktop.boot_launch)
+        let mut out = if self.desktop.boot_launch_done {
+            Vec::new()
+        } else {
+            self.desktop.boot_launch_done = true;
+            std::mem::take(&mut self.desktop.boot_launch)
+        };
+        out.extend(take_pending_ace_launches());
+        out
     }
 
     pub fn shutdown_outproc_children(&mut self) {
@@ -10374,6 +10427,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             publish_ace_ledger(&[]);
+            let _ = take_pending_ace_launches();
             Self(guard)
         }
     }
@@ -10381,6 +10435,7 @@ mod tests {
     impl Drop for AceLedgerGuard {
         fn drop(&mut self) {
             publish_ace_ledger(&[]);
+            let _ = take_pending_ace_launches();
         }
     }
 
@@ -10501,6 +10556,9 @@ mod tests {
             hwnd: Some(0),
             title: "Gone".to_string(),
             state: AceAppState::Docked,
+            generation: 1,
+            activations: 1,
+            daemon_url: None,
         });
         publish_ace_ledger(&ds.desktop.ace_apps);
         assert_eq!(
@@ -10541,6 +10599,9 @@ mod tests {
             slot: Some(424242),
             title: "Slow".to_string(),
             state: AceAppState::Docked,
+            generation: 1,
+            activations: 1,
+            daemon_url: None,
         });
         publish_ace_ledger(&ds.desktop.ace_apps);
         // 第一拍：槽位已不在而进程仍在 → 行回收，句柄保留（进程还活着）。
@@ -10555,7 +10616,142 @@ mod tests {
             ds.desktop.outproc_children.is_empty(),
             "行已是 Exited，已退出的句柄仍须回收"
         );
-        publish_ace_ledger(&[]);
+    }
+
+    /// PLAN-064 B-HOST-I：运行期 `request_ace_launch` 请求在服务拍被消费且
+    /// 不重复交付，与开机启动项互补（支撑单实例激活与关后重开）。
+    #[test]
+    fn ace_dispatch_tick_drains_requested_launches_after_boot() {
+        let _ledger = AceLedgerGuard::acquire();
+        let mut ds = ace_session();
+        ds.desktop.boot_launch = vec!["probe".to_string()];
+        assert_eq!(ds.ace_dispatch_tick(), vec!["probe".to_string()]);
+        assert!(ds.ace_dispatch_tick().is_empty());
+        crate::ui::session::request_ace_launch("probe");
+        crate::ui::session::request_ace_launch("probe2");
+        assert_eq!(
+            ds.ace_dispatch_tick(),
+            vec!["probe".to_string(), "probe2".to_string()]
+        );
+        assert!(ds.ace_dispatch_tick().is_empty(), "运行期请求只交付一次");
+    }
+
+    /// PLAN-064 B-HOST-I：稳定 ID 单实例激活——已在跑（Docked）的 ACE 实例
+    /// 再次 `launch_app_ace` 必须聚焦原槽位、递增 `activations` 并重发台账，
+    /// 绝不调用启动器再孵第二进程。
+    #[test]
+    fn launch_ace_single_instance_focuses_without_respawn() {
+        let _ledger = AceLedgerGuard::acquire();
+        let mut ds = ace_session();
+        // 槽位登记在 host.wm 中，防止前置 ace_dispatch_reap 将其当成已消失槽位回收。
+        let slot_id = {
+            let host = ds.host.as_mut().expect("desktop host");
+            host.wm.add_native_slot(
+                0x1234,
+                9999,
+                "Probe App".to_string(),
+                crate::ui::native_dock::Rect::new(0, 0, 400, 300),
+                crate::ui::native_dock::Rect::new(0, 0, 400, 300),
+                iced::Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 400.0,
+                    height: 300.0,
+                },
+            )
+        };
+        let spawned = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawned_c = spawned.clone();
+        ds.desktop.ace_launcher = Some(std::sync::Arc::new(move |_: &AceLaunch| {
+            spawned_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("单实例聚焦不得调用启动器".to_string())
+        }));
+        ds.desktop.ace_apps.push(AceAppRecord {
+            app: "probe".to_string(),
+            pid: 9999,
+            hwnd: Some(0x1234),
+            slot: Some(slot_id.0),
+            title: "Probe App".to_string(),
+            state: AceAppState::Docked,
+            generation: 1,
+            activations: 1,
+            daemon_url: None,
+        });
+        publish_ace_ledger(&ds.desktop.ace_apps);
+
+        let wid = ds.launch_app_ace("probe").expect("single instance focus");
+        assert_eq!(wid, WmState::native_slot_pseudo_wid(slot_id));
+        assert_eq!(
+            spawned.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "单实例激活不得触发二次启动"
+        );
+        let ledger = crate::ui::session::ace_dispatch_ledger();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].pid, 9999);
+        assert_eq!(ledger[0].activations, 2, "激活计数须递增以供宿主取证");
+    }
+
+    /// PLAN-064 B-HOST-I：daemon 重连——每次 `launch_app_ace` 实探 daemon，
+    /// 经过「在线 → 离线 → 恢复在线」状态如实切回 Running，不缓存陈旧结果。
+    #[test]
+    fn launch_ace_daemon_probe_reconnects_after_offline() {
+        let _ledger = AceLedgerGuard::acquire();
+        // ensure_daemon_if_declared("autoos") 在 Running 分支会写 ENV_DAEMON：
+        // 用 Drop 守卫还原，panic 时亦不残留进程级 env。
+        struct DaemonEnvGuard(Option<std::ffi::OsString>);
+        impl Drop for DaemonEnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var(crate::ui::osconfig_daemon::ENV_DAEMON, v),
+                    None => std::env::remove_var(crate::ui::osconfig_daemon::ENV_DAEMON),
+                }
+            }
+        }
+        let _env_guard = DaemonEnvGuard(std::env::var_os(crate::ui::osconfig_daemon::ENV_DAEMON));
+        let mut ds = ace_session();
+        ds.desktop.app_resolver = Some(std::sync::Arc::new(|name: &str| {
+            (name == "probe").then(|| LaunchSpec {
+                code: String::new(),
+                source_path: Some("probe/src/front/app.at".to_string()),
+                title: Some("Probe App".to_string()),
+                daemon: Some("autoos".to_string()),
+                ..Default::default()
+            })
+        }));
+        // 启动器返回可控停止，本用例专验 ensure_daemon_if_declared 的重连序。
+        ds.desktop.ace_launcher = Some(std::sync::Arc::new(|_: &AceLaunch| {
+            Err("stop-after-daemon-probe".to_string())
+        }));
+        let online = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let online_c = online.clone();
+        ds.desktop.osconfig_daemon_probe = Some(std::sync::Arc::new(move || {
+            if online_c.load(std::sync::atomic::Ordering::SeqCst) {
+                crate::ui::osconfig_daemon::DaemonStatus::Running(
+                    "http://127.0.0.1:17701".to_string(),
+                )
+            } else {
+                crate::ui::osconfig_daemon::DaemonStatus::Offline("daemon stopped".to_string())
+            }
+        }));
+
+        let _ = ds.launch_app_ace("probe");
+        assert_eq!(
+            ds.desktop.osconfig_status,
+            crate::ui::osconfig_daemon::DaemonStatus::Running("http://127.0.0.1:17701".to_string())
+        );
+        online.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = ds.launch_app_ace("probe");
+        assert!(matches!(
+            ds.desktop.osconfig_status,
+            crate::ui::osconfig_daemon::DaemonStatus::Offline(_)
+        ));
+        online.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = ds.launch_app_ace("probe");
+        assert_eq!(
+            ds.desktop.osconfig_status,
+            crate::ui::osconfig_daemon::DaemonStatus::Running("http://127.0.0.1:17701".to_string())
+        );
     }
 
     /// PLAN-694 T-01（AC-02）：spawn 参数拼装双方言并发钉子——desktop
