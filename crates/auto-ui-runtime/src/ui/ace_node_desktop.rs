@@ -1420,7 +1420,7 @@ unsafe extern "C" fn hook_apply_int(
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
-    if i >= s.instances || slot >= s.states[i].len() {
+    if i >= s.instances || i >= s.states.len() || slot >= s.states[i].len() {
         return ui980_status::BAD_SLOT;
     }
     s.states[i][slot].1 = value.to_string();
@@ -1455,7 +1455,7 @@ unsafe extern "C" fn hook_apply_bool(
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
-    if i >= s.instances || slot >= s.states[i].len() {
+    if i >= s.instances || i >= s.states.len() || slot >= s.states[i].len() {
         return ui980_status::BAD_SLOT;
     }
     let shown = if value != 0 { "true" } else { "false" };
@@ -1492,7 +1492,7 @@ unsafe extern "C" fn hook_apply_str(
     let Some(s) = h.get(id) else {
         return ui980_status::UNKNOWN_HANDLE;
     };
-    if i >= s.instances || slot >= s.states[i].len() {
+    if i >= s.instances || i >= s.states.len() || slot >= s.states[i].len() {
         return ui980_status::BAD_SLOT;
     }
     s.states[i][slot].1 = text.clone();
@@ -4342,6 +4342,11 @@ impl NodeDesktopBridge {
         matches!(&self.engine, Some(BridgeEngine::Package(engine)) if engine.has_checked_view())
     }
 
+    /// Whether this checked package declares `bind { "service:todo" -> ... }`.
+    pub fn needs_todo_service(&self) -> bool {
+        matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.needs_todo_service())
+    }
+
     /// Bind a checked package to a local service before its first mount.
     pub fn install_todo_service(
         &mut self,
@@ -5698,8 +5703,12 @@ impl NodeDesktopBridge {
                     .map(|(n, v)| (n.clone(), state_display(v)))
                     .collect();
                 self.dispatch_log
-                    .push((instance, msg_name.to_owned(), snapshot));
-                let states = self.diff_and_apply(instance, &states);
+                    .push((instance, msg_name.to_owned(), snapshot.clone()));
+                let states = if self.last_states.is_empty() {
+                    snapshot
+                } else {
+                    self.diff_and_apply(instance, &states)
+                };
                 self.deferred_snapshot = false;
                 StepOutcome::Dispatched {
                     instance,

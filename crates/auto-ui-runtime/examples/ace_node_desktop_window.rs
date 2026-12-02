@@ -275,6 +275,38 @@ fn main() {
         });
         bridge.install_sqlite_bridge(bridge_sqlite);
     }
+    if bridge.needs_todo_service() {
+        if let Some(project) = project_app
+            .as_ref()
+            .and_then(|app| {
+                std::path::Path::new(app)
+                    .ancestors()
+                    .find(|dir| dir.join("src/back/api.at").is_file())
+            })
+        {
+            use ase_m0::todo_service::{RealmId, ServiceBinding, TODO_APP, TODO_VERSION};
+            use ase_m0::{Registry, RegistryApp};
+            let registry = Registry {
+                dir: project.to_path_buf(),
+                apps: vec![RegistryApp {
+                    identity: TODO_APP.into(),
+                    version: TODO_VERSION.into(),
+                    package: "todo".into(),
+                    root: "src/back".into(),
+                    entry: "api".into(),
+                    sources: vec!["api.at".into(), "db.at".into()],
+                    capabilities: Vec::new(),
+                }],
+            };
+            let code_root = std::env::temp_dir()
+                .join(format!("ace-desktop-todo-code-{}", std::process::id()));
+            let service = ServiceBinding::new(registry, code_root);
+            if let Err(e) = bridge.install_todo_service(service, RealmId(1)) {
+                eprintln!("ace_node_desktop_window: todo service install failed: {e}");
+                std::process::exit(9);
+            }
+        }
+    }
     let opened = match &file_root {
         Some(root) => bridge.open_with_file_access(std::path::Path::new(root), file_writes),
         None => bridge.open(),
