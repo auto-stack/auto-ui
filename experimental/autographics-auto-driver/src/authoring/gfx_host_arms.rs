@@ -187,18 +187,13 @@ struct Collider {
     id: i32,
     lo: [f32; 2],
     hi: [f32; 2],
-    tile: bool,
 }
 
 impl Collider {
-    fn clip_pair(&self, near: f32, far: f32) -> (f32, f32) {
-        // Grid tiles admit travel in both directions while existing 058
-        // row queries retain their original directional clipping rule.
-        if self.tile {
-            (near.min(far), near.max(far))
-        } else {
-            (near, far)
-        }
+    fn clip_pair(near: f32, far: f32) -> (f32, f32) {
+        // Bidirectional slab interval ordering for both scene rows and grid tiles
+        // (PLAN-103 / AG023 D-04).
+        (near.min(far), near.max(far))
     }
 }
 
@@ -370,7 +365,6 @@ impl NeutralGfxHost {
                 id: row.ordinal as i32,
                 lo: row.lo(),
                 hi: row.hi(),
-                tile: false,
             });
         let tiles = self.tilemap.iter().flat_map(|frame| {
             frame.solid_cells().iter().map(|&cell| Collider {
@@ -379,7 +373,6 @@ impl NeutralGfxHost {
                 id: 128 + frame.asset().key_for_cell(cell).expect("projected cell"),
                 lo: cell.map(|axis| axis as f32),
                 hi: cell.map(|axis| (i64::from(axis) + 1) as f32),
-                tile: true,
             })
         });
         rows.chain(tiles)
@@ -413,7 +406,7 @@ impl NeutralGfxHost {
             if dx != 0.0 {
                 let near = (lo[0] - ax) / dx;
                 let far = (hi[0] - ax) / dx;
-                let (near, far) = r.clip_pair(near, far);
+                let (near, far) = Collider::clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -425,7 +418,7 @@ impl NeutralGfxHost {
             if dy != 0.0 {
                 let near = (lo[1] - ay) / dy;
                 let far = (hi[1] - ay) / dy;
-                let (near, far) = r.clip_pair(near, far);
+                let (near, far) = Collider::clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -461,7 +454,8 @@ impl NeutralGfxHost {
             } else if dx < 0.0 && (hi[0] - ax) / dx == fraction {
                 nx = 1.0;
             }
-        } else if ay < lo[1] || ay > hi[1] {
+        }
+        if nx == 0.0 && (ay < lo[1] || ay > hi[1]) {
             if dy >= 0.0 && (lo[1] - ay) / dy == fraction {
                 ny = -1.0;
             } else if dy < 0.0 && (hi[1] - ay) / dy == fraction {
@@ -509,7 +503,7 @@ impl NeutralGfxHost {
             if dx != 0.0 {
                 let near = (l - origin[0]) / dx;
                 let far = (h - origin[0]) / dx;
-                let (near, far) = r.clip_pair(near, far);
+                let (near, far) = Collider::clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -521,7 +515,7 @@ impl NeutralGfxHost {
             if dy != 0.0 {
                 let near = (yl - origin[1]) / dy;
                 let far = (yh - origin[1]) / dy;
-                let (near, far) = r.clip_pair(near, far);
+                let (near, far) = Collider::clip_pair(near, far);
                 enter = enter.max(near);
                 leave = leave.min(far);
                 if enter > leave {
@@ -563,7 +557,8 @@ impl NeutralGfxHost {
                 } else if dx < 0.0 && (h - origin[0]) / dx == fraction {
                     nx = 1.0;
                 }
-            } else if origin[1] < yl || origin[1] > yh {
+            }
+            if nx == 0.0 && (origin[1] < yl || origin[1] > yh) {
                 if dy >= 0.0 && (yl - origin[1]) / dy == fraction {
                     ny = -1.0;
                 } else if dy < 0.0 && (yh - origin[1]) / dy == fraction {

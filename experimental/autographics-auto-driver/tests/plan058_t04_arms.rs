@@ -176,24 +176,26 @@ fn sweep_matches_the_abi_record_minkowski_and_start_overlap() {
         }
         GfxReturn::Scalar(_) => panic!("sweep returns a record"),
     }
-    // Inside the expanded wall box: t=0 and start_overlap, lowest ordinal.
+    // Inside the expanded wall box: t=0 and start_overlap in either direction.
     let mut inside = rows();
     inside[1].world = [9.5, 0.0];
-    let mut host = NeutralGfxHost::new(inside, assets_root());
-    let s = host
-        .sweep(1, true, 1.0, 0.0)
-        .expect("inside sweep executes");
-    assert!(s.hit && s.node == 2, "the containing wall, not a farther row");
-    assert_eq!(s.t, 0.0, "start overlap is t=0");
-    assert!(s.start_overlap);
-    assert_eq!((s.normal_x, s.normal_y), (0.0, 0.0), "no hit face");
-    // Miss keeps the origin and t=1.
+    let inside_host = NeutralGfxHost::new(inside, assets_root());
+    for dx in [1.0, -1.0] {
+        let s = inside_host
+            .sweep(1, true, dx, 0.0)
+            .expect("inside sweep executes");
+        assert!(s.hit && s.node == 2, "the containing wall, not a farther row");
+        assert_eq!(s.t, 0.0, "start overlap is t=0");
+        assert!(s.start_overlap);
+        assert_eq!((s.normal_x, s.normal_y), (0.0, 0.0), "no hit face");
+    }
+    // Miss keeps the origin and t=1: outside wall 2 at x=8.533333, moving away (-X).
     let miss = host.sweep(1, true, -1.0, 0.0).expect("away sweep");
     assert!(
-        !miss.hit || miss.node != 2,
-        "moving away cannot enter the wall behind the origin"
+        !miss.hit && miss.node == -1 && miss.t == 1.0 && !miss.start_overlap,
+        "moving away from outside cannot enter the wall behind the origin"
     );
-    assert_eq!((miss.origin_x, miss.origin_y), (9.5, 0.0));
+    assert_eq!((miss.origin_x, miss.origin_y), (8.533333, 0.0));
     println!(
         "PLAN058_TIMING test=sweep_matches_the_abi_record_minkowski_and_start_overlap ms={} node=2 t≈0.5 inside=(t0,overlap) record=8",
         t0.elapsed().as_millis()
@@ -371,6 +373,159 @@ fn arms_do_not_charge_and_visible_only_filters_rows() {
     assert_eq!(c.node, 4);
     println!(
         "PLAN058_TIMING test=arms_do_not_charge_and_visible_only_filters_rows ms={} repeats=10 visible_only=5/no-filter=4",
+        t0.elapsed().as_millis()
+    );
+}
+
+/// PLAN-103 V-T5 (AG023 D-04): negative-axis sweep and bare-box segment against
+/// ordinary non-tile rows, with positive mirror, away-travel, start-overlap,
+/// tie-breaking, and render-only ground controls.
+#[test]
+fn v_t5_negative_axis_sweep_and_segment_first_contact() {
+    let t0 = Instant::now();
+    let make_scene = |wall_world: [f32; 2], wall_half: [f32; 2], ground_layer: Layer| {
+        vec![
+            HostRow {
+                ordinal: 0,
+                world: [0.0, 0.0],
+                half: [10.0, 10.0],
+                layer: ground_layer,
+                visible: true,
+            },
+            HostRow {
+                ordinal: 1,
+                world: [0.0, 0.0],
+                half: [0.5, 0.5],
+                layer: Layer::Collision,
+                visible: true,
+            },
+            HostRow {
+                ordinal: 2,
+                world: wall_world,
+                half: wall_half,
+                layer: Layer::Collision,
+                visible: true,
+            },
+        ]
+    };
+
+    // Run 1 (-X): wall box [-3, -2] x [-1, 1], mover at (0, 0) half 0.5, dx = -4.
+    // Expanded wall is [-3.5, -1.5] x [-1.5, 1.5] => t = 1.5 / 4 = 0.375, stop (-1.5, 0).
+    let host_x = NeutralGfxHost::new(make_scene([-2.5, 0.0], [0.5, 1.0], Layer::RenderOnly), assets_root());
+    let sx = host_x.sweep(1, true, -4.0, 0.0).expect("-X sweep");
+    assert!(sx.hit, "V-T5 -X sweep must hit wall 2");
+    assert_eq!(sx.node, 2);
+    assert!((sx.t - 0.375).abs() <= 1e-6, "expected t=0.375, got {}", sx.t);
+    assert!(!sx.start_overlap);
+    assert_eq!((sx.origin_x, sx.origin_y), (0.0, 0.0));
+    assert_eq!((sx.normal_x, sx.normal_y), (1.0, 0.0), "+X face normal");
+    let stop_x = (sx.origin_x + -4.0 * sx.t, sx.origin_y);
+    assert!((stop_x.0 - -1.5).abs() <= 1e-6 && stop_x.1.abs() <= 1e-6, "stop {stop_x:?}");
+
+    // Shared segment on the same bare box [-3, -2] x [-1, 1] (no mover half-width): t = 2/4 = 0.5.
+    let cx = host_x.segment(1, true, 0.0, 0.0, -4.0, 0.0).expect("-X segment");
+    assert!(cx.hit, "V-T5 -X segment must hit wall 2");
+    assert_eq!(cx.node, 2);
+    assert!((cx.t - 0.5).abs() <= 1e-6, "expected bare-box t=0.5, got {}", cx.t);
+    assert!((cx.point_x - -2.0).abs() <= 1e-6 && cx.point_y.abs() <= 1e-6);
+    assert_eq!((cx.normal_x, cx.normal_y), (1.0, 0.0));
+
+    // Away control: moving +X away from the -X wall misses cleanly.
+    let away_x = host_x.sweep(1, true, 4.0, 0.0).expect("away +X sweep");
+    assert!(!away_x.hit && away_x.node == -1 && away_x.t == 1.0 && !away_x.start_overlap);
+
+    // Positive mirror control: wall [2, 3] x [-1, 1], dx = +4 => t = 0.375, stop (1.5, 0).
+    let mirror_x = NeutralGfxHost::new(make_scene([2.5, 0.0], [0.5, 1.0], Layer::RenderOnly), assets_root());
+    let mx = mirror_x.sweep(1, true, 4.0, 0.0).expect("+X mirror sweep");
+    assert!(mx.hit && mx.node == 2 && (mx.t - 0.375).abs() <= 1e-6 && !mx.start_overlap);
+    assert_eq!((mx.normal_x, mx.normal_y), (-1.0, 0.0));
+    assert!(((mx.origin_x + 4.0 * mx.t) - 1.5).abs() <= 1e-6);
+
+    // Start-overlap control on -X: mover starts inside expanded wall at (-2.5, 0).
+    let mut ov_x_rows = make_scene([-2.5, 0.0], [0.5, 1.0], Layer::RenderOnly);
+    ov_x_rows[1].world = [-2.5, 0.0];
+    let ov_x = NeutralGfxHost::new(ov_x_rows, assets_root())
+        .sweep(1, true, -4.0, 0.0)
+        .expect("-X overlap sweep");
+    assert!(ov_x.hit && ov_x.node == 2 && ov_x.t == 0.0 && ov_x.start_overlap);
+    assert_eq!((ov_x.normal_x, ov_x.normal_y), (0.0, 0.0));
+
+    // Tie and nearest controls on -X: equal t keeps lower ordinal 2; closer ordinal 3 wins.
+    let mut tie_rows = make_scene([-2.5, 0.0], [0.5, 1.0], Layer::RenderOnly);
+    tie_rows.push(HostRow {
+        ordinal: 3,
+        world: [-2.5, 0.0],
+        half: [0.5, 1.0],
+        layer: Layer::Collision,
+        visible: true,
+    });
+    let tie = NeutralGfxHost::new(tie_rows, assets_root())
+        .sweep(1, true, -4.0, 0.0)
+        .expect("-X tie sweep");
+    assert!(tie.hit && tie.node == 2 && (tie.t - 0.375).abs() <= 1e-6);
+
+    let mut near_rows = make_scene([-2.5, 0.0], [0.5, 1.0], Layer::RenderOnly);
+    near_rows.push(HostRow {
+        ordinal: 3,
+        world: [-1.7, 0.0],
+        half: [0.5, 1.0],
+        layer: Layer::Collision,
+        visible: true,
+    });
+    let near = NeutralGfxHost::new(near_rows, assets_root())
+        .sweep(1, true, -4.0, 0.0)
+        .expect("-X nearest sweep");
+    assert!(near.hit && near.node == 3 && (near.t - 0.175).abs() <= 1e-6);
+
+    // Run 2 (-Y): wall box [-1, 1] x [-3, -2], mover at (0, 0) half 0.5, dy = -4.
+    // Expanded wall is [-1.5, 1.5] x [-3.5, -1.5] => t = 1.5 / 4 = 0.375, stop (0, -1.5).
+    let host_y = NeutralGfxHost::new(make_scene([0.0, -2.5], [1.0, 0.5], Layer::RenderOnly), assets_root());
+    let sy = host_y.sweep(1, true, 0.0, -4.0).expect("-Y sweep");
+    assert!(sy.hit, "V-T5 -Y sweep must hit wall 2");
+    assert_eq!(sy.node, 2);
+    assert!((sy.t - 0.375).abs() <= 1e-6, "expected t=0.375, got {}", sy.t);
+    assert!(!sy.start_overlap);
+    assert_eq!((sy.origin_x, sy.origin_y), (0.0, 0.0));
+    assert_eq!((sy.normal_x, sy.normal_y), (0.0, 1.0), "+Y face normal");
+    let stop_y = (sy.origin_x, sy.origin_y + -4.0 * sy.t);
+    assert!(stop_y.0.abs() <= 1e-6 && (stop_y.1 - -1.5).abs() <= 1e-6, "stop {stop_y:?}");
+
+    // Shared segment on the same bare box [-1, 1] x [-3, -2]: t = 2/4 = 0.5.
+    let cy = host_y.segment(1, true, 0.0, 0.0, 0.0, -4.0).expect("-Y segment");
+    assert!(cy.hit, "V-T5 -Y segment must hit wall 2");
+    assert_eq!(cy.node, 2);
+    assert!((cy.t - 0.5).abs() <= 1e-6, "expected bare-box t=0.5, got {}", cy.t);
+    assert!(cy.point_x.abs() <= 1e-6 && (cy.point_y - -2.0).abs() <= 1e-6);
+    assert_eq!((cy.normal_x, cy.normal_y), (0.0, 1.0));
+
+    // Away control (+Y away from -Y wall) and positive mirror ([ -1, 1 ] x [ 2, 3 ]).
+    let away_y = host_y.sweep(1, true, 0.0, 4.0).expect("away +Y sweep");
+    assert!(!away_y.hit && away_y.node == -1 && away_y.t == 1.0 && !away_y.start_overlap);
+    let mirror_y = NeutralGfxHost::new(make_scene([0.0, 2.5], [1.0, 0.5], Layer::RenderOnly), assets_root());
+    let my = mirror_y.sweep(1, true, 0.0, 4.0).expect("+Y mirror sweep");
+    assert!(my.hit && my.node == 2 && (my.t - 0.375).abs() <= 1e-6 && !my.start_overlap);
+    assert_eq!((my.normal_x, my.normal_y), (0.0, -1.0));
+    assert!(((my.origin_y + 4.0 * my.t) - 1.5).abs() <= 1e-6);
+
+    // Start-overlap control on -Y.
+    let mut ov_y_rows = make_scene([0.0, -2.5], [1.0, 0.5], Layer::RenderOnly);
+    ov_y_rows[1].world = [0.0, -2.5];
+    let ov_y = NeutralGfxHost::new(ov_y_rows, assets_root())
+        .sweep(1, true, 0.0, -4.0)
+        .expect("-Y overlap sweep");
+    assert!(ov_y.hit && ov_y.node == 2 && ov_y.t == 0.0 && ov_y.start_overlap);
+
+    // Non-blocking ground control: admitting ground as Collision causes t=0 overlap.
+    let ground_col = NeutralGfxHost::new(
+        make_scene([-2.5, 0.0], [0.5, 1.0], Layer::Collision),
+        assets_root(),
+    )
+    .sweep(1, true, -4.0, 0.0)
+    .expect("collision ground -X sweep");
+    assert!(ground_col.hit && ground_col.node == 0 && ground_col.t == 0.0 && ground_col.start_overlap);
+
+    println!(
+        "PLAN103_TIMING test=v_t5_negative_axis_sweep_and_segment_first_contact ms={} x_t=0.375 y_t=0.375 seg_t=0.5",
         t0.elapsed().as_millis()
     );
 }
