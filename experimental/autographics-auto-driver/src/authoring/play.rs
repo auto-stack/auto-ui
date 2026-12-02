@@ -922,6 +922,9 @@ impl Play {
     pub fn ac_modules(&self) -> Option<&Path> {
         self.ac_modules.as_deref()
     }
+    pub fn backend_name(&self) -> &'static str {
+        self.vm.as_ref().map_or("none", Execution::backend_name)
+    }
     pub fn pending(&self) -> bool {
         self.transaction.is_some()
     }

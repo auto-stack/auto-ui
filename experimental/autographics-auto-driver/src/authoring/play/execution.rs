@@ -54,6 +54,22 @@ impl Execution {
         Ok(Self::Sdk(sdk))
     }
 
+    pub(super) fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Sdk(_) => "sdk",
+            #[cfg(windows)]
+            Self::Generated {
+                world: GenWorld::Ac(_),
+                ..
+            } => "ac",
+            #[cfg(windows)]
+            Self::Generated {
+                world: GenWorld::A2r(_),
+                ..
+            } => "a2r",
+        }
+    }
+
     pub(super) fn compile_us(&self) -> u128 {
         match self {
             Self::Sdk(sdk) => sdk.compile_us,
@@ -522,8 +538,11 @@ mod native {
             | Api::Sprites2V1
             | Api::NodeAnimation3V1
             | Api::Hud2V1
+            | Api::Hud3V1
             | Api::Audio2V1
-            | Api::Audio3V1 => Ok(api),
+            | Api::Audio3V1
+            | Api::Components2V1
+            | Api::Components3V1 => Ok(api),
             _ => Err(format!(
                 "AC playback has no checked frame contract for {}",
                 snapshot.version
@@ -729,6 +748,45 @@ mod native {
                     })
                 })
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn components_2d_and_3d_apis_are_admitted_with_full_frames_and_tables() {
+            for (api, expected_frame, expected_table) in [
+                (Api::Components2V1, "_ag_spr_qv", "_ag_spr_nodes"),
+                (Api::Components3V1, "_ag_vis_qf", "_ag_vis_nodes"),
+                (Api::Hud3V1, "_ag_hud_code", "_ag_hud_chars"),
+            ] {
+                let snap = SourceSnapshot::from_bytes_for(
+                    Path::new("world.at"),
+                    b"fn app_start() {}\nfn app_update(dt float) {}\n".to_vec(),
+                    api,
+                )
+                .expect("snapshot");
+                assert_eq!(admitted_api(&snap).expect("admitted"), api);
+                let f = frames(api);
+                assert!(f.contains_key("app_start"));
+                assert!(f.contains_key("app_update"));
+                assert!(f.contains_key("_ag_audio_g"));
+                assert!(f.contains_key("_ag_hud_code"));
+                assert!(f.contains_key(expected_frame));
+                let t = tables(api);
+                assert!(t.contains_key("_ag_trg_e_pair"));
+                assert!(t.contains_key(expected_table));
+            }
+            let unsupported = SourceSnapshot::from_bytes_for(
+                Path::new("world.at"),
+                b"fn app_start() {}\nfn app_update(dt float) {}\n".to_vec(),
+                Api::Topdown2V1,
+            )
+            .expect("topdown snapshot");
+            let err = admitted_api(&unsupported).unwrap_err();
+            assert!(err.contains("no checked frame contract"), "{err}");
         }
     }
 }
