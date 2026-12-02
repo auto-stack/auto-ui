@@ -1,0 +1,400 @@
+// filter_bar.at — FilterBar 受控搜索 + 筛选条（PLAN-129）。
+//
+// 组合搜索输入（与 SearchField 同源的 live|submit 合同：Enter 与按钮走同一提交
+// 函数，× 立即提交空文本）与固定枚举单选筛选组、重置和结果状态。
+// 应用持查询、排序、目录扫描、分页、异步结果和权限；组件只持局部草稿、实例身份、
+// 动作代次与请求代次。
+//
+// 合同要点（与 docs/plans/129 §5 一致）：
+// * filters 为组 ID → 选项 ID 的受控 JSON 对象映射（"" 或 "{}" 表示全部，缺组=全部）。
+// * criteriaRequested(str)：{instanceToken, scopeId, baseRevision, seq, text, reason,
+//   filters}，reason ∈ input|submit|clear|filter|reset，filters 为完整映射对象。
+//   任一动作最多一条；同值、重复 input/change 零新增。
+// * 显式模式更改筛选使用当前已确认文本（value），未提交草稿保留；调用方普通筛选/
+//   结果回传不能冲掉草稿。显式重置、外部替换 value 或换 scope 才重基线。
+// * 清空（×）立即提交空文本且保留其他筛选（reason=clear）；重置清空文本与全部
+//   筛选（reason=reset）。
+// * 组 ID 与组内选项 ID 必须唯一；重复、未知组/选项、非法 mode/status/filters
+//   具名报错（error(str) {code, message} 签名变化时通知一次 + 可见文本）并阻止
+//   歧义请求。
+// * 相同 revision 下若影响动作的受控内容（groups/filters/mode/disabled/value）
+//   变化，递增 action_epoch 废弃旧动作。
+
+use auto.json
+use search_filter_util: sf_config_error, sf_config_message, sf_canonical_filters, sf_with_filter_json, sf_group_rows, sf_selected, sf_group_index, sf_option_index, sf_is_option_disabled
+
+widget FilterBar (value: str = "", placeholder: str = "", mode: str = "submit", scopeId: str = "", revision: int = 0, disabled: bool = false, groups: List = [], filters: str = "{}", resultCount: int = -1, status: str = "idle", errorMessage: str = "", showReset: bool = true, searchLabel: str = "", searchTitle: str = "", clearLabel: str = "清除搜索", resetLabel: str = "重置", emptyLabel: str = "无匹配结果", loadingLabel: str = "查询中…", statusText: str = "", label: str = "", titleSuffix: str = "", showGroupLabels: bool = true) {
+    msg {
+        Tick, Sync, Edit(str), CompStart, CompEnd(str), Submit(int), Clear(int), Reset(int), Pick(int, str, str),
+        "criteriaRequested"(str), "error"(str)
+    }
+
+    model {
+        var interval int = 50
+        var instance_token str = ""
+        var seq int = 0
+        var action_epoch int = 1
+        var seeded bool = false
+        var composing bool = false
+        var draft str = ""
+        var base_value str = ""
+        var base_scope str = ""
+        var base_revision int = 0
+        var base_mode str = "submit"
+        var base_disabled bool = false
+        var base_filters_canon str = "{}"
+        var base_groups_sig str = ""
+        var requested_text str = ""
+        var requested_filters str = "{}"
+        var awaiting bool = false
+        var config_code str = ""
+        var config_message str = ""
+        var config_signature str = ""
+        var config_seen bool = false
+        var notice str = ""
+        // 视图缓存：VM 每帧重算 computed，组行与激活态读 Tick/Sync 维护的缓存。
+        var group_rows_cache List = []
+        var has_filters_cache bool = false
+    }
+
+    computed {
+        locked => .disabled || .config_code != ""
+        field_placeholder => if .placeholder == "" { "搜索…" } else { .placeholder }
+        field_label => if .label == "" { "搜索" } else { .label }
+        field_error => if .config_message != "" { .config_message } else { .errorMessage }
+        button_caption => if .searchLabel == "" { "搜索" } else { .searchLabel }
+        search_title => if .searchTitle == "" { .button_caption } else { .searchTitle }
+        reset_caption => if .resetLabel == "" { "重置" } else { .resetLabel }
+        can_clear => (.draft != "" || .value != "") && !.locked
+        can_submit => !.locked && (.draft != .value || (.awaiting && .draft != .requested_text))
+        has_criteria => .value != "" || .draft != "" || .has_filters_cache
+        can_reset => .showReset && .has_criteria && !.locked
+        group_rows => .group_rows_cache
+        in_id => f"fb-${.instance_token}-in"
+        cl_id => f"fb-${.instance_token}-cl"
+        sb_id => f"fb-${.instance_token}-sb"
+        rs_id => f"fb-${.instance_token}-rs"
+    }
+
+    view {
+        col (style: "w-full gap-1.5") {
+            row (style: "w-full flex-wrap items-center gap-1.5") {
+                row (style: "items-center gap-1 flex-1 min-w-44") {
+                    input (value: .draft + "", placeholder: .field_placeholder, label: .field_label,
+                        validationMessage: .field_error,
+                        oninput: .Edit, onenter: .Submit(.action_epoch),
+                        oncompositionstart: .CompStart, oncompositionend: .CompEnd,
+                        disabled: .locked, id: .in_id,
+                        style: "h-8 min-w-0 flex-1 rounded-md bg-muted/40 px-2 text-sm") {}
+                    if .can_clear {
+                        button (icon: "x", title: .clearLabel, onclick: .Clear(.action_epoch), disabled: .locked, id: .cl_id,
+                            style: "h-8 w-8 shrink-0 rounded-md hover:bg-accent") {}
+                    }
+                    if .mode == "submit" {
+                        button .button_caption (title: .search_title, onclick: .Submit(.action_epoch), disabled: .locked, id: .sb_id,
+                            style: "h-8 px-3 shrink-0 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50") {}
+                    }
+                }
+                // 筛选组：单选；「全部」清该组筛选（受控映射移除该组）。
+                for g in .group_rows key: g.id {
+                    row (style: "flex-wrap items-center gap-1") {
+                        if .showGroupLabels {
+                            text g.label { style: "text-xs text-muted-foreground" }
+                        }
+                        button (text: "全部", title: "全部" + .titleSuffix, disabled: .locked,
+                            onclick: .Pick(.action_epoch, g.id, ""),
+                            style: if g.selected == "" { "h-7 px-2 text-xs rounded-md bg-primary text-primary-foreground font-medium" } else { "h-7 px-2 text-xs rounded-md text-muted-foreground hover:text-foreground border border-border" }) {}
+                        for opt in g.options key: opt.id {
+                            button (text: opt.label, title: opt.label + .titleSuffix, disabled: .locked || opt.disabled,
+                                onclick: .Pick(.action_epoch, g.id, opt.id),
+                                style: if opt.active { "h-7 px-2 text-xs rounded-md bg-primary text-primary-foreground font-medium" } else { "h-7 px-2 text-xs rounded-md text-muted-foreground hover:text-foreground border border-border disabled:opacity-40" }) {}
+                        }
+                    }
+                }
+                if .can_reset {
+                    button .reset_caption (title: .reset_caption, onclick: .Reset(.action_epoch), disabled: .locked, id: .rs_id,
+                        style: "h-7 px-2 text-xs rounded-md text-muted-foreground hover:text-foreground") {}
+                }
+            }
+            if .config_message != "" {
+                text .config_message { style: "text-xs font-medium text-destructive" }
+            }
+            if .status == "loading" {
+                text .loadingLabel { style: "text-xs text-muted-foreground" }
+            } else if .status == "error" {
+                if .errorMessage != "" {
+                    text .errorMessage { style: "text-xs text-destructive" }
+                } else {
+                    text "查询失败" { style: "text-xs text-destructive" }
+                }
+            } else if .status == "ready" {
+                if .statusText != "" {
+                    text .statusText { style: "text-xs text-muted-foreground" }
+                } else if .resultCount == 0 {
+                    text .emptyLabel { style: "text-xs text-muted-foreground" }
+                } else if .resultCount > 0 {
+                    text f"${.resultCount} 项" { style: "text-xs text-muted-foreground" }
+                }
+            }
+        }
+    }
+
+    on {
+        // ── 就地同步：身份、配置校验、组行缓存、基线与动作代次 ────────────────
+        .Sync -> {
+            if .instance_token == "" { .instance_token = str.uuid() }
+
+            var groups_sig str = json.stringify(.groups)
+            var config_sig str = .mode + "|" + .status + "|" + groups_sig + "|" + .filters
+            if config_sig != .config_signature || !.config_seen {
+                .config_seen = true
+                .config_signature = config_sig
+                var code str = sf_config_error(.mode, .status, .groups, .filters)
+                if code != .config_code {
+                    .config_code = code
+                    .config_message = sf_config_message(code)
+                    .action_epoch = .action_epoch + 1
+                    if code != "" {
+                        .notice = json.stringify({code: code, message: .config_message})
+                    }
+                }
+                if code == "" {
+                    .group_rows_cache = sf_group_rows(.groups, .filters)
+                    .has_filters_cache = sf_canonical_filters(.groups, .filters) != "{}"
+                } else {
+                    .group_rows_cache = []
+                    .has_filters_cache = false
+                }
+            }
+
+            var filters_canon str = if .config_code == "" { sf_canonical_filters(.groups, .filters) } else { "{}" }
+            if !.seeded {
+                .seeded = true
+                .draft = .value
+                .requested_text = .value
+                .requested_filters = filters_canon
+                .base_value = .value
+                .base_scope = .scopeId
+                .base_revision = .revision
+                .base_mode = .mode
+                .base_disabled = .disabled
+                .base_filters_canon = filters_canon
+                .base_groups_sig = groups_sig
+                return
+            }
+
+            // 相同 revision 下若影响动作的受控内容（mode/disabled/groups）变化，递增 action_epoch 废弃旧动作。
+            // 注意：本实例已发请求的正常确认写回（awaiting 匹配）不递增 epoch，避免 50 ms 窗口内连击被误杀。
+            if .mode != .base_mode || .disabled != .base_disabled || groups_sig != .base_groups_sig {
+                .base_mode = .mode
+                .base_disabled = .disabled
+                .base_groups_sig = groups_sig
+                .action_epoch = .action_epoch + 1
+            }
+
+            var scope_changed bool = .scopeId != .base_scope
+            var value_changed bool = .value != .base_value
+            var filters_changed bool = filters_canon != .base_filters_canon
+            var rev_changed bool = .revision != .base_revision
+
+            if scope_changed {
+                // 换 scope：重基线，草稿跟随新 value，未决请求作废不重放。
+                .awaiting = false
+                .draft = .value
+                .requested_text = .value
+                .requested_filters = filters_canon
+                .base_value = .value
+                .base_scope = .scopeId
+                .base_revision = .revision
+                .base_filters_canon = filters_canon
+                .action_epoch = .action_epoch + 1
+            } else if .awaiting {
+                if .value == .requested_text && filters_canon == .requested_filters {
+                    // 应用接受本实例请求：就地确认，保留未提交草稿，不递增 action_epoch。
+                    .awaiting = false
+                    .base_value = .value
+                    .base_revision = .revision
+                    .base_filters_canon = filters_canon
+                } else if value_changed {
+                    // 外部替换了 value：重基线并废弃旧动作。
+                    .awaiting = false
+                    .draft = .value
+                    .requested_text = .value
+                    .requested_filters = filters_canon
+                    .base_value = .value
+                    .base_revision = .revision
+                    .base_filters_canon = filters_canon
+                    .action_epoch = .action_epoch + 1
+                } else if filters_changed || rev_changed {
+                    // 外部筛选/结果回传：更新基线、不冲掉未提交草稿；若筛选内容变了则废弃旧动作。
+                    .awaiting = false
+                    .requested_text = .value
+                    .requested_filters = filters_canon
+                    .base_revision = .revision
+                    .base_filters_canon = filters_canon
+                    if filters_changed { .action_epoch = .action_epoch + 1 }
+                }
+            } else if value_changed {
+                // 非未决期间外部替换 value：重基线并废弃旧动作。
+                .draft = .value
+                .requested_text = .value
+                .requested_filters = filters_canon
+                .base_value = .value
+                .base_revision = .revision
+                .base_filters_canon = filters_canon
+                .action_epoch = .action_epoch + 1
+            } else if filters_changed || rev_changed {
+                // 调用方普通筛选/结果回传：保留未提交草稿，只更新受控基线；筛选变更废弃旧动作。
+                .base_revision = .revision
+                .base_filters_canon = filters_canon
+                .requested_filters = filters_canon
+                if filters_changed { .action_epoch = .action_epoch + 1 }
+            }
+        }
+
+        // ── 定时器：同步 props 并派发配置错误 ────────────────────────────────
+        .Tick -> {
+            .Sync()
+            if .notice != "" {
+                let outgoing str = .notice
+                .notice = ""
+                ."error"(outgoing)
+            }
+        }
+
+        // ── 输入法组合：未完成时保持草稿且零提前提交，结束后按模式处理 ──────
+        .CompStart -> {
+            .composing = true
+        }
+
+        .CompEnd(v) -> {
+            .Sync()
+            .composing = false
+            if .locked { return }
+            .draft = v
+            if .mode == "live" {
+                let current_filters str = sf_canonical_filters(.groups, .filters)
+                if v == .requested_text && current_filters == .requested_filters { return }
+                .seq = .seq + 1
+                .awaiting = true
+                .requested_text = v
+                .requested_filters = current_filters
+                try {
+                    ."criteriaRequested"(json.stringify({
+                        instanceToken: .instance_token, scopeId: .base_scope, baseRevision: .base_revision,
+                        seq: .seq, text: v, reason: "input", filters: json.parse(current_filters)
+                    }))
+                } catch {}
+            }
+        }
+
+        // ── 输入：submit 只写草稿；live 每次有效变更立即请求 ─────────────────
+        .Edit(v) -> {
+            .Sync()
+            if .locked { return }
+            if v == .draft { return }
+            .draft = v
+            if .composing { return }
+            if .mode == "live" {
+                let current_filters str = sf_canonical_filters(.groups, .filters)
+                if v == .requested_text && current_filters == .requested_filters { return }
+                .seq = .seq + 1
+                .awaiting = true
+                .requested_text = v
+                .requested_filters = current_filters
+                try {
+                    ."criteriaRequested"(json.stringify({
+                        instanceToken: .instance_token, scopeId: .base_scope, baseRevision: .base_revision,
+                        seq: .seq, text: v, reason: "input", filters: json.parse(current_filters)
+                    }))
+                } catch {}
+            }
+        }
+
+        // ── 提交：Enter 与按钮同一函数；旧动作或同值静默 ─────────────────────
+        .Submit(epoch int) -> {
+            .Sync()
+            if .locked || epoch != .action_epoch { return }
+            let current_filters str = sf_canonical_filters(.groups, .filters)
+            if .draft == .value && (!.awaiting || .draft == .requested_text) { return }
+            if .awaiting && .draft == .requested_text && current_filters == .requested_filters { return }
+            .seq = .seq + 1
+            .awaiting = true
+            .requested_text = .draft
+            .requested_filters = current_filters
+            try {
+                ."criteriaRequested"(json.stringify({
+                    instanceToken: .instance_token, scopeId: .base_scope, baseRevision: .base_revision,
+                    seq: .seq, text: .draft, reason: "submit", filters: json.parse(current_filters)
+                }))
+            } catch {}
+        }
+
+        // ── 清空：立即提交空文本且保留其他筛选；已是空值时零新增 ─────────────
+        .Clear(epoch int) -> {
+            .Sync()
+            if .locked || epoch != .action_epoch { return }
+            .draft = ""
+            if .value == "" && (!.awaiting || .requested_text == "") {
+                .requested_text = ""
+                return
+            }
+            let current_filters str = sf_canonical_filters(.groups, .filters)
+            .seq = .seq + 1
+            .awaiting = true
+            .requested_text = ""
+            .requested_filters = current_filters
+            try {
+                ."criteriaRequested"(json.stringify({
+                    instanceToken: .instance_token, scopeId: .base_scope, baseRevision: .base_revision,
+                    seq: .seq, text: "", reason: "clear", filters: json.parse(current_filters)
+                }))
+            } catch {}
+        }
+
+        // ── 筛选：使用已确认文本（value），保留未提交草稿；附完整 filters ────
+        .Pick(epoch int, groupId str, optionId str) -> {
+            .Sync()
+            if .locked || epoch != .action_epoch { return }
+            let gi int = sf_group_index(.groups, groupId)
+            if gi < 0 { return }
+            if optionId != "" && sf_option_index(.groups[gi], optionId) < 0 { return }
+            if sf_is_option_disabled(.groups, groupId, optionId) { return }
+            if sf_selected(.filters, groupId) == optionId { return }
+            let next_filters str = sf_with_filter_json(.groups, .filters, groupId, optionId)
+            .seq = .seq + 1
+            .awaiting = true
+            .requested_text = .value
+            .requested_filters = next_filters
+            try {
+                ."criteriaRequested"(json.stringify({
+                    instanceToken: .instance_token, scopeId: .base_scope, baseRevision: .base_revision,
+                    seq: .seq, text: .value, reason: "filter", filters: json.parse(next_filters)
+                }))
+            } catch {}
+        }
+
+        // ── 重置：清空文本与全部筛选，至多一条；全部已空时零新增 ─────────────
+        .Reset(epoch int) -> {
+            .Sync()
+            if .locked || epoch != .action_epoch { return }
+            .draft = ""
+            let current_filters str = sf_canonical_filters(.groups, .filters)
+            if .value == "" && current_filters == "{}" && (!.awaiting || (.requested_text == "" && .requested_filters == "{}")) {
+                .requested_text = ""
+                .requested_filters = "{}"
+                return
+            }
+            .seq = .seq + 1
+            .awaiting = true
+            .requested_text = ""
+            .requested_filters = "{}"
+            try {
+                ."criteriaRequested"(json.stringify({
+                    instanceToken: .instance_token, scopeId: .base_scope, baseRevision: .base_revision,
+                    seq: .seq, text: "", reason: "reset", filters: json.parse("{}")
+                }))
+            } catch {}
+        }
+    }
+}

@@ -4518,10 +4518,13 @@ impl VueGenerator {
             "onfocus" => "focus",
             "onfocusin" => "focusin",
             "onfocusout" => "focusout",
-            // Keyboard
+            // Keyboard & IME composition
             "onkeydown" => "keydown",
             "onkeyup" => "keyup",
             "onkeypress" => "keypress",
+            "oncompositionstart" => "compositionstart",
+            "oncompositionupdate" => "compositionupdate",
+            "oncompositionend" => "compositionend",
             // Mouse
             "onmousedown" => "mousedown",
             "onmouseup" => "mouseup",

@@ -54,6 +54,7 @@ language repository's `docs/specs/auto-ui/project.md`.
 - [DataTableView](ui/data-table-view.md) — controlled ordering, selection, paging, and Database Studio integration (PLAN-127).
 
 - [DatePicker / DateRangePicker](ui/date-picker.md) — controlled gregorian single-date and range selection with draft/confirm semantics, keyboard grid navigation and the VM/Vue delivery gates (PLAN-128).
+- [SearchField / FilterBar](ui/search-filter.md) — controlled live and submit search with single-choice filter groups, draft preservation, IME-safe input and the VM/Vue delivery gates (PLAN-129).
 
 ## Structure closure (PLAN-014)
 

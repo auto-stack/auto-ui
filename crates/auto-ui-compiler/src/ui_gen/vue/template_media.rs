@@ -3640,7 +3640,13 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                         if matches!(html_tag.as_str(), "input" | "textarea")
                             && matches!(
                                 event.as_str(),
-                                "oninput" | "input" | "onInput" | "onchange" | "change"
+                                "oninput"
+                                    | "input"
+                                    | "onInput"
+                                    | "onchange"
+                                    | "change"
+                                    | "oncompositionend"
+                                    | "compositionend"
                             )
                             && self.input_text_handler_wants_text_arg(aura_event)
                         {

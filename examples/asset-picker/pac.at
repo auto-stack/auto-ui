@@ -22,9 +22,14 @@ window: "1080x800"
 
 # PLAN-091：官方包 dep 根（vue 轨物化扫描；native 轨由 widget 级 use 传递
 # 装载）。依赖闭包整组交付：asset-browser + tree-view + pagination + collection-view +
-# image-viewer（缺依赖 = vue 轨具名构建失败）。
+# image-viewer + search-filter（缺依赖 = vue 轨具名构建失败）。
 dep asset_browser {
     path: "../../packages/asset-browser"
+}
+
+# PLAN-129：AssetBrowser 的搜索/类型栏迁正式包 FilterBar（闭包整组交付）。
+dep search_filter {
+    path: "../../packages/search-filter"
 }
 dep tree_view {
     path: "../../packages/tree-view"

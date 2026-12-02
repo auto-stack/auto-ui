@@ -1,0 +1,240 @@
+// app.at — examples/search-filter 独立消费者（PLAN-129 T-03）。
+//
+// 应用持有查询文本、受控筛选映射、修订号、状态与结果计数；组件只持有草稿、
+// 实例身份与请求代次。queryRequested / criteriaRequested 按 baseRevision 与
+// scopeId 核对后写回并递增修订，读回面板显示应用实际持有的值，供产品门在正常
+// 控件与 MCP 树上读回。
+// * 上栏：SearchField（live 模式，即时搜索，含状态摘要）。
+// * 下栏：FilterBar（submit 显式提交 + 类型/来源单选筛选组 + 重置）。
+// * 应用按钮可切换：加载态 / 错误态 / 空结果 / 恢复就绪 / 外部更新文本 /
+//   外部设置筛选 / 切换 scope / 错误配置 / 恢复配置 / 禁用切换 / 卸载重开。
+
+use auto.json
+use themes.themes: Auto
+
+widget App {
+    use { package: search_filter from "../../../../packages/search-filter" }
+
+    msg {
+        Init, Tick, ToggleTheme, Exit, RequestQuery(str), RequestCriteria(str), Sink(str),
+        SetLoading, SetError, SetEmpty, SetReady, ExternalText, ExternalFilter,
+        ToggleDisabled, BadGroups, GoodGroups, ChangeScope, ToggleMounted
+    }
+
+    timer {
+        Tick (every_ms: 80, when: .slow_active)
+    }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var runtime_track str = ""
+        var mounted bool = true
+
+        // ---- SearchField（live）----
+        var live_text str = ""
+        var live_rev int = 0
+        var live_scope str = "scope-a"
+        var live_count int = 0
+        var live_last str = ""
+        var live_status str = "ready"
+        var live_results int = 3
+
+        // ---- FilterBar（submit + 筛选组 + 慢 A 快 B 代次隔离）----
+        var bar_text str = ""
+        var bar_filters str = "{}"
+        var bar_rev int = 0
+        var bar_scope str = "bar-a"
+        var bar_count int = 0
+        var bar_last str = ""
+        var bar_status str = "ready"
+        var bar_result_count int = 12
+        var bar_error str = ""
+        var bar_query_id int = 0
+        var bar_result_label str = "初始结果"
+        var slow_active bool = false
+        var slow_ticks int = 0
+        var slow_query_id int = 0
+        var slow_label str = ""
+        var stale_drops int = 0
+
+        // ---- 筛选组配置（首版：固定枚举单选）----
+        var bar_groups List = [
+            {id: "kind", label: "类型", options: [
+                {id: "image", label: "图片", disabled: false},
+                {id: "file", label: "文件", disabled: false},
+                {id: "video", label: "视频", disabled: true}
+            ]},
+            {id: "source", label: "来源", options: [
+                {id: "local", label: "本地", disabled: false},
+                {id: "remote", label: "远端", disabled: false}
+            ]}
+        ]
+
+        var disabled_all bool = false
+        var errors_seen int = 0
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col (style: "w-full h-full gap-3 p-4 bg-background text-foreground overflow-y-auto") {
+            row (style: "items-center justify-between gap-2") {
+                text "SearchField 搜索与 FilterBar 筛选" { style: "text-lg font-semibold" }
+                button "切换明暗" { onclick: .ToggleTheme }
+            }
+
+            if .mounted {
+                col (style: "rounded-md border border-border p-3 gap-2") {
+                    text "即时搜索（SearchField live）" { style: "text-sm font-semibold" }
+                    SearchField (value: .live_text, placeholder: "搜索当前目录…", mode: "live",
+                        scopeId: .live_scope, revision: .live_rev, disabled: .disabled_all,
+                        resultCount: .live_results, status: .live_status,
+                        label: "即时搜索", clearLabel: "清除即时搜索",
+                        onqueryRequested: .RequestQuery, onerror: .Sink) {}
+                    text f"即时读回：${.live_text}" { style: "text-xs text-muted-foreground" }
+                }
+
+                col (style: "rounded-md border border-border p-3 gap-2") {
+                    text "显式筛选（FilterBar）" { style: "text-sm font-semibold" }
+                    FilterBar (value: .bar_text, placeholder: "搜索资源…", mode: "submit",
+                        scopeId: .bar_scope, revision: .bar_rev, disabled: .disabled_all,
+                        errorMessage: .bar_error, groups: .bar_groups, filters: .bar_filters,
+                        resultCount: .bar_result_count, status: .bar_status, showReset: true,
+                        oncriteriaRequested: .RequestCriteria, onerror: .Sink) {}
+                    text f"筛选读回：${.bar_text} | ${.bar_filters}" { style: "text-xs text-muted-foreground" }
+                }
+            }
+
+            col (style: "rounded-md border border-border p-3 gap-2") {
+                text "应用读回" { style: "text-sm font-semibold" }
+                text f"修订：即时 ${.live_rev} / 筛选 ${.bar_rev}；事件：即时 ${.live_count} / 筛选 ${.bar_count}；配置错误 ${.errors_seen}；旧结果丢弃 ${.stale_drops}" { style: "text-xs text-muted-foreground" }
+                text f"作用域：即时 ${.live_scope} / 筛选 ${.bar_scope}；结果：${.bar_result_label}" { style: "text-xs text-muted-foreground" }
+                text f"最近即时事件：${.live_last}" { style: "text-xs text-muted-foreground break-all" }
+                text f"最近筛选事件：${.bar_last}" { style: "text-xs text-muted-foreground break-all" }
+                row (style: "flex-wrap items-center gap-2") {
+                    button "设为加载" { onclick: .SetLoading }
+                    button "设为错误" { onclick: .SetError }
+                    button "设为空结果" { onclick: .SetEmpty }
+                    button "恢复就绪" { onclick: .SetReady }
+                    button "外部更新文本" { onclick: .ExternalText }
+                    button "外部设置筛选" { onclick: .ExternalFilter }
+                    button "切换 scope" { onclick: .ChangeScope }
+                    button "错误配置" { onclick: .BadGroups }
+                    button "恢复配置" { onclick: .GoodGroups }
+                    button "禁用切换" { onclick: .ToggleDisabled }
+                    button "卸载重开" { onclick: .ToggleMounted }
+                }
+            }
+
+            if .runtime_track == "vm" { button "退出示例" { onclick: .Exit } }
+        }
+    }
+
+    on {
+        .Init -> { .runtime_track = Env.track() }
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+        .Exit -> { if .runtime_track == "vm" { Process.exit(0) } }
+
+        // SearchField：按 baseRevision 与 scope 核对后写回。
+        .RequestQuery(payload) -> {
+            let req = json.parse(payload)
+            .live_last = payload
+            if req.baseRevision == .live_rev && req.scopeId == .live_scope {
+                .live_text = req.text
+                .live_rev = .live_rev + 1
+                .live_count = .live_count + 1
+                if req.text == "" {
+                    .live_results = 3
+                } else if req.text == "none" {
+                    .live_results = 0
+                } else {
+                    .live_results = 1
+                }
+            }
+        }
+
+        // 慢查询回传：按当前 bar_query_id 隔离，旧结果不得覆盖新结果。
+        .Tick -> {
+            if .slow_ticks > 0 {
+                .slow_ticks = .slow_ticks - 1
+                if .slow_ticks == 0 {
+                    .slow_active = false
+                    if .slow_query_id == .bar_query_id {
+                        .bar_result_label = .slow_label
+                        .bar_status = "ready"
+                        .bar_result_count = 1
+                    } else {
+                        .stale_drops = .stale_drops + 1
+                    }
+                }
+            }
+        }
+
+        // FilterBar：同上；受控映射 JSON 直接写回；"slow" 延迟 240 ms 模拟慢 A 后 B。
+        .RequestCriteria(payload) -> {
+            let req = json.parse(payload)
+            .bar_last = payload
+            if req.baseRevision == .bar_rev && req.scopeId == .bar_scope {
+                .bar_text = req.text
+                .bar_filters = json.stringify(req.filters)
+                .bar_rev = .bar_rev + 1
+                .bar_count = .bar_count + 1
+                .bar_query_id = .bar_query_id + 1
+                if req.text == "slow" {
+                    .bar_status = "loading"
+                    .bar_result_count = -1
+                    .slow_query_id = .bar_query_id
+                    .slow_label = "慢查询A"
+                    .slow_ticks = 3
+                    .slow_active = true
+                } else if req.text == "empty" {
+                    .bar_status = "ready"
+                    .bar_result_count = 0
+                    .bar_result_label = "无结果"
+                } else {
+                    .bar_status = "ready"
+                    .bar_result_count = 2
+                    .bar_result_label = "查询:" + req.text + "|" + .bar_filters
+                }
+            }
+        }
+
+        .Sink(payload) -> { .errors_seen = .errors_seen + 1 }
+
+        .SetLoading -> { .bar_status = "loading"; .live_status = "loading" }
+        .SetError -> { .bar_status = "error"; .bar_error = "无法加载结果"; .live_status = "error" }
+        .SetEmpty -> { .bar_status = "ready"; .bar_error = ""; .bar_result_count = 0; .live_status = "ready"; .live_results = 0 }
+        .SetReady -> { .bar_status = "ready"; .bar_error = ""; .bar_result_count = 12; .live_status = "ready"; .live_results = 3 }
+        .ExternalText -> { .bar_text = "外部"; .bar_rev = .bar_rev + 1 }
+        .ExternalFilter -> { .bar_filters = "{\"kind\":\"image\"}"; .bar_rev = .bar_rev + 1 }
+        .ChangeScope -> {
+            if .bar_scope == "bar-a" { .bar_scope = "bar-b" } else { .bar_scope = "bar-a" }
+            .bar_rev = .bar_rev + 1
+        }
+        .BadGroups -> {
+            .bar_groups = [
+                {id: "kind", label: "类型", options: [{id: "image", label: "图片", disabled: false}]},
+                {id: "kind", label: "重复", options: [{id: "file", label: "文件", disabled: false}]}
+            ]
+        }
+        .GoodGroups -> {
+            .bar_groups = [
+                {id: "kind", label: "类型", options: [
+                    {id: "image", label: "图片", disabled: false},
+                    {id: "file", label: "文件", disabled: false},
+                    {id: "video", label: "视频", disabled: true}
+                ]},
+                {id: "source", label: "来源", options: [
+                    {id: "local", label: "本地", disabled: false},
+                    {id: "remote", label: "远端", disabled: false}
+                ]}
+            ]
+        }
+        .ToggleDisabled -> { .disabled_all = !.disabled_all }
+        .ToggleMounted -> { .mounted = !.mounted }
+    }
+}

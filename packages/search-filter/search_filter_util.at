@@ -1,0 +1,354 @@
+// packages/search-filter/search_filter_util.at — SearchField / FilterBar 纯派生函数
+// （PLAN-129 T-02）。
+//
+// VM 轨与 Vue 生成的组件共用同一份源：无 IO、无全局状态。
+// 形参使用低碰撞前缀（sf_*），避免 Vue 轨与组件 state 字段同名。
+// 使用方必须显式 `use search_filter_util: <fn…>`；漏写时 computed 静默产出空值。
+//
+// ⚠ VM 轨遍历纪律（PLAN-614/085 实证，沿用）：函数参数列表一律 `while` + 索引。
+//
+// groups schema（首版：固定枚举单选筛选组）：
+//   [{ id: str, label: str, options: [{ id: str, label: str, disabled?: bool }] }]
+// filters schema（组 ID → 选项 ID 的受控映射，JSON 对象文本；"" 或 "{}" 表示全部）：
+//   `{"kind":"image","source":"local"}`，缺组或空串表示该组「全部」。
+
+use auto.json
+
+fn sf_object(sf_val) bool {
+    return json.stringify(sf_val).starts_with("{")
+}
+
+fn sf_list(sf_val) bool {
+    return json.stringify(sf_val).starts_with("[")
+}
+
+fn sf_text(sf_val) bool {
+    return json.stringify(sf_val).starts_with("\"")
+}
+
+fn sf_has(sf_rec, sf_field str) bool {
+    return json.has_key(json.stringify(sf_rec), sf_field)
+}
+
+fn sf_contains(sf_values List, sf_id str) bool {
+    var i int = 0
+    while i < sf_values.len() {
+        if sf_values[i] == sf_id { return true }
+        i = i + 1
+    }
+    return false
+}
+
+/// 校验 mode（live | submit）。合法返回空串，否则返回具名错误码。
+pub fn sf_mode_error(sf_mode str) str {
+    if sf_mode != "live" && sf_mode != "submit" { return "invalid-mode" }
+    return ""
+}
+
+/// 校验 status（idle | loading | ready | error）。合法返回空串，否则返回具名错误码。
+pub fn sf_status_error(sf_status str) str {
+    if sf_status != "idle" && sf_status != "loading" && sf_status != "ready" && sf_status != "error" {
+        return "invalid-status"
+    }
+    return ""
+}
+
+/// 从规范化 JSON 对象文本提取顶层键名列表（支持字符串转义与嵌套对象/数组）。
+/// 双端同源（仅用 substr + len + json.parse）。
+pub fn sf_object_keys(sf_json str) List<str> {
+    var keys List<str> = []
+    let n int = sf_json.len()
+    var i int = 0
+    var depth int = 0
+    var in_str bool = false
+    var escaped bool = false
+    var str_start int = -1
+    var expect_key bool = false
+    while i < n {
+        let ch str = sf_json.substr(i, 1)
+        if in_str {
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "\"" {
+                in_str = false
+                if depth == 1 && expect_key {
+                    let raw_key str = sf_json.substr(str_start, i - str_start + 1)
+                    try {
+                        let decoded str = json.parse(raw_key)
+                        keys.push(decoded)
+                    } catch {}
+                    expect_key = false
+                }
+            }
+        } else {
+            if ch == "\"" {
+                in_str = true
+                str_start = i
+            } else if ch == "{" {
+                depth = depth + 1
+                if depth == 1 { expect_key = true }
+            } else if ch == "}" {
+                depth = depth - 1
+                if depth == 1 { expect_key = false }
+            } else if ch == "[" {
+                depth = depth + 1
+            } else if ch == "]" {
+                depth = depth - 1
+            } else if ch == "," && depth == 1 {
+                expect_key = true
+            } else if ch == ":" && depth == 1 {
+                expect_key = false
+            }
+        }
+        i = i + 1
+    }
+    return keys
+}
+
+/// 解析受控筛选 JSON 对象文本（"" 视同 "{}"）。非法返回 ""；合法返回规范化 JSON 文本。
+fn sf_normalize_filters_json(sf_raw str) str {
+    if sf_raw == "" { return "{}" }
+    try {
+        let parsed = json.parse(sf_raw)
+        let norm str = json.stringify(parsed)
+        if !norm.starts_with("{") { return "" }
+        return norm
+    } catch {
+        return ""
+    }
+}
+
+/// 组内选项 ID 查找：返回索引，未找到 -1。
+pub fn sf_option_index(sf_group, sf_option_id str) int {
+    if !sf_object(sf_group) || !sf_has(sf_group, "options") || !sf_list(sf_group.options) { return -1 }
+    var i int = 0
+    while i < sf_group.options.len() {
+        let opt = sf_group.options[i]
+        if sf_object(opt) && sf_has(opt, "id") && sf_text(opt.id) && opt.id == sf_option_id {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 组 ID 查找：返回索引，未找到 -1。
+pub fn sf_group_index(sf_groups List, sf_group_id str) int {
+    var i int = 0
+    while i < sf_groups.len() {
+        let g = sf_groups[i]
+        if sf_object(g) && sf_has(g, "id") && sf_text(g.id) && g.id == sf_group_id {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 选项是否禁用（缺省 false）。
+fn sf_option_disabled(sf_opt) bool {
+    if !sf_object(sf_opt) || !sf_has(sf_opt, "disabled") { return false }
+    return json.stringify(sf_opt.disabled) == "true"
+}
+
+/// 按组 ID / 选项 ID 检查选项是否禁用。
+pub fn sf_is_option_disabled(sf_groups List, sf_group_id str, sf_option_id str) bool {
+    if sf_option_id == "" { return false }
+    let gi int = sf_group_index(sf_groups, sf_group_id)
+    if gi < 0 { return true }
+    let oi int = sf_option_index(sf_groups[gi], sf_option_id)
+    if oi < 0 { return true }
+    return sf_option_disabled(sf_groups[gi].options[oi])
+}
+
+/// FilterBar 具名配置错误（"" = 合法）。按序报首个：
+///   invalid-mode / invalid-status / invalid-groups / missing-group-id /
+///   duplicate-group-id / missing-group-label / empty-group-options /
+///   invalid-option / duplicate-option-id / invalid-filters /
+///   unknown-filter-group / unknown-filter-option
+pub fn sf_config_error(sf_mode str, sf_status str, sf_groups List, sf_filters_raw str) str {
+    let m_err str = sf_mode_error(sf_mode)
+    if m_err != "" { return m_err }
+    let s_err str = sf_status_error(sf_status)
+    if s_err != "" { return s_err }
+    if !sf_list(sf_groups) { return "invalid-groups" }
+    var seen_groups List<str> = []
+    var i int = 0
+    while i < sf_groups.len() {
+        let g = sf_groups[i]
+        if !sf_object(g) || !sf_has(g, "id") || !sf_text(g.id) || g.id == "" {
+            return "missing-group-id"
+        }
+        if sf_contains(seen_groups, g.id) { return "duplicate-group-id" }
+        seen_groups.push(g.id)
+        if !sf_has(g, "label") || !sf_text(g.label) || g.label == "" {
+            return "missing-group-label"
+        }
+        if !sf_has(g, "options") || !sf_list(g.options) || g.options.len() == 0 {
+            return "empty-group-options"
+        }
+        var seen_options List<str> = []
+        var j int = 0
+        while j < g.options.len() {
+            let opt = g.options[j]
+            if !sf_object(opt) || !sf_has(opt, "id") || !sf_text(opt.id) || opt.id == "" {
+                return "invalid-option"
+            }
+            if !sf_has(opt, "label") || !sf_text(opt.label) || opt.label == "" {
+                return "invalid-option"
+            }
+            if sf_contains(seen_options, opt.id) { return "duplicate-option-id" }
+            seen_options.push(opt.id)
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let norm str = sf_normalize_filters_json(sf_filters_raw)
+    if norm == "" { return "invalid-filters" }
+    let parsed = json.parse(norm)
+    let keys = sf_object_keys(norm)
+    var k int = 0
+    while k < keys.len() {
+        let gid str = keys[k]
+        let gi int = sf_group_index(sf_groups, gid)
+        if gi < 0 { return "unknown-filter-group" }
+        let val = parsed[gid]
+        if !sf_text(val) { return "invalid-filters" }
+        if val != "" && sf_option_index(sf_groups[gi], val) < 0 {
+            return "unknown-filter-option"
+        }
+        k = k + 1
+    }
+    return ""
+}
+
+/// 读取某组的当前受控选项 ID（缺组或空串 → "" 表示全部）。
+pub fn sf_selected(sf_filters_raw str, sf_group_id str) str {
+    let norm str = sf_normalize_filters_json(sf_filters_raw)
+    if norm == "" || !json.has_key(norm, sf_group_id) { return "" }
+    try {
+        let parsed = json.parse(norm)
+        let val = parsed[sf_group_id]
+        if sf_text(val) { return val }
+    } catch {}
+    return ""
+}
+
+/// 按 groups 声明顺序生成规范化筛选 JSON 对象（仅含非空选项；全部为空返回 "{}"）。
+pub fn sf_canonical_filters(sf_groups List, sf_filters_raw str) str {
+    let norm str = sf_normalize_filters_json(sf_filters_raw)
+    if norm == "" { return "{}" }
+    let parsed = json.parse(norm)
+    var out str = "{"
+    var first bool = true
+    var i int = 0
+    while i < sf_groups.len() {
+        let g = sf_groups[i]
+        if sf_object(g) && sf_has(g, "id") && sf_text(g.id) {
+            let gid str = g.id
+            if json.has_key(norm, gid) {
+                let val = parsed[gid]
+                if sf_text(val) && val != "" {
+                    if !first { out = out + "," }
+                    out = out + json.stringify(gid) + ":" + json.stringify(val)
+                    first = false
+                }
+            }
+        }
+        i = i + 1
+    }
+    return out + "}"
+}
+
+/// 以「组 ID → 选项 ID」生成更新后的完整筛选 JSON 对象文本（空选项移除该组）。
+pub fn sf_with_filter_json(sf_groups List, sf_filters_raw str, sf_group_id str, sf_option_id str) str {
+    let norm str = sf_normalize_filters_json(sf_filters_raw)
+    let has_norm bool = norm != ""
+    let parsed = if has_norm { json.parse(norm) } else { json.parse("{}") }
+    var out str = "{"
+    var first bool = true
+    var i int = 0
+    while i < sf_groups.len() {
+        let g = sf_groups[i]
+        let gid str = g.id
+        var val str = ""
+        if gid == sf_group_id {
+            val = sf_option_id
+        } else if has_norm && json.has_key(norm, gid) {
+            let cur = parsed[gid]
+            if sf_text(cur) { val = cur }
+        }
+        if val != "" {
+            if !first { out = out + "," }
+            out = out + json.stringify(gid) + ":" + json.stringify(val)
+            first = false
+        }
+        i = i + 1
+    }
+    return out + "}"
+}
+
+/// 是否存在至少一个非空受控筛选。
+pub fn sf_has_active_filters(sf_groups List, sf_filters_raw str) bool {
+    return sf_canonical_filters(sf_groups, sf_filters_raw) != "{}"
+}
+
+/// 视图行：一个筛选组及其选项（已归一化，供 for 迭代；VM 轨用 keyed 列表）。
+pub type SfGroup {
+    id str
+    label str
+    options List
+    selected str
+}
+
+pub type SfOption {
+    id str
+    label str
+    disabled bool
+    active bool
+}
+
+/// 把受控筛选与配置合成视图行（纯投影；调用方先以 sf_config_error 判合法）。
+pub fn sf_group_rows(sf_groups List, sf_filters_raw str) List<SfGroup> {
+    var rows List<SfGroup> = []
+    var i int = 0
+    while i < sf_groups.len() {
+        let g = sf_groups[i]
+        var options List<SfOption> = []
+        let selected_id str = sf_selected(sf_filters_raw, g.id)
+        var j int = 0
+        while j < g.options.len() {
+            let opt = g.options[j]
+            options.push(SfOption {
+                id: opt.id,
+                label: opt.label,
+                disabled: sf_option_disabled(opt),
+                active: opt.id == selected_id
+            })
+            j = j + 1
+        }
+        rows.push(SfGroup {id: g.id, label: g.label, options: options, selected: selected_id})
+        i = i + 1
+    }
+    return rows
+}
+
+/// 配置错误的可读文案。
+pub fn sf_config_message(sf_code str) str {
+    if sf_code == "" { return "" }
+    if sf_code == "invalid-mode" { return "search-filter: mode 必须为 live 或 submit" }
+    if sf_code == "invalid-status" { return "search-filter: status 必须为 idle、loading、ready 或 error" }
+    if sf_code == "invalid-groups" { return "search-filter: groups 必须是列表" }
+    if sf_code == "missing-group-id" { return "search-filter: 筛选组缺少 ID" }
+    if sf_code == "duplicate-group-id" { return "search-filter: 筛选组 ID 重复" }
+    if sf_code == "missing-group-label" { return "search-filter: 筛选组缺少名称" }
+    if sf_code == "empty-group-options" { return "search-filter: 筛选组没有可选选项" }
+    if sf_code == "invalid-option" { return "search-filter: 选项缺少 ID 或名称" }
+    if sf_code == "duplicate-option-id" { return "search-filter: 组内选项 ID 重复" }
+    if sf_code == "invalid-filters" { return "search-filter: filters 必须是组 ID 到选项 ID 的 JSON 对象" }
+    if sf_code == "unknown-filter-group" { return "search-filter: 受控筛选引用了未定义的组" }
+    if sf_code == "unknown-filter-option" { return "search-filter: 受控筛选引用了未定义的选项" }
+    return "search-filter: 配置错误"
+}

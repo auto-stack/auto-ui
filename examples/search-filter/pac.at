@@ -1,0 +1,19 @@
+// pac.at — examples/search-filter 独立消费者（PLAN-129 T-03）。
+//
+// 应用持有查询文本、筛选、修订号、状态与结果计数；组件只持有草稿与请求代次。
+// 读回面板显示应用实际持有的值，供产品门在正常控件与 MCP 树上读回。
+name: "search-filter-demo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "SearchField 搜索与 FilterBar 筛选"
+title_zh: "搜索筛选"
+window: "480x680"
+
+dep search_filter {
+    path: "../../packages/search-filter"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

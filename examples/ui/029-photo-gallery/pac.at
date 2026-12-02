@@ -54,6 +54,11 @@ dep asset_browser {
     path: "../../../packages/asset-browser"
 }
 
+# PLAN-129：AssetBrowser 的搜索/类型栏迁正式包 FilterBar（闭包整组交付）。
+dep search_filter {
+    path: "../../../packages/search-filter"
+}
+
 dep tree_view {
     path: "../../../packages/tree-view"
 }

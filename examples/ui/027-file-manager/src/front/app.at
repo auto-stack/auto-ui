@@ -174,6 +174,7 @@ fn child_path(directory str, name str) Str {
 widget App {
     use { package: prompt_dialog from "../../../../../packages/prompt-dialog" }
     use { package: collection_view from "../../../../../packages/collection-view" }
+    use { package: search_filter from "../../../../../packages/search-filter" }
     use { package: official from "./components" }
 
     msg {
@@ -184,7 +185,7 @@ widget App {
         CommitNavigation(str, int), GoBack, GoForward, GoUp,
         SetViewMode(str), SortByName, SortBySize, SortByDate, SortByType, ToggleHidden,
         RestoreViewMode(str), RestoreSortColumn(str), RestoreSortDirection(str), RestoreHidden(str),
-        SetSearch(str), SetAddr(str), AddrGo, AddrEdit, AddrCancel, SelectItem(int), OpenItem(int), FileOpened(int),
+        SetSearch(str), SearchQuery(str), SetAddr(str), AddrGo, AddrEdit, AddrCancel, SelectItem(int), OpenItem(int), FileOpened(int),
         CollectionMode(str), CollectionSort(str), CollectionSelection(str), CollectionAction(str),
         CollectionItem(str, bool), PublishCollection,
         CrumbsExpand,
@@ -270,6 +271,8 @@ widget App {
         var sort_dir str = "asc"            // "asc" | "desc"
         var show_hidden bool = false
         var search_q str = ""
+        var search_revision int = 0
+        var search_token str = ""
         var addr str = ""                    // 地址编辑值（Phase 2：点击面包屑区进入编辑态）
         var addr_editing bool = false
         // R7：桌面在场标记（宿主 AUTO_UI_IN_DESKTOP）——open_with 仅桌面内可达；
@@ -468,12 +471,18 @@ widget App {
                 row {
                     style: "items-center gap-1.5 shrink-0"
 
-                    // 搜索框
-                    input {
-                        value: .search_q
-                        oninput: .SetSearch
-                        placeholder: "搜索当前目录..."
-                        style: "w-40 text-xs px-3 py-1.5 bg-background/80 border border-border rounded-lg text-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
+                    // 搜索框（PLAN-129：正式包 SearchField live 模式，接给原 SetSearch）
+                    row (style: "w-48 shrink-0 items-center") {
+                        SearchField (
+                            value: .search_q,
+                            placeholder: "搜索当前目录...",
+                            mode: "live",
+                            scopeId: .current_path,
+                            revision: .search_revision,
+                            label: "搜索当前目录",
+                            clearLabel: "清除目录搜索",
+                            onqueryRequested: .SearchQuery($event)
+                        ) {}
                     }
 
 
@@ -1105,6 +1114,17 @@ widget App {
         .SetSearch(q) -> {
             .search_q = q
             .NavTo(.current_path)
+        }
+
+        // PLAN-129：校验 SearchField 的 JSON 请求所属目录、修订与实例后接给原 SetSearch。
+        .SearchQuery(payload str) -> {
+            let token Str = collection_request_token(payload, .current_path, .search_revision, .search_token)
+            if token.len() > 0 {
+                let query Str = json_object_text(payload, "text", "")
+                .search_token = token
+                .search_revision = .search_revision + 1
+                .SetSearch(query.to(str))
+            }
         }
 
         // ---- 地址栏（T-05：可编辑回车跳转）----

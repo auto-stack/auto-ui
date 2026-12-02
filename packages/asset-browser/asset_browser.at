@@ -31,9 +31,12 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
     use { package: pagination from "../pagination" }
     use { package: image_viewer from "../image-viewer" }
     use { package: collection_view from "../collection-view" }
+    use { package: search_filter from "../search-filter" }
     msg {
         Init, Tick,
-        SearchInput(str), DoSearch, SetKind(str), CollectionMode(str),
+        // PLAN-129：搜索草稿、显式提交与类型筛选由正式包 FilterBar 持有；本组件只
+        // 把 criteriaRequested 适配回 091 冻结的 queryRequested 形状。
+        Criteria(str), CollectionMode(str),
         FoldToggle(str), FoldSelect(str), PageChanged(str),
         CollectionSelect(str), CollectionAction(str), CardSelect(str), CardPreview(str),
         // PLAN-117（AV 包面装载修订）：view 事件转发与 on 段 handler 引用的
@@ -46,7 +49,7 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
         CollectionRange(str), "rangeRequested"(str)
     }
     model {
-        var interval int = 500
+        var interval int = 150
         // ---- query 镜像（Tick 按原串快照增量重解析）----
         var q_raw str = ""
         var q_id str = ""
@@ -55,9 +58,16 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
         var q_kind str = ""
         var q_page int = 1
         var q_pageSize int = 50
+        var q_revision int = 0
         var q_error str = ""
-        // ---- 搜索草稿（Enter/按钮提交，无隐藏 debounce）----
-        var search_draft str = ""
+        // ---- 类型筛选组（PLAN-129：FilterBar 的固定枚举单选组；受控值从 query.kind 投影）----
+        var kind_group List = [
+            {id: "kind", label: "类型", options: [
+                {id: "image", label: "图片", disabled: false},
+                {id: "file", label: "文件", disabled: false}
+            ]}
+        ]
+        var kind_filter str = "{}"
         // ---- 分类树局部展开（呈现态；分类选择仍走应用受控 query）----
         var fold_expanded = []
         // ---- 视图形态镜像（受控 prop + 本地切换投影）----
@@ -70,6 +80,8 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
         var sel_label str = ""
         var sel_rev str = ""
         var rec_error_state str = ""
+        var rec_checked_query str = ""
+        var rec_checked_len int = -1
         var pv_open bool = false
         var pv_src str = ""
         var pv_id str = ""
@@ -94,35 +106,18 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
     }
     view {
         col (class: "w-full h-full min-h-0 overflow-hidden flex flex-col bg-background text-foreground", onkeydown.escape: .KEscape) {
-            // ---- 工具行：搜索 / 类型过滤 / 视图切换 ----
-            row (style: "h-12 shrink-0 items-center gap-2 px-3 border-b border-border") {
-                input {
-                    value: .search_draft
-                    oninput: .SearchInput
-                    onchange: .SearchInput
-                    onenter: .DoSearch
-                    placeholder: "搜索资源…"
-                    disabled: .locked
-                    style: "w-44 h-8 text-xs px-2 bg-background border border-border rounded-md outline-none placeholder:text-muted-foreground focus:border-primary"
-                }
-                button (text: "搜索", title: "执行搜索", onclick: .DoSearch, disabled: .locked, style: "h-8 px-2 text-xs rounded-md border border-border hover:bg-muted disabled:opacity-40") {}
-                row (style: "items-center gap-1 ml-2") {
-                    if .q_kind == "" {
-                        button (text: "全部", title: "全部类型", onclick: .SetKind("all"), disabled: .locked, style: "h-7 px-2 text-xs rounded-md bg-background text-foreground font-semibold border border-border shadow-sm") {}
-                    } else {
-                        button (text: "全部", title: "全部类型", onclick: .SetKind("all"), disabled: .locked, style: "h-7 px-2 text-xs rounded-md text-muted-foreground hover:text-foreground") {}
-                    }
-                    if .q_kind == "image" {
-                        button (text: "图片", title: "图片类型", onclick: .SetKind("image"), disabled: .locked, style: "h-7 px-2 text-xs rounded-md bg-background text-foreground font-semibold border border-border shadow-sm") {}
-                    } else {
-                        button (text: "图片", title: "图片类型", onclick: .SetKind("image"), disabled: .locked, style: "h-7 px-2 text-xs rounded-md text-muted-foreground hover:text-foreground") {}
-                    }
-                    if .q_kind == "file" {
-                        button (text: "文件", title: "文件类型", onclick: .SetKind("file"), disabled: .locked, style: "h-7 px-2 text-xs rounded-md bg-background text-foreground font-semibold border border-border shadow-sm") {}
-                    } else {
-                        button (text: "文件", title: "文件类型", onclick: .SetKind("file"), disabled: .locked, style: "h-7 px-2 text-xs rounded-md text-muted-foreground hover:text-foreground") {}
-                    }
-                }
+            // ---- 工具行：搜索 / 类型过滤（PLAN-129：正式包 FilterBar，显式提交）----
+            // 可观察面沿用 091：placeholder「搜索资源…」、搜索按钮 title「执行搜索」、
+            // 类型按钮 title「全部类型/图片类型/文件类型」；事件仍由本组件组装。
+            row (style: "shrink-0 items-center gap-2 px-3 py-2 border-b border-border") {
+                FilterBar (
+                    value: .q_text, placeholder: "搜索资源…", mode: "submit", scopeId: .q_folder, revision: .q_revision,
+                    disabled: .locked, errorMessage: "",
+                    groups: .kind_group, filters: .kind_filter,
+                    resultCount: -1, status: "idle", showReset: false, showGroupLabels: false,
+                    searchTitle: "执行搜索", titleSuffix: "类型",
+                    oncriteriaRequested: .Criteria($event)
+                ) {}
             }
             // ---- 主体：预览面板或（分类侧栏 + 结果区）----
             if .pv_open {
@@ -224,14 +219,12 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
                 let q = json.parse(.query)
                 .q_id = q.id ?? ""
                 .q_folder = q.folderId ?? ""
-                let query_text str = q.text ?? ""
-                if .search_draft == .q_text {
-                    .search_draft = query_text
-                }
-                .q_text = query_text
+                .q_text = q.text ?? ""
                 .q_kind = q.kind ?? ""
+                .kind_filter = if .q_kind == "" { "{}" } else { json.stringify({kind: .q_kind}) }
                 .q_page = q.page ?? 1
                 .q_pageSize = q.pageSize ?? 50
+                .q_revision = .revision
                 .q_error = ""
             } catch {
                 .q_error = "asset-browser: query 解析失败（invalid_query）"
@@ -241,22 +234,23 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
             .rec_error_state = ab_check_records(.records)
         }
         .Tick -> {
-            .rec_error_state = ab_check_records(.records)
+            if .q_raw != .query || .records.len() != .rec_checked_len || .resultQueryId != .rec_checked_query {
+                .rec_checked_len = .records.len()
+                .rec_checked_query = .resultQueryId
+                .rec_error_state = ab_check_records(.records)
+            }
             if .q_raw != .query {
                 .q_raw = .query
                 try {
                     let q = json.parse(.query)
                     .q_id = q.id ?? ""
                     .q_folder = q.folderId ?? ""
-                    let query_text str = q.text ?? ""
-                    // Query feedback may arrive after the user starts the next search.
-                    if .search_draft == .q_text {
-                        .search_draft = query_text
-                    }
-                    .q_text = query_text
+                    .q_text = q.text ?? ""
                     .q_kind = q.kind ?? ""
+                .kind_filter = if .q_kind == "" { "{}" } else { json.stringify({kind: .q_kind}) }
                     .q_page = q.page ?? 1
                     .q_pageSize = q.pageSize ?? 50
+                    .q_revision = .revision
                     .q_error = ""
                 } catch {
                     .q_error = "asset-browser: query 解析失败（invalid_query）"
@@ -283,35 +277,29 @@ widget AssetBrowser (records: List = [], folders: List = [], query: str = "", qu
                 }
             }
         }
-        // ---- 搜索：Enter/按钮提交；类型/分类/分页立即发（无隐藏 debounce）----
-        .SearchInput(v str) -> {
-            .search_draft = v
-        }
-        .DoSearch -> {
+        // ---- 搜索 / 类型（PLAN-129）：FilterBar 的 criteriaRequested → 091 的 queryRequested ----
+        // 文本或类型实际变化回 page=1；未修改字段取自应用当前发布的查询。旧查询响应
+        // 隔离（seq 代次门）与 091/109 的嵌套消息形状保持不变。
+        .Criteria(payload str) -> {
             if !.locked {
                 try {
+                    let req = json.parse(payload)
                     let q = json.parse(.query)
                     let folder str = q.folderId ?? ""
-                    let kind str = q.kind ?? ""
-                    let size int = q.pageSize ?? 50
-                    .last_emitted_seq = .last_emitted_seq + 1
-                    ."queryRequested"(json.stringify({seq: .last_emitted_seq, baseRevision: .revision, query: {folderId: folder, text: .search_draft, kind: kind, page: 1, pageSize: size}}))
-                } catch {
-                }
-            }
-        }
-        .SetKind(kind str) -> {
-            if !.locked {
-                try {
-                    let q = json.parse(.query)
-                    let k = if kind == "all" { "" } else { kind }
-                    let current_kind str = q.kind ?? ""
-                    if k != current_kind {
-                        let folder str = q.folderId ?? ""
-                        let text str = q.text ?? ""
+                    if req.scopeId == folder && (req.baseRevision == .q_revision || req.baseRevision == .revision) {
+                        let text str = req.text ?? ""
+                        var kind str = ""
+                        let filters_raw str = json.stringify(req.filters)
+                        if json.has_key(filters_raw, "kind") {
+                            kind = req.filters.kind ?? ""
+                        }
+                        let current_text str = q.text ?? ""
+                        let current_kind str = q.kind ?? ""
                         let size int = q.pageSize ?? 50
-                        .last_emitted_seq = .last_emitted_seq + 1
-                        ."queryRequested"(json.stringify({seq: .last_emitted_seq, baseRevision: .revision, query: {folderId: folder, text: text, kind: k, page: 1, pageSize: size}}))
+                        if text != current_text || kind != current_kind || req.reason == "submit" {
+                            .last_emitted_seq = .last_emitted_seq + 1
+                            ."queryRequested"(json.stringify({seq: .last_emitted_seq, baseRevision: .revision, query: {folderId: folder, text: text, kind: kind, page: 1, pageSize: size}}))
+                        }
                     }
                 } catch {}
             }

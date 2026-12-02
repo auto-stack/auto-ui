@@ -8668,6 +8668,33 @@ widget L {
         );
     }
 
+    /// PLAN-129: `oncompositionstart` / `oncompositionend` are native input events so a
+    /// component can hold its draft and suppress premature live requests while an IME
+    /// composition is open; `oncompositionend` forwards the committed text like oninput.
+    #[test]
+    fn test_composition_events_are_native_and_forward_committed_text() {
+        let sfc = gen_sfc_from_widget_src(
+            r#"
+widget L {
+    msg Msg { Begin, Commit(str) }
+    model { var q str = "" }
+    view { col { input { value: .q, oninput: .Edit, oncompositionstart: .Begin, oncompositionend: .Commit } } }
+    on { .Edit(v) -> { .q = v } .Begin -> { } .Commit(v) -> { .q = v } }
+}
+"#,
+        );
+        assert!(
+            sfc.contains("@compositionstart=\"Begin\""),
+            "oncompositionstart must map to @compositionstart:\n{}",
+            sfc
+        );
+        assert!(
+            sfc.contains("@compositionend=\"Commit(($event.target as HTMLInputElement).value)\""),
+            "oncompositionend must forward the committed text:\n{}",
+            sfc
+        );
+    }
+
     /// 快捷键 → 全局 keydown 回退层（normalize_shortcut 判定形态：单字符键
     /// 小写、修饰键归一），onMounted/onUnmounted 成对注册。
     #[test]

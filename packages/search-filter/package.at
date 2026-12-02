@@ -1,0 +1,4 @@
+name: "search-filter"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI controlled SearchField and FilterBar components (PLAN-129)"

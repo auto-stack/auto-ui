@@ -1,0 +1,6 @@
+name: "search_filter"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "SearchField"
+title_zh: "搜索筛选"

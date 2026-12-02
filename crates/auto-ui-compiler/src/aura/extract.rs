@@ -64,6 +64,7 @@ pub fn is_native_event_key(key: &str) -> bool {
             | "onenter" | "onEnter" | "on_enter"
             | "onsubmit"
             | "onkeyup" | "onkeydown" | "onkeypress"
+            | "oncompositionstart" | "oncompositionupdate" | "oncompositionend"
             | "onfocus" | "onblur"
             | "oncontextmenu" | "onContextMenu" | "on_contextmenu"
             // Plan 496 M5: ondblclick(桌面图标双击启动;VM 路径 parser 对

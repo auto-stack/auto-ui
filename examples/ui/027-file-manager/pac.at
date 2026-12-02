@@ -39,3 +39,7 @@ dep collection_view {
 dep prompt_dialog {
     path: "../../../packages/prompt-dialog"
 }
+
+dep search_filter {
+    path: "../../../packages/search-filter"
+}
