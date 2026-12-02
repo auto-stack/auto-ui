@@ -46,6 +46,9 @@ fn open_world_api(product: &str, tag: &str, api: Api) -> (autographics_auto_driv
     let mut snap = SourceSnapshot::from_bytes_for(&base.join("world.at"), world.into_bytes(), api)
         .expect("admission");
     snap.source.push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
+    snap.source.push_str("
+fn probe_fault() int {return _ag_error}
+");
     let out = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-3d-{tag}"));
     let _ = std::fs::remove_dir_all(&out);
     Play::prebuild_a2r_with(&snap, &out, &extra_frames()).expect("build");
@@ -76,12 +79,31 @@ fn open_source_api(world: &str, scene: &str, tag: &str, api: Api) -> autographic
     std::fs::write(dir.join("scripts").join(format!("{sha}.at")), world).unwrap();
     let mut snap = SourceSnapshot::from_bytes_for(&dir.join("world.at"), world.as_bytes().to_vec(), api).expect("admission");
     snap.source.push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
+    snap.source.push_str("
+fn probe_fault() int {return _ag_error}
+");
     let out = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-3d-src-mod-{tag}"));
     let _ = std::fs::remove_dir_all(&out);
     Play::prebuild_a2r_with(&snap, &out, &extra_frames()).expect("build");
     Play::open_a2r_with(&snap, &out, &extra_frames()).expect("open")
 }
 
+
+fn open_scene(scene: &str, world: &str, tag: &str) -> autographics_auto_driver::authoring::play::a2r_world::A2rWorld {
+    let dir = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-3d-scene-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let sha = scene.split("\"sha256\": \"").nth(1).and_then(|r| r.split('"').next()).unwrap().to_string();
+    std::fs::write(dir.join("scene.agscene"), scene).unwrap();
+    std::fs::write(dir.join("scripts").join(format!("{sha}.at")), world).unwrap();
+    let mut snap = SourceSnapshot::from_bytes_for(&dir.join("world.at"), world.as_bytes().to_vec(), Api::SweepV4).expect("admission");
+    snap.source.push_str("\nfn probe_credit() int {return _ag_spatial_calls}\n");
+    snap.source.push_str("\nfn probe_fault() int {return _ag_error}\n");
+    let out = PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-3d-scene-mod-{tag}"));
+    let _ = std::fs::remove_dir_all(&out);
+    Play::prebuild_a2r_with(&snap, &out, &extra_frames()).expect("build");
+    Play::open_a2r_with(&snap, &out, &extra_frames()).expect("open")
+}
 
 fn seed(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, scene: &str, run: i32) {
     let doc = Document::decode(scene.as_bytes()).expect("decode");
@@ -255,6 +277,24 @@ fn rows_for(scene_text: &str) -> Vec<Row> {
 #[test]
 fn p1103_g05_3d_segment_a2r_cpu_oracle() {
     let (mut w, scene) = open_world("segment", "cpu");
+    let root = std::env::var_os("AGE_EXAMPLES").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("D:/autostack/age-examples"))
+        .join("examples/g05-queries/g05-3d/generated");
+    let world_bytes = std::fs::read(root.join("segment/world.at")).unwrap();
+    let bound = scene.split("\"sha256\": \"").nth(1).and_then(|r| r.split('"').next()).unwrap();
+    assert_eq!(bound, agp::renderer::capture::sha256_hex(&world_bytes));
+    assert_eq!(
+        std::fs::read_dir(root.join("segment/closure")).unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().and_then(|s| s.to_str()) == Some("at"))
+            .count(),
+        2,
+        "original closure has two modules"
+    );
+    let seg_src = std::fs::read_to_string(root.join("segment/world.at")).unwrap();
+    let chg_src = std::fs::read_to_string(root.join("segment-changed/world.at")).unwrap();
+    let swp_src = std::fs::read_to_string(root.join("sweep/world.at")).unwrap();
+    assert!(seg_src.contains("var r_reach=4.0") && chg_src.contains("var r_reach=2.0"));
+    assert!(swp_src.contains("var r_speed=10.0") && swp_src.contains("r_clearance=0.002"));
     let rows = rows_for(&scene);
     seed(&mut w, &scene, 1);
     tick(&mut w, 1);
@@ -270,7 +310,27 @@ fn p1103_g05_3d_segment_a2r_cpu_oracle() {
     assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 1);
     assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(6)]), 1);
 
-    for step in 2..=120 {
+    // 12 walked ticks: the chain re-runs on the moved origin and the
+    // post-write target (+0.5 x/z) is the independent oracle.
+    action(&mut w, 3, 1, 0);
+    for step in 2..=13 {
+        tick(&mut w, step);
+        assert_eq!(int(&mut w, "_ag_status", &[]), 0, "walk tick {step}");
+        assert_eq!(int(&mut w, "probe_credit", &[]), 23, "walk credits {step}");
+    }
+    let ax = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
+    let mut moved = rows.clone();
+    for r in moved.iter_mut() {
+        if r.ord == 2 {
+            r.world[0] += 0.5; r.lo[0] += 0.5; r.hi[0] += 0.5;
+        }
+    }
+    let (hit2, node2, t2, _, _) = oracle_cast3(&moved, 1, true, [ax, 0.0, 0.0], [ax + 4.0, 0.0, 0.0]);
+    assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]) - (-100.0 + node2 as f32 * 5.0)).abs() < 1e-3);
+    assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(1)]) - (50.0 + t2 * 10.0)).abs() < 1e-3);
+    assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), hit2, "door=post-write hit");
+
+    for step in 14..=133 {
         tick(&mut w, step);
         assert_eq!(int(&mut w, "_ag_status", &[]), 0, "tick {step}");
         assert_eq!(int(&mut w, "probe_credit", &[]), 23, "credits tick {step}");
@@ -312,6 +372,11 @@ fn p1103_g05_3d_sweep_a2r_cpu_oracle() {
     assert_eq!(int(&mut w, "_ag_status", &[]), 0, "sweep approach");
     let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
     assert!((x + 1.3454).abs() < 2e-3, "stop -1.3454: {x}");
+    for step in 3..=8 {
+        tick(&mut w, step);
+        let x2 = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
+        assert!((x2 - x).abs() < 1e-6, "no penetration at tick {step}: {x2}");
+    }
     let (mut away, scene) = open_world_api("sweep", "sweep-away", Api::SweepV4);
     seed(&mut away, &scene, 2);
     action(&mut away, 3, -1, 0);
@@ -359,4 +424,40 @@ fn app_update(dt float) {main_lifetick(dt)}
     assert_eq!(int(&mut budget, "_ag_status", &[]), 10, "33rd -> 10");
     tick(&mut budget, 2);
     assert_eq!(int(&mut budget, "_ag_status", &[]), 10, "sticky 10");
+}
+
+#[test]
+fn p1103_g05_3d_walk_120_a2r() {
+    let (mut w, scene) = open_world("segment", "walk120");
+    seed(&mut w, &scene, 1);
+    tick(&mut w, 1);
+    let rows = rows_for(&scene);
+    action(&mut w, 3, 1, 0);
+    for step in 2..=121 {
+        tick(&mut w, step);
+        assert_eq!(int(&mut w, "_ag_status", &[]), 0, "walk {step}");
+        assert_eq!(int(&mut w, "probe_credit", &[]), 23, "walk credits {step}");
+    }
+    let ax = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
+    assert!(ax > 3.0, "walked 120 ticks: {ax}");
+}
+
+#[test]
+fn p1103_g05_3d_sweep_overlap_blocks_a2r() {
+    let root = std::env::var_os("AGE_EXAMPLES").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("D:/autostack/age-examples"))
+        .join("examples/g05-queries/g05-3d/generated");
+    let scene = std::fs::read_to_string(root.join("sweep/scene.agscene")).unwrap()
+        .replacen("-3.0", "0.0", 1);
+    let world = std::fs::read_to_string(root.join("sweep/world.at")).unwrap();
+    let mut w = open_scene(&scene, &world, "ov");
+    seed(&mut w, &scene, 1);
+    tick(&mut w, 1);
+    assert_eq!(int(&mut w, "_ag_status", &[]), 0);
+    let start = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
+    action(&mut w, 3, 1, 0);
+    tick(&mut w, 2);
+    assert_eq!(int(&mut w, "_ag_status", &[]), 0);
+    let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
+    assert!((x - start).abs() < 1e-6, "overlap blocks travel: {start} -> {x}");
 }

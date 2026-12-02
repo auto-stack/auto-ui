@@ -216,6 +216,9 @@ fn p1103_g05_3d_a2r_settle_step_pause_and_fresh() {
     settle(&mut h);
     assert!((group(&h)[0] - 1.05).abs() < 1e-3, "one step 1.05: {:?}", group(&h));
     assert!(door3d(&h), "door opens on the hit");
+    let steady = h.play.as_ref().unwrap().reports.iter().skip(1).map(|r| r.elapsed_us).max().unwrap_or(0);
+    println!("A2R 3d host steady max {steady}us");
+    assert!(steady < 8000, "steady host cap");
     for _ in 0..5 { h.frame(None).expect("paused"); }
     assert!((group(&h)[0] - 1.05).abs() < 1e-6, "pause zero advance");
     for _ in 0..20 {
@@ -226,4 +229,43 @@ fn p1103_g05_3d_a2r_settle_step_pause_and_fresh() {
         assert!((group(&h)[0] - 1.0).abs() < 1e-3, "fresh group 1");
         assert!(!door3d(&h), "fresh door hidden");
     }
+}
+
+#[test]
+fn p1103_g05_3d_a2r_cold_and_damaged() {
+    let modules = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-segment/modules");
+    let cold = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/g05-3d-cold");
+    let _ = std::fs::remove_dir_all(&cold);
+    std::fs::create_dir_all(&cold).unwrap();
+    for entry in std::fs::read_dir(&modules).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), cold.join(entry.file_name())).unwrap();
+        }
+    }
+    let mut h = start_with(&product3d(), &cold);
+    assert!((group(&h)[0] - 1.0).abs() < 1e-3);
+
+    let dir = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/g05-3d-damaged");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    let scene_src = product3d();
+    let root = scene_src.parent().unwrap();
+    std::fs::copy(&scene_src, dir.join("scene.agscene")).unwrap();
+    std::fs::copy(
+        root.join("assets/42c9da673fc67ccb0c65d4b337608834efd28a499f7e460866dcfc5ff2a0c671.glb"),
+        dir.join("assets/42c9da673fc67ccb0c65d4b337608834efd28a499f7e460866dcfc5ff2a0c671.glb"),
+    )
+    .unwrap();
+    let scene = std::fs::read_to_string(&scene_src).unwrap();
+    let sha = scene.split("\"sha256\": \"").nth(1).and_then(|r| r.split('"').next()).unwrap().to_string();
+    let world = std::fs::read_to_string(root.join("world.at")).unwrap();
+    std::fs::write(dir.join("scripts").join(format!("{sha}.at")), &world).unwrap();
+    assert!(Storage::load_project(&dir.join("scene.agscene"), &Default::default()).is_ok());
+    let damaged = world.replacen("var r_reach=4.0", "var r_reach=5.0", 1);
+    std::fs::write(dir.join("scripts").join(format!("{sha}.at")), damaged).unwrap();
+    assert!(Storage::load_project(&dir.join("scene.agscene"), &Default::default()).is_err());
+    std::fs::write(dir.join("scripts").join(format!("{sha}.at")), &world).unwrap();
+    assert!(Storage::load_project(&dir.join("scene.agscene"), &Default::default()).is_ok());
 }

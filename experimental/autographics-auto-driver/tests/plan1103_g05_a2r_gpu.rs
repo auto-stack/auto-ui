@@ -17,12 +17,16 @@ fn settle(h: &mut Host) {
 }
 
 fn start(product: &str, modules: &Path) -> Host {
+    start_at(
+        &PathBuf::from(format!("D:/autostack/plan-artifacts/plan-1103/g05-{product}/scene.agscene")),
+        modules,
+    )
+}
+
+fn start_at(scene: &Path, modules: &Path) -> Host {
     std::env::set_var("AUTO_UI_PLAY_A2R", "1");
-    let scene = PathBuf::from(format!(
-        "D:/autostack/plan-artifacts/plan-1103/g05-{product}/scene.agscene"
-    ));
     let (doc, assets, code, _) = Storage::load_project(&scene, &Default::default())
-        .unwrap_or_else(|e| panic!("load {product}: {e}"));
+        .unwrap_or_else(|e| panic!("load {}: {e}", scene.display()));
     let mut h = Host::with_project(doc, assets, code).expect("host");
     h.select_ac_play_modules(modules.to_owned())
         .expect("modules");
@@ -200,9 +204,36 @@ fn p1103_g05_3d_segment_a2r_gpu_marker_and_changed() {
     let px = pixels(&mut h);
     let yellow = class(&px, "yellow");
     assert!(!yellow.is_empty(), "3D marker rendered");
+    let orange = class(&px, "orange");
+    println!("A2R 3d classes yellow={} orange={}", yellow.len(), orange.len());
+    assert!(yellow.len() >= 9, "receipt marker yellow 9: {}", yellow.len());
+    assert!(!orange.is_empty(), "3d surface content rendered");
     let mx = center(&yellow, 0);
     let my = center(&yellow, 1);
     println!("A2R 3d marker center {mx:.1},{my:.1}");
     assert!((mx - 310.0).abs() < 24.0 && (my - 134.0).abs() < 24.0);
+    h.stop_play();
+}
+
+#[test]
+fn p1103_g05_3d_a2r_changed_and_sweep_gpu() {
+    let modules = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-segment-changed/modules");
+    let mut h = start_at(&PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-segment-changed/scene.agscene"), &modules);
+    step(&mut h, 3, 0, 0);
+    let px = pixels(&mut h);
+    let yellow = class(&px, "yellow");
+    assert!(!yellow.is_empty(), "reach2 marker rendered");
+    println!("A2R 3d changed marker {:.1}", center(&yellow, 0));
+    assert!((center(&yellow, 0) - 294.0).abs() < 24.0);
+    h.stop_play();
+
+    let modules = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-sweep/modules");
+    let mut h = start_at(&PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-sweep/scene.agscene"), &modules);
+    step(&mut h, 3, 1, 0);
+    let runner = h.play.as_ref().unwrap().last.as_ref().unwrap().nodes.get(&2).unwrap().translation;
+    println!("A2R 3d sweep runner {runner:?}");
+    assert!((runner[0] + 1.3454).abs() < 3e-3);
+    let px = pixels(&mut h);
+    assert!(!class(&px, "orange").is_empty() || !class(&px, "red").is_empty());
     h.stop_play();
 }
