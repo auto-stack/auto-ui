@@ -187,3 +187,43 @@ fn p1103_g05_a2r_cold_module_copy_runs() {
     assert!((runner(&h)[0] + 39.0).abs() < 1e-3);
     assert!(door_visible(&h));
 }
+
+fn product3d() -> PathBuf {
+    PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-segment/scene.agscene")
+}
+
+fn group(h: &Host) -> [f32; 3] {
+    h.play.as_ref().unwrap().last.as_ref().expect("frame").nodes.get(&1).expect("group").translation
+}
+
+fn door3d(h: &Host) -> bool {
+    h.play.as_ref().unwrap().last.as_ref().expect("frame").nodes.get(&4).map(|d| d.visible).unwrap_or(false)
+}
+
+#[test]
+fn p1103_g05_3d_a2r_settle_step_pause_and_fresh() {
+    let modules = PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-segment/modules");
+    let mut h = start_with(&product3d(), &modules);
+    let rest = group(&h);
+    assert!((rest[0] - 1.0).abs() < 1e-3, "declared group {rest:?}");
+    assert!(!door3d(&h), "door hidden before tick");
+    {
+        let p = h.play.as_mut().unwrap();
+        let _ = p.resume();
+        p.dispatch(Action { space: 3, x: 1, y: 0, toggle: false }).expect("dispatch");
+    }
+    h.pause_play("");
+    settle(&mut h);
+    assert!((group(&h)[0] - 1.05).abs() < 1e-3, "one step 1.05: {:?}", group(&h));
+    assert!(door3d(&h), "door opens on the hit");
+    for _ in 0..5 { h.frame(None).expect("paused"); }
+    assert!((group(&h)[0] - 1.05).abs() < 1e-6, "pause zero advance");
+    for _ in 0..20 {
+        h.stop_play();
+        h.start_selected_play().expect("fresh");
+        h.pause_play("");
+        settle(&mut h);
+        assert!((group(&h)[0] - 1.0).abs() < 1e-3, "fresh group 1");
+        assert!(!door3d(&h), "fresh door hidden");
+    }
+}

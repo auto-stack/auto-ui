@@ -189,3 +189,20 @@ fn p1103_g05_sweep_a2r_gpu_stops_before_wall() {
     );
     h.stop_play();
 }
+
+#[test]
+fn p1103_g05_3d_segment_a2r_gpu_marker_and_changed() {
+    let mut h = start(
+        "3d-segment",
+        &PathBuf::from("D:/autostack/plan-artifacts/plan-1103/dyn/g05-3d-segment/modules"),
+    );
+    step(&mut h, 3, 0, 0);
+    let px = pixels(&mut h);
+    let yellow = class(&px, "yellow");
+    assert!(!yellow.is_empty(), "3D marker rendered");
+    let mx = center(&yellow, 0);
+    let my = center(&yellow, 1);
+    println!("A2R 3d marker center {mx:.1},{my:.1}");
+    assert!((mx - 310.0).abs() < 24.0 && (my - 134.0).abs() < 24.0);
+    h.stop_play();
+}
