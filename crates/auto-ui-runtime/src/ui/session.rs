@@ -10336,12 +10336,12 @@ mod tests {
 
     impl AceLedgerGuard {
         fn acquire() -> Self {
+            // 先取锁、清空（顺序不可反：先清空会在其他用例持锁期间抹掉其台账）。
+            let guard = ACE_LEDGER_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             publish_ace_ledger(&[]);
-            Self(
-                ACE_LEDGER_TEST_LOCK
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            )
+            Self(guard)
         }
     }
 

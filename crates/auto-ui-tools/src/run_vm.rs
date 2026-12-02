@@ -811,6 +811,53 @@ backtrace:
     }
 }
 
+/// PLAN-064：`run_vm` 的测试会改进程级 env（`AUTO_UI_ENGINE`、
+/// `AUTO_UI_VM_SYS_KILL_POLICY`、`AUTO_UI_BACK_TOPOLOGY`、`AUTO_PHOTO_ROOT`）。
+/// 同一测试二进制里多个模块都读这些键——锁必须**文件级共享**（模块私有锁只
+/// 能串行本模块，挡不住别的模块的读者）。键按名逐个保存/还原，Drop 时在锁内
+/// 完成，panic 路径同样还原。
+#[cfg(test)]
+mod process_env {
+    use std::ffi::OsString;
+
+    pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub struct EnvGuard(Vec<(&'static str, Option<OsString>)>);
+
+    impl EnvGuard {
+        /// 取共享锁并保存给定键；返回的锁守卫须与 `EnvGuard` 同寿命。
+        pub fn lock_and_capture(
+            keys: &[&'static str],
+        ) -> (std::sync::MutexGuard<'static, ()>, Self) {
+            let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let saved = keys
+                .iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect();
+            (guard, Self(saved))
+        }
+
+        pub fn set(key: &str, value: &str) {
+            std::env::set_var(key, value);
+        }
+
+        pub fn clear(key: &str) {
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod plan1134_launcher_tests {
     use super::has_sibling_units;
@@ -836,6 +883,12 @@ mod plan1134_launcher_tests {
     #[test]
     #[cfg(feature = "ace-vue")]
     fn topology_selection_is_explicit_and_named() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_BACK_TOPOLOGY",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+        ]);
+        // 显式钉住策略：相邻用例可能改写它，共享锁只保证互斥、不保证取值。
+        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
         let dir = scratch("topology");
         let front = dir.join("src/front");
         std::fs::create_dir_all(&front).unwrap();
@@ -850,31 +903,25 @@ pub fn ping() int { return 7 }
         let entry = front.join("app.at");
         std::fs::write(&entry, "widget App { view { text \"x\" {} } }
 ").unwrap();
-        let saved = std::env::var("AUTO_UI_BACK_TOPOLOGY").ok();
-
-        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "split");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
         super::prepare_checked_back_topology(&entry).expect("split topology must start");
         let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
             .expect("split base is published");
         assert!(base.starts_with("http://127.0.0.1:") && base.ends_with("/apps/checked-desktop"), "{base}");
 
-        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "merged");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
         super::prepare_checked_back_topology(&entry).expect("merged topology must be accepted");
         assert!(
             auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none(),
             "merged must clear the split base"
         );
 
-        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "carrier-pigeon");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "carrier-pigeon");
         assert!(
             super::prepare_checked_back_topology(&entry).is_err(),
             "an unknown topology must be named-rejected"
         );
 
-        match saved {
-            Some(value) => std::env::set_var("AUTO_UI_BACK_TOPOLOGY", value),
-            None => std::env::remove_var("AUTO_UI_BACK_TOPOLOGY"),
-        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -882,6 +929,12 @@ pub fn ping() int { return 7 }
     #[test]
     #[cfg(feature = "ace-vue")]
     fn photo_window_reads_are_registered_in_both_topologies() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_PHOTO_ROOT",
+            "AUTO_UI_BACK_TOPOLOGY",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+        ]);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
         let dir = scratch("photos");
         std::fs::create_dir_all(dir.join("src/front")).unwrap();
         std::fs::create_dir_all(dir.join("src/back")).unwrap();
@@ -903,14 +956,10 @@ pub fn ping() int { return 7 }
         let entry = dir.join("src/front/app.at");
         std::fs::write(&entry, "widget App { view { text \"x\" {} } }
 ").unwrap();
-        let saved = (
-            std::env::var("AUTO_UI_BACK_TOPOLOGY").ok(),
-            std::env::var("AUTO_PHOTO_ROOT").ok(),
-        );
         std::env::set_var("AUTO_PHOTO_ROOT", &dir);
         let body = r#"{"req":{"query":{"dir":"","search":"","sort":"mtime_desc"},"start":0,"limit":12,"snapshot":""}}"#;
 
-        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "split");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
         super::prepare_checked_back_topology(&entry).expect("split topology must start");
         let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
             .expect("split base is published");
@@ -927,7 +976,7 @@ Connection: close
         stream.read_to_string(&mut raw).unwrap();
         assert!(raw.contains("\"status\":\"ok\"") && raw.contains("\"total\":1") && raw.contains("only"), "split answers the window: {raw}");
 
-        std::env::set_var("AUTO_UI_BACK_TOPOLOGY", "merged");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
         super::prepare_checked_back_topology(&entry).expect("merged topology must start");
         let session = auto_ui_runtime::back_proxy::open_checked_file_session(auto_ui_runtime::back_proxy::SessionSpec {
             app_id: "checked-desktop".into(),
@@ -937,14 +986,6 @@ Connection: close
         let merged = auto_ui_runtime::back_proxy::native_json_for_tests(&session, "auto.http.post-json.v1", "/api/photos/window", Some(body)).expect("merged answers the window");
         assert!(merged.contains("\"status\":\"ok\"") && merged.contains("\"total\":1"), "{merged}");
 
-        match &saved.0 {
-            Some(value) => std::env::set_var("AUTO_UI_BACK_TOPOLOGY", value),
-            None => std::env::remove_var("AUTO_UI_BACK_TOPOLOGY"),
-        }
-        match &saved.1 {
-            Some(value) => std::env::set_var("AUTO_PHOTO_ROOT", value),
-            None => std::env::remove_var("AUTO_PHOTO_ROOT"),
-        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -964,8 +1005,6 @@ Connection: close
 #[cfg(test)]
 mod plan064_ace_entry_tests {
     /// 进程级 env 是共享状态：两条用例串行，并经 Drop 守卫在 panic 时也还原。
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     struct EnvGuard {
         engine: Option<std::ffi::OsString>,
         policy: Option<std::ffi::OsString>,
@@ -1004,17 +1043,14 @@ mod plan064_ace_entry_tests {
         }
     }
 
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// PLAN-064 B-HOST-I：专用入口在未选中 ACE 车道时具名拒——不落旧 VM 的
     /// 动态 UI 车道（复审 P1 的回归面：通用入口 `run_entry_file` 的判据不放宽）。
     #[test]
     fn ace_entry_without_ace_lane_is_named_refusal() {
-        let _serial = lock();
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+        ]);
         let _guard = EnvGuard::install(None, None);
         let dir = std::env::temp_dir().join(format!("p064-ace-entry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1037,7 +1073,10 @@ mod plan064_ace_entry_tests {
     /// 启动时封闭失败（PLAN-112 不变量对 ACE 子进程同样成立）。
     #[test]
     fn ace_entry_fails_closed_on_invalid_sys_kill_policy_like_generic_entry() {
-        let _serial = lock();
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+        ]);
         let _guard = EnvGuard::install(None, Some("bogus"));
         let ace = super::run_ace_entry_file("does-not-matter.at")
             .unwrap_err()
