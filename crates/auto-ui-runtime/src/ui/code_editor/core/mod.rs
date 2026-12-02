@@ -12,6 +12,7 @@
 // original implementation.
 
 pub mod fold;
+mod ape;
 pub mod highlight;
 pub mod render;
 // Plan 673 T-04: self-implemented lightweight rope (document source of
@@ -340,6 +341,7 @@ pub struct CodeEditorCore {
     /// Monotonic revision — bumped on every text change; adapters key
     /// raster caches on it.
     revision: AtomicU64,
+    ape: Mutex<ape::EditorHighlight>,
     /// Plan 673 T-05: the rope is the DOCUMENT SOURCE OF TRUTH (design §3.1):
     /// O(1) summaries (bytes/chars/lines), O(log n) point↔offset conversion,
     /// and COW snapshots for background readers. The cosmic Buffer below is
@@ -598,6 +600,7 @@ impl CodeEditorCore {
             applied_theme: Mutex::new(None),
             search: Mutex::new(SearchState::default()),
             revision: AtomicU64::new(0),
+            ape: Mutex::new(ape::EditorHighlight::default()),
             delta_queue: Mutex::new(Vec::new()),
             doc: Mutex::new(rope::Rope::new()),
             paged: Mutex::new(None),
@@ -647,6 +650,7 @@ impl CodeEditorCore {
 
             let mut editor = self.editor.lock().unwrap();
             if lang_changed {
+                *self.ape.lock().unwrap() = ape::EditorHighlight::default();
                 // ViEditor does not expose a syntax setter — rebuild the
                 // editor around the same buffer (text/cursor preserved;
                 // undo history resets on language switch).
@@ -2504,7 +2508,9 @@ pub fn code_editor(key: &str, config: &CodeEditorConfig) -> &'static CodeEditorC
         stamped.sort_unstable();
         let excess = map.len() + 1 - CODE_EDITOR_LRU_CAP;
         for (_, k) in stamped.into_iter().take(excess) {
-            map.remove(&k);
+            if let Some(core) = map.remove(&k) {
+                *core.ape.lock().unwrap() = ape::EditorHighlight::default();
+            }
         }
     }
     let core: &'static CodeEditorCore =
@@ -2520,7 +2526,9 @@ pub fn code_editor_dispose(key: &str) {
     let mut map = CODE_EDITORS.lock().unwrap();
     // The core itself stays leaked (safe); dropping the map entry releases
     // the registry slot and lets the key be reused fresh.
-    map.remove(&key);
+    if let Some(core) = map.remove(&key) {
+        *core.ape.lock().unwrap() = ape::EditorHighlight::default();
+    }
 }
 
 /// Read the current text of an editor (payload accessor, §3.2).

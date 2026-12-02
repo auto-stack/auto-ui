@@ -40,7 +40,7 @@ ui-iced = [
 ]
 # code-editor 双 owner 语义保持：SDK 侧 a2r diff 双轨（auto-lang-core/
 # code-editor）+ 本包 editor 注册表/provider（ui/code_editor）。
-code-editor = ["ui", "auto-lang-core/code-editor"]
+code-editor = ["ui", "auto-lang-core/code-editor", "dep:auto-ape"]
 highlight-treesitter = [
     "code-editor",
     "dep:tree-sitter",
@@ -91,6 +91,7 @@ doc-surface = ["dep:wry"]
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }
 # PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
 # 既有摘要算法；registry 依赖已在本 workspace 图内，无新增传递闭包）。
 sha2 = "0.10"
