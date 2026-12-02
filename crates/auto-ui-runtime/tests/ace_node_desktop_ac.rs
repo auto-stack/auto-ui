@@ -1925,3 +1925,262 @@ fn plan145_ac_checked_routed_shell_conditional_view() {
     );
 }
 
+/// PLAN-103 V-T6 (1105 F11): the desktop `load_package` entry
+/// (`NodeDesktopBridge::load_package` -> `AcGuestEngine::load_package` ->
+/// `acmod::build_root_package`, default `entry_node = None`).
+/// - Single-component package loads as the default root: initial state and
+///   texts come from machine code, a dispatched event runs in machine code,
+///   and the host display follows.
+/// - A package-dialect entry module that declares several components and gets
+///   no root name is refused by the 1105 selector
+///   (`source.age.component-shape ... name the root node`).
+/// - A desktop-dialect entry whose first `node` is a plain `model {}` widget
+///   node can only ever hold the single component: the second `node` is
+///   refused earlier, by the syntax (`source.syntax: expected `fn`, found
+///   `node``). Both refusals are named, and neither publishes UI, dispatches
+///   to machine code, nor emits a module.
+#[test]
+fn v_t6_f11_desktop_load_package_default_root_and_ambiguous_refusal() {
+    ui980::require_prepared();
+    let t0 = std::time::Instant::now();
+    const HELPER_UNIT: &str = r#"
+pub fn label() Str {
+    return "Auto"
+}
+"#;
+    const SINGLE_ENTRY: &str = r#"
+use themes.themes: label
+
+node Demo {
+    msg { Inc }
+    model {
+        var count int = 0
+        var name str = label()
+    }
+    view {
+        col {
+            text "Demo"
+            button "+" { onclick: .Inc }
+        }
+    }
+    on {
+        .Inc -> { .count += 1 }
+    }
+}
+"#;
+    // Package dialect, the 1105 `main.at` shape: the entry module declares
+    // several components, the first carrying a parameter header. No root
+    // name -> the 1105 selector refuses by name.
+    const AMBIGUOUS_PACKAGE_ENTRY: &str = r#"
+use themes.themes: label
+
+node Platform(cx: float, cz: float) {
+    model {
+        deck int = 1
+    }
+}
+
+node Demo {
+    msg { Inc }
+    model {
+        count int = 0
+        name str = label()
+    }
+    on {
+        .Inc -> { .count += 1 }
+    }
+}
+"#;
+    // Desktop dialect: the second `node` (with a `view`) is a syntax refusal.
+    const AMBIGUOUS_DESKTOP_ENTRY: &str = r#"
+use themes.themes: label
+
+node Helper {
+    model {
+        var tag int = 1
+    }
+    view {
+        col {
+            text "Helper"
+        }
+    }
+}
+
+node Demo {
+    msg { Inc }
+    model {
+        var count int = 0
+        var name str = label()
+    }
+    view {
+        col {
+            text "Demo"
+            button "+" { onclick: .Inc }
+        }
+    }
+    on {
+        .Inc -> { .count += 1 }
+    }
+}
+"#;
+    let make_units = |entry_src: &str| {
+        vec![
+            ace_core::source::packages::PackageModuleInput {
+                package: "themes".to_string(),
+                version: "0.1.0".to_string(),
+                id: "themes".to_string(),
+                source: HELPER_UNIT.to_string(),
+                provider: None,
+            },
+            ace_core::source::packages::PackageModuleInput {
+                package: "app".to_string(),
+                version: "1.0.0".to_string(),
+                id: "app".to_string(),
+                source: entry_src.to_string(),
+                provider: None,
+            },
+        ]
+    };
+    let prev = std::env::var_os("AUTO_UI_ENGINE");
+    let restore = |saved: Option<std::ffi::OsString>| match saved {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    };
+
+    // 1. Positive control: the single-component package is the default root.
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let loaded = NodeDesktopBridge::load_package(make_units(SINGLE_ENTRY), "app::app", 2);
+    restore(prev.clone());
+    let mut bridge = match loaded {
+        Ok(bridge) => bridge,
+        Err(err) => panic!("single-component package loads as the default AC root: {err}"),
+    };
+    let session = bridge.open().expect("open");
+    assert!(session >= 1);
+    let evidence = bridge.evidence();
+    assert_eq!(evidence["engine"], "ac");
+    assert_eq!(evidence["machine_dispatches"], 0);
+    assert_eq!(
+        evidence["module_sha256"].as_str().map(str::len),
+        Some(64),
+        "module fingerprint in evidence: {evidence}"
+    );
+    assert_eq!(count_of(&bridge, 0), 0);
+    assert_eq!(count_of(&bridge, 1), 0);
+    let name_of = |b: &NodeDesktopBridge, inst: usize| -> String {
+        match b
+            .states(inst)
+            .expect("state")
+            .into_iter()
+            .find(|(k, _)| k == "name")
+            .expect("name field")
+            .1
+        {
+            AceStateValue::Str(s) => s,
+            other => panic!("name is not Str: {other:?}"),
+        }
+    };
+    assert_eq!(name_of(&bridge, 0), "Auto", "the imported helper ran in machine code");
+    assert_eq!(name_of(&bridge, 1), "Auto");
+    let (texts, _) = host_session_display(session).expect("session display");
+    assert!(
+        texts.iter().all(|row| row.iter().any(|t| t == "Demo")),
+        "initial view text from machine code: {texts:?}"
+    );
+    let applies_before = host_session_stats(session).expect("stats").applies;
+    assert!(applies_before >= 2, "initial UI published: {applies_before}");
+
+    // Dispatch `Inc` to instance 0 (button index 0): machine code, then display.
+    push_event(0, 0);
+    assert!(matches!(
+        bridge.step(),
+        StepOutcome::Dispatched { instance: 0, msg, .. } if msg == "Inc"
+    ));
+    assert_eq!(count_of(&bridge, 0), 1);
+    assert_eq!(count_of(&bridge, 1), 0, "instance 1 stays isolated");
+    assert_eq!(displayed_count(session, 0), "1");
+    assert_eq!(displayed_count(session, 1), "0");
+    assert_eq!(bridge.evidence()["machine_dispatches"], 1);
+    let applies_after = host_session_stats(session).expect("stats").applies;
+    assert!(
+        applies_after > applies_before,
+        "UI published the updated state: {applies_before} -> {applies_after}"
+    );
+
+    // 2. Negative controls on the SAME desktop entry, each without a root name:
+    //    (a) the package-dialect entry declaring two components -> the 1105
+    //        selector refuses by name;
+    //    (b) the desktop-dialect entry with a second `node` -> the earlier
+    //        syntax refusal. Neither touches the live session.
+    for (entry, needles) in [
+        (
+            AMBIGUOUS_PACKAGE_ENTRY,
+            &[
+                "source.age.component-shape",
+                "declares 2 components",
+                "Platform",
+                "Demo",
+                "name the root node",
+            ][..],
+        ),
+        (
+            AMBIGUOUS_DESKTOP_ENTRY,
+            &["source.syntax", "expected `fn`, found `node`"][..],
+        ),
+    ] {
+        std::env::set_var("AUTO_UI_ENGINE", "ac");
+        let refused = NodeDesktopBridge::load_package(make_units(entry), "app::app", 2);
+        restore(prev.clone());
+        let err = match refused {
+            Ok(_) => panic!("a multi-component entry without a root name must be refused: {needles:?}"),
+            Err(err) => err,
+        };
+        for needle in needles {
+            assert!(err.contains(needle), "refusal must name {needle:?}, got: {err}");
+        }
+        assert_eq!(
+            host_session_stats(session).expect("stats").applies,
+            applies_after,
+            "a refused load must not publish any UI update"
+        );
+        assert_eq!(
+            bridge.evidence()["machine_dispatches"],
+            1,
+            "a refused load must not dispatch to machine code"
+        );
+
+        // The engine-level package entry into an empty directory refuses with
+        // the same diagnosis and emits no `.acmod.*` artifact.
+        let empty_dir = tempfile::tempdir().expect("empty module dir");
+        let direct_err = match auto_ui_runtime::ui::ace_ac_guest::AcGuestEngine::load_package(
+            &make_units(entry),
+            "app::app",
+            1,
+            Some(empty_dir.path()),
+            auto_ui_runtime::ui::ace_ac_guest::SourceBinding::Require,
+        ) {
+            Ok(_) => panic!("AcGuestEngine::load_package must refuse the entry: {needles:?}"),
+            Err(err) => err,
+        };
+        for needle in needles {
+            assert!(direct_err.contains(needle), "engine refusal must name {needle:?}, got: {direct_err}");
+        }
+        let emitted: Vec<_> = std::fs::read_dir(empty_dir.path())
+            .expect("read empty dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .collect();
+        assert!(
+            emitted.is_empty(),
+            "the refusal must emit zero artifacts, found {emitted:?}"
+        );
+    }
+
+    bridge.close_session().expect("close");
+    println!(
+        "PLAN103_TIMING test=v_t6_f11_desktop_load_package_default_root_and_ambiguous_refusal ms={} applies={}->{} dispatches=1 refusals=component-shape,syntax",
+        t0.elapsed().as_millis(),
+        applies_before,
+        applies_after
+    );
+}
