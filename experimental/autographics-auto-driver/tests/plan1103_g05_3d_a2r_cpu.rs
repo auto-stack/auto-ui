@@ -476,3 +476,37 @@ fn p1103_g05_3d_sweep_overlap_blocks_a2r() {
     let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
     assert!((x - start).abs() < 1e-6, "overlap blocks travel: {start} -> {x}");
 }
+
+#[test]
+fn p1103_g05_3d_overlap_token_fields_a2r() {
+    const WORLD: &str = r#"var ok=0.0
+var r_speed=10.0
+var r_clearance=0.002
+fn main_lifetick(dt float) {
+ let q=ag_sweep_aabb(1,1,0.0,0.0,0.0)
+ let hit=ag_sweep_hit(q)
+ let t=ag_sweep_t(q)
+ let nx=ag_sweep_normal(q,0)
+ let ov=ag_sweep_start_overlap(q)
+ ag_set_local(5,0,((-100.0)+(hit*5.0)))
+ ag_set_local(5,1,(50.0+(t*10.0)))
+ ag_set_local(6,0,((-150.0)+(nx*5.0)))
+ ag_set_local(6,1,100.0)
+ ag_set_visible(3,ov)
+}
+fn app_start() {}
+fn app_update(dt float) {main_lifetick(dt)}
+"#;
+    let root = std::env::var_os("AGE_EXAMPLES").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("D:/autostack/age-examples"))
+        .join("examples/g05-queries/g05-3d/generated");
+    let scene = std::fs::read_to_string(root.join("sweep/scene.agscene")).unwrap().replacen("-3.0", "0.0", 1);
+    let mut w = open_scene(&scene, WORLD, "ov-token");
+    seed(&mut w, &scene, 1);
+    tick(&mut w, 1);
+    assert_eq!(int(&mut w, "_ag_status", &[]), 0);
+    assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]) + 95.0).abs() < 1e-3, "hit 1");
+    assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(1)]) - 50.0).abs() < 1e-3, "t 0");
+    assert!((float(&mut w, "ag_local", &[Arg::Int(6), Arg::Int(0)]) + 150.0).abs() < 1e-3, "normal 0");
+    assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 1, "start_overlap 1");
+}
