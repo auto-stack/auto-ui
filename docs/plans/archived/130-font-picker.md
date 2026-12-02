@@ -18,7 +18,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-将组件库路线 CL-12 纳入实施。目标与进度登记见[组件扩展路线](../design/autoui/component-library-extension-strategy.md)。当前为 r1，8/8，已归档，交付 `74e8a391`（复审 `531809ee` 的 rebase 等价提交）。
+将组件库路线 CL-12 纳入实施。目标与进度登记见[组件扩展路线](../../design/autoui/component-library-extension-strategy.md)。当前为 r1，8/8，已归档，交付 `74e8a391`（复审 `531809ee` 的 rebase 等价提交）。
 
 ## 1. 目标
 
@@ -34,19 +34,19 @@ touched_goals: []
 
 ## 3. 技术栈
 
-复用正式包的 package.at/pac.at 依赖机制、现有主题及标准控件。原生走实际 VM/Iced，Vue 走实际生成页和浏览器。遇到缺失机制先依据 T-01 探针选取最小通用接缝。以现有包导入和[原生验证规范](../specs/runtime/native-vm-app-validation.md)的普通操作作为基线。
+复用正式包的 package.at/pac.at 依赖机制、现有主题及标准控件。原生走实际 VM/Iced，Vue 走实际生成页和浏览器。遇到缺失机制先依据 T-01 探针选取最小通用接缝。以现有包导入和[原生验证规范](../../specs/runtime/native-vm-app-validation.md)的普通操作作为基线。
 
 ## 4. 需求分析与背景调查
 
 2026-11-26 用户授权制定四项实施计划。本轮交付本仓计划和路线索引。后续同一计划的实施范围为本仓组件、消费示例、必要共享接缝及回归。外部源码供只读核验。当前无指定模型、预算、并行或跨仓写入安排。2026-12-02 用户通过 `/goal 完成计划130` 授权端到端执行（work → review → 有界修复 → merge，归属工作树 `D:/autostack/.wt/ui-130/auto-ui`，分支 `codex/ui-130-font-picker`，基线 `e9d4212a`）。
 
-本次观察 auto-ui HEAD `a69a3df4fe8c75ddf8d5d0d8af33d1e9e3810fcb`。现有交付以[规范入口](../specs/README.md)与下列源码或归档为准。T-01 复核实施基线、实际源码摘要和依赖版本。
+本次观察 auto-ui HEAD `a69a3df4fe8c75ddf8d5d0d8af33d1e9e3810fcb`。现有交付以[规范入口](../../specs/README.md)与下列源码或归档为准。T-01 复核实施基线、实际源码摘要和依赖版本。
 
 | 已核来源 | 复用位置及差额 |
 |---|---|
 | `D:/autostack/auto-reader/src/front/pages/reading_page.at`（只读）的 fonts_list、FontPick、PrefFontImport、NativeFontAccepted | Reader 有默认 serif/sans/mono、字体目录与业务保存/导入。FontPicker 接入映射以 font_id 而非显示名操作，导入继续借 Reader 原 FileDialog。产品迁移由 Reader 自身计划落地。 |
 | `crates/auto-ui-runtime/src/ui/iced/renderer/projection.rs` 的 font_family 分支与 `crates/auto-ui-runtime/src/ui/iced/assets/Inter-Regular.ttf` | 原生已有字体族和内置字体路径。T-01 验证可用映射/资源寿命及实际字形，验收字体从现存、许可可核实的资源中选，不假定任意字体在两端都已装载。 |
-| [FileDialog](../specs/ui/file-dialog.md)、[主题规范](../specs/ui/theme-scope-and-publication.md)与[渲染字体规范](../specs/runtime/rq-render-packets-and-resources.md) | 文件选择与字体资源各沿原 owner。选择一个应用内容字体不覆盖主题字体、系统字体或另一个实例。 |
+| [FileDialog](../../specs/ui/file-dialog.md)、[主题规范](../../specs/ui/theme-scope-and-publication.md)与[渲染字体规范](../../specs/runtime/rq-render-packets-and-resources.md) | 文件选择与字体资源各沿原 owner。选择一个应用内容字体不覆盖主题字体、系统字体或另一个实例。 |
 
 ## 5. 详细设计
 
@@ -59,7 +59,7 @@ touched_goals: []
 
 ### 界面参考图
 
-[FontPicker 界面设计图](../design/autoui/assets/130-font-picker-reference-v1.png)。宽面板中用勾选标记区分应用当前字体，用边框标记正在预览的候选，预览区显示真实样本文字。窄窗按列表、预览、操作栏向下排列，预览失败时提示原因并禁用确认。示例字体名称用于说明布局，实际资源由 T-01 按宿主可用字体核定。窄窗图的轮廓用来指示预览失败的资源，键盘导航仍跳过不可用项。T-03 参考布局，T-05 记录实际字形和选择读回。见[生成提示](../design/autoui/assets/component-references-127-130-prompts.md#130-fontpicker)。
+[FontPicker 界面设计图](../../design/autoui/assets/130-font-picker-reference-v1.png)。宽面板中用勾选标记区分应用当前字体，用边框标记正在预览的候选，预览区显示真实样本文字。窄窗按列表、预览、操作栏向下排列，预览失败时提示原因并禁用确认。示例字体名称用于说明布局，实际资源由 T-01 按宿主可用字体核定。窄窗图的轮廓用来指示预览失败的资源，键盘导航仍跳过不可用项。T-03 参考布局，T-05 记录实际字形和选择读回。见[生成提示](../../design/autoui/assets/component-references-127-130-prompts.md#130-fontpicker)。
 
 ### 规范增量
 
