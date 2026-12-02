@@ -1750,3 +1750,178 @@ fn plan144_script_send_unit_and_arity_rejection() {
     bridge.step();
     assert_eq!(count_of(&bridge), 42, "Int(42) payload dispatches 1-arg Set");
 }
+
+/// PLAN-145 V-02/V-03: an AC checked routed shell containing `if .dark_mode`
+/// (the `022-kanban` / `019-video-app` shape) must not be falsely rejected as
+/// `ace.desktop.view-cond-unsupported: conditional routed shell`, must dispatch
+/// shell state transitions and survive close/late/reopen, while a legacy
+/// non-checked conditional view control still rejects by name.
+#[test]
+fn plan145_ac_checked_routed_shell_conditional_view() {
+    use auto_ui_runtime::ui::ace_node_desktop::{ScriptStep, SendValue};
+
+    if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none()
+        || std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_none()
+    {
+        eprintln!("SKIP: ACE_TEXT_RUNTIME_LIB / ACE_NODE_DESKTOP_PREPARED_RUSTC not set");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("kanban_like/src/front");
+    let pages = root.join("pages");
+    std::fs::create_dir_all(&pages).unwrap();
+    let app = root.join("app.at");
+    std::fs::write(
+        &app,
+        r#"widget App {
+    routes {
+        "/" -> use board
+    }
+    msg { ToggleDarkMode }
+    model {
+        var dark_mode bool = true
+    }
+    view {
+        col {
+            button {
+                onclick: .ToggleDarkMode
+                if .dark_mode {
+                    text "🌙" {}
+                } else {
+                    text "☀️" {}
+                }
+            }
+            outlet
+        }
+    }
+    on {
+        .ToggleDarkMode -> { .dark_mode = !.dark_mode }
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pages.join("board.at"),
+        r#"widget board {
+    msg { Ping }
+    model {
+        var hits int = 0
+    }
+    view {
+        col {
+            text "Board" {}
+        }
+    }
+    on {
+        .Ping -> { .hits = .hits + 1 }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let prev = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let loaded = NodeDesktopBridge::load_app(&app, 1, &|s| s.to_string());
+    match prev {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    }
+    let mut bridge = loaded.expect("AC checked routed shell must load without view-cond rejection");
+    bridge.open().expect("open routed shell");
+
+    let dark_of = |b: &NodeDesktopBridge| -> bool {
+        match b.states(0).expect("state").into_iter().find(|(k, _)| k == "dark_mode") {
+            Some((_, AceStateValue::Bool(v))) => v,
+            other => panic!("dark_mode is not a bool cell: {other:?}"),
+        }
+    };
+    assert!(dark_of(&bridge), "initial dark_mode must be true");
+
+    bridge.install_script(vec![
+        (1, ScriptStep::Send { instance: 0, message: "ToggleDarkMode".into(), value: SendValue::Unit }),
+        (2, ScriptStep::Close),
+        (3, ScriptStep::LateClick),
+        (4, ScriptStep::Reopen),
+    ]);
+    for _ in 0..4 {
+        bridge.step();
+    }
+    assert!(!dark_of(&bridge), "ToggleDarkMode must flip dark_mode true -> false");
+    let ev = bridge.evidence();
+    assert_eq!(ev["engine"], "ac");
+    assert_eq!(ev["machine_dispatches"].as_u64(), Some(1));
+    assert!(
+        ev["errors"].as_array().is_some_and(|e| e.is_empty()),
+        "no errors expected on routed shell lifecycle: {:?}",
+        ev["errors"]
+    );
+    let sess = ev["sessions"].as_array().expect("sessions");
+    assert!(
+        sess.len() >= 4,
+        "shell + child route across close/reopen must append 4 sessions, got {}",
+        sess.len()
+    );
+    let mine = &sess[sess.len() - 4..];
+    assert_eq!(mine[0]["closed"].as_bool(), Some(true));
+    assert_eq!(mine[0]["late_dropped"].as_u64(), Some(1));
+    assert_eq!(mine[1]["closed"].as_bool(), Some(true));
+    assert_eq!(mine[2]["closed"].as_bool(), Some(false));
+    assert_eq!(mine[3]["closed"].as_bool(), Some(false));
+    assert!(
+        mine[2]["generation"].as_u64() > mine[0]["generation"].as_u64(),
+        "reopened shell must advance generation"
+    );
+    assert!(
+        ev["routes"]["transitions"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| row["path"] == "/" && row["error"].is_null())),
+        "child route `/` must mount cleanly before and after reopen: {:?}",
+        ev["routes"]
+    );
+
+    // Negative control 1: undeclared message on the AC routed shell must still
+    // reject by name (`acmod.call.rejected`) without mutating state.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "NoSuchMsg", &[]),
+        StepOutcome::DispatchRefused(ref msg) if msg.contains("acmod.call.rejected")
+    ));
+    assert!(!dark_of(&bridge), "refused dispatch must leave dark_mode unchanged");
+
+    // Negative control 2: a non-checked package (`node` with `if` outside svg)
+    // must still reject by name (`ace.desktop.view-cond-unsupported`).
+    let bad_units = vec![ace_core::source::packages::PackageModuleInput {
+        package: "app".into(),
+        version: "1.0.0".into(),
+        id: "main".into(),
+        source: r#"node BadCond {
+    msg { Toggle }
+    model {
+        var show bool = true
+    }
+    view {
+        col {
+            if .show {
+                text "hidden" {}
+            }
+        }
+    }
+    on {
+        .Toggle -> { .show = !.show }
+    }
+}
+"#
+        .into(),
+        provider: None,
+    }];
+    let err = NodeDesktopBridge::load_package(bad_units, "app::main", 1)
+        .err()
+        .expect("non-checked conditional package view must still reject");
+    assert!(
+        err.contains("ace.desktop.view-cond-unsupported"),
+        "expected view-cond-unsupported rejection, got: {err}"
+    );
+}
+

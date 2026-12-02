@@ -2120,6 +2120,11 @@ pub struct NodeDesktopBridge {
     /// engine keeps the full view/text projection, the module answers state
     /// and handlers.
     a2r_overlay: Option<super::ace_a2r_guest::A2rGuestEngine>,
+    /// PLAN-145: whether this bridge was loaded from a checked package view
+    /// before `adopt_ac_guest_package` replaced `self.engine` with
+    /// `BridgeEngine::Ac`. Lets routed shell checks recognize AC checked
+    /// packages without altering `has_checked_package_view()`'s AV queue arm.
+    checked_package_view_source: bool,
 }
 
 /// view 树投影：文本叶计数 + 按钮目标（label=StrLit、onclick=.Msg）+
@@ -3900,6 +3905,7 @@ impl NodeDesktopBridge {
             package_units: None,
             package_entry: None,
             a2r_overlay: None,
+            checked_package_view_source: false,
         })
     }
 
@@ -4082,7 +4088,7 @@ impl NodeDesktopBridge {
             )?;
         }
         let mut bridge = Self::load_package_leaf(shell_units, entry, instances)?;
-        let links = if bridge.has_checked_package_view() {
+        let links = if bridge.uses_checked_package_view_projection() {
             Vec::new()
         } else {
             if let Some(span) = ace_core::source::age_component::view_contains_cond(&node.view.tree)
@@ -4218,6 +4224,7 @@ impl NodeDesktopBridge {
             package_units: Some(ac_units.clone()),
             package_entry: Some(entry.to_string()),
             a2r_overlay: None,
+            checked_package_view_source: checked,
         };
         if super::ace_ac_guest::engine_selected() {
             bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
@@ -4340,6 +4347,12 @@ impl NodeDesktopBridge {
 
     pub(super) fn has_checked_package_view(&self) -> bool {
         matches!(&self.engine, Some(BridgeEngine::Package(engine)) if engine.has_checked_view())
+    }
+
+    pub(super) fn uses_checked_package_view_projection(&self) -> bool {
+        self.has_checked_package_view()
+            || (self.checked_package_view_source
+                && matches!(self.engine, Some(BridgeEngine::Ac(_))))
     }
 
     /// Bind a checked package to a local service before its first mount.

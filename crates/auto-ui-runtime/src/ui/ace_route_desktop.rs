@@ -120,7 +120,7 @@ impl DesktopRoutes {
             bridge.set_routed_backends(self.backends.clone());
             bridge.set_routed_store_owner(self.store_owner.clone());
             bridge.open()?;
-            if prepared.has_init && !bridge.has_checked_package_view() {
+            if prepared.has_init && !bridge.uses_checked_package_view_projection() {
                 if let Err(err) = bridge.initialize_route_page() {
                     let _ = bridge.close_for_shutdown();
                     return Err(err);
