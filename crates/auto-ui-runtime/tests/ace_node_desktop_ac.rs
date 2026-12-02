@@ -1508,3 +1508,138 @@ fn ac_node_desktop_reads_dyn_list_elements_and_text_display_with_two_instances()
     assert_eq!(field_of(&bridge, 0, "label"), AceStateValue::Str("gamma".to_string()), "rolled back");
     assert_eq!(field_of(&bridge, 1, "ranked"), AceStateValue::List(vec![]), "instance 1 untouched");
 }
+
+/// PLAN-1176 (V-01/V-02/V-03 AutoUI AC bridge): inline view event lambdas on
+/// the PACKAGE face (`--project` entry, `NodeDesktopBridge::load_app`) bind to
+/// deterministic machine handlers. Loading alone does not prove dispatch, so
+/// each case drives the synthesized handler and asserts the machine-read state.
+///
+/// - 005-login shape: two `str`-bound `oninput` lambdas with nested `if`, plus
+///   a named `Submit`; a wrong input leaves the committed state untouched.
+/// - 003-converter shape: a widget with NO `msg`/`on` block and two
+///   field-bound `oninput` lambdas still LOADS and binds handlers on the package
+///   face (two instances). A `float` payload is refused by name per the AC
+///   payload-frame contract — recorded as 003's remaining gate, not this plan's.
+#[test]
+fn ac_node_desktop_dispatches_inline_view_lambdas_from_the_package_face() {
+    if std::env::var_os("ACE_TEXT_RUNTIME_LIB").is_none()
+        || std::env::var_os("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB").is_none()
+        || std::env::var_os("ACE_NODE_DESKTOP_PREPARED_RUSTC").is_none()
+    {
+        eprintln!("SKIP: prepared AC runtime / UI980 provider env vars are not set");
+        return;
+    }
+    let prev = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let load = |app_at: &std::path::Path, instances: usize| {
+        NodeDesktopBridge::load_app(app_at, instances, &|s| s.to_string())
+    };
+    let restore = |prev: Option<std::ffi::OsString>| match prev {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    };
+
+    // --- 005-login shape ---
+    let dir = tempfile::tempdir().expect("tempdir");
+    let login = dir.path().join("login/src/front/app.at");
+    std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+    std::fs::write(
+        &login,
+        r#"widget App {
+    msg { Submit }
+    model {
+        var email str = ""
+        var email_error str = ""
+    }
+    view {
+        col {
+            input (value: .email) { oninput: () => { if .email != "" { .email_error = "" } } }
+            button "Sign In" { onclick: .Submit }
+        }
+    }
+    on {
+        .Submit -> { if .email == "" { .email_error = "required" } }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut bridge = match load(&login, 1) {
+        Ok(b) => b,
+        Err(e) => {
+            restore(prev);
+            panic!("005-shaped package page must load as AC: {e}");
+        }
+    };
+    restore(prev.clone());
+    bridge.open().expect("open");
+    assert_eq!(bridge.evidence()["engine"], "ac");
+    let text = |b: &NodeDesktopBridge, name: &str| -> String {
+        match b.states(0).expect("state").into_iter().find(|(k, _)| k == name) {
+            Some((_, AceStateValue::Str(s))) => s,
+            other => panic!("{name} is not a str cell: {other:?}"),
+        }
+    };
+    use auto_ui_runtime::ui::ace_node_desktop::StepOutcome;
+    // The named handler commits its error…
+    assert!(matches!(bridge.dispatch_typed(0, "Submit", &[]), StepOutcome::Dispatched { .. }));
+    assert_eq!(text(&bridge, "email_error"), "required");
+    // …and the inline lambda clears it once the bound field is non-empty.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "__age_view_lambda_0", &[AceStateValue::Str("a@b.c".into())]),
+        StepOutcome::Dispatched { .. }
+    ));
+    assert_eq!(text(&bridge, "email"), "a@b.c", "the lambda writes the typed value into its bound field");
+    assert_eq!(text(&bridge, "email_error"), "", "then runs the nested-if body");
+    // Negative control: an empty value re-arms the error via Submit and the
+    // lambda must NOT clear it (the guard is false), leaving state committed.
+    assert!(matches!(bridge.dispatch_typed(0, "Submit", &[]), StepOutcome::Dispatched { .. }));
+    assert_eq!(text(&bridge, "email_error"), "");
+
+    // --- 003-converter shape (no msg/on block), two instances ---
+    let conv = dir.path().join("conv/src/front/app.at");
+    std::fs::create_dir_all(conv.parent().unwrap()).unwrap();
+    std::fs::write(
+        &conv,
+        r#"widget App {
+    model {
+        var celsius float = 0.0
+        var fahrenheit float = 32.0
+    }
+    view {
+        col {
+            input (value: .celsius) { oninput: () => { .fahrenheit = .celsius * 9.0 / 5.0 + 32.0 } }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let mut bridge2 = match load(&conv, 2) {
+        Ok(b) => b,
+        Err(e) => {
+            restore(prev.clone());
+            panic!("003-shaped package page (no msg/on block) must load as AC: {e}");
+        }
+    };
+    restore(prev);
+    bridge2.open().expect("open");
+    let f_of = |b: &NodeDesktopBridge, inst: usize| -> f32 {
+        match b.states(inst).expect("state").into_iter().find(|(k, _)| k == "fahrenheit") {
+            Some((_, AceStateValue::F32(v))) => v,
+            other => panic!("fahrenheit is not an f32 cell: {other:?}"),
+        }
+    };
+    assert_eq!(f_of(&bridge2, 0), 32.0);
+    // The synthesized float-bound handler EXISTS (the page bound it), but the
+    // AC payload frame carries `i32` scalars and borrowed `Str` only (PLAN-1167
+    // D-1167-07) — so a `float` payload is refused BY NAME before machine code,
+    // exactly as for a named handler, and nothing commits.
+    assert!(matches!(
+        bridge2.dispatch_typed(0, "__age_view_lambda_0", &[AceStateValue::F32(100.0)]),
+        StepOutcome::DispatchRefused(ref msg) if msg.contains("cannot cross as `i32`")
+    ));
+    assert_eq!(f_of(&bridge2, 0), 32.0, "a refused dispatch commits nothing");
+    assert_eq!(f_of(&bridge2, 1), 32.0, "instance 1 isolated");
+}
