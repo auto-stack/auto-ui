@@ -119,6 +119,12 @@ fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+fn line_starts(text: &str) -> Vec<usize> {
+    cosmic_text::LineIter::new(text)
+        .map(|(content, _)| content.start)
+        .collect()
+}
+
 fn serve(
     store: PackageStore,
     published: &Mutex<Catalog>,
@@ -188,9 +194,7 @@ fn serve(
                 Ok(tokens) => Some(Highlight {
                     stamp: job.stamp,
                     tokens,
-                    line_starts: std::iter::once(0)
-                        .chain(job.text.match_indices('\n').map(|(index, _)| index + 1))
-                        .collect(),
+                    line_starts: line_starts(&job.text),
                 }),
                 Err(error) => {
                     counters.lock().unwrap().last_error = Some(error.to_string());
@@ -316,6 +320,29 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_coordinates_follow_editor_line_endings() {
+        let text = "é = true\rβ = true\r\ntrue";
+        let rules = br#"[{"word":"true","category":"constant"}]"#;
+        let provider = Provider::prepare(Payload::Resource, rules).unwrap();
+        let tokens = provider.highlight(text).unwrap();
+        let highlight = Highlight {
+            stamp: Stamp {
+                generation: 1,
+                revision: 1,
+            },
+            line_starts: line_starts(text),
+            tokens,
+        };
+        let overlay = Overlay(Some(Arc::new(highlight)));
+        let theme = crate::ui::code_editor::theme::current_theme();
+        for (row, width, span) in [(0, 9, 5..9), (1, 9, 5..9), (2, 4, 0..4)] {
+            let attrs = overlay.attrs(row, width, &theme);
+            let spans: Vec<_> = attrs.spans_iter().map(|(range, _)| range.clone()).collect();
+            assert_eq!(spans, [span], "row {row} of mixed line endings");
+        }
+    }
 
     #[test]
     fn queued_documents_share_one_prepared_provider() {
