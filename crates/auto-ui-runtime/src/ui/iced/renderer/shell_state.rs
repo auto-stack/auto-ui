@@ -4569,6 +4569,9 @@ pub(super) fn execute_launch_app(state: &mut crate::ui::session::DesktopSession,
         // `show_launch_unavailable`（它经旧 VM 构造占位页；ACE 派发失败
         // 不落旧 VM）。
         Err(err) if err.starts_with(crate::ui::session::ACE_DISPATCH_ERROR_PREFIX) => {
+            // 具名拒因留 stderr（宿主/验收取证：错二进制、未接线、子进程
+            // 提前退出等在此可归因）。
+            eprintln!("[session] {err}");
             push_notification(state, "error", &err);
         }
         // PLAN-002 N3（用户复核裁定 2026-09-09）：启动成功不再发通知——

@@ -35,7 +35,11 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     })?;
     let launch = auto_lang_core::vm::host_capabilities::http_service::current_http_service_launch();
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
-    if auto_ui_runtime::has_ui_keywords(&code) {
+    // PLAN-064 B-HOST-I：ACE 桌面车道被显式选中（AUTO_UI_ENGINE=ace|a2r|ac）
+    // 时，入口一律交 ACE 分支——Node 源（`node X {…}`，无 widget/app 行）同样
+    // 是 UI 入口；此前它落入下方通用解释器并以语法错退出。出面源仍由 ACE
+    // 面具名拒（VM_SESSION_FATAL），不静默回退旧 VM。
+    if auto_ui_runtime::has_ui_keywords(&code) || ace_desktop_selected() {
         return execute_vm_entry(&code, Some(path));
     }
     let path = path.to_string();

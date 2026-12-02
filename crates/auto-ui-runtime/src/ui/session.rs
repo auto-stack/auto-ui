@@ -2917,6 +2917,8 @@ pub struct AceAppRecord {
     pub pid: u32,
     /// 收编后的原生槽位 id（未收编/已回收 = None）。
     pub slot: Option<u64>,
+    /// 收编窗口的 HWND（宿主探针对其发关闭/聚焦；已回收 = None）。
+    pub hwnd: Option<isize>,
     pub title: String,
     pub state: AceAppState,
 }
@@ -4929,11 +4931,11 @@ impl DesktopSession {
                     h.wm.native_slots
                         .values()
                         .find(|s| s.pid == pid && s.state == crate::ui::native_dock::SlotState::Docked)
-                        .map(|s| s.id.0)
+                        .map(|s| (s.id.0, s.hwnd.0))
                 })
             })
             .flatten();
-        let Some(slot) = slot else {
+        let Some((slot, hwnd)) = slot else {
             self.ace_kill_child(pid);
             let why = match landing {
                 Landing::Exited => format!("子进程在开窗前退出（pid {pid}）"),
@@ -4950,6 +4952,7 @@ impl DesktopSession {
         let record = AceAppRecord {
             app: name.to_string(),
             pid,
+            hwnd: Some(hwnd),
             slot: Some(slot),
             title: launch.title.clone(),
             state: AceAppState::Docked,
@@ -5023,6 +5026,7 @@ impl DesktopSession {
                 );
                 record.state = AceAppState::Exited;
                 record.slot = None;
+                record.hwnd = None;
                 changed = true;
             }
         }
@@ -10433,6 +10437,7 @@ mod tests {
             app: "gone".to_string(),
             pid: std::process::id(),
             slot: Some(424242),
+            hwnd: Some(0),
             title: "Gone".to_string(),
             state: AceAppState::Docked,
         });
