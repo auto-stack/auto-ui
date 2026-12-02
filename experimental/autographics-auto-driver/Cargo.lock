@@ -33,6 +33,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
+name = "ace-a2x-core"
+version = "0.1.0"
+dependencies = [
+ "ace-core",
+ "ace-foreign-contract",
+]
+
+[[package]]
+name = "ace-a2x-rust"
+version = "0.1.0"
+dependencies = [
+ "ace-a2x-core",
+ "ace-core",
+ "ace-foreign-contract",
+]
+
+[[package]]
 name = "ace-artifacts"
 version = "0.1.0"
 dependencies = [
@@ -876,6 +893,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "autographics-auto-driver"
 version = "0.1.0"
 dependencies = [
+ "ace-a2x-rust",
  "ace-av",
  "ace-av-core",
  "ace-core",
@@ -889,6 +907,7 @@ dependencies = [
  "iced",
  "iced_wgpu",
  "kira",
+ "libloading",
  "miette",
  "png",
  "serde",
