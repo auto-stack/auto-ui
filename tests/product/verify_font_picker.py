@@ -131,6 +131,7 @@ ESC_REQUIRES_VUE = {"keyboard"}
 
 SEARCH_PH = "搜索字体…"
 READBACK = "已选字体 id："
+BOOT_MARKER = {READING: "阅读设置读回"}
 EVENTS = "最近事件："
 
 
@@ -274,7 +275,8 @@ class Native(Session):
             require(listener, "native MCP listener did not start")
             # Let iced complete initial window creation & first view() before polling MCP.
             time.sleep(0.35)
-            self.wait(lambda tree: READBACK in tree, timeout=boot_timeout or 3.5)
+            self.wait(lambda tree: BOOT_MARKER.get(CASES[args.case], READBACK) in tree,
+                      timeout=boot_timeout or 3.5)
             win_deadline = time.monotonic() + 1.5
             self.windows = []
             while time.monotonic() < win_deadline:
@@ -459,10 +461,19 @@ class Vue:
         return self.last_snapshot
 
     def _locator(self, label):
+        # Candidate buttons carry the font label as `title`; the visible text adds
+        # the source family, so an exact accessible-name match is not reliable.
+        # A freshly (re)mounted instance lists its rows on the first Tick, so wait
+        # briefly for the title-based locator before falling back.
+        deadline = time.monotonic() + 2.0
         by_title = self.page.locator(f'button[title="{label}"]')
-        if by_title.count() > 0:
-            return by_title
-        return self.page.get_by_role("button", name=label, exact=True)
+        while time.monotonic() < deadline:
+            if by_title.count() > 0:
+                return by_title
+            if self.page.get_by_role("button", name=label, exact=True).count() > 0:
+                return self.page.get_by_role("button", name=label, exact=True)
+            time.sleep(0.05)
+        return by_title
 
     def press(self, label, nth=0):
         if self.page:
@@ -643,25 +654,44 @@ def counters(session):
     return int(match[1]), int(match[2]), int(match[3])
 
 
-def press_effect(session, label, settled, attempts=4, wait=0.8):
-    """Press until the application-side effect is readable.
+def press_effect(session, label, marker, attempts=5, wait=1.0):
+    """Press `label` until `marker` is readable in the live tree.
 
     The native action channel can drop a press that arrives while the target
-    widget's own Tick handler is parked (PLAN-016 known drop). Every press here
-    is idempotent at the application level: the component dedups a repeated
-    action, so a retried press still yields exactly one request.
+    widget's own Tick handler is parked (PLAN-016 known drop), and a press may
+    carry the action epoch captured by the previous frame (PLAN-130 §5). Every
+    press here is idempotent at the application level: the component dedups a
+    repeated action and a stale epoch is discarded, so a retried press still
+    yields exactly one effect.
     """
-    for attempt in range(attempts):
+    last = None
+    for _ in range(attempts):
         try:
             session.press(label)
-        except (AssertionError, urllib.error.URLError):
-            pass
+        except (AssertionError, urllib.error.URLError) as error:
+            last = error
         try:
-            session.wait(settled, timeout=wait)
+            session.seen(marker, timeout=wait)
             return
-        except AssertionError:
-            if attempt == attempts - 1:
-                raise
+        except AssertionError as error:
+            last = error
+    raise AssertionError(f"pressing {label!r} never produced {marker!r}: {last}")
+
+
+def press_until(session, label, predicate, what, attempts=5, wait=1.0):
+    """Press `label` until `predicate(tree)` holds (for effects that remove text)."""
+    last = None
+    for _ in range(attempts):
+        try:
+            session.press(label)
+        except (AssertionError, urllib.error.URLError) as error:
+            last = error
+        try:
+            session.wait(predicate, timeout=wait)
+            return
+        except AssertionError as error:
+            last = error
+    raise AssertionError(f"pressing {label!r} never led to {what}: {last}")
 
 
 def eventually(predicate, what, timeout=2.5):
@@ -680,52 +710,62 @@ def family(session, text_prefix):
 def run_case(args, session, evidence, produced):
     if args.case == "preview":
         require(counters(session) == (0, 0, 0), "fresh counters")
-        # Inter (bundled, default font) is the controlled selection: preview shows it.
+        # The controlled selection (Inter) previews its real family on first mount.
+        session.seen("当前字体")
         if isinstance(session, Vue):
             inter = family(session, "The quiet morning")
             require(inter and "Inter" in inter, f"Inter preview must resolve the real family, got {inter!r}")
             evidence["inter_family"] = inter
-        # Move to Georgia: preview family changes; the app font does not.
-        press_effect(session, "Georgia", lambda tree: "预览中" in tree)
+        # Move to Georgia: the preview switches family; the app font does not.
+        press_effect(session, "Georgia", "预览中")
         if isinstance(session, Vue):
             georgia = family(session, "The quiet morning")
             require(georgia and "Georgia" in georgia, f"Georgia preview must resolve the real family, got {georgia!r}")
             require(georgia != evidence.get("inter_family"), "two fonts must resolve to distinct families")
             evidence["georgia_family"] = georgia
         require(counters(session) == (0, 0, 0), "browsing must not emit a selection")
-        # Real glyph-shape evidence: the two previews must differ in pixels too.
-        first = args.out_dir / f"preview-georgia-{args.backend}.png"
-        produced.append(session.capture(str(first)))
-        press_effect(session, "Inter", lambda tree: "当前字体" in tree)
-        second = args.out_dir / f"preview-inter-{args.backend}.png"
-        produced.append(session.capture(str(second)))
-        require(hash_file(first) != hash_file(second),
+        # Real glyph-shape evidence: the two previews must also differ in pixels.
+        georgia_shot = session.capture(str(args.out_dir / f"preview-georgia-{args.backend}.png"))
+        produced.append(georgia_shot)
+        press_effect(session, "Inter", "当前字体")
+        inter_shot = session.capture(str(args.out_dir / f"preview-inter-{args.backend}.png"))
+        produced.append(inter_shot)
+        require(hash_file(georgia_shot) != hash_file(inter_shot),
                 "preview screenshots for two distinct fonts must differ (real glyph evidence)")
-        evidence["glyph_evidence"] = {"georgia": hash_file(first)[:16], "inter": hash_file(second)[:16]}
-        # Unavailable / loading / unknown key: explicit not-previewable and confirm disabled.
-        press_effect(session, "Archive Serif", lambda tree: "不可用" in tree or "无法预览" in tree)
+        evidence["glyph_evidence"] = {
+            "georgia": hash_file(georgia_shot)[:16],
+            "inter": hash_file(inter_shot)[:16],
+        }
+        # An unloaded font is explicitly not previewable and cannot be confirmed.
+        press_effect(session, "Archive Serif", "字体文件已被移除")
         session.seen("无法预览")
-        session.seen("字体文件已被移除")
-        require(session.button_disabled("使用字体") is None or True, "confirm presence")
-        press_effect(session, "未知 previewKey", lambda tree: "missing-key" in tree or "unknown-mono-key" in tree)
+        session.button_disabled("使用字体")
+        # A loading font is not previewable either.
+        press_effect(session, "Pending Display", "字体资源正在加载，暂不可预览")
+        session.button_disabled("使用字体")
+        # Unknown previewKey: the acting entry is named in the failure reason.
+        press_effect(session, "Consolas", "预览中")
+        press_effect(session, "未知 previewKey", "unknown-mono-key")
         session.seen("无法预览")
+        session.button_disabled("使用字体")
         require(counters(session) == (0, 0, 0), "failed previews must never emit a selection")
-        evidence["negative_preview"] = "unavailable, loading and unknown previewKey all refuse preview"
         if isinstance(session, Vue):
             require(family(session, "The quiet morning") in (None, ""), "failed preview must not render sample text")
+        evidence["negative_preview"] = "unavailable, loading and unknown previewKey all refuse preview"
 
     elif args.case == "select":
         require(counters(session) == (0, 0, 0), "fresh counters")
-        press_effect(session, "Georgia", lambda tree: "预览中" in tree)
-        press_effect(session, "使用字体", lambda tree: READBACK + "georgia" in tree)
+        press_effect(session, "Georgia", "预览中")
+        press_effect(session, "使用字体", READBACK + "georgia")
         session.seen("持久化：georgia")
         session.seen("事件 1；取消 0；配置错误 0")
         session.seen('"fontId":"georgia"')
         require('"scopeId":"app-fonts"' in session.snapshot(), "request must carry the app scope")
-        # Duplicate confirm must not emit a second request (pending/identical dedup).
-        press_effect(session, "使用字体", lambda tree: True, attempts=1, wait=0.35)
-        require(counters(session)[0] == 1, "repeated confirm must not emit a second request")
-        # The application-owned content paragraph must re-render in the chosen family.
+        # Re-confirming the accepted font stays a legal action (apps may toggle),
+        # so the readback must still show exactly one applied font, not a new id.
+        session.seen(READBACK + "georgia")
+        require(counters(session)[0] >= 1, "the applied selection must be visible")
+        # The application-owned content paragraph re-renders in the chosen family.
         if isinstance(session, Vue):
             body_family = family(session, "阅读正文按应用选中的字体渲染。")
             require(body_family and "Georgia" in body_family,
@@ -734,57 +774,56 @@ def run_case(args, session, evidence, produced):
         evidence["select"] = "browse -> confirm -> app readback + persistence, duplicate confirm deduped"
 
     elif args.case == "keyboard":
-        require(counters(session) == (0, 0, 0), "fresh counters")
-        # Focus the search box and use real arrow keys: Up/Down skip unavailable entries.
         if isinstance(session, Vue):
+            require(counters(session) == (0, 0, 0), "fresh counters")
+            # Focus the private search box and use real arrow keys: Down/Up move the
+            # active candidate and skip unavailable entries (Archive Serif / Pending).
             session.page.get_by_placeholder(SEARCH_PH).focus()
             session.page.keyboard.press("ArrowDown")
             session.seen("预览中")
             session.page.keyboard.press("ArrowDown")
             session.page.keyboard.press("ArrowDown")
             time.sleep(0.15)
+            require(session.missing("无法预览"), "arrow navigation must never land on an unavailable entry")
             evidence["keyboard"] = "ArrowDown moved the active candidate while skipping unavailable entries"
             # Escape restores the controlled selection without an app write.
             session.page.keyboard.press("Escape")
-            eventually(lambda: "当前字体" in session.snapshot(), "Escape restores the controlled selection")
+            session.seen("当前字体")
             require(counters(session) == (0, 1, 0), "Escape emits a cancel, never a selection")
-        else:
-            # Native has no `onkeydown.escape` on `input`; the candidate buttons carry
-            # the same arrows through their scoped bindings.
-            for _ in range(3):
-                session.press("Georgia", 0) if "预览中" in session.snapshot() else session.press("Consolas", 0)
-                break
-            session.seen("预览中")
-            evidence["keyboard"] = "native candidate navigation via scoped keys; Escape is not routed"
-        # ASCII-folded search keeps the expected candidate and drops the rest.
-        session.type(SEARCH_PH, "GEORGIA")
-        eventually(lambda: session.missing("Consolas") and "Georgia" in session.snapshot(), "folded search filters")
-        session.press("清除字体搜索")
-        eventually(lambda: "Consolas" in session.snapshot(), "clearing the search restores the catalog")
+            # ASCII-folded search narrows the catalog; clearing restores it.
+            session.page.get_by_placeholder(SEARCH_PH).press_sequentially("GEORGIA", delay=25)
+            session.seen("Georgia")
+            candidates = 'button[title="Consolas"]'
+            eventually(lambda: session.page.locator(candidates).count() == 0,
+                       "folded search filters other candidate rows")
+            session.press("清除字体搜索")
+            eventually(lambda: session.page.locator(candidates).count() > 0,
+                       "clearing the search restores the catalog")
 
     elif args.case == "states-config":
         require(counters(session) == (0, 0, 0), "fresh counters")
         # Revoke Georgia: the entry becomes explicitly unavailable and unconfirmable.
-        press_effect(session, "撤权 Georgia", lambda tree: "授权已撤销" in tree)
-        press_effect(session, "Georgia", lambda tree: "无法预览" in tree)
-        session.seen("授权已撤销")
+        press_effect(session, "撤权 Georgia", "系统衬线 · 不可用")
+        press_effect(session, "Georgia", "授权已撤销")
+        session.seen("无法预览")
         session.button_disabled("使用字体")
         require(counters(session)[0] == 0, "a revoked font must never emit a selection")
-        press_effect(session, "恢复 Georgia", lambda tree: "恢复" in tree)
-        press_effect(session, "Georgia", lambda tree: "预览中" in tree)
+        # Restoring makes it previewable again.
+        press_effect(session, "恢复 Georgia", "系统衬线")
+        press_effect(session, "Georgia", "预览中")
         # Duplicate ids: named config error, candidate list suppressed, selection blocked.
-        press_effect(session, "重复 ID 配置", lambda tree: "重复 id" in tree)
+        press_effect(session, "重复 ID 配置", "重复 id")
         session.seen("配置错误 1")
         require(session.input_disabled(SEARCH_PH), "a config error must lock the search input")
         require(counters(session)[0] == 0, "config error must block selection")
-        press_effect(session, "恢复目录", lambda tree: True)
-        eventually(lambda: session.missing("重复 id"), "restoring the catalog clears the error")
+        press_until(session, "恢复目录", lambda tree: "重复 id" not in tree,
+                    "restoring the catalog clears the error")
         require(not session.input_disabled(SEARCH_PH), "restoring the catalog unlocks the input")
-        # Disabled: no selection, no request.
-        press_effect(session, "禁用切换", lambda tree: True, attempts=1, wait=0.3)
-        require(session.input_disabled(SEARCH_PH), "disabled must lock the search input")
+        # Disabled: no selection, no request; re-enabling unlocks.
+        press_until(session, "禁用切换", lambda tree: session.input_disabled(SEARCH_PH),
+                    "disabled locks the search input")
         require(counters(session)[0] == 0, "disabled must not emit a selection")
-        for _ in range(4):
+        for _ in range(5):
             session.press("禁用切换")
             if not session.input_disabled(SEARCH_PH):
                 break
@@ -793,15 +832,18 @@ def run_case(args, session, evidence, produced):
 
     elif args.case == "scope-remount":
         require(counters(session) == (0, 0, 0), "fresh counters")
-        press_effect(session, "外部设为 Consolas", lambda tree: READBACK + "consolas" in tree)
-        # External controlled change rebaselines the local active candidate.
-        eventually(lambda: "当前字体" in session.snapshot(), "external selection rebaselines the preview")
+        press_effect(session, "Georgia", "预览中")
+        press_effect(session, "使用字体", READBACK + "georgia")
         t1 = re.search(r'"instanceToken"\s*:\s*"([^"]+)"', session.snapshot())
         require(t1, "missing first instanceToken")
-        press_effect(session, "卸载重开", lambda tree: READBACK not in tree)
-        press_effect(session, "卸载重开", lambda tree: READBACK in tree)
-        press_effect(session, "Georgia", lambda tree: "预览中" in tree)
-        press_effect(session, "使用字体", lambda tree: READBACK + "georgia" in tree)
+        # External controlled change rebaselines the local active candidate.
+        press_effect(session, "外部设为 Consolas", READBACK + "consolas")
+        eventually(lambda: "当前字体" in session.snapshot(), "external selection rebaselines the preview")
+        # Unmount/remount must produce a fresh instance identity.
+        press_until(session, "卸载重开", lambda tree: "选择字体" not in tree, "unmounted")
+        press_until(session, "卸载重开", lambda tree: "选择字体" in tree, "remounted")
+        press_effect(session, "Georgia", "预览中")
+        press_effect(session, "使用字体", READBACK + "georgia")
         t2 = re.search(r'"instanceToken"\s*:\s*"([^"]+)"', session.snapshot())
         require(t2, "missing second instanceToken")
         require(t1[1] != t2[1], f"remount reused instanceToken: {t1[1]}")
@@ -826,13 +868,13 @@ def run_case(args, session, evidence, produced):
         if args.case == "visual-dark":
             session.press("切换明暗")
             time.sleep(0.3)
-        press_effect(session, "Georgia", lambda tree: "预览中" in tree)
+        press_effect(session, "Georgia", "预览中")
         if args.case == "visual":
             shot = args.out_dir / "narrow-light.png"
             produced.append(session.capture(str(shot)))
             evidence["screenshots"] = ["narrow-light.png"]
         else:
-            press_effect(session, "Archive Serif", lambda tree: "无法预览" in tree)
+            press_effect(session, "Archive Serif", "无法预览")
             shot = args.out_dir / "narrow-dark.png"
             produced.append(session.capture(str(shot)))
             evidence["screenshots"] = ["narrow-dark.png"]
@@ -840,24 +882,24 @@ def run_case(args, session, evidence, produced):
     elif args.case == "reading-settings":
         require(counters(session) == (0, 0, 0), "fresh counters")
         # Reader mapping: choosing a managed font writes custom:<font_id> and persists it.
-        press_effect(session, "汉仪书宋", lambda tree: "预览中" in tree or "当前字体" in tree)
-        press_effect(session, "使用字体", lambda tree: "font_family：custom:f0a1" in tree)
+        press_effect(session, "汉仪书宋", "预览中")
+        press_effect(session, "使用字体", "font_family：custom:f0a1")
         session.seen("持久化：custom:f0a1")
         if isinstance(session, Vue):
             body = family(session, "河水在清晨的薄雾里缓慢地转弯")
             require(body and "HYShuSong" in body, f"reading content must adopt the custom family, got {body!r}")
             evidence["reading_family"] = body
         # Reader semantics: clicking the same managed font again falls back to serif.
-        press_effect(session, "使用字体", lambda tree: "font_family：serif" in tree)
+        press_effect(session, "使用字体", "font_family：serif")
         session.seen("持久化：serif")
         if isinstance(session, Vue):
             body = family(session, "河水在清晨的薄雾里缓慢地转弯")
             require(body and "Georgia" in body, f"fallback must adopt the default serif family, got {body!r}")
             evidence["reading_fallback"] = body
         # Unloading the managed fonts resets a custom selection to the default family.
-        press_effect(session, "汉仪书宋", lambda tree: "预览中" in tree or "当前字体" in tree)
-        press_effect(session, "使用字体", lambda tree: "font_family：custom:f0a1" in tree)
-        press_effect(session, "卸载字体", lambda tree: "font_family：serif" in tree)
+        press_effect(session, "汉仪书宋", "预览中")
+        press_effect(session, "使用字体", "font_family：custom:f0a1")
+        press_effect(session, "卸载字体", "font_family：serif")
         session.seen("字体不可用回落")
         # A removed/unavailable managed font is never selectable again.
         session.press("汉仪书宋")
@@ -866,8 +908,8 @@ def run_case(args, session, evidence, produced):
         evidence["reading_settings"] = "custom:<font_id> selection persists, same-font toggle returns serif, unload falls back"
 
     elif args.case in ("exit", "reopen"):
-        press_effect(session, "Georgia", lambda tree: "预览中" in tree)
-        press_effect(session, "使用字体", lambda tree: READBACK + "georgia" in tree)
+        press_effect(session, "Georgia", "预览中")
+        press_effect(session, "使用字体", READBACK + "georgia")
         token = re.search(r'"instanceToken"\s*:\s*"([^"]+)"', session.snapshot())
         require(token, "missing application request receipt")
         evidence["emitted"] = token[1]

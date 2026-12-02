@@ -15,7 +15,7 @@
 // * 重复 ID / 空 ID / 非法 state 具名报错（error(str) + 可见文本）并阻止歧义选择。
 
 use auto.json
-use font_picker_util: fp_config_error, fp_config_message, fp_catalog_signature, fp_index_by_id, fp_build_rows, fp_step_active, fp_fallback_status, fp_sample_head, fp_sample_tail
+use font_picker_util: fp_config_error, fp_config_message, fp_catalog_signature, fp_index_by_id, fp_build_rows, fp_step_active, fp_fallback_status, fp_sample_head, fp_sample_tail, fp_count_list, fp_is_empty
 
 widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "", disabled: bool = false, revision: int = 0, scopeId: str = "", label: str = "", placeholder: str = "", confirmLabel: str = "", cancelLabel: str = "", resolvedKeys: str = "", layout: str = "wide", titleSuffix: str = "") {
     msg {
@@ -51,6 +51,9 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
         var preview_reason str = ""
         var preview_fallback str = ""
         var preview_active_visible bool = false
+        var fonts_empty bool = true
+        var row_count int = 0
+        var rows_sig str = ""
     }
 
     computed {
@@ -67,7 +70,7 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
         is_narrow => .layout == "narrow"
         can_clear_search => .query != "" && !.locked
         can_confirm => !.locked && .preview_active_visible && .preview_ok && .active_id != ""
-        has_fonts => .fonts.len() > 0
+        has_fonts => !.fonts_empty
         rows => .rows_cache
         q_id => f"fp-${.instance_token}-q"
         q_clear_id => f"fp-${.instance_token}-qcl"
@@ -107,9 +110,9 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
                         }
                     }
                     col (style: "w-full gap-1.5") {
-                        if !.has_fonts {
+                        if .fonts_empty {
                             text "暂无可用字体" { style: "text-xs text-muted-foreground py-2" }
-                        } else if .rows.len() == 0 {
+                        } else if .row_count == 0 {
                             text "未找到匹配字体" { style: "text-xs text-muted-foreground py-2" }
                         } else {
                             for item in .rows key: item.id {
@@ -187,9 +190,9 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
                             }
                         }
                         col (style: "w-full gap-1.5") {
-                            if !.has_fonts {
+                            if .fonts_empty {
                                 text "暂无可用字体" { style: "text-xs text-muted-foreground py-2" }
-                            } else if .rows.len() == 0 {
+                            } else if .row_count == 0 {
                                 text "未找到匹配字体" { style: "text-xs text-muted-foreground py-2" }
                             } else {
                                 for item in .rows key: item.id {
@@ -333,8 +336,10 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
                 .base_catalog_sig = catalog_sig
             }
 
+            .fonts_empty = fp_is_empty(.fonts)
             if .config_code != "" {
                 .rows_cache = []
+                .row_count = 0
                 .preview_label = ""
                 .preview_state = "配置错误"
                 .preview_ok = false
@@ -345,8 +350,14 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
                 return
             }
 
+            let view_sig str = catalog_sig + "|" + .query + "|" + .active_id
+            if view_sig == .rows_sig && .rows_sig != "" {
+                return
+            }
+            .rows_sig = view_sig
             let built List = fp_build_rows(.fonts, .query, .selectedId, .active_id, .resolvedKeys, .titleSuffix)
             .rows_cache = built
+            .row_count = fp_count_list(built)
 
             // 更新预览区快照（仅允许当前目录且当前可见的活跃候选进入有效预览）。
             var found bool = false
@@ -378,7 +389,7 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
                 .preview_ok = false
                 .preview_css_family = ""
                 .preview_fallback = ""
-                if .fonts.len() == 0 {
+                if .fonts_empty {
                     .preview_label = ""
                     .preview_state = "空目录"
                     .preview_reason = "当前目录没有可预览字体"
@@ -443,6 +454,8 @@ widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "",
             if !.preview_active_visible || !.preview_ok || .active_id == "" { return }
             // 复验：字体必须仍在当前受控目录中。
             if fp_index_by_id(.fonts, .active_id) < 0 { return }
+            // 未决期间重复确认同一 id 零新增；应用接受后再次确认仍可发（
+            // 消费方据此实现「再选当前字体」等语义，如 Reader 的 FontPick 回退）。
             if .awaiting && .requested_id == .active_id { return }
             .seq = .seq + 1
             .awaiting = true

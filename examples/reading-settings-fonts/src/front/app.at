@@ -107,7 +107,7 @@ widget App {
                 text "阅读设置读回" { style: "text-sm font-semibold" }
                 text f"font_family：${.family_label}" { style: "text-xs text-muted-foreground" }
                 text f"持久化：${.persisted}（${.persist_note}）" { style: "text-xs text-muted-foreground" }
-                text f"修订：${.revision}；事件 ${.events}；取消 ${.cancels}；错误 ${.errors}" { style: "text-xs text-muted-foreground" }
+                text f"修订：${.revision}；事件 ${.events}；取消 ${.cancels}；配置错误 ${.errors}" { style: "text-xs text-muted-foreground" }
                 text f"最近事件：${.last_event}" { style: "text-xs text-muted-foreground break-all" }
                 text f"最近错误：${.last_error}" { style: "text-xs text-muted-foreground break-all" }
                 row (style: "flex-wrap items-center gap-2") {

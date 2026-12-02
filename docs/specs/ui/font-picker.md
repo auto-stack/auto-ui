@@ -47,8 +47,8 @@
 - `selectionRequested(str)`：`{instanceToken, scopeId, baseRevision, seq, fontId}`。
 - `cancelled(str)`：`{instanceToken, scopeId, baseRevision}`，撤销本地活跃候选，不修改应用字体。
 - `error(str)`：`{code, message}`，配置签名变化时通知一次，同时以可见文本
-  `font-picker: …` 呈现并锁定修改路径。码表：`invalid-font-record`、`empty-font-id`、
-  `duplicate-font-id`、`invalid-font-state`、`invalid-resolved-keys`、`invalid-layout`。
+  `font-picker: …` 呈现并锁定修改路径。码表：`empty-font-id`、`duplicate-font-id`、
+  `invalid-font-state`、`invalid-resolved-keys`、`invalid-layout`。
 
 ## 派生语义（双端一致）
 

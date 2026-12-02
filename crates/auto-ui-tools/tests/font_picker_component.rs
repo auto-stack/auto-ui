@@ -791,6 +791,13 @@ widget App {
     assert_eq!(ep_first, ep_second, "both instances start from the same local epoch");
     model.on_with_input_for_instance(
         "FontPicker",
+        &format!("FocusItem\u{1f}i\u{1f}{ep_second}\u{1f}s\u{1f}consolas"),
+        None,
+        Some(&second),
+    );
+    settle(&mut model);
+    model.on_with_input_for_instance(
+        "FontPicker",
         &format!("Confirm\u{1f}i\u{1f}{ep_second}"),
         None,
         Some(&second),
@@ -800,7 +807,7 @@ widget App {
     assert_eq!(read_root(&model, "a_picks").as_int(), 0);
     let b_payload: serde_json::Value =
         serde_json::from_str(read_root(&model, "b_last").as_str()).unwrap();
-    assert_eq!(b_payload["fontId"], "georgia");
+    assert_eq!(b_payload["fontId"], "consolas");
     assert_eq!(b_payload["scopeId"], "b");
 }
 

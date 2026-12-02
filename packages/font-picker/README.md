@@ -91,7 +91,6 @@ dep font_picker {
 | `duplicate-font-id` | 目录出现重复 id |
 | `empty-font-id` | 记录缺少非空 id |
 | `invalid-font-state` | `state` 不是三档之一 |
-| `invalid-font-record` | 目录项不是对象 |
 | `invalid-resolved-keys` | `resolvedKeys` 不是 JSON 对象 |
 | `invalid-layout` | `layout` 不是 `wide`/`narrow` |
 

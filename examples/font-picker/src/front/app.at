@@ -175,7 +175,8 @@ widget App {
 
         .Sink(payload str) -> {
             .errors = .errors + 1
-            .last_error = payload
+            let err = json.parse(payload)
+            .last_error = "" + err.code
         }
 
         .RevokeGeorgia -> {

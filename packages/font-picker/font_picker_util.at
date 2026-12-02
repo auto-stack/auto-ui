@@ -13,39 +13,33 @@
 
 use auto.json
 
-fn fp_is_object(fp_val) bool {
-    return json.stringify(fp_val).starts_with("{")
-}
-
-fn fp_is_text(fp_val) bool {
-    return json.stringify(fp_val).starts_with("\"")
-}
-
-fn fp_has(fp_rec, fp_field str) bool {
-    return json.has_key(json.stringify(fp_rec), fp_field)
-}
-
+/// 读取字符串字段。VM 轨性能纪律：直接成员访问 + 单次 try/catch，
+/// 不做逐字段 stringify/parse（T-05 实测逐字段解析把 50ms Tick 压到 27k 步并反复 park）。
 fn fp_str_field(fp_rec, fp_field str) str {
-    if !fp_is_object(fp_rec) || !fp_has(fp_rec, fp_field) { return "" }
-    let raw str = json.stringify(fp_rec)
+    var value str = ""
     try {
-        let obj = json.parse(raw)
-        if fp_field == "id" { return if fp_is_text(obj.id) { "" + obj.id } else { "" } }
-        if fp_field == "label" { return if fp_is_text(obj.label) { "" + obj.label } else { "" } }
-        if fp_field == "family" { return if fp_is_text(obj.family) { "" + obj.family } else { "" } }
-        if fp_field == "sourceLabel" { return if fp_is_text(obj.sourceLabel) { "" + obj.sourceLabel } else { "" } }
-        if fp_field == "previewKey" { return if fp_is_text(obj.previewKey) { "" + obj.previewKey } else { "" } }
-        if fp_field == "state" { return if fp_is_text(obj.state) { "" + obj.state } else { "" } }
-        if fp_field == "errorMessage" { return if fp_is_text(obj.errorMessage) { "" + obj.errorMessage } else { "" } }
-        if fp_field == "fallbackNote" { return if fp_is_text(obj.fallbackNote) { "" + obj.fallbackNote } else { "" } }
-    } catch {}
-    return ""
+        if fp_field == "id" { value = "" + fp_rec.id }
+        else if fp_field == "label" { value = "" + fp_rec.label }
+        else if fp_field == "family" { value = "" + fp_rec.family }
+        else if fp_field == "sourceLabel" { value = "" + fp_rec.sourceLabel }
+        else if fp_field == "previewKey" { value = "" + fp_rec.previewKey }
+        else if fp_field == "state" { value = "" + fp_rec.state }
+        else if fp_field == "errorMessage" { value = "" + fp_rec.errorMessage }
+        else if fp_field == "fallbackNote" { value = "" + fp_rec.fallbackNote }
+    } catch {
+        return ""
+    }
+    // Vue 轨缺失字段读成 JS 的 "undefined"/"null" 字面量（VM 轨抛错被捕获）——
+    // 双端统一折叠为空串（字体记录不会以这两个词作真实字段值）。
+    if value == "undefined" || value == "null" || value == "nil" { return "" }
+    return value
 }
 
 fn fp_bool_field(fp_rec, fp_field str) bool {
-    if !fp_is_object(fp_rec) || !fp_has(fp_rec, fp_field) { return false }
-    if fp_field == "cjkSupported" {
-        return fp_rec.cjkSupported == true
+    try {
+        if fp_field == "cjkSupported" { return fp_rec.cjkSupported == true }
+    } catch {
+        return false
     }
     return false
 }
@@ -119,6 +113,7 @@ pub fn fp_normalize_resolved_keys(fp_raw str) str {
 }
 
 /// 校验 FontPicker 配置（fonts / resolvedKeys / layout），合法返回 ""，否则具名错误码。
+/// 与 fp_str_field 同律：直接成员访问，不逐字段 stringify。
 pub fn fp_config_error(fp_fonts List, fp_resolved_keys str, fp_layout str) str {
     if fp_layout != "" && fp_layout != "wide" && fp_layout != "narrow" {
         return "invalid-layout"
@@ -130,14 +125,11 @@ pub fn fp_config_error(fp_fonts List, fp_resolved_keys str, fp_layout str) str {
     var i int = 0
     while i < fp_fonts.len() {
         let rec = fp_fonts[i]
-        if !fp_is_object(rec) { return "invalid-font-record" }
-        if !fp_has(rec, "id") || !fp_is_text(rec.id) { return "empty-font-id" }
-        let fid str = ("" + rec.id).trim()
+        let fid str = fp_str_field(rec, "id").trim()
         if fid == "" { return "empty-font-id" }
         if fp_contains_str(seen, fid) { return "duplicate-font-id" }
         seen.push(fid)
-        if !fp_has(rec, "state") || !fp_is_text(rec.state) { return "invalid-font-state" }
-        let st str = "" + rec.state
+        let st str = fp_str_field(rec, "state")
         if st != "available" && st != "loading" && st != "unavailable" {
             return "invalid-font-state"
         }
@@ -150,7 +142,6 @@ pub fn fp_config_message(fp_code str) str {
     if fp_code == "duplicate-font-id" { return "font-picker: 字体目录存在重复 id，已阻止歧义选择" }
     if fp_code == "empty-font-id" { return "font-picker: 字体记录缺少非空 id" }
     if fp_code == "invalid-font-state" { return "font-picker: state 仅支持 available / loading / unavailable" }
-    if fp_code == "invalid-font-record" { return "font-picker: 字体目录项必须为对象记录" }
     if fp_code == "invalid-resolved-keys" { return "font-picker: resolvedKeys 必须为 JSON 对象" }
     if fp_code == "invalid-layout" { return "font-picker: layout 仅支持 wide / narrow" }
     return ""
@@ -288,6 +279,20 @@ pub fn fp_display_label(fp_rec) str {
     let fam str = fp_str_field(fp_rec, "family").trim()
     if fam != "" { return fam }
     return fp_str_field(fp_rec, "id").trim()
+}
+
+/// 列表元素计数（List 形参经调用点materialize，避免直接对 prop 的 VmRef 求 len）。
+pub fn fp_count_list(fp_items List) int {
+    var n int = 0
+    while n < fp_items.len() {
+        n = n + 1
+    }
+    return n
+}
+
+/// 目录是否为空（List 形参同律）。
+pub fn fp_is_empty(fp_items List) bool {
+    return fp_count_list(fp_items) == 0
 }
 
 /// 按 label / family 子串匹配（ASCII A-Z 折叠，非 ASCII 按原字符）。
