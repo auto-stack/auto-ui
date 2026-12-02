@@ -48,6 +48,7 @@
 | `host.consumer_credentials` | 否 | 以桌面注册 App ID 为键、以受管凭据引用为值的非空映射（PLAN-134） | 与 `host.credential` 互斥，消费 App 未登记或凭据不可用时拒绝启动独立后端 |
 | `instance_key` | 否 | 受管实例键，`[A-Za-z0-9._:-]`、≤96；缺席 = 条目 `id` | 非法字符/超长/空 → 具名拒绝 |
 | `data_root` | 否 | 规范化数据根（`%VAR%`/`$VAR` 展开）；参与实例身份 | 空串/控制符 → 具名拒绝 |
+| `strict_identity` | 否 | 严格受管服务身份核验开关（PLAN-141，默认 `false`） | 为 `true` 但缺 `health_interface` 或缺非空 `bin` → 具名拒绝 |
 
 公开声明纪律：`env`/`host.env` 中出现疑似凭据键（`cred|token|secret|passwd|
 password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 位偶数长 hex）一律
@@ -86,6 +87,7 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
   其余等到预算截止（2xx 早到不提前 ready）。就绪不推导数据库写成功，业务提交
   仍以服务回执为准。
 - **无 `health_interface` 声明**时保持既有语义：**只读状态行前缀 `HTTP/1.x 2`**——2xx 前缀即就绪，不读 body、不核 framing/字节预算、**不要求完整响应头**（与旧 `tcp_ping` 的"首段字节前缀判定"逐字同义；超大/截断/怪 framing body、头块永不终止均不影响就绪）。spawn 后轮询同理：非 2xx 继续等，2xx 结束（HTTP 503 初始态不构成终局拒绝）。
+- **严格受管身份联动（PLAN-141）**：当 `strict_identity: true` 时，健康裁决 `Ready` 仅是就绪前提而非单独的信任依据；还必须通过 §6 的受管监听归属、进程存活、创建时刻与映像路径核验，才允许复用并投递宿主配置与凭据。
 
 ## 4. 服务进程配置（spawn env）
 
@@ -101,7 +103,9 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
   投递方式：子进程 `Command`/`TrackedSpawn` 的 env，并在 spawn 前剔除继承的
   同名键（宿主历史值不得泄漏/覆盖）。
 - 键集合：`<NAME>_DAEMON=<url>`（`daemon_env_key` 派生：大写蛇形 + `_DAEMON`）、
+  严格身份核验通过时的 `<NAME>_DAEMON_PID=<pid>`（`daemon_pid_env_key` 派生，如 `AUTO_GET_DAEMON_PID`，承载实际监听回环端口的受管服务进程 PID）、
   `host.env` literal、`host.credential.env` = 受管 policy 解析值。
+- 拒绝投递与陈旧继承剔除（PLAN-141）：启用 `strict_identity: true` 的 daemon 在身份核验失败、冲突或查询失败时一律按 `Invalid` 具名拒绝（不落入 Rust 后端的 Offline 回退）；对允许在无受管下载能力下继续启动的消费方（如 AutoScape 原生子进程回退浏览器原下载），宿主仍须向子进程应用剔除清单（`host_strip_env`），强制移除陈旧继承的 `<NAME>_DAEMON`、`<NAME>_DAEMON_PID`、`host.env` 及全部声明凭据键。
 - 消费 App 身份：声明了 `consumer_credentials` 的 daemon 只对带身份的解析给出配置（PLAN-134）。受管 VM 后端由 `DesktopBackends` 以 App 注册 ID 解析；native exe 应用子进程同样以其注册 ID 解析（PLAN-135，`launch_app_outproc`；已知限制：按 App 目录名启动且目录名与注册 ID 不同的 App，解析时使用的仍是启动名，因而拿不到按 App 签发的凭据）；进程内路径不带身份，不获得凭据。
 - 受管凭据解析：读 `path`（或缺省 `<base_dir>/fp-policy.json`），在
   `entries[]` 中按 `principal` 命中取 `field`；值必须非空、无空白/控制符、
@@ -129,16 +133,14 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
 - 互斥：Windows 以锁文件 `share_mode(0)` 独占打开实现单写者（等价 named
   mutex）；进程异常退出由 OS 关闭句柄释放，无陈旧锁。非 Windows 为
   `create_new` + 陈旧 TTL 回退（Windows 是合同平台）。
-- 实例标记：就绪后写 `{instance_key, data_root, port, pid, started_at}`，**按
-  端口**定位（同端点唯一 owner）。
-- ensure 序：快路径探测 → `Ready` 且身份一致（或缺席）→ 复用；否则取锁 →
-  **锁内二次探测** → 仅 `NoListener` 才 spawn → 同接口轮询 → 就绪后写标记 →
-  释放锁。取锁失败 = 输家：在 `lock_wait` 内有界轮询，见到 `Ready` 即按身份
-  复用；锁释放则重试；超时具名 Offline（携带最后裁决）。失败/超时回收本次
-  标记并释放锁。
-- 身份冲突：同端点、标记身份不一致（不同数据根/实例键）→ **具名拒绝**，不得
-  悄悄采用另一数据根的库。标记缺席（手工启动的服务）仅在健康接口已核验时
-  允许复用，并记录 owner 未知。
+- 实例标记：就绪后原子替换写入 `{instance_key, data_root, port, pid, started_at, process_creation_time?, executable_path?, generation, host_pid?}`，**按端口**定位（同端点唯一 owner）。`pid` 记录实际受管服务进程 PID，`host_pid` 记录拉起它的宿主 PID，明确区分宿主与服务监听进程。
+- ensure 序（兼容模式，`strict_identity: false`）：快路径探测 → `Ready` 且身份一致（或缺席）→ 复用；否则取锁 → **锁内二次探测** → 仅 `NoListener` 才 spawn → 同接口轮询 → 就绪后写标记 → 释放锁。取锁失败 = 输家：在 `lock_wait` 内有界轮询，见到 `Ready` 即按身份复用；锁释放则重试；超时具名 Offline（携带最后裁决）。失败/超时回收本次标记并释放锁。
+- 身份冲突：同端点、标记身份不一致（不同数据根/实例键）→ **具名拒绝**，不得悄悄采用另一数据根的库。标记缺席（手工启动的服务）仅在兼容模式且健康接口已核验时允许复用，并记录 owner 未知。
+- 严格受管服务身份绑定（PLAN-141，`strict_identity: true`，Windows 正式桌面 IPv4 回环）：
+  1. **首次启动**：宿主在释放子进程句柄前经 `child.as_raw_handle()` 采集 `(pid, GetProcessTimes creation_time, QueryFullProcessImageNameW 规范化路径)`；轮询到 `Ready` 后，必须经 `GetExtendedTcpTable(AF_INET, TCP_TABLE_OWNER_PID_LISTENER)` 核实 `127.0.0.1:<port>` 存在唯一精确回环监听者（且无 `0.0.0.0:<port>` 通配冲突）且其 PID 等于刚启动的子进程 PID，同时确认进程存活（`WaitForSingleObject == WAIT_TIMEOUT`）、创建时刻与声明 `bin` 路径一致，再以 Windows `MoveFileExW` 原子替换写入完整标记并复核一次，方才返回已核验身份（`VerifiedDaemonInstance`）。
+  2. **可信复用与并发安全**：绝不允许标记缺席、旧格式缺少 `process_creation_time`/`executable_path`、监听 PID 不符、PID 复用（创建时刻变化）、映像路径不符或系统查询失败时复用。快路径遇到缺标记或监听暂未收敛时，先落入单实例锁门以避免与正在启动写标记的并发赢家竞态；在锁内确认 `Ready` 仍无法通过严格核验时，立即终局具名拒绝，不 spawn、不投递凭据。
+  3. **重启与代次失效**：服务退出后端口返回 `NoListener`，锁内先记录旧 `generation` 并删除陈旧标记，再重新 spawn 新实例、核验新 PID 与新创建时刻后递增 `generation` 写回；若端口在旧服务退出后被未受管同接口服务抢占，旧标记核验立即失败并拒绝投递。
+  4. **平台边界**：非 Windows 平台遇到 `strict_identity: true` 时 fail-closed 具名拒绝，不降级为无身份复用。
 
 ## 7. 共享 provider 生命周期与后端去重
 
@@ -160,6 +162,7 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
 | 仅 `env` | 服务进程多投递 literal；端口键仍权威 |
 | `host.*` | 仅独立进程后端投递；in-proc 见 §5 缺口 |
 | `instance_key`/`data_root` | 跨进程门 + 身份核对；缺失 = 条目 id + 无数据根身份 |
+| `strict_identity: true`（PLAN-141） | Windows 回环监听 PID + 存活 + 创建时刻 + 映像路径严格绑定；失败按 `Invalid` 拒绝投递并剔除陈旧继承键；缺席保持兼容模式 |
 | pac `back_process: "managed"`（§13） | VM 后端走独立受管子进程；未声明 `api: "vm"` 仍走进程内会话（零变化） |
 | 未知字段 | 按 manifest 既有宽容（忽略），不阻断启动 |
 
@@ -180,13 +183,17 @@ password|apikey|api_key`，大小写不敏感）或形似凭据的值（≥32 �
 - Reader：宿主后端 env 键固定 `<NAME>_DAEMON`（`015_NOTES_DAEMON`）+ 自有凭据
   键（`NOTES_FP_CRED` 由 `host.credential.env` 声明）；`NOTES_DAEMON` 保持
   独立/测试覆盖语义。
-- 诊断只暴露：实例身份（`instance_key/port/data_root`）、健康裁决、policy
-  主体/路径/字段，不含任何凭据值。
+- AutoGet 严格身份消费接口（PLAN-141）：
+  - 宿主在核验通过后投递 `AUTO_GET_DAEMON`、`AUTO_GET_DAEMON_PID`（实际监听 PID）与按消费 App 签发的凭据（AutoScape 为 `AUTOGET_HANDOFF_CRED`；下载中心与 Explorer 为各自 `DOWNLOADS_FP_CRED`）。
+  - 生命周期边界：宿主在子进程启动投递时刻担保端点归属，不动态改写已运行子进程环境。AutoScape 原生客户端每次发送带凭据请求前按 `GetExtendedTcpTable` 核对监听 PID == `AUTO_GET_DAEMON_PID`，不符则零请求并回退浏览器原下载；服务重启后须经桌面宿主重启消费进程以获取新代次身份。
+  - 诊断只暴露：实例身份（`instance_key/port/data_root/pid/creation_time/generation/bin`）、健康裁决、policy 主体/路径/字段，不含任何凭据值。
 
 ## 11. 当前缺口与不可达（如实记录）
 
 - in-proc 宿主凭据隔离（§5）需 auto-lang 显式上下文；本版只保证不写全局。
   需要凭据的 VM 后端经 §13 的显式独立模式获得与 Rust 后端同等的子进程投递。
+- 受管 VM 后端（下载中心与 Explorer 代理）在桌面启动期受宿主严格身份门保护；运行期服务重启后的代理侧主动 TCP 监听表复核因 AutoLang VM 标准库尚无对应 FFI 未覆盖，现行合同要求重启服务时随同重启桌面代理。
+- `strict_identity: true` 首版仅覆盖 Windows 正式桌面与 IPv4 回环端点（`127.0.0.1`），非 Windows 平台 fail-closed 拒绝。
 - 真实 Vue `DesktopBackends` 的 Rust 后端编译/启动档未在 PLAN-083 执行
   （`PLAN053_PROBE_DIR` 门）；共享判定与端口豁免有单测，子进程 env 投递有
   接线与用例，但"真后端首请求看到配置"的端到端证据归 OS 联合验收。

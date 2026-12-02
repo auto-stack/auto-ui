@@ -1,24 +1,22 @@
-//! PLAN-083 T-03：daemon 跨进程启动协调（D-04）。
+//! PLAN-083 T-03 + PLAN-141：daemon 跨进程启动协调与受管服务身份核验。
 //!
-//! 目标（Windows 本地共享服务）：两个独立宿主同时冷启同一声明 daemon 时，
-//! **只允许 spawn 一次**；输家有限等待后复用已验证实例；失败/进程退出/
-//! 超时释放所有权；不同数据根与相同端点必须具名拒绝；普通端口占用仍拒绝。
+//! 目标（Windows 本地共享服务）：
+//! - 两个独立宿主同时冷启同一声明 daemon 时，**只允许 spawn 一次**；输家有限等待后
+//!   复用已验证实例；失败/进程退出/超时释放所有权；不同数据根与相同端点必须具名拒绝；
+//!   普通端口占用仍拒绝。
+//! - 当声明启用 `strict_identity: true`（如 AutoGet）时，在投递宿主配置和受管凭据前，
+//!   额外核验 `127.0.0.1:<port>` 的实际 IPv4 TCP 监听进程就是当前受管实例：
+//!   1. 首次启动在释放子进程句柄前捕获 `(pid, creation_time, executable_path)`，就绪后
+//!      核对唯一精确回环监听者 == `spawned.pid`（无 `0.0.0.0` 冲突）、存活、创建时刻与
+//!      规范化映像路径，再原子写入 `InstanceMarker`（`pid` 为服务监听 PID，附 `host_pid`、
+//!      `process_creation_time`、`executable_path`、`generation`）。
+//!   2. 可信复用绝不允许 marker 缺席或缺少进程身份字段；必须实时核对 TCP 监听表、存活、
+//!      创建时刻（防 PID 复用）与声明可执行路径。
+//!   3. 服务退出重启时，锁内见 `NoListener` 先清陈旧 marker 再重启并递增代次；未受管占用者
+//!      存活时具名拒绝，不 spawn、不投递凭据。
 //!
-//! 机制（不引入新依赖）：
-//! - **互斥**：Windows 以 `share_mode(0)` 独占打开锁文件（等价 named mutex 的
-//!   单写者语义；进程退出由 OS 关闭句柄自动释放，无陈旧锁）。非 Windows
-//!   回退 `create_new` + Drop 删除 + 陈旧 TTL（Windows 是合同平台）。
-//! - **身份**：`user + instance_key + port + 规范化 data_root` 的 blake3 短哈希
-//!   （文件名）与完整规范化串（标记文件内容）；仅靠路径文本别名或进程内
-//!   `DID_SPAWN` 标记不算身份。
-//! - **实例标记**：赢家在就绪后写 `{instance_key, data_root, port, pid,
-//!   started_at}`；输家复用前核对标记——端点相同但身份不同 → 具名冲突拒绝。
-//!   标记缺席（例如开发者手工启动的服务）只允许在健康接口已核验下复用，
-//!   并记录 owner 未知。
-//!
-//! 与 [`super::osconfig_daemon`] 的关系：本模块只做"谁可以 spawn"的门，
-//! 健康核验/就绪预算/接口合同全部复用 [`super::osconfig_daemon::ensure_generic_io`]
-//! 族语义（同 [`GenericDaemon`] 定义）。
+//! 与 [`super::osconfig_daemon`] 的关系：本模块负责"谁可以 spawn 与端点归属核验"，
+//! 健康核验/就绪预算/接口合同全部复用 [`super::osconfig_daemon::ensure_generic_io`] 族语义。
 
 use std::path::{Path, PathBuf};
 
@@ -113,10 +111,90 @@ fn current_user() -> String {
 }
 
 fn normalize_path_text(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let stripped = raw
+        .strip_prefix("//?/")
+        .or_else(|| raw.strip_prefix("//./"))
+        .unwrap_or(&raw);
+    let trimmed = stripped.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 规范化可执行文件路径（优先 canonicalize 消除相对段，剥除 Windows `\\?\` 前缀，
+/// 统一 `/` 分隔并在 Windows 上小写化，供声明 `bin` 与 OS 映像路径精确比对）。
+pub fn normalize_executable_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalize_path_text(&resolved)
+}
+
+/// 宿主刚拉起的 daemon 进程身份（在释放子进程句柄前采集，避免 PID 复用竞态）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnedProcess {
+    pub pid: u32,
+    pub creation_time: Option<u64>,
+    pub executable_path: Option<String>,
+}
+
+/// 指定端口在 IPv4 TCP 监听表中的实际监听归属。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoopbackListeners {
+    /// 绑定在 `127.0.0.1:<port>` 的监听进程 PID 列表（去重）。
+    pub loopback_pids: Vec<u32>,
+    /// 绑定在 `0.0.0.0:<port>` 的监听进程 PID 列表（去重；用于识别通配占用冲突）。
+    pub wildcard_pids: Vec<u32>,
+}
+
+/// 实时查询到的进程生命周期与映像身份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessIdentityInfo {
+    pub pid: u32,
+    pub alive: bool,
+    pub creation_time: Option<u64>,
+    pub executable_path: Option<String>,
+}
+
+/// 已通过严格身份核验的受管 daemon 公开身份（不含任何凭据）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedDaemonInstance {
+    pub instance_key: String,
+    pub data_root: Option<String>,
+    pub port: u16,
+    /// 实际监听 `127.0.0.1:<port>` 的受管服务进程 PID。
+    pub pid: u32,
+    /// Windows FILETIME（100ns UTC）进程创建时刻，用于防 PID 复用。
+    pub creation_time: u64,
+    /// 规范化可执行文件路径。
+    pub executable_path: String,
+    /// 实例代次（每次重启单调递增）。
+    pub generation: u64,
+    /// 拉起该实例的宿主进程 PID（诊断区分宿主与服务）。
+    pub host_pid: Option<u32>,
+}
+
+impl VerifiedDaemonInstance {
+    /// 非敏感公开描述（诊断/日志用，绝不含凭据）。
+    pub fn describe(&self) -> String {
+        format!(
+            "instance_key={} port={} pid={} creation_time={} gen={} bin={}",
+            self.instance_key,
+            self.port,
+            self.pid,
+            self.creation_time,
+            self.generation,
+            self.executable_path
+        )
+    }
+}
+
+/// `ensure_shared_verified_io` 的结果：保留原 [`DaemonStatus`] 并附带已核验公开身份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedEnsureOutcome {
+    pub status: DaemonStatus,
+    pub verified: Option<VerifiedDaemonInstance>,
 }
 
 /// 实例标记（赢家写；输家核对身份）。
@@ -126,13 +204,27 @@ pub struct InstanceMarker {
     #[serde(default)]
     pub data_root: Option<String>,
     pub port: u16,
+    /// 实际 daemon 服务监听进程 PID（兼容旧测试回退为调用方 PID）。
     pub pid: u32,
     pub started_at: u64,
+    /// PLAN-141：受管服务进程创建时刻（Windows FILETIME 100ns UTC；旧格式缺席为 None）。
+    #[serde(default)]
+    pub process_creation_time: Option<u64>,
+    /// PLAN-141：规范化服务可执行路径（旧格式缺席为 None）。
+    #[serde(default)]
+    pub executable_path: Option<String>,
+    /// PLAN-141：受管实例代次（每次重启单调递增；旧格式缺席为 0）。
+    #[serde(default)]
+    pub generation: u64,
+    /// PLAN-141：拉起该实例的宿主 PID（明确区分宿主与服务监听 PID）。
+    #[serde(default)]
+    pub host_pid: Option<u32>,
 }
 
 impl InstanceMarker {
-    /// 以自身进程身份写标记（就绪后调用）。
+    /// 以自身进程身份写标记（兼容既有非严格调用与单测）。
     pub fn write_for(identity: &InstanceIdentity) -> Result<Self, String> {
+        let prev_gen = Self::read(identity).map(|m| m.generation).unwrap_or(0);
         let marker = Self {
             instance_key: identity.instance_key.clone(),
             data_root: identity
@@ -141,21 +233,68 @@ impl InstanceMarker {
                 .map(|path| normalize_path_text(path)),
             port: identity.port,
             pid: std::process::id(),
-            started_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or(0),
+            started_at: current_unix_secs(),
+            process_creation_time: None,
+            executable_path: None,
+            generation: prev_gen.saturating_add(1),
+            host_pid: Some(std::process::id()),
         };
+        Self::write_atomic(identity, &marker)?;
+        Ok(marker)
+    }
+
+    /// PLAN-141：写入包含真实受管服务进程身份的标记（原子替换，防并发半截读）。
+    pub fn write_managed(
+        identity: &InstanceIdentity,
+        spawned: &SpawnedProcess,
+        prev_generation: u64,
+    ) -> Result<Self, String> {
+        let marker = Self {
+            instance_key: identity.instance_key.clone(),
+            data_root: identity
+                .data_root
+                .as_deref()
+                .map(|path| normalize_path_text(path)),
+            port: identity.port,
+            pid: spawned.pid,
+            started_at: current_unix_secs(),
+            process_creation_time: spawned.creation_time,
+            executable_path: spawned.executable_path.clone(),
+            generation: prev_generation.saturating_add(1),
+            host_pid: Some(std::process::id()),
+        };
+        Self::write_atomic(identity, &marker)?;
+        Ok(marker)
+    }
+
+    fn write_atomic(identity: &InstanceIdentity, marker: &Self) -> Result<(), String> {
         let path = identity.marker_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("实例标记目录不可建（{}）：{err}", parent.display()))?;
         }
         let body =
-            serde_json::to_vec(&marker).map_err(|err| format!("实例标记序列化失败：{err}"))?;
-        std::fs::write(&path, body)
-            .map_err(|err| format!("实例标记写入失败（{}）：{err}", path.display()))?;
-        Ok(marker)
+            serde_json::to_vec(marker).map_err(|err| format!("实例标记序列化失败：{err}"))?;
+        let tmp_name = format!(
+            "port-{}.instance.tmp.{}.{}",
+            identity.port,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp_path = path
+            .parent()
+            .map(|p| p.join(&tmp_name))
+            .unwrap_or_else(|| PathBuf::from(&tmp_name));
+        std::fs::write(&tmp_path, &body)
+            .map_err(|err| format!("实例标记临时文件写入失败（{}）：{err}", tmp_path.display()))?;
+        if let Err(err) = replace_file_atomic(&tmp_path, &path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("实例标记替换失败（{}）：{err}", path.display()));
+        }
+        Ok(())
     }
 
     /// 读取（缺席/损坏 → None；不把坏标记当身份）。
@@ -175,13 +314,324 @@ impl InstanceMarker {
     /// 非敏感描述（日志用）。
     pub fn describe(&self) -> String {
         format!(
-            "instance_key={} port={} data_root={} pid={}",
+            "instance_key={} port={} data_root={} pid={} gen={}",
             self.instance_key,
             self.port,
             self.data_root.as_deref().unwrap_or("<none>"),
-            self.pid
+            self.pid,
+            self.generation
         )
     }
+}
+
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+    extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+    let src: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            src.as_ptr(),
+            dst.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::rename(from, to).map_err(|err| err.to_string())
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// PLAN-141：Windows 原生 IPv4 回环监听表与进程身份核验（零新增 Cargo 依赖）
+// ─────────────────────────────────────────────────────────────────────────
+
+/// 查询 IPv4 TCP 监听表中指定端口的监听归属（区分 `127.0.0.1` 与 `0.0.0.0`）。
+#[cfg(windows)]
+pub fn query_loopback_listeners(port: u16) -> Result<LoopbackListeners, String> {
+    use std::ffi::c_void;
+    const AF_INET: u32 = 2;
+    const TCP_TABLE_OWNER_PID_LISTENER: u32 = 3;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibTcpRowOwnerPid {
+        state: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+        owning_pid: u32,
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            tcp_table: *mut c_void,
+            size: *mut u32,
+            order: i32,
+            af: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    let mut size: u32 = 0;
+    let first = unsafe {
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut size,
+            0,
+            AF_INET,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        )
+    };
+    if first != ERROR_INSUFFICIENT_BUFFER && first != 0 {
+        return Err(format!("GetExtendedTcpTable 预查询失败（错误码 {first}）"));
+    }
+    if (size as usize) < std::mem::size_of::<u32>() {
+        size = std::mem::size_of::<u32>() as u32;
+    }
+
+    let mut buffer = Vec::new();
+    for _ in 0..4 {
+        buffer.resize(size as usize, 0u8);
+        let status = unsafe {
+            GetExtendedTcpTable(
+                buffer.as_mut_ptr() as *mut c_void,
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if status == 0 {
+            break;
+        }
+        if status == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        return Err(format!("GetExtendedTcpTable 查询失败（错误码 {status}）"));
+    }
+
+    if buffer.len() < std::mem::size_of::<u32>() {
+        return Err("GetExtendedTcpTable 返回缓冲区过短".to_string());
+    }
+    let count = u32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
+    let row_size = std::mem::size_of::<MibTcpRowOwnerPid>();
+    let required = std::mem::size_of::<u32>().saturating_add(count.saturating_mul(row_size));
+    if buffer.len() < required {
+        return Err(format!(
+            "GetExtendedTcpTable 缓冲区截断（len={} < required={}）",
+            buffer.len(),
+            required
+        ));
+    }
+
+    let loopback_ip = u32::from_ne_bytes([127, 0, 0, 1]);
+    let wildcard_ip = u32::from_ne_bytes([0, 0, 0, 0]);
+    let mut out = LoopbackListeners::default();
+    let rows_base = unsafe { buffer.as_ptr().add(std::mem::size_of::<u32>()) };
+    for index in 0..count {
+        let row = unsafe {
+            std::ptr::read_unaligned(rows_base.add(index * row_size) as *const MibTcpRowOwnerPid)
+        };
+        let local_port = (((row.local_port & 0xFF) << 8) | ((row.local_port >> 8) & 0xFF)) as u16;
+        if local_port != port {
+            continue;
+        }
+        if row.local_addr == loopback_ip {
+            if !out.loopback_pids.contains(&row.owning_pid) {
+                out.loopback_pids.push(row.owning_pid);
+            }
+        } else if row.local_addr == wildcard_ip {
+            if !out.wildcard_pids.contains(&row.owning_pid) {
+                out.wildcard_pids.push(row.owning_pid);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+pub fn query_loopback_listeners(_port: u16) -> Result<LoopbackListeners, String> {
+    Err("当前平台不支持 Windows IPv4 TCP 监听进程核验".to_string())
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct WinFileTime {
+    low_date_time: u32,
+    high_date_time: u32,
+}
+
+#[cfg(windows)]
+impl WinFileTime {
+    fn as_u64(self) -> u64 {
+        ((self.high_date_time as u64) << 32) | (self.low_date_time as u64)
+    }
+}
+
+/// 从已持有的 Windows 进程句柄采集存活态、创建时刻与规范化映像路径
+/// （供 `RealDaemonIo::spawn_with_identity` 在释放 `Child` 前零竞态采集）。
+#[cfg(windows)]
+pub(crate) fn query_process_identity_from_handle(
+    pid: u32,
+    handle: *mut std::ffi::c_void,
+) -> Result<ProcessIdentityInfo, String> {
+    use std::ffi::c_void;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation_time: *mut WinFileTime,
+            exit_time: *mut WinFileTime,
+            kernel_time: *mut WinFileTime,
+            user_time: *mut WinFileTime,
+        ) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    if handle.is_null() {
+        return Err(format!("进程句柄为空（pid={pid}）"));
+    }
+    let wait = unsafe { WaitForSingleObject(handle, 0) };
+    let alive = match wait {
+        WAIT_TIMEOUT => true,
+        WAIT_OBJECT_0 => false,
+        other => {
+            return Err(format!(
+                "WaitForSingleObject 判定进程存活失败（pid={pid}，返回值 {other:#x}）"
+            ))
+        }
+    };
+
+    let mut creation = WinFileTime::default();
+    let mut exit = WinFileTime::default();
+    let mut kernel = WinFileTime::default();
+    let mut user = WinFileTime::default();
+    let times_ok = unsafe {
+        GetProcessTimes(
+            handle,
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    let creation_time = if times_ok != 0 && creation.as_u64() != 0 {
+        Some(creation.as_u64())
+    } else {
+        None
+    };
+
+    let mut buf_len: usize = 1024;
+    let mut executable_path = None;
+    loop {
+        let mut buf = vec![0u16; buf_len];
+        let mut out_len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut out_len) };
+        if ok != 0 {
+            let text = String::from_utf16_lossy(&buf[..out_len as usize]);
+            if !text.is_empty() {
+                executable_path = Some(normalize_executable_path(Path::new(&text)));
+            }
+            break;
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INSUFFICIENT_BUFFER && buf_len < 32_768 {
+            buf_len *= 2;
+            continue;
+        }
+        break;
+    }
+
+    Ok(ProcessIdentityInfo {
+        pid,
+        alive,
+        creation_time,
+        executable_path,
+    })
+}
+
+/// 按 PID 查询进程存活态、创建时刻与规范化映像路径。
+/// 按 PID 查询进程存活态、创建时刻与规范化映像路径。
+/// 进程不存在返回 `Ok(None)`；权限不足或系统调用失败返回 `Err`（fail-closed）。
+#[cfg(windows)]
+pub fn query_process_identity(pid: u32) -> Result<Option<ProcessIdentityInfo>, String> {
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    if pid == 0 {
+        return Ok(None);
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INVALID_PARAMETER {
+            return Ok(None);
+        }
+        return Err(format!("OpenProcess(pid={pid}) 失败（错误码 {err}）"));
+    }
+    struct HandleGuard(*mut c_void);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    let _guard = HandleGuard(handle);
+    query_process_identity_from_handle(pid, handle).map(Some)
+}
+
+#[cfg(not(windows))]
+pub fn query_process_identity(_pid: u32) -> Result<Option<ProcessIdentityInfo>, String> {
+    Err("当前平台不支持 Windows 进程身份核验".to_string())
 }
 
 /// 跨进程启动锁（Drop 释放；Windows 由句柄关闭释放）。
@@ -317,7 +767,6 @@ fn open_exclusive(path: &Path) -> Result<(std::fs::File, bool), OpenError> {
     {
         Ok(file) => Ok((file, true)),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            // 陈旧回收：存在超过 120s 视为崩溃遗留（仅在无共享句柄可判定的平台）。
             let stale = std::fs::metadata(path)
                 .and_then(|meta| meta.modified())
                 .ok()
@@ -348,6 +797,8 @@ pub struct SharedEnsureOptions {
     pub budget: std::time::Duration,
     /// 输家等待赢家的上限（≤ `budget`）。
     pub lock_wait: std::time::Duration,
+    /// PLAN-141：是否启用严格受管服务身份核验（缺省 `false`，保留既有兼容模式）。
+    pub strict_identity: bool,
 }
 
 impl Default for SharedEnsureOptions {
@@ -355,6 +806,7 @@ impl Default for SharedEnsureOptions {
         Self {
             budget: std::time::Duration::from_secs(5),
             lock_wait: std::time::Duration::from_secs(5),
+            strict_identity: false,
         }
     }
 }
@@ -370,8 +822,8 @@ fn probe(
     io.health(&spec)
 }
 
-/// 复用前的身份核对：标记在场必须一致；缺席仅允许在健康已核验下复用。
-fn verify_owner(identity: &InstanceIdentity) -> Result<Option<InstanceMarker>, String> {
+/// 兼容模式复用前的身份核对：标记在场必须一致；缺席仅允许在健康已核验下复用。
+fn verify_owner_compat(identity: &InstanceIdentity) -> Result<Option<InstanceMarker>, String> {
     match InstanceMarker::read(identity) {
         Some(marker) if !marker.matches(identity) => Err(format!(
             "端口 {} 已被不同实例占用（本机期望 {}；在位 {}）——拒绝共享，需由 profile/实例键隔离",
@@ -383,62 +835,320 @@ fn verify_owner(identity: &InstanceIdentity) -> Result<Option<InstanceMarker>, S
     }
 }
 
-/// 共享 daemon 的跨进程 ensure（spawn 至多一次）。
-///
-/// 冻结语义：
-/// 1. 先探测：`Ready` 且标记一致（或缺席）→ 复用（不 spawn、不取锁）。
-/// 2. 取锁：成功 → 锁内二次探测（他人可能刚就绪）→ 仍无监听才 spawn →
-///    轮询同一接口 → 就绪后写实例标记 → 释放锁。
-/// 3. 取锁失败（输家）→ 在 `lock_wait` 内有界轮询健康：`Ready` + 身份一致 →
-///    复用；锁释放 → 重试取锁；预算耗尽 → 具名 Offline（最后裁决）。
-/// 4. 失败/超时：回收本次写入的标记、释放锁（进程退出亦由 OS 释放）。
+/// 严格模式身份核验错误分类：区分明确冲突与可能由并发写标记窗口导致的未就绪。
+#[derive(Debug, Clone)]
+enum StrictVerifyError {
+    /// 明确身份冲突（如不同实例键/数据根或映像路径不符）。
+    Conflict(String),
+    /// 缺少标记、陈旧标记或当前监听者与标记不一致（快路径需回落到锁门终判）。
+    Unverified(String),
+    /// 系统 TCP 监听表或进程查询失败（fail-closed）。
+    QueryFailed(String),
+}
+
+impl StrictVerifyError {
+    fn into_reason(self) -> String {
+        match self {
+            StrictVerifyError::Conflict(r)
+            | StrictVerifyError::Unverified(r)
+            | StrictVerifyError::QueryFailed(r) => r,
+        }
+    }
+}
+
+/// 核验端口的精确 IPv4 回环监听者恰好唯一且为 `expected_pid`。
+fn verify_unique_loopback_listener(
+    port: u16,
+    expected_pid: u32,
+    io: &mut dyn DaemonIo,
+) -> Result<(), StrictVerifyError> {
+    let listeners = io
+        .query_loopback_listeners(port)
+        .map_err(|err| StrictVerifyError::QueryFailed(format!("端口 {port} 监听归属查询失败：{err}")))?;
+    if !listeners.wildcard_pids.is_empty() {
+        return Err(StrictVerifyError::Unverified(format!(
+            "端口 {port} 存在非回环通配监听者（0.0.0.0 pids={:?}），拒绝采信服务身份",
+            listeners.wildcard_pids
+        )));
+    }
+    match listeners.loopback_pids.as_slice() {
+        [actual] if *actual == expected_pid => Ok(()),
+        [] => Err(StrictVerifyError::Unverified(format!(
+            "端口 127.0.0.1:{port} 当前无 IPv4 监听记录（期望受管 pid={expected_pid}）"
+        ))),
+        [actual] => Err(StrictVerifyError::Unverified(format!(
+            "端口 127.0.0.1:{port} 实际监听进程 pid={actual} 与受管记录 pid={expected_pid} 不匹配"
+        ))),
+        many => Err(StrictVerifyError::Unverified(format!(
+            "端口 127.0.0.1:{port} 存在多个监听进程 {:?}，无法唯一归属受管 pid={expected_pid}",
+            many
+        ))),
+    }
+}
+
+/// 严格核验进程存活、创建时刻与规范化映像路径。
+fn verify_live_process(
+    pid: u32,
+    expected_creation_time: u64,
+    expected_bin: &str,
+    io: &mut dyn DaemonIo,
+) -> Result<(), StrictVerifyError> {
+    let info = io
+        .inspect_process(pid)
+        .map_err(|err| StrictVerifyError::QueryFailed(format!("受管进程 pid={pid} 身份查询失败：{err}")))?;
+    let Some(info) = info else {
+        return Err(StrictVerifyError::Unverified(format!(
+            "受管服务进程 pid={pid} 已退出"
+        )));
+    };
+    if !info.alive {
+        return Err(StrictVerifyError::Unverified(format!(
+            "受管服务进程 pid={pid} 不再存活"
+        )));
+    }
+    if info.creation_time != Some(expected_creation_time) {
+        return Err(StrictVerifyError::Unverified(format!(
+            "受管服务进程 pid={pid} 创建时刻不匹配（期望 {expected_creation_time}，实际 {:?}；疑似 PID 复用或旧代次）",
+            info.creation_time
+        )));
+    }
+    match info.executable_path.as_deref() {
+        Some(actual) if actual == expected_bin => Ok(()),
+        other => Err(StrictVerifyError::Conflict(format!(
+            "监听进程 pid={pid} 可执行路径不匹配（期望 {expected_bin}，实际 {}）",
+            other.unwrap_or("<不可读>")
+        ))),
+    }
+}
+
+/// 严格模式复用核验：marker 必须存在且完整，且与实时监听表、进程存活、创建时刻和
+/// 声明 `bin` 路径全部一致。
+fn verify_strict_owner(
+    identity: &InstanceIdentity,
+    expected_bin: &str,
+    io: &mut dyn DaemonIo,
+) -> Result<VerifiedDaemonInstance, StrictVerifyError> {
+    let Some(marker) = InstanceMarker::read(identity) else {
+        return Err(StrictVerifyError::Unverified(format!(
+            "端口 {} 缺少受管实例标记，当前监听者身份不可验证",
+            identity.port
+        )));
+    };
+    if !marker.matches(identity) {
+        return Err(StrictVerifyError::Conflict(format!(
+            "端口 {} 已被不同实例占用（本机期望 {}；在位 {}）——拒绝共享，需由 profile/实例键隔离",
+            identity.port,
+            identity.normalized(),
+            marker.describe()
+        )));
+    }
+    if marker.pid == 0 {
+        return Err(StrictVerifyError::Unverified(format!(
+            "端口 {} 的受管实例标记 pid 非法（0）",
+            identity.port
+        )));
+    }
+    let Some(creation_time) = marker.process_creation_time else {
+        return Err(StrictVerifyError::Unverified(format!(
+            "端口 {} 的实例标记缺少进程创建时刻（陈旧标记），身份不可验证",
+            identity.port
+        )));
+    };
+    let Some(marker_bin) = marker.executable_path.as_deref() else {
+        return Err(StrictVerifyError::Unverified(format!(
+            "端口 {} 的实例标记缺少可执行路径（陈旧标记），身份不可验证",
+            identity.port
+        )));
+    };
+    if marker_bin != expected_bin {
+        return Err(StrictVerifyError::Conflict(format!(
+            "端口 {} 的受管实例标记指向不同可执行文件（期望 {expected_bin}，标记 {marker_bin}）",
+            identity.port
+        )));
+    }
+    verify_unique_loopback_listener(identity.port, marker.pid, io)?;
+    verify_live_process(marker.pid, creation_time, expected_bin, io)?;
+    Ok(VerifiedDaemonInstance {
+        instance_key: marker.instance_key,
+        data_root: marker.data_root,
+        port: marker.port,
+        pid: marker.pid,
+        creation_time,
+        executable_path: marker_bin.to_string(),
+        generation: marker.generation,
+        host_pid: marker.host_pid,
+    })
+}
+
+/// 共享 daemon 的跨进程 ensure（兼容入口，仅返回 [`DaemonStatus`]）。
 pub fn ensure_shared_io(
     generic: &GenericDaemon,
     identity: &InstanceIdentity,
     io: &mut dyn DaemonIo,
     options: &SharedEnsureOptions,
 ) -> DaemonStatus {
+    ensure_shared_verified_io(generic, identity, io, options).status
+}
+
+/// PLAN-141：共享 daemon 跨进程 ensure，返回 [`DaemonStatus`] 以及严格模式下的
+/// [`VerifiedDaemonInstance`]。
+///
+/// 冻结语义：
+/// - `options.strict_identity == false`：保持 PLAN-083 既有兼容模式（仅修正 spawn 后
+///   marker 写入真实服务进程 PID）。
+/// - `options.strict_identity == true`：
+///   1. 快路径 `Ready` + `verify_strict_owner` 通过 → 立即复用；冲突 → 立即拒绝；
+///      未就绪/缺 marker → 落入单实例锁门（防止与正在启动写 marker 的赢家竞态）。
+///   2. 输家等待：在 `lock_wait` 内持续探测 `Ready` 且 `verify_strict_owner` 通过即复用；
+///      冲突立即拒绝；锁释放后重试取锁。
+///   3. 锁内：
+///      - `Ready` → `verify_strict_owner` 通过即复用；否则终局具名拒绝且不 spawn。
+///      - `NoListener` → 记录旧代次并删除旧 marker → spawn 并即时采集子进程身份 →
+///        轮询至 `Ready` 且实际监听者 == spawned + 存活 + 创建时刻 + 映像路径一致 →
+///        原子写新 marker → 复核一次后返回 `Running` + `Some(VerifiedDaemonInstance)`。
+pub fn ensure_shared_verified_io(
+    generic: &GenericDaemon,
+    identity: &InstanceIdentity,
+    io: &mut dyn DaemonIo,
+    options: &SharedEnsureOptions,
+) -> SharedEnsureOutcome {
+    let expected_bin = if options.strict_identity {
+        let Some(bin_path) = generic.bin.as_deref() else {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` 启用严格身份核验但未配置 bin，拒绝复用未验证服务",
+                    generic.name
+                )),
+                verified: None,
+            };
+        };
+        if generic.health_interface.is_none() {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` 启用严格身份核验但未声明 health_interface",
+                    generic.name
+                )),
+                verified: None,
+            };
+        }
+        Some(normalize_executable_path(bin_path))
+    } else {
+        None
+    };
+
     let started = std::time::Instant::now();
     let deadline = started + options.budget;
     let lock_deadline = started + options.lock_wait;
 
-    // 1. 快路径：已就绪（含手工/他人启动）→ 身份核对 → 复用。
+    // 1. 快路径：已就绪 → 身份核对 → 复用。
     let first = probe(io, generic, std::time::Duration::from_millis(250));
     if matches!(first, HealthVerdict::Ready) {
-        return match verify_owner(identity) {
-            Ok(_) => DaemonStatus::Running(generic.url.clone()),
-            Err(reason) => DaemonStatus::Offline(reason),
-        };
+        if let Some(expected_bin) = expected_bin.as_deref() {
+            match verify_strict_owner(identity, expected_bin, io) {
+                Ok(verified) => {
+                    return SharedEnsureOutcome {
+                        status: DaemonStatus::Running(generic.url.clone()),
+                        verified: Some(verified),
+                    }
+                }
+                Err(StrictVerifyError::Conflict(reason)) => {
+                    return SharedEnsureOutcome {
+                        status: DaemonStatus::Offline(reason),
+                        verified: None,
+                    }
+                }
+                Err(StrictVerifyError::Unverified(_)) | Err(StrictVerifyError::QueryFailed(_)) => {
+                    // 落入第 2 步单实例锁门：若另一宿主正在写 marker，输家可等待收敛；
+                    // 若无人持锁，锁内二次探测将直接终局具名拒绝。
+                }
+            }
+        } else {
+            return match verify_owner_compat(identity) {
+                Ok(_) => SharedEnsureOutcome {
+                    status: DaemonStatus::Running(generic.url.clone()),
+                    verified: None,
+                },
+                Err(reason) => SharedEnsureOutcome {
+                    status: DaemonStatus::Offline(reason),
+                    verified: None,
+                },
+            };
+        }
     }
 
     // 2. 取锁 → 锁内二次检查 → 仅无监听才 spawn。
     let mut last = first;
+    let mut last_identity_err: Option<String> = None;
     loop {
         match InstanceLock::try_acquire(identity) {
             LockOutcome::Acquired(lock) => {
-                let outcome =
-                    ensure_under_lock(generic, identity, io, &mut last, deadline, options.budget);
+                let outcome = ensure_under_lock(
+                    generic,
+                    identity,
+                    io,
+                    &mut last,
+                    deadline,
+                    options.budget,
+                    expected_bin.as_deref(),
+                );
                 // 锁在成功/失败后都释放：失败可让下一次冷启重试。
                 drop(lock);
                 return outcome;
             }
-            LockOutcome::Io(reason) => return DaemonStatus::Offline(reason),
+            LockOutcome::Io(reason) => {
+                return SharedEnsureOutcome {
+                    status: DaemonStatus::Offline(reason),
+                    verified: None,
+                }
+            }
             LockOutcome::Busy => {
                 // 3. 输家：有界等待 + 复用已验证实例。
                 if std::time::Instant::now() >= lock_deadline {
-                    return DaemonStatus::Offline(format!(
-                        "daemon `{}` 跨进程启动等待超时（{}ms；最后裁决：{}）",
-                        generic.name,
-                        options.lock_wait.as_millis(),
-                        last.reason()
-                    ));
+                    let detail = last_identity_err
+                        .clone()
+                        .unwrap_or_else(|| last.reason());
+                    return SharedEnsureOutcome {
+                        status: DaemonStatus::Offline(format!(
+                            "daemon `{}` 跨进程启动等待超时（{}ms；最后裁决：{}）",
+                            generic.name,
+                            options.lock_wait.as_millis(),
+                            detail
+                        )),
+                        verified: None,
+                    };
                 }
                 let verdict = probe(io, generic, std::time::Duration::from_millis(250));
                 if matches!(verdict, HealthVerdict::Ready) {
-                    return match verify_owner(identity) {
-                        Ok(_) => DaemonStatus::Running(generic.url.clone()),
-                        Err(reason) => DaemonStatus::Offline(reason),
-                    };
+                    if let Some(expected_bin) = expected_bin.as_deref() {
+                        match verify_strict_owner(identity, expected_bin, io) {
+                            Ok(verified) => {
+                                return SharedEnsureOutcome {
+                                    status: DaemonStatus::Running(generic.url.clone()),
+                                    verified: Some(verified),
+                                }
+                            }
+                            Err(StrictVerifyError::Conflict(reason)) => {
+                                return SharedEnsureOutcome {
+                                    status: DaemonStatus::Offline(reason),
+                                    verified: None,
+                                }
+                            }
+                            Err(other) => {
+                                last_identity_err = Some(other.into_reason());
+                            }
+                        }
+                    } else {
+                        return match verify_owner_compat(identity) {
+                            Ok(_) => SharedEnsureOutcome {
+                                status: DaemonStatus::Running(generic.url.clone()),
+                                verified: None,
+                            },
+                            Err(reason) => SharedEnsureOutcome {
+                                status: DaemonStatus::Offline(reason),
+                                verified: None,
+                            },
+                        };
+                    }
                 }
                 last = verdict;
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -447,7 +1157,7 @@ pub fn ensure_shared_io(
     }
 }
 
-/// 锁内路径：二次探测 → spawn → 同接口轮询 → 写标记。
+/// 锁内路径：二次探测 → spawn → 同接口轮询 → 身份核验 → 原子写标记。
 fn ensure_under_lock(
     generic: &GenericDaemon,
     identity: &InstanceIdentity,
@@ -455,66 +1165,275 @@ fn ensure_under_lock(
     last: &mut HealthVerdict,
     deadline: std::time::Instant,
     budget: std::time::Duration,
-) -> DaemonStatus {
+    expected_bin: Option<&str>,
+) -> SharedEnsureOutcome {
     let verdict = probe(io, generic, std::time::Duration::from_millis(800));
     match verdict {
         HealthVerdict::Ready => {
-            return match verify_owner(identity) {
-                Ok(_) => DaemonStatus::Running(generic.url.clone()),
-                Err(reason) => DaemonStatus::Offline(reason),
+            if let Some(expected_bin) = expected_bin {
+                return match verify_strict_owner(identity, expected_bin, io) {
+                    Ok(verified) => SharedEnsureOutcome {
+                        status: DaemonStatus::Running(generic.url.clone()),
+                        verified: Some(verified),
+                    },
+                    Err(err) => SharedEnsureOutcome {
+                        status: DaemonStatus::Offline(format!(
+                            "daemon `{}` 端口 {} 身份核验失败：{}（占用者存活，未 spawn）",
+                            generic.name,
+                            identity.port,
+                            err.into_reason()
+                        )),
+                        verified: None,
+                    },
+                };
             }
+            return match verify_owner_compat(identity) {
+                Ok(_) => SharedEnsureOutcome {
+                    status: DaemonStatus::Running(generic.url.clone()),
+                    verified: None,
+                },
+                Err(reason) => SharedEnsureOutcome {
+                    status: DaemonStatus::Offline(reason),
+                    verified: None,
+                },
+            };
         }
         HealthVerdict::NoListener => {}
         other => {
-            // R-1/F-1：**旧语义（无 interface 声明）**与 `ensure_generic_io`
-            // 同义——ping 不通就 spawn（2xx 之外的状态/端口占用都算"未就绪"，
-            // 由 spawn 后轮询收敛）。只有声明了 interface 才把"占用者不匹配"
-            // 当终局拒绝。
             if generic.health_interface.is_some() {
-                // 锁内已确认占用者不是目标服务：不 spawn、不向其投递配置。
                 *last = other.clone();
-                return DaemonStatus::Offline(format!(
-                    "daemon `{}` 端口 {} 不可复用：{}（占用者存活，未 spawn）",
-                    generic.name,
-                    identity.port,
-                    other.reason()
-                ));
+                return SharedEnsureOutcome {
+                    status: DaemonStatus::Offline(format!(
+                        "daemon `{}` 端口 {} 不可复用：{}（占用者存活，未 spawn）",
+                        generic.name,
+                        identity.port,
+                        other.reason()
+                    )),
+                    verified: None,
+                };
             }
             *last = other;
         }
     }
 
     let Some(path) = &generic.bin else {
-        return DaemonStatus::Offline(format!(
-            "daemon `{}` 未配置 bin（apps.manifest daemon.bin 缺席，只探不孵；health {} 不通）",
-            generic.name, generic.url
-        ));
+        return SharedEnsureOutcome {
+            status: DaemonStatus::Offline(format!(
+                "daemon `{}` 未配置 bin（apps.manifest daemon.bin 缺席，只探不孵；health {} 不通）",
+                generic.name, generic.url
+            )),
+            verified: None,
+        };
     };
-    if let Err(err) = io.spawn(path, &generic.spawn_env()) {
-        return DaemonStatus::Offline(format!(
-            "daemon `{}` spawn {} 失败: {err}",
-            generic.name,
-            path.display()
-        ));
+
+    // 重启前记录旧代次并清理陈旧 marker，避免新实例就绪前的窗口内被误读。
+    let prev_generation = InstanceMarker::read(identity)
+        .map(|marker| marker.generation)
+        .unwrap_or(0);
+    if expected_bin.is_some() {
+        let _ = std::fs::remove_file(identity.marker_path());
     }
+
+    let spawned = match io.spawn_with_identity(path, &generic.spawn_env()) {
+        Ok(spawned) => spawned,
+        Err(err) => {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` spawn {} 失败: {err}",
+                    generic.name,
+                    path.display()
+                )),
+                verified: None,
+            }
+        }
+    };
+
+    // 严格模式必须立即拿到已启动进程的 PID、创建时刻与规范化映像路径。
+    let strict_spawned = if let Some(expected_bin) = expected_bin {
+        let Some(mut proc_info) = spawned.clone() else {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` 严格身份核验失败：spawn 未返回受管进程身份",
+                    generic.name
+                )),
+                verified: None,
+            };
+        };
+        if proc_info.pid == 0 {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` 严格身份核验失败：spawn 返回非法 pid=0",
+                    generic.name
+                )),
+                verified: None,
+            };
+        }
+        // 若 spawn 未直接填充 creation_time/executable_path，则立即按 PID 补查一次。
+        if proc_info.creation_time.is_none() || proc_info.executable_path.is_none() {
+            match io.inspect_process(proc_info.pid) {
+                Ok(Some(inspected)) => {
+                    if proc_info.creation_time.is_none() {
+                        proc_info.creation_time = inspected.creation_time;
+                    }
+                    if proc_info.executable_path.is_none() {
+                        proc_info.executable_path = inspected.executable_path;
+                    }
+                }
+                Ok(None) => {
+                    return SharedEnsureOutcome {
+                        status: DaemonStatus::Offline(format!(
+                            "daemon `{}` 刚启动的受管进程 pid={} 已提前退出",
+                            generic.name, proc_info.pid
+                        )),
+                        verified: None,
+                    }
+                }
+                Err(err) => {
+                    return SharedEnsureOutcome {
+                        status: DaemonStatus::Offline(format!(
+                            "daemon `{}` 刚启动进程 pid={} 身份不可查：{err}",
+                            generic.name, proc_info.pid
+                        )),
+                        verified: None,
+                    }
+                }
+            }
+        }
+        let Some(creation_time) = proc_info.creation_time else {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` 严格身份核验失败：无法获取进程 pid={} 的创建时刻",
+                    generic.name, proc_info.pid
+                )),
+                verified: None,
+            };
+        };
+        let actual_bin = proc_info.executable_path.as_deref().unwrap_or("<不可读>");
+        if actual_bin != expected_bin {
+            return SharedEnsureOutcome {
+                status: DaemonStatus::Offline(format!(
+                    "daemon `{}` 严格身份核验失败：启动进程 pid={} 映像路径不匹配（期望 {expected_bin}，实际 {actual_bin}）",
+                    generic.name, proc_info.pid
+                )),
+                verified: None,
+            };
+        }
+        Some((proc_info, creation_time))
+    } else {
+        None
+    };
 
     // spawn 后按同一接口轮询（2xx 早到不算 ready；错接口立即拒绝）。
     let mut marker_written = false;
     let mut result: Option<String> = None;
+    let mut verified_out: Option<VerifiedDaemonInstance> = None;
+    let mut last_identity_err: Option<String> = None;
+
     loop {
+        // 严格模式：若刚启动的子进程在就绪前已退出，立即具名失败，避免空等预算。
+        if let (Some(expected_bin), Some((proc_info, creation_time))) =
+            (expected_bin, strict_spawned.as_ref())
+        {
+            match verify_live_process(proc_info.pid, *creation_time, expected_bin, io) {
+                Ok(()) => {}
+                Err(StrictVerifyError::Conflict(reason))
+                | Err(StrictVerifyError::QueryFailed(reason)) => {
+                    result = Some(format!(
+                        "daemon `{}` 启动后进程身份异常：{reason}",
+                        generic.name
+                    ));
+                    break;
+                }
+                Err(StrictVerifyError::Unverified(reason)) => {
+                    result = Some(format!(
+                        "daemon `{}` 受管进程在就绪前退出或失效：{reason}",
+                        generic.name
+                    ));
+                    break;
+                }
+            }
+        }
+
         let poll_verdict = probe(io, generic, std::time::Duration::from_millis(250));
         match poll_verdict {
             HealthVerdict::Ready => {
-                // 就绪即写身份标记（失败不推翻就绪，但记录）。
-                if let Err(err) = InstanceMarker::write_for(identity) {
-                    eprintln!(
-                        "[plan083] 实例标记写入失败（daemon `{}`）：{err}",
-                        generic.name
-                    );
+                if let (Some(expected_bin), Some((proc_info, creation_time))) =
+                    (expected_bin, strict_spawned.as_ref())
+                {
+                    // 核验端口实际监听者就是本次启动的受管进程。
+                    if let Err(err) =
+                        verify_unique_loopback_listener(identity.port, proc_info.pid, io)
+                    {
+                        match err {
+                            StrictVerifyError::QueryFailed(reason) => {
+                                result = Some(format!(
+                                    "daemon `{}` 就绪期监听归属查询失败：{reason}",
+                                    generic.name
+                                ));
+                                break;
+                            }
+                            other => {
+                                last_identity_err = Some(other.into_reason());
+                                // 继续等到截止，防止极端调度下监听表或竞态尚未收敛；
+                                // 若持续不匹配则超时具名拒绝，绝不写 marker 也不投递凭据。
+                            }
+                        }
+                    } else if let Err(err) =
+                        verify_live_process(proc_info.pid, *creation_time, expected_bin, io)
+                    {
+                        result = Some(format!(
+                            "daemon `{}` 就绪期进程身份复核失败：{}",
+                            generic.name,
+                            err.into_reason()
+                        ));
+                        break;
+                    } else {
+                        match InstanceMarker::write_managed(identity, proc_info, prev_generation) {
+                            Ok(_) => {
+                                marker_written = true;
+                                // 原子写完标记后再做一次完整严格核验，确保持久状态与实时监听一致。
+                                match verify_strict_owner(identity, expected_bin, io) {
+                                    Ok(verified) => {
+                                        verified_out = Some(verified);
+                                        break;
+                                    }
+                                    Err(err) => {
+                                        result = Some(format!(
+                                            "daemon `{}` 写入受管标记后复核失败：{}",
+                                            generic.name,
+                                            err.into_reason()
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                result = Some(format!(
+                                    "daemon `{}` 严格模式实例标记写入失败（无法建立可信复用证据）：{err}",
+                                    generic.name
+                                ));
+                                break;
+                            }
+                        }
+                    }
                 } else {
-                    marker_written = true;
+                    // 兼容模式：尽量记录真实 daemon PID；写失败不推翻就绪。
+                    let write_res = match &spawned {
+                        Some(proc_info) if proc_info.pid != 0 => {
+                            InstanceMarker::write_managed(identity, proc_info, prev_generation)
+                        }
+                        _ => InstanceMarker::write_for(identity),
+                    };
+                    if let Err(err) = write_res {
+                        eprintln!(
+                            "[plan083] 实例标记写入失败（daemon `{}`）：{err}",
+                            generic.name
+                        );
+                    } else {
+                        marker_written = true;
+                    }
+                    break;
                 }
-                break;
             }
             HealthVerdict::WrongInterface {
                 status,
@@ -532,11 +1451,14 @@ fn ensure_under_lock(
             other => *last = other,
         }
         if std::time::Instant::now() >= deadline {
+            let detail = last_identity_err
+                .clone()
+                .unwrap_or_else(|| last.reason());
             result = Some(format!(
                 "daemon `{}` 就绪超时（{}ms；最后裁决：{}；{}）",
                 generic.name,
                 budget.as_millis(),
-                last.reason(),
+                detail,
                 path.display()
             ));
             break;
@@ -548,15 +1470,21 @@ fn ensure_under_lock(
             if marker_written {
                 let _ = std::fs::remove_file(identity.marker_path());
             }
-            DaemonStatus::Offline(reason)
+            SharedEnsureOutcome {
+                status: DaemonStatus::Offline(reason),
+                verified: None,
+            }
         }
-        None => DaemonStatus::Running(generic.url.clone()),
+        None => SharedEnsureOutcome {
+            status: DaemonStatus::Running(generic.url.clone()),
+            verified: verified_out,
+        },
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// 测试：锁互斥/身份/标记（进程内）+ 跨进程 U-03 见
-// `crates/auto-ui-runtime/tests/featurepack_daemon_hosting.rs`。
+// 测试：锁互斥/身份/标记 + PLAN-141 严格受管服务身份核验（进程内）
+// 跨进程真进程门禁见 `crates/auto-ui-runtime/tests/featurepack_daemon_hosting.rs`。
 // ─────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -661,7 +1589,6 @@ mod tests {
         let read = InstanceMarker::read(&identity).expect("读标记");
         assert_eq!(read, marker);
         assert!(read.matches(&identity));
-        // 同端点不同数据根：身份不匹配（拒绝共享的依据）。
         let other = InstanceIdentity::from_declaration(
             "015-notes",
             17819,
@@ -669,7 +1596,6 @@ mod tests {
             Some("D:/other-root"),
         );
         assert!(!marker.matches(&other));
-        // 实例键不同也不匹配。
         let other_key = InstanceIdentity::from_declaration(
             "015-notes",
             17819,
@@ -683,11 +1609,14 @@ mod tests {
         assert!(!marker.matches(&other_key));
     }
 
-    /// 假 IO：健康脚本 + spawn 计数（验证只 spawn 一次/不 spawn）。
+    /// 假 IO：健康脚本 + spawn 计数 + 可注入监听表与进程表（覆盖严格核验全分支）。
     struct ScriptedIo {
         script: Vec<HealthVerdict>,
         calls: usize,
         spawns: usize,
+        next_spawn: Option<SpawnedProcess>,
+        listeners: Result<LoopbackListeners, String>,
+        processes: std::collections::HashMap<u32, Result<Option<ProcessIdentityInfo>, String>>,
     }
 
     impl ScriptedIo {
@@ -696,6 +1625,9 @@ mod tests {
                 script,
                 calls: 0,
                 spawns: 0,
+                next_spawn: None,
+                listeners: Ok(LoopbackListeners::default()),
+                processes: std::collections::HashMap::new(),
             }
         }
     }
@@ -708,10 +1640,27 @@ mod tests {
             self.spawns += 1;
             Ok(())
         }
+        fn spawn_with_identity(
+            &mut self,
+            path: &Path,
+            env: &[(String, String)],
+        ) -> Result<Option<SpawnedProcess>, String> {
+            self.spawn(path, env)?;
+            Ok(self.next_spawn.clone())
+        }
         fn health(&mut self, _spec: &HealthSpec) -> HealthVerdict {
             let index = self.calls.min(self.script.len().saturating_sub(1));
             self.calls += 1;
             self.script[index].clone()
+        }
+        fn query_loopback_listeners(&mut self, _port: u16) -> Result<LoopbackListeners, String> {
+            self.listeners.clone()
+        }
+        fn inspect_process(&mut self, pid: u32) -> Result<Option<ProcessIdentityInfo>, String> {
+            self.processes
+                .get(&pid)
+                .cloned()
+                .unwrap_or(Ok(None))
         }
     }
 
@@ -741,6 +1690,7 @@ mod tests {
             &SharedEnsureOptions {
                 budget: std::time::Duration::from_secs(1),
                 lock_wait: std::time::Duration::from_secs(1),
+                strict_identity: false,
             },
         );
         assert_eq!(status, DaemonStatus::Running(generic.url.clone()));
@@ -750,16 +1700,13 @@ mod tests {
     #[test]
     fn shared_ensure_rejects_conflicting_owner() {
         let (identity, _scope) = identity_fixture("conflict");
-        // 标记属于不同数据根（同端点），健康 Ready 也不得复用。
         let other = InstanceIdentity::from_declaration(
             "015-notes",
             17819,
             Some("notes:it"),
             Some("D:/other-root"),
         );
-        let marker = InstanceMarker::write_for(&other).expect("写他人标记");
-        // 写在同一 identity 的标记路径下（模拟端点冲突的真实布局）。
-        let mut marker = marker;
+        let mut marker = InstanceMarker::write_for(&other).expect("写他人标记");
         marker.data_root = Some("d:/other-root".to_string());
         std::fs::write(identity.marker_path(), serde_json::to_vec(&marker).unwrap()).unwrap();
         let generic = generic_for(&identity, Some(PathBuf::from("D:/fixture.exe")));
@@ -785,10 +1732,10 @@ mod tests {
         let (identity, _scope) = identity_fixture("spawn");
         let generic = generic_for(&identity, Some(PathBuf::from("D:/fixture.exe")));
         let mut io = ScriptedIo::new(vec![
-            HealthVerdict::NoListener, // 快路径
-            HealthVerdict::NoListener, // 锁内二次探测
-            HealthVerdict::NoListener, // spawn 后首轮
-            HealthVerdict::Ready,      // 就绪
+            HealthVerdict::NoListener,
+            HealthVerdict::NoListener,
+            HealthVerdict::NoListener,
+            HealthVerdict::Ready,
         ]);
         let status = ensure_shared_io(
             &generic,
@@ -804,15 +1751,13 @@ mod tests {
 
     #[test]
     fn shared_ensure_legacy_waits_through_initial_503_and_spawns() {
-        // R-1/F-1：无 interface 声明（旧语义）时 503/占用都不算终局——
-        // 与 ensure_generic_io 同义：未就绪就 spawn，spawn 后轮询到 2xx。
         let (identity, _scope) = identity_fixture("legacy503");
         let mut generic = generic_for(&identity, Some(PathBuf::from("D:/fixture.exe")));
         generic.health_interface = None;
         let mut io = ScriptedIo::new(vec![
-            HealthVerdict::NotReady { status: 503 }, // 快路径
-            HealthVerdict::NotReady { status: 503 }, // 锁内二次探测
-            HealthVerdict::NotReady { status: 503 }, // spawn 后首轮
+            HealthVerdict::NotReady { status: 503 },
+            HealthVerdict::NotReady { status: 503 },
+            HealthVerdict::NotReady { status: 503 },
             HealthVerdict::Ready,
         ]);
         let status = ensure_shared_io(
@@ -856,5 +1801,232 @@ mod tests {
             other => panic!("错版占用应 Offline，实际 {other:?}"),
         }
         assert_eq!(io.spawns, 0, "占用者存活——锁内不 spawn");
+    }
+
+    // ---- PLAN-141 严格受管服务身份核验单元测试 ----
+
+    fn strict_options() -> SharedEnsureOptions {
+        SharedEnsureOptions {
+            budget: std::time::Duration::from_millis(600),
+            lock_wait: std::time::Duration::from_millis(600),
+            strict_identity: true,
+        }
+    }
+
+    #[test]
+    fn strict_identity_spawns_verifies_listener_and_reuses_then_restarts_on_exit() {
+        let (identity, _scope) = identity_fixture("strict-lifecycle");
+        let bin = PathBuf::from("D:/fake/downloads-service.exe");
+        let norm_bin = normalize_executable_path(&bin);
+        let generic = generic_for(&identity, Some(bin));
+
+        // 1. 首次启动：spawn pid=42001（区分宿主 PID），绑定监听并写入完整 marker。
+        let mut io = ScriptedIo::new(vec![
+            HealthVerdict::NoListener,
+            HealthVerdict::NoListener,
+            HealthVerdict::Ready,
+        ]);
+        io.next_spawn = Some(SpawnedProcess {
+            pid: 42001,
+            creation_time: Some(100_000_001),
+            executable_path: Some(norm_bin.clone()),
+        });
+        io.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![42001],
+            wildcard_pids: vec![],
+        });
+        io.processes.insert(
+            42001,
+            Ok(Some(ProcessIdentityInfo {
+                pid: 42001,
+                alive: true,
+                creation_time: Some(100_000_001),
+                executable_path: Some(norm_bin.clone()),
+            })),
+        );
+
+        let first = ensure_shared_verified_io(&generic, &identity, &mut io, &strict_options());
+        assert_eq!(first.status, DaemonStatus::Running(generic.url.clone()));
+        let v1 = first.verified.expect("首次启动必须产出已核验身份");
+        assert_eq!(v1.pid, 42001);
+        assert_eq!(v1.creation_time, 100_000_001);
+        assert_eq!(v1.generation, 1);
+        assert_eq!(v1.host_pid, Some(std::process::id()));
+        assert_eq!(io.spawns, 1);
+
+        // 2. 合法复用：零 spawn，返回同一身份。
+        let mut io_reuse = ScriptedIo::new(vec![HealthVerdict::Ready]);
+        io_reuse.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![42001],
+            wildcard_pids: vec![],
+        });
+        io_reuse.processes.insert(
+            42001,
+            Ok(Some(ProcessIdentityInfo {
+                pid: 42001,
+                alive: true,
+                creation_time: Some(100_000_001),
+                executable_path: Some(norm_bin.clone()),
+            })),
+        );
+        let reused = ensure_shared_verified_io(&generic, &identity, &mut io_reuse, &strict_options());
+        assert_eq!(reused.status, DaemonStatus::Running(generic.url.clone()));
+        assert_eq!(reused.verified.as_ref().map(|v| (v.pid, v.generation)), Some((42001, 1)));
+        assert_eq!(io_reuse.spawns, 0);
+
+        // 3. 服务退出重启：端口 NoListener → 清旧 marker，重启生成 pid=42002, generation=2。
+        let mut io_restart = ScriptedIo::new(vec![
+            HealthVerdict::NoListener,
+            HealthVerdict::NoListener,
+            HealthVerdict::Ready,
+        ]);
+        io_restart.next_spawn = Some(SpawnedProcess {
+            pid: 42002,
+            creation_time: Some(200_000_002),
+            executable_path: Some(norm_bin.clone()),
+        });
+        io_restart.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![42002],
+            wildcard_pids: vec![],
+        });
+        io_restart.processes.insert(
+            42002,
+            Ok(Some(ProcessIdentityInfo {
+                pid: 42002,
+                alive: true,
+                creation_time: Some(200_000_002),
+                executable_path: Some(norm_bin),
+            })),
+        );
+        let restarted =
+            ensure_shared_verified_io(&generic, &identity, &mut io_restart, &strict_options());
+        assert_eq!(restarted.status, DaemonStatus::Running(generic.url.clone()));
+        let v2 = restarted.verified.expect("重启后应产出新身份");
+        assert_eq!(v2.pid, 42002);
+        assert_eq!(v2.generation, 2);
+        assert_eq!(io_restart.spawns, 1);
+    }
+
+    #[test]
+    fn strict_identity_rejects_missing_marker_stale_marker_pid_reuse_and_query_failure() {
+        let (identity, _scope) = identity_fixture("strict-rejects");
+        let bin = PathBuf::from("D:/fake/downloads-service.exe");
+        let norm_bin = normalize_executable_path(&bin);
+        let generic = generic_for(&identity, Some(bin));
+
+        // A. 无 marker 的同接口占用者：具名拒绝、不 spawn。
+        let mut io_no_marker = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        let res = ensure_shared_verified_io(&generic, &identity, &mut io_no_marker, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("缺少受管实例标记"), "{reason}"),
+            other => panic!("缺 marker 应拒绝，实际 {other:?}"),
+        }
+        assert_eq!(io_no_marker.spawns, 0);
+
+        // B. 陈旧旧格式 marker（无 process_creation_time）：具名拒绝、不 spawn。
+        let _ = InstanceMarker::write_for(&identity).unwrap();
+        let mut io_legacy_marker = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        let res =
+            ensure_shared_verified_io(&generic, &identity, &mut io_legacy_marker, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("缺少进程创建时刻"), "{reason}"),
+            other => panic!("陈旧 marker 应拒绝，实际 {other:?}"),
+        }
+        assert_eq!(io_legacy_marker.spawns, 0);
+
+        // 写入完整受管 marker（pid=55555, creation_time=999）。
+        let _ = InstanceMarker::write_managed(
+            &identity,
+            &SpawnedProcess {
+                pid: 55555,
+                creation_time: Some(999),
+                executable_path: Some(norm_bin.clone()),
+            },
+            0,
+        )
+        .unwrap();
+
+        // C. 端点易主（不同 PID 监听同一端口）：具名拒绝。
+        let mut io_wrong_pid = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        io_wrong_pid.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![66666],
+            wildcard_pids: vec![],
+        });
+        let res = ensure_shared_verified_io(&generic, &identity, &mut io_wrong_pid, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("不匹配"), "{reason}"),
+            other => panic!("不同监听 PID 应拒绝，实际 {other:?}"),
+        }
+        assert_eq!(io_wrong_pid.spawns, 0);
+
+        // D. PID 复用（相同 PID，不同 creation_time）：具名拒绝。
+        let mut io_pid_reuse = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        io_pid_reuse.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![55555],
+            wildcard_pids: vec![],
+        });
+        io_pid_reuse.processes.insert(
+            55555,
+            Ok(Some(ProcessIdentityInfo {
+                pid: 55555,
+                alive: true,
+                creation_time: Some(123456),
+                executable_path: Some(norm_bin.clone()),
+            })),
+        );
+        let res = ensure_shared_verified_io(&generic, &identity, &mut io_pid_reuse, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("PID 复用"), "{reason}"),
+            other => panic!("PID 复用应拒绝，实际 {other:?}"),
+        }
+
+        // E. 0.0.0.0 通配监听冲突：具名拒绝。
+        let mut io_wildcard = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        io_wildcard.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![55555],
+            wildcard_pids: vec![77777],
+        });
+        let res = ensure_shared_verified_io(&generic, &identity, &mut io_wildcard, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("通配监听"), "{reason}"),
+            other => panic!("通配占用应拒绝，实际 {other:?}"),
+        }
+
+        // F. TCP 表查询失败（fail-closed）：具名拒绝。
+        let mut io_query_err = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        io_query_err.listeners = Err("simulated iphlpapi failure".to_string());
+        let res = ensure_shared_verified_io(&generic, &identity, &mut io_query_err, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("监听归属查询失败"), "{reason}"),
+            other => panic!("查询失败应 fail-closed 拒绝，实际 {other:?}"),
+        }
+
+        // G. 映像路径被替换（同 PID 同创建时刻但路径不同）：具名拒绝。
+        let mut io_wrong_bin = ScriptedIo::new(vec![HealthVerdict::Ready, HealthVerdict::Ready]);
+        io_wrong_bin.listeners = Ok(LoopbackListeners {
+            loopback_pids: vec![55555],
+            wildcard_pids: vec![],
+        });
+        io_wrong_bin.processes.insert(
+            55555,
+            Ok(Some(ProcessIdentityInfo {
+                pid: 55555,
+                alive: true,
+                creation_time: Some(999),
+                executable_path: Some("d:/fake/impostor.exe".to_string()),
+            })),
+        );
+        let res = ensure_shared_verified_io(&generic, &identity, &mut io_wrong_bin, &strict_options());
+        assert!(res.verified.is_none());
+        match res.status {
+            DaemonStatus::Offline(reason) => assert!(reason.contains("可执行路径不匹配"), "{reason}"),
+            other => panic!("映像路径不符应拒绝，实际 {other:?}"),
+        }
     }
 }

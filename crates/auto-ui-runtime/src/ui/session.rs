@@ -4651,18 +4651,51 @@ impl DesktopSession {
         };
         match resolution {
             ManifestHostResolution::NotDeclared => {
-                self.desktop.osconfig_status = DaemonStatus::Offline(format!(
+                let reason = format!(
                     "daemon `{name}` 未在 apps.manifest 声明（daemon 字段缺席或条目未登记）"
-                ));
-                None
+                );
+                self.desktop.osconfig_status = DaemonStatus::Offline(reason);
+                match delivery {
+                    DaemonEnvDelivery::Child => {
+                        Some(crate::ui::osconfig_daemon::host_strip_env(
+                            std::path::Path::new(".."),
+                            name,
+                        ))
+                    }
+                    DaemonEnvDelivery::InProc => None,
+                }
             }
             ManifestHostResolution::Invalid(reason) => {
+                eprintln!(
+                    "[plan141] daemon `{name}`（consumer={}）拒绝投递受管配置：{reason}",
+                    consumer.unwrap_or("<inproc>")
+                );
                 self.desktop.osconfig_status = DaemonStatus::Offline(reason);
-                None
+                match delivery {
+                    DaemonEnvDelivery::Child => {
+                        Some(crate::ui::osconfig_daemon::host_strip_env(
+                            std::path::Path::new(".."),
+                            name,
+                        ))
+                    }
+                    DaemonEnvDelivery::InProc => None,
+                }
             }
             ManifestHostResolution::Offline(reason) => {
+                eprintln!(
+                    "[plan141] daemon `{name}`（consumer={}）不可用，跳过受管配置投递：{reason}",
+                    consumer.unwrap_or("<inproc>")
+                );
                 self.desktop.osconfig_status = DaemonStatus::Offline(reason);
-                None
+                match delivery {
+                    DaemonEnvDelivery::Child => {
+                        Some(crate::ui::osconfig_daemon::host_strip_env(
+                            std::path::Path::new(".."),
+                            name,
+                        ))
+                    }
+                    DaemonEnvDelivery::InProc => None,
+                }
             }
             ManifestHostResolution::Ready { url, env } => {
                 self.desktop.osconfig_status = DaemonStatus::Running(url);

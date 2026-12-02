@@ -355,3 +355,250 @@ fn scoped_daemon_resolves_each_native_consumer_through_the_real_manifest() {
     std::env::remove_var("AUTO_UI_DAEMON_SCOPE_DIR");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// PLAN-141 V-01/V-03 兼容回归：非严格模式（`strict_identity` 缺席/false）仍允许
+/// 健康接口已核验且 marker 缺席的手工启动服务复用，保证 Notes 等既有调用方零回归。
+#[test]
+fn plan141_v03_non_strict_daemon_keeps_compat_reuse_without_marker() {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_root("p141-compat");
+    let os_root = root.join("auto-os");
+    std::fs::create_dir_all(&os_root).unwrap();
+    let scope = root.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    let data_root = root.join("data");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let port = free_port();
+    let log = root.join("spawn.log");
+
+    // 手工启动一份符合 notes.fpack/1 接口的服务（不写 marker）。
+    let mut manual = std::process::Command::new(FIXTURE_EXE)
+        .env("FP_FIXTURE_PORT", port.to_string())
+        .env("FP_FIXTURE_INTERFACE", "notes.fpack/1")
+        .env("FP_FIXTURE_LOG", &log)
+        .env("FP_FIXTURE_IDLE_MS", "60000")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start manual compat fixture");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !probe_ready(&format!("http://127.0.0.1:{port}")) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(probe_ready(&format!("http://127.0.0.1:{port}")));
+
+    std::fs::write(
+        os_root.join("apps.manifest"),
+        format!(
+            r#"{{"apps":[{{"id":"015-notes","repo":"../auto-notes","daemon":{{
+                "port": {port},
+                "bin": "{}",
+                "env_port": "FP_FIXTURE_PORT",
+                "health_interface": "notes.fpack/1",
+                "instance_key": "notes-compat",
+                "data_root": "{}"
+            }}}}]}}"#,
+            escape_json(Path::new(FIXTURE_EXE)),
+            escape_json(&data_root),
+        ),
+    )
+    .unwrap();
+    std::env::set_var("AUTO_OS_ROOT", &os_root);
+    std::env::set_var("AUTO_UI_DAEMON_SCOPE_DIR", &scope);
+
+    let res = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared(
+        Path::new(".."),
+        "015-notes",
+        Duration::from_secs(5),
+    );
+    match res {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { url, env } => {
+            assert_eq!(url, format!("http://127.0.0.1:{port}"));
+            assert!(env.verified_instance.is_none(), "非严格模式不伪造已核验身份");
+            assert!(!env.contains_key("015_NOTES_DAEMON_PID"));
+        }
+        other => panic!("非严格兼容模式应允许无 marker 手工实例复用，实际 {other:?}"),
+    }
+    assert_eq!(spawn_log_lines(&log), 1, "兼容复用不重复 spawn");
+
+    stop_fixture(port);
+    let _ = manual.wait();
+    std::env::remove_var("AUTO_OS_ROOT");
+    std::env::remove_var("AUTO_UI_DAEMON_SCOPE_DIR");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// PLAN-141 V-01/V-03 真 AutoGet 发布件对照：用隔离端口、隔离数据目录和隔离策略，
+/// 通过生产解析入口启动真实 `downloads-service.exe`，验证监听 PID 与投递的
+/// `AUTO_GET_DAEMON_PID` 一致、按消费 App 隔离、复用不重起，并在终止后重启换代。
+#[test]
+fn plan141_v01_v03_real_autoget_downloads_service_strict_identity() {
+    let real_bin = Path::new("D:/autostack/auto-os/apps/auto-get/dist/downloads-service.exe");
+    if !real_bin.is_file() {
+        eprintln!(
+            "[plan141] skip real downloads-service test: {} absent",
+            real_bin.display()
+        );
+        return;
+    }
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_root("p141-real-autoget");
+    let os_root = root.join("auto-os");
+    std::fs::create_dir_all(&os_root).unwrap();
+    let scope = root.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    let data_root = root.join("data");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let dl_root = root.join("downloads");
+    let dl_center = dl_root.join("AutoGet");
+    let dl_scape = dl_root.join("AutoScape");
+    std::fs::create_dir_all(&dl_center).unwrap();
+    std::fs::create_dir_all(&dl_scape).unwrap();
+    let port = free_port();
+    let center_cred = "a1".repeat(32);
+    let explorer_cred = "b2".repeat(32);
+    let scape_cred = "c3".repeat(32);
+    let policy = data_root.join("fp-policy.json");
+    std::fs::write(
+        &policy,
+        format!(
+            r#"{{"entries":[
+                {{"cred":"{center_cred}","principal":"auto-get-center","source_app_id":"auto-get","operations":["submit","get","list","sources","receipt"],"global_operations":["get","list","sources","receipt"],"dir_scopes":["{}"]}},
+                {{"cred":"{explorer_cred}","principal":"auto-explorer","source_app_id":"explorer","operations":["submit","get","list"],"dir_scopes":["{}"]}},
+                {{"cred":"{scape_cred}","principal":"auto-scape","source_app_id":"autoscape","operations":["handoff_prepare","handoff_confirm","handoff_get","handoff_abandon","get","list","receipt"],"dir_scopes":["{}"]}}
+            ]}}"#,
+            escape_json(&dl_center),
+            escape_json(&dl_root),
+            escape_json(&dl_scape),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        os_root.join("apps.manifest"),
+        format!(
+            r#"{{"apps":[{{"id":"auto-get","repo":"apps/auto-get","daemon":{{
+                "port": {port},
+                "bin": "{}",
+                "env_port": "DOWNLOADS_SERVICE_PORT",
+                "health_interface": "downloads.fpack/1",
+                "ready_timeout_ms": 15000,
+                "instance_key": "autoget-real-141",
+                "data_root": "{}",
+                "strict_identity": true,
+                "env": {{
+                    "DOWNLOADS_HOSTED": "1",
+                    "DOWNLOADS_DATA_DIR": "{}",
+                    "DOWNLOADS_POLICY": "{}"
+                }},
+                "host": {{
+                    "consumer_credentials": {{
+                        "auto-get": {{"env":"DOWNLOADS_FP_CRED","path":"{}","principal":"auto-get-center","field":"cred"}},
+                        "027-file-manager": {{"env":"DOWNLOADS_FP_CRED","path":"{}","principal":"auto-explorer","field":"cred"}},
+                        "auto-scape": {{"env":"AUTOGET_HANDOFF_CRED","path":"{}","principal":"auto-scape","field":"cred"}}
+                    }}
+                }}
+            }}}}]}}"#,
+            escape_json(real_bin),
+            escape_json(&data_root),
+            escape_json(&data_root),
+            escape_json(&policy),
+            escape_json(&policy),
+            escape_json(&policy),
+            escape_json(&policy),
+        ),
+    )
+    .unwrap();
+    std::env::set_var("AUTO_OS_ROOT", &os_root);
+    std::env::set_var("AUTO_UI_DAEMON_SCOPE_DIR", &scope);
+
+    let kill_pid = |pid: u32| {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port)
+                .map(|l| l.loopback_pids.is_empty())
+                .unwrap_or(false)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // 1. 首次启动真实 downloads-service.exe，消费方 auto-scape 拿到地址、PID 与凭据。
+    let scape = match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        Path::new(".."),
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(15),
+    ) {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { env, .. } => env,
+        other => panic!("真实 downloads-service.exe 首启失败: {other:?}"),
+    };
+    let v1 = scape.verified_instance.clone().expect("已核验受管身份");
+    assert_ne!(v1.pid, std::process::id(), "服务 PID 必须区别于宿主 PID");
+    assert_eq!(v1.generation, 1);
+    let listeners = auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port).unwrap();
+    assert_eq!(listeners.loopback_pids, vec![v1.pid]);
+    fn get_env<'a>(
+        env: &'a auto_ui_runtime::ui::osconfig_daemon::HostBackendEnv,
+        k: &str,
+    ) -> Option<&'a str> {
+        env.entries
+            .iter()
+            .find(|(ek, _)| ek == k)
+            .map(|(_, v)| v.as_str())
+    }
+    assert_eq!(get_env(&scape, "AUTO_GET_DAEMON_PID"), Some(v1.pid.to_string().as_str()));
+    assert_eq!(get_env(&scape, "AUTOGET_HANDOFF_CRED"), Some(scape_cred.as_str()));
+    assert_eq!(get_env(&scape, "DOWNLOADS_FP_CRED"), None);
+
+    // 2. 复用同一真实实例：Explorer 拿到同一服务 PID 与自己的凭据，无重复启动。
+    let explorer =
+        match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+            Path::new(".."),
+            "auto-get",
+            "027-file-manager",
+            Duration::from_secs(10),
+        ) {
+            auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { env, .. } => env,
+            other => panic!("Explorer 复用真实 downloads-service.exe 失败: {other:?}"),
+        };
+    let v_reuse = explorer.verified_instance.clone().expect("复用带已核验身份");
+    assert_eq!(v_reuse.pid, v1.pid);
+    assert_eq!(v_reuse.generation, 1);
+    assert_eq!(get_env(&explorer, "DOWNLOADS_FP_CRED"), Some(explorer_cred.as_str()));
+    assert_eq!(get_env(&explorer, "AUTOGET_HANDOFF_CRED"), None);
+
+    // 3. 终止第 1 代真实服务，验证重启生成第 2 代新 PID。
+    kill_pid(v1.pid);
+    let restarted =
+        match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+            Path::new(".."),
+            "auto-get",
+            "auto-get",
+            Duration::from_secs(15),
+        ) {
+            auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { env, .. } => env,
+            other => panic!("真实 downloads-service.exe 重启恢复失败: {other:?}"),
+        };
+    let v2 = restarted.verified_instance.clone().expect("重启带新身份");
+    assert_ne!(v2.pid, v1.pid);
+    assert_eq!(v2.generation, 2);
+    assert_eq!(get_env(&restarted, "DOWNLOADS_FP_CRED"), Some(center_cred.as_str()));
+    let listeners2 = auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port).unwrap();
+    assert_eq!(listeners2.loopback_pids, vec![v2.pid]);
+
+    kill_pid(v2.pid);
+    std::env::remove_var("AUTO_OS_ROOT");
+    std::env::remove_var("AUTO_UI_DAEMON_SCOPE_DIR");
+    let _ = std::fs::remove_dir_all(&root);
+}

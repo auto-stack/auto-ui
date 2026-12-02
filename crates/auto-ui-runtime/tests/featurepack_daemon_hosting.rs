@@ -143,26 +143,47 @@ fn host_ensure_child() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    let outcome = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared(
-        &parent,
-        &name,
-        Duration::from_secs(20),
-    );
+    let consumer = std::env::var("FP083_CONSUMER").ok();
+    let outcome = match consumer.as_deref() {
+        Some(app_id) => auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+            &parent,
+            &name,
+            app_id,
+            Duration::from_secs(20),
+        ),
+        None => auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared(
+            &parent,
+            &name,
+            Duration::from_secs(20),
+        ),
+    };
     let payload = match outcome {
-        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { url, .. } => {
-            format!("{{\"outcome\":\"running\",\"url\":\"{url}\"}}")
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { url, env } => {
+            let pid_key = auto_ui_runtime::ui::osconfig_daemon::daemon_pid_env_key(&name);
+            let delivered_pid = env
+                .entries
+                .iter()
+                .find(|(k, _)| k == &pid_key)
+                .map(|(_, v)| v.clone());
+            let verified_pid = env.verified_instance.as_ref().map(|v| v.pid);
+            let generation = env.verified_instance.as_ref().map(|v| v.generation);
+            serde_json::json!({
+                "outcome": "running",
+                "url": url,
+                "host_pid": std::process::id(),
+                "delivered_pid": delivered_pid,
+                "verified_pid": verified_pid,
+                "generation": generation,
+                "has_cred": env.has_credentials(),
+                "cred_env": env.credential_env,
+            })
+            .to_string()
         }
         auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Offline(reason) => {
-            format!(
-                "{{\"outcome\":\"offline\",\"reason\":{}}}",
-                serde_json::to_string(&reason).unwrap()
-            )
+            serde_json::json!({ "outcome": "offline", "reason": reason }).to_string()
         }
         auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Invalid(reason) => {
-            format!(
-                "{{\"outcome\":\"invalid\",\"reason\":{}}}",
-                serde_json::to_string(&reason).unwrap()
-            )
+            serde_json::json!({ "outcome": "invalid", "reason": reason }).to_string()
         }
         auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::NotDeclared => {
             "{\"outcome\":\"not_declared\"}".to_string()
@@ -448,5 +469,397 @@ fn u03_wrong_interface_occupant_is_not_spawned_over() {
     let _ = http_get(&format!("http://127.0.0.1:{port}"), "/__fixture/exit");
     let mut fixture = fixture;
     let _ = fixture.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn write_strict_autoget_manifest(root: &Path, port: u16, fixture_log: &Path, policy: &Path) {
+    let os_root = root.join("auto-os");
+    std::fs::create_dir_all(&os_root).unwrap();
+    let data_root = root.join("data");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let manifest = format!(
+        r#"{{"apps":[{{"id":"auto-get","repo":"apps/auto-get","daemon":{{
+            "port": {port},
+            "bin": "{}",
+            "env_port": "FP_FIXTURE_PORT",
+            "health_interface": "downloads.fpack/1",
+            "ready_timeout_ms": 15000,
+            "instance_key": "autoget-strict-it",
+            "data_root": "{}",
+            "strict_identity": true,
+            "env": {{
+                "FP_FIXTURE_LOG": "{}",
+                "FP_FIXTURE_INTERFACE": "downloads.fpack/1",
+                "FP_FIXTURE_IDLE_MS": "60000"
+            }},
+            "host": {{
+                "consumer_credentials": {{
+                    "auto-get": {{"env":"DOWNLOADS_FP_CRED","path":"{}","principal":"auto-get-center","field":"cred"}},
+                    "027-file-manager": {{"env":"DOWNLOADS_FP_CRED","path":"{}","principal":"auto-explorer","field":"cred"}},
+                    "auto-scape": {{"env":"AUTOGET_HANDOFF_CRED","path":"{}","principal":"auto-scape","field":"cred"}}
+                }}
+            }}
+        }}}}]}}"#,
+        escape_json(Path::new(FIXTURE_EXE)),
+        escape_json(&data_root),
+        escape_json(fixture_log),
+        escape_json(policy),
+        escape_json(policy),
+        escape_json(policy),
+    );
+    std::fs::write(os_root.join("apps.manifest"), manifest).unwrap();
+}
+
+fn write_strict_policy(root: &Path) -> PathBuf {
+    let policy = root.join("fp-policy.json");
+    let c1 = "11".repeat(32);
+    let c2 = "22".repeat(32);
+    let c3 = "33".repeat(32);
+    std::fs::write(
+        &policy,
+        format!(
+            r#"{{"entries":[
+                {{"principal":"auto-get-center","cred":"{c1}","operations":["list"]}},
+                {{"principal":"auto-explorer","cred":"{c2}","operations":["list"]}},
+                {{"principal":"auto-scape","cred":"{c3}","operations":["handoff_prepare"]}}
+            ]}}"#
+        ),
+    )
+    .unwrap();
+    policy
+}
+
+fn spawn_host_child_for_consumer(
+    scope: &Path,
+    parent: &Path,
+    name: &str,
+    consumer: &str,
+    barrier: &Path,
+    result: &Path,
+) -> std::process::Child {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "host_ensure_child", "--nocapture"])
+        .env("AUTO_UI_DAEMON_SCOPE_DIR", scope)
+        .env("FP083_PARENT", parent)
+        .env("FP083_NAME", name)
+        .env("FP083_CONSUMER", consumer)
+        .env("FP083_BARRIER", barrier)
+        .env("FP083_RESULT", result)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn consumer host child")
+}
+
+/// PLAN-141 V-01（多宿主并发）：两个独立消费宿主同刻冷启 `strict_identity: true` 的服务，
+/// 只 spawn 一次，两者均取得相同的真实监听 PID（且与各自宿主 PID 不同），并各自拿到对应凭据键。
+#[test]
+fn plan141_v01_strict_two_hosts_concurrent_bind_real_listener_pid() {
+    let _guard = SCOPE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_root("p141-v01");
+    let scope = root.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    let port = free_port();
+    let log = root.join("spawn.log");
+    let policy = write_strict_policy(&root);
+    write_strict_autoget_manifest(&root, port, &log, &policy);
+    let barrier = root.join("go");
+    let result_a = root.join("a.json");
+    let result_b = root.join("b.json");
+
+    let mut child_a =
+        spawn_host_child_for_consumer(&scope, &root, "auto-get", "auto-scape", &barrier, &result_a);
+    let mut child_b = spawn_host_child_for_consumer(
+        &scope,
+        &root,
+        "auto-get",
+        "027-file-manager",
+        &barrier,
+        &result_b,
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&barrier, b"go").unwrap();
+    assert!(wait_child(&mut child_a, Duration::from_secs(20)), "宿主 A 超时");
+    assert!(wait_child(&mut child_b, Duration::from_secs(20)), "宿主 B 超时");
+
+    let a = read_result(&result_a);
+    let b = read_result(&result_b);
+    assert_eq!(a["outcome"], "running", "A 应 ready: {a}");
+    assert_eq!(b["outcome"], "running", "B 应 ready: {b}");
+    assert_eq!(a["cred_env"], "AUTOGET_HANDOFF_CRED");
+    assert_eq!(b["cred_env"], "DOWNLOADS_FP_CRED");
+    let pids = fixture_pids(&log);
+    assert_eq!(pids.len(), 1, "严格模式并发冷启只允许 spawn 一次: {pids:?}");
+    let service_pid = pids[0];
+    let listeners = auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port)
+        .expect("Windows TCP 监听表查询");
+    assert_eq!(listeners.loopback_pids, vec![service_pid], "实际监听 PID 应等于受管服务 PID");
+    assert_eq!(a["verified_pid"].as_u64(), Some(service_pid as u64));
+    assert_eq!(b["verified_pid"].as_u64(), Some(service_pid as u64));
+    assert_eq!(a["delivered_pid"].as_str(), Some(service_pid.to_string().as_str()));
+    assert_eq!(b["delivered_pid"].as_str(), Some(service_pid.to_string().as_str()));
+    assert_ne!(a["host_pid"].as_u64(), Some(service_pid as u64), "服务监听 PID 必须区别于宿主 A PID");
+    assert_ne!(b["host_pid"].as_u64(), Some(service_pid as u64), "服务监听 PID 必须区别于宿主 B PID");
+    assert_eq!(a["generation"].as_u64(), Some(1));
+    assert_eq!(b["generation"].as_u64(), Some(1));
+
+    let _ = http_get(&format!("http://127.0.0.1:{port}"), "/__fixture/exit");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port)
+            .map(|l| l.loopback_pids.is_empty())
+            .unwrap_or(false)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 启动一个同接口版本（`downloads.fpack/1`）的非受管隔离 HTTP 桩服务，并统计带凭据/业务请求次数。
+fn spawn_impostor_server(
+    port: u16,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind impostor");
+    listener.set_nonblocking(true).unwrap();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let non_health_requests = std::sync::Arc::new(AtomicUsize::new(0));
+    let stop_bg = std::sync::Arc::clone(&stop);
+    let count_bg = std::sync::Arc::clone(&non_health_requests);
+    let handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if !req.starts_with("GET /api/health ") {
+                        count_bg.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let body = r#"{"status":"ok","interface":"downloads.fpack/1"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (stop, non_health_requests, handle)
+}
+
+/// PLAN-141 V-02（身份拒绝）：同接口版本（`downloads.fpack/1`）的非受管占用者在缺 marker、
+/// 陈旧旧格式 marker、监听 PID 不匹配三种情况下均被具名拒绝，宿主不 spawn、不投递凭据、
+/// 监听者收到的带凭据请求数为 0。
+#[test]
+fn plan141_v02_strict_rejects_unmanaged_same_interface_listener_with_zero_credential_requests() {
+    use std::sync::atomic::Ordering;
+    let _guard = SCOPE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_root("p141-v02");
+    let scope = root.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    let port = free_port();
+    let log = root.join("spawn.log");
+    let policy = write_strict_policy(&root);
+    write_strict_autoget_manifest(&root, port, &log, &policy);
+    std::env::set_var("AUTO_UI_DAEMON_SCOPE_DIR", &scope);
+
+    let (stop, non_health_requests, handle) = spawn_impostor_server(port);
+
+    // 1) 无 marker → 拒绝，不 spawn。
+    let r1 = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(3),
+    );
+    match r1 {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Invalid(reason) => {
+            assert!(reason.contains("缺少受管实例标记"), "{reason}");
+        }
+        other => panic!("无 marker 的同接口伪服务必须 Invalid，实际 {other:?}"),
+    }
+
+    // 2) 陈旧旧格式 marker（无 process_creation_time）→ 拒绝，不 spawn。
+    let identity = auto_ui_runtime::ui::daemon_instance::InstanceIdentity::from_declaration(
+        "auto-get",
+        port,
+        Some("autoget-strict-it"),
+        Some(root.join("data").to_string_lossy().as_ref()),
+    );
+    let _ = auto_ui_runtime::ui::daemon_instance::InstanceMarker::write_for(&identity).unwrap();
+    let r2 = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(3),
+    );
+    match r2 {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Invalid(reason) => {
+            assert!(reason.contains("缺少进程创建时刻"), "{reason}");
+        }
+        other => panic!("陈旧 marker 必须 Invalid，实际 {other:?}"),
+    }
+
+    // 3) 完整格式但指向不匹配 PID 的 marker → 拒绝，不 spawn。
+    let _ = auto_ui_runtime::ui::daemon_instance::InstanceMarker::write_managed(
+        &identity,
+        &auto_ui_runtime::ui::daemon_instance::SpawnedProcess {
+            pid: std::process::id().wrapping_add(100_000),
+            creation_time: Some(123_456_789),
+            executable_path: Some(
+                auto_ui_runtime::ui::daemon_instance::normalize_executable_path(Path::new(
+                    FIXTURE_EXE,
+                )),
+            ),
+        },
+        1,
+    )
+    .unwrap();
+    let r3 = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(3),
+    );
+    match r3 {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Invalid(reason) => {
+            assert!(reason.contains("不匹配"), "{reason}");
+        }
+        other => panic!("PID 不匹配必须 Invalid，实际 {other:?}"),
+    }
+
+    assert_eq!(fixture_pids(&log).len(), 0, "占用者存活时宿主不得 spawn");
+    assert_eq!(
+        non_health_requests.load(Ordering::Relaxed),
+        0,
+        "非受管同接口监听者收到的带凭据/业务请求数必须为 0"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+    std::env::remove_var("AUTO_UI_DAEMON_SCOPE_DIR");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// PLAN-141 V-03（生命周期与重启）：真实服务退出后旧代次失效（同端口伪占用者被拒），
+/// 端口释放后重新解析生成新 PID 与新代次，并拒绝未登记消费 App。
+#[test]
+fn plan141_v03_strict_restart_invalidates_old_generation_and_recovers() {
+    use std::sync::atomic::Ordering;
+    let _guard = SCOPE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_root("p141-v03");
+    let scope = root.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    let port = free_port();
+    let log = root.join("spawn.log");
+    let policy = write_strict_policy(&root);
+    write_strict_autoget_manifest(&root, port, &log, &policy);
+    std::env::set_var("AUTO_UI_DAEMON_SCOPE_DIR", &scope);
+
+    // 1. 首次启动受管服务（generation=1）。
+    let first = match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(10),
+    ) {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { env, .. } => env,
+        other => panic!("首启应成功，实际 {other:?}"),
+    };
+    let v1 = first.verified_instance.clone().expect("首启带已核验身份");
+    assert_eq!(v1.generation, 1);
+
+    // 2. 终止第 1 代服务（磁盘保留旧 marker）。
+    let _ = http_get(&format!("http://127.0.0.1:{port}"), "/__fixture/exit");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port)
+            .map(|l| l.loopback_pids.is_empty())
+            .unwrap_or(false)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // 3. 端口被非受管同接口桩接管：旧代次 marker 必须被判定失效，不投递凭据。
+    let (stop, non_health, handle) = spawn_impostor_server(port);
+    let hijacked = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(3),
+    );
+    assert!(
+        matches!(
+            hijacked,
+            auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Invalid(_)
+        ),
+        "端口易主后必须拒绝投递，实际 {hijacked:?}"
+    );
+    assert_eq!(non_health.load(Ordering::Relaxed), 0);
+    stop.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+
+    // 4. 端口恢复空闲：重新解析重启第 2 代服务，PID 变更、代次递增。
+    let second = match auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "auto-scape",
+        Duration::from_secs(10),
+    ) {
+        auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Ready { env, .. } => env,
+        other => panic!("合法重启应恢复，实际 {other:?}"),
+    };
+    let v2 = second.verified_instance.clone().expect("重启带新身份");
+    assert_eq!(v2.generation, 2);
+    assert_ne!(v2.pid, v1.pid);
+    assert_eq!(
+        second
+            .entries
+            .iter()
+            .find(|(k, _)| k == "AUTO_GET_DAEMON_PID")
+            .map(|(_, v)| v.as_str()),
+        Some(v2.pid.to_string().as_str())
+    );
+    let listeners = auto_ui_runtime::ui::daemon_instance::query_loopback_listeners(port).unwrap();
+    assert_eq!(listeners.loopback_pids, vec![v2.pid]);
+
+    // 5. 未登记消费 App 始终被拒绝。
+    let ungranted = auto_ui_runtime::ui::osconfig_daemon::resolve_manifest_host_shared_for_app(
+        &root,
+        "auto-get",
+        "unknown-app",
+        Duration::from_secs(3),
+    );
+    assert!(
+        matches!(
+            ungranted,
+            auto_ui_runtime::ui::osconfig_daemon::ManifestHostResolution::Invalid(_)
+        ),
+        "未登记 App 必须拒绝，实际 {ungranted:?}"
+    );
+
+    let _ = http_get(&format!("http://127.0.0.1:{port}"), "/__fixture/exit");
+    std::env::remove_var("AUTO_UI_DAEMON_SCOPE_DIR");
     let _ = std::fs::remove_dir_all(&root);
 }

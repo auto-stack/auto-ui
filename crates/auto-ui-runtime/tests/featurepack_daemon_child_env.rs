@@ -54,6 +54,7 @@ fn host_env(addr: &str, cred: &str) -> HostBackendEnv {
         ],
         remove: vec!["FP083_ADDR".to_string(), "FP083_CRED".to_string()],
         credential_env: Some("FP083_CRED".to_string()),
+        verified_instance: None,
     }
 }
 
@@ -138,5 +139,78 @@ fn child_env_delivery_is_per_child_and_never_global() {
     std::env::remove_var("FP083_CRED");
     std::env::remove_var("FP083_ADDR");
     std::env::remove_var("FP083_STALE");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// PLAN-141 V-03：严格核验拒绝或服务不可达时，通过 `host_strip_env` 构造的纯剔除配置
+/// 必须从真实子进程环境中清除宿主继承的陈旧 `AUTO_GET_DAEMON`、`AUTO_GET_DAEMON_PID`
+/// 与全部声明凭据键，同时宿主进程自身环境保持不变。
+#[test]
+fn plan141_v03_rejected_delivery_strips_stale_inherited_daemon_env_in_child() {
+    let root = temp_root("plan141-strip");
+    let os_root = root.join("auto-os");
+    std::fs::create_dir_all(&os_root).unwrap();
+    std::fs::write(
+        os_root.join("apps.manifest"),
+        r#"{"apps":[
+            {"id":"auto-get","repo":"apps/auto-get","daemon":{
+                "port": 17854,
+                "bin": "dist/downloads-service",
+                "health_interface": "downloads.fpack/1",
+                "strict_identity": true,
+                "host": {
+                    "env": { "DOWNLOADS_MODE": "hosted" },
+                    "consumer_credentials": {
+                        "auto-get": {"env":"DOWNLOADS_FP_CRED","principal":"auto-get-center"},
+                        "auto-scape": {"env":"AUTOGET_HANDOFF_CRED","principal":"auto-scape"}
+                    }
+                }
+            }}
+        ]}"#,
+    )
+    .unwrap();
+
+    // 在宿主侧预设陈旧继承值（模拟被污染的桌面父环境）。
+    std::env::set_var("AUTO_GET_DAEMON", "http://127.0.0.1:17854");
+    std::env::set_var("AUTO_GET_DAEMON_PID", "99999");
+    std::env::set_var("AUTOGET_HANDOFF_CRED", "stale-handoff-secret");
+    std::env::set_var("DOWNLOADS_FP_CRED", "stale-downloads-secret");
+    std::env::set_var("DOWNLOADS_MODE", "stale-mode");
+
+    let strip = auto_ui_runtime::ui::osconfig_daemon::host_strip_env(&root, "auto-get");
+    assert!(strip.entries.is_empty(), "拒绝投递配置不得携带任何 entries");
+    assert!(strip.credential_env.is_none());
+    assert!(strip.verified_instance.is_none());
+
+    let dump = root.join("stripped.env");
+    let keys = "AUTO_GET_DAEMON,AUTO_GET_DAEMON_PID,AUTOGET_HANDOFF_CRED,DOWNLOADS_FP_CRED,DOWNLOADS_MODE";
+    let child = spawn_dump_child(&strip, &dump, keys);
+    wait_child(child);
+
+    let out = read_dump(&dump);
+    for key in [
+        "AUTO_GET_DAEMON",
+        "AUTO_GET_DAEMON_PID",
+        "AUTOGET_HANDOFF_CRED",
+        "DOWNLOADS_FP_CRED",
+        "DOWNLOADS_MODE",
+    ] {
+        assert!(
+            out.contains(&format!("{key}=<unset>")),
+            "陈旧继承键 {key} 必须被剔除，实际 dump: {out}"
+        );
+    }
+
+    // 宿主自身 env 未被改写。
+    assert_eq!(std::env::var("AUTO_GET_DAEMON_PID").as_deref(), Ok("99999"));
+    for key in [
+        "AUTO_GET_DAEMON",
+        "AUTO_GET_DAEMON_PID",
+        "AUTOGET_HANDOFF_CRED",
+        "DOWNLOADS_FP_CRED",
+        "DOWNLOADS_MODE",
+    ] {
+        std::env::remove_var(key);
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

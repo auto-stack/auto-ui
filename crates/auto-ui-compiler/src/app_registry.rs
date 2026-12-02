@@ -720,6 +720,12 @@ pub struct ManifestDaemon {
     /// 未声明，身份只由实例键+端口构成）。相同端点不同数据根必须具名拒绝。
     #[serde(default)]
     pub data_root: Option<String>,
+    /// PLAN-141：严格受管服务身份核验开关。缺席为 `false`（保持既有兼容模式，
+    /// 允许健康接口匹配而 marker 缺席的手工实例复用）；为 `true` 时要求同时声明
+    /// `health_interface` 与非空 `bin`，并在投递宿主配置与凭据前验证实际监听者
+    /// 属于当前受管实例。
+    #[serde(default)]
+    pub strict_identity: bool,
 }
 
 /// PLAN-083 T-02：宿主后端声明——`env` 为非敏感 literal（地址/开关），
@@ -807,6 +813,20 @@ impl ManifestDaemon {
             }
             if root.chars().any(char::is_control) {
                 return Err("daemon.data_root 含控制符".to_string());
+            }
+        }
+        if self.strict_identity {
+            if self.health_interface.is_none() {
+                return Err("daemon.strict_identity 要求声明 health_interface".to_string());
+            }
+            if self
+                .bin
+                .as_deref()
+                .map(str::trim)
+                .filter(|bin| !bin.is_empty())
+                .is_none()
+            {
+                return Err("daemon.strict_identity 要求声明非空 bin".to_string());
             }
         }
         if let Some(host) = &self.host {
@@ -2550,6 +2570,42 @@ desktop_exe: \"target/release/native-app.exe\"
             daemon_capability_fixture("dataroot", r#"{ "port": 17819, "data_root": "   " }"#);
         let err = manifest_daemon_lookup_in_root(&parent.join("auto-os"), "015-notes").expect_err("空数据根拒绝");
         assert!(err.contains("data_root"), "{err}");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    // ---- PLAN-141：严格受管服务身份校验声明 ----
+
+    #[test]
+    fn manifest_daemon_strict_identity_requires_health_interface_and_bin() {
+        let (_, parent) = daemon_capability_fixture(
+            "strict-ok",
+            r#"{ "port": 17854, "bin": "dist/downloads-service", "health_interface": "downloads.fpack/1", "strict_identity": true }"#,
+        );
+        let (_, def) = manifest_daemon_lookup_in_root(&parent.join("auto-os"), "015-notes")
+            .expect("合法严格声明")
+            .expect("命中");
+        assert!(def.strict_identity);
+        assert_eq!(def.validate(), Ok(()));
+        let _ = std::fs::remove_dir_all(&parent);
+
+        // 缺 health_interface → 具名拒绝
+        let (_, parent) = daemon_capability_fixture(
+            "strict-no-iface",
+            r#"{ "port": 17854, "bin": "dist/downloads-service", "strict_identity": true }"#,
+        );
+        let err = manifest_daemon_lookup_in_root(&parent.join("auto-os"), "015-notes")
+            .expect_err("strict_identity 缺 health_interface 必须拒绝");
+        assert!(err.contains("health_interface"), "{err}");
+        let _ = std::fs::remove_dir_all(&parent);
+
+        // 缺 bin → 具名拒绝
+        let (_, parent) = daemon_capability_fixture(
+            "strict-no-bin",
+            r#"{ "port": 17854, "health_interface": "downloads.fpack/1", "strict_identity": true }"#,
+        );
+        let err = manifest_daemon_lookup_in_root(&parent.join("auto-os"), "015-notes")
+            .expect_err("strict_identity 缺 bin 必须拒绝");
+        assert!(err.contains("bin"), "{err}");
         let _ = std::fs::remove_dir_all(&parent);
     }
 }

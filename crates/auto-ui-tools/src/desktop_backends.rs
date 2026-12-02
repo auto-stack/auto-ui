@@ -315,10 +315,13 @@ impl DesktopBackends {
                 auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::Offline(reason) => {
                     eprintln!(
                         "[plan083] desktop app {}: 声明 daemon 未就绪（{reason}）；\
-                         后端在无宿主配置下启动（既有 Offline 不阻断语义）",
+                         后端在无宿主配置下启动（既有 Offline 不阻断语义，剔除陈旧继承键）",
                         app.id
                     );
-                    None
+                    Some(auto_ui_runtime::ui::osconfig_daemon::host_strip_env(
+                        Path::new(".."),
+                        app.declared_lookup_name(),
+                    ))
                 }
                 // DEBT-007：pac 声明了 daemon 但 manifest 无此名 = 装配误配置
                 // ——具名可见（行为不变：后端仍无宿主配置启动）。
@@ -971,6 +974,7 @@ mod tests {
             host: None,
             instance_key: None,
             data_root: None,
+            strict_identity: false,
         };
         assert_eq!(
             shared_backend_decision(17819, Some(&def(17819))),

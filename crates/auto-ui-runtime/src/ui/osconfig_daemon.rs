@@ -115,8 +115,18 @@ pub fn env_for(url: &str) -> Vec<(String, String)> {
 pub trait DaemonIo {
     /// 一次检活（GET `<url>/api/health`，通 = true）。
     fn ping(&mut self, url: &str) -> bool;
-    /// 拉起 daemon（detached；env 为 AUTOOS_BACK_PORT 端口覆盖）。
+    /// 拉起 daemon（detached；env 为端口覆盖及声明 literal）。
     fn spawn(&mut self, path: &Path, env: &[(String, String)]) -> Result<(), String>;
+    /// PLAN-141：拉起 daemon 并在释放句柄前返回可验证的受管进程身份。
+    /// 缺省转发 [`DaemonIo::spawn`] 并返回 `None`（兼容既有测试假实现）。
+    fn spawn_with_identity(
+        &mut self,
+        path: &Path,
+        env: &[(String, String)],
+    ) -> Result<Option<crate::ui::daemon_instance::SpawnedProcess>, String> {
+        self.spawn(path, env)?;
+        Ok(None)
+    }
     /// PLAN-083 T-01：结构化健康检查。缺省由 [`DaemonIo::ping`] 派生
     /// （旧实现零改）；生产实现走 [`probe_health`]（status/body/interface）。
     fn health(&mut self, spec: &HealthSpec) -> HealthVerdict {
@@ -125,6 +135,20 @@ pub trait DaemonIo {
         } else {
             HealthVerdict::NoListener
         }
+    }
+    /// PLAN-141：查询端口在 IPv4 TCP 监听表中的实际监听者（生产走 Windows `GetExtendedTcpTable`）。
+    fn query_loopback_listeners(
+        &mut self,
+        port: u16,
+    ) -> Result<crate::ui::daemon_instance::LoopbackListeners, String> {
+        crate::ui::daemon_instance::query_loopback_listeners(port)
+    }
+    /// PLAN-141：查询进程的存活态、创建时刻与规范化映像路径（生产走 Windows `OpenProcess`）。
+    fn inspect_process(
+        &mut self,
+        pid: u32,
+    ) -> Result<Option<crate::ui::daemon_instance::ProcessIdentityInfo>, String> {
+        crate::ui::daemon_instance::query_process_identity(pid)
     }
 }
 
@@ -792,19 +816,32 @@ pub fn expand_env_path(raw: &str) -> String {
     out
 }
 
-/// 宿主后端 env（`<NAME>_DAEMON=url` + `host.env` literal + 受管凭据）。
-/// 凭据值只在 `entries` 内出现；Debug 对凭据键打码。
+/// 宿主后端 env（`<NAME>_DAEMON=url` + 可选 `<NAME>_DAEMON_PID=<pid>` + `host.env`
+/// literal + 受管凭据）。凭据值只在 `entries` 内出现；Debug 对凭据键打码。
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct HostBackendEnv {
-    /// 要投递的键值（顺序稳定：地址 → literal（键排序）→ 凭据）。
+    /// 要投递的键值（顺序稳定：地址 → PID → literal（键排序）→ 凭据）。
     pub entries: Vec<(String, String)>,
     /// 子进程必须剔除的继承键（同一键在宿主进程的历史值不得泄漏/覆盖）。
     pub remove: Vec<String>,
     /// 承载凭据的键（诊断/打码用；`None` = 无凭据声明）。
     pub credential_env: Option<String>,
+    /// PLAN-141：严格身份核验通过后绑定的受管服务公开身份（不含凭据）。
+    pub verified_instance: Option<crate::ui::daemon_instance::VerifiedDaemonInstance>,
 }
 
 impl HostBackendEnv {
+    /// PLAN-141：构造仅含剔除清单的配置（核验失败或离线但仍需启动消费方回退路径时，
+    /// 强制剔除陈旧继承的地址、PID 与凭据键）。
+    pub fn strip_only(remove: Vec<String>) -> Self {
+        Self {
+            entries: Vec::new(),
+            remove,
+            credential_env: None,
+            verified_instance: None,
+        }
+    }
+
     /// 非凭据条目（可安全用于 in-proc 进程全局注入与日志）。
     pub fn non_secret_entries(&self) -> impl Iterator<Item = (&str, &str)> {
         let credential = self.credential_env.clone();
@@ -841,8 +878,58 @@ impl std::fmt::Debug for HostBackendEnv {
             .field("entries", &redacted)
             .field("remove", &self.remove)
             .field("credential_env", &self.credential_env)
+            .field("verified_instance", &self.verified_instance)
             .finish()
     }
+}
+
+/// PLAN-141：由 daemon 地址键派生进程身份键（`AUTO_GET_DAEMON` → `AUTO_GET_DAEMON_PID`）。
+pub fn daemon_pid_env_key_from_addr_key(daemon_env_key: &str) -> String {
+    format!("{daemon_env_key}_PID")
+}
+
+/// PLAN-141：manifest id → 进程身份 env 键（`auto-get` → `AUTO_GET_DAEMON_PID`）。
+pub fn daemon_pid_env_key(name: &str) -> String {
+    daemon_pid_env_key_from_addr_key(&daemon_env_key(name))
+}
+
+/// PLAN-141：为指定 daemon 收集需要从子进程剔除的全部环境键（地址键、PID 键、
+/// `host.env` 及所有声明的凭据键）。当严格核验拒绝或服务不可达但消费方仍需启动
+/// （如 AutoScape 回退浏览器原下载）时，确保陈旧继承值不会泄漏给子进程。
+pub fn host_strip_env(parent: &Path, name: &str) -> HostBackendEnv {
+    let addr_key = daemon_env_key(name);
+    let pid_key = daemon_pid_env_key_from_addr_key(&addr_key);
+    let mut remove = vec![addr_key, pid_key];
+    if let Ok(Some((_, def))) =
+        crate::ui::app_registry::manifest_daemon_lookup_checked(parent, name)
+    {
+        if let Some(host) = &def.host {
+            for key in host.env.keys() {
+                if !remove.iter().any(|existing| existing.eq_ignore_ascii_case(key)) {
+                    remove.push(key.clone());
+                }
+            }
+            if let Some(cred) = &host.credential {
+                if !remove
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&cred.env))
+                {
+                    remove.push(cred.env.clone());
+                }
+            }
+            if let Some(credentials) = &host.consumer_credentials {
+                for cred in credentials.values() {
+                    if !remove
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&cred.env))
+                    {
+                        remove.push(cred.env.clone());
+                    }
+                }
+            }
+        }
+    }
+    HostBackendEnv::strip_only(remove)
 }
 
 /// 组装宿主后端 env。`daemon_env_key` 由调用方按 manifest id 派生
@@ -854,7 +941,7 @@ pub fn host_backend_env(
     def: &ManifestDaemon,
     base_dir: &Path,
 ) -> Result<HostBackendEnv, String> {
-    host_backend_env_for_consumer(daemon_env_key, daemon_url, def, base_dir, None)
+    host_backend_env_for_consumer_verified(daemon_env_key, daemon_url, def, base_dir, None, None)
 }
 
 fn host_backend_env_for_consumer(
@@ -864,15 +951,37 @@ fn host_backend_env_for_consumer(
     base_dir: &Path,
     consumer: Option<&str>,
 ) -> Result<HostBackendEnv, String> {
+    host_backend_env_for_consumer_verified(
+        daemon_env_key,
+        daemon_url,
+        def,
+        base_dir,
+        consumer,
+        None,
+    )
+}
+
+fn host_backend_env_for_consumer_verified(
+    daemon_env_key: &str,
+    daemon_url: &str,
+    def: &ManifestDaemon,
+    base_dir: &Path,
+    consumer: Option<&str>,
+    verified: Option<&crate::ui::daemon_instance::VerifiedDaemonInstance>,
+) -> Result<HostBackendEnv, String> {
+    let pid_env_key = daemon_pid_env_key_from_addr_key(daemon_env_key);
     let mut entries: Vec<(String, String)> =
         vec![(daemon_env_key.to_string(), daemon_url.to_string())];
-    let mut remove: Vec<String> = vec![daemon_env_key.to_string()];
+    let mut remove: Vec<String> = vec![daemon_env_key.to_string(), pid_env_key.clone()];
+    if let Some(inst) = verified {
+        entries.push((pid_env_key.clone(), inst.pid.to_string()));
+    }
     let mut credential_env: Option<String> = None;
     if let Some(host) = &def.host {
         for (key, value) in &host.env {
-            if key.eq_ignore_ascii_case(daemon_env_key) {
+            if key.eq_ignore_ascii_case(daemon_env_key) || key.eq_ignore_ascii_case(&pid_env_key) {
                 return Err(format!(
-                    "daemon.host.env.{key} 与地址键冲突（地址由运行时权威提供）"
+                    "daemon.host.env.{key} 与运行时权威地址/身份键冲突"
                 ));
             }
             entries.push((key.clone(), value.clone()));
@@ -882,8 +991,10 @@ fn host_backend_env_for_consumer(
             remove.extend(credentials.values().map(|cred| cred.env.clone()));
         }
         if let Some(cred) = host.credential_for(consumer)? {
-            if cred.env.eq_ignore_ascii_case(daemon_env_key) {
-                return Err("受管凭据键与 daemon 地址键冲突".to_string());
+            if cred.env.eq_ignore_ascii_case(daemon_env_key)
+                || cred.env.eq_ignore_ascii_case(&pid_env_key)
+            {
+                return Err("受管凭据键与 daemon 地址/身份键冲突".to_string());
             }
             let reference = ManagedCredentialRef::from_manifest(cred, base_dir);
             let value = reference
@@ -898,6 +1009,7 @@ fn host_backend_env_for_consumer(
         entries,
         remove,
         credential_env,
+        verified_instance: verified.cloned(),
     })
 }
 
@@ -1136,9 +1248,15 @@ fn resolve_manifest_host_shared_inner(
         .host
         .as_ref()
         .is_some_and(|host| host.consumer_credentials.is_some());
+    let fail_closed = scoped_credentials || def.strict_identity;
     let unavailable = |reason| {
-        if scoped_credentials {
-            ManifestHostResolution::Invalid(format!("按 App 授权的受管配置不可用：{reason}"))
+        if fail_closed {
+            let prefix = if def.strict_identity {
+                "受管服务身份或按 App 授权配置不可用"
+            } else {
+                "按 App 授权的受管配置不可用"
+            };
+            ManifestHostResolution::Invalid(format!("{prefix}：{reason}"))
         } else {
             ManifestHostResolution::Offline(reason)
         }
@@ -1154,15 +1272,27 @@ fn resolve_manifest_host_shared_inner(
     let options = crate::ui::daemon_instance::SharedEnsureOptions {
         budget,
         lock_wait: budget,
+        strict_identity: def.strict_identity,
     };
-    match crate::ui::daemon_instance::ensure_shared_io(
+    let outcome = crate::ui::daemon_instance::ensure_shared_verified_io(
         &generic,
         &identity,
         &mut RealDaemonIo::new(),
         &options,
-    ) {
+    );
+    match outcome.status {
         DaemonStatus::Running(url) => {
-            match host_backend_env_for_consumer(&generic.env_key, &url, &def, &repo_dir, consumer) {
+            if def.strict_identity && outcome.verified.is_none() {
+                return unavailable("严格身份核验未产出有效受管实例身份".to_string());
+            }
+            match host_backend_env_for_consumer_verified(
+                &generic.env_key,
+                &url,
+                &def,
+                &repo_dir,
+                consumer,
+                outcome.verified.as_ref(),
+            ) {
                 Ok(env) => ManifestHostResolution::Ready { url, env },
                 Err(err) => unavailable(err),
             }
@@ -1192,6 +1322,14 @@ impl DaemonIo for RealDaemonIo {
     }
 
     fn spawn(&mut self, path: &Path, env: &[(String, String)]) -> Result<(), String> {
+        self.spawn_with_identity(path, env).map(|_| ())
+    }
+
+    fn spawn_with_identity(
+        &mut self,
+        path: &Path,
+        env: &[(String, String)],
+    ) -> Result<Option<crate::ui::daemon_instance::SpawnedProcess>, String> {
         let mut cmd = std::process::Command::new(path);
         for (k, v) in env {
             cmd.env(k, v);
@@ -1213,9 +1351,28 @@ impl DaemonIo for RealDaemonIo {
         cmd.spawn()
             .map(|child| {
                 DID_SPAWN.store(true, std::sync::atomic::Ordering::Relaxed);
-                // detached 语义：立即放句柄（不 kill、不 wait——桌面退出
-                // daemon 存活；退出码回收交 OS）。
+                let pid = child.id();
+                #[cfg(windows)]
+                let (creation_time, executable_path) = {
+                    use std::os::windows::io::AsRawHandle;
+                    match crate::ui::daemon_instance::query_process_identity_from_handle(
+                        pid,
+                        child.as_raw_handle(),
+                    ) {
+                        Ok(info) => (info.creation_time, info.executable_path),
+                        Err(_) => (None, None),
+                    }
+                };
+                #[cfg(not(windows))]
+                let (creation_time, executable_path) = (None, None);
+                // detached 语义：采集受管进程身份后再放句柄（不 kill、不 wait——
+                // 桌面退出 daemon 存活；退出码回收交 OS）。
                 std::mem::drop(child);
+                Some(crate::ui::daemon_instance::SpawnedProcess {
+                    pid,
+                    creation_time,
+                    executable_path,
+                })
             })
             .map_err(|e| e.to_string())
     }
@@ -2534,6 +2691,7 @@ mod tests {
             host: None,
             instance_key: None,
             data_root: None,
+            strict_identity: false,
         }
     }
 
@@ -2604,6 +2762,67 @@ mod tests {
             Some("auto-explorer"),
         );
         assert!(stranger.is_err(), "an undeclared app gets no credential");
+    }
+
+    #[test]
+    fn verified_instance_delivers_pid_key_and_strip_only_clears_inherited_keys() {
+        let root = temp_root("verified-pid");
+        let cred = "0123456789abcdef0123456789abcdef";
+        let policy = write_policy(&root, &[("auto-scape", cred)]);
+        let mut def = manifest_def(17854);
+        def.strict_identity = true;
+        def.host = Some(ManifestDaemonHost {
+            consumer_credentials: Some(
+                [(
+                    "auto-scape".to_string(),
+                    ManifestDaemonCredential {
+                        env: "AUTOGET_HANDOFF_CRED".to_string(),
+                        path: Some(policy.to_string_lossy().to_string()),
+                        principal: "auto-scape".to_string(),
+                        field: "cred".to_string(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            env: Default::default(),
+            credential: None,
+        });
+        assert_eq!(daemon_pid_env_key("auto-get"), "AUTO_GET_DAEMON_PID");
+        let verified = crate::ui::daemon_instance::VerifiedDaemonInstance {
+            instance_key: "auto-get".to_string(),
+            data_root: Some(root.to_string_lossy().to_string()),
+            port: 17854,
+            pid: 41576,
+            creation_time: 134406685464053663,
+            executable_path: "d:/autostack/auto-os/apps/auto-get/dist/downloads-service.exe"
+                .to_string(),
+            generation: 1,
+            host_pid: Some(std::process::id()),
+        };
+        let env = host_backend_env_for_consumer_verified(
+            "AUTO_GET_DAEMON",
+            "http://127.0.0.1:17854",
+            &def,
+            &root,
+            Some("auto-scape"),
+            Some(&verified),
+        )
+        .expect("verified consumer config");
+        let get = |key: &str| {
+            env.entries
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("AUTO_GET_DAEMON"), Some("http://127.0.0.1:17854"));
+        assert_eq!(get("AUTO_GET_DAEMON_PID"), Some("41576"));
+        assert_eq!(get("AUTOGET_HANDOFF_CRED"), Some(cred));
+        assert!(env.remove.contains(&"AUTO_GET_DAEMON_PID".to_string()));
+        assert_eq!(env.verified_instance.as_ref(), Some(&verified));
+        let dbg = format!("{env:?}");
+        assert!(dbg.contains("41576"), "公开身份可见: {dbg}");
+        assert!(!dbg.contains(cred), "Debug 不得泄漏凭据: {dbg}");
     }
 
     #[test]
