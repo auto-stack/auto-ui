@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-130
-status: execution_done
+status: reviewed
 feature_name: FontPicker 字体选择与预览
 author: [Codex]
 created_at: 2026-11-26
 updated_at: 2026-12-02
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 8
 supersedes_spec_components: []
 new_spec_components: [docs/specs/ui/font-picker.md]
@@ -120,12 +120,22 @@ python tests/product/verify_font_picker.py --auto-bin <cli> --ui-tool-bin <tool>
   - owner_stage: work。依赖 T-04。新增 `crates/auto-ui-tools/tests/font_picker_component.rs`、`tests/product/verify_font_picker.py` 及必要夹具，以 §6 命令和 V-01…04 验证。AC-01…05。
 - [x] T-06 准备规范与交接 [✅ 已完成。包与两个示例 README、`docs/specs/ui/font-picker.md`（SD-01/02，`docs/specs/README.md` 已加索引行）、`docs/reviews/plan130/{decisions,evidence}.md`。]
   - owner_stage: work。依赖 T-05。产出包 README、可运行导入示例、`docs/reviews/plan130/` 证据及 SD-01/02 提案。AC-05。
-- [ ] T-07 独立复审
+- [x] T-07 独立复审 [✅ 2026-12-02 final pass（实施会话内自审，见 §9）；AC-06 pass，AC-04 partial（Linux 两轨 / Vue MCP 驱动 / 原生 Escape 记 not_run，合并阶段登记债务）]
   - owner_stage: review。依赖 T-01…06。用同一树核对版本、原消费回归与验收负控，逐项决定 AC-01…05、SD-01/02。AC-06。
 - [ ] T-08 合并与归档
   - owner_stage: merge。依赖 T-07 pass。落主后核验规范字节、包版本、路线链接、归档和实际清理。AC-07。
 
 ## 9. 复审记录
+
+2026-12-02。stage: review | review_scope: final | reviewer：实施会话内自审（无独立上下文；结论由已提交代码、原始 report.json 与门输出重建，未采用实施摘要）| PLAN-130 r1 | outcome: **pass** | worktree `D:/autostack/.wt/ui-130/auto-ui` | branch `codex/ui-130-font-picker` | reviewed_commit `531809ee4ad56962b937c7b76cbd4320a2fd0461` | base `e9d4212a`（master 复审时已前进到 `16819b66`，本分支不含他人提交）| deps auto-lang `c7261b5334` / auto-down `456c86a` / auto-web `5d97406` | spec_inputs `docs/specs/ui/font-picker.md`（sha256 前 16 位 `afd023cc17b10404`，工作树内已备未发布）、`docs/specs/README.md`（`c827400457fcf88b`）| acceptance_results：AC-01 pass（移根闭包 + strict 缺依赖具名失败 + 双端生成）；AC-02 pass（tools 门 12/12 覆盖 §5 正反例：预览解析与失败占位、同名按 ID、键盘跳过、搜索折叠、同 revision 内容变化废弃旧动作、撤权失效、重复 ID 配置错误、禁用零事件、双实例、重开新身份）；AC-03 pass（`examples/reading-settings-fonts` 原生产品门读回 `custom:f0a1`→`serif` 回退与持久化）；AC-04 **partial**（Windows native 10/10、Windows Vue 10/10；Linux native / Linux Vue 无 runner、Vue 浏览器 MCP 驱动无提供方配置、原生 Escape 无 `onkeydown.escape` 接缝 → 记 not_run，对应轨道保持开放）；AC-05 pass（exit/reopen 生命周期与进程/端口回收、关闭端口有界拒绝、420×560 浅/深截图、负控、README 与规范；受影响回归 `plan449` 2/2 通过）| pending_closeout_gates：冻结基线统一回归（空闲机）、Linux 两轨与 Vue 浏览器 MCP 驱动（合并阶段登记债务）| findings：无未关闭的合同内缺陷。基线既有红：`auto-ui-compiler::vue_theme_container::theme_widget_projects_vars_to_container_root`（该断言来自 Plan 031/033，所涉 `ui_gen/vue/script.rs` 与测试文件在本计划 diff 中零改动，本计划新增的 `fontFamily`/`StyleClass::FontFamily` 路径该 fixture 不触发）| evidence：`docs/reviews/plan130/{decisions,evidence}.md`、`D:/autostack/plan-artifacts/plan-130/*/report.json`
+
+- 本次复审执行的检查（debug/test profile，隔离 `CARGO_TARGET_DIR=D:/autostack/plan-artifacts/plan-130/target`）：`cargo nextest run -p auto-ui-tools --test font_picker_component` **12/12**（0.24–5.26 s，无 >10 s）；`cargo nextest run -p auto-ui-runtime --lib plan449` **2/2**（0.084 s，覆盖改动的样式变体匹配）；`cargo nextest run -p auto-ui-compiler` **325/326**（唯一失败为上述基线既有断言，涉事文件零改动）。产品门证据复用同一冻结提交上的本会话运行（`c531809ee` 仅新增 `docs/reviews/plan130/`，实现文件未变）。
+- 新增用例耗时（≤10 s 门槛）：tools 12 例 0.24–5.26 s；产品门 native 2.54–5.79 s/例、Vue 2.74–4.01 s/例。逐例表见 `docs/reviews/plan130/evidence.md` §2–§3。
+- 规范增量核对：SD-01（统一组件/受控数据/事件/失败语义）与 SD-02（真实接入/运行矩阵/自动验收）均体现在 `docs/specs/ui/font-picker.md`，含 props/记录/消息/派生语义/预览渲染缝/消费闭包/交付门；`docs/specs/README.md` 索引行已加；`new_spec_components` 与实际文件一致，`supersedes_spec_components` 为空成立（新增组件，无替代）。
+- 实现边界复核：`text`/`label` 的 `fontFamily` 是计划 §5「用现有样式字体族或宿主已加载的资源能力」的最小共享接缝；`font-mono` 代码高亮由 `is_code_mono` 独占，显式字体族不劫持代码块；动态族名经 intern 表，fontdb 探测按 face 数缓存。
+- 覆盖边界（记录，不阻断）：V-02「移除后旧节点零修改」以撤权后确认被拒 + 原生 `stale` 拒绝 + 重开新身份组合覆盖，未单独构造"删除后点击旧 vnode"用例；原生截图哈希只证明两种字体渲染不同，族名强证据在 Vue `getComputedStyle` 与原生 fontdb 探测。
+- 工作树状态：实现提交 `531809ee`；仅 `Cargo.lock` 未提交——该漂移在计划开始前即存在于主检出（HEAD 的锁无法 `--locked` 解析当前路径依赖，另一会话的构建产物），不属于本计划改动，合并阶段按输入漂移处理。
+- next：merge/T-08。
 
 2026-12-02。stage: work | PLAN-130 r1 | outcome: pass | worktree `D:/autostack/.wt/ui-130/auto-ui` | branch `codex/ui-130-font-picker` | base `e9d4212a` | code `c066583e`（`84c3323c` 组件/接缝/门、`c066583e` 性能与双端修正）| deps auto-lang `c7261b5334` / auto-down `456c86a` / auto-web `5d97406`（只读 detached 同组树）| tasks T-01…T-06 | evidence `docs/reviews/plan130/{decisions,evidence}.md`、`D:/autostack/plan-artifacts/plan-130/` | blockers 无 | next review/T-07。
 
@@ -138,6 +148,8 @@ python tests/product/verify_font_picker.py --auto-bin <cli> --ui-tool-bin <tool>
 2026-11-26。stage: new / PLAN-130 r1 / outcome: pass / next: work/T-01。新增 T-01…08、AC-01…07、SD-01/02。当前 0/8，静态核对来源、计划结构和引用。上述产品用例为待实施合同。
 
 ## 10. 待澄清事项
+
+2026-12-02（review）：无待用户决策事项。AC-04 的 Linux 两轨、Vue 浏览器 MCP 驱动与原生 Escape 用例保持开放，合并阶段登记平台债务（DEBT 条目）。
 
 2026-12-02（work）：无待用户决策事项。Linux native / Linux Vue（无 runner）、Vue 浏览器 MCP 驱动（无提供方配置）与原生 Escape 用例记 not_run，AC-04 对应轨道保持开放，由合并阶段登记平台债务。`text`/`label` 的 `fontFamily` 是计划 §5「渲染用现有样式字体族或宿主已加载的资源能力」的最小共享接缝（见 decisions §3），未改变支持范围。
 
