@@ -41,6 +41,7 @@ ui-iced = [
 # code-editor 双 owner 语义保持：SDK 侧 a2r diff 双轨（auto-lang-core/
 # code-editor）+ 本包 editor 注册表/provider（ui/code_editor）。
 code-editor = ["ui", "auto-lang-core/code-editor", "dep:auto-ape"]
+ape-av = ["code-editor", "auto-ape/av"]
 highlight-treesitter = [
     "code-editor",
     "dep:tree-sitter",

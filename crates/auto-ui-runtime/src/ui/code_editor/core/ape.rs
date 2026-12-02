@@ -1,6 +1,8 @@
 //! APE paints an overlay on the existing editor buffer. A package generation
 //! never owns the buffer, caret, or undo stack.
-use auto_ape::{Catalog, Category, Package, PackageStore, Rules, Token, MAX_DOCUMENT_BYTES};
+use auto_ape::{
+    Catalog, Category, Package, PackageStore, Payload, Provider, Token, MAX_DOCUMENT_BYTES,
+};
 use cosmic_text::{Attrs, AttrsList, Color, Edit};
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -44,6 +46,24 @@ pub(super) struct EditorHighlight {
 }
 
 impl EditorHighlight {
+    fn discard_retired(&mut self, catalog: &Catalog) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(stamp, _)| !catalog.is_active(stamp.generation))
+        {
+            self.pending = None;
+        }
+        if self
+            .completed
+            .as_ref()
+            .is_some_and(|stamp| !catalog.is_active(stamp.generation))
+        {
+            self.completed = None;
+            self.visible = None;
+        }
+    }
+
     fn receive(&mut self, stamp: &Stamp) {
         if let Some((pending, reply)) = self.pending.take() {
             match reply.try_recv() {
@@ -63,6 +83,9 @@ struct Stats {
     payload_reads: u64,
     activations: u64,
     live_providers: usize,
+    source_compiles: u64,
+    code_calls: u64,
+    last_error: Option<String>,
 }
 
 struct Host {
@@ -103,7 +126,7 @@ fn serve(
     queue: Receiver<Job>,
 ) {
     let mut catalog = Catalog::default();
-    let mut providers = HashMap::<u64, Option<Rules>>::new();
+    let mut providers = HashMap::<u64, Option<Provider>>::new();
     let mut next_poll = Instant::now();
     loop {
         let now = Instant::now();
@@ -116,6 +139,11 @@ fn serve(
                         .filter(|provider| provider.is_some())
                         .count();
                     *published.lock().unwrap() = new.clone();
+                    // Inactive tabs may never draw another frame. Release
+                    // their stale result and reply channel on publication.
+                    for editor in super::CODE_EDITORS.lock().unwrap().values() {
+                        editor.ape.lock().unwrap().discard_retired(&new);
+                    }
                     catalog = new;
                 }
             }
@@ -132,25 +160,31 @@ fn serve(
         }
         let provider = providers.entry(job.stamp.generation).or_insert_with(|| {
             counters.lock().unwrap().payload_reads += 1;
-            let result = store
-                .read_payload(&job.package)
-                .and_then(|bytes| Rules::parse(&bytes));
+            let result = store.read_payload(&job.package).and_then(|bytes| {
+                if job.package.payload() == Payload::Source {
+                    counters.lock().unwrap().source_compiles += 1;
+                }
+                Provider::prepare(job.package.payload(), &bytes)
+            });
             match result {
-                Ok(rules) => {
+                Ok(provider) => {
                     let mut stats = counters.lock().unwrap();
                     stats.activations += 1;
                     stats.live_providers += 1;
-                    Some(rules)
+                    Some(provider)
                 }
                 Err(error) => {
+                    counters.lock().unwrap().last_error = Some(error.to_string());
                     eprintln!("{error}");
                     None
                 }
             }
         });
-        let result = provider
-            .as_ref()
-            .and_then(|rules| match rules.highlight(&job.text) {
+        let result = provider.as_ref().and_then(|provider| {
+            if job.package.payload() != Payload::Resource {
+                counters.lock().unwrap().code_calls += 1;
+            }
+            match provider.highlight(&job.text) {
                 Ok(tokens) => Some(Highlight {
                     stamp: job.stamp,
                     tokens,
@@ -159,10 +193,12 @@ fn serve(
                         .collect(),
                 }),
                 Err(error) => {
+                    counters.lock().unwrap().last_error = Some(error.to_string());
                     eprintln!("{error}");
                     None
                 }
-            });
+            }
+        });
         let _ = job.reply.send(result);
     }
 }
@@ -190,8 +226,7 @@ impl CodeEditorCore {
         let host = host()?;
         let mut editor = self.ape.lock().unwrap();
         let Some((package, stamp)) = self.current_ape_route(suffix) else {
-            editor.visible = None;
-            editor.completed = None;
+            *editor = EditorHighlight::default();
             return Some(Overlay(None));
         };
         editor.receive(&stamp);
@@ -283,6 +318,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn queued_documents_share_one_prepared_provider() {
+        use std::fs;
+        let directory = tempfile::tempdir().unwrap();
+        let declaration = directory.path().join("plugin.at");
+        let resource = directory.path().join("syntax.json");
+        let distribution = directory.path().join("package");
+        fs::write(
+            &declaration,
+            r#"{
+            schema: "ape.plugin/v1"
+            id: "toml"
+            version: "1"
+            language: "toml"
+            suffix: ".toml"
+            point: "editor.syntax/v1"
+            payload: "resource"
+        }"#,
+        )
+        .unwrap();
+        fs::write(&resource, br#"[{"word":"true","category":"constant"}]"#).unwrap();
+        auto_ape::store::pack(&declaration, &resource, &distribution).unwrap();
+        let store = PackageStore::new(directory.path().join("installed"));
+        let catalog = store
+            .apply(0, auto_ape::Command::Install(&distribution))
+            .unwrap();
+        let (package, generation) = catalog.select(".toml").unwrap().unwrap();
+        let (send, queue) = mpsc::sync_channel(2);
+        let mut replies = Vec::new();
+        for text in ["true", "é = true"] {
+            let (reply, result) = mpsc::channel();
+            send.send(Job {
+                package: package.clone(),
+                stamp: Stamp {
+                    generation,
+                    revision: 1,
+                },
+                text: text.into(),
+                reply,
+            })
+            .unwrap();
+            replies.push(result);
+        }
+        drop(send);
+        let counters = Mutex::new(Stats::default());
+        serve(store, &Mutex::new(Catalog::default()), &counters, queue);
+        for (result, start) in replies.into_iter().zip([0, 5]) {
+            assert_eq!(
+                result.recv().unwrap().unwrap().tokens,
+                [Token {
+                    start,
+                    end: start + 4,
+                    category: Category::Constant
+                }]
+            );
+        }
+        let counters = counters.into_inner().unwrap();
+        assert_eq!((counters.payload_reads, counters.activations), (1, 1));
+    }
+
+    #[test]
     fn stale_worker_replies_cannot_become_visible_after_update_or_edit() {
         let current = Stamp {
             generation: 3,
@@ -307,5 +402,13 @@ mod tests {
             assert_eq!(editor.visible.is_some(), accepted);
             assert!(editor.pending.is_none());
         }
+        let (sender, reply) = mpsc::channel();
+        editor.pending = Some((current, reply));
+        editor.discard_retired(&Catalog::default());
+        assert!(editor.completed.is_none() && editor.visible.is_none());
+        assert!(
+            sender.send(None).is_err(),
+            "retired replies have no receiver"
+        );
     }
 }
