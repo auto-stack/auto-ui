@@ -1,0 +1,470 @@
+// packages/font-picker/font_picker_util.at — FontPicker 纯派生函数（PLAN-130 T-02）。
+//
+// VM 轨与 Vue 生成的组件共用同一份源：无 IO、无全局状态。
+// 形参使用低碰撞前缀（fp_*），避免 Vue 轨与组件 state 字段同名。
+// 使用方必须显式 `use font_picker_util: <fn…>`；漏写时 computed 静默产出空值。
+//
+// ⚠ VM 轨遍历纪律（PLAN-614/085 实证，沿用）：函数参数列表一律 `while` + 索引。
+//
+// fonts 记录格式：
+//   { id: str, label: str, family: str, sourceLabel?: str, previewKey?: str,
+//     state: "available" | "loading" | "unavailable", errorMessage?: str,
+//     cjkSupported?: bool, fallbackNote?: str }
+
+use auto.json
+
+fn fp_is_object(fp_val) bool {
+    return json.stringify(fp_val).starts_with("{")
+}
+
+fn fp_is_text(fp_val) bool {
+    return json.stringify(fp_val).starts_with("\"")
+}
+
+fn fp_has(fp_rec, fp_field str) bool {
+    return json.has_key(json.stringify(fp_rec), fp_field)
+}
+
+fn fp_str_field(fp_rec, fp_field str) str {
+    if !fp_is_object(fp_rec) || !fp_has(fp_rec, fp_field) { return "" }
+    let raw str = json.stringify(fp_rec)
+    try {
+        let obj = json.parse(raw)
+        if fp_field == "id" { return if fp_is_text(obj.id) { "" + obj.id } else { "" } }
+        if fp_field == "label" { return if fp_is_text(obj.label) { "" + obj.label } else { "" } }
+        if fp_field == "family" { return if fp_is_text(obj.family) { "" + obj.family } else { "" } }
+        if fp_field == "sourceLabel" { return if fp_is_text(obj.sourceLabel) { "" + obj.sourceLabel } else { "" } }
+        if fp_field == "previewKey" { return if fp_is_text(obj.previewKey) { "" + obj.previewKey } else { "" } }
+        if fp_field == "state" { return if fp_is_text(obj.state) { "" + obj.state } else { "" } }
+        if fp_field == "errorMessage" { return if fp_is_text(obj.errorMessage) { "" + obj.errorMessage } else { "" } }
+        if fp_field == "fallbackNote" { return if fp_is_text(obj.fallbackNote) { "" + obj.fallbackNote } else { "" } }
+    } catch {}
+    return ""
+}
+
+fn fp_bool_field(fp_rec, fp_field str) bool {
+    if !fp_is_object(fp_rec) || !fp_has(fp_rec, fp_field) { return false }
+    if fp_field == "cjkSupported" {
+        return fp_rec.cjkSupported == true
+    }
+    return false
+}
+
+/// ASCII A-Z 折叠为 a-z，非 ASCII 字符原样保留（双端 UTF-8/UTF-16 同义）。
+pub fn fp_fold_ascii(fp_text str) str {
+    var out str = fp_text
+    out = out.replace("A", "a")
+    out = out.replace("B", "b")
+    out = out.replace("C", "c")
+    out = out.replace("D", "d")
+    out = out.replace("E", "e")
+    out = out.replace("F", "f")
+    out = out.replace("G", "g")
+    out = out.replace("H", "h")
+    out = out.replace("I", "i")
+    out = out.replace("J", "j")
+    out = out.replace("K", "k")
+    out = out.replace("L", "l")
+    out = out.replace("M", "m")
+    out = out.replace("N", "n")
+    out = out.replace("O", "o")
+    out = out.replace("P", "p")
+    out = out.replace("Q", "q")
+    out = out.replace("R", "r")
+    out = out.replace("S", "s")
+    out = out.replace("T", "t")
+    out = out.replace("U", "u")
+    out = out.replace("V", "v")
+    out = out.replace("W", "w")
+    out = out.replace("X", "x")
+    out = out.replace("Y", "y")
+    out = out.replace("Z", "z")
+    return out
+}
+
+/// 文本是否含非 ASCII 字符（用于标明拉丁目标字体的中文/非 ASCII 回退状态）。
+pub fn fp_has_non_ascii(fp_text str) bool {
+    let ascii str = " \t\r\n!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var i int = 0
+    while i < fp_text.len() {
+        let ch str = fp_text.substr(i, 1)
+        if ch != "" && ascii.find(ch) < 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn fp_contains_str(fp_items List, fp_target str) bool {
+    var i int = 0
+    while i < fp_items.len() {
+        if fp_items[i] == fp_target { return true }
+        i = i + 1
+    }
+    return false
+}
+
+/// 规范化 resolvedKeys JSON 对象（"" 视同 "{}"）；非法返回 ""。
+pub fn fp_normalize_resolved_keys(fp_raw str) str {
+    if fp_raw.trim() == "" { return "{}" }
+    try {
+        let parsed = json.parse(fp_raw)
+        let norm str = json.stringify(parsed)
+        if !norm.starts_with("{") { return "" }
+        return norm
+    } catch {
+        return ""
+    }
+}
+
+/// 校验 FontPicker 配置（fonts / resolvedKeys / layout），合法返回 ""，否则具名错误码。
+pub fn fp_config_error(fp_fonts List, fp_resolved_keys str, fp_layout str) str {
+    if fp_layout != "" && fp_layout != "wide" && fp_layout != "narrow" {
+        return "invalid-layout"
+    }
+    if fp_normalize_resolved_keys(fp_resolved_keys) == "" {
+        return "invalid-resolved-keys"
+    }
+    var seen List<str> = []
+    var i int = 0
+    while i < fp_fonts.len() {
+        let rec = fp_fonts[i]
+        if !fp_is_object(rec) { return "invalid-font-record" }
+        if !fp_has(rec, "id") || !fp_is_text(rec.id) { return "empty-font-id" }
+        let fid str = ("" + rec.id).trim()
+        if fid == "" { return "empty-font-id" }
+        if fp_contains_str(seen, fid) { return "duplicate-font-id" }
+        seen.push(fid)
+        if !fp_has(rec, "state") || !fp_is_text(rec.state) { return "invalid-font-state" }
+        let st str = "" + rec.state
+        if st != "available" && st != "loading" && st != "unavailable" {
+            return "invalid-font-state"
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+pub fn fp_config_message(fp_code str) str {
+    if fp_code == "duplicate-font-id" { return "font-picker: 字体目录存在重复 id，已阻止歧义选择" }
+    if fp_code == "empty-font-id" { return "font-picker: 字体记录缺少非空 id" }
+    if fp_code == "invalid-font-state" { return "font-picker: state 仅支持 available / loading / unavailable" }
+    if fp_code == "invalid-font-record" { return "font-picker: 字体目录项必须为对象记录" }
+    if fp_code == "invalid-resolved-keys" { return "font-picker: resolvedKeys 必须为 JSON 对象" }
+    if fp_code == "invalid-layout" { return "font-picker: layout 仅支持 wide / narrow" }
+    return ""
+}
+
+/// 从 resolvedKeys JSON 对象中按精确键名查找已授权的预览字体族。
+/// 双端同源：扫描顶层键值，不依赖动态属性索引。
+pub fn fp_lookup_resolved_key(fp_resolved_json str, fp_key str) str {
+    let norm str = fp_normalize_resolved_keys(fp_resolved_json)
+    if norm == "" || norm == "{}" || fp_key == "" { return "" }
+    let n int = norm.len()
+    var i int = 0
+    var depth int = 0
+    var in_str bool = false
+    var escaped bool = false
+    var str_start int = -1
+    var expect_key bool = false
+    var matched_key bool = false
+    while i < n {
+        let ch str = norm.substr(i, 1)
+        if in_str {
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "\"" {
+                in_str = false
+                let raw_tok str = norm.substr(str_start, i - str_start + 1)
+                if depth == 1 && expect_key {
+                    try {
+                        let decoded str = json.parse(raw_tok)
+                        matched_key = decoded == fp_key
+                    } catch {
+                        matched_key = false
+                    }
+                    expect_key = false
+                } else if depth == 1 && matched_key {
+                    try {
+                        let val str = json.parse(raw_tok)
+                        return val.trim()
+                    } catch {
+                        return ""
+                    }
+                }
+            }
+        } else {
+            if ch == "\"" {
+                in_str = true
+                str_start = i
+            } else if ch == "{" {
+                depth = depth + 1
+                if depth == 1 { expect_key = true }
+            } else if ch == "}" {
+                depth = depth - 1
+                if depth == 1 {
+                    expect_key = false
+                    matched_key = false
+                }
+            } else if ch == "[" {
+                depth = depth + 1
+            } else if ch == "]" {
+                depth = depth - 1
+            } else if ch == "," && depth == 1 {
+                expect_key = true
+                matched_key = false
+            } else if ch == ":" && depth == 1 {
+                expect_key = false
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+/// 记录的预览字体族：可预览时返回实际 CSS 族名，不可预览返回 ""。
+/// 双端同源，只做字面判断，不返回复合对象（避开推断面）。
+pub fn fp_preview_family(fp_rec, fp_resolved_keys str) str {
+    let st str = fp_str_field(fp_rec, "state")
+    if st != "available" { return "" }
+    let fam str = fp_str_field(fp_rec, "family").trim()
+    let pkey str = fp_str_field(fp_rec, "previewKey").trim()
+    if pkey != "" {
+        if pkey.starts_with("family:") {
+            return pkey.substr(7, pkey.len() - 7).trim()
+        }
+        return fp_lookup_resolved_key(fp_resolved_keys, pkey)
+    }
+    return fam
+}
+
+/// 记录的不可预览原因：可预览时返回 ""。
+pub fn fp_preview_reason(fp_rec, fp_resolved_keys str) str {
+    let st str = fp_str_field(fp_rec, "state")
+    let err str = fp_str_field(fp_rec, "errorMessage").trim()
+    if st == "unavailable" {
+        if err != "" { return err }
+        return "字体不可用，无法预览"
+    }
+    if st == "loading" {
+        if err != "" { return err }
+        return "字体资源正在加载，暂不可预览"
+    }
+    if st != "available" {
+        return "字体状态无效，无法预览"
+    }
+    if fp_preview_family(fp_rec, fp_resolved_keys) != "" { return "" }
+    let pkey str = fp_str_field(fp_rec, "previewKey").trim()
+    if pkey != "" {
+        if pkey.starts_with("family:") {
+            return "预览资源键无效（空的 family 绑定）"
+        }
+        if err != "" { return err }
+        return "预览资源不可用（未知 previewKey：" + pkey + "）"
+    }
+    if err != "" { return err }
+    return "未提供可绑定的字体族，无法预览"
+}
+
+/// 统计显示名出现次数（用于重复显示名的来源/族辅助区分）。
+fn fp_label_count(fp_fonts List, fp_label str) int {
+    var cnt int = 0
+    var i int = 0
+    while i < fp_fonts.len() {
+        let rec = fp_fonts[i]
+        let lbl str = fp_display_label(rec)
+        if lbl == fp_label { cnt = cnt + 1 }
+        i = i + 1
+    }
+    return cnt
+}
+
+pub fn fp_display_label(fp_rec) str {
+    let lbl str = fp_str_field(fp_rec, "label").trim()
+    if lbl != "" { return lbl }
+    let fam str = fp_str_field(fp_rec, "family").trim()
+    if fam != "" { return fam }
+    return fp_str_field(fp_rec, "id").trim()
+}
+
+/// 按 label / family 子串匹配（ASCII A-Z 折叠，非 ASCII 按原字符）。
+pub fn fp_matches_query(fp_rec, fp_query str) bool {
+    let q str = fp_fold_ascii(fp_query.trim())
+    if q == "" { return true }
+    let lbl str = fp_fold_ascii(fp_display_label(fp_rec))
+    if lbl.find(q) >= 0 { return true }
+    let fam str = fp_fold_ascii(fp_str_field(fp_rec, "family"))
+    if fam.find(q) >= 0 { return true }
+    return false
+}
+
+/// 计算受控目录与影响动作内容的完整签名（相同 revision 下内容变更也能废弃旧动作）。
+pub fn fp_catalog_signature(fp_fonts List, fp_resolved_keys str, fp_selected_id str, fp_scope_id str, fp_disabled bool) str {
+    var parts str = fp_scope_id + "|" + fp_selected_id + "|" + (if fp_disabled { "1" } else { "0" }) + "|" + fp_normalize_resolved_keys(fp_resolved_keys) + "|"
+    var i int = 0
+    while i < fp_fonts.len() {
+        let rec = fp_fonts[i]
+        parts = parts + "[" + fp_str_field(rec, "id") + ";" + fp_str_field(rec, "label") + ";" + fp_str_field(rec, "family") + ";" + fp_str_field(rec, "sourceLabel") + ";" + fp_str_field(rec, "previewKey") + ";" + fp_str_field(rec, "state") + ";" + fp_str_field(rec, "errorMessage") + ";" + (if fp_bool_field(rec, "cjkSupported") { "1" } else { "0" }) + ";" + fp_str_field(rec, "fallbackNote") + "]"
+        i = i + 1
+    }
+    return parts
+}
+
+/// 按 ID 查找记录索引，未找到返回 -1。
+pub fn fp_index_by_id(fp_fonts List, fp_id str) int {
+    if fp_id == "" { return -1 }
+    var i int = 0
+    while i < fp_fonts.len() {
+        if fp_str_field(fp_fonts[i], "id") == fp_id { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 构造过滤后的候选行列表（保持调用方提供顺序）。
+pub fn fp_build_rows(fp_fonts List, fp_query str, fp_selected_id str, fp_active_id str, fp_resolved_keys str, fp_title_suffix str) List {
+    var rows List = []
+    var i int = 0
+    while i < fp_fonts.len() {
+        let rec = fp_fonts[i]
+        if fp_matches_query(rec, fp_query) {
+            let fid str = fp_str_field(rec, "id").trim()
+            let lbl str = fp_display_label(rec)
+            let fam str = fp_str_field(rec, "family").trim()
+            let src str = fp_str_field(rec, "sourceLabel").trim()
+            let st str = fp_str_field(rec, "state")
+            let css_fam str = fp_preview_family(rec, fp_resolved_keys)
+            let reason str = fp_preview_reason(rec, fp_resolved_keys)
+            let ok bool = css_fam != ""
+            let dup bool = fp_label_count(fp_fonts, lbl) > 1
+            var meta str = ""
+            if st == "unavailable" {
+                meta = "不可用"
+                if src != "" { meta = src + " · 不可用" }
+            } else if st == "loading" {
+                meta = "加载中…"
+                if src != "" { meta = src + " · 加载中…" }
+            } else if !ok {
+                meta = "预览失败"
+                if src != "" { meta = src + " · 预览失败" }
+            } else if dup {
+                if src != "" && fam != "" {
+                    meta = src + " · " + fam
+                } else if src != "" {
+                    meta = src + " · #" + fid
+                } else if fam != "" {
+                    meta = fam + " · #" + fid
+                } else {
+                    meta = "#" + fid
+                }
+            } else {
+                if src != "" {
+                    meta = src
+                } else {
+                    meta = fam
+                }
+            }
+            var title str = lbl
+            if dup && meta != "" {
+                title = lbl + " (" + meta + ")"
+            }
+            if fp_title_suffix != "" {
+                title = title + fp_title_suffix
+            }
+            let is_sel bool = fid != "" && fid == fp_selected_id
+            let is_act bool = fid != "" && fid == fp_active_id
+            // 键盘上下移动仅跳过不可用/加载中项（state != available）。
+            let nav_ok bool = st == "available"
+            let cjk_ok bool = fp_bool_field(rec, "cjkSupported")
+            let fnote str = fp_str_field(rec, "fallbackNote").trim()
+            rows.push({
+                id: fid,
+                label: lbl,
+                family: fam,
+                sourceLabel: src,
+                meta: meta,
+                title: title,
+                state: st,
+                selected: is_sel,
+                active: is_act,
+                navOk: nav_ok,
+                previewOk: ok,
+                cssFamily: css_fam,
+                reason: reason,
+                cjkSupported: cjk_ok,
+                fallbackNote: fnote
+            })
+        }
+        i = i + 1
+    }
+    return rows
+}
+
+/// 在可见行中按方向（-1 / +1）移动活跃候选，跳过不可用项（navOk == false）。
+pub fn fp_step_active(fp_rows List, fp_current_id str, fp_delta int) str {
+    let n int = fp_rows.len()
+    if n == 0 { return "" }
+    var cur int = -1
+    var i int = 0
+    while i < n {
+        if fp_rows[i].id == fp_current_id {
+            cur = i
+        }
+        i = i + 1
+    }
+    if cur < 0 {
+        if fp_delta >= 0 {
+            var j int = 0
+            while j < n {
+                if fp_rows[j].navOk { return fp_rows[j].id }
+                j = j + 1
+            }
+        } else {
+            var j int = n - 1
+            while j >= 0 {
+                if fp_rows[j].navOk { return fp_rows[j].id }
+                j = j - 1
+            }
+        }
+        return ""
+    }
+    var pos int = cur + fp_delta
+    while pos >= 0 && pos < n {
+        if fp_rows[pos].navOk {
+            return fp_rows[pos].id
+        }
+        pos = pos + fp_delta
+    }
+    // 边界处保持当前可用项；若当前项不可用则不强行移到不可用项。
+    if fp_rows[cur].navOk { return fp_current_id }
+    return ""
+}
+
+/// 计算目标字体的中文/非 ASCII 回退提示（仅在 previewOk 且样本文本含非 ASCII 时触发）。
+pub fn fp_fallback_status(fp_row, fp_sample str) str {
+    if !fp_row.previewOk { return "" }
+    if !fp_has_non_ascii(fp_sample) { return "" }
+    if fp_row.fallbackNote != "" { return fp_row.fallbackNote }
+    if fp_row.cjkSupported { return "" }
+    let fam_l str = fp_fold_ascii(fp_row.cssFamily)
+    if fam_l.find("yahei") >= 0 || fam_l.find("simsun") >= 0 || fam_l.find("simhei") >= 0 || fam_l.find("pingfang") >= 0 || fam_l.find("noto sans sc") >= 0 || fam_l.find("noto serif sc") >= 0 || fam_l.find("cjk") >= 0 {
+        return ""
+    }
+    return "回退提示：目标字体不含部分中文/非 ASCII 字形，对应字符已回退至系统字体"
+}
+
+/// 拆出样本文本的首行与后续行（用于大号主样本 + 字符集次行呈现）。
+pub fn fp_sample_head(fp_sample str) str {
+    let idx int = fp_sample.find("\n")
+    if idx < 0 { return fp_sample }
+    return fp_sample.substr(0, idx)
+}
+
+pub fn fp_sample_tail(fp_sample str) str {
+    let idx int = fp_sample.find("\n")
+    if idx < 0 { return "" }
+    return fp_sample.substr(idx + 1, fp_sample.len() - idx - 1)
+}

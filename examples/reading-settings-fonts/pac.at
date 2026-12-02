@@ -1,0 +1,19 @@
+// pac.at — examples/reading-settings-fonts 阅读设置字体面板消费者（PLAN-130 T-04）。
+//
+// 用 FontPicker 承载 Reader 现有字体面板的业务路径：默认族 serif/sans/mono +
+// 受管字体（custom:<font_id>）、安装/撤权状态、选择后的持久化读回与正文重排。
+name: "reading-settings-fonts"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "阅读设置 · 字体选择"
+title_zh: "阅读字体设置"
+window: "760x680"
+
+dep font_picker {
+    path: "../../packages/font-picker"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

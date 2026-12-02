@@ -1,0 +1,477 @@
+// font_picker.at — FontPicker 受控字体选择与预览（PLAN-130）。
+//
+// 合同要点（与 docs/plans/130-font-picker.md §5 一致）：
+// * 调用方持有字体目录、资源寿命、最终 selectedId、导入/删除与持久化；组件只持有
+//   局部搜索草稿、活跃预览候选、实例身份、动作代次与请求序号。
+// * 本地搜索按 label/family 子串匹配（ASCII A-Z 折叠，非 ASCII 原字符），保持提供顺序；
+//   重复显示名用来源/族辅助区分，所有操作按唯一非空 fontId。
+// * 上下键移动活跃候选并跳过不可用项；Enter 与确认按钮走同一确认函数，发送
+//   selectionRequested(str)：{instanceToken, scopeId, baseRevision, seq, fontId}。
+//   Escape 或取消按钮撤销本地活跃候选并发 cancelled(str)，不修改应用字体。
+// * 浏览/焦点移动只改本地预览；父层接受并写回 selectedId 才改已选标记（✓）与应用字体。
+// * 同 ID 更换 previewKey/family/state 或 revision（或相同 revision 下受控内容变化）
+//   递增 action_epoch 废弃旧动作并重绑预览；消费前复验字体可用。
+// * 不可用/加载中/未知 previewKey 显示明确「无法预览」占位并禁用确认，保留现有受控选中。
+// * 重复 ID / 空 ID / 非法 state 具名报错（error(str) + 可见文本）并阻止歧义选择。
+
+use auto.json
+use font_picker_util: fp_config_error, fp_config_message, fp_catalog_signature, fp_index_by_id, fp_build_rows, fp_step_active, fp_fallback_status, fp_sample_head, fp_sample_tail
+
+widget FontPicker (fonts: List = [], selectedId: str = "", sampleText: str = "", disabled: bool = false, revision: int = 0, scopeId: str = "", label: str = "", placeholder: str = "", confirmLabel: str = "", cancelLabel: str = "", resolvedKeys: str = "", layout: str = "wide", titleSuffix: str = "") {
+    msg {
+        Tick, Sync, EditSearch(str), ClearSearch(int), FocusItem(int, str), Step(int), Confirm(int), Cancel,
+        "selectionRequested"(str), "cancelled"(str), "error"(str)
+    }
+
+    model {
+        var interval int = 50
+        var instance_token str = ""
+        var seq int = 0
+        var action_epoch int = 1
+        var seeded bool = false
+        var query str = ""
+        var active_id str = ""
+        var base_scope str = ""
+        var base_selected str = ""
+        var base_revision int = 0
+        var base_catalog_sig str = ""
+        var requested_id str = ""
+        var awaiting bool = false
+        var config_code str = ""
+        var config_message str = ""
+        var config_signature str = ""
+        var config_seen bool = false
+        var notice str = ""
+        // 视图缓存（Tick / Sync / 本地交互同步刷新，避免 VM 每帧重复扫描目录）。
+        var rows_cache List = []
+        var preview_label str = ""
+        var preview_state str = ""
+        var preview_ok bool = false
+        var preview_css_family str = ""
+        var preview_reason str = ""
+        var preview_fallback str = ""
+        var preview_active_visible bool = false
+    }
+
+    computed {
+        locked => .disabled || .config_code != ""
+        header_label => if .label == "" { "选择字体" } else { .label }
+        search_placeholder => if .placeholder == "" { "搜索字体…" } else { .placeholder }
+        confirm_caption => if .confirmLabel == "" { "使用字体" } else { .confirmLabel }
+        cancel_caption => if .cancelLabel == "" { "取消" } else { .cancelLabel }
+        effective_sample => if .sampleText == "" { "The quiet morning\nAa Bb Cc 0123456789" } else { .sampleText }
+        sample_head => fp_sample_head(.effective_sample)
+        sample_tail => fp_sample_tail(.effective_sample)
+        preview_caption => if .preview_label != "" { .preview_label } else { "字体预览" }
+        preview_reason_text => if .preview_reason != "" { .preview_reason } else { "请选择可用字体进行预览" }
+        is_narrow => .layout == "narrow"
+        can_clear_search => .query != "" && !.locked
+        can_confirm => !.locked && .preview_active_visible && .preview_ok && .active_id != ""
+        has_fonts => .fonts.len() > 0
+        rows => .rows_cache
+        q_id => f"fp-${.instance_token}-q"
+        q_clear_id => f"fp-${.instance_token}-qcl"
+        confirm_id => f"fp-${.instance_token}-confirm"
+        cancel_id => f"fp-${.instance_token}-cancel"
+        preview_id => f"fp-${.instance_token}-preview"
+        confirm_title => .confirm_caption + .titleSuffix
+        cancel_title => .cancel_caption + .titleSuffix
+        search_title => .header_label + " 搜索" + .titleSuffix
+    }
+
+    view {
+        col (style: "w-full rounded-lg border border-border bg-card text-foreground p-3 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text .header_label { style: "text-base font-semibold text-foreground" }
+                if .selectedId != "" {
+                    text f"当前：${.selectedId}" { style: "text-xs text-muted-foreground" }
+                }
+            }
+            if .config_message != "" {
+                text .config_message { style: "text-xs font-medium text-destructive" }
+            }
+            if .is_narrow {
+                col (style: "w-full gap-3") {
+                    row (style: "w-full items-center gap-1.5") {
+                        input (value: .query + "", placeholder: .search_placeholder, label: .search_title,
+                            oninput: .EditSearch,
+                            onkeydown.up.prevent: .Step(-1),
+                            onkeydown.down.prevent: .Step(1),
+                            onenter: .Confirm(.action_epoch),
+                            onkeydown.escape.prevent: .Cancel,
+                            disabled: .locked, id: .q_id,
+                            style: "h-8 min-w-0 flex-1 rounded-md bg-muted/40 px-2 text-sm") {}
+                        if .can_clear_search {
+                            button (icon: "x", title: "清除字体搜索" + .titleSuffix, onclick: .ClearSearch(.action_epoch), disabled: .locked, id: .q_clear_id,
+                                style: "h-8 w-8 shrink-0 rounded-md hover:bg-accent") {}
+                        }
+                    }
+                    col (style: "w-full gap-1.5") {
+                        if !.has_fonts {
+                            text "暂无可用字体" { style: "text-xs text-muted-foreground py-2" }
+                        } else if .rows.len() == 0 {
+                            text "未找到匹配字体" { style: "text-xs text-muted-foreground py-2" }
+                        } else {
+                            for item in .rows key: item.id {
+                                button (title: item.title, id: f"fp-${.instance_token}-item-${item.id}",
+                                    disabled: .locked,
+                                    onclick: .FocusItem(.action_epoch, item.id),
+                                    onkeydown.up.self.prevent: .Step(-1),
+                                    onkeydown.down.self.prevent: .Step(1),
+                                    onkeydown.enter.self.prevent: .Confirm(.action_epoch),
+                                    onkeydown.escape.self.prevent: .Cancel,
+                                    style: if item.active {
+                                        if item.previewOk {
+                                            "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-primary bg-primary/10 text-left"
+                                        } else {
+                                            "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-primary bg-muted/60 text-left"
+                                        }
+                                    } else if !item.previewOk {
+                                        "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-border bg-muted/30 opacity-70 text-left"
+                                    } else {
+                                        "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-border hover:bg-accent text-left"
+                                    }) {
+                                    col (style: "min-w-0 flex-1 gap-0.5") {
+                                        text item.label { style: if item.previewOk { "text-sm font-medium text-foreground truncate" } else { "text-sm font-medium text-muted-foreground truncate" } }
+                                        if item.meta != "" {
+                                            text item.meta { style: "text-xs text-muted-foreground truncate" }
+                                        }
+                                    }
+                                    if item.selected {
+                                        text "✓" { style: "text-sm font-semibold text-primary shrink-0" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    col (id: .preview_id, style: "w-full rounded-md border border-border bg-background p-3 gap-2") {
+                        row (style: "w-full items-center justify-between gap-2") {
+                            text .preview_caption { style: "text-xs font-medium text-muted-foreground" }
+                            if .preview_state != "" {
+                                text .preview_state { style: if .preview_ok { "text-xs text-primary" } else { "text-xs text-destructive" } }
+                            }
+                        }
+                        if .preview_ok {
+                            col (style: "w-full gap-1 py-1") {
+                                text .sample_head (style: "text-xl leading-snug text-foreground", fontFamily: .preview_css_family) {}
+                                if .sample_tail != "" {
+                                    text .sample_tail (style: "text-sm leading-relaxed text-foreground", fontFamily: .preview_css_family) {}
+                                }
+                            }
+                            if .preview_fallback != "" {
+                                text .preview_fallback { style: "text-xs text-muted-foreground" }
+                            }
+                        } else {
+                            col (style: "w-full gap-1 py-3 items-center") {
+                                text "无法预览" { style: "text-sm font-medium text-destructive" }
+                                text .preview_reason_text { style: "text-xs text-muted-foreground" }
+                            }
+                        }
+                    }
+                }
+            } else {
+                row (style: "w-full flex-wrap items-start gap-3") {
+                    col (style: "min-w-44 flex-1 gap-2") {
+                        row (style: "w-full items-center gap-1.5") {
+                            input (value: .query + "", placeholder: .search_placeholder, label: .search_title,
+                                oninput: .EditSearch,
+                                onkeydown.up.prevent: .Step(-1),
+                                onkeydown.down.prevent: .Step(1),
+                                onenter: .Confirm(.action_epoch),
+                                onkeydown.escape.prevent: .Cancel,
+                                disabled: .locked, id: .q_id,
+                                style: "h-8 min-w-0 flex-1 rounded-md bg-muted/40 px-2 text-sm") {}
+                            if .can_clear_search {
+                                button (icon: "x", title: "清除字体搜索" + .titleSuffix, onclick: .ClearSearch(.action_epoch), disabled: .locked, id: .q_clear_id,
+                                    style: "h-8 w-8 shrink-0 rounded-md hover:bg-accent") {}
+                            }
+                        }
+                        col (style: "w-full gap-1.5") {
+                            if !.has_fonts {
+                                text "暂无可用字体" { style: "text-xs text-muted-foreground py-2" }
+                            } else if .rows.len() == 0 {
+                                text "未找到匹配字体" { style: "text-xs text-muted-foreground py-2" }
+                            } else {
+                                for item in .rows key: item.id {
+                                    button (title: item.title, id: f"fp-${.instance_token}-item-${item.id}",
+                                        disabled: .locked,
+                                        onclick: .FocusItem(.action_epoch, item.id),
+                                        onkeydown.up.self.prevent: .Step(-1),
+                                        onkeydown.down.self.prevent: .Step(1),
+                                        onkeydown.enter.self.prevent: .Confirm(.action_epoch),
+                                        onkeydown.escape.self.prevent: .Cancel,
+                                        style: if item.active {
+                                            if item.previewOk {
+                                                "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-primary bg-primary/10 text-left"
+                                            } else {
+                                                "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-primary bg-muted/60 text-left"
+                                            }
+                                        } else if !item.previewOk {
+                                            "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-border bg-muted/30 opacity-70 text-left"
+                                        } else {
+                                            "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-border hover:bg-accent text-left"
+                                        }) {
+                                        col (style: "min-w-0 flex-1 gap-0.5") {
+                                            text item.label { style: if item.previewOk { "text-sm font-medium text-foreground truncate" } else { "text-sm font-medium text-muted-foreground truncate" } }
+                                            if item.meta != "" {
+                                                text item.meta { style: "text-xs text-muted-foreground truncate" }
+                                            }
+                                        }
+                                        if item.selected {
+                                            text "✓" { style: "text-sm font-semibold text-primary shrink-0" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    col (id: .preview_id, style: "min-w-48 flex-1 rounded-md border border-border bg-background p-3 gap-2") {
+                        row (style: "w-full items-center justify-between gap-2") {
+                            text .preview_caption { style: "text-xs font-medium text-muted-foreground" }
+                            if .preview_state != "" {
+                                text .preview_state { style: if .preview_ok { "text-xs text-primary" } else { "text-xs text-destructive" } }
+                            }
+                        }
+                        if .preview_ok {
+                            col (style: "w-full gap-1.5 py-2") {
+                                text .sample_head (style: "text-2xl leading-snug text-foreground", fontFamily: .preview_css_family) {}
+                                if .sample_tail != "" {
+                                    text .sample_tail (style: "text-base leading-relaxed text-foreground", fontFamily: .preview_css_family) {}
+                                }
+                            }
+                            if .preview_fallback != "" {
+                                text .preview_fallback { style: "text-xs text-muted-foreground" }
+                            }
+                        } else {
+                            col (style: "w-full gap-1 py-4 items-center") {
+                                text "无法预览" { style: "text-sm font-medium text-destructive" }
+                                text .preview_reason_text { style: "text-xs text-muted-foreground" }
+                            }
+                        }
+                    }
+                }
+            }
+            row (style: "w-full items-center justify-end gap-2 pt-2 border-t border-border") {
+                button .cancel_caption (title: .cancel_title, onclick: .Cancel,
+                    onkeydown.escape.self.prevent: .Cancel,
+                    disabled: .disabled, id: .cancel_id,
+                    style: "h-8 px-3 rounded-md border border-border text-sm text-foreground hover:bg-accent disabled:opacity-50") {}
+                button .confirm_caption (title: .confirm_title, onclick: .Confirm(.action_epoch),
+                    disabled: !.can_confirm, id: .confirm_id,
+                    style: "h-8 px-3 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-50") {}
+            }
+        }
+    }
+
+    on {
+        // ── 就地同步：实例身份、配置校验、受控目录/代次同步与预览缓存 ──────
+        .Sync -> {
+            if .instance_token == "" { .instance_token = str.uuid() }
+
+            let code str = fp_config_error(.fonts, .resolvedKeys, .layout)
+            let cfg_sig str = code + "|" + fp_catalog_signature(.fonts, .resolvedKeys, .selectedId, .scopeId, .disabled)
+            if cfg_sig != .config_signature || !.config_seen {
+                .config_seen = true
+                .config_signature = cfg_sig
+                if code != .config_code {
+                    .config_code = code
+                    .config_message = fp_config_message(code)
+                    .action_epoch = .action_epoch + 1
+                    if code != "" {
+                        .notice = json.stringify({code: code, message: .config_message})
+                    }
+                }
+            }
+
+            let catalog_sig str = fp_catalog_signature(.fonts, .resolvedKeys, .selectedId, .scopeId, .disabled)
+            if !.seeded {
+                .seeded = true
+                .base_scope = .scopeId
+                .base_selected = .selectedId
+                .base_revision = .revision
+                .base_catalog_sig = catalog_sig
+                if .selectedId != "" && fp_index_by_id(.fonts, .selectedId) >= 0 {
+                    .active_id = .selectedId
+                } else {
+                    .active_id = ""
+                }
+            } else {
+                let scope_changed bool = .scopeId != .base_scope
+                let rev_changed bool = .revision != .base_revision
+                let sel_changed bool = .selectedId != .base_selected
+                let sig_changed bool = catalog_sig != .base_catalog_sig
+
+                if scope_changed {
+                    .query = ""
+                    .awaiting = false
+                    .requested_id = ""
+                    .action_epoch = .action_epoch + 1
+                    .active_id = if .selectedId != "" && fp_index_by_id(.fonts, .selectedId) >= 0 { .selectedId } else { "" }
+                } else if rev_changed || sig_changed {
+                    // 同 ID 更换 previewKey/family/state、目录增删、禁用变化或 revision 变化：
+                    // 均废弃旧动作并清未决状态。
+                    let ack_same bool = .awaiting && sel_changed && .selectedId == .requested_id
+                    .awaiting = false
+                    .requested_id = ""
+                    if !ack_same {
+                        .action_epoch = .action_epoch + 1
+                    }
+                    if sel_changed {
+                        if .selectedId != "" && fp_index_by_id(.fonts, .selectedId) >= 0 {
+                            .active_id = .selectedId
+                        } else if fp_index_by_id(.fonts, .active_id) < 0 {
+                            .active_id = ""
+                        }
+                    } else if .active_id != "" && fp_index_by_id(.fonts, .active_id) < 0 {
+                        // 当前预览项被移除：立即失效旧候选，回退至仍存在的受控选中或空。
+                        .active_id = if .selectedId != "" && fp_index_by_id(.fonts, .selectedId) >= 0 { .selectedId } else { "" }
+                    }
+                }
+                .base_scope = .scopeId
+                .base_selected = .selectedId
+                .base_revision = .revision
+                .base_catalog_sig = catalog_sig
+            }
+
+            if .config_code != "" {
+                .rows_cache = []
+                .preview_label = ""
+                .preview_state = "配置错误"
+                .preview_ok = false
+                .preview_css_family = ""
+                .preview_reason = .config_message
+                .preview_fallback = ""
+                .preview_active_visible = false
+                return
+            }
+
+            let built List = fp_build_rows(.fonts, .query, .selectedId, .active_id, .resolvedKeys, .titleSuffix)
+            .rows_cache = built
+
+            // 更新预览区快照（仅允许当前目录且当前可见的活跃候选进入有效预览）。
+            var found bool = false
+            var i int = 0
+            while i < built.len() {
+                let row = built[i]
+                if row.id == .active_id {
+                    found = true
+                    .preview_active_visible = true
+                    .preview_label = row.label
+                    .preview_ok = row.previewOk
+                    .preview_css_family = row.cssFamily
+                    .preview_reason = row.reason
+                    if row.previewOk {
+                        .preview_state = if row.selected { "当前字体" } else { "预览中" }
+                        .preview_fallback = fp_fallback_status(row, .effective_sample)
+                    } else if row.state == "loading" {
+                        .preview_state = "加载中"
+                        .preview_fallback = ""
+                    } else {
+                        .preview_state = "不可用"
+                        .preview_fallback = ""
+                    }
+                }
+                i = i + 1
+            }
+            if !found {
+                .preview_active_visible = false
+                .preview_ok = false
+                .preview_css_family = ""
+                .preview_fallback = ""
+                if .fonts.len() == 0 {
+                    .preview_label = ""
+                    .preview_state = "空目录"
+                    .preview_reason = "当前目录没有可预览字体"
+                } else if built.len() == 0 {
+                    .preview_label = ""
+                    .preview_state = "无匹配"
+                    .preview_reason = "没有符合搜索条件的字体"
+                } else {
+                    .preview_label = ""
+                    .preview_state = ""
+                    .preview_reason = "请选择列表中的字体进行预览"
+                }
+            }
+        }
+
+        .Tick -> {
+            .Sync()
+            if .notice != "" {
+                let outgoing str = .notice
+                .notice = ""
+                ."error"(outgoing)
+            }
+        }
+
+        .EditSearch(next str) -> {
+            .Sync()
+            if .locked { return }
+            if next == .query { return }
+            .query = next
+            .Sync()
+        }
+
+        .ClearSearch(epoch int) -> {
+            .Sync()
+            if epoch != .action_epoch || .locked { return }
+            if .query == "" { return }
+            .query = ""
+            .Sync()
+        }
+
+        .FocusItem(epoch int, fid str) -> {
+            .Sync()
+            if epoch != .action_epoch || .locked { return }
+            if fp_index_by_id(.fonts, fid) < 0 { return }
+            if .active_id == fid { return }
+            .active_id = fid
+            .Sync()
+        }
+
+        .Step(delta int) -> {
+            .Sync()
+            if .locked { return }
+            let next_id str = fp_step_active(.rows_cache, .active_id, delta)
+            if next_id == "" || next_id == .active_id { return }
+            .active_id = next_id
+            .Sync()
+        }
+
+        .Confirm(epoch int) -> {
+            .Sync()
+            if epoch != .action_epoch || .locked { return }
+            if !.preview_active_visible || !.preview_ok || .active_id == "" { return }
+            // 复验：字体必须仍在当前受控目录中。
+            if fp_index_by_id(.fonts, .active_id) < 0 { return }
+            if .awaiting && .requested_id == .active_id { return }
+            .seq = .seq + 1
+            .awaiting = true
+            .requested_id = .active_id
+            ."selectionRequested"(json.stringify({
+                instanceToken: .instance_token,
+                scopeId: .base_scope,
+                baseRevision: .base_revision,
+                seq: .seq,
+                fontId: .active_id
+            }))
+        }
+
+        .Cancel -> {
+            .Sync()
+            if .disabled { return }
+            .awaiting = false
+            .requested_id = ""
+            if .selectedId != "" && fp_index_by_id(.fonts, .selectedId) >= 0 {
+                .active_id = .selectedId
+            } else {
+                .active_id = ""
+            }
+            .Sync()
+            ."cancelled"(json.stringify({
+                instanceToken: .instance_token,
+                scopeId: .base_scope,
+                baseRevision: .base_revision
+            }))
+        }
+    }
+}

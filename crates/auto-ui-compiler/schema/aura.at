@@ -817,6 +817,7 @@ element label {
         { name: "text", type: "string", description: "Label text" }
         { name: "selectable", type: "bool", default: "false", description: "Opt-in selection & copy (VM: drag/double-click/Ctrl+C; Plan 481)" }
         { name: "class", type: "union:string,class_binding", description: "CSS class(es)" }
+        { name: "fontFamily", type: "union:string,state_ref", description: "Explicit CSS font-family stack for this label; Vue emits :style, native resolves it against the font database (PLAN-130)" }
     ]
     allows_children: true
     description: "Form label"
@@ -1571,6 +1572,7 @@ element text {
     props: [
         { name: "text", type: "union:string,state_ref", description: "Text content (positional `text \"...\"` lands here; PLAN-671 附b — previously S001 drift, schema declared only selectable)" }
         { name: "selectable", type: "bool", default: "false", description: "Opt-in selection & copy (VM: drag/double-click/Ctrl+C; Plan 481)" }
+        { name: "fontFamily", type: "union:string,state_ref", description: "Explicit CSS font-family stack for this text; Vue emits :style, native resolves it against the font database (PLAN-130)" }
     ]
     allows_children: false
     description: "Text content (literal or interpolated)"

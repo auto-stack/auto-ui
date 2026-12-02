@@ -981,6 +981,8 @@ impl VueGenerator {
                         attrs.push("style=\"user-select: text\"".to_string());
                     }
                 }
+                // PLAN-130: 显式字体族 → :style（真实字体预览面）
+                self.push_font_family(&mut attrs, props);
             }
 
             // === Text (Typography) ===
@@ -994,6 +996,9 @@ impl VueGenerator {
                         attrs.push("style=\"user-select: text\"".to_string());
                     }
                 }
+                // PLAN-130: 显式字体族 → :style（真实字体预览面；原生侧同
+                // prop 合成 StyleClass::FontFamily）。
+                self.push_font_family(&mut attrs, props);
                 // Text content becomes slot content
                 if let Some(value) = props.get("text") {
                     slot_content = self.prop_to_text_content(value).ok();
@@ -4074,6 +4079,30 @@ impl VueGenerator {
     /// (`select`). Mirrors the plain-element path: static `class`, dynamic
     /// `:class` exprs (Batch A gap 20), conditional ternaries, and dynamic
     /// `:style` CSS-string expressions (independent channels, Plan 408 P12).
+    /// PLAN-130：`text` / `label` 的显式字体族 → 内联 `:style`。
+    /// 静态字面量与状态引用同路；已有动态 `:style` 时以 CSS 文本拼接。
+    pub(super) fn push_font_family(
+        &self,
+        attrs: &mut Vec<String>,
+        props: &HashMap<String, AuraPropValue>,
+    ) {
+        let Some(AuraPropValue::Expr(expr)) = props.get("fontFamily") else {
+            return;
+        };
+        let Ok(js) = self.expr_to_vue_bound_value(expr) else {
+            return;
+        };
+        if let Some(pos) = attrs.iter().position(|a| a.starts_with(":style=\"")) {
+            let existing = attrs[pos]
+                .trim_start_matches(":style=\"")
+                .trim_end_matches('"')
+                .to_string();
+            attrs[pos] = format!(":style=\"({}) + ';font-family:' + ({})\"", existing, js);
+        } else {
+            attrs.push(format!(":style=\"'font-family:' + ({})\"", js));
+        }
+    }
+
     pub(super) fn push_native_classes(
         &self,
         attrs: &mut Vec<String>,

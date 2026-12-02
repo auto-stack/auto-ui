@@ -373,10 +373,39 @@ impl<'a> AuraViewBuilder<'a> {
             .or_else(|| self.extract_string_with(props, "style", bindings))
             .and_then(|s| Style::parse(&s).ok())
             .or_else(|| self.extract_style(props));
+        let style = self.merge_text_font_family(style, props, bindings);
         // PLAN-031 T-03（V-04）：元素级 `design:` 局部作用域的**本元素**合成
         // 值（祖先未覆盖字段继承 + 本元素覆盖）；无 design 的元素不应用任何
         // 局部值。槽引用在消费时按当前 scope 主题+模式解析，字面量原样生效。
         self.merge_current_design(style, bindings)
+    }
+
+    /// PLAN-130：`text` / `label` 的 `fontFamily` prop → `StyleClass::FontFamily`。
+    /// Vue 轨把它发射为 `:style="{ fontFamily: … }"`；原生侧在此合成同一局部样式，
+    /// 由 iced 投影按 CSS 字体栈解析到实际字体族。
+    pub(super) fn merge_text_font_family(
+        &self,
+        style: Option<Style>,
+        props: &HashMap<String, AuraPropValue>,
+        bindings: &Bindings,
+    ) -> Option<Style> {
+        let Some(family) = self.extract_string_with(props, "fontFamily", bindings) else {
+            return style;
+        };
+        let trimmed = family.trim();
+        if trimmed.is_empty() {
+            return style;
+        }
+        let mut base = style.unwrap_or_else(|| Style {
+            classes: Vec::new(),
+            hover_classes: Vec::new(),
+            variant_classes: Vec::new(),
+        });
+        base.classes
+            .push(auto_ui_compiler::style::class::StyleClass::FontFamily(
+                trimmed.to_string(),
+            ));
+        Some(base)
     }
 
     /// 把**本元素**声明的 design 合成值并入已有样式（无声明原样返回）。

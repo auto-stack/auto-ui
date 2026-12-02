@@ -124,6 +124,7 @@ pub(crate) fn style_class_family(c: &StyleClass) -> &'static str {
         StyleClass::FontSerif => "text",
         StyleClass::FontSans => "text",
         StyleClass::FontMono => "text",
+        StyleClass::FontFamily(_) => "text",
         StyleClass::TextCenter => "text",
         StyleClass::TextLeft => "text",
         StyleClass::TextRight => "text",

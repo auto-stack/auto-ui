@@ -579,6 +579,7 @@ mod plan449_style_parity_dump {
             FontSerif => out.push(("font-family".into(), json!("serif"))),
             FontSans => out.push(("font-family".into(), json!("sans"))),
             FontMono => out.push(("font-family".into(), json!("mono"))),
+            FontFamily(f) => out.push(("font-family".into(), json!(f))),
             TextCenter => out.push(("text-align".into(), json!("center"))),
             TextLeft => out.push(("text-align".into(), json!("left"))),
             TextRight => out.push(("text-align".into(), json!("right"))),
