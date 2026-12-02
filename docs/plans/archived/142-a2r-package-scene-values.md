@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-02
 plan_revision: 1
-current_step: 3
+current_step: 4
 total_steps: 4
 supersedes_spec_components: []
 new_spec_components: []
@@ -83,8 +83,8 @@ V-03 的 DLL 读回验证字段透传和导出，当中没有桌面渲染断言�
   - 2026-12-02：在 `crates/auto-ui-runtime/src/ui/ace_a2r_guest.rs:1085` 补 `scene_values: checked.scene_values,`；在 `crates/auto-ui-runtime/tests/ace_node_desktop_a2r.rs` 新增显式构建用例 `plan142_package_module_exports_scene_values`（`group2d root`/`group2d child`/`shape2d leaf` 共 6 个互异非零二元浮点坐标，按编译器登记序定位 `a2r.scene.0..5.v1` 并与源字面量位模式逐项比对，断言无 `a2r.scene.6.v1` 与非 `i64::MIN` 哨兵），提交 `936547f75c88de9523d3a1cbd08a04fc465f91db`（`Cargo.toml`/`Cargo.lock` 零改动）。V-01 (`--locked` + 默认 feature)、V-02（1 passed，0.45s）、V-03（1 passed，0.23s <=10s 门限）全绿；空 `scene_values: Vec::new()` 负控制以 `GetProcAddress failed` 在 `a2r.scene.0.v1` 失败（exit 101，0.29s）。关联 AC-01 至 AC-03。
 - [x] T-03 独立复核 · owner_stage: review
   - 2026-12-02：独立只读复核上下文在冻结提交 `936547f75c88de9523d3a1cbd08a04fc465f91db` 与 `D:/autostack/.wt/ui-142/auto-ui` 上复查全量差异、唯一调用点、兄弟修订、`PACKAGE_CAPABILITIES` 边界、无规范增量结论与 2026-11-14 测试纪律，独立重跑 V-01（1.294s）、默认 feature check（1.573s）、V-02（0.81s）、V-03（0.43s <=10s）及日常档排除检查（0 passed / 1 ignored），结论 `pass`，无缺陷。关联 AC-04。
-- [ ] T-04 落主并交 064 · owner_stage: merge
-  - 按 auto-ui 流程独立落主及归档，回填 064 指针与修复提交。064 所需的 auto-man 锁另走其维护线，待两项前置满足后由 064 重验。关联 AC-05。
+- [x] T-04 落主并交 064 · owner_stage: merge
+  - 2026-12-02：以 `git merge --ff-only codex/plan-142-dev` 将 `936547f75c88de9523d3a1cbd08a04fc465f91db` 独立落入 `auto-ui` `master`（主检出 `--locked` smoke exit 0，75.01s）；归档至 `docs/plans/archived/142-a2r-package-scene-values.md`（提交 `43a5aa480792bca0b2a43652c853ef5db11c9250`，11/11 内部链接 + `064→142` 链接校验通过）；已回填 `auto-os/PLAN-064` §10 交付指针与提交（`auto-man` 锁另沿其维护线处理）；`wt-guard.ps1` 复检 4 树 clean 后移除 `D:/autostack/.wt/ui-142/`、删除已合分支 `codex/plan-142-dev`、删除 `D:/autostack/plan-artifacts/plan-142/`（8 文件 / 2,301,622 B）并更新 `.retention/policy.json`。关联 AC-05。
 
 ## 9. 复审记录
 
@@ -122,6 +122,16 @@ V-03 的 DLL 读回验证字段透传和导出，当中没有桌面渲染断言�
 2026-12-02 · stage: goal | plan_id: PLAN-142 | plan_revision: r1 | round: 2 | from: review | to: merge | status: reviewed | outcome: pass | worktree: D:/autostack/.wt/ui-142/auto-ui | commit: 936547f75c88de9523d3a1cbd08a04fc465f91db | next: merge
 
 2026-12-02 · stage: merge (archive checkpoint) | key: PLAN-142:r1 | completion_kind: delivered | delivery_commit: 936547f75c88de9523d3a1cbd08a04fc465f91db | checkpoints: prepared=ok (reviewed baseline `936547f75c88de9523d3a1cbd08a04fc465f91db`, 无规范增量), landed=ok (`git merge --ff-only codex/plan-142-dev`, `master` 87ffcdcb..936547f7 无合并提交; 主检出 `--locked` smoke `cargo check --locked -p auto-ui-runtime --features ace-bridge` exit=0, 75.01s, 对齐 `auto-lang` main `b79be8b6ec45ef15f1669141d2e86c44403c9005`), canonical_verified=ok (已核准无规范增量 `supersedes_spec_components=[]`, `new_spec_components=[]`, `touched_goals=[]`, 未触及 `docs/specs/` 或 `.autoos/specs.json`), archived=ok (`docs/plans/archived/142-a2r-package-scene-values.md`, 归档链接已重基, `auto-os/PLAN-064` §10 交付指针与提交已回填), cleaned=pending (待执行 `wt-guard.ps1` 复检、移除 `D:/autostack/.wt/ui-142` 四树、删除 `codex/plan-142-dev` 及删除 `D:/autostack/plan-artifacts/plan-142/` 并刷新 retention 登记)
+
+2026-12-02 · stage: merge | key: PLAN-142:r1 | outcome: pass | completion_kind: delivered | delivery_commit: 936547f75c88de9523d3a1cbd08a04fc465f91db | archive_commit: 43a5aa480792bca0b2a43652c853ef5db11c9250 | archive_path: docs/plans/archived/142-a2r-package-scene-values.md | canonical_specs: none (approved no-impact delta; `docs/specs/` & `.autoos/specs.json` untouched) | acceptance_results: AC-01=pass, AC-02=pass, AC-03=pass, AC-04=pass, AC-05=pass | checkpoints: prepared=ok, landed=ok (ff-only), canonical_verified=ok, archived=ok, cleaned=ok (`wt-guard.ps1` clean x4 -> removed `D:/autostack/.wt/ui-142/{auto-ui,auto-lang,auto-web,auto-down}` & empty group dir; `git branch -d codex/plan-142-dev`; deleted `D:/autostack/plan-artifacts/plan-142/` 8 files / 2,301,622 bytes & refreshed `D:/autostack/plan-artifacts/.retention/policy.json`) | deployment_observation: `D:/autostack/auto-ui/target/release` 不存在，无预构建 release 产物需刷新；本次未触发任何隐式 `--release` 构建或生产重启 | batch_regression_due_check: not due (PLAN-142 属 `auto-ui`，编号非 10 的倍数且非 `auto-lang` 里程碑) | next: done
+
+| Test module / actual scope (merge stage) | Result and executed/excluded counts | Preparation/build | Discovery | Tests | Cleanup | Total wall time |
+| --- | --- | --- | --- | --- | --- | --- |
+| Main checkout smoke: `cargo check --locked -p auto-ui-runtime --features ace-bridge` (`master` @ `936547f7`, dev profile) | pass (exit 0) | 75.01s (cold main target check) | n/a | n/a | 0s | 75.01s |
+| Archived links & task-count check (`142-a2r-package-scene-values.md` + `064→142`) | 12/12 links OK, tasks 4/4 | 0s | n/a | <0.2s | 0s | <0.2s |
+| Reused frozen review evidence (`936547f7` worktree): V-01 (`1.294s`), default check (`1.573s`), V-02 (`0.81s`), V-03 (`0.43s`, `<=10.000s` gate pass), daily-tier exclusion | reused unchanged from T-03 review | n/a (reused) | n/a (reused) | n/a (reused) | n/a | n/a (reused) |
+
+2026-12-02 · stage: goal | plan_id: PLAN-142 | plan_revision: r1 | round: 3 | from: merge | to: done | status: archived | outcome: pass | worktree: removed (D:/autostack/.wt/ui-142) | commit: 936547f75c88de9523d3a1cbd08a04fc465f91db | next: done
 
 ## 10. 待澄清事项
 
