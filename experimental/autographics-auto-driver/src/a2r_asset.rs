@@ -129,7 +129,7 @@ fn module_program(
     let mut checked = compile_age_package_event_program(
         units,
         &format!("app::{entry}"),
-        LegacyWidgetAlias::Accept,
+        LegacyWidgetAlias::Reject,
         &caps,
         None,
         true,
@@ -196,7 +196,7 @@ impl A2rAssetModule {
         let description = compile_age_package(
             &units,
             &format!("app::{entry}"),
-            LegacyWidgetAlias::Accept,
+            LegacyWidgetAlias::Reject,
             &caps_for(profile),
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
@@ -366,7 +366,7 @@ impl A2rAssetModule {
         let description = compile_age_package(
             &units,
             &format!("app::{entry}"),
-            LegacyWidgetAlias::Accept,
+            LegacyWidgetAlias::Reject,
             &caps_for(profile),
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
@@ -441,7 +441,7 @@ type CellEntry = extern "C" fn() -> i64;
 pub struct A2rAssetGuest {
     module: Rc<A2rAssetModule>,
     copy: PathBuf,
-    library: libloading::Library,
+    library: Option<libloading::Library>,
     host: Rc<RefCell<AssetHost>>,
     table: Box<A2rHostTable>,
     init: InitEntry,
@@ -515,15 +515,21 @@ impl A2rAssetGuest {
             .directory
             .join(format!("{stem}.{}.a2rmod.dll", std::process::id()));
         std::fs::copy(&source, &copy).map_err(|e| e.to_string())?;
-        let library = unsafe { libloading::Library::new(&copy) }
-            .map_err(|e| format!("a2r module: load {}: {e}", copy.display()))?;
+        let library = Some(
+            unsafe { libloading::Library::new(&copy) }
+                .map_err(|e| format!("a2r module: load {}: {e}", copy.display()))?,
+        );
         let init: InitEntry = unsafe {
             *library
+                .as_ref()
+                .unwrap()
                 .get(b"a2r.init.v1")
                 .map_err(|e| format!("a2r module: init: {e}"))?
         };
         let bind: BindEntry = unsafe {
             *library
+                .as_ref()
+                .unwrap()
                 .get(b"acmod.host.bind.v1")
                 .map_err(|e| format!("a2r module: bind: {e}"))?
         };
@@ -573,6 +579,8 @@ impl A2rAssetGuest {
                 let call: SceneText = unsafe {
                     *self
                         .library
+                        .as_ref()
+                        .expect("guest library")
                         .get(read.symbol.as_bytes())
                         .map_err(|e| e.to_string())?
                 };
@@ -603,6 +611,8 @@ impl A2rAssetGuest {
                 let call: SceneScalar = unsafe {
                     *self
                         .library
+                        .as_ref()
+                        .expect("guest library")
                         .get(read.symbol.as_bytes())
                         .map_err(|e| e.to_string())?
                 };
@@ -644,8 +654,10 @@ impl A2rAssetGuest {
 
 impl Drop for A2rAssetGuest {
     fn drop(&mut self) {
-        // The loaded copy is released with the library handle; the source
-        // pair stays in the module directory.
+        // Unload FIRST: Windows refuses to delete a mapped image.
+        if let Some(library) = self.library.take() {
+            drop(library);
+        }
         let _ = std::fs::remove_file(&self.copy);
     }
 }
