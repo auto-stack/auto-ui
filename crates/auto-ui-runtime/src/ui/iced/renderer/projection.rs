@@ -1542,7 +1542,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     }
 
                     for (key, msg) in navigation {
-                        input_widget = input_widget.on_arrow_navigation(key == "up", msg);
+                        if key == "up" || key == "down" {
+                            input_widget = input_widget.on_arrow_navigation(key == "up", msg);
+                        }
                     }
 
                     // Wire on_submit for Enter key press

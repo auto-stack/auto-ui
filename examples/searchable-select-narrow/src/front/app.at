@@ -1,0 +1,72 @@
+// app.at — examples/searchable-select-narrow（420×560 窄窗浅深主题视觉验证，PLAN-137）。
+
+use auto.json
+use themes.themes: Auto
+
+widget App {
+    use { package: searchable_select from "../../../../packages/searchable-select" }
+
+    msg { Init, RequestPick(str), ToggleTheme }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var selected_id str = "col-a"
+        var rev int = 0
+        var options List = [
+            { id: "col-a", label: "类别", detail: "主数据源 · 字符串" },
+            { id: "col-dis", label: "禁用字段", detail: "暂不可用", disabled: true },
+            { id: "col-b", label: "类别", detail: "备用数据源 · 字符串" },
+            { id: "col-c", label: "销售额", detail: "数值 · 万元" }
+        ]
+    }
+
+    computed {
+        theme_label => if .dark_mode { "浅色" } else { "深色" }
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col (style: "w-full h-full p-3 gap-2.5 bg-background text-foreground") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "窄窗选择框" { style: "text-sm font-semibold" }
+                button .theme_label { id: "btn-theme", onclick: .ToggleTheme, style: "h-7 px-2 text-xs rounded-md border border-border" }
+            }
+            SearchableSelect (
+                value: .selected_id,
+                options: .options,
+                revision: .rev,
+                label: "类别列",
+                placeholder: "请选择…",
+                defaultOpen: true,
+                triggerId: "narrow-trigger",
+                onselectRequested: .RequestPick
+            ) {}
+            text f"selected=${.selected_id} rev=${.rev}" { style: "text-xs font-mono text-muted-foreground" }
+        }
+    }
+
+    on {
+        .Init -> {}
+        .RequestPick(payload str) -> {
+            try {
+                let ev = json.parse(payload)
+                if ev.baseRevision != .rev { return }
+                if ev.reason == "clear" {
+                    .selected_id = ""
+                    .rev = .rev + 1
+                } else if ev.reason == "select" && ev.optionId != "" {
+                    .selected_id = ev.optionId
+                    .rev = .rev + 1
+                }
+            } catch {}
+        }
+        .ToggleTheme -> {
+            .dark_mode = !.dark_mode
+        }
+    }
+}

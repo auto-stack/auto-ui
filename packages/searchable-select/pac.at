@@ -1,0 +1,6 @@
+name: "searchable_select"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "SearchableSelect"
+title_zh: "可搜索选择框"

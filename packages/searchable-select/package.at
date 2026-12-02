@@ -1,0 +1,4 @@
+name: "searchable-select"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI controlled SearchableSelect (ComboBox) component (PLAN-137)"

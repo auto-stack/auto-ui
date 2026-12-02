@@ -1,0 +1,229 @@
+// packages/searchable-select/searchable_select_util.at — SearchableSelect 纯派生函数
+// （PLAN-137 T-02）。
+//
+// VM 轨与 Vue 生成的组件共用同一份源：无 IO、无全局状态。
+// 形参使用低碰撞前缀（ss_*），避免 Vue 轨与组件 state 字段同名。
+// 使用方必须显式 `use searchable_select_util: <fn…>`。
+//
+// 选项 schema：
+//   [{ id: str, label: str, detail?: str, disabled?: bool }]
+//   id 非空且唯一，允许不同 id 拥有相同的 label。
+
+use auto.json
+
+fn ss_is_object(ss_val) bool {
+    return json.stringify(ss_val).starts_with("{")
+}
+
+fn ss_is_text(ss_val) bool {
+    return json.stringify(ss_val).starts_with("\"")
+}
+
+fn ss_has(ss_rec, ss_field str) bool {
+    return json.has_key(json.stringify(ss_rec), ss_field)
+}
+
+fn ss_contains_str(ss_items List, ss_target str) bool {
+    var i int = 0
+    while i < ss_items.len() {
+        if ss_items[i] == ss_target { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn ss_opt_disabled(ss_opt) bool {
+    if ss_has(ss_opt, "disabled") {
+        return ss_opt.disabled == true
+    }
+    return false
+}
+
+fn ss_opt_detail(ss_opt) str {
+    if ss_has(ss_opt, "detail") && ss_is_text(ss_opt.detail) {
+        return ss_opt.detail
+    }
+    return ""
+}
+
+/// 校验选项列表：返回 "" 表示合法，否则返回具名错误码。
+pub fn ss_options_error(ss_options List) str {
+    var seen List<str> = []
+    var i int = 0
+    while i < ss_options.len() {
+        let opt = ss_options[i]
+        if !ss_is_object(opt) { return "invalid-option-shape" }
+        if !ss_has(opt, "id") || !ss_is_text(opt.id) || opt.id == "" {
+            return "missing-option-id"
+        }
+        if !ss_has(opt, "label") || !ss_is_text(opt.label) {
+            return "missing-option-label"
+        }
+        if ss_contains_str(seen, opt.id) {
+            return "duplicate-option-id"
+        }
+        seen.push(opt.id)
+        i = i + 1
+    }
+    return ""
+}
+
+/// 错误码对应的可见提示文本。
+pub fn ss_config_message(ss_code str) str {
+    if ss_code == "invalid-option-shape" {
+        return "searchable-select: each option must be an object"
+    }
+    if ss_code == "missing-option-id" {
+        return "searchable-select: option id must be a non-empty string"
+    }
+    if ss_code == "missing-option-label" {
+        return "searchable-select: option label must be a string"
+    }
+    if ss_code == "duplicate-option-id" {
+        return "searchable-select: option ids must be unique"
+    }
+    return ""
+}
+
+/// 计算选项集的规范化签名，用于同 revision 下识别重排、替换或禁用态变化。
+pub fn ss_options_signature(ss_options List) str {
+    var out List = []
+    var i int = 0
+    while i < ss_options.len() {
+        let opt = ss_options[i]
+        if ss_is_object(opt) {
+            var oid str = ""
+            var olabel str = ""
+            if ss_has(opt, "id") && ss_is_text(opt.id) { oid = opt.id }
+            if ss_has(opt, "label") && ss_is_text(opt.label) { olabel = opt.label }
+            out.push({
+                id: oid,
+                label: olabel,
+                detail: ss_opt_detail(opt),
+                disabled: ss_opt_disabled(opt)
+            })
+        } else {
+            out.push(opt)
+        }
+        i = i + 1
+    }
+    return json.stringify(out)
+}
+
+/// 按 label 与 detail 做子串过滤（ASCII 大小写不敏感，中文保留原字），保持调用方顺序。
+pub fn ss_filter_rows(ss_options List, ss_query str, ss_selected_id str, ss_active_id str) List {
+    var rows List = []
+    let q_lower str = ss_query.to_lower()
+    var i int = 0
+    while i < ss_options.len() {
+        let opt = ss_options[i]
+        if ss_is_object(opt) && ss_has(opt, "id") && ss_is_text(opt.id) && ss_has(opt, "label") && ss_is_text(opt.label) {
+            let oid str = opt.id
+            let olabel str = opt.label
+            let odetail str = ss_opt_detail(opt)
+            let odisabled bool = ss_opt_disabled(opt)
+            var matched bool = false
+            if q_lower == "" {
+                matched = true
+            } else {
+                let l_lower str = olabel.to_lower()
+                let d_lower str = odetail.to_lower()
+                if l_lower.contains(q_lower) || d_lower.contains(q_lower) {
+                    matched = true
+                }
+            }
+            if matched {
+                var title_text str = olabel
+                if odetail != "" {
+                    title_text = olabel + " · " + odetail
+                }
+                rows.push({
+                    id: oid,
+                    label: olabel,
+                    detail: odetail,
+                    disabled: odisabled,
+                    selected: oid == ss_selected_id,
+                    active: oid == ss_active_id,
+                    title: title_text
+                })
+            }
+        }
+        i = i + 1
+    }
+    return rows
+}
+
+/// 按 id 查找选项的 label；未命中返回空串。
+pub fn ss_find_label(ss_options List, ss_id str) str {
+    if ss_id == "" { return "" }
+    var i int = 0
+    while i < ss_options.len() {
+        let opt = ss_options[i]
+        if ss_is_object(opt) && ss_has(opt, "id") && ss_is_text(opt.id) && opt.id == ss_id {
+            if ss_has(opt, "label") && ss_is_text(opt.label) {
+                return opt.label
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+/// 判断给定 id 在当前过滤行中是否可用（存在且未禁用）。
+pub fn ss_is_row_enabled(ss_rows List, ss_id str) bool {
+    if ss_id == "" { return false }
+    var i int = 0
+    while i < ss_rows.len() {
+        let r = ss_rows[i]
+        if r.id == ss_id { return r.disabled != true }
+        i = i + 1
+    }
+    return false
+}
+
+/// 返回第一个未禁用行的 id，无则返回空串。
+pub fn ss_first_enabled_id(ss_rows List) str {
+    var i int = 0
+    while i < ss_rows.len() {
+        let r = ss_rows[i]
+        if r.disabled != true { return r.id }
+        i = i + 1
+    }
+    return ""
+}
+
+/// 在当前过滤行中按方向（up/down）移动活动项，跳过禁用项并在首尾停住（不回绕）。
+pub fn ss_move_active_id(ss_rows List, ss_current str, ss_dir str) str {
+    var enabled_ids List<str> = []
+    var i int = 0
+    while i < ss_rows.len() {
+        let r = ss_rows[i]
+        if r.disabled != true {
+            enabled_ids.push(r.id)
+        }
+        i = i + 1
+    }
+    if enabled_ids.len() == 0 { return "" }
+    var pos int = -1
+    var j int = 0
+    while j < enabled_ids.len() {
+        if pos < 0 && enabled_ids[j] == ss_current {
+            pos = j
+        }
+        j = j + 1
+    }
+    if pos < 0 {
+        if ss_dir == "up" {
+            return enabled_ids[enabled_ids.len() - 1]
+        }
+        return enabled_ids[0]
+    }
+    if ss_dir == "up" {
+        if pos > 0 { return enabled_ids[pos - 1] }
+        return enabled_ids[0]
+    }
+    if pos + 1 < enabled_ids.len() {
+        return enabled_ids[pos + 1]
+    }
+    return enabled_ids[enabled_ids.len() - 1]
+}

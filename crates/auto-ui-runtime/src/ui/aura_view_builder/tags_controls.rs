@@ -694,7 +694,7 @@ impl<'a> AuraViewBuilder<'a> {
             }
             let navigation = events.iter().filter_map(|(name, event)| {
                 let key = name.strip_prefix("onkeydown.")?.split('.').next()?;
-                matches!(key, "up" | "down").then(|| (
+                matches!(key, "up" | "down" | "escape").then(|| (
                     key.to_string(), self.event_to_message_with(event, bindings),
                 ))
             }).collect();
