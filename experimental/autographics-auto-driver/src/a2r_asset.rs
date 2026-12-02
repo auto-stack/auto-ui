@@ -418,7 +418,28 @@ unsafe extern "system" fn a2r_call(
     sequence: u32,
     frame: *mut A2rHostFrame,
 ) -> i32 {
-    asset_call(context, service, sequence, frame.cast())
+    let frame = unsafe { &mut *frame };
+    let mut host = ace_native::acmod_host::HostFrame {
+        argc: frame.argc,
+        status: frame.status,
+        args: [ace_native::acmod_host::HostArg::default(); 4],
+        out: ace_native::acmod_host::HostArg::default(),
+    };
+    for (target, source) in host.args.iter_mut().zip(frame.args.iter()) {
+        *target = ace_native::acmod_host::HostArg {
+            kind: source.kind,
+            a: source.a,
+            b: source.b,
+        };
+    }
+    let status = asset_call(context, service, sequence, &mut host);
+    frame.status = host.status;
+    frame.out = A2rHostArg {
+        kind: host.out.kind,
+        a: host.out.a,
+        b: host.out.b,
+    };
+    status
 }
 
 unsafe extern "system" fn a2r_resolve(name: *const u8, len: i32) -> i32 {
