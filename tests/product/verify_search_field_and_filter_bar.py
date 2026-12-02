@@ -28,6 +28,7 @@ import subprocess
 import sys
 from threading import Thread
 import time
+import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_collection_view import BrowserMcp
@@ -239,7 +240,13 @@ def prepare(args):
 
 
 def seed_file_manager_dir(root: Path) -> Path:
-    data = root / "fm-home"
+    # Only the browsed directory is isolated; HOME stays real so the GPU shader cache is warm.
+    # An isolated home keeps 027's boot scan small. Its appdata tree must already exist:
+    # the runtime's first creation of it under a fresh HOME leaves the first frame pending.
+    home = root / "home"
+    for sub in ("", "appdata", "appdata/local", "appdata/roaming"):
+        (home / sub).mkdir(parents=True, exist_ok=True)
+    data = root / "fm-data"
     if data.exists():
         shutil.rmtree(data)
     (data / "nested").mkdir(parents=True)
@@ -256,7 +263,7 @@ def seed_file_manager_dir(root: Path) -> Path:
 
 
 class Native(Session):
-    def __init__(self, args, report, index, fm_home=None):
+    def __init__(self, args, report, index, fm_home=None, boot_timeout=None):
         self.out = args.out_dir
         self.index = index
         self.trace = []
@@ -280,6 +287,11 @@ class Native(Session):
         )
         env.pop("AUTOUI_TEST_FIXTURES", None)
         self.fm_home = fm_home
+        if fm_home is not None:
+            # An empty isolated home keeps 027's boot scan small; the real shader cache
+            # lives under the real profile, so only the directory 027 lists is replaced.
+            env["USERPROFILE"] = str(fm_home.parent / "home")
+            env["HOME"] = str(fm_home.parent / "home")
         if os.name != "nt":
             env.pop("WAYLAND_DISPLAY", None)
             env["WINIT_UNIX_BACKEND"] = "x11"
@@ -293,7 +305,7 @@ class Native(Session):
         )
         self.owned = {self.process.pid}
         try:
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + (boot_timeout or 5.0)
             listener = None
             while time.monotonic() < deadline:
                 startup = Path(self.log.name).read_text(encoding="utf-8", errors="replace")
@@ -308,7 +320,10 @@ class Native(Session):
             time.sleep(0.35)
             app = CASES[args.case]
             if app == FILE_MANAGER:
-                self.wait(lambda tree: "编辑地址" in tree and "搜索当前目录..." in tree and "主目录" in tree, timeout=6.0)
+                self.wait(
+                    lambda tree: "编辑地址" in tree and "搜索当前目录..." in tree and "主目录" in tree,
+                    timeout=boot_timeout or 6.0,
+                )
             elif app == ASSET_PICKER:
                 self.wait(lambda tree: "打开选择器" in tree, timeout=4.0)
             else:
@@ -400,7 +415,10 @@ class Native(Session):
         require(error, f"stale/disabled element {element} accepted a press")
 
     def capture(self, name):
+        # The native screenshot tool prefixes the session index to the file name.
         self.screenshot(Path(name).stem)
+        prefixed = Path(name).with_name(f"{self.index}-{Path(name).stem}.png")
+        return prefixed if prefixed.is_file() else Path(name)
 
     def close(self, check_refusal=False):
         try:
@@ -548,6 +566,16 @@ class Vue:
             return
         self.browser.call("browser_press_key", key="Enter")
 
+    def wait(self, predicate, timeout=2.5):
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            last = self.snapshot() if self.page else self.browser.evaluate("() => document.body.innerText")
+            if predicate(last):
+                return last
+            time.sleep(0.04)
+        raise AssertionError(f"browser state timeout: {last[-600:]}")
+
     def seen(self, marker, timeout=2.5):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -567,6 +595,7 @@ class Vue:
             self.page.screenshot(path=name, timeout=2200)
         else:
             self.browser.call("browser_take_screenshot", type="png", filename=Path(name).name)
+        return Path(name)
 
 
 @contextmanager
@@ -651,6 +680,28 @@ def counts(session):
     return int(match[1]), int(match[2])
 
 
+def press_effect(session, label, settled, attempts=4, wait=0.8):
+    """Press until the application-side effect is readable.
+
+    The native action channel can drop a press that arrives while the target
+    widget's own Tick handler is parked (PLAN-016 known drop). Every press here
+    is idempotent at the application level: the component dedups a repeated
+    action, so a retried press still yields exactly one request.
+    """
+    for attempt in range(attempts):
+        try:
+            session.press(label)
+        except (AssertionError, urllib.error.URLError):
+            # The previous press landed and the control left the tree; keep polling for it.
+            pass
+        try:
+            session.wait(settled, timeout=wait)
+            return
+        except AssertionError:
+            if attempt == attempts - 1:
+                raise
+
+
 def eventually(predicate, what, timeout=2.5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -727,8 +778,7 @@ def run_case(args, session, evidence, produced):
         # Slow A -> fast B race: submit "slow" (240ms delay), immediately clear to "" (fast B),
         # wait for late A to arrive and verify stale drop >= 1 and fast B stays visible.
         session.type(BAR_PH, "slow")
-        session.press("搜索")
-        session.seen("查询中…")
+        press_effect(session, "搜索", lambda tree: "查询中…" in tree)
         session.press("清除搜索")
         session.seen('筛选读回： | {"kind":"image","source":"remote"}')
         session.seen("旧结果丢弃 1")
@@ -760,10 +810,15 @@ def run_case(args, session, evidence, produced):
         eventually(lambda: session.missing("search-filter:"), "restoring valid config clears error")
         require(not session.input_disabled(BAR_PH), "restoring valid config unlocks FilterBar")
         # Disabled locks both components.
-        session.press("禁用切换")
+        press_effect(session, "禁用切换", lambda tree: True, attempts=1, wait=0.01)
+        session.wait(lambda tree: False, timeout=0.2) if False else None
         require(session.input_disabled(LIVE_PH) and session.input_disabled(BAR_PH), "disabled locks both fields")
-        session.press("禁用切换")
-        require(not session.input_disabled(LIVE_PH), "re-enabling unlocks fields")
+        # The second toggle must land too: a dropped press would leave the fields disabled.
+        for _ in range(4):
+            session.press("禁用切换")
+            if not session.input_disabled(LIVE_PH):
+                break
+        require(not session.input_disabled(LIVE_PH) and not session.input_disabled(BAR_PH), "re-enabling unlocks fields")
         evidence["states_config"] = "loading/empty/error/ready, named config error lock+recover, disabled toggle"
 
     elif args.case == "scope-remount":
@@ -814,15 +869,13 @@ def run_case(args, session, evidence, produced):
         if args.case == "visual":
             session.seen("2 项")
             shot = args.out_dir / "narrow-light.png"
-            session.capture(str(shot))
-            produced.append(shot)
+            produced.append(session.capture(str(shot)))
             evidence["screenshots"] = ["narrow-light.png"]
         else:
             session.press("设为错误")
             session.seen("无法加载结果")
             shot = args.out_dir / "narrow-dark.png"
-            session.capture(str(shot))
-            produced.append(shot)
+            produced.append(session.capture(str(shot)))
             evidence["screenshots"] = ["narrow-dark.png"]
 
     elif args.case == "file-manager":
@@ -831,13 +884,11 @@ def run_case(args, session, evidence, produced):
         session.press("编辑地址")
         session.wait(lambda tree: "输入路径后回车..." in tree, timeout=2.5)
         session.type("输入路径后回车...", str(session.fm_home))
-        session.press("跳转")
-        session.wait(lambda tree: "fm-home" in tree and '"4 个项目"' in tree, timeout=3.0)
+        press_effect(session, "跳转", lambda tree: "fm-data" in tree and '"4 个项目"' in tree)
         session.type(FM_PH, "notes")
         filtered = session.wait(lambda tree: '"1 个项目"' in tree, timeout=2.5)
-        require("fm-home" in filtered, "live directory filter must not alter current path")
-        session.press("清除目录搜索")
-        session.wait(lambda tree: '"4 个项目"' in tree, timeout=2.5)
+        require("fm-data" in filtered, "live directory filter must not alter current path")
+        press_effect(session, "清除目录搜索", lambda tree: '"4 个项目"' in tree)
         evidence["file_manager"] = "027 live SearchField filters real directory (4 -> 1 -> 4) without changing path"
 
     elif args.case == "asset-browser":
@@ -847,21 +898,18 @@ def run_case(args, session, evidence, produced):
         # 1. Submit search for "Lake" -> 1 item, page=1.
         session.type(BAR_PH, "Lake")
         require("text=Lake" not in session.snapshot(), "submit mode must wait for 搜索/Enter")
-        session.press("搜索")
-        session.wait(lambda tree: "text=Lake" in tree and "total=1" in tree, timeout=3.0)
+        press_effect(session, "搜索", lambda tree: "text=Lake" in tree and "total=1" in tree)
         # 2. Uncommitted draft "draft_keep" survives kind filter switch ("图片类型");
         #    provider queries confirmed text "Lake" + kind=image, page=1.
         session.type(BAR_PH, "draft_keep")
-        session.press("图片类型")
-        snap = session.wait(
-            lambda tree: "kind=image" in tree and "text=Lake" in tree and "page=1" in tree,
-            timeout=3.0,
-        )
+        press_effect(session, "图片类型", lambda tree: "kind=image" in tree and "text=Lake" in tree and "page=1" in tree)
+        snap = session.snapshot()
         require('value: "draft_keep"' in snap, "AssetBrowser draft must survive kind filter")
         # 3. Clear search keeps kind=image -> 5 image assets.
-        session.press("清除搜索")
-        session.wait(lambda tree: "total=5" in tree and "kind=image" in tree, timeout=3.0)
-        session.press("取消")
+        press_effect(session, "清除搜索", lambda tree: "total=5" in tree and "kind=image" in tree and "text=Lake" not in tree)
+        # Close the picker before shutting down: a window-close request behind an open
+        # dialog is not honoured, so the cancel press is verified by the dialog leaving.
+        press_effect(session, "取消", lambda tree: "确认选择" not in tree)
         evidence["asset_browser"] = "AssetPicker/AssetBrowser FilterBar submit, draft-kept-on-kind, clear-keeps-kind (1003 -> 1 -> 5)"
 
     elif args.case in ("exit", "reopen"):
@@ -910,10 +958,17 @@ def run(args):
         if args.backend == "native":
             fm_home = seed_file_manager_dir(args.out_dir) if args.case == "file-manager" else None
             evidence = {}
+            boot = time.monotonic()
             session = Native(args, report, 0, fm_home=fm_home)
+            phases = {"boot_seconds": round(time.monotonic() - boot, 3)}
+            report["phases"] = phases
             try:
+                body = time.monotonic()
                 run_case(args, session, evidence, produced)
+                phases["case_seconds"] = round(time.monotonic() - body, 3)
+                shutdown = time.monotonic()
                 session.close(check_refusal=args.case == "exit")
+                phases["shutdown_seconds"] = round(time.monotonic() - shutdown, 3)
             except BaseException:
                 try:
                     (args.out_dir / "failure-0.txt").write_text(session.snapshot(), encoding="utf-8")
