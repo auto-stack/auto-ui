@@ -243,8 +243,13 @@ pub(super) fn build(
             )
         })?;
         let params: Vec<String> = (0..expected).map(|i| format!("p{i}: i32")).collect();
+        let prelude = if name == "_ag_tick" {
+            "a2x_coll_reset_budget(); "
+        } else {
+            ""
+        };
         lib.push_str(&format!(
-            "#[export_name = \"a2r.world.{name}.v1\"]\npub extern \"C\" fn a2r_world_{name}({}) -> {ret} {{\n    {body}\n}}\n\n",
+            "#[export_name = \"a2r.world.{name}.v1\"]\npub extern \"C\" fn a2r_world_{name}({}) -> {ret} {{\n    {prelude}{body}\n}}\n\n",
             params.join(", ")
         ));
         entries.push(name.clone());

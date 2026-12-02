@@ -358,7 +358,6 @@ fn big_stack(test: impl FnOnce() + Send) {
 // ------------------------------------------------------------------ flow --
 
 #[test]
-#[ignore = "A2R trigger/collection host gap faults at walk tick 108; D-1103-07"]
 fn g11_3d_main_walks_collects_and_wins() {
     big_stack(|| {
         let main_scene = scene_of("main");
@@ -562,7 +561,6 @@ fn g11_3d_main_walks_collects_and_wins() {
 }
 
 #[test]
-#[ignore = "A2R trigger/collection host gap faults at walk tick 108; D-1103-07"]
 fn g11_3d_alt_fails_freezes_and_restarts() {
     big_stack(|| {
         let alt_scene = scene_of("main-alt");

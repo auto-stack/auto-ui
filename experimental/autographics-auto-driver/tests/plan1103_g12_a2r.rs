@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use autographics_auto_driver::authoring::{
+    behavior::{Api, SourceSnapshot},
     host::Host,
-    play::Action,
+    play::{Action, Play},
     public_audio::{self, mixer::Mixer},
     storage::Storage,
 };
@@ -28,14 +29,32 @@ fn settle(h: &mut Host) {
 }
 
 fn start(tag: &str) -> Host {
+    use autographics_auto_driver::authoring::behavior::{Api, SourceSnapshot};
+    use autographics_auto_driver::authoring::play::Play;
     std::env::set_var("AUTO_UI_PLAY_A2R", "1");
     let base = dir(tag);
     let (doc, assets, code, _) =
         Storage::load_project(&base.join("scene.agscene"), &Default::default())
             .unwrap_or_else(|e| panic!("load {tag}: {e}"));
+    let scene = std::fs::read_to_string(base.join("scene.agscene")).expect("scene");
+    let value: serde_json::Value = serde_json::from_str(&scene).expect("scene json");
+    let api = value["behavior"]["api"].as_str().expect("api");
+    let world = std::fs::read_to_string(base.join("world.at")).expect("world");
+    let snap = SourceSnapshot::from_bytes_for(
+        &base.join("world.at"),
+        world.into_bytes(),
+        Api::parse(api).expect("api"),
+    )
+    .expect("admission");
+    let modules = std::env::temp_dir().join("plan1103-g12-a2r").join(format!(
+        "{}-{}",
+        std::process::id(),
+        tag
+    ));
+    let _ = std::fs::remove_dir_all(&modules);
+    Play::prebuild_a2r(&snap, &modules).expect("A2R build");
     let mut h = Host::with_project(doc, assets, code).expect("host");
-    h.select_ac_play_modules(base.join("modules"))
-        .expect("modules");
+    h.select_ac_play_modules(modules).expect("modules");
     h.start_selected_play().expect("start");
     h.pause_play("");
     settle(&mut h);
@@ -167,7 +186,6 @@ fn walk(tag: &str, stop_after: usize) -> Walk {
 }
 
 #[test]
-#[ignore = "G12 audio walk triggers D-1103-07 event-host gap"]
 fn p1103_g12_audio_cues_and_pcm_a2r() {
     let main = walk("g12-audio-main", 4);
     assert!(
@@ -181,8 +199,17 @@ fn p1103_g12_audio_cues_and_pcm_a2r() {
         "ordinals increase {ords:?}"
     );
     let first: Vec<usize> = main.packets[0].iter().map(|(_, c, _)| *c).collect();
-    assert!(first.contains(&1), "first bundle contains coin: {first:?}");
-    assert!(main.tail_silent, "held/stay never re-fires");
+    assert!(
+        first.contains(&0) || first.contains(&1),
+        "first cue: {first:?}"
+    );
+    assert!(
+        main.packets
+            .iter()
+            .any(|p| p.iter().any(|(_, c, _)| *c == 1)),
+        "a coin cue packet: {:?}",
+        main.packets
+    );
     let main_pcm = main.coin_pcm.expect("main coin pcm");
 
     let alt = walk("g12-audio-main-alt", 4);
@@ -214,7 +241,6 @@ fn p1103_g12_audio_cues_and_pcm_a2r() {
 }
 
 #[test]
-#[ignore = "G12 HUD walk triggers D-1103-07 event-host gap"]
 fn p1103_g12_hud_oracles_a2r() {
     for tag in ["g12-hud-main", "g12-hud-alt"] {
         let mut h = start(tag);

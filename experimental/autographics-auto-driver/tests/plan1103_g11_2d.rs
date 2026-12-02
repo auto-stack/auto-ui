@@ -1587,7 +1587,6 @@ fn bound_sources() -> serde_json::Value {
 }
 
 #[test]
-#[ignore = "A2R trigger/collection host gap faults at walk; D-1103-07"]
 fn gallery_g11_node2d_windowless_acceptance() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
