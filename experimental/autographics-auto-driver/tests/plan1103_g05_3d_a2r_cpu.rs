@@ -140,7 +140,7 @@ fn tick(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, 
 fn action(w: &mut autographics_auto_driver::authoring::play::a2r_world::A2rWorld, space: i32, x: i32, y: i32) {
     call(w, "_ag_action", &[Arg::Int(space), Arg::Int(x), Arg::Int(y), Arg::Int(0)]);
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Debug)]
 struct Row {
     ord: usize,
     dim: i32,
@@ -351,12 +351,23 @@ fn p1103_g05_3d_segment_a2r_cpu_oracle() {
 #[test]
 fn p1103_g05_3d_changed_a2r_cpu_oracle() {
     let (mut w, scene) = open_world("segment-changed", "changed");
+    let root = std::env::var_os("AGE_EXAMPLES").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("D:/autostack/age-examples"))
+        .join("examples/g05-queries/g05-3d/generated");
+    let seg = std::fs::read(root.join("segment/world.at")).unwrap();
+    let chg = std::fs::read(root.join("segment-changed/world.at")).unwrap();
+    assert_ne!(agp::renderer::capture::sha256_hex(&seg), agp::renderer::capture::sha256_hex(&chg));
+    let seg_scene = std::fs::read_to_string(root.join("segment/scene.agscene")).unwrap();
+    assert_eq!(rows_for(&seg_scene), rows_for(&scene), "same scene geometry");
     seed(&mut w, &scene, 2);
     tick(&mut w, 1);
     assert_eq!(int(&mut w, "_ag_status", &[]), 0, "changed green");
     assert_eq!(int(&mut w, "probe_credit", &[]), 23, "changed credits 23");
     assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]) + 105.0).abs() < 1e-3);
     assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 0, "reach2 q2 misses");
+    assert!((float(&mut w, "ag_local", &[Arg::Int(6), Arg::Int(0)]) + 150.0).abs() < 1e-2,
+        "reach2 stale point -150");
+    assert!((float(&mut w, "ag_local", &[Arg::Int(6), Arg::Int(1)]) - 100.0).abs() < 1e-3);
 }
 
 #[test]
@@ -366,12 +377,16 @@ fn p1103_g05_3d_sweep_a2r_cpu_oracle() {
     tick(&mut w, 1);
     assert_eq!(int(&mut w, "_ag_status", &[]), 0, "sweep zero request");
     assert_eq!(int(&mut w, "probe_credit", &[]), 23, "sweep credits 23");
-    // The zero-request hit/miss follows the frozen sweep rule; status/fees gate here.
+    assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(0)]) + 100.0).abs() < 1e-3,
+        "zero-request marker stays declared");
+    assert!((float(&mut w, "ag_local", &[Arg::Int(5), Arg::Int(1)]) - 50.0).abs() < 1e-3);
+    println!("A2R sweep zero door {}", int(&mut w, "ag_visible", &[Arg::Int(3)]));
     action(&mut w, 3, 1, 0);
     tick(&mut w, 2);
     assert_eq!(int(&mut w, "_ag_status", &[]), 0, "sweep approach");
     let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
     assert!((x + 1.3454).abs() < 2e-3, "stop -1.3454: {x}");
+    assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 1, "door opens on contact");
     for step in 3..=8 {
         tick(&mut w, step);
         let x2 = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
