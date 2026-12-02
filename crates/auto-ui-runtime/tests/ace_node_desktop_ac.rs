@@ -1169,6 +1169,154 @@ node Echo {
     assert_eq!(name(&engine), "Solarized");
 }
 
+/// PLAN-1190 (D-1174-02, 021 `St_AddPost`): a handler with five borrowed
+/// `str` parameters is a ten-word payload. It loads (the old seven-word cap
+/// refused it) and every word lands in its own cell; a wrong-shape payload
+/// is still refused and changes nothing.
+#[test]
+fn ac_node_desktop_five_str_payload_crosses_the_frame() {
+    const SOURCE: &str = r#"
+node Post {
+    msg { Add(str, str, str, str, str) }
+    model {
+        var title str = "-"
+        var author str = "-"
+        var category str = "-"
+        var summary str = "-"
+        var body str = "-"
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Add(a, b, c, d, e) -> {
+            .title = a
+            .author = b
+            .category = c
+            .summary = d
+            .body = e
+        }
+    }
+}
+"#;
+    use auto_ui_runtime::ui::ace_ac_guest::{AcGuestEngine, SourceBinding};
+    let mut engine = AcGuestEngine::load(SOURCE, "post.at", 1, None, SourceBinding::Require)
+        .expect("the five-str handler loads");
+    engine.run_init().expect("init");
+    let cells = |engine: &AcGuestEngine| -> Vec<String> {
+        engine
+            .read_all("i0")
+            .expect("state")
+            .iter()
+            .map(|(_, value)| match value {
+                AceStateValue::Str(value) => value.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(cells(&engine), ["-"; 5]);
+    let word = |text: &str| AceStateValue::Str(text.to_string());
+    engine
+        .dispatch(
+            "i0",
+            "Add",
+            Some(&[word("t"), word("a"), word("c"), word("s"), word("b")]),
+        )
+        .expect("a ten-word payload crosses");
+    assert_eq!(cells(&engine), ["t", "a", "c", "s", "b"]);
+    engine
+        .dispatch(
+            "i0",
+            "Add",
+            Some(&[word("x"), word("y"), word("z"), word("w"), AceStateValue::Int(1)]),
+        )
+        .expect_err("an int cannot cross as the fifth borrowed str");
+    assert_eq!(cells(&engine), ["t", "a", "c", "s", "b"], "the refusal changes nothing");
+    engine
+        .dispatch("i0", "Add", Some(&[word("1"), word("2"), word("3")]))
+        .expect_err("a short payload is refused by arity");
+    assert_eq!(cells(&engine), ["t", "a", "c", "s", "b"]);
+}
+
+/// PLAN-1190 (D-1173-02 / D-1175-01, 015 `Note.tags` / 028 `keywords`): a
+/// record-element list whose record carries a nested `[]str` field loads
+/// (the old loader refused it: no host value form) and reads back with the
+/// nested list as `AceStateValue::List`.
+#[test]
+fn ac_node_desktop_reads_a_nested_list_field_of_record_elements() {
+    if std::env::var("ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB").is_err() {
+        eprintln!("SKIP: ACE_COLLECTIONS_RUNTIME_INPROCESS_LIB is not set");
+        return;
+    }
+    const SOURCE: &str = r#"
+type Note {
+    title str
+    tags []str
+}
+
+node Notes {
+    msg { Tick }
+    model {
+        var notes []Note = [Note { title: "one", tags: ["work", "home"] }, Note { title: "two", tags: [] }]
+    }
+    view {
+        col {
+            text "probe"
+        }
+    }
+    on {
+        .Tick -> { }
+    }
+}
+"#;
+    use auto_ui_runtime::ui::ace_ac_guest::{AcGuestEngine, SourceBinding};
+    let mut engine = AcGuestEngine::load(SOURCE, "notes.at", 1, None, SourceBinding::Require)
+        .expect("a nested []str field has a host value form");
+    engine.run_init().expect("init");
+    let state = engine.read_all("i0").expect("state");
+    assert_eq!(state.len(), 1, "{state:?}");
+    let AceStateValue::List(notes) = &state[0].1 else {
+        panic!("{:?}", state[0].1)
+    };
+    assert_eq!(notes.len(), 2);
+    let fields = |note: &AceStateValue| -> Vec<(String, String)> {
+        let AceStateValue::Record(fields) = note else {
+            panic!("{note:?}")
+        };
+        fields
+            .iter()
+            .map(|(name, value)| match value {
+                AceStateValue::Str(text) => (name.clone(), text.clone()),
+                AceStateValue::List(items) => (
+                    name.clone(),
+                    format!(
+                        "[{}]",
+                        items
+                            .iter()
+                            .map(|item| match item {
+                                AceStateValue::Str(text) => text.clone(),
+                                other => format!("{other:?}"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                ),
+                other => (name.clone(), format!("{other:?}")),
+            })
+            .collect()
+    };
+    assert_eq!(
+        fields(&notes[0]),
+        [("title".to_string(), "one".to_string()), ("tags".to_string(), "[work,home]".to_string())]
+    );
+    assert_eq!(
+        fields(&notes[1]),
+        [("title".to_string(), "two".to_string()), ("tags".to_string(), "[]".to_string())]
+    );
+}
+
 /// V-1167-READ (host): a `[]str` model field reads back from the state root as
 /// `AceStateValue::List` through the length/element frames; a record-element
 /// list is refused by name (no host value form yet).

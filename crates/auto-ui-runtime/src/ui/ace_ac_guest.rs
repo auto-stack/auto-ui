@@ -176,6 +176,10 @@ enum ListElemKind {
     /// `acmod.list.<n>.elem.v1` and decode to typed `AceStateValue` leaves.
     Dyn,
     Object,
+    /// PLAN-1190: a nested `List<T>` field of a record element answers
+    /// (u32 LE length, JSON UTF-8) in the record's trailing section and
+    /// decodes to an `AceStateValue::List`.
+    List,
 }
 
 /// Whether the host can read one cell back: `bool`/integer/`float` cells ride
@@ -475,8 +479,10 @@ impl AcGuestEngine {
             // Root-mode payload words: `i32` scalars plus the borrowed `Str`
             // pair `(i64 ptr, i32 len)`. PLAN-1167 D-1167-07: the first three
             // words ride the register shapes below; a longer payload takes the
-            // uniform word view, so the cap is the seven-word frame (state
-            // included: 8 machine arguments).
+            // uniform word view, so the cap is `ROOT_PAYLOAD_WORDS_MAX`.
+            // PLAN-1190 (D-1174-02): the cap went from 7 to 16 words — Win64
+            // passes the words past the fourth in 8-byte stack slots, so the
+            // `u64` view stays exact and the module's frame is unchanged.
             let payload_ok = |tail: &[String]| -> bool {
                 let mut words = 0usize;
                 let mut index = 0usize;
@@ -499,7 +505,7 @@ impl AcGuestEngine {
                         _ => return false,
                     }
                 }
-                words <= 7
+                words <= ROOT_PAYLOAD_WORDS_MAX
             };
             let frame_ok = |entry: &Entry, payload: bool| -> bool {
                 let _ = payload;
@@ -516,10 +522,11 @@ impl AcGuestEngine {
             for handler in &handlers {
                 if !frame_ok(handler, true) {
                     return Err(format!(
-                        "ace.desktop.ac-module: handler `{}` has frame ({:?}) -> {:?}; this arm calls `(state, …) -> i32` with up to three `i32` payload words",
+                        "ace.desktop.ac-module: handler `{}` has frame ({:?}) -> {:?}; this arm calls `(state, …) -> i32` with `i32`/`i64` words and borrowed `str` pairs, at most {} payload words",
                         handler.msg.clone().unwrap_or_default(),
                         handler.params,
-                        handler.result
+                        handler.result,
+                        ROOT_PAYLOAD_WORDS_MAX
                     ));
                 }
             }
@@ -555,6 +562,7 @@ impl AcGuestEngine {
                         .map(|field| {
                             let kind = match field["kind"].as_str().unwrap_or_default() {
                                 "str" => ListElemKind::Str,
+                                "list" => ListElemKind::List,
                                 _ => ListElemKind::Scalar,
                             };
                             ElementField {
@@ -1625,13 +1633,18 @@ fn read_text(instance: &Mapped, thunk: &str) -> Result<String, String> {
     }
 }
 
-/// Call a root-mode entry: the state root leads, then up to three `i32`
-/// payload words. Returns the entry's status word.
+/// Call a root-mode entry: the state root leads, then the payload words
+/// (`i32`, a wide `i64`, or a borrowed `str` pair). Returns the entry's
+/// status word.
 ///
 /// # Safety
 ///
 /// `symbol` must name an export whose frame is `(i64, i32…) -> i32`; `root`
 /// must be a buffer of the module's own `state.size` bytes.
+/// The payload words a root-mode entry may take after the state root
+/// (PLAN-1190, D-1174-02: 16; `St_AddPost` carries five `str` = 10 words).
+pub const ROOT_PAYLOAD_WORDS_MAX: usize = 16;
+
 /// One payload word of a root-mode entry frame (`i32` scalar or the `Str`
 /// pair's pointer half).
 #[derive(Clone, Copy, Debug)]
@@ -1683,20 +1696,33 @@ unsafe fn call_root_entry(module: &Mapped, root: i64, symbol: &str, words: &[Roo
         // frame. Win64 passes every integer argument in a 64-bit register slot
         // (RCX/RDX/R8/R9) or an 8-byte stack slot, so a `u64` view of each
         // word is exact for both `i32` and `i64`/pointer positions — the
-        // callee reads its own declared widths. Seven words is the frame cap
-        // (`state` + 7 = 8 machine arguments).
-        words if words.len() <= 7 => {
-            let mut slots = [0u64; 7];
+        // callee reads its own declared widths. `ROOT_PAYLOAD_WORDS_MAX` is
+        // the frame cap.
+        words if words.len() <= ROOT_PAYLOAD_WORDS_MAX => {
+            // The widest frame this arm calls; a shorter payload pads with
+            // zero words the callee never reads.
+            let mut slots = [0u64; ROOT_PAYLOAD_WORDS_MAX];
             for (slot, word) in slots.iter_mut().zip(words) {
                 *slot = match word {
                     W32(value) => u64::from(*value as u32),
                     W64(value) => *value as u64,
                 };
             }
-            std::mem::transmute::<_, extern "C" fn(i64, u64, u64, u64, u64, u64, u64, u64) -> i32>(
-                entry.address(),
-            )(
-                root, slots[0], slots[1], slots[2], slots[3], slots[4], slots[5], slots[6],
+            let padded = || {
+                let mut full = [0u64; 16];
+                full[..ROOT_PAYLOAD_WORDS_MAX].copy_from_slice(&slots);
+                full
+            };
+            let full = padded();
+            std::mem::transmute::<
+                _,
+                extern "C" fn(
+                    i64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64,
+                    u64, u64,
+                ) -> i32,
+            >(entry.address())(
+                root, full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7],
+                full[8], full[9], full[10], full[11], full[12], full[13], full[14], full[15],
             )
         }
         _ => i32::MIN,
@@ -1854,6 +1880,21 @@ fn read_root_list(
                             cursor += len;
                             AceStateValue::Str(text)
                         }
+                        ListElemKind::List => {
+                            if cursor + 4 > buf.len() {
+                                return None;
+                            }
+                            let len = u32::from_le_bytes(buf[cursor..cursor + 4].try_into().ok()?)
+                                as usize;
+                            cursor += 4;
+                            if cursor + len > buf.len() {
+                                return None;
+                            }
+                            let parsed: serde_json::Value =
+                                serde_json::from_slice(&buf[cursor..cursor + len]).ok()?;
+                            cursor += len;
+                            json_to_ace_state_value(parsed)
+                        }
                         ListElemKind::Record | ListElemKind::Dyn | ListElemKind::Object => {
                             return None
                         }
@@ -1865,6 +1906,8 @@ fn read_root_list(
             // PLAN-1175 (V-01): `Dyn` / `Object` list elements answer a JSON
             // UTF-8 representation using the same probe/fill buffer protocol
             // as `Str`; parse into the host's typed `AceStateValue` leaves.
+            // A nested list is only a record field kind, never an element.
+            ListElemKind::List => return None,
             ListElemKind::Dyn | ListElemKind::Object => {
                 let mut status: i32 = 0;
                 let needed = elem(root, index, 0, 0, &mut status as *mut i32 as i64);
