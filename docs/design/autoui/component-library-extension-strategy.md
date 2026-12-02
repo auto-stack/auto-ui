@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本 r10，2026-12-01。主责 auto-ui。127 r4 Phase 2 已落主归档。128 已交付归档（`24b19668`），129–130 为 r1、0/8。平台补验按归档和债务记录跟踪。
+> 版本 r13，2026-12-02。主责 auto-ui。127–129 已归档，130 按其计划推进。137–140 已复核为 r2，并附四张界面参考图。后续图种按 §3.6 排序，MapChart 等 140 与 139 完成后立项。平台补验按归档和债务记录跟踪。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -15,6 +15,7 @@
 - **执行合同**：各 Plan 持有唯一的任务、验收、进度和复审记录。本页只摘要阶段；冲突时先核对 Plan 和交付收据，再修正摘要，不另建一份执行任务表。
 - **视觉依据**：[FileDialog 改进设计及实拍](file-dialog-ui-polish.md)。参考图只指导布局；交付依据为真实窗口、操作结果和对应版本截图。
 - **原批次视觉入口**：[文件导航与轻量交互视觉指南](file-navigation-and-interaction-visual-guide.md)覆盖CL-01…09：084–086引用文件导航图，094–097复用已生成的四组件图，088/089复用既有图。四份新Plan的§5直接引用PNG及对应区域，§6/7绑定真实视觉/键盘/MCP与消费验收；参考图不是已实现证据。
+- **137–140 视觉入口**：各计划 §5 引用各自的独立参考图，含交互、焦点及空态。图中业务值按计划夹具与真实产品校验。见[四图提示与摘要](assets/component-references-137-140-prompts.md)。
 - **通用扩展批交接**：[执行与视觉指南](common-components-execution-and-visual-guide.md)包含七组件GPT参考图、统一尺寸/状态及runner约定；[本轮计划复核](../../reviews/component-plans-087-093-2026-11-14/README.md)记录十项缺口与r2处理。r2从T-01启动，技术探针和依赖pin仍是后续实施前置。
 
 首轮源码观察基线为 auto-ui `4dd64b5fc5fc0919bfe686115c75a5d8c7ac06b1`；2026-11-14新批复核HEAD为`93e6b924749a45c5c6c390725a4bb2d8a10bfc07`，具体输入与摘要在各Plan §4。工作目录还存在其他设计/计划/测试WIP，未将其算作本路线交付。FileDialog UI 改进已在祖先提交 `3219e7b`，Reader009 消费同步为 `ef00316`，不是 Reader 主检出已集成的证明。
@@ -55,6 +56,10 @@
 | CL-26 | 专业储备 CanvasViewport / SceneViewport | 已有Canvas/AGE混合区域；图片部分先由CL-09收拢 | 通用绘图/场景视口、坐标/选择覆盖层；等图像创作或游戏/CAD应用再设计，不重复图片查看器 | 仅候选，未立计划 |
 | CL-27 | CollectionView / Thumbnail | 091 的资源卡片和列表、027 的明细与网格、现有缩略图渲染 | 共用网格、列表、缩略图、焦点与条目动作。AssetBrowser 和 FileManager 均已迁移 | [PLAN-109（归档）](../../plans/archived/109-collection-view-and-thumbnail.md)，已交付 r2，`a6b16627` |
 | CL-28 | SearchField / FilterBar | 027 即时搜索、AssetBrowser 显式搜索和类型过滤 | 共用搜索、清空、筛选条件与结果状态，保留两个应用原查询语义 | [PLAN-129](../../plans/archived/129-search-field-and-filter-bar.md)，已交付 `3cdc168c`，8/8 |
+| CL-29 | ComboBox 可搜索选择框 | 内置 combobox/autocomplete、画廊 Popover + Command、096 键盘与代际 | 受控单选、过滤与清空、稳定 ID、中文和键盘。先验 AutoCharts CSV 列映射 | [PLAN-137](../../plans/archived/137-searchable-combobox.md)，已交付 `d7668f7a`（`packages/searchable-select/`） |
+| CL-30 | FormField 共用表单字段 | 内置 form 族、094 PromptDialog、092 PropertyInspector、087/128 正式字段 | 标签、必填、说明、错误关联与校验焦点。组合 137 的最终联验待其包可用 | [PLAN-138](../../plans/138-form-field.md)，r2、0/8 |
+| CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG oracle | 正式发布折线、面积、柱状、环形图，保留对象行和十进制字符串通道。024 迁移，AutoCharts 隔离产品验证 | [PLAN-139](../../plans/139-official-chart-widgets.md)，r2、0/8 |
+| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、AutoUI SVG/Canvas、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择；MapChart 区域统计着色接地理和图表能力 | [PLAN-140 MapView](../../plans/140-map-view-and-autoweather.md)，r2、0/8。MapChart 待 140 与 139 完成后立项 |
 
 未标外仓的复用定位均为本仓相对路径：示例在 `examples/ui/`，schema 在 `crates/auto-ui-compiler/schema/aura.at`。Reader外仓只读来源在095/097 §4列出完整位置和版本。Blueprint 单源仍是语言仓 `packages/blueprints`，不得因抽取 UI 包而产生第二份可编辑通用工具实现。
 
@@ -122,9 +127,38 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 
 ### 3.4 数据与设置组件接续
 
-新增四项建议按 **127 表格 → 128 日期 → 129 搜索筛选 → 130 字体** 接续。四项 T-01 均可独立启动。127 从已交付的 086 分页、113 Database 和 126 VList 核验实际复用边界。128 复用 016 日期运算和可操作月格。129 在 091、109、114 已交付基线上迁移搜索和类型栏。130 先验收 AutoUI 阅读设置实例及真实字体预览，Reader 产品接入由后续消费计划承担。
+127 表格、128 日期和 129 搜索筛选已经归档，130 字体继续按其独立计划推进。127 从已交付的 086 分页、113 Database 和 126 VList 核验实际复用边界。128 复用 016 日期运算和可操作月格。129 在 091、109、114 已交付基线上迁移搜索和类型栏。130 先验收 AutoUI 阅读设置实例及真实字体预览，Reader 产品接入由后续消费计划承担。
 
 每项按 Windows/Linux native VM 和 Vue 分别记录普通 GUI、MCP、应用读回与无人值守退出重开。现有平台债务随对应收据跟踪。
+
+### 3.5 Web 常用交互组件接续
+
+优先执行 137 ComboBox，再完成 138 FormField 的组合联验。138 的字段语义、焦点探针及两个独立消费者可以先做，SearchableSelect 组合门消费 137 的已验版本。139 无 137/138 前置，可与通用组件线分别推进。130 FontPicker 并行按自己的范围交付。
+
+三项均用真实 Windows 和 Linux 原生 VM、真实 Windows 和 Linux Vue 分轨验收。原生以 AutoUI MCP 驱动，Vue 分别取 Playwright 和浏览器 MCP 收据，普通动作与应用可观察读回配对。缺 runner 或 provider 时相应门保持开放。源码与产物在显式准备阶段绑定，自动运行验证退出、端口/进程回收与重开。具体行为与判据在各计划。
+
+### 3.6 图表扩展顺序
+
+当前统计图基线为折线、面积、分组/堆叠柱状、环形四类；107 的 FlowDiagram 沿独立图结构合同。先用 024 与 AutoCharts 隔离实际产品验证共享包，再扩图种。图例、提示、坐标、空态、主题和键盘/MCP 发现优先沿 139 的已验接口。AutoCharts 主仓的正式接入及版本发布由后续消费工作承接。
+
+| 顺序 | 图种或能力 | 数据、复用和启动条件 | 状态 |
+| --- | --- | --- | --- |
+| 1 | 正式图表包与共用图表容器 | 确认四个现有图种的正式入口、两类输入、真实几何与消费门 | [PLAN-139](../../plans/139-official-chart-widgets.md)，已立项 |
+| 2 | ScatterChart 散点图 | 以 AutoCharts CSV 两个数值列为首个场景。复用正负小数坐标、系列、提示和点 ID，保留重复 X 值。139 发布后先做 | 候选，待立项 |
+| 3 | Histogram 直方图 | 复用柱状绘制和数值刻度。明确箱宽、边界归属和计数之和，基于同一 CSV 分析入口。在散点验证数值坐标后推进 | 候选，待立项 |
+| 4 | 柱线组合图 | 同一时间或类别轴上叠加柱和折线，首版使用一个 Y 轴。待图表包的轴域与图例行为稳定后实施 | 候选，待立项 |
+| 5 | Heatmap 热力图 | 先做二维离散格、颜色尺度与实际数值读回。由监控或测试矩阵等真实场景提供数据及色区间 | 候选，待立项 |
+| 6 | MapChart 地理统计地图 | 复用 MapView 的地理数据与区域命中，以及 139 的图例和提示。颜色尺度可参照热力图 | 候选。待 [PLAN-140](../../plans/140-map-view-and-autoweather.md) 与 [PLAN-139](../../plans/139-official-chart-widgets.md) 均完成后立项 |
+
+Pie 作为环形扇区几何变体，水平条形图沿柱状组件，Sparkline 候选沿折线/面积的紧凑模式并用 AutoMonitor 验证。等有具体消费者时安排变体。箱线、K 线和桑基继续作为按需候选。
+
+能力分层和图种参考见 [shadcn/ui Chart](https://ui.shadcn.com/docs/components/base/chart)、[Chart.js Mixed Charts](https://www.chartjs.org/docs/latest/charts/mixed.html) 和 [Apache ECharts 能力图](https://echarts.apache.org/en/cheat-sheet.html)。
+
+### 3.7 地理地图接续
+
+- **先做 MapView。** 首版以本地 GeoJSON 点和区域为输入，支持平移、缩放、适应范围、地点标记、区域选中。[PLAN-140](../../plans/140-map-view-and-autoweather.md) 以 AutoWeather 的实际城市列表为首个接入。用现有城市 ID 和经纬度把地点列表与地图联动，应用继续提供城市数据和天气。MapView 可独立启动。立项先比较现有 SVG/Canvas 与 MapLibre Web/Native 在 Windows、Linux、Vue 的可行性。在线瓦片、地址搜索、导航与实时定位按产品需要扩展。 [AutoWeather 城市模型](../../../../auto-weather/src/front/app.at) · [GeoJSON 规范](https://www.rfc-editor.org/rfc/rfc7946) · [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/) · [MapLibre Native](https://maplibre.org/maplibre-native/docs/book/)
+- **再做 MapChart。** 140 与 139 均完成后再立项。 AutoCharts 用稳定区域 ID 把 CSV 指标匹配到区域，显示分级颜色、图例、区域名和具体数值，区分缺失值与零。地图承担地理投影与要素命中，图表侧复用图例和数据提示。AGE 的游戏图块继续按其既有资源与碰撞合同推进。 [Apache ECharts 能力图](https://echarts.apache.org/en/cheat-sheet.html) · [AGE 图块地图规范](../../specs/auto-graphics/tilemap-chunks-and-layers.md)
+- **验收用离线夹具。** Windows、Linux 原生 VM 与生成 Vue 使用同一份固定地理数据。为缩放、适应范围和地点/区域选择提供可发现的按钮或列表，键盘及 MCP 可读回地理要素 ID、视口和数值。无人值守验证数据替换后旧动作拒绝、缺失数据反馈、关闭重开及资源回收。在线图源由使用方提供，离线门可在无网络下独立运行。
 
 ## 4. 统一组件合同
 
@@ -190,3 +224,7 @@ Q-01 原始消费证据现可在Reader主检出的[实测报告及同目录截�
 | 2026-11-20 | CL-27 / PLAN-109 CollectionView 与 Thumbnail 交付 | r2，`a6b16627`。Windows 原生与 Vue 通过，Linux 两轨按 DEBT-011 补验 |
 | 2026-11-26 | r9 对账原路线剩余 090/093/095，新增 127–130，并核对 116 与 126 交付状态 | 四项新计划均 r1、0/8，拟议产品门待实施 |
 | 2026-12-01 | r10 完成 127 的 DataTableView 定向修复 | Windows VM 和 Vue 回归通过，r4 已归档。 |
+| 2026-12-02 | r11 新增 137–139 与后续图表顺序 | 137–139 为 r1、0/8。后续散点图、直方图、柱线组合与热力图仅作候选登记。 |
+| 2026-12-02 | r11 补记 CL-32 地理地图 | MapView 独立候选，MapChart 等地理底层与正式图表包可用后接续。 |
+| 2026-12-02 | r12 建立 140 MapView 与 AutoWeather 接入计划 | 140 为 r1、0/8。MapChart 立项依赖 140 和 139 均完成。 |
+| 2026-12-02 | r13 复核 137–140 并补齐四张设计图 | 各计划 r2、0/8，复用、回归与开工判据见各计划。 |

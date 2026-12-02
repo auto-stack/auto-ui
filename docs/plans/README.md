@@ -2,9 +2,15 @@
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
-## 通用组件扩展（2026-11-26）
+## FeaturePack 宿主托管
 
-[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。新增 128–130 均为草案 r1、0/8，建议按表中顺序接续，各项 T-01 可独立启动。见 [组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[PLAN-141 Windows 受管 AutoGet 服务身份核验](archived/141-managed-autoget-service-identity.md) 已交付归档 r1、5/5（AutoUI `56815f55`、AutoOS `c4cbf85d`），关闭 `OS082-DAEMON-IDENTITY`，为 AutoScape 017 T-03 提供受管身份绑定与 `AUTO_GET_DAEMON_PID`。
+
+[PLAN-143 AutoScape 原生消费接口兼容](archived/143-autoscape-native-consumer-compat.md) 已交付归档 r1、5/5（AutoUI `8f3bf058`，规范 `docs/specs/runtime/ase-m0-frame-consumption.md`）。恢复 UI-141 交付之后的外部包视图与地址栏焦点/全选合同，经独立 AutoScape 锁定构建与行为回归并已回填 017 T-03。
+
+## 通用组件扩展（2026-12-02）
+
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。127–129 已归档，130 按其计划独立推进。137–140 已复核为 r2 草案，按下方依赖推进。见 [组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
 | 计划 | 范围与进度 |
 |---|---|
@@ -12,6 +18,10 @@
 | [128 DatePicker / DateRangePicker](archived/128-date-picker-and-date-range-picker.md) | 已交付归档，r1，8/8，交付 `24b19668`。Windows VM 和 Vue 定向验收通过，016 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-015](debts.md#debt-015-datepicker--daterangepicker-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [129 SearchField / FilterBar](archived/129-search-field-and-filter-bar.md) | 已交付归档，r1，8/8，交付 `3cdc168c`。Windows VM 和 Vue 定向验收通过，027 与 AssetBrowser 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-016](debts.md#debt-016-searchfield--filterbar-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [130 FontPicker](archived/130-font-picker.md) | r1、8/8，已交付 `74e8a391`。字体列表、真实预览、受控选择及 Reader 适配说明 |
+| [137 ComboBox](archived/137-searchable-combobox.md) | 已归档 `d7668f7a`（r2、8/8，Windows 两门通过，Linux 与浏览器 MCP 转 DEBT）。 |
+| [138 FormField](138-form-field.md) | r2、0/8。共用字段、错误与焦点。其 ComboBox 联验接 137 可消费版本。 |
+| [139 正式图表包](139-official-chart-widgets.md) | r2、0/8。四图种正式发布、024 接入和 AutoCharts 隔离验证，可独立启动。 |
+| [140 MapView](140-map-view-and-autoweather.md) | r2、0/8。离线 GeoJSON、视口操作与 AutoWeather 城市列表实际接入，可独立启动。 |
 
 ## 共用资源视图（2026-11-20）
 
