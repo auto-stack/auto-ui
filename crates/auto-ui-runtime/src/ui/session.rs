@@ -4997,13 +4997,10 @@ impl DesktopSession {
     /// PLAN-064 B-HOST-I：ACE 派发回收——子进程退出或槽位被回收的实例转
     /// `Exited`（行保留供宿主探针取证），台账重发。
     pub fn ace_dispatch_reap(&mut self) {
-        let live: Vec<u32> = self
-            .desktop
-            .ace_apps
-            .iter()
-            .filter(|r| r.state == AceAppState::Docked)
-            .map(|r| r.pid)
-            .collect();
+        // 对**全部**台账行轮询子进程退出（不限 Docked）：槽位可能先于进程
+        // 消失（关窗后子进程拆除渲染器尚需时间），行已转 Exited 时句柄仍须
+        // 在后续服务拍被回收。
+        let live: Vec<u32> = self.desktop.ace_apps.iter().map(|r| r.pid).collect();
         let exited: Vec<u32> = live
             .into_iter()
             .filter(|pid| self.ace_child_exited(*pid))
@@ -10456,6 +10453,47 @@ mod tests {
         assert_eq!(ledger[0].state, AceAppState::Exited);
         assert_eq!(ledger[0].slot, None);
         // 清理进程级台账，避免串扰其他用例。
+        publish_ace_ledger(&[]);
+    }
+
+    /// 复审 P2：槽位先于进程消失（关窗后子进程拆除渲染器尚需时间）——行转
+    /// `Exited` 后，子进程句柄仍须在其真正退出后的服务拍被回收（不滞留到
+    /// 桌面退出）。
+    #[cfg(windows)]
+    #[test]
+    fn ace_dispatch_reap_prunes_handle_when_slot_gone_before_exit() {
+        let mut ds = ace_session();
+        // 单进程长活体（无子进程），便于干净收尾。
+        let child = std::process::Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+        let pid = child.id();
+        ds.desktop.outproc_children.push(child);
+        ds.desktop.ace_apps.push(AceAppRecord {
+            app: "slow-exit".to_string(),
+            pid,
+            hwnd: Some(0),
+            slot: Some(424242),
+            title: "Slow".to_string(),
+            state: AceAppState::Docked,
+        });
+        publish_ace_ledger(&ds.desktop.ace_apps);
+        // 第一拍：槽位已不在而进程仍在 → 行回收，句柄保留（进程还活着）。
+        ds.ace_dispatch_reap();
+        assert_eq!(ds.desktop.ace_apps[0].state, AceAppState::Exited);
+        assert_eq!(ds.desktop.outproc_children.len(), 1, "进程未退，句柄不丢");
+        // 进程随后退出（不再有 Docked 行）。
+        ds.desktop.outproc_children[0].kill().expect("kill");
+        ds.desktop.outproc_children[0].wait().expect("wait");
+        ds.ace_dispatch_reap();
+        assert!(
+            ds.desktop.outproc_children.is_empty(),
+            "行已是 Exited，已退出的句柄仍须回收"
+        );
         publish_ace_ledger(&[]);
     }
 

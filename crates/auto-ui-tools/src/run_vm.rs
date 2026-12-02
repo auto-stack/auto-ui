@@ -62,17 +62,25 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
 
 /// PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口（`--internal-vm-exec-ace`）。
 ///
-/// 与 [`run_entry_file`] 的差别只有一处：**入口一律交 ACE 分支**，不先按
-/// `has_ui_keywords`（仅 `widget`/`app` 行）筛选——Node 源（`node X {…}`）在
-/// 通用入口下会被当成普通程序送进解释器并以语法错退出。约束：
+/// 与 [`run_entry_file`] 的差异清单（以此为准，增删须同步）：
+/// - **入口一律交 ACE 分支**，不先按 `has_ui_keywords`（仅 `widget`/`app` 行）
+///   筛选——Node 源（`node X {…}`）在通用入口下会被当成普通程序送进解释器
+///   并以语法错退出；
 /// - 未显式选中 ACE 车道（`AUTO_UI_ENGINE=ace|a2r|ac`）即具名拒——本入口
-///   不落旧 VM 的动态 UI 车道；
-/// - 非 UI 源由 ACE 面具名拒（`VM_SESSION_FATAL`），不静默回退。
+///   不落旧 VM 的动态 UI 车道；非 UI 源由 ACE 面具名拒（`VM_SESSION_FATAL`）；
+/// - **不省略**通用入口的结束进程授权门（`install_vm_sys_kill_gate_from_env`）：
+///   ACE 子进程内的后端 VM 同样受 `sys.kill` 策略约束，非法策略同样在启动
+///   时封闭失败（PLAN-112 不变量）；
+/// - 不装旧 VM `#[api]` 监听宿主（`install_http_service_host_if_absent`：ACE
+///   App 的后端走 `back_proxy`），不捕获通用解释线程才消费的服务启动句柄。
 ///
 /// 不并入 [`run_entry_file`]：那条通用入口还被后端启动路径
 /// （`start_vm_server`、受管 VM HTTP 后端）用来跑非 UI 的 `api.at`，它们继承
 /// 进程环境；在那里放宽会把后端错误地送进 ACE UI 车道。
 pub fn run_ace_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
+    auto_ui_runtime::vm_sys_kill::install_vm_sys_kill_gate_from_env().map_err(|error| {
+        auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
+    })?;
     let code = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read file: {}", e))?;
     if !ace_desktop_selected() {
@@ -979,5 +987,24 @@ mod plan064_ace_entry_tests {
             "node Hello { view { text \"Hello\" {} } }"
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 复审 P1：专用入口同样装结束进程授权门——非法策略与通用入口一样在
+    /// 启动时封闭失败（PLAN-112 不变量对 ACE 子进程同样成立）。
+    #[test]
+    fn ace_entry_fails_closed_on_invalid_sys_kill_policy_like_generic_entry() {
+        const KEY: &str = auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV;
+        let saved = std::env::var_os(KEY);
+        std::env::set_var(KEY, "bogus");
+        let ace = super::run_ace_entry_file("does-not-matter.at");
+        let generic = super::run_entry_file("does-not-matter.at");
+        match &saved {
+            Some(value) => std::env::set_var(KEY, value),
+            None => std::env::remove_var(KEY),
+        }
+        let ace = ace.unwrap_err().to_string();
+        let generic = generic.unwrap_err().to_string();
+        assert!(ace.contains("sys kill policy"), "{ace}");
+        assert!(generic.contains("sys kill policy"), "{generic}");
     }
 }
