@@ -2,6 +2,7 @@
 #[cfg(test)]
 #[path = "play_audio_tests.rs"]
 mod audio_admission_tests;
+pub mod a2r_world;
 mod execution;
 use execution::Execution;
 use super::{
@@ -329,6 +330,53 @@ impl Play {
         Self::new_user_with_spatial(e, actors, snapshot, Some(descriptor), modules)
     }
 
+    /// PLAN-1103: explicit A2R world build lane (tests/driver).
+    #[cfg(windows)]
+    pub fn prebuild_a2r(
+        snapshot: &super::behavior::SourceSnapshot,
+        out: &Path,
+    ) -> Result<(), String> {
+        Self::prebuild_a2r_with(snapshot, out, &[])
+    }
+
+    #[cfg(windows)]
+    pub fn prebuild_a2r_with(
+        snapshot: &super::behavior::SourceSnapshot,
+        out: &Path,
+        extra: &[(&str, ace_native::acmod::generated_world::Frame)],
+    ) -> Result<(), String> {
+        let api = super::behavior::Api::parse(&snapshot.version)?;
+        let mut frames = execution::a2r_frames(api);
+        for (name, frame) in extra {
+            frames.insert((*name).to_string(), *frame);
+        }
+        let author = std::str::from_utf8(&snapshot.bytes).map_err(|e| e.to_string())?;
+        execution::prebuild_a2r_source_with(&snapshot.source, author, api, out, &frames)
+    }
+
+    /// PLAN-1103: open the A2R world for direct CPU oracle replay.
+    #[cfg(windows)]
+    pub fn open_a2r(
+        snapshot: &super::behavior::SourceSnapshot,
+        dir: &Path,
+    ) -> Result<a2r_world::A2rWorld, String> {
+        Self::open_a2r_with(snapshot, dir, &[])
+    }
+
+    #[cfg(windows)]
+    pub fn open_a2r_with(
+        snapshot: &super::behavior::SourceSnapshot,
+        dir: &Path,
+        extra: &[(&str, ace_native::acmod::generated_world::Frame)],
+    ) -> Result<a2r_world::A2rWorld, String> {
+        let api = super::behavior::Api::parse(&snapshot.version)?;
+        let mut frames = execution::a2r_frames(api);
+        for (name, frame) in extra {
+            frames.insert((*name).to_string(), *frame);
+        }
+        a2r_world::A2rWorld::open(dir, &snapshot.source, &frames)
+    }
+
     #[cfg(windows)]
     pub(crate) fn prebuild_ac(
         e: &Editor,
@@ -336,7 +384,13 @@ impl Play {
         out: &Path,
         collections: &Path,
     ) -> Result<(), String> {
-        execution::prebuild(e, snapshot, out, collections)
+        execution::prebuild(
+            e,
+            snapshot,
+            out,
+            collections,
+            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+        )
     }
     fn new_user_with_spatial(
         e: &Editor,
@@ -722,7 +776,13 @@ impl Play {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| "run identity exhausted")?;
         let started = Instant::now();
-        let vm = Execution::open(e, source, user_source.as_ref(), modules)?;
+        let vm = Execution::open(
+            e,
+            source,
+            user_source.as_ref(),
+            modules,
+            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+        )?;
         let compile_us = vm.compile_us();
         let ord = |id: Option<u64>| {
             id.and_then(|id| order.iter().position(|n| n.id == id))

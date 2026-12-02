@@ -2,12 +2,19 @@ use crate::{Progress, ResultKind, Scalar, Session};
 use std::path::Path;
 
 use super::super::{behavior::SourceSnapshot, session::Editor};
+use super::a2r_world::A2rWorld;
+
+#[cfg(windows)]
+pub(super) enum GenWorld {
+    Ac(ace_native::acmod::generated_world::World),
+    A2r(A2rWorld),
+}
 
 pub(super) enum Execution {
     Sdk(Session),
     #[cfg(windows)]
     Generated {
-        world: ace_native::acmod::generated_world::World,
+        world: GenWorld,
         owner: std::rc::Rc<()>,
     },
 }
@@ -18,12 +25,17 @@ impl Execution {
         source: &str,
         snapshot: Option<&SourceSnapshot>,
         modules: Option<&Path>,
+        a2r: bool,
     ) -> Result<Self, String> {
         if let Some(dir) = modules {
             let snapshot = snapshot.ok_or("AC Run requires an accepted behavior source")?;
             #[cfg(windows)]
             return Ok(Self::Generated {
-                world: native::open(editor, snapshot, dir)?,
+                world: if a2r {
+                    native::open_a2r(editor, snapshot, dir)?
+                } else {
+                    native::open(editor, snapshot, dir)?
+                },
                 owner: std::rc::Rc::new(()),
             });
             #[cfg(not(windows))]
@@ -79,7 +91,7 @@ impl Execution {
             Self::Sdk(sdk) => sdk.start(name, args, kind),
             #[cfg(windows)]
             Self::Generated { world, .. } => {
-                native::invoke(world, name, args, kind).map(Progress::Complete)
+                native::invoke_raw(world, name, args, kind).map(Progress::Complete)
             }
         }
     }
@@ -97,7 +109,7 @@ impl Execution {
             Self::Sdk(sdk) => sdk.int(name, args),
             #[cfg(windows)]
             Self::Generated { world, .. } => {
-                match native::invoke(world, name, args, ResultKind::Int)? {
+                match native::invoke_raw(world, name, args, ResultKind::Int)? {
                     Some(Scalar::Int(value)) => Ok(value),
                     _ => Err(format!("unexpected result from generated entry {name:?}")),
                 }
@@ -107,11 +119,17 @@ impl Execution {
 }
 
 #[cfg(windows)]
-pub(super) use native::prebuild;
+pub(super) use native::{prebuild, prebuild_a2r_source_with};
+
+#[cfg(windows)]
+pub(super) fn a2r_frames(api: super::super::behavior::Api) -> std::collections::BTreeMap<String, ace_native::acmod::generated_world::Frame> {
+    native::frames(api)
+}
 
 #[cfg(windows)]
 mod native {
-    use super::{Editor, Path, ResultKind, Scalar, SourceSnapshot};
+    use super::super::a2r_world;
+    use super::{Editor, GenWorld, Path, ResultKind, Scalar, SourceSnapshot};
     use crate::authoring::behavior::Api;
     use crate::authoring::runtime_objects::Dim;
     use ace_native::acmod::generated_world::{
@@ -140,7 +158,7 @@ mod native {
         }
     }
 
-    fn tables(api: Api) -> BTreeMap<String, ScalarKind> {
+    pub(super) fn tables(api: Api) -> BTreeMap<String, ScalarKind> {
         use ScalarKind::{Float, Int};
         let mut tables = BTreeMap::from([
             ("_ag_dimensions", Int),
@@ -280,7 +298,7 @@ mod native {
             .collect()
     }
 
-    fn frames(api: Api) -> BTreeMap<String, Frame> {
+    pub(super) fn frames(api: Api) -> BTreeMap<String, Frame> {
         use ScalarKind::{Float, Int};
         let call = |args| Frame::Scalar { args, result: None };
         let float_read = |args| Frame::Scalar {
@@ -509,7 +527,7 @@ mod native {
         }
     }
 
-    fn float_locals(api: Api, author: &str) -> Result<BTreeSet<String>, String> {
+    pub(super) fn float_locals(api: Api, author: &str) -> Result<BTreeSet<String>, String> {
         let mut locals = BTreeSet::new();
         if character(api) != Some(Dim::ThreeD) {
             return Ok(locals);
@@ -572,17 +590,44 @@ mod native {
         ])
     }
 
+    pub(crate) fn prebuild_a2r_source_with(
+        source: &str,
+        author: &str,
+        api: Api,
+        out: &Path,
+        frames: &std::collections::BTreeMap<String, Frame>,
+    ) -> Result<(), String> {
+        let locals = float_locals(api, author)?;
+        a2r_world::build(
+            source,
+            frames,
+            out,
+            &tables(api),
+            &locals.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+
     pub(crate) fn prebuild(
         editor: &Editor,
         snapshot: &SourceSnapshot,
         out: &Path,
         collections_lib: &Path,
+        a2r: bool,
     ) -> Result<(), String> {
         let api = admitted_api(snapshot)?;
         let snapshot = SourceSnapshot::from_bytes_for(&snapshot.path, snapshot.bytes.clone(), api)?;
         let scene_digest = editor.document.hash()?;
         let sources = sources(&snapshot, &scene_digest)?;
         let locals = float_locals(api, sources[1].1)?;
+        if a2r {
+            return a2r_world::build(
+                sources[0].1,
+                &frames(api),
+                out,
+                &tables(api),
+                &locals.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+        }
         generated_world::build_with_layout(
             &sources,
             &frames(api),
@@ -598,7 +643,7 @@ mod native {
         editor: &Editor,
         snapshot: &SourceSnapshot,
         path: &Path,
-    ) -> Result<World, String> {
+    ) -> Result<GenWorld, String> {
         let api = admitted_api(snapshot)?;
         let scene_digest = editor.document.hash()?;
         let sources = sources(snapshot, &scene_digest)?;
@@ -610,40 +655,78 @@ mod native {
             &tables(api),
             &locals.iter().map(String::as_str).collect::<Vec<_>>(),
         )
+        .map(GenWorld::Ac)
         .map_err(|e| e.to_string())
     }
 
-    pub(super) fn invoke(
-        world: &mut World,
+    pub(super) fn open_a2r(
+        editor: &Editor,
+        snapshot: &SourceSnapshot,
+        path: &Path,
+    ) -> Result<GenWorld, String> {
+        let api = admitted_api(snapshot)?;
+        let scene_digest = editor.document.hash()?;
+        let sources = sources(snapshot, &scene_digest)?;
+        a2r_world::A2rWorld::open(path, sources[0].1, &frames(api)).map(GenWorld::A2r)
+    }
+
+    pub(super) fn invoke_raw(
+        world: &mut GenWorld,
         name: &str,
         args: &[Scalar],
         kind: ResultKind,
     ) -> Result<Option<Scalar>, String> {
-        let kind = match kind {
+        let expected = match kind {
             ResultKind::Unit => None,
             ResultKind::Int => Some(ScalarKind::Int),
             ResultKind::Float => Some(ScalarKind::Float),
         };
-        if world.result_kind(name).map_err(|e| e.to_string())? != kind {
-            return Err(format!(
-                "unexpected result frame for generated entry {name:?}"
-            ));
+        match world {
+            GenWorld::Ac(world) => {
+                if world.result_kind(name).map_err(|e| e.to_string())? != expected {
+                    return Err(format!(
+                        "unexpected result frame for generated entry {name:?}"
+                    ));
+                }
+                let payload: Vec<_> = args
+                    .iter()
+                    .map(|arg| match *arg {
+                        Scalar::Int(value) => Argument::Int(value),
+                        Scalar::Float(value) => Argument::Float(value),
+                    })
+                    .collect();
+                world
+                    .invoke(name, &payload)
+                    .map_err(|e| e.to_string())
+                    .map(|result| {
+                        result.map(|value| match value {
+                            Argument::Int(value) => Scalar::Int(value),
+                            Argument::Float(value) => Scalar::Float(value),
+                        })
+                    })
+            }
+            GenWorld::A2r(world) => {
+                if world.result_kind(name)? != expected {
+                    return Err(format!(
+                        "unexpected result frame for generated entry {name:?}"
+                    ));
+                }
+                let payload: Vec<_> = args
+                    .iter()
+                    .map(|arg| match *arg {
+                        Scalar::Int(value) => a2r_world::Arg::Int(value),
+                        Scalar::Float(value) => a2r_world::Arg::Float(value),
+                    })
+                    .collect();
+                world
+                    .invoke(name, &payload)
+                    .map(|result| {
+                        result.map(|value| match value {
+                            a2r_world::Arg::Int(value) => Scalar::Int(value),
+                            a2r_world::Arg::Float(value) => Scalar::Float(value),
+                        })
+                    })
+            }
         }
-        let payload: Vec<_> = args
-            .iter()
-            .map(|arg| match *arg {
-                Scalar::Int(value) => Argument::Int(value),
-                Scalar::Float(value) => Argument::Float(value),
-            })
-            .collect();
-        world
-            .invoke(name, &payload)
-            .map_err(|e| e.to_string())
-            .map(|result| {
-                result.map(|value| match value {
-                    Argument::Int(value) => Scalar::Int(value),
-                    Argument::Float(value) => Scalar::Float(value),
-                })
-            })
     }
 }

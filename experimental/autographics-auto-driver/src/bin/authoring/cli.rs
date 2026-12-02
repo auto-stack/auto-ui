@@ -80,13 +80,28 @@ pub(super) fn run() {
             )
         }
     };
-    let ac_play_options: Vec<_> = ["--ac-play-build", "--ac-play-load"]
+    let a2r_play = args
+        .iter()
+        .any(|arg| arg == "--a2r-play-build" || arg == "--a2r-play-load");
+    if a2r_play {
+        std::env::set_var("AUTO_UI_PLAY_A2R", "1");
+    }
+    let ac_play_options: Vec<_> = [
+        "--ac-play-build",
+        "--ac-play-load",
+        "--a2r-play-build",
+        "--a2r-play-load",
+    ]
         .into_iter()
         .filter(|option| args.iter().any(|arg| arg == option))
         .collect();
     let valid_path = |flag| value(flag).is_some_and(|path| !path.starts_with("--"));
     let ac_play_start = args.iter().any(|arg| arg == "--ac-play-start");
-    if ac_play_start && !ac_play_options.contains(&"--ac-play-load") {
+    if ac_play_start
+        && !ac_play_options
+            .iter()
+            .any(|option| option.ends_with("play-load"))
+    {
         eprintln!("--ac-play-start requires --ac-play-load <dir>");
         std::process::exit(2);
     }
@@ -96,7 +111,7 @@ pub(super) fn run() {
             || !valid_path("--open")
             || !ac_options.is_empty()
             || args.iter().any(|arg| arg == "--inspect")
-            || (ac_play_options[0] == "--ac-play-build" && !valid_path("--collections-lib")))
+            || (ac_play_options[0].ends_with("play-build") && !valid_path("--collections-lib")))
     {
         eprintln!("AC playback requires --open and either --ac-play-build <dir> --collections-lib <path> or --ac-play-load <dir>");
         std::process::exit(2);
@@ -107,7 +122,9 @@ pub(super) fn run() {
         std::process::exit(2);
     }
     #[cfg(windows)]
-    if let Some(out) = value("--ac-play-build") {
+    let play_build = value("--ac-play-build").or_else(|| value("--a2r-play-build"));
+    let play_load = value("--ac-play-load").or_else(|| value("--a2r-play-load"));
+    if let Some(out) = play_build {
         let result = (|| {
             use autographics_auto_driver::authoring::storage::Storage;
             let project = PathBuf::from(value("--open").unwrap());
@@ -291,7 +308,7 @@ pub(super) fn run() {
         #[cfg(windows)]
         ac_entry,
         #[cfg(windows)]
-        ac_play_modules: value("--ac-play-load").map(PathBuf::from),
+        ac_play_modules: play_load.map(PathBuf::from),
         #[cfg(windows)]
         ac_play_start,
         behavior: value("--behavior"),
@@ -378,7 +395,11 @@ pub(super) fn run() {
             data.insert(
                 "behavior_backend".into(),
                 serde_json::json!(h.play.as_ref().map(|play| {
-                    if play.ac_modules().is_some() { "ac" } else { "sdk" }
+                    if play.ac_modules().is_some() {
+                        if std::env::var_os("AUTO_UI_PLAY_A2R").is_some() { "a2r" } else { "ac" }
+                    } else {
+                        "sdk"
+                    }
                 })),
             );
             data.insert(
