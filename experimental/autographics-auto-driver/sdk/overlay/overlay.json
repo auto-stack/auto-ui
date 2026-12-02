@@ -1,5 +1,5 @@
 {
-  "source": "auto-lang d81d0aacd2: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
+  "source": "auto-lang 10fe3bea0b: experimental/ace + crates/auto-tool-execution + stdlib/ace + crates/auto-bindgen",
   "files": {
     "crates/auto-bindgen/Cargo.toml": "94e10952f2827058655e0ceaf2967c572df4d18df8ed7abc88342ef66e07dfbd",
     "crates/auto-bindgen/src/c_import.rs": "d77aa27c4458f59837494fce5cec20acd555bfcca1772e959a10349201372f35",
@@ -141,10 +141,10 @@
     "experimental/ace/crates/a2x-rust/src/cert.rs": "ee7955fb08a4aa328fd7dfcb43c145ba25a1d5d57edee724679b54dc50339500",
     "experimental/ace/crates/a2x-rust/src/coll.rs": "27e06961904ce51d3ffcc65b2621a8c6acead550391066ce827c26cf095f870d",
     "experimental/ace/crates/a2x-rust/src/foreign_bridge.rs": "2cbc2929a1252535f84fff555348458edb596137e4ddabb2ba8ba6d38bf700db",
-    "experimental/ace/crates/a2x-rust/src/lib.rs": "4af7211e56826e5116689ba65889a6d8987228e8c7013d15f3fc6d3044e1edc6",
+    "experimental/ace/crates/a2x-rust/src/lib.rs": "81f868bb3af1c1f8c33f9a14b327d0612e325ce6da041c1a49bd839f8d3f8a66",
     "experimental/ace/crates/a2x-rust/src/lower.rs": "da69180688b1b4dbd72bfd333026a42a2348635c4951bdb29107f7d1e79687b7",
     "experimental/ace/crates/a2x-rust/src/lower_coll.rs": "11b23b5f54dade9ac85e47cbda3e9227f1c2413b224859f357430c36d9fab790",
-    "experimental/ace/crates/a2x-rust/src/module.rs": "c36fe77504f8f5d36e5e3d2448440ad65814137b34ee5f27517854e56b46ca28",
+    "experimental/ace/crates/a2x-rust/src/module.rs": "1d8112276ffb9a2f79143d416bae5cd761c1ec24b7d6316c73043fdaa7579905",
     "experimental/ace/crates/a2x-rust/src/print.rs": "d9f462c8fcca433a61a682fd651e8e60af60945ab3f4f526ae45c8540c1b37a1",
     "experimental/ace/crates/a2x-rust/src/provider.rs": "260679283295d24f5d34d80402bbe56d0220708c87784a1f8ce31de3ac1909b8",
     "experimental/ace/crates/a2x-rust/src/rt.rs": "591576210b7460648dc0c1a34b1baa158039c3535aebdecc8c37c567858877d5",

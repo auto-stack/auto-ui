@@ -181,6 +181,16 @@ impl A2rAssetModule {
         output: &Path,
         profile: AssetProfile,
     ) -> Result<Rc<Self>, String> {
+        Self::build_with_hook(sources, entry, output, profile, None)
+    }
+
+    pub fn build_with_hook(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        output: &Path,
+        profile: AssetProfile,
+        hook: Option<&str>,
+    ) -> Result<Rc<Self>, String> {
         std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
         let output = output.canonicalize().map_err(|e| e.to_string())?;
         let units: Vec<PackageModuleInput> = sources
@@ -208,9 +218,13 @@ impl A2rAssetModule {
             .find(|(id, _)| id == entry)
             .map(|(_, source)| sha256_hex(source.as_bytes()))
             .unwrap_or_default();
-        let assembled =
-            ace_a2x_rust::assemble_event_program_module(&program, &source_sha, &input_hash)
-                .map_err(|reject| format!("a2r module: {reject:?}"))?;
+        let assembled = ace_a2x_rust::assemble_event_program_module_with_hook(
+            &program,
+            &source_sha,
+            &input_hash,
+            hook,
+        )
+        .map_err(|reject| format!("a2r module: {reject:?}"))?;
         let stem: String = entry
             .chars()
             .map(|c| {
@@ -467,6 +481,7 @@ pub struct A2rAssetGuest {
     table: Box<A2rHostTable>,
     init: InitEntry,
     bind: BindEntry,
+    hook: Option<extern "C" fn() -> i32>,
 }
 
 impl A2rAssetGuest {
@@ -554,6 +569,14 @@ impl A2rAssetGuest {
                 .get(b"acmod.host.bind.v1")
                 .map_err(|e| format!("a2r module: bind: {e}"))?
         };
+        let hook: Option<extern "C" fn() -> i32> = unsafe {
+            library
+                .as_ref()
+                .unwrap()
+                .get::<extern "C" fn() -> i32>(b"a2r.hook.v1")
+                .ok()
+                .map(|symbol| *symbol)
+        };
         let mut guest = Self {
             module,
             copy,
@@ -562,6 +585,7 @@ impl A2rAssetGuest {
             table,
             init,
             bind,
+            hook,
         };
         let root = 0i64;
         let status = (guest.bind)(root, (&*guest.table as *const A2rHostTable) as i64);
@@ -584,6 +608,18 @@ impl A2rAssetGuest {
             .scene_reads
             .iter()
             .find(|read| (read.row.as_str(), read.attr.as_str(), read.axis) == (row, attr, axis))
+    }
+
+    pub fn call_hook(&mut self) -> Result<(), String> {
+        let hook = self
+            .hook
+            .ok_or_else(|| "a2r module has no graphics hook".to_string())?;
+        let status = hook();
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!("a2r graphics hook failed with status {status}"))
+        }
     }
 
     pub fn scene_value(
