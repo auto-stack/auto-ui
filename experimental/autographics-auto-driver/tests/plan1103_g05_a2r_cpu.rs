@@ -80,6 +80,8 @@ fn p1103_g05_segment_a2r_cpu_oracle() {
         .expect("scene source sha");
     assert_eq!(scene_sha, agp::renderer::capture::sha256_hex(world.as_bytes()));
     assert_eq!(scene_rows(&scene).len(), 7, "prepended character + six original rows");
+    assert!(scene.contains("\"runner.body\"") && scene.contains("\"actors\""));
+    assert!(scene.contains("\"autographics.objects2d/1\""));
     let closure = world_path.parent().unwrap().join("closure");
     assert_eq!(
         std::fs::read_dir(&closure).unwrap().filter(|e| e.as_ref().unwrap().path().extension().and_then(|s| s.to_str()) == Some("at")).count(),
@@ -480,6 +482,7 @@ fn p1103_g05_sweep_a2r_cpu_oracle() {
         assert!(x >= last - 1e-3, "advances toward the wall: {x} >= {last}");
         last = x;
         assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(4)]), 1, "door visible tick {step}");
+        assert_eq!(int(&mut w, "ag_visible", &[Arg::Int(3)]), 1, "origin snapshot invariant tick {step}");
     }
     let stopped = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
     assert!((stopped + 25.02).abs() < 2e-3, "receipt stop -25.02: {stopped}");
@@ -488,24 +491,6 @@ fn p1103_g05_sweep_a2r_cpu_oracle() {
         let x = float(&mut w, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
         assert!(approx(x, stopped, 1e-3), "no penetration: {x}");
     }
-
-    let (mut away, _) = open_world("sweep", "sweep-away");
-    seed(&mut away, &rows, 2);
-    set_action(&mut away, 2, -1, 0);
-    tick(&mut away, 1);
-    let x = float(&mut away, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
-    assert!(approx(x, -140.0, 1e-3), "away full move: {x}");
-
-    let mut ov_rows = rows.clone();
-    ov_rows[1].3[0] = 19.5;
-    let (mut ov, _) = open_world("sweep", "sweep-ov");
-    seed(&mut ov, &ov_rows, 3);
-    tick(&mut ov, 1);
-    assert_eq!(int(&mut ov, "_ag_status", &[]), 0);
-    assert!(approx(float(&mut ov, "ag_world", &[Arg::Int(1), Arg::Int(0)]), 19.5, 1e-3));
-    set_action(&mut ov, 2, 1, 0);
-    tick(&mut ov, 2);
-    assert!(approx(float(&mut ov, "ag_world", &[Arg::Int(1), Arg::Int(0)]), 19.5, 1e-3));
 }
 
 #[test]
@@ -630,4 +615,28 @@ fn app_update(dt float) {main_lifetick(dt)}
     assert_eq!(int(&mut w, "_ag_status", &[]), 10, "33rd charge -> 10");
     tick(&mut w, 2);
     assert_eq!(int(&mut w, "_ag_status", &[]), 10, "sticky");
+}
+#[test]
+fn p1103_g05_sweep_away_full_travel_a2r() {
+    let (mut away, scene) = open_world("sweep", "sweep-away");
+    seed(&mut away, &scene_rows(&scene), 2);
+    set_action(&mut away, 2, -1, 0);
+    tick(&mut away, 1);
+    let x = float(&mut away, "ag_world", &[Arg::Int(1), Arg::Int(0)]);
+    assert!(approx(x, -140.0, 1e-3), "away full move: {x}");
+}
+#[test]
+fn p1103_g05_sweep_overlap_blocks_a2r() {
+    let (mut base, scene) = open_world("sweep", "sweep-ov-shape");
+    let mut rows = scene_rows(&scene);
+    rows[1].3[0] = 19.5;
+    seed(&mut base, &rows, 3);
+    tick(&mut base, 1);
+    assert_eq!(int(&mut base, "_ag_status", &[]), 0);
+    assert!(approx(float(&mut base, "ag_world", &[Arg::Int(1), Arg::Int(0)]), 19.5, 1e-3));
+    assert_eq!(int(&mut base, "ag_visible", &[Arg::Int(3)]), 1, "overlap snapshot ok");
+    assert!(float(&mut base, "ag_local", &[Arg::Int(5), Arg::Int(0)]).is_finite());
+    set_action(&mut base, 2, 1, 0);
+    tick(&mut base, 2);
+    assert!(approx(float(&mut base, "ag_world", &[Arg::Int(1), Arg::Int(0)]), 19.5, 1e-3));
 }
