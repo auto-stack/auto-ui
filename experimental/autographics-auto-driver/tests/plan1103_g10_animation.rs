@@ -136,13 +136,6 @@ fn start_bound(h: &mut Host, tag: &str) {
 }
 
 fn start_control(h: &mut Host, source: &str, tag: &str) {
-    let snap = SourceSnapshot::from_bytes_for(
-        Path::new("gallery-control.at"),
-        source.as_bytes().to_vec(),
-        Api::NodeAnimation3V1,
-    )
-    .unwrap_or_else(|e| panic!("{tag} snapshot: {e:?}"));
-    let _ = snap;
     let dir = PathBuf::from(std::env::var("G10_NODE3D_WORK").expect("G10_NODE3D_WORK"))
         .join("oracles")
         .join(format!("{}-{tag}", std::process::id()));
