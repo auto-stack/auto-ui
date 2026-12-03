@@ -1,0 +1,10 @@
+name: "chart_widgets_scatter"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "ScatterChart Dual Instance"
+title_zh: "散点图双实例验证"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}

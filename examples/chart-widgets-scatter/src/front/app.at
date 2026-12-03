@@ -1,0 +1,64 @@
+// examples/chart-widgets-scatter/src/front/app.at — PLAN-147 V-03 双实例与重叠点验证示例
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, SwapLeftAxes, ToggleEmpty, Exit }
+
+    model {
+        leftRev int = 1
+        leftX str = "x"
+        leftY str = "y"
+        emptyMode bool = false
+        keys List<str> = ["x", "y"]
+        rows List = [
+            ["-0.5", "2"],
+            ["0.25", "-1"],
+            ["0.25", "1"],
+            ["1.5", "0"]
+        ]
+        overlapRows List = [
+            ["0.25", "1"],
+            ["0.25", "1"],
+            ["1.5", "0"]
+        ]
+        emptyRows List = []
+    }
+
+    on {
+        .SwapLeftAxes -> {
+            var tmp str = .leftX
+            .leftX = .leftY
+            .leftY = tmp
+            .leftRev = .leftRev + 1
+        }
+        .ToggleEmpty -> {
+            .emptyMode = !.emptyMode
+            .leftRev = .leftRev + 1
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "Scatter Dual Instance" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button "Swap Left" { style: "px-2 py-1 text-xs rounded border", onclick: .SwapLeftAxes }
+                    button "Toggle Empty" { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            chart-frame (title: "Left Scatter", subtitle: "Continuous Oracle") {
+                if .emptyMode {
+                    scatter-chart (key: .leftRev.to_string(), keysText: .keys, rowsText: .emptyRows, xKey: .leftX, yKey: .leftY, xLabel: .leftX, yLabel: .leftY, datasetRevision: .leftRev, instanceId: "left") {}
+                } else {
+                    scatter-chart (key: .leftRev.to_string(), keysText: .keys, rowsText: .rows, xKey: .leftX, yKey: .leftY, xLabel: .leftX, yLabel: .leftY, datasetRevision: .leftRev, instanceId: "left") {}
+                }
+            }
+            chart-frame (title: "Right Scatter", subtitle: "Overlap Control") {
+                scatter-chart (keysText: .keys, rowsText: .overlapRows, xKey: "x", yKey: "y", xLabel: "X2", yLabel: "Y2", datasetRevision: 7, instanceId: "right") {}
+            }
+        }
+    }
+}

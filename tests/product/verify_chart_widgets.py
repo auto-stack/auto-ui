@@ -39,12 +39,14 @@ REVISION = 1
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = "examples/chart-widgets-demo"
 NARROW = "examples/chart-widgets-narrow"
+SCATTER = "examples/chart-widgets-scatter"
 AUTOCHARTS = "examples/chart-widgets-autocharts"
 MIGRATED_024 = "examples/ui/024-charts"
 
 INPUTS = {
     DEMO: ("packages/chart-widgets",),
     NARROW: ("packages/chart-widgets",),
+    SCATTER: ("packages/chart-widgets",),
     AUTOCHARTS: ("packages/chart-widgets",),
     MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
 }
@@ -55,6 +57,7 @@ CASES = {
     "migrated-024-charts": MIGRATED_024,
     "autocharts-consumer": AUTOCHARTS,
     "narrow-visual": NARROW,
+    "scatter-selection": SCATTER,
     "exit": DEMO,
 }
 
@@ -528,6 +531,32 @@ def run_case(args, s, evidence, produced):
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
             produced["screenshot"] = str(shot)
             produced["screenshot_sha256"] = sha256_file(shot)
+
+    elif case == "scatter-selection":
+        if is_native:
+            s.wait(lambda t: "Scatter Dual Instance" in t and "p_2 (x=0.25, y=1)" in t)
+            s.press("p_2 (x=0.25, y=1)")
+            s.wait(lambda t: "p_2 (x=0.25, y=1)" in t)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+            s.press("清除选择")
+            s.wait(lambda t: "未选中数据点" in t)
+            s.press("Swap Left")
+            s.wait(lambda t: "p_0 (y=2, x=-0.5)" in t)
+        else:
+            s.seen("Scatter Dual Instance")
+            s.click_button("p_2 (x=0.25, y=1)")
+            s.seen("p_2 (x=0.25, y=1)")
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.page.get_by_role("button", name="清除选择").first.click()
+            s.seen("未选中数据点")
+            s.click_button("Swap Left")
+            s.seen("p_0 (y=2, x=-0.5)")
 
     elif case == "exit":
         if is_native:

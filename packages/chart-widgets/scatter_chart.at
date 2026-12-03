@@ -8,7 +8,7 @@
 use chart_geom: parse_decimal, scatter_pad, fmt_coord2
 
 widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = "", yKey: str = "", xLabel: str = "", yLabel: str = "", color: str = "#2563eb", grid: bool = true, datasetRevision: int = 0, selectedId: str = "", instanceId: str = "scatter", emptyLabel: str = "暂无数据") {
-    msg { Init, FocusPrev, FocusNext, CommitFocus, SelectPoint(str), ClearSelection(int) }
+    msg { Init, FocusPrev, FocusNext, CommitFocus, SelectPoint(str), PointSelectionRequested(str), ClearSelection(int) }
 
     model {
         points List = []
@@ -383,6 +383,57 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
                                 break
                             }
                             i = i + 1
+                        }
+                    }
+                }
+            }
+        }
+
+        .PointSelectionRequested(payload) -> {
+            // 与 SelectPoint 同源的受控选择请求入口（格式 "<pid>@<rev>"，空 pid 清空）
+            var sep2 int = -1
+            var pi2 int = 0
+            var plen2 int = payload.len()
+            while pi2 < plen2 {
+                if payload.substr(pi2, 1) == "@" {
+                    sep2 = pi2
+                    break
+                }
+                pi2 = pi2 + 1
+            }
+            if sep2 >= 0 {
+                var pid2 str = payload.substr(0, sep2)
+                var revStr2 str = payload.substr(sep2 + 1, plen2 - sep2 - 1)
+                var revF2 float = parse_decimal(revStr2)
+                var rev2 int = revF2
+                if rev2 == .activeRevision {
+                    if pid2 == "" {
+                        .hasSelection = false
+                        .activeSelectedId = ""
+                        .selectedRawX = ""
+                        .selectedRawY = ""
+                        .selectedLabel = ""
+                    } else {
+                        var i2 int = 0
+                        for p2 in .points {
+                            if p2.id == pid2 {
+                                .hasFocus = true
+                                .focusedIdx = i2
+                                .focusedId = p2.id
+                                .focusedCx = p2.cx
+                                .focusedCy = p2.cy
+                                .focusedRawX = p2.rawX
+                                .focusedRawY = p2.rawY
+                                .hasSelection = true
+                                .activeSelectedId = p2.id
+                                .selectedCx = p2.cx
+                                .selectedCy = p2.cy
+                                .selectedRawX = p2.rawX
+                                .selectedRawY = p2.rawY
+                                .selectedLabel = p2.label
+                                break
+                            }
+                            i2 = i2 + 1
                         }
                     }
                 }
