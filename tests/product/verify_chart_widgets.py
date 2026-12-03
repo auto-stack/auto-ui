@@ -537,17 +537,34 @@ def run_case(args, s, evidence, produced):
     elif case == "scatter-selection":
         if is_native:
             s.wait(lambda t: "Scatter Dual Instance" in t and "p_2 (x=0.25, y=1)" in t)
+            # 1. Left instance MCP point discovery & selection
             s.press("p_2 (x=0.25, y=1)")
             s.wait(lambda t: "p_2 (x=0.25, y=1)" in t)
             info = s.screenshot(f"{args.backend}-{case}")
             produced["screenshot"] = info["path"]
             produced["screenshot_sha256"] = info["sha256"][:16]
+            # 2. Clear left instance selection by instance-scoped clear button
             s.press("清除选择(left)")
             s.wait(lambda t: "未选中数据点" in t)
+            # 3. Right instance overlapping-point distinction (p_0 vs p_1 at identical (0.25, 1))
+            s.press("p_1 (X2=0.25, Y2=1)")
+            s.wait(lambda t: "p_1 (X2=0.25, Y2=1)" in t)
+            s.press("清除选择(right)")
+            # 4. Swap left axes and verify transposed point labels
             s.press("Swap Left")
             s.wait(lambda t: "p_0 (y=2, x=-0.5)" in t)
         else:
             s.seen("Scatter Dual Instance")
+            # 1. Keyboard navigation: focus chart container, ArrowRight x2 -> p_1, Enter to commit, Escape to clear
+            chart_box = s.page.locator("[tabindex='0']").first
+            chart_box.focus()
+            s.page.keyboard.press("ArrowRight")
+            s.page.keyboard.press("ArrowRight")
+            s.page.keyboard.press("Enter")
+            s.seen("p_1 (x=0.25, y=-1)")
+            s.page.keyboard.press("Escape")
+            s.seen("未选中数据点")
+            # 2. Direct point button selection & screenshot
             s.click_button("p_2 (x=0.25, y=1)")
             s.seen("p_2 (x=0.25, y=1)")
             shot = args.out_dir / f"{args.backend}-{case}.png"
@@ -557,6 +574,11 @@ def run_case(args, s, evidence, produced):
             produced["screenshot_sha256"] = sha256_file(shot)
             s.click_button("清除选择(left)")
             s.seen("未选中数据点")
+            # 3. Right instance overlapping point distinction
+            s.click_button("p_1 (X2=0.25, Y2=1)")
+            s.seen("p_1 (X2=0.25, Y2=1)")
+            s.click_button("清除选择(right)")
+            # 4. Swap left axes
             s.click_button("Swap Left")
             s.seen("p_0 (y=2, x=-0.5)")
 
