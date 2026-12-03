@@ -116,6 +116,7 @@ struct Entry {
     params: Vec<String>,
     result: Vec<String>,
     thunk: Option<String>,
+    record_param: Option<Vec<ace_native::acmod_load::RecordParamFieldReceipt>>,
 }
 
 impl Entry {
@@ -451,7 +452,7 @@ impl AcGuestEngine {
         let mut init: Option<Entry> = None;
         let mut handlers = Vec::new();
         let mut texts = Vec::new();
-        for row in value["entries"].as_array().into_iter().flatten() {
+        for (idx, row) in value["entries"].as_array().into_iter().flatten().enumerate() {
             let entry = Entry {
                 kind: match row["kind"].as_str().unwrap_or("") {
                     "init" => Kind::Init,
@@ -464,6 +465,10 @@ impl AcGuestEngine {
                 params: strings(row["params"].as_array()),
                 result: strings(row["result"].as_array()),
                 thunk: row["thunk"].as_str().map(str::to_string),
+                record_param: receipt
+                    .entries
+                    .get(idx)
+                    .and_then(|frame| frame.record_param.clone()),
             };
             match entry.kind {
                 Kind::Init => {
@@ -1252,11 +1257,33 @@ impl AcGuestEngine {
             })?;
         let symbol = self.handlers[handler].symbol.clone();
         let params = self.handlers[handler].params.clone();
+        let record_param = self.handlers[handler].record_param.clone();
         let args = args.unwrap_or(&[]);
         if matches!(self.mode, StateMode::Root) {
             // Marshal the payload words from the receipt frame: `i32` scalars,
-            // and a `(i64 ptr, i32 len)` pair for a borrowed `Str`.
-            let words = marshal_words(&params, args)?;
+            // a `(i64 ptr, i32 len)` pair for a borrowed `Str`, or a lossless
+            // binary wire buffer for a `Record` parameter (PLAN-1190).
+            let wire_buf = if let Some(schema) = record_param.as_deref() {
+                match args {
+                    [AceStateValue::Record(fields)] => Some(encode_record_wire(schema, fields)?),
+                    _ => {
+                        return Err(
+                            "ace.desktop.ac-module: acmod.call.rejected: record-param handler expects one Record argument"
+                                .to_string(),
+                        );
+                    }
+                }
+            } else {
+                None
+            };
+            let words = if let Some(buf) = wire_buf.as_ref() {
+                vec![
+                    RootWord::I64(buf.as_ptr() as i64),
+                    RootWord::I32(buf.len() as i32),
+                ]
+            } else {
+                marshal_words(&params, args)?
+            };
             let index = self.instance_index(identity)?;
             if self.stopped.get(index).copied().unwrap_or(false) {
                 return Err(format!(
@@ -1334,6 +1361,149 @@ impl AcGuestEngine {
 }
 
 /// PLAN-1172: the payload words of one entry call, from the receipt frame.
+fn encode_record_wire(
+    schema: &[ace_native::acmod_load::RecordParamFieldReceipt],
+    fields: &[(String, AceStateValue)],
+) -> Result<Vec<u8>, String> {
+    use ace_native::acmod_load::RecordParamFieldKindReceipt;
+    fn push_scalar(
+        out: &mut Vec<u8>,
+        type_name: &str,
+        width: u32,
+        value: &AceStateValue,
+    ) -> Result<(), String> {
+        match (type_name, width, value) {
+            ("bool", 4, AceStateValue::Bool(b)) => out.extend_from_slice(&u32::from(*b).to_le_bytes()),
+            ("int", 4, AceStateValue::Int(v)) => out.extend_from_slice(&v.to_le_bytes()),
+            ("float", 4, AceStateValue::F32(v)) => out.extend_from_slice(&v.to_bits().to_le_bytes()),
+            ("f64", 8, AceStateValue::F64(v)) => out.extend_from_slice(&v.to_bits().to_le_bytes()),
+            ("i64", 8, AceStateValue::I64(v)) => out.extend_from_slice(&v.to_le_bytes()),
+            ("i64", 8, AceStateValue::Int(v)) => out.extend_from_slice(&i64::from(*v).to_le_bytes()),
+            ("u64", 8, AceStateValue::U64(v)) => out.extend_from_slice(&v.to_le_bytes()),
+            ("u64", 8, AceStateValue::Int(v)) if *v >= 0 => {
+                out.extend_from_slice(&(*v as u64).to_le_bytes())
+            }
+            _ => {
+                return Err(format!(
+                    "ace.desktop.ac-module: acmod.call.rejected: cannot encode `{value:?}` as `{type_name}` ({width}B)"
+                ))
+            }
+        }
+        Ok(())
+    }
+    fn push_str(out: &mut Vec<u8>, value: &AceStateValue) -> Result<(), String> {
+        match value {
+            AceStateValue::Str(s) => {
+                let len = i32::try_from(s.len()).map_err(|_| {
+                    "ace.desktop.ac-module: acmod.call.rejected: string length exceeds i32"
+                        .to_string()
+                })?;
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(s.as_bytes());
+                Ok(())
+            }
+            other => Err(format!(
+                "ace.desktop.ac-module: acmod.call.rejected: expected Str in record wire, got `{other:?}`"
+            )),
+        }
+    }
+    let mut out = Vec::new();
+    for field in schema {
+        let value = fields
+            .iter()
+            .find(|(name, _)| name == &field.name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| {
+                format!(
+                    "ace.desktop.ac-module: acmod.call.rejected: missing record field `{}`",
+                    field.name
+                )
+            })?;
+        match &field.kind {
+            RecordParamFieldKindReceipt::Scalar { type_name, width } => {
+                push_scalar(&mut out, type_name, *width, value)?;
+            }
+            RecordParamFieldKindReceipt::Str => {
+                push_str(&mut out, value)?;
+            }
+            RecordParamFieldKindReceipt::ListScalar {
+                elem_type,
+                elem_width,
+            } => {
+                let AceStateValue::List(items) = value else {
+                    return Err(format!(
+                        "ace.desktop.ac-module: acmod.call.rejected: field `{}` expects List",
+                        field.name
+                    ));
+                };
+                let count = i32::try_from(items.len()).map_err(|_| {
+                    "ace.desktop.ac-module: acmod.call.rejected: list length exceeds i32"
+                        .to_string()
+                })?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for item in items {
+                    push_scalar(&mut out, elem_type, *elem_width, item)?;
+                }
+            }
+            RecordParamFieldKindReceipt::ListStr => {
+                let AceStateValue::List(items) = value else {
+                    return Err(format!(
+                        "ace.desktop.ac-module: acmod.call.rejected: field `{}` expects List",
+                        field.name
+                    ));
+                };
+                let count = i32::try_from(items.len()).map_err(|_| {
+                    "ace.desktop.ac-module: acmod.call.rejected: list length exceeds i32"
+                        .to_string()
+                })?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for item in items {
+                    push_str(&mut out, item)?;
+                }
+            }
+            RecordParamFieldKindReceipt::ListRecord { elem_fields } => {
+                let AceStateValue::List(items) = value else {
+                    return Err(format!(
+                        "ace.desktop.ac-module: acmod.call.rejected: field `{}` expects List",
+                        field.name
+                    ));
+                };
+                let count = i32::try_from(items.len()).map_err(|_| {
+                    "ace.desktop.ac-module: acmod.call.rejected: list length exceeds i32"
+                        .to_string()
+                })?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for item in items {
+                    let AceStateValue::Record(sub_fields) = item else {
+                        return Err(format!(
+                            "ace.desktop.ac-module: acmod.call.rejected: field `{}` element expects Record",
+                            field.name
+                        ));
+                    };
+                    for lf in elem_fields {
+                        let sub_val = sub_fields
+                            .iter()
+                            .find(|(n, _)| n == &lf.name)
+                            .map(|(_, v)| v)
+                            .ok_or_else(|| {
+                                format!(
+                                    "ace.desktop.ac-module: acmod.call.rejected: missing element field `{}`",
+                                    lf.name
+                                )
+                            })?;
+                        if lf.is_str {
+                            push_str(&mut out, sub_val)?;
+                        } else {
+                            push_scalar(&mut out, &lf.type_name, lf.width, sub_val)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn marshal_words(params: &[String], args: &[AceStateValue]) -> Result<Vec<RootWord>, String> {
     let mut words: Vec<RootWord> = Vec::with_capacity(args.len() + 1);
     let tail = &params[1..];

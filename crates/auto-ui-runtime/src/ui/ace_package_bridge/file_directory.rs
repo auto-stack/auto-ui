@@ -22,7 +22,7 @@ pub(crate) struct FileDirectoryBinding {
 }
 
 impl FileDirectoryBinding {
-    pub(super) fn list(access: &FileSession, path: &str) -> Option<DirectoryListing> {
+    pub(crate) fn list(access: &FileSession, path: &str) -> Option<DirectoryListing> {
         if path.is_empty() {
             access.list_root()
         } else {
@@ -60,7 +60,7 @@ impl FileDirectoryBinding {
         &self.reply
     }
 
-    pub(super) fn pending_path<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<&'a str>, String> {
+    pub(crate) fn pending_path<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<&'a str>, String> {
         let value = |name| states.iter().find(|(field, _)| field == name).map(|(_, v)| v);
         match (value(PENDING), value(PATH)) {
             (Some(AceStateValue::Bool(false)), _) => Ok(None),

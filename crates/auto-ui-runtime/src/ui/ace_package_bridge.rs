@@ -688,6 +688,20 @@ impl PackageStateEngine {
         self.grant_file_access(identity, root, FileWritePermissions::default())
     }
 
+    pub(crate) fn file_bindings(
+        &self,
+    ) -> (
+        Option<FileDirectoryBinding>,
+        Option<FileMutationBinding>,
+        Option<FileOpenBinding>,
+    ) {
+        (
+            self.file_directory.clone(),
+            self.file_mutation.clone(),
+            self.file_open.clone(),
+        )
+    }
+
     pub(crate) fn grant_file_access(&self, identity: &str, root: &Path, writes: FileWritePermissions) -> Result<(), String> {
         self.file_session(identity)?.grant(root, writes).map_err(|error| error.to_string())
     }

@@ -2120,6 +2120,17 @@ pub struct NodeDesktopBridge {
     /// engine keeps the full view/text projection, the module answers state
     /// and handlers.
     a2r_overlay: Option<super::ace_a2r_guest::A2rGuestEngine>,
+    /// PLAN-1190 (W2 027): checked `on_host` file protocol (`file:root` /
+    /// `file:list` / `file:mutate` / `file:open`) for root-mode AC widgets.
+    ac_file_bindings: Option<AcFileBindings>,
+}
+
+struct AcFileBindings {
+    sessions: Vec<auto_lang_core::file_session::FileSession>,
+    root_reply: Option<String>,
+    directory: Option<super::ace_package_bridge::file_directory::FileDirectoryBinding>,
+    mutation: Option<super::ace_package_bridge::file_mutation::FileMutationBinding>,
+    open: Option<super::ace_package_bridge::file_open::FileOpenBinding>,
 }
 
 /// view 树投影：文本叶计数 + 按钮目标（label=StrLit、onclick=.Msg）+
@@ -3900,6 +3911,7 @@ impl NodeDesktopBridge {
             package_units: None,
             package_entry: None,
             a2r_overlay: None,
+            ac_file_bindings: None,
         })
     }
 
@@ -4166,6 +4178,25 @@ impl NodeDesktopBridge {
                 }
             }
         }
+        let (ac_file_dir, ac_file_mut, ac_file_open) = engine.file_bindings();
+        let ac_file_root = node
+            .members
+            .iter()
+            .find(|row| row.role == "bind" && row.name == "file:root")
+            .and_then(|row| row.text.clone());
+        let ac_file_bindings = (ac_file_root.is_some()
+            || ac_file_dir.is_some()
+            || ac_file_mut.is_some()
+            || ac_file_open.is_some())
+        .then(|| AcFileBindings {
+            sessions: (0..instances)
+                .map(|_| auto_lang_core::file_session::FileSession::default())
+                .collect(),
+            root_reply: ac_file_root,
+            directory: ac_file_dir,
+            mutation: ac_file_mut,
+            open: ac_file_open,
+        });
         let mut bridge = Self {
             path: entry.to_string(),
             node_name: node.name.name.clone(),
@@ -4218,6 +4249,7 @@ impl NodeDesktopBridge {
             package_units: Some(ac_units.clone()),
             package_entry: Some(entry.to_string()),
             a2r_overlay: None,
+            ac_file_bindings,
         };
         if super::ace_ac_guest::engine_selected() {
             bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
@@ -4458,7 +4490,39 @@ impl NodeDesktopBridge {
     ) -> Result<i32, String> {
         let session = self.open()?;
         for instance in 0..self.instances {
-            if let Err(error) = self.grant_file_access(instance, root, writes) {
+            let grant = match self.engine.as_mut() {
+                Some(BridgeEngine::Ac(engine)) => {
+                    if engine.needs_host() {
+                        engine.host_grant_file_writes(&format!("i{instance}"), root, writes)?;
+                    }
+                    if let Some(bindings) = self.ac_file_bindings.as_mut() {
+                        let slot = bindings
+                            .sessions
+                            .get(instance)
+                            .ok_or("ace.desktop.file-session: unknown instance")?;
+                        slot.grant(root, writes).map_err(|error| error.to_string())?;
+                        if let Some(reply) = bindings.root_reply.clone() {
+                            let canonical = std::fs::canonicalize(root)
+                                .unwrap_or_else(|_| root.to_path_buf())
+                                .to_string_lossy()
+                                .into_owned();
+                            let _ = self.dispatch_event(
+                                instance,
+                                &reply,
+                                Some(&[AceStateValue::Str(canonical)]),
+                            );
+                        }
+                        self.pump_ac_file_bindings(instance);
+                        Ok(())
+                    } else if engine.needs_host() {
+                        Ok(())
+                    } else {
+                        Err("ace.desktop.file-session: no checked file binding on AC widget".into())
+                    }
+                }
+                _ => self.grant_file_access(instance, root, writes),
+            };
+            if let Err(error) = grant {
                 let _ = self.close_for_shutdown();
                 return Err(format!("ace.desktop.file-grant: {error}"));
             }
@@ -5718,6 +5782,10 @@ impl NodeDesktopBridge {
                     self.diff_and_apply(instance, &states)
                 };
                 self.deferred_snapshot = false;
+                if matches!(self.engine, Some(BridgeEngine::Ac(_))) && self.ac_file_bindings.is_some()
+                {
+                    self.pump_ac_file_bindings(instance);
+                }
                 StepOutcome::Dispatched {
                     instance,
                     msg: msg_name.to_owned(),
@@ -5745,6 +5813,148 @@ impl NodeDesktopBridge {
             Err(e) => {
                 self.errors.push(e.clone());
                 StepOutcome::DispatchRefused(e)
+            }
+        }
+    }
+
+    /// PLAN-1190 (W2 027): service checked `on_host` file bindings (`file:mutate`,
+    /// `file:open`, `file:list`) on root-mode AC widgets using the same
+    /// `FileSession` and binding validators as the AV arm.
+    fn pump_ac_file_bindings(&mut self, instance: usize) {
+        use super::ace_package_bridge::file_directory::FileDirectoryBinding;
+        use super::ace_package_bridge::file_open::{self, DENIED, OPENED, UNAVAILABLE};
+        let Some(identity) = self.identities.get(instance).cloned() else {
+            return;
+        };
+        for _ in 0..4 {
+            let current = match self.engine.as_ref() {
+                Some(BridgeEngine::Ac(engine)) => match engine.read_all(&identity) {
+                    Some(states) => states,
+                    None => return,
+                },
+                _ => return,
+            };
+            let action = {
+                let Some(bindings) = self.ac_file_bindings.as_ref() else {
+                    return;
+                };
+                let Some(session) = bindings.sessions.get(instance) else {
+                    return;
+                };
+                if let Some(binding) = bindings.mutation.as_ref() {
+                    match binding.pending_request(&current) {
+                        Ok(Some(req)) => {
+                            let ok = req.execute(session);
+                            Some((
+                                binding.reply_name().to_string(),
+                                vec![AceStateValue::Bool(ok)],
+                            ))
+                        }
+                        Ok(None) => None,
+                        Err(e) => {
+                            self.errors.push(e);
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    let binding = bindings.open.as_ref()?;
+                    match binding.pending_path(&current) {
+                        Ok(Some(path)) => {
+                            let status = if !cfg!(windows) {
+                                UNAVAILABLE
+                            } else if file_open::open_document(session, path) {
+                                OPENED
+                            } else {
+                                DENIED
+                            };
+                            Some((
+                                binding.reply_name().to_string(),
+                                vec![AceStateValue::Int(status)],
+                            ))
+                        }
+                        Ok(None) => None,
+                        Err(e) => {
+                            self.errors.push(e);
+                            None
+                        }
+                    }
+                })
+                .or_else(|| {
+                    let binding = bindings.directory.as_ref()?;
+                    match binding.pending_path(&current) {
+                        Ok(Some(path)) => {
+                            let listing = FileDirectoryBinding::list(session, path);
+                            let ok = listing.is_some();
+                            let (dir_path, entries) = match listing {
+                                Some(dir) => (dir.path, dir.entries),
+                                None => (String::new(), Vec::new()),
+                            };
+                            let entries_val: Vec<AceStateValue> = entries
+                                .into_iter()
+                                .map(|entry| {
+                                    let mut fields = vec![
+                                        ("name".to_string(), AceStateValue::Str(entry.name)),
+                                        ("path".to_string(), AceStateValue::Str(entry.path)),
+                                        ("is_dir".to_string(), AceStateValue::Bool(entry.is_dir)),
+                                        ("size".to_string(), AceStateValue::U64(entry.size)),
+                                        ("mtime".to_string(), AceStateValue::I64(entry.mtime)),
+                                    ];
+                                    if binding.include_extension {
+                                        fields.push((
+                                            "extension".to_string(),
+                                            AceStateValue::Str(entry.extension),
+                                        ));
+                                    }
+                                    AceStateValue::Record(fields)
+                                })
+                                .collect();
+                            let payload = AceStateValue::Record(vec![
+                                ("ok".to_string(), AceStateValue::Bool(ok)),
+                                ("path".to_string(), AceStateValue::Str(dir_path)),
+                                ("entries".to_string(), AceStateValue::List(entries_val)),
+                            ]);
+                            Some((binding.reply_name().to_string(), vec![payload]))
+                        }
+                        Ok(None) => None,
+                        Err(e) => {
+                            self.errors.push(e);
+                            None
+                        }
+                    }
+                })
+            };
+            let Some((reply_msg, reply_args)) = action else {
+                break;
+            };
+            let dispatched = match self.engine.as_mut() {
+                Some(BridgeEngine::Ac(engine)) => {
+                    engine.dispatch(&identity, &reply_msg, Some(&reply_args))
+                }
+                _ => return,
+            };
+            match dispatched {
+                Ok((DispatchOutcome::Delivered(states), texts)) => {
+                    if let Err(e) = self.refresh_texts(instance, texts) {
+                        self.errors.push(format!("text refresh: {e}"));
+                    }
+                    let snapshot: Vec<(String, String)> = states
+                        .iter()
+                        .map(|(n, v)| (n.clone(), state_display(v)))
+                        .collect();
+                    self.dispatch_log
+                        .push((instance, reply_msg, snapshot));
+                    if !self.last_states.is_empty() {
+                        let _ = self.diff_and_apply(instance, &states);
+                    }
+                }
+                Ok(_) => break,
+                Err(e) => {
+                    self.errors.push(e);
+                    break;
+                }
             }
         }
     }
