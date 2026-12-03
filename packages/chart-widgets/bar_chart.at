@@ -16,8 +16,8 @@
 use chart_geom: parse_decimal, in_set4, label_of_k, step_m_of, step_e_of
 style legend_swatch = "w-3 h-3 shrink-0"
 
-widget BarChart (data: List = [], keysText: List<str> = [], rowsText: List = [], index: str = "q", fields: List<str> = ["v"], colors: List<str> = ["#2563eb", "#16a34a", "#d97706", "#dc2626"], axis: str = "auto", grid: bool = true, legend: bool = true, labels: List<str> = [], tooltip: bool = true, type: str = "grouped") {
-    msg { Init, Hover(int), Toggle(int) }
+widget BarChart (data: List = [], keysText: List<str> = [], rowsText: List = [], index: str = "q", fields: List<str> = ["v"], colors: List<str> = ["#2563eb", "#16a34a", "#d97706", "#dc2626"], axis: str = "auto", grid: bool = true, legend: bool = true, labels: List<str> = [], tooltip: bool = true, type: str = "grouped", action_epoch: int = 0) {
+    msg { Init, Hover(int), HoverOut, Toggle(int), ToggleGuarded(int, int) }
 
     model {
         segs0 List = []
@@ -72,10 +72,12 @@ widget BarChart (data: List = [], keysText: List<str> = [], rowsText: List = [],
         tipTitle str = ""
         tipBody str = ""
         emptyData bool = false
+        activeEpoch int = 0
     }
 
     on {
         .Init -> {
+            .activeEpoch = .action_epoch
             // ---- 域(type prop 直接选) + 符号值域:带符号 vmin/vmax,
             //      与后端导出 SVG 同一几何合同(y(v)=260-(v-vmin)/span*240,
             //      刻度阶梯 {1,2,5}·10^k,基线 y0=y(0))。
@@ -581,7 +583,10 @@ widget BarChart (data: List = [], keysText: List<str> = [], rowsText: List = [],
             }
 
             // ---- 命中竖带 + tooltip 内容(逐索引预计算;单元原串展示) ----
-            var nm0 str = .fields[0]
+            var nm0 str = ""
+            if .fields.len() > 0 {
+                nm0 = .fields[0]
+            }
             if .labels.len() > 0 {
                 nm0 = .labels[0]
             }
@@ -671,6 +676,22 @@ widget BarChart (data: List = [], keysText: List<str> = [], rowsText: List = [],
         .HoverOut -> {
             .hovered = "false"
             .hovBr = 9
+        }
+        .ToggleGuarded(k, exp) -> {
+            if exp == .activeEpoch {
+                if k == 0 {
+                    .visBr0 = !.visBr0
+                }
+                if k == 1 {
+                    .visBr1 = !.visBr1
+                }
+                if k == 2 {
+                    .visBr2 = !.visBr2
+                }
+                if k == 3 {
+                    .visBr3 = !.visBr3
+                }
+            }
         }
         .Toggle(k) -> {
             if k == 0 {

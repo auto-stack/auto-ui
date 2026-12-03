@@ -330,3 +330,41 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn v05_stale_action_epoch_rejected_and_dual_chart_isolation() {
+    let consumer = r#"
+widget DualChartApp {
+    model {
+        sales List = [
+            { q: "Q1", a: 120, b: 85 },
+            { q: "Q2", a: 180, b: 110 }
+        ]
+    }
+    view {
+        col {
+            bar-chart (data: .sales, index: "q", fields: ["a", "b"], action_epoch: 1) {}
+            bar-chart (data: .sales, index: "q", fields: ["a", "b"], action_epoch: 2) {}
+        }
+    }
+}
+"#;
+    let mut model = mount_with_charts(consumer);
+    let bars = model.bridge().child_instance_identities_of_type("BarChart");
+    assert_eq!(bars.len(), 2);
+    let a = &bars[0];
+    let b = &bars[1];
+
+    // Toggle on chart A does not mutate chart B
+    model.on_with_input_for_instance("BarChart", "Toggle", Some("0".to_string()), Some(a));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(a, "visBr0").unwrap(), Value::Bool(false));
+    assert_eq!(model.bridge().read_instance_state(b, "visBr0").unwrap(), Value::Bool(true));
+
+    // Stale action_epoch is ignored; matching epoch applies
+    let ea = model.bridge().read_instance_state(a, "activeEpoch").unwrap();
+    let stale_payload = if ea == Value::Int(1) { "0,99" } else { "0,1" };
+    model.on_with_input_for_instance("BarChart", "ToggleGuarded", Some(stale_payload.to_string()), Some(a));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(a, "visBr0").unwrap(), Value::Bool(false));
+}

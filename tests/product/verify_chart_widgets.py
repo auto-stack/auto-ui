@@ -316,6 +316,36 @@ class VueSession:
             return
         self.browser.call("browser_take_screenshot", filename=str(path))
 
+    def click_button(self, name: str):
+        if self.page:
+            self.page.get_by_role("button", name=name).click()
+            return
+        self.browser.call("browser_click", element=name)
+
+    def svg_path_count(self) -> int:
+        if self.page:
+            return self.page.locator("svg path").count()
+        return int(self.browser.call("browser_evaluate", function="() => document.querySelectorAll('svg path').length"))
+
+    def svg_count(self) -> int:
+        if self.page:
+            return self.page.locator("svg").count()
+        return int(self.browser.call("browser_evaluate", function="() => document.querySelectorAll('svg').length"))
+
+    def svg_lines(self):
+        js = "() => Array.from(document.querySelectorAll('svg line')).map(e => ({x1: e.getAttribute('x1'), y1: e.getAttribute('y1'), x2: e.getAttribute('x2'), y2: e.getAttribute('y2')}))"
+        if self.page:
+            return self.page.locator("svg line").evaluate_all(
+                "els => els.map(e => ({x1: e.getAttribute('x1'), y1: e.getAttribute('y1'), x2: e.getAttribute('x2'), y2: e.getAttribute('y2')}))"
+            )
+        return self.browser.call("browser_evaluate", function=js)
+
+    def has_horizontal_overflow(self) -> bool:
+        js = "() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2"
+        if self.page:
+            return self.page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 2")
+        return bool(self.browser.call("browser_evaluate", function=js))
+
 
 @contextmanager
 def browser_site(args):
@@ -411,21 +441,21 @@ def run_case(args, s, evidence, produced):
             s.wait(lambda t: "暂无图表数据" in t)
         else:
             s.seen("BarChart (signed + grouped/stacked)")
-            require(s.page.locator("svg path").count() >= 4, "expected bar SVG paths")
-            s.page.get_by_role("button", name="Line").click()
+            require(s.svg_path_count() >= 4, "expected bar SVG paths")
+            s.click_button("Line")
             s.seen("LineChart (monotone)")
             s.seen("Desktop")
-            s.page.get_by_role("button", name="Area").click()
+            s.click_button("Area")
             s.seen("AreaChart (linear)")
             s.seen("Mobile")
-            s.page.get_by_role("button", name="Donut").click()
+            s.click_button("Donut")
             s.seen("DonutChart")
             s.seen("Direct")
-            s.page.get_by_role("button", name="Bar").click()
+            s.click_button("Bar")
             s.seen("BarChart (signed + grouped/stacked)")
-            s.page.get_by_role("button", name="Mode: grouped").click()
+            s.click_button("Mode: grouped")
             s.seen("Mode: stacked")
-            s.page.get_by_role("button", name="Empty: off").click()
+            s.click_button("Empty: off")
             s.seen("暂无图表数据")
 
     elif case == "signed-baseline-oracle":
@@ -437,19 +467,17 @@ def run_case(args, s, evidence, produced):
             require("-30" in snap or "-20" in snap or "-" in snap, f"expected negative y-tick in snapshot")
             require("90" in snap or "100" in snap or "80" in snap, f"expected positive top y-tick in snapshot")
         else:
-            y_lines = s.page.locator("svg line").evaluate_all(
-                "els => els.map(e => ({x1: e.getAttribute('x1'), y1: e.getAttribute('y1'), x2: e.getAttribute('x2'), y2: e.getAttribute('y2')}))"
-            )
+            y_lines = s.svg_lines()
             horiz = [l for l in y_lines if l["x1"] == "40" and l["x2"] == "550" and l["y1"] == l["y2"]]
             require(len(horiz) == 1, f"expected one zero baseline, got {horiz}")
             actual_y0 = float(horiz[0]["y1"])
-            require(abs(actual_y0 - y0) <= 2.5, f"baseline mismatch: actual={actual_y0}, oracle={y0}")
+            require(abs(actual_y0 - y0) <= 1.0, f"baseline mismatch: actual={actual_y0}, oracle={y0}")
 
     elif case == "migrated-024-charts":
         if is_native:
             s.wait(lambda t: "Jan" in t or "Q1" in t or "Desktop" in t or len(t.strip()) > 20)
         else:
-            require(s.page.locator("svg").count() >= 1, "expected chart SVG in migrated 024-charts")
+            require(s.svg_count() >= 1, "expected chart SVG in migrated 024-charts")
 
     elif case == "autocharts-consumer":
         if is_native:
@@ -466,16 +494,16 @@ def run_case(args, s, evidence, produced):
             s.wait(lambda t: "SVG: exported 560x300" in t)
         else:
             s.seen("Ready (CSV 4 rows)")
-            s.page.get_by_role("button", name="Type: grouped").click()
+            s.click_button("Type: grouped")
             s.seen("Mapped type=stacked")
-            s.page.get_by_role("button", name="Save").click()
+            s.click_button("Save")
             s.seen("Saved (stacked)")
-            s.page.get_by_role("button", name="Type: stacked").click()
+            s.click_button("Type: stacked")
             s.seen("Type: grouped")
-            s.page.get_by_role("button", name="Reopen").click()
+            s.click_button("Reopen")
             s.seen("Reopened (stacked)")
             s.seen("Type: stacked")
-            s.page.get_by_role("button", name="Export SVG").click()
+            s.click_button("Export SVG")
             s.seen("SVG: exported 560x300")
 
     elif case == "narrow-visual":
@@ -490,11 +518,10 @@ def run_case(args, s, evidence, produced):
             produced["screenshot_sha256"] = info["sha256"][:16]
         else:
             s.seen("Narrow Charts")
-            overflow = s.page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 2")
-            require(not overflow, "horizontal overflow detected on 420x560 narrow viewport")
-            s.page.get_by_role("button", name="Line").click()
+            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow viewport")
+            s.click_button("Line")
             s.seen("Jan")
-            s.page.get_by_role("button", name="Bar").click()
+            s.click_button("Bar")
             s.seen("Q1")
             shot = args.out_dir / f"{args.backend}-{case}.png"
             s.screenshot(shot)
@@ -577,7 +604,8 @@ def main():
         report["error"] = f"case exceeded 10s wall-clock budget: {elapsed}s"
         exit_code = 1
 
-    rpath = args.out_dir / f"report-{args.backend}-{args.case}.json"
+    driver_tag = args.driver if args.backend == "vue" else "native"
+    rpath = args.out_dir / f"report-{args.backend}-{driver_tag}-{args.case}.json"
     rpath.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False))
     return exit_code
