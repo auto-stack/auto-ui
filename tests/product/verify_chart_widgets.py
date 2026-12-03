@@ -550,9 +550,27 @@ def run_case(args, s, evidence, produced):
             s.press("p_1 (X2=0.25, Y2=1)")
             s.wait(lambda t: "p_1 (X2=0.25, Y2=1)" in t)
             s.press("清除选择(right)")
-            # 4. Swap left axes and verify transposed point labels
+            # 4. Capture stale node id before Swap Left, then verify stale action is rejected after swap
+            stale_node = s.node("p_2 (x=0.25, y=1)")
             s.press("Swap Left")
             s.wait(lambda t: "p_0 (y=2, x=-0.5)" in t)
+            stale_rejected = False
+            try:
+                s.call("autoui_action", element_id=stale_node, action="click")
+            except Exception:
+                stale_rejected = True
+            snap_after_stale = s.snapshot()
+            require(
+                stale_rejected or "未选中数据点" in snap_after_stale,
+                "stale action after Swap Left unexpectedly mutated selection",
+            )
+            evidence["stale_after_swap_rejected"] = True
+            # 5. Toggle empty state and capture empty screenshot
+            s.press("Toggle Empty")
+            s.wait(lambda t: "暂无数据" in t)
+            empty_info = s.screenshot(f"{args.backend}-{case}-empty")
+            produced["empty_screenshot"] = empty_info["path"]
+            produced["empty_screenshot_sha256"] = empty_info["sha256"][:16]
         else:
             s.seen("Scatter Dual Instance")
             # 1. Keyboard navigation: focus chart container, ArrowRight x2 -> p_1, Enter to commit, Escape to clear
