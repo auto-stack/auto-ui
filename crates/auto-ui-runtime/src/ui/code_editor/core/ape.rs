@@ -155,10 +155,26 @@ pub fn admit_package_for_host(
             }
             return Ok(());
         }
-        auto_ape::DIAGNOSTICS_POINT | auto_ape::ACTION_POINT => {
+        auto_ape::DIAGNOSTICS_POINT | auto_ape::ACTION_POINT | auto_ape::UI_SETTINGS_POINT => {
             if package.payload() == Payload::Resource {
                 serde_json::from_slice::<serde_json::Value>(bytes)
                     .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+            }
+            return Ok(());
+        }
+        auto_ape::UI_PANEL_POINT => {
+            if package.payload() == Payload::Resource {
+                let panel: auto_ape::PanelDescriptor = serde_json::from_slice(bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                auto_ape::validate_panel_descriptor(&panel, None)?;
+            }
+            return Ok(());
+        }
+        auto_ape::UI_STATUS_POINT => {
+            if package.payload() == Payload::Resource {
+                let item: auto_ape::StatusItemDescriptor = serde_json::from_slice(bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                auto_ape::validate_status_item(&item, None)?;
             }
             return Ok(());
         }
@@ -359,6 +375,91 @@ pub(super) fn apply_action_batch_to_editor(
     core.push_delta_from_texts(&current_text, &new_text);
     core.ape_diagnostics.lock().unwrap().clear();
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct ThemeProjection {
+    pub dark: bool,
+    pub surface: String,
+    pub foreground: String,
+    pub accent: String,
+}
+
+impl Default for ThemeProjection {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            surface: "#1e1e1e".into(),
+            foreground: "#d4d4d4".into(),
+            accent: "#569cd6".into(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ApeUiMountRegistry {
+    pub theme: ThemeProjection,
+    pub panels: Vec<auto_ape::PanelDescriptor>,
+    pub status_items: Vec<auto_ape::StatusItemDescriptor>,
+    pub settings_forms: BTreeMap<String, Vec<auto_ape::SettingsFormField>>,
+}
+
+impl ApeUiMountRegistry {
+    pub(super) fn set_theme(&mut self, theme: ThemeProjection) {
+        self.theme = theme;
+    }
+
+    pub(super) fn mount_from_catalog(
+        &mut self,
+        catalog: &Catalog,
+        store: &PackageStore,
+    ) -> Result<(), auto_ape::Error> {
+        let mut next_panels = Vec::new();
+        for (pkg, contrib, _) in catalog.select_all_for_point(auto_ape::UI_PANEL_POINT)? {
+            let granted = catalog.granted_permissions(pkg.id());
+            if contrib.payload == Payload::Resource {
+                let bytes = store.read_contribution_payload(pkg, &contrib)?;
+                let panel: auto_ape::PanelDescriptor = serde_json::from_slice(&bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                auto_ape::validate_panel_descriptor(&panel, granted)?;
+                next_panels.push(panel);
+            }
+        }
+        let mut next_status = Vec::new();
+        for (pkg, contrib, _) in catalog.select_all_for_point(auto_ape::UI_STATUS_POINT)? {
+            let granted = catalog.granted_permissions(pkg.id());
+            if contrib.payload == Payload::Resource {
+                let bytes = store.read_contribution_payload(pkg, &contrib)?;
+                let item: auto_ape::StatusItemDescriptor = serde_json::from_slice(&bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                auto_ape::validate_status_item(&item, granted)?;
+                next_status.push(item);
+            }
+        }
+        next_status.sort_by(|a, b| b.priority.unwrap_or(0).cmp(&a.priority.unwrap_or(0)));
+
+        let mut next_forms = BTreeMap::new();
+        for (pkg, _, _) in catalog.select_all_for_point(auto_ape::UI_SETTINGS_POINT)? {
+            let storage = store.plugin_storage(pkg.id(), catalog).ok();
+            let form = auto_ape::derive_settings_form(pkg.settings(), storage.as_ref())?;
+            next_forms.insert(pkg.id().to_string(), form);
+        }
+
+        self.panels = next_panels;
+        self.status_items = next_status;
+        self.settings_forms = next_forms;
+        Ok(())
+    }
+
+    pub(super) fn snapshot_json(&self) -> String {
+        serde_json::json!({
+            "theme": self.theme,
+            "panels": self.panels,
+            "status_items": self.status_items,
+            "settings_forms": self.settings_forms,
+        })
+        .to_string()
+    }
 }
 
 impl<T> EditorSlot<T> {
@@ -1750,5 +1851,118 @@ fn main() int {
         assert_eq!(core.text(), "hi world\n");
         core.do_undo();
         assert_eq!(core.text(), "hello world\n");
+    }
+
+    #[test]
+    fn autoui_panel_status_settings_theme_cascade_and_uninstall_teardown() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            src_dir.join("panel.json"),
+            r#"{"id":"acme.panel","title":"Inspector","location":"right","view":{"kind":"column","children":[{"kind":"text","value":"Ready"},{"kind":"badge","label":"v1"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.join("status.json"),
+            r#"{"id":"acme.status","text":"APE","alignment":"right","priority":5}"#,
+        )
+        .unwrap();
+        std::fs::write(src_dir.join("settings_ui.json"), "{}").unwrap();
+
+        let decl = dir.path().join("plugin.at");
+        std::fs::write(
+            &decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.ui_pkg"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["ui.render", "storage.plugin"]
+  settings: {
+    font_size: { kind: "int", default: 14, min: 10, max: 32 }
+  }
+  contributes: [
+    { id: "panel", point: "ui.panel/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "panel.json" },
+    { id: "status", point: "ui.status/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "status.json" },
+    { id: "settings", point: "ui.settings/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "settings_ui.json" }
+  ]
+}
+"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.ui.apepkg");
+        auto_ape::store::pack_apepkg(&decl, &src_dir, &apkg).unwrap();
+
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), admit_package)
+            .unwrap();
+
+        let mut registry = ApeUiMountRegistry::default();
+        registry.mount_from_catalog(&cat, &store).unwrap();
+        assert_eq!(registry.panels.len(), 1);
+        assert_eq!(registry.status_items.len(), 1);
+        assert_eq!(registry.settings_forms["acme.ui_pkg"].len(), 1);
+
+        registry.set_theme(ThemeProjection {
+            dark: false,
+            surface: "#ffffff".into(),
+            foreground: "#111111".into(),
+            accent: "#0066cc".into(),
+        });
+        assert!(registry.snapshot_json().contains("\"dark\":false"));
+
+        // Persist setting & refresh form
+        let storage = store.plugin_storage("acme.ui_pkg", &cat).unwrap();
+        let pkg = cat.select_all_for_point(auto_ape::UI_SETTINGS_POINT).unwrap()[0].0;
+        auto_ape::validate_and_persist_setting(
+            "font_size",
+            &pkg.settings()["font_size"],
+            &serde_json::json!(18),
+            &storage,
+        )
+        .unwrap();
+        registry.mount_from_catalog(&cat, &store).unwrap();
+        assert_eq!(
+            registry.settings_forms["acme.ui_pkg"][0].value,
+            serde_json::json!(18)
+        );
+
+        // Uninstall clears all mounted UI slots to zero
+        let cat2 = store
+            .apply_with(cat.revision(), Command::Uninstall("acme.ui_pkg"), admit_package)
+            .unwrap();
+        registry.mount_from_catalog(&cat2, &store).unwrap();
+        assert_eq!(registry.panels.len(), 0);
+        assert_eq!(registry.status_items.len(), 0);
+        assert_eq!(registry.settings_forms.len(), 0);
+
+        // Negative control: package without ui.render is rejected at mount time
+        let bad_decl = dir.path().join("bad.at");
+        std::fs::write(
+            &bad_decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.no_render"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["editor.read"]
+  contributes: [
+    { id: "panel", point: "ui.panel/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "panel.json" }
+  ]
+}
+"#,
+        )
+        .unwrap();
+        let bad_apkg = dir.path().join("bad.apepkg");
+        auto_ape::store::pack_apepkg(&bad_decl, &src_dir, &bad_apkg).unwrap();
+        let cat3 = store
+            .apply_with(cat2.revision(), Command::Install(&bad_apkg), admit_package)
+            .unwrap();
+        assert!(matches!(
+            registry.mount_from_catalog(&cat3, &store),
+            Err(auto_ape::Error::Permission(_))
+        ));
     }
 }

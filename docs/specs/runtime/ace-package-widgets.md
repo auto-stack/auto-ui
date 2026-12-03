@@ -507,3 +507,8 @@ Entries that match none of these criteria keep the single-source ACE lane (`run_
 
 Under `merged` topology (default), the launcher clears `AUTO_UI_CHECKED_BACK_SPLIT` (zero TCP), registers checked photos under `checked-desktop` only when `pac.at` declares `photo_root` (or for manifest-less runs with `AUTO_PHOTO_ROOT` set), aligns the photo URL base with `resolve_http_base_url("/")`, and attaches an in-process photo-only session when no `api.at` exists. Under `split` topology, the launcher binds an ephemeral loopback `back_proxy` carrying both the `checked-desktop` backend session and (when applicable) `NativePhotoApp` under the same `checked-desktop` identity; `PackageImages` gives an active `AUTO_UI_CHECKED_BACK_SPLIT` base precedence over ambient `AUTO_HTTP_BASE`/`AUTO_HTTP_PORT` and preserves the `/apps/checked-desktop/` prefix when joining relative `/api/...` paths. An RAII topology guard tears down the split app/session thread, unregisters in-process checked photos, and restores `AUTO_UI_CHECKED_BACK_SPLIT` when the launch exits or fails. An opt-in `AUTO_UI_ACE_ENTRY_TRACE` file path records JSONL routing, topology, and stage milestones across child spawns whose stdout/stderr are closed by the desktop host, reporting `photo_registered: true` only after topology preparation succeeds.
 
+## APE 插件声明式面板、状态栏与自动设置表单挂载（PLAN-1210, SD-02）
+
+- **`ApeUiMountRegistry`（`code_editor/core/ape.rs`）**：消费已提交 `Catalog` 中的 `ui.panel/v1`（按 `left`/`right`/`bottom` 定位）、`ui.status/v1`（按 `priority` 降序排列）与 `ui.settings/v1`（调用 `auto_ape::derive_settings_form` 生成表单），挂载前强制验证 `ui.render` 权限与 `UiNode` 受检边界。
+- **主题级联与卸载归零**：`ThemeProjection` 统一承载宿主明暗/表面/前景/强调色令牌，主题切换后 `snapshot_json` 同步刷新；插件卸载或撤销后重算挂载表，对应面板、状态栏条目与设置表单槽位即时归零，无残留布局或实例泄漏。
+
