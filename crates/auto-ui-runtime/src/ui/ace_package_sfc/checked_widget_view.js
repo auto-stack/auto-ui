@@ -1148,6 +1148,12 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
       ...props,
       class: [...(props.class ?? []), 'w-full min-h-0 overflow-hidden'].filter(Boolean),
       onVnodeMounted: ({ el }) => {
+        const apeExts = editorHost.apeExtensions
+          ? editorHost.apeExtensions(key, {
+              lang: properties.get('lang') ?? '',
+              path: properties.get('path') ?? '',
+            })
+          : [];
         const view = new editorHost.EditorView({
           parent: el,
           state: editorHost.EditorState.create({
@@ -1156,8 +1162,10 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
               editorHost.history(),
               editorHost.keymap.of(editorHost.defaultKeymap),
               editorHost.EditorView.lineWrapping,
+              ...apeExts,
               editorHost.EditorView.updateListener.of(update => {
                 if (update.docChanged && el.__a2xEditorSyncing !== true) emit('onInput', update.view);
+                if (update.docChanged) editorHost.apeOnDocChange?.(key, update.view);
                 if (update.selectionSet) emit('onSelect', update.view);
               }),
             ],
@@ -1166,9 +1174,16 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
         el.__a2xEditor = view;
         editorHost.registerEditor(key, view);
       },
-      onVnodeUpdated: ({ el }) => syncContent(el, String(element.properties.get('content') ?? '')),
+      onVnodeUpdated: ({ el }) => {
+        syncContent(el, String(element.properties.get('content') ?? ''));
+        editorHost.apeUpdateTarget?.(key, {
+          lang: element.properties.get('lang') ?? '',
+          path: element.properties.get('path') ?? '',
+        });
+      },
       onVnodeBeforeUnmount: ({ el }) => {
         const view = el.__a2xEditor;
+        editorHost.apeUnregister?.(key);
         editorHost.unregisterEditor(key, view);
         view?.destroy();
         delete el.__a2xEditor;

@@ -537,13 +537,581 @@ fn generate_editor_bridge() -> String {
 // analogue of the vm's key-addressed editor builtins). Semantics mirror
 // the vm builds: cursor line/col are 0-based, fold line numbers are
 // 1-based, fold_hidden_count is the number of lines hidden by folds.
-import { EditorView, keymap } from '@codemirror/view'
-import { EditorState } from '@codemirror/state'
+import { EditorView, keymap, Decoration, DecorationSet } from '@codemirror/view'
+import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state'
 import { history, defaultKeymap } from '@codemirror/commands'
 import { foldable, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language'
 import { undo, redo, selectAll } from '@codemirror/commands'
 
 const views = new Map<string, EditorView>()
+
+// ---- PLAN-1201: Browser APE Resource Host (editor.syntax/v1) ----------------
+const APE_MAX_RULE_BYTES = 8192
+const APE_MAX_RULES = 64
+const APE_MAX_DOC_BYTES = 131072
+const APE_MAX_TOKENS = 4096
+const APE_CATEGORIES = new Set([
+  'keyword',
+  'constant',
+  'number',
+  'string',
+  'comment',
+  'function',
+  'type',
+  'variable',
+  'punctuation',
+])
+
+const setApeDecorations = StateEffect.define<DecorationSet>()
+const apeDecorationsField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decorations, tr) {
+    let next = decorations.map(tr.changes)
+    for (const effect of tr.effects) {
+      if (effect.is(setApeDecorations)) {
+        next = effect.value
+      }
+    }
+    return next
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
+
+const apeTheme = EditorView.baseTheme({
+  '.ape-tok-keyword': { color: '#c678dd', fontWeight: '600' },
+  '.ape-tok-constant': { color: '#d19a66', fontWeight: '600' },
+  '.ape-tok-number': { color: '#d19a66' },
+  '.ape-tok-string': { color: '#98c379' },
+  '.ape-tok-comment': { color: '#7f848e', fontStyle: 'italic' },
+  '.ape-tok-function': { color: '#61afef' },
+  '.ape-tok-type': { color: '#e5c07b' },
+  '.ape-tok-variable': { color: '#e06c75' },
+  '.ape-tok-punctuation': { color: '#abb2bf' },
+})
+
+interface ApeRemoteEntry {
+  id: string
+  version: string
+  point: string
+  suffix: string
+  payload: string
+  digest: string
+  url: string
+}
+
+interface ApeEditorTarget {
+  lang: string
+  path: string
+  rev: number
+}
+
+const apeRuntime = {
+  enabled: false,
+  catalogUrl: '',
+  hostId: 'autoedit',
+  generation: 0,
+  catalog: null as Map<string, ApeRemoteEntry> | null,
+  catalogInflight: null as Promise<Map<string, ApeRemoteEntry>> | null,
+  providers: new Map<string, Map<string, string>>(),
+  providerInflight: new Map<string, Promise<Map<string, string>>>(),
+  targets: new Map<string, ApeEditorTarget>(),
+  prepareCount: 0,
+  rejectedUpdates: 0,
+  staleDropped: 0,
+  sourceCompileCount: 0,
+  browserCallCount: 0,
+  lastError: '',
+}
+
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
+
+function utf8ByteLenOfCp(cp: number): number {
+  if (cp <= 0x7f) return 1
+  if (cp <= 0x7ff) return 2
+  if (cp <= 0xffff) return 3
+  return 4
+}
+
+function isApeWordChar(ch: string): boolean {
+  return /^[\p{L}\p{N}_-]$/u.test(ch)
+}
+
+function resolveSameOriginApeUrl(rawUrl: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    throw new Error('ape.origin: empty url')
+  }
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)
+  if (rawUrl.includes('..') || rawUrl.includes('\\') || (!hasScheme && rawUrl.includes(':'))) {
+    throw new Error(`ape.origin: unsafe path ${rawUrl}`)
+  }
+  const base =
+    typeof globalThis.location !== 'undefined' && globalThis.location?.href
+      ? globalThis.location.href
+      : 'http://127.0.0.1/'
+  const parsed = new URL(rawUrl, base)
+  if (
+    typeof globalThis.location !== 'undefined' &&
+    globalThis.location?.origin &&
+    globalThis.location.origin !== 'null' &&
+    parsed.origin !== globalThis.location.origin
+  ) {
+    throw new Error(`ape.origin: cross-origin url rejected (${parsed.origin})`)
+  }
+  return parsed.toString()
+}
+
+async function apeSha256Hex(bytes: Uint8Array): Promise<string> {
+  const buf = new Uint8Array(bytes.byteLength)
+  buf.set(bytes)
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buf.buffer)
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+function parseApeResourceRules(bytes: Uint8Array): Map<string, string> {
+  if (bytes.byteLength > APE_MAX_RULE_BYTES) {
+    throw new Error('ape.budget: rule bytes')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(utf8Decoder.decode(bytes))
+  } catch (err) {
+    throw new Error(`ape.resource: ${String(err)}`)
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('ape.resource: expected JSON array')
+  }
+  if (parsed.length > APE_MAX_RULES) {
+    throw new Error('ape.budget: rules')
+  }
+  const rules = new Map<string, string>()
+  for (const item of parsed) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('ape.resource: invalid rule entry')
+    }
+    const keys = Object.keys(item as Record<string, unknown>)
+    if (keys.length !== 2 || !keys.includes('word') || !keys.includes('category')) {
+      throw new Error('ape.resource: unexpected rule fields')
+    }
+    const word = (item as { word: unknown }).word
+    const category = (item as { category: unknown }).category
+    if (typeof word !== 'string' || typeof category !== 'string') {
+      throw new Error('ape.resource: rule fields must be strings')
+    }
+    const wordBytes = utf8Encoder.encode(word).byteLength
+    if (wordBytes === 0 || wordBytes > 64 || !Array.from(word).every(isApeWordChar)) {
+      throw new Error('ape.resource: invalid literal')
+    }
+    if (!APE_CATEGORIES.has(category)) {
+      throw new Error(`ape.resource: invalid category ${category}`)
+    }
+    if (rules.has(word)) {
+      throw new Error('ape.resource: duplicate literal')
+    }
+    rules.set(word, category)
+  }
+  return rules
+}
+
+export function evaluateResourceUtf8(
+  rules: Map<string, string>,
+  rawText: string,
+): Array<{ start: number; end: number; category: string }> {
+  const docBytes = utf8Encoder.encode(rawText)
+  if (docBytes.byteLength > APE_MAX_DOC_BYTES) {
+    throw new Error('ape.budget: document bytes')
+  }
+  const tokens: Array<{ start: number; end: number; category: string }> = []
+  let utf8Pos = 0
+  let wordStartUtf8 = -1
+  let wordBuf = ''
+  for (let i = 0; i < rawText.length; ) {
+    const cp = rawText.codePointAt(i)!
+    const unitLen = cp > 0xffff ? 2 : 1
+    const ch = rawText.slice(i, i + unitLen)
+    const byteLen = utf8ByteLenOfCp(cp)
+    if (isApeWordChar(ch)) {
+      if (wordStartUtf8 === -1) {
+        wordStartUtf8 = utf8Pos
+        wordBuf = ch
+      } else {
+        wordBuf += ch
+      }
+    } else if (wordStartUtf8 !== -1) {
+      const cat = rules.get(wordBuf)
+      if (cat !== undefined) {
+        if (tokens.length >= APE_MAX_TOKENS) {
+          throw new Error('ape.budget: tokens')
+        }
+        tokens.push({ start: wordStartUtf8, end: utf8Pos, category: cat })
+      }
+      wordStartUtf8 = -1
+      wordBuf = ''
+    }
+    utf8Pos += byteLen
+    i += unitLen
+  }
+  if (wordStartUtf8 !== -1) {
+    const cat = rules.get(wordBuf)
+    if (cat !== undefined) {
+      if (tokens.length >= APE_MAX_TOKENS) {
+        throw new Error('ape.budget: tokens')
+      }
+      tokens.push({ start: wordStartUtf8, end: utf8Pos, category: cat })
+    }
+  }
+  return tokens
+}
+
+export function utf8TokensToUtf16Ranges(
+  rawText: string,
+  tokens: Array<{ start: number; end: number; category: string }>,
+): Array<{ from: number; to: number; category: string }> {
+  if (tokens.length === 0) return []
+  const out: Array<{ from: number; to: number; category: string }> = []
+  let idx = 0
+  let utf8 = 0
+  let utf16 = 0
+  let curFrom = -1
+  for (let i = 0; i <= rawText.length && idx < tokens.length; ) {
+    while (idx < tokens.length && curFrom === -1 && utf8 === tokens[idx].start) {
+      curFrom = utf16
+      break
+    }
+    while (idx < tokens.length && curFrom !== -1 && utf8 === tokens[idx].end) {
+      out.push({ from: curFrom, to: utf16, category: tokens[idx].category })
+      curFrom = -1
+      idx++
+      if (idx < tokens.length && utf8 === tokens[idx].start) {
+        curFrom = utf16
+      }
+    }
+    if (i === rawText.length) break
+    const cp = rawText.codePointAt(i)!
+    const unitLen = cp > 0xffff ? 2 : 1
+    utf8 += utf8ByteLenOfCp(cp)
+    utf16 += unitLen
+    i += unitLen
+  }
+  return out
+}
+
+export function utf8TokensToCm6Ranges(
+  rawText: string,
+  tokens: Array<{ start: number; end: number; category: string }>,
+): Array<{ from: number; to: number; category: string }> {
+  if (tokens.length === 0) return []
+  const out: Array<{ from: number; to: number; category: string }> = []
+  let idx = 0
+  let utf8 = 0
+  let cmPos = 0
+  let curFrom = -1
+  for (let i = 0; i <= rawText.length && idx < tokens.length; ) {
+    if (curFrom === -1 && utf8 === tokens[idx].start) {
+      curFrom = cmPos
+    }
+    while (idx < tokens.length && curFrom !== -1 && utf8 === tokens[idx].end) {
+      out.push({ from: curFrom, to: cmPos, category: tokens[idx].category })
+      curFrom = -1
+      idx++
+      if (idx < tokens.length && utf8 === tokens[idx].start) {
+        curFrom = cmPos
+      }
+    }
+    if (i === rawText.length) break
+    if (rawText.charCodeAt(i) === 0x0d && rawText.charCodeAt(i + 1) === 0x0a) {
+      utf8 += 2
+      cmPos += 1
+      i += 2
+      continue
+    }
+    const cp = rawText.codePointAt(i)!
+    const unitLen = cp > 0xffff ? 2 : 1
+    utf8 += utf8ByteLenOfCp(cp)
+    cmPos += unitLen
+    i += unitLen
+  }
+  return out
+}
+
+function extractApeSuffix(lang: string, path: string): string {
+  const cleanPath = String(path || '').trim()
+  const dot = cleanPath.lastIndexOf('.')
+  if (dot !== -1 && dot < cleanPath.length - 1) {
+    return cleanPath.slice(dot).toLowerCase()
+  }
+  const cleanLang = String(lang || '').trim().toLowerCase()
+  if (cleanLang.startsWith('.')) return cleanLang
+  if (cleanLang === 'toml') return '.toml'
+  return ''
+}
+
+async function fetchApeCatalogMap(url: string): Promise<Map<string, ApeRemoteEntry>> {
+  const resolved = resolveSameOriginApeUrl(url)
+  const resp = await fetch(resolved, { redirect: 'error' })
+  if (!resp.ok) {
+    throw new Error(`ape.io: catalog http ${resp.status}`)
+  }
+  const data = (await resp.json()) as { schema?: string; entries?: ApeRemoteEntry[] }
+  if (!data || data.schema !== 'ape.remote-catalog/v1' || !Array.isArray(data.entries)) {
+    throw new Error('ape.manifest: invalid remote catalog schema')
+  }
+  const map = new Map<string, ApeRemoteEntry>()
+  for (const entry of data.entries) {
+    if (
+      !entry ||
+      typeof entry.id !== 'string' ||
+      typeof entry.version !== 'string' ||
+      typeof entry.point !== 'string' ||
+      typeof entry.suffix !== 'string' ||
+      typeof entry.payload !== 'string' ||
+      typeof entry.digest !== 'string' ||
+      typeof entry.url !== 'string'
+    ) {
+      throw new Error('ape.manifest: invalid remote catalog entry')
+    }
+    if (entry.point !== 'editor.syntax/v1') continue
+    map.set(entry.suffix.toLowerCase(), entry)
+  }
+  return map
+}
+
+async function prepareApeResourceProvider(entry: ApeRemoteEntry): Promise<Map<string, string>> {
+  if (entry.payload === 'source' || entry.payload === 'abc') {
+    throw new Error(`ape.compatibility: browser host does not execute ${entry.payload} payload`)
+  }
+  if (entry.payload !== 'resource') {
+    throw new Error(`ape.compatibility: unsupported payload ${entry.payload}`)
+  }
+  const cacheKey = `${entry.suffix.toLowerCase()}:${entry.digest}`
+  const cached = apeRuntime.providers.get(cacheKey)
+  if (cached !== undefined) return cached
+  const inflight = apeRuntime.providerInflight.get(cacheKey)
+  if (inflight !== undefined) return inflight
+  const promise = (async () => {
+    const resolved = resolveSameOriginApeUrl(entry.url)
+    const resp = await fetch(resolved, { redirect: 'error' })
+    if (!resp.ok) {
+      throw new Error(`ape.io: payload http ${resp.status}`)
+    }
+    const buf = new Uint8Array(await resp.arrayBuffer())
+    if (buf.byteLength > APE_MAX_RULE_BYTES) {
+      throw new Error('ape.budget: rule bytes')
+    }
+    const actualDigest = await apeSha256Hex(buf)
+    if (actualDigest !== entry.digest.toLowerCase()) {
+      throw new Error('ape.integrity: payload digest mismatch')
+    }
+    const rules = parseApeResourceRules(buf)
+    apeRuntime.providers.set(cacheKey, rules)
+    apeRuntime.prepareCount += 1
+    return rules
+  })()
+  apeRuntime.providerInflight.set(cacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    apeRuntime.providerInflight.delete(cacheKey)
+  }
+}
+
+function clearApeDecorations(view: EditorView): void {
+  if (view.state.field(apeDecorationsField, false) === undefined) return
+  view.dispatch({ effects: setApeDecorations.of(Decoration.none) })
+}
+
+function applyApeTokens(view: EditorView, rules: Map<string, string>): void {
+  if (view.state.field(apeDecorationsField, false) === undefined) return
+  const docText = view.state.doc.toString()
+  if (docText.length === 0) {
+    clearApeDecorations(view)
+    return
+  }
+  const tokens = evaluateResourceUtf8(rules, docText)
+  const ranges = utf8TokensToCm6Ranges(docText, tokens)
+  const builder = new RangeSetBuilder<Decoration>()
+  for (const r of ranges) {
+    builder.add(r.from, r.to, Decoration.mark({ class: `ape-tok-${r.category}` }))
+  }
+  view.dispatch({ effects: setApeDecorations.of(builder.finish()) })
+}
+
+async function ensureApeCatalog(): Promise<Map<string, ApeRemoteEntry>> {
+  if (apeRuntime.catalog !== null) return apeRuntime.catalog
+  if (apeRuntime.catalogInflight !== null) return apeRuntime.catalogInflight
+  const promise = fetchApeCatalogMap(apeRuntime.catalogUrl)
+  apeRuntime.catalogInflight = promise
+  try {
+    const map = await promise
+    apeRuntime.catalog = map
+    return map
+  } finally {
+    apeRuntime.catalogInflight = null
+  }
+}
+
+async function scheduleApeHighlight(key: string, view: EditorView): Promise<void> {
+  if (!apeRuntime.enabled) return
+  const target = apeRuntime.targets.get(key)
+  if (!target) return
+  const docText = view.state.doc.toString()
+  if (docText.length === 0) {
+    clearApeDecorations(view)
+    return
+  }
+  const suffix = extractApeSuffix(target.lang, target.path)
+  if (!suffix) {
+    clearApeDecorations(view)
+    return
+  }
+  const myGen = apeRuntime.generation
+  const myRev = target.rev
+  try {
+    const cat = await ensureApeCatalog()
+    if (myGen !== apeRuntime.generation) {
+      apeRuntime.staleDropped += 1
+      return
+    }
+    const entry = cat.get(suffix)
+    if (!entry) {
+      clearApeDecorations(view)
+      return
+    }
+    const rules = await prepareApeResourceProvider(entry)
+    const curTarget = apeRuntime.targets.get(key)
+    if (
+      myGen !== apeRuntime.generation ||
+      !curTarget ||
+      curTarget.rev !== myRev ||
+      views.get(key) !== view
+    ) {
+      apeRuntime.staleDropped += 1
+      return
+    }
+    applyApeTokens(view, rules)
+  } catch (err) {
+    apeRuntime.lastError = err instanceof Error ? err.message : String(err)
+    apeRuntime.rejectedUpdates += 1
+  }
+}
+
+export function apeExtensions(key: string, target: { lang?: string; path?: string } = {}) {
+  apeRuntime.targets.set(key, {
+    lang: target.lang ?? '',
+    path: target.path ?? '',
+    rev: 0,
+  })
+  return [apeDecorationsField, apeTheme]
+}
+
+export function apeOnDocChange(key: string, view: EditorView): void {
+  const target = apeRuntime.targets.get(key)
+  if (target) target.rev += 1
+  void scheduleApeHighlight(key, view)
+}
+
+export function apeUpdateTarget(key: string, target: { lang?: string; path?: string }): void {
+  const prev = apeRuntime.targets.get(key) ?? { lang: '', path: '', rev: 0 }
+  const nextLang = target.lang ?? ''
+  const nextPath = target.path ?? ''
+  if (prev.lang === nextLang && prev.path === nextPath) return
+  prev.lang = nextLang
+  prev.path = nextPath
+  prev.rev += 1
+  apeRuntime.targets.set(key, prev)
+  const view = views.get(key)
+  if (view) void scheduleApeHighlight(key, view)
+}
+
+export function apeUnregister(key: string): void {
+  apeRuntime.targets.delete(key)
+}
+
+async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
+  if (!apeRuntime.enabled || !apeRuntime.catalogUrl) {
+    return { ok: false, error: 'ape.config: disabled' }
+  }
+  try {
+    const nextCatalog = await fetchApeCatalogMap(apeRuntime.catalogUrl)
+    const stagedProviders = new Map<string, Map<string, string>>()
+    for (const [key, target] of apeRuntime.targets.entries()) {
+      const view = views.get(key)
+      if (!view || view.state.doc.length === 0) continue
+      const suffix = extractApeSuffix(target.lang, target.path)
+      if (!suffix) continue
+      const entry = nextCatalog.get(suffix)
+      if (!entry) continue
+      const rules = await prepareApeResourceProvider(entry)
+      stagedProviders.set(key, rules)
+    }
+    apeRuntime.generation += 1
+    apeRuntime.catalog = nextCatalog
+    apeRuntime.lastError = ''
+    for (const [key] of apeRuntime.targets.entries()) {
+      const view = views.get(key)
+      if (!view) continue
+      const rules = stagedProviders.get(key)
+      if (rules) applyApeTokens(view, rules)
+      else clearApeDecorations(view)
+    }
+    return { ok: true }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    apeRuntime.lastError = msg
+    apeRuntime.rejectedUpdates += 1
+    return { ok: false, error: msg }
+  }
+}
+
+const initApeCfg = (globalThis as any).__AUTO_UI_APE as
+  | { catalogUrl?: string; hostId?: string }
+  | undefined
+if (initApeCfg && typeof initApeCfg.catalogUrl === 'string' && initApeCfg.catalogUrl) {
+  apeRuntime.enabled = true
+  apeRuntime.catalogUrl = initApeCfg.catalogUrl
+  apeRuntime.hostId = initApeCfg.hostId || 'autoedit'
+}
+
+export const ape = {
+  configure(opts: { enabled?: boolean; catalogUrl?: string; hostId?: string }) {
+    if (typeof opts.enabled === 'boolean') apeRuntime.enabled = opts.enabled
+    if (typeof opts.catalogUrl === 'string') {
+      apeRuntime.catalogUrl = opts.catalogUrl
+      if (opts.catalogUrl && opts.enabled === undefined) apeRuntime.enabled = true
+    }
+    if (typeof opts.hostId === 'string') apeRuntime.hostId = opts.hostId
+    apeRuntime.generation += 1
+    apeRuntime.catalog = null
+    apeRuntime.catalogInflight = null
+  },
+  setEditorTarget(key: string, target: { lang?: string; path?: string }) {
+    apeUpdateTarget(key, target)
+  },
+  refreshCatalog: apeRefreshCatalog,
+  evaluateResourceUtf8,
+  utf8TokensToUtf16Ranges,
+  utf8TokensToCm6Ranges,
+  getState() {
+    return {
+      enabled: apeRuntime.enabled,
+      catalogUrl: apeRuntime.catalogUrl,
+      hostId: apeRuntime.hostId,
+      generation: apeRuntime.generation,
+      prepareCount: apeRuntime.prepareCount,
+      rejectedUpdates: apeRuntime.rejectedUpdates,
+      staleDropped: apeRuntime.staleDropped,
+      sourceCompileCount: apeRuntime.sourceCompileCount,
+      browserCallCount: apeRuntime.browserCallCount,
+      lastError: apeRuntime.lastError,
+      cachedDigests: Array.from(apeRuntime.providers.keys()),
+      catalogSuffixes: apeRuntime.catalog ? Array.from(apeRuntime.catalog.keys()) : [],
+    }
+  },
+}
 
 export function registerEditor(key: string, view: EditorView): void {
   views.set(key, view)
@@ -656,6 +1224,11 @@ export function codeEditorFoldHiddenCount(key: string): number {
   defaultKeymap,
   registerEditor,
   unregisterEditor,
+  apeExtensions,
+  apeOnDocChange,
+  apeUpdateTarget,
+  apeUnregister,
+  ape,
 }
 "#
     .to_string()
@@ -13718,6 +14291,19 @@ export default {{ }}
             .exists());
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&dir2).ok();
+    }
+
+    /// PLAN-1201 T-02: editorBridge.ts 包含浏览器 APE 资源宿主、同源校验、UTF-8 换算及代次装饰。
+    #[test]
+    fn plan1201_editor_bridge_emits_ape_browser_resource_host() {
+        let bridge = generate_editor_bridge();
+        assert!(bridge.contains("export function evaluateResourceUtf8"));
+        assert!(bridge.contains("export function utf8TokensToUtf16Ranges"));
+        assert!(bridge.contains("export function utf8TokensToCm6Ranges"));
+        assert!(bridge.contains("resolveSameOriginApeUrl"));
+        assert!(bridge.contains("ape.compatibility: browser host does not execute"));
+        assert!(bridge.contains("setApeDecorations"));
+        assert!(bridge.contains("apeDecorationsField"));
     }
 
     /// PLAN-677 T-05: CodeEditor 模板消费 editorKey prop 并注册桥。
