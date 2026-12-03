@@ -6085,12 +6085,22 @@ impl NodeDesktopBridge {
                     // 或 `acmod.call.rejected` 拒收；AC 侧带非空载荷仍保持严格 arity 校验。
                     let unit_message = matches!(&self.engine, Some(BridgeEngine::Package(engine))
                         if engine.message_arity(&message) == Some(0));
+                    let expects_f64 = match &self.engine {
+                        Some(BridgeEngine::Ac(engine)) => engine.handler_expects_f64(&message),
+                        Some(BridgeEngine::Package(_)) => {
+                            message.starts_with(
+                                ace_core::source::age_component::VIEW_LAMBDA_MSG_PREFIX,
+                            )
+                        }
+                        _ => false,
+                    };
                     let args = if unit_message || matches!(value, SendValue::Unit) {
                         Vec::new()
                     } else {
                         vec![match value {
                             SendValue::Unit => unreachable!(),
                             SendValue::Int(value) => AceStateValue::Int(value as i32),
+                            SendValue::Float(value) if expects_f64 => AceStateValue::F64(value),
                             SendValue::Float(value) => AceStateValue::F32(value as f32),
                             SendValue::Text(value) => AceStateValue::Str(value.clone()),
                         }]

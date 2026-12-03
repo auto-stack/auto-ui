@@ -904,6 +904,15 @@ impl AcGuestEngine {
             .is_some_and(|handler| handler.params.len() > 1)
     }
 
+    /// PLAN-1190 (T-04b): whether the handler of `msg` expects a single 64-bit
+    /// scalar payload (`f64` / `i64` / `u64`, not a 2-word borrowed `str`).
+    pub fn handler_expects_f64(&self, msg: &str) -> bool {
+        self.handlers
+            .iter()
+            .find(|handler| handler.msg.as_deref() == Some(msg))
+            .is_some_and(|handler| handler.params.len() == 2 && handler.params[1] == "i64")
+    }
+
     /// PLAN-1172: whether the module calls host services.
     pub fn needs_host(&self) -> bool {
         self.host_receipt.is_some()
@@ -1367,7 +1376,6 @@ fn marshal_words(params: &[String], args: &[AceStateValue]) -> Result<Vec<RootWo
             "i64" => {
                 words.push(match arg {
                     AceStateValue::F64(value) => RootWord::I64(value.to_bits() as i64),
-                    AceStateValue::F32(value) => RootWord::I64(i64::from(value.to_bits())),
                     AceStateValue::Int(value) => RootWord::I64(i64::from(*value)),
                     AceStateValue::I64(value) => RootWord::I64(*value),
                     AceStateValue::U64(value) => RootWord::I64(*value as i64),
