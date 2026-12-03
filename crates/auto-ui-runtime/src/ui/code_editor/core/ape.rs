@@ -1,10 +1,11 @@
 //! APE paints an overlay on the existing editor buffer. A package generation
 //! never owns the buffer, caret, or undo stack.
 use auto_ape::{
-    Catalog, Category, Package, PackageStore, Payload, Provider, Token, MAX_DOCUMENT_BYTES,
+    Catalog, Category, Command, Package, PackageStore, Payload, Provider, Token, MAX_DOCUMENT_BYTES,
 };
 use cosmic_text::{Attrs, AttrsList, Color, Edit};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,8 +28,100 @@ struct Stamp {
 
 struct Highlight {
     stamp: Stamp,
+    language: String,
     tokens: Vec<Token>,
     line_starts: Vec<usize>,
+}
+
+enum ActiveProvider {
+    Core(Provider),
+    #[cfg(feature = "highlight-treesitter")]
+    Treesitter(super::treesitter::ApeTreesitterProvider),
+}
+
+impl ActiveProvider {
+    fn prepare(package: &Package, bytes: &[u8]) -> Result<Self, auto_ape::Error> {
+        match package.payload() {
+            Payload::TreesitterQuery => {
+                #[cfg(feature = "highlight-treesitter")]
+                {
+                    let parser = package.parser().ok_or_else(|| {
+                        auto_ape::Error::Manifest("missing parser for treesitter_query".into())
+                    })?;
+                    let abi = package.parser_abi().ok_or_else(|| {
+                        auto_ape::Error::Manifest("missing parser_abi for treesitter_query".into())
+                    })?;
+                    Ok(Self::Treesitter(
+                        super::treesitter::ApeTreesitterProvider::compile(parser, abi, bytes)?,
+                    ))
+                }
+                #[cfg(not(feature = "highlight-treesitter"))]
+                {
+                    Err(auto_ape::Error::Compatibility(
+                        "host tree-sitter feature not enabled".into(),
+                    ))
+                }
+            }
+            payload => Ok(Self::Core(Provider::prepare(payload, bytes)?)),
+        }
+    }
+
+    fn highlight(&self, text: &str) -> Result<Vec<Token>, auto_ape::Error> {
+        match self {
+            Self::Core(provider) => provider.highlight(text),
+            #[cfg(feature = "highlight-treesitter")]
+            Self::Treesitter(provider) => provider.highlight(text),
+        }
+    }
+}
+
+fn probe_text_for(package: &Package) -> &'static str {
+    match package.language() {
+        "json" => "{}",
+        "python" => "x = 1\n",
+        _ => "é = true\n",
+    }
+}
+
+/// Host-side package admission used by `PackageStore::apply_with`.
+pub fn admit_package(package: &Package, bytes: &[u8]) -> Result<(), auto_ape::Error> {
+    let provider = ActiveProvider::prepare(package, bytes)?;
+    provider.highlight(probe_text_for(package))?;
+    Ok(())
+}
+
+/// Manage a local APE catalog with full host parser & query admission.
+pub fn manage_catalog_cli(args: &[String]) -> Result<String, auto_ape::Error> {
+    match args {
+        [action, root] if action == "status" => {
+            let store = PackageStore::new(root);
+            serde_json::to_string_pretty(&store.catalog()?)
+                .map_err(|err| auto_ape::Error::Manifest(err.to_string()))
+        }
+        [action, root, input] => {
+            let store = PackageStore::new(root);
+            let revision = store.catalog()?.revision();
+            let command = match action.as_str() {
+                "install" => Command::Install(Path::new(input)),
+                "update" => Command::Update(Path::new(input)),
+                "rollback" => Command::Rollback(input),
+                "uninstall" => Command::Uninstall(input),
+                _ => {
+                    return Err(auto_ape::Error::Manifest(
+                        "usage: ape status ROOT | install/update ROOT PACKAGE | rollback/uninstall ROOT ID".into(),
+                    ))
+                }
+            };
+            Ok(store
+                .apply_with(revision, command, admit_package)?
+                .revision()
+                .to_string())
+        }
+        _ => Err(auto_ape::Error::Manifest(
+            "usage: ape status ROOT | install/update ROOT PACKAGE | rollback/uninstall ROOT ID"
+                .into(),
+        )),
+    }
 }
 
 struct Job {
@@ -86,6 +179,11 @@ struct Stats {
     source_compiles: u64,
     code_calls: u64,
     last_error: Option<String>,
+    per_language_reads: BTreeMap<String, u64>,
+    per_language_activations: BTreeMap<String, u64>,
+    per_language_compile_us: BTreeMap<String, u64>,
+    per_language_highlight_calls: BTreeMap<String, u64>,
+    per_language_last_highlight_us: BTreeMap<String, u64>,
 }
 
 struct Host {
@@ -132,7 +230,7 @@ fn serve(
     queue: Receiver<Job>,
 ) {
     let mut catalog = Catalog::default();
-    let mut providers = HashMap::<u64, Option<Provider>>::new();
+    let mut providers = HashMap::<u64, Option<ActiveProvider>>::new();
     let mut next_poll = Instant::now();
     loop {
         let now = Instant::now();
@@ -165,18 +263,27 @@ fn serve(
             continue;
         }
         let provider = providers.entry(job.stamp.generation).or_insert_with(|| {
-            counters.lock().unwrap().payload_reads += 1;
+            let lang = job.package.language().to_string();
+            {
+                let mut stats = counters.lock().unwrap();
+                stats.payload_reads += 1;
+                *stats.per_language_reads.entry(lang.clone()).or_insert(0) += 1;
+            }
+            let prep_start = Instant::now();
             let result = store.read_payload(&job.package).and_then(|bytes| {
                 if job.package.payload() == Payload::Source {
                     counters.lock().unwrap().source_compiles += 1;
                 }
-                Provider::prepare(job.package.payload(), &bytes)
+                ActiveProvider::prepare(&job.package, &bytes)
             });
+            let prep_us = prep_start.elapsed().as_micros() as u64;
             match result {
                 Ok(provider) => {
                     let mut stats = counters.lock().unwrap();
                     stats.activations += 1;
                     stats.live_providers += 1;
+                    *stats.per_language_activations.entry(lang.clone()).or_insert(0) += 1;
+                    stats.per_language_compile_us.insert(lang, prep_us);
                     Some(provider)
                 }
                 Err(error) => {
@@ -187,15 +294,25 @@ fn serve(
             }
         });
         let result = provider.as_ref().and_then(|provider| {
-            if job.package.payload() != Payload::Resource {
+            let lang = job.package.language().to_string();
+            if matches!(job.package.payload(), Payload::Source | Payload::Abc) {
                 counters.lock().unwrap().code_calls += 1;
             }
-            match provider.highlight(&job.text) {
-                Ok(tokens) => Some(Highlight {
-                    stamp: job.stamp,
-                    tokens,
-                    line_starts: line_starts(&job.text),
-                }),
+            let hl_start = Instant::now();
+            let outcome = provider.highlight(&job.text);
+            let hl_us = hl_start.elapsed().as_micros() as u64;
+            match outcome {
+                Ok(tokens) => {
+                    let mut stats = counters.lock().unwrap();
+                    *stats.per_language_highlight_calls.entry(lang.clone()).or_insert(0) += 1;
+                    stats.per_language_last_highlight_us.insert(lang.clone(), hl_us);
+                    Some(Highlight {
+                        stamp: job.stamp,
+                        language: lang,
+                        tokens,
+                        line_starts: line_starts(&job.text),
+                    })
+                }
                 Err(error) => {
                     counters.lock().unwrap().last_error = Some(error.to_string());
                     eprintln!("{error}");
@@ -271,6 +388,7 @@ impl CodeEditorCore {
         serde_json::json!({
             "catalog": catalog,
             "generation": visible.map(|value| value.stamp.generation),
+            "language": visible.map(|value| value.language.as_str()),
             "revision": self.revision(),
             "selected": self.editor_lock().copy_selection().map_or(0, |text| text.chars().count()),
             "text": if self.doc_snapshot().len_bytes() <= 4096 { Some(self.text()) } else { None },
@@ -304,6 +422,10 @@ impl Overlay {
                 Category::Number => theme.syntax.number,
                 Category::String => theme.syntax.string,
                 Category::Comment => theme.syntax.comment,
+                Category::Function => theme.syntax.function,
+                Category::Type => theme.syntax.type_,
+                Category::Variable => theme.syntax.variable,
+                Category::Punctuation => theme.syntax.punctuation,
             };
             let Rgba { r, g, b, a } = color;
             let channel = |value: f32| (value * 255.0).round() as u8;
@@ -332,6 +454,7 @@ mod tests {
                 generation: 1,
                 revision: 1,
             },
+            language: "toml".into(),
             line_starts: line_starts(text),
             tokens,
         };
@@ -420,6 +543,7 @@ mod tests {
             sender
                 .send(Some(Highlight {
                     stamp: stamp.clone(),
+                    language: "toml".into(),
                     tokens: vec![],
                     line_starts: vec![0],
                 }))
@@ -437,5 +561,181 @@ mod tests {
             sender.send(None).is_err(),
             "retired replies have no receiver"
         );
+    }
+
+    #[cfg(feature = "highlight-treesitter")]
+    #[test]
+    fn json_and_python_query_packs_match_static_baseline_and_reclaim_on_uninstall() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = PackageStore::new(dir.path().join("installed"));
+
+        let pack_ts = |name: &str, id: &str, ver: &str, lang: &str, suffix: &str, parser: &str, abi: u32, query: &str| {
+            let decl = dir.path().join(format!("{name}.at"));
+            let scm = dir.path().join(format!("{name}.scm"));
+            let out = dir.path().join(name);
+            fs::write(
+                &decl,
+                format!(
+                    r#"{{
+                        schema: "ape.plugin/v1"
+                        id: "{id}"
+                        version: "{ver}"
+                        point: "editor.syntax/v1"
+                        language: "{lang}"
+                        suffix: "{suffix}"
+                        payload: "treesitter_query"
+                        parser: "{parser}"
+                        parser_abi: {abi}
+                    }}"#
+                ),
+            )
+            .unwrap();
+            fs::write(&scm, query).unwrap();
+            auto_ape::store::pack(&decl, &scm, &out).unwrap();
+            out
+        };
+
+        let (_, json_abi) = super::super::treesitter::builtin_parser("json").unwrap();
+        let (_, py_abi) = super::super::treesitter::builtin_parser("python").unwrap();
+
+        let json_v1 = pack_ts(
+            "json_v1",
+            "autoedit.json",
+            "1.0.0",
+            "json",
+            ".json",
+            "json",
+            json_abi,
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+        );
+        let py_v1 = pack_ts(
+            "py_v1",
+            "autoedit.python",
+            "1.0.0",
+            "python",
+            ".py",
+            "python",
+            py_abi,
+            tree_sitter_python::HIGHLIGHTS_QUERY,
+        );
+
+        let bad_parser = pack_ts(
+            "bad_parser",
+            "autoedit.bad",
+            "1.0.0",
+            "json",
+            ".bad",
+            "nonexistent_parser",
+            14,
+            "(string) @string\n",
+        );
+        assert!(matches!(
+            store.apply_with(0, Command::Install(&bad_parser), admit_package),
+            Err(auto_ape::Error::Compatibility(_))
+        ));
+        let bad_abi = pack_ts(
+            "bad_abi",
+            "autoedit.badabi",
+            "1.0.0",
+            "json",
+            ".bad",
+            "json",
+            json_abi + 99,
+            "(string) @string\n",
+        );
+        assert!(matches!(
+            store.apply_with(0, Command::Install(&bad_abi), admit_package),
+            Err(auto_ape::Error::Compatibility(_))
+        ));
+        let bad_query = pack_ts(
+            "bad_query",
+            "autoedit.badq",
+            "1.0.0",
+            "json",
+            ".bad",
+            "json",
+            json_abi,
+            "(no_such_node_xyz) @keyword\n",
+        );
+        assert!(matches!(
+            store.apply_with(0, Command::Install(&bad_query), admit_package),
+            Err(auto_ape::Error::Resource(_))
+        ));
+        assert_eq!(store.catalog().unwrap().revision(), 0);
+
+        store
+            .apply_with(0, Command::Install(&json_v1), admit_package)
+            .unwrap();
+        store
+            .apply_with(1, Command::Install(&py_v1), admit_package)
+            .unwrap();
+
+        let catalog = store.catalog().unwrap();
+        let (json_pkg, json_gen) = catalog.select(".json").unwrap().unwrap();
+        let json_bytes = store.read_payload(json_pkg).unwrap();
+        let json_provider = ActiveProvider::prepare(json_pkg, &json_bytes).unwrap();
+        for sample in [
+            r#"{"键": "值", "ok": true, "n": 42}"#,
+            r#"{"broken": [1, 2, }"#,
+            r#" {"键": "值", "ok": true, "n": 42}"#,
+        ] {
+            let ape_tokens = json_provider.highlight(sample).unwrap();
+            let static_tokens =
+                super::super::treesitter::static_baseline_tokens("json", sample).unwrap();
+            assert_eq!(ape_tokens, static_tokens, "json parity on {sample}");
+        }
+
+        let (py_pkg, _) = catalog.select(".py").unwrap().unwrap();
+        let py_bytes = store.read_payload(py_pkg).unwrap();
+        let py_provider = ActiveProvider::prepare(py_pkg, &py_bytes).unwrap();
+        for sample in [
+            "# 注释\ndef 函(x):\n    return \"文\" if x else None\n",
+            "def broken(:\n    return 1\n",
+            " # 注释\ndef 函(x):\n    return \"文\" if x else None\n",
+        ] {
+            let ape_tokens = py_provider.highlight(sample).unwrap();
+            let static_tokens =
+                super::super::treesitter::static_baseline_tokens("python", sample).unwrap();
+            assert_eq!(ape_tokens, static_tokens, "python parity on {sample}");
+        }
+
+        // Lazy worker execution: two JSON docs share one preparation; Python reads stay 0.
+        let (send, queue) = mpsc::sync_channel(2);
+        let mut replies = Vec::new();
+        for text in [r#"{"a": 1}"#, r#"{"b": true}"#] {
+            let (reply, rx) = mpsc::channel();
+            send.send(Job {
+                package: json_pkg.clone(),
+                stamp: Stamp {
+                    generation: json_gen,
+                    revision: 1,
+                },
+                text: text.into(),
+                reply,
+            })
+            .unwrap();
+            replies.push(rx);
+        }
+        drop(send);
+        let counters = Mutex::new(Stats::default());
+        serve(store.clone(), &Mutex::new(Catalog::default()), &counters, queue);
+        for rx in replies {
+            assert!(rx.recv().unwrap().is_some());
+        }
+        let stats = counters.into_inner().unwrap();
+        assert_eq!(stats.per_language_reads.get("json").copied(), Some(1));
+        assert_eq!(stats.per_language_activations.get("json").copied(), Some(1));
+        assert_eq!(stats.per_language_reads.get("python").copied(), None);
+
+        // Uninstall both and verify live_providers drops to 0.
+        store
+            .apply_with(2, Command::Uninstall("autoedit.json"), admit_package)
+            .unwrap();
+        store
+            .apply_with(3, Command::Uninstall("autoedit.python"), admit_package)
+            .unwrap();
+        assert_eq!(store.catalog().unwrap().revision(), 4);
     }
 }

@@ -7,6 +7,7 @@ license = "MIT"
 
 [features]
 ape-av = ["auto-ui-runtime/ape-av"]
+ape-ts = ["auto-ui-runtime/highlight-treesitter"]
 # PLAN-980 ④-A #7（982 round-184 合同）：`auto run --render vue` 的 ACE
 # lane 生成道——AUTO_UI_ACE_VUE=1 时 app.at SFC 走产品 lane 入口
 # （generate_sfc_with_lane_product；lane 缺席具名拒、不静默落 legacy）。
