@@ -887,13 +887,13 @@ async function prepareApeResourceProvider(entry: ApeRemoteEntry): Promise<Map<st
   if (entry.payload !== 'resource') {
     throw new Error(`ape.compatibility: unsupported payload ${entry.payload}`)
   }
+  const resolved = resolveSameOriginApeUrl(entry.url)
   const cacheKey = `${entry.suffix.toLowerCase()}:${entry.digest}`
   const cached = apeRuntime.providers.get(cacheKey)
   if (cached !== undefined) return cached
   const inflight = apeRuntime.providerInflight.get(cacheKey)
   if (inflight !== undefined) return inflight
   const promise = (async () => {
-    const resolved = resolveSameOriginApeUrl(entry.url)
     const resp = await fetch(resolved, { redirect: 'error' })
     if (!resp.ok) {
       throw new Error(`ape.io: payload http ${resp.status}`)
@@ -1035,6 +1035,7 @@ async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
   if (!apeRuntime.enabled || !apeRuntime.catalogUrl) {
     return { ok: false, error: 'ape.config: disabled' }
   }
+  const startGen = apeRuntime.generation
   try {
     const nextCatalog = await fetchApeCatalogMap(apeRuntime.catalogUrl)
     const stagedProviders = new Map<string, Map<string, string>>()
@@ -1047,6 +1048,10 @@ async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
       if (!entry) continue
       const rules = await prepareApeResourceProvider(entry)
       stagedProviders.set(key, rules)
+    }
+    if (startGen !== apeRuntime.generation) {
+      apeRuntime.staleDropped += 1
+      return { ok: false, error: 'ape.stale: catalog generation superseded' }
     }
     apeRuntime.generation += 1
     apeRuntime.catalog = nextCatalog
@@ -1493,11 +1498,11 @@ fn generate_code_editor_component() -> String {
     r#"<script setup lang="ts">
 // Plan 421: props 消费 + oncursor/oncontextmenu 事件契约(vue 端实现)。
 // vi 模式降级:本组件接受 :vi 但不实现(见上方 auto-man 注释),iced 端不受影响。
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, shallowRef, useAttrs, watch } from 'vue'
 import { Codemirror } from 'vue-codemirror'
 import { EditorView, keymap } from '@codemirror/view'
 import { StreamLanguage, foldGutter, foldKeymap, foldService } from '@codemirror/language'
-import { registerEditor, unregisterEditor } from '../lib/editorBridge'
+import { registerEditor, unregisterEditor, apeExtensions, apeOnDocChange, apeUnregister } from '../lib/editorBridge'
 import { SearchQuery, setSearchQuery, search as searchPanel } from '@codemirror/search'
 import { EditorState } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
@@ -1527,6 +1532,8 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['update:modelValue', 'cursor', 'contextmenu'])
+const attrs = useAttrs()
+const resolvedEditorKey = computed(() => props.editorKey || String(attrs['data-editor-key'] ?? ''))
 
 // Plan 421 P3: lang:"auto"/"at" — AutoLang 简易三色词法(注释/字符串/关键字,
 // 外加数字/运算符),近似 iced 端 syntect AutoLang 高亮。关键字表与模板
@@ -1641,7 +1648,11 @@ const extensions = computed(() => {
   // 正则、全量 live-highlight,对齐 iced 端 search 语义)。
   ext.push(searchPanel({ top: true }))
   // Plan 421 P2: oncursor — updateListener selectionSet 触发,rAF 节流。
+  if (resolvedEditorKey.value) {
+    ext.push(...apeExtensions(resolvedEditorKey.value, { lang: props.lang }))
+  }
   ext.push(EditorView.updateListener.of((update) => {
+    if (update.docChanged && resolvedEditorKey.value) apeOnDocChange(resolvedEditorKey.value, update.view)
     if (update.selectionSet) emitCursor(update.view)
   }))
   return ext
@@ -1665,13 +1676,14 @@ const emitCursor = (v: EditorView) => {
 const on_ready = (payload: { view: EditorView }) => {
   view.value = payload.view
   // PLAN-677 T-05: 以 DSL editor key 注册到桥（code_editor_* 内建路由）。
-  if (props.editorKey) registerEditor(props.editorKey, payload.view)
+  if (resolvedEditorKey.value) registerEditor(resolvedEditorKey.value, payload.view)
   // 初始光标位置(状态栏类 UI 直接可用)。
   emitCursor(payload.view)
   if (props.search) applySearch(props.search)
 }
 onBeforeUnmount(() => {
-  if (props.editorKey && view.value) unregisterEditor(props.editorKey, view.value)
+  if (resolvedEditorKey.value) apeUnregister(resolvedEditorKey.value)
+  if (resolvedEditorKey.value && view.value) unregisterEditor(resolvedEditorKey.value, view.value)
 })
 
 // Plan 421 P1: search prop(正则)→ setSearchQuery,全量 live-highlight
@@ -14320,11 +14332,11 @@ export default {{ }}
         );
         assert!(
             component
-                .contains("if (props.editorKey) registerEditor(props.editorKey, payload.view)"),
+                .contains("if (resolvedEditorKey.value) registerEditor(resolvedEditorKey.value, payload.view)"),
             "{component}"
         );
         assert!(
-            component.contains("unregisterEditor(props.editorKey, view.value)"),
+            component.contains("unregisterEditor(resolvedEditorKey.value, view.value)"),
             "{component}"
         );
     }
