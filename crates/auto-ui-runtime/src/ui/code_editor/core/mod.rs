@@ -343,6 +343,7 @@ pub struct CodeEditorCore {
     revision: AtomicU64,
     ape: Mutex<ape::EditorHighlight>,
     ape_outline: Mutex<ape::EditorOutline>,
+    ape_diagnostics: Mutex<ape::EditorDiagnostics>,
     /// Plan 673 T-05: the rope is the DOCUMENT SOURCE OF TRUTH (design §3.1):
     /// O(1) summaries (bytes/chars/lines), O(log n) point↔offset conversion,
     /// and COW snapshots for background readers. The cosmic Buffer below is
@@ -603,6 +604,7 @@ impl CodeEditorCore {
             revision: AtomicU64::new(0),
             ape: Mutex::new(ape::EditorHighlight::default()),
             ape_outline: Mutex::new(ape::EditorOutline::default()),
+            ape_diagnostics: Mutex::new(ape::EditorDiagnostics::default()),
             delta_queue: Mutex::new(Vec::new()),
             doc: Mutex::new(rope::Rope::new()),
             paged: Mutex::new(None),
@@ -2545,6 +2547,13 @@ pub fn code_editor_ape_outline(key: &str) -> Option<String> {
     let key = normalize_payload_key(key);
     let map = CODE_EDITORS.lock().unwrap();
     map.get(&key).map(|core| core.ape_outline_json())
+}
+
+/// Read the active APE diagnostics JSON array (`"[]"` if unavailable).
+pub fn code_editor_ape_diagnostics(key: &str) -> Option<String> {
+    let key = normalize_payload_key(key);
+    let map = CODE_EDITORS.lock().unwrap();
+    map.get(&key).map(|core| core.ape_diagnostics_json())
 }
 
 /// Plan 673 §4.2: destructive read of the unified delta queue, serialized

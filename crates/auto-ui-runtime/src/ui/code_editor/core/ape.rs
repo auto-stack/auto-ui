@@ -1,11 +1,13 @@
 //! APE paints an overlay on the existing editor buffer. A package generation
 //! never owns the buffer, caret, or undo stack.
 use auto_ape::{
-    Catalog, Category, Command, ExtensionRegistry, OutlineItem, OutlineProvider, Package,
-    PackageStore, Payload, Provider, Token, MAX_DOCUMENT_BYTES, OUTLINE_POINT, SYNTAX_POINT,
+    require_capability, validate_action_edits, validate_commands, validate_diagnostics,
+    ActionEditBatch, Catalog, Category, Command, CommandDescriptor, DiagnosticItem,
+    ExtensionRegistry, OutlineItem, OutlineProvider, Package, PackageStore, Payload, Provider,
+    Token, CAP_EDITOR_EDIT, COMMAND_POINT, MAX_DOCUMENT_BYTES, OUTLINE_POINT, SYNTAX_POINT,
 };
-use cosmic_text::{Attrs, AttrsList, Color, Edit};
-use std::collections::{BTreeMap, HashMap};
+use cosmic_text::{Attrs, AttrsList, Color, Cursor, Edit, FontSystem, Selection};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -144,6 +146,24 @@ pub fn admit_package_for_host(
     bytes: &[u8],
 ) -> Result<(), auto_ape::Error> {
     registry_for_host(host_id).verify_package(host_id, package)?;
+    match package.point() {
+        COMMAND_POINT => {
+            if package.payload() == Payload::Resource {
+                let cmds: Vec<CommandDescriptor> = serde_json::from_slice(bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                validate_commands(&cmds)?;
+            }
+            return Ok(());
+        }
+        auto_ape::DIAGNOSTICS_POINT | auto_ape::ACTION_POINT => {
+            if package.payload() == Payload::Resource {
+                serde_json::from_slice::<serde_json::Value>(bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     let provider = ActiveProvider::prepare(package, bytes)?;
     match package.point() {
         OUTLINE_POINT => {
@@ -242,6 +262,104 @@ impl<T> Default for EditorSlot<T> {
 
 pub(super) type EditorHighlight = EditorSlot<Highlight>;
 pub(super) type EditorOutline = EditorSlot<Outline>;
+
+#[derive(Default)]
+pub(super) struct EditorDiagnostics {
+    generation: u64,
+    revision: u64,
+    items: Vec<DiagnosticItem>,
+}
+
+impl EditorDiagnostics {
+    pub(super) fn set(
+        &mut self,
+        generation: u64,
+        revision: u64,
+        text: &str,
+        items: Vec<DiagnosticItem>,
+    ) -> Result<(), auto_ape::Error> {
+        validate_diagnostics(text, &items)?;
+        self.generation = generation;
+        self.revision = revision;
+        self.items = items;
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub(super) fn to_json(&self) -> String {
+        serde_json::to_string(&self.items).unwrap_or_else(|_| "[]".to_string())
+    }
+}
+
+pub(super) fn registered_commands(
+    catalog: &Catalog,
+    store: &PackageStore,
+) -> Vec<CommandDescriptor> {
+    let Ok(entries) = catalog.select_all_for_point(COMMAND_POINT) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (pkg, contrib, _) in entries {
+        if contrib.payload != Payload::Resource {
+            continue;
+        }
+        let Ok(bytes) = store.read_contribution_payload(pkg, &contrib) else {
+            continue;
+        };
+        let Ok(cmds) = serde_json::from_slice::<Vec<CommandDescriptor>>(&bytes) else {
+            continue;
+        };
+        if validate_commands(&cmds).is_ok() {
+            out.extend(cmds);
+        }
+    }
+    out
+}
+
+fn byte_offset_to_cursor(text: &str, offset: usize) -> Cursor {
+    let prefix = &text[..offset];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count();
+    let line_start = prefix.rfind('\n').map(|pos| pos + 1).unwrap_or(0);
+    Cursor::new(line, offset - line_start)
+}
+
+pub(super) fn apply_action_batch_to_editor(
+    core: &CodeEditorCore,
+    granted: &BTreeSet<String>,
+    batch: &ActionEditBatch,
+    font_system: &mut FontSystem,
+) -> Result<(), auto_ape::Error> {
+    require_capability(granted, CAP_EDITOR_EDIT)?;
+    let current_text = core.edit_baseline();
+    let current_rev = core.revision();
+    validate_action_edits(&current_text, current_rev, batch)?;
+    let new_text = auto_ape::apply_action_edits(&current_text, current_rev, batch)?;
+    {
+        let mut editor = core.editor_lock();
+        editor.set_selection(Selection::None);
+        editor.start_change();
+        for edit in batch.edits.iter().rev() {
+            let start_cursor = byte_offset_to_cursor(&current_text, edit.start);
+            let end_cursor = byte_offset_to_cursor(&current_text, edit.end);
+            if edit.start < edit.end {
+                editor.delete_range(start_cursor, end_cursor);
+            }
+            editor.set_cursor(start_cursor);
+            if !edit.new_text.is_empty() {
+                editor.insert_string(&edit.new_text, None);
+            }
+        }
+        editor.finish_change();
+        editor.with_buffer_mut(|b| b.shape_until_scroll(font_system, false));
+    }
+    core.bump_after_edit();
+    core.push_delta_from_texts(&current_text, &new_text);
+    core.ape_diagnostics.lock().unwrap().clear();
+    Ok(())
+}
 
 impl<T> EditorSlot<T> {
     fn discard_retired(&mut self, catalog: &Catalog) {
@@ -665,6 +783,32 @@ impl CodeEditorCore {
             }
             None => "[]".to_string(),
         }
+    }
+
+    pub(crate) fn ape_diagnostics_json(&self) -> String {
+        self.ape_diagnostics.lock().unwrap().to_json()
+    }
+
+    pub(crate) fn set_ape_diagnostics(
+        &self,
+        generation: u64,
+        items: Vec<DiagnosticItem>,
+    ) -> Result<(), auto_ape::Error> {
+        let text = self.edit_baseline();
+        let rev = self.revision();
+        self.ape_diagnostics
+            .lock()
+            .unwrap()
+            .set(generation, rev, &text, items)
+    }
+
+    pub(crate) fn apply_ape_action(
+        &self,
+        granted: &BTreeSet<String>,
+        batch: &ActionEditBatch,
+        font_system: &mut FontSystem,
+    ) -> Result<(), auto_ape::Error> {
+        apply_action_batch_to_editor(self, granted, batch, font_system)
     }
 
     pub(crate) fn ape_probe(&self) -> serde_json::Value {
@@ -1401,5 +1545,105 @@ mod tests {
         let stats = counters.lock().unwrap();
         assert_eq!(stats.live_providers, 0);
         assert_eq!(stats.dropped_providers, 2);
+    }
+
+    #[test]
+    fn host_abi_v2_command_registration_diagnostics_and_atomic_undoable_edits() {
+        use super::super::CodeEditorConfig;
+        use auto_ape::{DiagnosticSeverity, TextEdit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            src_dir.join("commands.json"),
+            r#"[{"id":"acme.tidy","title":"Tidy Code","keybinding":"Ctrl+Alt+L"}]"#,
+        )
+        .unwrap();
+        let decl = dir.path().join("plugin.at");
+        std::fs::write(
+            &decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.tidy_pkg"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["editor.read", "editor.edit"]
+  activation_events: ["on_command:acme.tidy"]
+  contributes: [
+    { id: "cmd", point: "editor.command/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "commands.json" }
+  ]
+}
+"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.tidy.apepkg");
+        auto_ape::store::pack_apepkg(&decl, &src_dir, &apkg).unwrap();
+
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), admit_package)
+            .unwrap();
+        let cmds = registered_commands(&cat, &store);
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].id, "acme.tidy");
+
+        let mut fs = FontSystem::new();
+        let core = CodeEditorCore::new("ape-abi-v2-test", CodeEditorConfig::default(), &mut fs);
+        core.set_text("fn main() {\n  let x = 1\n}\n", &mut fs);
+        let initial_rev = core.revision();
+
+        core.set_ape_diagnostics(
+            1,
+            vec![DiagnosticItem {
+                start: 14,
+                end: 23,
+                severity: DiagnosticSeverity::Warning,
+                code: Some("W001".into()),
+                message: "unused x".into(),
+            }],
+        )
+        .unwrap();
+        assert!(core.ape_diagnostics_json().contains("unused x"));
+
+        let no_edit_perms: BTreeSet<String> = ["editor.read".to_string()].into_iter().collect();
+        let batch = ActionEditBatch {
+            base_revision: initial_rev,
+            edits: vec![
+                TextEdit {
+                    start: 3,
+                    end: 7,
+                    new_text: "entry".into(),
+                },
+                TextEdit {
+                    start: 18,
+                    end: 19,
+                    new_text: "y".into(),
+                },
+            ],
+        };
+        assert!(matches!(
+            core.apply_ape_action(&no_edit_perms, &batch, &mut fs),
+            Err(auto_ape::Error::Permission(_))
+        ));
+        assert_eq!(core.text(), "fn main() {\n  let x = 1\n}\n");
+
+        let granted = cat.granted_permissions("acme.tidy_pkg").unwrap();
+        let stale_batch = ActionEditBatch {
+            base_revision: initial_rev + 99,
+            edits: batch.edits.clone(),
+        };
+        assert!(matches!(
+            core.apply_ape_action(granted, &stale_batch, &mut fs),
+            Err(auto_ape::Error::Conflict(_))
+        ));
+        assert_eq!(core.text(), "fn main() {\n  let x = 1\n}\n");
+
+        core.apply_ape_action(granted, &batch, &mut fs).unwrap();
+        assert_eq!(core.text(), "fn entry() {\n  let y = 1\n}\n");
+        assert_eq!(core.ape_diagnostics_json(), "[]");
+
+        core.do_undo();
+        assert_eq!(core.text(), "fn main() {\n  let x = 1\n}\n");
     }
 }
