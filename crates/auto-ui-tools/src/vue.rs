@@ -880,9 +880,115 @@ async function fetchApeCatalogMap(url: string): Promise<Map<string, ApeRemoteEnt
   return map
 }
 
+const APE_MAX_ABC_BYTES = 256 * 1024
+const APE_WORKER_TIMEOUT_MS = 50
+
+function apeHexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('ape.trust: invalid hex encoding')
+  }
+  const out = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  }
+  return out
+}
+
+export async function verifyApeEd25519(pubkeyHex: string, message: Uint8Array, sigHex: string): Promise<void> {
+  const pubBytes = apeHexToBytes(pubkeyHex)
+  const sigBytes = apeHexToBytes(sigHex)
+  const key = await globalThis.crypto.subtle.importKey('raw', pubBytes, { name: 'Ed25519' }, false, ['verify'])
+  const ok = await globalThis.crypto.subtle.verify('Ed25519', key, sigBytes, message)
+  if (!ok) {
+    throw new Error('ape.trust: invalid ed25519 signature')
+  }
+}
+
+export async function prepareApeAbcProvider(entry: ApeRemoteEntry): Promise<Uint8Array> {
+  const resolved = resolveSameOriginApeUrl(entry.url)
+  const resp = await fetch(resolved, { redirect: 'error' })
+  if (!resp.ok) {
+    throw new Error(`ape.io: abc http ${resp.status}`)
+  }
+  const buf = new Uint8Array(await resp.arrayBuffer())
+  if (buf.byteLength > APE_MAX_ABC_BYTES) {
+    throw new Error('ape.budget: abc bytes')
+  }
+  const actualDigest = await apeSha256Hex(buf)
+  if (actualDigest !== entry.digest.toLowerCase()) {
+    throw new Error('ape.integrity: abc digest mismatch')
+  }
+  return buf
+}
+
+export async function runAbcInWorker(
+  wasmUrl: string,
+  abcBytes: Uint8Array,
+  docText: string,
+  timeoutMs = APE_WORKER_TIMEOUT_MS
+): Promise<ApeToken[]> {
+  const resolvedWasm = resolveSameOriginApeUrl(wasmUrl)
+  const workerSource = `
+    self.onmessage = async (ev) => {
+      try {
+        const { wasmUrl, abcBytes, docText } = ev.data;
+        const resp = await fetch(wasmUrl, { redirect: 'error' });
+        const wasmBuf = await resp.arrayBuffer();
+        const { instance } = await WebAssembly.instantiate(wasmBuf, {});
+        const exp = instance.exports;
+        const enc = new TextEncoder();
+        const textBytes = enc.encode(docText);
+        const abcPtr = exp.ape_alloc(abcBytes.byteLength);
+        const textPtr = exp.ape_alloc(textBytes.byteLength);
+        new Uint8Array(exp.memory.buffer, abcPtr, abcBytes.byteLength).set(abcBytes);
+        new Uint8Array(exp.memory.buffer, textPtr, textBytes.byteLength).set(textBytes);
+        const packed = exp.ape_run_abc_syntax(abcPtr, abcBytes.byteLength, textPtr, textBytes.byteLength);
+        const outPtr = Number(packed >> 32n);
+        const outLen = Number(packed & 0xffffffffn);
+        const json = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, outPtr, outLen));
+        exp.ape_free(abcPtr, abcBytes.byteLength);
+        exp.ape_free(textPtr, textBytes.byteLength);
+        self.postMessage(JSON.parse(json));
+      } catch (err) {
+        self.postMessage({ ok: false, error: String(err) });
+      }
+    };
+  `
+  const blobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'application/javascript' }))
+  const worker = new Worker(blobUrl)
+  return await new Promise<ApeToken[]>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      worker.terminate()
+      URL.revokeObjectURL(blobUrl)
+      reject(new Error('ape.budget: browser worker timeout'))
+    }, timeoutMs)
+    worker.onmessage = (ev) => {
+      clearTimeout(timer)
+      worker.terminate()
+      URL.revokeObjectURL(blobUrl)
+      const data = ev.data
+      if (data && data.ok && Array.isArray(data.tokens)) {
+        resolve(data.tokens)
+      } else {
+        reject(new Error(data?.error ?? 'ape.code: worker execution failed'))
+      }
+    }
+    worker.onerror = (err) => {
+      clearTimeout(timer)
+      worker.terminate()
+      URL.revokeObjectURL(blobUrl)
+      reject(new Error(`ape.code: ${err.message}`))
+    }
+    worker.postMessage({ wasmUrl: resolvedWasm, abcBytes, docText })
+  })
+}
+
 async function prepareApeResourceProvider(entry: ApeRemoteEntry): Promise<Map<string, string>> {
-  if (entry.payload === 'source' || entry.payload === 'abc') {
+  if (entry.payload === 'source') {
     throw new Error(`ape.compatibility: browser host does not execute ${entry.payload} payload`)
+  }
+  if (entry.payload === 'abc') {
+    throw new Error('ape.compatibility: use prepareApeAbcProvider + runAbcInWorker for abc payload')
   }
   if (entry.payload !== 'resource') {
     throw new Error(`ape.compatibility: unsupported payload ${entry.payload}`)
@@ -14314,6 +14420,10 @@ export default {{ }}
         assert!(bridge.contains("export function utf8TokensToCm6Ranges"));
         assert!(bridge.contains("resolveSameOriginApeUrl"));
         assert!(bridge.contains("ape.compatibility: browser host does not execute"));
+        assert!(bridge.contains("verifyApeEd25519"));
+        assert!(bridge.contains("prepareApeAbcProvider"));
+        assert!(bridge.contains("runAbcInWorker"));
+        assert!(bridge.contains("worker.terminate()"));
         assert!(bridge.contains("setApeDecorations"));
         assert!(bridge.contains("apeDecorationsField"));
     }

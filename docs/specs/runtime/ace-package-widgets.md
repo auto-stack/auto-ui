@@ -512,3 +512,8 @@ Under `merged` topology (default), the launcher clears `AUTO_UI_CHECKED_BACK_SPL
 - **`ApeUiMountRegistry`（`code_editor/core/ape.rs`）**：消费已提交 `Catalog` 中的 `ui.panel/v1`（按 `left`/`right`/`bottom` 定位）、`ui.status/v1`（按 `priority` 降序排列）与 `ui.settings/v1`（调用 `auto_ape::derive_settings_form` 生成表单），挂载前强制验证 `ui.render` 权限与 `UiNode` 受检边界。
 - **主题级联与卸载归零**：`ThemeProjection` 统一承载宿主明暗/表面/前景/强调色令牌，主题切换后 `snapshot_json` 同步刷新；插件卸载或撤销后重算挂载表，对应面板、状态栏条目与设置表单槽位即时归零，无残留布局或实例泄漏。
 
+## 浏览器端 ABC WASM／Web Worker 执行与 WebCrypto Ed25519 验签（PLAN-1212, SD-02）
+
+- **WebCrypto Ed25519 与同源准入（`vue.rs` `editorBridge.ts`）**：`verifyApeEd25519` 通过 `crypto.subtle.verify('Ed25519', ...)` 在浏览器端完成原象验签；`prepareApeAbcProvider` 强制同源校验（`resolveSameOriginApeUrl`）、禁重定向、`APE_MAX_ABC_BYTES = 256 KiB` 上限与 SHA-256 校验。
+- **Web Worker 硬超时隔离**：`runAbcInWorker` 在无 DOM、无网络写权限的隔离 `Worker` 中实例化 `auto_ape_wasm.wasm` 并调用 `ape_alloc`/`ape_run_abc_syntax`/`ape_free`，超时（默认 `APE_WORKER_TIMEOUT_MS = 50 ms`）或异常触发 `worker.terminate()` 强杀并释放 `Blob` URL，主线程零阻塞；`source` 载荷仍返回 `ape.compatibility` 拒绝。
+
