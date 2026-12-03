@@ -7,6 +7,7 @@ use auto_ape::{
 use cosmic_text::{Attrs, AttrsList, Color, Edit};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -82,8 +83,19 @@ impl ActiveProvider {
     }
 
     fn highlight(&self, text: &str) -> Result<Vec<Token>, auto_ape::Error> {
+        self.highlight_with_cancel(text, &AtomicBool::new(false))
+    }
+
+    fn highlight_with_cancel(
+        &self,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Token>, auto_ape::Error> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(auto_ape::Error::Cancelled);
+        }
         match self {
-            Self::Core(provider) => provider.highlight(text),
+            Self::Core(provider) => provider.highlight_with_cancel(text, cancel),
             Self::Outline(_) => Err(auto_ape::Error::Compatibility(
                 "outline provider cannot highlight".into(),
             )),
@@ -169,6 +181,7 @@ pub fn manage_catalog_cli(args: &[String]) -> Result<String, auto_ape::Error> {
             let command = match action.as_str() {
                 "install" => Command::Install(Path::new(input)),
                 "update" => Command::Update(Path::new(input)),
+                "approve-update" => Command::ApproveUpdate(input),
                 "rollback" => Command::Rollback(input),
                 "uninstall" => Command::Uninstall(input),
                 "authorize" => Command::Authorize(input),
@@ -268,6 +281,9 @@ struct Stats {
     payload_reads: u64,
     activations: u64,
     live_providers: usize,
+    dropped_providers: u64,
+    cancelled_runs: u64,
+    budget_rejections: u64,
     source_compiles: u64,
     code_calls: u64,
     last_error: Option<String>,
@@ -285,6 +301,31 @@ struct Host {
     stats: Arc<Mutex<Stats>>,
 }
 
+fn publish_catalog_update(
+    new: &Catalog,
+    published: &Mutex<Catalog>,
+    cancel_flags: &Mutex<HashMap<u64, Arc<AtomicBool>>>,
+) {
+    {
+        let mut flags = cancel_flags.lock().unwrap();
+        flags.retain(|generation, flag| {
+            if new.is_active(*generation) {
+                true
+            } else {
+                flag.store(true, Ordering::Release);
+                false
+            }
+        });
+    }
+    *published.lock().unwrap() = new.clone();
+    // Inactive tabs may never draw another frame. Release
+    // their stale result and reply channel on publication.
+    for editor in super::CODE_EDITORS.lock().unwrap().values() {
+        editor.ape.lock().unwrap().discard_retired(new);
+        editor.ape_outline.lock().unwrap().discard_retired(new);
+    }
+}
+
 fn host() -> Option<&'static Host> {
     static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| {
@@ -299,12 +340,33 @@ fn host() -> Option<&'static Host> {
         let (jobs, queue) = mpsc::sync_channel(16);
         let catalog = Arc::new(Mutex::new(Catalog::default()));
         let stats = Arc::new(Mutex::new(Stats::default()));
+        let cancel_flags = Arc::new(Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new()));
+
+        let watch_store = store.clone();
+        let watch_published = catalog.clone();
+        let watch_flags = cancel_flags.clone();
+        std::thread::Builder::new()
+            .name("auto-ape-watch".into())
+            .spawn(move || {
+                let mut seen_rev = u64::MAX;
+                loop {
+                    if let Ok(new) = watch_store.catalog() {
+                        if new.revision() != seen_rev {
+                            publish_catalog_update(&new, &watch_published, &watch_flags);
+                            seen_rev = new.revision();
+                        }
+                    }
+                    std::thread::sleep(POLL_INTERVAL);
+                }
+            })
+            .ok()?;
+
         let published = catalog.clone();
         let counters = stats.clone();
         std::thread::Builder::new()
             .name("auto-ape".into())
             .spawn(move || {
-                serve(store, &published, &counters, queue);
+                serve_with_cancel(store, &published, &counters, &cancel_flags, queue);
             })
             .ok()?;
         Some(Host {
@@ -323,32 +385,41 @@ fn line_starts(text: &str) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(test)]
 fn serve(
     store: PackageStore,
     published: &Mutex<Catalog>,
     counters: &Mutex<Stats>,
     queue: Receiver<Job>,
 ) {
+    let flags = Mutex::new(HashMap::new());
+    serve_with_cancel(store, published, counters, &flags, queue);
+}
+
+fn serve_with_cancel(
+    store: PackageStore,
+    published: &Mutex<Catalog>,
+    counters: &Mutex<Stats>,
+    cancel_flags: &Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    queue: Receiver<Job>,
+) {
     let mut catalog = Catalog::default();
-    let mut providers = HashMap::<u64, Option<ActiveProvider>>::new();
+    let mut providers = HashMap::<u64, Option<Arc<ActiveProvider>>>::new();
     let mut next_poll = Instant::now();
     loop {
         let now = Instant::now();
         if now >= next_poll {
             if let Ok(new) = store.catalog() {
                 if new.revision() != catalog.revision() {
+                    let before_live = providers.values().filter(|p| p.is_some()).count();
                     providers.retain(|generation, _| new.is_active(*generation));
-                    counters.lock().unwrap().live_providers = providers
-                        .values()
-                        .filter(|provider| provider.is_some())
-                        .count();
-                    *published.lock().unwrap() = new.clone();
-                    // Inactive tabs may never draw another frame. Release
-                    // their stale result and reply channel on publication.
-                    for editor in super::CODE_EDITORS.lock().unwrap().values() {
-                        editor.ape.lock().unwrap().discard_retired(&new);
-                        editor.ape_outline.lock().unwrap().discard_retired(&new);
+                    let after_live = providers.values().filter(|p| p.is_some()).count();
+                    {
+                        let mut stats = counters.lock().unwrap();
+                        stats.dropped_providers += before_live.saturating_sub(after_live) as u64;
+                        stats.live_providers = after_live;
                     }
+                    publish_catalog_update(&new, published, cancel_flags);
                     catalog = new;
                 }
             }
@@ -359,7 +430,9 @@ fn serve(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if !catalog.is_active(job.stamp.generation) {
+        let is_active_now =
+            catalog.is_active(job.stamp.generation) && published.lock().unwrap().is_active(job.stamp.generation);
+        if !is_active_now {
             match job.kind {
                 JobKind::Syntax(reply) => {
                     let _ = reply.send(None);
@@ -370,37 +443,46 @@ fn serve(
             }
             continue;
         }
-        let provider = providers.entry(job.stamp.generation).or_insert_with(|| {
-            let lang = job.package.language().to_string();
-            {
-                let mut stats = counters.lock().unwrap();
-                stats.payload_reads += 1;
-                *stats.per_language_reads.entry(lang.clone()).or_insert(0) += 1;
-            }
-            let prep_start = Instant::now();
-            let result = store.read_payload(&job.package).and_then(|bytes| {
-                if job.package.payload() == Payload::Source {
-                    counters.lock().unwrap().source_compiles += 1;
-                }
-                ActiveProvider::prepare(&job.package, &bytes)
-            });
-            let prep_us = prep_start.elapsed().as_micros() as u64;
-            match result {
-                Ok(provider) => {
+        let cancel = cancel_flags
+            .lock()
+            .unwrap()
+            .entry(job.stamp.generation)
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone();
+        let provider = providers
+            .entry(job.stamp.generation)
+            .or_insert_with(|| {
+                let lang = job.package.language().to_string();
+                {
                     let mut stats = counters.lock().unwrap();
-                    stats.activations += 1;
-                    stats.live_providers += 1;
-                    *stats.per_language_activations.entry(lang.clone()).or_insert(0) += 1;
-                    stats.per_language_compile_us.insert(lang, prep_us);
-                    Some(provider)
+                    stats.payload_reads += 1;
+                    *stats.per_language_reads.entry(lang.clone()).or_insert(0) += 1;
                 }
-                Err(error) => {
-                    counters.lock().unwrap().last_error = Some(error.to_string());
-                    eprintln!("{error}");
-                    None
+                let prep_start = Instant::now();
+                let result = store.read_payload(&job.package).and_then(|bytes| {
+                    if job.package.payload() == Payload::Source {
+                        counters.lock().unwrap().source_compiles += 1;
+                    }
+                    ActiveProvider::prepare(&job.package, &bytes)
+                });
+                let prep_us = prep_start.elapsed().as_micros() as u64;
+                match result {
+                    Ok(provider) => {
+                        let mut stats = counters.lock().unwrap();
+                        stats.activations += 1;
+                        stats.live_providers += 1;
+                        *stats.per_language_activations.entry(lang.clone()).or_insert(0) += 1;
+                        stats.per_language_compile_us.insert(lang, prep_us);
+                        Some(Arc::new(provider))
+                    }
+                    Err(error) => {
+                        counters.lock().unwrap().last_error = Some(error.to_string());
+                        eprintln!("{error}");
+                        None
+                    }
                 }
-            }
-        });
+            })
+            .clone();
         let lang = job.package.language().to_string();
         if matches!(job.package.payload(), Payload::Source | Payload::Abc) {
             counters.lock().unwrap().code_calls += 1;
@@ -409,8 +491,14 @@ fn serve(
             JobKind::Syntax(reply) => {
                 let result = provider.as_ref().and_then(|provider| {
                     let hl_start = Instant::now();
-                    let outcome = provider.highlight(&job.text);
+                    let outcome = provider.highlight_with_cancel(&job.text, &cancel);
                     let hl_us = hl_start.elapsed().as_micros() as u64;
+                    if cancel.load(Ordering::Acquire)
+                        || !published.lock().unwrap().is_active(job.stamp.generation)
+                    {
+                        counters.lock().unwrap().cancelled_runs += 1;
+                        return None;
+                    }
                     match outcome {
                         Ok(tokens) => {
                             let mut stats = counters.lock().unwrap();
@@ -427,6 +515,16 @@ fn serve(
                                 tokens,
                                 line_starts: line_starts(&job.text),
                             })
+                        }
+                        Err(auto_ape::Error::Cancelled) => {
+                            counters.lock().unwrap().cancelled_runs += 1;
+                            None
+                        }
+                        Err(auto_ape::Error::Budget(kind)) => {
+                            let mut stats = counters.lock().unwrap();
+                            stats.budget_rejections += 1;
+                            stats.last_error = Some(format!("ape.budget: {kind}"));
+                            None
                         }
                         Err(error) => {
                             counters.lock().unwrap().last_error = Some(error.to_string());
@@ -581,12 +679,19 @@ impl CodeEditorCore {
         let outline_visible = outline_visible.as_ref();
         let host_ref = host();
         let host_id = host_ref.and_then(|h| h.host_id.clone());
-        let catalog = host_ref.map(|host| host.catalog.lock().unwrap().revision());
+        let (catalog, policy_version) = match host_ref {
+            Some(host) => {
+                let cat = host.catalog.lock().unwrap();
+                (Some(cat.revision()), Some(cat.policy_version()))
+            }
+            None => (None, None),
+        };
         let stats = host_ref.map(|host| serde_json::to_value(&*host.stats.lock().unwrap()).unwrap());
         let (cursor_line, cursor_col, selected_bytes) = self.cursor_info();
         serde_json::json!({
             "host": host_id,
             "catalog": catalog,
+            "policy_version": policy_version,
             "generation": visible.map(|value| value.stamp.generation),
             "language": visible.map(|value| value.language.as_str()),
             "outline_generation": outline_visible.map(|value| value.stamp.generation),
@@ -1102,5 +1207,100 @@ mod tests {
         });
         assert!(slot.visible.is_none());
         assert!(slot.completed.is_none());
+    }
+
+    #[cfg(feature = "ape-av")]
+    #[test]
+    fn revocation_cancels_inflight_and_releases_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = auto_ape::KeyPairFile::generate("k1").unwrap();
+        let abc = auto_ape::av::compile_abc(
+            br#"fn main(q str) []int {
+    if q == "ok\n" {
+        return [0, 2, 2]
+    }
+    return List<int>.new()
+}
+"#,
+        )
+        .unwrap();
+        let decl = dir.path().join("plugin.at");
+        let payload = dir.path().join("hl.abc");
+        let pkg = dir.path().join("pkg");
+        std::fs::write(
+            &decl,
+            "{\n  schema: \"ape.plugin/v1\"\n  id: \"third.abc\"\n  version: \"1.0.0\"\n  point: \"editor.syntax/v1\"\n  language: \"toml\"\n  suffix: \".toml\"\n  payload: \"abc\"\n  permissions: [\"code.abc\"]\n}\n",
+        )
+        .unwrap();
+        std::fs::write(&payload, &abc).unwrap();
+        auto_ape::store::pack(&decl, &payload, &pkg).unwrap();
+        auto_ape::store::sign_package_dir(&key, "acme.dev", &pkg).unwrap();
+
+        let store = PackageStore::new(dir.path().join("store"));
+        store
+            .update_trust(|cfg| {
+                cfg.require_signed = true;
+                cfg.add_publisher_key("acme.dev", "k1", &key.public_key_hex)
+            })
+            .unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&pkg), admit_package)
+            .unwrap();
+        let (installed, gen) = cat.select(".toml").unwrap().unwrap();
+
+        let published = Arc::new(Mutex::new(cat.clone()));
+        let cancel_flags = Arc::new(Mutex::new(HashMap::new()));
+        let counters = Arc::new(Mutex::new(Stats::default()));
+        let (send, queue) = mpsc::sync_channel(4);
+
+        let pub_clone = published.clone();
+        let flags_clone = cancel_flags.clone();
+        let stats_clone = counters.clone();
+        let store_clone = store.clone();
+        let handle = std::thread::spawn(move || {
+            serve_with_cancel(store_clone, &pub_clone, &stats_clone, &flags_clone, queue);
+        });
+
+        let (tx1, rx1) = mpsc::channel();
+        send.send(Job {
+            package: installed.clone(),
+            stamp: Stamp {
+                generation: gen,
+                revision: 1,
+            },
+            text: "ok\n".into(),
+            kind: JobKind::Syntax(tx1),
+        })
+        .unwrap();
+        assert!(rx1.recv().unwrap().is_some());
+
+        // Revoke publisher -> publish_catalog_update marks gen cancelled -> subsequent job is rejected.
+        let (_, revoked_cat) = store
+            .update_trust(|cfg| {
+                cfg.revoke_publisher("acme.dev");
+                Ok(())
+            })
+            .unwrap();
+        publish_catalog_update(&revoked_cat, &published, &cancel_flags);
+        std::thread::sleep(POLL_INTERVAL + Duration::from_millis(20));
+
+        let (tx2, rx2) = mpsc::channel();
+        send.send(Job {
+            package: installed.clone(),
+            stamp: Stamp {
+                generation: gen,
+                revision: 2,
+            },
+            text: "ok\n".into(),
+            kind: JobKind::Syntax(tx2),
+        })
+        .unwrap();
+        assert!(rx2.recv().unwrap().is_none());
+        drop(send);
+        handle.join().unwrap();
+
+        let stats = counters.lock().unwrap();
+        assert_eq!(stats.live_providers, 0);
+        assert!(stats.dropped_providers >= 1);
     }
 }
