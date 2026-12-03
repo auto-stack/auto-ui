@@ -218,6 +218,18 @@ impl Host {
             return Err(format!("AC playback directory is unavailable: {}", modules.display()));
         }
         self.ac_play_modules = Some(modules);
+        self.ac_play_a2r = false;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn select_a2r_play_modules(&mut self, modules: std::path::PathBuf) -> Result<(), String> {
+        self.play_admission()?;
+        if !modules.is_dir() {
+            return Err(format!("A2R playback directory is unavailable: {}", modules.display()));
+        }
+        self.ac_play_modules = Some(modules);
+        self.ac_play_a2r = true;
         Ok(())
     }
     pub fn start_user_snapshot(
@@ -301,19 +313,21 @@ impl Host {
                     crate::authoring::spatial::Descriptor::build(&self.editor.document, |o| {
                         self.model(o)
                     })?;
-                crate::authoring::play::Play::new_user_spatial_with_modules(
+                crate::authoring::play::Play::new_user_spatial_with_modules_mode(
                     &self.editor,
                     actors,
                     snapshot,
-                    descriptor,
+                    Some(descriptor),
                     self.ac_play_modules.as_deref(),
+                    self.ac_play_a2r,
                 )?
             } else {
-                crate::authoring::play::Play::new_user_with_modules(
+                crate::authoring::play::Play::new_user_with_modules_mode(
                     &self.editor,
                     actors,
                     snapshot,
                     self.ac_play_modules.as_deref(),
+                    self.ac_play_a2r,
                 )?
             }
         } else {
@@ -641,12 +655,13 @@ impl Host {
                 crate::authoring::spatial::Descriptor::build(&self.editor.document, |o| {
                     self.model(o)
                 })?;
-            let fresh = crate::authoring::play::Play::new_user_spatial_with_modules(
+            let fresh = crate::authoring::play::Play::new_user_spatial_with_modules_mode(
                 &self.editor,
                 old.actors,
                 snapshot,
-                descriptor,
+                Some(descriptor),
                 old.ac_modules(),
+                old.is_a2r(),
             )?;
             self.check_play_cpu_budget(&fresh)?;
             if fresh.audio_cues.is_some() {

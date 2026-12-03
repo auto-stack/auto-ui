@@ -23,6 +23,8 @@ pub struct PlayerConfig {
     pub display: Display,
     #[serde(default)]
     pub ac_modules: Option<String>,
+    #[serde(default)]
+    pub a2r_modules: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,19 +79,11 @@ impl PlayerConfig {
                 "player.json display size {w}x{h} outside {MIN_SIZE}..={MAX_SIZE}"
             ));
         }
-        if let Some(ac) = &self.ac_modules {
-            let ac_path = Path::new(ac);
-            if ac.is_empty()
-                || !ac_path.is_relative()
-                || ac.contains("..")
-                || ac.starts_with('/')
-                || ac.starts_with('\\')
-            {
-                return Err(format!(
-                    "player.json ac_modules {ac:?} must be a relative directory under the exe directory without '..'"
-                ));
-            }
+        if self.ac_modules.is_some() && self.a2r_modules.is_some() {
+            return Err("player.json cannot set both ac_modules and a2r_modules".into());
         }
+        validate_modules_rel(&self.ac_modules, "ac_modules")?;
+        validate_modules_rel(&self.a2r_modules, "a2r_modules")?;
         Ok(())
     }
 
@@ -115,24 +109,54 @@ impl PlayerConfig {
 
     /// Optional precompiled native AC module directory under the exe root.
     pub fn ac_modules_path(&self, root: &Path) -> Result<Option<PathBuf>, String> {
-        let Some(rel) = &self.ac_modules else {
-            return Ok(None);
-        };
-        let path = root.join(rel);
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("ac_modules {rel:?} missing under exe root: {e}"))?;
-        let root = root
-            .canonicalize()
-            .map_err(|e| format!("exe root missing: {e}"))?;
-        if !canonical.starts_with(&root) {
-            return Err("ac_modules escapes the exe root".into());
-        }
-        if !canonical.is_dir() {
-            return Err(format!("ac_modules {rel:?} is not a directory"));
-        }
-        Ok(Some(canonical))
+        resolve_modules_path(root, &self.ac_modules, "ac_modules")
     }
+
+    /// Optional precompiled A2R module directory under the exe root.
+    pub fn a2r_modules_path(&self, root: &Path) -> Result<Option<PathBuf>, String> {
+        resolve_modules_path(root, &self.a2r_modules, "a2r_modules")
+    }
+}
+
+fn validate_modules_rel(value: &Option<String>, field: &str) -> Result<(), String> {
+    if let Some(rel) = value {
+        let rel_path = Path::new(rel);
+        if rel.is_empty()
+            || !rel_path.is_relative()
+            || rel.contains("..")
+            || rel.starts_with('/')
+            || rel.starts_with('\\')
+        {
+            return Err(format!(
+                "player.json {field} {rel:?} must be a relative directory under the exe directory without '..'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_modules_path(
+    root: &Path,
+    value: &Option<String>,
+    field: &str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(rel) = value else {
+        return Ok(None);
+    };
+    let path = root.join(rel);
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("{field} {rel:?} missing under exe root: {e}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("exe root missing: {e}"))?;
+    if !canonical.starts_with(&root) {
+        return Err(format!("{field} escapes the exe root"));
+    }
+    if !canonical.is_dir() {
+        return Err(format!("{field} {rel:?} is not a directory"));
+    }
+    Ok(Some(canonical))
 }
 
 /// The scene's project API must match the configured profile before a Host
@@ -227,5 +251,26 @@ mod tests {
             let cfg: PlayerConfig = serde_json::from_value(bad_raw).expect("parsed");
             assert!(cfg.validate().is_err(), "ac_modules {bad:?} must fail");
         }
+    }
+
+    #[test]
+    fn a2r_modules_field_resolves_and_is_mutually_exclusive_with_ac() {
+        let mut raw = base();
+        raw["a2r_modules"] = serde_json::json!("data/a2r");
+        let config: PlayerConfig = serde_json::from_value(raw.clone()).expect("valid a2r config");
+        config.validate().expect("validated");
+        let root = std::env::temp_dir().join(format!("age-player-a2r-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/a2r")).unwrap();
+        let resolved = config
+            .a2r_modules_path(&root)
+            .expect("resolved")
+            .expect("a2r_modules present");
+        assert!(resolved.starts_with(root.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        raw["ac_modules"] = serde_json::json!("data/ac");
+        let both: PlayerConfig = serde_json::from_value(raw).expect("parsed");
+        assert!(both.validate().is_err(), "ac_modules + a2r_modules must fail");
     }
 }
