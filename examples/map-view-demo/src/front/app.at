@@ -1,0 +1,131 @@
+// examples/map-view-demo/src/front/app.at — PLAN-140 offline GeoJSON MapView demo
+
+use auto.json
+
+widget App {
+    use { package: map_view from "../../../../packages/map-view" }
+
+    msg {
+        Init,
+        LoadValid,
+        LoadInvalid,
+        LoadEmpty,
+        OnMapASelect(str),
+        OnMapAView(str),
+        OnMapBSelect(str),
+        Exit
+    }
+
+    model {
+        validJson str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"beijing\",\"type\":\"Feature\",\"properties\":{\"name\":\"Beijing\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[116.40,39.90]}},{\"id\":\"shanghai\",\"type\":\"Feature\",\"properties\":{\"name\":\"Shanghai\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[121.47,31.23]}},{\"id\":\"zone-hole\",\"type\":\"Feature\",\"properties\":{\"name\":\"DonutZone\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,20.0],[130.0,20.0],[130.0,45.0],[100.0,45.0],[100.0,20.0]],[[110.0,25.0],[120.0,25.0],[120.0,35.0],[110.0,35.0],[110.0,25.0]]]}},{\"id\":\"dup-a\",\"type\":\"Feature\",\"properties\":{\"name\":\"Station\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[114.05,22.54]}},{\"id\":\"dup-b\",\"type\":\"Feature\",\"properties\":{\"name\":\"Station\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[104.06,30.67]}}]}"
+        invalidJson str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"bad-coord\",\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[999.0,0.0]}}]}"
+        emptyJson str = "{\"type\":\"FeatureCollection\",\"features\":[]}"
+
+        activeJson str = ""
+        datasetRev int = 1
+        selectedA str = ""
+        selectedB str = ""
+        centerLonA float = 115.0
+        centerLatA float = 32.0
+        zoomA float = 2.0
+        readbackA str = "selA=- | zoomA=2.0"
+        readbackB str = "selB=-"
+    }
+
+    on {
+        .Init -> {
+            .activeJson = .validJson
+        }
+        .LoadValid -> {
+            .activeJson = .validJson
+            .datasetRev = .datasetRev + 1
+        }
+        .LoadInvalid -> {
+            .activeJson = .invalidJson
+            .datasetRev = .datasetRev + 1
+        }
+        .LoadEmpty -> {
+            .activeJson = .emptyJson
+            .datasetRev = .datasetRev + 1
+            .selectedA = ""
+            .readbackA = f"selA=- | zoomA=${.zoomA}"
+        }
+        .OnMapASelect(payload) -> {
+            try {
+                let req = json.parse(payload)
+                .selectedA = req.featureId
+                .readbackA = f"selA=${.selectedA} | zoomA=${.zoomA}"
+            } catch {}
+        }
+        .OnMapAView(payload) -> {
+            try {
+                let req = json.parse(payload)
+                .centerLonA = req.centerLon
+                .centerLatA = req.centerLat
+                .zoomA = req.zoom
+                .readbackA = f"selA=${.selectedA} | zoomA=${.zoomA}"
+            } catch {}
+        }
+        .OnMapBSelect(payload) -> {
+            try {
+                let req = json.parse(payload)
+                .selectedB = req.featureId
+                .readbackB = f"selB=${.selectedB}"
+            } catch {}
+        }
+        .Exit -> {
+            Process.exit(0)
+        }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2 flex-wrap") {
+                text "MapView Showcase" { style: "text-lg font-semibold text-foreground" }
+                row (style: "items-center gap-2 flex-wrap") {
+                    button "Valid Dataset" { style: "px-2.5 py-1 text-xs rounded border", onclick: .LoadValid }
+                    button "Invalid GeoJSON" { style: "px-2.5 py-1 text-xs rounded border", onclick: .LoadInvalid }
+                    button "Empty Collection" { style: "px-2.5 py-1 text-xs rounded border", onclick: .LoadEmpty }
+                    button "Exit" { style: "px-2.5 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+
+            row (style: "w-full items-center justify-between px-3 py-1.5 rounded bg-muted/30") {
+                text .readbackA { style: "text-xs font-medium text-foreground" }
+                text .readbackB { style: "text-xs font-medium text-foreground" }
+            }
+
+            row (style: "w-full gap-4 items-start") {
+                col (style: "flex-1 min-w-0") {
+                    map-view (
+                        instanceId: "map-a",
+                        geojson: .activeJson,
+                        datasetId: "china-demo",
+                        datasetRevision: .datasetRev,
+                        centerLon: .centerLonA,
+                        centerLat: .centerLatA,
+                        zoom: .zoomA,
+                        selectedId: .selectedA,
+                        title: "Primary Map A",
+                        onselectionRequested: .OnMapASelect,
+                        onviewRequested: .OnMapAView
+                    ) {}
+                }
+                col (style: "flex-1 min-w-0") {
+                    map-view (
+                        instanceId: "map-b",
+                        geojson: .validJson,
+                        datasetId: "china-ref",
+                        datasetRevision: 1,
+                        centerLon: 115.0,
+                        centerLat: 32.0,
+                        zoom: 2.0,
+                        selectedId: .selectedB,
+                        title: "Secondary Map B",
+                        onselectionRequested: .OnMapBSelect
+                    ) {}
+                }
+            }
+        }
+    }
+}

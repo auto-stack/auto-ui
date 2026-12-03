@@ -59,6 +59,7 @@ language repository's `docs/specs/auto-ui/project.md`.
 - [SearchableSelect](ui/searchable-select.md) — controlled single-select combobox with substring filtering, ID-based selection/clear, IME & keyboard guards, and FormField focus-anchor seam (PLAN-137).
 - [FormFieldLayout](ui/form-field.md) — shared form field wrapper with label, description, required/error presentation, validation focus routing, and PromptDialog/PropertyInspector adoption (PLAN-138).
 - [ChartWidgets](ui/chart-widgets.md) — official `packages/chart-widgets/` chart library (`ChartFrame`, `BarChart`, `LineChart`, `AreaChart`, `DonutChart`, `chart_geom`) with signed-domain geometry, zero `stylekit` dependency, and `024-charts` + AutoCharts consumer gates (PLAN-139).
+- [MapView](ui/map-view.md) — official `packages/map-view/` offline GeoJSON vector map widget (`MapView`, `map_geom`) with hole-aware hit-testing, controlled viewport/selection events, invalid-replacement lock, and AutoWeather city-list integration (PLAN-140).
 
 ## Structure closure (PLAN-014)
 

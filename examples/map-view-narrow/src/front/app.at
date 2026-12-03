@@ -1,0 +1,63 @@
+// examples/map-view-narrow/src/front/app.at — 420x560 narrow viewport MapView test
+
+use auto.json
+
+widget App {
+    use { package: map_view from "../../../../packages/map-view" }
+
+    msg { Init, OnSelect(str), ToggleEmpty, Exit }
+
+    model {
+        validJson str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"beijing\",\"type\":\"Feature\",\"properties\":{\"name\":\"Beijing\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[116.40,39.90]}},{\"id\":\"shanghai\",\"type\":\"Feature\",\"properties\":{\"name\":\"Shanghai\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[121.47,31.23]}}]}"
+        emptyJson str = "{\"type\":\"FeatureCollection\",\"features\":[]}"
+        curJson str = ""
+        isEmptyMode bool = false
+        selectedId str = "beijing"
+    }
+
+    computed {
+        empty_btn_label => if .isEmptyMode { "Restore Cities" } else { "Show Empty" }
+    }
+
+    on {
+        .Init -> {
+            .curJson = .validJson
+        }
+        .OnSelect(payload) -> {
+            try {
+                let req = json.parse(payload)
+                .selectedId = req.featureId
+            } catch {}
+        }
+        .ToggleEmpty -> {
+            .isEmptyMode = !(.isEmptyMode)
+            .curJson = if .isEmptyMode { .emptyJson } else { .validJson }
+        }
+        .Exit -> {
+            Process.exit(0)
+        }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-3 gap-2") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "Narrow Map" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-1") {
+                    button .empty_btn_label { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            map-view (
+                instanceId: "narrow-map",
+                geojson: .curJson,
+                centerLon: 118.0,
+                centerLat: 35.0,
+                zoom: 3.0,
+                selectedId: .selectedId,
+                title: "City Map",
+                emptyLabel: "暂无城市标记",
+                onselectionRequested: .OnSelect
+            ) {}
+        }
+    }
+}

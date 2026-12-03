@@ -1,0 +1,6 @@
+name: "map_view"
+version: "0.1.0"
+description: "Offline GeoJSON vector MapView widget for AutoUI"
+scene: "ui"
+render: "vue"
+title: "MapView"
