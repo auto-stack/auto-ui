@@ -2135,8 +2135,8 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
         )
         .expect_err("follow-up charged op in same tripped callback must stay refused");
     assert!(
-        followup_err.detail.contains("age-gfx.credits"),
-        "expected sticky age-gfx.credits refusal, got {followup_err:?}"
+        followup_err.detail.contains("already tripped"),
+        "expected sticky already-tripped refusal, got {followup_err:?}"
     );
     assert!(
         state.borrow().refused_budget_calls > refused_before_followup,
@@ -2375,11 +2375,9 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
     let err_corrupt = AcAssetGuest::open_topdown(Rc::clone(&tamper_mod), tamper_b.path(), &desc)
         .err()
         .expect("corrupt PNG must be refused");
-    assert!(
-        err_corrupt.detail.contains("age-gfx.image-bad-png")
-            || err_corrupt.detail.contains("png")
-            || err_corrupt.detail.contains("PNG"),
-        "expected named bad-png refusal, got {err_corrupt:?}"
+    assert_eq!(
+        err_corrupt.code, "age-gfx.image-bad-png",
+        "expected age-gfx.image-bad-png refusal, got {err_corrupt:?}"
     );
 
     // Valid 1x1 PNG with wrong SHA-256 -> refused by frozen `main.ac-assets.json` closure!
@@ -2487,6 +2485,8 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
         }))
         .expect("recovered guest ticks cleanly");
     assert_eq!(rec_state.borrow().credits_used, 32);
+    assert!(rec_state.borrow().neutral.row(1).expect("player").world[0] > 4.0);
+    assert_eq!(rec_state.borrow().neutral.publishes().len(), 1);
 
     println!(
         "PLAN103_AC_TIMING test=v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery runs=20 v1_x5={v1_tick5_x:.4} v2_x5={v2_tick5_x:.4} ms={}",

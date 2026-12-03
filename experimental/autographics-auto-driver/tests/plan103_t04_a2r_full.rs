@@ -2253,7 +2253,7 @@ fn v_t4_s04_s05_a2r_20_runs_cold_bundle_source_invalidation_and_recovery() {
     copy_a2r_bundle_files(&prebuilt.join("a2r-ui058-player"), &bad_manifest_dir, "main");
     fs::write(
         bad_manifest_dir.join("main.a2r-assets.json"),
-        b"{\"abi\":\"a2r.assets/1\",\"module_sha256\":\"0000\",\"assets\":{}}",
+        b"{\"abi\":\"age.a2r.assets/1\",\"module_sha256\":\"0000\",\"assets\":{}}",
     )
     .expect("tamper main.a2r-assets.json");
     let err_bad_manifest = A2rAssetModule::load_topdown(
@@ -2357,6 +2357,8 @@ fn v_t4_s04_s05_a2r_20_runs_cold_bundle_source_invalidation_and_recovery() {
         }))
         .expect("recovered A2R guest ticks cleanly");
     assert_eq!(rec_state.borrow().credits_used, 32);
+    assert!(rec_state.borrow().neutral.row(1).expect("player").world[0] > 4.0);
+    assert_eq!(rec_state.borrow().neutral.publishes().len(), 1);
 
     println!(
         "PLAN103_A2R_TIMING test=v_t4_s04_s05_a2r_20_runs_cold_bundle_source_invalidation_and_recovery runs=20 v1_x5={v1_tick5_x:.4} v2_x5={v2_tick5_x:.4} ms={}",
