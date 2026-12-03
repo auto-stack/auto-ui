@@ -943,7 +943,8 @@ impl AcGuestEngine {
             return Ok(());
         };
         admit_services(&receipt.services, grants, &provider.services())?;
-        self.host = Some(HostRuntime::new(
+        self.host = Some(HostRuntime::new_for_table_abi(
+            &receipt.table_abi,
             provider,
             self.roots.len(),
             host_table_call,

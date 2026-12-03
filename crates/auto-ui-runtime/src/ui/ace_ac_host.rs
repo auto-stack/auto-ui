@@ -193,9 +193,26 @@ impl HostRuntime {
         instances: usize,
         call: unsafe extern "system" fn(i64, u32, u32, *mut HostFrame) -> i32,
     ) -> Box<Self> {
+        Self::new_for_table_abi(acmod_host::LEGACY_TABLE_ABI_NAME, provider, instances, call)
+    }
+
+    pub fn new_for_table_abi(
+        table_abi: &str,
+        provider: Box<dyn AcHostProvider>,
+        instances: usize,
+        call: unsafe extern "system" fn(i64, u32, u32, *mut HostFrame) -> i32,
+    ) -> Box<Self> {
+        let table = match table_abi {
+            acmod_host::WIDGET_PROCESS_TABLE_ABI_NAME => HostTable::with_widget_process(0, call),
+            acmod_host::IMAGE_TABLE_ABI_NAME => HostTable::with_image_assets(0, call),
+            acmod_host::MODEL_TABLE_ABI_NAME => HostTable::with_model_assets(0, call),
+            acmod_host::GRAPHICS_TABLE_ABI_NAME => HostTable::with_graphics(0, call),
+            acmod_host::ASSET_TABLE_ABI_NAME => HostTable::with_assets(0, call),
+            _ => HostTable::new(acmod_host::LEGACY_SERVICE_COUNT, 0, call),
+        };
         Box::new(HostRuntime {
             provider,
-            table: Box::new(HostTable::new(acmod_host::LEGACY_SERVICE_COUNT, 0, call)),
+            table: Box::new(table),
             instances: (0..instances)
                 .map(|_| InstanceHost {
                     generation: 1,
@@ -893,13 +910,15 @@ impl UiAcHostProvider {
     /// `fs.join`. The other editor services and `fs.tree` are refused at
     /// admission (`ac.host.service-missing`), never inside a handler.
     pub fn serves(symbol: &str) -> bool {
-        const SERVED: [&str; 6] = [
+        const SERVED: [&str; 8] = [
             "auto.widget.editor.cursor-line.v1",
             "auto.widget.editor.cursor-col.v1",
             "auto.widget.editor.selection-len.v1",
             "auto.widget.file.exists.v1",
             "auto.widget.file.read-text.v1",
             "auto.widget.file.write-text.v1",
+            "auto.widget.process.exit.v1",
+            "auto.widget.env.get.v1",
         ];
         symbol.starts_with("auto.http.")
             || symbol == "auto.widget.fs.join.v1"
@@ -945,6 +964,30 @@ impl AcHostProvider for UiAcHostProvider {
         };
         if !self.services().contains(&service) {
             return Err(acmod_host::ST_UNSUPPORTED);
+        }
+        if spec.symbol == "auto.widget.process.exit.v1" {
+            let code = match args.first() {
+                Some(HostArgValue::Int(v)) => i32::try_from(*v).unwrap_or(*v as i32),
+                _ => return Err(acmod_host::ST_FRAME),
+            };
+            let mut host = self
+                .editor
+                .lock()
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
+            host.process_exit(code)
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
+            return Ok(HostStart::Done(Ok(HostValue::Unit)));
+        }
+        if spec.symbol == "auto.widget.env.get.v1" {
+            let name = Self::text(args, 0)?;
+            let mut host = self
+                .editor
+                .lock()
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
+            let value = host
+                .env_get(&name)
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
+            return Ok(HostStart::Done(Ok(HostValue::Text(value))));
         }
         if spec.capability == "widget.host/1" {
             return self.file_call(instance, &spec.symbol, args);
@@ -1294,6 +1337,8 @@ mod tests {
                 "auto.widget.file.read-text.v1",
                 "auto.widget.file.write-text.v1",
                 "auto.widget.fs.join.v1",
+                "auto.widget.process.exit.v1",
+                "auto.widget.env.get.v1",
             ]
         );
     }

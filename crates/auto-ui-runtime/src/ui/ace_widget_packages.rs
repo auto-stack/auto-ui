@@ -1004,7 +1004,7 @@ widget App { view { text verdict() {} } }
             provider: None,
         }];
         // The sibling module is absent: nothing is invented.
-        append_project_dependencies(&root, &mut units).expect("dependency walk");
+        append_project_dependencies(&root, &mut units, &BTreeMap::new()).expect("dependency walk");
         assert_eq!(units.len(), 1, "an unresolved sibling module adds no unit");
 
         std::fs::write(
@@ -1012,7 +1012,7 @@ widget App { view { text verdict() {} } }
             "pub fn mark(id str) str { return id + \"!\" }\n",
         )
         .expect("sibling module in the parent of the importer");
-        append_project_dependencies(&root, &mut units).expect("dependency walk");
+        append_project_dependencies(&root, &mut units, &BTreeMap::new()).expect("dependency walk");
         let found = units
             .iter()
             .find(|unit| unit.package == "components" && unit.id == "tree_util")

@@ -3970,6 +3970,7 @@ impl NodeDesktopBridge {
         // 116 合同补上（幂等：已改写的单元二次通过无操作）。
         for unit in &mut units {
             unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
+            unit.source = super::ace_source_prep::copy_reused_list_stores(&unit.source);
         }
         // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
         // 里做这一步；这里的整应用此前只看入口单元。
