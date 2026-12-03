@@ -387,6 +387,132 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         }
     }
 
+    fn editor_edit(&mut self, key: &str, start: i32, end: i32, text: &str) -> Result<bool, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_edit(
+                &sk,
+                start.max(0) as usize,
+                end.max(0) as usize,
+                text,
+            ))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, start, end, text);
+            Err(HostError::Io("code_editor_edit: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_delta(&mut self, key: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            crate::ui::code_editor::code_editor_delta(&sk)
+                .ok_or_else(|| HostError::Io(format!("code_editor_delta: no editor registered for key {key:?}")))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = key;
+            Err(HostError::Io("code_editor_delta: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_load_file(&mut self, key: &str, path: &str) -> Result<i32, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            let loaded = crate::ui::code_editor::code_editor_load_file(&sk, path)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(-1);
+            Ok(loaded)
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, path);
+            Err(HostError::Io("code_editor_load_file: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_save(&mut self, key: &str, path: &str) -> Result<bool, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_save(&sk, path))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, path);
+            Err(HostError::Io("code_editor_save: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_set_cursor(&mut self, key: &str, line: i32, col: i32) -> Result<bool, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_set_cursor(
+                &sk,
+                line.max(0) as usize,
+                col.max(0) as usize,
+            ))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, line, col);
+            Err(HostError::Io("code_editor_set_cursor: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_find(&mut self, key: &str) -> Result<bool, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_find(&sk))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = key;
+            Err(HostError::Io("code_editor_find: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn diff_snapshots(&mut self, key_a: &str, key_b: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let ska = Self::editor_key(key_a);
+            let skb = Self::editor_key(key_b);
+            Ok(crate::ui::code_editor::diff::envelope::diff_snapshots_envelope(&ska, &skb))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key_a, key_b);
+            Err(HostError::Io("diff_snapshots: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn scroll_to(&mut self, handle: &str, axis: &str, offset: f32) -> Result<bool, HostError> {
+        let axis = if axis == "x" {
+            crate::ui::scroll::Axis::X
+        } else {
+            crate::ui::scroll::Axis::Y
+        };
+        crate::ui::scroll::enqueue_intent(
+            handle,
+            crate::ui::scroll::ScrollIntent::ScrollTo {
+                axis,
+                offset: offset as f64,
+                source: crate::ui::scroll::ScrollSource::Programmatic,
+            },
+        );
+        Ok(true)
+    }
+
+    fn shell_add_recent(&mut self, path: &str) -> Result<bool, HostError> {
+        Ok(auto_lang_core::vm::native::shell_add_recent(path))
+    }
+
     fn console_log(&mut self, line: &str) -> Result<(), HostError> {
         auto_lang_core::vm::ui_console::ui_console_push(line);
         Ok(())
@@ -440,6 +566,14 @@ impl WidgetHostProvider for UiWidgetHostProvider {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         Ok(i32::try_from(secs.min(i32::MAX as u64)).unwrap_or(i32::MAX))
+    }
+
+    fn frame_begin_ms(&mut self) -> Result<i64, HostError> {
+        Ok(crate::ui::frame_bench::frame_begin_ms())
+    }
+
+    fn frame_present_ms(&mut self) -> Result<i64, HostError> {
+        Ok(crate::ui::frame_bench::frame_present_ms())
     }
 
     fn storage_get(&mut self, key: &str) -> Result<String, HostError> {

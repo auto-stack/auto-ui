@@ -218,6 +218,7 @@ pub struct Play {
     order: Vec<Node>,
     vm: Option<Execution>,
     ac_modules: Option<PathBuf>,
+    a2r_mode: bool,
     queue: VecDeque<Call>,
     read: Vec<Scalar>,
     active: bool,
@@ -270,16 +271,32 @@ impl Play {
         Self::new_user_with_modules(e, actors, snapshot, None)
     }
 
+    pub(crate) fn new_user_with_modules_mode(
+        e: &Editor,
+        actors: [Option<u64>; 2],
+        snapshot: super::behavior::SourceSnapshot,
+        modules: Option<&Path>,
+        a2r: bool,
+    ) -> Result<Self, String> {
+        if snapshot.version != super::behavior::VERSION {
+            return Err("spatial behavior requires the actual-resource constructor".into());
+        }
+        Self::new_user_with_spatial_mode(e, actors, snapshot, None, modules, a2r)
+    }
+
     pub(crate) fn new_user_with_modules(
         e: &Editor,
         actors: [Option<u64>; 2],
         snapshot: super::behavior::SourceSnapshot,
         modules: Option<&Path>,
     ) -> Result<Self, String> {
-        if snapshot.version != super::behavior::VERSION {
-            return Err("spatial behavior requires the actual-resource constructor".into());
-        }
-        Self::new_user_with_spatial(e, actors, snapshot, None, modules)
+        Self::new_user_with_modules_mode(
+            e,
+            actors,
+            snapshot,
+            modules,
+            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+        )
     }
     /// The actual-resource constructor: the accepted document, its immutable
     /// payloads and the frozen spatial descriptor are the only inputs. Public so
@@ -294,6 +311,47 @@ impl Play {
         Self::new_user_spatial_with_modules(e, actors, snapshot, descriptor, None)
     }
 
+    pub(crate) fn new_user_spatial_with_modules_mode(
+        e: &Editor,
+        actors: [Option<u64>; 2],
+        snapshot: super::behavior::SourceSnapshot,
+        descriptor: Option<super::spatial::Descriptor>,
+        modules: Option<&Path>,
+        a2r: bool,
+    ) -> Result<Self, String> {
+        if let Some(descriptor) = descriptor {
+            if snapshot.version != super::behavior::VERSION2
+                && snapshot.version != super::behavior::VERSION3
+                && snapshot.version != super::behavior::VERSION4
+                && snapshot.version != super::behavior::VERSION5
+                && snapshot.version != super::behavior::CHARACTER_VERSION
+                && snapshot.version != super::behavior::CHARACTER3_VERSION
+                && snapshot.version != super::behavior::CAMERA2_VERSION
+                && snapshot.version != super::behavior::CAMERA3_VERSION
+                && snapshot.version != super::behavior::OBJECTS2_VERSION
+                && snapshot.version != super::behavior::OBJECTS3_VERSION
+                && snapshot.version != super::behavior::TRIGGERS2_VERSION
+                && snapshot.version != super::behavior::TRIGGERS3_VERSION
+                && snapshot.version != super::behavior::SPRITES2_VERSION
+                && snapshot.version != super::behavior::NODE_ANIMATION3_VERSION
+                && snapshot.version != super::behavior::AUDIO2_VERSION
+                && snapshot.version != super::behavior::AUDIO3_VERSION
+                && snapshot.version != super::behavior::HUD2_VERSION
+                && snapshot.version != super::behavior::HUD3_VERSION
+                && snapshot.version != super::behavior::PRESENTATION2_VERSION
+                && snapshot.version != super::behavior::COMPONENTS2_VERSION
+                && snapshot.version != super::behavior::COMPONENTS3_VERSION
+                && snapshot.version != super::behavior::TOPDOWN2_VERSION
+            {
+                return Err("spatial constructor API mismatch".into());
+            }
+            descriptor.validate(&e.document)?;
+            Self::new_user_with_spatial_mode(e, actors, snapshot, Some(descriptor), modules, a2r)
+        } else {
+            Self::new_user_with_spatial_mode(e, actors, snapshot, None, modules, a2r)
+        }
+    }
+
     pub(crate) fn new_user_spatial_with_modules(
         e: &Editor,
         actors: [Option<u64>; 2],
@@ -301,33 +359,14 @@ impl Play {
         descriptor: super::spatial::Descriptor,
         modules: Option<&Path>,
     ) -> Result<Self, String> {
-        if snapshot.version != super::behavior::VERSION2
-            && snapshot.version != super::behavior::VERSION3
-            && snapshot.version != super::behavior::VERSION4
-            && snapshot.version != super::behavior::VERSION5
-            && snapshot.version != super::behavior::CHARACTER_VERSION
-            && snapshot.version != super::behavior::CHARACTER3_VERSION
-            && snapshot.version != super::behavior::CAMERA2_VERSION
-            && snapshot.version != super::behavior::CAMERA3_VERSION
-            && snapshot.version != super::behavior::OBJECTS2_VERSION
-            && snapshot.version != super::behavior::OBJECTS3_VERSION
-            && snapshot.version != super::behavior::TRIGGERS2_VERSION
-            && snapshot.version != super::behavior::TRIGGERS3_VERSION
-            && snapshot.version != super::behavior::SPRITES2_VERSION
-            && snapshot.version != super::behavior::NODE_ANIMATION3_VERSION
-            && snapshot.version != super::behavior::AUDIO2_VERSION
-            && snapshot.version != super::behavior::AUDIO3_VERSION
-            && snapshot.version != super::behavior::HUD2_VERSION
-            && snapshot.version != super::behavior::HUD3_VERSION
-            && snapshot.version != super::behavior::PRESENTATION2_VERSION
-            && snapshot.version != super::behavior::COMPONENTS2_VERSION
-            && snapshot.version != super::behavior::COMPONENTS3_VERSION
-            && snapshot.version != super::behavior::TOPDOWN2_VERSION
-        {
-            return Err("spatial constructor API mismatch".into());
-        }
-        descriptor.validate(&e.document)?;
-        Self::new_user_with_spatial(e, actors, snapshot, Some(descriptor), modules)
+        Self::new_user_spatial_with_modules_mode(
+            e,
+            actors,
+            snapshot,
+            Some(descriptor),
+            modules,
+            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+        )
     }
 
     /// PLAN-1103: explicit A2R world build lane (tests/driver).
@@ -395,9 +434,26 @@ impl Play {
     fn new_user_with_spatial(
         e: &Editor,
         actors: [Option<u64>; 2],
+        snapshot: super::behavior::SourceSnapshot,
+        descriptor: Option<super::spatial::Descriptor>,
+        modules: Option<&Path>,
+    ) -> Result<Self, String> {
+        Self::new_user_with_spatial_mode(
+            e,
+            actors,
+            snapshot,
+            descriptor,
+            modules,
+            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+        )
+    }
+    fn new_user_with_spatial_mode(
+        e: &Editor,
+        actors: [Option<u64>; 2],
         mut snapshot: super::behavior::SourceSnapshot,
         descriptor: Option<super::spatial::Descriptor>,
         modules: Option<&Path>,
+        a2r: bool,
     ) -> Result<Self, String> {
         let api = super::behavior::Api::parse(&snapshot.version)?;
         if api != super::behavior::Api::Topdown2V1
@@ -433,7 +489,7 @@ impl Play {
         }
         snapshot.base_scene = Some(base);
         let source = snapshot.source.clone();
-        let mut play = Self::new_program(e, actors, &source, Some(snapshot), modules)?;
+        let mut play = Self::new_program_with_mode(e, actors, &source, Some(snapshot), modules, a2r)?;
         if let Some(descriptor) = descriptor {
             let position = play
                 .queue
@@ -727,6 +783,23 @@ impl Play {
         user_source: Option<super::behavior::SourceSnapshot>,
         modules: Option<&Path>,
     ) -> Result<Self, String> {
+        Self::new_program_with_mode(
+            e,
+            actors,
+            source,
+            user_source,
+            modules,
+            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+        )
+    }
+    fn new_program_with_mode(
+        e: &Editor,
+        actors: [Option<u64>; 2],
+        source: &str,
+        user_source: Option<super::behavior::SourceSnapshot>,
+        modules: Option<&Path>,
+        a2r: bool,
+    ) -> Result<Self, String> {
         if e.pending() {
             return Err("pending transaction".into());
         }
@@ -781,7 +854,7 @@ impl Play {
             source,
             user_source.as_ref(),
             modules,
-            std::env::var_os("AUTO_UI_PLAY_A2R").is_some(),
+            a2r,
         )?;
         let compile_us = vm.compile_us();
         let ord = |id: Option<u64>| {
@@ -858,6 +931,7 @@ impl Play {
             order,
             vm: Some(vm),
             ac_modules: modules.map(Path::to_owned),
+            a2r_mode: modules.is_some() && a2r,
             queue,
             read: vec![],
             active: false,
@@ -921,6 +995,12 @@ impl Play {
     }
     pub fn ac_modules(&self) -> Option<&Path> {
         self.ac_modules.as_deref()
+    }
+    pub fn is_a2r(&self) -> bool {
+        self.a2r_mode
+    }
+    pub fn backend_name(&self) -> &'static str {
+        self.vm.as_ref().map_or("none", Execution::backend_name)
     }
     pub fn pending(&self) -> bool {
         self.transaction.is_some()

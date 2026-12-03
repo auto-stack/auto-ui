@@ -103,6 +103,12 @@ pub trait AcHostProvider: Send + Sync {
     fn set_app_backend(&mut self, _spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
         Ok(())
     }
+
+    /// PLAN-146: attach an in-process photo-only backend session for packages
+    /// declaring `photo_root` without `src/back/api.at`.
+    fn set_photo_backend(&mut self, _app_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A suspended dispatch that replayed to a commit.
@@ -1079,6 +1085,16 @@ impl AcHostProvider for UiAcHostProvider {
 
     fn set_app_backend(&mut self, spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
         let session = std::sync::Arc::new(crate::back_proxy::native_files::open_app(&spec)?);
+        let mut http = self
+            .http
+            .lock()
+            .map_err(|_| "ace.host.http: provider lock poisoned".to_string())?;
+        http.set_backend(Some(session));
+        Ok(())
+    }
+
+    fn set_photo_backend(&mut self, app_id: &str) -> Result<(), String> {
+        let session = std::sync::Arc::new(crate::back_proxy::native_files::open_photo_only(app_id)?);
         let mut http = self
             .http
             .lock()

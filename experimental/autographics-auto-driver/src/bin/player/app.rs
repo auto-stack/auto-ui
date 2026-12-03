@@ -70,6 +70,11 @@ pub struct App {
     last_focus_request: Instant,
     /// Process start, for the startup-grace window below.
     started_at: Instant,
+    /// Verified AC world receipt metadata (`world_abi`, `module_sha256`) when
+    /// `player.json` configures `ac_modules`.
+    ac_receipt: Option<(String, String)>,
+    /// Observed execution backend name (`"ac"` or `"sdk"`).
+    behavior_backend: Option<&'static str>,
 }
 
 /// Auto pauses are transient by construction: the pause already cleared held
@@ -115,6 +120,8 @@ impl App {
             last_resize: Instant::now(),
             last_focus_request: Instant::now(),
             started_at: Instant::now(),
+            ac_receipt: None,
+            behavior_backend: None,
         }
     }
 
@@ -122,7 +129,11 @@ impl App {
     /// best effort — a logging failure never blocks the game.
     pub fn log(&self, line: &str) {
         let path = self.user_data.join("player-log.txt");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             use std::io::Write;
             let _ = writeln!(
                 f,
@@ -140,13 +151,23 @@ impl App {
     /// for every bad layout: no window content exists before this passes.
     fn enter_game(&mut self, e: &ActiveEventLoop) -> Result<(), String> {
         self.log(&format!(
-            "launch game_id={} profile={} scene={:?} exe_root={:?}",
-            self.config.game_id, self.config.profile, self.config.scene, self.root
+            "launch game_id={} profile={} scene={:?} ac_modules={:?} a2r_modules={:?} exe_root={:?}",
+            self.config.game_id,
+            self.config.profile,
+            self.config.scene,
+            self.config.ac_modules,
+            self.config.a2r_modules,
+            self.root
         ));
         let scene = self.config.scene_path(&self.root)?;
-        let (doc, assets, code, _) =
+        let ac_dir = self.config.ac_modules_path(&self.root)?;
+        let a2r_dir = self.config.a2r_modules_path(&self.root)?;
+        let (doc, assets, code, _) = if ac_dir.is_some() || a2r_dir.is_some() {
+            Storage::load_project_for_ac(&scene, &Default::default())
+        } else {
             Storage::load_project(&scene, &Default::default())
-                .map_err(|e| format!("scene load failed: {e}"))?;
+        }
+        .map_err(|e| format!("scene load failed: {e}"))?;
         let expected = config::profile_api(&self.config.profile);
         let binding = doc
             .behavior
@@ -161,6 +182,23 @@ impl App {
         let two_d = self.config.two_d();
         let (w, h) = (self.config.display.width, self.config.display.height);
         let mut host = Host::with_project_player(doc, assets, code, two_d, [w as f32, h as f32])?;
+        if let Some(dir) = &ac_dir {
+            #[cfg(windows)]
+            host.select_ac_play_modules(dir.clone())?;
+            #[cfg(not(windows))]
+            {
+                let _ = dir;
+                return Err("AC playback requires Windows".into());
+            }
+        } else if let Some(dir) = &a2r_dir {
+            #[cfg(windows)]
+            host.select_a2r_play_modules(dir.clone())?;
+            #[cfg(not(windows))]
+            {
+                let _ = dir;
+                return Err("A2R playback requires Windows".into());
+            }
+        }
         let window = Arc::new(
             e.create_window(
                 Window::default_attributes()
@@ -179,10 +217,54 @@ impl App {
             .map_err(|e| format!("{e:?}"))?;
         host.rt.set_window_format(target.format());
         host.start_selected_play()?;
+        let backend = host
+            .play
+            .as_ref()
+            .map(|p| p.backend_name())
+            .unwrap_or("none");
+        if ac_dir.is_some() && backend != "ac" {
+            return Err(format!(
+                "AC playback required by player.json ac_modules, got backend {backend:?}"
+            ));
+        }
+        if a2r_dir.is_some() && backend != "a2r" {
+            return Err(format!(
+                "A2R playback required by player.json a2r_modules, got backend {backend:?}"
+            ));
+        }
+        self.behavior_backend = Some(backend);
+        if let Some((dir, receipt_file, abi_key, label)) = ac_dir
+            .as_ref()
+            .map(|d| (d, "world.acmod.json", "world_abi", "AC"))
+            .or_else(|| {
+                a2r_dir
+                    .as_ref()
+                    .map(|d| (d, "world.a2rmod.json", "abi", "A2R"))
+            })
+        {
+            let receipt_text = std::fs::read_to_string(dir.join(receipt_file))
+                .map_err(|e| format!("{label} receipt unreadable after load: {e}"))?;
+            let receipt: serde_json::Value = serde_json::from_str(&receipt_text)
+                .map_err(|e| format!("{label} receipt invalid after load: {e}"))?;
+            let world_abi = receipt[abi_key]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string();
+            let module_sha = receipt["module"]["sha256"]
+                .as_str()
+                .or_else(|| receipt["module_sha256"].as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            self.ac_receipt = Some((world_abi.clone(), module_sha.clone()));
+            self.log(&format!(
+                "run started (Playing) backend={backend} world_abi={world_abi} module_sha256={module_sha}"
+            ));
+        } else {
+            self.log(&format!("run started (Playing) backend={backend}"));
+        }
         self.host = Some(host);
         self.window = Some(window);
         self.target = Some(target);
-        self.log("run started (Playing)");
         Ok(())
     }
 
@@ -335,8 +417,8 @@ impl ApplicationHandler for App {
                     // not machine capacity: under a loaded box the backlog
                     // pause is environmental, so QA auto-resumes it for the
                     // whole run; the product keeps the 10s startup grace.
-                    let grace = self.qa.is_some()
-                        || self.started_at.elapsed() < Duration::from_secs(10);
+                    let grace =
+                        self.qa.is_some() || self.started_at.elapsed() < Duration::from_secs(10);
                     let prefixes: [(&str, bool); 3] = [
                         ("auto-Pause: resize/DPI", true),
                         ("auto-Pause: display gap", true),
@@ -375,12 +457,34 @@ impl ApplicationHandler for App {
                     e.exit();
                     return;
                 }
+                if self.config.ac_modules.is_some() || self.config.a2r_modules.is_some() {
+                    let expected = if self.config.a2r_modules.is_some() {
+                        "a2r"
+                    } else {
+                        "ac"
+                    };
+                    if let Some(play) = h.play.as_ref() {
+                        if play.state == State::Faulted {
+                            if let Some(err) = play.error.as_ref() {
+                                self.error = Some(err.clone());
+                                e.exit();
+                                return;
+                            }
+                        }
+                        let backend = play.backend_name();
+                        if backend != expected {
+                            self.error = Some(format!(
+                                "playback fell back to {backend:?} instead of {expected:?} during play"
+                            ));
+                            e.exit();
+                            return;
+                        }
+                    }
+                }
                 self.frames += 1;
                 if self.sabotage {
                     if let Some(play) = h.play.as_mut() {
-                        if play.state
-                            == autographics_auto_driver::authoring::play::State::Running
-                        {
+                        if play.state == autographics_auto_driver::authoring::play::State::Running {
                             let _ = play.dispatch(
                                 autographics_auto_driver::authoring::play::Action::default(),
                             );
@@ -449,6 +553,11 @@ pub fn finalize(mut app: App, loop_error: Option<String>) -> i32 {
         let data = json!({
             "schema": "age-game-player-qa/1",
             "script": app.qa.as_ref().map(|q| q.script_name()),
+            "behavior_backend": app.behavior_backend,
+            "ac_modules": app.config.ac_modules,
+            "a2r_modules": app.config.a2r_modules,
+            "ac_world_abi": app.ac_receipt.as_ref().map(|(abi, _)| abi),
+            "ac_module_sha256": app.ac_receipt.as_ref().map(|(_, sha)| sha),
             "records": app.qa.as_ref().map(|q| &q.records),
             "key_log": app.qa.as_ref().map(|q| q.key_log.borrow().clone()),
             "sabotage": app.sabotage,

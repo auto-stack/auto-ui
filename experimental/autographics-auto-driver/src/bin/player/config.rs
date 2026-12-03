@@ -21,6 +21,10 @@ pub struct PlayerConfig {
     pub scene: String,
     pub profile: String,
     pub display: Display,
+    #[serde(default)]
+    pub ac_modules: Option<String>,
+    #[serde(default)]
+    pub a2r_modules: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,8 +38,8 @@ pub struct Display {
 impl PlayerConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("player.json unreadable: {e}"))?;
-        let config: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("player.json invalid: {e}"))?;
+        let config: Self =
+            serde_json::from_slice(&bytes).map_err(|e| format!("player.json invalid: {e}"))?;
         config.validate()?;
         Ok(config)
     }
@@ -75,6 +79,11 @@ impl PlayerConfig {
                 "player.json display size {w}x{h} outside {MIN_SIZE}..={MAX_SIZE}"
             ));
         }
+        if self.ac_modules.is_some() && self.a2r_modules.is_some() {
+            return Err("player.json cannot set both ac_modules and a2r_modules".into());
+        }
+        validate_modules_rel(&self.ac_modules, "ac_modules")?;
+        validate_modules_rel(&self.a2r_modules, "a2r_modules")?;
         Ok(())
     }
 
@@ -97,6 +106,57 @@ impl PlayerConfig {
         }
         Ok(canonical)
     }
+
+    /// Optional precompiled native AC module directory under the exe root.
+    pub fn ac_modules_path(&self, root: &Path) -> Result<Option<PathBuf>, String> {
+        resolve_modules_path(root, &self.ac_modules, "ac_modules")
+    }
+
+    /// Optional precompiled A2R module directory under the exe root.
+    pub fn a2r_modules_path(&self, root: &Path) -> Result<Option<PathBuf>, String> {
+        resolve_modules_path(root, &self.a2r_modules, "a2r_modules")
+    }
+}
+
+fn validate_modules_rel(value: &Option<String>, field: &str) -> Result<(), String> {
+    if let Some(rel) = value {
+        let rel_path = Path::new(rel);
+        if rel.is_empty()
+            || !rel_path.is_relative()
+            || rel.contains("..")
+            || rel.starts_with('/')
+            || rel.starts_with('\\')
+        {
+            return Err(format!(
+                "player.json {field} {rel:?} must be a relative directory under the exe directory without '..'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_modules_path(
+    root: &Path,
+    value: &Option<String>,
+    field: &str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(rel) = value else {
+        return Ok(None);
+    };
+    let path = root.join(rel);
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("{field} {rel:?} missing under exe root: {e}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("exe root missing: {e}"))?;
+    if !canonical.starts_with(&root) {
+        return Err(format!("{field} escapes the exe root"));
+    }
+    if !canonical.is_dir() {
+        return Err(format!("{field} {rel:?} is not a directory"));
+    }
+    Ok(Some(canonical))
 }
 
 /// The scene's project API must match the configured profile before a Host
@@ -125,8 +185,7 @@ mod tests {
 
     #[test]
     fn valid_config_parses_and_resolves_relative_scene() {
-        let config: PlayerConfig =
-            serde_json::from_value(base()).expect("valid config");
+        let config: PlayerConfig = serde_json::from_value(base()).expect("valid config");
         config.validate().expect("validated");
         assert!(config.two_d());
         let root = std::env::temp_dir().join("age-player-config-root");
@@ -168,5 +227,50 @@ mod tests {
         let mut raw = base();
         raw["extra"] = serde_json::json!(1);
         assert!(serde_json::from_value::<PlayerConfig>(raw).is_err());
+    }
+
+    #[test]
+    fn ac_modules_field_resolves_under_root_and_rejects_bad_paths() {
+        let mut raw = base();
+        raw["ac_modules"] = serde_json::json!("data/ac");
+        let config: PlayerConfig = serde_json::from_value(raw).expect("valid ac config");
+        config.validate().expect("validated");
+        let root = std::env::temp_dir().join(format!("age-player-ac-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/ac")).unwrap();
+        let resolved = config
+            .ac_modules_path(&root)
+            .expect("resolved")
+            .expect("ac_modules present");
+        assert!(resolved.starts_with(root.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        for bad in ["", "../ac", "C:/abs/ac", "/root/ac"] {
+            let mut bad_raw = base();
+            bad_raw["ac_modules"] = serde_json::json!(bad);
+            let cfg: PlayerConfig = serde_json::from_value(bad_raw).expect("parsed");
+            assert!(cfg.validate().is_err(), "ac_modules {bad:?} must fail");
+        }
+    }
+
+    #[test]
+    fn a2r_modules_field_resolves_and_is_mutually_exclusive_with_ac() {
+        let mut raw = base();
+        raw["a2r_modules"] = serde_json::json!("data/a2r");
+        let config: PlayerConfig = serde_json::from_value(raw.clone()).expect("valid a2r config");
+        config.validate().expect("validated");
+        let root = std::env::temp_dir().join(format!("age-player-a2r-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/a2r")).unwrap();
+        let resolved = config
+            .a2r_modules_path(&root)
+            .expect("resolved")
+            .expect("a2r_modules present");
+        assert!(resolved.starts_with(root.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        raw["ac_modules"] = serde_json::json!("data/ac");
+        let both: PlayerConfig = serde_json::from_value(raw).expect("parsed");
+        assert!(both.validate().is_err(), "ac_modules + a2r_modules must fail");
     }
 }

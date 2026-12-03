@@ -236,7 +236,11 @@ impl PreparedSceneAsset {
             AssetProfile::Scene => AgeSession::open_scene_asset_modules,
             AssetProfile::Pbr => AgeSession::open_opaque_pbr_scene_modules,
             AssetProfile::Clips => AgeSession::open_transform_clip_modules,
-            AssetProfile::Map | AssetProfile::Model | AssetProfile::Material | AssetProfile::Editor => {
+            AssetProfile::Map
+            | AssetProfile::Topdown
+            | AssetProfile::Model
+            | AssetProfile::Material
+            | AssetProfile::Editor => {
                 return Err("scene-asset.ac.profile: expected a scene asset module".into());
             }
         };
@@ -326,6 +330,7 @@ impl PreparedSceneAsset {
                 AssetProfile::Pbr => AgeSession::open_opaque_pbr_scene_modules,
                 AssetProfile::Clips => AgeSession::open_transform_clip_modules,
                 AssetProfile::Map
+                | AssetProfile::Topdown
                 | AssetProfile::Model
                 | AssetProfile::Material
                 | AssetProfile::Editor => {

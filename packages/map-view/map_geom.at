@@ -1,0 +1,287 @@
+// packages/map-view/map_geom.at — GeoJSON validation, WGS84 equirectangular projection, and hit-testing (PLAN-140).
+
+use auto.json
+
+fn mv_is_obj(v) bool {
+    return json.stringify(v).starts_with("{")
+}
+
+fn mv_is_arr(v) bool {
+    return json.stringify(v).starts_with("[")
+}
+
+fn mv_is_str(v) bool {
+    return json.stringify(v).starts_with("\"")
+}
+
+fn mv_has(rec, key str) bool {
+    return json.has_key(json.stringify(rec), key)
+}
+
+pub fn mv_clamp_zoom(z float) float {
+    if z < 1.0 { return 1.0 }
+    if z > 16.0 { return 16.0 }
+    return z
+}
+
+pub fn mv_clamp_lon(lon float) float {
+    if lon < -180.0 { return -180.0 }
+    if lon > 180.0 { return 180.0 }
+    return lon
+}
+
+pub fn mv_clamp_lat(lat float) float {
+    if lat < -85.0 { return -85.0 }
+    if lat > 85.0 { return 85.0 }
+    return lat
+}
+
+pub fn mv_project_x(lon float, center_lon float, zoom float) float {
+    let z = mv_clamp_zoom(zoom)
+    return 280.0 + (lon - center_lon) * (280.0 / 180.0) * z
+}
+
+pub fn mv_project_y(lat float, center_lat float, zoom float) float {
+    let z = mv_clamp_zoom(zoom)
+    return 160.0 - (lat - center_lat) * (160.0 / 85.0) * z
+}
+
+pub fn mv_ring_closed(ring List) bool {
+    let n = ring.len()
+    if n < 4 { return false }
+    let first = ring[0]
+    let last = ring[n - 1]
+    if !mv_is_arr(first) || !mv_is_arr(last) { return false }
+    if first.len() < 2 || last.len() < 2 { return false }
+    let x0 = first[0]
+    let y0 = first[1]
+    let x1 = last[0]
+    let y1 = last[1]
+    let dx = if x0 > x1 { x0 - x1 } else { x1 - x0 }
+    let dy = if y0 > y1 { y0 - y1 } else { y1 - y0 }
+    return dx < 0.000001 && dy < 0.000001
+}
+
+pub fn mv_point_in_ring(px float, py float, ring List) bool {
+    let n = ring.len()
+    if n < 4 { return false }
+    var inside bool = false
+    var i int = 0
+    var j int = n - 1
+    while i < n {
+        let pi = ring[i]
+        let pj = ring[j]
+        let xi = pi[0]
+        let yi = pi[1]
+        let xj = pj[0]
+        let yj = pj[1]
+        let intersect = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 0.000000001) + xi)
+        if intersect {
+            inside = !inside
+        }
+        j = i
+        i = i + 1
+    }
+    return inside
+}
+
+pub fn mv_point_in_rings(px float, py float, rings List) bool {
+    if rings.len() == 0 { return false }
+    if !mv_point_in_ring(px, py, rings[0]) { return false }
+    var r int = 1
+    while r < rings.len() {
+        if mv_point_in_ring(px, py, rings[r]) {
+            return false
+        }
+        r = r + 1
+    }
+    return true
+}
+
+pub fn mv_validate_geojson(geojson_str str) {
+    if geojson_str == "" {
+        return { ok: false, error: "map-view: empty geojson payload", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+    }
+    try {
+        let doc = json.parse(geojson_str)
+        if !mv_is_obj(doc) || !mv_has(doc, "type") || !mv_is_str(doc.type) || doc.type != "FeatureCollection" {
+            return { ok: false, error: "map-view: expected FeatureCollection", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+        }
+        if !mv_has(doc, "features") || !mv_is_arr(doc.features) {
+            return { ok: false, error: "map-view: missing features array", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+        }
+        let feats = doc.features
+        if feats.len() == 0 {
+            return { ok: true, error: "", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+        }
+        if feats.len() > 200 {
+            return { ok: false, error: "map-view: feature budget exceeded (>200)", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+        }
+
+        var seenIds List<str> = []
+        var pointsOut List = []
+        var polysOut List = []
+        var itemsOut List = []
+        var totalVerts int = 0
+        var minLon float = 180.0
+        var maxLon float = -180.0
+        var minLat float = 85.0
+        var maxLat float = -85.0
+
+        for f in feats {
+            if !mv_is_obj(f) || !mv_has(f, "id") || !mv_is_str(f.id) || f.id == "" {
+                return { ok: false, error: "map-view: feature requires non-empty string id", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+            }
+            let fid str = f.id
+            for sid in seenIds {
+                if sid == fid {
+                    return { ok: false, error: "map-view: duplicate feature id: " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                }
+            }
+            seenIds.push(fid)
+
+            var fname str = fid
+            if mv_has(f, "properties") && mv_is_obj(f.properties) {
+                if mv_has(f.properties, "name") && mv_is_str(f.properties.name) && f.properties.name != "" {
+                    fname = f.properties.name
+                } else {
+                    if mv_has(f.properties, "label") && mv_is_str(f.properties.label) && f.properties.label != "" {
+                        fname = f.properties.label
+                    }
+                }
+            }
+
+            if !mv_has(f, "geometry") || !mv_is_obj(f.geometry) || !mv_has(f.geometry, "type") || !mv_is_str(f.geometry.type) {
+                return { ok: false, error: "map-view: missing geometry on feature: " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+            }
+            let gtype str = f.geometry.type
+            if !mv_has(f.geometry, "coordinates") || !mv_is_arr(f.geometry.coordinates) {
+                return { ok: false, error: "map-view: missing coordinates on feature: " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+            }
+            let coords = f.geometry.coordinates
+
+            if gtype == "Point" {
+                if coords.len() < 2 {
+                    return { ok: false, error: "map-view: invalid Point coordinates on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                }
+                let lon = coords[0]
+                let lat = coords[1]
+                if lon < -180.0 || lon > 180.0 || lat < -85.0 || lat > 85.0 {
+                    return { ok: false, error: "map-view: out-of-bounds coordinates on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                }
+                totalVerts = totalVerts + 1
+                if lon < minLon { minLon = lon }
+                if lon > maxLon { maxLon = lon }
+                if lat < minLat { minLat = lat }
+                if lat > maxLat { maxLat = lat }
+                pointsOut.push({ id: fid, name: fname, lon: lon, lat: lat })
+                itemsOut.push({ id: fid, name: fname, kind: "Point" })
+            } else {
+                if gtype == "Polygon" {
+                    if coords.len() == 0 {
+                        return { ok: false, error: "map-view: empty Polygon rings on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                    }
+                    for ring in coords {
+                        if !mv_is_arr(ring) || !mv_ring_closed(ring) {
+                            return { ok: false, error: "map-view: unclosed or invalid Polygon ring on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                        }
+                        for pt in ring {
+                            let lon = pt[0]
+                            let lat = pt[1]
+                            if lon < -180.0 || lon > 180.0 || lat < -85.0 || lat > 85.0 {
+                                return { ok: false, error: "map-view: out-of-bounds Polygon coord on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                            }
+                            totalVerts = totalVerts + 1
+                            if lon < minLon { minLon = lon }
+                            if lon > maxLon { maxLon = lon }
+                            if lat < minLat { minLat = lat }
+                            if lat > maxLat { maxLat = lat }
+                        }
+                    }
+                    if totalVerts > 4000 {
+                        return { ok: false, error: "map-view: vertex budget exceeded (>4000)", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                    }
+                    polysOut.push({ id: fid, name: fname, rings: coords })
+                    itemsOut.push({ id: fid, name: fname, kind: "Polygon" })
+                } else {
+                    if gtype == "MultiPolygon" {
+                        if coords.len() == 0 {
+                            return { ok: false, error: "map-view: empty MultiPolygon on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                        }
+                        for poly in coords {
+                            if !mv_is_arr(poly) || poly.len() == 0 {
+                                return { ok: false, error: "map-view: invalid MultiPolygon member on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                            }
+                            for ring in poly {
+                                if !mv_is_arr(ring) || !mv_ring_closed(ring) {
+                                    return { ok: false, error: "map-view: unclosed MultiPolygon ring on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                                }
+                                for pt in ring {
+                                    let lon float = pt[0]
+                                    let lat float = pt[1]
+                                    if lon < -180.0 || lon > 180.0 || lat < -85.0 || lat > 85.0 {
+                                        return { ok: false, error: "map-view: out-of-bounds MultiPolygon coord on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                                    }
+                                    totalVerts = totalVerts + 1
+                                    if lon < minLon { minLon = lon }
+                                    if lon > maxLon { maxLon = lon }
+                                    if lat < minLat { minLat = lat }
+                                    if lat > maxLat { maxLat = lat }
+                                }
+                            }
+                            polysOut.push({ id: fid, name: fname, rings: poly })
+                        }
+                        if totalVerts > 4000 {
+                            return { ok: false, error: "map-view: vertex budget exceeded (>4000)", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                        }
+                        itemsOut.push({ id: fid, name: fname, kind: "MultiPolygon" })
+                    } else {
+                        return { ok: false, error: "map-view: unsupported geometry type: " + gtype, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+                    }
+                }
+            }
+        }
+
+        let fit_lon = (minLon + maxLon) / 2.0
+        let fit_lat = (minLat + maxLat) / 2.0
+        var span_lon = maxLon - minLon
+        if span_lon < 5.0 { span_lon = 5.0 }
+        var span_lat = maxLat - minLat
+        if span_lat < 5.0 { span_lat = 5.0 }
+        let zx = 300.0 / span_lon
+        let zy = 140.0 / span_lat
+        var fit_z = if zx < zy { zx } else { zy }
+        fit_z = mv_clamp_zoom(fit_z)
+        return {
+            ok: true,
+            error: "",
+            empty: false,
+            points: pointsOut,
+            polys: polysOut,
+            items: itemsOut,
+            fitLon: fit_lon,
+            fitLat: fit_lat,
+            fitZoom: fit_z
+        }
+    } catch {
+        return { ok: false, error: "map-view: invalid GeoJSON syntax", empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
+    }
+}
+
+pub fn mv_hit_test(points List, polys List, lon float, lat float) str {
+    for pt in points {
+        let px = pt.lon
+        let py = pt.lat
+        let dx = if px > lon { px - lon } else { lon - px }
+        let dy = if py > lat { py - lat } else { lat - py }
+        if dx <= 1.5 && dy <= 1.5 {
+            return pt.id
+        }
+    }
+    for poly in polys {
+        if mv_point_in_rings(lon, lat, poly.rings) {
+            return poly.id
+        }
+    }
+    return ""
+}

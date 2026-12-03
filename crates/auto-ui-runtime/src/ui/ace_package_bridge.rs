@@ -129,6 +129,11 @@ impl PackageEventInput {
             Self::Activation if !motion && action.input_value.is_none() => {
                 action.source.args.iter().map(AceStateValue::from).collect()
             }
+            // PLAN-984 B-EDIT: code_editor `oninput` (e.g. `.SrcChanged(i)`) carries
+            // its authored call args (like tab index `i`) and no text payload.
+            Self::EditorChange if action.editor_change && action.input_value.is_none() => {
+                action.source.args.iter().map(AceStateValue::from).collect()
+            }
             Self::ImageSurface(ImageSurfaceCarry::Wheel { delta_y, .. }) if delta_y.is_finite() => {
                 vec![AceStateValue::F32(delta_y)]
             }
@@ -278,6 +283,7 @@ pub struct PackageStateEngine {
     file_mutation: Option<FileMutationBinding>,
     file_open: Option<FileOpenBinding>,
     file_backend: Option<(SessionSpec, Option<PathBuf>)>,
+    photo_backend_app: Option<String>,
     routed_backends: BTreeMap<String, Arc<FileBackendSession>>,
     routed_store_owner: Option<Arc<WidgetStoreOwner>>,
     preferences: Vec<auto_ui_dialect::preferences::PreferenceBinding>,
@@ -380,7 +386,7 @@ impl PackageStateEngine {
         if !has_entry_view && component.members.iter().any(|row| row.role == "timer") {
             return Err("ace.desktop.timer-view: timers require an ordinary checked entry view".into());
         }
-        let timers: Vec<_> = component.members.iter().filter(|row| row.role == "timer")
+        let mut timers: Vec<_> = component.members.iter().filter(|row| row.role == "timer")
             .map(|row| PackageTimer {
                 interval: Duration::from_millis(
                     row.num.and_then(widget_timer_interval_ms).expect("checked timer interval").into(),
@@ -388,6 +394,42 @@ impl PackageStateEngine {
                 message: row.name.clone(),
             })
             .collect();
+        // PLAN-984 B-EDIT: legacy `.Tick` + `var interval int = <ms>` contract
+        // (mirrors AceComponentBridge::tick_interval_ms; drives auto-edit's
+        // deferred `RunPendingLoad` + `ConsumeOpen` tick loop on Package lane).
+        if timers.is_empty()
+            && has_entry_view
+            && component.handler_msgs.iter().any(|name| name == "Tick")
+            && component
+                .fields
+                .iter()
+                .any(|(f, _)| matches!(f.as_str(), "interval" | "st_interval"))
+        {
+            let parse_interval = |src: &str| {
+                src.lines().find_map(|line| {
+                    let t = line.trim();
+                    let rest = t
+                        .strip_prefix("var interval int =")
+                        .or_else(|| t.strip_prefix("var interval ="))?;
+                    rest.split("//")
+                        .next()?
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&v| v > 0)
+                })
+            };
+            let ms = units
+                .iter()
+                .find(|u| format!("{}::{}", u.package, u.id) == entry)
+                .and_then(|u| parse_interval(&u.source))
+                .or_else(|| units.iter().find_map(|u| parse_interval(&u.source)))
+                .unwrap_or(100);
+            timers.push(PackageTimer {
+                interval: Duration::from_millis(ms.max(20)),
+                message: "Tick".into(),
+            });
+        }
         let checked_views = compiled.first_widget_ref().is_some() || has_entry_view;
         let file_directory = FileDirectoryBinding::from_package(&compiled, component)?;
         let file_mutation = FileMutationBinding::from_component(component)?;
@@ -442,6 +484,7 @@ impl PackageStateEngine {
             file_mutation,
             file_open,
             file_backend: None,
+            photo_backend_app: None,
             routed_backends: BTreeMap::new(),
             routed_store_owner: None,
             preferences,
@@ -468,6 +511,10 @@ impl PackageStateEngine {
 
     pub(super) fn set_app_backend(&mut self, spec: SessionSpec) {
         self.file_backend = Some((spec, None));
+    }
+
+    pub(super) fn set_photo_backend(&mut self, app_id: impl Into<String>) {
+        self.photo_backend_app = Some(app_id.into());
     }
 
     pub(super) fn set_routed_backends(&mut self, backends: BTreeMap<String, Arc<FileBackendSession>>) {
@@ -595,7 +642,10 @@ impl PackageStateEngine {
         let file_backend = match &self.file_backend {
             Some((spec, Some(source))) => Some(Arc::new(crate::back_proxy::native_files::open(spec, source)?)),
             Some((spec, None)) => Some(Arc::new(crate::back_proxy::native_files::open_app(spec)?)),
-            None => self.routed_backends.get(identity).cloned(),
+            None => match &self.photo_backend_app {
+                Some(app_id) => Some(Arc::new(crate::back_proxy::native_files::open_photo_only(app_id)?)),
+                None => self.routed_backends.get(identity).cloned(),
+            },
         };
         let file_session = file_backend.as_ref().map(|backend| backend.file_access())
             .or_else(|| {
@@ -617,7 +667,7 @@ impl PackageStateEngine {
             store_leases: Vec::new(),
             file_session,
             file_backend,
-            owns_file_backend: self.file_backend.is_some(),
+            owns_file_backend: self.file_backend.is_some() || self.photo_backend_app.is_some(),
         };
         if let Some(live) = &self.live_package {
             let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));

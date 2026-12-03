@@ -23,6 +23,12 @@ pub(crate) fn open_app(spec: &SessionSpec) -> Result<FileBackendSession, String>
         .map_err(|error| error.to_string())
 }
 
+/// PLAN-146：为仅声明 `photo_root`（无 `src/back/api.at`）的受检包打开进程内照片会话——
+/// 零 TCP、不孵化 VM 后端线程，`/api/photos/*` 直达已登记的受检照片服务。
+pub(crate) fn open_photo_only(app_id: &str) -> Result<FileBackendSession, String> {
+    super::open_photo_only_session(&NATIVE_FILES, app_id).map_err(|error| error.to_string())
+}
+
 /// PLAN-1135：给受检桌面的应用身份（如 `checked-desktop`）挂上有序照片读。
 /// 进程内请求的键是 `file-session-<nonce>`，到不了回环代理那条照片臂，所以
 /// 查询服务按会话自己的 `app_id` 登记在这里。`base` 是响应里缩略图与原图
@@ -37,6 +43,20 @@ pub(crate) fn add_native_photo(app_id: &str, photo_root: Option<String>, base: &
         },
         base,
     );
+}
+
+/// PLAN-146：移除受检桌面进程内共享态上该应用身份的照片登记（会话退出或失败清理）。
+pub(crate) fn remove_native_photo(app_id: &str) {
+    NATIVE_FILES.native_photos.lock().unwrap().remove(app_id);
+}
+
+/// PLAN-146：该应用身份是否已在受检桌面进程内共享态上登记照片服务。
+pub(crate) fn has_native_photo(app_id: &str) -> bool {
+    NATIVE_FILES
+        .native_photos
+        .lock()
+        .unwrap()
+        .contains_key(app_id)
 }
 
 /// PLAN-1135：该应用身份的照片查询计数。

@@ -1,0 +1,11 @@
+name: "map_view_demo"
+version: "0.1.0"
+description: "Offline GeoJSON MapView showcase (dual instances, invalid/empty recovery, viewport & selection)"
+scene: "ui"
+render: "vue"
+title: "MapView Demo"
+desktop: "true"
+
+dep map_view {
+    path: "../../packages/map-view"
+}

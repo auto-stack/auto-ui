@@ -173,7 +173,7 @@ pub struct PackageAction {
     pub(super) anchor: ace_core::atom_text::Span,
     pub(super) input_value: Option<usize>,
     /// PLAN-120：`oninput` 属于受检编辑器（接受 `EditorChange`）而非文本控件。
-    editor_change: bool,
+    pub(super) editor_change: bool,
     /// PLAN-110：`input (value: .field)` 绑定的模型字段；键入全文先写回它。
     pub(super) value_field: Option<String>,
     disabled: bool,

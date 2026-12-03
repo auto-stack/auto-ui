@@ -1,0 +1,15 @@
+name: "form-field-narrow"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "FormField Narrow"
+title_zh: "表单字段窄窗"
+window: "420x560"
+
+dep form_field {
+    path: "../../packages/form-field"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

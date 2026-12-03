@@ -1,0 +1,214 @@
+// app.at — examples/form-field 独立消费者（PLAN-138）。
+//
+// 覆盖 V-01（同名双字段独立标签/说明/错误）、V-02（校验失败后焦点路由与负控）、
+// V-04（NumericField / DatePicker / SearchableSelect 组合）、V-05（主题与退出）。
+
+use auto.json
+use themes.themes: Auto
+
+widget App {
+    use { package: form_field from "../../../../packages/form-field" }
+    use { package: numeric_fields from "../../../../packages/numeric-fields" }
+    use { package: date_picker from "../../../../packages/date-picker" }
+    use { package: searchable_select from "../../../../packages/searchable-select" }
+
+    msg {
+        Init,
+        EditA(str),
+        EditB(str),
+        ToggleErrA,
+        SubmitValidate,
+        FocusA,
+        WrongRecordFocus,
+        DupFocusReq,
+        ToggleDisableB,
+        ToggleHideB,
+        RetryFocusB,
+        OnFocusHandled(str),
+        NumCommit(str),
+        DateChanged(str),
+        ComboSelect(str),
+        ToggleTheme,
+        Exit
+    }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var form_id str = "demo-form"
+        var record_id str = "rec-1"
+
+        var val_a str = "甲"
+        var val_b str = ""
+        var err_a str = ""
+        var err_b str = ""
+        var b_disabled bool = false
+        var b_visible bool = true
+
+        var focus_req str = ""
+        var focus_seq int = 0
+        var focus_count int = 0
+        var last_focus_field str = ""
+
+        var num_val str = "10.00"
+        var num_rev int = 0
+        var date_val str = "2026-12-03"
+        var date_rev int = 0
+        var combo_val str = ""
+        var combo_rev int = 0
+        var combo_options List = [
+            { id: "cat-1", label: "类别一", detail: "标准" },
+            { id: "cat-2", label: "类别二", detail: "加急" }
+        ]
+    }
+
+    computed {
+        theme_label => if .dark_mode { "浅色" } else { "深色" }
+        disable_b_label => if .b_disabled { "启用B" } else { "禁用B" }
+        hide_b_label => if .b_visible { "隐藏B" } else { "显示B" }
+        readback_summary => f"a=${.val_a} b=${.val_b} focusCount=${.focus_count} lastFocus=${.last_focus_field}"
+        composite_summary => f"num=${.num_val} date=${.date_val} combo=${.combo_val}"
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col (style: "w-full h-full p-4 gap-3 bg-background text-foreground overflow-y-auto") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "FormFieldLayout 演示" { style: "text-base font-semibold" }
+                row (style: "items-center gap-1.5") {
+                    button .theme_label { id: "btn-theme", onclick: .ToggleTheme, style: "h-7 px-2 text-xs rounded-md border border-border" }
+                    button (text: "退出", id: "btn-exit", onclick: .Exit, style: "h-7 px-2 text-xs rounded-md border border-border") {}
+                }
+            }
+
+            FormFieldLayout (
+                fieldId: "field-a",
+                label: "名称",
+                description: "主记录名称",
+                errorMessage: .err_a,
+                required: true,
+                formId: .form_id,
+                recordId: .record_id,
+                targetId: "ff-input-a",
+                focusRequest: .focus_req,
+                onfocusHandled: .OnFocusHandled
+            ) {
+                input (id: "ff-input-a", value: .val_a, oninput: .EditA, placeholder: "输入A…", style: "h-8 w-full rounded-md bg-muted/40 px-2 text-sm") {}
+            }
+
+            if .b_visible {
+                FormFieldLayout (
+                    fieldId: "field-b",
+                    label: "名称",
+                    description: "备用记录名称",
+                    errorMessage: .err_b,
+                    required: true,
+                    disabled: .b_disabled,
+                    formId: .form_id,
+                    recordId: .record_id,
+                    targetId: "ff-input-b",
+                    focusRequest: .focus_req,
+                    onfocusHandled: .OnFocusHandled
+                ) {
+                    input (id: "ff-input-b", value: .val_b, oninput: .EditB, disabled: .b_disabled, placeholder: "输入B…", style: "h-8 w-full rounded-md bg-muted/40 px-2 text-sm") {}
+                }
+            }
+
+            row (style: "w-full flex-wrap items-center gap-1.5") {
+                button (text: "切换A错误", id: "btn-err-a", onclick: .ToggleErrA, style: "h-7 px-2 text-xs rounded-md border border-border") {}
+                button (text: "提交校验", id: "btn-submit-val", onclick: .SubmitValidate, style: "h-7 px-2 text-xs rounded-md bg-primary text-primary-foreground") {}
+                button (text: "聚焦A", id: "btn-focus-a", onclick: .FocusA, style: "h-7 px-2 text-xs rounded-md border border-border") {}
+                button (text: "错记录聚焦", id: "btn-wrong-rec", onclick: .WrongRecordFocus, style: "h-7 px-2 text-xs rounded-md border border-border") {}
+                button (text: "重复请求", id: "btn-dup-req", onclick: .DupFocusReq, style: "h-7 px-2 text-xs rounded-md border border-border") {}
+                button .disable_b_label { id: "btn-disable-b", onclick: .ToggleDisableB, style: "h-7 px-2 text-xs rounded-md border border-border" }
+                button .hide_b_label { id: "btn-hide-b", onclick: .ToggleHideB, style: "h-7 px-2 text-xs rounded-md border border-border" }
+                button (text: "再次聚焦B", id: "btn-retry-b", onclick: .RetryFocusB, style: "h-7 px-2 text-xs rounded-md border border-border") {}
+            }
+
+            FormFieldLayout (fieldId: "num-amount", label: "金额", description: "两位小数", compact: true) {
+                NumericField (value: .num_val, revision: .num_rev, precision: 2, min: "0", max: "999", step: "1", oncommitted: .NumCommit) {}
+            }
+
+            FormFieldLayout (fieldId: "due-date", label: "日期", description: "YYYY-MM-DD", compact: true) {
+                DatePicker (value: .date_val, revision: .date_rev, onchanged: .DateChanged) {}
+            }
+
+            FormFieldLayout (fieldId: "cat-select", label: "类别", description: "从候选选择", targetId: "ff-combo-trigger", compact: true) {
+                SearchableSelect (value: .combo_val, options: .combo_options, revision: .combo_rev, placeholder: "请选择类别…", triggerId: "ff-combo-trigger", onselectRequested: .ComboSelect) {}
+            }
+
+            col (style: "w-full rounded-md border border-border bg-card p-2.5 gap-1") {
+                text "应用读回" { style: "text-xs font-semibold text-muted-foreground" }
+                text .readback_summary { style: "text-xs font-mono" }
+                text .composite_summary { style: "text-xs font-mono" }
+            }
+        }
+    }
+
+    on {
+        .Init -> {}
+        .EditA(v str) -> { .val_a = v }
+        .EditB(v str) -> { .val_b = v }
+        .ToggleErrA -> {
+            if .err_a == "" { .err_a = "A格式错误" } else { .err_a = "" }
+        }
+        .SubmitValidate -> {
+            if .val_b == "" {
+                .err_b = "B不能为空"
+                .focus_seq = .focus_seq + 1
+                .focus_req = json.stringify({ formId: .form_id, recordId: .record_id, fieldId: "field-b", seq: .focus_seq })
+            } else {
+                .err_b = ""
+            }
+        }
+        .FocusA -> {
+            ui.focus("[id='ff-input-a']")
+        }
+        .WrongRecordFocus -> {
+            .focus_req = json.stringify({ formId: .form_id, recordId: "rec-other", fieldId: "field-b", seq: 99 })
+        }
+        .DupFocusReq -> {
+            .focus_req = json.stringify({ formId: .form_id, recordId: .record_id, fieldId: "field-b", seq: 1 })
+        }
+        .ToggleDisableB -> { .b_disabled = !.b_disabled }
+        .ToggleHideB -> { .b_visible = !.b_visible }
+        .RetryFocusB -> {
+            .focus_seq = .focus_seq + 1
+            .focus_req = json.stringify({ formId: .form_id, recordId: .record_id, fieldId: "field-b", seq: .focus_seq })
+        }
+        .OnFocusHandled(p str) -> {
+            try {
+                let ev = json.parse(p)
+                .focus_count = .focus_count + 1
+                .last_focus_field = ev.fieldId
+            } catch {}
+        }
+        .NumCommit(p str) -> {
+            try {
+                let ev = json.parse(p)
+                .num_val = ev.value
+                .num_rev = .num_rev + 1
+            } catch {}
+        }
+        .DateChanged(p str) -> {
+            try {
+                let ev = json.parse(p)
+                if ev.action == "clear" { .date_val = "" } else { .date_val = ev.value }
+                .date_rev = .date_rev + 1
+            } catch {}
+        }
+        .ComboSelect(p str) -> {
+            try {
+                let ev = json.parse(p)
+                if ev.reason == "clear" { .combo_val = "" } else { .combo_val = ev.optionId }
+                .combo_rev = .combo_rev + 1
+            } catch {}
+        }
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+        .Exit -> { Process.exit(0) }
+    }
+}

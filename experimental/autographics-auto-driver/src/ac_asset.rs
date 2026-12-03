@@ -29,7 +29,8 @@ use agp::render2d::tilemap_gpu::TileMapFiles;
 use serde::{Deserialize, Serialize};
 
 use crate::authoring::assets::{self, MAX_ASSETS, MAX_GEOMETRY, MAX_JSON, MAX_RAW_TOTAL};
-use crate::authoring::gfx_host_arms::NeutralGfxHost;
+use crate::authoring::gfx_host_arms::{NeutralGfxHost, IMAGE_SYMBOL};
+use crate::authoring::gfx_host_port::Image2D;
 use crate::authoring::scene_assets::SceneAsset;
 
 mod graphics;
@@ -38,9 +39,10 @@ fn error(detail: impl Into<String>) -> MapError {
     MapError::new("age.ac.asset", detail)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AssetProfile {
     Map,
+    Topdown,
     Scene,
     Pbr,
     Clips,
@@ -53,6 +55,12 @@ impl AssetProfile {
     pub fn capabilities(self) -> &'static [&'static str] {
         match self {
             Self::Map => &[CAP_AGE2D_TILEMAP],
+            Self::Topdown => &[
+                CAP_AGE2D_QUERY,
+                CAP_AGE2D_INPUT,
+                CAP_AGE2D_SCENE,
+                CAP_AGE2D_SPRITE,
+            ],
             Self::Model => &[CAP_AGE3D_RESOURCE],
             Self::Material => &[CAP_AGE2D_RESOURCE],
             Self::Editor => &[CAP_AGE2D_RESOURCE, CAP_AGE3D_RESOURCE],
@@ -69,6 +77,7 @@ impl AssetProfile {
     pub fn resource_symbol(self) -> Option<&'static str> {
         match self {
             Self::Map => Some(TILE_MAP_LOAD_SYMBOL),
+            Self::Topdown => Some(IMAGE_SYMBOL),
             Self::Model => Some(MODEL3D_GLB_SYMBOL),
             Self::Scene | Self::Pbr | Self::Clips => Some(SCENE_ASSET_LOAD_SYMBOL),
             Self::Material | Self::Editor => None,
@@ -112,6 +121,7 @@ struct BuildContext {
     output_root: PathBuf,
     support_libs: Vec<PathBuf>,
     hook: Option<String>,
+    entry_node: Option<String>,
 }
 
 struct RevisionOutput {
@@ -152,6 +162,10 @@ impl AcAssetModule {
         &self.receipt.module_sha256
     }
 
+    pub fn module_sha256_str(&self) -> &str {
+        self.module_sha256()
+    }
+
     /// Prepare once before starting the scene. Each mount gets its own root.
     pub fn build(
         sources: Vec<(String, String)>,
@@ -167,7 +181,32 @@ impl AcAssetModule {
         output: &Path,
         hook: &str,
     ) -> Result<Rc<Self>, MapError> {
-        Self::build_authored(sources, entry, output, AssetProfile::Map, Some(hook))
+        Self::build_authored(sources, entry, output, AssetProfile::Map, None, Some(hook))
+    }
+
+    pub fn build_topdown(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        entry_node: Option<&str>,
+        output: &Path,
+        hook: Option<&str>,
+    ) -> Result<Rc<Self>, MapError> {
+        Self::build_authored(
+            sources,
+            entry,
+            output,
+            AssetProfile::Topdown,
+            entry_node,
+            hook,
+        )
+    }
+
+    pub fn load_topdown(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        directory: &Path,
+    ) -> Result<Rc<Self>, MapError> {
+        Self::load_with_profile(sources, entry, directory, AssetProfile::Topdown)
     }
 
     pub(crate) fn build_with_profile(
@@ -176,7 +215,7 @@ impl AcAssetModule {
         output: &Path,
         profile: AssetProfile,
     ) -> Result<Rc<Self>, MapError> {
-        Self::build_authored(sources, entry, output, profile, None)
+        Self::build_authored(sources, entry, output, profile, None, None)
     }
 
     fn build_authored(
@@ -184,6 +223,7 @@ impl AcAssetModule {
         entry: &str,
         output: &Path,
         profile: AssetProfile,
+        entry_node: Option<&str>,
         hook: Option<&str>,
     ) -> Result<Rc<Self>, MapError> {
         if !cfg!(target_arch = "x86_64") {
@@ -207,6 +247,7 @@ impl AcAssetModule {
             output_root: output,
             support_libs,
             hook: hook.map(str::to_owned),
+            entry_node: entry_node.map(str::to_owned),
         };
         Self::build_revision(sources, entry, compiler, profile, None)
     }
@@ -279,7 +320,7 @@ impl AcAssetModule {
             .chain(profile.capabilities().iter().copied())
             .map(str::to_owned)
             .collect();
-        if compiler.hook.is_some() {
+        if compiler.hook.is_some() && !matches!(profile, AssetProfile::Topdown) {
             capabilities.extend(
                 [
                     CAP_AGE2D_QUERY,
@@ -290,15 +331,28 @@ impl AcAssetModule {
                 .map(str::to_owned),
             );
         }
-        let product = acmod::build_root_package_with_hook(
-            &inputs,
-            &format!("app::{entry}"),
-            LegacyWidgetAlias::Reject,
-            &capabilities,
-            output,
-            &compiler.support_libs,
-            compiler.hook.as_deref(),
-        )
+        let product = if let Some(entry_node) = compiler.entry_node.as_deref() {
+            acmod::build_root_package_with_node(
+                &inputs,
+                &format!("app::{entry}"),
+                Some(entry_node),
+                LegacyWidgetAlias::Reject,
+                &capabilities,
+                output,
+                &compiler.support_libs,
+                compiler.hook.as_deref(),
+            )
+        } else {
+            acmod::build_root_package_with_hook(
+                &inputs,
+                &format!("app::{entry}"),
+                LegacyWidgetAlias::Reject,
+                &capabilities,
+                output,
+                &compiler.support_libs,
+                compiler.hook.as_deref(),
+            )
+        }
         .map_err(|failure| error(failure.to_string()))?;
         if let Some(revision) = &mut revision {
             revision.files = Some((product.module_path.clone(), product.receipt_path.clone()));
@@ -348,8 +402,8 @@ impl AcAssetModule {
             if !binding.bind_before_init()
                 || !binding.services.iter().all(|service| {
                     Some(service.symbol.as_str()) == profile.resource_symbol()
-                        || matches!(profile, AssetProfile::Map)
-                            && receipt.graphics_hook.is_some()
+                        || (matches!(profile, AssetProfile::Map) && receipt.graphics_hook.is_some()
+                            || matches!(profile, AssetProfile::Topdown))
                             && host::graphics_service_id(&service.symbol).is_some()
                 })
             {
@@ -370,7 +424,7 @@ impl AcAssetModule {
             wrote_assets: Cell::new(false),
             _revision: revision,
         };
-        if matches!(profile, AssetProfile::Map) {
+        if matches!(profile, AssetProfile::Map | AssetProfile::Topdown) {
             if module
                 .receipt
                 .entries
@@ -490,6 +544,53 @@ impl AcAssetModule {
         }
         Ok(value)
     }
+
+    fn read_f32(&self, root: i64, name: &str) -> Result<f32, String> {
+        let cell = self
+            .receipt
+            .cells
+            .iter()
+            .find(|cell| {
+                cell.name == name
+                    && cell.width == 4
+                    && matches!(cell.type_name.as_str(), "float" | "f32")
+            })
+            .ok_or_else(|| format!("missing AC float field {name:?}"))?;
+        let address = self
+            .address(&cell.symbol)
+            .map_err(|failure| failure.to_string())?;
+        let read: extern "C" fn(i64, i64, i32, i64) -> i32 =
+            unsafe { std::mem::transmute(address) };
+        let mut bits = 0u32;
+        let mut status = 0i32;
+        let len = read(
+            root,
+            (&mut bits as *mut u32) as i64,
+            4,
+            (&mut status as *mut i32) as i64,
+        );
+        if len != 4 || status != 0 {
+            return Err(format!(
+                "AC float {name:?} returned {len} bytes, status {status}"
+            ));
+        }
+        Ok(f32::from_bits(bits))
+    }
+
+    pub fn table_abi(&self) -> Option<&str> {
+        self.receipt
+            .host
+            .as_ref()
+            .map(|host| host.table_abi.as_str())
+    }
+
+    pub fn cell_names(&self) -> Vec<String> {
+        self.receipt
+            .cells
+            .iter()
+            .map(|cell| cell.name.clone())
+            .collect()
+    }
 }
 
 pub(crate) struct AssetHost {
@@ -508,6 +609,7 @@ pub(crate) struct AssetHost {
 #[derive(Clone)]
 pub(crate) enum ImportedAsset {
     Map(Arc<TileMapFiles>),
+    Image(Image2D),
     Scene(Arc<SceneAsset>),
     Model(Arc<assets::Asset>),
 }
@@ -523,6 +625,10 @@ impl ImportedAsset {
                     .map(|byte| format!("{byte:02x}"))
                     .collect(),
                 byte_length: files.asset.byte_length(),
+            },
+            Self::Image(image) => AssetIdentity {
+                sha256: image.sha256.clone(),
+                byte_length: image.byte_length as usize,
             },
             Self::Scene(asset) => AssetIdentity {
                 sha256: asset.identity.closure_sha256.clone(),
@@ -571,6 +677,16 @@ fn model_path(root: &Path, declared: &str) -> Result<PathBuf, MapError> {
 }
 
 impl AssetHost {
+    fn load_image(&mut self, path: &str) -> Result<Image2D, MapError> {
+        let image = NeutralGfxHost::new(Vec::new(), &self.root)
+            .image_png(path)
+            .map_err(|fault| MapError::new(fault.code, fault.message))?;
+        self.admitted
+            .insert(path.to_owned(), ImportedAsset::Image(image.clone()));
+        self.digest.copy_from_slice(image.sha256.as_bytes());
+        Ok(image)
+    }
+
     fn load(&mut self, path: &str) -> Result<HostArg, MapError> {
         let count = self.admitted.len();
         let models = if matches!(self.profile, AssetProfile::Model) {
@@ -621,7 +737,7 @@ impl AssetHost {
                         let model = assets::decode_in(bytes, None, &models).map_err(error)?;
                         ImportedAsset::Model(model)
                     }
-                    AssetProfile::Material | AssetProfile::Editor => {
+                    AssetProfile::Material | AssetProfile::Editor | AssetProfile::Topdown => {
                         return Err(error("this AC static project has no file imports"))
                     }
                 };
@@ -641,6 +757,10 @@ impl AssetHost {
                     digits[1] = HEX[usize::from(byte & 15)];
                 }
                 files.asset.byte_length()
+            }
+            ImportedAsset::Image(image) => {
+                self.digest.copy_from_slice(image.sha256.as_bytes());
+                image.byte_length as usize
             }
             ImportedAsset::Scene(files) => {
                 self.digest
@@ -690,16 +810,57 @@ pub(crate) unsafe extern "system" fn asset_call(
         return match unsafe { graphics::dispatch(&mut **provider, spec.symbol, frame) } {
             Ok(()) => 0,
             Err(fault) => {
+                let status = if fault.code == "credits" {
+                    host::ST_BUDGET
+                } else {
+                    host::ST_HOST_FAILURE
+                };
                 context.failure = Some(MapError::new(
                     "tilemap.gfx-hook",
-                    format!("age-gfx.{}: {}", fault.code, fault.message,),
+                    format!("age-gfx.{}: {}", fault.code, fault.message),
                 ));
-                host::ST_HOST_FAILURE
+                status
             }
         };
     }
     if context.profile.resource_symbol().and_then(host::service_id) != Some(service) {
         return host::ST_FRAME;
+    }
+    if host::SERVICES
+        .get(service as usize)
+        .is_some_and(|spec| spec.shape == host::Shape::Image2DIdentity)
+    {
+        let iframe = unsafe { &mut *frame.cast::<host::Image2DFrame>() };
+        let argument = iframe.args[0];
+        if iframe.argc != 1 || argument.kind != 1 || argument.a == 0 || argument.b > 64 * 1024 {
+            return host::ST_FRAME;
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(argument.a as *const u8, argument.b as usize) };
+        let Ok(path) = std::str::from_utf8(bytes) else {
+            return host::ST_FRAME;
+        };
+        return match context.load_image(path) {
+            Ok(image) => {
+                iframe.out = HostArg {
+                    kind: host::IMAGE2D_IDENTITY_RESULT,
+                    a: context.digest.as_ptr() as u64,
+                    b: image.byte_length as u64,
+                };
+                iframe.width = image.width as u32;
+                iframe.height = image.height as u32;
+                0
+            }
+            Err(failure) => {
+                let failure = if let Some(origin) = context.origins.get(path) {
+                    MapError::new(failure.code, format!("{origin}: {}", failure.detail))
+                } else {
+                    failure
+                };
+                context.failure = Some(failure);
+                host::ST_HOST_FAILURE
+            }
+        };
     }
     let frame = unsafe { &mut *frame };
     let argument = frame.args[0];
@@ -876,7 +1037,14 @@ where
     status
 }
 
-pub(crate) struct AcAssetGuest {
+struct AcGraphicsGuard<'a>(&'a RefCell<AssetHost>);
+impl Drop for AcGraphicsGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().graphics = None;
+    }
+}
+
+pub struct AcAssetGuest {
     module: Rc<AcAssetModule>,
     root: Vec<u64>,
     host: Box<RefCell<AssetHost>>,
@@ -981,6 +1149,12 @@ impl AcAssetGuest {
                 .as_ref()
                 .map(|host| host.table_abi.as_str())
             {
+                Some(host::INSTANCE_DISPATCH_TABLE_ABI_NAME) => {
+                    HostTable::with_instance_dispatch(context, asset_call)
+                }
+                Some(host::IMAGE_TABLE_ABI_NAME) => {
+                    HostTable::with_image_assets(context, asset_call)
+                }
                 Some(host::MODEL_TABLE_ABI_NAME) => {
                     HostTable::with_model_assets(context, asset_call)
                 }
@@ -1168,6 +1342,119 @@ impl AcAssetGuest {
                     }
                     _ => false,
                 })
+    }
+
+    pub fn open_topdown(
+        module: Rc<AcAssetModule>,
+        asset_root: &Path,
+        description: &AgePackageDescription,
+    ) -> Result<Self, MapError> {
+        Self::open(module, asset_root, description)
+    }
+
+    pub fn tick_with_graphics(&mut self, provider: Box<dyn AgeGfxHost>) -> Result<(), MapError> {
+        let tick = self
+            .module
+            .tick
+            .ok_or_else(|| error("AC module has no Life.Tick candidate entry"))?;
+        let root = self.root.as_mut_ptr() as i64;
+        self.host.borrow_mut().graphics = Some(provider);
+        let result = self.candidate(tick, root, |_| Ok(()));
+        self.host.borrow_mut().graphics = None;
+        result
+    }
+
+    pub fn dispatch_message_with_graphics(
+        &mut self,
+        message: &str,
+        provider: Option<Box<dyn AgeGfxHost>>,
+    ) -> Result<(), MapError> {
+        let (ordinal, entry) = self
+            .module
+            .receipt
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| {
+                entry.kind == AcmodEntryKind::Handler && entry.message.as_deref() == Some(message)
+            })
+            .ok_or_else(|| error(format!("unknown AC scene message {message:?}")))?;
+        if entry.params != ["i64"] || entry.result != ["i32"] {
+            return Err(error(format!(
+                "unsupported AC scene message frame {message:?}"
+            )));
+        }
+        let root = self.root.as_mut_ptr() as i64;
+        self.host.borrow_mut().graphics = provider;
+        let result = if let Some(symbol) = self.module.receipt.candidate_symbols[ordinal].as_deref()
+        {
+            let cand: CandidateEntry = unsafe { std::mem::transmute(self.module.address(symbol)?) };
+            self.candidate(cand, root, |_| Ok(()))
+        } else {
+            let symbol = self.module.receipt.entry_symbols[ordinal].as_str();
+            let direct: RootEntry = unsafe { std::mem::transmute(self.module.address(symbol)?) };
+            let status = direct(root);
+            if let Some(failure) = self.host.borrow_mut().failure.take() {
+                Err(failure)
+            } else {
+                Self::check(status)
+            }
+        };
+        self.host.borrow_mut().graphics = None;
+        result
+    }
+
+    pub fn run_graphics_hook_i32(
+        &mut self,
+        provider: Option<Box<dyn AgeGfxHost>>,
+    ) -> Result<i32, MapError> {
+        let address = self
+            .module
+            .address(ace_native::acmod_state::GRAPHICS_HOOK_SYMBOL)?;
+        let hook: extern "C" fn(i64, i64, i32) -> i32 = unsafe { std::mem::transmute(address) };
+        let root = self.root.as_mut_ptr() as i64;
+        self.host.borrow_mut().graphics = provider;
+        let _guard = AcGraphicsGuard(&self.host);
+        let mut out = 0i32;
+        let status = hook(root, (&mut out as *mut i32) as i64, 4);
+        if let Some(fault) = self.host.borrow_mut().failure.take() {
+            return Err(fault);
+        }
+        if status != 4 {
+            let name = ace_native::acmod_state::status_name(status).unwrap_or("invalid result");
+            return Err(MapError::new(
+                "topdown.gfx-hook",
+                format!("{name} ({status})"),
+            ));
+        }
+        Ok(out)
+    }
+
+    pub fn read_i32(&self, name: &str) -> Result<i32, String> {
+        self.module.camera(self.root.as_ptr() as i64, name)
+    }
+
+    pub fn read_f32(&self, name: &str) -> Result<f32, String> {
+        self.module.read_f32(self.root.as_ptr() as i64, name)
+    }
+
+    pub fn admitted_image(&self, path: &str) -> Option<Image2D> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Image(image)) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn table_abi(&self) -> Option<&str> {
+        self.module.table_abi()
+    }
+
+    pub fn cell_names(&self) -> Vec<String> {
+        self.module.cell_names()
+    }
+
+    pub fn module_sha256_str(&self) -> &str {
+        self.module.module_sha256()
     }
 }
 

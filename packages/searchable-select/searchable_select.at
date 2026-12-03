@@ -1,0 +1,360 @@
+// searchable_select.at — SearchableSelect 受控可搜索单选（PLAN-137）。
+//
+// 合同要点（与 docs/plans/137 §5 一致）：
+// * 应用持有选项、已提交 ID（value）与业务修订（revision）；组件持有查询文本、
+//   活动选项（active_id）、弹层开关、实例身份与动作代次。
+// * 选项为 [{ id, label, detail?, disabled? }]，id 非空且唯一，允许同名 label。
+// * 每次有效确认/清空最多一条 selectRequested(str)：
+//   { instanceToken, baseRevision, seq, optionId, reason }，reason ∈ select | clear。
+//   空 optionId 仅用于 clear。应用拒绝时保留上次已接受的 value。
+// * 即使外部 revision 不变，替换或重排选项、改变禁用状态、关闭重开或卸载都递增
+//   action_epoch 废弃旧动作。
+// * 键盘：打开后焦点进入查询输入；↑/↓ 跳过禁用项并在首尾停住；Esc 放弃查询并
+//   将焦点还回触发器；IME 组合未结束时 Enter 零提交，组合结束后显式提交才选。
+// * 公开主触发器支持 label/title 与 triggerId，供 PLAN-138 FormField 作焦点锚点。
+
+use auto.json
+use searchable_select_util: ss_options_error, ss_config_message, ss_options_signature, ss_filter_rows, ss_find_label, ss_is_row_enabled, ss_first_enabled_id, ss_move_active_id
+
+widget SearchableSelect (value: str = "", options: List = [], revision: int = 0, placeholder: str = "请选择…", searchPlaceholder: str = "输入关键词筛选…", label: str = "", clearLabel: str = "清除选择", emptyLabel: str = "无匹配结果", disabled: bool = false, clearable: bool = true, errorMessage: str = "", triggerId: str = "", defaultOpen: bool = false) {
+    msg {
+        Tick, Sync, ToggleOpen(int), Close(int, str), EditQuery(str),
+        CompStart, CompEnd(str), Move(int, str), CommitActive(int),
+        Pick(int, str), Clear(int),
+        "selectRequested"(str), "error"(str)
+    }
+
+    model {
+        var interval int = 50
+        var instance_token str = ""
+        var seq int = 0
+        var action_epoch int = 1
+        var open bool = false
+        var seeded bool = false
+        var composing bool = false
+        var query str = ""
+        var active_id str = ""
+        var base_value str = ""
+        var base_revision int = 0
+        var base_disabled bool = false
+        var base_options_sig str = ""
+        var config_code str = ""
+        var config_message str = ""
+        var config_sig str = ""
+        var config_seen bool = false
+        var notice str = ""
+        var selected_label_cache str = ""
+        var rows_cache List = []
+        var rows_sig str = ""
+    }
+
+    computed {
+        locked => .disabled || .config_code != ""
+        trig_id => if .triggerId != "" { .triggerId } else { f"ss-${.instance_token}-trigger" }
+        input_id => f"ss-${.instance_token}-input"
+        clear_id => f"ss-${.instance_token}-clear"
+        field_label => if .label == "" { "可搜索选择" } else { .label }
+        field_placeholder => if .placeholder == "" { "请选择…" } else { .placeholder }
+        search_caption => if .searchPlaceholder == "" { "输入关键词筛选…" } else { .searchPlaceholder }
+        field_error => if .config_message != "" { .config_message } else { .errorMessage }
+        empty_caption => if .emptyLabel == "" { "无匹配结果" } else { .emptyLabel }
+        display_text => if .selected_label_cache != "" { .selected_label_cache } else { .field_placeholder }
+        can_clear => .clearable && .value != "" && !.locked
+        rows => .rows_cache
+    }
+
+    view {
+        col (style: "w-full gap-1.5") {
+            if .label != "" {
+                text .label { style: "text-sm font-medium" }
+            }
+            row (style: "w-full items-center gap-1.5") {
+                button (text: .display_text, title: .field_label, id: .trig_id, disabled: .locked,
+                    onclick: .ToggleOpen(.action_epoch),
+                    onkeydown.escape.self.prevent: .Close(.action_epoch, "escape"),
+                    style: if .open { "h-9 min-w-0 flex-1 justify-between rounded-md border border-primary bg-background px-3 text-left text-sm font-normal ring-1 ring-primary" }
+                        else if .value == "" { "h-9 min-w-0 flex-1 justify-between rounded-md border border-border bg-background px-3 text-left text-sm font-normal text-muted-foreground hover:bg-accent/40 disabled:opacity-50" }
+                        else { "h-9 min-w-0 flex-1 justify-between rounded-md border border-border bg-background px-3 text-left text-sm font-normal text-foreground hover:bg-accent/40 disabled:opacity-50" }) {}
+                if .can_clear {
+                    button (icon: "x", title: .clearLabel, id: .clear_id, disabled: .locked,
+                        onclick: .Clear(.action_epoch),
+                        style: "h-8 w-8 shrink-0 rounded-md hover:bg-accent") {}
+                }
+            }
+            if .open && !.locked {
+                col (style: "w-full rounded-md border border-border bg-card p-2 gap-1.5 shadow-sm") {
+                    input (value: .query + "", placeholder: .search_caption, label: f"${.field_label}筛选",
+                        id: .input_id,
+                        oninput: .EditQuery, onenter: .CommitActive(.action_epoch),
+                        oncompositionstart: .CompStart, oncompositionend: .CompEnd,
+                        onkeydown.up.prevent: .Move(.action_epoch, "up"),
+                        onkeydown.down.prevent: .Move(.action_epoch, "down"),
+                        onkeydown.escape.self.prevent: .Close(.action_epoch, "escape"),
+                        disabled: .locked,
+                        style: "h-8 w-full rounded-md bg-muted/40 px-2 text-sm") {}
+                    col (style: "w-full max-h-56 overflow-y-auto gap-1") {
+                        if .rows_cache.len() == 0 {
+                            text .empty_caption { style: "px-2 py-2 text-xs text-muted-foreground" }
+                        } else {
+                            for opt in .rows key: opt.id {
+                            button (id: f"ss-${.instance_token}-opt-${opt.id}", title: opt.title,
+                                disabled: opt.disabled || .locked,
+                                onclick: .Pick(.action_epoch, opt.id),
+                                onkeydown.escape.self.prevent: .Close(.action_epoch, "escape"),
+                                style: if opt.disabled { "h-8 w-full min-w-0 justify-between rounded-md px-2 text-left text-sm text-muted-foreground opacity-50" }
+                                    else if opt.active && opt.selected { "h-8 w-full min-w-0 justify-between rounded-md px-2 text-left text-sm bg-primary/15 text-foreground ring-1 ring-primary font-medium" }
+                                    else if opt.active { "h-8 w-full min-w-0 justify-between rounded-md px-2 text-left text-sm bg-accent text-accent-foreground ring-1 ring-primary" }
+                                    else if opt.selected { "h-8 w-full min-w-0 justify-between rounded-md px-2 text-left text-sm bg-primary/10 text-foreground font-medium hover:bg-accent" }
+                                    else { "h-8 w-full min-w-0 justify-between rounded-md px-2 text-left text-sm text-foreground hover:bg-accent" }) {
+                                row (style: "w-full items-center justify-between gap-2 min-w-0") {
+                                    row (style: "items-center gap-2 min-w-0 flex-1") {
+                                        text opt.label { style: "text-sm truncate" }
+                                        if opt.detail != "" {
+                                            text opt.detail { style: "text-xs text-muted-foreground truncate" }
+                                        }
+                                    }
+                                    if opt.selected {
+                                        text "✓" { style: "text-xs font-semibold text-primary shrink-0" }
+                                    }
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+            if .field_error != "" {
+                text .field_error { style: "text-xs font-medium text-destructive" }
+            }
+        }
+    }
+
+    on {
+        // ── 就地同步：配置校验、选项签名、受控基线与动作代次 ─────────────────
+        .Sync -> {
+            if .instance_token == "" { .instance_token = str.uuid() }
+
+            let opts_sig str = ss_options_signature(.options)
+            if opts_sig != .config_sig || !.config_seen {
+                .config_seen = true
+                .config_sig = opts_sig
+                let code str = ss_options_error(.options)
+                if code != .config_code {
+                    .config_code = code
+                    .config_message = ss_config_message(code)
+                    .action_epoch = .action_epoch + 1
+                    if code != "" {
+                        .open = false
+                        .query = ""
+                        .composing = false
+                        .notice = json.stringify({code: code, message: .config_message})
+                    }
+                }
+            }
+
+            if !.seeded {
+                .seeded = true
+                .base_value = .value
+                .base_revision = .revision
+                .base_disabled = .disabled
+                .base_options_sig = opts_sig
+                if .defaultOpen && !.disabled && .config_code == "" {
+                    .open = true
+                }
+            } else {
+                var invalidated bool = false
+                if opts_sig != .base_options_sig {
+                    .base_options_sig = opts_sig
+                    invalidated = true
+                }
+                if .disabled != .base_disabled {
+                    .base_disabled = .disabled
+                    invalidated = true
+                    if .disabled {
+                        .open = false
+                        .query = ""
+                        .composing = false
+                    }
+                }
+                if .value != .base_value || .revision != .base_revision {
+                    .base_value = .value
+                    .base_revision = .revision
+                    invalidated = true
+                }
+                if invalidated {
+                    .action_epoch = .action_epoch + 1
+                }
+            }
+
+            if .config_code != "" {
+                .selected_label_cache = ""
+                .rows_cache = []
+                .rows_sig = ""
+                return
+            }
+
+            .selected_label_cache = ss_find_label(.options, .value)
+
+            let rsig str = opts_sig + "|" + .query + "|" + .value + "|" + .active_id
+            if rsig != .rows_sig {
+                .rows_sig = rsig
+                .rows_cache = ss_filter_rows(.options, .query, .value, .active_id)
+                if .open && !ss_is_row_enabled(.rows_cache, .active_id) {
+                    .active_id = ss_first_enabled_id(.rows_cache)
+                    let rsig2 str = opts_sig + "|" + .query + "|" + .value + "|" + .active_id
+                    .rows_sig = rsig2
+                    .rows_cache = ss_filter_rows(.options, .query, .value, .active_id)
+                }
+            }
+        }
+
+        // ── 定时器：同步外部 props 并派发配置错误（native 子件 Init 不派发）─
+        .Tick -> {
+            .Sync()
+            if .notice != "" {
+                let outgoing str = .notice
+                .notice = ""
+                ."error"(outgoing)
+            }
+        }
+
+        // ── 开关弹层 ──────────────────────────────────────────────────────────
+        .ToggleOpen(epoch int) -> {
+            .Sync()
+            if .locked || epoch != .action_epoch { return }
+            if .open {
+                .open = false
+                .query = ""
+                .composing = false
+                .action_epoch = .action_epoch + 1
+                .Sync()
+            } else {
+                .open = true
+                .query = ""
+                .composing = false
+                .action_epoch = .action_epoch + 1
+                let pre_rows List = ss_filter_rows(.options, "", .value, "")
+                if ss_is_row_enabled(pre_rows, .value) {
+                    .active_id = .value
+                } else {
+                    .active_id = ss_first_enabled_id(pre_rows)
+                }
+                .rows_sig = ""
+                .Sync()
+                ui.focus(f"[id='${.input_id}']")
+            }
+        }
+
+        // ── 关闭弹层：Esc 放弃本次查询并将焦点还回触发器 ──────────────────────
+        .Close(epoch int, reason str) -> {
+            .Sync()
+            if epoch != .action_epoch || !.open { return }
+            .open = false
+            .query = ""
+            .composing = false
+            .action_epoch = .action_epoch + 1
+            .Sync()
+            if reason == "escape" {
+                ui.focus(f"[id='${.trig_id}']")
+            }
+        }
+
+        // ── 查询输入与 IME 组合边界 ───────────────────────────────────────────
+        .EditQuery(v str) -> {
+            .Sync()
+            if .locked || !.open { return }
+            if v == .query { return }
+            .query = v
+            .rows_sig = ""
+            .Sync()
+        }
+
+        .CompStart -> {
+            .composing = true
+        }
+
+        .CompEnd(v str) -> {
+            .Sync()
+            .composing = false
+            if .locked || !.open { return }
+            .query = v
+            .rows_sig = ""
+            .Sync()
+        }
+
+        // ── 键盘上下移动（跳过禁用项，首尾停住） ───────────────────────────────
+        .Move(epoch int, dir str) -> {
+            .Sync()
+            if .locked || !.open || epoch != .action_epoch { return }
+            let next_id str = ss_move_active_id(.rows_cache, .active_id, dir)
+            if next_id != .active_id {
+                .active_id = next_id
+                .rows_sig = ""
+                .Sync()
+            }
+        }
+
+        // ── Enter 提交当前活动项（IME 组合未结束时静默忽略） ───────────────────
+        .CommitActive(epoch int) -> {
+            .Sync()
+            if .locked || !.open || .composing || epoch != .action_epoch { return }
+            if !ss_is_row_enabled(.rows_cache, .active_id) { return }
+            let chosen str = .active_id
+            .seq = .seq + 1
+            .open = false
+            .query = ""
+            .composing = false
+            .action_epoch = .action_epoch + 1
+            .Sync()
+            ."selectRequested"(json.stringify({
+                instanceToken: .instance_token,
+                baseRevision: .revision,
+                seq: .seq,
+                optionId: chosen,
+                reason: "select"
+            }))
+            ui.focus(f"[id='${.trig_id}']")
+        }
+
+        // ── 点击候选项 ────────────────────────────────────────────────────────
+        .Pick(epoch int, opt_id str) -> {
+            .Sync()
+            if .locked || !.open || epoch != .action_epoch { return }
+            if !ss_is_row_enabled(.rows_cache, opt_id) { return }
+            .seq = .seq + 1
+            .open = false
+            .query = ""
+            .composing = false
+            .action_epoch = .action_epoch + 1
+            .Sync()
+            ."selectRequested"(json.stringify({
+                instanceToken: .instance_token,
+                baseRevision: .revision,
+                seq: .seq,
+                optionId: opt_id,
+                reason: "select"
+            }))
+            ui.focus(f"[id='${.trig_id}']")
+        }
+
+        // ── 清空已选 ──────────────────────────────────────────────────────────
+        .Clear(epoch int) -> {
+            .Sync()
+            if .locked || !.clearable || epoch != .action_epoch { return }
+            if .value == "" { return }
+            .seq = .seq + 1
+            .open = false
+            .query = ""
+            .composing = false
+            .action_epoch = .action_epoch + 1
+            .Sync()
+            ."selectRequested"(json.stringify({
+                instanceToken: .instance_token,
+                baseRevision: .revision,
+                seq: .seq,
+                optionId: "",
+                reason: "clear"
+            }))
+        }
+    }
+}

@@ -2,6 +2,7 @@ use auto.json
 use prompt_text: prompt_trim
 
 widget PromptDialog (open: bool = false, contextId: str = "", revision: int = 0, title: str = "", description: str = "", label: str = "", placeholder: str = "", acceptLabel: str = "确定", cancelLabel: str = "取消", initialValue: str = "", required: bool = true, trimInput: bool = false, pending: bool = false, errorMessage: str = "", response: str = "") {
+    use { package: form_field from "../form-field" }
     msg { Tick, Edit(str, str), Submit(str), Close(str, str), "submitRequested"(str), "cancelled"(str), "error"(str) }
 
     model {
@@ -45,14 +46,17 @@ widget PromptDialog (open: bool = false, contextId: str = "", revision: int = 0,
                         dialog-title .heading
                     }
                     col (style: "gap-2 max-h-60 overflow-y-auto [&_input]:h-8") {
-                        if .description != "" {
-                            dialog-description .description
-                        }
-                        text .field_caption { style: "text-sm font-medium" }
-                        input (value: .draft + "", placeholder: .placeholder, label: .field_caption, validationMessage: .field_error,
-                            oninput: .Edit(action_binding, $event), onenter: .Submit(action_binding), disabled: !.ready) {}
-                        if .field_error != "" {
-                            text .field_error { style: "text-sm text-foreground pl-2 border-l-2 border-destructive" }
+                        FormFieldLayout (
+                            fieldId: "prompt-value",
+                            label: .field_caption,
+                            description: .description,
+                            errorMessage: .field_error,
+                            required: .required,
+                            disabled: !.ready,
+                            targetId: f"pd-${.instance_token}-in"
+                        ) {
+                            input (id: f"pd-${.instance_token}-in", value: .draft + "", placeholder: .placeholder, label: .field_caption, validationMessage: .field_error,
+                                oninput: .Edit(action_binding, $event), onenter: .Submit(action_binding), disabled: !.ready) {}
                         }
                         if .pending || .phase == "submitting" || .phase == "accepted" {
                             text "正在提交…" { style: "text-sm text-muted-foreground" }

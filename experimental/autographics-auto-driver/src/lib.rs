@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub mod age_session;
 #[cfg(windows)]
-mod ac_asset;
+pub mod ac_asset;
 #[cfg(windows)]
 pub mod a2r_asset;
 #[cfg(windows)]

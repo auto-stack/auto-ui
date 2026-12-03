@@ -25,3 +25,7 @@ dep stylekit {
 dep themes {
     path: "../../../packages/themes"
 }
+
+dep chart_widgets {
+    path: "../../../packages/chart-widgets"
+}

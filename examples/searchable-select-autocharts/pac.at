@@ -1,0 +1,15 @@
+name: "searchable-select-autocharts"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "AutoCharts Category Column Mapping"
+title_zh: "AutoCharts 类别列映射验证"
+window: "760x640"
+
+dep searchable_select {
+    path: "../../packages/searchable-select"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

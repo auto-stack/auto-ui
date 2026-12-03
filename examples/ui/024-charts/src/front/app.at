@@ -19,7 +19,7 @@ style seg_btn_primary = "px-2 py-1.5 text-xs rounded-md bg-primary text-primary-
 style row_gap2 = "items-center gap-2"
 
 widget App {
-    use { package: official from "components" }
+    use { package: chart_widgets from "../../../../../packages/chart-widgets" }
 
     msg { Init, SetLine, SetBar, SetArea, SetDonut, ToggleDesktop, ToggleMobile, ToggleTablet, Play, Pause, Reset, SetWin8, SetWin12, SetWin20 }
 

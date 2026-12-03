@@ -2,9 +2,19 @@
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
-## 通用组件扩展（2026-11-26）
+## FeaturePack 宿主托管
 
-[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。新增 128–130 均为草案 r1、0/8，建议按表中顺序接续，各项 T-01 可独立启动。见 [组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
+[PLAN-141 Windows 受管 AutoGet 服务身份核验](archived/141-managed-autoget-service-identity.md) 已交付归档 r1、5/5（AutoUI `56815f55`、AutoOS `c4cbf85d`），关闭 `OS082-DAEMON-IDENTITY`，为 AutoScape 017 T-03 提供受管身份绑定与 `AUTO_GET_DAEMON_PID`。
+
+[PLAN-143 AutoScape 原生消费接口兼容](archived/143-autoscape-native-consumer-compat.md) 已交付归档 r1、5/5（AutoUI `8f3bf058`，规范 `docs/specs/runtime/ase-m0-frame-consumption.md`）。恢复 UI-141 交付之后的外部包视图与地址栏焦点/全选合同，经独立 AutoScape 锁定构建与行为回归并已回填 017 T-03。
+
+## ACE 桌面启动与 OS-064 交接
+
+[PLAN-146 OS-064 五个 App 的 ACE 桌面包入口修复](archived/146-os064-ace-desktop-package-entry.md) 已交付归档 r1、7/7（AutoUI `5306915b`，规范 `docs/specs/runtime/ace-package-widgets.md`）。修复 `run_vm.rs` 仅凭同目录顶层兄弟 `.at` 误将带受检后端或 `photo_root` 声明的单前端工程派进单文件车道的缺陷，补齐 `merged` 零 TCP 照片会话、`split` 同源图像前缀与 RAII 拓扑回收；已向 OS-064 回填版本身份、五项原入口收据（全部到达 `load_app`）与独立新首错恢复条件。
+
+## 通用组件扩展（2026-12-02）
+
+[095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。127–129 已归档，130 按其计划独立推进。137–140 已复核为 r2 草案，按下方依赖推进。见 [组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
 
 | 计划 | 范围与进度 |
 |---|---|
@@ -12,6 +22,10 @@
 | [128 DatePicker / DateRangePicker](archived/128-date-picker-and-date-range-picker.md) | 已交付归档，r1，8/8，交付 `24b19668`。Windows VM 和 Vue 定向验收通过，016 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-015](debts.md#debt-015-datepicker--daterangepicker-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [129 SearchField / FilterBar](archived/129-search-field-and-filter-bar.md) | 已交付归档，r1，8/8，交付 `3cdc168c`。Windows VM 和 Vue 定向验收通过，027 与 AssetBrowser 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-016](debts.md#debt-016-searchfield--filterbar-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [130 FontPicker](archived/130-font-picker.md) | r1、8/8，已交付 `74e8a391`。字体列表、真实预览、受控选择及 Reader 适配说明 |
+| [137 ComboBox](archived/137-searchable-combobox.md) | 已归档 `d7668f7a`（r2、8/8，Windows 两门通过，Linux 与浏览器 MCP 转 DEBT）。 |
+| [138 FormField](archived/138-form-field.md) | 已归档 `a90b7b60`（r2、8/8，Windows 两门通过，PromptDialog/PropertyInspector 已迁移，Linux 与浏览器 MCP 转 DEBT-019）。 |
+| [139 正式图表包](archived/139-official-chart-widgets.md) | 已归档 `1af0ac8e`（r2、8/8，Windows 两门通过，`packages/chart-widgets/` 已发布且 `024-charts` 已迁移，Linux 与浏览器 MCP 转 DEBT-020）。 |
+| [140 MapView](archived/140-map-view-and-autoweather.md) | 已归档 `4908ecb1`（AutoWeather `3ab34ed`，r2、8/8，`packages/map-view/` 已发布且 AutoWeather 城市列表已双向联动，AutoWeather `vue-tsc` 既有 `.get()`/Linux/浏览器 MCP 转 DEBT-021）。 |
 
 ## 共用资源视图（2026-11-20）
 
@@ -110,6 +124,7 @@ U04–U06 的 17 项中，106、107、108、110、111、112、113、114、115、
 | [UI100 AGE M2场景资源与材质导入AV扩展](archived/100-age-m2-scene-assets-and-material-import.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；已归档 |
 | [UI101 AGE M2不透明基础PBR与多灯AV扩展](archived/101-age-m2-opaque-pbr-and-multi-light.md) | 已交中立实现与 AV；AC、A2R 及 AG031 联合验收按原阶段接续 |
 | [UI102 AGE M2动画播放状态与片段过渡AV扩展](archived/102-age-m2-transform-clips-and-state-transitions.md) | 已交公共实现与 AV，AC、A2R 和 AG031 联合验收按各自阶段接续 |
+| [UI103 俯视二维组合 AC/A2R 波内消费与触碰路由](archived/103-topdown2d-ac-a2r-wave-consumption.md) | 已交付归档 r4、8/8（合入 `a3114d22`，终审基线 `bb5cddad`，SD-01 落 `docs/specs/auto-graphics/node2d-topdown-composition.md`）。同源 UI058 `main.at`/`atlas.png` 签发 `IF-AGE-GFX-AC/Topdown2D`（`2e670dc8`）与 `IF-AGE-GFX-A2R/Topdown2D`（`93f49c35`），交付 `IF-TOPDOWN-TOUCH-ROUTE` 双端 2:1、D-04 负向首次接触修复（V-T5）、1105 根选择器 F11/V-T6..T8 与 AG023 双端冷包 ZIP 配方 |
 
 新版AutoForge四份首批合同在其独立仓[计划索引](../../../auto-forge/docs/plans/README.md)，不重复通用组件、原游戏/研究、语言/后端计划。新增cap/Forge不增加985/A前置，原UI-W1/2/3不等待所有cap。下方旧日期排期是历史快照，不能据此重开已交计划或倒置阶段依赖。
 

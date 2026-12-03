@@ -40,6 +40,10 @@ dep prompt_dialog {
     path: "../../../packages/prompt-dialog"
 }
 
+dep form_field {
+    path: "../../../packages/form-field"
+}
+
 dep search_filter {
     path: "../../../packages/search-filter"
 }

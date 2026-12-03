@@ -1,0 +1,510 @@
+// packages/map-view/map_view.at — Controlled offline GeoJSON MapView widget (PLAN-140).
+
+use auto.json
+use map_geom: mv_clamp_zoom, mv_clamp_lon, mv_clamp_lat, mv_project_x, mv_project_y, mv_validate_geojson, mv_hit_test
+
+widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "default", datasetRevision: int = 1, baseRevision: int = 1, action_epoch: int = 1, centerLon: float = 0.0, centerLat: float = 20.0, zoom: float = 1.0, selectedId: str = "", title: str = "MapView", emptyLabel: str = "暂无地理要素") {
+    msg {
+        Init,
+        Tick,
+        Sync,
+        ZoomIn(int),
+        ZoomOut(int),
+        FitBounds(int),
+        PanLeft(int),
+        PanRight(int),
+        PanUp(int),
+        PanDown(int),
+        PickFeature(int, str),
+        PickSpec(str),
+        ClearSelection(int),
+        HitCanvas(str),
+        "selectionRequested"(str),
+        "viewRequested"(str)
+    }
+
+    model {
+        viewLon float = 0.0
+        viewLat float = 20.0
+        viewZoom float = 1.0
+        curSelectedId str = ""
+        activeEpoch int = 1
+        seq int = 0
+        hasValid bool = false
+        isEmpty bool = true
+        staleLock bool = false
+        errorMsg str = ""
+        lastGeojson str = "__uninit__"
+        lastDatasetRev int = -1
+        lastPropLon float = 999.0
+        lastPropLat float = 999.0
+        lastPropZoom float = -1.0
+        lastPropSelected str = "__uninit__"
+        fitLon float = 0.0
+        fitLat float = 20.0
+        fitZoom float = 1.0
+        points List = []
+        polys List = []
+        items List = []
+        polyPaths List = []
+        pointMarkers List = []
+        statusLine str = "Zoom 1.0x | (0.0, 20.0)"
+    }
+
+    on {
+        .Init -> {
+            .activeEpoch = .action_epoch
+            .viewLon = mv_clamp_lon(.centerLon)
+            .viewLat = mv_clamp_lat(.centerLat)
+            .viewZoom = mv_clamp_zoom(.zoom)
+            .curSelectedId = .selectedId
+            .lastPropLon = .centerLon
+            .lastPropLat = .centerLat
+            .lastPropZoom = .zoom
+            .lastPropSelected = .selectedId
+            .lastGeojson = .geojson
+            .lastDatasetRev = .datasetRevision
+
+            let res = mv_validate_geojson(.geojson)
+            if res.ok {
+                .hasValid = !res.empty
+                .isEmpty = res.empty
+                .staleLock = false
+                .errorMsg = ""
+                .points = res.points
+                .polys = res.polys
+                .items = res.items
+                .fitLon = res.fitLon
+                .fitLat = res.fitLat
+                .fitZoom = res.fitZoom
+            } else {
+                .staleLock = true
+                .errorMsg = res.error
+                if !.hasValid {
+                    .isEmpty = true
+                    .points = []
+                    .polys = []
+                    .items = []
+                }
+            }
+
+            // Project polygons & points into SVG viewBox 560x320
+            var outPolys List = []
+            for poly in .polys {
+                var d str = ""
+                for ring in poly.rings {
+                    var ri int = 0
+                    for pt in ring {
+                        let px = mv_project_x(pt[0], .viewLon, .viewZoom)
+                        let py = mv_project_y(pt[1], .viewLat, .viewZoom)
+                        if ri == 0 {
+                            d = d + f"M ${px} ${py}"
+                        } else {
+                            d = d + f" L ${px} ${py}"
+                        }
+                        ri = ri + 1
+                    }
+                    d = d + " Z "
+                }
+                let isSel = poly.id == .curSelectedId
+                outPolys.push({
+                    id: poly.id,
+                    name: poly.name,
+                    d: d,
+                    fill: if isSel { "#2563eb" } else { "#93c5fd" },
+                    stroke: if isSel { "#1d4ed8" } else { "#3b82f6" }
+                })
+            }
+            .polyPaths = outPolys
+
+            var outPts List = []
+            for p in .points {
+                let cx = mv_project_x(p.lon, .viewLon, .viewZoom)
+                let cy = mv_project_y(p.lat, .viewLat, .viewZoom)
+                let isSel2 = p.id == .curSelectedId
+                outPts.push({
+                    id: p.id,
+                    name: p.name,
+                    cx: f"${cx}",
+                    cy: f"${cy}",
+                    r: if isSel2 { "7" } else { "5" },
+                    fill: if isSel2 { "#dc2626" } else { "#2563eb" }
+                })
+            }
+            .pointMarkers = outPts
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+        }
+
+        .Tick -> {
+            .Sync()
+        }
+
+        .Sync -> {
+            var needRebuild bool = false
+            if .geojson != .lastGeojson || .datasetRevision != .lastDatasetRev {
+                .lastGeojson = .geojson
+                .lastDatasetRev = .datasetRevision
+                .activeEpoch = .activeEpoch + 1
+                needRebuild = true
+                let res = mv_validate_geojson(.geojson)
+                if res.ok {
+                    .hasValid = !res.empty
+                    .isEmpty = res.empty
+                    .staleLock = false
+                    .errorMsg = ""
+                    .points = res.points
+                    .polys = res.polys
+                    .items = res.items
+                    .fitLon = res.fitLon
+                    .fitLat = res.fitLat
+                    .fitZoom = res.fitZoom
+                } else {
+                    .errorMsg = res.error
+                    .staleLock = true
+                    if !.hasValid {
+                        .isEmpty = true
+                        .points = []
+                        .polys = []
+                        .items = []
+                    }
+                }
+            }
+            if .centerLon != .lastPropLon || .centerLat != .lastPropLat || .zoom != .lastPropZoom {
+                .lastPropLon = .centerLon
+                .lastPropLat = .centerLat
+                .lastPropZoom = .zoom
+                .viewLon = mv_clamp_lon(.centerLon)
+                .viewLat = mv_clamp_lat(.centerLat)
+                .viewZoom = mv_clamp_zoom(.zoom)
+                needRebuild = true
+            }
+            if .selectedId != .lastPropSelected {
+                .lastPropSelected = .selectedId
+                .curSelectedId = .selectedId
+                needRebuild = true
+            }
+            if needRebuild {
+                var outPolys List = []
+                for poly in .polys {
+                    var d str = ""
+                    for ring in poly.rings {
+                        var ri int = 0
+                        for pt in ring {
+                            let px = mv_project_x(pt[0], .viewLon, .viewZoom)
+                            let py = mv_project_y(pt[1], .viewLat, .viewZoom)
+                            if ri == 0 {
+                                d = d + f"M ${px} ${py}"
+                            } else {
+                                d = d + f" L ${px} ${py}"
+                            }
+                            ri = ri + 1
+                        }
+                        d = d + " Z "
+                    }
+                    let isSel = poly.id == .curSelectedId
+                    outPolys.push({
+                        id: poly.id,
+                        name: poly.name,
+                        d: d,
+                        fill: if isSel { "#2563eb" } else { "#93c5fd" },
+                        stroke: if isSel { "#1d4ed8" } else { "#3b82f6" }
+                    })
+                }
+                .polyPaths = outPolys
+
+                var outPts List = []
+                for p in .points {
+                    let cx = mv_project_x(p.lon, .viewLon, .viewZoom)
+                    let cy = mv_project_y(p.lat, .viewLat, .viewZoom)
+                    let isSel2 = p.id == .curSelectedId
+                    outPts.push({
+                        id: p.id,
+                        name: p.name,
+                        cx: f"${cx}",
+                        cy: f"${cy}",
+                        r: if isSel2 { "7" } else { "5" },
+                        fill: if isSel2 { "#dc2626" } else { "#2563eb" }
+                    })
+                }
+                .pointMarkers = outPts
+                .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            }
+        }
+
+        .ZoomIn(ep) -> {
+            if ep != .activeEpoch { return }
+            let nz = mv_clamp_zoom(.viewZoom * 2.0)
+            if nz == .viewZoom { return }
+            .viewZoom = nz
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "zoom-in"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .ZoomOut(ep) -> {
+            if ep != .activeEpoch { return }
+            let nz = mv_clamp_zoom(.viewZoom / 2.0)
+            if nz == .viewZoom { return }
+            .viewZoom = nz
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "zoom-out"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .FitBounds(ep) -> {
+            if ep != .activeEpoch || .isEmpty { return }
+            .viewLon = .fitLon
+            .viewLat = .fitLat
+            .viewZoom = .fitZoom
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "fit"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .PanLeft(ep) -> {
+            if ep != .activeEpoch { return }
+            .viewLon = mv_clamp_lon(.viewLon - 20.0 / .viewZoom)
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "pan"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .PanRight(ep) -> {
+            if ep != .activeEpoch { return }
+            .viewLon = mv_clamp_lon(.viewLon + 20.0 / .viewZoom)
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "pan"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .PanUp(ep) -> {
+            if ep != .activeEpoch { return }
+            .viewLat = mv_clamp_lat(.viewLat + 10.0 / .viewZoom)
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "pan"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .PanDown(ep) -> {
+            if ep != .activeEpoch { return }
+            .viewLat = mv_clamp_lat(.viewLat - 10.0 / .viewZoom)
+            .seq = .seq + 1
+            .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                centerLon: .viewLon,
+                centerLat: .viewLat,
+                zoom: .viewZoom,
+                reason: "pan"
+            })
+            ."viewRequested"(payload)
+        }
+
+        .PickFeature(ep, fid) -> {
+            if ep != .activeEpoch || .staleLock || fid == "" || fid == .curSelectedId {
+                return
+            }
+            .curSelectedId = fid
+            .seq = .seq + 1
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                featureId: fid,
+                reason: "select"
+            })
+            ."selectionRequested"(payload)
+        }
+
+        .ClearSelection(ep) -> {
+            if ep != .activeEpoch || .staleLock || .curSelectedId == "" {
+                return
+            }
+            .curSelectedId = ""
+            .seq = .seq + 1
+            let payload = json.stringify({
+                instanceId: .instanceId,
+                datasetId: .datasetId,
+                datasetRevision: .datasetRevision,
+                baseRevision: .baseRevision,
+                seq: .seq,
+                featureId: "",
+                reason: "clear"
+            })
+            ."selectionRequested"(payload)
+        }
+
+        .PickSpec(spec) -> {
+            try {
+                let req = json.parse(spec)
+                let ep int = req.ep
+                let fid str = req.id
+                if ep != .activeEpoch || .staleLock || fid == "" || fid == .curSelectedId {
+                    return
+                }
+                .curSelectedId = fid
+                .seq = .seq + 1
+                let payload = json.stringify({
+                    instanceId: .instanceId,
+                    datasetId: .datasetId,
+                    datasetRevision: .datasetRevision,
+                    baseRevision: .baseRevision,
+                    seq: .seq,
+                    featureId: fid,
+                    reason: "select"
+                })
+                ."selectionRequested"(payload)
+            } catch {}
+        }
+
+        .HitCanvas(spec) -> {
+            try {
+                let req = json.parse(spec)
+                let ep int = req.ep
+                let lon = req.lon
+                let lat = req.lat
+                if ep != .activeEpoch || .staleLock { return }
+                let hitId = mv_hit_test(.points, .polys, lon, lat)
+                if hitId != "" && hitId != .curSelectedId {
+                    .curSelectedId = hitId
+                    .seq = .seq + 1
+                    let payload = json.stringify({
+                        instanceId: .instanceId,
+                        datasetId: .datasetId,
+                        datasetRevision: .datasetRevision,
+                        baseRevision: .baseRevision,
+                        seq: .seq,
+                        featureId: hitId,
+                        reason: "select"
+                    })
+                    ."selectionRequested"(payload)
+                }
+            } catch {}
+        }
+    }
+
+    view {
+        col (style: "w-full min-w-0 rounded-lg border border-border bg-card p-3 gap-2") {
+            row (style: "w-full items-center justify-between gap-2 flex-wrap") {
+                col (style: "gap-0.5") {
+                    text .title { style: "text-sm font-semibold text-foreground" }
+                    text .statusLine { style: "text-xs text-muted-foreground" }
+                }
+                row (style: "items-center gap-1 flex-wrap") {
+                    button "Zoom In" { style: "px-2 py-1 text-xs rounded border", onclick: .ZoomIn(.activeEpoch) }
+                    button "Zoom Out" { style: "px-2 py-1 text-xs rounded border", onclick: .ZoomOut(.activeEpoch) }
+                    button "Fit" { style: "px-2 py-1 text-xs rounded border", onclick: .FitBounds(.activeEpoch) }
+                    button "Left" { style: "px-2 py-1 text-xs rounded border", onclick: .PanLeft(.activeEpoch) }
+                    button "Right" { style: "px-2 py-1 text-xs rounded border", onclick: .PanRight(.activeEpoch) }
+                    button "Clear" { style: "px-2 py-1 text-xs rounded border", onclick: .ClearSelection(.activeEpoch) }
+                }
+            }
+
+            if .errorMsg != "" {
+                row (style: "w-full px-2.5 py-1.5 rounded bg-destructive/10 border border-destructive/30") {
+                    text .errorMsg { style: "text-xs text-destructive" }
+                }
+            }
+
+            if .isEmpty && !.hasValid {
+                col (style: "w-full h-[200px] items-center justify-center rounded-md border border-dashed border-border bg-muted/20") {
+                    text .emptyLabel { style: "text-xs text-muted-foreground" }
+                }
+            } else {
+                col (style: "w-full min-w-0 relative overflow-hidden rounded-md border border-border bg-muted/10") {
+                    svg (viewBox: "0 0 560 320", style: "w-full h-auto") {
+                        rect (x: "0", y: "0", width: "560", height: "320", fill: "transparent") {}
+                        for poly in .polyPaths {
+                            path (d: poly.d, fill: poly.fill, stroke: poly.stroke, stroke-width: "1.5", fill-opacity: "0.45") {}
+                        }
+                        for pt in .pointMarkers {
+                            circle (cx: pt.cx, cy: pt.cy, r: pt.r, fill: pt.fill, stroke: "#ffffff", stroke-width: "1.5") {}
+                        }
+                    }
+                }
+                if .items.len() > 0 {
+                    row (style: "w-full items-center gap-1.5 flex-wrap") {
+                        for item in .items {
+                            button item.name {
+                                style: if item.id == .curSelectedId { "px-2 py-1 text-xs rounded bg-primary text-primary-foreground" } else { "px-2 py-1 text-xs rounded border bg-background" },
+                                onclick: .PickFeature(.activeEpoch, item.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

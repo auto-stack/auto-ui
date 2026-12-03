@@ -501,6 +501,160 @@ pub(crate) fn highlight_segments(
     Some(out)
 }
 
+/// Built-in host parser lookup for `treesitter_query` APE packages.
+pub(crate) fn builtin_parser(parser_id: &str) -> Option<(Language, u32)> {
+    let language: Language = match parser_id {
+        "json" => tree_sitter_json::LANGUAGE.into(),
+        "python" => tree_sitter_python::LANGUAGE.into(),
+        _ => return None,
+    };
+    let abi = language.abi_version() as u32;
+    Some((language, abi))
+}
+
+fn ape_category_for_index(idx: usize) -> Option<auto_ape::Category> {
+    if HIGHLIGHT_NAMES.get(idx).is_some_and(|n| n.starts_with("number")) {
+        return Some(auto_ape::Category::Number);
+    }
+    match category_for_index(idx)? {
+        "comment" => Some(auto_ape::Category::Comment),
+        "string" => Some(auto_ape::Category::String),
+        "operator" | "keyword" => Some(auto_ape::Category::Keyword),
+        "constant" => Some(auto_ape::Category::Constant),
+        "type" => Some(auto_ape::Category::Type),
+        "function" => Some(auto_ape::Category::Function),
+        "property" | "variable" | "attribute" | "module" | "tag" => {
+            Some(auto_ape::Category::Variable)
+        }
+        "punctuation" => Some(auto_ape::Category::Punctuation),
+        _ => None,
+    }
+}
+
+/// Worker-owned Tree-sitter highlight configuration for a single APE query pack.
+/// Dropped when the package generation is retired or uninstalled.
+pub(crate) struct ApeTreesitterProvider {
+    config: HighlightConfiguration,
+}
+
+impl ApeTreesitterProvider {
+    pub(crate) fn compile(
+        parser_id: &str,
+        declared_abi: u32,
+        query_bytes: &[u8],
+    ) -> Result<Self, auto_ape::Error> {
+        let query_str = auto_ape::validate_query_source(query_bytes)?;
+        let Some((language, actual_abi)) = builtin_parser(parser_id) else {
+            return Err(auto_ape::Error::Compatibility(format!(
+                "unknown host parser: {parser_id}"
+            )));
+        };
+        if declared_abi != actual_abi {
+            return Err(auto_ape::Error::Compatibility(format!(
+                "parser ABI mismatch for {parser_id}: declared {declared_abi}, host {actual_abi}"
+            )));
+        }
+        let mut config = HighlightConfiguration::new(language, parser_id, query_str, "", "")
+            .map_err(|err| {
+                auto_ape::Error::Resource(format!("invalid tree-sitter query: {err}"))
+            })?;
+        config.configure(HIGHLIGHT_NAMES);
+        Ok(Self { config })
+    }
+
+    pub(crate) fn highlight(&self, text: &str) -> Result<Vec<auto_ape::Token>, auto_ape::Error> {
+        if text.len() > auto_ape::MAX_DOCUMENT_BYTES {
+            return Err(auto_ape::Error::Budget("document bytes"));
+        }
+        let mut tokens: Vec<auto_ape::Token> = Vec::new();
+        let mut stack: Vec<Option<auto_ape::Category>> = Vec::new();
+        let mut highlighter = Highlighter::new();
+        let iter = highlighter
+            .highlight(&self.config, text.as_bytes(), None, None, |_| None)
+            .map_err(|err| auto_ape::Error::Resource(format!("tree-sitter highlight: {err}")))?;
+        for event in iter {
+            let event = event.map_err(|err| {
+                auto_ape::Error::Resource(format!("tree-sitter highlight: {err}"))
+            })?;
+            match event {
+                HighlightEvent::HighlightStart(h) => {
+                    stack.push(ape_category_for_index(h.0));
+                }
+                HighlightEvent::HighlightEnd => {
+                    stack.pop();
+                }
+                HighlightEvent::Source { start, end } => {
+                    if start >= end {
+                        continue;
+                    }
+                    let Some(category) = stack.iter().rev().copied().flatten().next() else {
+                        continue;
+                    };
+                    if let Some(last) = tokens.last_mut() {
+                        if last.end == start && last.category == category {
+                            last.end = end;
+                            continue;
+                        }
+                    }
+                    if tokens.len() >= auto_ape::MAX_TOKENS {
+                        return Err(auto_ape::Error::Budget("tokens"));
+                    }
+                    tokens.push(auto_ape::Token {
+                        start,
+                        end,
+                        category,
+                    });
+                }
+            }
+        }
+        auto_ape::validate_tokens(text, &tokens)?;
+        Ok(tokens)
+    }
+}
+
+/// Static baseline tokens projected with the exact same `HIGHLIGHT_NAMES` -> `auto_ape::Category`
+/// mapping as `ApeTreesitterProvider` for V-02 parity tests.
+#[cfg(test)]
+pub(crate) fn static_baseline_tokens(lang: &str, text: &str) -> Option<Vec<auto_ape::Token>> {
+    let spec = route(lang)?;
+    let config = config_for(spec)?;
+    let mut tokens: Vec<auto_ape::Token> = Vec::new();
+    let mut stack: Vec<Option<auto_ape::Category>> = Vec::new();
+    HIGHLIGHTER.with_borrow_mut(|highlighter| {
+        let iter = highlighter
+            .highlight(config, text.as_bytes(), None, None, |_| None)
+            .ok()?;
+        for event in iter {
+            match event.ok()? {
+                HighlightEvent::HighlightStart(h) => stack.push(ape_category_for_index(h.0)),
+                HighlightEvent::HighlightEnd => {
+                    stack.pop();
+                }
+                HighlightEvent::Source { start, end } => {
+                    if start >= end {
+                        continue;
+                    }
+                    let Some(category) = stack.iter().rev().copied().flatten().next() else {
+                        continue;
+                    };
+                    if let Some(last) = tokens.last_mut() {
+                        if last.end == start && last.category == category {
+                            last.end = end;
+                            continue;
+                        }
+                    }
+                    tokens.push(auto_ape::Token {
+                        start,
+                        end,
+                        category,
+                    });
+                }
+            }
+        }
+        Some(tokens)
+    })
+}
+
 thread_local! {
     /// 每线程复用 Highlighter（内嵌 Parser——714 §5.1 复用纪律）。
     static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());

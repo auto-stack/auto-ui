@@ -266,20 +266,31 @@ pub(super) fn build(
     let stem = "world.a2rmod";
     let rs_path = out.join(format!("{stem}.rs"));
     std::fs::write(&rs_path, &lib).map_err(|e| e.to_string())?;
-    let dll_path = out.join(format!("{stem}.dll"));
+    let dll_name = format!("{stem}.dll");
+    let rs_name = format!("{stem}.rs");
+    let dll_path = out.join(&dll_name);
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let compiled = std::process::Command::new(rustc)
-        .args([
-            "--edition",
-            "2021",
-            "--crate-name",
-            "a2r_world",
-            "--crate-type",
-            "cdylib",
-            "-o",
-        ])
-        .arg(&dll_path)
-        .arg(&rs_path)
+    let mut cmd = std::process::Command::new(rustc);
+    cmd.args([
+        "--edition",
+        "2021",
+        "--crate-name",
+        "a2r_world",
+        "--crate-type",
+        "cdylib",
+        "-C",
+        "opt-level=2",
+        "-C",
+        "debuginfo=0",
+        "-C",
+        "strip=debuginfo",
+    ])
+    .arg("--remap-path-prefix")
+    .arg(format!("{}=a2r", out.display()));
+    #[cfg(windows)]
+    cmd.args(["-C", "link-arg=/DEBUG:NONE"]);
+    let compiled = cmd
+        .args(["-o", &dll_name, &rs_name])
         .current_dir(out)
         .output()
         .map_err(|e| format!("spawn rustc: {e}"))?;

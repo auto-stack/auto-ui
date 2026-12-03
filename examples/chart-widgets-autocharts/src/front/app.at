@@ -1,0 +1,101 @@
+// examples/chart-widgets-autocharts/app.at — Isolated AutoCharts consumer scenario
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, ToggleType, ToggleFields, SaveProject, ReopenProject, ExportSvg, Exit }
+
+    model {
+        csvKeys List<str> = ["q", "net", "delta"]
+        twoFields List<str> = ["net", "delta"]
+        twoLabels List<str> = ["Net", "Delta"]
+        oneField List<str> = ["net"]
+        oneLabel List<str> = ["Net"]
+        csvRows List = [
+            ["Q1", "42.5", "-18.0"],
+            ["Q2", "-12.5", "65.0"],
+            ["Q3", "88.0", "24.5"],
+            ["Q4", "51.0", "-9.5"]
+        ]
+        barType str = "grouped"
+        twoSeries bool = true
+        savedBarType str = "grouped"
+        savedTwoSeries bool = true
+        statusText str = "Ready (CSV 4 rows)"
+        svgStatus str = "SVG: not exported"
+    }
+
+    computed {
+        type_btn_label => if .barType == "stacked" { "Type: stacked" } else { "Type: grouped" }
+        fields_btn_label => if .twoSeries { "Fields: net+delta" } else { "Fields: net only" }
+        frame_sub => f"${.barType} | ${.statusText}"
+    }
+
+    on {
+        .ToggleType -> {
+            if .barType == "grouped" {
+                .barType = "stacked"
+            } else {
+                .barType = "grouped"
+            }
+            .statusText = f"Mapped type=${.barType}"
+        }
+        .ToggleFields -> {
+            .twoSeries = !(.twoSeries)
+            .statusText = if .twoSeries { "Mapped fields=net,delta" } else { "Mapped fields=net" }
+        }
+        .SaveProject -> {
+            .savedBarType = .barType
+            .savedTwoSeries = .twoSeries
+            .statusText = f"Saved (${.savedBarType})"
+        }
+        .ReopenProject -> {
+            .barType = .savedBarType
+            .twoSeries = .savedTwoSeries
+            .statusText = f"Reopened (${.barType})"
+        }
+        .ExportSvg -> {
+            .svgStatus = "SVG: exported 560x300"
+        }
+        .Exit -> {
+            Process.exit(0)
+        }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "AutoCharts Consumer" { style: "text-base font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button .type_btn_label { style: "px-2.5 py-1 text-xs rounded border", onclick: .ToggleType }
+                    button .fields_btn_label { style: "px-2.5 py-1 text-xs rounded border", onclick: .ToggleFields }
+                    button "Save" { style: "px-2.5 py-1 text-xs rounded border", onclick: .SaveProject }
+                    button "Reopen" { style: "px-2.5 py-1 text-xs rounded border", onclick: .ReopenProject }
+                    button "Export SVG" { style: "px-2.5 py-1 text-xs rounded border", onclick: .ExportSvg }
+                    button "Exit" { style: "px-2.5 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+
+            row (style: "w-full items-center justify-between px-3 py-1.5 rounded bg-muted/30") {
+                text .statusText { style: "text-xs text-muted-foreground" }
+                text .svgStatus { style: "text-xs font-medium text-foreground" }
+            }
+
+            chart-frame (title: "CSV Financial Series", subtitle: .frame_sub) {
+                if .twoSeries {
+                    if .barType == "grouped" {
+                        bar-chart (keysText: .csvKeys, rowsText: .csvRows, index: "q", fields: .twoFields, labels: .twoLabels, type: "grouped") {}
+                    } else {
+                        bar-chart (keysText: .csvKeys, rowsText: .csvRows, index: "q", fields: .twoFields, labels: .twoLabels, type: "stacked") {}
+                    }
+                } else {
+                    if .barType == "grouped" {
+                        bar-chart (keysText: .csvKeys, rowsText: .csvRows, index: "q", fields: .oneField, labels: .oneLabel, type: "grouped") {}
+                    } else {
+                        bar-chart (keysText: .csvKeys, rowsText: .csvRows, index: "q", fields: .oneField, labels: .oneLabel, type: "stacked") {}
+                    }
+                }
+            }
+        }
+    }
+}

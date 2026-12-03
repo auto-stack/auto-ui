@@ -977,6 +977,102 @@ fn class_centroid(image: &Image, wanted: [u8; 3]) -> Option<(f64, f64, usize)> {
     (count > 0).then(|| (sum.0 / count as f64, sum.1 / count as f64, count))
 }
 
+/// PLAN-103 V-T5 (AG023 D-04): AV baseline negative-axis sweep first-contact,
+/// same-Tick published feedback, and scene position — both on the exact V-T5
+/// geometry (`(-4,0)` / `(0,-4)` against `[-3,-2]x[-1,1]` / `[-1,1]x[-3,-2]`)
+/// and on the unmodified UI058 source walking `-Y` into `wall_b`.
+#[test]
+fn v_t5_av_negative_axis_sweep_stops_at_wall_and_publishes_same_tick() {
+    let t0 = Instant::now();
+    // Exact V-T5 geometry run in AV with `on Life.Tick` (same 32-credit chain):
+    // mover at (0,0) size (1,1) half 0.5, dt = 0.5, speed = 8.0 => displacement 4.0.
+    let run_vt5 = |wall_pos: &str, wall_size: &str, ix: f32, iy: f32| {
+        let src = SOURCE
+            .replace("position: (4.0, 0.0)", "position: (0.0, 0.0)")
+            .replace("size: (0.8, 1.0)", "size: (1.0, 1.0)")
+            .replace("position: (10.0, 0.0)", wall_pos)
+            .replace("size: (2.0, 6.0)", wall_size)
+            .replace("position: (4.0, -2.5)", "position: (20.0, 20.0)")
+            .replace("position: (4.0, 2.0)", "position: (24.0, 20.0)")
+            .replace("position: (4.0, 3.25)", "position: (28.0, 20.0)");
+        let compiled = compile(&src);
+        let def = tick_def(&compiled);
+        let (mut session, host) = spawn_session(&compiled);
+        host.borrow_mut().set_input(2, ix, iy, false);
+        host.borrow_mut().set_dt(0.5);
+        session.begin_tick();
+        session
+            .run_def(&compiled.checked, &def)
+            .unwrap_or_else(|e| panic!("V-T5 AV tick failed: {e}"));
+        assert_eq!(session.credits_used(), 32);
+        let sweep = host.borrow().last_sweep().expect("sweep ran");
+        let world = row_world(&host, PLAYER_ORDINAL);
+        let publishes = host.borrow().publishes().to_vec();
+        let frames = host.borrow().frames().to_vec();
+        (sweep, world, publishes, frames)
+    };
+
+    // Run X: wall [-3,-2] x [-1,1] => center (-2.5, 0.0), size (1.0, 2.0), dx = -4.0.
+    let (sx, wx, px, fx) = run_vt5("position: (-2.5, 0.0)", "size: (1.0, 2.0)", -1.0, 0.0);
+    assert!(sx.hit && sx.node == 2, "V-T5 AV -X must hit wall 2: {sx:?}");
+    assert!((sx.t - 0.375).abs() <= 1e-6, "V-T5 AV -X t=0.375: {}", sx.t);
+    assert!(!sx.start_overlap);
+    assert_eq!((sx.normal_x, sx.normal_y), (1.0, 0.0));
+    assert!((wx[0] - -1.5).abs() <= 1e-5 && wx[1].abs() <= 1e-5, "scene world {wx:?}");
+    assert_eq!(px.len(), 1, "same-Tick sprite publish");
+    assert_eq!(fx.len(), 1, "same-Tick frame publish");
+    assert!((px[0].x - -1.5).abs() <= 1e-5 && px[0].y.abs() <= 1e-5, "publish {:?}", px[0]);
+
+    // Run Y: wall [-1,1] x [-3,-2] => center (0.0, -2.5), size (2.0, 1.0), dy = -4.0.
+    let (sy, wy, py, fy) = run_vt5("position: (0.0, -2.5)", "size: (2.0, 1.0)", 0.0, -1.0);
+    assert!(sy.hit && sy.node == 2, "V-T5 AV -Y must hit wall 2: {sy:?}");
+    assert!((sy.t - 0.375).abs() <= 1e-6, "V-T5 AV -Y t=0.375: {}", sy.t);
+    assert!(!sy.start_overlap);
+    assert_eq!((sy.normal_x, sy.normal_y), (0.0, 1.0));
+    assert!(wy[0].abs() <= 1e-5 && (wy[1] - -1.5).abs() <= 1e-5, "scene world {wy:?}");
+    assert_eq!(py.len(), 1, "same-Tick sprite publish");
+    assert_eq!(fy.len(), 1, "same-Tick frame publish");
+    assert!(py[0].x.abs() <= 1e-5 && (py[0].y - -1.5).abs() <= 1e-5, "publish {:?}", py[0]);
+
+    // Unmodified UI058 source walking -Y into wall_b (ordinal 3, (4,-2.5), size (2,2)):
+    // wall_b top face y = -1.5, player half_y = 0.5 => expanded top face y = -1.0.
+    // Step is -8/60 = -0.13333334; 7 free ticks reach y = -0.9333334; tick 8 hits at t=0.5, stop y=-1.0.
+    let compiled = compile(SOURCE);
+    let def = tick_def(&compiled);
+    let (mut session, host) = spawn_session(&compiled);
+    for tick in 1..=9 {
+        host.borrow_mut().set_input(2, 0.0, -1.0, false);
+        host.borrow_mut().set_dt(DT);
+        host.borrow_mut().clear_tick_observations();
+        session.begin_tick();
+        session
+            .run_def(&compiled.checked, &def)
+            .unwrap_or_else(|e| panic!("unmodified -Y tick {tick}: {e}"));
+        assert_eq!(session.credits_used(), 32);
+        let sweep = host.borrow().last_sweep().expect("sweep ran");
+        let world = row_world(&host, PLAYER_ORDINAL);
+        let pubs = host.borrow().publishes().to_vec();
+        assert_eq!(pubs.len(), 1);
+        assert!((pubs[0].x - world[0]).abs() <= 1e-5 && (pubs[0].y - world[1]).abs() <= 1e-5);
+        if tick < 8 {
+            assert!(!sweep.hit, "tick {tick}: free travel before wall_b");
+        } else if tick == 8 {
+            assert!(sweep.hit && sweep.node == 3, "tick 8 hits wall_b (node 3): {sweep:?}");
+            assert!((sweep.t - 0.5).abs() <= 1e-4, "tick 8 contact t≈0.5: {}", sweep.t);
+            assert!(!sweep.start_overlap);
+            assert_eq!((sweep.normal_x, sweep.normal_y), (0.0, 1.0));
+            assert!((world[0] - 4.0).abs() <= 1e-5 && (world[1] - -1.0).abs() <= 1e-4, "stop {world:?}");
+        } else {
+            assert!(sweep.hit && sweep.node == 3 && sweep.t == 0.0 && sweep.start_overlap);
+            assert!((world[0] - 4.0).abs() <= 1e-5 && (world[1] - -1.0).abs() <= 1e-4, "pinned {world:?}");
+        }
+    }
+    println!(
+        "PLAN103_TIMING test=v_t5_av_negative_axis_sweep_stops_at_wall_and_publishes_same_tick ms={} x_stop=-1.5 y_stop=-1.5 wall_b_tick8=-1.0",
+        t0.elapsed().as_millis()
+    );
+}
+
 fn sprite_centroid(image: &Image, colours: &[[u8; 3]]) -> (f64, f64, usize) {
     let mut sum = (0.0f64, 0.0f64);
     let mut count = 0usize;

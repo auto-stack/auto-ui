@@ -50,6 +50,18 @@ fn main() {
         [flag, entry] if flag == "--internal-vm-http-server" => {
             std::process::exit(run_internal_vm_http_server(entry));
         }
+        [cmd, rest @ ..] if cmd == "ape" => {
+            match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
+                Ok(out) => {
+                    println!("{out}");
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         _ => {
             eprintln!("unknown arguments: {args:?} (see --help)");
             std::process::exit(2);

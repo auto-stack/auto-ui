@@ -12,5 +12,6 @@ window: "980x720"
 front_port: 4397
 # T-01 D-3：消费方声明全部依赖包（跨包 depth-2 实例解析所需）。
 dep property_inspector { path: "../../packages/property-inspector" }
+dep form_field { path: "../../packages/form-field" }
 dep numeric_fields { path: "../../packages/numeric-fields" }
 dep color_picker { path: "../../packages/color-picker" }

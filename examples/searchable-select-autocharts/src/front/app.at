@@ -1,0 +1,233 @@
+// app.at — 隔离 AutoCharts CSV 类别列映射消费适配（PLAN-137 T-04 / V-04）。
+//
+// 仅将类别列选择入口替换为 SearchableSelect，保留 CSV 载入、数值列切换、
+// indexKey/fieldKeys 状态语义与 bar-chart 渲染。
+
+use auto.json
+use themes.themes: Auto
+
+widget App {
+    use { package: official from "components" }
+    use { package: searchable_select from "../../../../packages/searchable-select" }
+
+    msg {
+        Init,
+        LoadCsv,
+        SelectCategoryCol(str),
+        ToggleValueCol(str)
+    }
+
+    model {
+        var csv_loaded bool = false
+        var recs List = []
+        var headers List<str> = []
+        var indexKey str = ""
+        var mapping_rev int = 0
+        var v0 str = ""
+        var v1 str = ""
+        var field_keys List<str> = []
+        var chart_labels List<str> = []
+        var labels_joined str = ""
+        var fields_joined str = ""
+        var chart_ready bool = false
+        var status_msg str = "点击「载入CSV」加载销售数据"
+        var category_options List = []
+    }
+
+    view {
+        row (style: "w-full h-full p-4 gap-4 bg-background text-foreground") {
+            col (style: "w-72 shrink-0 rounded-lg border border-border bg-card p-3 gap-3") {
+                text "AutoCharts 列映射（隔离适配）" { style: "text-sm font-semibold" }
+                button (text: "载入CSV", id: "btn-load-csv", onclick: .LoadCsv, style: "h-8 px-3 rounded-md bg-primary text-primary-foreground text-xs") {}
+
+                if .csv_loaded {
+                    SearchableSelect (
+                        value: .indexKey,
+                        options: .category_options,
+                        revision: .mapping_rev,
+                        label: "类别列 (Category)",
+                        placeholder: "选择类别列…",
+                        searchPlaceholder: "筛选列名…",
+                        triggerId: "autocharts-category-trigger",
+                        onselectRequested: .SelectCategoryCol
+                    ) {}
+
+                    col (style: "gap-1.5") {
+                        text "数值列 (Values)" { style: "text-xs font-medium text-muted-foreground" }
+                        row (style: "flex-wrap items-center gap-1.5") {
+                            button (text: "sales", id: "btn-val-sales", onclick: .ToggleValueCol("sales"),
+                                disabled: .indexKey == "sales",
+                                style: if .v0 == "sales" || .v1 == "sales" { "h-7 px-2 text-xs rounded bg-primary text-primary-foreground" } else { "h-7 px-2 text-xs rounded border border-border" }) {}
+                            button (text: "profit", id: "btn-val-profit", onclick: .ToggleValueCol("profit"),
+                                disabled: .indexKey == "profit",
+                                style: if .v0 == "profit" || .v1 == "profit" { "h-7 px-2 text-xs rounded bg-primary text-primary-foreground" } else { "h-7 px-2 text-xs rounded border border-border" }) {}
+                        }
+                    }
+                }
+
+                col (style: "rounded-md border border-border p-2 gap-1") {
+                    text .status_msg { style: "text-xs text-muted-foreground" }
+                    text f"indexKey=${.indexKey}" { style: "text-xs font-mono" }
+                    text f"fields=${.fields_joined}" { style: "text-xs font-mono" }
+                    text f"chartLabels=${.labels_joined}" { style: "text-xs font-mono" }
+                }
+            }
+
+            col (style: "flex-1 min-w-0 rounded-lg border border-border bg-card p-3 gap-2") {
+                text "图表预览" { style: "text-sm font-semibold" }
+                if .chart_ready {
+                    bar-chart (data: .recs, index: .indexKey, fields: .field_keys, labels: .field_keys) {}
+                } else {
+                    text "请先载入 CSV 并选择类别列与数值列" { style: "text-xs text-muted-foreground py-8" }
+                }
+            }
+        }
+    }
+
+    on {
+        .Init -> {}
+
+        .LoadCsv -> {
+            .csv_loaded = true
+            .headers = ["region", "quarter", "sales", "profit"]
+            .recs = [
+                { region: "华北", quarter: "Q1", sales: 186, profit: 42 },
+                { region: "华东", quarter: "Q2", sales: 305, profit: 88 },
+                { region: "华南", quarter: "Q3", sales: 237, profit: 65 }
+            ]
+            .indexKey = "region"
+            .v0 = "sales"
+            .v1 = ""
+            .field_keys = ["sales"]
+            .fields_joined = "sales"
+            .mapping_rev = .mapping_rev + 1
+            if .v0 != "" && .v1 != "" {
+                .field_keys = [.v0, .v1]
+                .fields_joined = f"${.v0},${.v1}"
+            } else if .v0 != "" {
+                .field_keys = [.v0]
+                .fields_joined = .v0
+            } else if .v1 != "" {
+                .field_keys = [.v1]
+                .fields_joined = .v1
+            } else {
+                .field_keys = []
+                .fields_joined = ""
+            }
+            .chart_ready = .csv_loaded && .indexKey != "" && .field_keys.len() > 0
+            .chart_labels = ["华北", "华东", "华南"]
+            .labels_joined = "华北,华东,华南"
+            .chart_ready = true
+            .category_options = [
+                { id: "region", label: "region", detail: "第1列 · 区域", disabled: .v0 == "region" || .v1 == "region" },
+                { id: "quarter", label: "quarter", detail: "第2列 · 季度", disabled: .v0 == "quarter" || .v1 == "quarter" },
+                { id: "sales", label: "sales", detail: "第3列 · 销售额", disabled: .v0 == "sales" || .v1 == "sales" },
+                { id: "profit", label: "profit", detail: "第4列 · 利润", disabled: .v0 == "profit" || .v1 == "profit" }
+            ]
+            .status_msg = "已载入 sales.csv（3 行 · 4 列）"
+        }
+
+        .SelectCategoryCol(payload str) -> {
+            try {
+                let ev = json.parse(payload)
+                if ev.baseRevision != .mapping_rev { return }
+                if ev.reason == "clear" {
+                    .indexKey = ""
+                    .chart_labels = []
+                    .labels_joined = ""
+                    .chart_ready = false
+                    .mapping_rev = .mapping_rev + 1
+            if .v0 != "" && .v1 != "" {
+                .field_keys = [.v0, .v1]
+                .fields_joined = f"${.v0},${.v1}"
+            } else if .v0 != "" {
+                .field_keys = [.v0]
+                .fields_joined = .v0
+            } else if .v1 != "" {
+                .field_keys = [.v1]
+                .fields_joined = .v1
+            } else {
+                .field_keys = []
+                .fields_joined = ""
+            }
+            .chart_ready = .csv_loaded && .indexKey != "" && .field_keys.len() > 0
+                    .status_msg = "已清空类别列"
+                } else if ev.reason == "select" && ev.optionId != "" {
+                    if ev.optionId == .v0 || ev.optionId == .v1 { return }
+                    .indexKey = ev.optionId
+                    .mapping_rev = .mapping_rev + 1
+            if .v0 != "" && .v1 != "" {
+                .field_keys = [.v0, .v1]
+                .fields_joined = f"${.v0},${.v1}"
+            } else if .v0 != "" {
+                .field_keys = [.v0]
+                .fields_joined = .v0
+            } else if .v1 != "" {
+                .field_keys = [.v1]
+                .fields_joined = .v1
+            } else {
+                .field_keys = []
+                .fields_joined = ""
+            }
+            .chart_ready = .csv_loaded && .indexKey != "" && .field_keys.len() > 0
+                    var lbls List<str> = []
+                    var joined str = ""
+                    var i int = 0
+                    while i < .recs.len() {
+                        let r = .recs[i]
+                        var cell str = ""
+                        if ev.optionId == "region" { cell = r.region }
+                        else if ev.optionId == "quarter" { cell = r.quarter }
+                        else if ev.optionId == "sales" { cell = f"${r.sales}" }
+                        else if ev.optionId == "profit" { cell = f"${r.profit}" }
+                        lbls.push(cell)
+                        if i > 0 { joined = joined + "," }
+                        joined = joined + cell
+                        i = i + 1
+                    }
+                    .chart_labels = lbls
+                    .labels_joined = joined
+                    .chart_ready = .csv_loaded && .indexKey != "" && .field_keys.len() > 0
+                    .status_msg = f"类别列已映射为 ${.indexKey}"
+                }
+            } catch {}
+        }
+
+        .ToggleValueCol(col_name str) -> {
+            if !.csv_loaded || col_name == .indexKey { return }
+            if .v0 == col_name {
+                .v0 = .v1
+                .v1 = ""
+            } else if .v1 == col_name {
+                .v1 = ""
+            } else if .v0 == "" {
+                .v0 = col_name
+            } else if .v1 == "" {
+                .v1 = col_name
+            } else {
+                .v1 = col_name
+            }
+            .mapping_rev = .mapping_rev + 1
+            if .v0 != "" && .v1 != "" {
+                .field_keys = [.v0, .v1]
+                .fields_joined = f"${.v0},${.v1}"
+            } else if .v0 != "" {
+                .field_keys = [.v0]
+                .fields_joined = .v0
+            } else if .v1 != "" {
+                .field_keys = [.v1]
+                .fields_joined = .v1
+            } else {
+                .field_keys = []
+                .fields_joined = ""
+            }
+            .chart_ready = .csv_loaded && .indexKey != "" && .field_keys.len() > 0
+            .category_options = [
+                { id: "region", label: "region", detail: "第1列 · 区域", disabled: .v0 == "region" || .v1 == "region" },
+                { id: "quarter", label: "quarter", detail: "第2列 · 季度", disabled: .v0 == "quarter" || .v1 == "quarter" },
+                { id: "sales", label: "sales", detail: "第3列 · 销售额", disabled: .v0 == "sales" || .v1 == "sales" },
+                { id: "profit", label: "profit", detail: "第4列 · 利润", disabled: .v0 == "profit" || .v1 == "profit" }
+            ]
+        }
+    }
+}

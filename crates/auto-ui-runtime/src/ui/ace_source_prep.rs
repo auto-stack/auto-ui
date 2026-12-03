@@ -2437,6 +2437,11 @@ pub(crate) fn rewrite_vm_natives(src: &str) -> String {
             from = start + 2;
         }
         let mut from = 0;
+        while let Some((start, _, close)) = call_span(&line, "dialog_save", from) {
+            line.replace_range(start..close + 1, "\"\"");
+            from = start + 2;
+        }
+        let mut from = 0;
         while let Some((start, open, _)) = call_span(&line, "file_basename", from) {
             line.replace_range(start..open, "__p116_file_basename");
             need_basename = true;
@@ -5683,7 +5688,12 @@ pub fn prepare_store_units(
                 // PLAN-119：AGE 面 store handler 语句文法没有 `return`/`break`
                 // （038 MinesweeperStore 真实依赖）——先做控制转移兼容改写，
                 // 再做文本转换拼写与 model 形态归一。
-                unit.source = inline_store_self_calls(&unit.source);
+                // PLAN-984 B-EDIT：大 store（>24 个 handler，如独立仓 auto-edit 的
+                // 113 分支 EditorStore）跳过文本级 4 轮内联，交由 ACE `widget_runtime`
+                // 降为真实函数调用，避免 159KB→846KB 指数膨胀超 16MB MIR 预算。
+                if handler_arms(&unit.source).len() <= 24 {
+                    unit.source = inline_store_self_calls(&unit.source);
+                }
                 unit.source = rewrite_stack_pops_to_queue(&unit.source);
                 unit.source = rewrite_store_control_flow(&unit.source).unwrap_or(unit.source);
                 unit.source = rewrite_package_text_conversions(&unit.source);
@@ -5884,10 +5894,34 @@ pub fn prepare_store_units(
             }
             if let Some((open, _)) = model_block(&unit.source) {
                 unit.source.insert_str(open, &format!("\n        var interval int = {ms}"));
+            } else if let Some(open) = widget_or_node_body_open(&unit.source) {
+                unit.source.insert_str(
+                    open,
+                    &format!("\n    model {{\n        var interval int = {ms}\n    }}"),
+                );
             }
         }
     }
     out
+}
+
+/// 单元首个顶层 `widget`/`node` 声明开大括号之后的字节偏移。
+fn widget_or_node_body_open(src: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    for line in src.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let is_decl = trimmed
+            .strip_prefix("widget ")
+            .or_else(|| trimmed.strip_prefix("node "))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));
+        if is_decl {
+            if let Some(rel) = line.find('{') {
+                return Some(offset + rel + 1);
+            }
+        }
+        offset += line.len();
+    }
+    None
 }
 
 /// model 里 `var interval int = <正整数>` 的毫秒数。
@@ -7633,6 +7667,12 @@ fn expr_type<'a>(expr: &str, src: &'a str, at: usize, model: &'a str) -> Option<
     {
         return Some("float".into());
     }
+    if let Some((_, fallback)) = e.split_once(" ?? ") {
+        return expr_type(fallback, src, at, model);
+    }
+    if e.starts_with("file_basename(") && e.ends_with(')') {
+        return Some("str".into());
+    }
     if let Some(member) = e.strip_prefix('.') {
         return is_ident(member)
             .then(|| model_field_type(model, member))
@@ -8018,15 +8058,157 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
 
 /// PLAN-120：字段是否在 handler 里被 `json.*`、`Http.*` 或 `fs.*` 的结果整体赋值。
 fn refilled_from_host_data(src: &str, field: &str) -> bool {
+    refilled_dynamic_field(src, field, &[], &[])
+}
+
+/// 带访问轨迹的 [`refilled_from_host_data`]：字段经局部 list 中转后可能再赋回
+/// 另一个字段（`.diff_rows = capped` ← `for r in .diff_rows`），轨迹上已出现
+/// 的字段不再展开；字段与局部名分轨保存，避免同名局部变量被误判为环。
+fn refilled_dynamic_field(
+    src: &str,
+    field: &str,
+    field_trail: &[&str],
+    local_trail: &[&str],
+) -> bool {
+    if field_trail.contains(&field) {
+        return false;
+    }
     let head = format!(".{field} = ");
+    let mut next_fields = field_trail.to_vec();
+    next_fields.push(field);
     let mut cursor = 0;
     while let Some(rel) = src[cursor..].find(&head) {
         let at = cursor + rel;
         cursor = at + head.len();
         let before_ok = src[..at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-        let rest = &src[at + head.len()..];
-        if before_ok && ["json.", "Http.", "fs."].iter().any(|prefix| rest.starts_with(prefix)) {
+        // 右值只取到行尾：下文整段不是这次赋值的右值。
+        let rest = src[at + head.len()..]
+            .lines()
+            .next()
+            .unwrap_or("");
+        if before_ok && dynamic_list_source_trail(src, rest, &next_fields, local_trail) {
             return true;
+        }
+    }
+    false
+}
+
+/// 赋值右值是否产出**动态元素**列表。独立仓 auto-edit 的 find-in-files / diff /
+/// 目录比较结果面是真实语料：端点返回 JSON 串，front 侧 `json.to_value` 解析后
+/// 取其成员，元素是动态行（没有可静态定型的记录形状）。
+fn dynamic_list_source(src: &str, rhs: &str) -> bool {
+    dynamic_list_source_trail(src, rhs, &[], &[])
+}
+
+/// 带访问轨迹的 [`dynamic_list_source`]：局部量之间可能互相转存（`a = b`、
+/// `b = a`），轨迹上已出现的名字不再展开。
+fn dynamic_list_source_trail(
+    src: &str,
+    rhs: &str,
+    field_trail: &[&str],
+    local_trail: &[&str],
+) -> bool {
+    let rhs = rhs.trim_start();
+    if ["json.", "Http.", "fs."].iter().any(|prefix| rhs.starts_with(prefix)) {
+        return true;
+    }
+    // `v.rows ?? []`：`v` 是 `json.to_value(...)` 的结果。
+    if let Some((recv, _)) = rhs.split_once(" ?? ") {
+        if let Some((base, _)) = recv.trim().split_once('.') {
+            let name = base.trim();
+            if is_ident(name) && dynamic_json_local(src, name) {
+                return true;
+            }
+        }
+    }
+    // `= local`：局部 list 整体转存，元素读自动态 JSON 的成员行。
+    if is_ident(rhs)
+        && !local_trail.contains(&rhs)
+        && local_list_reads_dynamic_json(src, rhs, field_trail, local_trail)
+    {
+        return true;
+    }
+    false
+}
+
+/// 局部量是否由 `json.to_value(...)` 绑定（`let v = json.to_value(x)`）。
+fn dynamic_json_local(src: &str, name: &str) -> bool {
+    src.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with(&format!("let {name} = json."))
+            || t.starts_with(&format!("var {name} = json."))
+    })
+}
+
+/// 局部 `var <name> list = []` 是否是动态行的中转：它的元素 push 落在一个
+/// `for <row> in <源>` 循环里，<源> 是动态 JSON 局部量的成员，或是从这种成员
+/// 整体取值的另一个局部 list（独立仓 auto-edit 的 diff/目录比较结果面：
+/// `all = v.rows ?? []` → `for r in all` → `capped.push({ …r.lo… })`）。
+fn local_list_reads_dynamic_json(
+    src: &str,
+    name: &str,
+    field_trail: &[&str],
+    local_trail: &[&str],
+) -> bool {
+    if local_trail.contains(&name)
+        || !src
+            .lines()
+            .any(|line| line.trim_start().starts_with(&format!("var {name} list = []")))
+    {
+        return false;
+    }
+    let mut next_locals = local_trail.to_vec();
+    next_locals.push(name);
+    // 局部 list 的“动态源”：`var <x> = v.<成员> ?? []`（v 是动态 JSON 局部量）。
+    let dynamic_locals: Vec<&str> = src
+        .lines()
+        .filter_map(|line| {
+            let t = line.trim_start();
+            let rest = t.strip_prefix("var ").or_else(|| t.strip_prefix("let "))?;
+            let (local, rhs) = rest.split_once(char::is_whitespace)?;
+            let local = local.trim();
+            if !is_ident(local) {
+                return None;
+            }
+            let rhs = rhs.trim_start().trim_start_matches('=').trim_start();
+            dynamic_list_source_trail(src, rhs, field_trail, &next_locals).then_some(local)
+        })
+        .collect();
+    let mut cursor = 0usize;
+    while let Some(rel) = src[cursor..].find(&format!("{name}.push({{")) {
+        let at = cursor + rel;
+        cursor = at + 1;
+        // 向上找 `for … in <源>`；只看缩进更浅的行——循环体内的 push 缩进
+        // 必深于循环头，最近的更浅 `for` 即它的直接循环。
+        let head_indent = src[..at]
+            .lines()
+            .next_back()
+            .map_or(0, |l| l.len() - l.trim_start().len());
+        for line in src[..at].lines().rev().skip(1) {
+            let t = line.trim_start();
+            let indent = line.len() - t.len();
+            if indent >= head_indent {
+                continue;
+            }
+            if !t.starts_with("for ") {
+                continue;
+            }
+            let Some((_, source)) = t[4..].split_once(" in ") else {
+                continue;
+            };
+            let source = source.trim_end_matches('{').trim();
+            if dynamic_locals.contains(&source) {
+                return true;
+            }
+            // 循环源是 store 的动态列表字段（`for r in .diff_rows`）：该字段
+            // 自身从动态 JSON 填充。
+            if let Some(field) = source.strip_prefix('.') {
+                if is_ident(field)
+                    && refilled_dynamic_field(src, field, field_trail, &next_locals)
+                {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -8116,7 +8298,24 @@ fn normalize_store_model(src: &str) -> String {
             }
         }
     }
-    body.push_str(&src[close..]);
+    // PLAN-984 B-EDIT：handler 体内的局部 `var <x> list = []`（diff/dir 结果中转）
+    // 同样归一为 AGE 动态列表 `var <x> []str = []`，避免裸 `list` 落进类型解析。
+    for line in src[close..].split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        let nl = &line[trimmed.len()..];
+        let t = trimmed.trim_start();
+        let indent = &trimmed[..trimmed.len() - t.len()];
+        let rewritten = t.strip_prefix("var ").and_then(|rest| {
+            let (name, tail) = rest.split_once(char::is_whitespace)?;
+            let tail = tail.trim_start();
+            (is_ident(name) && tail == "list = []")
+                .then(|| format!("{indent}var {name} []str = []{nl}"))
+        });
+        match rewritten {
+            Some(r) => body.push_str(&r),
+            None => body.push_str(line),
+        }
+    }
     let at = after_leading_uses(&body);
     let mut out = String::with_capacity(body.len() + decls.len());
     out.push_str(&body[..at]);

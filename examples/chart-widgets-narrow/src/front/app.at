@@ -1,0 +1,47 @@
+// examples/chart-widgets-narrow/app.at — 420x560 narrow viewport smoke test
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, SwitchToLine, SwitchToBar, Exit }
+
+    model {
+        mode str = "bar"
+        sales List = [
+            { q: "Q1", a: 40, b: 25 },
+            { q: "Q2", a: 85, b: 50 },
+            { q: "Q3", a: 60, b: 75 }
+        ]
+        trend List = [
+            { m: "Jan", v: 20 },
+            { m: "Feb", v: 55 },
+            { m: "Mar", v: 42 }
+        ]
+    }
+
+    on {
+        .SwitchToLine -> { .mode = "line" }
+        .SwitchToBar -> { .mode = "bar" }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-3 gap-2") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "Narrow Charts" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-1") {
+                    button "Bar" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToBar }
+                    button "Line" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToLine }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            chart-frame (title: "Narrow Viewport", subtitle: "420x560") {
+                if .mode == "bar" {
+                    bar-chart (data: .sales, index: "q", fields: ["a", "b"], labels: ["A", "B"]) {}
+                } else {
+                    line-chart (data: .trend, index: "m", fields: ["v"], labels: ["V"]) {}
+                }
+            }
+        }
+    }
+}

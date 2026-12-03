@@ -1,0 +1,6 @@
+name: "form_field"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "FormFieldLayout"
+title_zh: "共用表单字段"

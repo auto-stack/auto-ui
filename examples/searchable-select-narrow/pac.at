@@ -1,0 +1,15 @@
+name: "searchable-select-narrow"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "SearchableSelect Narrow"
+title_zh: "可搜索选择窄窗"
+window: "420x560"
+
+dep searchable_select {
+    path: "../../packages/searchable-select"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

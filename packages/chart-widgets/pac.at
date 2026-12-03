@@ -1,0 +1,6 @@
+name: "chart_widgets"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "ChartWidgets"
+title_zh: "官方图表组件"

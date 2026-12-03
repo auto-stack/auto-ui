@@ -25,6 +25,7 @@ use inspector_model: pi_value_error, pi_schema_error
 widget PropertyInspector (fields: List = [], values: List = [], groups: List = [], fieldErrors: List = [], targetId: str = "", revision: int = 0, schemaRevision: int = 0, disabled: bool = false, readOnly: bool = false, showSearch: bool = true) {
     use { package: numeric_fields from "../numeric_fields" }
     use { package: color_picker from "../color_picker" }
+    use { package: form_field from "../form-field" }
     msg { Init, Tick, SetQuery(str), Sink(str), StrCommit, StrCancel, "changeRequested"(str), "previewRequested"(str), "previewCancelled"(str), "error"(str), BoolChange(str), EnumChange(str, str), NumCommit(str), NumPreview(str), NumErr(str), SubCancel, UnitCommit(str), UnitSwitch(str), ColorCommit(str), ColorPreview(str), ColorErr(str), ResetReq(str), EditStr(str) }
     model {
         var interval int = 100
@@ -72,30 +73,31 @@ widget PropertyInspector (fields: List = [], values: List = [], groups: List = [
                                         if .query == "" || f.label.contains(.query) || f.help.contains(.query) {
                                             col (style: "w-full gap-0.5") {
                                                 if f.kind == "string" {
-                                                    if .edit_id == f.id {
-                                                        row (style: "items-start gap-2 w-full") {
-                                                            text f.label { style: "text-xs w-28 shrink-0 pt-1.5" }
-                                                            input (value: .edit_draft, oninput: .Sink, onenter: .StrCommit, onkeydown.escape.prevent: .StrCancel, placeholder: "输入新值", style: "flex-1 min-w-0 h-8 text-sm rounded-md bg-muted/40") {}
-                                                            if f.hasDefault {
-                                                                button (icon: "rotate-ccw", title: f"恢复 ${f.label} 默认值", onclick: .ResetReq(f.id), disabled: f.locked, style: "h-7 w-7 shrink-0 justify-center border border-border rounded-md text-muted-foreground hover:bg-muted") {}
+                                                    FormFieldLayout (fieldId: f.id, label: f.label, description: f.help, errorMessage: f.err, disabled: f.locked, compact: true) {
+                                                        if .edit_id == f.id {
+                                                            row (style: "items-start gap-2 w-full") {
+                                                                input (value: .edit_draft, oninput: .Sink, onenter: .StrCommit, onkeydown.escape.prevent: .StrCancel, placeholder: "输入新值", style: "flex-1 min-w-0 h-8 text-sm rounded-md bg-muted/40") {}
+                                                                if f.hasDefault {
+                                                                    button (icon: "rotate-ccw", title: f"恢复 ${f.label} 默认值", onclick: .ResetReq(f.id), disabled: f.locked, style: "h-7 w-7 shrink-0 justify-center border border-border rounded-md text-muted-foreground hover:bg-muted") {}
+                                                                }
                                                             }
-                                                        }
-                                                    } else {
-                                                        row (style: "items-start gap-2 w-full") {
-                                                            text f.label { style: "text-xs w-28 shrink-0 pt-1.5" }
-                                                            button f.vs { onclick: .EditStr(f.id), title: f"编辑 ${f.label}", disabled: f.locked, style: "flex-1 min-w-0 h-8 px-2 text-sm text-left rounded-md border border-border justify-start" }
-                                                            if f.hasDefault {
-                                                                button (icon: "rotate-ccw", title: f"恢复 ${f.label} 默认值", onclick: .ResetReq(f.id), disabled: f.locked, style: "h-7 w-7 shrink-0 justify-center border border-border rounded-md text-muted-foreground hover:bg-muted") {}
+                                                        } else {
+                                                            row (style: "items-start gap-2 w-full") {
+                                                                button f.vs { onclick: .EditStr(f.id), title: f"编辑 ${f.label}", disabled: f.locked, style: "flex-1 min-w-0 h-8 px-2 text-sm text-left rounded-md border border-border justify-start" }
+                                                                if f.hasDefault {
+                                                                    button (icon: "rotate-ccw", title: f"恢复 ${f.label} 默认值", onclick: .ResetReq(f.id), disabled: f.locked, style: "h-7 w-7 shrink-0 justify-center border border-border rounded-md text-muted-foreground hover:bg-muted") {}
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                                 if f.kind == "integer" || f.kind == "number" {
-                                                    row (style: "items-start gap-2 w-full") {
-                                                        text f.label { style: "text-xs w-28 shrink-0 pt-1.5" }
-                                                        NumericField (value: f.vs, revision: f.edited, precision: f.prec, min: f.mn, max: f.mx, step: f.st, disabled: f.locked, errorMessage: f.err, oncommitted: .NumCommit($event), onpreview: .NumPreview($event), onerror: .NumErr($event), oncancelled: .SubCancel) {}
-                                                        if f.hasDefault {
-                                                            button (icon: "rotate-ccw", title: f"恢复 ${f.label} 默认值", onclick: .ResetReq(f.id), disabled: f.locked, style: "h-7 w-7 shrink-0 justify-center border border-border rounded-md text-muted-foreground hover:bg-muted") {}
+                                                    FormFieldLayout (fieldId: f.id, label: f.label, description: f.help, errorMessage: f.err, disabled: f.locked, compact: true) {
+                                                        row (style: "items-start gap-2 w-full") {
+                                                            NumericField (value: f.vs, revision: f.edited, precision: f.prec, min: f.mn, max: f.mx, step: f.st, disabled: f.locked, errorMessage: f.err, oncommitted: .NumCommit($event), onpreview: .NumPreview($event), onerror: .NumErr($event), oncancelled: .SubCancel) {}
+                                                            if f.hasDefault {
+                                                                button (icon: "rotate-ccw", title: f"恢复 ${f.label} 默认值", onclick: .ResetReq(f.id), disabled: f.locked, style: "h-7 w-7 shrink-0 justify-center border border-border rounded-md text-muted-foreground hover:bg-muted") {}
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -140,11 +142,13 @@ widget PropertyInspector (fields: List = [], values: List = [], groups: List = [
                                                         }
                                                     }
                                                 }
-                                                if f.err != "" {
-                                                    text f.err { style: "text-xs text-destructive break-all" }
-                                                }
-                                                if f.help != "" {
-                                                    text f.help { style: "text-xs text-muted-foreground" }
+                                                if f.kind != "string" && f.kind != "integer" && f.kind != "number" {
+                                                    if f.err != "" {
+                                                        text f.err { style: "text-xs text-destructive break-all" }
+                                                    }
+                                                    if f.help != "" {
+                                                        text f.help { style: "text-xs text-muted-foreground" }
+                                                    }
                                                 }
                                             }
                                         }
