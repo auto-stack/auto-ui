@@ -217,6 +217,7 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
                     var cxS str = fmt_coord2(cx)
                     var cyS str = fmt_coord2(cy)
                     var lab str = pid + " (" + .xAxisTitle + "=" + rx + ", " + .yAxisTitle + "=" + ry + ")"
+                    var actId str = pid + "@" + .activeRevision.to_string()
                     var entry str = pid + ":" + cxS + "," + cyS + "," + rx + "," + ry
                     if idx == 0 {
                         summary = entry
@@ -225,6 +226,7 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
                     }
                     pts.push({
                         id: pid,
+                        actionId: actId,
                         cx: cxS,
                         cy: cyS,
                         rawX: rx,
@@ -455,6 +457,13 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
                     button "下一个点" { onclick: .FocusNext, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
                     button "选中焦点点" { onclick: .CommitFocus, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
                     button "清除选择" { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                }
+
+                // MCP / 键盘可发现数据点列表（携带稳定点 ID 与原始 X/Y，绑定 datasetRevision）
+                row (style: "w-full flex-wrap items-center gap-1 text-xs") {
+                    for p in .points {
+                        button p.label { onclick: .SelectPoint(p.actionId), style: "px-2 py-0.5 rounded border border-border bg-background text-foreground" }
+                    }
                 }
 
                 // 选中详情反馈区
