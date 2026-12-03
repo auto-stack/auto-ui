@@ -404,7 +404,7 @@ fn serve_with_cancel(
     queue: Receiver<Job>,
 ) {
     let mut catalog = Catalog::default();
-    let mut providers = HashMap::<u64, Option<Arc<ActiveProvider>>>::new();
+    let mut providers = HashMap::<(u64, String), Option<Arc<ActiveProvider>>>::new();
     let mut next_poll = Instant::now();
     loop {
         let now = Instant::now();
@@ -412,7 +412,7 @@ fn serve_with_cancel(
             if let Ok(new) = store.catalog() {
                 if new.revision() != catalog.revision() {
                     let before_live = providers.values().filter(|p| p.is_some()).count();
-                    providers.retain(|generation, _| new.is_active(*generation));
+                    providers.retain(|(generation, _), _| new.is_active(*generation));
                     let after_live = providers.values().filter(|p| p.is_some()).count();
                     {
                         let mut stats = counters.lock().unwrap();
@@ -449,7 +449,7 @@ fn serve_with_cancel(
             .or_insert_with(|| Arc::new(AtomicBool::new(false)))
             .clone();
         let provider = providers
-            .entry(job.stamp.generation)
+            .entry((job.stamp.generation, job.package.point().to_string()))
             .or_insert_with(|| {
                 let lang = job.package.language().to_string();
                 {
@@ -570,9 +570,9 @@ impl CodeEditorCore {
 
     fn current_ape_route_for(&self, point: &str, suffix: &str) -> Option<(Package, Stamp)> {
         let catalog = host()?.catalog.lock().unwrap();
-        let (package, generation) = catalog.select_for_point(point, suffix).ok()??;
+        let (package, contrib, generation) = catalog.select_contribution(point, suffix).ok()??;
         Some((
-            package.clone(),
+            package.projected(&contrib),
             Stamp {
                 generation,
                 revision: self.revision(),
@@ -1301,5 +1301,105 @@ mod tests {
         let stats = counters.lock().unwrap();
         assert_eq!(stats.live_providers, 0);
         assert!(stats.dropped_providers >= 1);
+    }
+
+    #[test]
+    fn v2_multi_contribution_apepkg_serves_syntax_and_outline_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_root = dir.path().join("src");
+        std::fs::create_dir_all(src_root.join("syntax")).unwrap();
+        std::fs::create_dir_all(src_root.join("outline")).unwrap();
+        std::fs::write(
+            src_root.join("syntax/md.json"),
+            br#"[{"word":"true","category":"constant"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src_root.join("outline/md.json"),
+            br##"[{"prefix":"# ","level":1,"strip_prefix":true}]"##,
+        )
+        .unwrap();
+        let decl = dir.path().join("pkg.at");
+        std::fs::write(
+            &decl,
+            r####"{
+  schema: "ape.plugin/v2"
+  id: "acme.md_bundle"
+  version: "1.0.0"
+  host: "autoedit"
+  contributes: [
+    { id: "syn", point: "editor.syntax/v1", language: "markdown", suffixes: [".md"], payload: "resource", file: "syntax/md.json" },
+    { id: "out", point: "editor.outline/v1", language: "markdown", suffixes: [".md"], payload: "resource", file: "outline/md.json" }
+  ]
+}
+"####,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.md_bundle.apepkg");
+        auto_ape::store::pack_apepkg(&decl, &src_root, &apkg).unwrap();
+
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), admit_package)
+            .unwrap();
+        let (pkg_s, c_s, gen_s) = cat
+            .select_contribution(SYNTAX_POINT, ".md")
+            .unwrap()
+            .unwrap();
+        let (pkg_o, c_o, gen_o) = cat
+            .select_contribution(OUTLINE_POINT, ".md")
+            .unwrap()
+            .unwrap();
+        assert_eq!(gen_s, gen_o);
+
+        let published = Arc::new(Mutex::new(cat.clone()));
+        let counters = Arc::new(Mutex::new(Stats::default()));
+        let flags = Arc::new(Mutex::new(HashMap::new()));
+        let (send, recv) = mpsc::channel();
+        let store_clone = store.clone();
+        let pub_clone = Arc::clone(&published);
+        let stats_clone = Arc::clone(&counters);
+        let flags_clone = Arc::clone(&flags);
+        let handle = std::thread::spawn(move || {
+            serve_with_cancel(store_clone, &pub_clone, &stats_clone, &flags_clone, recv);
+        });
+
+        let (tx_s, rx_s) = mpsc::channel();
+        send.send(Job {
+            package: pkg_s.projected(&c_s),
+            stamp: Stamp {
+                generation: gen_s,
+                revision: 1,
+            },
+            text: "# Title\ntrue\n".into(),
+            kind: JobKind::Syntax(tx_s),
+        })
+        .unwrap();
+        let (tx_o, rx_o) = mpsc::channel();
+        send.send(Job {
+            package: pkg_o.projected(&c_o),
+            stamp: Stamp {
+                generation: gen_o,
+                revision: 1,
+            },
+            text: "# Title\ntrue\n".into(),
+            kind: JobKind::Outline(tx_o),
+        })
+        .unwrap();
+
+        assert_eq!(rx_s.recv().unwrap().unwrap().tokens.len(), 1);
+        assert_eq!(rx_o.recv().unwrap().unwrap().items.len(), 1);
+
+        let uninst = store
+            .apply_with(cat.revision(), Command::Uninstall("acme.md_bundle"), admit_package)
+            .unwrap();
+        publish_catalog_update(&uninst, &published, &flags);
+        std::thread::sleep(POLL_INTERVAL + Duration::from_millis(20));
+        drop(send);
+        handle.join().unwrap();
+
+        let stats = counters.lock().unwrap();
+        assert_eq!(stats.live_providers, 0);
+        assert_eq!(stats.dropped_providers, 2);
     }
 }
