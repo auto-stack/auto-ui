@@ -23,7 +23,7 @@ use ace_av::age_gfx::AgeGfxHost;
 use ace_av::age_package::project_scene_asset_rows;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::{
-    compile_age_package, compile_age_package_event_program, hierarchy_scene_read_name,
+    compile_age_package, compile_age_package_event_program_with_node, hierarchy_scene_read_name,
     AgePackageDescription, AgeSceneElement, AgeTileMapCamera, AgeViewExit,
 };
 use ace_core::source::age_resources::{
@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ac_asset::{asset_call, model_registry, AssetHost, AssetProfile, ImportedAsset};
 use crate::authoring::assets;
+use crate::authoring::gfx_host_port::Image2D;
 use crate::authoring::scene_assets::SceneAsset;
 
 const MODULE_ABI: &str = "a2r.mod/1";
@@ -132,6 +133,7 @@ struct BuildContext {
     output_root: PathBuf,
     hook: Option<String>,
     cameras: Vec<String>,
+    entry_node: Option<String>,
 }
 
 struct RevisionOutput {
@@ -196,7 +198,7 @@ fn caps_for(profile: AssetProfile, has_hook: bool) -> Vec<String> {
         .chain(profile.capabilities().iter().copied())
         .map(str::to_owned)
         .collect();
-    if has_hook {
+    if has_hook && !matches!(profile, AssetProfile::Topdown) {
         caps.extend(
             [
                 CAP_AGE2D_QUERY,
@@ -247,6 +249,7 @@ fn entry_stem(entry: &str) -> String {
 fn module_program(
     units: &[PackageModuleInput],
     entry: &str,
+    entry_node: Option<&str>,
     profile: AssetProfile,
     has_hook: bool,
 ) -> Result<
@@ -257,13 +260,14 @@ fn module_program(
     String,
 > {
     let caps = caps_for(profile, has_hook);
-    let mut checked = compile_age_package_event_program(
+    let mut checked = compile_age_package_event_program_with_node(
         units,
         &format!("app::{entry}"),
         LegacyWidgetAlias::Reject,
         &caps,
         None,
         true,
+        entry_node,
     )
     .map_err(|diagnostics| format!("{diagnostics:?}"))?;
     let mut plan = checked
@@ -316,6 +320,10 @@ fn asset_identity_of(asset: &ImportedAsset) -> AssetIdentity {
                 .collect(),
             byte_length: files.asset.byte_length(),
         },
+        ImportedAsset::Image(image) => AssetIdentity {
+            sha256: image.sha256.clone(),
+            byte_length: image.byte_length as usize,
+        },
         ImportedAsset::Scene(asset) => AssetIdentity {
             sha256: asset.identity.closure_sha256.clone(),
             byte_length: asset.identity.byte_length,
@@ -355,12 +363,54 @@ impl A2rAssetModule {
         hook: Option<&str>,
         cameras: &[&str],
     ) -> Result<Rc<Self>, String> {
+        Self::build_with_node_and_exports(sources, entry, None, output, profile, hook, cameras)
+    }
+
+    /// PLAN-1193: build a Topdown2D A2R module (`a2r.mod/1`) with an optional
+    /// explicit root component (`entry_node`, e.g. `Some("Player")` / `Some("Target")`)
+    /// and optional graphics hook (`load_atlas`, `load_missing`, `peek`, ...).
+    pub fn build_topdown(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        entry_node: Option<&str>,
+        output: &Path,
+        hook: Option<&str>,
+    ) -> Result<Rc<Self>, String> {
+        Self::build_with_node_and_exports(
+            sources,
+            entry,
+            entry_node,
+            output,
+            AssetProfile::Topdown,
+            hook,
+            &[],
+        )
+    }
+
+    pub fn load_topdown(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        directory: &Path,
+    ) -> Result<Rc<Self>, String> {
+        Self::load(sources, entry, directory, AssetProfile::Topdown)
+    }
+
+    pub fn build_with_node_and_exports(
+        sources: Vec<(String, String)>,
+        entry: &str,
+        entry_node: Option<&str>,
+        output: &Path,
+        profile: AssetProfile,
+        hook: Option<&str>,
+        cameras: &[&str],
+    ) -> Result<Rc<Self>, String> {
         std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
         let output = output.canonicalize().map_err(|e| e.to_string())?;
         let compiler = BuildContext {
             output_root: output,
             hook: hook.map(str::to_owned),
             cameras: cameras.iter().map(|c| (*c).to_owned()).collect(),
+            entry_node: entry_node.map(str::to_owned),
         };
         Self::build_revision(sources, entry, compiler, profile, None)
     }
@@ -395,8 +445,14 @@ impl A2rAssetModule {
         )
         .map_err(|diagnostics| format!("a2r asset package: {diagnostics:?}"))?
         .description;
-        let (program, input_hash) = module_program(&units, entry, profile, has_hook)
-            .map_err(|diagnostics| format!("a2r asset event program: {diagnostics:?}"))?;
+        let (program, input_hash) = module_program(
+            &units,
+            entry,
+            compiler.entry_node.as_deref(),
+            profile,
+            has_hook,
+        )
+        .map_err(|diagnostics| format!("a2r asset event program: {diagnostics:?}"))?;
         let source_sha = sources
             .iter()
             .find(|(id, _)| id == entry)
@@ -724,6 +780,42 @@ unsafe extern "system" fn a2r_call(
         frame.results[..count].copy_from_slice(&gfx.results[..count]);
         return status;
     }
+    if host::SERVICES
+        .get(service as usize)
+        .is_some_and(|spec| spec.shape == host::Shape::Image2DIdentity)
+    {
+        let mut iframe = host::Image2DFrame {
+            argc: frame.argc,
+            status: frame.status,
+            args: [host::HostArg::default(); 4],
+            out: host::HostArg::default(),
+            width: 0,
+            height: 0,
+        };
+        for (target, source) in iframe.args.iter_mut().zip(frame.args.iter()) {
+            *target = host::HostArg {
+                kind: source.kind,
+                a: source.a,
+                b: source.b,
+            };
+        }
+        let status = asset_call(
+            context,
+            service,
+            sequence,
+            (&mut iframe as *mut host::Image2DFrame).cast(),
+        );
+        frame.status = status;
+        frame.out = A2rHostArg {
+            kind: iframe.out.kind,
+            a: iframe.out.a,
+            b: iframe.out.b,
+        };
+        frame.results[0] = iframe.width;
+        frame.results[1] = iframe.height;
+        frame.result_count = if status == 0 { 2 } else { 0 };
+        return status;
+    }
     let mut host_frame = host::HostFrame {
         argc: frame.argc,
         status: frame.status,
@@ -774,6 +866,23 @@ pub struct A2rAssetGuest {
     init: InitEntry,
     bind: BindEntry,
     hook: Option<extern "C" fn() -> i32>,
+    hook_result: Option<extern "C" fn(*mut u8, i32) -> i32>,
+}
+
+struct CopyCleanup(Option<PathBuf>);
+impl Drop for CopyCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+struct A2rGraphicsGuard(Rc<RefCell<AssetHost>>);
+impl Drop for A2rGraphicsGuard {
+    fn drop(&mut self) {
+        self.0.borrow_mut().graphics = None;
+    }
 }
 
 impl A2rAssetGuest {
@@ -833,7 +942,7 @@ impl A2rAssetGuest {
         }));
         let context = (&*host as *const RefCell<AssetHost>) as i64;
         let table = Box::new(A2rHostTable {
-            abi: host::MODEL_TABLE_ABI,
+            abi: host::INSTANCE_DISPATCH_TABLE_ABI,
             count: host::SERVICES.len() as u32,
             ctx: context,
             call: Some(a2r_call),
@@ -846,6 +955,7 @@ impl A2rAssetGuest {
             std::process::id()
         ));
         std::fs::copy(&source, &copy).map_err(|e| e.to_string())?;
+        let mut copy_guard = CopyCleanup(Some(copy.clone()));
         let library = Some(
             unsafe { libloading::Library::new(&copy) }
                 .map_err(|e| format!("a2r module: load {}: {e}", copy.display()))?,
@@ -872,6 +982,15 @@ impl A2rAssetGuest {
                 .ok()
                 .map(|symbol| *symbol)
         };
+        let hook_result: Option<extern "C" fn(*mut u8, i32) -> i32> = unsafe {
+            library
+                .as_ref()
+                .unwrap()
+                .get::<extern "C" fn(*mut u8, i32) -> i32>(b"a2r.hook.result.v1")
+                .ok()
+                .map(|symbol| *symbol)
+        };
+        copy_guard.0.take();
         let guest = Self {
             module,
             copy,
@@ -881,6 +1000,7 @@ impl A2rAssetGuest {
             init,
             bind,
             hook,
+            hook_result,
         };
         let root = 0i64;
         let status = (guest.bind)(root, (&*guest.table as *const A2rHostTable) as i64);
@@ -1207,6 +1327,114 @@ impl A2rAssetGuest {
 
     pub fn hierarchy_read_name(ordinal: usize, row: &str) -> String {
         hierarchy_scene_read_name(ordinal, row)
+    }
+
+    /// PLAN-1193: open a Topdown2D A2R guest (`a2r.mod/1`) whose `a2r.init.v1`
+    /// admits `image2d.png` through the bound host table.
+    pub fn open_topdown(module: Rc<A2rAssetModule>, asset_root: &Path) -> Result<Self, String> {
+        Self::open(module, asset_root)
+    }
+
+    /// Run `Life.Tick` in the compiled A2R cdylib with `provider` bound for
+    /// synchronous graphics / instance-dispatch callbacks.
+    pub fn tick_with_graphics(&mut self, provider: Box<dyn AgeGfxHost>) -> Result<(), MapError> {
+        self.dispatch_message_with_graphics("Life.Tick", Some(provider))
+    }
+
+    /// Run any declared unit message handler (`Life.Tick`, `RouteTouch`, `Touch`, ...)
+    /// in the compiled A2R cdylib with an optional synchronous graphics provider.
+    pub fn dispatch_message_with_graphics(
+        &mut self,
+        message: &str,
+        provider: Option<Box<dyn AgeGfxHost>>,
+    ) -> Result<(), MapError> {
+        self.host.borrow_mut().graphics = provider;
+        let _guard = A2rGraphicsGuard(Rc::clone(&self.host));
+        self.dispatch_message(message)
+    }
+
+    /// Invoke `a2r.hook.result.v1` (e.g. `load_atlas`, `load_missing`, `sweep_only`)
+    /// and decode its `i32` return value from the compiled A2R cdylib.
+    pub fn run_graphics_hook_i32(
+        &self,
+        provider: Option<Box<dyn AgeGfxHost>>,
+    ) -> Result<i32, MapError> {
+        let hook = self.hook_result.ok_or_else(|| {
+            MapError::new(
+                "topdown.a2r.gfx-hook",
+                "a2r module has no result-bearing graphics hook",
+            )
+        })?;
+        self.host.borrow_mut().graphics = provider;
+        let _guard = A2rGraphicsGuard(Rc::clone(&self.host));
+        let mut buf = [0u8; 4];
+        let status = hook(buf.as_mut_ptr(), 4);
+        if let Some(fault) = self.host.borrow_mut().failure.take() {
+            return Err(fault);
+        }
+        if status != 4 {
+            return Err(MapError::new(
+                "topdown.a2r.gfx-hook",
+                format!("a2r graphics hook failed with status {status}"),
+            ));
+        }
+        Ok(i32::from_le_bytes(buf))
+    }
+
+    pub fn read_i32(&self, name: &str) -> Result<i32, String> {
+        let library = self.library.as_ref().ok_or("a2r guest is closed")?;
+        let cell = self
+            .module
+            .receipt
+            .cells
+            .iter()
+            .find(|cell| {
+                cell.name == name && cell.width == 4 && matches!(cell.ty.as_str(), "int" | "i32")
+            })
+            .ok_or_else(|| format!("missing A2R integer cell {name:?}"))?;
+        let getter: CellEntry = unsafe {
+            *library
+                .get(cell.symbol.as_bytes())
+                .map_err(|e| format!("A2R cell `{name}`: {e}"))?
+        };
+        Ok(getter() as i32)
+    }
+
+    pub fn read_f32(&self, name: &str) -> Result<f32, String> {
+        let library = self.library.as_ref().ok_or("a2r guest is closed")?;
+        let cell = self
+            .module
+            .receipt
+            .cells
+            .iter()
+            .find(|cell| {
+                cell.name == name
+                    && cell.width == 4
+                    && matches!(cell.ty.as_str(), "float" | "f32")
+            })
+            .ok_or_else(|| format!("missing A2R float cell {name:?}"))?;
+        let getter: CellEntry = unsafe {
+            *library
+                .get(cell.symbol.as_bytes())
+                .map_err(|e| format!("A2R cell `{name}`: {e}"))?
+        };
+        Ok(f32::from_bits(getter() as u32))
+    }
+
+    pub fn admitted_image(&self, path: &str) -> Option<Image2D> {
+        match self.host.borrow().admitted.get(path) {
+            Some(ImportedAsset::Image(image)) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn cell_names(&self) -> Vec<String> {
+        self.module
+            .receipt
+            .cells
+            .iter()
+            .map(|c| c.name.clone())
+            .collect()
     }
 }
 
