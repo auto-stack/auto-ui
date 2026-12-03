@@ -219,6 +219,8 @@ class Native(Session):
                 self.wait(lambda t: "ChartWidgets Showcase" in t, timeout=4.5)
             elif app == NARROW:
                 self.wait(lambda t: "Narrow Charts" in t, timeout=4.5)
+            elif app == SCATTER:
+                self.wait(lambda t: "Scatter Dual Instance" in t, timeout=4.5)
             elif app == AUTOCHARTS:
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
             else:
@@ -540,7 +542,7 @@ def run_case(args, s, evidence, produced):
             info = s.screenshot(f"{args.backend}-{case}")
             produced["screenshot"] = info["path"]
             produced["screenshot_sha256"] = info["sha256"][:16]
-            s.press("清除选择")
+            s.press("清除选择(left)")
             s.wait(lambda t: "未选中数据点" in t)
             s.press("Swap Left")
             s.wait(lambda t: "p_0 (y=2, x=-0.5)" in t)
@@ -553,7 +555,7 @@ def run_case(args, s, evidence, produced):
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
             produced["screenshot"] = str(shot)
             produced["screenshot_sha256"] = sha256_file(shot)
-            s.page.get_by_role("button", name="清除选择").first.click()
+            s.click_button("清除选择(left)")
             s.seen("未选中数据点")
             s.click_button("Swap Left")
             s.seen("p_0 (y=2, x=-0.5)")

@@ -18,6 +18,7 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
         emptyText str = "暂无数据"
         activeRevision int = 0
         activeInstance str = "scatter"
+        clearBtnLabel str = "清除选择"
         xAxisTitle str = ""
         yAxisTitle str = ""
         xTick0 str = ""
@@ -55,6 +56,7 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
         .Init -> {
             .activeRevision = .datasetRevision
             .activeInstance = .instanceId
+            .clearBtnLabel = "清除选择(" + .activeInstance + ")"
             if .emptyLabel == "" {
                 .emptyText = "暂无数据"
             } else {
@@ -507,7 +509,7 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
                     button "上一个点" { onclick: .FocusPrev, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
                     button "下一个点" { onclick: .FocusNext, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
                     button "选中焦点点" { onclick: .CommitFocus, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
-                    button "清除选择" { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    button .clearBtnLabel { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
                 }
 
                 // MCP / 键盘可发现数据点列表（携带稳定点 ID 与原始 X/Y，绑定 datasetRevision）
