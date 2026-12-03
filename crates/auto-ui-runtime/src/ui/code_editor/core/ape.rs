@@ -495,6 +495,101 @@ pub(super) fn apply_intelligence_response(
     Ok(resp.completions.clone())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct MarketplaceInstalledItem {
+    pub id: String,
+    pub version: String,
+    pub generation: u64,
+    pub authorized: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct MarketplacePendingApproval {
+    pub id: String,
+    pub active_version: String,
+    pub pending_version: String,
+    pub new_permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct MarketplaceMonitorItem {
+    pub plugin_id: String,
+    pub generation: u64,
+    pub slice_count: u64,
+    pub total_fuel: u64,
+    pub last_fault: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct MarketplaceHostView {
+    pub installed: Vec<MarketplaceInstalledItem>,
+    pub discoverable: Vec<auto_ape::RemoteEntry>,
+    pub pending_approvals: Vec<MarketplacePendingApproval>,
+    pub monitors: Vec<MarketplaceMonitorItem>,
+}
+
+impl MarketplaceHostView {
+    pub(super) fn refresh(
+        &mut self,
+        catalog: &Catalog,
+        discoverable: Vec<auto_ape::RemoteEntry>,
+        monitors: Vec<MarketplaceMonitorItem>,
+    ) {
+        let mut installed = Vec::new();
+        let mut pending_approvals = Vec::new();
+        for summary in catalog.summaries() {
+            installed.push(MarketplaceInstalledItem {
+                id: summary.id.clone(),
+                version: summary.active_version.clone(),
+                generation: summary.generation,
+                authorized: summary.authorized,
+            });
+            if let Some(pending_version) = summary.pending_version {
+                pending_approvals.push(MarketplacePendingApproval {
+                    id: summary.id,
+                    active_version: summary.active_version,
+                    pending_version,
+                    new_permissions: summary.pending_new_permissions,
+                });
+            }
+        }
+        self.installed = installed;
+        self.discoverable = discoverable;
+        self.pending_approvals = pending_approvals;
+        self.monitors = monitors;
+    }
+
+    pub(super) fn approve_pending(
+        store: &PackageStore,
+        catalog: &Catalog,
+        plugin_id: &str,
+    ) -> Result<Catalog, auto_ape::Error> {
+        store.apply_with(
+            catalog.revision(),
+            Command::ApproveUpdate(plugin_id),
+            admit_package,
+        )
+    }
+
+    pub(super) fn disable_or_uninstall(
+        store: &PackageStore,
+        catalog: &Catalog,
+        plugin_id: &str,
+    ) -> Result<Catalog, auto_ape::Error> {
+        store.apply_with(catalog.revision(), Command::Revoke(plugin_id), admit_package)
+    }
+
+    pub(super) fn snapshot_json(&self) -> String {
+        serde_json::json!({
+            "installed": self.installed,
+            "discoverable": self.discoverable,
+            "pending_approvals": self.pending_approvals,
+            "monitors": self.monitors,
+        })
+        .to_string()
+    }
+}
+
 impl<T> EditorSlot<T> {
     fn discard_retired(&mut self, catalog: &Catalog) {
         if self
@@ -2091,5 +2186,79 @@ fn main() int {
         assert_eq!(core.text(), "fn main() {\n  println()\n}\n");
         core.do_undo();
         assert_eq!(core.text(), "fn main() {\n  pri\n}\n");
+    }
+
+    #[test]
+    fn marketplace_search_approval_sideload_and_monitor_disable_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("rules.json"), r#"[{"word":"ok","category":"keyword"}]"#).unwrap();
+
+        let decl_v1 = dir.path().join("v1.at");
+        std::fs::write(
+            &decl_v1,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.market_pkg"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["editor.read"]
+  contributes: [{ id: "syn", point: "editor.syntax/v1", language: "auto", suffixes: [".mkt"], payload: "resource", file: "rules.json" }]
+}
+"#,
+        )
+        .unwrap();
+        let pkg_v1 = dir.path().join("v1.apepkg");
+        auto_ape::store::pack_apepkg(&decl_v1, &src_dir, &pkg_v1).unwrap();
+
+        let decl_v2 = dir.path().join("v2.at");
+        std::fs::write(
+            &decl_v2,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.market_pkg"
+  version: "2.0.0"
+  host: "autoedit"
+  permissions: ["editor.read", "editor.edit"]
+  contributes: [{ id: "syn", point: "editor.syntax/v1", language: "auto", suffixes: [".mkt"], payload: "resource", file: "rules.json" }]
+}
+"#,
+        )
+        .unwrap();
+        let pkg_v2 = dir.path().join("v2.apepkg");
+        auto_ape::store::pack_apepkg(&decl_v2, &src_dir, &pkg_v2).unwrap();
+
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+        let cat1 = auto_ape::sideload_apepkg(&store, 0, &pkg_v1, admit_package).unwrap();
+        let cat2 = store
+            .apply_with(cat1.revision(), Command::Update(&pkg_v2), admit_package)
+            .unwrap();
+        assert_eq!(cat2.active_version("acme.market_pkg"), Some("1.0.0"));
+
+        let mut view = MarketplaceHostView::default();
+        view.refresh(
+            &cat2,
+            vec![],
+            vec![MarketplaceMonitorItem {
+                plugin_id: "acme.market_pkg".into(),
+                generation: 1,
+                slice_count: 3,
+                total_fuel: 420,
+                last_fault: None,
+            }],
+        );
+        assert_eq!(view.pending_approvals.len(), 1);
+        assert_eq!(view.pending_approvals[0].new_permissions, vec!["editor.edit".to_string()]);
+        assert!(view.snapshot_json().contains("\"total_fuel\":420"));
+
+        let cat3 = MarketplaceHostView::approve_pending(&store, &cat2, "acme.market_pkg").unwrap();
+        assert_eq!(cat3.active_version("acme.market_pkg"), Some("2.0.0"));
+
+        let cat4 = MarketplaceHostView::disable_or_uninstall(&store, &cat3, "acme.market_pkg").unwrap();
+        assert!(matches!(
+            cat4.select_contribution(SYNTAX_POINT, ".mkt"),
+            Err(auto_ape::Error::Permission(_))
+        ));
     }
 }
