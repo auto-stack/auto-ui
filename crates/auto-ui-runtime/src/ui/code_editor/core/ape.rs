@@ -1646,4 +1646,109 @@ mod tests {
         core.do_undo();
         assert_eq!(core.text(), "fn main() {\n  let x = 1\n}\n");
     }
+
+    #[cfg(feature = "ape-av")]
+    #[test]
+    fn resident_hotswap_preserves_editor_buffer_undo_and_isolates_faults() {
+        use super::super::CodeEditorConfig;
+        use auto_ape::resident::{
+            compile_resident_units, link_resident_snapshot, ResidentPluginSession, ResidentState,
+        };
+        use auto_ape::TextEdit;
+
+        let mut fs = FontSystem::new();
+        let core = CodeEditorCore::new("ape-resident-test", CodeEditorConfig::default(), &mut fs);
+        core.set_text("hello world\n", &mut fs);
+        let perms: BTreeSet<String> = [CAP_EDITOR_EDIT.to_string()].into_iter().collect();
+        core.apply_ape_action(
+            &perms,
+            &ActionEditBatch {
+                base_revision: core.revision(),
+                edits: vec![TextEdit {
+                    start: 0,
+                    end: 5,
+                    new_text: "hi".into(),
+                }],
+            },
+            &mut fs,
+        )
+        .unwrap();
+        assert_eq!(core.text(), "hi world\n");
+
+        let v1_src = r#"fn step(acc int) int {
+    return acc + 1
+}
+
+fn loop_step(i int, n int, acc int) int {
+    if i >= n {
+        return acc
+    }
+    return loop_step(i + 1, n, step(acc))
+}
+
+fn main() int {
+    return loop_step(0, 10, 0)
+}
+"#;
+        let v2_src = r#"fn step(acc int) int {
+    return acc + 10
+}
+
+fn loop_step(i int, n int, acc int) int {
+    if i >= n {
+        return acc
+    }
+    return loop_step(i + 1, n, step(acc))
+}
+
+fn main() int {
+    return loop_step(0, 10, 0)
+}
+"#;
+        let inf_src = r#"fn spin(x int) int {
+    return spin(x + 1)
+}
+
+fn main() int {
+    return spin(0)
+}
+"#;
+        let snap1 =
+            link_resident_snapshot(&compile_resident_units(v1_src, "d_main").unwrap(), "d_main", 1)
+                .unwrap();
+        let snap2 =
+            link_resident_snapshot(&compile_resident_units(v2_src, "d_main").unwrap(), "d_main", 2)
+                .unwrap();
+        let inf_snap =
+            link_resident_snapshot(&compile_resident_units(inf_src, "d_main").unwrap(), "d_main", 1)
+                .unwrap();
+
+        let mut good = ResidentPluginSession::start_bounded("acme.good", snap1, 200_000, 15);
+        let mut bad = ResidentPluginSession::start_bounded("acme.bad", inf_snap, 200, 40);
+
+        assert_eq!(good.step_slice().state, ResidentState::Running);
+        while bad.metrics().state == ResidentState::Running {
+            bad.step_slice();
+        }
+        assert_eq!(bad.metrics().state, ResidentState::Faulted);
+
+        let swap = good.hotswap_at_safepoint(snap2).unwrap();
+        assert!(swap.reached_boundary);
+        while good.metrics().state == ResidentState::Running {
+            good.step_slice();
+        }
+        assert_eq!(good.metrics().state, ResidentState::Finished);
+        let val = good.outcome_i32().unwrap();
+        assert!(val > 10 && val <= 100);
+        good.release_retired_generations();
+        assert_eq!(swap.retired_weak.strong_count(), 0);
+
+        let metrics_json = serde_json::to_string(&good.metrics()).unwrap();
+        assert!(metrics_json.contains("\"generation\":2"));
+
+        // Editor buffer and single-step undo remain completely intact across fault & hot-swap.
+        assert_eq!(core.text(), "hi world\n");
+        core.do_undo();
+        assert_eq!(core.text(), "hello world\n");
+    }
 }
