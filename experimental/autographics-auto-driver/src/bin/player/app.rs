@@ -151,16 +151,18 @@ impl App {
     /// for every bad layout: no window content exists before this passes.
     fn enter_game(&mut self, e: &ActiveEventLoop) -> Result<(), String> {
         self.log(&format!(
-            "launch game_id={} profile={} scene={:?} ac_modules={:?} exe_root={:?}",
+            "launch game_id={} profile={} scene={:?} ac_modules={:?} a2r_modules={:?} exe_root={:?}",
             self.config.game_id,
             self.config.profile,
             self.config.scene,
             self.config.ac_modules,
+            self.config.a2r_modules,
             self.root
         ));
         let scene = self.config.scene_path(&self.root)?;
         let ac_dir = self.config.ac_modules_path(&self.root)?;
-        let (doc, assets, code, _) = if ac_dir.is_some() {
+        let a2r_dir = self.config.a2r_modules_path(&self.root)?;
+        let (doc, assets, code, _) = if ac_dir.is_some() || a2r_dir.is_some() {
             Storage::load_project_for_ac(&scene, &Default::default())
         } else {
             Storage::load_project(&scene, &Default::default())
@@ -187,6 +189,14 @@ impl App {
             {
                 let _ = dir;
                 return Err("AC playback requires Windows".into());
+            }
+        } else if let Some(dir) = &a2r_dir {
+            #[cfg(windows)]
+            host.select_a2r_play_modules(dir.clone())?;
+            #[cfg(not(windows))]
+            {
+                let _ = dir;
+                return Err("A2R playback requires Windows".into());
             }
         }
         let window = Arc::new(
@@ -217,18 +227,32 @@ impl App {
                 "AC playback required by player.json ac_modules, got backend {backend:?}"
             ));
         }
+        if a2r_dir.is_some() && backend != "a2r" {
+            return Err(format!(
+                "A2R playback required by player.json a2r_modules, got backend {backend:?}"
+            ));
+        }
         self.behavior_backend = Some(backend);
-        if let Some(dir) = &ac_dir {
-            let receipt_text = std::fs::read_to_string(dir.join("world.acmod.json"))
-                .map_err(|e| format!("AC receipt unreadable after load: {e}"))?;
+        if let Some((dir, receipt_file, abi_key, label)) = ac_dir
+            .as_ref()
+            .map(|d| (d, "world.acmod.json", "world_abi", "AC"))
+            .or_else(|| {
+                a2r_dir
+                    .as_ref()
+                    .map(|d| (d, "world.a2rmod.json", "abi", "A2R"))
+            })
+        {
+            let receipt_text = std::fs::read_to_string(dir.join(receipt_file))
+                .map_err(|e| format!("{label} receipt unreadable after load: {e}"))?;
             let receipt: serde_json::Value = serde_json::from_str(&receipt_text)
-                .map_err(|e| format!("AC receipt invalid after load: {e}"))?;
-            let world_abi = receipt["world_abi"]
+                .map_err(|e| format!("{label} receipt invalid after load: {e}"))?;
+            let world_abi = receipt[abi_key]
                 .as_str()
                 .unwrap_or("unknown")
                 .to_string();
             let module_sha = receipt["module"]["sha256"]
                 .as_str()
+                .or_else(|| receipt["module_sha256"].as_str())
                 .unwrap_or("unknown")
                 .to_string();
             self.ac_receipt = Some((world_abi.clone(), module_sha.clone()));
@@ -433,12 +457,24 @@ impl ApplicationHandler for App {
                     e.exit();
                     return;
                 }
-                if self.config.ac_modules.is_some() {
+                if self.config.ac_modules.is_some() || self.config.a2r_modules.is_some() {
+                    let expected = if self.config.a2r_modules.is_some() {
+                        "a2r"
+                    } else {
+                        "ac"
+                    };
                     if let Some(play) = h.play.as_ref() {
+                        if play.state == State::Faulted {
+                            if let Some(err) = play.error.as_ref() {
+                                self.error = Some(err.clone());
+                                e.exit();
+                                return;
+                            }
+                        }
                         let backend = play.backend_name();
-                        if backend != "ac" {
+                        if backend != expected {
                             self.error = Some(format!(
-                                "AC playback fell back to non-AC backend {backend:?} during play"
+                                "playback fell back to {backend:?} instead of {expected:?} during play"
                             ));
                             e.exit();
                             return;
@@ -519,6 +555,7 @@ pub fn finalize(mut app: App, loop_error: Option<String>) -> i32 {
             "script": app.qa.as_ref().map(|q| q.script_name()),
             "behavior_backend": app.behavior_backend,
             "ac_modules": app.config.ac_modules,
+            "a2r_modules": app.config.a2r_modules,
             "ac_world_abi": app.ac_receipt.as_ref().map(|(abi, _)| abi),
             "ac_module_sha256": app.ac_receipt.as_ref().map(|(_, sha)| sha),
             "records": app.qa.as_ref().map(|q| &q.records),
