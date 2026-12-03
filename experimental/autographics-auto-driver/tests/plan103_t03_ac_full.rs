@@ -60,6 +60,18 @@ const EXPECTED_ATLAS_W: i32 = 96;
 const EXPECTED_ATLAS_H: i32 = 32;
 const DT: f32 = 1.0 / 60.0;
 const SPEED: f32 = 8.0;
+const V2_SPEED: f32 = 10.0;
+
+/// Valid 1x1 red PNG with a different SHA-256 than `VERBATIM_ATLAS_PNG`
+/// (used in V-T4/V-S05 to prove frozen `main.ac-assets.json` closure verification
+/// refuses a valid PNG whose content digest does not match the manifest).
+const ALT_VALID_1X1_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
 
 /// Static over-32 source (33 callsite credits) rejected at AC lowering (`lower.age-gfx-credits`).
 const STATIC_OVER32_MAIN_AT: &str = r#"let atlas = image2d.png("assets/atlas.png")
@@ -486,6 +498,7 @@ struct MeteredAcState {
     credits_used: u32,
     budget_tripped: bool,
     dispatch_count: u32,
+    tick_dispatches: u32,
 }
 
 impl MeteredAcState {
@@ -500,6 +513,7 @@ impl MeteredAcState {
             credits_used: 0,
             budget_tripped: false,
             dispatch_count: 0,
+            tick_dispatches: 0,
         }
     }
 
@@ -513,6 +527,7 @@ impl MeteredAcState {
         self.query_epoch = 0;
         self.credits_used = 0;
         self.budget_tripped = false;
+        self.tick_dispatches = 0;
         self.neutral.clear_tick_observations();
     }
 }
@@ -525,6 +540,7 @@ impl AgeGfxHost for MeteredAcHost {
     fn dispatch(&mut self, symbol: &str, args: &[Value]) -> Result<AgeGfxReturn, AgeGfxFault> {
         let mut st = self.state.borrow_mut();
         st.dispatch_count += 1;
+        st.tick_dispatches += 1;
         if st.budget_tripped {
             return Err(AgeGfxFault::new(
                 "credits",
@@ -571,6 +587,93 @@ fn copy_bundle_files(src_dir: &Path, dst_dir: &Path, entry: &str) {
         fs::copy(src_dir.join(&name), dst_dir.join(&name))
             .unwrap_or_else(|e| panic!("copy {name}: {e}"));
     }
+}
+
+/// Independent analytical oracle for a single UI058 `+X` tick starting at `px`.
+struct Ui058TickOracle {
+    next_x: f32,
+    sweep_hit: bool,
+    sweep_node: i32,
+    sweep_t: f32,
+    sweep_start_overlap: bool,
+    seg_hit: bool,
+    seg_node: i32,
+    seg_t: f32,
+    last_node: i32,
+}
+
+fn oracle_ui058_plus_x_tick(px: f32, speed: f32) -> Ui058TickOracle {
+    let wall_stop_x = 8.6f32; // wall_a left = 9.0, player half_x = 0.4
+    let step = speed * DT;
+    let (next_x, sweep_hit, sweep_node, sweep_t, sweep_start_overlap, blocked) =
+        if (px - wall_stop_x).abs() < 1e-5 {
+            (wall_stop_x, true, 2, 0.0, true, true)
+        } else if px + step >= wall_stop_x - 1e-6 {
+            let t = ((wall_stop_x - px) / step).clamp(0.0, 1.0);
+            (wall_stop_x, true, 2, t, false, false)
+        } else {
+            (px + step, false, -1, 1.0, false, false)
+        };
+    // Segment from (next_x, 0.0) to (next_x, 6.0): target_a is [3.5, 4.5] x [1.5, 2.5].
+    let (seg_hit, seg_node, seg_t) = if (3.5..=4.5).contains(&next_x) {
+        (true, 4, 1.5 / 6.0)
+    } else {
+        (false, -1, 1.0)
+    };
+    let last_node = if blocked { -2 } else { seg_node };
+    Ui058TickOracle {
+        next_x,
+        sweep_hit,
+        sweep_node,
+        sweep_t,
+        sweep_start_overlap,
+        seg_hit,
+        seg_node,
+        seg_t,
+        last_node,
+    }
+}
+
+/// Verifier that checks an observed tick against `Ui058TickOracle` and requires
+/// real machine host dispatches (`tick_dispatches == 10`, `credits == 32`).
+fn verify_ui058_tick(
+    tick: u32,
+    expected: &Ui058TickOracle,
+    row_world: [f32; 2],
+    pub_pos: Option<[f32; 2]>,
+    credits: u32,
+    tick_dispatches: u32,
+    last_node: i32,
+) -> Result<(), String> {
+    if tick_dispatches != 10 {
+        return Err(format!(
+            "tick {tick}: expected 10 real machine host dispatches, got {tick_dispatches}"
+        ));
+    }
+    if credits != 32 {
+        return Err(format!("tick {tick}: expected 32 credits, got {credits}"));
+    }
+    let Some(pub_pos) = pub_pos else {
+        return Err(format!("tick {tick}: missing same-Tick render publish"));
+    };
+    if (row_world[0] - expected.next_x).abs() > 1e-3 || row_world[1].abs() > 1e-5 {
+        return Err(format!(
+            "tick {tick}: row world {row_world:?} != oracle ({}, 0.0)",
+            expected.next_x
+        ));
+    }
+    if (pub_pos[0] - row_world[0]).abs() > 1e-5 || (pub_pos[1] - row_world[1]).abs() > 1e-5 {
+        return Err(format!(
+            "tick {tick}: published {pub_pos:?} != row world {row_world:?}"
+        ));
+    }
+    if last_node != expected.last_node {
+        return Err(format!(
+            "tick {tick}: last_node {last_node} != oracle {}",
+            expected.last_node
+        ));
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -660,7 +763,7 @@ fn p103_prepare_ac_modules() {
     );
     manifest.insert(
         "ac-ui058-v2".into(),
-        serde_json::json!({"module_sha256": sha, "table_abi": abi}),
+        serde_json::json!({"module_sha256": sha, "table_abi": abi, "speed": V2_SPEED}),
     );
 
     let touch_desc = compile_description(TOPDOWN_TOUCH_MAIN_AT);
@@ -692,6 +795,7 @@ fn p103_prepare_ac_modules() {
     let summary = serde_json::json!({
         "verbatim_main_at_sha256": VERBATIM_UI058_SHA256,
         "verbatim_atlas_sha256": EXPECTED_ATLAS_SHA256,
+        "static_over32_refusal": static_err.detail,
         "runtime_lib": std::env::var("ACE_TEXT_RUNTIME_LIB").unwrap_or_default(),
         "modules": manifest,
     });
@@ -709,8 +813,15 @@ fn p103_prepare_ac_modules() {
 }
 
 // ============================================================================
-// 1. V-T1 + V-S01 + V-S06 + V-S08: Verbatim UI058 AC continuous 40 ticks +
-//    real wgpu GPU frames + atlas identity + render-only + fake-machine counterexample
+// 1. V-T1 + V-S01 + V-S02 + V-S06 + V-S07 + V-S08:
+//    - Verbatim UI058 AC continuous 40 ticks with per-Tick row/sweep/segment/
+//      credits/publish/dispatch_count checks against independent oracle
+//    - Real wgpu GPU frames with visible ground + player sprite displacement &
+//      vacated-cell check across Ticks 1, 18, 34, 35, 36
+//    - V-S08 ground-into-collision mutation counterexample (t=0, start_overlap,
+//      oracle RED -> restore Layer::RenderOnly -> oracle GREEN)
+//    - V-T1 / V-PHASE-GFX ② TRUE fake-machine counterexample (machine dispatch
+//      disabled -> verifier fails immediately) + broken-wall host counterexample
 // ============================================================================
 
 #[test]
@@ -726,7 +837,8 @@ fn v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample() {
     let desc = compile_description(VERBATIM_UI058_MAIN_AT);
     let rows = rows_from_description(&desc);
     assert_eq!(rows.len(), 6, "ground, player, wall_a, wall_b, target_a, target_b");
-    assert_eq!(rows[0].layer, Layer::RenderOnly, "ground is render-only (V-S01)");
+    assert_eq!(rows[0].layer, Layer::RenderOnly, "V-S08: ground is render-only");
+    assert!(rows[0].visible, "V-S08: ground is visible");
 
     let module = AcAssetModule::load_topdown(
         vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
@@ -736,7 +848,7 @@ fn v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample() {
     .expect("load prebuilt ac-ui058-player");
     assert_eq!(module.table_abi(), Some(acmod_host::IMAGE_TABLE_ABI_NAME));
 
-    let mut guest = AcAssetGuest::open_topdown(module, assets.path(), &desc)
+    let mut guest = AcAssetGuest::open_topdown(Rc::clone(&module), assets.path(), &desc)
         .expect("open prebuilt AC Player guest");
     let admitted = guest
         .admitted_image("assets/atlas.png")
@@ -745,21 +857,28 @@ fn v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample() {
     assert_eq!(admitted.byte_length, EXPECTED_ATLAS_LEN);
     assert_eq!((admitted.width, admitted.height), (EXPECTED_ATLAS_W, EXPECTED_ATLAS_H));
 
-    // V-S08: author-call `load_atlas` returns 258 on native AC (zero VM).
+    // V-S06/V-S07: author-call `load_atlas` returns 258 on native AC (zero VM).
     let hook_len = guest
         .run_graphics_hook_i32(None)
         .expect("AC load_atlas hook");
     assert_eq!(hook_len, EXPECTED_ATLAS_LEN);
 
-    // Real wgpu offscreen GPU surface (zero AutoVM).
+    // Real wgpu offscreen GPU surface (zero AutoVM) with BOTH visible ground quad
+    // and player atlas sprite so ground visibility, sprite motion, and vacated cells
+    // are all pixel-verified.
     let gpu = GpuDevice::new().expect("real wgpu GpuDevice");
     let image_data = decode_png_bytes(VERBATIM_ATLAS_PNG, &admitted.sha256)
         .expect("decode admitted verbatim atlas.png");
+    let ground_data = decode_png_bytes(ALT_VALID_1X1_PNG, "ground-solid-1x1")
+        .expect("decode 1x1 ground swatch");
     let mut g2d = Game2dContent::simple(&gpu, Color::rgb(0.05, 0.08, 0.12));
     g2d.sprite_store
         .get_or_upload(&gpu, &admitted.sha256, &image_data)
         .expect("upload atlas sprite texture");
-    assert_eq!(g2d.sprite_store.created, 1);
+    g2d.sprite_store
+        .get_or_upload(&gpu, "ground-solid-1x1", &ground_data)
+        .expect("upload ground swatch texture");
+    assert_eq!(g2d.sprite_store.created, 2);
 
     let mut runtime = SurfaceRuntime::new(gpu).expect("SurfaceRuntime");
     let surface = runtime
@@ -768,12 +887,15 @@ fn v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample() {
     runtime.add_view(surface, true).expect("add view");
 
     let state = Rc::new(RefCell::new(MeteredAcState::new(rows.clone(), assets.path())));
-    let mut oracle_x = 4.0f32;
-    let wall_stop_x = 8.6f32; // wall_a left = 9.0, player half = 0.4
-    let step_dx = SPEED * DT;
+    let mut oracle_px = 4.0f32;
+    let mut observed_trajectory: Vec<(u32, f32, i32)> = Vec::new();
 
-    let mut gpu_samples: BTreeMap<u32, ([f32; 2], [u8; 4], [u8; 4])> = BTreeMap::new();
-    let mut observed_trajectory: Vec<(u32, f32, i32, u32)> = Vec::new();
+    // Screen mapping: world x in [0..12.8] -> px [0..256], world y=0 -> py=64.
+    let world_to_screen = |wx: f32, wy: f32| -> [f32; 2] { [wx * 20.0, 64.0 - wy * 20.0] };
+    let mut prev_gpu_center: Option<[f32; 2]> = None;
+    let mut gpu_centers: BTreeMap<u32, [f32; 2]> = BTreeMap::new();
+    let mut ground_pixel_ref: Option<[u8; 4]> = None;
+    let mut sprite_pixel_ref: Option<[u8; 4]> = None;
 
     for tick in 1u32..=40 {
         {
@@ -787,134 +909,307 @@ fn v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample() {
             }))
             .unwrap_or_else(|e| panic!("AC UI058 tick {tick} failed: {e}"));
 
-        // Independent analytical oracle for +X sweep against wall_a and +Y segment against target_a.
-        let next_oracle_x = (oracle_x + step_dx).min(wall_stop_x);
-        let blocked = (next_oracle_x - oracle_x).abs() < 1e-6;
-        oracle_x = next_oracle_x;
-        let expected_last_node = if blocked {
-            -2
-        } else if oracle_x <= 4.5 {
-            4 // target_a at x=4.0, half_x=0.5
-        } else {
-            -1
-        };
+        let expected = oracle_ui058_plus_x_tick(oracle_px, SPEED);
+        oracle_px = expected.next_x;
 
-        let (pub_pos, credits, leaf, image_path) = {
+        let last_node = guest.read_i32("last_node").expect("read last_node");
+        let (row_world, pub_pos, credits, tick_dispatches) = {
             let st = state.borrow();
-            assert_eq!(st.credits_used, 32, "tick {tick}: exact 32 credits");
+            let row_world = st.neutral.row(1).expect("player row").world;
             assert_eq!(st.neutral.publishes().len(), 1, "tick {tick}: 1 spawn");
             assert_eq!(st.neutral.frames().len(), 1, "tick {tick}: 1 frame");
             let p = &st.neutral.publishes()[0];
             let f = &st.neutral.frames()[0];
+            assert_eq!(p.leaf, "player");
+            assert_eq!(f.image, "assets/atlas.png");
             assert_eq!(f.token, p.token);
             assert_eq!((f.ordinal, f.flip), (0, 0));
-            ([p.x, p.y], st.credits_used, p.leaf.clone(), f.image.clone())
-        };
-        assert_eq!(leaf, "player");
-        assert_eq!(image_path, "assets/atlas.png");
-        assert!(
-            (pub_pos[0] - oracle_x).abs() < 1e-3 && pub_pos[1].abs() < 1e-5,
-            "tick {tick}: AC pos {pub_pos:?} != oracle ({oracle_x}, 0.0)"
-        );
-        let last_node = guest.read_i32("last_node").expect("read last_node");
-        assert_eq!(
-            last_node, expected_last_node,
-            "tick {tick} (x={oracle_x}): last_node mismatch"
-        );
-        observed_trajectory.push((tick, pub_pos[0], last_node, credits));
 
-        // Continuous real GPU frames on key checkpoints (Tick 1, 18, 35, 36).
-        if matches!(tick, 1 | 18 | 35 | 36) {
-            let sx = pub_pos[0] * 20.0;
-            let sy = 64.0 - pub_pos[1] * 20.0;
+            // Per-Tick sweep & segment assertions against independent oracle (B-05).
+            let sw = st.neutral.last_sweep().expect("last_sweep recorded");
+            assert_eq!(sw.hit, expected.sweep_hit, "tick {tick}: sweep.hit");
+            assert_eq!(sw.node, expected.sweep_node, "tick {tick}: sweep.node");
+            assert!(
+                (sw.t - expected.sweep_t).abs() < 1e-3,
+                "tick {tick}: sweep.t {} != oracle {}",
+                sw.t,
+                expected.sweep_t
+            );
+            assert_eq!(
+                sw.start_overlap, expected.sweep_start_overlap,
+                "tick {tick}: sweep.start_overlap"
+            );
+            assert_ne!(sw.node, 0, "tick {tick}: render-only ground never hit by sweep");
+
+            let sg = st.neutral.last_segment().expect("last_segment recorded");
+            assert_eq!(sg.hit, expected.seg_hit, "tick {tick}: segment.hit");
+            assert_eq!(sg.node, expected.seg_node, "tick {tick}: segment.node");
+            assert!(
+                (sg.t - expected.seg_t).abs() < 1e-3,
+                "tick {tick}: segment.t {} != oracle {}",
+                sg.t,
+                expected.seg_t
+            );
+            assert_ne!(sg.node, 0, "tick {tick}: render-only ground never hit by segment");
+
+            (row_world, Some([p.x, p.y]), st.credits_used, st.tick_dispatches)
+        };
+
+        verify_ui058_tick(
+            tick,
+            &expected,
+            row_world,
+            pub_pos,
+            credits,
+            tick_dispatches,
+            last_node,
+        )
+        .unwrap_or_else(|e| panic!("V-T1 oracle verification failed: {e}"));
+        observed_trajectory.push((tick, row_world[0], last_node));
+
+        // Continuous real GPU frames on Ticks 1, 18, 34, 35, 36 (A-01 + B-01 visible ground).
+        if matches!(tick, 1 | 18 | 34 | 35 | 36) {
+            let [sx, sy] = world_to_screen(row_world[0], row_world[1]);
             let tex_key = admitted.sha256.clone();
             runtime
                 .with_game2d_mut(surface, |g| {
-                    g.sprites = vec![SpriteCmd {
-                        center: [sx, sy],
-                        size: [32.0, 32.0],
-                        uv: [0.0, 0.0, 32.0 / 96.0, 1.0],
-                        color: [1.0, 1.0, 1.0, 1.0],
-                        texture: tex_key,
-                    }];
+                    g.sprites = vec![
+                        // Visible ground row (world x=[2..14], y=[-4..4] -> covers player corridor)
+                        SpriteCmd {
+                            center: world_to_screen(rows[0].world[0], rows[0].world[1]),
+                            size: [rows[0].half[0] * 40.0, rows[0].half[1] * 40.0],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            color: [0.18, 0.45, 0.22, 1.0],
+                            texture: "ground-solid-1x1".into(),
+                        },
+                        // Player sprite at AC-published world coordinates
+                        SpriteCmd {
+                            center: [sx, sy],
+                            size: [16.0, 20.0],
+                            uv: [0.0, 0.0, 32.0 / 96.0, 1.0],
+                            color: [1.0, 1.0, 1.0, 1.0],
+                            texture: tex_key,
+                        },
+                    ];
                 })
                 .expect("update GPU sprites");
             runtime.frame(None, &Default::default()).expect("GPU frame");
+
+            let at_clear = runtime.probe_pixel(surface, [8.0, 8.0]).expect("clear px");
+            let at_ground = runtime
+                .probe_pixel(surface, [220.0, 100.0])
+                .expect("ground px");
             let at_sprite = runtime
                 .probe_pixel(surface, [sx, sy])
-                .expect("probe at sprite");
-            let at_clear = runtime
-                .probe_pixel(surface, [8.0, 8.0])
-                .expect("probe at clear");
-            gpu_samples.insert(tick, (pub_pos, at_sprite, at_clear));
+                .expect("player sprite px");
+
+            // Three distinct visual layers: clear background != visible ground != player sprite
+            assert_ne!(at_ground, at_clear, "tick {tick}: visible ground rendered");
+            assert_ne!(at_sprite, at_ground, "tick {tick}: player sprite distinct from ground");
+            assert_ne!(at_sprite, at_clear, "tick {tick}: player sprite distinct from clear");
+            if let Some(gref) = ground_pixel_ref {
+                assert_eq!(at_ground, gref, "tick {tick}: ground pixel stable");
+            } else {
+                ground_pixel_ref = Some(at_ground);
+            }
+            if let Some(sref) = sprite_pixel_ref {
+                assert_eq!(at_sprite, sref, "tick {tick}: same atlas texel painted");
+            } else {
+                sprite_pixel_ref = Some(at_sprite);
+            }
+
+            // When sprite moved far enough to vacate the previous center (>16px),
+            // verify the vacated coordinate reverted to visible ground color!
+            if let Some(prev_c) = prev_gpu_center {
+                if (sx - prev_c[0]).abs() > 20.0 {
+                    let vacated = runtime
+                        .probe_pixel(surface, prev_c)
+                        .expect("vacated cell px");
+                    assert_eq!(
+                        vacated, at_ground,
+                        "tick {tick}: vacated center {prev_c:?} reverted to ground color"
+                    );
+                }
+            }
+            prev_gpu_center = Some([sx, sy]);
+            gpu_centers.insert(tick, [sx, sy]);
         }
     }
+    assert_eq!(state.borrow().dispatch_count, 400, "40 ticks x 10 machine host dispatches");
+    assert!(gpu_centers[&18][0] > gpu_centers[&1][0] + 40.0);
+    assert!(gpu_centers[&34][0] > gpu_centers[&18][0] + 40.0);
+    assert!(
+        gpu_centers[&35][0] > gpu_centers[&34][0] + 0.5,
+        "GPU Tick 34->35 moves into wall contact ({:?} -> {:?})",
+        gpu_centers[&34],
+        gpu_centers[&35]
+    );
+    assert!(
+        (gpu_centers[&36][0] - gpu_centers[&35][0]).abs() < 1e-3,
+        "GPU Tick 35->36 holds steady at wall stop x=8.6"
+    );
 
-    // Verify GPU sprite painted at every checkpoint, moved between T1 -> T18 -> T35,
-    // and held steady between T35 and T36.
-    let (p1, c1, bg1) = gpu_samples[&1];
-    let (p18, c18, bg18) = gpu_samples[&18];
-    let (p35, c35, bg35) = gpu_samples[&35];
-    let (p36, c36, _) = gpu_samples[&36];
-    assert_ne!(c1, bg1, "Tick 1 sprite pixel differs from clear background");
-    assert_ne!(c18, bg18, "Tick 18 sprite pixel differs from clear background");
-    assert_ne!(c35, bg35, "Tick 35 sprite pixel differs from clear background");
-    assert_eq!(c1, c18);
-    assert_eq!(c1, c35);
-    assert_eq!(c35, c36);
-    assert!(p18[0] > p1[0] + 2.0 && p35[0] > p18[0] + 2.0);
-    assert!((p35[0] - 8.6).abs() < 1e-3 && (p36[0] - 8.6).abs() < 1e-3);
+    // ------------------------------------------------------------------------
+    // B-01 (V-S08 AC mutation counterexample):
+    // 1) Stripping `layer: render-only` from `main.at` turns ground into Collision
+    //    at compile_description;
+    // 2) Mutating `rows[0].layer` to `Layer::Collision` on real AC execution causes
+    //    immediate `sweep.node == 0, t == 0.0, start_overlap == true` and makes the
+    //    independent trajectory oracle fail (RED);
+    // 3) Restoring `Layer::RenderOnly` makes the same AC guest pass (GREEN).
+    // ------------------------------------------------------------------------
+    let stripped_src = VERBATIM_UI058_MAIN_AT.replace("layer: render-only", "");
+    let stripped_desc = compile_description(&stripped_src);
+    let stripped_rows = rows_from_description(&stripped_desc);
+    assert_eq!(
+        stripped_rows[0].layer,
+        Layer::Collision,
+        "V-S08: removing `layer: render-only` puts ground into Collision"
+    );
 
-    // Anti-cheating fake-machine counterexample (V-T1):
-    // Remove wall_a collision (mark RenderOnly) so a fake/broken host lets the player
-    // tunnel past x=8.6; verify our oracle verifier catches and rejects it!
-    let mut fake_rows = rows;
-    fake_rows[2].layer = Layer::RenderOnly; // wall_a silently disabled
-    let fake_state = Rc::new(RefCell::new(MeteredAcState::new(fake_rows, assets.path())));
-    let fake_module = AcAssetModule::load_topdown(
-        vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
-        "main",
-        &prebuilt.join("ac-ui058-player"),
+    let mut mut_guest = AcAssetGuest::open_topdown(Rc::clone(&module), assets.path(), &desc)
+        .expect("open AC guest for V-S08 mutation");
+    let mut_state = Rc::new(RefCell::new(MeteredAcState::new(
+        stripped_rows,
+        assets.path(),
+    )));
+    {
+        let mut st = mut_state.borrow_mut();
+        st.begin_tick();
+        st.neutral.set_input(0, 1.0, 0.0, false);
+    }
+    mut_guest
+        .tick_with_graphics(Box::new(MeteredAcHost {
+            state: Rc::clone(&mut_state),
+        }))
+        .expect("AC tick runs on mutated collision ground");
+    {
+        let st = mut_state.borrow();
+        let sw = st.neutral.last_sweep().expect("mutated sweep");
+        assert!(
+            sw.hit && sw.node == 0 && sw.t == 0.0 && sw.start_overlap,
+            "V-S08 mutation must hit ground (row 0) at t=0 start_overlap: {sw:?}"
+        );
+        let exp1 = oracle_ui058_plus_x_tick(4.0, SPEED);
+        let mut_row = st.neutral.row(1).expect("player").world;
+        let mut_pub = Some([st.neutral.publishes()[0].x, st.neutral.publishes()[0].y]);
+        let mut_ln = mut_guest.read_i32("last_node").expect("last_node");
+        let err = verify_ui058_tick(
+            1,
+            &exp1,
+            mut_row,
+            mut_pub,
+            st.credits_used,
+            st.tick_dispatches,
+            mut_ln,
+        )
+        .expect_err("V-S08 mutation must turn independent trajectory oracle RED");
+        assert!(err.contains("row world"), "unexpected oracle error: {err}");
+    }
+    // Restore correct Layer::RenderOnly -> same AC module turns oracle GREEN!
+    let mut restored_guest = AcAssetGuest::open_topdown(Rc::clone(&module), assets.path(), &desc)
+        .expect("open restored AC guest");
+    let restored_state = Rc::new(RefCell::new(MeteredAcState::new(rows.clone(), assets.path())));
+    {
+        let mut st = restored_state.borrow_mut();
+        st.begin_tick();
+        st.neutral.set_input(0, 1.0, 0.0, false);
+    }
+    restored_guest
+        .tick_with_graphics(Box::new(MeteredAcHost {
+            state: Rc::clone(&restored_state),
+        }))
+        .expect("restored AC tick runs");
+    {
+        let st = restored_state.borrow();
+        let exp1 = oracle_ui058_plus_x_tick(4.0, SPEED);
+        let sw = st.neutral.last_sweep().expect("restored sweep");
+        assert!(!sw.hit && !sw.start_overlap);
+        verify_ui058_tick(
+            1,
+            &exp1,
+            st.neutral.row(1).expect("player").world,
+            Some([st.neutral.publishes()[0].x, st.neutral.publishes()[0].y]),
+            st.credits_used,
+            st.tick_dispatches,
+            restored_guest.read_i32("last_node").expect("last_node"),
+        )
+        .expect("restored RenderOnly layer turns oracle GREEN");
+    }
+
+    // ------------------------------------------------------------------------
+    // B-05 (V-T1 / V-PHASE-GFX ② TRUE fake-machine counterexample):
+    // 1) Disable actual AC machine dispatch (stubbed/no-op host run, 0 dispatches)
+    //    -> verifier rejects immediately on Tick 1!
+    // 2) Secondary broken-collision-host counterexample (wall_a disabled) ->
+    //    verifier catches tunneling at Tick 35!
+    // ------------------------------------------------------------------------
+    let fake_nomachine_state = Rc::new(RefCell::new(MeteredAcState::new(
+        rows.clone(),
+        assets.path(),
+    )));
+    {
+        let mut st = fake_nomachine_state.borrow_mut();
+        st.begin_tick();
+        st.neutral.set_input(0, 1.0, 0.0, false);
+        // Deliberately DO NOT invoke `guest.tick_with_graphics(...)`:
+        // simulate a fake/stubbed runner with zero real machine dispatches!
+    }
+    let exp1 = oracle_ui058_plus_x_tick(4.0, SPEED);
+    let fake_err = verify_ui058_tick(
+        1,
+        &exp1,
+        fake_nomachine_state.borrow().neutral.row(1).expect("player").world,
+        None,
+        fake_nomachine_state.borrow().credits_used,
+        fake_nomachine_state.borrow().tick_dispatches,
+        -1,
     )
-    .expect("load for fake-machine counterexample");
-    let mut fake_guest = AcAssetGuest::open_topdown(fake_module, assets.path(), &desc)
-        .expect("open for fake-machine counterexample");
-    let mut counterexample_mismatch = None;
+    .expect_err("fake-machine (zero machine dispatch) counterexample MUST fail");
+    assert!(
+        fake_err.contains("real machine host dispatches"),
+        "expected machine-dispatch failure, got: {fake_err}"
+    );
+
+    let mut broken_wall_rows = rows;
+    broken_wall_rows[2].layer = Layer::RenderOnly; // wall_a silently disabled
+    let broken_state = Rc::new(RefCell::new(MeteredAcState::new(
+        broken_wall_rows,
+        assets.path(),
+    )));
+    let mut broken_guest = AcAssetGuest::open_topdown(module, assets.path(), &desc)
+        .expect("open for broken-wall counterexample");
+    let mut ce_tick = None;
     for tick in 1u32..=36 {
         {
-            let mut st = fake_state.borrow_mut();
+            let mut st = broken_state.borrow_mut();
             st.begin_tick();
             st.neutral.set_input(0, 1.0, 0.0, false);
         }
-        fake_guest
+        broken_guest
             .tick_with_graphics(Box::new(MeteredAcHost {
-                state: Rc::clone(&fake_state),
+                state: Rc::clone(&broken_state),
             }))
-            .expect("fake tick runs");
-        let fake_x = fake_state.borrow().neutral.publishes()[0].x;
-        let expected_x = observed_trajectory[(tick - 1) as usize].1;
-        if (fake_x - expected_x).abs() > 1e-3 {
-            counterexample_mismatch = Some((tick, fake_x, expected_x));
+            .expect("broken-wall tick runs");
+        let x = broken_state.borrow().neutral.row(1).expect("player").world[0];
+        if (x - observed_trajectory[(tick - 1) as usize].1).abs() > 1e-3 {
+            ce_tick = Some(tick);
             break;
         }
     }
-    let (ce_tick, ce_fake_x, ce_exp_x) =
-        counterexample_mismatch.expect("fake-machine counterexample must be caught by oracle");
-    assert_eq!(ce_tick, 35, "wall_a tunneling caught immediately at Tick 35");
-    assert!(
-        ce_fake_x > ce_exp_x + 0.05,
-        "fake host tunneled to {ce_fake_x} past wall stop {ce_exp_x}"
-    );
+    assert_eq!(ce_tick, Some(35), "broken-wall host tunneling caught at Tick 35");
 
     println!(
-        "PLAN103_AC_TIMING test=v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample ticks=40 ce_tick={ce_tick} ce_fake_x={ce_fake_x:.4} ms={}",
+        "PLAN103_AC_TIMING test=v_t1_s01_s06_ac_verbatim_ui058_continuous_gpu_and_counterexample ticks=40 dispatches=400 vs08_mut=RED->GREEN fake_machine=CAUGHT ms={}",
         t0.elapsed().as_millis()
     );
 }
 
 // ============================================================================
 // 2. V-T5 + V-S02: Real OS input pipeline (4-way, 8-way diagonal, reverse,
-//    simultaneous opposite, repeat suppression, focus/pause clear) + AC -Y/-X sweep
+//    simultaneous opposite, repeat suppression, pause/focus clear) +
+//    exact V-T5 `-X` & `-Y` wall-box runs (`t=0.375`, stops `(-1.5,0)`/`(0,-1.5)`)
+//    + verbatim UI058 `-Y` `wall_b` stop with same-Tick publish assertions
 // ============================================================================
 
 #[test]
@@ -932,6 +1227,109 @@ fn v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis() {
         &prebuilt.join("ac-ui058-player"),
     )
     .expect("load prebuilt ac-ui058-player");
+
+    // ------------------------------------------------------------------------
+    // Part A (B-02): Exact PLAN-103 V-T5 negative-axis wall-box runs on real AC
+    //   Origin (0,0), mover half (0.5, 0.5), speed=8.0, dt=0.5 -> |disp|=4.0:
+    //   - Run X: wall X = [-3,-2] x [-1,1], input=(-1,0) -> disp=(-4,0) ->
+    //     hit wall_id=2, t=0.375, start_overlap=false, normal=(+1,0), stop=(-1.5,0)
+    //   - Run Y: wall Y = [-1,1] x [-3,-2], input=(0,-1) -> disp=(0,-4) ->
+    //     hit wall_id=3, t=0.375, start_overlap=false, normal=(0,+1), stop=(0,-1.5)
+    //   Plus same-Tick published feedback & scene position on BOTH runs!
+    // ------------------------------------------------------------------------
+    let vt5_run = |axis: char| {
+        let mut guest = AcAssetGuest::open_topdown(Rc::clone(&module), assets.path(), &desc)
+            .expect("open AC guest for V-T5 exact wall box");
+        let vt5_rows = vec![
+            HostRow {
+                ordinal: 0,
+                world: [0.0, 0.0],
+                half: [10.0, 10.0],
+                layer: Layer::RenderOnly,
+                visible: true,
+            },
+            HostRow {
+                ordinal: 1,
+                world: [0.0, 0.0],
+                half: [0.5, 0.5],
+                layer: Layer::Collision,
+                visible: true,
+            },
+            // Row 2: X wall [-3, -2] x [-1, 1] (center [-2.5, 0.0], half [0.5, 1.0])
+            HostRow {
+                ordinal: 2,
+                world: if axis == 'X' { [-2.5, 0.0] } else { [50.0, 0.0] },
+                half: [0.5, 1.0],
+                layer: Layer::Collision,
+                visible: true,
+            },
+            // Row 3: Y wall [-1, 1] x [-3, -2] (center [0.0, -2.5], half [1.0, 0.5])
+            HostRow {
+                ordinal: 3,
+                world: if axis == 'Y' { [0.0, -2.5] } else { [0.0, 50.0] },
+                half: [1.0, 0.5],
+                layer: Layer::Collision,
+                visible: true,
+            },
+        ];
+        let state = Rc::new(RefCell::new(MeteredAcState::new(vt5_rows, assets.path())));
+        {
+            let mut st = state.borrow_mut();
+            st.neutral.set_dt(0.5); // speed(8.0) * 0.5 = 4.0 -> (-4,0) or (0,-4)
+            st.begin_tick();
+            if axis == 'X' {
+                st.neutral.set_input(0, -1.0, 0.0, false);
+            } else {
+                st.neutral.set_input(0, 0.0, -1.0, false);
+            }
+        }
+        guest
+            .tick_with_graphics(Box::new(MeteredAcHost {
+                state: Rc::clone(&state),
+            }))
+            .expect("AC V-T5 tick");
+        let st = state.borrow();
+        assert_eq!(st.credits_used, 32, "V-T5 {axis}: exact 32 credits");
+        let sw = st.neutral.last_sweep().expect("V-T5 sweep recorded");
+        assert!(sw.hit && !sw.start_overlap, "V-T5 {axis}: first contact hit: {sw:?}");
+        assert!(
+            (sw.t - 0.375).abs() < 1e-5,
+            "V-T5 {axis}: expected t=0.375, got {sw:?}"
+        );
+        let pos = st.neutral.row(1).expect("player row").world;
+        assert_eq!(st.neutral.publishes().len(), 1, "V-T5 {axis}: same-Tick publish");
+        assert_eq!(st.neutral.frames().len(), 1, "V-T5 {axis}: same-Tick frame");
+        let pub_ev = &st.neutral.publishes()[0];
+        assert!(
+            (pub_ev.x - pos[0]).abs() < 1e-5 && (pub_ev.y - pos[1]).abs() < 1e-5,
+            "V-T5 {axis}: publish ({},{}) != scene {pos:?}",
+            pub_ev.x,
+            pub_ev.y
+        );
+        if axis == 'X' {
+            assert_eq!(sw.node, 2, "V-T5 X hits wall 2");
+            assert!((sw.normal_x - 1.0).abs() < 1e-5 && sw.normal_y.abs() < 1e-5);
+            assert!(
+                (pos[0] - (-1.5)).abs() < 1e-5 && pos[1].abs() < 1e-5,
+                "V-T5 X stop (-1.5, 0), got {pos:?}"
+            );
+        } else {
+            assert_eq!(sw.node, 3, "V-T5 Y hits wall 3");
+            assert!(sw.normal_x.abs() < 1e-5 && (sw.normal_y - 1.0).abs() < 1e-5);
+            assert!(
+                pos[0].abs() < 1e-5 && (pos[1] - (-1.5)).abs() < 1e-5,
+                "V-T5 Y stop (0, -1.5), got {pos:?}"
+            );
+        }
+    };
+    vt5_run('X');
+    vt5_run('Y');
+
+    // ------------------------------------------------------------------------
+    // Part B: Real OS input pipeline (4-way, 8-way diagonal, opposite cancel,
+    //   zero, repeat suppression, reverse -X, pause clear) + verbatim UI058 `-Y`
+    //   wall_b stop with same-Tick publish verification on every tick.
+    // ------------------------------------------------------------------------
     let mut guest = AcAssetGuest::open_topdown(module, assets.path(), &desc)
         .expect("open AC Player guest");
     let state = Rc::new(RefCell::new(MeteredAcState::new(rows, assets.path())));
@@ -954,11 +1352,19 @@ fn v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis() {
         let st = state.borrow();
         assert_eq!(st.credits_used, 32, "exact 32 credits");
         let pos = st.neutral.row(1).expect("player row").world;
+        assert_eq!(st.neutral.publishes().len(), 1, "same-Tick render publish");
+        assert_eq!(st.neutral.frames().len(), 1, "same-Tick sprite frame");
+        let pub_ev = &st.neutral.publishes()[0];
+        assert!(
+            (pub_ev.x - pos[0]).abs() < 1e-5 && (pub_ev.y - pos[1]).abs() < 1e-5,
+            "published ({},{}) == scene {pos:?}",
+            pub_ev.x,
+            pub_ev.y
+        );
         let ln = guest.read_i32("last_node").expect("last_node");
         (pos, ln)
     };
 
-    // Real OS/window input sampler (focus gating, OS repeat suppression, pause clear).
     let mut input = play::Input::default();
     input.focus(2);
 
@@ -996,22 +1402,19 @@ fn v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis() {
     let (p, _) = run_sampled(&mut guest, &state, act);
     assert_eq!(p, prev);
 
-    // 5) OS repeat suppression: repeat=true never injects phantom motion
+    // 5) OS repeat suppression
     input.key(play::Key::Left, true, true);
     assert_eq!((input.sample().x, input.sample().y), (0, 0));
 
-    // 6) Reverse (-X): V-T5 negative-X free motion
+    // 6) Reverse (-X)
     input.key(play::Key::Left, true, false);
     let act = input.sample();
     assert_eq!((act.x, act.y), (-1, 0));
     let prev = p;
     let (p, _) = run_sampled(&mut guest, &state, act);
-    assert!(
-        (p[0] - (prev[0] - SPEED * DT)).abs() < 1e-4 && (p[1] - prev[1]).abs() < 1e-5,
-        "-X motion: prev={prev:?} p={p:?}"
-    );
+    assert!((p[0] - (prev[0] - SPEED * DT)).abs() < 1e-4 && (p[1] - prev[1]).abs() < 1e-5);
 
-    // 7) Focus loss / pause clearing drops held keys immediately
+    // 7) Focus loss / pause clearing
     input.clear();
     let act = input.sample();
     assert_eq!((act.x, act.y), (0, 0));
@@ -1019,10 +1422,8 @@ fn v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis() {
     let (p, _) = run_sampled(&mut guest, &state, act);
     assert_eq!(p, prev);
 
-    // 8) V-T5 negative-Y sweep to wall_b (center y=-2.5, size 2x2 => top y=-1.5;
-    //    player half_y=0.5 => exact stop at y=-1.0, normal_y=+1.0).
-    //    Move back near x=4.0 first (we are at ~4.094, well within wall_b x=[3.0, 5.0]).
-    assert!(p[0] > 3.5 && p[0] < 4.5, "aligned above wall_b: x={}", p[0]);
+    // 8) Verbatim UI058 `-Y` sweep to wall_b (y=-1.0, contact normal +Y)
+    assert!(p[0] > 3.5 && p[0] < 4.5);
     input.key(play::Key::Down, true, false);
     let mut final_y = p[1];
     let mut stopped_at_tick = None;
@@ -1035,40 +1436,27 @@ fn v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis() {
             stopped_at_tick = Some(tick);
             first_contact_sweep = state.borrow().neutral.last_sweep();
         }
-        assert!(
-            pos[1] >= -1.0 - 1e-4,
-            "V-T5 AC -Y sweep must never tunnel past wall_b y=-1.0 (tick {tick}, y={})",
-            pos[1]
-        );
+        assert!(pos[1] >= -1.0 - 1e-4, "must never tunnel past wall_b y=-1.0");
         final_y = pos[1];
     }
-    assert!(
-        stopped_at_tick.is_some() && (final_y - (-1.0)).abs() < 1e-3,
-        "V-T5 AC -Y sweep stopped cleanly at wall_b top y=-1.0 (final_y={final_y}, stopped_at={stopped_at_tick:?})"
-    );
+    assert!(stopped_at_tick.is_some() && (final_y - (-1.0)).abs() < 1e-3);
     let contact = first_contact_sweep.expect("first contact sweep recorded");
-    assert!(contact.hit && contact.node == 3 && !contact.start_overlap, "first contact hit wall_b (row 3): {contact:?}");
-    assert!(
-        (contact.normal_y - 1.0).abs() < 1e-5,
-        "wall_b top normal is +Y on contact tick: {contact:?}"
-    );
-    let resting = state
-        .borrow()
-        .neutral
-        .last_sweep()
-        .expect("resting sweep recorded");
-    assert!(resting.hit && resting.node == 3 && resting.start_overlap, "resting on wall_b: {resting:?}");
+    assert!(contact.hit && contact.node == 3 && !contact.start_overlap);
+    assert!((contact.normal_y - 1.0).abs() < 1e-5);
+    let resting = state.borrow().neutral.last_sweep().expect("resting sweep");
+    assert!(resting.hit && resting.node == 3 && resting.start_overlap);
 
     println!(
-        "PLAN103_AC_TIMING test=v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis stopped_tick={:?} final_y={final_y:.4} ms={}",
+        "PLAN103_AC_TIMING test=v_t5_s02_ac_os_input_8way_reverse_opposite_pause_and_neg_axis vt5_xy=PASS stopped_tick={:?} final_y={final_y:.4} ms={}",
         stopped_at_tick,
         t0.elapsed().as_millis()
     );
 }
 
 // ============================================================================
-// 3. V-S03 + V-S07: Credit accounting, epoch/generation tokens, fault-13 stale
-//    query token, fault-33 stale render handle, and sticky >32 budget refusal
+// 3. V-S03 + V-S07: Credit accounting, explicit 16+16=32 & 33rd sticky refusal,
+//    epoch/generation tokens, fault-13 stale query token, fault-33 stale render
+//    handle, mid-Tick over-budget zero side effects, and next-tick reset
 // ============================================================================
 
 #[test]
@@ -1077,6 +1465,18 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
     let prebuilt = prebuilt_root();
     let assets = TempDir::new("vs03-assets");
     stage_assets(assets.path(), Some(VERBATIM_ATLAS_PNG));
+
+    // Confirm prep manifest recorded static `lower.age-gfx-credits` refusal (A-03).
+    let manifest_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(prebuilt.join("manifest.json")).expect("read manifest.json"),
+    )
+    .expect("parse manifest.json");
+    assert!(
+        manifest_json["static_over32_refusal"]
+            .as_str()
+            .is_some_and(|s| s.contains("lower.age-gfx-credits")),
+        "manifest must record static lower.age-gfx-credits refusal"
+    );
 
     let desc = compile_description(VERBATIM_UI058_MAIN_AT);
     let rows = rows_from_description(&desc);
@@ -1107,7 +1507,7 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
 
         let st = state.borrow();
         let calls = st.neutral.calls();
-        assert!(!calls.is_empty());
+        assert_eq!(calls.len(), 10);
         assert_eq!(calls[0].symbol, "age.input.x.v1");
         assert_eq!(calls[0].query_epoch, 0);
         assert_eq!(calls[0].credits_used, 1);
@@ -1154,7 +1554,6 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
     );
     assert_eq!(state.borrow().neutral.resolve_query_token(current_book), Ok(()));
 
-    // Same callback, earlier epoch (sweep epoch 1 invalidated by segment epoch 2)
     let stale_same_cb = QueryTokenBook {
         epoch: 1,
         ..current_book
@@ -1167,21 +1566,23 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
     assert_eq!(err_epoch.code, "age-gfx.stale-query-token");
     assert!(err_epoch.message.contains("epoch 1") && err_epoch.message.contains("2"));
 
-    // Previous callback / previous tick token is dead
     let stale_prev_tick = QueryTokenBook {
         tick: 2,
         callback: 2,
         epoch: 2,
         sweep: false,
     };
-    let err_tick = state
-        .borrow()
-        .neutral
-        .resolve_query_token(stale_prev_tick)
-        .expect_err("previous tick token must be fault-13");
-    assert_eq!(err_tick.code, "age-gfx.stale-query-token");
+    assert_eq!(
+        state
+            .borrow()
+            .neutral
+            .resolve_query_token(stale_prev_tick)
+            .expect_err("previous tick token must be fault-13")
+            .code,
+        "age-gfx.stale-query-token"
+    );
 
-    // Verify sweep_only (16 credits) and peek (8 credits) hooks also execute on native AC
+    // 3) Explicit 16 + 16 = 32 sweep_only chain -> 33rd (`peek`) sticky refused (A-05)
     let sweep_mod = AcAssetModule::load_topdown(
         vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
         "main",
@@ -1190,17 +1591,23 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
     .expect("load ac-ui058-sweep-only");
     let mut sweep_guest =
         AcAssetGuest::open_topdown(sweep_mod, assets.path(), &desc).expect("open sweep-only");
-    {
-        let mut st = state.borrow_mut();
-        st.begin_callback();
-    }
+    let peek_mod = AcAssetModule::load_topdown(
+        vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
+        "main",
+        &prebuilt.join("ac-ui058-peek"),
+    )
+    .expect("load ac-ui058-peek");
+    let mut peek_guest =
+        AcAssetGuest::open_topdown(peek_mod, assets.path(), &desc).expect("open peek");
+
+    state.borrow_mut().begin_callback();
     let _ = sweep_guest
         .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
             state: Rc::clone(&state),
         })))
-        .expect("AC sweep_only hook");
-    assert_eq!(state.borrow().credits_used, 16, "sweep_only exact 16 credits");
-    // Previous tick's token is now also invalidated by callback generation 4
+        .expect("1st sweep_only (16/32)");
+    assert_eq!(state.borrow().credits_used, 16);
+    // Previous callback token invalidated by callback generation 4
     assert_eq!(
         state
             .borrow()
@@ -1210,27 +1617,30 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
             .code,
         "age-gfx.stale-query-token"
     );
-
-    let peek_mod = AcAssetModule::load_topdown(
-        vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
-        "main",
-        &prebuilt.join("ac-ui058-peek"),
-    )
-    .expect("load ac-ui058-peek");
-    let mut peek_guest =
-        AcAssetGuest::open_topdown(peek_mod, assets.path(), &desc).expect("open peek");
-    {
-        let mut st = state.borrow_mut();
-        st.begin_callback();
-    }
-    let _peek_bits = peek_guest
+    let _ = sweep_guest
         .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
             state: Rc::clone(&state),
         })))
-        .expect("AC peek hook");
-    assert_eq!(state.borrow().credits_used, 1, "peek (row.world) costs exact 1 credit");
+        .expect("2nd sweep_only (32/32)");
+    assert_eq!(state.borrow().credits_used, 32);
+    let err_16_16_1 = peek_guest
+        .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
+            state: Rc::clone(&state),
+        })))
+        .expect_err("16+16+1=33 > 32 must be refused");
+    assert!(err_16_16_1.detail.contains("age-gfx.credits"));
+    assert!(state.borrow().budget_tripped);
 
-    // 3) Fault-33 stale render handle via real native AC `frame_after_despawn` hook
+    // Fresh callback -> peek (1 credit) succeeds
+    state.borrow_mut().begin_callback();
+    let _ = peek_guest
+        .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
+            state: Rc::clone(&state),
+        })))
+        .expect("fresh peek (1/32)");
+    assert_eq!(state.borrow().credits_used, 1);
+
+    // 4) Fault-33 stale render handle via real native AC `frame_after_despawn` hook
     let despawn_mod = AcAssetModule::load_topdown(
         vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
         "main",
@@ -1239,10 +1649,7 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
     .expect("load ac-ui058-frame-after-despawn");
     let mut despawn_guest = AcAssetGuest::open_topdown(despawn_mod, assets.path(), &desc)
         .expect("open frame_after_despawn");
-    {
-        let mut st = state.borrow_mut();
-        st.begin_tick();
-    }
+    state.borrow_mut().begin_tick();
     let err_33 = despawn_guest
         .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
             state: Rc::clone(&state),
@@ -1253,13 +1660,8 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
         "expected fault-33 stale-render-handle, got {err_33:?}"
     );
 
-    // 4) Over-32 sticky budget refusal (`age-gfx.credits`) on verbatim UI058 hooks +
-    //    zero trailing side effects + next-tick budget reset!
-    //    (a) Run full 32-credit Tick, then invoke `peek` (1 credit -> 33 > 32) without resetting:
-    let over_state = Rc::new(RefCell::new(MeteredAcState::new(
-        rows,
-        assets.path(),
-    )));
+    // 5) Over-32 sticky budget refusal on verbatim UI058 Tick + mid-Tick zero side effects + reset
+    let over_state = Rc::new(RefCell::new(MeteredAcState::new(rows, assets.path())));
     {
         let mut st = over_state.borrow_mut();
         st.begin_tick();
@@ -1272,31 +1674,21 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
         .expect("32-credit Tick succeeds");
     assert_eq!(over_state.borrow().credits_used, 32);
 
-    // 33rd credit in same tick/callback window -> MUST trip sticky budget refusal
     let err_33rd = peek_guest
         .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
             state: Rc::clone(&over_state),
         })))
-        .expect_err("33rd credit (peek after 32-credit Tick) must be refused");
-    assert!(
-        err_33rd.detail.contains("age-gfx.credits") || err_33rd.detail.contains("budget"),
-        "expected sticky budget refusal on 33rd credit, got {err_33rd:?}"
-    );
+        .expect_err("33rd credit after 32-credit Tick must be refused");
+    assert!(err_33rd.detail.contains("age-gfx.credits"));
     assert!(over_state.borrow().budget_tripped);
 
-    // Subsequent call (`sweep_only`) on already-tripped budget stays refused (sticky!)
     let err_sticky = sweep_guest
         .run_graphics_hook_i32(Some(Box::new(MeteredAcHost {
             state: Rc::clone(&over_state),
         })))
         .expect_err("sticky tripped budget refuses subsequent sweep_only");
-    assert!(
-        err_sticky.detail.contains("age-gfx.credits") || err_sticky.detail.contains("budget"),
-        "expected sticky refusal, got {err_sticky:?}"
-    );
+    assert!(err_sticky.detail.contains("age-gfx.credits"));
 
-    //    (b) Mid-Tick exhaustion (pre-charged 25/32 -> sweep(16) trips at 46 > 32 BEFORE
-    //        row.place / render2d.spawn / render2d.frame) => ZERO trailing side effects!
     let pos_before = over_state.borrow().neutral.row(1).expect("player").world;
     {
         let mut st = over_state.borrow_mut();
@@ -1309,25 +1701,14 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
             state: Rc::clone(&over_state),
         }))
         .expect_err("mid-Tick >32 budget exhaustion must abort before publish");
-    assert!(
-        mid_err.detail.contains("age-gfx.credits") || mid_err.detail.contains("budget"),
-        "expected mid-Tick budget refusal, got {mid_err:?}"
-    );
+    assert!(mid_err.detail.contains("age-gfx.credits"));
     {
         let st = over_state.borrow();
         assert!(st.budget_tripped);
-        assert!(
-            st.neutral.publishes().is_empty(),
-            "zero trailing render publishes after mid-Tick budget fault"
-        );
-        assert_eq!(
-            st.neutral.row(1).expect("player").world,
-            pos_before,
-            "zero trailing row.place mutation after mid-Tick budget fault"
-        );
+        assert!(st.neutral.publishes().is_empty());
+        assert_eq!(st.neutral.row(1).expect("player").world, pos_before);
     }
 
-    //    (c) Next Tick (`begin_tick`) resets budget and succeeds at exact 32 credits!
     {
         let mut st = over_state.borrow_mut();
         st.begin_tick();
@@ -1350,12 +1731,15 @@ fn v_s03_s07_ac_budget_epochs_fault13_fault33_and_over32_sticky() {
 
 // ============================================================================
 // 4. V-T3 (T-02 AC leg): Real AC `instance.dispatch` 2:1 Target isolation,
-//    budget, stale token, bad-row/oob/bad-msg/sticky-probe, disabled control
+//    miss-input zero-increment, frozen fault codes (not-an-instance / bad-instance /
+//    bad-message / stale-instance), sticky budget + same-callback follow-up refusal
+//    + next-callback recovery, wrong-instance/broadcast counterexamples, disabled control
 // ============================================================================
 
 struct TouchAcState {
     neutral: NeutralGfxHost,
     asset_root: PathBuf,
+    total_rows: usize,
     instances: Vec<CheckedSceneInstance>,
     targets: BTreeMap<usize, AcAssetGuest>,
     live_generation: BTreeMap<usize, u32>,
@@ -1365,6 +1749,7 @@ struct TouchAcState {
     query_epoch: u32,
     credits_used: u32,
     budget_tripped: bool,
+    refused_budget_calls: usize,
     dispatch_attempts: usize,
     dispatch_successes: usize,
 }
@@ -1376,6 +1761,7 @@ impl TouchAcState {
         instances: Vec<CheckedSceneInstance>,
         targets: BTreeMap<usize, AcAssetGuest>,
     ) -> Self {
+        let total_rows = rows.len();
         let mut neutral = NeutralGfxHost::new(rows, asset_root);
         neutral.set_dt(DT);
         let live_generation: BTreeMap<usize, u32> =
@@ -1384,6 +1770,7 @@ impl TouchAcState {
         Self {
             neutral,
             asset_root: asset_root.to_path_buf(),
+            total_rows,
             instances,
             targets,
             live_generation,
@@ -1393,6 +1780,7 @@ impl TouchAcState {
             query_epoch: 0,
             credits_used: 0,
             budget_tripped: false,
+            refused_budget_calls: 0,
             dispatch_attempts: 0,
             dispatch_successes: 0,
         }
@@ -1402,6 +1790,10 @@ impl TouchAcState {
         if let Some(gen) = self.live_generation.get_mut(&row) {
             *gen += 1;
         }
+    }
+
+    fn sync_observed_generations(&mut self) {
+        self.observed_generation = self.live_generation.clone();
     }
 
     fn set_row_world(&mut self, row: usize, world: [f32; 2]) {
@@ -1433,7 +1825,14 @@ impl AgeGfxHost for TouchAcHost {
     fn dispatch(&mut self, symbol: &str, args: &[Value]) -> Result<AgeGfxReturn, AgeGfxFault> {
         let mut st = self.0.borrow_mut();
         if st.budget_tripped {
-            return Err(AgeGfxFault::new("credits", "callback credit budget exceeded"));
+            st.refused_budget_calls += 1;
+            return Err(AgeGfxFault::new(
+                "credits",
+                format!(
+                    "callback budget already tripped ({}/{}); sticky refusal for {symbol}",
+                    st.credits_used, GFX_CALLBACK_CREDIT_BUDGET
+                ),
+            ));
         }
         let cost = gfx_by_symbol(symbol)
             .map(|spec| gfx_credit_cost(spec.callee))
@@ -1443,6 +1842,7 @@ impl AgeGfxHost for TouchAcHost {
         let next = st.credits_used.saturating_add(cost);
         if next > GFX_CALLBACK_CREDIT_BUDGET {
             st.budget_tripped = true;
+            st.refused_budget_calls += 1;
             return Err(AgeGfxFault::new(
                 "credits",
                 format!("budget exceeded: {next} > {GFX_CALLBACK_CREDIT_BUDGET}"),
@@ -1460,12 +1860,13 @@ impl AgeGfxHost for TouchAcHost {
             let msg_text = std::str::from_utf8(msg.bytes())
                 .map_err(|_| AgeGfxFault::new("bad-args", "non-utf8 dispatch message"))?
                 .to_string();
-            let row_idx = usize::try_from(*row_id).map_err(|_| {
-                AgeGfxFault::new(
-                    "invalid-instance-row",
-                    format!("row {row_id} is not a checked instance row"),
-                )
-            })?;
+            if *row_id < 0 || (*row_id as usize) >= st.total_rows {
+                return Err(AgeGfxFault::new(
+                    "bad-instance",
+                    format!("row ordinal {row_id} out of scene range 0..{}", st.total_rows),
+                ));
+            }
+            let row_idx = *row_id as usize;
             let inst = st
                 .instances
                 .iter()
@@ -1473,16 +1874,16 @@ impl AgeGfxHost for TouchAcHost {
                 .cloned()
                 .ok_or_else(|| {
                     AgeGfxFault::new(
-                        "invalid-instance-row",
-                        format!("row {row_idx} is not a checked component instance"),
+                        "not-an-instance",
+                        format!("scene row {row_idx} is not a component instance"),
                     )
                 })?;
             if !inst.accepted_unit_messages.iter().any(|m| m == &msg_text) {
                 return Err(AgeGfxFault::new(
-                    "unknown-instance-message",
+                    "bad-message",
                     format!(
-                        "component `{}` has no message `{msg_text}`",
-                        inst.target_node
+                        "instance `{}` ({}) does not declare message `{msg_text}`",
+                        inst.row_name, inst.target_node
                     ),
                 ));
             }
@@ -1491,7 +1892,9 @@ impl AgeGfxHost for TouchAcHost {
             if live_gen.is_none() || live_gen != obs_gen {
                 return Err(AgeGfxFault::new(
                     "stale-instance",
-                    format!("row {row_idx} instance generation stale (live={live_gen:?}, observed={obs_gen:?})"),
+                    format!(
+                        "row {row_idx} instance generation stale (live={live_gen:?}, observed={obs_gen:?})"
+                    ),
                 ));
             }
             let target_guest = st.targets.get_mut(&row_idx).ok_or_else(|| {
@@ -1595,7 +1998,7 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
         assert_eq!(player.read_i32("dispatched").expect("dispatched"), hit_n);
     }
 
-    // 2) Move target_a out of the +Y ray so segment hits target_b (row 5) -> single-callback DirectTouch
+    // 2) Move target_a out of +Y ray so segment hits target_b (row 5) -> DirectTouch
     state.borrow_mut().set_row_world(4, [20.0, 2.0]);
     state.borrow_mut().begin_tick();
     player
@@ -1604,25 +2007,73 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
             Some(Box::new(TouchAcHost(Rc::clone(&state)))),
         )
         .expect("single-callback DirectTouch -> target_b");
-    // row.world(1) + row.world(1) + segment(8) + instance.dispatch(1) = 11 <= 32
     assert_eq!(state.borrow().credits_used, 11);
     assert_eq!(player.read_i32("last_node").expect("last_node"), 5);
     assert_eq!(player.read_i32("dispatched").expect("dispatched"), 3);
 
     // Exact A:B = 2:1 instance isolation on real AC Target guests!
+    let check_2_to_1 = |hits_a: i32, hits_b: i32| -> Result<(), String> {
+        if (hits_a, hits_b) != (2, 1) {
+            return Err(format!("expected A:B = 2:1, got ({hits_a}, {hits_b})"));
+        }
+        Ok(())
+    };
     {
         let st = state.borrow();
         let hits_a = st.targets[&4].read_i32("hits").expect("target_a.hits");
         let hits_b = st.targets[&5].read_i32("hits").expect("target_b.hits");
-        assert_eq!((hits_a, hits_b), (2, 1), "exact AC Target A:B = 2:1 isolation");
+        check_2_to_1(hits_a, hits_b).expect("exact AC Target A:B = 2:1 isolation");
         assert_eq!((st.dispatch_attempts, st.dispatch_successes), (3, 3));
+        // Wrong-instance-swap (1:2) and broadcast (3:3) counterexamples fail strict oracle (A-03).
+        assert!(check_2_to_1(hits_b, hits_a).is_err());
+        assert!(check_2_to_1(hits_a + hits_b, hits_a + hits_b).is_err());
     }
 
-    // 3) Negative controls: non-instance row 0, OOB row 99, unknown message, sticky budget
+    // 3) B-03: Miss-input zero-increment (move target_b out of ray too -> last_node = -1)
+    state.borrow_mut().set_row_world(5, [20.0, 3.25]);
+    {
+        let mut st = state.borrow_mut();
+        st.begin_tick();
+        st.neutral.set_input(0, 0.0, 0.0, false);
+    }
+    player
+        .tick_with_graphics(Box::new(TouchAcHost(Rc::clone(&state))))
+        .expect("miss phase-1 Life.Tick");
+    assert_eq!(player.read_i32("last_node").expect("miss last_node"), -1);
+
+    state.borrow_mut().begin_callback();
+    player
+        .dispatch_message_with_graphics(
+            "RouteTouch",
+            Some(Box::new(TouchAcHost(Rc::clone(&state)))),
+        )
+        .expect("miss phase-2 RouteTouch succeeds at 0 credits");
+    assert_eq!(state.borrow().credits_used, 0, "miss RouteTouch costs 0 credits");
+
+    state.borrow_mut().begin_callback();
+    player
+        .dispatch_message_with_graphics(
+            "DirectTouch",
+            Some(Box::new(TouchAcHost(Rc::clone(&state)))),
+        )
+        .expect("miss DirectTouch succeeds without dispatching");
+    // row.world(1) + row.world(1) + segment(8) = 10 (no instance.dispatch!)
+    assert_eq!(state.borrow().credits_used, 10, "miss DirectTouch skips instance.dispatch");
+    assert_eq!(player.read_i32("last_node").expect("miss direct last_node"), -1);
+    assert_eq!(player.read_i32("dispatched").expect("miss dispatched unchanged"), 3);
+    {
+        let st = state.borrow();
+        assert_eq!((st.dispatch_attempts, st.dispatch_successes), (3, 3));
+        assert_eq!(st.targets[&4].read_i32("hits").expect("hits_a"), 2);
+        assert_eq!(st.targets[&5].read_i32("hits").expect("hits_b"), 1);
+    }
+
+    // 4) Negative controls using frozen PLAN-1193 fault codes (A-03):
+    //    not-an-instance (row 0), bad-instance (row 99), bad-message (NoSuchMsg), stale-instance
     for (msg, needle) in [
-        ("BadNonInstance", "invalid-instance-row"),
-        ("BadOob", "invalid-instance-row"),
-        ("BadMsg", "unknown-instance-message"),
+        ("BadNonInstance", "age-gfx.not-an-instance"),
+        ("BadOob", "age-gfx.bad-instance"),
+        ("BadMsg", "age-gfx.bad-message"),
     ] {
         state.borrow_mut().begin_callback();
         let err = player
@@ -1631,8 +2082,18 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
         assert!(err.detail.contains(needle), "{msg}: expected {needle}, got {err:?}");
     }
 
-    // Stale instance refusal: advance row 5's live generation without refreshing
-    // Player's observed token, then replay RouteTouch -> MUST refuse with stale-instance!
+    // Restore target_b, capture last_node=5 via Life.Tick, then respawn row 5 so
+    // RouteTouch trips stale-instance!
+    state.borrow_mut().set_row_world(5, [4.0, 3.25]);
+    {
+        let mut st = state.borrow_mut();
+        st.begin_tick();
+        st.neutral.set_input(0, 0.0, 0.0, false);
+    }
+    player
+        .tick_with_graphics(Box::new(TouchAcHost(Rc::clone(&state))))
+        .expect("re-acquire target_b row 5");
+    assert_eq!(player.read_i32("last_node").expect("row 5"), 5);
     state.borrow_mut().respawn_instance(5);
     state.borrow_mut().begin_callback();
     let stale_inst_err = player
@@ -1642,12 +2103,11 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
         )
         .expect_err("stale instance generation must be refused");
     assert!(
-        stale_inst_err.detail.contains("stale-instance"),
-        "expected stale-instance refusal, got {stale_inst_err:?}"
+        stale_inst_err.detail.contains("age-gfx.stale-instance"),
+        "expected age-gfx.stale-instance refusal, got {stale_inst_err:?}"
     );
 
-    // Sticky budget exhaustion right before `instance.dispatch`: seed credits_used=31 so
-    // `row.world` takes credit 32 and `instance.dispatch` trips credit 33!
+    // 5) B-03: Sticky budget exhaustion + SAME-CALLBACK follow-up refusal + zero side effects
     {
         let mut st = state.borrow_mut();
         st.begin_callback();
@@ -1658,19 +2118,53 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
             "StickyProbe",
             Some(Box::new(TouchAcHost(Rc::clone(&state)))),
         )
-        .expect_err("StickyProbe must trip budget");
+        .expect_err("StickyProbe must trip budget on credit 33");
     assert!(
-        sticky_err.detail.contains("age-gfx.credits") || sticky_err.detail.contains("budget"),
-        "expected budget fault, got {sticky_err:?}"
+        sticky_err.detail.contains("age-gfx.credits"),
+        "expected age-gfx.credits, got {sticky_err:?}"
     );
-    // Counts unchanged after all 4 negative controls!
+    assert!(state.borrow().budget_tripped);
+    let refused_before_followup = state.borrow().refused_budget_calls;
+
+    // Follow-up charged operation in the SAME tripped callback (no begin_callback!)
+    // MUST stay refused (sticky!) with zero side effects!
+    let followup_err = player
+        .dispatch_message_with_graphics(
+            "DirectTouch",
+            Some(Box::new(TouchAcHost(Rc::clone(&state)))),
+        )
+        .expect_err("follow-up charged op in same tripped callback must stay refused");
+    assert!(
+        followup_err.detail.contains("age-gfx.credits"),
+        "expected sticky age-gfx.credits refusal, got {followup_err:?}"
+    );
+    assert!(
+        state.borrow().refused_budget_calls > refused_before_followup,
+        "sticky refusal recorded"
+    );
+    assert_eq!(player.read_i32("dispatched").expect("dispatched unchanged"), 3);
     {
         let st = state.borrow();
         assert_eq!(st.targets[&4].read_i32("hits").expect("hits_a"), 2);
         assert_eq!(st.targets[&5].read_i32("hits").expect("hits_b"), 1);
     }
 
-    // 4) Disabled-path negative control: stays on ac.host.table/5, zero instance.dispatch
+    // Next callback recovers cleanly after syncing observed generations!
+    {
+        let mut st = state.borrow_mut();
+        st.sync_observed_generations();
+        st.begin_callback();
+    }
+    player
+        .dispatch_message_with_graphics(
+            "DirectTouch",
+            Some(Box::new(TouchAcHost(Rc::clone(&state)))),
+        )
+        .expect("next callback recovers cleanly");
+    assert_eq!(player.read_i32("dispatched").expect("recovered dispatched"), 4);
+    assert_eq!(state.borrow().targets[&5].read_i32("hits").expect("recovered hits_b"), 2);
+
+    // 6) Disabled-path negative control: stays on ac.host.table/5, zero instance.dispatch
     let disabled_desc = compile_description(TOPDOWN_TOUCH_DISABLED_AT);
     let disabled_mod = AcAssetModule::load_topdown(
         vec![("main".into(), TOPDOWN_TOUCH_DISABLED_AT.into())],
@@ -1709,9 +2203,14 @@ fn v_t3_ac_touch_routing_2_to_1_budget_stale_and_controls() {
 }
 
 // ============================================================================
-// 5. V-T4 + V-S04 + V-S05: 20 fresh AC Runs, stale cross-Run handle refusal,
-//    cold A->B bundle (no producer root), tamper/source invalidation, and
-//    broken-module / missing-asset / corrupt-PNG refusal & same-entry recovery
+// 5. V-T4 + V-S01(changed speed) + V-S04 + V-S05 + V-S07(changed source):
+//    - Cold A->B isolated bundle (zero producer root/target/network)
+//    - 20 consecutive fresh AC Runs + stale cross-Run render token refusal
+//    - B-04: real AC execution of `ac-ui058-v2` (speed=10.0 vs 8.0) verifying
+//      changed f32 trajectory + distinct `module.sha256` + stale-source refusal
+//    - A-02: exact named fault codes for corrupt PNG, valid wrong-SHA PNG
+//      (manifest closure mismatch), tampered `main.ac-assets.json`, missing PNG,
+//      `load_missing`, broken source, and same-entry recovery
 // ============================================================================
 
 #[test]
@@ -1745,9 +2244,8 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
             .unwrap_or_else(|e| panic!("Run {run_idx} open failed: {e}"));
         let state = Rc::new(RefCell::new(MeteredAcState::new(rows.clone(), cold_b.path())));
 
-        // If a previous Run produced a render token, verify this fresh Run refuses it!
         if let Some(old_tok) = prev_run_token {
-            let mut arena = ace_av_core::owned_text::StrArena::new();
+            let arena = ace_av_core::owned_text::StrArena::new();
             let err = state
                 .borrow_mut()
                 .neutral
@@ -1790,8 +2288,11 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
         }
     }
 
-    // 3) V-S05 / V-T4 Source invalidation: changed source (`v2`) has a distinct
-    //    `module_sha256` AND old prebuilt module refuses changed source!
+    // 3) B-04 (V-S01 / V-S05 / V-S07): Changed Auto speed (`ac-ui058-v2`, speed=10.0):
+    //    - Distinct `module.sha256`
+    //    - Old prebuilt module refuses changed source with named error
+    //    - Real AC execution of `ac-ui058-v2` produces genuinely faster f32 trajectory
+    //      (`4.0 + 5 * 10.0 * DT` vs `4.0 + 5 * 8.0 * DT`)!
     let r1: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(prebuilt.join("ac-ui058-player/main.acmod.json")).expect("r1"),
     )
@@ -1804,20 +2305,62 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
         r1["module"]["sha256"], r2["module"]["sha256"],
         "source change produces distinct AC module.sha256"
     );
+    let v2_source = source_changed_ui058();
     let err_stale_src = AcAssetModule::load_topdown(
-        vec![("main".into(), source_changed_ui058())],
+        vec![("main".into(), v2_source.clone())],
         "main",
         &cold_mod_dir,
     )
     .err()
     .expect("old prebuilt AC module must refuse changed source");
     assert!(
-        !err_stale_src.detail.is_empty(),
-        "named refusal on changed source: {err_stale_src:?}"
+        err_stale_src.detail.contains("source") || err_stale_src.detail.contains("sha256"),
+        "named source-mismatch refusal expected, got {err_stale_src:?}"
     );
 
-    // 4) Cold bundle tamper refusal: corrupting atlas.png or manifest in dir B is refused,
-    //    then restoring exact atlas.png recovers on the SAME entry!
+    let v2_desc = compile_description(&v2_source);
+    let v2_rows = rows_from_description(&v2_desc);
+    let v2_module = AcAssetModule::load_topdown(
+        vec![("main".into(), v2_source)],
+        "main",
+        &prebuilt.join("ac-ui058-v2"),
+    )
+    .expect("load prebuilt ac-ui058-v2");
+    let mut v2_guest = AcAssetGuest::open_topdown(v2_module, cold_b.path(), &v2_desc)
+        .expect("open v2 AC guest");
+    let v2_state = Rc::new(RefCell::new(MeteredAcState::new(v2_rows, cold_b.path())));
+    for _tick in 1..=5 {
+        {
+            let mut st = v2_state.borrow_mut();
+            st.begin_tick();
+            st.neutral.set_input(0, 1.0, 0.0, false);
+        }
+        v2_guest
+            .tick_with_graphics(Box::new(MeteredAcHost {
+                state: Rc::clone(&v2_state),
+            }))
+            .expect("v2 AC tick");
+        assert_eq!(v2_state.borrow().credits_used, 32);
+    }
+    let v1_tick5_x = baseline_traj.as_ref().expect("v1 traj")[4].0;
+    let v2_tick5_x = v2_state.borrow().neutral.row(1).expect("v2 player").world[0];
+    assert!(
+        (v1_tick5_x - (4.0 + 5.0 * SPEED * DT)).abs() < 1e-4,
+        "v1 tick 5 x = {v1_tick5_x}"
+    );
+    assert!(
+        (v2_tick5_x - (4.0 + 5.0 * V2_SPEED * DT)).abs() < 1e-4,
+        "v2 tick 5 x = {v2_tick5_x} != expected {}",
+        4.0 + 5.0 * V2_SPEED * DT
+    );
+    assert!(
+        (v2_tick5_x - v1_tick5_x - 5.0 * (V2_SPEED - SPEED) * DT).abs() < 1e-4,
+        "changed Auto speed produces exact f32 delta: v1={v1_tick5_x} v2={v2_tick5_x}"
+    );
+
+    // 4) A-02: Named fault refusals for corrupt PNG, valid wrong-SHA PNG (frozen
+    //    manifest closure check), tampered `main.ac-assets.json`, missing PNG,
+    //    `load_missing`, broken source, then exact fix & same-entry recovery!
     let tamper_b = TempDir::new("vt4-tamper-b");
     let tamper_mod_dir = tamper_b.path().join("bundle");
     copy_bundle_files(&prebuilt.join("ac-ui058-player"), &tamper_mod_dir, "main");
@@ -1832,14 +2375,55 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
     let err_corrupt = AcAssetGuest::open_topdown(Rc::clone(&tamper_mod), tamper_b.path(), &desc)
         .err()
         .expect("corrupt PNG must be refused");
-    assert!(!err_corrupt.detail.is_empty());
+    assert!(
+        err_corrupt.detail.contains("age-gfx.image-bad-png")
+            || err_corrupt.detail.contains("png")
+            || err_corrupt.detail.contains("PNG"),
+        "expected named bad-png refusal, got {err_corrupt:?}"
+    );
+
+    // Valid 1x1 PNG with wrong SHA-256 -> refused by frozen `main.ac-assets.json` closure!
+    stage_assets(tamper_b.path(), Some(ALT_VALID_1X1_PNG));
+    let err_wrong_sha =
+        AcAssetGuest::open_topdown(Rc::clone(&tamper_mod), tamper_b.path(), &desc)
+            .err()
+            .expect("valid PNG with wrong SHA-256 must be refused by frozen manifest");
+    assert!(
+        err_wrong_sha.detail.contains("manifest") || err_wrong_sha.detail.contains("closure"),
+        "expected frozen manifest closure refusal, got {err_wrong_sha:?}"
+    );
+
+    // Tampered `main.ac-assets.json` -> refused at `load_topdown`!
+    let bad_manifest_dir = tamper_b.path().join("bad-manifest");
+    copy_bundle_files(&prebuilt.join("ac-ui058-player"), &bad_manifest_dir, "main");
+    fs::write(
+        bad_manifest_dir.join("main.ac-assets.json"),
+        b"{\"abi\":\"ac.assets/1\",\"module_sha256\":\"0000\",\"assets\":{}}",
+    )
+    .expect("tamper main.ac-assets.json");
+    let err_bad_manifest = AcAssetModule::load_topdown(
+        vec![("main".into(), VERBATIM_UI058_MAIN_AT.into())],
+        "main",
+        &bad_manifest_dir,
+    )
+    .err()
+    .expect("tampered main.ac-assets.json must be refused");
+    assert!(
+        err_bad_manifest.detail.contains("manifest")
+            || err_bad_manifest.detail.contains("sha256")
+            || err_bad_manifest.detail.contains("module"),
+        "expected tampered manifest refusal, got {err_bad_manifest:?}"
+    );
 
     // Missing atlas.png refusal
     fs::remove_file(tamper_b.path().join("assets/atlas.png")).expect("remove atlas");
     let err_missing = AcAssetGuest::open_topdown(Rc::clone(&tamper_mod), tamper_b.path(), &desc)
         .err()
         .expect("missing atlas.png must be refused");
-    assert!(!err_missing.detail.is_empty());
+    assert_eq!(
+        err_missing.code, "age-gfx.image-missing",
+        "expected age-gfx.image-missing, got {err_missing:?}"
+    );
 
     // Author-call `load_missing` refusal on real AC guest
     stage_assets(tamper_b.path(), Some(VERBATIM_ATLAS_PNG));
@@ -1855,7 +2439,11 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
     let err_hook_missing = missing_hook_guest
         .run_graphics_hook_i32(None)
         .expect_err("load_missing author hook must refuse missing PNG");
-    assert!(!err_hook_missing.detail.is_empty());
+    assert!(
+        err_hook_missing.code == "age-gfx.image-missing"
+            || err_hook_missing.detail.contains("age-gfx.image-missing"),
+        "expected age-gfx.image-missing from load_missing, got {err_hook_missing:?}"
+    );
 
     // Broken source refusal (named front-door diagnostic)
     let broken_units = vec![PackageModuleInput {
@@ -1873,13 +2461,18 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
     )
     .err()
     .expect("broken source must be refused with named diagnostics");
-    assert!(!broken_err.is_empty());
+    assert!(
+        broken_err.iter().any(|d| d.code.starts_with("source.")),
+        "expected named source.* diagnostic, got {broken_err:?}"
+    );
 
     // Exact fix -> SAME entry `tamper_mod` + `tamper_b` recovers and executes real ticks!
     let mut recovered = AcAssetGuest::open_topdown(tamper_mod, tamper_b.path(), &desc)
         .expect("same entry recovers after exact atlas.png fix");
     assert_eq!(
-        recovered.run_graphics_hook_i32(None).expect("load_atlas after fix"),
+        recovered
+            .run_graphics_hook_i32(None)
+            .expect("load_atlas after fix"),
         EXPECTED_ATLAS_LEN
     );
     let rec_state = Rc::new(RefCell::new(MeteredAcState::new(rows, tamper_b.path())));
@@ -1896,7 +2489,7 @@ fn v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery() {
     assert_eq!(rec_state.borrow().credits_used, 32);
 
     println!(
-        "PLAN103_AC_TIMING test=v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery runs=20 ms={}",
+        "PLAN103_AC_TIMING test=v_t4_s04_s05_ac_20_runs_cold_bundle_source_invalidation_and_recovery runs=20 v1_x5={v1_tick5_x:.4} v2_x5={v2_tick5_x:.4} ms={}",
         t0.elapsed().as_millis()
     );
 }
