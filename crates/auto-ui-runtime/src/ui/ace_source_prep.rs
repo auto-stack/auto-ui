@@ -2029,8 +2029,9 @@ fn clone_store_handler_field_reads(src: &str) -> String {
                     if open < close {
                         // 被调名 = `(` 之前紧邻的标识符（行可形如 `.videos = f(a)`）。
                         let callee_start = t[..open]
-                            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                            .map(|pos| pos + 1)
+                            .char_indices()
+                            .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .map(|(pos, c)| pos + c.len_utf8())
                             .unwrap_or(0);
                         let callee = &t[callee_start..open];
                         let is_ident = |text: &str| {
@@ -4867,8 +4868,7 @@ fn view_fn_param_name(param: &str) -> Option<&str> {
 fn view_fn_decls(src: &str) -> Option<Vec<ViewFnDecl>> {
     let mut decls = Vec::new();
     let mut base = 0usize;
-    while let Some(off) = line_initial(src, base, "view fn ") {
-        let head = base + off;
+    while let Some(head) = line_initial(src, base, "view fn ") {
         let after = head + "view fn ".len();
         let name_len = src[after..].find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
         let name = &src[after..after + name_len];
@@ -5186,6 +5186,25 @@ mod view_fn_tests {
             out.contains("NoteRow(note: .store.notes[k], active: true) row {}"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a15_multiple_view_fns_are_inlined_and_malformed_second_leaves_untouched() {
+        let two = "view fn FirstRow(a: str) {\n    text a { style: \"x\" }\n}\n\nview fn SecondRow(b: int) {\n    text b { style: \"y\" }\n}\n\nwidget App {\n    view {\n        col {\n            FirstRow(\"hi\")\n            SecondRow(1)\n        }\n    }\n}\n";
+        let out = inline_view_fns(two);
+        assert!(!out.contains("view fn"), "{out}");
+        assert!(out.contains("text (\"hi\") { style: \"x\" }"), "{out}");
+        assert!(out.contains("text (1) { style: \"y\" }"), "{out}");
+
+        let bad_second = format!("{two}\nview fn Broken(x int) {{\n    row {{}}\n}}\n");
+        assert_eq!(inline_view_fns(&bad_second), bad_second);
+    }
+
+    #[test]
+    fn a02_clone_store_handler_field_reads_handles_utf8_before_paren() {
+        let src = "widget App {\n    msg { Go }\n    model { var s str = \"\" }\n    on {\n        .Go -> {\n            // 中文注释(括号前含非ASCII)\n            var x = foo(.s)\n        }\n    }\n}\n";
+        let out = super::clone_store_handler_field_reads(src);
+        assert!(out.contains("foo(.s.clone())"), "{out}");
     }
 }
 
