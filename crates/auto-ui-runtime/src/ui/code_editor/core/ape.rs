@@ -1,7 +1,8 @@
 //! APE paints an overlay on the existing editor buffer. A package generation
 //! never owns the buffer, caret, or undo stack.
 use auto_ape::{
-    Catalog, Category, Command, Package, PackageStore, Payload, Provider, Token, MAX_DOCUMENT_BYTES,
+    Catalog, Category, Command, ExtensionRegistry, OutlineItem, OutlineProvider, Package,
+    PackageStore, Payload, Provider, Token, MAX_DOCUMENT_BYTES, OUTLINE_POINT, SYNTAX_POINT,
 };
 use cosmic_text::{Attrs, AttrsList, Color, Edit};
 use std::collections::{BTreeMap, HashMap};
@@ -26,7 +27,7 @@ struct Stamp {
     revision: u64,
 }
 
-struct Highlight {
+pub(super) struct Highlight {
     stamp: Stamp,
     language: String,
     tokens: Vec<Token>,
@@ -35,47 +36,76 @@ struct Highlight {
 
 enum ActiveProvider {
     Core(Provider),
+    Outline(OutlineProvider),
     #[cfg(feature = "highlight-treesitter")]
     Treesitter(super::treesitter::ApeTreesitterProvider),
 }
 
 impl ActiveProvider {
     fn prepare(package: &Package, bytes: &[u8]) -> Result<Self, auto_ape::Error> {
-        match package.payload() {
-            Payload::TreesitterQuery => {
-                #[cfg(feature = "highlight-treesitter")]
-                {
-                    let parser = package.parser().ok_or_else(|| {
-                        auto_ape::Error::Manifest("missing parser for treesitter_query".into())
-                    })?;
-                    let abi = package.parser_abi().ok_or_else(|| {
-                        auto_ape::Error::Manifest("missing parser_abi for treesitter_query".into())
-                    })?;
-                    Ok(Self::Treesitter(
-                        super::treesitter::ApeTreesitterProvider::compile(parser, abi, bytes)?,
-                    ))
+        match package.point() {
+            OUTLINE_POINT => Ok(Self::Outline(OutlineProvider::prepare(
+                package.payload(),
+                bytes,
+            )?)),
+            SYNTAX_POINT => match package.payload() {
+                Payload::TreesitterQuery => {
+                    #[cfg(feature = "highlight-treesitter")]
+                    {
+                        let parser = package.parser().ok_or_else(|| {
+                            auto_ape::Error::Manifest("missing parser for treesitter_query".into())
+                        })?;
+                        let abi = package.parser_abi().ok_or_else(|| {
+                            auto_ape::Error::Manifest(
+                                "missing parser_abi for treesitter_query".into(),
+                            )
+                        })?;
+                        Ok(Self::Treesitter(
+                            super::treesitter::ApeTreesitterProvider::compile(
+                                parser, abi, bytes,
+                            )?,
+                        ))
+                    }
+                    #[cfg(not(feature = "highlight-treesitter"))]
+                    {
+                        Err(auto_ape::Error::Compatibility(
+                            "host tree-sitter feature not enabled".into(),
+                        ))
+                    }
                 }
-                #[cfg(not(feature = "highlight-treesitter"))]
-                {
-                    Err(auto_ape::Error::Compatibility(
-                        "host tree-sitter feature not enabled".into(),
-                    ))
-                }
-            }
-            payload => Ok(Self::Core(Provider::prepare(payload, bytes)?)),
+                payload => Ok(Self::Core(Provider::prepare(payload, bytes)?)),
+            },
+            other => Err(auto_ape::Error::Compatibility(format!(
+                "unsupported extension point `{other}`"
+            ))),
         }
     }
 
     fn highlight(&self, text: &str) -> Result<Vec<Token>, auto_ape::Error> {
         match self {
             Self::Core(provider) => provider.highlight(text),
+            Self::Outline(_) => Err(auto_ape::Error::Compatibility(
+                "outline provider cannot highlight".into(),
+            )),
             #[cfg(feature = "highlight-treesitter")]
             Self::Treesitter(provider) => provider.highlight(text),
+        }
+    }
+
+    fn outline(&self, text: &str) -> Result<Vec<OutlineItem>, auto_ape::Error> {
+        match self {
+            Self::Outline(provider) => provider.outline(text),
+            _ => Err(auto_ape::Error::Compatibility(
+                "syntax provider cannot produce outline".into(),
+            )),
         }
     }
 }
 
 fn probe_text_for(package: &Package) -> &'static str {
+    if package.point() == OUTLINE_POINT {
+        return "# Heading\n## Sub\n";
+    }
     match package.language() {
         "json" => "{}",
         "python" => "x = 1\n",
@@ -83,62 +113,124 @@ fn probe_text_for(package: &Package) -> &'static str {
     }
 }
 
+fn registry_for_host(host_id: &str) -> ExtensionRegistry {
+    match host_id {
+        "autodown" => ExtensionRegistry::autodown_default(),
+        _ => ExtensionRegistry::autoedit_default(),
+    }
+}
+
 /// Host-side package admission used by `PackageStore::apply_with`.
 pub fn admit_package(package: &Package, bytes: &[u8]) -> Result<(), auto_ape::Error> {
+    admit_package_for_host("autoedit", package, bytes)
+}
+
+/// Host-scoped package admission checking the host's `ExtensionRegistry` first.
+pub fn admit_package_for_host(
+    host_id: &str,
+    package: &Package,
+    bytes: &[u8],
+) -> Result<(), auto_ape::Error> {
+    registry_for_host(host_id).verify_package(host_id, package)?;
     let provider = ActiveProvider::prepare(package, bytes)?;
-    provider.highlight(probe_text_for(package))?;
+    match package.point() {
+        OUTLINE_POINT => {
+            provider.outline(probe_text_for(package))?;
+        }
+        _ => {
+            provider.highlight(probe_text_for(package))?;
+        }
+    }
     Ok(())
 }
 
 /// Manage a local APE catalog with full host parser & query admission.
 pub fn manage_catalog_cli(args: &[String]) -> Result<String, auto_ape::Error> {
-    match args {
+    let (host_id, rest) = match args {
+        [flag, host, tail @ ..] if flag == "--host" => (Some(host.as_str()), tail),
+        _ => (None, args),
+    };
+    let open_store = |root: &str| -> Result<PackageStore, auto_ape::Error> {
+        match host_id {
+            Some(host) => PackageStore::for_host(root, host),
+            None => Ok(PackageStore::new(root)),
+        }
+    };
+    let admit_host = host_id.unwrap_or("autoedit");
+    match rest {
         [action, root] if action == "status" => {
-            let store = PackageStore::new(root);
+            let store = open_store(root)?;
             serde_json::to_string_pretty(&store.catalog()?)
                 .map_err(|err| auto_ape::Error::Manifest(err.to_string()))
         }
         [action, root, input] => {
-            let store = PackageStore::new(root);
+            let store = open_store(root)?;
             let revision = store.catalog()?.revision();
             let command = match action.as_str() {
                 "install" => Command::Install(Path::new(input)),
                 "update" => Command::Update(Path::new(input)),
                 "rollback" => Command::Rollback(input),
                 "uninstall" => Command::Uninstall(input),
+                "authorize" => Command::Authorize(input),
+                "revoke" => Command::Revoke(input),
                 _ => {
                     return Err(auto_ape::Error::Manifest(
-                        "usage: ape status ROOT | install/update ROOT PACKAGE | rollback/uninstall ROOT ID".into(),
+                        "usage: ape [--host HOST] status ROOT | install/update ROOT PACKAGE | rollback/uninstall/authorize/revoke ROOT ID".into(),
                     ))
                 }
             };
             Ok(store
-                .apply_with(revision, command, admit_package)?
+                .apply_with(revision, command, |pkg, bytes| {
+                    admit_package_for_host(admit_host, pkg, bytes)
+                })?
                 .revision()
                 .to_string())
         }
         _ => Err(auto_ape::Error::Manifest(
-            "usage: ape status ROOT | install/update ROOT PACKAGE | rollback/uninstall ROOT ID"
+            "usage: ape [--host HOST] status ROOT | install/update ROOT PACKAGE | rollback/uninstall/authorize/revoke ROOT ID"
                 .into(),
         )),
     }
+}
+
+pub(super) struct Outline {
+    stamp: Stamp,
+    language: String,
+    items: Vec<OutlineItem>,
+}
+
+enum JobKind {
+    Syntax(mpsc::Sender<Option<Highlight>>),
+    Outline(mpsc::Sender<Option<Outline>>),
 }
 
 struct Job {
     package: Package,
     stamp: Stamp,
     text: String,
-    reply: mpsc::Sender<Option<Highlight>>,
+    kind: JobKind,
 }
 
-#[derive(Default)]
-pub(super) struct EditorHighlight {
-    pending: Option<(Stamp, Receiver<Option<Highlight>>)>,
+pub(super) struct EditorSlot<T> {
+    pending: Option<(Stamp, Receiver<Option<T>>)>,
     completed: Option<Stamp>,
-    visible: Option<Arc<Highlight>>,
+    visible: Option<Arc<T>>,
 }
 
-impl EditorHighlight {
+impl<T> Default for EditorSlot<T> {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            completed: None,
+            visible: None,
+        }
+    }
+}
+
+pub(super) type EditorHighlight = EditorSlot<Highlight>;
+pub(super) type EditorOutline = EditorSlot<Outline>;
+
+impl<T> EditorSlot<T> {
     fn discard_retired(&mut self, catalog: &Catalog) {
         if self
             .pending
@@ -187,6 +279,7 @@ struct Stats {
 }
 
 struct Host {
+    host_id: Option<String>,
     catalog: Arc<Mutex<Catalog>>,
     jobs: SyncSender<Job>,
     stats: Arc<Mutex<Stats>>,
@@ -196,8 +289,14 @@ fn host() -> Option<&'static Host> {
     static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| {
         let root = std::env::var_os("AUTO_APE_ROOT")?;
-        let store = PackageStore::new(root);
-        let (jobs, queue) = mpsc::sync_channel(8);
+        let host_id = std::env::var("AUTO_APE_HOST")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
+        let store = match host_id.as_deref() {
+            Some(id) => PackageStore::for_host(root, id).ok()?,
+            None => PackageStore::new(root),
+        };
+        let (jobs, queue) = mpsc::sync_channel(16);
         let catalog = Arc::new(Mutex::new(Catalog::default()));
         let stats = Arc::new(Mutex::new(Stats::default()));
         let published = catalog.clone();
@@ -209,6 +308,7 @@ fn host() -> Option<&'static Host> {
             })
             .ok()?;
         Some(Host {
+            host_id,
             catalog,
             jobs,
             stats,
@@ -247,6 +347,7 @@ fn serve(
                     // their stale result and reply channel on publication.
                     for editor in super::CODE_EDITORS.lock().unwrap().values() {
                         editor.ape.lock().unwrap().discard_retired(&new);
+                        editor.ape_outline.lock().unwrap().discard_retired(&new);
                     }
                     catalog = new;
                 }
@@ -259,7 +360,14 @@ fn serve(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         if !catalog.is_active(job.stamp.generation) {
-            let _ = job.reply.send(None);
+            match job.kind {
+                JobKind::Syntax(reply) => {
+                    let _ = reply.send(None);
+                }
+                JobKind::Outline(reply) => {
+                    let _ = reply.send(None);
+                }
+            }
             continue;
         }
         let provider = providers.entry(job.stamp.generation).or_insert_with(|| {
@@ -293,34 +401,67 @@ fn serve(
                 }
             }
         });
-        let result = provider.as_ref().and_then(|provider| {
-            let lang = job.package.language().to_string();
-            if matches!(job.package.payload(), Payload::Source | Payload::Abc) {
-                counters.lock().unwrap().code_calls += 1;
+        let lang = job.package.language().to_string();
+        if matches!(job.package.payload(), Payload::Source | Payload::Abc) {
+            counters.lock().unwrap().code_calls += 1;
+        }
+        match job.kind {
+            JobKind::Syntax(reply) => {
+                let result = provider.as_ref().and_then(|provider| {
+                    let hl_start = Instant::now();
+                    let outcome = provider.highlight(&job.text);
+                    let hl_us = hl_start.elapsed().as_micros() as u64;
+                    match outcome {
+                        Ok(tokens) => {
+                            let mut stats = counters.lock().unwrap();
+                            *stats
+                                .per_language_highlight_calls
+                                .entry(lang.clone())
+                                .or_insert(0) += 1;
+                            stats
+                                .per_language_last_highlight_us
+                                .insert(lang.clone(), hl_us);
+                            Some(Highlight {
+                                stamp: job.stamp,
+                                language: lang,
+                                tokens,
+                                line_starts: line_starts(&job.text),
+                            })
+                        }
+                        Err(error) => {
+                            counters.lock().unwrap().last_error = Some(error.to_string());
+                            eprintln!("{error}");
+                            None
+                        }
+                    }
+                });
+                let _ = reply.send(result);
             }
-            let hl_start = Instant::now();
-            let outcome = provider.highlight(&job.text);
-            let hl_us = hl_start.elapsed().as_micros() as u64;
-            match outcome {
-                Ok(tokens) => {
-                    let mut stats = counters.lock().unwrap();
-                    *stats.per_language_highlight_calls.entry(lang.clone()).or_insert(0) += 1;
-                    stats.per_language_last_highlight_us.insert(lang.clone(), hl_us);
-                    Some(Highlight {
-                        stamp: job.stamp,
-                        language: lang,
-                        tokens,
-                        line_starts: line_starts(&job.text),
-                    })
-                }
-                Err(error) => {
-                    counters.lock().unwrap().last_error = Some(error.to_string());
-                    eprintln!("{error}");
-                    None
-                }
+            JobKind::Outline(reply) => {
+                let result = provider.as_ref().and_then(|provider| {
+                    match provider.outline(&job.text) {
+                        Ok(items) => {
+                            let mut stats = counters.lock().unwrap();
+                            *stats
+                                .per_language_highlight_calls
+                                .entry(lang.clone())
+                                .or_insert(0) += 1;
+                            Some(Outline {
+                                stamp: job.stamp,
+                                language: lang,
+                                items,
+                            })
+                        }
+                        Err(error) => {
+                            counters.lock().unwrap().last_error = Some(error.to_string());
+                            eprintln!("{error}");
+                            None
+                        }
+                    }
+                });
+                let _ = reply.send(result);
             }
-        });
-        let _ = job.reply.send(result);
+        }
     }
 }
 
@@ -330,9 +471,9 @@ impl CodeEditorCore {
         suffix(&self.config().lang).map(|_| POLL_INTERVAL)
     }
 
-    fn current_ape_route(&self, suffix: &str) -> Option<(Package, Stamp)> {
+    fn current_ape_route_for(&self, point: &str, suffix: &str) -> Option<(Package, Stamp)> {
         let catalog = host()?.catalog.lock().unwrap();
-        let (package, generation) = catalog.select(suffix).ok()??;
+        let (package, generation) = catalog.select_for_point(point, suffix).ok()??;
         Some((
             package.clone(),
             Stamp {
@@ -342,9 +483,14 @@ impl CodeEditorCore {
         ))
     }
 
+    fn current_ape_route(&self, suffix: &str) -> Option<(Package, Stamp)> {
+        self.current_ape_route_for(SYNTAX_POINT, suffix)
+    }
+
     pub(super) fn ape_frame(&self, lang: &str) -> Option<Overlay> {
         let suffix = suffix(lang)?;
         let host = host()?;
+        self.poll_ape_outline(suffix);
         let mut editor = self.ape.lock().unwrap();
         let Some((package, stamp)) = self.current_ape_route(suffix) else {
             *editor = EditorHighlight::default();
@@ -362,7 +508,7 @@ impl CodeEditorCore {
                     package,
                     stamp: stamp.clone(),
                     text: self.text(),
-                    reply,
+                    kind: JobKind::Syntax(reply),
                 };
                 if host.jobs.try_send(job).is_ok() {
                     editor.pending = Some((stamp.clone(), receive));
@@ -378,19 +524,79 @@ impl CodeEditorCore {
         ))
     }
 
+    pub(super) fn poll_ape_outline(&self, suffix: &str) -> Option<Arc<Outline>> {
+        let host = host()?;
+        let mut editor = self.ape_outline.lock().unwrap();
+        let Some((package, stamp)) = self.current_ape_route_for(OUTLINE_POINT, suffix) else {
+            *editor = EditorOutline::default();
+            return None;
+        };
+        editor.receive(&stamp);
+        if editor.pending.is_none() && editor.completed.as_ref() != Some(&stamp) {
+            let snapshot = self.doc_snapshot();
+            if snapshot.len_bytes() > MAX_DOCUMENT_BYTES {
+                editor.completed = Some(stamp.clone());
+                editor.visible = None;
+            } else {
+                let (reply, receive) = mpsc::channel();
+                let job = Job {
+                    package,
+                    stamp: stamp.clone(),
+                    text: self.text(),
+                    kind: JobKind::Outline(reply),
+                };
+                if host.jobs.try_send(job).is_ok() {
+                    editor.pending = Some((stamp.clone(), receive));
+                }
+            }
+        }
+        editor
+            .visible
+            .as_ref()
+            .filter(|shown| shown.stamp == stamp)
+            .cloned()
+    }
+
+    pub(crate) fn ape_outline_json(&self) -> String {
+        let config = self.config();
+        let Some(suffix) = suffix(&config.lang) else {
+            return "[]".to_string();
+        };
+        match self.poll_ape_outline(suffix) {
+            Some(outline) => {
+                serde_json::to_string(&outline.items).unwrap_or_else(|_| "[]".to_string())
+            }
+            None => "[]".to_string(),
+        }
+    }
+
     pub(crate) fn ape_probe(&self) -> serde_json::Value {
         let overlay = self.ape.lock().unwrap();
         let visible = overlay.visible.clone();
         drop(overlay);
+        let outline_slot = self.ape_outline.lock().unwrap();
+        let outline_visible = outline_slot.visible.clone();
+        drop(outline_slot);
         let visible = visible.as_ref();
-        let catalog = host().map(|host| host.catalog.lock().unwrap().revision());
-        let stats = host().map(|host| serde_json::to_value(&*host.stats.lock().unwrap()).unwrap());
+        let outline_visible = outline_visible.as_ref();
+        let host_ref = host();
+        let host_id = host_ref.and_then(|h| h.host_id.clone());
+        let catalog = host_ref.map(|host| host.catalog.lock().unwrap().revision());
+        let stats = host_ref.map(|host| serde_json::to_value(&*host.stats.lock().unwrap()).unwrap());
+        let (cursor_line, cursor_col, selected_bytes) = self.cursor_info();
         serde_json::json!({
+            "host": host_id,
             "catalog": catalog,
             "generation": visible.map(|value| value.stamp.generation),
             "language": visible.map(|value| value.language.as_str()),
+            "outline_generation": outline_visible.map(|value| value.stamp.generation),
+            "outline_language": outline_visible.map(|value| value.language.as_str()),
+            "outline": outline_visible.map(|value| &value.items),
+            "cursor_line": cursor_line,
+            "cursor_col": cursor_col,
             "revision": self.revision(),
             "selected": self.editor_lock().copy_selection().map_or(0, |text| text.chars().count()),
+            "selected_bytes": selected_bytes,
             "text": if self.doc_snapshot().len_bytes() <= 4096 { Some(self.text()) } else { None },
             "tokens": visible.map(|value| &value.tokens),
             "stats": stats
@@ -505,7 +711,7 @@ mod tests {
                     revision: 1,
                 },
                 text: text.into(),
-                reply,
+                kind: JobKind::Syntax(reply),
             })
             .unwrap();
             replies.push(result);
@@ -713,7 +919,7 @@ mod tests {
                     revision: 1,
                 },
                 text: text.into(),
-                reply,
+                kind: JobKind::Syntax(reply),
             })
             .unwrap();
             replies.push(rx);
@@ -737,5 +943,164 @@ mod tests {
             .apply_with(3, Command::Uninstall("autoedit.python"), admit_package)
             .unwrap();
         assert_eq!(store.catalog().unwrap().revision(), 4);
+    }
+
+    #[test]
+    fn outline_validation_host_isolation_and_late_revision_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack_result = |name: &str, id: &str, version: &str, point: &str, host: Option<&str>| {
+            let decl = dir.path().join(format!("{name}.at"));
+            let host_line = host
+                .map(|h| format!("host: \"{h}\"\n  "))
+                .unwrap_or_default();
+            std::fs::write(
+                &decl,
+                format!(
+                    "{{\n  schema: \"ape.plugin/v1\"\n  id: \"{id}\"\n  version: \"{version}\"\n  point: \"{point}\"\n  {host_line}language: \"markdown\"\n  suffix: \".md\"\n  payload: \"resource\"\n}}\n"
+                ),
+            )
+            .unwrap();
+            let rules = dir.path().join(format!("{name}.json"));
+            std::fs::write(
+                &rules,
+                r####"[{"prefix":"# ","level":1},{"prefix":"## ","level":2},{"prefix":"### ","level":3}]"####,
+            )
+            .unwrap();
+            let pkg = dir.path().join(format!("{name}-pkg"));
+            auto_ape::store::pack(&decl, &rules, &pkg).map(|()| pkg)
+        };
+
+        let root = dir.path().join("ape-root");
+        let root_str = root.to_string_lossy().to_string();
+        let md_v1 = pack_result("md_v1", "ape.outline.md", "0.1.0", OUTLINE_POINT, None).unwrap();
+        assert!(matches!(
+            pack_result(
+                "bad_major",
+                "ape.outline.v2",
+                "0.1.0",
+                "editor.outline/v2",
+                None,
+            ),
+            Err(auto_ape::Error::Compatibility(_))
+        ));
+        // Valid syntax package packed for autoedit, but rejected by autodown (which only supports outline/v1).
+        let syntax_decl = dir.path().join("syntax_only.at");
+        std::fs::write(
+            &syntax_decl,
+            "{\n  schema: \"ape.plugin/v1\"\n  id: \"ape.syntax.only\"\n  version: \"0.1.0\"\n  point: \"editor.syntax/v1\"\n  language: \"markdown\"\n  suffix: \".md\"\n  payload: \"resource\"\n}\n",
+        )
+        .unwrap();
+        let syntax_rules = dir.path().join("syntax_only.json");
+        std::fs::write(&syntax_rules, r#"[{"word":"true","category":"constant"}]"#).unwrap();
+        let syntax_pkg = dir.path().join("syntax_only-pkg");
+        auto_ape::store::pack(&syntax_decl, &syntax_rules, &syntax_pkg).unwrap();
+
+        let autoedit_only = pack_result(
+            "ae_only",
+            "autoedit.only.md",
+            "0.1.0",
+            OUTLINE_POINT,
+            Some("autoedit"),
+        )
+        .unwrap();
+
+        // Install into autoedit; reject unsupported point and wrong-host on autodown.
+        let rev = manage_catalog_cli(&[
+            "--host".into(),
+            "autoedit".into(),
+            "install".into(),
+            root_str.clone(),
+            md_v1.to_string_lossy().into(),
+        ])
+        .unwrap();
+        assert_eq!(rev, "1");
+        assert!(matches!(
+            manage_catalog_cli(&[
+                "--host".into(),
+                "autodown".into(),
+                "install".into(),
+                root_str.clone(),
+                syntax_pkg.to_string_lossy().into(),
+            ]),
+            Err(auto_ape::Error::Compatibility(_))
+        ));
+        assert!(matches!(
+            manage_catalog_cli(&[
+                "--host".into(),
+                "autodown".into(),
+                "install".into(),
+                root_str.clone(),
+                autoedit_only.to_string_lossy().into(),
+            ]),
+            Err(auto_ape::Error::Compatibility(_))
+        ));
+
+        // Install shared package into autodown, then revoke it; autoedit stays authorized.
+        manage_catalog_cli(&[
+            "--host".into(),
+            "autodown".into(),
+            "install".into(),
+            root_str.clone(),
+            md_v1.to_string_lossy().into(),
+        ])
+        .unwrap();
+        manage_catalog_cli(&[
+            "--host".into(),
+            "autodown".into(),
+            "revoke".into(),
+            root_str.clone(),
+            "ape.outline.md".into(),
+        ])
+        .unwrap();
+
+        let ad_store = PackageStore::for_host(&root, "autodown").unwrap();
+        let ae_store = PackageStore::for_host(&root, "autoedit").unwrap();
+        let ad_cat = ad_store.catalog().unwrap();
+        assert!(matches!(
+            ad_cat.select_for_point(OUTLINE_POINT, ".md"),
+            Err(auto_ape::Error::Permission(_))
+        ));
+        let ae_cat = ae_store.catalog().unwrap();
+        let (ae_pkg, _) = ae_cat
+            .select_for_point(OUTLINE_POINT, ".md")
+            .unwrap()
+            .unwrap();
+        let bytes = ae_store.read_payload(ae_pkg).unwrap();
+        let provider = ActiveProvider::prepare(ae_pkg, &bytes).unwrap();
+        let text = "# 章节一\n正文\n## 二级标题\n";
+        let items = provider.outline(text).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].level, 1);
+        assert_eq!(items[0].title, "章节一");
+        assert_eq!(items[0].start, 0);
+        assert_eq!(items[1].level, 2);
+        assert_eq!(items[1].title, "二级标题");
+        assert_eq!(items[1].start, "# 章节一\n正文\n".len());
+
+        // Late-revision rejection: reply for revision 1 is dropped when current stamp is revision 2.
+        let mut slot = EditorOutline::default();
+        let (tx, rx) = mpsc::channel();
+        slot.pending = Some((
+            Stamp {
+                generation: 1,
+                revision: 1,
+            },
+            rx,
+        ));
+        tx.send(Some(Outline {
+            stamp: Stamp {
+                generation: 1,
+                revision: 1,
+            },
+            language: "markdown".into(),
+            items,
+        }))
+        .unwrap();
+        slot.receive(&Stamp {
+            generation: 1,
+            revision: 2,
+        });
+        assert!(slot.visible.is_none());
+        assert!(slot.completed.is_none());
     }
 }
