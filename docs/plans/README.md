@@ -21,7 +21,7 @@
 | [137 ComboBox](archived/137-searchable-combobox.md) | 已归档 `d7668f7a`（r2、8/8，Windows 两门通过，Linux 与浏览器 MCP 转 DEBT）。 |
 | [138 FormField](archived/138-form-field.md) | 已归档 `a90b7b60`（r2、8/8，Windows 两门通过，PromptDialog/PropertyInspector 已迁移，Linux 与浏览器 MCP 转 DEBT-019）。 |
 | [139 正式图表包](archived/139-official-chart-widgets.md) | 已归档 `1af0ac8e`（r2、8/8，Windows 两门通过，`packages/chart-widgets/` 已发布且 `024-charts` 已迁移，Linux 与浏览器 MCP 转 DEBT-020）。 |
-| [140 MapView](140-map-view-and-autoweather.md) | r2、0/8。离线 GeoJSON、视口操作与 AutoWeather 城市列表实际接入，可独立启动。 |
+| [140 MapView](archived/140-map-view-and-autoweather.md) | 已归档 `4908ecb1`（AutoWeather `3ab34ed`，r2、8/8，`packages/map-view/` 已发布且 AutoWeather 城市列表已双向联动，AutoWeather `vue-tsc` 既有 `.get()`/Linux/浏览器 MCP 转 DEBT-021）。 |
 
 ## 共用资源视图（2026-11-20）
 

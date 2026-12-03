@@ -59,7 +59,7 @@
 | CL-29 | ComboBox 可搜索选择框 | 内置 combobox/autocomplete、画廊 Popover + Command、096 键盘与代际 | 受控单选、过滤与清空、稳定 ID、中文和键盘。先验 AutoCharts CSV 列映射 | [PLAN-137](../../plans/archived/137-searchable-combobox.md)，已交付 `d7668f7a`（`packages/searchable-select/`） |
 | CL-30 | FormField 共用表单字段 | 内置 form 族、094 PromptDialog、092 PropertyInspector、087/128 正式字段 | 标签、必填、说明、错误关联与校验焦点。组合 137 的最终联验待其包可用 | [PLAN-138](../../plans/archived/138-form-field.md)，已交付 `a90b7b60`（`packages/form-field/`） |
 | CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG oracle | 正式发布折线、面积、柱状、环形图，保留对象行和十进制字符串通道。024 迁移，AutoCharts 隔离产品验证 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md)，r2、8/8（已归档 `1af0ac8e`） |
-| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、AutoUI SVG/Canvas、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择；MapChart 区域统计着色接地理和图表能力 | [PLAN-140 MapView](../../plans/140-map-view-and-autoweather.md)，r2、0/8。MapChart 待 140 与 139 完成后立项 |
+| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、AutoUI SVG/Canvas、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择；MapChart 区域统计着色接地理和图表能力 | [PLAN-140 MapView](../../plans/archived/140-map-view-and-autoweather.md)，r2、8/8（已归档 `4908ecb1` / AutoWeather `3ab34ed`）。MapChart 待 140 与 139 完成后立项 |
 
 未标外仓的复用定位均为本仓相对路径：示例在 `examples/ui/`，schema 在 `crates/auto-ui-compiler/schema/aura.at`。Reader外仓只读来源在095/097 §4列出完整位置和版本。Blueprint 单源仍是语言仓 `packages/blueprints`，不得因抽取 UI 包而产生第二份可编辑通用工具实现。
 

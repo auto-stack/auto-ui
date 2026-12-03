@@ -304,3 +304,9 @@
 - **来源**为 PLAN-139 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 6 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_chart_widgets.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖四图种切换、带符号值域 `y0` 零基线（`<= 1.0` 逻辑像素）、`024-charts` 迁移消费、隔离 AutoCharts CSV 映射/保存重开/SVG 导出、`420x560` 窄屏无横向溢出截图与退出清理，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+
+## DEBT-021 MapView 与 AutoWeather 联动的 Linux 平台验收、Vue 浏览器 MCP 与 AutoWeather `vue-tsc`
+
+- **来源**为 PLAN-140 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方，且 `auto-weather/src/front/app.at` 既有 `.get()` 语法在 `vue-tsc` 报 TS2339（已用 `RUST_MIN_STACK=16777216` 验证 `auto gen` 通过，且 Windows Native VM `autoweather-city-sync` 实机通过）。
+- **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 已完成 `map-view-demo`/`narrow` 5/5 矩阵），`auto-weather` Vue `vue-tsc` 待清既有 `.get()` 写法。责任方为 AutoUI 统一 Linux 验收与 AutoWeather Vue 适配。
+- **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_map_view.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，为 Vue 补一次 `--driver mcp --browser-mcp-config <config>`，并把 `auto-weather` 既有 `.get()` 迁移为数组索引后跑通 Vue `autoweather-city-sync`。每例不超过 10 秒，补验收据记录实际命令、源码和工具版本。
