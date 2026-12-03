@@ -7,7 +7,7 @@ author: [Codex]
 created_at: 2026-12-03
 updated_at: 2026-12-03
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: [auto-lang/PLAN-1134, auto-lang/PLAN-1135]
 supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md]
@@ -96,7 +96,7 @@ touched_goals: []
 - [x] T-04 复验媒体及数据组 A22/A23/A27（work，V-03，依赖 T-02）。（同版候选 `bf5f5203587e766a`：`A22` 命中 `["back_api","photo_root"]` 且 `photo_registered=true`，`A23`/`A27` 命中 `["back_api"]`，三项均在 `merged`/`split` 到达 `load_app`；独立复审抽验一致，R1 修复未改变绝对路径五项语义）
 - [x] T-05 真实桌面正负控与受影响门，汇总五项交接表（work，V-04/V-05，依赖 T-02 至 T-04）。（R1 修复提交 `2d70b2d56126` 重编并盖章候选 `e7f9dc5fbba4fdb2` 后复跑 V-04 全绿：`pass=true`、`elapsed=6.92s`、PID `21864`/`28124`/`51248` 关联包车道、3 组负控零孤儿；F-01/F-02/F-04 实机反例重放全绿；未改面 `plan1135_photo_window` 2/2、`plan116_av_app_host` 5/5、`ace_desktop` 5/5 复用冻结证据）
 - [x] T-06 独立复核冻结实现、五项收据与产品剩余责任（review，AC-04）。（Final Review R1 `needs_fix` 关闭后，Final Review R2 对 `2d70b2d56126` 判 `PASS`：0 P0/0 P1/0 P2，F-01..F-04 不变量级闭合、8 条新增用例独立计时 0.077s–0.251s、11 次实机 CLI 重放全过、候选 blake3 与 Spec 增量逐字对齐）
-- [ ] T-07 合入、回填 OS-064 版本及逐项收据、归档（merge，AC-05）。
+- [x] T-07 合入、回填 OS-064 版本及逐项收据、归档（merge，AC-05）。（`codex/plan-146-dev` 变基至 `ed7f9201` 后 `git range-diff` 100% 等价并 `--ff-only` 落主 `5306915b`，`docs/specs/runtime/ace-package-widgets.md` sha256 `ec8335396dcded73` 核验一致，变基后 3 组单测烟测全绿；已向 OS-064 回填版本/候选身份、五项原入口收据、恢复条件与未完业务；归档并更新 `docs/plans/README.md` 与 `docs/specs/README.md` (`124ff4a2`)；6 棵 `.wt/ui-146/*` 工作树与 `plan-artifacts/auto-ui/plan-146/` 42,887 文件 / 32.68 GiB 均经 `wt-guard.ps1` clean 后移除并刷新 `.retention/policy.json`）
 
 T-01 可同时准备各 App 的独立测试数据与预期。T-02 提供固定候选后，T-03/T-04 的不占窗口部分可并行，桌面操作按同机隔离条件串行。OS-064 其他满足自身条件的批次可独立推进。
 
@@ -253,7 +253,7 @@ T-01 可同时准备各 App 的独立测试数据与预期。T-02 提供固定�
   - `canonical_verified`: `docs/specs/runtime/ace-package-widgets.md` 已随 `5306915b` 落主，实测 sha256 `ec8335396dcded731a71ecd8daeb56a600bf36515414cd7287cc4c922446e9c1` 与复审冻结版逐字节一致；已增补 `docs/specs/README.md` 索引条目；零 legacy `specs.json` 写入。
   - `os064_backfilled`: 已向 `D:/autostack/auto-os/docs/plans/064-ace-desktop-and-app-migration-batches.md` 回填落主提交 `5306915b`、规范 sha256、依赖组与盖章候选身份（`e7f9dc5fbba4fdb2`/`c3e357c19971f8c6`/`b0af384614e15519`）、V-04 桌面正负控结论、五项原入口收据与逐项恢复条件，并将 r9 对 PLAN-146 的 4 处链接指向 `archived/146-os064-ace-desktop-package-entry.md`（保留 `auto-os` 主检出既有未提交 r9 WIP 由 OS-064 自行提交）。
   - `archived`: 本文件已移至 `docs/plans/archived/146-os064-ace-desktop-package-entry.md`，全部相对链接重基并验证存在，更新 `docs/plans/README.md` 与 `docs/specs/README.md` 索引并提交至 `master`。
-  - `cleaned`: `pending`（待本归档提交后执行 `wt-guard.ps1` 复检、移除 `.wt/ui-146/` 6 棵工作树、删除 `codex/plan-146-dev`、删除 `D:/autostack/plan-artifacts/auto-ui/plan-146/` 42,887 文件 / 32.68 GiB 并刷新 `.retention/policy.json`，再记最终 `cleaned=ok` 提交）。
+  - `cleaned`: `ok`（全部 6 棵工作树 `D:/autostack/.wt/ui-146/{auto-ui,auto-lang,auto-os,auto-man,auto-web,auto-down}` 确认 clean、零未落主提交且移除前即席 `pwsh -NoProfile -File D:/autostack/wt-guard.ps1` 6/6 clean → 全部移除；删除已合入分支 `codex/plan-146-dev`；移除空组目录 `D:/autostack/.wt/ui-146/`；`D:/autostack/plan-artifacts/auto-ui/plan-146/` 经 `wt-guard.ps1` clean 后整目录删除（42,887 文件 / 34,268,014,970 字节 / 32.68 GiB，无持有），并刷新 `D:/autostack/plan-artifacts/.retention/policy.json`）。
 - **Merge 阶段实测与复用表（`test-discipline.md`；合入阶段无新增用例；运行前机位占检空闲等待 0s；dev/debug 增量档，未触发 release 构建）**：
 
 | Test module / actual scope | Result and executed/excluded counts | Preparation/build | Discovery | Tests | Cleanup | Total wall time |
@@ -267,7 +267,11 @@ T-01 可同时准备各 App 的独立测试数据与预期。T-02 提供固定�
   - `deployment_observation`: `D:/autostack/auto-ui/target/release/auto-ui-tool.exe` 与 `D:/autostack/auto-os/target/release/ui-desktop.exe` 均不存在，无预构建 release 产物需刷新；本次未触发任何隐式 `--release` 构建或生产重启。OS-064 恢复消费时按自身流程自 `auto-ui >= 5306915b` 构建并盖章候选。
   - `batch_regression_due_check`: `not due`（PLAN-146 属 `auto-ui`、编号非 10 的倍数且非 `auto-lang` 命名里程碑）。
 
-`stage: merge (archive checkpoint) | key: PLAN-146:r1 | completion_kind: delivered | delivery_commit: 5306915b5c427fa1c3d92c0d02157832fb981f61 | rebased_from: 4d1fad50dbff->ae885ac83849,2d70b2d56126->5306915b5c42 (range-diff=equal) | canonical_specs: docs/specs/runtime/ace-package-widgets.md@sha256:ec8335396dcded731a71ecd8daeb56a600bf36515414cd7287cc4c922446e9c1 | archive_path: docs/plans/archived/146-os064-ace-desktop-package-entry.md | checkpoints: prepared=ok, landed=ok(--ff-only), canonical_verified=ok, os064_backfilled=ok, archived=ok, cleaned=pending`
+`stage: merge (archive checkpoint) | key: PLAN-146:r1 | completion_kind: delivered | delivery_commit: 5306915b5c427fa1c3d92c0d02157832fb981f61 | rebased_from: 4d1fad50dbff->ae885ac83849,2d70b2d56126->5306915b5c42 (range-diff=equal) | canonical_specs: docs/specs/runtime/ace-package-widgets.md@sha256:ec8335396dcded731a71ecd8daeb56a600bf36515414cd7287cc4c922446e9c1 | archive_path: docs/plans/archived/146-os064-ace-desktop-package-entry.md | pre_cleanup_archive_commit: 124ff4a27ba1acf9dc3007eb06d2f8e4dc336639 | checkpoints: prepared=ok, landed=ok(--ff-only), canonical_verified=ok, os064_backfilled=ok, archived=ok, cleaned=pending`
+
+`stage: merge | key: PLAN-146:r1 | outcome: pass | completion_kind: delivered | delivery_commit: 5306915b5c427fa1c3d92c0d02157832fb981f61 | pre_cleanup_archive_commit: 124ff4a27ba1acf9dc3007eb06d2f8e4dc336639 | archive_path: docs/plans/archived/146-os064-ace-desktop-package-entry.md | canonical_specs: docs/specs/runtime/ace-package-widgets.md@sha256:ec8335396dcded731a71ecd8daeb56a600bf36515414cd7287cc4c922446e9c1 | acceptance_results: AC-01=pass, AC-02=pass, AC-03=pass, AC-04=pass, AC-05=pass | checkpoints: prepared=ok, landed=ok(--ff-only), canonical_verified=ok, os064_backfilled=ok, archived=ok, cleaned=ok(wt-guard-clean-x6+6-worktrees-removed+branch-codex/plan-146-dev-deleted+empty-group-dir-removed+plan-artifacts/auto-ui/plan-146-deleted-42887files-34268014970bytes+policy.json-refreshed) | deployment_observation: no target/release binaries in auto-ui or auto-os; no implicit release build or desktop restart triggered | batch_regression_due_check: not due (auto-ui PLAN-146, non-multiple of 10, not auto-lang milestone) | next: done`
+
+`stage: goal | plan_id: PLAN-146 | plan_revision: r1 | round: 5 | from: reviewed | to: merge | status: archived | outcome: pass | worktree: removed (D:/autostack/.wt/ui-146) | commit: 5306915b5c427fa1c3d92c0d02157832fb981f61 | next: done`
 
 ## 10. OS-064 消费
 
