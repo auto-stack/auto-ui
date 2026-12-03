@@ -29,7 +29,14 @@ pub(super) struct PackageImages {
 
 impl PackageImages {
     pub(super) fn new(public_root: Option<Arc<PathBuf>>) -> Self {
-        let backend = Url::parse(&resolve_http_base_url("/")).ok().filter(is_http);
+        let backend = Url::parse(&resolve_http_base_url("/"))
+            .ok()
+            .filter(is_http)
+            .or_else(|| {
+                crate::ui::ace_state_bridge::checked_back_split_base()
+                    .and_then(|base| Url::parse(&base).ok())
+                    .filter(is_http)
+            });
         Self {
             public: public_root.map(PublicImages::new),
             backend,

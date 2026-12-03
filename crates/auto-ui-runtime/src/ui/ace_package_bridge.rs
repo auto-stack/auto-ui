@@ -283,6 +283,7 @@ pub struct PackageStateEngine {
     file_mutation: Option<FileMutationBinding>,
     file_open: Option<FileOpenBinding>,
     file_backend: Option<(SessionSpec, Option<PathBuf>)>,
+    photo_backend_app: Option<String>,
     routed_backends: BTreeMap<String, Arc<FileBackendSession>>,
     routed_store_owner: Option<Arc<WidgetStoreOwner>>,
     preferences: Vec<auto_ui_dialect::preferences::PreferenceBinding>,
@@ -483,6 +484,7 @@ impl PackageStateEngine {
             file_mutation,
             file_open,
             file_backend: None,
+            photo_backend_app: None,
             routed_backends: BTreeMap::new(),
             routed_store_owner: None,
             preferences,
@@ -509,6 +511,10 @@ impl PackageStateEngine {
 
     pub(super) fn set_app_backend(&mut self, spec: SessionSpec) {
         self.file_backend = Some((spec, None));
+    }
+
+    pub(super) fn set_photo_backend(&mut self, app_id: impl Into<String>) {
+        self.photo_backend_app = Some(app_id.into());
     }
 
     pub(super) fn set_routed_backends(&mut self, backends: BTreeMap<String, Arc<FileBackendSession>>) {
@@ -632,7 +638,10 @@ impl PackageStateEngine {
         let file_backend = match &self.file_backend {
             Some((spec, Some(source))) => Some(Arc::new(crate::back_proxy::native_files::open(spec, source)?)),
             Some((spec, None)) => Some(Arc::new(crate::back_proxy::native_files::open_app(spec)?)),
-            None => self.routed_backends.get(identity).cloned(),
+            None => match &self.photo_backend_app {
+                Some(app_id) => Some(Arc::new(crate::back_proxy::native_files::open_photo_only(app_id)?)),
+                None => self.routed_backends.get(identity).cloned(),
+            },
         };
         let file_session = file_backend.as_ref().map(|backend| backend.file_access())
             .or_else(|| {
@@ -654,7 +663,7 @@ impl PackageStateEngine {
             store_leases: Vec::new(),
             file_session,
             file_backend,
-            owns_file_backend: self.file_backend.is_some(),
+            owns_file_backend: self.file_backend.is_some() || self.photo_backend_app.is_some(),
         };
         if let Some(live) = &self.live_package {
             let store = self.routed_store_owner.as_deref().map(|owner| (owner, identity));

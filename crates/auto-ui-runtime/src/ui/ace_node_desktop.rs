@@ -4037,6 +4037,20 @@ impl NodeDesktopBridge {
                 }
                 _ => return Err("checked backend requires a desktop package".into()),
             }
+        } else if super::ace_state_bridge::checked_back_split_base().is_none()
+            && crate::back_proxy::has_checked_photos("checked-desktop")
+        {
+            // PLAN-146：仅声明 `photo_root`（无 `src/back/api.at`）的包在 merged 拓扑下
+            // 仍挂接进程内照片会话，使 `/api/photos/*` 直达同一受检照片身份（零 TCP）。
+            match bridge.engine.as_mut() {
+                Some(BridgeEngine::Package(engine)) => {
+                    engine.set_photo_backend("checked-desktop");
+                }
+                Some(BridgeEngine::Ac(engine)) => {
+                    engine.set_photo_backend("checked-desktop")?;
+                }
+                _ => {}
+            }
         }
         Ok(bridge)
     }

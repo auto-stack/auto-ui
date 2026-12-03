@@ -107,92 +107,786 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
     if ace_desktop_selected() {
         let path = path.unwrap_or("ui.at");
         let entry = Path::new(path);
-        let access = desktop_file_manager_access(entry)?;
+        let plan = match resolve_ace_desktop_package_plan(entry) {
+            Ok(plan) => plan,
+            Err(error) => {
+                record_ace_entry_trace(
+                    entry,
+                    None,
+                    "refused",
+                    &[],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "plan_failed",
+                    Some(&error),
+                );
+                return Err(format!("ace node desktop package: {error}").into());
+            }
+        };
+        let access = match desktop_file_manager_access(entry) {
+            Ok(access) => access,
+            Err(error) => {
+                let message = error.to_string();
+                record_ace_entry_trace(
+                    entry,
+                    plan.project_root.as_deref(),
+                    if plan.is_package() { "package" } else { "single_file" },
+                    &plan.reasons(),
+                    None,
+                    plan.back_api.as_deref(),
+                    matches!(plan.photo_root, PhotoRootDecl::Declared(_)),
+                    false,
+                    "access_failed",
+                    Some(&message),
+                );
+                return Err(error);
+            }
+        };
+        let file_access_granted = access.is_some();
         let access = access
             .as_ref()
             .map(|(root, writes)| (root.as_path(), *writes));
-        // PLAN-1134（T-03，G-01）：带兄弟单元的工程走产品多单元路径
-        //（`load_app`：入口 + 兄弟单元 + store 预处理 + 后端契约）。单文件
-        // 源保持原单源入口；两条路都按具名拒绝出面源，不静默回退旧 VM。
-        if has_sibling_units(entry) {
-            // PLAN-1134（T-03）：拓扑由启动器显式选择并打印（merged=进程内
-            // 零 TCP；split=受检 back proxy 上的真实回环 HTTP）。
-            prepare_checked_back_topology(entry)
-                .map_err(|error| format!("ace node desktop topology: {error}"))?;
-            return auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(entry, access)
-                .map_err(|error| format!("ace node desktop app lane: {error}").into());
+        // PLAN-1134 / PLAN-146：按实际产品根、已解析配置（含 `photo_root`）、
+        // 受检后端（`resolve_back_api`）与多顶层前端单元识别包意图，进入统一包车道
+        // （`prepare_checked_back_topology` → `load_app`）。独立单文件仍走单源入口；
+        // 两条路都不静默回退旧 VM。
+        if plan.is_package() {
+            let reasons = plan.reasons();
+            record_ace_entry_trace(
+                entry,
+                plan.project_root.as_deref(),
+                "package",
+                &reasons,
+                None,
+                plan.back_api.as_deref(),
+                matches!(plan.photo_root, PhotoRootDecl::Declared(_)),
+                file_access_granted,
+                "route_decided",
+                None,
+            );
+            // PLAN-1134 / PLAN-146：拓扑由启动器显式选择并由 RAII 守卫管理生命周期
+            // （merged=进程内零 TCP；split=受检 back proxy 真实回环 HTTP）。
+            let topology_guard = match prepare_checked_back_topology_for_plan(&plan) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    record_ace_entry_trace(
+                        entry,
+                        plan.project_root.as_deref(),
+                        "package",
+                        &reasons,
+                        None,
+                        plan.back_api.as_deref(),
+                        matches!(plan.photo_root, PhotoRootDecl::Declared(_)),
+                        file_access_granted,
+                        "topology_failed",
+                        Some(&error),
+                    );
+                    return Err(format!("ace node desktop topology: {error}").into());
+                }
+            };
+            record_ace_entry_trace(
+                entry,
+                plan.project_root.as_deref(),
+                "package",
+                &reasons,
+                Some(topology_guard.topology_name()),
+                plan.back_api.as_deref(),
+                topology_guard.photo_registered(),
+                file_access_granted,
+                "loader_entered",
+                None,
+            );
+            let result: auto_lang_core::AutoResult<String> =
+                auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(entry, access)
+                    .map_err(|error| format!("ace node desktop app lane: {error}").into());
+            match &result {
+                Ok(_) => record_ace_entry_trace(
+                    entry,
+                    plan.project_root.as_deref(),
+                    "package",
+                    &reasons,
+                    Some(topology_guard.topology_name()),
+                    plan.back_api.as_deref(),
+                    topology_guard.photo_registered(),
+                    file_access_granted,
+                    "completed",
+                    None,
+                ),
+                Err(error) => {
+                    let message = error.to_string();
+                    record_ace_entry_trace(
+                        entry,
+                        plan.project_root.as_deref(),
+                        "package",
+                        &reasons,
+                        Some(topology_guard.topology_name()),
+                        plan.back_api.as_deref(),
+                        topology_guard.photo_registered(),
+                        file_access_granted,
+                        "failed",
+                        Some(&message),
+                    );
+                }
+            }
+            drop(topology_guard);
+            return result;
         }
-        return auto_ui_runtime::run_ace_node_desktop_entry_with_access(
-            code,
-            path,
-            access,
-        )
-        .map_err(|error| format!("ace node desktop lane: {error}").into());
+        record_ace_entry_trace(
+            entry,
+            plan.project_root.as_deref(),
+            "single_file",
+            &[],
+            None,
+            None,
+            false,
+            file_access_granted,
+            "loader_entered",
+            None,
+        );
+        let result: auto_lang_core::AutoResult<String> =
+            auto_ui_runtime::run_ace_node_desktop_entry_with_access(code, path, access)
+                .map_err(|error| format!("ace node desktop lane: {error}").into());
+        match &result {
+            Ok(_) => record_ace_entry_trace(
+                entry,
+                plan.project_root.as_deref(),
+                "single_file",
+                &[],
+                None,
+                None,
+                false,
+                file_access_granted,
+                "completed",
+                None,
+            ),
+            Err(error) => {
+                let message = error.to_string();
+                record_ace_entry_trace(
+                    entry,
+                    plan.project_root.as_deref(),
+                    "single_file",
+                    &[],
+                    None,
+                    None,
+                    false,
+                    file_access_granted,
+                    "failed",
+                    Some(&message),
+                );
+            }
+        }
+        return result;
     }
     auto_ui_runtime::run_file_dynamic_ui(code, path)
 }
 
-/// PLAN-1134（T-03）：`AUTO_UI_BACK_TOPOLOGY=merged|split`。split 在启动器里
+const CHECKED_DESKTOP_APP_ID: &str = "checked-desktop";
+const ACE_ENTRY_TRACE_ENV: &str = "AUTO_UI_ACE_ENTRY_TRACE";
+
+/// `pac.at` 中顶层 `photo_root` 声明的解析状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PhotoRootDecl {
+    /// 未声明 `photo_root`。
+    Absent,
+    /// 已声明 `photo_root`：`None` 表示显式空串（由 `AUTO_PHOTO_ROOT` 提供或诚实空图库），
+    /// `Some(dir)` 表示已按受检约定解析并校验后的照片根目录。
+    Declared(Option<String>),
+}
+
+/// PLAN-146：ACE 桌面入口的包意图分流结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AceDesktopPackagePlan {
+    entry: PathBuf,
+    project_root: Option<PathBuf>,
+    has_manifest: bool,
+    has_sibling_units: bool,
+    back_api: Option<PathBuf>,
+    photo_root: PhotoRootDecl,
+}
+
+impl AceDesktopPackagePlan {
+    fn is_package(&self) -> bool {
+        self.has_sibling_units
+            || self.back_api.is_some()
+            || matches!(self.photo_root, PhotoRootDecl::Declared(_))
+    }
+
+    fn reasons(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.has_sibling_units {
+            out.push("sibling_units");
+        }
+        if self.back_api.is_some() {
+            out.push("back_api");
+        }
+        if matches!(self.photo_root, PhotoRootDecl::Declared(_)) {
+            out.push("photo_root");
+        }
+        out
+    }
+}
+
+fn resolve_entry_path(entry: &Path) -> Result<PathBuf, String> {
+    let raw = entry.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("entry path is empty".into());
+    }
+    if raw.contains('\0') {
+        return Err("entry path contains NUL byte".into());
+    }
+    let abs = if entry.is_absolute() {
+        entry.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(entry))
+            .map_err(|error| format!("resolve desktop entry {}: {error}", entry.display()))?
+    };
+    let resolved = abs.canonicalize().unwrap_or(abs);
+    if resolved.is_dir() {
+        return Err(format!(
+            "entry path `{}` is a directory, expected a source file",
+            entry.display()
+        ));
+    }
+    Ok(resolved)
+}
+
+fn normalize_rel_dir(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches(".\\")
+        .trim_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rel = PathBuf::from(trimmed);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(rel)
+}
+
+fn descriptor_declared_front_dir(
+    descriptor: &auto_project_model::descriptor::ProjectDescriptor,
+) -> Option<PathBuf> {
+    for node in &descriptor.raw_nodes {
+        if node.head == "app" && node.name.as_deref() == Some("front") {
+            if let Some(prop) = node.props.iter().find(|p| p.key == "path" || p.key == "dir") {
+                if let Some(rel) = normalize_rel_dir(&prop.value.to_astr()) {
+                    return Some(rel);
+                }
+            }
+        }
+    }
+    for prop in &descriptor.raw_props {
+        if prop.key == "front" {
+            if let Some(val) = prop.value.as_ref() {
+                if let Some(rel) = normalize_rel_dir(&val.to_astr()) {
+                    return Some(rel);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 入口文件是否位于工程根的受检前端位置（`<root>/<file>`、`<root>/front/<file>`、
+/// `<root>/src/front/<file>` 或 `pac.at` 显式声明的前端目录）。避免把落在父级仓库
+/// 任意子目录（如 `tests/`、`scratch/`）的独立单文件误认成该父工程的前端入口。
+fn entry_matches_project_front(
+    abs_entry: &Path,
+    project_root: &Path,
+    declared_front: Option<&Path>,
+) -> bool {
+    let Ok(rel) = abs_entry.strip_prefix(project_root) else {
+        return false;
+    };
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    if parent.as_os_str().is_empty()
+        || parent == Path::new("front")
+        || parent == Path::new("src/front")
+    {
+        return true;
+    }
+    if let Some(custom) = declared_front {
+        if parent == custom {
+            return true;
+        }
+    }
+    false
+}
+
+/// 按受检约定校验并规范化照片根目录：拒绝 NUL、父目录越界（`..`）、越出工程根的相对链接
+/// 以及指向普通文件的路径；空目录与当前不存在的目录保留既有 `photo_service` 诚实空图库语义。
+fn validate_photo_root_path(raw: &str, project_root: Option<&Path>) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.contains('\0') {
+        return Err("photo_root contains NUL byte".into());
+    }
+    let path = Path::new(trimmed);
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "photo_root `{trimmed}` must not contain parent-dir traversal (`..`)"
+        ));
+    }
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(root) = project_root {
+        let joined = root.join(path);
+        if joined.exists() {
+            let canon_root = root
+                .canonicalize()
+                .map_err(|error| format!("resolve project root {}: {error}", root.display()))?;
+            let canon_joined = joined
+                .canonicalize()
+                .map_err(|error| format!("resolve photo_root `{trimmed}`: {error}"))?;
+            if !canon_joined.starts_with(&canon_root) {
+                return Err(format!(
+                    "relative photo_root `{trimmed}` escapes project root {}",
+                    root.display()
+                ));
+            }
+            canon_joined
+        } else {
+            joined
+        }
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .map_err(|error| format!("resolve photo_root `{trimmed}`: {error}"))?
+    };
+    if resolved.exists() && !resolved.is_dir() {
+        return Err(format!(
+            "photo_root `{}` must name a directory, not a file",
+            resolved.display()
+        ));
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+fn parse_photo_root_from_manifest(
+    pac_path: &Path,
+    project_root: &Path,
+    descriptor: &auto_project_model::descriptor::ProjectDescriptor,
+) -> Result<PhotoRootDecl, String> {
+    if let Some(unsupported) = descriptor
+        .unsupported
+        .iter()
+        .find(|u| u.key.as_deref() == Some("photo_root"))
+    {
+        return Err(format!(
+            "invalid photo_root declaration in {} (line {}): {}",
+            pac_path.display(),
+            unsupported.line,
+            unsupported.raw
+        ));
+    }
+    let statically_declared = descriptor
+        .provenance
+        .iter()
+        .any(|(key, _)| *key == "photo_root");
+    if !statically_declared && descriptor.unsupported.is_empty() {
+        return Ok(PhotoRootDecl::Absent);
+    }
+    let mut probe = auto_val::Obj::new();
+    probe.set("port", auto_val::Value::Str(auto_val::AutoStr::from("win32")));
+    let config = auto_lang_core::config::AutoConfig::from_file(pac_path, &probe).map_err(|err| {
+        format!(
+            "invalid package manifest {}: {err}",
+            pac_path.display()
+        )
+    })?;
+    if !config.root.has_prop("photo_root") {
+        return Ok(PhotoRootDecl::Absent);
+    }
+    match config.root.get_prop_of("photo_root") {
+        auto_val::Value::Str(s) => {
+            if s.as_str().trim().is_empty() {
+                Ok(PhotoRootDecl::Declared(None))
+            } else {
+                Ok(PhotoRootDecl::Declared(Some(validate_photo_root_path(
+                    s.as_str(),
+                    Some(project_root),
+                )?)))
+            }
+        }
+        auto_val::Value::String(s) => {
+            if s.as_str().trim().is_empty() {
+                Ok(PhotoRootDecl::Declared(None))
+            } else {
+                Ok(PhotoRootDecl::Declared(Some(validate_photo_root_path(
+                    s.as_str(),
+                    Some(project_root),
+                )?)))
+            }
+        }
+        other => Err(format!(
+            "invalid photo_root in {}: expected string value, found {}",
+            pac_path.display(),
+            other.repr()
+        )),
+    }
+}
+
+/// PLAN-146：从真实产品根、已有 `pac.at` 解析、`resolve_back_api` 与多顶层单元判据计算
+/// ACE 桌面入口的包意图；无效包描述、非法 `photo_root` 或缺 `api.at` 的外置后端具名拒绝。
+fn resolve_ace_desktop_package_plan(entry: &Path) -> Result<AceDesktopPackagePlan, String> {
+    let abs_entry = resolve_entry_path(entry)?;
+    let siblings = has_sibling_units(&abs_entry);
+    let candidates: Vec<PathBuf> = abs_entry
+        .ancestors()
+        .skip(1)
+        .take(3)
+        .map(Path::to_path_buf)
+        .collect();
+
+    // 1. 优先识别带 `pac.at` 的实际产品根（且入口落在该工程的前端布局内）。
+    for dir in &candidates {
+        let pac_path = dir.join("pac.at");
+        if !pac_path.exists() {
+            continue;
+        }
+        if !pac_path.is_file() {
+            if entry_matches_project_front(&abs_entry, dir, None) {
+                return Err(format!(
+                    "invalid package manifest {}: expected a regular file",
+                    pac_path.display()
+                ));
+            }
+            continue;
+        }
+        let parsed = auto_project_model::parse_file(&pac_path);
+        match parsed {
+            Ok(descriptor) => {
+                let declared_front = descriptor_declared_front_dir(&descriptor);
+                if !entry_matches_project_front(&abs_entry, dir, declared_front.as_deref()) {
+                    continue;
+                }
+                if let Some(unsupported) = descriptor
+                    .unsupported
+                    .iter()
+                    .find(|u| u.key.as_deref() == Some("back"))
+                {
+                    return Err(format!(
+                        "invalid back declaration in {} (line {}): {}",
+                        pac_path.display(),
+                        unsupported.line,
+                        unsupported.raw
+                    ));
+                }
+                let photo_root = parse_photo_root_from_manifest(&pac_path, dir, &descriptor)?;
+                let back_api = auto_lang_core::config::resolve_back_api(dir);
+                if back_api.is_none() {
+                    if let Some(ext) = descriptor.external_backend.as_deref() {
+                        return Err(format!(
+                            "declared external backend `{ext}` in {} has no api.at",
+                            pac_path.display()
+                        ));
+                    }
+                }
+                return Ok(AceDesktopPackagePlan {
+                    entry: abs_entry,
+                    project_root: Some(dir.clone()),
+                    has_manifest: true,
+                    has_sibling_units: siblings,
+                    back_api,
+                    photo_root,
+                });
+            }
+            Err(error) => {
+                if entry_matches_project_front(&abs_entry, dir, None) {
+                    return Err(format!(
+                        "invalid package manifest {}: {error}",
+                        pac_path.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. 无 `pac.at` 时仍兼容 `<root>/src/front/app.at` + `<root>/src/back/api.at`
+    //    （及 `<root>/front/app.at` + `<root>/back/api.at`、`<root>/app.at` + `<root>/back/api.at`）
+    //    受检布局，由外向内优先选实际工程根（而非 `<root>/src`）。
+    for dir in candidates.iter().rev() {
+        if !entry_matches_project_front(&abs_entry, dir, None) {
+            continue;
+        }
+        if let Some(api) = auto_lang_core::config::resolve_back_api(dir) {
+            return Ok(AceDesktopPackagePlan {
+                entry: abs_entry,
+                project_root: Some(dir.clone()),
+                has_manifest: false,
+                has_sibling_units: siblings,
+                back_api: Some(api),
+                photo_root: PhotoRootDecl::Absent,
+            });
+        }
+    }
+
+    let fallback_root = if siblings {
+        candidates
+            .iter()
+            .rev()
+            .find(|dir| entry_matches_project_front(&abs_entry, dir, None))
+            .cloned()
+    } else {
+        None
+    };
+
+    Ok(AceDesktopPackagePlan {
+        entry: abs_entry,
+        project_root: fallback_root,
+        has_manifest: false,
+        has_sibling_units: siblings,
+        back_api: None,
+        photo_root: PhotoRootDecl::Absent,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_ace_entry_trace(
+    entry: &Path,
+    project_root: Option<&Path>,
+    lane: &str,
+    reasons: &[&str],
+    topology: Option<&str>,
+    back_api: Option<&Path>,
+    photo_registered: bool,
+    file_access_granted: bool,
+    stage: &str,
+    error: Option<&str>,
+) {
+    let Some(trace_path) = std::env::var_os(ACE_ENTRY_TRACE_ENV)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+    else {
+        return;
+    };
+    let path = PathBuf::from(trace_path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    let record = serde_json::json!({
+        "pid": std::process::id(),
+        "exe": exe,
+        "entry": entry.to_string_lossy(),
+        "project_root": project_root.map(|p| p.to_string_lossy().into_owned()),
+        "lane": lane,
+        "reasons": reasons,
+        "topology": topology,
+        "back_api": back_api.map(|p| p.to_string_lossy().into_owned()),
+        "photo_registered": photo_registered,
+        "photo_app_id": photo_registered.then_some(CHECKED_DESKTOP_APP_ID),
+        "file_access_granted": file_access_granted,
+        "stage": stage,
+        "error": error,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{record}");
+    }
+}
+
+/// PLAN-146：受检后端拓扑守卫——Drop 时按实际会话生命周期回收 split 回环代理
+/// （摘除 app 路由并等待会话线程退出）、移除进程内照片登记并还原 `CHECKED_BACK_SPLIT_ENV`。
+#[cfg(feature = "ace-vue")]
+struct CheckedBackTopologyGuard {
+    topology: &'static str,
+    app_id: String,
+    proxy: Option<auto_ui_runtime::back_proxy::RunningProxy>,
+    registered_merged_photos: bool,
+    photo_registered: bool,
+    prev_split_env: Option<std::ffi::OsString>,
+}
+
+#[cfg(feature = "ace-vue")]
+impl CheckedBackTopologyGuard {
+    fn topology_name(&self) -> &'static str {
+        self.topology
+    }
+
+    fn photo_registered(&self) -> bool {
+        self.photo_registered
+    }
+}
+
+#[cfg(feature = "ace-vue")]
+impl Drop for CheckedBackTopologyGuard {
+    fn drop(&mut self) {
+        if let Some(proxy) = self.proxy.take() {
+            if let Some(handle) = proxy.remove_app(&self.app_id) {
+                let _ = handle.join();
+            }
+        }
+        if self.registered_merged_photos {
+            auto_ui_runtime::back_proxy::unregister_checked_photos(&self.app_id);
+        }
+        match &self.prev_split_env {
+            Some(value) => std::env::set_var(
+                auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+                value,
+            ),
+            None => std::env::remove_var(
+                auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "ace-vue")]
+fn resolve_effective_photo_registration(
+    plan: &AceDesktopPackagePlan,
+) -> Result<(bool, Option<String>), String> {
+    let env_root = std::env::var("AUTO_PHOTO_ROOT").ok();
+    let env_non_empty = env_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match &plan.photo_root {
+        PhotoRootDecl::Declared(Some(explicit)) => Ok((true, Some(explicit.clone()))),
+        PhotoRootDecl::Declared(None) => {
+            if let Some(raw) = env_non_empty {
+                let validated = validate_photo_root_path(raw, None)?;
+                Ok((true, Some(validated)))
+            } else {
+                Ok((true, None))
+            }
+        }
+        PhotoRootDecl::Absent => {
+            if !plan.has_manifest {
+                if let Some(raw) = env_non_empty {
+                    let validated = validate_photo_root_path(raw, None)?;
+                    return Ok((true, Some(validated)));
+                }
+            }
+            Ok((false, None))
+        }
+    }
+}
+
+/// PLAN-1134 / PLAN-146：`AUTO_UI_BACK_TOPOLOGY=merged|split`。split 在启动器里
 /// 起受检 back proxy（同一 `checked-desktop` 会话），把回环基址写进
 /// `AUTO_UI_CHECKED_BACK_SPLIT`；merged 清掉该基址，桌面桥挂进程内会话。
 #[cfg(feature = "ace-vue")]
-fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
+fn prepare_checked_back_topology(entry: &Path) -> Result<CheckedBackTopologyGuard, String> {
+    let plan = resolve_ace_desktop_package_plan(entry)?;
+    prepare_checked_back_topology_for_plan(&plan)
+}
+
+#[cfg(feature = "ace-vue")]
+fn prepare_checked_back_topology_for_plan(
+    plan: &AceDesktopPackagePlan,
+) -> Result<CheckedBackTopologyGuard, String> {
     let topology = std::env::var("AUTO_UI_BACK_TOPOLOGY")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
     match topology.as_str() {
         "" | "merged" => {
+            let (should_register_photos, effective_photo_root) =
+                resolve_effective_photo_registration(plan)?;
+            let prev_split_env =
+                std::env::var_os(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
             std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
-            // PLAN-1135：相册的有序窗口读按受检会话的应用身份登记在进程内共享态上。
-            // 根沿 `resolve_root(None)`（`AUTO_PHOTO_ROOT`）；照片字节仍由前端相对地址
-            // 所解析到的那个服务供，所以 URL 前缀取同一个解析。
-            let base = auto_lang_core::vm::ffi::stdlib::resolve_http_base_url("");
-            auto_ui_runtime::back_proxy::register_checked_photos("checked-desktop", None, &base);
+            // 清掉前一次同进程会话的残留照片登记，再按本次包意图登记。
+            auto_ui_runtime::back_proxy::unregister_checked_photos(CHECKED_DESKTOP_APP_ID);
+            if should_register_photos {
+                // PLAN-1135 / PLAN-146：照片字节由前端相对地址所解析到的服务供，
+                // `resolve_http_base_url("/")` 剥去尾斜杠与前端解析保持同源（未设时为空串，零 TCP）。
+                let resolved_base = auto_lang_core::vm::ffi::stdlib::resolve_http_base_url("/");
+                let base = resolved_base.trim_end_matches('/');
+                auto_ui_runtime::back_proxy::register_checked_photos(
+                    CHECKED_DESKTOP_APP_ID,
+                    effective_photo_root,
+                    base,
+                );
+            }
             println!("  [ace-desktop] topology: merged (in-process backend, zero TCP)");
-            Ok(())
+            Ok(CheckedBackTopologyGuard {
+                topology: "merged",
+                app_id: CHECKED_DESKTOP_APP_ID.into(),
+                proxy: None,
+                registered_merged_photos: should_register_photos,
+                photo_registered: should_register_photos,
+                prev_split_env,
+            })
         }
         "split" => {
-            let project = entry
-                .parent()
-                .and_then(|front| front.parent())
-                .ok_or_else(|| "split topology needs a project directory above the entry".to_string())?;
-            let api = auto_lang_core::config::resolve_back_api(project)
-                .ok_or_else(|| "split topology requires src/back/api.at".to_string())?;
+            let api = plan.back_api.clone().ok_or_else(|| {
+                "split topology requires a backend api.at (none resolved for project)".to_string()
+            })?;
+            let (should_register_photos, effective_photo_root) =
+                resolve_effective_photo_registration(plan)?;
             let policy = auto_ui_runtime::vm_sys_kill::parse_policy(
                 std::env::var(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV)
                     .ok()
                     .as_deref(),
             )
             .map_err(|error| format!("sys kill policy: {error}"))?;
+            let ephemeral_port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|listener| listener.local_addr())
+                .map(|addr| addr.port())
+                .unwrap_or(0);
+            let native_photos = if should_register_photos {
+                vec![auto_ui_runtime::back_proxy::NativePhotoApp {
+                    app_id: CHECKED_DESKTOP_APP_ID.into(),
+                    photo_root: effective_photo_root,
+                }]
+            } else {
+                Vec::new()
+            };
             let proxy = auto_ui_runtime::back_proxy::start(
                 auto_ui_runtime::back_proxy::BackProxyConfig {
+                    port: ephemeral_port,
                     sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
-                        app_id: "checked-desktop".into(),
+                        app_id: CHECKED_DESKTOP_APP_ID.into(),
                         back_entry: api,
                     }],
-                    // PLAN-1135：相册窗口读与照片字节走同一个代理、同一个应用身份。
-                    native_photos: vec![auto_ui_runtime::back_proxy::NativePhotoApp {
-                        app_id: "checked-desktop".into(),
-                        photo_root: None,
-                    }],
+                    // PLAN-1135 / PLAN-146：相册窗口读与照片字节走同一个代理、同一个应用身份。
+                    native_photos,
                     ..Default::default()
                 },
             )
             .map_err(|error| format!("checked back proxy: {error}"))?;
             // 与 split 服务端同一 route_request 决策边：结束进程授权在这里。
-            proxy.set_sys_kill_policy("checked-desktop", policy);
+            proxy.set_sys_kill_policy(CHECKED_DESKTOP_APP_ID, policy);
             let base = format!(
-                "http://127.0.0.1:{}/apps/checked-desktop",
+                "http://127.0.0.1:{}/apps/{CHECKED_DESKTOP_APP_ID}",
                 proxy.port
             );
+            let prev_split_env =
+                std::env::var_os(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
             std::env::set_var(
                 auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
                 &base,
             );
             println!("  [ace-desktop] topology: split (loopback {base})");
-            // RunningProxy drop 不停机（宿主进程生命周期即 proxy 生命周期）。
-            Ok(())
+            Ok(CheckedBackTopologyGuard {
+                topology: "split",
+                app_id: CHECKED_DESKTOP_APP_ID.into(),
+                proxy: Some(proxy),
+                registered_merged_photos: false,
+                photo_registered: should_register_photos,
+                prev_split_env,
+            })
         }
         other => Err(format!(
             "unknown AUTO_UI_BACK_TOPOLOGY `{other}` (merged|split)"
@@ -201,7 +895,23 @@ fn prepare_checked_back_topology(entry: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(feature = "ace-vue"))]
-fn prepare_checked_back_topology(_entry: &Path) -> Result<(), String> {
+struct CheckedBackTopologyGuard;
+
+#[cfg(not(feature = "ace-vue"))]
+impl CheckedBackTopologyGuard {
+    fn topology_name(&self) -> &'static str {
+        "unsupported"
+    }
+
+    fn photo_registered(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "ace-vue"))]
+fn prepare_checked_back_topology_for_plan(
+    _plan: &AceDesktopPackagePlan,
+) -> Result<CheckedBackTopologyGuard, String> {
     Err("checked backend topology requires the ace-vue tool feature".into())
 }
 
@@ -243,7 +953,7 @@ fn desktop_file_manager_access(
     if PacSource::legacy().name(&project.join("pac.at")) != "file-manager" {
         return Ok(None);
     }
-    if root.is_empty() {
+    if root.is_empty() || root.to_string_lossy().trim().is_empty() {
         return Err("AUTO_FILE_MANAGER_ROOT must name a directory".into());
     }
     Ok(Some((project.join(root), crate::util::file_manager_write_permissions()?)))
@@ -904,13 +1614,16 @@ pub fn ping() int { return 7 }
         std::fs::write(&entry, "widget App { view { text \"x\" {} } }
 ").unwrap();
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
-        super::prepare_checked_back_topology(&entry).expect("split topology must start");
+        let split_guard =
+            super::prepare_checked_back_topology(&entry).expect("split topology must start");
         let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
             .expect("split base is published");
         assert!(base.starts_with("http://127.0.0.1:") && base.ends_with("/apps/checked-desktop"), "{base}");
+        drop(split_guard);
 
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
-        super::prepare_checked_back_topology(&entry).expect("merged topology must be accepted");
+        let _merged_guard =
+            super::prepare_checked_back_topology(&entry).expect("merged topology must be accepted");
         assert!(
             auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none(),
             "merged must clear the split base"
@@ -960,7 +1673,8 @@ pub fn ping() int { return 7 }
         let body = r#"{"req":{"query":{"dir":"","search":"","sort":"mtime_desc"},"start":0,"limit":12,"snapshot":""}}"#;
 
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
-        super::prepare_checked_back_topology(&entry).expect("split topology must start");
+        let split_guard =
+            super::prepare_checked_back_topology(&entry).expect("split topology must start");
         let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
             .expect("split base is published");
         let mut stream = std::net::TcpStream::connect((("127.0.0.1"), base.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap())).expect("connect the loopback proxy");
@@ -975,9 +1689,11 @@ Connection: close
         let mut raw = String::new();
         stream.read_to_string(&mut raw).unwrap();
         assert!(raw.contains("\"status\":\"ok\"") && raw.contains("\"total\":1") && raw.contains("only"), "split answers the window: {raw}");
+        drop(split_guard);
 
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
-        super::prepare_checked_back_topology(&entry).expect("merged topology must start");
+        let _merged_guard =
+            super::prepare_checked_back_topology(&entry).expect("merged topology must start");
         let session = auto_ui_runtime::back_proxy::open_checked_file_session(auto_ui_runtime::back_proxy::SessionSpec {
             app_id: "checked-desktop".into(),
             back_entry: dir.join("src/back/api.at"),
@@ -985,6 +1701,8 @@ Connection: close
         .expect("the in-process session opens");
         let merged = auto_ui_runtime::back_proxy::native_json_for_tests(&session, "auto.http.post-json.v1", "/api/photos/window", Some(body)).expect("merged answers the window");
         assert!(merged.contains("\"status\":\"ok\"") && merged.contains("\"total\":1"), "{merged}");
+        drop(session);
+        drop(_merged_guard);
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1086,5 +1804,685 @@ mod plan064_ace_entry_tests {
             .to_string();
         assert!(ace.contains("sys kill policy"), "{ace}");
         assert!(generic.contains("sys kill policy"), "{generic}");
+    }
+}
+
+#[cfg(test)]
+mod plan146_package_entry_tests {
+    use super::{
+        desktop_file_manager_access, has_sibling_units, resolve_ace_desktop_package_plan,
+        PhotoRootDecl,
+    };
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NONCE: AtomicU64 = AtomicU64::new(1);
+
+    const PNG_1PX: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(tag: &str) -> Self {
+            let seq = NONCE.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "plan146-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create scratch dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        std::fs::write(path, content).expect("write fixture file");
+    }
+
+    /// V-01：只有一个顶层前端单元但存在受检后端（`src/back/api.at`、子目录包根 `app/`、
+    /// 外部后端 `back: { project }`）时进入包车道；仅靠嵌套前端子目录而不具后端或
+    /// `photo_root` 不按递归文件数误判。
+    #[test]
+    fn plan146_single_front_with_backend_routes_to_package_lane() {
+        // 1. 标准单前端 + src/back/api.at（A22/A23/A26/A27 布局）
+        let dir = ScratchDir::new("back-std");
+        write_file(
+            &dir.path().join("pac.at"),
+            "name: \"single-back\"\nversion: \"0.1.0\"\nscene: \"ui\"\n",
+        );
+        let entry = dir.path().join("src/front/app.at");
+        write_file(&entry, "widget App { view { text \"x\" {} } }\n");
+        let api = dir.path().join("src/back/api.at");
+        write_file(
+            &api,
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 42 }\n",
+        );
+        assert!(!has_sibling_units(&entry));
+        let plan = resolve_ace_desktop_package_plan(&entry).expect("standard back plan");
+        assert!(plan.is_package(), "{plan:?}");
+        assert_eq!(plan.reasons(), vec!["back_api"]);
+        assert_eq!(
+            plan.back_api.as_deref().and_then(|p| p.canonicalize().ok()),
+            api.canonicalize().ok()
+        );
+
+        // 2. 子目录包根（A04 auto-term/app 布局）
+        let term = ScratchDir::new("back-subroot");
+        let app_root = term.path().join("app");
+        write_file(
+            &app_root.join("pac.at"),
+            "name: \"auto-term\"\nversion: \"0.1.0\"\nscene: \"ui\"\n",
+        );
+        let term_entry = app_root.join("src/front/app.at");
+        write_file(&term_entry, "widget App { view { text \"term\" {} } }\n");
+        write_file(
+            &app_root.join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 1 }\n",
+        );
+        let term_plan = resolve_ace_desktop_package_plan(&term_entry).expect("subroot plan");
+        assert!(term_plan.is_package(), "{term_plan:?}");
+        assert_eq!(
+            term_plan.project_root.as_deref().and_then(|p| p.canonicalize().ok()),
+            app_root.canonicalize().ok()
+        );
+        assert_eq!(term_plan.reasons(), vec!["back_api"]);
+
+        // 3. 嵌套前端子目录（src/front/components/*.at）无后端且无 photo_root → 绝不靠递归计数误判
+        let nested_only = ScratchDir::new("nested-no-back");
+        write_file(
+            &nested_only.path().join("pac.at"),
+            "name: \"nested-only\"\nversion: \"0.1.0\"\nscene: \"ui\"\n",
+        );
+        let nested_entry = nested_only.path().join("src/front/app.at");
+        write_file(&nested_entry, "widget App { view { text \"x\" {} } }\n");
+        write_file(
+            &nested_only.path().join("src/front/components/helper.at"),
+            "pub fn helper() int { return 1 }\n",
+        );
+        let nested_plan =
+            resolve_ace_desktop_package_plan(&nested_entry).expect("nested without back");
+        assert!(!nested_plan.is_package(), "must not count nested files as package intent");
+
+        // 4. 外置后端声明（pac.at `back: { project: "../ext-back" }`）
+        let ext = ScratchDir::new("ext-back");
+        let front_proj = ext.path().join("front-app");
+        let back_proj = ext.path().join("ext-back");
+        write_file(
+            &front_proj.join("pac.at"),
+            "name: \"ext-consumer\"\nback: { project: \"../ext-back\" }\n",
+        );
+        let ext_entry = front_proj.join("src/front/app.at");
+        write_file(&ext_entry, "widget App { view { text \"ext\" {} } }\n");
+        let ext_api = back_proj.join("api.at");
+        write_file(
+            &ext_api,
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 9 }\n",
+        );
+        let ext_plan = resolve_ace_desktop_package_plan(&ext_entry).expect("external back plan");
+        assert!(ext_plan.is_package(), "{ext_plan:?}");
+        assert_eq!(ext_plan.reasons(), vec!["back_api"]);
+        assert_eq!(
+            ext_plan.back_api.as_deref().and_then(|p| p.canonicalize().ok()),
+            ext_api.canonicalize().ok()
+        );
+    }
+
+    /// V-01：仅声明 `photo_root`（含空串 `""` 与相对/绝对目录）时进入包车道；
+    /// 独立单文件、既有多顶层单元、以及位于包目录外任意子目录的单文件保持各自对照结果。
+    #[test]
+    fn plan146_single_front_with_photo_root_routes_to_package_lane() {
+        // 1. photo_root: ""（受控环境提供根目录的空值声明）
+        let empty_decl = ScratchDir::new("photo-empty");
+        write_file(
+            &empty_decl.path().join("pac.at"),
+            "name: \"photo-empty\"\nscene: \"ui\"\nphoto_root: \"\"\n",
+        );
+        let entry_empty = empty_decl.path().join("src/front/app.at");
+        write_file(&entry_empty, "widget App { view { text \"p\" {} } }\n");
+        let plan_empty = resolve_ace_desktop_package_plan(&entry_empty).expect("empty photo_root");
+        assert!(plan_empty.is_package(), "{plan_empty:?}");
+        assert_eq!(plan_empty.reasons(), vec!["photo_root"]);
+        assert_eq!(plan_empty.photo_root, PhotoRootDecl::Declared(None));
+        assert!(plan_empty.back_api.is_none());
+
+        // 2. photo_root: "photos"（相对产品根解析）
+        let rel_decl = ScratchDir::new("photo-rel");
+        std::fs::create_dir_all(rel_decl.path().join("photos")).unwrap();
+        write_file(
+            &rel_decl.path().join("pac.at"),
+            "name: \"photo-rel\"\nscene: \"ui\"\nphoto_root: \"photos\"\n",
+        );
+        let entry_rel = rel_decl.path().join("src/front/app.at");
+        write_file(&entry_rel, "widget App { view { text \"p\" {} } }\n");
+        let plan_rel = resolve_ace_desktop_package_plan(&entry_rel).expect("relative photo_root");
+        assert!(plan_rel.is_package());
+        assert_eq!(plan_rel.reasons(), vec!["photo_root"]);
+        match &plan_rel.photo_root {
+            PhotoRootDecl::Declared(Some(resolved)) => {
+                assert_eq!(
+                    Path::new(resolved).canonicalize().ok(),
+                    rel_decl.path().join("photos").canonicalize().ok()
+                );
+            }
+            other => panic!("expected resolved relative photo_root, got {other:?}"),
+        }
+
+        // 3. 独立单文件对照（带无后端无 photo_root 的 pac.at；以及无 pac.at 裸文件）
+        let single = ScratchDir::new("single-ctrl");
+        write_file(
+            &single.path().join("pac.at"),
+            "name: \"hello\"\nversion: \"1.0.0\"\nscene: \"ui\"\n",
+        );
+        let single_entry = single.path().join("src/front/app.at");
+        write_file(&single_entry, "node Hello { view { text \"hi\" {} } }\n");
+        let single_plan = resolve_ace_desktop_package_plan(&single_entry).expect("single control");
+        assert!(!single_plan.is_package(), "standalone single file must keep single-source lane");
+
+        let bare = ScratchDir::new("bare-ctrl");
+        let bare_entry = bare.path().join("app.at");
+        write_file(&bare_entry, "node Bare { view { text \"hi\" {} } }\n");
+        let bare_plan = resolve_ace_desktop_package_plan(&bare_entry).expect("bare control");
+        assert!(!bare_plan.is_package());
+
+        // 4. 既有多顶层单元对照
+        let multi = ScratchDir::new("multi-ctrl");
+        let multi_entry = multi.path().join("src/front/app.at");
+        write_file(&multi_entry, "widget App { view { text \"m\" {} } }\n");
+        write_file(
+            &multi.path().join("src/front/store.at"),
+            "store S { model { var n int = 0 } }\n",
+        );
+        let multi_plan = resolve_ace_desktop_package_plan(&multi_entry).expect("multi control");
+        assert!(multi_plan.is_package());
+        assert_eq!(multi_plan.reasons(), vec!["sibling_units"]);
+
+        // 5. 落在工程非前端子目录（如 scratch/standalone.at）的单文件不被误收编进父工程
+        let bystander = ScratchDir::new("bystander");
+        write_file(
+            &bystander.path().join("pac.at"),
+            "name: \"parent-pkg\"\nphoto_root: \"\"\n",
+        );
+        write_file(
+            &bystander.path().join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 1 }\n",
+        );
+        let stray = bystander.path().join("scratch/standalone.at");
+        write_file(&stray, "node Stray { view { text \"ok\" {} } }\n");
+        let stray_plan = resolve_ace_desktop_package_plan(&stray).expect("stray single file");
+        assert!(!stray_plan.is_package(), "non-front child must stay single-file");
+    }
+
+    /// V-01 负控：无效包描述、非字符串 `photo_root`、路径越界 `..`、指向普通文件的根、
+    /// 缺失 `api.at` 的外置后端、非法 `AUTO_PHOTO_ROOT` 均具名拒绝。
+    #[test]
+    fn plan146_invalid_manifest_and_photo_paths_are_named_refusals() {
+        // 1. 语法损坏的 pac.at
+        let bad_syntax = ScratchDir::new("bad-pac");
+        write_file(&bad_syntax.path().join("pac.at"), "name: \"unterminated\n");
+        let entry = bad_syntax.path().join("src/front/app.at");
+        write_file(&entry, "widget App { view { text \"x\" {} } }\n");
+        let err = resolve_ace_desktop_package_plan(&entry).unwrap_err();
+        assert!(err.contains("invalid package manifest"), "{err}");
+
+        // 2. 非字符串 photo_root（int / bool / array）
+        for bad_val in ["123", "true", "[\"a\"]"] {
+            let bad_type = ScratchDir::new("bad-photo-type");
+            write_file(
+                &bad_type.path().join("pac.at"),
+                &format!("name: \"bad\"\nphoto_root: {bad_val}\n"),
+            );
+            let e = bad_type.path().join("src/front/app.at");
+            write_file(&e, "widget App { view { text \"x\" {} } }\n");
+            let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
+            assert!(
+                err.contains("invalid photo_root"),
+                "photo_root: {bad_val} must be named-rejected, got: {err}"
+            );
+        }
+
+        // 3. 含 `..` 越界的 photo_root
+        let escape = ScratchDir::new("photo-escape");
+        write_file(
+            &escape.path().join("pac.at"),
+            "name: \"esc\"\nphoto_root: \"../outside\"\n",
+        );
+        let e = escape.path().join("src/front/app.at");
+        write_file(&e, "widget App { view { text \"x\" {} } }\n");
+        let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
+        assert!(err.contains(".."), "{err}");
+
+        // 4. 指向普通文件的 photo_root
+        let file_root = ScratchDir::new("photo-file");
+        let not_a_dir = file_root.path().join("not_a_dir.txt");
+        write_file(&not_a_dir, "plain file");
+        write_file(
+            &file_root.path().join("pac.at"),
+            "name: \"file-root\"\nphoto_root: \"not_a_dir.txt\"\n",
+        );
+        let e = file_root.path().join("src/front/app.at");
+        write_file(&e, "widget App { view { text \"x\" {} } }\n");
+        let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
+        assert!(err.contains("must name a directory"), "{err}");
+
+        // 5. 声明外置后端但缺失 api.at
+        let missing_ext = ScratchDir::new("missing-ext");
+        write_file(
+            &missing_ext.path().join("pac.at"),
+            "name: \"miss\"\nback: { project: \"../no-such-back\" }\n",
+        );
+        let e = missing_ext.path().join("src/front/app.at");
+        write_file(&e, "widget App { view { text \"x\" {} } }\n");
+        let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
+        assert!(err.contains("declared external backend"), "{err}");
+    }
+
+    /// V-02：同一单前端带后端+照片根包下核 merged 零 TCP（空图库 + 实图 + URL 基址一致性
+    /// + Drop 卸载）、split 真实回环（业务 API + 照片窗口读 + 同身份缩略图/原图字节）与
+    /// Drop 回收后再启恢复。
+    #[test]
+    #[cfg(feature = "ace-vue")]
+    fn plan146_topology_merged_zero_tcp_split_loopback_photo_and_cleanup() {
+        use std::io::{Read, Write};
+
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_BACK_TOPOLOGY",
+            "AUTO_PHOTO_ROOT",
+            "AUTO_HTTP_BASE",
+            "AUTO_HTTP_PORT",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+        ]);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear("AUTO_HTTP_BASE");
+        super::process_env::EnvGuard::clear("AUTO_HTTP_PORT");
+
+        let dir = ScratchDir::new("topo-full");
+        write_file(
+            &dir.path().join("pac.at"),
+            "name: \"photo-gallery\"\nversion: \"0.2.0\"\nscene: \"ui\"\nphoto_root: \"\"\n",
+        );
+        let entry = dir.path().join("src/front/app.at");
+        write_file(&entry, "widget App { view { text \"g\" {} } }\n");
+        let api = dir.path().join("src/back/api.at");
+        write_file(
+            &api,
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 42 }\n",
+        );
+        let empty_photos = dir.path().join("empty_photos");
+        std::fs::create_dir_all(&empty_photos).unwrap();
+        let real_photos = dir.path().join("real_photos");
+        std::fs::create_dir_all(&real_photos).unwrap();
+        std::fs::write(real_photos.join("alpha.png"), PNG_1PX).unwrap();
+        let win_body = r#"{"req":{"query":{"dir":"","search":"","sort":"mtime_desc"},"start":0,"limit":12,"snapshot":""}}"#;
+
+        // 1. merged + 空目录 → 零 TCP、诚实空图库
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
+        super::process_env::EnvGuard::set("AUTO_PHOTO_ROOT", empty_photos.to_str().unwrap());
+        let merged_empty =
+            super::prepare_checked_back_topology(&entry).expect("merged empty photo dir");
+        assert!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none());
+        assert!(auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        let sess = auto_ui_runtime::back_proxy::open_checked_file_session(
+            auto_ui_runtime::back_proxy::SessionSpec {
+                app_id: "checked-desktop".into(),
+                back_entry: api.clone(),
+            },
+        )
+        .expect("open merged session");
+        let scan = auto_ui_runtime::back_proxy::native_json_for_tests(
+            &sess,
+            "auto.http.get-json.v1",
+            "/api/photos/scan?dir=",
+            None,
+        )
+        .expect("merged scan empty");
+        assert!(
+            scan.contains("\"entries\":[]") && !scan.contains("\"root_missing\":true"),
+            "{scan}"
+        );
+        let ping = auto_ui_runtime::back_proxy::native_json_for_tests(
+            &sess,
+            "auto.http.get-json.v1",
+            "/api/ping",
+            None,
+        )
+        .expect("merged ping");
+        assert_eq!(ping.trim(), "42");
+        drop(sess);
+        drop(merged_empty);
+        assert!(
+            !auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"),
+            "Drop must unregister checked photos"
+        );
+
+        // 2. merged + 实图 + AUTO_HTTP_BASE → URL 前缀与前端同源解析一致
+        super::process_env::EnvGuard::set("AUTO_PHOTO_ROOT", real_photos.to_str().unwrap());
+        super::process_env::EnvGuard::set("AUTO_HTTP_BASE", "http://127.0.0.1:17833/");
+        let merged_real =
+            super::prepare_checked_back_topology(&entry).expect("merged real photo dir");
+        let sess = auto_ui_runtime::back_proxy::open_checked_file_session(
+            auto_ui_runtime::back_proxy::SessionSpec {
+                app_id: "checked-desktop".into(),
+                back_entry: api.clone(),
+            },
+        )
+        .expect("open merged session 2");
+        let win = auto_ui_runtime::back_proxy::native_json_for_tests(
+            &sess,
+            "auto.http.post-json.v1",
+            "/api/photos/window",
+            Some(win_body),
+        )
+        .expect("merged window");
+        assert!(
+            win.contains("\"status\":\"ok\"")
+                && win.contains("\"total\":1")
+                && win.contains("http://127.0.0.1:17833/apps/checked-desktop/api/photos/thumb/"),
+            "{win}"
+        );
+        drop(sess);
+        drop(merged_real);
+        super::process_env::EnvGuard::clear("AUTO_HTTP_BASE");
+
+        // 3. split → 真实回环应答 /api/ping + /api/photos/window + 同身份 /thumb & /full 字节
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
+        let split_guard =
+            super::prepare_checked_back_topology(&entry).expect("split topology starts");
+        let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
+            .expect("split base set");
+        let port: u16 = base
+            .split(':')
+            .nth(2)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+
+        let http_raw = |req: &str| -> Vec<u8> {
+            let mut stream =
+                std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect split proxy");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            buf
+        };
+
+        let ping_resp = String::from_utf8_lossy(&http_raw(
+            "GET /apps/checked-desktop/api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        ))
+        .into_owned();
+        assert!(
+            ping_resp.contains("200 OK") && ping_resp.ends_with("42"),
+            "split /api/ping: {ping_resp}"
+        );
+
+        let win_req = format!(
+            "POST /apps/checked-desktop/api/photos/window HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{win_body}",
+            win_body.len()
+        );
+        let win_raw = String::from_utf8_lossy(&http_raw(&win_req)).into_owned();
+        let (_, win_json_str) = win_raw.split_once("\r\n\r\n").expect("HTTP body");
+        let win_json: serde_json::Value =
+            serde_json::from_str(win_json_str).expect("valid window JSON");
+        assert_eq!(win_json["status"], "ok", "{win_json}");
+        assert_eq!(win_json["total"], 1, "{win_json}");
+        let item = &win_json["items"][0];
+        let full_url = item["full_url"].as_str().expect("full_url");
+        let thumb_url = item["thumb_url"].as_str().expect("thumb_url");
+        let expected_prefix = format!("http://127.0.0.1:{port}/apps/checked-desktop/api/photos/");
+        assert!(full_url.starts_with(&expected_prefix), "{full_url}");
+        assert!(thumb_url.starts_with(&expected_prefix), "{thumb_url}");
+        let full_path = full_url
+            .strip_prefix(&format!("http://127.0.0.1:{port}"))
+            .unwrap();
+        let full_bytes = http_raw(&format!(
+            "GET {full_path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ));
+        let full_head = String::from_utf8_lossy(&full_bytes[..full_bytes.len().min(128)]);
+        assert!(full_head.starts_with("HTTP/1.1 200"), "{full_head}");
+        assert!(
+            full_bytes.windows(8).any(|w| w == &PNG_1PX[..8]),
+            "split full image must serve real PNG bytes under same checked-desktop identity"
+        );
+
+        // 4. Drop 回收：环境变量还原、路由摘除（再请求返回 404）
+        drop(split_guard);
+        assert!(
+            auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none(),
+            "Drop must restore CHECKED_BACK_SPLIT_ENV"
+        );
+        let after_drop = String::from_utf8_lossy(&http_raw(
+            "GET /apps/checked-desktop/api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        ))
+        .into_owned();
+        assert!(
+            after_drop.contains("404"),
+            "removed app must not remain routed after drop: {after_drop}"
+        );
+
+        // 5. 回收后以有效配置再启恢复
+        let split_again =
+            super::prepare_checked_back_topology(&entry).expect("re-start after cleanup");
+        assert!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_some());
+        drop(split_again);
+    }
+
+    /// V-01/V-02：仅声明 `photo_root`（无 `src/back/api.at`）的包在 merged 下可打开进程内
+    /// 照片会话并保持越界拒绝，在 split 下因缺后端具名拒绝且不污染状态，随后可在 merged 恢复。
+    #[test]
+    #[cfg(feature = "ace-vue")]
+    fn plan146_photo_only_package_merged_works_and_split_refuses_cleanly() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_BACK_TOPOLOGY",
+            "AUTO_PHOTO_ROOT",
+            "AUTO_HTTP_BASE",
+            "AUTO_HTTP_PORT",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+        ]);
+        super::process_env::EnvGuard::clear("AUTO_PHOTO_ROOT");
+        super::process_env::EnvGuard::clear("AUTO_HTTP_BASE");
+        super::process_env::EnvGuard::clear("AUTO_HTTP_PORT");
+        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+
+        let dir = ScratchDir::new("photo-only-topo");
+        let photos = dir.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("sample.png"), PNG_1PX).unwrap();
+        write_file(
+            &dir.path().join("pac.at"),
+            "name: \"photo-only\"\nscene: \"ui\"\nphoto_root: \"photos\"\n",
+        );
+        let entry = dir.path().join("src/front/app.at");
+        write_file(&entry, "widget App { view { text \"po\" {} } }\n");
+
+        // split 缺后端 → 具名拒绝，不写 split env、不留照片登记
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
+        let err = super::prepare_checked_back_topology(&entry)
+            .err()
+            .expect("split without api.at must fail");
+        assert!(err.contains("requires a backend api.at"), "{err}");
+        assert!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none());
+        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+
+        // 切回 merged → 用 pac.at 相对 photo_root 登记并打开零 TCP 照片会话
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
+        let guard = super::prepare_checked_back_topology(&entry)
+            .expect("merged photo-only must succeed after split failure");
+        assert!(auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        let session = auto_ui_runtime::back_proxy::open_checked_photo_session("checked-desktop")
+            .expect("open photo-only session");
+        let scan = auto_ui_runtime::back_proxy::native_json_for_tests(
+            &session,
+            "auto.http.get-json.v1",
+            "/api/photos/scan?dir=",
+            None,
+        )
+        .expect("photo-only scan");
+        assert!(scan.contains("sample.png"), "{scan}");
+        // 受检边界不得放宽：越界 `dir=..` 仍拒绝
+        let escape_err = auto_ui_runtime::back_proxy::native_json_for_tests(
+            &session,
+            "auto.http.get-json.v1",
+            "/api/photos/scan?dir=..",
+            None,
+        )
+        .expect_err("dir=.. must be refused");
+        assert!(escape_err.contains("HTTP 400"), "{escape_err}");
+        drop(session);
+        drop(guard);
+        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+    }
+
+    /// V-02：文件授权门（`file-manager` 授予与非 `file-manager` 隔离、空根拒绝）及
+    /// 非法 `AUTO_PHOTO_ROOT` / 非法拓扑失败后状态洁净与再启恢复。
+    #[test]
+    #[cfg(feature = "ace-vue")]
+    fn plan146_file_manager_access_and_error_recovery() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_FILE_MANAGER_ROOT",
+            "AUTO_FILE_MANAGER_WRITES",
+            "AUTO_PHOTO_ROOT",
+            "AUTO_UI_BACK_TOPOLOGY",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+        ]);
+        super::process_env::EnvGuard::clear("AUTO_FILE_MANAGER_WRITES");
+        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+
+        let fm = ScratchDir::new("fm-access");
+        let sandbox = fm.path().join("sandbox");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        write_file(
+            &fm.path().join("pac.at"),
+            "name: \"file-manager\"\nscene: \"ui\"\n",
+        );
+        let fm_entry = fm.path().join("src/front/app.at");
+        write_file(&fm_entry, "widget App { view { text \"fm\" {} } }\n");
+        write_file(
+            &fm.path().join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 1 }\n",
+        );
+
+        // 1. 空白 AUTO_FILE_MANAGER_ROOT → 具名拒绝
+        super::process_env::EnvGuard::set("AUTO_FILE_MANAGER_ROOT", "   ");
+        let err = desktop_file_manager_access(&fm_entry).unwrap_err();
+        assert!(err.to_string().contains("must name a directory"), "{err}");
+
+        // 2. 合法目录授予 file-manager
+        super::process_env::EnvGuard::set("AUTO_FILE_MANAGER_ROOT", sandbox.to_str().unwrap());
+        let granted = desktop_file_manager_access(&fm_entry)
+            .expect("valid file-manager grant")
+            .expect("grant present");
+        assert_eq!(granted.0.canonicalize().ok(), sandbox.canonicalize().ok());
+
+        // 3. 非 file-manager 应用不继承该授权
+        let other = ScratchDir::new("non-fm");
+        write_file(&other.path().join("pac.at"), "name: \"other-app\"\n");
+        let other_entry = other.path().join("src/front/app.at");
+        write_file(&other_entry, "widget App { view { text \"o\" {} } }\n");
+        assert!(desktop_file_manager_access(&other_entry).unwrap().is_none());
+
+        // 4. 非照片应用（pac.at 未声明 photo_root）在环境有 AUTO_PHOTO_ROOT 时不误登记照片服务；
+        //    声明了 photo_root: "" 的应用遇非法 AUTO_PHOTO_ROOT（指向普通文件）→ 具名拒绝，不留脏状态，随后合法恢复。
+        let bad_file = fm.path().join("plain.txt");
+        write_file(&bad_file, "x");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
+        super::process_env::EnvGuard::set("AUTO_PHOTO_ROOT", bad_file.to_str().unwrap());
+        let non_photo_guard = super::prepare_checked_back_topology(&fm_entry)
+            .expect("non-photo manifest app ignores ambient AUTO_PHOTO_ROOT");
+        assert!(!non_photo_guard.photo_registered());
+        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        drop(non_photo_guard);
+
+        let photo_app = ScratchDir::new("photo-bad-env");
+        write_file(
+            &photo_app.path().join("pac.at"),
+            "name: \"photo-app\"\nphoto_root: \"\"\n",
+        );
+        let photo_entry = photo_app.path().join("src/front/app.at");
+        write_file(&photo_entry, "widget App { view { text \"p\" {} } }\n");
+        let err = super::prepare_checked_back_topology(&photo_entry)
+            .err()
+            .expect("file AUTO_PHOTO_ROOT must fail for photo_root-declaring app");
+        assert!(err.contains("must name a directory"), "{err}");
+        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+
+        super::process_env::EnvGuard::clear("AUTO_PHOTO_ROOT");
+        let recovered = super::prepare_checked_back_topology(&photo_entry)
+            .expect("valid restart after bad AUTO_PHOTO_ROOT");
+        assert!(recovered.photo_registered());
+        drop(recovered);
+    }
+
+    /// §3 / V-04 定位边界：`AUTO_UI_ACE_ENTRY_TRACE` 在不改动桌面子进程无 stdout 约定的前提下
+    /// 持久记录分流车道、触发原因、拓扑与拒绝阶段。
+    #[test]
+    #[cfg(feature = "ace-vue")]
+    fn plan146_entry_trace_records_lane_topology_and_refusal() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            "AUTO_UI_BACK_TOPOLOGY",
+            "AUTO_UI_ACE_ENTRY_TRACE",
+            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
+        ]);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
+
+        let dir = ScratchDir::new("trace");
+        let trace_file = dir.path().join("trace.jsonl");
+        super::process_env::EnvGuard::set("AUTO_UI_ACE_ENTRY_TRACE", trace_file.to_str().unwrap());
+
+        // 1. 仅声明 photo_root 的包在 split 下于拓扑阶段具名拒，并记录 package/photo_root + topology_failed
+        let pkg = dir.path().join("photo_pkg");
+        write_file(
+            &pkg.join("pac.at"),
+            "name: \"trace-photo\"\nphoto_root: \"\"\n",
+        );
+        let entry = pkg.join("src/front/app.at");
+        write_file(&entry, "widget App { view { text \"t\" {} } }\n");
+        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
+        let err = super::run_ace_entry_file(entry.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("requires a backend api.at"), "{err}");
+
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&trace_file)
+            .expect("trace file written")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid trace json"))
+            .collect();
+        assert!(lines.len() >= 2, "{lines:?}");
+        assert_eq!(lines[0]["lane"], "package");
+        assert_eq!(lines[0]["stage"], "route_decided");
+        assert_eq!(lines[0]["reasons"], serde_json::json!(["photo_root"]));
+        assert_eq!(lines[1]["stage"], "topology_failed");
+        assert!(lines[1]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("requires a backend api.at"));
     }
 }

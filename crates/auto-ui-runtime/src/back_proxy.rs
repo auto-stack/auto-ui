@@ -634,6 +634,21 @@ fn file_nonce() -> std::io::Result<String> {
     Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
 }
 
+#[cfg(feature = "ace-bridge")]
+fn open_photo_only_session(
+    shared: &Arc<ProxyShared>,
+    app_id: &str,
+) -> std::io::Result<FileBackendSession> {
+    let key = format!("{FILE_SESSION_PREFIX}{}", file_nonce()?);
+    Ok(FileBackendSession {
+        key,
+        port: 0,
+        access: Arc::new(FileSession::default()),
+        shared: shared.clone(),
+        app_id: app_id.to_string(),
+    })
+}
+
 fn open_file_session(
     shared: &Arc<ProxyShared>,
     port: u16,
@@ -904,6 +919,24 @@ fn route_request(shared: &ProxyShared, req: &ParsedRequest) -> ProxyReply {
 #[cfg(feature = "ace-bridge")]
 pub fn register_checked_photos(app_id: &str, photo_root: Option<String>, base: &str) {
     native_files::add_native_photo(app_id, photo_root, base);
+}
+
+/// PLAN-146：卸载受检桌面进程内共享态上该应用身份的照片登记。
+#[cfg(feature = "ace-bridge")]
+pub fn unregister_checked_photos(app_id: &str) {
+    native_files::remove_native_photo(app_id);
+}
+
+/// PLAN-146：检查该应用身份是否已登记受检照片服务。
+#[cfg(feature = "ace-bridge")]
+pub fn has_checked_photos(app_id: &str) -> bool {
+    native_files::has_native_photo(app_id)
+}
+
+/// PLAN-146：打开仅服务 `/api/photos/*` 的进程内受检会话（零 TCP、不启 VM 后端线程）。
+#[cfg(feature = "ace-bridge")]
+pub fn open_checked_photo_session(app_id: &str) -> std::io::Result<FileBackendSession> {
+    native_files::open_photo_only(app_id).map_err(std::io::Error::other)
 }
 
 /// PLAN-1135：在受检桌面的进程内共享态上开一个后端会话——生产

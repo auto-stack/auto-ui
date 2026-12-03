@@ -1074,6 +1074,15 @@ impl AcGuestEngine {
         Ok(())
     }
 
+    /// PLAN-146: attach an in-process photo-only backend session when a desktop
+    /// package declares `photo_root` without `src/back/api.at`.
+    pub fn set_photo_backend(&mut self, app_id: &str) -> Result<(), String> {
+        if let Some(runtime) = self.host.as_mut() {
+            runtime.provider_mut().set_photo_backend(app_id)?;
+        }
+        Ok(())
+    }
+
     /// PLAN-1172: in-flight suspended dispatches of one instance.
     pub fn host_in_flight(&self, identity: &str) -> usize {
         let index = self.instance_index(identity).unwrap_or(usize::MAX);
