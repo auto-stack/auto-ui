@@ -12,7 +12,7 @@
 // original implementation.
 
 pub mod fold;
-mod ape;
+pub mod ape;
 pub mod highlight;
 pub mod render;
 // Plan 673 T-04: self-implemented lightweight rope (document source of
