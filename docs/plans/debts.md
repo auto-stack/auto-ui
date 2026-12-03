@@ -292,3 +292,9 @@
 - **来源**为 PLAN-137 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 8 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_searchable_select.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖同名选项按 ID 选择、禁用跳过、清空与拒绝、IME 与键盘 Esc/焦点返回、同 revision 重排废弃旧动作、隔离 AutoCharts CSV 类别映射、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+
+## DEBT-019 FormFieldLayout 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
+
+- **来源**为 PLAN-138 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
+- **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 9 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
+- **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_form_field.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖同名双字段独立关系、校验失败焦点与负控、PromptDialog 与 PropertyInspector 迁移消费者、NumericField/DatePicker/SearchableSelect 组合、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。

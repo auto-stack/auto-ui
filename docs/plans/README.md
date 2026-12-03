@@ -19,7 +19,7 @@
 | [129 SearchField / FilterBar](archived/129-search-field-and-filter-bar.md) | 已交付归档，r1，8/8，交付 `3cdc168c`。Windows VM 和 Vue 定向验收通过，027 与 AssetBrowser 已接入正式包。Linux 两轨与 Vue 浏览器 MCP 驱动见 [DEBT-016](debts.md#debt-016-searchfield--filterbar-的-linux-平台验收与-vue-浏览器-mcp-驱动) |
 | [130 FontPicker](archived/130-font-picker.md) | r1、8/8，已交付 `74e8a391`。字体列表、真实预览、受控选择及 Reader 适配说明 |
 | [137 ComboBox](archived/137-searchable-combobox.md) | 已归档 `d7668f7a`（r2、8/8，Windows 两门通过，Linux 与浏览器 MCP 转 DEBT）。 |
-| [138 FormField](138-form-field.md) | r2、0/8。共用字段、错误与焦点。其 ComboBox 联验接 137 可消费版本。 |
+| [138 FormField](archived/138-form-field.md) | 已归档 `a90b7b60`（r2、8/8，Windows 两门通过，PromptDialog/PropertyInspector 已迁移，Linux 与浏览器 MCP 转 DEBT-019）。 |
 | [139 正式图表包](139-official-chart-widgets.md) | r2、0/8。四图种正式发布、024 接入和 AutoCharts 隔离验证，可独立启动。 |
 | [140 MapView](140-map-view-and-autoweather.md) | r2、0/8。离线 GeoJSON、视口操作与 AutoWeather 城市列表实际接入，可独立启动。 |
 
