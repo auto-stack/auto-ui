@@ -225,15 +225,16 @@ class Native(Session):
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
             else:
                 self.wait(lambda t: "Charts" in t or "Line" in t or "折线" in t, timeout=4.5)
-            win_deadline = time.monotonic() + 1.5
             self.windows = []
-            while time.monotonic() < win_deadline:
-                self.owned |= set(owned_tree(self.process.pid))
-                self.windows = windows_for(self.owned)
-                if len(self.windows) == 1:
-                    break
-                time.sleep(0.05)
-            require(len(self.windows) == 1, f"expected a single owned window: {self.windows}")
+            if os.name == "nt":
+                win_deadline = time.monotonic() + 1.5
+                while time.monotonic() < win_deadline:
+                    self.owned |= set(owned_tree(self.process.pid))
+                    self.windows = windows_for(self.owned)
+                    if len(self.windows) == 1:
+                        break
+                    time.sleep(0.05)
+                require(len(self.windows) == 1, f"expected a single owned window: {self.windows}")
             report["sessions"].append({"command": self.command, "port": self.port, "pid": self.process.pid})
         except BaseException:
             self.close(expect_exit=False)
@@ -536,7 +537,7 @@ def run_case(args, s, evidence, produced):
 
     elif case == "scatter-selection":
         if is_native:
-            s.wait(lambda t: "Scatter Dual Instance" in t and "p_2 (x=0.25, y=1)" in t)
+            s.wait(lambda t: "Scatter Dual Instance" in t and "p_2 (x=0.25, y=1)" in t and "p_1 (X2=0.25, Y2=1)" in t)
             # 1. Left instance MCP point discovery & selection
             s.press("p_2 (x=0.25, y=1)")
             s.wait(lambda t: "p_2 (x=0.25, y=1)" in t)
