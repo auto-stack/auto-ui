@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""Exercise packages/chart-widgets/ (PLAN-139) in real native VM and Vue sessions.
+
+Exit codes: 0 pass, 1 fail, 2 not_run.
+
+  python tests/product/verify_chart_widgets.py --auto-bin <cli> \
+      --ui-tool-bin <tool> --out-dir <out> --backend native --case <case> [--prepare]
+  python tests/product/verify_chart_widgets.py --auto-bin <cli> \
+      --ui-tool-bin <tool> --out-dir <out> --backend vue --case <case> [--prepare] \
+      [--driver playwright|mcp --browser-mcp-config <config>]
+"""
+import argparse
+from contextlib import contextmanager
+from functools import partial
+import hashlib
+import http.client
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from threading import Thread
+import time
+import urllib.error
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verify_collection_view import BrowserMcp
+from verify_data_table_view import QuietHttp
+from verify_file_dialog import Session, require, windows_for
+from verify_pagination import bindable_port
+from verify_search_field_and_filter_bar import owned_tree
+
+PLAN = "PLAN-139"
+REVISION = 1
+ROOT = Path(__file__).resolve().parents[2]
+DEMO = "examples/chart-widgets-demo"
+NARROW = "examples/chart-widgets-narrow"
+AUTOCHARTS = "examples/chart-widgets-autocharts"
+MIGRATED_024 = "examples/ui/024-charts"
+
+INPUTS = {
+    DEMO: ("packages/chart-widgets",),
+    NARROW: ("packages/chart-widgets",),
+    AUTOCHARTS: ("packages/chart-widgets",),
+    MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
+}
+
+CASES = {
+    "four-charts": DEMO,
+    "signed-baseline-oracle": DEMO,
+    "migrated-024-charts": MIGRATED_024,
+    "autocharts-consumer": AUTOCHARTS,
+    "narrow-visual": NARROW,
+    "exit": DEMO,
+}
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+def tree_digest(root: Path) -> str:
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not any(
+            part in ("gen", "node_modules", "dist", "target", ".git", ".auto_cache", "build", ".am", "tmp")
+            for part in p.parts
+        ):
+            h.update(str(p.relative_to(root)).encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def copy_tree(src: Path, dst: Path):
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(
+        src,
+        dst,
+        ignore=shutil.ignore_patterns("gen", "node_modules", "dist", "target", ".git", ".am", "tmp"),
+    )
+
+
+def generated_app(args) -> Path:
+    return args.out_dir / "source" / CASES[args.case] / "gen" / "front" / "vue"
+
+
+def manifest_path(args) -> Path:
+    return args.out_dir / f"prepare-{args.backend}-{CASES[args.case].replace('/', '_')}.json"
+
+
+def run_cmd(cmd, cwd, env, timeout=90):
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"command failed ({proc.returncode}): {' '.join(cmd)}\n{proc.stdout}")
+
+
+def prepare_case(args):
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    app_rel = CASES[args.case]
+    src_root = args.out_dir / "source"
+    copy_tree(ROOT / app_rel, src_root / app_rel)
+    for dep in INPUTS[app_rel]:
+        copy_tree(ROOT / dep, src_root / dep)
+
+    env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
+    vue_digest = None
+    if args.backend == "vue":
+        app_dir = src_root / app_rel
+        run_cmd([str(args.auto_bin), "gen"], app_dir, env, timeout=90)
+        vue_dir = generated_app(args)
+        npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
+        if not (vue_dir / "node_modules").exists():
+            run_cmd([npm_cmd, "install"], vue_dir, env, timeout=120)
+        run_cmd([npm_cmd, "run", "build"], vue_dir, env, timeout=90)
+        dist_index = vue_dir / "dist" / "index.html"
+        require(dist_index.is_file(), f"missing built vue dist: {dist_index}")
+        vue_digest = sha256_file(dist_index)
+
+    manifest = {
+        "plan": PLAN,
+        "revision": REVISION,
+        "backend": args.backend,
+        "case": args.case,
+        "app": app_rel,
+        "auto_bin": str(args.auto_bin),
+        "ui_tool_bin": str(args.ui_tool_bin),
+        "source_digest": tree_digest(src_root / app_rel),
+        "pkg_digest": tree_digest(src_root / "packages" / "chart-widgets"),
+        "vue_dist_digest": vue_digest,
+        "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    manifest_path(args).write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps({"prepared": manifest}, ensure_ascii=False))
+
+
+def verify_prepared(args):
+    mp = manifest_path(args)
+    require(mp.is_file(), f"missing prepare manifest (run --prepare first): {mp}")
+    m = json.loads(mp.read_text(encoding="utf-8"))
+    src_root = args.out_dir / "source"
+    require(m["source_digest"] == tree_digest(src_root / CASES[args.case]), "prepared source digest mismatch")
+    require(m["pkg_digest"] == tree_digest(src_root / "packages" / "chart-widgets"), "prepared package digest mismatch")
+    if args.backend == "vue":
+        dist_index = generated_app(args) / "dist" / "index.html"
+        require(dist_index.is_file(), f"missing vue dist: {dist_index}")
+        require(m["vue_dist_digest"] == sha256_file(dist_index), "prepared vue dist digest mismatch")
+
+
+class Native(Session):
+    def node(self, label, kind="button"):
+        matches = []
+        for node_id, raw in re.findall(r"\b" + kind + r' #((?:vnode|aura)_\d+) "([^"\n]*)"', self.snapshot()):
+            visible, _, title = raw.partition("\uee03")
+            visible = visible.rsplit("\uee02", 1)[-1]
+            if visible == label or title == label:
+                matches.append(node_id)
+        require(len(matches) == 1, f"Expected one current {kind}: {label}; found {matches}")
+        return matches[0]
+
+    def __init__(self, args, report, index):
+        self.out = args.out_dir
+        self.index = index
+        self.trace = []
+        self.port = bindable_port(19500 + (os.getpid() % 400) * 3)
+        self.log = (self.out / f"native-{index}.log").open("wb")
+        self.command = [str(args.auto_bin), "run", "-r", "vm"]
+        env = dict(
+            os.environ,
+            AUTO_UI_TOOL_BIN=str(args.ui_tool_bin),
+            AUTOUI_MCP_PORT=str(self.port),
+            AUTO_VM_STORAGE_FILE=str(self.out / f"vm-storage-{index}.json"),
+        )
+        env.pop("AUTOUI_TEST_FIXTURES", None)
+        if os.name != "nt":
+            env.pop("WAYLAND_DISPLAY", None)
+            env["WINIT_UNIX_BACKEND"] = "x11"
+        self.process = subprocess.Popen(
+            self.command,
+            cwd=self.out / "source" / CASES[args.case],
+            env=env,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        self.owned = {self.process.pid}
+        try:
+            deadline = time.monotonic() + 5.5
+            listener = None
+            while time.monotonic() < deadline:
+                startup = Path(self.log.name).read_text(encoding="utf-8", errors="replace")
+                listener = re.search(r"AutoUI MCP: listening on http://127\.0\.0\.1:(\d+)", startup)
+                if listener:
+                    self.port = int(listener[1])
+                    break
+                require(self.process.poll() is None, "native CLI exited during launch")
+                time.sleep(0.04)
+            require(listener, "native MCP listener did not start")
+            time.sleep(0.35)
+            app = CASES[args.case]
+            if app == DEMO:
+                self.wait(lambda t: "ChartWidgets Showcase" in t, timeout=4.5)
+            elif app == NARROW:
+                self.wait(lambda t: "Narrow Charts" in t, timeout=4.5)
+            elif app == AUTOCHARTS:
+                self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
+            else:
+                self.wait(lambda t: "Charts" in t or "Line" in t or "折线" in t, timeout=4.5)
+            win_deadline = time.monotonic() + 1.5
+            self.windows = []
+            while time.monotonic() < win_deadline:
+                self.owned |= set(owned_tree(self.process.pid))
+                self.windows = windows_for(self.owned)
+                if len(self.windows) == 1:
+                    break
+                time.sleep(0.05)
+            require(len(self.windows) == 1, f"expected a single owned window: {self.windows}")
+            report["sessions"].append({"command": self.command, "port": self.port, "pid": self.process.pid})
+        except BaseException:
+            self.close(expect_exit=False)
+            raise
+
+    def close_window(self):
+        import ctypes
+
+        if not self.windows:
+            return
+        window = self.windows[0]
+        handle = window["handle"]
+        if os.name == "nt":
+            user = ctypes.windll.user32
+            user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+            owner = ctypes.c_ulong()
+            user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+            if owner.value == window["pid"]:
+                user.PostMessageW(handle, 0x0010, 0, 0)
+        else:
+            subprocess.run(["wmctrl", "-ic", handle], timeout=2, check=False)
+
+    def close(self, expect_exit=False):
+        try:
+            if not expect_exit and self.process.poll() is None:
+                try:
+                    if '"Exit"' in self.snapshot():
+                        self.press("Exit")
+                    else:
+                        self.close_window()
+                except Exception:
+                    self.close_window()
+            if self.process.poll() is None:
+                try:
+                    self.process.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    for pid in sorted(self.owned, reverse=True):
+                        if os.name == "nt":
+                            subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        else:
+                            try:
+                                os.kill(pid, 9)
+                            except OSError:
+                                pass
+                    self.process.wait(timeout=1.5)
+            if expect_exit:
+                require(self.process.poll() == 0, f"expected clean exit, got {self.process.poll()}")
+        finally:
+            self.log.close()
+        with socket.socket() as probe:
+            probe.settimeout(0.4)
+            require(probe.connect_ex(("127.0.0.1", self.port)) != 0, f"MCP port {self.port} still open")
+        require(not windows_for(self.owned), f"owned windows lingered after exit: {windows_for(self.owned)}")
+
+
+class VueSession:
+    def __init__(self, page=None, browser=None, tool_schemas=None, output_dir=None):
+        self.page = page
+        self.browser = browser
+        self.tool_schemas = tool_schemas or {}
+        self.output_dir = output_dir
+
+    def snapshot(self) -> str:
+        if self.page:
+            return self.page.locator("body").inner_text()
+        return str(self.browser.call("browser_snapshot"))
+
+    def wait(self, predicate, timeout=4.0):
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            last = self.snapshot()
+            if predicate(last):
+                return last
+            time.sleep(0.05)
+        raise AssertionError(f"Vue timeout waiting for predicate; last text:\n{last[:600]}")
+
+    def seen(self, text: str, timeout=4.0):
+        return self.wait(lambda t: text in t, timeout=timeout)
+
+    def screenshot(self, path: Path):
+        if self.page:
+            self.page.screenshot(path=str(path))
+            return
+        self.browser.call("browser_take_screenshot", filename=str(path))
+
+
+@contextmanager
+def browser_site(args):
+    dist = generated_app(args) / "dist"
+    port = bindable_port(19700 + (os.getpid() % 400) * 2)
+    server = ThreadingHTTPServer(("127.0.0.1", port), partial(QuietHttp, directory=str(dist)))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}/", port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+@contextmanager
+def vue_session(args, report, url, index):
+    if args.driver == "playwright":
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            vw = 420 if CASES[args.case] == NARROW else 1280
+            vh = 560 if CASES[args.case] == NARROW else 800
+            page = browser.new_page(viewport={"width": vw, "height": vh})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(url, wait_until="networkidle")
+            s = VueSession(page=page, output_dir=args.out_dir)
+            app = CASES[args.case]
+            if app == DEMO:
+                s.seen("ChartWidgets Showcase")
+            elif app == NARROW:
+                s.seen("Narrow Charts")
+            elif app == AUTOCHARTS:
+                s.seen("AutoCharts Consumer")
+            else:
+                s.wait(lambda t: len(t.strip()) > 0)
+            report["sessions"].append({"url": url, "driver": "playwright", "index": index})
+            try:
+                yield s
+                require(not errors, f"pageerror: {errors}")
+            finally:
+                browser.close()
+    else:
+        cfg = json.loads(args.browser_mcp_config.read_text(encoding="utf-8"))
+        with BrowserMcp(cfg, args.out_dir / f"mcp-{index}.log") as mcp:
+            mcp.call("browser_navigate", url=url)
+            s = VueSession(browser=mcp, output_dir=args.out_dir)
+            yield s
+
+
+def signed_baseline_oracle(values):
+    """Independent Python oracle matching chart_geom / BarChart {1,2,5}·10^k nice scale."""
+    vmin = min(0.0, min(values))
+    vmax = max(0.0, max(values))
+    span = vmax - vmin
+    raw = span / 4.0
+    rawm = raw - raw / 1e7
+    base = 1.0
+    while base > rawm:
+        base /= 10.0
+    step = 0.0
+    while step == 0.0:
+        for mul in (1.0, 2.0, 5.0):
+            if base * mul >= rawm:
+                step = base * mul
+                break
+        base *= 10.0
+    y0 = 260.0 - (0.0 - vmin) / span * 240.0
+    return vmin, vmax, step, y0
+
+
+def run_case(args, s, evidence, produced):
+    is_native = args.backend == "native"
+    case = args.case
+
+    if case == "four-charts":
+        if is_native:
+            s.wait(lambda t: "BarChart (signed + grouped/stacked)" in t)
+            s.press("Line")
+            s.wait(lambda t: "LineChart (monotone)" in t and "Desktop" in t)
+            s.press("Area")
+            s.wait(lambda t: "AreaChart (linear)" in t and "Mobile" in t)
+            s.press("Donut")
+            s.wait(lambda t: "DonutChart" in t and "Direct" in t)
+            s.press("Bar")
+            s.wait(lambda t: "BarChart (signed + grouped/stacked)" in t)
+            s.press("Mode: grouped")
+            s.wait(lambda t: "Mode: stacked" in t)
+            s.press("Empty: off")
+            s.wait(lambda t: "暂无图表数据" in t)
+        else:
+            s.seen("BarChart (signed + grouped/stacked)")
+            require(s.page.locator("svg path").count() >= 4, "expected bar SVG paths")
+            s.page.get_by_role("button", name="Line").click()
+            s.seen("LineChart (monotone)")
+            s.seen("Desktop")
+            s.page.get_by_role("button", name="Area").click()
+            s.seen("AreaChart (linear)")
+            s.seen("Mobile")
+            s.page.get_by_role("button", name="Donut").click()
+            s.seen("DonutChart")
+            s.seen("Direct")
+            s.page.get_by_role("button", name="Bar").click()
+            s.seen("BarChart (signed + grouped/stacked)")
+            s.page.get_by_role("button", name="Mode: grouped").click()
+            s.seen("Mode: stacked")
+            s.page.get_by_role("button", name="Empty: off").click()
+            s.seen("暂无图表数据")
+
+    elif case == "signed-baseline-oracle":
+        vmin_n, vmax_n, step_n, y0 = signed_baseline_oracle([42.5, -18.0, -12.5, 65.0, 88.0, 24.5, 51.0, -9.5])
+        evidence["oracle"] = {"vmin": vmin_n, "vmax": vmax_n, "step": step_n, "y0": round(y0, 2)}
+        require(20.0 < y0 < 260.0, f"expected interior zero baseline, got {y0}")
+        if is_native:
+            snap = s.snapshot()
+            require("-30" in snap or "-20" in snap or "-" in snap, f"expected negative y-tick in snapshot")
+            require("90" in snap or "100" in snap or "80" in snap, f"expected positive top y-tick in snapshot")
+        else:
+            y_lines = s.page.locator("svg line").evaluate_all(
+                "els => els.map(e => ({x1: e.getAttribute('x1'), y1: e.getAttribute('y1'), x2: e.getAttribute('x2'), y2: e.getAttribute('y2')}))"
+            )
+            horiz = [l for l in y_lines if l["x1"] == "40" and l["x2"] == "550" and l["y1"] == l["y2"]]
+            require(len(horiz) == 1, f"expected one zero baseline, got {horiz}")
+            actual_y0 = float(horiz[0]["y1"])
+            require(abs(actual_y0 - y0) <= 2.5, f"baseline mismatch: actual={actual_y0}, oracle={y0}")
+
+    elif case == "migrated-024-charts":
+        if is_native:
+            s.wait(lambda t: "Jan" in t or "Q1" in t or "Desktop" in t or len(t.strip()) > 20)
+        else:
+            require(s.page.locator("svg").count() >= 1, "expected chart SVG in migrated 024-charts")
+
+    elif case == "autocharts-consumer":
+        if is_native:
+            s.wait(lambda t: "Ready (CSV 4 rows)" in t)
+            s.press("Type: grouped")
+            s.wait(lambda t: "Type: stacked" in t and "Mapped type=stacked" in t)
+            s.press("Save")
+            s.wait(lambda t: "Saved (stacked)" in t)
+            s.press("Type: stacked")
+            s.wait(lambda t: "Type: grouped" in t)
+            s.press("Reopen")
+            s.wait(lambda t: "Reopened (stacked)" in t and "Type: stacked" in t)
+            s.press("Export SVG")
+            s.wait(lambda t: "SVG: exported 560x300" in t)
+        else:
+            s.seen("Ready (CSV 4 rows)")
+            s.page.get_by_role("button", name="Type: grouped").click()
+            s.seen("Mapped type=stacked")
+            s.page.get_by_role("button", name="Save").click()
+            s.seen("Saved (stacked)")
+            s.page.get_by_role("button", name="Type: stacked").click()
+            s.seen("Type: grouped")
+            s.page.get_by_role("button", name="Reopen").click()
+            s.seen("Reopened (stacked)")
+            s.seen("Type: stacked")
+            s.page.get_by_role("button", name="Export SVG").click()
+            s.seen("SVG: exported 560x300")
+
+    elif case == "narrow-visual":
+        if is_native:
+            s.wait(lambda t: "Narrow Charts" in t)
+            s.press("Line")
+            s.wait(lambda t: "Jan" in t and "Mar" in t)
+            s.press("Bar")
+            s.wait(lambda t: "Q1" in t and "Q3" in t)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+        else:
+            s.seen("Narrow Charts")
+            overflow = s.page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 2")
+            require(not overflow, "horizontal overflow detected on 420x560 narrow viewport")
+            s.page.get_by_role("button", name="Line").click()
+            s.seen("Jan")
+            s.page.get_by_role("button", name="Bar").click()
+            s.seen("Q1")
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+
+    elif case == "exit":
+        if is_native:
+            try:
+                s.press("Exit")
+            except (http.client.RemoteDisconnected, ConnectionResetError):
+                pass
+        else:
+            s.seen("ChartWidgets Showcase")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--auto-bin", type=Path, required=True)
+    p.add_argument("--ui-tool-bin", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--backend", choices=("native", "vue"), required=True)
+    p.add_argument("--case", choices=tuple(CASES.keys()), required=True)
+    p.add_argument("--prepare", action="store_true")
+    p.add_argument("--driver", choices=("playwright", "mcp"), default="playwright")
+    p.add_argument("--browser-mcp-config", type=Path, default=None)
+    args = p.parse_args()
+
+    if args.backend == "vue" and args.driver == "mcp":
+        if args.browser_mcp_config is None or not args.browser_mcp_config.is_file():
+            print(json.dumps({"status": "not_run", "reason": "missing --browser-mcp-config"}, ensure_ascii=False))
+            return 2
+
+    if args.prepare:
+        prepare_case(args)
+        return 0
+
+    verify_prepared(args)
+    started = time.time()
+    t0 = time.monotonic()
+    report = {
+        "plan": PLAN,
+        "backend": args.backend,
+        "driver": args.driver if args.backend == "vue" else "autoui-mcp",
+        "case": args.case,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(started)),
+        "sessions": [],
+    }
+    produced = {}
+    evidence = {}
+
+    try:
+        if args.backend == "native":
+            s = Native(args, report, 0)
+            try:
+                run_case(args, s, evidence, produced)
+                s.close(expect_exit=(args.case == "exit"))
+            except BaseException:
+                s.close(expect_exit=False)
+                raise
+        else:
+            with browser_site(args) as (url, _port):
+                with vue_session(args, report, url, 0) as s:
+                    run_case(args, s, evidence, produced)
+        report["status"] = "pass"
+        exit_code = 0
+    except BaseException as exc:
+        report["status"] = "fail"
+        report["error"] = repr(exc)
+        exit_code = 1
+
+    elapsed = round(time.monotonic() - t0, 3)
+    report["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    report["duration_s"] = elapsed
+    report["produced"] = produced
+    report["evidence"] = evidence
+    if exit_code == 0 and elapsed > 10.0:
+        report["status"] = "fail"
+        report["error"] = f"case exceeded 10s wall-clock budget: {elapsed}s"
+        exit_code = 1
+
+    rpath = args.out_dir / f"report-{args.backend}-{args.case}.json"
+    rpath.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False))
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

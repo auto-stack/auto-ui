@@ -1,0 +1,11 @@
+name: "chart_widgets_demo"
+version: "0.1.0"
+description: "Official chart-widgets package showcase"
+scene: "ui"
+render: "vue"
+title: "ChartWidgets Demo"
+desktop: "true"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}

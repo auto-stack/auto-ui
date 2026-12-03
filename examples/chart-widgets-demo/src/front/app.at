@@ -1,0 +1,117 @@
+// examples/chart-widgets-demo/app.at — PLAN-139 official chart-widgets showcase
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, ShowBar, ShowLine, ShowArea, ShowDonut, ToggleStacked, ToggleEmpty, Exit }
+
+    model {
+        activeTab str = "bar"
+        barType str = "grouped"
+        showEmpty bool = false
+        sales List = [
+            { q: "Q1", a: 120, b: 85 },
+            { q: "Q2", a: 180, b: 110 },
+            { q: "Q3", a: 95, b: 140 },
+            { q: "Q4", a: 240, b: 195 }
+        ]
+        signedRows List = [
+            ["Q1", "42.5", "-18.0"],
+            ["Q2", "-12.5", "65.0"],
+            ["Q3", "88.0", "24.5"],
+            ["Q4", "51.0", "-9.5"]
+        ]
+        signedKeys List<str> = ["q", "net", "delta"]
+        signedFields List<str> = ["net", "delta"]
+        signedLabels List<str> = ["Net", "Delta"]
+        trend List = [
+            { m: "Jan", v: 32, w: 18 },
+            { m: "Feb", v: 45, w: 26 },
+            { m: "Mar", v: 39, w: 34 },
+            { m: "Apr", v: 64, w: 48 }
+        ]
+        mix List = [
+            { name: "Direct", value: 42 },
+            { name: "Organic", value: 28 },
+            { name: "Referral", value: 18 },
+            { name: "Partner", value: 12 }
+        ]
+        subtitleText str = "BarChart (signed + grouped/stacked)"
+    }
+
+    computed {
+        bar_mode_label => if .barType == "stacked" { "Mode: stacked" } else { "Mode: grouped" }
+        empty_label => if .showEmpty { "Empty: on" } else { "Empty: off" }
+    }
+
+    on {
+        .ShowBar -> {
+            .activeTab = "bar"
+            .subtitleText = "BarChart (signed + grouped/stacked)"
+        }
+        .ShowLine -> {
+            .activeTab = "line"
+            .subtitleText = "LineChart (monotone)"
+        }
+        .ShowArea -> {
+            .activeTab = "area"
+            .subtitleText = "AreaChart (linear)"
+        }
+        .ShowDonut -> {
+            .activeTab = "donut"
+            .subtitleText = "DonutChart"
+        }
+        .ToggleStacked -> {
+            if .barType == "grouped" {
+                .barType = "stacked"
+            } else {
+                .barType = "grouped"
+            }
+        }
+        .ToggleEmpty -> {
+            .showEmpty = !(.showEmpty)
+        }
+        .Exit -> {
+            Process.exit(0)
+        }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "ChartWidgets Showcase" { style: "text-lg font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button "Bar" { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .ShowBar }
+                    button "Line" { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .ShowLine }
+                    button "Area" { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .ShowArea }
+                    button "Donut" { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .ShowDonut }
+                    button .bar_mode_label { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .ToggleStacked }
+                    button .empty_label { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-3 py-1.5 text-xs rounded-md border", onclick: .Exit }
+                }
+            }
+
+            chart-frame (title: "Official ChartFrame", subtitle: .subtitleText, empty: .showEmpty, emptyLabel: "暂无图表数据") {
+                if .activeTab == "bar" {
+                    col (style: "w-full gap-4") {
+                        if .barType == "grouped" {
+                            bar-chart (keysText: .signedKeys, rowsText: .signedRows, index: "q", fields: .signedFields, labels: .signedLabels, type: "grouped") {}
+                        } else {
+                            bar-chart (keysText: .signedKeys, rowsText: .signedRows, index: "q", fields: .signedFields, labels: .signedLabels, type: "stacked") {}
+                        }
+                    }
+                } else {
+                    if .activeTab == "line" {
+                        line-chart (data: .trend, index: "m", fields: ["v", "w"], labels: ["Desktop", "Mobile"], curve: "monotone") {}
+                    } else {
+                        if .activeTab == "area" {
+                            area-chart (data: .trend, index: "m", fields: ["v", "w"], labels: ["Desktop", "Mobile"], curve: "linear") {}
+                        } else {
+                            donut-chart (data: .mix, index: "name", field: "value") {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+name: "chart_widgets_autocharts"
+version: "0.1.0"
+description: "Isolated AutoCharts consumer verification: CSV mapping, save/reopen, and SVG export"
+scene: "ui"
+render: "vue"
+title: "ChartWidgets AutoCharts"
+desktop: "true"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}

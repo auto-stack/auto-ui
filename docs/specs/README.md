@@ -58,6 +58,7 @@ language repository's `docs/specs/auto-ui/project.md`.
 - [FontPicker](ui/font-picker.md) — controlled font catalog search, real font preview through an explicit `fontFamily` binding on both tracks, unavailable/loading failure semantics and the VM/Vue delivery gates (PLAN-130).
 - [SearchableSelect](ui/searchable-select.md) — controlled single-select combobox with substring filtering, ID-based selection/clear, IME & keyboard guards, and FormField focus-anchor seam (PLAN-137).
 - [FormFieldLayout](ui/form-field.md) — shared form field wrapper with label, description, required/error presentation, validation focus routing, and PromptDialog/PropertyInspector adoption (PLAN-138).
+- [ChartWidgets](ui/chart-widgets.md) — official `packages/chart-widgets/` chart library (`ChartFrame`, `BarChart`, `LineChart`, `AreaChart`, `DonutChart`, `chart_geom`) with signed-domain geometry, zero `stylekit` dependency, and `024-charts` + AutoCharts consumer gates (PLAN-139).
 
 ## Structure closure (PLAN-014)
 

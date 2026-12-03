@@ -1,0 +1,31 @@
+// chart_frame.at — 共用图表容器外壳与后续图种扩展接缝（PLAN-139）。
+
+widget ChartFrame (title: str = "", subtitle: str = "", empty: bool = false, emptyLabel: str = "暂无数据") {
+    computed {
+        empty_caption => if .emptyLabel == "" { "暂无数据" } else { .emptyLabel }
+    }
+
+    view {
+        col (style: "w-full min-w-0 rounded-lg border border-border bg-card p-3 gap-2") {
+            if .title != "" || .subtitle != "" {
+                row (style: "w-full items-baseline justify-between gap-2") {
+                    if .title != "" {
+                        text .title { style: "text-sm font-semibold text-foreground" }
+                    }
+                    if .subtitle != "" {
+                        text .subtitle { style: "text-xs text-muted-foreground" }
+                    }
+                }
+            }
+            if .empty {
+                col (style: "w-full py-8 items-center justify-center rounded-md bg-muted/20") {
+                    text .empty_caption { style: "text-xs text-muted-foreground" }
+                }
+            } else {
+                col (style: "w-full") {
+                    slot {}
+                }
+            }
+        }
+    }
+}
