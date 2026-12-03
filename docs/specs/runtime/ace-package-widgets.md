@@ -151,6 +151,10 @@ the overwrite-confirmation and invalid-command error arms remain desktop-only
 Escape. The V-04 gate asserts mount, menubar dismissal, save-dialog confirm
 (files written through the virtual host) and cancel.
 
+### Browser APE resource host on CodeMirror (PLAN-1201, SD-02)
+
+`editorBridge.ts` (`globalThis.__a2xEditorHost.ape`) and both Vue CodeMirror mounts (`checked_widget_view.js` and `CodeEditor.vue`, resolving `editorKey` or `data-editor-key`) support bounded `editor.syntax/v1` `resource` packages when configured via `globalThis.__AUTO_UI_APE` or `ape.configure(...)` (zero network requests when disabled, empty, or unmatched suffix). Catalog and payload URLs enforce same-origin (`location.origin`, rejecting `..`/`\`/`:`) before cache lookup, verify SHA-256 (`crypto.subtle.digest`) and resource limits (8 KiB / 64 rules / 128 KiB doc / 4096 tokens), map UTF-8 byte tokens to both UTF-16 and CodeMirror's 1-unit-per-newline coordinates (`utf8TokensToUtf16Ranges` / `utf8TokensToCm6Ranges`, verified against non-BMP surrogate pairs, combining marks, and CRLF), and apply `.ape-tok-*` decorations via `StateEffect`/`StateField` with generation staleness checks so edits, selection, and undo survive updates, rollbacks, and uninstalls. `source` and `abc` payloads are rejected with named `ape.compatibility`.
+
 ## Chart geometry and interaction
 
 Checked package views can render SVG chart geometry built from the current
