@@ -155,10 +155,21 @@ pub fn admit_package_for_host(
             }
             return Ok(());
         }
-        auto_ape::DIAGNOSTICS_POINT | auto_ape::ACTION_POINT | auto_ape::UI_SETTINGS_POINT => {
+        auto_ape::DIAGNOSTICS_POINT
+        | auto_ape::ACTION_POINT
+        | auto_ape::UI_SETTINGS_POINT
+        | auto_ape::LANG_INTELLIGENCE_POINT => {
             if package.payload() == Payload::Resource {
                 serde_json::from_slice::<serde_json::Value>(bytes)
                     .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+            }
+            return Ok(());
+        }
+        auto_ape::LANG_LSP_POINT => {
+            if package.payload() == Payload::Resource {
+                let spec: auto_ape::LspServerSpec = serde_json::from_slice(bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                auto_ape::validate_lsp_server_spec(&spec, None, None)?;
             }
             return Ok(());
         }
@@ -460,6 +471,28 @@ impl ApeUiMountRegistry {
         })
         .to_string()
     }
+}
+
+pub(super) fn apply_intelligence_response(
+    core: &CodeEditorCore,
+    granted: &BTreeSet<String>,
+    resp: &auto_ape::IntelligenceResponse,
+    font_system: &mut FontSystem,
+) -> Result<Vec<auto_ape::CompletionItem>, auto_ape::Error> {
+    let text = core.edit_baseline();
+    let rev = core.revision();
+    auto_ape::validate_intelligence_response(&text, rev, resp)?;
+    if !resp.edits.is_empty() {
+        core.apply_ape_action(
+            granted,
+            &ActionEditBatch {
+                base_revision: resp.base_revision,
+                edits: resp.edits.clone(),
+            },
+            font_system,
+        )?;
+    }
+    Ok(resp.completions.clone())
 }
 
 impl<T> EditorSlot<T> {
@@ -1964,5 +1997,99 @@ fn main() int {
             registry.mount_from_catalog(&cat3, &store),
             Err(auto_ape::Error::Permission(_))
         ));
+    }
+
+    #[test]
+    fn language_intelligence_completion_hover_and_lsp_spec_admission() {
+        use super::super::CodeEditorConfig;
+        use auto_ape::{CompletionItem, HoverInfo, IntelligenceResponse, TextEdit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("intelligence.json"), "{}").unwrap();
+        std::fs::write(
+            src_dir.join("lsp.json"),
+            r#"{"id":"acme.lsp","language":"auto","command":"auto-lsp","args":["--stdio"]}"#,
+        )
+        .unwrap();
+        let decl = dir.path().join("plugin.at");
+        std::fs::write(
+            &decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.lang_suite"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["editor.read", "editor.edit", "process.lsp"]
+  contributes: [
+    { id: "intel", point: "language.intelligence/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "intelligence.json" },
+    { id: "lsp", point: "language.lsp/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "lsp.json" }
+  ]
+}
+"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("suite.apepkg");
+        auto_ape::store::pack_apepkg(&decl, &src_dir, &apkg).unwrap();
+
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), admit_package)
+            .unwrap();
+        assert_eq!(
+            cat.select_all_for_point(auto_ape::LANG_INTELLIGENCE_POINT)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            cat.select_all_for_point(auto_ape::LANG_LSP_POINT)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut fs = FontSystem::new();
+        let core = CodeEditorCore::new("ape-intel-test", CodeEditorConfig::default(), &mut fs);
+        core.set_text("fn main() {\n  pri\n}\n", &mut fs);
+        let rev = core.revision();
+        let granted = cat.granted_permissions("acme.lang_suite").unwrap();
+
+        let resp = IntelligenceResponse {
+            base_revision: rev,
+            completions: vec![CompletionItem {
+                label: "println".into(),
+                kind: "function".into(),
+                detail: None,
+                insert_text: "println()".into(),
+                sort_text: None,
+            }],
+            hover: Some(HoverInfo {
+                contents: "prints line".into(),
+                start: Some(3),
+                end: Some(7),
+            }),
+            edits: vec![TextEdit {
+                start: 14,
+                end: 17,
+                new_text: "println()".into(),
+            }],
+        };
+
+        // Stale revision rejected without mutating text
+        let mut stale = resp.clone();
+        stale.base_revision = rev + 1;
+        assert!(matches!(
+            apply_intelligence_response(&core, granted, &stale, &mut fs),
+            Err(auto_ape::Error::Conflict(_))
+        ));
+        assert_eq!(core.text(), "fn main() {\n  pri\n}\n");
+
+        let items = apply_intelligence_response(&core, granted, &resp, &mut fs).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(core.text(), "fn main() {\n  println()\n}\n");
+        core.do_undo();
+        assert_eq!(core.text(), "fn main() {\n  pri\n}\n");
     }
 }
