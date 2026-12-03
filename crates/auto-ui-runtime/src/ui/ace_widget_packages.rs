@@ -375,8 +375,12 @@ pub(super) fn append_widget_packages(
             });
         }
     }
+    let mut pkg_dirs: BTreeMap<PathBuf, String> = BTreeMap::new();
     while let Some(request) = pending.pop_front() {
         let name = &request.name;
+        if let Ok(canon) = std::fs::canonicalize(&request.directory) {
+            pkg_dirs.entry(canon).or_insert_with(|| name.clone());
+        }
         // PLAN-120：只有清单、没有控件源的包是被显式声明过的空包（041 的
         // `official`）。它不提供控件，但要让包名可用，这样未落进它的标签
         // 按普通元素处理，而不是报“缺少包”。
@@ -407,7 +411,7 @@ pub(super) fn append_widget_packages(
         append_package_sources(package, &request, units, &mut source_paths, &mut pending)?;
     }
     if !source_paths.is_empty() {
-        append_project_dependencies(parent, units)?;
+        append_project_dependencies(parent, units, &pkg_dirs)?;
     }
     Ok(source_paths)
 }
@@ -419,7 +423,11 @@ struct PackageRequest {
     imports: Vec<UseStatement>,
 }
 
-fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>) -> Result<(), String> {
+fn append_project_dependencies(
+    root: &Path,
+    units: &mut Vec<PackageModuleInput>,
+    pkg_dirs: &BTreeMap<PathBuf, String>,
+) -> Result<(), String> {
     let caps = [PACKAGES_CAPABILITY.to_string()];
     let scenario = ComponentScenario { instances: 0, ops: Vec::new() };
     let mut known: BTreeSet<_> = units
@@ -514,10 +522,46 @@ fn append_project_dependencies(root: &Path, units: &mut Vec<PackageModuleInput>)
             let Some(path) = resolve_module_path(&base, &format!("{package}.{module}")) else {
                 continue;
             };
+            let dir = path.parent().expect("resolved module has a directory");
+            // PLAN-1190 (T-06 `treeview`): when a page writes both
+            // `use components.tree_util: TreeNode` and
+            // `use { package: official from "../components" }`, both resolve
+            // to the same canonical directory. Alias the page's import to the
+            // already-loaded package name instead of loading a second copy
+            // with distinct nominal record identities (`components::tree_util::TreeNode`
+            // vs `official::tree_util::TreeNode`).
+            let canonical_pkg = std::fs::canonicalize(dir)
+                .ok()
+                .and_then(|canon| pkg_dirs.get(&canon))
+                .cloned();
+            if let Some(existing_pkg) = canonical_pkg.filter(|p| p != package) {
+                let from_prefix = format!("use {package}.{module}");
+                let to_prefix = format!("use {existing_pkg}.{module}");
+                units[index - 1].source = units[index - 1].source.replace(&from_prefix, &to_prefix);
+                let existing_key = (existing_pkg.clone(), module.clone());
+                if known.contains(&existing_key) {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).map_err(|error| {
+                    format!("ace.widget.project-dependency: {}: {error}", path.display())
+                })?;
+                let source =
+                    promote_module_fns_to_public(&normalize_package_module_placeholders(&source));
+                let version = project_package_version(dir).unwrap_or_else(|| "1.0.0".into());
+                known.insert(existing_key);
+                roots.push(dir.to_path_buf());
+                units.push(PackageModuleInput {
+                    package: existing_pkg,
+                    version,
+                    id: module.clone(),
+                    source,
+                    provider: None,
+                });
+                continue;
+            }
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("ace.widget.project-dependency: {}: {error}", path.display()))?;
             let source = promote_module_fns_to_public(&normalize_package_module_placeholders(&source));
-            let dir = path.parent().expect("resolved module has a directory");
             let version = project_package_version(dir).ok_or_else(|| {
                 format!("ace.widget.project-dependency: no version in the manifest for `{package}::{module}`")
             })?;

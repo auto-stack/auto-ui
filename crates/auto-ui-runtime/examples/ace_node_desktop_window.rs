@@ -638,23 +638,20 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Pen { instance, target, x, y, phase }
             }
-            // PLAN-116 T-03 / PLAN-144：typed 宿主事件——tick:send:实例:消息[:数值]
-            // （省略数值位或空串按零参 SendValue::Unit；带小数点按 float，否则按 int）。
+            // PLAN-116 T-03 / PLAN-144 / PLAN-120：typed 宿主事件——tick:send:实例:消息[:值]
+            // （省略值位或空串按零参 SendValue::Unit；数值按 int/float，其余按 SendValue::Text）。
             "send" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let message = fields.next().unwrap_or("").to_owned();
-                let value = match fields.next() {
-                    None | Some("") => SendValue::Unit,
-                    Some(number) => match number.parse::<f64>() {
-                        Ok(value) if number.contains('.') => SendValue::Float(value),
+                let rest = fields.collect::<Vec<_>>().join(":");
+                let value = if rest.is_empty() {
+                    SendValue::Unit
+                } else {
+                    match rest.parse::<f64>() {
+                        Ok(value) if rest.contains('.') => SendValue::Float(value),
                         Ok(value) => SendValue::Int(value as i64),
-                        Err(_) => {
-                            eprintln!(
-                                "ace_node_desktop_window: bad script entry `{part}`: send needs a number"
-                            );
-                            std::process::exit(2);
-                        }
-                    },
+                        Err(_) => SendValue::Text(rest),
+                    }
                 };
                 ScriptStep::Send { instance, message, value }
             }
