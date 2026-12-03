@@ -430,8 +430,7 @@ fn serve_with_cancel(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let is_active_now =
-            catalog.is_active(job.stamp.generation) && published.lock().unwrap().is_active(job.stamp.generation);
+        let is_active_now = published.lock().unwrap().is_active(job.stamp.generation);
         if !is_active_now {
             match job.kind {
                 JobKind::Syntax(reply) => {
