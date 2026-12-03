@@ -45,7 +45,7 @@ impl FileOpenBinding {
         &self.reply
     }
 
-    pub(super) fn pending_path<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<&'a str>, String> {
+    pub(crate) fn pending_path<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<&'a str>, String> {
         let value = |name| states.iter().find(|(field, _)| field == name).map(|(_, value)| value);
         match (value(PENDING), value(PATH)) {
             (Some(AceStateValue::Bool(false)), _) => Ok(None),
@@ -65,10 +65,10 @@ impl FileOpenBinding {
 }
 
 pub(crate) const UNAVAILABLE: i32 = 0;
-pub(super) const OPENED: i32 = 1;
-pub(super) const DENIED: i32 = 2;
+pub(crate) const OPENED: i32 = 1;
+pub(crate) const DENIED: i32 = 2;
 
-pub(super) fn open_document(session: &FileSession, path: &str) -> bool {
+pub(crate) fn open_document(session: &FileSession, path: &str) -> bool {
     session.with_open_target(Path::new(path), open_associated_document).is_ok()
 }
 

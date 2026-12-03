@@ -592,6 +592,19 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         HOST_STORAGE.lock().unwrap().insert(key.to_string(), value.to_string());
         Ok(())
     }
+
+    fn scroll_state(&mut self, handle: &str) -> Result<String, HostError> {
+        let snap = crate::ui::scroll::controller::controller_snapshot(handle);
+        Ok(format!(
+            "{{\"offset_x\":{},\"offset_y\":{},\"viewport_w\":{},\"viewport_h\":{},\"content_w\":{},\"content_h\":{}}}",
+            snap.offset_x.round() as i64,
+            snap.offset_y.round() as i64,
+            snap.viewport_w.round() as i64,
+            snap.viewport_h.round() as i64,
+            snap.content_w.round() as i64,
+            snap.content_h.round() as i64,
+        ))
+    }
 }
 
 #[cfg(all(test, feature = "code-editor"))]

@@ -3307,8 +3307,13 @@ fn prepare_component_source_for_target(
         // 包），空白化会让包面把包子组件当未声明（PLAN-117 T-01 实证：
         // 031 的 ImageViewport `$event` 与 029 的 AssetBrowser props 均因
         // 导入被空白而 child-event-site / 记录字面量拒绝）。
-        // Retain the standard JSON module for the checked package linker.
-        if t.starts_with("use { package:") || (uses_widget_packages && module == "std.json") {
+        // Retain the standard JSON module and local component helper modules
+        // (e.g. `use components.tree_util: ...` in widgets-gallery treeview /
+        // filetree) for the checked package linker.
+        if t.starts_with("use { package:")
+            || (uses_widget_packages
+                && (module == "std.json" || (!handled && module.starts_with("components."))))
+        {
             out.push_str(body);
             out.push_str(nl);
             continue;
@@ -5418,51 +5423,135 @@ pub(crate) fn copy_reused_list_stores(src: &str) -> String {
 }
 
 fn copy_reused_list_stores_in_arm(body: &str, changed: &mut bool) -> String {
+    let mut seq = 0usize;
+    copy_reused_list_stores_in_block(body, &[], &mut seq, changed)
+}
+
+fn copy_reused_list_stores_in_block(
+    body: &str,
+    outer_locals: &[String],
+    seq: &mut usize,
+    changed: &mut bool,
+) -> String {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let stmts = split_stmts(body);
-    let mut locals: Vec<String> = Vec::new();
+    let mut locals: Vec<String> = outer_locals.to_vec();
     for st in &stmts {
         let t = st.trim();
         let Some(rest) = t.strip_prefix("var ").or_else(|| t.strip_prefix("let ")) else {
             continue;
         };
         if let Some((name, tail)) = rest.split_once(char::is_whitespace) {
-            if tail.starts_with("List") && !name.is_empty() && name.chars().all(is_ident)
+            let tail_trim = tail.trim_start();
+            let is_list_decl = tail_trim.starts_with("List")
+                || tail_trim
+                    .strip_prefix('=')
+                    .is_some_and(|rhs| rhs.trim_start().starts_with('['));
+            if is_list_decl
+                && !name.is_empty()
+                && name.chars().all(is_ident)
                 && !locals.iter().any(|l| l == name)
             {
                 locals.push(name.to_string());
             }
         }
     }
-    if locals.is_empty() {
-        return body.to_string();
-    }
     let mut out: Vec<String> = Vec::with_capacity(stmts.len() + 4);
     for (i, st) in stmts.iter().enumerate() {
         let t = st.trim();
         // `.字段 = 局部`（右侧恰是局部名本身）。
-        let store = t.strip_prefix('.').and_then(|rest| rest.split_once('=')).and_then(|(field, value)| {
-            let (field, value) = (field.trim(), value.trim());
-            (!field.is_empty()
-                && field.chars().all(is_ident)
-                && locals.iter().any(|l| l == value))
+        let store = t
+            .strip_prefix('.')
+            .and_then(|rest| rest.split_once('='))
+            .and_then(|(field, value)| {
+                let (field, value) = (field.trim(), value.trim());
+                (!field.is_empty()
+                    && field.chars().all(is_ident)
+                    && locals.iter().any(|l| l == value))
                 .then(|| (field.to_string(), value.to_string()))
-        });
+            });
         if let Some((field, local)) = store {
-            if stmts[i + 1..].iter().any(|later| mentions_ident_outside_strings(later, &local)) {
+            if stmts[i + 1..]
+                .iter()
+                .any(|later| mentions_ident_outside_strings(later, &local))
+            {
                 let indent = &st[..st.len() - st.trim_start().len()];
-                out.push(format!("{indent}var __p1146_{local} List = []"));
+                let suffix = if *seq == 0 {
+                    String::new()
+                } else {
+                    format!("_{}", *seq)
+                };
+                *seq += 1;
+                let tmp = format!("__p1146_{local}{suffix}");
+                out.push(format!("{indent}var {tmp} List = []"));
                 out.push(format!("{indent}for __p1146_e in {local} {{"));
-                out.push(format!("{indent}    __p1146_{local}.push(__p1146_e)"));
+                out.push(format!("{indent}    {tmp}.push(__p1146_e)"));
                 out.push(format!("{indent}}}"));
-                out.push(format!("{indent}.{field} = __p1146_{local}"));
+                out.push(format!("{indent}.{field} = {tmp}"));
                 *changed = true;
                 continue;
             }
         }
+        // Recurse into compound `if`/`else`/`while`/`for` blocks whose bodies
+        // may declare and reuse their own list locals (e.g. 026 `PublishRows` / `RunSql`).
+        if t.starts_with("if ")
+            || t.starts_with("while ")
+            || t.starts_with("for ")
+            || t.starts_with("try ")
+        {
+            out.push(rewrite_compound_blocks(st, &locals, seq, changed));
+            continue;
+        }
         out.push(st.clone());
     }
     out.join("\n")
+}
+
+fn rewrite_compound_blocks(
+    stmt: &str,
+    locals: &[String],
+    seq: &mut usize,
+    changed: &mut bool,
+) -> String {
+    let mut out = String::with_capacity(stmt.len());
+    let mut i = 0usize;
+    let bytes = stmt.as_bytes();
+    let mut in_str = false;
+    while i < bytes.len() {
+        let ch = stmt[i..].chars().next().unwrap();
+        if in_str {
+            out.push(ch);
+            i += ch.len_utf8();
+            if ch == '\\' && i < bytes.len() {
+                let next = stmt[i..].chars().next().unwrap();
+                out.push(next);
+                i += next.len_utf8();
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '{' {
+            if let Some(close) = scan_balanced(stmt, i) {
+                let inner = &stmt[i + 1..close];
+                let rewritten = copy_reused_list_stores_in_block(inner, locals, seq, changed);
+                out.push('{');
+                out.push_str(&rewritten);
+                out.push('}');
+                i = close + 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// 文本（字符串字面量与行注释之外）是否出现整词 `name`。

@@ -557,6 +557,10 @@ impl PackageStateEngine {
         }).collect()
     }
 
+    pub(crate) fn needs_todo_service(&self) -> bool {
+        self.todo_reply.is_some()
+    }
+
     pub(crate) fn install_todo_service(&mut self, binding: ServiceBinding, realm: RealmId) -> Result<(), String> {
         if self.todo_reply.is_none() || self.slots.iter().any(|slot| slot.live) {
             return Err("ace.desktop.todo-binding: install a service on a checked, unmounted Todo package".into());
@@ -732,6 +736,20 @@ impl PackageStateEngine {
 
     pub(crate) fn grant_file_read(&self, identity: &str, root: &Path) -> Result<(), String> {
         self.grant_file_access(identity, root, FileWritePermissions::default())
+    }
+
+    pub(crate) fn file_bindings(
+        &self,
+    ) -> (
+        Option<FileDirectoryBinding>,
+        Option<FileMutationBinding>,
+        Option<FileOpenBinding>,
+    ) {
+        (
+            self.file_directory.clone(),
+            self.file_mutation.clone(),
+            self.file_open.clone(),
+        )
     }
 
     pub(crate) fn grant_file_access(&self, identity: &str, root: &Path, writes: FileWritePermissions) -> Result<(), String> {

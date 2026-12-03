@@ -17,14 +17,14 @@ pub(crate) struct FileMutationBinding {
     anchor: Span,
 }
 
-pub(super) struct MutationRequest<'a> {
+pub(crate) struct MutationRequest<'a> {
     operation: &'a str,
     path: &'a str,
     target: &'a str,
 }
 
 impl MutationRequest<'_> {
-    pub(super) fn execute(self, session: &FileSession) -> bool {
+    pub(crate) fn execute(self, session: &FileSession) -> bool {
         FileMutation::from_request(self.operation, self.path, self.target)
             .is_some_and(|action| session.mutate(action).is_ok())
     }
@@ -59,7 +59,7 @@ impl FileMutationBinding {
         &self.reply
     }
 
-    pub(super) fn pending_request<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<MutationRequest<'a>>, String> {
+    pub(crate) fn pending_request<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<MutationRequest<'a>>, String> {
         let value = |name| states.iter().find(|(field, _)| field == name).map(|(_, value)| value);
         match (value(PENDING), value(OPERATION), value(PATH), value(TARGET)) {
             (Some(AceStateValue::Bool(false)), _, _, _) => Ok(None),

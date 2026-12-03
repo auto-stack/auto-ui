@@ -275,6 +275,38 @@ fn main() {
         });
         bridge.install_sqlite_bridge(bridge_sqlite);
     }
+    if bridge.needs_todo_service() {
+        if let Some(project) = project_app
+            .as_ref()
+            .and_then(|app| {
+                std::path::Path::new(app)
+                    .ancestors()
+                    .find(|dir| dir.join("src/back/api.at").is_file())
+            })
+        {
+            use ase_m0::todo_service::{RealmId, ServiceBinding, TODO_APP, TODO_VERSION};
+            use ase_m0::{Registry, RegistryApp};
+            let registry = Registry {
+                dir: project.to_path_buf(),
+                apps: vec![RegistryApp {
+                    identity: TODO_APP.into(),
+                    version: TODO_VERSION.into(),
+                    package: "todo".into(),
+                    root: "src/back".into(),
+                    entry: "api".into(),
+                    sources: vec!["api.at".into(), "db.at".into()],
+                    capabilities: Vec::new(),
+                }],
+            };
+            let code_root = std::env::temp_dir()
+                .join(format!("ace-desktop-todo-code-{}", std::process::id()));
+            let service = ServiceBinding::new(registry, code_root);
+            if let Err(e) = bridge.install_todo_service(service, RealmId(1)) {
+                eprintln!("ace_node_desktop_window: todo service install failed: {e}");
+                std::process::exit(9);
+            }
+        }
+    }
     let opened = match &file_root {
         Some(root) => bridge.open_with_file_access(std::path::Path::new(root), file_writes),
         None => bridge.open(),
@@ -606,23 +638,20 @@ fn parse_script(spec: &str) -> Vec<(usize, ScriptStep)> {
                 };
                 ScriptStep::Pen { instance, target, x, y, phase }
             }
-            // PLAN-116 T-03 / PLAN-144：typed 宿主事件——tick:send:实例:消息[:数值]
-            // （省略数值位或空串按零参 SendValue::Unit；带小数点按 float，否则按 int）。
+            // PLAN-116 T-03 / PLAN-144 / PLAN-120：typed 宿主事件——tick:send:实例:消息[:值]
+            // （省略值位或空串按零参 SendValue::Unit；数值按 int/float，其余按 SendValue::Text）。
             "send" => {
                 let instance = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let message = fields.next().unwrap_or("").to_owned();
-                let value = match fields.next() {
-                    None | Some("") => SendValue::Unit,
-                    Some(number) => match number.parse::<f64>() {
-                        Ok(value) if number.contains('.') => SendValue::Float(value),
+                let rest = fields.collect::<Vec<_>>().join(":");
+                let value = if rest.is_empty() {
+                    SendValue::Unit
+                } else {
+                    match rest.parse::<f64>() {
+                        Ok(value) if rest.contains('.') => SendValue::Float(value),
                         Ok(value) => SendValue::Int(value as i64),
-                        Err(_) => {
-                            eprintln!(
-                                "ace_node_desktop_window: bad script entry `{part}`: send needs a number"
-                            );
-                            std::process::exit(2);
-                        }
-                    },
+                        Err(_) => SendValue::Text(rest),
+                    }
                 };
                 ScriptStep::Send { instance, message, value }
             }

@@ -54,6 +54,9 @@ pub enum AceStateValue {
     /// PLAN-131 T-18：`double`/`f64` 状态字段。与 `F32` 同一按位判等规则
     ///（`-0.0 ≠ 0.0`、NaN payload 可判别），不经 f32 中转。
     F64(f64),
+    /// PLAN-1190: lossless 64-bit integer scalar/record-field host values.
+    I64(i64),
+    U64(u64),
     /// PLAN-1167 T-02：AC 根车道的 `List` 状态（元素为标量/`str`）。
     List(Vec<AceStateValue>),
     /// PLAN-1167 T-02b：记录列表元素的宿主值型——字段按**声明序**成对
@@ -70,6 +73,8 @@ impl PartialEq for AceStateValue {
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::F32(a), Self::F32(b)) => a.to_bits() == b.to_bits(),
             (Self::F64(a), Self::F64(b)) => a.to_bits() == b.to_bits(),
+            (Self::I64(a), Self::I64(b)) => a == b,
+            (Self::U64(a), Self::U64(b)) => a == b,
             (Self::List(a), Self::List(b)) => a == b,
             (Self::Record(a), Self::Record(b)) => a == b,
             _ => false,
@@ -100,6 +105,7 @@ impl AceStateValue {
             AceStateValue::Str(s) => Some(ComponentFieldValue::Str(s.clone())),
             AceStateValue::F32(f) => Some(ComponentFieldValue::F32(*f)),
             AceStateValue::F64(f) => Some(ComponentFieldValue::F64(*f)),
+            AceStateValue::I64(_) | AceStateValue::U64(_) => None,
             // PLAN-1167: a list has no payload value form; dropping it here is
             // fail-closed (the payload ABI carries scalars and `str` only).
             AceStateValue::List(_) => None,
@@ -1317,6 +1323,8 @@ impl AceStateEngine {
                                     AceStateValue::Str(t) => InitialValue::Str(t.clone()),
                                     AceStateValue::F32(f) => InitialValue::Float(*f),
                                     AceStateValue::F64(f) => InitialValue::Double(*f),
+                                    AceStateValue::I64(i) => InitialValue::Int(*i),
+                                    AceStateValue::U64(_) => return None,
                                     // A list/record has no component-initial form.
                                     AceStateValue::List(_) | AceStateValue::Record(_) => {
                                         return None
@@ -1416,7 +1424,8 @@ pub(super) fn initial_of(v: &AceStateValue) -> Option<InitialValue> {
         AceStateValue::Str(s) => InitialValue::Str(s.clone()),
         AceStateValue::F32(f) => InitialValue::Float(*f),
         AceStateValue::F64(f) => InitialValue::Double(*f),
-        AceStateValue::List(_) | AceStateValue::Record(_) => return None,
+        AceStateValue::I64(i) => InitialValue::Int(*i),
+        AceStateValue::U64(_) | AceStateValue::List(_) | AceStateValue::Record(_) => return None,
     })
 }
 
