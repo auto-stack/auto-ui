@@ -7969,16 +7969,24 @@ fn infer_element_type(src: &str, field: &str) -> Option<(String, Option<String>)
 
 /// PLAN-120：字段是否在 handler 里被 `json.*`、`Http.*` 或 `fs.*` 的结果整体赋值。
 fn refilled_from_host_data(src: &str, field: &str) -> bool {
-    refilled_dynamic_field(src, field, &[])
+    refilled_dynamic_field(src, field, &[], &[])
 }
 
 /// 带访问轨迹的 [`refilled_from_host_data`]：字段经局部 list 中转后可能再赋回
 /// 另一个字段（`.diff_rows = capped` ← `for r in .diff_rows`），轨迹上已出现
-/// 的字段不再展开。
-fn refilled_dynamic_field(src: &str, field: &str, trail: &[&str]) -> bool {
+/// 的字段不再展开；字段与局部名分轨保存，避免同名局部变量被误判为环。
+fn refilled_dynamic_field(
+    src: &str,
+    field: &str,
+    field_trail: &[&str],
+    local_trail: &[&str],
+) -> bool {
+    if field_trail.contains(&field) {
+        return false;
+    }
     let head = format!(".{field} = ");
-    let mut next = trail.to_vec();
-    next.push(field);
+    let mut next_fields = field_trail.to_vec();
+    next_fields.push(field);
     let mut cursor = 0;
     while let Some(rel) = src[cursor..].find(&head) {
         let at = cursor + rel;
@@ -7989,7 +7997,7 @@ fn refilled_dynamic_field(src: &str, field: &str, trail: &[&str]) -> bool {
             .lines()
             .next()
             .unwrap_or("");
-        if before_ok && dynamic_list_source_trail(src, rest, &next) {
+        if before_ok && dynamic_list_source_trail(src, rest, &next_fields, local_trail) {
             return true;
         }
     }
@@ -8000,12 +8008,17 @@ fn refilled_dynamic_field(src: &str, field: &str, trail: &[&str]) -> bool {
 /// 目录比较结果面是真实语料：端点返回 JSON 串，front 侧 `json.to_value` 解析后
 /// 取其成员，元素是动态行（没有可静态定型的记录形状）。
 fn dynamic_list_source(src: &str, rhs: &str) -> bool {
-    dynamic_list_source_trail(src, rhs, &[])
+    dynamic_list_source_trail(src, rhs, &[], &[])
 }
 
 /// 带访问轨迹的 [`dynamic_list_source`]：局部量之间可能互相转存（`a = b`、
 /// `b = a`），轨迹上已出现的名字不再展开。
-fn dynamic_list_source_trail(src: &str, rhs: &str, trail: &[&str]) -> bool {
+fn dynamic_list_source_trail(
+    src: &str,
+    rhs: &str,
+    field_trail: &[&str],
+    local_trail: &[&str],
+) -> bool {
     let rhs = rhs.trim_start();
     if ["json.", "Http.", "fs."].iter().any(|prefix| rhs.starts_with(prefix)) {
         return true;
@@ -8020,7 +8033,10 @@ fn dynamic_list_source_trail(src: &str, rhs: &str, trail: &[&str]) -> bool {
         }
     }
     // `= local`：局部 list 整体转存，元素读自动态 JSON 的成员行。
-    if is_ident(rhs) && !trail.contains(&rhs) && local_list_reads_dynamic_json(src, rhs, trail) {
+    if is_ident(rhs)
+        && !local_trail.contains(&rhs)
+        && local_list_reads_dynamic_json(src, rhs, field_trail, local_trail)
+    {
         return true;
     }
     false
@@ -8039,12 +8055,21 @@ fn dynamic_json_local(src: &str, name: &str) -> bool {
 /// `for <row> in <源>` 循环里，<源> 是动态 JSON 局部量的成员，或是从这种成员
 /// 整体取值的另一个局部 list（独立仓 auto-edit 的 diff/目录比较结果面：
 /// `all = v.rows ?? []` → `for r in all` → `capped.push({ …r.lo… })`）。
-fn local_list_reads_dynamic_json(src: &str, name: &str, trail: &[&str]) -> bool {
-    if !src.lines().any(|line| line.trim_start().starts_with(&format!("var {name} list = []"))) {
+fn local_list_reads_dynamic_json(
+    src: &str,
+    name: &str,
+    field_trail: &[&str],
+    local_trail: &[&str],
+) -> bool {
+    if local_trail.contains(&name)
+        || !src
+            .lines()
+            .any(|line| line.trim_start().starts_with(&format!("var {name} list = []")))
+    {
         return false;
     }
-    let mut next = trail.to_vec();
-    next.push(name);
+    let mut next_locals = local_trail.to_vec();
+    next_locals.push(name);
     // 局部 list 的“动态源”：`var <x> = v.<成员> ?? []`（v 是动态 JSON 局部量）。
     let dynamic_locals: Vec<&str> = src
         .lines()
@@ -8057,7 +8082,7 @@ fn local_list_reads_dynamic_json(src: &str, name: &str, trail: &[&str]) -> bool 
                 return None;
             }
             let rhs = rhs.trim_start().trim_start_matches('=').trim_start();
-            dynamic_list_source_trail(src, rhs, &next).then_some(local)
+            dynamic_list_source_trail(src, rhs, field_trail, &next_locals).then_some(local)
         })
         .collect();
     let mut cursor = 0usize;
@@ -8089,7 +8114,9 @@ fn local_list_reads_dynamic_json(src: &str, name: &str, trail: &[&str]) -> bool 
             // 循环源是 store 的动态列表字段（`for r in .diff_rows`）：该字段
             // 自身从动态 JSON 填充。
             if let Some(field) = source.strip_prefix('.') {
-                if is_ident(field) && field != name && refilled_dynamic_field(src, field, &next) {
+                if is_ident(field)
+                    && refilled_dynamic_field(src, field, field_trail, &next_locals)
+                {
                     return true;
                 }
             }

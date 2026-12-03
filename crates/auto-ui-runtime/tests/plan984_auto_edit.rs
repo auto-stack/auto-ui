@@ -74,7 +74,9 @@ fn find_editor_on_change(view: &View<NodeDesktopMsg>, want_key: &str) -> Option<
         View::CodeEditor { key, on_change, .. } if key == want_key => on_change.clone(),
         View::Column { children, .. }
         | View::Row { children, .. }
-        | View::List { items: children, .. } => children
+        | View::List {
+            items: children, ..
+        } => children
             .iter()
             .find_map(|c| find_editor_on_change(c, want_key)),
         View::Container { child, .. }
@@ -163,7 +165,9 @@ fn p984_package_timer_legacy_tick_and_editor_change_with_args() {
 fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(edit_root) = standalone_auto_edit_root() else {
-        eprintln!("p984_standalone_auto_edit_back_all_16: skipped (standalone auto-edit repo absent)");
+        eprintln!(
+            "p984_standalone_auto_edit_back_all_16: skipped (standalone auto-edit repo absent)"
+        );
         return;
     };
     let back_entry = edit_root.join("src/back/api.at");
@@ -211,7 +215,8 @@ fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
         };
         let raw = native_json_for_tests(&merged, "auto.http.get-json.v1", &target, None)
             .unwrap_or_else(|e| panic!("merged GET {path} failed: {e}"));
-        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON for {path}: {raw} ({e})"))
+        serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON for {path}: {raw} ({e})"))
     };
     let m_post = |path: &str, body: serde_json::Value| -> serde_json::Value {
         let raw = native_json_for_tests(
@@ -221,17 +226,32 @@ fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
             Some(&body.to_string()),
         )
         .unwrap_or_else(|e| panic!("merged POST {path} failed: {e}"));
-        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON for {path}: {raw} ({e})"))
+        serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON for {path}: {raw} ({e})"))
     };
 
     // Verify all 16 endpoints on merged in-process session:
-    assert_eq!(m_get("/api/ws_root", serde_json::Value::Null).as_str(), Some(tmp.to_string_lossy().as_ref()));
-    assert!(m_get("/api/tree", serde_json::json!({"path": tmp_s, "depth": 2})).as_str().unwrap().contains("sample.txt"));
-    assert_eq!(m_get("/api/read_text", serde_json::json!({"path": fa})).as_str(), Some("alpha one\nalpha two\ncommon line\n"));
-    let range_env: serde_json::Value = serde_json::from_str(
-        m_get("/api/read_text_range", serde_json::json!({"path": fa, "offset": 0, "limit": 9}))
+    assert_eq!(
+        m_get("/api/ws_root", serde_json::Value::Null).as_str(),
+        Some(tmp.to_string_lossy().as_ref())
+    );
+    assert!(
+        m_get("/api/tree", serde_json::json!({"path": tmp_s, "depth": 2}))
             .as_str()
-            .unwrap(),
+            .unwrap()
+            .contains("sample.txt")
+    );
+    assert_eq!(
+        m_get("/api/read_text", serde_json::json!({"path": fa})).as_str(),
+        Some("alpha one\nalpha two\ncommon line\n")
+    );
+    let range_env: serde_json::Value = serde_json::from_str(
+        m_get(
+            "/api/read_text_range",
+            serde_json::json!({"path": fa, "offset": 0, "limit": 9}),
+        )
+        .as_str()
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(range_env["text"].as_str(), Some("alpha one"));
@@ -242,10 +262,34 @@ fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
     )
     .unwrap();
     assert_eq!(fsize_env["size"].as_i64(), Some(32));
-    assert_eq!(m_get("/api/exists", serde_json::json!({"path": fa})).as_bool(), Some(true));
-    assert_eq!(m_get("/api/exists", serde_json::json!({"path": format!("{tmp_s}/missing.txt")})).as_bool(), Some(false));
-    assert_eq!(m_get("/api/env_str", serde_json::json!({"name": "P984_BACK_PROBE_ENV"})).as_str(), Some("ok-984"));
-    assert_eq!(m_post("/api/write_text", serde_json::json!({"path": cp, "content": "written-984"})).as_bool(), Some(true));
+    assert_eq!(
+        m_get("/api/exists", serde_json::json!({"path": fa})).as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        m_get(
+            "/api/exists",
+            serde_json::json!({"path": format!("{tmp_s}/missing.txt")})
+        )
+        .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        m_get(
+            "/api/env_str",
+            serde_json::json!({"name": "P984_BACK_PROBE_ENV"})
+        )
+        .as_str(),
+        Some("ok-984")
+    );
+    assert_eq!(
+        m_post(
+            "/api/write_text",
+            serde_json::json!({"path": cp, "content": "written-984"})
+        )
+        .as_bool(),
+        Some(true)
+    );
     assert_eq!(std::fs::read_to_string(&copied).unwrap(), "written-984");
     let rr: serde_json::Value = serde_json::from_str(
         m_post(
@@ -259,16 +303,22 @@ fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
     assert_eq!(rr["count"].as_i64(), Some(2));
     assert_eq!(rr["out"].as_str(), Some("X X BETA"));
     let sf: serde_json::Value = serde_json::from_str(
-        m_get("/api/search_files", serde_json::json!({"path": da, "pattern": "alpha", "limit": 20}))
-            .as_str()
-            .unwrap(),
+        m_get(
+            "/api/search_files",
+            serde_json::json!({"path": da, "pattern": "alpha", "limit": 20}),
+        )
+        .as_str()
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(sf["count"].as_i64(), Some(2));
     let df: serde_json::Value = serde_json::from_str(
-        m_get("/api/diff_files", serde_json::json!({"path_a": fa, "path_b": fb, "ctx": 3}))
-            .as_str()
-            .unwrap(),
+        m_get(
+            "/api/diff_files",
+            serde_json::json!({"path_a": fa, "path_b": fb, "ctx": 3}),
+        )
+        .as_str()
+        .unwrap(),
     )
     .unwrap();
     assert!(df["adds"].as_i64().unwrap_or(0) >= 1 && df["dels"].as_i64().unwrap_or(0) >= 1);
@@ -284,20 +334,43 @@ fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
     assert!(dfw["rows_total"].as_i64().unwrap_or(0) >= 2);
     assert_eq!(dfw["rows"].as_array().unwrap().len(), 2);
     let dd: serde_json::Value = serde_json::from_str(
-        m_get("/api/diff_dirs", serde_json::json!({"path_a": da, "path_b": db}))
-            .as_str()
-            .unwrap(),
+        m_get(
+            "/api/diff_dirs",
+            serde_json::json!({"path_a": da, "path_b": db}),
+        )
+        .as_str()
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(dd["counts"]["modified"].as_i64(), Some(1));
-    assert_eq!(m_post("/api/sync_delete", serde_json::json!({"path": cp, "is_dir": false})).as_bool(), Some(true));
+    assert_eq!(
+        m_post(
+            "/api/sync_delete",
+            serde_json::json!({"path": cp, "is_dir": false})
+        )
+        .as_bool(),
+        Some(true)
+    );
     assert!(!copied.exists());
-    assert_eq!(m_post("/api/sync_copy", serde_json::json!({"src": fa, "dst": cp, "is_dir": false})).as_bool(), Some(true));
-    assert_eq!(std::fs::read_to_string(&copied).unwrap(), "alpha one\nalpha two\ncommon line\n");
+    assert_eq!(
+        m_post(
+            "/api/sync_copy",
+            serde_json::json!({"src": fa, "dst": cp, "is_dir": false})
+        )
+        .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&copied).unwrap(),
+        "alpha one\nalpha two\ncommon line\n"
+    );
     let dbuf: serde_json::Value = serde_json::from_str(
-        m_get("/api/diff_buffers", serde_json::json!({"key_a": "p984-buf-a", "key_b": "p984-buf-b"}))
-            .as_str()
-            .unwrap(),
+        m_get(
+            "/api/diff_buffers",
+            serde_json::json!({"key_a": "p984-buf-a", "key_b": "p984-buf-b"}),
+        )
+        .as_str()
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(dbuf["adds"].as_i64(), Some(1));
@@ -317,14 +390,22 @@ fn p984_standalone_auto_edit_back_all_16_endpoints_merged_and_split() {
         .expect("split GET /api/exists")
         .into_string()
         .unwrap();
-    assert_eq!(exists_body.trim(), "true", "split bool endpoint must return JSON true");
+    assert_eq!(
+        exists_body.trim(),
+        "true",
+        "split bool endpoint must return JSON true"
+    );
     let write_body = ureq::post(&format!("{base}/api/write_text"))
         .set("content-type", "application/json")
         .send_string(&serde_json::json!({"path": cp, "content": "split-984"}).to_string())
         .expect("split POST /api/write_text")
         .into_string()
         .unwrap();
-    assert_eq!(write_body.trim(), "true", "split write_text must return JSON true");
+    assert_eq!(
+        write_body.trim(),
+        "true",
+        "split write_text must return JSON true"
+    );
     assert_eq!(std::fs::read_to_string(&copied).unwrap(), "split-984");
     let diff_body = ureq::get(&format!("{base}/api/diff_files_window"))
         .query("path_a", &fa)
@@ -357,7 +438,9 @@ fn count_popovers(view: &View<NodeDesktopMsg>) -> usize {
         }
         View::Column { children, .. }
         | View::Row { children, .. }
-        | View::List { items: children, .. } => children.iter().map(count_popovers).sum(),
+        | View::List {
+            items: children, ..
+        } => children.iter().map(count_popovers).sum(),
         View::Container { child, .. }
         | View::Scrollable { child, .. }
         | View::FocusTarget { child, .. }
@@ -379,7 +462,9 @@ fn first_popover_trigger(view: &View<NodeDesktopMsg>) -> Option<(bool, NodeDeskt
         } => first_button_msg(trigger).map(|m| (*open, m)),
         View::Column { children, .. }
         | View::Row { children, .. }
-        | View::List { items: children, .. } => children.iter().find_map(first_popover_trigger),
+        | View::List {
+            items: children, ..
+        } => children.iter().find_map(first_popover_trigger),
         View::Container { child, .. }
         | View::Scrollable { child, .. }
         | View::FocusTarget { child, .. }
@@ -417,9 +502,9 @@ fn view_contains_text(view: &View<NodeDesktopMsg>, needle: &str) -> bool {
         }
         View::Column { children, .. }
         | View::Row { children, .. }
-        | View::List { items: children, .. } => {
-            children.iter().any(|c| view_contains_text(c, needle))
-        }
+        | View::List {
+            items: children, ..
+        } => children.iter().any(|c| view_contains_text(c, needle)),
         View::Container { child, .. }
         | View::Scrollable { child, .. }
         | View::FocusTarget { child, .. }
@@ -458,7 +543,9 @@ fn find_button_by_label(view: &View<NodeDesktopMsg>, needle: &str) -> Option<Nod
         }
         View::Column { children, .. }
         | View::Row { children, .. }
-        | View::List { items: children, .. } => children
+        | View::List {
+            items: children, ..
+        } => children
             .iter()
             .find_map(|c| find_button_by_label(c, needle)),
         View::Container { child, .. }
@@ -498,7 +585,10 @@ fn find_tab_close_button(view: &View<NodeDesktopMsg>, title: &str) -> Option<Nod
             }
             None
         }
-        View::Column { children, .. } | View::List { items: children, .. } => children
+        View::Column { children, .. }
+        | View::List {
+            items: children, ..
+        } => children
             .iter()
             .find_map(|c| find_tab_close_button(c, title)),
         View::Container { child, .. }
@@ -539,7 +629,9 @@ fn materialize_code_editors(view: &View<NodeDesktopMsg>) {
         }
         View::Column { children, .. }
         | View::Row { children, .. }
-        | View::List { items: children, .. } => {
+        | View::List {
+            items: children, ..
+        } => {
             for c in children {
                 materialize_code_editors(c);
             }
@@ -645,7 +737,9 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
 
     // 2. Shortcuts & Menubar
     let kb = window.key_bindings();
-    for key in ["Ctrl+n", "Ctrl+o", "Ctrl+s", "Ctrl+z", "Ctrl+y", "Ctrl+f", "Ctrl+h", "Alt+F4"] {
+    for key in [
+        "Ctrl+n", "Ctrl+o", "Ctrl+s", "Ctrl+z", "Ctrl+y", "Ctrl+f", "Ctrl+h", "Alt+F4",
+    ] {
         assert!(kb.contains_key(key), "missing shortcut {key}");
     }
     let view0 = window.view();
@@ -658,24 +752,42 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
     assert!(!first_popover_trigger(&window.view()).unwrap().0);
 
     // 3. Multi-tab open, load, clear, close, switch
-    let base_tabs = field_val(&ev, session, 0, "st_tab_count").and_then(|v| v.as_i64()).unwrap();
+    let base_tabs = field_val(&ev, session, 0, "st_tab_count")
+        .and_then(|v| v.as_i64())
+        .unwrap();
     std::env::set_var("AUTO_OPEN_PATH", alpha_path.to_string_lossy().as_ref());
     press_key(&mut window, "Ctrl+o");
     wait_tick(&mut window);
     let ev = with_bridge(|b| b.evidence()).unwrap();
-    assert_eq!(field_val(&ev, session, 0, "st_tab_count").and_then(|v| v.as_i64()), Some(base_tabs + 1));
-    let key_alpha = field_val(&ev, session, 0, "st_active_key").and_then(|v| v.as_str()).unwrap().to_string();
-    assert_eq!(code_editor_text(&key_alpha).unwrap_or_default(), "line1 alpha\nline2 alpha\n");
+    assert_eq!(
+        field_val(&ev, session, 0, "st_tab_count").and_then(|v| v.as_i64()),
+        Some(base_tabs + 1)
+    );
+    let key_alpha = field_val(&ev, session, 0, "st_active_key")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        code_editor_text(&key_alpha).unwrap_or_default(),
+        "line1 alpha\nline2 alpha\n"
+    );
 
     std::env::set_var("AUTO_OPEN_PATH", beta_path.to_string_lossy().as_ref());
     press_key(&mut window, "Ctrl+o");
     wait_tick(&mut window);
     let ev = with_bridge(|b| b.evidence()).unwrap();
-    assert_eq!(field_val(&ev, session, 0, "st_tab_count").and_then(|v| v.as_i64()), Some(base_tabs + 2));
+    assert_eq!(
+        field_val(&ev, session, 0, "st_tab_count").and_then(|v| v.as_i64()),
+        Some(base_tabs + 2)
+    );
     press_key(&mut window, "Ctrl+n");
     let ev = with_bridge(|b| b.evidence()).unwrap();
-    assert_eq!(field_val(&ev, session, 0, "st_title_active").and_then(|v| v.as_str()), Some("untitled.at"));
-    let close_btn = find_tab_close_button(&window.view(), "untitled.at").expect("close untitled tab");
+    assert_eq!(
+        field_val(&ev, session, 0, "st_title_active").and_then(|v| v.as_str()),
+        Some("untitled.at")
+    );
+    let close_btn =
+        find_tab_close_button(&window.view(), "untitled.at").expect("close untitled tab");
     window.on(close_btn);
     pump(&mut window);
     let tab_btn = find_button_by_label(&window.view(), "alpha.txt").expect("alpha tab button");
@@ -687,31 +799,55 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
     type_text(&key_alpha, "EDITED: ");
     window.on(on_change_alpha);
     pump(&mut window);
-    assert_eq!(code_editor_text(&key_alpha).unwrap_or_default(), "EDITED: line1 alpha\nline2 alpha\n");
+    assert_eq!(
+        code_editor_text(&key_alpha).unwrap_or_default(),
+        "EDITED: line1 alpha\nline2 alpha\n"
+    );
     press_key(&mut window, "Ctrl+z");
-    assert_eq!(code_editor_text(&key_alpha).unwrap_or_default(), "EDITED:line1 alpha\nline2 alpha\n");
+    assert_eq!(
+        code_editor_text(&key_alpha).unwrap_or_default(),
+        "EDITED:line1 alpha\nline2 alpha\n"
+    );
     press_key(&mut window, "Ctrl+y");
-    assert_eq!(code_editor_text(&key_alpha).unwrap_or_default(), "EDITED: line1 alpha\nline2 alpha\n");
+    assert_eq!(
+        code_editor_text(&key_alpha).unwrap_or_default(),
+        "EDITED: line1 alpha\nline2 alpha\n"
+    );
 
     // 5. Dirty close confirmation (Alt+F4 -> Cancel)
     press_key(&mut window, "Alt+F4");
     let ev = with_bridge(|b| b.evidence()).unwrap();
-    assert_eq!(field_val(&ev, session, 0, "st_quit_confirm_open").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        field_val(&ev, session, 0, "st_quit_confirm_open").and_then(|v| v.as_bool()),
+        Some(true)
+    );
     window.on(find_button_by_label(&window.view(), "取消").expect("cancel btn"));
     pump(&mut window);
-    assert_eq!(std::fs::read_to_string(&alpha_path).unwrap(), "line1 alpha\nline2 alpha\n");
+    assert_eq!(
+        std::fs::read_to_string(&alpha_path).unwrap(),
+        "line1 alpha\nline2 alpha\n"
+    );
 
     // 6. Save (Ctrl+s), close & re-read, and dirty QuitSaveClose
     press_key(&mut window, "Ctrl+s");
-    assert_eq!(std::fs::read_to_string(&alpha_path).unwrap(), "EDITED: line1 alpha\nline2 alpha\n");
+    assert_eq!(
+        std::fs::read_to_string(&alpha_path).unwrap(),
+        "EDITED: line1 alpha\nline2 alpha\n"
+    );
     window.on(find_tab_close_button(&window.view(), "alpha.txt").expect("close alpha"));
     pump(&mut window);
     std::env::set_var("AUTO_OPEN_PATH", alpha_path.to_string_lossy().as_ref());
     press_key(&mut window, "Ctrl+o");
     wait_tick(&mut window);
     let ev = with_bridge(|b| b.evidence()).unwrap();
-    let key_alpha2 = field_val(&ev, session, 0, "st_active_key").and_then(|v| v.as_str()).unwrap().to_string();
-    assert_eq!(code_editor_text(&key_alpha2).unwrap_or_default(), "EDITED: line1 alpha\nline2 alpha\n");
+    let key_alpha2 = field_val(&ev, session, 0, "st_active_key")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        code_editor_text(&key_alpha2).unwrap_or_default(),
+        "EDITED: line1 alpha\nline2 alpha\n"
+    );
     let on_change_alpha2 = find_editor_on_change(&window.view(), &key_alpha2).expect("on_change2");
     assert!(code_editor_edit(&key_alpha2, 0, 0, "SAVED_ON_QUIT: "));
     window.on(on_change_alpha2);
@@ -726,12 +862,16 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
 
     // 7. Console toggle + rendering
     press_key(&mut window, "Ctrl+j");
-    assert!(view_contains_text(&window.view(), "CONSOLE") || view_contains_text(&window.view(), "workspace:"));
+    assert!(
+        view_contains_text(&window.view(), "CONSOLE")
+            || view_contains_text(&window.view(), "workspace:")
+    );
 
     // 8. 52MB paged-rope big-file gate (PLAN-007/013)
     {
         use std::io::Write;
-        let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n".repeat(16384);
+        let chunk =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n".repeat(16384);
         let mut f = std::fs::File::create(&big_path).unwrap();
         for _ in 0..52 {
             f.write_all(chunk.as_bytes()).unwrap();
@@ -743,29 +883,49 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         let ev = with_bridge(|b| b.evidence()).unwrap();
-        if field_val(&ev, session, 0, "st_load_key").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        if field_val(&ev, session, 0, "st_load_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .is_empty()
+        {
             break;
         }
         window.on(NodeDesktopMsg::BridgeTick);
         std::thread::sleep(Duration::from_millis(20));
     }
     let ev = with_bridge(|b| b.evidence()).unwrap();
-    assert_eq!(field_val(&ev, session, 0, "st_lang_active").and_then(|v| v.as_str()), Some("plain"));
-    assert_eq!(field_val(&ev, session, 0, "st_loaded_bytes").and_then(|v| v.as_i64()), Some(52 * 1024 * 1024));
+    assert_eq!(
+        field_val(&ev, session, 0, "st_lang_active").and_then(|v| v.as_str()),
+        Some("plain")
+    );
+    assert_eq!(
+        field_val(&ev, session, 0, "st_loaded_bytes").and_then(|v| v.as_i64()),
+        Some(52 * 1024 * 1024)
+    );
     let _ = std::fs::remove_file(&big_path);
     let _ = with_bridge(|b| b.close_session());
 
     // 9. Multi-window (instances = 2) isolation
-    let mut bridge2 = NodeDesktopBridge::load_app(&app_at, 2, &|s| s.to_string()).expect("mw load_app");
+    let mut bridge2 =
+        NodeDesktopBridge::load_app(&app_at, 2, &|s| s.to_string()).expect("mw load_app");
     let sess2 = bridge2.open().expect("mw open");
     install_bridge(bridge2);
     let mut win2 = AceNodeDesktopWindow::default();
     let before = with_bridge(|b| b.evidence()).unwrap();
-    let win1_before = field_val(&before, sess2, 1, "st_title_active").and_then(|v| v.as_str()).unwrap().to_string();
+    let win1_before = field_val(&before, sess2, 1, "st_title_active")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
     press_key(&mut win2, "Ctrl+n");
     let after = with_bridge(|b| b.evidence()).unwrap();
-    assert_eq!(field_val(&after, sess2, 0, "st_title_active").and_then(|v| v.as_str()), Some("untitled.at"));
-    assert_eq!(field_val(&after, sess2, 1, "st_title_active").and_then(|v| v.as_str()), Some(win1_before.as_str()));
+    assert_eq!(
+        field_val(&after, sess2, 0, "st_title_active").and_then(|v| v.as_str()),
+        Some("untitled.at")
+    );
+    assert_eq!(
+        field_val(&after, sess2, 1, "st_title_active").and_then(|v| v.as_str()),
+        Some(win1_before.as_str())
+    );
     let _ = with_bridge(|b| b.close_session());
 
     // 10a. Split loopback HTTP backend open + edit + save
@@ -779,7 +939,8 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
     .expect("start loopback proxy");
     let base = format!("http://127.0.0.1:{}/apps/checked-desktop", proxy.port);
     std::env::set_var("AUTO_UI_CHECKED_BACK_SPLIT", &base);
-    let mut sbridge = NodeDesktopBridge::load_app(&app_at, 1, &|s| s.to_string()).expect("split load_app");
+    let mut sbridge =
+        NodeDesktopBridge::load_app(&app_at, 1, &|s| s.to_string()).expect("split load_app");
     let ssess = sbridge.open().expect("split open");
     install_bridge(sbridge);
     let mut swin = AceNodeDesktopWindow::default();
@@ -787,14 +948,23 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
     press_key(&mut swin, "Ctrl+o");
     wait_tick(&mut swin);
     let sev = with_bridge(|b| b.evidence()).unwrap();
-    let skey = field_val(&sev, ssess, 0, "st_active_key").and_then(|v| v.as_str()).unwrap().to_string();
-    assert_eq!(code_editor_text(&skey).unwrap_or_default(), "beta one\nbeta two\n");
+    let skey = field_val(&sev, ssess, 0, "st_active_key")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        code_editor_text(&skey).unwrap_or_default(),
+        "beta one\nbeta two\n"
+    );
     let on_change_split = find_editor_on_change(&swin.view(), &skey).expect("split on_change");
     assert!(code_editor_edit(&skey, 0, 0, "SPLIT_OK: "));
     swin.on(on_change_split);
     pump(&mut swin);
     press_key(&mut swin, "Ctrl+s");
-    assert_eq!(std::fs::read_to_string(&beta_path).unwrap(), "SPLIT_OK: beta one\nbeta two\n");
+    assert_eq!(
+        std::fs::read_to_string(&beta_path).unwrap(),
+        "SPLIT_OK: beta one\nbeta two\n"
+    );
     let _ = with_bridge(|b| b.close_session());
     std::env::remove_var("AUTO_UI_CHECKED_BACK_SPLIT");
     drop(proxy);
@@ -823,7 +993,10 @@ fn p984_standalone_auto_edit_full_desktop_and_a2vue() {
         "aceRoutedStoreBinding = [[\"app::editor_store\",\"EditorStore\",",
         "provideRoutedStore",
     ] {
-        assert!(sfc1.app.contains(expected), "A2Vue SFC missing `{expected}`");
+        assert!(
+            sfc1.app.contains(expected),
+            "A2Vue SFC missing `{expected}`"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&ws_root);

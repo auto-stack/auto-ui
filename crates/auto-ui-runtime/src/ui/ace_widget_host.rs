@@ -423,7 +423,10 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         #[cfg(feature = "code-editor")]
         {
             let sk = Self::editor_key(key);
-            Ok(crate::ui::code_editor::code_editor_load_file(&sk, path).unwrap_or(-1) as i32)
+            let loaded = crate::ui::code_editor::code_editor_load_file(&sk, path)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(-1);
+            Ok(loaded)
         }
         #[cfg(not(feature = "code-editor"))]
         {

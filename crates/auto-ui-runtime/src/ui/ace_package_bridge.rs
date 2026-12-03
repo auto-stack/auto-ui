@@ -404,23 +404,25 @@ impl PackageStateEngine {
                 .iter()
                 .any(|(f, _)| matches!(f.as_str(), "interval" | "st_interval"))
         {
+            let parse_interval = |src: &str| {
+                src.lines().find_map(|line| {
+                    let t = line.trim();
+                    let rest = t
+                        .strip_prefix("var interval int =")
+                        .or_else(|| t.strip_prefix("var interval ="))?;
+                    rest.split("//")
+                        .next()?
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&v| v > 0)
+                })
+            };
             let ms = units
                 .iter()
                 .find(|u| format!("{}::{}", u.package, u.id) == entry)
-                .and_then(|u| {
-                    u.source.lines().find_map(|line| {
-                        let t = line.trim();
-                        let rest = t
-                            .strip_prefix("var interval int =")
-                            .or_else(|| t.strip_prefix("var interval ="))?;
-                        rest.split("//")
-                            .next()?
-                            .trim()
-                            .parse::<u64>()
-                            .ok()
-                            .filter(|&v| v > 0)
-                    })
-                })
+                .and_then(|u| parse_interval(&u.source))
+                .or_else(|| units.iter().find_map(|u| parse_interval(&u.source)))
                 .unwrap_or(100);
             timers.push(PackageTimer {
                 interval: Duration::from_millis(ms.max(20)),
