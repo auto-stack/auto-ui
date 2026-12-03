@@ -620,6 +620,12 @@ fn generate_package_sfc_leaf(
                 ace_core::source::age_component::ComponentStmt::While { .. } => {
                     return Some("while");
                 }
+                ace_core::source::age_component::ComponentStmt::Break { .. } => {
+                    return Some("break");
+                }
+                ace_core::source::age_component::ComponentStmt::Continue { .. } => {
+                    return Some("continue");
+                }
                 ace_core::source::age_component::ComponentStmt::Effect { .. } => {
                     return Some("effect");
                 }
