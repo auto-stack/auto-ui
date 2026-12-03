@@ -58,7 +58,7 @@
 | CL-28 | SearchField / FilterBar | 027 即时搜索、AssetBrowser 显式搜索和类型过滤 | 共用搜索、清空、筛选条件与结果状态，保留两个应用原查询语义 | [PLAN-129](../../plans/archived/129-search-field-and-filter-bar.md)，已交付 `3cdc168c`，8/8 |
 | CL-29 | ComboBox 可搜索选择框 | 内置 combobox/autocomplete、画廊 Popover + Command、096 键盘与代际 | 受控单选、过滤与清空、稳定 ID、中文和键盘。先验 AutoCharts CSV 列映射 | [PLAN-137](../../plans/archived/137-searchable-combobox.md)，已交付 `d7668f7a`（`packages/searchable-select/`） |
 | CL-30 | FormField 共用表单字段 | 内置 form 族、094 PromptDialog、092 PropertyInspector、087/128 正式字段 | 标签、必填、说明、错误关联与校验焦点。组合 137 的最终联验待其包可用 | [PLAN-138](../../plans/archived/138-form-field.md)，已交付 `a90b7b60`（`packages/form-field/`） |
-| CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG oracle | 正式发布折线、面积、柱状、环形图，保留对象行和十进制字符串通道。024 迁移，AutoCharts 隔离产品验证 | [PLAN-139](../../plans/139-official-chart-widgets.md)，r2、0/8 |
+| CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG oracle | 正式发布折线、面积、柱状、环形图，保留对象行和十进制字符串通道。024 迁移，AutoCharts 隔离产品验证 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md)，r2、8/8（已归档 `1af0ac8e`） |
 | CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、AutoUI SVG/Canvas、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择；MapChart 区域统计着色接地理和图表能力 | [PLAN-140 MapView](../../plans/140-map-view-and-autoweather.md)，r2、0/8。MapChart 待 140 与 139 完成后立项 |
 
 未标外仓的复用定位均为本仓相对路径：示例在 `examples/ui/`，schema 在 `crates/auto-ui-compiler/schema/aura.at`。Reader外仓只读来源在095/097 §4列出完整位置和版本。Blueprint 单源仍是语言仓 `packages/blueprints`，不得因抽取 UI 包而产生第二份可编辑通用工具实现。
@@ -143,7 +143,7 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 
 | 顺序 | 图种或能力 | 数据、复用和启动条件 | 状态 |
 | --- | --- | --- | --- |
-| 1 | 正式图表包与共用图表容器 | 确认四个现有图种的正式入口、两类输入、真实几何与消费门 | [PLAN-139](../../plans/139-official-chart-widgets.md)，已立项 |
+| 1 | 正式图表包与共用图表容器 | 确认四个现有图种的正式入口、两类输入、真实几何与消费门 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md)，已归档 `1af0ac8e` |
 | 2 | ScatterChart 散点图 | 以 AutoCharts CSV 两个数值列为首个场景。复用正负小数坐标、系列、提示和点 ID，保留重复 X 值。139 发布后先做 | 候选，待立项 |
 | 3 | Histogram 直方图 | 复用柱状绘制和数值刻度。明确箱宽、边界归属和计数之和，基于同一 CSV 分析入口。在散点验证数值坐标后推进 | 候选，待立项 |
 | 4 | 柱线组合图 | 同一时间或类别轴上叠加柱和折线，首版使用一个 Y 轴。待图表包的轴域与图例行为稳定后实施 | 候选，待立项 |
