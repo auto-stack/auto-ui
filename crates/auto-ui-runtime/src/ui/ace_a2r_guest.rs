@@ -414,13 +414,6 @@ impl A2rGuestEngine {
         let symbol = self.handlers[handler].symbol.clone();
         let params = self.handlers[handler].params.clone();
         let args = args.unwrap_or(&[]);
-        if args.len() != params.len() {
-            return Err(format!(
-                "a2r.module.call.rejected: the handler takes {} value(s), the event carries {}",
-                params.len(),
-                args.len()
-            ));
-        }
         let mut words = Vec::with_capacity(params.len());
         let mut arg_index = 0usize;
         let mut param_index = 0usize;

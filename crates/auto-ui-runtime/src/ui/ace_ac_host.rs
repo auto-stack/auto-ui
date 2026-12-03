@@ -911,18 +911,28 @@ impl UiAcHostProvider {
             .map(|value| HostStart::Done(Ok(value)))
     }
 
-    /// What this host really serves: every HTTP service, the three editor
-    /// reads the shared widget host answers, the file reads and write, and
-    /// `fs.join`. The other editor services and `fs.tree` are refused at
-    /// admission (`ac.host.service-missing`), never inside a handler.
+    /// What this host really serves: every HTTP service, the editor
+    /// services the shared widget host answers, the file reads and write,
+    /// `fs.join`, and `fs.tree`.
     pub fn serves(symbol: &str) -> bool {
-        const SERVED: [&str; 8] = [
+        const SERVED: [&str; 19] = [
+            "auto.widget.editor.text.v1",
+            "auto.widget.editor.set-text.v1",
             "auto.widget.editor.cursor-line.v1",
             "auto.widget.editor.cursor-col.v1",
             "auto.widget.editor.selection-len.v1",
+            "auto.widget.editor.undo.v1",
+            "auto.widget.editor.redo.v1",
+            "auto.widget.editor.select-all.v1",
+            "auto.widget.editor.cut.v1",
+            "auto.widget.editor.copy.v1",
+            "auto.widget.editor.paste.v1",
+            "auto.widget.editor.fold-toggle.v1",
+            "auto.widget.editor.fold-hidden-count.v1",
             "auto.widget.file.exists.v1",
             "auto.widget.file.read-text.v1",
             "auto.widget.file.write-text.v1",
+            "auto.widget.fs.tree.v1",
             "auto.widget.process.exit.v1",
             "auto.widget.env.get.v1",
         ];
@@ -995,6 +1005,22 @@ impl AcHostProvider for UiAcHostProvider {
                 .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
             return Ok(HostStart::Done(Ok(HostValue::Text(value))));
         }
+        if spec.symbol == "auto.widget.fs.tree.v1" {
+            let root = Self::text(args, 0)?;
+            let depth = match args.get(1) {
+                Some(HostArgValue::Int(v)) => i32::try_from(*v).unwrap_or(*v as i32),
+                _ => return Err(acmod_host::ST_FRAME),
+            };
+            let mut editor = self
+                .editor
+                .lock()
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
+            return editor
+                .fs_tree(&root, depth)
+                .map(HostValue::Text)
+                .map_err(|_| acmod_host::ST_HOST_FAILURE)
+                .map(|value| HostStart::Done(Ok(value)));
+        }
         if spec.capability == "widget.host/1" {
             return self.file_call(instance, &spec.symbol, args);
         }
@@ -1014,13 +1040,18 @@ impl AcHostProvider for UiAcHostProvider {
             self.issued.insert(job, std::time::Instant::now());
             return Ok(HostStart::Job(job));
         }
-        // The editor family: one text key, a number or a flag back.
+        // The editor family: one text key plus optional second argument.
         let key = Self::text(args, 0)?;
         let mut editor = self
             .editor
             .lock()
             .map_err(|_| acmod_host::ST_HOST_FAILURE)?;
         let answered = match spec.symbol {
+            "auto.widget.editor.text.v1" => editor.editor_text(&key).map(HostValue::Text),
+            "auto.widget.editor.set-text.v1" => {
+                let text = Self::text(args, 1)?;
+                editor.editor_set_text(&key, &text).map(HostValue::Bool)
+            }
             "auto.widget.editor.cursor-line.v1" => {
                 editor.editor_cursor_line(&key).map(HostValue::Int)
             }
@@ -1030,7 +1061,24 @@ impl AcHostProvider for UiAcHostProvider {
             "auto.widget.editor.selection-len.v1" => {
                 editor.editor_selection_len(&key).map(HostValue::Int)
             }
-            // `services()` admits only the three reads above.
+            "auto.widget.editor.undo.v1" => editor.editor_undo(&key).map(HostValue::Bool),
+            "auto.widget.editor.redo.v1" => editor.editor_redo(&key).map(HostValue::Bool),
+            "auto.widget.editor.select-all.v1" => {
+                editor.editor_select_all(&key).map(HostValue::Bool)
+            }
+            "auto.widget.editor.cut.v1" => editor.editor_cut(&key).map(HostValue::Bool),
+            "auto.widget.editor.copy.v1" => editor.editor_copy(&key).map(HostValue::Bool),
+            "auto.widget.editor.paste.v1" => editor.editor_paste(&key).map(HostValue::Bool),
+            "auto.widget.editor.fold-toggle.v1" => {
+                let line = match args.get(1) {
+                    Some(HostArgValue::Int(v)) => i32::try_from(*v).unwrap_or(*v as i32),
+                    _ => return Err(acmod_host::ST_FRAME),
+                };
+                editor.editor_fold_toggle(&key, line).map(HostValue::Bool)
+            }
+            "auto.widget.editor.fold-hidden-count.v1" => {
+                editor.editor_fold_hidden_count(&key).map(HostValue::Int)
+            }
             _ => Err(ace_av_core::host::HostError::Io(format!(
                 "{} is not served by this host",
                 spec.symbol

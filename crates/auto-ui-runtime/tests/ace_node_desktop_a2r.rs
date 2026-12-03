@@ -543,3 +543,112 @@ fn plan142_package_module_exports_scene_values() {
         );
     }
 }
+
+/// PLAN-1217 (Track 2 / Design 69 r2): recursive `TreeNode { children List<TreeNode> }`
+/// package builds, loads via `A2rGuestEngine::load_package`, dispatches both
+/// unit-arg (`Expand`) and borrowed `str`-arg (`Select(str)`) handlers across
+/// the 2-word carrier boundary, and reads back state cleanly.
+#[test]
+#[ignore = "explicit build lane: invokes rustc"]
+fn plan1217_a2r_recursive_treenode_and_str_handler_dispatch() {
+    use ace_core::source::packages::PackageModuleInput;
+    use auto_ui_runtime::ui::ace_a2r_guest::{A2rGuestEngine, SourceBinding};
+
+    let tree_util = r#"
+pub type TreeNode {
+    id str
+    label str
+    children List<TreeNode>
+}
+"#;
+    let app = r#"
+use tree_util.tree_util: TreeNode
+
+fn count_node(n TreeNode) int {
+    var total int = 1
+    var i int = 0
+    for i < n.children.len() {
+        total = total + count_node(n.children[i])
+        i = i + 1
+    }
+    return total
+}
+
+node TreeApp {
+    msg { Count, Select(str) }
+    model {
+        var nodes List<TreeNode> = [
+            { id: "src", label: "src", children: [
+                { id: "main", label: "main.at", children: [] },
+                { id: "sub", label: "sub", children: [
+                    { id: "leaf", label: "leaf.at", children: [] }
+                ] }
+            ] }
+        ]
+        var count int = 0
+        var selected str = ""
+    }
+    view { text f"${selected}:${count}" }
+    on {
+        .Count -> { .count = count_node(.nodes[0]) }
+        .Select(id) -> { .selected = id }
+    }
+}
+"#;
+    let units = vec![
+        PackageModuleInput {
+            package: "tree_util".into(),
+            version: "1.0.0".into(),
+            id: "tree_util".into(),
+            source: tree_util.into(),
+            provider: None,
+        },
+        PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app.into(),
+            provider: None,
+        },
+    ];
+    let dir = std::env::temp_dir().join(format!("plan1217-a2r-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    auto_ui_runtime::ui::ace_a2r_guest::build_package_module(&units, "app::app", &dir)
+        .expect("recursive tree package module builds");
+    let mut engine =
+        A2rGuestEngine::load_package(&units, "app::app", 1, Some(&dir), SourceBinding::Require)
+            .expect("recursive tree package module loads");
+
+    let (count_out, _) = engine
+        .dispatch("i0", "Count", None)
+        .expect("Count dispatch");
+    match count_out {
+        auto_ui_runtime::ui::ace_state_bridge::DispatchOutcome::Delivered(states) => {
+            assert!(
+                states
+                    .iter()
+                    .any(|(k, v)| k == "count" && *v == AceStateValue::Int(4)),
+                "expected count=4, got {states:?}"
+            );
+        }
+        other => panic!("unexpected Count outcome: {other:?}"),
+    }
+
+    let sel_arg = [AceStateValue::Str("src".into())];
+    let (sel_out, texts) = engine
+        .dispatch("i0", "Select", Some(&sel_arg))
+        .expect("Select(str) dispatch");
+    match sel_out {
+        auto_ui_runtime::ui::ace_state_bridge::DispatchOutcome::Delivered(states) => {
+            assert!(
+                states
+                    .iter()
+                    .any(|(k, v)| k == "selected" && *v == AceStateValue::Str("src".into())),
+                "expected selected='src', got {states:?}"
+            );
+        }
+        other => panic!("unexpected Select outcome: {other:?}"),
+    }
+    assert_eq!(texts, Some(vec!["src:4".to_string()]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
