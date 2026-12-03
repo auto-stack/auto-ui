@@ -1,0 +1,79 @@
+// packages/form-field/form_field_util.at — FormFieldLayout 纯派生与焦点匹配函数（PLAN-138）。
+
+use auto.json
+
+fn ff_is_object(ff_val) bool {
+    return json.stringify(ff_val).starts_with("{")
+}
+
+fn ff_is_text(ff_val) bool {
+    return json.stringify(ff_val).starts_with("\"")
+}
+
+fn ff_has(ff_rec, ff_field str) bool {
+    return json.has_key(json.stringify(ff_rec), ff_field)
+}
+
+pub fn ff_config_error(ff_field_id str) str {
+    if ff_field_id == "" { return "missing-field-id" }
+    return ""
+}
+
+pub fn ff_config_message(ff_code str) str {
+    if ff_code == "missing-field-id" {
+        return "form-field: fieldId must be a non-empty string"
+    }
+    return ""
+}
+
+/// 构造焦点请求去重签名；空串表示请求无效。
+pub fn ff_focus_signature(ff_req_json str) str {
+    if ff_req_json == "" { return "" }
+    try {
+        let req = json.parse(ff_req_json)
+        if !ff_is_object(req) { return "" }
+        if !ff_has(req, "fieldId") || !ff_is_text(req.fieldId) || req.fieldId == "" {
+            return ""
+        }
+        var fid str = ""
+        var rid str = ""
+        var seq_str str = "0"
+        if ff_has(req, "formId") && ff_is_text(req.formId) { fid = req.formId }
+        if ff_has(req, "recordId") && ff_is_text(req.recordId) { rid = req.recordId }
+        if ff_has(req, "seq") { seq_str = json.stringify(req.seq) }
+        return fid + "|" + rid + "|" + req.fieldId + "|" + seq_str
+    } catch {
+        return ""
+    }
+}
+
+/// 判断焦点请求是否命中当前字段实例。
+pub fn ff_matches_focus(ff_req_json str, ff_form_id str, ff_record_id str, ff_field_id str) bool {
+    if ff_req_json == "" || ff_field_id == "" { return false }
+    try {
+        let req = json.parse(ff_req_json)
+        if !ff_is_object(req) { return false }
+        if !ff_has(req, "fieldId") || !ff_is_text(req.fieldId) || req.fieldId != ff_field_id {
+            return false
+        }
+        if ff_has(req, "formId") && ff_is_text(req.formId) && req.formId != "" && req.formId != ff_form_id {
+            return false
+        }
+        if ff_has(req, "recordId") && ff_is_text(req.recordId) && req.recordId != "" && req.recordId != ff_record_id {
+            return false
+        }
+        return true
+    } catch {
+        return false
+    }
+}
+
+pub fn ff_focus_seq(ff_req_json str) int {
+    try {
+        let req = json.parse(ff_req_json)
+        if ff_is_object(req) && ff_has(req, "seq") {
+            return req.seq
+        }
+    } catch {}
+    return 0
+}

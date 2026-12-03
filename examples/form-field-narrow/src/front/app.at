@@ -1,0 +1,54 @@
+// app.at — examples/form-field-narrow（420×560 窄窗浅深主题验证，PLAN-138）。
+
+use auto.json
+use themes.themes: Auto
+
+widget App {
+    use { package: form_field from "../../../../packages/form-field" }
+
+    msg { Init, EditName(str), ToggleTheme }
+
+    model {
+        var dark_mode bool = false
+        var theme_name str = "Auto"
+        var name_val str = ""
+        var err_msg str = "请输入有效名称"
+    }
+
+    computed {
+        theme_label => if .dark_mode { "浅色" } else { "深色" }
+    }
+
+    design {
+        theme: .theme_name
+        mode: if .dark_mode { "dark" } else { "light" }
+    }
+
+    view {
+        col (style: "w-full h-full p-3 gap-2.5 bg-background text-foreground") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "窄窗表单字段" { style: "text-sm font-semibold" }
+                button .theme_label { id: "btn-theme", onclick: .ToggleTheme, style: "h-7 px-2 text-xs rounded-md border border-border" }
+            }
+            FormFieldLayout (
+                fieldId: "narrow-name",
+                label: "项目名称",
+                description: "用于生成目录与显示标题",
+                errorMessage: .err_msg,
+                required: true,
+                targetId: "narrow-input"
+            ) {
+                input (id: "narrow-input", value: .name_val, oninput: .EditName, placeholder: "请输入…", style: "h-8 w-full rounded-md bg-muted/40 px-2 text-sm") {}
+            }
+        }
+    }
+
+    on {
+        .Init -> {}
+        .EditName(v str) -> {
+            .name_val = v
+            if v == "" { .err_msg = "请输入有效名称" } else { .err_msg = "" }
+        }
+        .ToggleTheme -> { .dark_mode = !.dark_mode }
+    }
+}

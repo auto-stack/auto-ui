@@ -1,0 +1,27 @@
+name: "form-field-demo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "FormField 共用表单字段"
+title_zh: "共用表单字段"
+window: "620x780"
+
+dep form_field {
+    path: "../../packages/form-field"
+}
+
+dep numeric_fields {
+    path: "../../packages/numeric-fields"
+}
+
+dep date_picker {
+    path: "../../packages/date-picker"
+}
+
+dep searchable_select {
+    path: "../../packages/searchable-select"
+}
+
+dep themes {
+    path: "../../packages/themes"
+}

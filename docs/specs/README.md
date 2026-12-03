@@ -57,6 +57,7 @@ language repository's `docs/specs/auto-ui/project.md`.
 - [SearchField / FilterBar](ui/search-filter.md) — controlled live and submit search with single-choice filter groups, draft preservation, IME-safe input and the VM/Vue delivery gates (PLAN-129).
 - [FontPicker](ui/font-picker.md) — controlled font catalog search, real font preview through an explicit `fontFamily` binding on both tracks, unavailable/loading failure semantics and the VM/Vue delivery gates (PLAN-130).
 - [SearchableSelect](ui/searchable-select.md) — controlled single-select combobox with substring filtering, ID-based selection/clear, IME & keyboard guards, and FormField focus-anchor seam (PLAN-137).
+- [FormFieldLayout](ui/form-field.md) — shared form field wrapper with label, description, required/error presentation, validation focus routing, and PromptDialog/PropertyInspector adoption (PLAN-138).
 
 ## Structure closure (PLAN-014)
 

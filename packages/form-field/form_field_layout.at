@@ -1,0 +1,112 @@
+// form_field_layout.at — FormFieldLayout 共用表单字段外壳（PLAN-138）。
+//
+// 合同要点（与 docs/plans/138 §5 一致）：
+// * 统一表达字段标签、必填标记、帮助说明、错误文本与校验失败后焦点路由。
+// * 校验规则、草稿、提交事务与持久化继续由应用及子控件持有。
+// * 按 fieldId / formId / recordId 与 seq 去重，仅对当前已挂载、启用且存在
+//   错误（errorMessage != ""）的目标响应一次焦点请求，并派发 focusHandled(str)。
+
+use auto.json
+use form_field_util: ff_config_error, ff_config_message, ff_focus_signature, ff_matches_focus, ff_focus_seq
+
+widget FormFieldLayout (fieldId: str = "", label: str = "", description: str = "", errorMessage: str = "", required: bool = false, disabled: bool = false, targetId: str = "", formId: str = "", recordId: str = "", focusRequest: str = "", compact: bool = false) {
+    msg { Tick, Sync, "focusHandled"(str), "error"(str) }
+
+    model {
+        var interval int = 50
+        var instance_token str = ""
+        var seen_focus_sig str = ""
+        var focus_count int = 0
+        var config_code str = ""
+        var config_message str = ""
+        var config_sig str = ""
+        var config_seen bool = false
+        var notice str = ""
+    }
+
+    computed {
+        label_id => f"ff-${.instance_token}-label"
+        help_id => f"ff-${.instance_token}-help"
+        err_id => f"ff-${.instance_token}-err"
+        cfg_err_id => f"ff-${.instance_token}-cfgerr"
+        resolved_target => .targetId
+        has_error => .errorMessage != "" || .config_message != ""
+    }
+
+    view {
+        col (style: if .compact { "w-full gap-1" } else { "w-full gap-1.5" }) {
+            if .label != "" || .required {
+                row (style: "items-center gap-1.5") {
+                    if .label != "" {
+                        text .label { id: .label_id, style: if .compact { "text-xs font-medium" } else { "text-sm font-medium" } }
+                    }
+                    if .required {
+                        text "*" { style: "text-xs font-semibold text-destructive" }
+                    }
+                    if .disabled {
+                        text "已禁用" { style: "text-xs text-muted-foreground" }
+                    }
+                }
+            }
+            col (style: "w-full") {
+                slot {}
+            }
+            if .description != "" {
+                text .description { id: .help_id, style: "text-xs text-muted-foreground" }
+            }
+            if .config_message != "" {
+                text .config_message { id: .cfg_err_id, style: "text-xs font-medium text-destructive" }
+            }
+            if .errorMessage != "" {
+                text .errorMessage { id: .err_id, style: "text-xs font-medium text-destructive" }
+            }
+        }
+    }
+
+    on {
+        .Sync -> {
+            if .instance_token == "" { .instance_token = str.uuid() }
+
+            if .fieldId != .config_sig || !.config_seen {
+                .config_seen = true
+                .config_sig = .fieldId
+                let code str = ff_config_error(.fieldId)
+                if code != .config_code {
+                    .config_code = code
+                    .config_message = ff_config_message(code)
+                    if code != "" {
+                        .notice = json.stringify({ code: code, message: .config_message })
+                    }
+                }
+            }
+
+            let sig str = ff_focus_signature(.focusRequest)
+            if sig != "" && sig != .seen_focus_sig {
+                if !.disabled && .config_code == "" && .errorMessage != "" && .resolved_target != "" {
+                    if ff_matches_focus(.focusRequest, .formId, .recordId, .fieldId) {
+                        .seen_focus_sig = sig
+                        .focus_count = .focus_count + 1
+                        ui.focus(f"[id='${.resolved_target}']")
+                        ."focusHandled"(json.stringify({
+                            instanceToken: .instance_token,
+                            formId: .formId,
+                            recordId: .recordId,
+                            fieldId: .fieldId,
+                            targetId: .resolved_target,
+                            seq: ff_focus_seq(.focusRequest)
+                        }))
+                    }
+                }
+            }
+        }
+
+        .Tick -> {
+            .Sync()
+            if .notice != "" {
+                let outgoing str = .notice
+                .notice = ""
+                ."error"(outgoing)
+            }
+        }
+    }
+}

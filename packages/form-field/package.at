@@ -1,0 +1,4 @@
+name: "form-field"
+version: "0.1.0"
+namespace: "auto"
+description: "AutoUI shared FormFieldLayout component with label/description/error/focus routing (PLAN-138)"

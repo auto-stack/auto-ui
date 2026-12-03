@@ -9,6 +9,10 @@ dep prompt_dialog {
     path: "../../packages/prompt-dialog"
 }
 
+dep form_field {
+    path: "../../packages/form-field"
+}
+
 dep themes {
     path: "../../packages/themes"
 }
