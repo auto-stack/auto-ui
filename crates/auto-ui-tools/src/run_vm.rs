@@ -125,18 +125,19 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
                 return Err(format!("ace node desktop package: {error}").into());
             }
         };
-        let access = match desktop_file_manager_access(entry) {
+        let resolved_entry = plan.entry.as_path();
+        let access = match desktop_file_manager_access(resolved_entry) {
             Ok(access) => access,
             Err(error) => {
                 let message = error.to_string();
                 record_ace_entry_trace(
-                    entry,
+                    resolved_entry,
                     plan.project_root.as_deref(),
                     if plan.is_package() { "package" } else { "single_file" },
                     &plan.reasons(),
                     None,
                     plan.back_api.as_deref(),
-                    matches!(plan.photo_root, PhotoRootDecl::Declared(_)),
+                    false,
                     false,
                     "access_failed",
                     Some(&message),
@@ -155,13 +156,13 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
         if plan.is_package() {
             let reasons = plan.reasons();
             record_ace_entry_trace(
-                entry,
+                resolved_entry,
                 plan.project_root.as_deref(),
                 "package",
                 &reasons,
                 None,
                 plan.back_api.as_deref(),
-                matches!(plan.photo_root, PhotoRootDecl::Declared(_)),
+                false,
                 file_access_granted,
                 "route_decided",
                 None,
@@ -172,13 +173,13 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
                 Ok(guard) => guard,
                 Err(error) => {
                     record_ace_entry_trace(
-                        entry,
+                        resolved_entry,
                         plan.project_root.as_deref(),
                         "package",
                         &reasons,
                         None,
                         plan.back_api.as_deref(),
-                        matches!(plan.photo_root, PhotoRootDecl::Declared(_)),
+                        false,
                         file_access_granted,
                         "topology_failed",
                         Some(&error),
@@ -187,7 +188,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
                 }
             };
             record_ace_entry_trace(
-                entry,
+                resolved_entry,
                 plan.project_root.as_deref(),
                 "package",
                 &reasons,
@@ -199,11 +200,11 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
                 None,
             );
             let result: auto_lang_core::AutoResult<String> =
-                auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(entry, access)
+                auto_ui_runtime::run_ace_node_desktop_app_entry_with_access(resolved_entry, access)
                     .map_err(|error| format!("ace node desktop app lane: {error}").into());
             match &result {
                 Ok(_) => record_ace_entry_trace(
-                    entry,
+                    resolved_entry,
                     plan.project_root.as_deref(),
                     "package",
                     &reasons,
@@ -217,7 +218,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
                 Err(error) => {
                     let message = error.to_string();
                     record_ace_entry_trace(
-                        entry,
+                        resolved_entry,
                         plan.project_root.as_deref(),
                         "package",
                         &reasons,
@@ -234,7 +235,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
             return result;
         }
         record_ace_entry_trace(
-            entry,
+            resolved_entry,
             plan.project_root.as_deref(),
             "single_file",
             &[],
@@ -245,12 +246,17 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
             "loader_entered",
             None,
         );
+        let resolved_path_str = resolved_entry.to_string_lossy();
         let result: auto_lang_core::AutoResult<String> =
-            auto_ui_runtime::run_ace_node_desktop_entry_with_access(code, path, access)
-                .map_err(|error| format!("ace node desktop lane: {error}").into());
+            auto_ui_runtime::run_ace_node_desktop_entry_with_access(
+                code,
+                resolved_path_str.as_ref(),
+                access,
+            )
+            .map_err(|error| format!("ace node desktop lane: {error}").into());
         match &result {
             Ok(_) => record_ace_entry_trace(
-                entry,
+                resolved_entry,
                 plan.project_root.as_deref(),
                 "single_file",
                 &[],
@@ -264,7 +270,7 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
             Err(error) => {
                 let message = error.to_string();
                 record_ace_entry_trace(
-                    entry,
+                    resolved_entry,
                     plan.project_root.as_deref(),
                     "single_file",
                     &[],
@@ -328,6 +334,20 @@ impl AceDesktopPackagePlan {
     }
 }
 
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                if !rest.starts_with(r"UNC\") {
+                    return PathBuf::from(rest);
+                }
+            }
+        }
+    }
+    path
+}
+
 fn resolve_entry_path(entry: &Path) -> Result<PathBuf, String> {
     let raw = entry.to_string_lossy();
     if raw.trim().is_empty() {
@@ -343,7 +363,7 @@ fn resolve_entry_path(entry: &Path) -> Result<PathBuf, String> {
             .map(|cwd| cwd.join(entry))
             .map_err(|error| format!("resolve desktop entry {}: {error}", entry.display()))?
     };
-    let resolved = abs.canonicalize().unwrap_or(abs);
+    let resolved = strip_windows_verbatim_prefix(abs.canonicalize().unwrap_or(abs));
     if resolved.is_dir() {
         return Err(format!(
             "entry path `{}` is a directory, expected a source file",
@@ -425,8 +445,10 @@ fn entry_matches_project_front(
     false
 }
 
-/// 按受检约定校验并规范化照片根目录：拒绝 NUL、父目录越界（`..`）、越出工程根的相对链接
-/// 以及指向普通文件的路径；空目录与当前不存在的目录保留既有 `photo_service` 诚实空图库语义。
+/// 按受检约定校验并规范化照片根目录：拒绝 NUL、父目录越界（`..`）、Windows 根相对/
+/// 驱动器相对逃逸（`/foo`、`\foo`、`C:rel`）、沿最深已存在祖先越出工程根的符号链接
+/// 以及指向普通文件或位于普通文件之下的路径；空目录与当前不存在的合法子目录保留既有
+/// `photo_service` 诚实空图库语义。
 fn validate_photo_root_path(raw: &str, project_root: Option<&Path>) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.contains('\0') {
@@ -441,37 +463,69 @@ fn validate_photo_root_path(raw: &str, project_root: Option<&Path>) -> Result<St
             "photo_root `{trimmed}` must not contain parent-dir traversal (`..`)"
         ));
     }
+    if !path.is_absolute()
+        && path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!(
+            "photo_root `{trimmed}` must be a clean relative or full absolute directory path"
+        ));
+    }
     let resolved = if path.is_absolute() {
         path.to_path_buf()
     } else if let Some(root) = project_root {
         let joined = root.join(path);
-        if joined.exists() {
-            let canon_root = root
-                .canonicalize()
-                .map_err(|error| format!("resolve project root {}: {error}", root.display()))?;
-            let canon_joined = joined
-                .canonicalize()
-                .map_err(|error| format!("resolve photo_root `{trimmed}`: {error}"))?;
-            if !canon_joined.starts_with(&canon_root) {
-                return Err(format!(
-                    "relative photo_root `{trimmed}` escapes project root {}",
+        let canon_root = root
+            .canonicalize()
+            .map_err(|error| format!("resolve project root {}: {error}", root.display()))?;
+        let existing_ancestor = joined.ancestors().find(|candidate| candidate.exists()).ok_or_else(
+            || {
+                format!(
+                    "relative photo_root `{trimmed}` has no resolvable ancestor under {}",
                     root.display()
-                ));
-            }
-            canon_joined
+                )
+            },
+        )?;
+        if !existing_ancestor.is_dir() {
+            return Err(format!(
+                "photo_root `{}` must name a directory, not a file",
+                joined.display()
+            ));
+        }
+        let canon_ancestor = existing_ancestor
+            .canonicalize()
+            .map_err(|error| format!("resolve photo_root `{trimmed}`: {error}"))?;
+        if !canon_ancestor.starts_with(&canon_root) {
+            return Err(format!(
+                "relative photo_root `{trimmed}` escapes project root {}",
+                root.display()
+            ));
+        }
+        if existing_ancestor == joined {
+            strip_windows_verbatim_prefix(canon_ancestor)
         } else {
-            joined
+            let tail = joined
+                .strip_prefix(existing_ancestor)
+                .map_err(|_| format!("resolve relative photo_root `{trimmed}`"))?;
+            strip_windows_verbatim_prefix(canon_ancestor.join(tail))
         }
     } else {
-        std::env::current_dir()
+        let abs = std::env::current_dir()
             .map(|cwd| cwd.join(path))
-            .map_err(|error| format!("resolve photo_root `{trimmed}`: {error}"))?
+            .map_err(|error| format!("resolve photo_root `{trimmed}`: {error}"))?;
+        strip_windows_verbatim_prefix(abs)
     };
-    if resolved.exists() && !resolved.is_dir() {
-        return Err(format!(
-            "photo_root `{}` must name a directory, not a file",
-            resolved.display()
-        ));
+    if let Some(existing_ancestor) = resolved.ancestors().find(|candidate| candidate.exists()) {
+        if !existing_ancestor.is_dir() {
+            return Err(format!(
+                "photo_root `{}` must name a directory, not a file",
+                resolved.display()
+            ));
+        }
     }
     Ok(resolved.to_string_lossy().into_owned())
 }
@@ -2070,20 +2124,53 @@ mod plan146_package_entry_tests {
         let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
         assert!(err.contains(".."), "{err}");
 
-        // 4. 指向普通文件的 photo_root
+        // 4. 指向普通文件或位于普通文件之下的 photo_root
         let file_root = ScratchDir::new("photo-file");
         let not_a_dir = file_root.path().join("not_a_dir.txt");
         write_file(&not_a_dir, "plain file");
-        write_file(
-            &file_root.path().join("pac.at"),
-            "name: \"file-root\"\nphoto_root: \"not_a_dir.txt\"\n",
-        );
-        let e = file_root.path().join("src/front/app.at");
-        write_file(&e, "widget App { view { text \"x\" {} } }\n");
-        let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
-        assert!(err.contains("must name a directory"), "{err}");
+        for bad_path in ["not_a_dir.txt", "not_a_dir.txt/nested"] {
+            write_file(
+                &file_root.path().join("pac.at"),
+                &format!("name: \"file-root\"\nphoto_root: \"{bad_path}\"\n"),
+            );
+            let e = file_root.path().join("src/front/app.at");
+            write_file(&e, "widget App { view { text \"x\" {} } }\n");
+            let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
+            assert!(err.contains("must name a directory"), "{bad_path}: {err}");
+        }
 
-        // 5. 声明外置后端但缺失 api.at
+        // 5. F-02 回归：Windows 根相对 / 驱动器相对越界路径（即便目标不存在）须具名拒绝，
+        //    合法的不存在工程内子目录仍保留 photo_service 诚实空图库语义。
+        #[cfg(windows)]
+        {
+            for escape_path in ["/nonexistent_escape_plan146", "\\\\outside_root", "C:drive_rel"] {
+                let win_esc = ScratchDir::new("photo-win-esc");
+                write_file(
+                    &win_esc.path().join("pac.at"),
+                    &format!("name: \"win-esc\"\nphoto_root: \"{escape_path}\"\n"),
+                );
+                let e = win_esc.path().join("src/front/app.at");
+                write_file(&e, "widget App { view { text \"x\" {} } }\n");
+                let err = resolve_ace_desktop_package_plan(&e).unwrap_err();
+                assert!(
+                    err.contains("clean relative or full absolute"),
+                    "{escape_path} must be refused: {err}"
+                );
+            }
+        }
+        let missing_sub = ScratchDir::new("photo-missing-sub");
+        write_file(
+            &missing_sub.path().join("pac.at"),
+            "name: \"missing-sub\"\nphoto_root: \"photos/not_created_yet\"\n",
+        );
+        let e = missing_sub.path().join("src/front/app.at");
+        write_file(&e, "widget App { view { text \"x\" {} } }\n");
+        let plan_sub = resolve_ace_desktop_package_plan(&e)
+            .expect("nonexistent in-project photo_root subdir stays allowed for honest empty gallery");
+        assert!(plan_sub.is_package());
+        assert_eq!(plan_sub.reasons(), vec!["photo_root"]);
+
+        // 6. 声明外置后端但缺失 api.at
         let missing_ext = ScratchDir::new("missing-ext");
         write_file(
             &missing_ext.path().join("pac.at"),
@@ -2479,10 +2566,52 @@ mod plan146_package_entry_tests {
         assert_eq!(lines[0]["lane"], "package");
         assert_eq!(lines[0]["stage"], "route_decided");
         assert_eq!(lines[0]["reasons"], serde_json::json!(["photo_root"]));
+        // F-04 回归：拓扑准备成功前及拓扑失败阶段绝不误报 photo_registered=true
+        assert_eq!(lines[0]["photo_registered"], serde_json::json!(false));
+        assert!(lines[0]["photo_app_id"].is_null());
         assert_eq!(lines[1]["stage"], "topology_failed");
+        assert_eq!(lines[1]["photo_registered"], serde_json::json!(false));
+        assert!(lines[1]["photo_app_id"].is_null());
         assert!(lines[1]["error"]
             .as_str()
             .unwrap_or("")
             .contains("requires a backend api.at"));
+
+        // 2. F-01 回归：在 `src/front` 目录以相对路径 `app.at` 解析并透传规范化绝对入口（无 \\?\ 前缀），
+        //    使下游 `load_app` / `ace_back_api` 仍能沿工程根解析到 `src/back/api.at`。
+        let rel_pkg = dir.path().join("rel_back_pkg");
+        write_file(
+            &rel_pkg.join("pac.at"),
+            "name: \"rel-back\"\nscene: \"ui\"\n",
+        );
+        write_file(
+            &rel_pkg.join("src/back/api.at"),
+            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 42 }\n",
+        );
+        let rel_entry = rel_pkg.join("src/front/app.at");
+        write_file(&rel_entry, "widget App { view { text \"rel\" {} } }\n");
+        let saved_cwd = std::env::current_dir().expect("capture cwd");
+        std::env::set_current_dir(rel_pkg.join("src/front")).expect("enter src/front");
+        let rel_plan = resolve_ace_desktop_package_plan(Path::new("app.at"));
+        let _ = std::env::set_current_dir(&saved_cwd);
+        let rel_plan = rel_plan.expect("relative app.at inside src/front must resolve");
+        assert!(rel_plan.is_package());
+        assert_eq!(rel_plan.reasons(), vec!["back_api"]);
+        assert!(rel_plan.entry.is_absolute(), "{:?}", rel_plan.entry);
+        assert!(
+            !rel_plan.entry.to_string_lossy().starts_with(r"\\?\"),
+            "resolved entry must strip Windows verbatim prefix: {:?}",
+            rel_plan.entry
+        );
+        assert!(
+            rel_plan
+                .entry
+                .ancestors()
+                .skip(1)
+                .take(3)
+                .find_map(auto_lang_core::config::resolve_back_api)
+                .is_some(),
+            "resolved entry must allow downstream load_app ancestors walk to locate back/api.at"
+        );
     }
 }
