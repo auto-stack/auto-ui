@@ -14,6 +14,12 @@ language repository's `docs/specs/auto-ui/project.md`.
 - [ACE route-page loading](runtime/ace-route-page-loading.md) — page modules,
   navigation parameters, history and outlet lifetime for AV and A2Vue.
 
+- [ACE package widgets & desktop launcher routing](runtime/ace-package-widgets.md) —
+  checked package widget projection and ACE Iced desktop launcher package-lane
+  routing (top-level sibling `.at` units, `resolve_back_api`, `pac.at: photo_root`,
+  merged zero-TCP photo sessions, split same-origin proxy/image resolution, RAII
+  topology teardown, and `AUTO_UI_ACE_ENTRY_TRACE`) (PLAN-146).
+
 - [Native VM app validation](runtime/native-vm-app-validation.md) — evidence
   required to claim a native VM app was launched, interacted with, failed,
   closed, and reopened.

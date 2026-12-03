@@ -8,6 +8,10 @@
 
 [PLAN-143 AutoScape 原生消费接口兼容](archived/143-autoscape-native-consumer-compat.md) 已交付归档 r1、5/5（AutoUI `8f3bf058`，规范 `docs/specs/runtime/ase-m0-frame-consumption.md`）。恢复 UI-141 交付之后的外部包视图与地址栏焦点/全选合同，经独立 AutoScape 锁定构建与行为回归并已回填 017 T-03。
 
+## ACE 桌面启动与 OS-064 交接
+
+[PLAN-146 OS-064 五个 App 的 ACE 桌面包入口修复](archived/146-os064-ace-desktop-package-entry.md) 已交付归档 r1、7/7（AutoUI `5306915b`，规范 `docs/specs/runtime/ace-package-widgets.md`）。修复 `run_vm.rs` 仅凭同目录顶层兄弟 `.at` 误将带受检后端或 `photo_root` 声明的单前端工程派进单文件车道的缺陷，补齐 `merged` 零 TCP 照片会话、`split` 同源图像前缀与 RAII 拓扑回收；已向 OS-064 回填版本身份、五项原入口收据（全部到达 `load_app`）与独立新首错恢复条件。
+
 ## 通用组件扩展（2026-12-02）
 
 [095 TaskProgressDialog](archived/095-task-progress-dialog.md) 已交付 `0423857c`（r3，Windows 两门通过，Linux 转 DEBT-013）。[090 MediaPlayer / TransportControls](archived/090-media-player-and-transport-controls.md) 已交付 Windows 原生 VM 与 Vue，Linux 原生延后。[093 DockLayout / DockPanel](archived/093-dock-layout-and-panels.md) 已交付，041 已接入。127–129 已归档，130 按其计划独立推进。137–140 已复核为 r2 草案，按下方依赖推进。见 [组件扩展路线](../design/autoui/component-library-extension-strategy.md)。
