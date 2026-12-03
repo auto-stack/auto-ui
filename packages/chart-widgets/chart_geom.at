@@ -258,3 +258,35 @@ fn step_me_match(step float, m int, p10 float) bool {
     }
     return false
 }
+
+// PLAN-147: 散点图单值轴对称扩域 pad = max(1.0, abs(v) * 0.01)
+pub fn scatter_pad(v float) float {
+    var av float = v
+    if av < 0.0 {
+        av = 0.0 - av
+    }
+    var p float = av * 0.01
+    if p < 1.0 {
+        return 1.0
+    }
+    return p
+}
+
+// PLAN-147: 格式化浮点数值用于 SVG 坐标（四舍五入至 2 位小数）
+pub fn fmt_coord2(v float) str {
+    var neg bool = false
+    var x float = v
+    if x < 0.0 {
+        neg = true
+        x = 0.0 - x
+    }
+    var r float = math.floor(x * 100.0 + 0.5) / 100.0
+    if r == 0.0 {
+        return "0"
+    }
+    if neg {
+        r = 0.0 - r
+    }
+    return r.to_string()
+}
+

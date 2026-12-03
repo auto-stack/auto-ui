@@ -68,7 +68,7 @@ fn mount_source(source: &str) -> DynamicComponent {
     .unwrap();
     let _ = component.view();
     component.fire_init();
-    for _ in 0..8 {
+    for _ in 0..32 {
         if !component.has_pending_init_work() {
             break;
         }
@@ -85,8 +85,9 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
     let line = read_pkg("line_chart.at");
     let area = read_pkg("area_chart.at");
     let donut = read_pkg("donut_chart.at");
+    let scatter = read_pkg("scatter_chart.at");
     mount_source(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         strip_imports(&geom),
         consumer,
         strip_imports(&frame),
@@ -94,6 +95,7 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
         strip_imports(&line),
         strip_imports(&area),
         strip_imports(&donut),
+        strip_imports(&scatter),
     ))
 }
 
@@ -302,6 +304,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
             "LineChart.vue",
             "AreaChart.vue",
             "DonutChart.vue",
+            "ScatterChart.vue",
         ] {
             assert!(
                 project.output_dir.join("src/components").join(vue_file).is_file(),
@@ -368,3 +371,209 @@ widget DualChartApp {
     let _ = model.view();
     assert_eq!(model.bridge().read_instance_state(a, "visBr0").unwrap(), Value::Bool(false));
 }
+
+fn parse_point_coords(summary_val: &Value) -> Vec<(String, f64, f64, String, String)> {
+    let s = summary_val.to_astr().to_string();
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split(';')
+        .map(|entry| {
+            let (id, rest) = entry.split_once(':').expect("point entry must have ':'");
+            let parts: Vec<&str> = rest.split(',').collect();
+            assert_eq!(parts.len(), 4, "point entry must have 4 fields: {entry}");
+            (
+                id.to_string(),
+                parts[0].parse::<f64>().unwrap_or_else(|e| panic!("bad cx '{}' in '{}': {e}", parts[0], entry)),
+                parts[1].parse::<f64>().unwrap_or_else(|e| panic!("bad cy '{}' in '{}': {e}", parts[1], entry)),
+                parts[2].to_string(),
+                parts[3].to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn v06_scatter_chart_continuous_geometry_and_edge_cases() {
+    // 1. Primary V-02 oracle: (-0.5,2),(0.25,-1),(0.25,1),(1.5,0)
+    // X domain [-0.5, 1.5] (span 2.0) -> nx = 0, 0.375, 0.375, 1.0 -> cx = 56, 236, 236, 536
+    // Y domain [-1, 2] (span 3.0) -> ny_top = 0, 1, 1/3, 2/3 -> cy = 20, 260, 100, 180
+    let primary = r#"
+widget ScatterGeomPrimary {
+    model {
+        keys List<str> = ["x", "y"]
+        rows List = [["-0.5", "2"], ["0.25", "-1"], ["0.25", "1"], ["1.5", "0"]]
+    }
+    view {
+        scatter-chart (keysText: .keys, rowsText: .rows, xKey: "x", yKey: "y", xLabel: "Temp", yLabel: "Yield", datasetRevision: 1) {}
+    }
+}
+"#;
+    let m1 = mount_with_charts(primary);
+    let id1 = &m1.bridge().child_instance_identities_of_type("ScatterChart")[0];
+    let pts = parse_point_coords(&m1.bridge().read_instance_state(id1, "pointsSummary").unwrap());
+    assert_eq!(pts.len(), 4);
+    let expected = [
+        ("p_0", 56.0_f64, 20.0_f64, "-0.5", "2"),
+        ("p_1", 236.0_f64, 260.0_f64, "0.25", "-1"),
+        ("p_2", 236.0_f64, 100.0_f64, "0.25", "1"),
+        ("p_3", 536.0_f64, 180.0_f64, "1.5", "0"),
+    ];
+    for (got, exp) in pts.iter().zip(expected.iter()) {
+        assert_eq!(got.0, exp.0);
+        assert!((got.1 - exp.1).abs() <= 0.01, "cx mismatch: got {} exp {}", got.1, exp.1);
+        assert!((got.2 - exp.2).abs() <= 0.01, "cy mismatch: got {} exp {}", got.2, exp.2);
+        assert_eq!(got.3, exp.3);
+        assert_eq!(got.4, exp.4);
+    }
+    assert_eq!(m1.bridge().read_instance_state(id1, "xAxisTitle").unwrap(), Value::Str("Temp".into()));
+    assert_eq!(m1.bridge().read_instance_state(id1, "yAxisTitle").unwrap(), Value::Str("Yield".into()));
+
+    // 2. Swapped axes transpose normalized coordinates
+    let swapped_src = r#"
+widget ScatterGeomSwapped {
+    model {
+        keys List<str> = ["x", "y"]
+        rows List = [["-0.5", "2"], ["0.25", "-1"], ["0.25", "1"], ["1.5", "0"]]
+    }
+    view {
+        scatter-chart (keysText: .keys, rowsText: .rows, xKey: "y", yKey: "x", datasetRevision: 1) {}
+    }
+}
+"#;
+    let m2 = mount_with_charts(swapped_src);
+    let id2 = &m2.bridge().child_instance_identities_of_type("ScatterChart")[0];
+    let swapped = parse_point_coords(&m2.bridge().read_instance_state(id2, "pointsSummary").unwrap());
+    assert_eq!(swapped.len(), 4);
+    assert!((swapped[0].1 - 536.0).abs() <= 0.01);
+    assert!((swapped[0].2 - 260.0).abs() <= 0.01);
+
+    // 3. Same-value axes expand symmetrically and preserve overlapping points
+    let same_src = r#"
+widget ScatterGeomSame {
+    model {
+        keys List<str> = ["x", "y"]
+        rows List = [["10", "5"], ["10", "5"]]
+    }
+    view {
+        scatter-chart (keysText: .keys, rowsText: .rows, xKey: "x", yKey: "y", datasetRevision: 1) {}
+    }
+}
+"#;
+    let m3 = mount_with_charts(same_src);
+    let id3 = &m3.bridge().child_instance_identities_of_type("ScatterChart")[0];
+    let same_pts = parse_point_coords(&m3.bridge().read_instance_state(id3, "pointsSummary").unwrap());
+    assert_eq!(same_pts.len(), 2);
+    assert_eq!(same_pts[0].0, "p_0");
+    assert_eq!(same_pts[1].0, "p_1");
+    assert!((same_pts[0].1 - 296.0).abs() <= 0.01);
+    assert!((same_pts[0].2 - 140.0).abs() <= 0.01);
+    assert!((same_pts[1].1 - 296.0).abs() <= 0.01);
+    assert!((same_pts[1].2 - 140.0).abs() <= 0.01);
+
+    // 4. Empty state
+    let empty_src = r#"
+widget ScatterGeomEmpty {
+    model {
+        keys List<str> = ["x", "y"]
+        rows List = []
+    }
+    view {
+        scatter-chart (keysText: .keys, rowsText: .rows, xKey: "x", yKey: "y", datasetRevision: 1) {}
+    }
+}
+"#;
+    let m4 = mount_with_charts(empty_src);
+    let id4 = &m4.bridge().child_instance_identities_of_type("ScatterChart")[0];
+    assert_eq!(m4.bridge().read_instance_state(id4, "emptyData").unwrap(), Value::Bool(true));
+}
+
+#[test]
+fn v07_scatter_chart_selection_focus_stale_revision_and_dual_instance() {
+    let consumer = r#"
+widget DualScatterApp {
+    model {
+        keys List<str> = ["x", "y"]
+        rows List = [
+            ["0.25", "1"],
+            ["0.25", "1"],
+            ["1.5", "0"]
+        ]
+    }
+    view {
+        col {
+            scatter-chart (keysText: .keys, rowsText: .rows, xKey: "x", yKey: "y", datasetRevision: 3, instanceId: "left") {}
+            scatter-chart (keysText: .keys, rowsText: .rows, xKey: "x", yKey: "y", datasetRevision: 7, instanceId: "right") {}
+        }
+    }
+}
+"#;
+    let mut model = mount_with_charts(consumer);
+    let ids = model.bridge().child_instance_identities_of_type("ScatterChart");
+    assert_eq!(ids.len(), 2);
+    let left = &ids[0];
+    let right = &ids[1];
+
+    // FocusNext moves visual focus without changing business selection
+    model.on_with_input_for_instance("ScatterChart", "FocusNext", None, Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "focusedId").unwrap(), Value::Str("p_0".into()));
+    assert_eq!(model.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(false));
+
+    // FocusNext again distinguishes overlapping point p_1 from p_0
+    model.on_with_input_for_instance("ScatterChart", "FocusNext", None, Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "focusedId").unwrap(), Value::Str("p_1".into()));
+
+    // CommitFocus selects p_1 on left without affecting right
+    model.on_with_input_for_instance("ScatterChart", "CommitFocus", None, Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "activeSelectedId").unwrap(), Value::Str("p_1".into()));
+    assert_eq!(model.bridge().read_instance_state(left, "selectedRawX").unwrap(), Value::Str("0.25".into()));
+    assert_eq!(model.bridge().read_instance_state(left, "selectedRawY").unwrap(), Value::Str("1".into()));
+    assert_eq!(model.bridge().read_instance_state(right, "hasSelection").unwrap(), Value::Bool(false));
+
+    // Stale revision SelectPoint is rejected
+    model.on_with_input_for_instance("ScatterChart", "SelectPoint", Some("p_2@99".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "activeSelectedId").unwrap(), Value::Str("p_1".into()));
+
+    // Matching revision SelectPoint updates selection
+    model.on_with_input_for_instance("ScatterChart", "SelectPoint", Some("p_2@3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "activeSelectedId").unwrap(), Value::Str("p_2".into()));
+    assert_eq!(model.bridge().read_instance_state(left, "selectedRawX").unwrap(), Value::Str("1.5".into()));
+
+    // Stale revision ClearSelection is rejected; matching revision clears
+    model.on_with_input_for_instance("ScatterChart", "ClearSelection", Some("1".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(true));
+
+    model.on_with_input_for_instance("ScatterChart", "ClearSelection", Some("3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(false));
+}
+
+#[test]
+fn v08_autocharts_consumer_vue_codegen_with_scatter_chart() {
+    let auto_charts_dir = repository().join("../auto-charts");
+    if !auto_charts_dir.join("pac.at").is_file() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("auto-ui-plan147-autocharts-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let descriptor = auto_project_model::parse_file(&auto_charts_dir.join("pac.at")).unwrap();
+    let request = auto_project_model::GenerationRequest::from_descriptor(&descriptor);
+    let mut project =
+        auto_ui_tools::vue::VueProject::from_workspace_with_request(&auto_charts_dir, &request).unwrap();
+    project.output_dir = tmp.join("vue");
+    project
+        .generate()
+        .unwrap_or_else(|e| panic!("auto-charts Vue codegen failed: {e}"));
+    assert!(
+        project.output_dir.join("src/components/ScatterChart.vue").is_file(),
+        "auto-charts missing generated ScatterChart.vue"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+

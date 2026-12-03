@@ -3,7 +3,7 @@
 widget App {
     use { package: chart_widgets from "../../../../packages/chart-widgets" }
 
-    msg { Init, SwitchToLine, SwitchToBar, Exit }
+    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, Exit }
 
     model {
         mode str = "bar"
@@ -17,11 +17,19 @@ widget App {
             { m: "Feb", v: 55 },
             { m: "Mar", v: 42 }
         ]
+        scatterKeys List<str> = ["x", "y"]
+        scatterRows List = [
+            ["-0.5", "2"],
+            ["0.25", "-1"],
+            ["0.25", "1"],
+            ["1.5", "0"]
+        ]
     }
 
     on {
         .SwitchToLine -> { .mode = "line" }
         .SwitchToBar -> { .mode = "bar" }
+        .SwitchToScatter -> { .mode = "scatter" }
         .Exit -> { Process.exit(0) }
     }
 
@@ -32,6 +40,7 @@ widget App {
                 row (style: "items-center gap-1") {
                     button "Bar" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToBar }
                     button "Line" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToLine }
+                    button "Scatter" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToScatter }
                     button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
                 }
             }
@@ -39,7 +48,11 @@ widget App {
                 if .mode == "bar" {
                     bar-chart (data: .sales, index: "q", fields: ["a", "b"], labels: ["A", "B"]) {}
                 } else {
-                    line-chart (data: .trend, index: "m", fields: ["v"], labels: ["V"]) {}
+                    if .mode == "line" {
+                        line-chart (data: .trend, index: "m", fields: ["v"], labels: ["V"]) {}
+                    } else {
+                        scatter-chart (keysText: .scatterKeys, rowsText: .scatterRows, xKey: "x", yKey: "y", xLabel: "X", yLabel: "Y", datasetRevision: 1) {}
+                    }
                 }
             }
         }
