@@ -74,3 +74,7 @@ language repository's `docs/specs/auto-ui/project.md`.
 ## Web consumer boundary (PLAN-890)
 
 [Integration guide](../web-integration.md); [Web canonical source](../../../auto-web/docs/specs/project.md); actual final cohort/gates in the central archived Plan.
+
+## AutoGraphics
+
+- [Topdown 2D composition & AGE graphics ports](auto-graphics/node2d-topdown-composition.md) — `autographics.topdown2d/1` + `autographics.scene/9` render-only layer, AV + native AC (`IF-AGE-GFX-AC/Topdown2D`) + real A2R→`rustc` (`IF-AGE-GFX-A2R/Topdown2D`) same-source contracts, `IF-TOPDOWN-TOUCH-ROUTE` (`age.instance.dispatch.v1`), 1105 root selector, D-04 negative-axis first contact, and AG023 dual-backend cold-bundle recipes (PLAN-058 / PLAN-103).

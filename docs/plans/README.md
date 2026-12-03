@@ -120,6 +120,7 @@ U04–U06 的 17 项中，106、107、108、110、111、112、113、114、115、
 | [UI100 AGE M2场景资源与材质导入AV扩展](archived/100-age-m2-scene-assets-and-material-import.md) | 中立实现＋AV整包；AC→A2R沿981/1068，AG031逐cap三端收；已归档 |
 | [UI101 AGE M2不透明基础PBR与多灯AV扩展](archived/101-age-m2-opaque-pbr-and-multi-light.md) | 已交中立实现与 AV；AC、A2R 及 AG031 联合验收按原阶段接续 |
 | [UI102 AGE M2动画播放状态与片段过渡AV扩展](archived/102-age-m2-transform-clips-and-state-transitions.md) | 已交公共实现与 AV，AC、A2R 和 AG031 联合验收按各自阶段接续 |
+| [UI103 俯视二维组合 AC/A2R 波内消费与触碰路由](archived/103-topdown2d-ac-a2r-wave-consumption.md) | 已交付归档 r4、8/8（合入 `a3114d22`，终审基线 `bb5cddad`，SD-01 落 `docs/specs/auto-graphics/node2d-topdown-composition.md`）。同源 UI058 `main.at`/`atlas.png` 签发 `IF-AGE-GFX-AC/Topdown2D`（`2e670dc8`）与 `IF-AGE-GFX-A2R/Topdown2D`（`93f49c35`），交付 `IF-TOPDOWN-TOUCH-ROUTE` 双端 2:1、D-04 负向首次接触修复（V-T5）、1105 根选择器 F11/V-T6..T8 与 AG023 双端冷包 ZIP 配方 |
 
 新版AutoForge四份首批合同在其独立仓[计划索引](../../../auto-forge/docs/plans/README.md)，不重复通用组件、原游戏/研究、语言/后端计划。新增cap/Forge不增加985/A前置，原UI-W1/2/3不等待所有cap。下方旧日期排期是历史快照，不能据此重开已交计划或倒置阶段依赖。
 
