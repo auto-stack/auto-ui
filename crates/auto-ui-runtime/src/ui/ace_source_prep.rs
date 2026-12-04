@@ -5788,7 +5788,7 @@ pub fn prepare_store_units(
         unit.source = rewrite_inline_lambda_events(&unit.source);
         unit.source = rewrite_store_refresh_calls(&unit.source, &refresh_handlers);
     }
-    if !store_types.is_empty() {
+    if !store_types.is_empty() || !package_types.is_empty() {
         // PLAN-131 T-20：store 单元原生导入的成员名（随 store 内联进入消费单元）。
         let mut store_imported: Vec<String> = Vec::new();
         for unit in out.iter().filter(|u| is_pure_store(&u.source)) {
@@ -11534,6 +11534,23 @@ view fn tile(x int) int"), "{out}");
         assert!(roots[0].1.is_absolute() && roots[0].1.ends_with("stylekit"), "{roots:?}");
         assert!(module_file(&roots[0].1, "styles").is_some(), "依赖模块应可定位：{:?}", roots[0].1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn plan064_w4g_package_types_inject_when_store_types_empty() {
+        let types = "type Contact {\n    id str\n}\n";
+        let store = "store ChatStore {\n    model {\n        var conv_list = []\n    }\n    msg { Init }\n    on {\n        .Init -> { .conv_list = [] }\n    }\n}\n";
+        let sidebar = "widget ChatSidebar(contacts: []Contact) {\n    view { text \"ok\" {} }\n}\n";
+        let units = prepare_store_units(vec![
+            unit("types", types),
+            unit("chat_store", store),
+            unit("chat_sidebar", sidebar),
+        ]);
+        assert!(
+            units[2].source.contains("type Contact {"),
+            "ChatSidebar should receive Contact from sibling types.at even when store_types is empty: {}",
+            units[2].source
+        );
     }
 
 }
