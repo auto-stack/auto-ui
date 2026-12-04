@@ -2549,6 +2549,16 @@ pub fn code_editor_ape_outline(key: &str) -> Option<String> {
     map.get(&key).map(|core| core.ape_outline_json())
 }
 
+/// Read the host APE state JSON (`"{}"` if unavailable).
+pub fn code_editor_ape_state() -> String {
+    ape::ape_state_json()
+}
+
+/// Dispatch a host APE control action JSON (`refresh`/`sideload`/`approve`/`revoke`/`authorize`/`uninstall`).
+pub fn code_editor_ape_action(action_json: &str) -> String {
+    ape::ape_action_json(action_json)
+}
+
 /// Read the active APE diagnostics JSON array (`"[]"` if unavailable).
 pub fn code_editor_ape_diagnostics(key: &str) -> Option<String> {
     let key = normalize_payload_key(key);

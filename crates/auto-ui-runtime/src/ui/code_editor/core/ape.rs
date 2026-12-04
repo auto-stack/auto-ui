@@ -643,9 +643,174 @@ struct Stats {
 
 struct Host {
     host_id: Option<String>,
+    root: std::path::PathBuf,
+    store: PackageStore,
     catalog: Arc<Mutex<Catalog>>,
     jobs: SyncSender<Job>,
     stats: Arc<Mutex<Stats>>,
+}
+
+fn extract_ui_text_preview(node: &auto_ape::UiNode) -> String {
+    match node {
+        auto_ape::UiNode::Text { value } => value.clone(),
+        auto_ape::UiNode::Column { children } | auto_ape::UiNode::Row { children } => children
+            .iter()
+            .map(extract_ui_text_preview)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        auto_ape::UiNode::Button { label, .. } | auto_ape::UiNode::Badge { label } => label.clone(),
+        _ => String::new(),
+    }
+}
+
+pub(super) fn build_ape_state_json(
+    store: &PackageStore,
+    root: &Path,
+    catalog: &Catalog,
+    last_error: Option<&str>,
+) -> String {
+    let mut market = MarketplaceHostView::default();
+    market.refresh(catalog, Vec::new(), Vec::new());
+
+    let mut mounts = ApeUiMountRegistry::default();
+    let mount_err = mounts.mount_from_catalog(catalog, store).err().map(|e| e.to_string());
+
+    let panels: Vec<serde_json::Value> = mounts
+        .panels
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "title": p.title,
+                "location": format!("{:?}", p.location).to_lowercase(),
+                "text_preview": extract_ui_text_preview(&p.view),
+            })
+        })
+        .collect();
+
+    let dev_sandbox_path = root.join("dev-sandbox").join("state.json");
+    let dev_sandbox: Option<serde_json::Value> = std::fs::read(&dev_sandbox_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+    let summary = format!("{} plugins ({} panels)", market.installed.len(), panels.len());
+    let panel_title = mounts
+        .panels
+        .first()
+        .map(|p| p.title.clone())
+        .unwrap_or_default();
+    let panel_text = mounts
+        .panels
+        .first()
+        .map(|p| extract_ui_text_preview(&p.view))
+        .unwrap_or_default();
+    let pending_id = market
+        .pending_approvals
+        .first()
+        .map(|p| p.id.clone())
+        .unwrap_or_default();
+    let pending_perms = market
+        .pending_approvals
+        .first()
+        .map(|p| p.new_permissions.join(", "))
+        .unwrap_or_default();
+    let dev_badge = dev_sandbox
+        .as_ref()
+        .and_then(|v| v.get("badge").and_then(|b| b.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let dev_gen = dev_sandbox
+        .as_ref()
+        .and_then(|v| v.get("generation").and_then(|g| g.as_u64()))
+        .unwrap_or(0);
+    let dev_diag = dev_sandbox
+        .as_ref()
+        .and_then(|v| v.get("last_diagnostic").and_then(|d| d.as_str()))
+        .unwrap_or("")
+        .to_string();
+
+    serde_json::json!({
+        "ok": true,
+        "summary": summary,
+        "panel_title": panel_title,
+        "panel_text": panel_text,
+        "pending_id": pending_id,
+        "pending_perms": pending_perms,
+        "dev_badge": dev_badge,
+        "dev_gen": dev_gen,
+        "dev_diag": dev_diag,
+        "installed": market.installed,
+        "pending_approvals": market.pending_approvals,
+        "panels": panels,
+        "status_items": mounts.status_items,
+        "dev_sandbox": dev_sandbox,
+        "last_error": last_error.map(|s| s.to_string()).or(mount_err),
+    })
+    .to_string()
+}
+
+pub(super) fn ape_state_json() -> String {
+    let Some(h) = host() else {
+        return "{}".to_string();
+    };
+    let catalog = h.store.catalog().unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    let last_err = h.stats.lock().unwrap().last_error.clone();
+    build_ape_state_json(&h.store, &h.root, &catalog, last_err.as_deref())
+}
+
+pub(super) fn ape_action_json(action_json: &str) -> String {
+    let Some(h) = host() else {
+        return "{\"ok\":false,\"error\":\"ape host disabled\"}".to_string();
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(action_json) {
+        Ok(v) => v,
+        Err(err) => {
+            return serde_json::json!({"ok": false, "error": err.to_string()}).to_string()
+        }
+    };
+    let op = parsed.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    let res: Result<Catalog, auto_ape::Error> = (|| match op {
+        "refresh" => h.store.catalog(),
+        "sideload" => {
+            let path = parsed.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let rev = h.store.catalog()?.revision();
+            auto_ape::sideload_apepkg(&h.store, rev, Path::new(path), |_, _| Ok(()))
+        }
+        "approve" => {
+            let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let cur = h.store.catalog()?;
+            MarketplaceHostView::approve_pending(&h.store, &cur, id)
+        }
+        "revoke" => {
+            let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let rev = h.store.catalog()?.revision();
+            h.store.apply(rev, auto_ape::Command::Revoke(id))
+        }
+        "authorize" => {
+            let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let rev = h.store.catalog()?.revision();
+            h.store.apply(rev, auto_ape::Command::Authorize(id))
+        }
+        "uninstall" => {
+            let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let cur = h.store.catalog()?;
+            MarketplaceHostView::disable_or_uninstall(&h.store, &cur, id)
+        }
+        other => Err(auto_ape::Error::Manifest(format!("unknown ape action: {other}"))),
+    })();
+    match res {
+        Ok(new_cat) => {
+            *h.catalog.lock().unwrap() = new_cat.clone();
+            h.stats.lock().unwrap().last_error = None;
+            build_ape_state_json(&h.store, &h.root, &new_cat, None)
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            h.stats.lock().unwrap().last_error = Some(msg.clone());
+            serde_json::json!({"ok": false, "error": msg}).to_string()
+        }
+    }
 }
 
 fn publish_catalog_update(
@@ -677,12 +842,13 @@ fn host() -> Option<&'static Host> {
     static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| {
         let root = std::env::var_os("AUTO_APE_ROOT")?;
+        let root_path = std::path::PathBuf::from(&root);
         let host_id = std::env::var("AUTO_APE_HOST")
             .ok()
             .filter(|value| !value.trim().is_empty());
         let store = match host_id.as_deref() {
-            Some(id) => PackageStore::for_host(root, id).ok()?,
-            None => PackageStore::new(root),
+            Some(id) => PackageStore::for_host(&root_path, id).ok()?,
+            None => PackageStore::new(&root_path),
         };
         let (jobs, queue) = mpsc::sync_channel(16);
         let catalog = Arc::new(Mutex::new(Catalog::default()));
@@ -710,14 +876,17 @@ fn host() -> Option<&'static Host> {
 
         let published = catalog.clone();
         let counters = stats.clone();
+        let worker_store = store.clone();
         std::thread::Builder::new()
             .name("auto-ape".into())
             .spawn(move || {
-                serve_with_cancel(store, &published, &counters, &cancel_flags, queue);
+                serve_with_cancel(worker_store, &published, &counters, &cancel_flags, queue);
             })
             .ok()?;
         Some(Host {
             host_id,
+            root: root_path,
+            store,
             catalog,
             jobs,
             stats,
@@ -2260,5 +2429,52 @@ fn main() int {
             cat4.select_contribution(SYNTAX_POINT, ".mkt"),
             Err(auto_ape::Error::Permission(_))
         ));
+    }
+
+    #[test]
+    fn ape_state_and_action_sideload_panel_approve_revoke_and_dev_sandbox() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = PackageStore::for_host(dir.path(), "autoedit").unwrap();
+        let payload_dir = dir.path().join("payload");
+        std::fs::create_dir_all(&payload_dir).unwrap();
+        std::fs::write(
+            payload_dir.join("panel.json"),
+            r#"{"id":"demo.panel","title":"Demo Panel","location":"left","view":{"kind":"text","value":"Hello APE UI"}}"#,
+        )
+        .unwrap();
+        let decl = dir.path().join("pac.at");
+        std::fs::write(
+            &decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.uipkg"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["ui.render"]
+  contributes: [{ id: "p", point: "ui.panel/v1", language: "all", suffixes: [".any"], payload: "resource", file: "panel.json" }]
+}
+"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.uipkg-1.0.0.apepkg");
+        auto_ape::store::pack_apepkg(&decl, &payload_dir, &apkg).unwrap();
+        let cat = auto_ape::sideload_apepkg(&store, 0, &apkg, |_, _| Ok(())).unwrap();
+
+        // Also simulate [DEV] sandbox state.json
+        let dev_dir = dir.path().join("dev-sandbox");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        std::fs::write(
+            dev_dir.join("state.json"),
+            r#"{"dev_mode":true,"badge":"[DEV]","plugin_id":"acme.dev","active_version":"0.2.0","generation":2,"source_hash":"abc","last_diagnostic":null}"#,
+        )
+        .unwrap();
+
+        let state: serde_json::Value =
+            serde_json::from_str(&build_ape_state_json(&store, dir.path(), &cat, None)).unwrap();
+        assert_eq!(state["ok"], true);
+        assert_eq!(state["panels"][0]["title"], "Demo Panel");
+        assert_eq!(state["panels"][0]["text_preview"], "Hello APE UI");
+        assert_eq!(state["dev_sandbox"]["badge"], "[DEV]");
+        assert_eq!(state["dev_sandbox"]["generation"], 2);
     }
 }

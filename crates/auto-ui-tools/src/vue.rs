@@ -599,6 +599,14 @@ interface ApeRemoteEntry {
   payload: string
   digest: string
   url: string
+  signature?: string
+  pubkey?: string
+}
+
+interface ApeToken {
+  start: number
+  end: number
+  category: string
 }
 
 interface ApeEditorTarget {
@@ -610,18 +618,22 @@ interface ApeEditorTarget {
 const apeRuntime = {
   enabled: false,
   catalogUrl: '',
+  wasmUrl: '',
   hostId: 'autoedit',
   generation: 0,
   catalog: null as Map<string, ApeRemoteEntry> | null,
   catalogInflight: null as Promise<Map<string, ApeRemoteEntry>> | null,
   providers: new Map<string, Map<string, string>>(),
   providerInflight: new Map<string, Promise<Map<string, string>>>(),
+  abcProviders: new Map<string, Uint8Array>(),
+  abcInflight: new Map<string, Promise<Uint8Array>>(),
   targets: new Map<string, ApeEditorTarget>(),
   prepareCount: 0,
   rejectedUpdates: 0,
   staleDropped: 0,
   sourceCompileCount: 0,
   browserCallCount: 0,
+  abcCallCount: 0,
   lastError: '',
 }
 
@@ -881,7 +893,25 @@ async function fetchApeCatalogMap(url: string): Promise<Map<string, ApeRemoteEnt
 }
 
 const APE_MAX_ABC_BYTES = 256 * 1024
-const APE_WORKER_TIMEOUT_MS = 50
+const APE_WORKER_TIMEOUT_MS = 150
+
+const apeWasmModuleCache = new Map<string, Promise<WebAssembly.Module>>()
+
+function loadApeWasmModule(wasmUrl: string): Promise<WebAssembly.Module> {
+  const resolvedWasm = resolveSameOriginApeUrl(wasmUrl)
+  const cached = apeWasmModuleCache.get(resolvedWasm)
+  if (cached) return cached
+  const p = (async () => {
+    const resp = await fetch(resolvedWasm, { redirect: 'error' })
+    if (!resp.ok) {
+      throw new Error(`ape.io: wasm http ${resp.status}`)
+    }
+    const buf = await resp.arrayBuffer()
+    return await WebAssembly.compile(buf)
+  })()
+  apeWasmModuleCache.set(resolvedWasm, p)
+  return p
+}
 
 function apeHexToBytes(hex: string): Uint8Array {
   if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
@@ -927,14 +957,12 @@ export async function runAbcInWorker(
   docText: string,
   timeoutMs = APE_WORKER_TIMEOUT_MS
 ): Promise<ApeToken[]> {
-  const resolvedWasm = resolveSameOriginApeUrl(wasmUrl)
+  const wasmModule = await loadApeWasmModule(wasmUrl)
   const workerSource = `
     self.onmessage = async (ev) => {
       try {
-        const { wasmUrl, abcBytes, docText } = ev.data;
-        const resp = await fetch(wasmUrl, { redirect: 'error' });
-        const wasmBuf = await resp.arrayBuffer();
-        const { instance } = await WebAssembly.instantiate(wasmBuf, {});
+        const { wasmModule, abcBytes, docText } = ev.data;
+        const instance = await WebAssembly.instantiate(wasmModule, {});
         const exp = instance.exports;
         const enc = new TextEncoder();
         const textBytes = enc.encode(docText);
@@ -979,7 +1007,7 @@ export async function runAbcInWorker(
       URL.revokeObjectURL(blobUrl)
       reject(new Error(`ape.code: ${err.message}`))
     }
-    worker.postMessage({ wasmUrl: resolvedWasm, abcBytes, docText })
+    worker.postMessage({ wasmModule, abcBytes, docText })
   })
 }
 
@@ -1030,6 +1058,21 @@ function clearApeDecorations(view: EditorView): void {
   view.dispatch({ effects: setApeDecorations.of(Decoration.none) })
 }
 
+function applyApeResolvedTokens(view: EditorView, tokens: ApeToken[]): void {
+  if (view.state.field(apeDecorationsField, false) === undefined) return
+  const docText = view.state.doc.toString()
+  if (docText.length === 0) {
+    clearApeDecorations(view)
+    return
+  }
+  const ranges = utf8TokensToCm6Ranges(docText, tokens)
+  const builder = new RangeSetBuilder<Decoration>()
+  for (const r of ranges) {
+    builder.add(r.from, r.to, Decoration.mark({ class: `ape-tok-${r.category}` }))
+  }
+  view.dispatch({ effects: setApeDecorations.of(builder.finish()) })
+}
+
 function applyApeTokens(view: EditorView, rules: Map<string, string>): void {
   if (view.state.field(apeDecorationsField, false) === undefined) return
   const docText = view.state.doc.toString()
@@ -1038,12 +1081,36 @@ function applyApeTokens(view: EditorView, rules: Map<string, string>): void {
     return
   }
   const tokens = evaluateResourceUtf8(rules, docText)
-  const ranges = utf8TokensToCm6Ranges(docText, tokens)
-  const builder = new RangeSetBuilder<Decoration>()
-  for (const r of ranges) {
-    builder.add(r.from, r.to, Decoration.mark({ class: `ape-tok-${r.category}` }))
+  applyApeResolvedTokens(view, tokens)
+}
+
+async function prepareApeAbcVerified(entry: ApeRemoteEntry): Promise<Uint8Array> {
+  if (!apeRuntime.wasmUrl) {
+    throw new Error('ape.compatibility: use prepareApeAbcProvider + runAbcInWorker for abc payload')
   }
-  view.dispatch({ effects: setApeDecorations.of(builder.finish()) })
+  const cacheKey = `abc:${entry.suffix.toLowerCase()}:${entry.digest}:${entry.signature ?? ''}`
+  const cached = apeRuntime.abcProviders.get(cacheKey)
+  if (cached !== undefined) return cached
+  const inflight = apeRuntime.abcInflight.get(cacheKey)
+  if (inflight !== undefined) return inflight
+  const promise = (async () => {
+    const buf = await prepareApeAbcProvider(entry)
+    if (entry.signature || entry.pubkey) {
+      if (!entry.signature || !entry.pubkey) {
+        throw new Error('ape.trust: incomplete ed25519 signature metadata')
+      }
+      await verifyApeEd25519(entry.pubkey, buf, entry.signature)
+    }
+    apeRuntime.abcProviders.set(cacheKey, buf)
+    apeRuntime.prepareCount += 1
+    return buf
+  })()
+  apeRuntime.abcInflight.set(cacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    apeRuntime.abcInflight.delete(cacheKey)
+  }
 }
 
 async function ensureApeCatalog(): Promise<Map<string, ApeRemoteEntry>> {
@@ -1085,6 +1152,23 @@ async function scheduleApeHighlight(key: string, view: EditorView): Promise<void
     const entry = cat.get(suffix)
     if (!entry) {
       clearApeDecorations(view)
+      return
+    }
+    if (entry.payload === 'abc' && apeRuntime.wasmUrl) {
+      const abcBytes = await prepareApeAbcVerified(entry)
+      const tokens = await runAbcInWorker(apeRuntime.wasmUrl, abcBytes, docText)
+      const curTarget = apeRuntime.targets.get(key)
+      if (
+        myGen !== apeRuntime.generation ||
+        !curTarget ||
+        curTarget.rev !== myRev ||
+        views.get(key) !== view
+      ) {
+        apeRuntime.staleDropped += 1
+        return
+      }
+      apeRuntime.abcCallCount += 1
+      applyApeResolvedTokens(view, tokens)
       return
     }
     const rules = await prepareApeResourceProvider(entry)
@@ -1145,6 +1229,7 @@ async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
   try {
     const nextCatalog = await fetchApeCatalogMap(apeRuntime.catalogUrl)
     const stagedProviders = new Map<string, Map<string, string>>()
+    const stagedAbcTokens = new Map<string, ApeToken[]>()
     for (const [key, target] of apeRuntime.targets.entries()) {
       const view = views.get(key)
       if (!view || view.state.doc.length === 0) continue
@@ -1152,6 +1237,12 @@ async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
       if (!suffix) continue
       const entry = nextCatalog.get(suffix)
       if (!entry) continue
+      if (entry.payload === 'abc' && apeRuntime.wasmUrl) {
+        const abcBytes = await prepareApeAbcVerified(entry)
+        const tokens = await runAbcInWorker(apeRuntime.wasmUrl, abcBytes, view.state.doc.toString())
+        stagedAbcTokens.set(key, tokens)
+        continue
+      }
       const rules = await prepareApeResourceProvider(entry)
       stagedProviders.set(key, rules)
     }
@@ -1165,6 +1256,12 @@ async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
     for (const [key] of apeRuntime.targets.entries()) {
       const view = views.get(key)
       if (!view) continue
+      const abcTokens = stagedAbcTokens.get(key)
+      if (abcTokens) {
+        apeRuntime.abcCallCount += 1
+        applyApeResolvedTokens(view, abcTokens)
+        continue
+      }
       const rules = stagedProviders.get(key)
       if (rules) applyApeTokens(view, rules)
       else clearApeDecorations(view)
@@ -1179,21 +1276,23 @@ async function apeRefreshCatalog(): Promise<{ ok: boolean; error?: string }> {
 }
 
 const initApeCfg = (globalThis as any).__AUTO_UI_APE as
-  | { catalogUrl?: string; hostId?: string }
+  | { catalogUrl?: string; wasmUrl?: string; hostId?: string }
   | undefined
 if (initApeCfg && typeof initApeCfg.catalogUrl === 'string' && initApeCfg.catalogUrl) {
   apeRuntime.enabled = true
   apeRuntime.catalogUrl = initApeCfg.catalogUrl
+  if (typeof initApeCfg.wasmUrl === 'string') apeRuntime.wasmUrl = initApeCfg.wasmUrl
   apeRuntime.hostId = initApeCfg.hostId || 'autoedit'
 }
 
 export const ape = {
-  configure(opts: { enabled?: boolean; catalogUrl?: string; hostId?: string }) {
+  configure(opts: { enabled?: boolean; catalogUrl?: string; wasmUrl?: string; hostId?: string }) {
     if (typeof opts.enabled === 'boolean') apeRuntime.enabled = opts.enabled
     if (typeof opts.catalogUrl === 'string') {
       apeRuntime.catalogUrl = opts.catalogUrl
       if (opts.catalogUrl && opts.enabled === undefined) apeRuntime.enabled = true
     }
+    if (typeof opts.wasmUrl === 'string') apeRuntime.wasmUrl = opts.wasmUrl
     if (typeof opts.hostId === 'string') apeRuntime.hostId = opts.hostId
     apeRuntime.generation += 1
     apeRuntime.catalog = null
@@ -1217,6 +1316,8 @@ export const ape = {
       staleDropped: apeRuntime.staleDropped,
       sourceCompileCount: apeRuntime.sourceCompileCount,
       browserCallCount: apeRuntime.browserCallCount,
+      abcCallCount: apeRuntime.abcCallCount,
+      wasmUrl: apeRuntime.wasmUrl,
       lastError: apeRuntime.lastError,
       cachedDigests: Array.from(apeRuntime.providers.keys()),
       catalogSuffixes: apeRuntime.catalog ? Array.from(apeRuntime.catalog.keys()) : [],

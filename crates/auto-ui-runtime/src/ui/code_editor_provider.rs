@@ -165,6 +165,14 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
     fn ape_outline(&self, key: &str) -> String {
         crate::ui::code_editor::code_editor_ape_outline(key).unwrap_or_else(|| "[]".to_string())
     }
+
+    fn ape_state(&self) -> String {
+        crate::ui::code_editor::code_editor_ape_state()
+    }
+
+    fn ape_action(&self, action_json: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_action(action_json)
+    }
 }
 
 /// 装配 UI 兼容默认 code editor host provider = editor 注册表 adapter
