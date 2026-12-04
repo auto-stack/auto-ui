@@ -26,6 +26,7 @@
 | [138 FormField](archived/138-form-field.md) | 已归档 `a90b7b60`（r2、8/8，Windows 两门通过，PromptDialog/PropertyInspector 已迁移，Linux 与浏览器 MCP 转 DEBT-019）。 |
 | [139 正式图表包](archived/139-official-chart-widgets.md) | 已归档 `1af0ac8e`（r2、8/8，Windows 两门通过，`packages/chart-widgets/` 已发布且 `024-charts` 已迁移，Linux 与浏览器 MCP 转 DEBT-020）。 |
 | [140 MapView](archived/140-map-view-and-autoweather.md) | 已归档 `4908ecb1`（AutoWeather `3ab34ed`，r2、8/8，`packages/map-view/` 已发布且 AutoWeather 城市列表已双向联动，AutoWeather `vue-tsc` 既有 `.get()`/Linux/浏览器 MCP 转 DEBT-021）。 |
+| [147 ScatterChart](archived/147-scatter-chart-and-autocharts.md) | 已归档 `d74cf9c3`（AutoCharts `8897f2c`，r1、8/8，Windows/Linux × Native/Vue 四轨与 Vue 双驱动均实机通过，`packages/chart-widgets/` 0.2.0 已发布且 AutoCharts 固定版本已接入）。 |
 
 ## 共用资源视图（2026-11-20）
 

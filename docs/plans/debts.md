@@ -304,6 +304,7 @@
 - **来源**为 PLAN-139 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 6 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_chart_widgets.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖四图种切换、带符号值域 `y0` 零基线（`<= 1.0` 逻辑像素）、`024-charts` 迁移消费、隔离 AutoCharts CSV 映射/保存重开/SVG 导出、`420x560` 窄屏无横向溢出截图与退出清理，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-147，2026-12-04）**：`verify_chart_widgets.py` 的 Vue 浏览器 MCP 驱动已可运行（框架修复见 `d74cf9c3`），提供方采用固定版本 `@playwright/mcp@0.0.86` stdio（配置与 WSL 内 Linux Vue 环境搭建见归档计划 T-05 运行前提）；ScatterChart 的 `narrow-visual` 与 `scatter-selection` 已在 Linux Vue 两驱动下通过。本债务仍开放：139 的六例矩阵尚未在 Linux 与浏览器 MCP 下补跑。
 
 ## DEBT-021 MapView 与 AutoWeather 联动的 Linux 平台验收、Vue 浏览器 MCP 与 AutoWeather `vue-tsc`
 
