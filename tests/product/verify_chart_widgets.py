@@ -58,6 +58,7 @@ CASES = {
     "autocharts-consumer": AUTOCHARTS,
     "narrow-visual": NARROW,
     "scatter-selection": SCATTER,
+    "scatter-reopen-negative": SCATTER,
     "exit": DEMO,
 }
 
@@ -529,11 +530,22 @@ def run_case(args, s, evidence, produced):
             s.seen("Jan")
             s.click_button("Bar")
             s.seen("Q1")
+            s.click_button("Scatter")
+            s.seen("未选中数据点")
+            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow scatter viewport")
             shot = args.out_dir / f"{args.backend}-{case}.png"
             s.screenshot(shot)
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
             produced["screenshot"] = str(shot)
             produced["screenshot_sha256"] = sha256_file(shot)
+            # Dark mode 420x560 screenshot
+            s.page.emulate_media(color_scheme="dark")
+            s.page.evaluate("document.documentElement.classList.add('dark')")
+            dark_shot = args.out_dir / f"{args.backend}-{case}-dark.png"
+            s.screenshot(dark_shot)
+            require(dark_shot.is_file() and dark_shot.stat().st_size > 1000, f"invalid dark screenshot: {dark_shot}")
+            produced["dark_screenshot"] = str(dark_shot)
+            produced["dark_screenshot_sha256"] = sha256_file(dark_shot)
 
     elif case == "scatter-selection":
         if is_native:
@@ -601,6 +613,18 @@ def run_case(args, s, evidence, produced):
             s.click_button("Swap Left")
             s.seen("p_0 (y=2, x=-0.5)")
 
+    elif case == "scatter-reopen-negative":
+        if is_native:
+            s.wait(lambda t: "Scatter Dual Instance" in t and "p_2 (x=0.25, y=1)" in t)
+            old_node = s.node("p_2 (x=0.25, y=1)")
+            s.press("p_2 (x=0.25, y=1)")
+            s.wait(lambda t: "p_2 (x=0.25, y=1)" in t)
+            evidence["pre_close_node_id"] = old_node
+        else:
+            s.seen("Scatter Dual Instance")
+            s.click_button("p_2 (x=0.25, y=1)")
+            s.seen("p_2 (x=0.25, y=1)")
+
     elif case == "exit":
         if is_native:
             try:
@@ -655,6 +679,22 @@ def main():
             except BaseException:
                 s.close(expect_exit=False)
                 raise
+            if args.case == "scatter-reopen-negative":
+                closed_rejected = False
+                try:
+                    s.call("autoui_action", element_id=evidence["pre_close_node_id"], action="click")
+                except Exception:
+                    closed_rejected = True
+                require(closed_rejected, "stale action on closed session unexpectedly succeeded")
+                evidence["closed_session_action_rejected"] = True
+                s2 = Native(args, report, 1)
+                try:
+                    s2.wait(lambda t: "Scatter Dual Instance" in t and "未选中数据点" in t)
+                    evidence["reopened_session_clean"] = True
+                    s2.close(expect_exit=False)
+                except BaseException:
+                    s2.close(expect_exit=False)
+                    raise
         else:
             with browser_site(args) as (url, _port):
                 with vue_session(args, report, url, 0) as s:
