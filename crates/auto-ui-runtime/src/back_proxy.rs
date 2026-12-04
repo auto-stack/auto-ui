@@ -1656,6 +1656,41 @@ fn shim_sys_panic_hard(
     );
 }
 
+/// PLAN-907 / PLAN-064 A17: dynamic native ID for `rand.secure_hex(n)` in
+/// merged-topology back-proxy VM sessions (`>= DYNAMIC_ID_START = 10000`).
+const DYN_NATIVE_RAND_SECURE_HEX: u16 = 10_907;
+
+/// CSPRNG lowercase hex bytes matching `a2r_std::rand::secure_hex(n)`:
+/// returns `""` for `n <= 0` or entropy failure, else `2 * n` lowercase hex chars.
+fn shim_rand_secure_hex(
+    task: &mut AutoTask,
+    vm: &AutoVM,
+) -> Result<(), auto_lang_core::vm::engine::VMError> {
+    let n = auto_lang_core::vm::native::pop_arg_i32(task);
+    if n <= 0 {
+        let idx = vm.add_string(Vec::new());
+        vm.rc_push_str_idx(task, idx as usize);
+        return Ok(());
+    }
+    let count = (n as usize).min(65_536);
+    let mut buf = vec![0u8; count];
+    let hex = match getrandom::fill(&mut buf) {
+        Ok(()) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut out = Vec::with_capacity(count * 2);
+            for b in buf {
+                out.push(HEX[(b >> 4) as usize]);
+                out.push(HEX[(b & 0x0f) as usize]);
+            }
+            out
+        }
+        Err(_) => Vec::new(),
+    };
+    let idx = vm.add_string(hex);
+    vm.rc_push_str_idx(task, idx as usize);
+    Ok(())
+}
+
 /// PLAN-658 T-06: panic 消息提取（&str/String 双态 downcast）。
 fn panic_payload_msg(p: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = p.downcast_ref::<&str>() {
@@ -2040,9 +2075,42 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
     let object_types = module.object_types.clone();
     let strings = module.strings.clone();
 
+    let needs_rand_secure_hex = module
+        .relocs
+        .iter()
+        .any(|r| r.symbol_name == "rand.secure_hex" || r.symbol_name == "rand#secure_hex")
+        && !module.exports.contains_key("rand.secure_hex");
+
     // 4. 链接 + 装载。
     let mut linker = Linker::new();
     linker.add_entry_module(module);
+    if needs_rand_secure_hex {
+        let mut rand_exports = HashMap::new();
+        rand_exports.insert("secure_hex".to_string(), 0u32);
+        let id_le = DYN_NATIVE_RAND_SECURE_HEX.to_le_bytes();
+        let rand_code = vec![
+            auto_lang_core::vm::opcode::OpCode::FN_PROLOG as u8,
+            1,
+            0,
+            auto_lang_core::vm::opcode::OpCode::LOAD_LOCAL as u8,
+            0x80,
+            auto_lang_core::vm::opcode::OpCode::CALL_NAT as u8,
+            id_le[0],
+            id_le[1],
+            auto_lang_core::vm::opcode::OpCode::RET as u8,
+            1,
+        ];
+        linker.add_module(auto_lang_core::vm::loader::Module {
+            name: "rand".to_string(),
+            code: rand_code,
+            exports: rand_exports,
+            relocs: Vec::new(),
+            strings: Vec::new(),
+            object_keys: Vec::new(),
+            object_types: Vec::new(),
+            has_globals: false,
+        });
+    }
     let (code, exports) = linker.link().map_err(|e| format!("link failed: {e}"))?;
     let flash = VirtualFlash::from_vec_with_metadata(code, exports, object_keys, object_types);
     let mut vm = AutoVM::new(flash, 8192);
@@ -2056,6 +2124,9 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
         // `panic` 有意映射 RuntimeError，走的是 500 错误臂而非 unwind 边界；
         // 本原生专供 AC-05 隔离/重启路径的可控触发）。
         ni.register_shim_by_name("auto.sys.panic_hard", shim_sys_panic_hard);
+        if needs_rand_secure_hex {
+            ni.register_dynamic_with_id(DYN_NATIVE_RAND_SECURE_HEX, shim_rand_secure_hex);
+        }
         vm.merge_native_interface(&ni);
     }
 

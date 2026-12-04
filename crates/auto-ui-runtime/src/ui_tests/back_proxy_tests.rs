@@ -1432,3 +1432,60 @@ fn http_e2e_back_proxy_runtime_native_media_add_remove() {
     let (status, body) = http_request(proxy.port, "GET", "/apps/020-rt/api/media/scan", None);
     assert_eq!(status, 404, "media route detached, body: {body}");
 }
+
+#[test]
+fn back_proxy_rand_secure_hex_draws_csprng_hex_and_handles_edge_inputs() {
+    let dir = std::env::temp_dir().join(format!("p064-back-proxy-rand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("api.at"),
+        r#"use auto.rand
+
+#[api(method = "GET", path = "/api/token")]
+pub fn token() str {
+    return rand.secure_hex(32)
+}
+
+#[api(method = "GET", path = "/api/empty")]
+pub fn empty() str {
+    return rand.secure_hex(0) + "|" + rand.secure_hex(-5)
+}
+"#,
+    )
+    .expect("write rand api.at");
+
+    let config = BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port(),
+        sessions: vec![SessionSpec {
+            app_id: "rand-app".to_string(),
+            back_entry: dir.join("api.at"),
+        }],
+        native_media: Vec::new(),
+        native_photos: Vec::new(),
+    };
+    let proxy = start(config).expect("spawn rand proxy");
+
+    let (st1, body1) = http_request(proxy.port, "GET", "/apps/rand-app/api/token", None);
+    assert_eq!(st1, 200, "token 1 body: {body1}");
+    let tok1: String = serde_json::from_str(&body1).unwrap_or(body1.clone());
+    assert_eq!(tok1.len(), 64, "32 bytes -> 64 hex chars, got {tok1:?}");
+    assert!(
+        tok1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "expected lowercase hex, got {tok1:?}"
+    );
+
+    let (st2, body2) = http_request(proxy.port, "GET", "/apps/rand-app/api/token", None);
+    assert_eq!(st2, 200, "token 2 body: {body2}");
+    let tok2: String = serde_json::from_str(&body2).unwrap_or(body2.clone());
+    assert_eq!(tok2.len(), 64);
+    assert_ne!(tok1, tok2, "consecutive secure_hex(32) draws must differ");
+
+    let (st3, body3) = http_request(proxy.port, "GET", "/apps/rand-app/api/empty", None);
+    assert_eq!(st3, 200, "empty body: {body3}");
+    let empty: String = serde_json::from_str(&body3).unwrap_or(body3.clone());
+    assert_eq!(empty, "|", "n <= 0 should return empty string");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
