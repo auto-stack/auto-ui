@@ -410,9 +410,7 @@ pub(super) fn append_widget_packages(
         }
         append_package_sources(package, &request, units, &mut source_paths, &mut pending)?;
     }
-    if !source_paths.is_empty() {
-        append_project_dependencies(parent, units, &pkg_dirs)?;
-    }
+    append_project_dependencies(parent, units, &pkg_dirs)?;
     Ok(source_paths)
 }
 
@@ -562,9 +560,13 @@ fn append_project_dependencies(
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("ace.widget.project-dependency: {}: {error}", path.display()))?;
             let source = promote_module_fns_to_public(&normalize_package_module_placeholders(&source));
-            let version = project_package_version(dir).ok_or_else(|| {
-                format!("ace.widget.project-dependency: no version in the manifest for `{package}::{module}`")
-            })?;
+            let version = if sibling_module {
+                project_package_version(dir).unwrap_or_else(|| "1.0.0".into())
+            } else {
+                project_package_version(dir).ok_or_else(|| {
+                    format!("ace.widget.project-dependency: no version in the manifest for `{package}::{module}`")
+                })?
+            };
             known.insert(key);
             roots.push(dir.to_path_buf());
             units.push(PackageModuleInput {
@@ -1019,6 +1021,38 @@ widget App { view { text verdict() {} } }
             .expect("the two-segment sibling module joins the package units");
         assert_eq!(found.version, "1.0.0");
         assert!(found.source.contains("pub fn mark"));
+    }
+
+    #[test]
+    fn root_app_loads_two_segment_sibling_module_without_package_use() {
+        let tmp = tempfile::tempdir().expect("scratch solitaire-like project");
+        let front = tmp.path().join("src/front");
+        let components = front.join("components");
+        std::fs::create_dir_all(&components).expect("components dir");
+        let app_src = "use components.card_face: CardFace\nwidget App { view { CardFace {} } }\n";
+        let app_path = front.join("app.at");
+        std::fs::write(&app_path, app_src).expect("app.at");
+        std::fs::write(
+            components.join("card_face.at"),
+            "widget CardFace { view { text \"A\" {} } }\n",
+        )
+        .expect("card_face.at");
+        let mut units = vec![PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app_src.into(),
+            provider: None,
+        }];
+        let candidates = super::super::ace_route::package_candidates(app_src).expect("candidates");
+        append_widget_packages(&app_path, app_src, &candidates, &mut units)
+            .expect("append_widget_packages loads sibling module without package use");
+        let found = units
+            .iter()
+            .find(|unit| unit.package == "components" && unit.id == "card_face")
+            .expect("components::card_face loaded");
+        assert_eq!(found.version, "1.0.0");
+        assert!(found.source.contains("widget CardFace"));
     }
 
     #[test]
