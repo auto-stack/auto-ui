@@ -3993,6 +3993,10 @@ impl NodeDesktopBridge {
         // 因此漏改写、整包停在 `unknown function dialog_open`。这里按
         // 116 合同补上（幂等：已改写的单元二次通过无操作）。
         for unit in &mut units {
+            if unit.package == "app" && unit.id != "app" {
+                unit.source =
+                    super::ace_widget_packages::promote_module_fns_to_public(&unit.source);
+            }
             unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
             unit.source = super::ace_source_prep::copy_reused_list_stores(&unit.source);
         }
