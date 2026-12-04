@@ -259,12 +259,15 @@ mod reserved_key_tests {
 /// 不动 `pub fn`、不动函数体——语义零变化，只是让既有跨模块导入可绑定。
 /// 仅对依赖包模块源使用；app 源不经过本函数。
 pub(super) fn promote_module_fns_to_public(src: &str) -> String {
-    if !src.lines().any(|line| line.starts_with("fn ")) {
+    if !src
+        .lines()
+        .any(|line| line.starts_with("fn ") || line.starts_with("type "))
+    {
         return src.to_string();
     }
     let mut out = String::with_capacity(src.len() + 64);
     for line in src.split_inclusive('\n') {
-        if line.starts_with("fn ") {
+        if line.starts_with("fn ") || line.starts_with("type ") {
             out.push_str("pub ");
         }
         out.push_str(line);
@@ -1126,6 +1129,18 @@ widget App { view { text verdict() {} } }
         // 无顶层 fn 的源逐字节不变。
         let plain = "use auto.json\nwidget W { view { text \"x\" {} } }\n";
         assert_eq!(promote_module_fns_to_public(plain), plain);
+    }
+
+    #[test]
+    fn plan064_promotes_top_level_module_types_without_touching_indented_or_pub() {
+        let source = "type Row {\n    id int\n    type: \"password\"\n}\npub type PublicRow {\n    id int\n}\nwidget W {\n    type Inner {}\n    view { text \"x\" {} }\n}\ntype: \"prop\"\n";
+        let promoted = promote_module_fns_to_public(source);
+        assert_eq!(promoted.matches("pub type Row {").count(), 1);
+        assert_eq!(promoted.matches("pub type PublicRow {").count(), 1);
+        assert!(!promoted.contains("pub pub type"));
+        assert!(promoted.contains("    type Inner {}"));
+        assert!(promoted.contains("    type: \"password\""));
+        assert!(promoted.contains("\ntype: \"prop\"\n"));
     }
 
     #[test]
