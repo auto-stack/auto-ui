@@ -353,7 +353,8 @@ pub(super) fn append_widget_packages(
     units: &mut Vec<PackageModuleInput>,
 ) -> Result<BTreeMap<String, PathBuf>, String> {
     let parent = source_path.parent().unwrap_or_else(|| Path::new("."));
-    let imports = active_uses(source)?;
+    let package_name = units.first().map(|u| u.package.as_str()).unwrap_or("app");
+    let imports = active_uses(source, Some((package_name, units.as_slice())))?;
     let mut registry = ComponentRegistry::new();
     let mut source_paths = BTreeMap::new();
     let mut pending = VecDeque::new();
@@ -693,7 +694,7 @@ fn append_package_sources(
             .map_err(|error| format!("ace.widget.module: {}: {error}", path.display()))?;
         let source = promote_module_fns_to_public(&normalize_package_module_placeholders(&source));
         source_paths.insert(key, canonical);
-        let imports = active_uses(&source)?;
+        let imports = active_uses(&source, Some((import_name.as_str(), units.as_slice())))?;
         for (decl, widget) in &package.full_widgets {
             if package.widget_sources[&widget.name].contains(&path) {
                 let mut child_tags = BTreeSet::new();
@@ -741,10 +742,29 @@ fn append_package_sources(
     Ok(())
 }
 
-fn active_uses(source: &str) -> Result<Vec<UseStatement>, String> {
+fn active_uses(
+    source: &str,
+    scope: Option<(&str, &[PackageModuleInput])>,
+) -> Result<Vec<UseStatement>, String> {
     let mut imports = scan_use_statements(source);
     if source.contains("Env") && source.contains("track") {
-        let syntax = super::ace_route::package_syntax(source)?;
+        let syntax = match scope {
+            Some((package, units)) => project_age_package_unit(
+                source,
+                package,
+                units,
+                &[PACKAGES_CAPABILITY.to_string()],
+                FrontBudget::WORK_OWNED_64MIB,
+            )
+            .map_err(|diagnostics| {
+                diagnostics
+                    .into_iter()
+                    .map(|d| format!("{}: {}", d.code, d.message))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })?,
+            None => super::ace_route::package_syntax(source)?,
+        };
         // Use the checked compiler's reachability after host guards have been
         // specialized. Leave namespace and wildcard imports to bind normally.
         imports.retain(|import| {
@@ -1164,5 +1184,34 @@ widget App { view { text verdict() {} } }
                 "expected components::{id} to be loaded"
             );
         }
+    }
+
+    #[test]
+    fn active_uses_projects_store_imports_when_scope_is_given() {
+        let store_src = "store ChatStore {\n    msg { RefreshTick }\n    model { var ok bool = true }\n    on {\n        .RefreshTick -> { .ok = true }\n    }\n}\n";
+        let app_src = "use chat_store: ChatStore\nuse ui.card: Card\n\nwidget App {\n    msg { Init }\n    view { Card {} }\n    on {\n        .Init -> {\n            store.ok = Env.track() == \"vue\"\n        }\n    }\n}\n";
+        assert!(
+            active_uses(app_src, None).is_err(),
+            "without store scope, Env.track() reachability parse should fail on store.*"
+        );
+        let units = vec![
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "app".into(),
+                source: app_src.into(),
+                provider: None,
+            },
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "chat_store".into(),
+                source: store_src.into(),
+                provider: None,
+            },
+        ];
+        let uses = active_uses(app_src, Some(("app", units.as_slice())))
+            .expect("with store scope, active_uses should project imported Store");
+        assert!(uses.iter().any(|u| u.module == "ui.card"));
     }
 }
