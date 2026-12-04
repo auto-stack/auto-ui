@@ -726,12 +726,7 @@ impl JsonDecoder<'_> {
                 )
                 .unwrap();
             }
-            JsonType::List(inner)
-                if !matches!(
-                    inner.as_ref(),
-                    JsonType::Int | JsonType::Bool | JsonType::Text
-                ) =>
-            {
+            JsonType::List(inner) => {
                 let rows = format!("{local}_rows");
                 let row = format!("{local}_row");
                 writeln!(source, "{indent}let {rows} List = {wire}").unwrap();

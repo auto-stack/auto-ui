@@ -172,8 +172,11 @@ impl FileBackendSession {
                 }
                 String::from_utf8(body).map_err(|error| error.to_string())
             }
-            ProxyReply::Response { status, .. } => {
-                Err(format!("checked backend returned HTTP {status}"))
+            ProxyReply::Response { status, body, .. } => {
+                Err(format!(
+                    "checked backend returned HTTP {status}: {}",
+                    String::from_utf8_lossy(&body)
+                ))
             }
             _ => Err("checked backend expected a JSON response".into()),
         }
