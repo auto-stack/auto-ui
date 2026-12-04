@@ -133,6 +133,8 @@ AutoUI 在 `packages/chart-widgets/` 发布 `ScatterChart`，复用 `ChartFrame`
 
 2026-12-04 · stage: merge | plan_id: PLAN-147 | plan_revision: r1 | outcome: pass | worktree_path: D:/autostack/.wt/ui-147/{auto-ui,auto-charts} | branch: codex/plan-147-dev | prepared: reviewed_commit auto-ui@af1b04dc, auto-charts@8897f2c; auto-ui 变基映射 af1b04dc→d74cf9c3（range-diff 全等） | landed: auto-ui master=d74cf9c3（ff-only，无合并提交）, auto-charts main=8897f2c（ff-only） | canonical_verified: docs/specs/ui/chart-widgets.md sha256 前缀 811e6ab3a781d26c, auto-charts/docs/specs/charts/basic-capabilities.md 003c13ccf6759a44; vendor/chart_widgets 与 packages/chart-widgets 的 scatter_chart.at 同为 fbcc286082fbd6c4 | completion_kind: delivered | archived: docs/plans/archived/147-scatter-chart-and-autocharts.md | evidence: 变基后 chart_widgets_package 8/8 60.93s、native scatter-selection 7.688s、vue-playwright scatter-selection 3.065s 与 narrow-visual 6.281s、vue-mcp narrow-visual 5.802s、verify_basic vm 39/4（既有 ch03） | next: cleanup（worktree、分支与 plan-artifacts/plan-147）
 
+2026-12-04 · stage: merge | PLAN-147:r1 | checkpoint: cleaned | outcome: pass | guard: wt-guard 对 auto-ui、auto-charts、auto-lang、auto-web、auto-down 五个工作树均 clean | removed: D:/autostack/.wt/ui-147 整组与分支 codex/plan-147-dev（两仓），构建中间件随工作树删除，未回收 | artifacts: D:/autostack/plan-artifacts/plan-147 已整体删除（证据已折叠进本文件），保留登记表已补 deleted-at-merge 条目；WSL 内计划专用目录 ~/plan147 已删除 | docs_commit: 79c17fbf（归档与索引）
+
 ## 10. 待澄清事项
 
 - **AC-05 缺口已闭合（原阻塞项撤销）**：Linux Vue 与 Vue 浏览器 MCP 缺口未经裁定绕过，而是在本机实际补齐后通过。Linux Vue 在 WSL Ubuntu-22.04.5 以免 sudo 的用户目录 node/playwright/chromium 运行；浏览器 MCP 提供方采用固定版本 Playwright MCP（`@playwright/mcp@0.0.86`），Windows 与 Linux 各出收据，配置见 T-05 运行前提。
