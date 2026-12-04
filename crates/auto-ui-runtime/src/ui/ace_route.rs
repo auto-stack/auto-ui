@@ -223,7 +223,9 @@ pub(super) fn front_package_units_with(
                 // `Str`（`fn fmt_clock(sec float) str`），否则 store 作为
                 // `app::<unit>` 独立模块编译时 owned 拼接被
                 // `expected str, found Str` 拒。
-                super::ace_source_prep::normalize_store_helper_results(&rewrite(&source))
+                super::ace_source_prep::normalize_package_text_surface(
+                    &super::ace_source_prep::normalize_store_helper_results(&rewrite(&source)),
+                )
             } else {
                 super::ace_source_prep::prepare_package_source(&root, &rewrite(&source))
             }),
@@ -1326,4 +1328,63 @@ fn push_parts(
         }
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod store_text_surface_tests {
+    use super::front_package_units_with;
+
+    #[test]
+    fn store_unit_normalizes_helper_results_and_text_locals_keeping_borrowed_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let front = dir.path().join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        let app_at = front.join("app.at");
+        let store_at = front.join("downloads_store.at");
+        let app_src = r#"use downloads_store: DownloadsStore
+
+widget App {
+    view {
+        col {
+            text "ok" {}
+        }
+    }
+}
+"#;
+        let store_src = r#"fn helper(u str) str {
+    var rest str = u
+    return rest
+}
+
+store DownloadsStore {
+    model {
+        var name str = ""
+    }
+    msg { Init }
+    on {
+        .Init -> {
+            .name = helper("abc")
+        }
+    }
+}
+"#;
+        std::fs::write(&app_at, app_src).unwrap();
+        std::fs::write(&store_at, store_src).unwrap();
+        let (units, _) =
+            front_package_units_with(&app_at, app_src, &[store_at], &|s| s.to_string()).unwrap();
+        let store_unit = units
+            .iter()
+            .find(|u| u.id == "downloads_store")
+            .expect("store unit");
+        assert!(
+            store_unit.source.contains("fn helper(u str) Str {"),
+            "expected Str return type: {}",
+            store_unit.source
+        );
+        assert!(
+            store_unit.source.contains("var rest Str = u"),
+            "expected Str local type: {}",
+            store_unit.source
+        );
+    }
 }

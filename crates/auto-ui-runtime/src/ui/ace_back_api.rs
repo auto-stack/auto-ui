@@ -317,6 +317,7 @@ pub(super) fn append_contract(
     target: BackendTarget,
 ) -> Result<Option<PathBuf>, String> {
     let mut names = BTreeSet::new();
+    let mut module_aliases: Vec<(String, String)> = Vec::new();
     for unit in units.iter() {
         if unit.source.contains("back.api") {
             // A routed consumer may import both an endpoint and a package
@@ -326,18 +327,26 @@ pub(super) fn append_contract(
                 continue;
             };
             for import in syntax.imports {
-                if let [package, module, name] = import.path.as_slice() {
-                    if package == PACKAGE
-                        && module == MODULE
-                        && (import.reexport || syntax.referenced.contains(import.bound_name()))
-                    {
-                        names.insert(name.clone());
+                match import.path.as_slice() {
+                    [package, module, name] => {
+                        if package == PACKAGE
+                            && module == MODULE
+                            && (import.reexport || syntax.referenced.contains(import.bound_name()))
+                        {
+                            names.insert(name.clone());
+                        }
                     }
+                    [package, module] => {
+                        if package == PACKAGE && module == MODULE {
+                            module_aliases.push((import.bound_name().to_string(), unit.source.clone()));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
     }
-    if names.is_empty() {
+    if names.is_empty() && module_aliases.is_empty() {
         return Ok(None);
     }
     let path = app_at
@@ -353,6 +362,21 @@ pub(super) fn append_contract(
         .map_err(|err| error(err.to_string()))?;
     let api = ApiExtractor::new().extract(MODULE, &ast.stmts);
     let contract = ApiContract::build(&api);
+    if !module_aliases.is_empty() {
+        for endpoint in &contract.endpoints {
+            let referenced = module_aliases.iter().any(|(alias, src)| {
+                let call = format!("{alias}.{}(", endpoint.fn_name);
+                let spaced = format!("{alias}.{} ", endpoint.fn_name);
+                src.contains(&call) || src.contains(&spaced)
+            });
+            if referenced {
+                names.insert(endpoint.fn_name.clone());
+            }
+        }
+        if names.is_empty() {
+            return Ok(None);
+        }
+    }
     let mut bindings = String::new();
     let mut records = BTreeSet::new();
     for name in names {
@@ -1724,5 +1748,54 @@ pub fn list_b() []B { return [] }
         project_store_http_lists(&app_at, &mut units);
         assert!(units[0].source.contains("var unknown = []"), "{}", units[0].source);
         assert!(units[0].source.contains("var conflict = []"), "{}", units[0].source);
+    }
+
+    #[test]
+    fn bare_use_back_api_synthesizes_only_referenced_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src/front")).unwrap();
+        std::fs::write(
+            dir.path().join("src/back/api.at"),
+            r#"#[api(method = "POST", path = "/api/term/tick")]
+pub fn get_lines() []str { return [] }
+#[api(method = "POST", path = "/api/term/unused")]
+pub fn unused_endpoint() int { return 0 }
+"#,
+        )
+        .unwrap();
+        let app_at = dir.path().join("src/front/app.at");
+        let app_src = r#"use back.api
+
+widget App {
+    model {
+        var lines []str = []
+    }
+    msg { Tick }
+    view {
+        col {
+            text "ok" {}
+        }
+    }
+    on {
+        .Tick -> {
+            .lines = api.get_lines()
+        }
+    }
+}
+"#;
+        let mut units = vec![unit("app", app_src)];
+        let resolved = append_contract(&app_at, &mut units, BackendTarget::Scoped).unwrap();
+        assert!(resolved.is_some());
+        let back_unit = units
+            .iter()
+            .find(|u| u.package == PACKAGE && u.id == MODULE)
+            .expect("synthesized back::api unit");
+        assert!(back_unit.source.contains("pub fn get_lines()"), "{}", back_unit.source);
+        assert!(
+            !back_unit.source.contains("unused_endpoint"),
+            "unreferenced endpoint should be skipped: {}",
+            back_unit.source
+        );
     }
 }
