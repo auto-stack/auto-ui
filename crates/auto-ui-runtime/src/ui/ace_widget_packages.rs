@@ -9,7 +9,7 @@ use ace_core::source::{
     ast::ExprKind,
     config_document::{parse_config_document, ConfigLine, ConfigPairValue},
     cst::FrontBudget,
-    packages::{parse_package_source_age, PackageModuleInput, PACKAGES_CAPABILITY},
+    packages::{project_age_package_unit, PackageModuleInput, PACKAGES_CAPABILITY},
 };
 use auto_lang_core::{pac_declares_dep, pac_workspace_member_dir, resolve_module_path};
 use auto_lang_core::use_scanner::{scan_use_statements, UseStatement};
@@ -427,7 +427,6 @@ fn append_project_dependencies(
     pkg_dirs: &BTreeMap<PathBuf, String>,
 ) -> Result<(), String> {
     let caps = [PACKAGES_CAPABILITY.to_string()];
-    let scenario = ComponentScenario { instances: 0, ops: Vec::new() };
     let mut known: BTreeSet<_> = units
         .iter()
         .map(|unit| (unit.package.clone(), unit.id.clone()))
@@ -436,8 +435,12 @@ fn append_project_dependencies(
     let mut index = 0;
     while index < units.len() {
         let base = roots[index].clone();
-        let syntax = parse_package_source_age(
-            &units[index].source, &caps, FrontBudget::WORK_OWNED_64MIB, &scenario, 0,
+        let syntax = project_age_package_unit(
+            &units[index].source,
+            &units[index].package,
+            units,
+            &caps,
+            FrontBudget::WORK_OWNED_64MIB,
         );
         index += 1;
         let Ok(syntax) = syntax else {
@@ -1103,5 +1106,63 @@ widget App { view { text verdict() {} } }
         // 无顶层 fn 的源逐字节不变。
         let plain = "use auto.json\nwidget W { view { text \"x\" {} } }\n";
         assert_eq!(promote_module_fns_to_public(plain), plain);
+    }
+
+    #[test]
+    fn append_widget_packages_loads_sibling_module_when_store_is_imported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let front = dir.path().join("src/front");
+        let components = front.join("components");
+        std::fs::create_dir_all(&components).expect("mkdir components");
+        std::fs::write(
+            dir.path().join("pac.at"),
+            "name: \"solitaire\"\nversion: \"0.1.0\"\nscene: \"ui\"\n",
+        )
+        .expect("write pac.at");
+        std::fs::write(
+            components.join("card_suit.at"),
+            "widget CardSuit(suit: str = \"\") {\n    view { text .suit {} }\n}\n",
+        )
+        .expect("write card_suit.at");
+        std::fs::write(
+            components.join("court_badge.at"),
+            "widget CourtBadge(badge: str = \"\") {\n    view { text .badge {} }\n}\n",
+        )
+        .expect("write court_badge.at");
+        std::fs::write(
+            components.join("card_face.at"),
+            "use card_suit: CardSuit\nuse court_badge: CourtBadge\n\nwidget CardFace(suit: str = \"\") {\n    view {\n        row {\n            CardSuit (suit: .suit) {}\n            CourtBadge (badge: \"K\") {}\n        }\n    }\n}\n",
+        )
+        .expect("write card_face.at");
+        let store_src = "store KlondikeStore {\n    msg { Init }\n    model {\n        var label str = \"ok\"\n    }\n    on {\n        .Init -> { .label = \"ready\" }\n    }\n}\n";
+        let app_src = "use klondike_store: KlondikeStore\nuse components.card_face: CardFace\n\nwidget App {\n    view {\n        col {\n            text .store.label {}\n            CardFace (suit: \"spade\") {}\n        }\n    }\n}\n";
+        let app_path = front.join("app.at");
+        std::fs::write(&app_path, app_src).expect("write app.at");
+        let mut units = vec![
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "app".into(),
+                source: app_src.into(),
+                provider: None,
+            },
+            PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "klondike_store".into(),
+                source: store_src.into(),
+                provider: None,
+            },
+        ];
+        let candidates = super::super::ace_route::route_candidates(&units[0], &units)
+            .expect("route candidates with sibling store");
+        append_widget_packages(&app_path, app_src, &candidates, &mut units)
+            .expect("append_widget_packages loads sibling module with store context");
+        for id in ["card_face", "card_suit", "court_badge"] {
+            assert!(
+                units.iter().any(|unit| unit.package == "components" && unit.id == id),
+                "expected components::{id} to be loaded"
+            );
+        }
     }
 }
