@@ -1489,3 +1489,53 @@ pub fn empty() str {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn back_proxy_sqlite_open_exec_query_and_rand_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("p064-back-proxy-sqlite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db_file = dir.join("kv.db").to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        dir.join("api.at"),
+        format!(
+            r#"use auto.sqlite
+use auto.rand
+
+#[api(method = "GET", path = "/api/kv")]
+pub fn kv_roundtrip() str {{
+    var tok str = rand.secure_hex(16)
+    var db SqliteDb = sqlite.open("{db_file}")
+    db.exec("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)")
+    db.exec("INSERT OR REPLACE INTO kv(k, v) VALUES('tok', '" + tok + "')")
+    var rows List<List<str>> = db.query("SELECT v FROM kv WHERE k='tok'")
+    return rows[0][0]
+}}
+"#
+        ),
+    )
+    .expect("write sqlite api.at");
+
+    let config = BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port(),
+        sessions: vec![SessionSpec {
+            app_id: "sqlite-app".to_string(),
+            back_entry: dir.join("api.at"),
+        }],
+        native_media: Vec::new(),
+        native_photos: Vec::new(),
+    };
+    let proxy = start(config).expect("start sqlite proxy");
+
+    let (status, body) = http_request(proxy.port, "GET", "/apps/sqlite-app/api/kv", None);
+    assert_eq!(status, 200, "sqlite roundtrip body: {body}");
+    let val: String = serde_json::from_str(&body).unwrap_or(body.clone());
+    assert_eq!(val.len(), 32, "16 bytes -> 32 hex chars, got {val:?}");
+    assert!(
+        val.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "expected lowercase hex, got {val:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

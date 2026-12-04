@@ -1869,6 +1869,9 @@ fn primary_type_name(t: &auto_lang_core::ast::Type) -> Option<String> {
 fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<SessionRuntime, String> {
     crate::install_ui_host_capabilities();
     auto_lang_core::vm::native_registry::register_builtin_natives();
+    // Seed stdlib FFI native names (auto.sqlite.*, auto.sqlitedb.*, auto.fs.dir_names, ...)
+    // into BIGVM_NATIVES before Codegen compiles the first back-proxy session.
+    let _ = auto_lang_core::vm::native::NativeInterface::production();
 
     // 1. 扁平化 back 链（use 递归、fn 模块限定名、类型/store 去重合并）。
     let mut visited = std::collections::HashSet::new();
@@ -2080,6 +2083,19 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
         .iter()
         .any(|r| r.symbol_name == "rand.secure_hex" || r.symbol_name == "rand#secure_hex")
         && !module.exports.contains_key("rand.secure_hex");
+    let needs_sqlite_methods = module.relocs.iter().any(|r| {
+        matches!(
+            r.symbol_name.as_str(),
+            "SqliteDb.exec"
+                | "SqliteDb#exec"
+                | "SqliteDb.query"
+                | "SqliteDb#query"
+                | "SqliteDb.last_insert_rowid"
+                | "SqliteDb#last_insert_rowid"
+                | "SqliteDb.last_error"
+                | "SqliteDb#last_error"
+        )
+    });
 
     // 4. 链接 + 装载。
     let mut linker = Linker::new();
@@ -2110,6 +2126,99 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
             object_types: Vec::new(),
             has_globals: false,
         });
+    }
+    if needs_sqlite_methods {
+        let (id_exec, id_query, id_rowid, id_err) = {
+            let reg = auto_lang_core::vm::native_registry::BIGVM_NATIVES
+                .lock()
+                .unwrap();
+            (
+                reg.get_id("auto.sqlitedb.exec"),
+                reg.get_id("auto.sqlitedb.query"),
+                reg.get_id("auto.sqlitedb.last_insert_rowid"),
+                reg.get_id("auto.sqlite.last_error"),
+            )
+        };
+        let mut sqlite_code = Vec::new();
+        let mut sqlite_exports = HashMap::new();
+        if let Some(id) = id_exec {
+            sqlite_exports.insert("exec".to_string(), sqlite_code.len() as u32);
+            let id_le = id.to_le_bytes();
+            sqlite_code.extend_from_slice(&[
+                auto_lang_core::vm::opcode::OpCode::FN_PROLOG as u8,
+                2,
+                0,
+                auto_lang_core::vm::opcode::OpCode::LOAD_LOCAL as u8,
+                0x80,
+                auto_lang_core::vm::opcode::OpCode::LOAD_LOCAL as u8,
+                0x81,
+                auto_lang_core::vm::opcode::OpCode::CALL_NAT as u8,
+                id_le[0],
+                id_le[1],
+                auto_lang_core::vm::opcode::OpCode::RET as u8,
+                2,
+            ]);
+        }
+        if let Some(id) = id_query {
+            sqlite_exports.insert("query".to_string(), sqlite_code.len() as u32);
+            let id_le = id.to_le_bytes();
+            sqlite_code.extend_from_slice(&[
+                auto_lang_core::vm::opcode::OpCode::FN_PROLOG as u8,
+                2,
+                0,
+                auto_lang_core::vm::opcode::OpCode::LOAD_LOCAL as u8,
+                0x80,
+                auto_lang_core::vm::opcode::OpCode::LOAD_LOCAL as u8,
+                0x81,
+                auto_lang_core::vm::opcode::OpCode::CALL_NAT as u8,
+                id_le[0],
+                id_le[1],
+                auto_lang_core::vm::opcode::OpCode::RET as u8,
+                2,
+            ]);
+        }
+        if let Some(id) = id_rowid {
+            sqlite_exports.insert("last_insert_rowid".to_string(), sqlite_code.len() as u32);
+            let id_le = id.to_le_bytes();
+            sqlite_code.extend_from_slice(&[
+                auto_lang_core::vm::opcode::OpCode::FN_PROLOG as u8,
+                1,
+                0,
+                auto_lang_core::vm::opcode::OpCode::LOAD_LOCAL as u8,
+                0x80,
+                auto_lang_core::vm::opcode::OpCode::CALL_NAT as u8,
+                id_le[0],
+                id_le[1],
+                auto_lang_core::vm::opcode::OpCode::RET as u8,
+                1,
+            ]);
+        }
+        if let Some(id) = id_err {
+            sqlite_exports.insert("last_error".to_string(), sqlite_code.len() as u32);
+            let id_le = id.to_le_bytes();
+            sqlite_code.extend_from_slice(&[
+                auto_lang_core::vm::opcode::OpCode::FN_PROLOG as u8,
+                1,
+                0,
+                auto_lang_core::vm::opcode::OpCode::CALL_NAT as u8,
+                id_le[0],
+                id_le[1],
+                auto_lang_core::vm::opcode::OpCode::RET as u8,
+                1,
+            ]);
+        }
+        if !sqlite_exports.is_empty() {
+            linker.add_module(auto_lang_core::vm::loader::Module {
+                name: "SqliteDb".to_string(),
+                code: sqlite_code,
+                exports: sqlite_exports,
+                relocs: Vec::new(),
+                strings: Vec::new(),
+                object_keys: Vec::new(),
+                object_types: Vec::new(),
+                has_globals: false,
+            });
+        }
     }
     let (code, exports) = linker.link().map_err(|e| format!("link failed: {e}"))?;
     let flash = VirtualFlash::from_vec_with_metadata(code, exports, object_keys, object_types);
