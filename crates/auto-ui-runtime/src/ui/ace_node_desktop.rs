@@ -3671,6 +3671,24 @@ impl NodeDesktopBridge {
                 return Ok(bridge);
             }
         }
+        if ace_core::source::age_component::project_component_candidates(src)
+            .is_ok_and(|nodes| nodes.iter().any(ace_core::source::age_component::node_needs_package_view_data_lane))
+        {
+            let units = vec![ace_core::source::packages::PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id: "app".into(),
+                source: package_src.into(),
+                provider: None,
+            }];
+            return Self::load_front_package(
+                std::path::Path::new(path),
+                units,
+                instances,
+                RouteModulePaths::new(),
+                &(str::to_string as fn(&str) -> String),
+            );
+        }
         Self::load_component_source(src, path, instances)
     }
 
@@ -8698,5 +8716,54 @@ mod p064_a20_media_proxy_tests {
         assert!(parse_env_script("2:send:0:").is_err());
         assert!(parse_env_script("2:send:0").is_err());
         assert!(parse_env_script("2:send").is_err());
+    }
+
+    #[test]
+    fn single_file_mutable_list_routes_to_package_lane() {
+        let list_src = r#"widget ListWidget {
+    msg { Add }
+    model {
+        var rows = []
+        var count int = 0
+    }
+    view {
+        col {
+            text .count {}
+            for r in .rows {
+                text r {}
+            }
+        }
+    }
+    on {
+        .Add -> {
+            .rows.push("row1")
+            .count = .rows.len()
+        }
+    }
+}
+"#;
+        let bridge = super::NodeDesktopBridge::load_source(list_src, "app.at", 1)
+            .expect("single-file widget with mutable list loads on package lane");
+        assert!(
+            matches!(bridge.engine, Some(super::BridgeEngine::Package(_))),
+            "expected Package engine for mutable-list widget"
+        );
+
+        let scalar_src = r#"widget ScalarWidget {
+    msg { Inc }
+    model {
+        var count int = 0
+        var label str = "0"
+    }
+    view { col { text .label {} } }
+    on { .Inc -> { .count = .count + 1 } }
+}
+"#;
+        let scalar_bridge = super::NodeDesktopBridge::load_source(scalar_src, "app.at", 1)
+            .expect("scalar single-file widget loads on component/ac lane");
+        assert!(
+            !matches!(scalar_bridge.engine, Some(super::BridgeEngine::Package(_))),
+            "expected non-Package engine for scalar widget"
+        );
     }
 }
