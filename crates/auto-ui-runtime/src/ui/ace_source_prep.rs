@@ -5427,8 +5427,16 @@ pub(crate) fn copy_reused_list_stores(src: &str) -> String {
     let mut changed = false;
     let mut rebuilt = String::new();
     for (head, body) in &arms {
-        let out = copy_reused_list_stores_in_arm(&body, &mut changed);
-        rebuilt.push_str(&format!("{head} -> {{\n{}}}\n", out));
+        let mut arm_changed = false;
+        let out = copy_reused_list_stores_in_arm(body, &mut arm_changed);
+        if arm_changed {
+            changed = true;
+            let lead = if body.starts_with("\r\n") || body.starts_with('\n') { "\n" } else { "" };
+            let trail = body.rfind('\n').map(|p| &body[p..]).unwrap_or("");
+            rebuilt.push_str(&format!("{head} -> {{{lead}{out}{trail}}}\n"));
+        } else {
+            rebuilt.push_str(&format!("{head} -> {{{body}}}\n"));
+        }
     }
     if !changed {
         return src.to_string();
@@ -5559,10 +5567,23 @@ fn rewrite_compound_blocks(
         if ch == '{' {
             if let Some(close) = scan_balanced(stmt, i) {
                 let inner = &stmt[i + 1..close];
-                let rewritten = copy_reused_list_stores_in_block(inner, locals, seq, changed);
-                out.push('{');
-                out.push_str(&rewritten);
-                out.push('}');
+                let mut block_changed = false;
+                let rewritten =
+                    copy_reused_list_stores_in_block(inner, locals, seq, &mut block_changed);
+                if block_changed {
+                    *changed = true;
+                    out.push('{');
+                    if inner.starts_with("\r\n") || inner.starts_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str(&rewritten);
+                    if let Some(last_nl) = inner.rfind('\n') {
+                        out.push_str(&inner[last_nl..]);
+                    }
+                    out.push('}');
+                } else {
+                    out.push_str(&stmt[i..=close]);
+                }
                 i = close + 1;
                 continue;
             }

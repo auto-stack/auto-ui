@@ -570,7 +570,20 @@ widget App {
         bridge.dispatch_typed(0, "Load", &[]),
         StepOutcome::Idle
     ));
-    let second = seen_rx.recv_timeout(Duration::from_secs(5)).expect("GET arrived");
+    let second = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = bridge.step();
+            if let Ok(req) = seen_rx.try_recv() {
+                break req;
+            }
+            if !bridge.errors.is_empty() {
+                panic!("errors before second GET: {:?}", bridge.errors);
+            }
+            assert!(std::time::Instant::now() < deadline, "GET arrived: Timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
     assert!(second.starts_with("GET /api/cards"), "got: {second}");
     assert_eq!(int(&bridge, "st_commits"), 1, "still parked on GET");
 
@@ -618,5 +631,271 @@ widget App {
         StepOutcome::Dispatched { .. }
     ));
     assert_eq!(int(&bridge, "bumps"), 2, "reopened instance stays responsive");
+}
+
+/// PLAN-1225 T-02 (D-1173-01): a single handler performing two consecutive
+/// `.await` HTTP calls with JSON decoding (POST returning a record with
+/// `[]str`, then GET returning `[]Card`) commits cleanly with zero duplicate
+/// requests, and an HTTP 500 on the second `.await` rolls back cleanly.
+#[test]
+fn a_handler_with_two_consecutive_json_awaits_commits_once_and_rolls_back_on_error() {
+    let _guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if skip_if_unprepared() {
+        return;
+    }
+    ui980::require_prepared();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj = dir.path();
+    std::fs::create_dir_all(proj.join("src/back")).unwrap();
+    std::fs::create_dir_all(proj.join("src/front")).unwrap();
+    std::fs::write(
+        proj.join("src/back/api.at"),
+        r#"pub type Card = {
+    id: int
+    title: str
+    tags: []str
+}
+
+#[api(method = "GET", path = "/api/cards")]
+pub fn all_cards() []Card {
+    return []
+}
+
+#[api(method = "POST", path = "/api/cards")]
+pub fn create_card(title str) Card {
+    return Card { id: 1, title: title, tags: ["a"] }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("src/front/board_store.at"),
+        r#"use back.api: all_cards, create_card, Card
+
+store BoardStore {
+    model {
+        var draft str = "alpha"
+        var cards []Card = []
+        var commits int = 0
+    }
+    msg { CreateAndLoad }
+    on {
+        .CreateAndLoad -> {
+            let created = create_card(.draft).await
+            .cards = all_cards().await
+            .commits = .commits + 1
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let app_at = proj.join("src/front/app.at");
+    std::fs::write(
+        &app_at,
+        r#"use board_store: BoardStore
+
+widget App {
+    msg { CreateAndLoad }
+    model { var dummy int = 0 }
+    view {
+        col {
+            button "CreateAndLoad" { onclick: .CreateAndLoad }
+        }
+    }
+    on {
+        .CreateAndLoad -> { store.CreateAndLoad() }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (seen_tx, seen_rx) = mpsc::channel::<String>();
+    let (reply_tx, reply_rx) = mpsc::channel::<(&'static str, &'static str)>();
+    let recorded = requests.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 2048];
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        request.extend_from_slice(&buffer[..count]);
+                        let text = String::from_utf8_lossy(&request).into_owned();
+                        if let Some(pos) = text.find("\r\n\r\n") {
+                            let len = text[..pos]
+                                .lines()
+                                .find_map(|line| {
+                                    let (k, v) = line.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if request.len() >= pos + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let head = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            recorded.lock().unwrap().push(head.clone());
+            let _ = seen_tx.send(head);
+            let Ok((status, body)) = reply_rx.recv() else {
+                break;
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let prev_engine = std::env::var_os("AUTO_UI_ENGINE");
+    std::env::set_var("AUTO_UI_ENGINE", "ac");
+    let origin = format!("http://127.0.0.1:{port}");
+    let rewrite = move |src: &str| src.replace("auto:back:", &origin);
+    let load = NodeDesktopBridge::load_app(&app_at, 1, &rewrite);
+    match prev_engine {
+        Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
+        None => std::env::remove_var("AUTO_UI_ENGINE"),
+    }
+    let mut bridge = load.expect("load app");
+    bridge.open().expect("open");
+
+    // First CreateAndLoad: POST 200 -> GET 200 -> commit once.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "CreateAndLoad", &[]),
+        StepOutcome::Idle
+    ));
+    let first = seen_rx.recv_timeout(Duration::from_secs(5)).expect("POST arrived");
+    assert!(first.starts_with("POST /api/cards "), "got: {first}");
+    reply_tx
+        .send(("200 OK", r#"{"id":1,"title":"alpha","tags":["t1"]}"#))
+        .unwrap();
+
+    let second = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = bridge.step();
+            if let Ok(req) = seen_rx.try_recv() {
+                break req;
+            }
+            if !bridge.errors.is_empty() {
+                panic!("errors before second GET: {:?}", bridge.errors);
+            }
+            assert!(std::time::Instant::now() < deadline, "GET arrived: Timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    assert!(second.starts_with("GET /api/cards"), "got: {second}");
+    reply_tx
+        .send(("200 OK", r#"[{"id":1,"title":"alpha","tags":["t1"]}]"#))
+        .unwrap();
+
+    step_until(&mut bridge, Duration::from_secs(5), |b| {
+        int(b, "st_commits") == 1 || !b.errors.is_empty()
+    });
+    assert!(
+        bridge.errors.is_empty(),
+        "errors after two consecutive awaits: {:?}",
+        bridge.errors
+    );
+    assert_eq!(int(&bridge, "st_commits"), 1);
+    let cards = format!("{:?}", cell(&bridge, "st_cards"));
+    assert!(cards.contains("alpha") && cards.contains("t1"), "cards={cards}");
+    assert_eq!(requests.lock().unwrap().len(), 2, "1 POST + 1 GET total");
+
+    // Negative control: POST 200 then GET 500 -> rolls back without incrementing st_commits.
+    assert!(matches!(
+        bridge.dispatch_typed(0, "CreateAndLoad", &[]),
+        StepOutcome::Idle
+    ));
+    let first_err = seen_rx.recv_timeout(Duration::from_secs(5)).expect("POST 2");
+    assert!(first_err.starts_with("POST /api/cards "));
+    reply_tx
+        .send(("200 OK", r#"{"id":2,"title":"beta","tags":["t2"]}"#))
+        .unwrap();
+    let second_err = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = bridge.step();
+            if let Ok(req) = seen_rx.try_recv() {
+                break req;
+            }
+            if !bridge.errors.is_empty() {
+                panic!("errors before second GET (neg): {:?}", bridge.errors);
+            }
+            assert!(std::time::Instant::now() < deadline, "GET 2 arrived: Timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    assert!(second_err.starts_with("GET /api/cards"));
+    reply_tx
+        .send(("500 Internal Server Error", "boom"))
+        .unwrap();
+    step_until(&mut bridge, Duration::from_secs(5), |b| !b.errors.is_empty());
+    assert!(!bridge.errors.is_empty(), "500 on second await must record error");
+    assert_eq!(int(&bridge, "st_commits"), 1, "500 must roll back state");
+}
+
+#[test]
+fn plan1225_015_notes_back_proxy_roundtrip() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let back_entry = manifest_dir.join("../../examples/ui/015-notes/src/back/api.at");
+    let session = auto_ui_runtime::back_proxy::open_checked_file_session(
+        auto_ui_runtime::back_proxy::SessionSpec {
+            app_id: "p1225-015-notes".into(),
+            back_entry,
+        },
+    )
+    .expect("open 015-notes back session");
+
+    let list_raw = auto_ui_runtime::back_proxy::native_json_for_tests(
+        &session,
+        "auto.http.get-json.v1",
+        "/api/notes",
+        None,
+    )
+    .expect("GET /api/notes");
+    let notes: Vec<serde_json::Value> = serde_json::from_str(&list_raw).expect("valid JSON array");
+    assert_eq!(notes.len(), 6, "expected 6 seed notes: {list_raw}");
+    assert_eq!(notes[0]["pinned"], serde_json::json!(true), "pinned must be bool: {list_raw}");
+    assert_eq!(notes[0]["tags"], serde_json::json!(["intro"]), "tags must be string array: {list_raw}");
+
+    let created_raw = auto_ui_runtime::back_proxy::native_json_for_tests(
+        &session,
+        "auto.http.post-json.v1",
+        "/api/notes",
+        Some(r#"{"title":"","body":"","folder":""}"#),
+    )
+    .expect("POST /api/notes");
+    let created: serde_json::Value = serde_json::from_str(&created_raw).expect("valid JSON object");
+    assert_eq!(created["tags"], serde_json::json!([]), "created tags: {created_raw}");
+
+    let list_after = auto_ui_runtime::back_proxy::native_json_for_tests(
+        &session,
+        "auto.http.get-json.v1",
+        "/api/notes",
+        None,
+    )
+    .expect("GET /api/notes after POST");
+    let notes_after: Vec<serde_json::Value> =
+        serde_json::from_str(&list_after).expect("valid JSON array after POST");
+    assert_eq!(notes_after.len(), 7, "expected 7 notes after POST: {list_after}");
 }
 
