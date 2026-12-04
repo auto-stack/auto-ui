@@ -52,6 +52,12 @@ use crate::validate;
 pub const RUN_UI_SERVED_PROFILES: &[&str] =
     &["vue", "vm", "rust", "iced", "jet", "ark", "tauri", "vscode"];
 
+/// PLAN-005：显式受检 AV 桌面入口的请求标识（`auto run -r av`）。它不是
+/// 服务 profile 名——`run_ui` 以请求的有效后端名识别并在任何副作用前分流
+/// 到受检 AV 臂（见 `tool_ops::run_report_with`）；`generate_ui`/`build_ui`
+/// 不服务它（沿各自的 named rejection）。
+pub const AV_RUN_PROFILE: &str = "av";
+
 /// Renders the `generate_ui` operation serves in this build (T-06: full
 /// matrix — every generator closure lives in this crate since T-04).
 pub const GENERATE_UI_SERVED_PROFILES: &[&str] =

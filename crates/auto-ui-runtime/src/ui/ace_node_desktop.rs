@@ -368,7 +368,14 @@ pub struct HostSession {
     consumed_events: usize,
     pub late_dropped: u64,
     pub stale_rejected: u64,
+    /// PLAN-005：文本叶提交轨迹（每次 `ui_apply_text` 后该实例的整行文本，
+    /// 有界）。`texts` 只留终态，关窗时也不清——真窗验证据此读出逐次
+    /// 交互后的显示轨迹，而不是只看最后一帧。
+    pub text_history: Vec<Vec<String>>,
 }
+
+/// `HostSession::text_history` 的保留上限（最早的先丢）。
+const TEXT_HISTORY_CAP: usize = 64;
 
 #[derive(Debug)]
 struct QueuedPackageEvent {
@@ -449,6 +456,7 @@ impl HostSession {
             consumed_events: 0,
             late_dropped: 0,
             stale_rejected: 0,
+            text_history: Vec::new(),
         }
     }
 
@@ -1395,6 +1403,10 @@ unsafe extern "C" fn hook_apply_text(
         slot: leaf,
         value: text,
     });
+    if s.text_history.len() >= TEXT_HISTORY_CAP {
+        s.text_history.remove(0);
+    }
+    s.text_history.push(s.texts[i].clone());
     ui980_status::OK
 }
 
@@ -6772,6 +6784,7 @@ impl NodeDesktopBridge {
                                 }))
                             }),
                             "texts": s.texts,
+                            "text_history": s.text_history,
                             "labels": s.labels,
                             "states": s.states,
                             // The model of each instance's current frame, typed,
