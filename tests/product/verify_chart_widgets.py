@@ -28,7 +28,7 @@ import time
 import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_collection_view import BrowserMcp
+from verify_collection_view import BrowserMcp, browser_result
 from verify_data_table_view import QuietHttp
 from verify_file_dialog import Session, require, windows_for
 from verify_pagination import bindable_port
@@ -129,7 +129,9 @@ def prepare_case(args):
         vue_dir = generated_app(args)
         npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
         if not (vue_dir / "node_modules").exists():
-            run_cmd([npm_cmd, "install"], vue_dir, env, timeout=120)
+            # 慢盘/慢源（如 WSL）可经 CHART_WIDGETS_NPM_TIMEOUT 放宽；编译安装单独计时
+            run_cmd([npm_cmd, "install"], vue_dir, env,
+                    timeout=int(os.environ.get("CHART_WIDGETS_NPM_TIMEOUT", "120")))
         run_cmd([npm_cmd, "run", "build"], vue_dir, env, timeout=90)
         dist_index = vue_dir / "dist" / "index.html"
         require(dist_index.is_file(), f"missing built vue dist: {dist_index}")
@@ -327,17 +329,21 @@ class VueSession:
         if self.page:
             self.page.get_by_role("button", name=name).click()
             return
-        self.browser.call("browser_click", element=name)
+        # 经当前可访问性快照发现具名按钮的 ref 后再操作；重名时退回唯一角色选择器
+        pattern = r'button "' + re.escape(name) + r'"[^\n]*?\[ref=([^\]]+)\]'
+        refs = re.findall(pattern, self.snapshot())
+        target = refs[0] if len(refs) == 1 else 'role=button[name="' + name + '"]'
+        self.browser.call("browser_click", element=name, target=target)
 
     def svg_path_count(self) -> int:
         if self.page:
             return self.page.locator("svg path").count()
-        return int(self.browser.call("browser_evaluate", function="() => document.querySelectorAll('svg path').length"))
+        return int(self.evaluate("() => document.querySelectorAll('svg path').length"))
 
     def svg_count(self) -> int:
         if self.page:
             return self.page.locator("svg").count()
-        return int(self.browser.call("browser_evaluate", function="() => document.querySelectorAll('svg').length"))
+        return int(self.evaluate("() => document.querySelectorAll('svg').length"))
 
     def svg_lines(self):
         js = "() => Array.from(document.querySelectorAll('svg line')).map(e => ({x1: e.getAttribute('x1'), y1: e.getAttribute('y1'), x2: e.getAttribute('x2'), y2: e.getAttribute('y2')}))"
@@ -345,13 +351,72 @@ class VueSession:
             return self.page.locator("svg line").evaluate_all(
                 "els => els.map(e => ({x1: e.getAttribute('x1'), y1: e.getAttribute('y1'), x2: e.getAttribute('x2'), y2: e.getAttribute('y2')}))"
             )
-        return self.browser.call("browser_evaluate", function=js)
+        return self.evaluate(js)
 
     def has_horizontal_overflow(self) -> bool:
         js = "() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2"
+        return bool(self.evaluate(js))
+
+    def evaluate(self, function):
+        """页面求值并返回 JSON 值；两种 driver 同式。"""
         if self.page:
-            return self.page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 2")
-        return bool(self.browser.call("browser_evaluate", function=js))
+            return self.page.evaluate(function)
+        return browser_result(self.browser.call("browser_evaluate", function=function))
+
+    def focus_first_tabindex(self):
+        if self.page:
+            self.page.locator("[tabindex='0']").first.focus()
+            return
+        self.evaluate("() => { document.querySelector('[tabindex=\"0\"]').focus(); return true; }")
+
+    def press_key(self, key: str):
+        """经真实浏览器焦点路径发送按键。"""
+        if self.page:
+            self.page.keyboard.press(key)
+            return
+        self.browser.call("browser_press_key", key=key)
+
+    def emulate_dark(self):
+        if self.page:
+            self.page.emulate_media(color_scheme="dark")
+            self.page.evaluate("document.documentElement.classList.add('dark')")
+            return
+        self.browser.call("browser_emulate_media", colorScheme="dark")
+        self.evaluate("() => { document.documentElement.classList.add('dark'); return true; }")
+
+
+class ChartBrowserMcp(BrowserMcp):
+    """stdio 浏览器 MCP 会话；真实浏览器启动与导航放宽单次应答期限。"""
+
+    def __init__(self, config, log, working_dir):
+        self.log = open(log, "wb")
+        super().__init__(config, self.log, working_dir)
+
+    def call(self, name, *, reply_timeout=20, **arguments):
+        return super().call(name, reply_timeout=reply_timeout, **arguments)
+
+    def _read(self):
+        # 提供方可能在 stdout 夹带通知以外的行；记录后跳过，不中断读线程
+        for line in self.process.stdout:
+            try:
+                self.messages.put(json.loads(line))
+            except ValueError:
+                self.log.write(b"non-json stdout: " + line.encode("utf-8", "replace"))
+
+    def __enter__(self):
+        self.request(
+            "initialize",
+            {"protocolVersion": "2024-11-05", "capabilities": {},
+             "clientInfo": {"name": "verify_chart_widgets", "version": "1"}},
+            timeout=30,
+        )
+        self.write({"method": "notifications/initialized"})
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        self.log.close()
+        return False
 
 
 @contextmanager
@@ -400,8 +465,11 @@ def vue_session(args, report, url, index):
                 browser.close()
     else:
         cfg = json.loads(args.browser_mcp_config.read_text(encoding="utf-8"))
-        with BrowserMcp(cfg, args.out_dir / f"mcp-{index}.log") as mcp:
-            mcp.call("browser_navigate", url=url)
+        vw = 420 if CASES[args.case] == NARROW else 1280
+        vh = 560 if CASES[args.case] == NARROW else 800
+        with ChartBrowserMcp(cfg, args.out_dir / f"mcp-{index}.log", str(args.out_dir)) as mcp:
+            mcp.call("browser_navigate", url=url, reply_timeout=30)
+            mcp.call("browser_resize", width=vw, height=vh, reply_timeout=30)
             s = VueSession(browser=mcp, output_dir=args.out_dir)
             yield s
 
@@ -539,8 +607,7 @@ def run_case(args, s, evidence, produced):
             produced["screenshot"] = str(shot)
             produced["screenshot_sha256"] = sha256_file(shot)
             # Dark mode 420x560 screenshot
-            s.page.emulate_media(color_scheme="dark")
-            s.page.evaluate("document.documentElement.classList.add('dark')")
+            s.emulate_dark()
             dark_shot = args.out_dir / f"{args.backend}-{case}-dark.png"
             s.screenshot(dark_shot)
             require(dark_shot.is_file() and dark_shot.stat().st_size > 1000, f"invalid dark screenshot: {dark_shot}")
@@ -587,13 +654,12 @@ def run_case(args, s, evidence, produced):
         else:
             s.seen("Scatter Dual Instance")
             # 1. Keyboard navigation: focus chart container, ArrowRight x2 -> p_1, Enter to commit, Escape to clear
-            chart_box = s.page.locator("[tabindex='0']").first
-            chart_box.focus()
-            s.page.keyboard.press("ArrowRight")
-            s.page.keyboard.press("ArrowRight")
-            s.page.keyboard.press("Enter")
+            s.focus_first_tabindex()
+            s.press_key("ArrowRight")
+            s.press_key("ArrowRight")
+            s.press_key("Enter")
             s.seen("p_1 (x=0.25, y=-1)")
-            s.page.keyboard.press("Escape")
+            s.press_key("Escape")
             s.seen("未选中数据点")
             # 2. Direct point button selection & screenshot
             s.click_button("p_2 (x=0.25, y=1)")
