@@ -1904,10 +1904,13 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
                 .next()
                 .unwrap_or(&qualified)
                 .to_string();
-            codegen
-                .import_scope
-                .entry(bare)
-                .or_insert_with(|| qualified.clone());
+            if !codegen.import_scope.contains_key(&bare) {
+                codegen.import_scope.insert(bare.clone(), qualified.clone());
+                codegen
+                    .fn_return_types
+                    .entry(bare)
+                    .or_insert_with(|| f.ret.clone());
+            }
             codegen
                 .fn_return_types
                 .insert(qualified.clone(), f.ret.clone());

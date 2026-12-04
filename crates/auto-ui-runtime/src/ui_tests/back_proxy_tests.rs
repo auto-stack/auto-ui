@@ -1539,3 +1539,57 @@ pub fn kv_roundtrip() str {{
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn back_proxy_bare_fn_return_types_enable_str_concat() {
+    let dir = std::env::temp_dir().join(format!(
+        "p064-back-proxy-bare-ret-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("api.at"),
+        r#"pub type NoteOut = {
+    label: str
+}
+
+fn prefix(lang str) str {
+    if lang == "en" {
+        return "UV index "
+    }
+    return "紫外线指数 "
+}
+
+fn fmt_num(f float) str {
+    let r float = f + 0.5
+    return (r as int).str()
+}
+
+#[api(method = "GET", path = "/api/note")]
+pub fn get_note(lang str) NoteOut {
+    return NoteOut { label: prefix(lang) + fmt_num(0.0) }
+}
+"#,
+    )
+    .expect("write api.at");
+
+    let config = BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port(),
+        sessions: vec![SessionSpec {
+            app_id: "concat-app".to_string(),
+            back_entry: dir.join("api.at"),
+        }],
+        native_media: Vec::new(),
+        native_photos: Vec::new(),
+    };
+    let proxy = start(config).expect("start concat proxy");
+
+    let (status, body) = http_request(proxy.port, "GET", "/apps/concat-app/api/note?lang=en", None);
+    assert_eq!(status, 200, "concat body: {body}");
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json");
+    assert_eq!(parsed["label"], serde_json::json!("UV index 0"), "body={body}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
