@@ -513,6 +513,10 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         Ok(auto_lang_core::vm::native::shell_add_recent(path))
     }
 
+    fn clipboard_set_text(&mut self, text: &str) -> Result<bool, HostError> {
+        Ok(crate::ui::clipboard::clipboard_set(text))
+    }
+
     fn console_log(&mut self, line: &str) -> Result<(), HostError> {
         auto_lang_core::vm::ui_console::ui_console_push(line);
         Ok(())
@@ -663,5 +667,12 @@ mod tests {
         assert_eq!(requested_exit_code(), Some(0));
         // Other unit cases must not inherit this process-wide request.
         *REQUESTED_EXIT.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn p064_clipboard_set_text_dispatches_without_error() {
+        let mut provider = UiWidgetHostProvider::new();
+        let res = provider.clipboard_set_text("plan064-w4c-clipboard");
+        assert!(res.is_ok(), "clipboard_set_text must return Ok(_), got {res:?}");
     }
 }
