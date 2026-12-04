@@ -572,6 +572,13 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         Ok(i32::try_from(secs.min(i32::MAX as u64)).unwrap_or(i32::MAX))
     }
 
+    fn time_now_ms(&mut self) -> Result<i32, HostError> {
+        static MONO_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let epoch = MONO_EPOCH.get_or_init(std::time::Instant::now);
+        let ms = epoch.elapsed().as_millis();
+        Ok(i32::try_from(ms.min(i32::MAX as u128)).unwrap_or(i32::MAX))
+    }
+
     fn frame_begin_ms(&mut self) -> Result<i64, HostError> {
         Ok(crate::ui::frame_bench::frame_begin_ms())
     }
@@ -674,5 +681,13 @@ mod tests {
         let mut provider = UiWidgetHostProvider::new();
         let res = provider.clipboard_set_text("plan064-w4c-clipboard");
         assert!(res.is_ok(), "clipboard_set_text must return Ok(_), got {res:?}");
+    }
+
+    #[test]
+    fn p064_time_now_ms_returns_non_negative_monotonic_i32() {
+        let mut provider = UiWidgetHostProvider::new();
+        let t1 = provider.time_now_ms().expect("first time_now_ms");
+        let t2 = provider.time_now_ms().expect("second time_now_ms");
+        assert!(t1 >= 0 && t2 >= t1, "expected monotonic non-negative ms, got t1={t1}, t2={t2}");
     }
 }
