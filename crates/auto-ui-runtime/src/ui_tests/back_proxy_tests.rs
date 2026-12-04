@@ -1593,3 +1593,52 @@ pub fn get_note(lang str) NoteOut {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn back_proxy_same_module_private_fn_shadows_earlier_sibling_module() {
+    let dir = std::env::temp_dir().join(format!(
+        "p064-back-proxy-mod-scope-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("mod_a.at"),
+        "fn helper() str {\n    return \"from_a\"\n}\n\npub fn run_a() str {\n    return helper()\n}\n",
+    )
+    .expect("write mod_a.at");
+    std::fs::write(
+        dir.join("mod_b.at"),
+        "fn helper() str {\n    return \"from_b\"\n}\n\npub fn run_b() str {\n    return helper()\n}\n",
+    )
+    .expect("write mod_b.at");
+    std::fs::write(
+        dir.join("api.at"),
+        "use mod_a\nuse mod_b\n\n#[api(method = \"GET\", path = \"/api/a\")]\npub fn get_a() str {\n    return mod_a.run_a()\n}\n\n#[api(method = \"GET\", path = \"/api/b\")]\npub fn get_b() str {\n    return mod_b.run_b()\n}\n",
+    )
+    .expect("write api.at");
+
+    let config = BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port(),
+        sessions: vec![SessionSpec {
+            app_id: "scope-app".to_string(),
+            back_entry: dir.join("api.at"),
+        }],
+        native_media: Vec::new(),
+        native_photos: Vec::new(),
+    };
+    let proxy = start(config).expect("start scope proxy");
+
+    let (status_a, body_a) = http_request(proxy.port, "GET", "/apps/scope-app/api/a", None);
+    assert_eq!(status_a, 200, "scope body_a: {body_a}");
+    let parsed_a: serde_json::Value = serde_json::from_str(&body_a).expect("valid json");
+    assert_eq!(parsed_a, serde_json::json!("from_a"), "body_a={body_a}");
+
+    let (status_b, body_b) = http_request(proxy.port, "GET", "/apps/scope-app/api/b", None);
+    assert_eq!(status_b, 200, "scope body_b: {body_b}");
+    let parsed_b: serde_json::Value = serde_json::from_str(&body_b).expect("valid json");
+    assert_eq!(parsed_b, serde_json::json!("from_b"), "body_b={body_b}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

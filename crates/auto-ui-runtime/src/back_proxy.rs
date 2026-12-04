@@ -1896,14 +1896,19 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
     //    var 声明提升 globals；fn 最后）。
     let mut codegen = auto_lang_core::vm::codegen::Codegen::new();
     codegen.api_over_http = false;
+    let mut mod_fns: HashMap<String, Vec<(String, String, auto_lang_core::ast::Type)>> =
+        HashMap::new();
     for stmt in &import_stmts {
         if let Stmt::Fn(f) = stmt {
             let qualified = f.name.to_string();
-            let bare = qualified
-                .rsplit('.')
-                .next()
-                .unwrap_or(&qualified)
-                .to_string();
+            let (mod_prefix, bare) = match qualified.rsplit_once('.') {
+                Some((prefix, bare)) => (prefix.to_string(), bare.to_string()),
+                None => (String::new(), qualified.clone()),
+            };
+            mod_fns
+                .entry(mod_prefix)
+                .or_default()
+                .push((bare.clone(), qualified.clone(), f.ret.clone()));
             if !codegen.import_scope.contains_key(&bare) {
                 codegen.import_scope.insert(bare.clone(), qualified.clone());
                 codegen
@@ -1969,7 +1974,43 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
             stmt,
             Stmt::Fn(_) | Stmt::TypeDecl(_) | Stmt::EnumDecl(_) | Stmt::Ext(_)
         ) {
-            if let Err(e) = codegen.compile_stmt(stmt) {
+            let mut saved_scope: Vec<(String, Option<String>)> = Vec::new();
+            let mut saved_rets: Vec<(String, Option<auto_lang_core::ast::Type>)> = Vec::new();
+            if let Stmt::Fn(f) = stmt {
+                let qualified = f.name.to_string();
+                let mod_prefix = qualified
+                    .rsplit_once('.')
+                    .map(|(p, _)| p)
+                    .unwrap_or("");
+                if let Some(entries) = mod_fns.get(mod_prefix) {
+                    for (bare, target, ret) in entries {
+                        saved_scope.push((
+                            bare.clone(),
+                            codegen.import_scope.insert(bare.clone(), target.clone()),
+                        ));
+                        saved_rets.push((
+                            bare.clone(),
+                            codegen.fn_return_types.insert(bare.clone(), ret.clone()),
+                        ));
+                    }
+                }
+            }
+            let res = codegen.compile_stmt(stmt);
+            for (bare, prev) in saved_scope.into_iter().rev() {
+                if let Some(val) = prev {
+                    codegen.import_scope.insert(bare, val);
+                } else {
+                    codegen.import_scope.remove(&bare);
+                }
+            }
+            for (bare, prev) in saved_rets.into_iter().rev() {
+                if let Some(val) = prev {
+                    codegen.fn_return_types.insert(bare, val);
+                } else {
+                    codegen.fn_return_types.remove(&bare);
+                }
+            }
+            if let Err(e) = res {
                 return Err(format!("back chain stmt compile failed: {e}"));
             }
         }
