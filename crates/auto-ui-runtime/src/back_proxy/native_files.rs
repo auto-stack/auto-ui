@@ -79,7 +79,9 @@ impl FileBackendSession {
     ) -> Result<String, String> {
         let refused = || String::from("invalid checked backend request");
         let (method, path, query, body) = match verb {
-            "auto.http.get-json.v1" | "auto.http.delete.v1" if body.is_none() => {
+            "auto.http.get.v1" | "auto.http.get-json.v1" | "auto.http.delete.v1"
+                if body.is_none() =>
+            {
                 let (path, params) = target.split_once('?').unwrap_or((target, ""));
                 let method = if verb == "auto.http.delete.v1" { "DELETE" } else { "GET" };
                 let query = if params.starts_with('{') {
@@ -108,8 +110,15 @@ impl FileBackendSession {
                 };
                 (method, path, query, "")
             }
-            "auto.http.post-json.v1" => ("POST", target, String::new(), body.ok_or_else(refused)?),
-            "auto.http.put-json.v1" => ("PUT", target, String::new(), body.ok_or_else(refused)?),
+            "auto.http.post.v1" | "auto.http.post-json.v1" => {
+                ("POST", target, String::new(), body.ok_or_else(refused)?)
+            }
+            "auto.http.put.v1" | "auto.http.put-json.v1" => {
+                ("PUT", target, String::new(), body.ok_or_else(refused)?)
+            }
+            "auto.http.patch.v1" | "auto.http.patch-json.v1" => {
+                ("PATCH", target, String::new(), body.ok_or_else(refused)?)
+            }
             _ => return Err(refused()),
         };
         // The backend is reached under /api/ by plain segments. A checked
@@ -222,4 +231,36 @@ pub(crate) fn percent_encode_path(part: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_json_accepts_all_checked_http_verbs_and_refuses_invalid() {
+        let session = open_photo_only("test-verbs").expect("open photo-only session");
+        for (verb, body) in [
+            ("auto.http.get.v1", None),
+            ("auto.http.post.v1", Some("{}")),
+            ("auto.http.put.v1", Some("{}")),
+            ("auto.http.patch.v1", Some("{}")),
+        ] {
+            let err = session
+                .native_json(verb, "/api/missing", body)
+                .expect_err("unregistered route should fail at route_request");
+            assert_ne!(
+                err, "invalid checked backend request",
+                "verb {verb} should pass verb/shape validation"
+            );
+        }
+        assert_eq!(
+            session.native_json("auto.http.post.v1", "/api/missing", None),
+            Err(String::from("invalid checked backend request"))
+        );
+        assert_eq!(
+            session.native_json("auto.http.bogus.v1", "/api/missing", Some("{}")),
+            Err(String::from("invalid checked backend request"))
+        );
+    }
 }
