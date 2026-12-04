@@ -1,6 +1,6 @@
 # `@auto/chart-widgets`
 
-Official AutoUI chart widget library (`packages/chart-widgets/`), providing shared charting containers and 4 production chart components with unified geometry, signed-domain support, interactive legend toggle, and hover tooltips.
+Official AutoUI chart widget library (`packages/chart-widgets/`), providing shared charting containers and 5 production chart components with unified geometry, signed-domain support, interactive legend toggle, and hover tooltips.
 
 ## Exports
 
@@ -9,7 +9,8 @@ Official AutoUI chart widget library (`packages/chart-widgets/`), providing shar
 - `LineChart` (`line_chart.at`) — Multi-series line chart (`linear` / `monotone`) with series emphasis & hover points.
 - `AreaChart` (`area_chart.at`) — Multi-series area chart (`linear` / `monotone`) with translucent fill & series emphasis.
 - `DonutChart` (`donut_chart.at`) — Donut / ring chart with slice hover & legend toggle.
-- `chart_geom` (`chart_geom.at`) — Shared decimal parser (`parse_decimal`) and label/step helpers.
+- `ScatterChart` (`scatter_chart.at`, v0.2.0) — Continuous dual-axis scatter chart over string cells (`keysText` / `rowsText`, `xKey`, `yKey`), with keyboard navigation, revision-guarded point selection (`SelectPoint`, `ClearSelection`, `PointSelectionRequested`) and stable per-row point IDs.
+- `chart_geom` (`chart_geom.at`) — Shared decimal parser (`parse_decimal`), label/step helpers, and `scatter_pad` / `fmt_coord2` for continuous axes.
 
 ## Usage
 
