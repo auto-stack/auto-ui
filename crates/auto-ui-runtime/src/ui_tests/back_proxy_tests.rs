@@ -1642,3 +1642,48 @@ fn back_proxy_same_module_private_fn_shadows_earlier_sibling_module() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn back_proxy_static_route_takes_precedence_over_param_route() {
+    let dir = std::env::temp_dir().join(format!(
+        "p064-back-proxy-route-prec-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("api.at"),
+        "#[api(method = \"GET\", path = \"/api/notes/:id\")]\npub fn get_note(id int) str {\n    return \"id=\" + json.encode(id)\n}\n\n#[api(method = \"GET\", path = \"/api/notes/search\")]\npub fn search_notes(q str) str {\n    return \"search=\" + q\n}\n",
+    )
+    .expect("write api.at");
+
+    let config = BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port(),
+        sessions: vec![SessionSpec {
+            app_id: "route-app".to_string(),
+            back_entry: dir.join("api.at"),
+        }],
+        native_media: Vec::new(),
+        native_photos: Vec::new(),
+    };
+    let proxy = start(config).expect("start route proxy");
+
+    let (status_s, body_s) = http_request(proxy.port, "GET", "/apps/route-app/api/notes/search?q=milk", None);
+    assert_eq!(status_s, 200, "search route status: {body_s}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body_s).expect("valid json"),
+        serde_json::json!("search=milk"),
+        "body_s={body_s}"
+    );
+
+    let (status_i, body_i) = http_request(proxy.port, "GET", "/apps/route-app/api/notes/42", None);
+    assert_eq!(status_i, 200, "param route status: {body_i}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body_i).expect("valid json"),
+        serde_json::json!("id=42"),
+        "body_i={body_i}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

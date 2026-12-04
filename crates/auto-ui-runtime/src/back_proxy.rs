@@ -2283,7 +2283,7 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
         vm.merge_native_interface(&ni);
     }
 
-    let rt_routes: Vec<HttpRoute> = api_routes
+    let mut rt_routes: Vec<HttpRoute> = api_routes
         .into_iter()
         .map(|(method, path, fn_name)| HttpRoute {
             method,
@@ -2291,6 +2291,15 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
             fn_name,
         })
         .collect();
+    rt_routes.sort_by_key(|r| {
+        let param_segs = r
+            .path
+            .split('/')
+            .filter(|s| s.starts_with(':') || (s.starts_with('{') && s.ends_with('}')))
+            .count();
+        let wildcard = r.path.contains('*');
+        (wildcard, param_segs)
+    });
 
     let mut session = SessionRuntime {
         app_id: app_id.to_string(),
