@@ -257,7 +257,7 @@ mod reserved_key_tests {
 /// AGE 包面要求跨模块导入符号必须 public（`source.module-private`）。装配依赖
 /// 包模块时做**可见性提升**：只改顶层 `fn` 声明为 `pub fn`，不动嵌套 fn、
 /// 不动 `pub fn`、不动函数体——语义零变化，只是让既有跨模块导入可绑定。
-/// 仅对依赖包模块源与非入口 app 兄弟单元（`app::<sibling>`）使用；app 入口源不经过本函数。
+/// 仅对依赖包模块源使用；app 源不经过本函数。
 pub(super) fn promote_module_fns_to_public(src: &str) -> String {
     if !src
         .lines()
@@ -1141,16 +1141,6 @@ widget App { view { text verdict() {} } }
         assert!(promoted.contains("    type Inner {}"));
         assert!(promoted.contains("    type: \"password\""));
         assert!(promoted.contains("\ntype: \"prop\"\n"));
-    }
-
-    #[test]
-    fn plan064_promotes_top_level_app_sibling_work_item_types() {
-        let source = "type WorkItem {\n    id int\n}\ntype CalWorkItemView {\n    id int\n}\npub type Existing {\n    id int\n}\n";
-        let promoted = promote_module_fns_to_public(source);
-        assert_eq!(promoted.matches("pub type WorkItem {").count(), 1);
-        assert_eq!(promoted.matches("pub type CalWorkItemView {").count(), 1);
-        assert_eq!(promoted.matches("pub type Existing {").count(), 1);
-        assert!(!promoted.contains("pub pub type"));
     }
 
     #[test]
