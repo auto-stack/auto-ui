@@ -659,8 +659,10 @@ impl<W: Write + Send + 'static, L: Write + Send + 'static> WorkStarter<W, L> {
             operation,
             launched: _,
         } = self;
+        const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
         std::thread::Builder::new()
             .name(format!("work:{operation}"))
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 let started = std::time::Instant::now();
                 let options = crate::tool_ops::GenerateOptions {
@@ -696,8 +698,10 @@ impl<W: Write + Send + 'static, L: Write + Send + 'static> WorkStarter<W, L> {
             operation,
             launched: _,
         } = self;
+        const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
         std::thread::Builder::new()
             .name(format!("work:{operation}"))
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 let started = std::time::Instant::now();
                 let result = crate::tool_ops::build_report_with(&request.0, strict);
@@ -725,8 +729,10 @@ impl<W: Write + Send + 'static, L: Write + Send + 'static> WorkStarter<W, L> {
             operation,
             launched,
         } = self;
+        const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
         std::thread::Builder::new()
             .name(format!("work:{operation}"))
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 let started = std::time::Instant::now();
                 let result = crate::tool_ops::run_report_with(&request.0, args);
