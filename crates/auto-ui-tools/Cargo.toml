@@ -6,6 +6,8 @@ description = "UI engineering tool package (PLAN-815): M815-A hosts the real aut
 license = "MIT"
 
 [features]
+# 默认开 ace-vue：`auto run -r av` 等工具车道需要 ace-bridge，默认构建即带。
+default = ["ace-vue"]
 ape-av = ["auto-ui-runtime/ape-av"]
 ape-ts = ["auto-ui-runtime/highlight-treesitter"]
 # PLAN-980 ④-A #7（982 round-184 合同）：`auto run --render vue` 的 ACE

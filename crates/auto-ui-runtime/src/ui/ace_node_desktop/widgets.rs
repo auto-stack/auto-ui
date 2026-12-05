@@ -345,10 +345,34 @@ pub(super) fn view(
         targets: Vec::new(),
         panel_close: None,
     };
+    let mut roots = renderer.items(tree);
+    // CSS 块级根元素默认在行内拉伸（align-items: stretch）；iced 的 Shrink 列
+    // 收缩到最宽子项并靠左，根列上的 `items-center` 便无可居中的余量
+    // （001-helloworld 标题贴左）。未显式写宽度的单根布局容器补 `w-full`。
+    if let [root] = roots.as_mut_slice() {
+        stretch_root(root);
+    }
     View::col()
         .spacing(10)
-        .children(renderer.items(tree))
+        .children(roots)
         .build()
+}
+
+/// 见 [`view`]：未声明宽度的根列/根行拉伸到整行宽。
+fn stretch_root(root: &mut WidgetView) {
+    let style = match root {
+        View::Column { style, .. } | View::Row { style, .. } => style,
+        _ => return,
+    };
+    let style = style.get_or_insert_with(Style::default);
+    if !style.classes.iter().any(|class| {
+        matches!(
+            class,
+            StyleClass::Width(_) | StyleClass::MaxWidth(_) | StyleClass::MaxWidthPct(_)
+        )
+    }) {
+        style.classes.push(StyleClass::Width(SizeValue::Full));
+    }
 }
 
 /// PLAN-131：渲染一遍后文本游标的收尾报告：提供的文本数、成功取到的个数、

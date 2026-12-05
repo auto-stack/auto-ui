@@ -4731,9 +4731,9 @@ impl NodeDesktopBridge {
                 let flat_widget_view = s.package_frames.is_empty()
                     && self.inputs.is_empty()
                     && (widgets::contains_media(&self.view_items)
-                        || (unsupported_widget_condition(&self.view_items, false).is_none()
-                            && (widgets::contains_svg(&self.view_items)
-                                || widgets::contains_preview(&self.view_items))));
+                        // 纯文本/布局页（无媒体）同样走控件视图：样式由适配器投影，
+                        // 不再退回逐行文本转储。
+                        || unsupported_widget_condition(&self.view_items, false).is_none());
                 // Literal menu pages use the native widget adapter for focus and
                 // disclosure, with their checked package session still mounted.
                 if self.routes.is_none() && (self.literal_navigation_menu || flat_widget_view) {

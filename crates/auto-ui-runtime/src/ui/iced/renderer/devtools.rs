@@ -5225,6 +5225,9 @@ where
     .font(INTER_FONT_MEDIUM)
     .font(INTER_FONT_SEMIBOLD)
     .default_font(INTER_FONT)
+    // pac.at `title`（`auto run` 注入 AUTO_VM_TITLE）；缺省不落到 iced 按类型名
+    // 拼出的默认标题。
+    .title(title_fn::<C>(window_title("Auto UI".to_owned())))
     .theme(move |_: &TickWrap<C>| theme.clone())
     .run()
     .map_err(|e| e.into())
