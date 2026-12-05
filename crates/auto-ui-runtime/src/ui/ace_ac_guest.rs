@@ -307,11 +307,21 @@ impl AcGuestEngine {
                         "ace.desktop.ac-module: {MODULE_DIR_ENV} is not set and the module cannot be built: ACE_TEXT_RUNTIME_LIB is not set"
                     )
                 })?;
+                let stem = sanitize_module_stem(path)?;
+                let build_path = if path.contains("::")
+                    || Path::new(path)
+                        .file_stem()
+                        .is_some_and(|s| s.to_string_lossy().contains(':'))
+                {
+                    stem.as_str()
+                } else {
+                    path
+                };
                 // PLAN-1165 B-5: the in-process lane builds the state-root
                 // module (one image, one state root per instance).
                 ace_native::acmod::build_root(
                     src,
-                    path,
+                    build_path,
                     ace_core::source::age_h0::LegacyWidgetAlias::Accept,
                     &CAPABILITIES
                         .iter()
@@ -415,10 +425,7 @@ impl AcGuestEngine {
         binding: SourceBinding,
         source_sha256: &str,
     ) -> Result<Self, String> {
-        let stem = Path::new(path)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .ok_or_else(|| format!("ace.desktop.ac-module: `{path}` has no file stem"))?;
+        let stem = sanitize_module_stem(path)?;
         let dll = module_dir.join(format!("{stem}.acmod.dll"));
         let receipt_path = module_dir.join(format!("{stem}.acmod.json"));
         let json = std::fs::read_to_string(&receipt_path).map_err(|e| {
@@ -2338,5 +2345,30 @@ fn read_root_text(module: &Mapped, root: i64, thunk: &str) -> Result<String, Str
         bytes.truncate(written as usize);
         String::from_utf8(bytes)
             .map_err(|e| format!("ace.desktop.ac-module: text is not UTF-8: {e}"))
+    }
+}
+
+/// Derive a filesystem-safe `<stem>` for `<stem>.acmod.*` artifacts by taking
+/// the path's file stem and replacing `::` and `:` with `_`.
+pub fn sanitize_module_stem(path: &str) -> Result<String, String> {
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("ace.desktop.ac-module: `{path}` has no file stem"))?;
+    Ok(stem.replace("::", "_").replace(':', "_"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_module_stem;
+
+    #[test]
+    fn sanitize_module_stem_handles_package_entry_keys() {
+        assert_eq!(sanitize_module_stem("app::app").unwrap(), "app_app");
+        assert_eq!(sanitize_module_stem("pkg:mod").unwrap(), "pkg_mod");
+        assert_eq!(
+            sanitize_module_stem(r"D:\foo\shell.at").unwrap(),
+            "shell"
+        );
     }
 }
