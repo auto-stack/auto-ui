@@ -106,7 +106,7 @@ pub fn focus_ring_js() -> String {
             out.push(',');
         }
         out.push_str(&format!("
-  {}: {},", js_string(tag), js_string(FOCUS_RING)));
+  {}: {}", js_string(tag), js_string(FOCUS_RING)));
     }
     out.push_str("
 }");
@@ -218,6 +218,15 @@ mod tests {
             assert_eq!(super::focus_ring(tag), None, "{tag} is not focusable");
         }
         assert_eq!(super::focus_ring_js().matches(super::FOCUS_RING).count(), 7, "one row per focusable tag");
+    }
+
+    #[test]
+    fn focus_ring_js_has_no_double_commas() {
+        let js = super::focus_ring_js();
+        assert!(!js.contains(",,"), "focus_ring_js emitted double comma:\n{js}");
+        assert!(js.starts_with('{') && js.ends_with('}'));
+        assert_eq!(js.matches("focus-visible:outline-none").count(), super::FOCUSABLE.len());
+        assert_eq!(js.matches("\",\"").count() + js.matches("\",\n").count(), super::FOCUSABLE.len() - 1);
     }
 
     #[test]
