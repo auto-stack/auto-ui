@@ -2559,6 +2559,30 @@ pub fn code_editor_ape_action(action_json: &str) -> String {
     ape::ape_action_json(action_json)
 }
 
+/// PLAN-1239: list active authorized `diff.provider/v1` and `diff.filter/v1` contributions as JSON.
+pub fn code_editor_ape_diff_catalog() -> String {
+    ape::ape_diff_catalog_json()
+}
+
+/// PLAN-1239: run APE extended diff with optional `diff.provider/v1`, `diff.filter/v1`, and automatic fallback.
+pub fn code_editor_ape_diff(
+    path_a: &str,
+    path_b: &str,
+    ctx: usize,
+    provider_id: &str,
+    filter_id: &str,
+    hide_unimportant: bool,
+) -> String {
+    ape::ape_diff_json(
+        path_a,
+        path_b,
+        ctx,
+        provider_id,
+        filter_id,
+        hide_unimportant,
+    )
+}
+
 /// Read the active APE diagnostics JSON array (`"[]"` if unavailable).
 pub fn code_editor_ape_diagnostics(key: &str) -> Option<String> {
     let key = normalize_payload_key(key);

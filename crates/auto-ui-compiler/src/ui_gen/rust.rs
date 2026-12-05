@@ -14707,6 +14707,18 @@ fn collect_local_elems(
                 a3 = arg(3)?,
                 a4 = arg(4)?
             )),
+            "code_editor_ape_diff_catalog" => Some(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_diff_catalog()".to_string(),
+            ),
+            "code_editor_ape_diff" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_diff(&({a0}), &({a1}), ({a2}).max(0) as usize, &({a3}), &({a4}), ({a5}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?,
+                a3 = arg(3)?,
+                a4 = arg(4)?,
+                a5 = arg(5)?
+            )),
             // PLAN-716 组B: 帧时间戳观测（供②——直调纪律，实现体单源
             // ui::frame_bench；AUTO_FRAME_BENCH 门控在通道层）。
             "frame_begin_ms" => Some(
