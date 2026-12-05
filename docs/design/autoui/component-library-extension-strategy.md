@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本 r13，2026-12-02。主责 auto-ui。127–129 已归档，130 按其计划推进。137–140 已复核为 r2，并附四张界面参考图。后续图种按 §3.6 排序，MapChart 等 140 与 139 完成后立项。平台补验按归档和债务记录跟踪。
+> 版本 r14，2026-12-04。主责 auto-ui。127–130 与 137–140 已归档。图表扩展从 PLAN-147 ScatterChart 开始，后续顺序、可并行项和参考图见 §3.6。平台补验按归档和债务记录跟踪。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -58,8 +58,8 @@
 | CL-28 | SearchField / FilterBar | 027 即时搜索、AssetBrowser 显式搜索和类型过滤 | 共用搜索、清空、筛选条件与结果状态，保留两个应用原查询语义 | [PLAN-129](../../plans/archived/129-search-field-and-filter-bar.md)，已交付 `3cdc168c`，8/8 |
 | CL-29 | ComboBox 可搜索选择框 | 内置 combobox/autocomplete、画廊 Popover + Command、096 键盘与代际 | 受控单选、过滤与清空、稳定 ID、中文和键盘。先验 AutoCharts CSV 列映射 | [PLAN-137](../../plans/archived/137-searchable-combobox.md)，已交付 `d7668f7a`（`packages/searchable-select/`） |
 | CL-30 | FormField 共用表单字段 | 内置 form 族、094 PromptDialog、092 PropertyInspector、087/128 正式字段 | 标签、必填、说明、错误关联与校验焦点。组合 137 的最终联验待其包可用 | [PLAN-138](../../plans/archived/138-form-field.md)，已交付 `a90b7b60`（`packages/form-field/`） |
-| CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG oracle | 正式发布折线、面积、柱状、环形图，保留对象行和十进制字符串通道。024 迁移，AutoCharts 隔离产品验证 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md)，r2、8/8（已归档 `1af0ac8e`） |
-| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、AutoUI SVG/Canvas、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择；MapChart 区域统计着色接地理和图表能力 | [PLAN-140 MapView](../../plans/archived/140-map-view-and-autoweather.md)，r2、8/8（已归档 `4908ecb1` / AutoWeather `3ab34ed`）。MapChart 待 140 与 139 完成后立项 |
+| CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG oracle | 139 发布折线、面积、柱状和环形图，保留对象行与十进制字符串通道。147 扩连续坐标与正式 AutoCharts 双列映射 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md) 已归档 `1af0ac8e`。[PLAN-147](../../plans/147-scatter-chart-and-autocharts.md) 已立项，r1、0/8 |
+| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、MapView 区域命中、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择。MapChart 在区域上编码统计值，沿热力图的颜色尺度接续 | [PLAN-140 MapView](../../plans/archived/140-map-view-and-autoweather.md) 已归档（AutoUI `4908ecb1` / AutoWeather `3ab34ed`）。139/140 的前置已满足，MapChart 仍为候选 |
 
 未标外仓的复用定位均为本仓相对路径：示例在 `examples/ui/`，schema 在 `crates/auto-ui-compiler/schema/aura.at`。Reader外仓只读来源在095/097 §4列出完整位置和版本。Blueprint 单源仍是语言仓 `packages/blueprints`，不得因抽取 UI 包而产生第二份可编辑通用工具实现。
 
@@ -139,24 +139,25 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 
 ### 3.6 图表扩展顺序
 
-当前统计图基线为折线、面积、分组/堆叠柱状、环形四类；107 的 FlowDiagram 沿独立图结构合同。先用 024 与 AutoCharts 隔离实际产品验证共享包，再扩图种。图例、提示、坐标、空态、主题和键盘/MCP 发现优先沿 139 的已验接口。AutoCharts 主仓的正式接入及版本发布由后续消费工作承接。
+当前统计图基线为折线、面积、分组/堆叠柱状和环形四类。新图种继续用 `packages/chart-widgets/`，沿用 139 的容器、十进制通道、图例、提示、空态和主题。147 在现有隔离示例基础上接入 AutoCharts 正常产品入口。后续图表计划挂各自的参考图，并把键盘/MCP 结果、独立数值校验和实际平台收据纳入验收。参考图与生成提示汇总在 [图表参考图与提示](assets/chart-extension-reference-prompts.md)。
 
-| 顺序 | 图种或能力 | 数据、复用和启动条件 | 状态 |
+| 顺序 | 图种或能力 | 数据、复用和启动条件 | 状态与参考图 |
 | --- | --- | --- | --- |
-| 1 | 正式图表包与共用图表容器 | 确认四个现有图种的正式入口、两类输入、真实几何与消费门 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md)，已归档 `1af0ac8e` |
-| 2 | ScatterChart 散点图 | 以 AutoCharts CSV 两个数值列为首个场景。复用正负小数坐标、系列、提示和点 ID，保留重复 X 值。139 发布后先做 | 候选，待立项 |
-| 3 | Histogram 直方图 | 复用柱状绘制和数值刻度。明确箱宽、边界归属和计数之和，基于同一 CSV 分析入口。在散点验证数值坐标后推进 | 候选，待立项 |
-| 4 | 柱线组合图 | 同一时间或类别轴上叠加柱和折线，首版使用一个 Y 轴。待图表包的轴域与图例行为稳定后实施 | 候选，待立项 |
-| 5 | Heatmap 热力图 | 先做二维离散格、颜色尺度与实际数值读回。由监控或测试矩阵等真实场景提供数据及色区间 | 候选，待立项 |
-| 6 | MapChart 地理统计地图 | 复用 MapView 的地理数据与区域命中，以及 139 的图例和提示。颜色尺度可参照热力图 | 候选。待 [PLAN-140](../../plans/140-map-view-and-autoweather.md) 与 [PLAN-139](../../plans/139-official-chart-widgets.md) 均完成后立项 |
+| 基线 | 正式图表包与共用容器 | 已验证四个图种和两类输入 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md)，已归档 `1af0ac8e` |
+| 1 | ScatterChart 散点图 | AutoCharts CSV 选两个数值列，支持连续轴、重复 X、确定点身份与双端导出 | [PLAN-147](../../plans/147-scatter-chart-and-autocharts.md)，r1、0/8 · [参考图](assets/147-scatter-chart-reference-v1.png) |
+| 2 | Histogram 直方图 | 147 的数值轴和 AutoCharts CSV 入口稳定后，复用矩形绘制和数值刻度，验证箱边界和计数总和 | 候选 · [参考图](assets/chart-histogram-reference-v1.png) |
+| 可与 1 并行 | Sparkline 迷你趋势图 | 复用 139 的折线/面积几何，用 AutoMonitor 的每核 CPU 趋势验证共享值域、最新值和缺测断线。图表包公共文件的修改顺序由两项协调 | 候选 · [参考图](assets/chart-sparkline-reference-v1.png) |
+| 3 | 柱线组合图 | 沿 139 的柱、线几何和图例。首版共用一个时间或类别 X 轴和同单位 Y 轴 | 候选 · [参考图](assets/chart-combo-reference-v1.png) |
+| 4 | Heatmap 热力图 | 用监控或测试矩阵做二维离散格，验证颜色区间、缺失值与单元格原值读回 | 候选 · [参考图](assets/chart-heatmap-reference-v1.png) |
+| 5 | MapChart 地理统计地图 | 139/140 已归档。复用 MapView 的离线区域和命中，优先沿热力图已验的颜色尺度和图例，以 GeoJSON 区域 ID 关联指标 | 候选 · [参考图](assets/chart-map-chart-reference-v1.png) |
 
-Pie 作为环形扇区几何变体，水平条形图沿柱状组件，Sparkline 候选沿折线/面积的紧凑模式并用 AutoMonitor 验证。等有具体消费者时安排变体。箱线、K 线和桑基继续作为按需候选。
+饼图和水平条形图分别沿环形和柱状几何做变体。箱线、K 线和桑基继续按消费者需求排序。
 
 能力分层和图种参考见 [shadcn/ui Chart](https://ui.shadcn.com/docs/components/base/chart)、[Chart.js Mixed Charts](https://www.chartjs.org/docs/latest/charts/mixed.html) 和 [Apache ECharts 能力图](https://echarts.apache.org/en/cheat-sheet.html)。
 
 ### 3.7 地理地图接续
 
-- **先做 MapView。** 首版以本地 GeoJSON 点和区域为输入，支持平移、缩放、适应范围、地点标记、区域选中。[PLAN-140](../../plans/140-map-view-and-autoweather.md) 以 AutoWeather 的实际城市列表为首个接入。用现有城市 ID 和经纬度把地点列表与地图联动，应用继续提供城市数据和天气。MapView 可独立启动。立项先比较现有 SVG/Canvas 与 MapLibre Web/Native 在 Windows、Linux、Vue 的可行性。在线瓦片、地址搜索、导航与实时定位按产品需要扩展。 [AutoWeather 城市模型](../../../../auto-weather/src/front/app.at) · [GeoJSON 规范](https://www.rfc-editor.org/rfc/rfc7946) · [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/) · [MapLibre Native](https://maplibre.org/maplibre-native/docs/book/)
+- **MapView 已交付。** [PLAN-140](../../plans/archived/140-map-view-and-autoweather.md) 用本地 GeoJSON 显示点和区域，接入 AutoWeather 的城市列表。应用提供城市 ID、经纬度与天气数据。在线瓦片、地址搜索、导航与实时定位按产品需要扩展。[AutoWeather 城市模型](../../../../auto-weather/src/front/app.at) · [MapView 规范](../../specs/ui/map-view.md)
 - **再做 MapChart。** 140 与 139 均完成后再立项。 AutoCharts 用稳定区域 ID 把 CSV 指标匹配到区域，显示分级颜色、图例、区域名和具体数值，区分缺失值与零。地图承担地理投影与要素命中，图表侧复用图例和数据提示。AGE 的游戏图块继续按其既有资源与碰撞合同推进。 [Apache ECharts 能力图](https://echarts.apache.org/en/cheat-sheet.html) · [AGE 图块地图规范](../../specs/auto-graphics/tilemap-chunks-and-layers.md)
 - **验收用离线夹具。** Windows、Linux 原生 VM 与生成 Vue 使用同一份固定地理数据。为缩放、适应范围和地点/区域选择提供可发现的按钮或列表，键盘及 MCP 可读回地理要素 ID、视口和数值。无人值守验证数据替换后旧动作拒绝、缺失数据反馈、关闭重开及资源回收。在线图源由使用方提供，离线门可在无网络下独立运行。
 
@@ -228,3 +229,4 @@ Q-01 原始消费证据现可在Reader主检出的[实测报告及同目录截�
 | 2026-12-02 | r11 补记 CL-32 地理地图 | MapView 独立候选，MapChart 等地理底层与正式图表包可用后接续。 |
 | 2026-12-02 | r12 建立 140 MapView 与 AutoWeather 接入计划 | 140 为 r1、0/8。MapChart 立项依赖 140 和 139 均完成。 |
 | 2026-12-02 | r13 复核 137–140 并补齐四张设计图 | 各计划 r2、0/8，复用、回归与开工判据见各计划。 |
+| 2026-12-04 | r14 建立 PLAN-147，补图表扩展顺序和六张参考图 | ScatterChart r1、0/8。直方图、Sparkline、柱线组合、热力图和 MapChart 在 §3.6 跟踪。 |

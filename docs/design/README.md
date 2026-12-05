@@ -16,7 +16,7 @@ AGE（Auto Graphics Engine；旧称AG/AutoGraphics）实验代码与实现计划
 
 | 专题 | 范围/状态 |
 |---|---|
-| [AutoUI 组件库扩展路线 strategy](autoui/component-library-extension-strategy.md) | r10，2026-12-01。127 DataTableView r4 已归档。128 日期、129 搜索筛选、130 字体选择由路线继续跟踪。 |
+| [AutoUI 组件库扩展路线 strategy](autoui/component-library-extension-strategy.md) | r13，2026-12-02。137 ComboBox、138 FormField、139 正式图表包、140 MapView，四项参考图及后续图表顺序。 |
 | [AGE两阶段当前路线与ACE M2接洽](autographics/age-three-milestones-and-ace-m2.md) | 2026-11-09：原M2增强与M3融合合并M2，执行/二维/三维/生产融合四线并行规划；979 r5、980 r4、981 r7、UI058/AG023 r2；传统UI全支持与完整AGE语法为独立必需门，仍未实施。下方旧M3/M4文件名/日期快照为历史映射，当前口径以本路线为准 |
 | [两游戏Windows独立运行与二进制发行](autographics/games-windows-player-and-release.md) | UI072已交5fd25be8、10/10；AG028已归档11/11，原两游戏exe＋资源便携包已交。ACE/A2R新发行归981，不重做原游戏 |
 | [RQ完整功能与直接渲染一致性](autoui/renderqueue-complete-fidelity.md) / [子路线](autoui/renderqueue-refactoring-roadmap.md) | UI061–063及OS063草案r3；VM/Rust六格、三类Host、ACE/AGE；异步批量/复用/调度/隔离与direct性能对照，仅规划 |
