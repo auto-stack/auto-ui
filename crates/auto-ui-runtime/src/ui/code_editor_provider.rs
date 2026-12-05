@@ -196,6 +196,22 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
             hide_unimportant,
         )
     }
+
+    fn ape_tab_open(&self, plugin_id: &str, tab_type: &str, init_json: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_tab_open(plugin_id, tab_type, init_json)
+    }
+
+    fn ape_tab_event(&self, tab_id: &str, action: &str, payload_json: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_tab_event(tab_id, action, payload_json)
+    }
+
+    fn ape_tab_close(&self, tab_id: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_tab_close(tab_id)
+    }
+
+    fn ape_tab_view(&self, tab_id: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_tab_view(tab_id)
+    }
 }
 
 /// 装配 UI 兼容默认 code editor host provider = editor 注册表 adapter
@@ -328,6 +344,11 @@ mod tests {
             Some("@plan802-explicit:哨兵-🎉".to_string()),
             "兼容安装不得覆盖显式默认"
         );
+        let rt = CodeEditorRegistryProvider;
+        let open_v: serde_json::Value =
+            serde_json::from_str(&rt.ape_tab_open("absent.plugin", "csv", "{}")).unwrap();
+        assert_eq!(open_v["ok"], false);
+        assert!(open_v["err"].as_str().is_some_and(|s| !s.is_empty()));
 
         // 还原。
         match saved {

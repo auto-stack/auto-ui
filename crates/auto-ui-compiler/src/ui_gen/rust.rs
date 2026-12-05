@@ -14719,6 +14719,26 @@ fn collect_local_elems(
                 a4 = arg(4)?,
                 a5 = arg(5)?
             )),
+            "code_editor_ape_tab_open" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_tab_open(&({a0}), &({a1}), &({a2}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?
+            )),
+            "code_editor_ape_tab_event" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_tab_event(&({a0}), &({a1}), &({a2}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?
+            )),
+            "code_editor_ape_tab_close" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_tab_close(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_ape_tab_view" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_tab_view(&({a0}))",
+                a0 = arg(0)?
+            )),
             // PLAN-716 组B: 帧时间戳观测（供②——直调纪律，实现体单源
             // ui::frame_bench；AUTO_FRAME_BENCH 门控在通道层）。
             "frame_begin_ms" => Some(
@@ -17417,6 +17437,46 @@ widget App {
     fn test_rust_generator_creation() {
         let gen = RustGenerator::new();
         assert!(gen.current_widget.is_none());
+    }
+
+    #[test]
+    fn ape_tab_builtins_rust_codegen() {
+        let src = r#"
+widget App {
+    msg { Open, Event, View, Close }
+    model {
+        var out str = ""
+    }
+    view {
+        text(.out) {}
+    }
+    on {
+        .Open -> { .out = code_editor_ape_tab_open("acme.csv", "csv", "{}") }
+        .Event -> { .out = code_editor_ape_tab_event("ape-tab-1", "sort", "{}") }
+        .View -> { .out = code_editor_ape_tab_view("ape-tab-1") }
+        .Close -> { .out = code_editor_ape_tab_close("ape-tab-1") }
+    }
+}
+"#;
+        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let ast = parser
+            .parse_domain(&auto_ui_dialect::UiDialect)
+            .map(auto_ui_dialect::UiCode)
+            .expect("parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                _ => None,
+            })
+            .expect("widget decl");
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+        let code = RustGenerator::new().generate(&widget).expect("generate");
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_open("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_event("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_view("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_close("));
     }
 
     #[test]

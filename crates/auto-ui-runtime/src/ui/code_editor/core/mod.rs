@@ -2583,6 +2583,26 @@ pub fn code_editor_ape_diff(
     )
 }
 
+/// PLAN-1241: open an `ui.editor_tab/v1` plugin tab instance and return its snapshot JSON.
+pub fn code_editor_ape_tab_open(plugin_id: &str, tab_type: &str, init_json: &str) -> String {
+    ape::ape_tab_open_json(plugin_id, tab_type, init_json)
+}
+
+/// PLAN-1241: dispatch an interaction event to an open `ui.editor_tab/v1` tab instance.
+pub fn code_editor_ape_tab_event(tab_id: &str, action: &str, payload_json: &str) -> String {
+    ape::ape_tab_event_json(tab_id, action, payload_json)
+}
+
+/// PLAN-1241: close and reclaim an `ui.editor_tab/v1` tab instance.
+pub fn code_editor_ape_tab_close(tab_id: &str) -> String {
+    ape::ape_tab_close_json(tab_id)
+}
+
+/// PLAN-1241: read the current view snapshot JSON of an `ui.editor_tab/v1` tab instance.
+pub fn code_editor_ape_tab_view(tab_id: &str) -> String {
+    ape::ape_tab_view_json(tab_id)
+}
+
 /// Read the active APE diagnostics JSON array (`"[]"` if unavailable).
 pub fn code_editor_ape_diagnostics(key: &str) -> Option<String> {
     let key = normalize_payload_key(key);

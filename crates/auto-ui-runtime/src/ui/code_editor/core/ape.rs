@@ -130,6 +130,7 @@ fn probe_text_for(package: &Package) -> &'static str {
 fn registry_for_host(host_id: &str) -> ExtensionRegistry {
     match host_id {
         "autodown" => ExtensionRegistry::autodown_default(),
+        "autoscape" => ExtensionRegistry::autoscape_default(),
         _ => ExtensionRegistry::autoedit_default(),
     }
 }
@@ -178,6 +179,41 @@ pub fn admit_package_for_host(
                 let panel: auto_ape::PanelDescriptor = serde_json::from_slice(bytes)
                     .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
                 auto_ape::validate_panel_descriptor(&panel, None)?;
+            }
+            return Ok(());
+        }
+        auto_ape::UI_EDITOR_TAB_POINT => {
+            auto_ape::validate_editor_tab_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            match package.payload() {
+                Payload::Resource => {
+                    let desc: auto_ape::TabDescriptor = serde_json::from_slice(bytes)
+                        .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                    auto_ape::validate_tab_descriptor(&desc, None)?;
+                    if desc.view.is_none() {
+                        return Err(auto_ape::Error::Resource(
+                            "resource ui.editor_tab/v1 requires view".into(),
+                        ));
+                    }
+                }
+                Payload::Source | Payload::Abc => {
+                    #[cfg(feature = "ape-av")]
+                    {
+                        auto_ape::EditorTabCodeRunner::prepare(package.payload(), bytes)?;
+                    }
+                    #[cfg(not(feature = "ape-av"))]
+                    {
+                        return Err(auto_ape::Error::Compatibility(
+                            "AV provider not enabled".into(),
+                        ));
+                    }
+                }
+                Payload::TreesitterQuery => {
+                    return Err(auto_ape::Error::Compatibility(package.point().to_string()));
+                }
             }
             return Ok(());
         }
@@ -701,6 +737,7 @@ struct Host {
     catalog: Arc<Mutex<Catalog>>,
     jobs: SyncSender<Job>,
     stats: Arc<Mutex<Stats>>,
+    tabs: Arc<Mutex<auto_ape::EditorTabManager>>,
 }
 
 fn extract_ui_text_preview(node: &auto_ape::UiNode) -> String {
@@ -713,6 +750,9 @@ fn extract_ui_text_preview(node: &auto_ape::UiNode) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         auto_ape::UiNode::Button { label, .. } | auto_ape::UiNode::Badge { label } => label.clone(),
+        auto_ape::UiNode::Table { id, total_rows, .. } => {
+            format!("[table:{id} {total_rows}r]")
+        }
         _ => String::new(),
     }
 }
@@ -783,6 +823,20 @@ pub(super) fn build_ape_state_json(
         .unwrap_or("")
         .to_string();
 
+    let editor_tabs: Vec<serde_json::Value> = catalog
+        .select_all_for_point(auto_ape::UI_EDITOR_TAB_POINT)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(pkg, contrib, gen)| {
+            serde_json::json!({
+                "plugin_id": pkg.id(),
+                "contrib_id": contrib.id,
+                "generation": gen,
+                "payload": contrib.payload,
+            })
+        })
+        .collect();
+
     serde_json::json!({
         "ok": true,
         "summary": summary,
@@ -796,6 +850,7 @@ pub(super) fn build_ape_state_json(
         "installed": market.installed,
         "pending_approvals": market.pending_approvals,
         "panels": panels,
+        "editor_tabs": editor_tabs,
         "status_items": mounts.status_items,
         "dev_sandbox": dev_sandbox,
         "last_error": last_error.map(|s| s.to_string()).or(mount_err),
@@ -1373,6 +1428,397 @@ pub(super) fn ape_diff_json(
     }
 }
 
+fn tab_err_json(tab_id: &str, status: auto_ape::TabInstanceStatus, err: &str) -> String {
+    serde_json::json!({
+        "ok": false,
+        "tab_id": tab_id,
+        "plugin_id": "",
+        "tab_type": "",
+        "title": "",
+        "status": status,
+        "request_gen": 0,
+        "view": serde_json::Value::Null,
+        "host_action": serde_json::Value::Null,
+        "err": err,
+    })
+    .to_string()
+}
+
+fn tab_snapshot_json(snap: &auto_ape::EditorTabViewSnapshot) -> String {
+    serde_json::to_string(snap)
+        .unwrap_or_else(|e| tab_err_json(&snap.tab_id, snap.status, &e.to_string()))
+}
+
+fn load_plugin_settings_json(
+    store: &PackageStore,
+    catalog: &Catalog,
+    pkg: &Package,
+) -> serde_json::Value {
+    let storage = store.plugin_storage(pkg.id(), catalog).ok();
+    match auto_ape::derive_settings_form(pkg.settings(), storage.as_ref()) {
+        Ok(fields) => {
+            let mut map = serde_json::Map::new();
+            for field in fields {
+                map.insert(field.key, field.value);
+            }
+            serde_json::Value::Object(map)
+        }
+        Err(_) => serde_json::json!({}),
+    }
+}
+
+fn resolve_editor_tab_contribution<'a>(
+    catalog: &'a Catalog,
+    store: &PackageStore,
+    plugin_id: &str,
+    tab_type: &str,
+) -> Result<(&'a Package, auto_ape::Contribution, u64, auto_ape::TabDescriptor), auto_ape::Error> {
+    let entries = catalog.select_all_for_point(auto_ape::UI_EDITOR_TAB_POINT)?;
+    for (pkg, contrib, gen) in entries {
+        if pkg.id() != plugin_id {
+            continue;
+        }
+        let Some(granted) = catalog.granted_permissions(pkg.id()) else {
+            return Err(auto_ape::Error::Permission(
+                "editor tab requires ui.render".into(),
+            ));
+        };
+        auto_ape::require_capability(granted, auto_ape::CAP_UI_RENDER)?;
+        match contrib.payload {
+            Payload::Resource => {
+                let bytes = store.read_contribution_payload(pkg, &contrib)?;
+                let desc: auto_ape::TabDescriptor = serde_json::from_slice(&bytes)
+                    .map_err(|err| auto_ape::Error::Resource(err.to_string()))?;
+                auto_ape::validate_tab_descriptor(&desc, Some(granted))?;
+                if tab_type.is_empty() || desc.tab_type == tab_type || contrib.id == tab_type {
+                    return Ok((pkg, contrib, gen, desc));
+                }
+            }
+            Payload::Source | Payload::Abc => {
+                if tab_type.is_empty() || contrib.id == tab_type {
+                    let desc = auto_ape::TabDescriptor {
+                        tab_type: if tab_type.is_empty() {
+                            contrib.id.clone()
+                        } else {
+                            tab_type.to_string()
+                        },
+                        title: contrib.id.clone(),
+                        icon: None,
+                        activation: vec![],
+                        supports_multiple_instances: true,
+                        view: None,
+                    };
+                    auto_ape::validate_tab_descriptor(&desc, Some(granted))?;
+                    return Ok((pkg, contrib, gen, desc));
+                }
+            }
+            Payload::TreesitterQuery => {}
+        }
+    }
+    Err(auto_ape::Error::Resource(format!(
+        "authorized ui.editor_tab/v1 `{plugin_id}:{tab_type}` not found"
+    )))
+}
+
+pub(super) fn run_ape_tab_open_with_store(
+    store: &PackageStore,
+    catalog: &Catalog,
+    tabs: &Mutex<auto_ape::EditorTabManager>,
+    plugin_id: &str,
+    tab_type: &str,
+    init_json: &str,
+) -> String {
+    let init_val: serde_json::Value = if init_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_str(init_json) {
+            Ok(v) => v,
+            Err(err) => {
+                return tab_err_json("", auto_ape::TabInstanceStatus::Closed, &err.to_string())
+            }
+        }
+    };
+
+    let (pkg, contrib, gen, desc) =
+        match resolve_editor_tab_contribution(catalog, store, plugin_id, tab_type) {
+            Ok(found) => found,
+            Err(err) => {
+                return tab_err_json("", auto_ape::TabInstanceStatus::Closed, &err.to_string())
+            }
+        };
+    let Some(granted) = catalog.granted_permissions(pkg.id()) else {
+        return tab_err_json(
+            "",
+            auto_ape::TabInstanceStatus::Closed,
+            "missing granted permissions",
+        );
+    };
+    {
+        let mgr = tabs.lock().unwrap();
+        if let Err(err) = mgr.can_open(pkg.id(), &desc, granted) {
+            return tab_err_json("", auto_ape::TabInstanceStatus::Closed, &err.to_string());
+        }
+    }
+
+    let initial_reply = match contrib.payload {
+        Payload::Resource => None,
+        Payload::Source | Payload::Abc => {
+            #[cfg(feature = "ape-av")]
+            {
+                let settings = load_plugin_settings_json(store, catalog, pkg);
+                let req = auto_ape::EditorTabRequest {
+                    op: "open".into(),
+                    tab_id: String::new(),
+                    tab_type: desc.tab_type.clone(),
+                    request_gen: 1,
+                    init: init_val.clone(),
+                    state: serde_json::json!({}),
+                    action: None,
+                    payload: None,
+                    settings,
+                };
+                let cancel = AtomicBool::new(false);
+                Some(
+                    store
+                        .read_contribution_payload(pkg, &contrib)
+                        .and_then(|bytes| {
+                            auto_ape::EditorTabCodeRunner::prepare(contrib.payload, &bytes)
+                        })
+                        .and_then(|runner| {
+                            runner.run_with_cancel(
+                                &req,
+                                &auto_ape::EditorTabExecConfig::default(),
+                                &cancel,
+                            )
+                        }),
+                )
+            }
+            #[cfg(not(feature = "ape-av"))]
+            {
+                let _ = (store, pkg);
+                Some(Err(auto_ape::Error::Compatibility(
+                    "AV provider not enabled".into(),
+                )))
+            }
+        }
+        Payload::TreesitterQuery => {
+            Some(Err(auto_ape::Error::Compatibility(
+                "treesitter_query not supported".into(),
+            )))
+        }
+    };
+
+    let mut mgr = tabs.lock().unwrap();
+    match mgr.open_tab(
+        pkg.id(),
+        &contrib.id,
+        gen,
+        &desc,
+        granted,
+        init_val,
+        initial_reply,
+    ) {
+        Ok(snap) => tab_snapshot_json(&snap),
+        Err(err) => tab_err_json("", auto_ape::TabInstanceStatus::Closed, &err.to_string()),
+    }
+}
+
+pub(super) fn run_ape_tab_event_with_store(
+    store: &PackageStore,
+    catalog: &Catalog,
+    tabs: &Mutex<auto_ape::EditorTabManager>,
+    tab_id: &str,
+    action: &str,
+    payload_json: &str,
+) -> String {
+    let payload_val: serde_json::Value = if payload_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_str(payload_json) {
+            Ok(v) => v,
+            Err(err) => {
+                return tab_err_json(tab_id, auto_ape::TabInstanceStatus::Faulted, &err.to_string())
+            }
+        }
+    };
+
+    let (req_gen, cancel, req, plugin_id, contrib_id, pkg_gen) = {
+        let mut mgr = tabs.lock().unwrap();
+        let settings = match mgr.get_view(tab_id).and_then(|s| {
+            catalog
+                .select_all_for_point(auto_ape::UI_EDITOR_TAB_POINT)
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .into_iter()
+                        .find(|(p, _, _)| p.id() == s.plugin_id)
+                        .map(|(p, _, _)| p)
+                })
+        }) {
+            Some(pkg) => load_plugin_settings_json(store, catalog, pkg),
+            None => serde_json::json!({}),
+        };
+        match mgr.begin_event(tab_id, action, &payload_val, settings) {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                return tab_err_json(tab_id, auto_ape::TabInstanceStatus::Closed, &err.to_string())
+            }
+        }
+    };
+
+    if !catalog.is_active(pkg_gen) {
+        let mut mgr = tabs.lock().unwrap();
+        let _ = mgr.commit_async_result(
+            tab_id,
+            req_gen,
+            Err(auto_ape::Error::Permission(
+                "plugin generation retired or revoked".into(),
+            )),
+        );
+        return match mgr.get_view(tab_id) {
+            Some(snap) => tab_snapshot_json(&snap),
+            None => tab_err_json(tab_id, auto_ape::TabInstanceStatus::Closed, "tab not found"),
+        };
+    }
+
+    let entry = catalog
+        .select_all_for_point(auto_ape::UI_EDITOR_TAB_POINT)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(p, c, _)| p.id() == plugin_id && c.id == contrib_id);
+
+    let outcome = match entry {
+        Some((pkg, contrib, _)) => match contrib.payload {
+            Payload::Resource => Ok(auto_ape::EditorTabReply {
+                title: None,
+                view: tabs
+                    .lock()
+                    .unwrap()
+                    .get_view(tab_id)
+                    .and_then(|s| s.view)
+                    .unwrap_or(auto_ape::UiNode::Divider),
+                state: Some(req.state),
+                host_action: None,
+            }),
+            Payload::Source | Payload::Abc => {
+                #[cfg(feature = "ape-av")]
+                {
+                    store
+                        .read_contribution_payload(pkg, &contrib)
+                        .and_then(|bytes| {
+                            auto_ape::EditorTabCodeRunner::prepare(contrib.payload, &bytes)
+                        })
+                        .and_then(|runner| {
+                            runner.run_with_cancel(
+                                &req,
+                                &auto_ape::EditorTabExecConfig::default(),
+                                &cancel,
+                            )
+                        })
+                }
+                #[cfg(not(feature = "ape-av"))]
+                {
+                    let _ = (pkg, &cancel);
+                    Err(auto_ape::Error::Compatibility(
+                        "AV provider not enabled".into(),
+                    ))
+                }
+            }
+            Payload::TreesitterQuery => Err(auto_ape::Error::Compatibility(
+                "treesitter_query not supported".into(),
+            )),
+        },
+        None => Err(auto_ape::Error::Permission(
+            "editor tab contribution revoked or uninstalled".into(),
+        )),
+    };
+
+    let mut mgr = tabs.lock().unwrap();
+    let _ = mgr.commit_async_result(tab_id, req_gen, outcome);
+    match mgr.get_view(tab_id) {
+        Some(snap) => tab_snapshot_json(&snap),
+        None => tab_err_json(tab_id, auto_ape::TabInstanceStatus::Closed, "tab closed"),
+    }
+}
+
+pub(super) fn run_ape_tab_close_with_tabs(
+    tabs: &Mutex<auto_ape::EditorTabManager>,
+    tab_id: &str,
+) -> String {
+    let closed = tabs.lock().unwrap().close_tab(tab_id);
+    serde_json::json!({
+        "ok": closed,
+        "tab_id": tab_id,
+        "closed": closed,
+        "err": if closed { "" } else { "tab not found" },
+    })
+    .to_string()
+}
+
+pub(super) fn run_ape_tab_view_with_tabs(
+    tabs: &Mutex<auto_ape::EditorTabManager>,
+    tab_id: &str,
+) -> String {
+    match tabs.lock().unwrap().get_view(tab_id) {
+        Some(snap) => tab_snapshot_json(&snap),
+        None => tab_err_json(tab_id, auto_ape::TabInstanceStatus::Closed, "tab not found"),
+    }
+}
+
+pub(super) fn ape_tab_open_json(plugin_id: &str, tab_type: &str, init_json: &str) -> String {
+    let Some(h) = host() else {
+        return tab_err_json(
+            "",
+            auto_ape::TabInstanceStatus::Closed,
+            "ape host disabled",
+        );
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    run_ape_tab_open_with_store(&h.store, &catalog, &h.tabs, plugin_id, tab_type, init_json)
+}
+
+pub(super) fn ape_tab_event_json(tab_id: &str, action: &str, payload_json: &str) -> String {
+    let Some(h) = host() else {
+        return tab_err_json(
+            tab_id,
+            auto_ape::TabInstanceStatus::Closed,
+            "ape host disabled",
+        );
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    run_ape_tab_event_with_store(&h.store, &catalog, &h.tabs, tab_id, action, payload_json)
+}
+
+pub(super) fn ape_tab_close_json(tab_id: &str) -> String {
+    let Some(h) = host() else {
+        return serde_json::json!({
+            "ok": false,
+            "tab_id": tab_id,
+            "closed": false,
+            "err": "ape host disabled",
+        })
+        .to_string();
+    };
+    run_ape_tab_close_with_tabs(&h.tabs, tab_id)
+}
+
+pub(super) fn ape_tab_view_json(tab_id: &str) -> String {
+    let Some(h) = host() else {
+        return tab_err_json(
+            tab_id,
+            auto_ape::TabInstanceStatus::Closed,
+            "ape host disabled",
+        );
+    };
+    run_ape_tab_view_with_tabs(&h.tabs, tab_id)
+}
+
 fn publish_catalog_update(
     new: &Catalog,
     published: &Mutex<Catalog>,
@@ -1414,10 +1860,12 @@ fn host() -> Option<&'static Host> {
         let catalog = Arc::new(Mutex::new(Catalog::default()));
         let stats = Arc::new(Mutex::new(Stats::default()));
         let cancel_flags = Arc::new(Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new()));
+        let tabs = Arc::new(Mutex::new(auto_ape::EditorTabManager::new()));
 
         let watch_store = store.clone();
         let watch_published = catalog.clone();
         let watch_flags = cancel_flags.clone();
+        let watch_tabs = tabs.clone();
         std::thread::Builder::new()
             .name("auto-ape-watch".into())
             .spawn(move || {
@@ -1426,6 +1874,7 @@ fn host() -> Option<&'static Host> {
                     if let Ok(new) = watch_store.catalog() {
                         if new.revision() != seen_rev {
                             publish_catalog_update(&new, &watch_published, &watch_flags);
+                            watch_tabs.lock().unwrap().reconcile_catalog(&new);
                             seen_rev = new.revision();
                         }
                     }
@@ -1450,6 +1899,7 @@ fn host() -> Option<&'static Host> {
             catalog,
             jobs,
             stats,
+            tabs,
         })
     })
     .as_ref()
@@ -3233,5 +3683,104 @@ fn main() int {
         assert_eq!(fv["ape_notice"]["code"], "provider_diagnostic");
         assert_eq!(fv["adds"], 1);
         assert_eq!(fv["dels"], 1);
+    }
+
+    #[cfg(feature = "ape-av")]
+    #[test]
+    fn ape_editor_tab_lifecycle_multi_instance_fault_and_revoke_e2e() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = PackageStore::for_host(dir.path(), "autoedit").unwrap();
+        let tabs = Mutex::new(auto_ape::EditorTabManager::new());
+
+        let tab_src = br#"fn main(input str) str {
+            return "{\"title\":\"CSV Table\",\"view\":{\"kind\":\"table\",\"id\":\"csv\",\"columns\":[{\"id\":\"k\",\"title\":\"Key\"},{\"id\":\"v\",\"title\":\"Val\"}],\"rows\":[{\"row_id\":\"1\",\"cells\":[{\"text\":\"a\",\"tone\":\"same\"},{\"text\":\"b\",\"tone\":\"modified\"}],\"source_line\":1,\"source_line_b\":2}],\"total_rows\":1,\"offset\":0,\"row_action\":\"jump\"},\"state\":{\"page\":1}}"
+        }"#;
+        let tab_abc = auto_ape::av::compile_text_str_abc(tab_src).unwrap();
+        let pkg_dir = dir.path().join("csv_tab_pkg");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("tab.abc"), &tab_abc).unwrap();
+        let pac = pkg_dir.join("pac.at");
+        std::fs::write(
+            &pac,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.csv-tab"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["ui.render", "code.abc"]
+  contributes: [{ id: "csv-diff", point: "ui.editor_tab/v1", language: "csv", suffixes: [".csv"], payload: "abc", file: "tab.abc" }]
+}"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.csv-tab.apepkg");
+        auto_ape::store::pack_apepkg(&pac, &pkg_dir, &apkg).unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), |pkg, bytes| {
+                admit_package_for_host("autoedit", pkg, bytes)
+            })
+            .unwrap();
+
+        // Open two independent instances of the same plugin
+        let o1: serde_json::Value = serde_json::from_str(&run_ape_tab_open_with_store(
+            &store,
+            &cat,
+            &tabs,
+            "acme.csv-tab",
+            "csv-diff",
+            "{\"file\":\"a.csv\"}",
+        ))
+        .unwrap();
+        let o2: serde_json::Value = serde_json::from_str(&run_ape_tab_open_with_store(
+            &store,
+            &cat,
+            &tabs,
+            "acme.csv-tab",
+            "csv-diff",
+            "{\"file\":\"b.csv\"}",
+        ))
+        .unwrap();
+        assert_eq!(o1["ok"], true);
+        assert_eq!(o2["ok"], true);
+        let id1 = o1["tab_id"].as_str().unwrap().to_string();
+        let id2 = o2["tab_id"].as_str().unwrap().to_string();
+        assert_ne!(id1, id2);
+        assert_eq!(o1["view"]["kind"], "table");
+
+        // Event on tab 1 bumps request_gen to 2; tab 2 remains at request_gen 1
+        let e1: serde_json::Value = serde_json::from_str(&run_ape_tab_event_with_store(
+            &store,
+            &cat,
+            &tabs,
+            &id1,
+            "sort",
+            "{\"col\":\"k\"}",
+        ))
+        .unwrap();
+        assert_eq!(e1["ok"], true);
+        assert_eq!(e1["request_gen"], 2);
+        let v2: serde_json::Value =
+            serde_json::from_str(&run_ape_tab_view_with_tabs(&tabs, &id2)).unwrap();
+        assert_eq!(v2["request_gen"], 1);
+
+        // Close tab 1; tab 2 still works
+        let c1: serde_json::Value =
+            serde_json::from_str(&run_ape_tab_close_with_tabs(&tabs, &id1)).unwrap();
+        assert_eq!(c1["closed"], true);
+        let missing: serde_json::Value =
+            serde_json::from_str(&run_ape_tab_view_with_tabs(&tabs, &id1)).unwrap();
+        assert_eq!(missing["ok"], false);
+
+        // Revoke plugin -> reconcile_catalog retires tab 2
+        let revoked = store
+            .apply_with(cat.revision(), Command::Revoke("acme.csv-tab"), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+        let retired = tabs.lock().unwrap().reconcile_catalog(&revoked);
+        assert_eq!(retired, vec![id2.clone()]);
+        let v2_after: serde_json::Value =
+            serde_json::from_str(&run_ape_tab_view_with_tabs(&tabs, &id2)).unwrap();
+        assert_eq!(v2_after["ok"], false);
+        assert_eq!(v2_after["status"], "faulted");
     }
 }
