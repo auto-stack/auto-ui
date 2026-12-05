@@ -152,7 +152,7 @@ impl A2rGuestEngine {
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
             .unwrap_or_else(|| super::ace_node_desktop::stable_ui980_root().join("a2rmod"));
-        let stem = format!("{}_pkg", entry.replace("::", "_").replace(':', "_"));
+        let stem = package_stem(units, entry)?;
         let receipt_path = dir.join(format!("{stem}.a2rmod.json"));
         if !receipt_path.is_file() {
             build_package_module(units, entry, &dir)?;
@@ -697,6 +697,38 @@ pub fn sanitize_module_stem(path: &str) -> Result<String, String> {
     Ok(stem.replace("::", "_").replace(':', "_"))
 }
 
+/// `<stem>` for a package entry's `<stem>.a2rmod.*` artifacts: the sanitized
+/// entry name plus a short digest of the package graph. Single-file apps all
+/// enter as `app::app`, so the entry name alone made every app share one
+/// cached module and the unit verification then refused the "foreign" pair
+/// instead of serving it (PLAN-1249). With the digest each distinct source
+/// set keeps its own pair; `load_package` still re-verifies the receipt.
+fn package_stem(
+    units: &[ace_core::source::packages::PackageModuleInput],
+    entry: &str,
+) -> Result<String, String> {
+    let mut rows: Vec<(String, String)> = units
+        .iter()
+        .map(|unit| {
+            (
+                format!("{}::{}@{}", unit.package, unit.id, unit.version),
+                sha256(unit.source.as_bytes()),
+            )
+        })
+        .collect();
+    rows.sort();
+    let identity = rows
+        .iter()
+        .map(|(key, source_sha)| format!("{key} {source_sha}\n"))
+        .collect::<String>();
+    let digest = sha256(identity.as_bytes());
+    Ok(format!(
+        "{}_pkg{}",
+        entry.replace("::", "_").replace(':', "_"),
+        &digest[..16]
+    ))
+}
+
 fn sanitize_crate_name(stem: &str) -> String {
     format!("a2r_mod_{stem}")
         .chars()
@@ -1090,8 +1122,9 @@ pub fn build_package_module(
         hir_profile: checked.hir_profile,
     };
     // The package key keeps `::` apart from the single-source stem: two
-    // entries named `app` (one standalone, one package) never share a pair.
-    let stem: String = format!("{}_pkg", entry.replace("::", "_").replace(':', "_"));
+    // entries named `app` (one standalone, one package) never share a pair,
+    // and the graph digest keeps two packages with the same entry name apart.
+    let stem: String = package_stem(units, entry)?;
     let stem = stem.as_str();
     build_program_module(
         &program,
@@ -1158,5 +1191,140 @@ node C {
             .expect("load_from with app::app path should succeed");
         assert_eq!(engine.read_texts("i0"), Some(vec!["hi".to_string()]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn unit(
+        package: &str,
+        id: &str,
+        source: &str,
+    ) -> ace_core::source::packages::PackageModuleInput {
+        ace_core::source::packages::PackageModuleInput {
+            package: package.into(),
+            version: "1.0.0".into(),
+            id: id.into(),
+            source: source.into(),
+            provider: None,
+        }
+    }
+
+    /// PLAN-1249: every single-file app enters as `app::app`, so the stem
+    /// must also carry the package graph — two different sources must not
+    /// name the same cached module pair, and the same graph must be stable.
+    #[test]
+    fn package_stem_separates_same_entry_different_graph() {
+        let a = package_stem(&[unit("app", "app", "node A {}")], "app::app").unwrap();
+        let b = package_stem(&[unit("app", "app", "node B {}")], "app::app").unwrap();
+        let a_again = package_stem(&[unit("app", "app", "node A {}")], "app::app").unwrap();
+        assert_ne!(a, b, "different sources shared one module stem");
+        assert_eq!(a, a_again, "the same graph must map to a stable stem");
+        assert!(a.starts_with("app_app_pkg"), "unexpected stem `{a}`");
+        for ch in a.chars() {
+            assert!(
+                ch.is_ascii_alphanumeric() || ch == '_',
+                "stem `{a}` is not a plain file-name token"
+            );
+        }
+    }
+
+    /// PLAN-1249 end to end: two different `app::app` packages load one after
+    /// the other out of one module dir (the second used to hit
+    /// `a2r.module.mismatch: unit app::app was built from another source`).
+    #[test]
+    fn load_package_serves_two_same_entry_apps_from_one_dir() {
+        let mk = |count: i32| {
+            format!(
+                "node C {{\n    msg {{ Inc }}\n    model {{ var count int = {count} }}\n    \
+                 view {{ text \"v{}\" {{}} }}\n    on {{ .Inc -> {{ .count += 1 }} }}\n}}\n",
+                count
+            )
+        };
+        let dir = std::env::temp_dir().join(format!("a2r-pkg-stem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = A2rGuestEngine::load_package(
+            &[unit("app", "app", &mk(1))],
+            "app::app",
+            1,
+            Some(&dir),
+            SourceBinding::Require,
+        )
+        .expect("first app::app package loads");
+        assert_eq!(first.read_texts("i0"), Some(vec!["v1".to_string()]));
+        let second = A2rGuestEngine::load_package(
+            &[unit("app", "app", &mk(2))],
+            "app::app",
+            1,
+            Some(&dir),
+            SourceBinding::Require,
+        )
+        .expect("second app::app package with another source loads from the same dir");
+        assert_eq!(second.read_texts("i0"), Some(vec!["v2".to_string()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A widget page whose `.Inc` handler body is `body`, in the shape the
+    /// AutoOS shell modules use (the same single-source lane `desktop.at`
+    /// takes through this module).
+    fn shell_shaped_page(body: &str) -> String {
+        format!(
+            "widget Counter {{\n    msg {{ Inc }}\n\n    \
+             model {{\n        var a str = \"\"\n        var b str = \"\"\n        var c int = 0\n    }}\n\n    \
+             on {{\n        .Inc -> {{\n{body}        }}\n    }}\n\n    \
+             view {{\n        text \"x\"\n    }}\n}}\n"
+        )
+    }
+
+    /// PLAN-1249 (1/2): a `storage.set(..)` statement in an event handler is
+    /// a unit-effect statement (a call whose result the source drops). The
+    /// A2X view used to refuse it (`a2x.unsupported-stmt: statement kind
+    /// Eval is outside the compute surface`), which kept AutoOS
+    /// `shell/desktop.at` — every one of whose persistence handlers writes
+    /// storage — off the A2R lane. Same entry the tool uses
+    /// (`emit_module_source`); the control page (a plain assignment) never
+    /// needed the fix.
+    #[test]
+    fn emit_module_source_admits_a_storage_set_statement_in_a_handler() {
+        let page = shell_shaped_page("            storage.set(\"k\", .a)\n");
+        emit_module_source(&page, "app.at")
+            .map_err(|e| format!("storage.set handler must emit: {e}"))
+            .unwrap();
+        let control = shell_shaped_page("            .a = \"v\"\n");
+        emit_module_source(&control, "app.at").expect("plain assignment handler emits");
+    }
+
+    /// PLAN-1249 (2/2): `hay.contains(needle)` in a handler condition is a
+    /// checked text-scan call. The record/text lowerer had no arm for it and
+    /// reported `a2x.internal: trace intrinsic call carries arguments`; its
+    /// runtime had no scan helpers. `desktop.at`'s `.MenuRemove` handler
+    /// does exactly this. Control: the same page with `==` instead carries no
+    /// scan call, so neither the lowering nor the runtime block is emitted.
+    #[test]
+    fn emit_module_source_lowers_a_text_find_in_a_handler_condition() {
+        let body = |test: &str| {
+            format!(
+                "            var hay str = \",\" + .a + \",\"\n            \
+                 var needle str = \",\" + .b + \",\"\n            if {test} {{\n                \
+                 .c = .c + 1\n            }}\n"
+            )
+        };
+        let with_find = emit_module_source(
+            &shell_shaped_page(&body("hay.contains(needle) == false")),
+            "app.at",
+        )
+        .map_err(|e| format!("contains condition must emit: {e}"))
+        .unwrap();
+        assert!(
+            with_find.lib_rs.contains("a2x_str_find"),
+            "the scan call must be lowered"
+        );
+        assert!(
+            with_find.lib_rs.matches("a2x_str_find").count() >= 2,
+            "and its runtime helper appended"
+        );
+        let control = emit_module_source(&shell_shaped_page(&body("hay == needle")), "app.at")
+            .expect("equality control emits");
+        assert!(
+            !control.lib_rs.contains("a2x_str_find"),
+            "a module without a text scan keeps its runtime bytes"
+        );
     }
 }
