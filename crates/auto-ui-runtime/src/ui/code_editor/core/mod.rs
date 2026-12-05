@@ -2603,6 +2603,31 @@ pub fn code_editor_ape_tab_view(tab_id: &str) -> String {
     ape::ape_tab_view_json(tab_id)
 }
 
+/// PLAN-1244: list authorized `process.task/v1` tasks as JSON.
+pub fn code_editor_ape_task_catalog() -> String {
+    ape::ape_task_catalog_json()
+}
+
+/// PLAN-1244: start a controlled `process.task/v1` task in `workspace_root`.
+pub fn code_editor_ape_task_run(
+    plugin_id: &str,
+    task_id: &str,
+    args_json: &str,
+    workspace_root: &str,
+) -> String {
+    ape::ape_task_run_json(plugin_id, task_id, args_json, workspace_root)
+}
+
+/// PLAN-1244: incrementally poll a `process.task/v1` run since `since_seq`.
+pub fn code_editor_ape_task_poll(run_id: &str, since_seq: u64) -> String {
+    ape::ape_task_poll_json(run_id, since_seq)
+}
+
+/// PLAN-1244: cancel and reap a running `process.task/v1` task.
+pub fn code_editor_ape_task_cancel(run_id: &str) -> String {
+    ape::ape_task_cancel_json(run_id)
+}
+
 /// Read the active APE diagnostics JSON array (`"[]"` if unavailable).
 pub fn code_editor_ape_diagnostics(key: &str) -> Option<String> {
     let key = normalize_payload_key(key);

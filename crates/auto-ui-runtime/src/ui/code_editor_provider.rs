@@ -212,6 +212,33 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
     fn ape_tab_view(&self, tab_id: &str) -> String {
         crate::ui::code_editor::code_editor_ape_tab_view(tab_id)
     }
+
+    fn ape_task_catalog(&self) -> String {
+        crate::ui::code_editor::code_editor_ape_task_catalog()
+    }
+
+    fn ape_task_run(
+        &self,
+        plugin_id: &str,
+        task_id: &str,
+        args_json: &str,
+        workspace_root: &str,
+    ) -> String {
+        crate::ui::code_editor::code_editor_ape_task_run(
+            plugin_id,
+            task_id,
+            args_json,
+            workspace_root,
+        )
+    }
+
+    fn ape_task_poll(&self, run_id: &str, since_seq: u64) -> String {
+        crate::ui::code_editor::code_editor_ape_task_poll(run_id, since_seq)
+    }
+
+    fn ape_task_cancel(&self, run_id: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_task_cancel(run_id)
+    }
 }
 
 /// 装配 UI 兼容默认 code editor host provider = editor 注册表 adapter
@@ -349,6 +376,9 @@ mod tests {
             serde_json::from_str(&rt.ape_tab_open("absent.plugin", "csv", "{}")).unwrap();
         assert_eq!(open_v["ok"], false);
         assert!(open_v["err"].as_str().is_some_and(|s| !s.is_empty()));
+        let task_v: serde_json::Value =
+            serde_json::from_str(&rt.ape_task_run("absent.plugin", "auto.check", "[]", ".")).unwrap();
+        assert_eq!(task_v["ok"], false);
 
         // 还原。
         match saved {

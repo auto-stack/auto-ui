@@ -174,6 +174,15 @@ pub fn admit_package_for_host(
             }
             return Ok(());
         }
+        auto_ape::PROCESS_TASK_POINT => {
+            auto_ape::validate_process_task_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            auto_ape::parse_task_specs_resource(bytes)?;
+            return Ok(());
+        }
         auto_ape::UI_PANEL_POINT => {
             if package.payload() == Payload::Resource {
                 let panel: auto_ape::PanelDescriptor = serde_json::from_slice(bytes)
@@ -738,6 +747,7 @@ struct Host {
     jobs: SyncSender<Job>,
     stats: Arc<Mutex<Stats>>,
     tabs: Arc<Mutex<auto_ape::EditorTabManager>>,
+    tasks: Arc<Mutex<auto_ape::TaskManager>>,
 }
 
 fn extract_ui_text_preview(node: &auto_ape::UiNode) -> String {
@@ -836,6 +846,18 @@ pub(super) fn build_ape_state_json(
             })
         })
         .collect();
+    let tasks: Vec<serde_json::Value> = catalog
+        .select_all_for_point(auto_ape::PROCESS_TASK_POINT)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(pkg, contrib, gen)| {
+            serde_json::json!({
+                "plugin_id": pkg.id(),
+                "contrib_id": contrib.id,
+                "generation": gen,
+            })
+        })
+        .collect();
 
     serde_json::json!({
         "ok": true,
@@ -851,6 +873,7 @@ pub(super) fn build_ape_state_json(
         "pending_approvals": market.pending_approvals,
         "panels": panels,
         "editor_tabs": editor_tabs,
+        "tasks": tasks,
         "status_items": mounts.status_items,
         "dev_sandbox": dev_sandbox,
         "last_error": last_error.map(|s| s.to_string()).or(mount_err),
@@ -1819,6 +1842,234 @@ pub(super) fn ape_tab_view_json(tab_id: &str) -> String {
     run_ape_tab_view_with_tabs(&h.tabs, tab_id)
 }
 
+fn default_task_allowlist() -> Vec<String> {
+    if let Ok(raw) = std::env::var("AUTO_APE_TASK_ALLOWLIST") {
+        let parsed: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    vec![
+        "auto".into(),
+        "auto.exe".into(),
+        "cargo".into(),
+        "cargo.exe".into(),
+        "git".into(),
+        "git.exe".into(),
+        "rustfmt".into(),
+        "rustfmt.exe".into(),
+    ]
+}
+
+fn task_err_json(run_id: &str, plugin_id: &str, task_id: &str, err: &str) -> String {
+    serde_json::json!({
+        "ok": false,
+        "run_id": run_id,
+        "plugin_id": plugin_id,
+        "task_id": task_id,
+        "status": "failed",
+        "exit_code": serde_json::Value::Null,
+        "chunks": [],
+        "next_seq": 0,
+        "output_truncated": false,
+        "elapsed_ms": 0,
+        "problems": [],
+        "err": err,
+    })
+    .to_string()
+}
+
+pub(super) fn build_ape_task_catalog_json(store: &PackageStore, catalog: &Catalog) -> String {
+    let entries = catalog
+        .select_all_for_point(auto_ape::PROCESS_TASK_POINT)
+        .unwrap_or_default();
+    let mut tasks = Vec::new();
+    for (pkg, contrib, _) in entries {
+        if contrib.payload != Payload::Resource {
+            continue;
+        }
+        let Ok(bytes) = store.read_contribution_payload(pkg, &contrib) else {
+            continue;
+        };
+        let Ok(specs) = auto_ape::parse_task_specs_resource(&bytes) else {
+            continue;
+        };
+        for spec in specs {
+            tasks.push(serde_json::json!({
+                "plugin_id": pkg.id(),
+                "contrib_id": contrib.id,
+                "id": spec.id,
+                "title": spec.title,
+                "command": spec.command,
+                "problem_matcher": spec.problem_matcher,
+            }));
+        }
+    }
+    serde_json::json!({
+        "tasks": tasks,
+        "err": "",
+    })
+    .to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_ape_task_run_with_store(
+    store: &PackageStore,
+    catalog: &Catalog,
+    tasks: &Mutex<auto_ape::TaskManager>,
+    plugin_id: &str,
+    task_id: &str,
+    args_json: &str,
+    workspace_root: &str,
+    allowlist: &[&str],
+    resolved_binary: Option<&Path>,
+) -> String {
+    let extra_args: Vec<String> = if args_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(args_json) {
+            Ok(v) => v,
+            Err(err) => {
+                return task_err_json("", plugin_id, task_id, &format!("invalid args_json: {err}"))
+            }
+        }
+    };
+    let entries = catalog
+        .select_all_for_point(auto_ape::PROCESS_TASK_POINT)
+        .unwrap_or_default();
+    for (pkg, contrib, gen) in entries {
+        if pkg.id() != plugin_id {
+            continue;
+        }
+        let Some(granted) = catalog.granted_permissions(pkg.id()) else {
+            return task_err_json("", plugin_id, task_id, "missing granted permissions");
+        };
+        if let Err(err) = auto_ape::require_capability(granted, auto_ape::CAP_PROCESS_TASK) {
+            return task_err_json("", plugin_id, task_id, &err.to_string());
+        }
+        let Ok(bytes) = store.read_contribution_payload(pkg, &contrib) else {
+            return task_err_json("", plugin_id, task_id, "failed to read tasks.json");
+        };
+        let specs = match auto_ape::parse_task_specs_resource(&bytes) {
+            Ok(s) => s,
+            Err(err) => return task_err_json("", plugin_id, task_id, &err.to_string()),
+        };
+        if let Some(spec) = specs.into_iter().find(|s| s.id == task_id) {
+            let mut mgr = tasks.lock().unwrap();
+            return match mgr.spawn_task(
+                pkg.id(),
+                gen,
+                &spec,
+                &extra_args,
+                granted,
+                Some(allowlist),
+                resolved_binary,
+                Path::new(workspace_root),
+            ) {
+                Ok(snap) => serde_json::to_string(&snap)
+                    .unwrap_or_else(|e| task_err_json("", plugin_id, task_id, &e.to_string())),
+                Err(err) => task_err_json("", plugin_id, task_id, &err.to_string()),
+            };
+        }
+    }
+    task_err_json(
+        "",
+        plugin_id,
+        task_id,
+        &format!("authorized process.task/v1 `{plugin_id}:{task_id}` not found"),
+    )
+}
+
+pub(super) fn run_ape_task_poll_with_tasks(
+    tasks: &Mutex<auto_ape::TaskManager>,
+    run_id: &str,
+    since_seq: u64,
+) -> String {
+    match tasks.lock().unwrap().poll_task(run_id, since_seq) {
+        Some(snap) => serde_json::to_string(&snap)
+            .unwrap_or_else(|e| task_err_json(run_id, "", "", &e.to_string())),
+        None => task_err_json(run_id, "", "", "task run not found"),
+    }
+}
+
+pub(super) fn run_ape_task_cancel_with_tasks(
+    tasks: &Mutex<auto_ape::TaskManager>,
+    run_id: &str,
+) -> String {
+    let cancelled = tasks.lock().unwrap().cancel_task(run_id);
+    serde_json::json!({
+        "ok": cancelled,
+        "run_id": run_id,
+        "cancelled": cancelled,
+        "err": if cancelled { "" } else { "task run not found" },
+    })
+    .to_string()
+}
+
+pub(super) fn ape_task_catalog_json() -> String {
+    let Some(h) = host() else {
+        return "{\"tasks\":[],\"err\":\"\"}".to_string();
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    build_ape_task_catalog_json(&h.store, &catalog)
+}
+
+pub(super) fn ape_task_run_json(
+    plugin_id: &str,
+    task_id: &str,
+    args_json: &str,
+    workspace_root: &str,
+) -> String {
+    let Some(h) = host() else {
+        return task_err_json("", plugin_id, task_id, "ape host disabled");
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    let owned = default_task_allowlist();
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    run_ape_task_run_with_store(
+        &h.store,
+        &catalog,
+        &h.tasks,
+        plugin_id,
+        task_id,
+        args_json,
+        workspace_root,
+        &refs,
+        None,
+    )
+}
+
+pub(super) fn ape_task_poll_json(run_id: &str, since_seq: u64) -> String {
+    let Some(h) = host() else {
+        return task_err_json(run_id, "", "", "ape host disabled");
+    };
+    run_ape_task_poll_with_tasks(&h.tasks, run_id, since_seq)
+}
+
+pub(super) fn ape_task_cancel_json(run_id: &str) -> String {
+    let Some(h) = host() else {
+        return serde_json::json!({
+            "ok": false,
+            "run_id": run_id,
+            "cancelled": false,
+            "err": "ape host disabled",
+        })
+        .to_string();
+    };
+    run_ape_task_cancel_with_tasks(&h.tasks, run_id)
+}
+
 fn publish_catalog_update(
     new: &Catalog,
     published: &Mutex<Catalog>,
@@ -1861,11 +2112,13 @@ fn host() -> Option<&'static Host> {
         let stats = Arc::new(Mutex::new(Stats::default()));
         let cancel_flags = Arc::new(Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new()));
         let tabs = Arc::new(Mutex::new(auto_ape::EditorTabManager::new()));
+        let tasks = Arc::new(Mutex::new(auto_ape::TaskManager::new()));
 
         let watch_store = store.clone();
         let watch_published = catalog.clone();
         let watch_flags = cancel_flags.clone();
         let watch_tabs = tabs.clone();
+        let watch_tasks = tasks.clone();
         std::thread::Builder::new()
             .name("auto-ape-watch".into())
             .spawn(move || {
@@ -1875,6 +2128,7 @@ fn host() -> Option<&'static Host> {
                         if new.revision() != seen_rev {
                             publish_catalog_update(&new, &watch_published, &watch_flags);
                             watch_tabs.lock().unwrap().reconcile_catalog(&new);
+                            watch_tasks.lock().unwrap().reconcile_catalog(&new);
                             seen_rev = new.revision();
                         }
                     }
@@ -1900,6 +2154,7 @@ fn host() -> Option<&'static Host> {
             jobs,
             stats,
             tabs,
+            tasks,
         })
     })
     .as_ref()
@@ -3782,5 +4037,152 @@ fn main() int {
             serde_json::from_str(&run_ape_tab_view_with_tabs(&tabs, &id2)).unwrap();
         assert_eq!(v2_after["ok"], false);
         assert_eq!(v2_after["status"], "faulted");
+    }
+
+    #[test]
+    fn ape_process_task_catalog_run_poll_problems_and_revoke_e2e() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = PackageStore::for_host(dir.path(), "autoedit").unwrap();
+        let tasks = Mutex::new(auto_ape::TaskManager::new());
+
+        let helper = dir.path().join("task_helper.py");
+        std::fs::write(
+            &helper,
+            r#"import sys, time
+mode = sys.argv[1]
+if mode == "check":
+    sys.stdout.write("checking...\n")
+    sys.stdout.flush()
+    sys.stderr.write("src/app.at:9:2: error: type mismatch\n")
+    sys.stderr.flush()
+    sys.exit(1)
+elif mode == "sleep":
+    time.sleep(10)
+"#,
+        )
+        .unwrap();
+
+        let pkg_dir = dir.path().join("task_pkg");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        let specs = vec![
+            auto_ape::TaskSpec {
+                id: "auto.check".into(),
+                title: "Auto Check".into(),
+                command: "python".into(),
+                args: vec!["-u".into(), "task_helper.py".into(), "check".into()],
+                cwd_rel: None,
+                env: BTreeMap::new(),
+                binary_sha256: None,
+                timeout_ms: Some(10_000),
+                max_output_bytes: Some(64 * 1024),
+                problem_matcher: Some("auto".into()),
+            },
+            auto_ape::TaskSpec {
+                id: "auto.sleep".into(),
+                title: "Sleep".into(),
+                command: "python".into(),
+                args: vec!["-u".into(), "task_helper.py".into(), "sleep".into()],
+                cwd_rel: None,
+                env: BTreeMap::new(),
+                binary_sha256: None,
+                timeout_ms: Some(10_000),
+                max_output_bytes: Some(64 * 1024),
+                problem_matcher: None,
+            },
+        ];
+        std::fs::write(pkg_dir.join("tasks.json"), serde_json::to_vec(&specs).unwrap()).unwrap();
+        let pac = pkg_dir.join("pac.at");
+        std::fs::write(
+            &pac,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.dev-tasks"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["process.task"]
+  contributes: [{ id: "tasks", point: "process.task/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "tasks.json" }]
+}"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.dev-tasks.apepkg");
+        auto_ape::store::pack_apepkg(&pac, &pkg_dir, &apkg).unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+
+        let cat_v: serde_json::Value =
+            serde_json::from_str(&build_ape_task_catalog_json(&store, &cat)).unwrap();
+        assert_eq!(cat_v["tasks"].as_array().unwrap().len(), 2);
+
+        // Allowlist rejection
+        let blocked: serde_json::Value = serde_json::from_str(&run_ape_task_run_with_store(
+            &store,
+            &cat,
+            &tasks,
+            "acme.dev-tasks",
+            "auto.check",
+            "[]",
+            dir.path().to_str().unwrap(),
+            &["auto"],
+            None,
+        ))
+        .unwrap();
+        assert_eq!(blocked["ok"], false);
+        assert!(blocked["err"].as_str().unwrap().contains("allowlist"));
+
+        // Run with python allowlist -> poll chunks + problems
+        let started: serde_json::Value = serde_json::from_str(&run_ape_task_run_with_store(
+            &store,
+            &cat,
+            &tasks,
+            "acme.dev-tasks",
+            "auto.check",
+            "[]",
+            dir.path().to_str().unwrap(),
+            &["python"],
+            None,
+        ))
+        .unwrap();
+        let run_id = started["run_id"].as_str().unwrap().to_string();
+        let mut final_poll = started;
+        for _ in 0..80 {
+            if final_poll["status"] != "running" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            final_poll =
+                serde_json::from_str(&run_ape_task_poll_with_tasks(&tasks, &run_id, 0)).unwrap();
+        }
+        assert_eq!(final_poll["status"], "exited");
+        assert_eq!(final_poll["exit_code"], 1);
+        assert_eq!(final_poll["problems"][0]["line"], 9);
+        assert_eq!(final_poll["problems"][0]["col"], 2);
+
+        // Revoke kills running sleep task
+        let sleep_start: serde_json::Value = serde_json::from_str(&run_ape_task_run_with_store(
+            &store,
+            &cat,
+            &tasks,
+            "acme.dev-tasks",
+            "auto.sleep",
+            "[]",
+            dir.path().to_str().unwrap(),
+            &["python"],
+            None,
+        ))
+        .unwrap();
+        let sleep_id = sleep_start["run_id"].as_str().unwrap().to_string();
+        let revoked = store
+            .apply_with(cat.revision(), Command::Revoke("acme.dev-tasks"), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+        let killed = tasks.lock().unwrap().reconcile_catalog(&revoked);
+        assert_eq!(killed, vec![sleep_id.clone()]);
+        let sleep_after: serde_json::Value =
+            serde_json::from_str(&run_ape_task_poll_with_tasks(&tasks, &sleep_id, 0)).unwrap();
+        assert_eq!(sleep_after["status"], "cancelled");
     }
 }

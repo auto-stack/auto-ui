@@ -14739,6 +14739,25 @@ fn collect_local_elems(
                 "auto_ui_runtime::ui::code_editor::code_editor_ape_tab_view(&({a0}))",
                 a0 = arg(0)?
             )),
+            "code_editor_ape_task_catalog" => Some(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_task_catalog()".to_string(),
+            ),
+            "code_editor_ape_task_run" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_task_run(&({a0}), &({a1}), &({a2}), &({a3}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?,
+                a3 = arg(3)?
+            )),
+            "code_editor_ape_task_poll" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_task_poll(&({a0}), ({a1}).max(0) as u64)",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_ape_task_cancel" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_task_cancel(&({a0}))",
+                a0 = arg(0)?
+            )),
             // PLAN-716 组B: 帧时间戳观测（供②——直调纪律，实现体单源
             // ui::frame_bench；AUTO_FRAME_BENCH 门控在通道层）。
             "frame_begin_ms" => Some(
@@ -17477,6 +17496,46 @@ widget App {
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_event("));
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_view("));
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_tab_close("));
+    }
+
+    #[test]
+    fn ape_task_builtins_rust_codegen() {
+        let src = r#"
+widget App {
+    msg { Cat, Run, Poll, Cancel }
+    model {
+        var out str = ""
+    }
+    view {
+        text(.out) {}
+    }
+    on {
+        .Cat -> { .out = code_editor_ape_task_catalog() }
+        .Run -> { .out = code_editor_ape_task_run("acme.dev", "auto.check", "[]", ".") }
+        .Poll -> { .out = code_editor_ape_task_poll("ape-task-1", 0) }
+        .Cancel -> { .out = code_editor_ape_task_cancel("ape-task-1") }
+    }
+}
+"#;
+        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let ast = parser
+            .parse_domain(&auto_ui_dialect::UiDialect)
+            .map(auto_ui_dialect::UiCode)
+            .expect("parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                _ => None,
+            })
+            .expect("widget decl");
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+        let code = RustGenerator::new().generate(&widget).expect("generate");
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_catalog()"));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_run("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_poll("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_cancel("));
     }
 
     #[test]
