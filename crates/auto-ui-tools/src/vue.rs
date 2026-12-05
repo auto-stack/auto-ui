@@ -927,8 +927,10 @@ function apeHexToBytes(hex: string): Uint8Array {
 export async function verifyApeEd25519(pubkeyHex: string, message: Uint8Array, sigHex: string): Promise<void> {
   const pubBytes = apeHexToBytes(pubkeyHex)
   const sigBytes = apeHexToBytes(sigHex)
-  const key = await globalThis.crypto.subtle.importKey('raw', pubBytes, { name: 'Ed25519' }, false, ['verify'])
-  const ok = await globalThis.crypto.subtle.verify('Ed25519', key, sigBytes, message)
+  const msgBytes = new Uint8Array(message.byteLength)
+  msgBytes.set(message)
+  const key = await globalThis.crypto.subtle.importKey('raw', pubBytes.buffer as ArrayBuffer, { name: 'Ed25519' }, false, ['verify'])
+  const ok = await globalThis.crypto.subtle.verify('Ed25519', key, sigBytes.buffer as ArrayBuffer, msgBytes.buffer as ArrayBuffer)
   if (!ok) {
     throw new Error('ape.trust: invalid ed25519 signature')
   }
