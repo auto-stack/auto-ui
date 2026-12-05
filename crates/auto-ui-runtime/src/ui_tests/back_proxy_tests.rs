@@ -1687,3 +1687,40 @@ fn back_proxy_static_route_takes_precedence_over_param_route() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn back_proxy_auto_term_config_shims_avoid_future_all_id_collision() {
+    let dir = std::env::temp_dir().join(format!(
+        "p064-back-proxy-term-shims-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("api.at"),
+        "use auto.term: config_profiles_full, config_spawn_program, config_spawn_argv, config_spawn_cwd\n\n#[api(method = \"GET\", path = \"/api/term/cfg\")]\npub fn check_cfg() str {\n    let profs List<str> = config_profiles_full()\n    let prog = config_spawn_program(\"\")\n    let argv List<str> = config_spawn_argv(\"\")\n    let cwd = config_spawn_cwd(\"\")\n    return prog + \"|\" + cwd + \"|\" + json.encode(profs.len()) + \"|\" + json.encode(argv.len())\n}\n",
+    )
+    .expect("write api.at");
+
+    let config = BackProxyConfig {
+        lazy_sessions: false,
+        port: ephemeral_port(),
+        sessions: vec![SessionSpec {
+            app_id: "term-cfg-app".to_string(),
+            back_entry: dir.join("api.at"),
+        }],
+        native_media: Vec::new(),
+        native_photos: Vec::new(),
+    };
+    let proxy = start(config).expect("start term-cfg proxy");
+
+    let (status, body) = http_request(proxy.port, "GET", "/apps/term-cfg-app/api/term/cfg", None);
+    assert_eq!(status, 200, "term cfg status: {body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("valid json"),
+        serde_json::json!("||0|0"),
+        "body={body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

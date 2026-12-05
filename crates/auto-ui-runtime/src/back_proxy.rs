@@ -1890,6 +1890,16 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
         None,
         &mut import_store_decls,
     );
+    let uses_auto_term = import_stmts.iter().any(|stmt| {
+        matches!(
+            stmt,
+            Stmt::Use(u)
+                if matches!(u.kind, auto_lang_core::ast::UseKind::Auto)
+                    && u.paths.len() >= 2
+                    && u.paths[0].as_str() == "auto"
+                    && u.paths[1].as_str() == "term"
+        )
+    });
 
     // 2. Codegen 有序编译（顺序语义见 handler_codegen::synthesize_widget_module
     //    Plan 318/333 注释：Use 先注册 auto_modules；类型先于 __module_init；
@@ -2277,6 +2287,28 @@ fn load_back_session(app_id: &str, back_entry: &std::path::Path) -> Result<Sessi
         // `panic` 有意映射 RuntimeError，走的是 500 错误臂而非 unwind 边界；
         // 本原生专供 AC-05 隔离/重启路径的可控触发）。
         ni.register_shim_by_name("auto.sys.panic_hard", shim_sys_panic_hard);
+        if uses_auto_term {
+            // Static native IDs 2990..2993 collide between `auto.term.config_*`
+            // and `delay_async`/`fail_async`/`future_all`/`future_race` in
+            // `NativeInterface::production()`. Re-bind them per-session when
+            // the back chain imports `auto.term`.
+            ni.register_shim_by_name(
+                "auto.term.config_profiles_full",
+                auto_lang_core::vm::ffi::term_engine::shim_term_config_profiles_full,
+            );
+            ni.register_shim_by_name(
+                "auto.term.config_spawn_program",
+                auto_lang_core::vm::ffi::term_engine::shim_term_config_spawn_program,
+            );
+            ni.register_shim_by_name(
+                "auto.term.config_spawn_argv",
+                auto_lang_core::vm::ffi::term_engine::shim_term_config_spawn_argv,
+            );
+            ni.register_shim_by_name(
+                "auto.term.config_spawn_cwd",
+                auto_lang_core::vm::ffi::term_engine::shim_term_config_spawn_cwd,
+            );
+        }
         if needs_rand_secure_hex {
             ni.register_dynamic_with_id(DYN_NATIVE_RAND_SECURE_HEX, shim_rand_secure_hex);
         }
