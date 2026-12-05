@@ -17,9 +17,9 @@ pub mod theme;
 pub mod iced;
 
 pub use core::{
-    code_editor, code_editor_caret_offset_y, code_editor_count, code_editor_cursor,
-    code_editor_ape_action, code_editor_ape_outline, code_editor_ape_state, code_editor_delta,
-    code_editor_dispose, code_editor_edit, code_editor_find,
+    code_editor, code_editor_ape_action, code_editor_ape_diff, code_editor_ape_diff_catalog,
+    code_editor_ape_outline, code_editor_ape_state, code_editor_caret_offset_y, code_editor_count,
+    code_editor_cursor, code_editor_delta, code_editor_dispose, code_editor_edit, code_editor_find,
     code_editor_load_file, code_editor_redo, code_editor_save, code_editor_select_all,
     code_editor_set_cursor, code_editor_set_text, code_editor_text, code_editor_undo,
     code_editor_with, editor_scroll_handle, ensure_font_system_call, set_font_system_call,

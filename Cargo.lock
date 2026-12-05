@@ -247,6 +247,7 @@ dependencies = [
  "ace-core",
  "ace-foreign-contract",
  "ace-lowering",
+ "ace-source-cte",
  "ace-source-query",
  "auto-tool-execution",
  "base64 0.22.1",
@@ -927,12 +928,17 @@ dependencies = [
  "ace-source-query",
  "auto-atom",
  "auto-val",
+ "regex",
  "ring",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "ureq",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -1252,6 +1258,7 @@ name = "auto-text-core"
 version = "0.1.0"
 dependencies = [
  "imara-diff",
+ "regex",
 ]
 
 [[package]]

@@ -189,6 +189,59 @@ pub fn admit_package_for_host(
             }
             return Ok(());
         }
+        auto_ape::DIFF_FILTER_POINT => {
+            auto_ape::validate_diff_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            match package.payload() {
+                Payload::Resource => {
+                    auto_ape::parse_diff_filter_resource(bytes)?;
+                }
+                Payload::Source | Payload::Abc => {
+                    #[cfg(feature = "ape-av")]
+                    {
+                        auto_ape::DiffFilterCodeRunner::prepare(package.payload(), bytes)?;
+                    }
+                    #[cfg(not(feature = "ape-av"))]
+                    {
+                        return Err(auto_ape::Error::Compatibility(
+                            "AV provider not enabled".into(),
+                        ));
+                    }
+                }
+                Payload::TreesitterQuery => {
+                    return Err(auto_ape::Error::Compatibility(package.point().to_string()));
+                }
+            }
+            return Ok(());
+        }
+        auto_ape::DIFF_PROVIDER_POINT => {
+            auto_ape::validate_diff_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            match package.payload() {
+                Payload::Source | Payload::Abc => {
+                    #[cfg(feature = "ape-av")]
+                    {
+                        auto_ape::DiffProviderRunner::prepare(package.payload(), bytes)?;
+                    }
+                    #[cfg(not(feature = "ape-av"))]
+                    {
+                        return Err(auto_ape::Error::Compatibility(
+                            "AV provider not enabled".into(),
+                        ));
+                    }
+                }
+                Payload::Resource | Payload::TreesitterQuery => {
+                    return Err(auto_ape::Error::Compatibility(package.point().to_string()));
+                }
+            }
+            return Ok(());
+        }
         _ => {}
     }
     let provider = ActiveProvider::prepare(package, bytes)?;
@@ -810,6 +863,513 @@ pub(super) fn ape_action_json(action_json: &str) -> String {
             h.stats.lock().unwrap().last_error = Some(msg.clone());
             serde_json::json!({"ok": false, "error": msg}).to_string()
         }
+    }
+}
+
+fn path_suffix_lower(path: &str) -> Option<String> {
+    let ext = Path::new(path).extension()?.to_str()?;
+    Some(format!(".{}", ext.to_ascii_lowercase()))
+}
+
+fn diff_err_envelope(msg: &str) -> String {
+    serde_json::json!({
+        "hunks": [],
+        "rows": [],
+        "adds": 0,
+        "dels": 0,
+        "important_adds": 0,
+        "important_dels": 0,
+        "unimportant_hunks": 0,
+        "truncated": false,
+        "degraded": false,
+        "err": msg,
+        "active_provider": "",
+        "active_filter": "",
+        "ape_notice": serde_json::Value::Null,
+    })
+    .to_string()
+}
+
+fn attach_ape_diff_meta(
+    envelope_json: &str,
+    active_provider: &str,
+    active_filter: &str,
+    notice: Option<&auto_ape::DiffFallbackNotice>,
+) -> String {
+    let mut body = envelope_json.trim_end_matches('}').to_string();
+    let p = serde_json::to_string(active_provider).unwrap_or_else(|_| "\"\"".into());
+    let f = serde_json::to_string(active_filter).unwrap_or_else(|_| "\"\"".into());
+    let n = match notice {
+        Some(n) => serde_json::to_string(n).unwrap_or_else(|_| "null".into()),
+        None => "null".into(),
+    };
+    body.push_str(&format!(
+        ",\"active_provider\":{p},\"active_filter\":{f},\"ape_notice\":{n}}}"
+    ));
+    body
+}
+
+pub(super) fn build_ape_diff_catalog_json(catalog: &Catalog) -> String {
+    let to_entry = |pkg: &Package, contrib: &auto_ape::Contribution| {
+        serde_json::json!({
+            "id": pkg.id(),
+            "contrib_id": contrib.id,
+            "title": contrib.id,
+            "point": contrib.point,
+            "language": contrib.language.clone().unwrap_or_default(),
+            "suffixes": contrib.suffixes,
+            "payload": contrib.payload,
+        })
+    };
+    let providers: Vec<serde_json::Value> = catalog
+        .select_all_for_point(auto_ape::DIFF_PROVIDER_POINT)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(pkg, contrib, _)| to_entry(pkg, &contrib))
+        .collect();
+    let filters: Vec<serde_json::Value> = catalog
+        .select_all_for_point(auto_ape::DIFF_FILTER_POINT)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(pkg, contrib, _)| to_entry(pkg, &contrib))
+        .collect();
+    serde_json::json!({
+        "providers": providers,
+        "filters": filters,
+        "err": "",
+    })
+    .to_string()
+}
+
+pub(super) fn ape_diff_catalog_json() -> String {
+    let Some(h) = host() else {
+        return "{\"providers\":[],\"filters\":[],\"err\":\"\"}".to_string();
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    build_ape_diff_catalog_json(&catalog)
+}
+
+fn resolve_diff_contribution<'a>(
+    catalog: &'a Catalog,
+    point: &str,
+    selector: &str,
+    path_a: &str,
+    path_b: &str,
+) -> Result<Option<(&'a Package, auto_ape::Contribution)>, auto_ape::DiffFallbackNotice> {
+    let entries = catalog.select_all_for_point(point).unwrap_or_default();
+    if selector == "auto" {
+        let suf_a = path_suffix_lower(path_a);
+        let suf_b = path_suffix_lower(path_b);
+        let mut matched: Vec<(&Package, auto_ape::Contribution)> = entries
+            .into_iter()
+            .filter(|(_, c, _)| {
+                suf_a.as_deref().is_some_and(|s| c.matches_suffix(s))
+                    || suf_b.as_deref().is_some_and(|s| c.matches_suffix(s))
+            })
+            .map(|(p, c, _)| (p, c))
+            .collect();
+        if matched.len() > 1 {
+            let code = if point == auto_ape::DIFF_PROVIDER_POINT {
+                "provider_conflict"
+            } else {
+                "filter_conflict"
+            };
+            return Err(auto_ape::DiffFallbackNotice::new(
+                code,
+                format!("multiple active contributions matched for {point}"),
+                None,
+            ));
+        }
+        return Ok(matched.pop());
+    }
+    for (pkg, contrib, _) in entries {
+        if pkg.id() == selector || format!("{}:{}", pkg.id(), contrib.id) == selector {
+            return Ok(Some((pkg, contrib)));
+        }
+    }
+    let code = if point == auto_ape::DIFF_PROVIDER_POINT {
+        "provider_not_found"
+    } else {
+        "filter_not_found"
+    };
+    Err(auto_ape::DiffFallbackNotice::new(
+        code,
+        format!("requested {point} `{selector}` is not active or unauthorized"),
+        Some(selector),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_ape_diff_with_store(
+    store: &PackageStore,
+    catalog: &Catalog,
+    path_a: &str,
+    path_b: &str,
+    ctx: usize,
+    provider_id: &str,
+    filter_id: &str,
+    hide_unimportant: bool,
+    cancel: &AtomicBool,
+) -> String {
+    use auto_text_core::diff::envelope::{
+        diff_files_envelope_ext, diff_lines_envelope_ext, DiffExtOptions,
+    };
+    use auto_text_core::diff::{FilterRuleSet, FilterRuleSpec, MAX_FILTER_FILE_BYTES};
+
+    let ctx = if ctx == 0 { 3 } else { ctx };
+    if !Path::new(path_a).is_file() {
+        return diff_err_envelope(&format!("文件不存在: {path_a}"));
+    }
+    if !Path::new(path_b).is_file() {
+        return diff_err_envelope(&format!("文件不存在: {path_b}"));
+    }
+    let (raw_a, raw_b) = match (
+        std::fs::read_to_string(path_a),
+        std::fs::read_to_string(path_b),
+    ) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return diff_err_envelope(&format!("读取失败: {e}")),
+    };
+
+    let mut notice: Option<auto_ape::DiffFallbackNotice> = None;
+    let mut active_provider = String::new();
+    let mut active_filter = String::new();
+
+    struct CanonicalState {
+        lines_a: Vec<String>,
+        lines_b: Vec<String>,
+        orig_a: Vec<usize>,
+        orig_b: Vec<usize>,
+        unimp_a: Vec<usize>,
+        unimp_b: Vec<usize>,
+    }
+    let mut canonical: Option<CanonicalState> = None;
+
+    let prov_sel = if provider_id.is_empty() {
+        "auto"
+    } else {
+        provider_id
+    };
+    if prov_sel != "native" {
+        match resolve_diff_contribution(
+            catalog,
+            auto_ape::DIFF_PROVIDER_POINT,
+            prov_sel,
+            path_a,
+            path_b,
+        ) {
+            Ok(Some((pkg, contrib))) => {
+                #[cfg(feature = "ape-av")]
+                {
+                    match store
+                        .read_contribution_payload(pkg, &contrib)
+                        .and_then(|bytes| {
+                            auto_ape::DiffProviderRunner::prepare(contrib.payload, &bytes)
+                        }) {
+                        Ok(runner) => {
+                            let input = auto_ape::DiffProviderInput {
+                                path_a: path_a.to_string(),
+                                path_b: path_b.to_string(),
+                                text_a: raw_a.clone(),
+                                text_b: raw_b.clone(),
+                                settings: serde_json::json!({}),
+                            };
+                            match runner.run_with_cancel(
+                                pkg.id(),
+                                &input,
+                                &auto_ape::DiffProviderConfig::default(),
+                                cancel,
+                            ) {
+                                auto_ape::DiffProviderRunOutcome::Ok(
+                                    auto_ape::DiffProviderOutput::CanonicalLines {
+                                        lines_a,
+                                        lines_b,
+                                        orig_line_a,
+                                        orig_line_b,
+                                        unimportant_lines_a,
+                                        unimportant_lines_b,
+                                        ..
+                                    },
+                                ) => {
+                                    active_provider = pkg.id().to_string();
+                                    canonical = Some(CanonicalState {
+                                        lines_a,
+                                        lines_b,
+                                        orig_a: orig_line_a,
+                                        orig_b: orig_line_b,
+                                        unimp_a: unimportant_lines_a,
+                                        unimp_b: unimportant_lines_b,
+                                    });
+                                }
+                                auto_ape::DiffProviderRunOutcome::Ok(_) => {
+                                    notice = Some(auto_ape::DiffFallbackNotice::new(
+                                        "unsupported_mode",
+                                        "structured_table mode is reserved for Wave VI-A2",
+                                        Some(pkg.id()),
+                                    ));
+                                }
+                                auto_ape::DiffProviderRunOutcome::Fallback(n) => {
+                                    notice = Some(n);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            notice = Some(auto_ape::DiffFallbackNotice::new(
+                                "av_trap",
+                                err.to_string(),
+                                Some(pkg.id()),
+                            ));
+                        }
+                    }
+                }
+                #[cfg(not(feature = "ape-av"))]
+                {
+                    let _ = (store, &contrib, cancel);
+                    notice = Some(auto_ape::DiffFallbackNotice::new(
+                        "av_unavailable",
+                        "host built without ape-av feature",
+                        Some(pkg.id()),
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(n) => notice = Some(n),
+        }
+    }
+
+    let mut compiled_filter: Option<FilterRuleSet> = None;
+    let mut filter_unimp_a: Vec<usize> = Vec::new();
+    let mut filter_unimp_b: Vec<usize> = Vec::new();
+    if !filter_id.is_empty() {
+        match resolve_diff_contribution(
+            catalog,
+            auto_ape::DIFF_FILTER_POINT,
+            filter_id,
+            path_a,
+            path_b,
+        ) {
+            Ok(Some((pkg, contrib))) => {
+                if raw_a.len().max(raw_b.len()) > MAX_FILTER_FILE_BYTES {
+                    if notice.is_none() {
+                        notice = Some(auto_ape::DiffFallbackNotice::new(
+                            "filter_skipped",
+                            "file exceeds 50 MiB filter budget; skipping diff filter",
+                            Some(pkg.id()),
+                        ));
+                    }
+                } else {
+                    match contrib.payload {
+                        Payload::Resource => {
+                            match store
+                                .read_contribution_payload(pkg, &contrib)
+                                .and_then(|bytes| auto_ape::parse_diff_filter_resource(&bytes))
+                            {
+                                Ok(doc) => {
+                                    let specs: Vec<FilterRuleSpec> = doc
+                                        .rules
+                                        .into_iter()
+                                        .map(|r| match r {
+                                            auto_ape::DiffFilterRule::IgnoreLeadingTrailingWs { id } => {
+                                                FilterRuleSpec::IgnoreLeadingTrailingWs { id }
+                                            }
+                                            auto_ape::DiffFilterRule::IgnoreAllWs { id } => {
+                                                FilterRuleSpec::IgnoreAllWs { id }
+                                            }
+                                            auto_ape::DiffFilterRule::LineCommentPrefixes { id, prefixes } => {
+                                                FilterRuleSpec::LineCommentPrefixes { id, prefixes }
+                                            }
+                                            auto_ape::DiffFilterRule::UnimportantRegex { id, pattern } => {
+                                                FilterRuleSpec::UnimportantRegex { id, pattern }
+                                            }
+                                        })
+                                        .collect();
+                                    match FilterRuleSet::compile(&specs) {
+                                        Ok(set) => {
+                                            active_filter = pkg.id().to_string();
+                                            compiled_filter = Some(set);
+                                        }
+                                        Err(err) => {
+                                            if notice.is_none() {
+                                                notice = Some(auto_ape::DiffFallbackNotice::new(
+                                                    "filter_skipped",
+                                                    err.to_string(),
+                                                    Some(pkg.id()),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    if notice.is_none() {
+                                        notice = Some(auto_ape::DiffFallbackNotice::new(
+                                            "filter_skipped",
+                                            err.to_string(),
+                                            Some(pkg.id()),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Payload::Abc | Payload::Source => {
+                            #[cfg(feature = "ape-av")]
+                            {
+                                let (la, lb) = match &canonical {
+                                    Some(c) => (c.lines_a.len(), c.lines_b.len()),
+                                    None => (raw_a.lines().count(), raw_b.lines().count()),
+                                };
+                                let input = auto_ape::DiffProviderInput {
+                                    path_a: path_a.to_string(),
+                                    path_b: path_b.to_string(),
+                                    text_a: raw_a.clone(),
+                                    text_b: raw_b.clone(),
+                                    settings: serde_json::json!({}),
+                                };
+                                match store
+                                    .read_contribution_payload(pkg, &contrib)
+                                    .and_then(|bytes| {
+                                        auto_ape::DiffFilterCodeRunner::prepare(
+                                            contrib.payload,
+                                            &bytes,
+                                        )
+                                    })
+                                    .and_then(|runner| {
+                                        runner.run_with_cancel(&input, la, lb, cancel)
+                                    }) {
+                                    Ok(out) => {
+                                        active_filter = pkg.id().to_string();
+                                        filter_unimp_a = out.unimportant_lines_a;
+                                        filter_unimp_b = out.unimportant_lines_b;
+                                    }
+                                    Err(err) => {
+                                        if notice.is_none() {
+                                            notice = Some(auto_ape::DiffFallbackNotice::new(
+                                                "filter_skipped",
+                                                err.to_string(),
+                                                Some(pkg.id()),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            #[cfg(not(feature = "ape-av"))]
+                            if notice.is_none() {
+                                notice = Some(auto_ape::DiffFallbackNotice::new(
+                                    "av_unavailable",
+                                    "host built without ape-av feature",
+                                    Some(pkg.id()),
+                                ));
+                            }
+                        }
+                        Payload::TreesitterQuery => {}
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(n) => {
+                if notice.is_none() {
+                    notice = Some(n);
+                }
+            }
+        }
+    }
+
+    let envelope = match canonical {
+        Some(mut c) => {
+            c.unimp_a.extend(filter_unimp_a);
+            c.unimp_b.extend(filter_unimp_b);
+            let a_refs: Vec<&str> = c.lines_a.iter().map(String::as_str).collect();
+            let b_refs: Vec<&str> = c.lines_b.iter().map(String::as_str).collect();
+            diff_lines_envelope_ext(
+                &a_refs,
+                &b_refs,
+                &DiffExtOptions {
+                    ctx,
+                    filter: compiled_filter.as_ref(),
+                    orig_line_a: Some(&c.orig_a),
+                    orig_line_b: Some(&c.orig_b),
+                    unimportant_lines_a: Some(&c.unimp_a),
+                    unimportant_lines_b: Some(&c.unimp_b),
+                    hide_unimportant,
+                },
+            )
+        }
+        None => diff_files_envelope_ext(
+            &raw_a,
+            &raw_b,
+            &DiffExtOptions {
+                ctx,
+                filter: compiled_filter.as_ref(),
+                unimportant_lines_a: if filter_unimp_a.is_empty() {
+                    None
+                } else {
+                    Some(&filter_unimp_a)
+                },
+                unimportant_lines_b: if filter_unimp_b.is_empty() {
+                    None
+                } else {
+                    Some(&filter_unimp_b)
+                },
+                hide_unimportant,
+                ..Default::default()
+            },
+        ),
+    };
+    attach_ape_diff_meta(&envelope, &active_provider, &active_filter, notice.as_ref())
+}
+
+pub(super) fn ape_diff_json(
+    path_a: &str,
+    path_b: &str,
+    ctx: usize,
+    provider_id: &str,
+    filter_id: &str,
+    hide_unimportant: bool,
+) -> String {
+    if let Some(h) = host() {
+        let catalog = h
+            .store
+            .catalog()
+            .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+        let cancel = AtomicBool::new(false);
+        return run_ape_diff_with_store(
+            &h.store,
+            &catalog,
+            path_a,
+            path_b,
+            ctx,
+            provider_id,
+            filter_id,
+            hide_unimportant,
+            &cancel,
+        );
+    }
+    let ctx = if ctx == 0 { 3 } else { ctx };
+    if !Path::new(path_a).is_file() {
+        return diff_err_envelope(&format!("文件不存在: {path_a}"));
+    }
+    if !Path::new(path_b).is_file() {
+        return diff_err_envelope(&format!("文件不存在: {path_b}"));
+    }
+    match (
+        std::fs::read_to_string(path_a),
+        std::fs::read_to_string(path_b),
+    ) {
+        (Ok(a), Ok(b)) => {
+            let env = auto_text_core::diff::envelope::diff_files_envelope_ext(
+                &a,
+                &b,
+                &auto_text_core::diff::envelope::DiffExtOptions {
+                    ctx,
+                    hide_unimportant,
+                    ..Default::default()
+                },
+            );
+            attach_ape_diff_meta(&env, "", "", None)
+        }
+        (Err(e), _) | (_, Err(e)) => diff_err_envelope(&format!("读取失败: {e}")),
     }
 }
 
@@ -2476,5 +3036,202 @@ fn main() int {
         assert_eq!(state["panels"][0]["text_preview"], "Hello APE UI");
         assert_eq!(state["dev_sandbox"]["badge"], "[DEV]");
         assert_eq!(state["dev_sandbox"]["generation"], 2);
+    }
+
+    #[test]
+    fn ape_diff_catalog_and_filter_runner_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+
+        let filter_dir = dir.path().join("filter_pkg");
+        std::fs::create_dir_all(&filter_dir).unwrap();
+        std::fs::write(
+            filter_dir.join("diff_filter.json"),
+            r#"{"schema":"ape.diff-filter/v1","rules":[{"id":"ws","kind":"ignore_leading_trailing_ws"},{"id":"c","kind":"line_comment_prefixes","prefixes":["//"]}]}"#,
+        )
+        .unwrap();
+        let filter_decl = filter_dir.join("pac.at");
+        std::fs::write(
+            &filter_decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.filters"
+  version: "1.0.0"
+  host: "autoedit"
+  contributes: [{ id: "auto", point: "diff.filter/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "diff_filter.json" }]
+}"#,
+        )
+        .unwrap();
+        let filter_apkg = dir.path().join("acme.filters.apepkg");
+        auto_ape::store::pack_apepkg(&filter_decl, &filter_dir, &filter_apkg).unwrap();
+        let cat = store
+            .apply_with(0, auto_ape::Command::Install(&filter_apkg), |pkg, bytes| {
+                admit_package_for_host("autoedit", pkg, bytes)
+            })
+            .unwrap();
+
+        let cat_json: serde_json::Value =
+            serde_json::from_str(&build_ape_diff_catalog_json(&cat)).unwrap();
+        assert_eq!(cat_json["filters"].as_array().unwrap().len(), 1);
+        assert_eq!(cat_json["filters"][0]["id"], "acme.filters");
+
+        let left = dir.path().join("left.at");
+        let right = dir.path().join("right.at");
+        std::fs::write(&left, "fn main() {\n  // old\n  let a = 1\n}\n").unwrap();
+        std::fs::write(&right, "fn main() {\n  // new\n  let a = 2\n}\n").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let missing = run_ape_diff_with_store(
+            &store,
+            &cat,
+            left.to_str().unwrap(),
+            dir.path().join("missing.at").to_str().unwrap(),
+            3,
+            "native",
+            "auto",
+            false,
+            &cancel,
+        );
+        let mv: serde_json::Value = serde_json::from_str(&missing).unwrap();
+        assert!(!mv["err"].as_str().unwrap().is_empty());
+
+        let hidden = run_ape_diff_with_store(
+            &store,
+            &cat,
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+            1,
+            "native",
+            "auto",
+            true,
+            &cancel,
+        );
+        let hv: serde_json::Value = serde_json::from_str(&hidden).unwrap();
+        assert_eq!(hv["active_filter"], "acme.filters");
+        assert_eq!(hv["important_adds"], 1);
+        assert_eq!(hv["important_dels"], 1);
+        assert!(hv["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["imp"] == "important"));
+
+        // Revoked filter disappears from catalog.
+        let revoked = store
+            .apply(cat.revision(), auto_ape::Command::Revoke("acme.filters"))
+            .unwrap();
+        let rev_json: serde_json::Value =
+            serde_json::from_str(&build_ape_diff_catalog_json(&revoked)).unwrap();
+        assert!(rev_json["filters"].as_array().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "ape-av")]
+    #[test]
+    fn ape_diff_provider_abc_and_diagnostic_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PackageStore::for_host(dir.path().join("store"), "autoedit").unwrap();
+
+        let ok_src = br#"fn main(input str) str {
+            return "{\"mode\":\"canonical_lines\",\"lines_a\":[\"{\\\"a\\\":1,\\\"b\\\":2}\"],\"lines_b\":[\"{\\\"a\\\":1,\\\"b\\\":3}\"],\"orig_line_a\":[4],\"orig_line_b\":[2],\"diagnostics\":[]}"
+        }"#;
+        let ok_abc = auto_ape::av::compile_text_str_abc(ok_src).unwrap();
+        let pkg_dir = dir.path().join("prov_pkg");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("diff.abc"), &ok_abc).unwrap();
+        let decl = pkg_dir.join("pac.at");
+        std::fs::write(
+            &decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.json-diff"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["code.abc"]
+  contributes: [{ id: "json", point: "diff.provider/v1", language: "json", suffixes: [".json"], payload: "abc", file: "diff.abc" }]
+}"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.json-diff.apepkg");
+        auto_ape::store::pack_apepkg(&decl, &pkg_dir, &apkg).unwrap();
+        let cat = store
+            .apply_with(0, auto_ape::Command::Install(&apkg), |pkg, bytes| {
+                admit_package_for_host("autoedit", pkg, bytes)
+            })
+            .unwrap();
+
+        let left = dir.path().join("a.json");
+        let right = dir.path().join("b.json");
+        std::fs::write(&left, "{}").unwrap();
+        std::fs::write(&right, "{}").unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let res = run_ape_diff_with_store(
+            &store,
+            &cat,
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+            1,
+            "auto",
+            "",
+            false,
+            &cancel,
+        );
+        let rv: serde_json::Value = serde_json::from_str(&res).unwrap();
+        assert_eq!(rv["active_provider"], "acme.json-diff");
+        assert!(rv["ape_notice"].is_null());
+        assert_eq!(rv["rows"][0]["orig_lo"], 4);
+        assert_eq!(rv["rows"][0]["orig_ro"], 2);
+
+        // Diagnostic fallback -> native text diff with structured notice.
+        let diag_src = br#"fn main(input str) str {
+            return "{\"mode\":\"canonical_lines\",\"lines_a\":[],\"lines_b\":[],\"orig_line_a\":[],\"orig_line_b\":[],\"diagnostics\":[\"syntax error\"]}"
+        }"#;
+        let diag_abc = auto_ape::av::compile_text_str_abc(diag_src).unwrap();
+        let diag_dir = dir.path().join("diag_pkg");
+        std::fs::create_dir_all(&diag_dir).unwrap();
+        std::fs::write(diag_dir.join("diff.abc"), &diag_abc).unwrap();
+        let diag_decl = diag_dir.join("pac.at");
+        std::fs::write(
+            &diag_decl,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.json-diag"
+  version: "1.0.0"
+  host: "autoedit"
+  permissions: ["code.abc"]
+  contributes: [{ id: "json", point: "diff.provider/v1", language: "json", suffixes: [".diag"], payload: "abc", file: "diff.abc" }]
+}"#,
+        )
+        .unwrap();
+        let diag_apkg = dir.path().join("acme.json-diag.apepkg");
+        auto_ape::store::pack_apepkg(&diag_decl, &diag_dir, &diag_apkg).unwrap();
+        let cat2 = store
+            .apply_with(
+                cat.revision(),
+                auto_ape::Command::Install(&diag_apkg),
+                |pkg, bytes| admit_package_for_host("autoedit", pkg, bytes),
+            )
+            .unwrap();
+        let dl = dir.path().join("a.diag");
+        let dr = dir.path().join("b.diag");
+        std::fs::write(&dl, "x\n").unwrap();
+        std::fs::write(&dr, "y\n").unwrap();
+        let fb = run_ape_diff_with_store(
+            &store,
+            &cat2,
+            dl.to_str().unwrap(),
+            dr.to_str().unwrap(),
+            1,
+            "acme.json-diag",
+            "",
+            false,
+            &cancel,
+        );
+        let fv: serde_json::Value = serde_json::from_str(&fb).unwrap();
+        assert_eq!(fv["active_provider"], "");
+        assert_eq!(fv["ape_notice"]["degraded"], true);
+        assert_eq!(fv["ape_notice"]["code"], "provider_diagnostic");
+        assert_eq!(fv["adds"], 1);
+        assert_eq!(fv["dels"], 1);
     }
 }

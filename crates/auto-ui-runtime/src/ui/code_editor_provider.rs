@@ -173,6 +173,29 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
     fn ape_action(&self, action_json: &str) -> String {
         crate::ui::code_editor::code_editor_ape_action(action_json)
     }
+
+    fn ape_diff_catalog(&self) -> String {
+        crate::ui::code_editor::code_editor_ape_diff_catalog()
+    }
+
+    fn ape_diff(
+        &self,
+        path_a: &str,
+        path_b: &str,
+        ctx: usize,
+        provider_id: &str,
+        filter_id: &str,
+        hide_unimportant: bool,
+    ) -> String {
+        crate::ui::code_editor::code_editor_ape_diff(
+            path_a,
+            path_b,
+            ctx,
+            provider_id,
+            filter_id,
+            hide_unimportant,
+        )
+    }
 }
 
 /// 装配 UI 兼容默认 code editor host provider = editor 注册表 adapter
