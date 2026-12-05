@@ -356,6 +356,21 @@ pub(super) fn append_widget_packages(
     units: &mut Vec<PackageModuleInput>,
 ) -> Result<BTreeMap<String, PathBuf>, String> {
     let parent = source_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut pkg_dirs: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let source_paths =
+        append_widget_packages_for_unit(source_path, source, candidates, units, &mut pkg_dirs)?;
+    append_project_dependencies(parent, units, &pkg_dirs)?;
+    Ok(source_paths)
+}
+
+pub(super) fn append_widget_packages_for_unit(
+    source_path: &Path,
+    source: &str,
+    candidates: &[ComponentNode],
+    units: &mut Vec<PackageModuleInput>,
+    pkg_dirs: &mut BTreeMap<PathBuf, String>,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let parent = source_path.parent().unwrap_or_else(|| Path::new("."));
     let package_name = units.first().map(|u| u.package.as_str()).unwrap_or("app");
     let imports = active_uses(source, Some((package_name, units.as_slice())))?;
     let mut registry = ComponentRegistry::new();
@@ -379,7 +394,6 @@ pub(super) fn append_widget_packages(
             });
         }
     }
-    let mut pkg_dirs: BTreeMap<PathBuf, String> = BTreeMap::new();
     while let Some(request) = pending.pop_front() {
         let name = &request.name;
         if let Ok(canon) = std::fs::canonicalize(&request.directory) {
@@ -414,7 +428,6 @@ pub(super) fn append_widget_packages(
         }
         append_package_sources(package, &request, units, &mut source_paths, &mut pending)?;
     }
-    append_project_dependencies(parent, units, &pkg_dirs)?;
     Ok(source_paths)
 }
 
@@ -425,7 +438,7 @@ struct PackageRequest {
     imports: Vec<UseStatement>,
 }
 
-fn append_project_dependencies(
+pub(super) fn append_project_dependencies(
     root: &Path,
     units: &mut Vec<PackageModuleInput>,
     pkg_dirs: &BTreeMap<PathBuf, String>,
@@ -439,10 +452,29 @@ fn append_project_dependencies(
     let mut index = 0;
     while index < units.len() {
         let base = roots[index].clone();
+        if !units[index].source.contains("use") {
+            index += 1;
+            continue;
+        }
+        let scanned = scan_use_statements(&units[index].source);
+        let cur_pkg = &units[index].package;
+        let has_unknown_import = scanned.iter().any(|stmt| {
+            let m = stmt.module.as_str();
+            if let Some((pkg, mod_id)) = m.split_once('.') {
+                !known.contains(&(pkg.to_string(), mod_id.to_string()))
+            } else {
+                !known.contains(&(cur_pkg.clone(), m.to_string()))
+            }
+        });
+        if !has_unknown_import {
+            index += 1;
+            continue;
+        }
+        let relevant = super::ace_route::relevant_units_for(&units[index], units);
         let syntax = project_age_package_unit(
             &units[index].source,
             &units[index].package,
-            units,
+            &relevant,
             &caps,
             FrontBudget::WORK_OWNED_64MIB,
         );

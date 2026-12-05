@@ -343,6 +343,71 @@ pub(super) fn package_candidates(source: &str) -> Result<Vec<ComponentNode>, Str
     })
 }
 
+pub(super) fn may_have_package_use_block(source: &str) -> bool {
+    if !source.contains("use") || !source.contains('{') {
+        return false;
+    }
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"use" {
+            let prev_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'.');
+            if prev_ok {
+                let mut j = i + 3;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j > i + 3 && j < bytes.len() && bytes[j] == b'{' {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Collect the transitive `use`-reachable subset of `units` for `root` (plus
+/// `root` itself, non-`app` packages, and `types`), avoiding N×N re-parsing of
+/// unrelated sibling pages and stores.
+pub(super) fn relevant_units_for(
+    root: &PackageModuleInput,
+    units: &[PackageModuleInput],
+) -> Vec<PackageModuleInput> {
+    let mut selected: BTreeSet<(String, String)> = BTreeSet::new();
+    selected.insert((root.package.clone(), root.id.clone()));
+    let mut queue: Vec<String> = vec![root.source.clone()];
+    while let Some(src) = queue.pop() {
+        for stmt in scan_use_statements(&src) {
+            let module = stmt.module.as_str();
+            let (pkg, id) = match module.split_once('.') {
+                Some((p, m)) => (p, m),
+                None => (root.package.as_str(), module),
+            };
+            for u in units {
+                if ((u.package == pkg && u.id == id)
+                    || (u.package == root.package && u.id == module))
+                    && selected.insert((u.package.clone(), u.id.clone()))
+                {
+                    queue.push(u.source.clone());
+                }
+            }
+        }
+    }
+    units
+        .iter()
+        .filter(|u| {
+            selected.contains(&(u.package.clone(), u.id.clone()))
+                || u.package != root.package
+                || u.id == "types"
+        })
+        .cloned()
+        .collect()
+}
+
 pub(super) fn route_candidates(
     unit: &PackageModuleInput,
     units: &[PackageModuleInput],

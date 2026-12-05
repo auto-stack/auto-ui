@@ -152,7 +152,7 @@ impl A2rGuestEngine {
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os(MODULE_DIR_ENV).map(PathBuf::from))
             .unwrap_or_else(|| super::ace_node_desktop::stable_ui980_root().join("a2rmod"));
-        let stem = format!("{}_pkg", entry.replace("::", "_"));
+        let stem = format!("{}_pkg", entry.replace("::", "_").replace(':', "_"));
         let receipt_path = dir.join(format!("{stem}.a2rmod.json"));
         if !receipt_path.is_file() {
             build_package_module(units, entry, &dir)?;
@@ -177,10 +177,7 @@ impl A2rGuestEngine {
         binding: SourceBinding,
         source_sha256: &str,
     ) -> Result<Self, String> {
-        let stem = Path::new(path)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+        let stem = sanitize_module_stem(path)?;
         let dll = module_dir.join(format!("{stem}.a2rmod.dll"));
         let receipt_path = module_dir.join(format!("{stem}.a2rmod.json"));
         let text = std::fs::read_to_string(&receipt_path)
@@ -689,6 +686,17 @@ pub struct EmittedA2rModule {
     pub cells_json: Value,
 }
 
+/// Derive a filesystem-safe `<stem>` for `<stem>.a2rmod.*` artifacts by taking
+/// the path's file stem and replacing `::` and `:` with `_` (matching
+/// `load_package`'s `entry.replace("::", "_")` convention).
+pub fn sanitize_module_stem(path: &str) -> Result<String, String> {
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+    Ok(stem.replace("::", "_").replace(':', "_"))
+}
+
 fn sanitize_crate_name(stem: &str) -> String {
     format!("a2r_mod_{stem}")
         .chars()
@@ -723,10 +731,7 @@ pub fn emit_module_source(src: &str, path: &str) -> Result<EmittedA2rModule, Str
             .join("; ")
     })?;
     let source_sha = sha256(src.as_bytes());
-    let stem = Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .ok_or_else(|| format!("a2r.module: `{path}` has no file stem"))?;
+    let stem = sanitize_module_stem(path)?;
     let module = ace_a2x_rust::assemble_event_program_module(&program, &source_sha, &source_sha)
         .map_err(|e| format!("a2r.module: {e:?}"))?;
     let entries_json = json!(module
@@ -1086,7 +1091,7 @@ pub fn build_package_module(
     };
     // The package key keeps `::` apart from the single-source stem: two
     // entries named `app` (one standalone, one package) never share a pair.
-    let stem: String = format!("{}_pkg", entry.replace("::", "_"));
+    let stem: String = format!("{}_pkg", entry.replace("::", "_").replace(':', "_"));
     let stem = stem.as_str();
     build_program_module(
         &program,
@@ -1109,4 +1114,49 @@ const PACKAGE_CAPABILITIES: [&str; 3] = [
 pub enum SourceBinding {
     Require,
     Any,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_module_stem_replaces_colons() {
+        assert_eq!(sanitize_module_stem("app::app").unwrap(), "app_app");
+        assert_eq!(sanitize_module_stem("foo:bar").unwrap(), "foo_bar");
+        assert_eq!(sanitize_module_stem("src/app.at").unwrap(), "app");
+        assert!(sanitize_module_stem("").is_err());
+    }
+
+    #[test]
+    fn build_module_atomic_and_load_from_with_double_colon_path() {
+        let src = r#"
+node C {
+    msg { Inc }
+    model { var count int = 0 }
+    view { text "hi" }
+    on { .Inc -> { .count += 1 } }
+}
+"#;
+        let dir = std::env::temp_dir().join(format!(
+            "a2r-stem-colon-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dll, sha) = build_module_atomic(src, "app::app", &dir)
+            .expect("build_module_atomic with app::app path should succeed");
+        assert!(
+            dll.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "app_app.a2rmod.dll"),
+            "unexpected dll path: {}",
+            dll.display()
+        );
+        assert!(!sha.is_empty());
+        let src_sha = sha256(src.as_bytes());
+        let mut engine = A2rGuestEngine::load_from(&dir, "app::app", 1, SourceBinding::Require, &src_sha)
+            .expect("load_from with app::app path should succeed");
+        assert_eq!(engine.read_texts("i0"), Some(vec!["hi".to_string()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

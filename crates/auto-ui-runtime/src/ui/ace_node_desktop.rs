@@ -64,7 +64,7 @@ mod widgets;
 pub use widgets::Action as WidgetAction;
 
 /// PLAN-980 ④-A #2b：桥的后端面——组件面单源引擎 / AGE 包闭包引擎。
-enum BridgeEngine {
+pub(super) enum BridgeEngine {
     Component(AceStateEngine),
     Package(PackageStateEngine),
     /// PLAN-1097 T-02: the same component source as AC machine code
@@ -91,7 +91,7 @@ impl BridgeEngine {
         }
     }
 
-    fn read_all(&self, identity: &str) -> Option<Vec<(String, AceStateValue)>> {
+    pub(super) fn read_all(&self, identity: &str) -> Option<Vec<(String, AceStateValue)>> {
         match self {
             Self::Component(e) => e.read_all(identity),
             Self::Package(e) => e.read_all(identity),
@@ -100,7 +100,7 @@ impl BridgeEngine {
         }
     }
 
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         identity: &str,
         msg: &str,
@@ -2071,7 +2071,7 @@ pub struct NodeDesktopBridge {
     path: String,
     node_name: String,
     /// None = 静态面（无 model/msg 的 Hello 类源：文本经静态观察面，无事件）。
-    engine: Option<BridgeEngine>,
+    pub(super) engine: Option<BridgeEngine>,
     identities: Vec<String>,
     pub session: Option<i32>,
     instances: usize,
@@ -2688,6 +2688,47 @@ fn expand_view_for_leaves(
         collect_leaves(&f.items, f.index.as_deref(), &f.value, idx, item, &mut out)?;
     }
     Ok(out)
+}
+
+pub(super) fn discover_and_append_front_packages(
+    app_at: &std::path::Path,
+    units: &mut Vec<PackageModuleInput>,
+    paths: &RouteModulePaths,
+) -> Result<BTreeMap<String, std::path::PathBuf>, String> {
+    let importers: Vec<(
+        std::path::PathBuf,
+        String,
+        Vec<ace_core::source::age_component::ComponentNode>,
+    )> = units
+        .iter()
+        .filter(|unit| {
+            unit.package == "app" && super::ace_route::may_have_package_use_block(&unit.source)
+        })
+        .filter_map(|unit| {
+            let relevant = super::ace_route::relevant_units_for(unit, units);
+            let nodes = super::ace_route::route_candidates(unit, &relevant).ok()?;
+            let path = paths
+                .get(&format!("app::{}", unit.id))
+                .cloned()
+                .unwrap_or_else(|| app_at.to_path_buf());
+            Some((path, unit.source.clone(), nodes))
+        })
+        .collect();
+    let mut package_paths = BTreeMap::new();
+    let mut pkg_dirs = BTreeMap::new();
+    for (path, source, nodes) in &importers {
+        let appended = super::ace_widget_packages::append_widget_packages_for_unit(
+            path,
+            source,
+            nodes,
+            units,
+            &mut pkg_dirs,
+        )?;
+        package_paths.extend(appended);
+    }
+    let parent = app_at.parent().unwrap_or_else(|| std::path::Path::new("."));
+    super::ace_widget_packages::append_project_dependencies(parent, units, &pkg_dirs)?;
+    Ok(package_paths)
 }
 
 #[cfg(test)]
@@ -3993,11 +4034,17 @@ impl NodeDesktopBridge {
 
     fn load_front_package(
         app_at: &std::path::Path,
-        units: Vec<PackageModuleInput>,
+        mut units: Vec<PackageModuleInput>,
         instances: usize,
-        paths: RouteModulePaths,
+        mut paths: RouteModulePaths,
         rewrite: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Self, String> {
+        super::ace_source_prep::resolve_useweb_in_package_units(
+            app_at,
+            &mut units,
+            &mut paths,
+            rewrite,
+        )?;
         let mut units = super::ace_source_prep::prepare_store_units(units);
         // PLAN-116 R-23 / PLAN-1155（T-04 复验）：load_app 的单元链只过
         // `prepare_store_units`（纯 store 仿真），不过带 `rewrite_vm_natives`
@@ -4013,29 +4060,9 @@ impl NodeDesktopBridge {
         // PLAN-1146：`use { package: … }` 可以声明在任一兄弟单元里（015 的
         // `editor.at` 导入 `tag_input`），逐个应用单元收集；解析不出候选的
         // 单元（纯 store）没有视图，跳过。
-        let importers: Vec<(
-            std::path::PathBuf,
-            String,
-            Vec<ace_core::source::age_component::ComponentNode>,
-        )> = units
-            .iter()
-            .filter(|unit| unit.package == "app")
-            .filter_map(|unit| {
-                let nodes = super::ace_route::route_candidates(unit, &units).ok()?;
-                let path = paths
-                    .get(&format!("app::{}", unit.id))
-                    .cloned()
-                    .unwrap_or_else(|| app_at.to_path_buf());
-                Some((path, unit.source.clone(), nodes))
-            })
-            .collect();
-        let mut package_paths = BTreeMap::new();
-        for (path, source, nodes) in &importers {
-            let appended = super::ace_widget_packages::append_widget_packages(
-                path, source, nodes, &mut units,
-            )?;
-            package_paths.extend(appended);
-        }
+        let mut package_paths =
+            discover_and_append_front_packages(app_at, &mut units, &paths)?;
+        let _ = &mut package_paths;
         // PLAN-1174: project bare `var xs = []` store fields whose assignments
         // uniquely match a checked `GET -> []Record` contract in `src/back/api.at`.
         super::ace_back_api::project_store_http_lists(app_at, &mut units);
@@ -4112,7 +4139,7 @@ impl NodeDesktopBridge {
         Self::load_prepared_package_paths(units, entry, instances, paths)
     }
 
-    fn load_prepared_package_paths(
+    pub(super) fn load_prepared_package_paths(
         units: Vec<PackageModuleInput>,
         entry: &str,
         instances: usize,
@@ -8777,6 +8804,70 @@ mod p064_a20_media_proxy_tests {
         assert!(
             !matches!(scalar_bridge.engine, Some(super::BridgeEngine::Package(_))),
             "expected non-Package engine for scalar widget"
+        );
+    }
+
+    #[test]
+    fn u2_load_front_package_96_units_with_15_stores_finishes_under_2s() {
+        use ace_core::source::packages::PackageModuleInput;
+
+        let mut units = Vec::with_capacity(96);
+        let mut paths = super::super::ace_route::RouteModulePaths::new();
+        let app_at = std::path::PathBuf::from("synthetic_app/src/front/app.at");
+        for i in 0..15 {
+            let id = format!("s{i}_store");
+            let store_src = format!(
+                "store S{i}Store {{\n    msg {{ Inc }}\n    model {{ var count int = {i} }}\n    on {{ .Inc -> {{ .count += 1 }} }}\n}}\n"
+            );
+            paths.insert(
+                format!("app::{id}"),
+                std::path::PathBuf::from(format!("synthetic_app/src/front/{id}.at")),
+            );
+            units.push(PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id,
+                source: store_src,
+                provider: None,
+            });
+        }
+        for i in 0..80 {
+            let store_idx = i % 15;
+            let id = format!("page_{i}");
+            let page_src = format!(
+                "use s{store_idx}_store: S{store_idx}Store\nwidget Page{i} {{\n    view {{ text(\"p{i}\") }}\n}}\n"
+            );
+            paths.insert(
+                format!("app::{id}"),
+                std::path::PathBuf::from(format!("synthetic_app/src/front/pages/{id}.at")),
+            );
+            units.push(PackageModuleInput {
+                package: "app".into(),
+                version: "1.0.0".into(),
+                id,
+                source: page_src,
+                provider: None,
+            });
+        }
+        paths.insert("app::app".into(), app_at.clone());
+        units.push(PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: "use s0_store: S0Store\nwidget App {\n    view { text(\"app\") }\n}\n".into(),
+            provider: None,
+        });
+        assert_eq!(units.len(), 96);
+
+        let started = std::time::Instant::now();
+        let appended = super::discover_and_append_front_packages(&app_at, &mut units, &paths)
+            .expect("96-unit importer discovery succeeds");
+        let elapsed = started.elapsed();
+        assert!(appended.is_empty());
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "discover_and_append_front_packages took {:?}, expected < 2s",
+            elapsed
         );
     }
 }

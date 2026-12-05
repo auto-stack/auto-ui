@@ -9705,6 +9705,332 @@ pub fn exported(ps str) str {
     }
 }
 
+struct ParsedUseWeb {
+    is_component: bool,
+    syms: Vec<String>,
+    path: String,
+}
+
+fn parse_useweb_line(line: &str) -> Option<ParsedUseWeb> {
+    let trimmed = line.trim();
+    let (mut is_component, rest) = if let Some(r) = trimmed.strip_prefix("use.web.fn") {
+        if !r.starts_with(char::is_whitespace) {
+            return None;
+        }
+        (false, r.trim_start())
+    } else if let Some(r) = trimmed.strip_prefix("use.web") {
+        if !r.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let r = r.trim_start();
+        if let Some(after_comp) = r.strip_prefix("component") {
+            if after_comp.starts_with(char::is_whitespace) {
+                (true, after_comp.trim_start())
+            } else {
+                (false, r)
+            }
+        } else {
+            (false, r)
+        }
+    } else {
+        return None;
+    };
+    let _ = &mut is_component;
+    let from_idx = rest
+        .match_indices("from")
+        .find(|&(idx, _)| {
+            let before_ok = idx > 0 && rest.as_bytes()[idx - 1].is_ascii_whitespace();
+            let after = &rest[idx + 4..];
+            let after_ok = after.starts_with(char::is_whitespace);
+            before_ok && after_ok
+        })?
+        .0;
+    let syms_raw = rest[..from_idx].trim();
+    let syms: Vec<String> = syms_raw
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if syms.is_empty() {
+        return None;
+    }
+    let after_from = rest[from_idx + 4..].trim_start();
+    let path = extract_quoted_style_literal(after_from.trim_end_matches(';').trim())?;
+    let path = path
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))?
+        .to_string();
+    Some(ParsedUseWeb {
+        is_component,
+        syms,
+        path,
+    })
+}
+
+fn resolve_vm_or_plain_at(cand: &Path) -> Option<PathBuf> {
+    let file_name = cand.file_name()?.to_str()?;
+    let without_at = file_name.strip_suffix(".at")?;
+    let stem = without_at.strip_suffix(".web").unwrap_or(without_at);
+    let vm_cand = cand.with_file_name(format!("{stem}.vm.at"));
+    if vm_cand.is_file() {
+        return Some(vm_cand);
+    }
+    if cand.is_file() {
+        return Some(cand.to_path_buf());
+    }
+    None
+}
+
+fn resolve_useweb_at_path(base_dir: &Path, app_at: &Path, raw_path: &str) -> Option<PathBuf> {
+    if !raw_path.ends_with(".at") {
+        return None;
+    }
+    let p = Path::new(raw_path);
+    if p.is_absolute() {
+        return resolve_vm_or_plain_at(p);
+    }
+    let mut bases: Vec<PathBuf> = Vec::new();
+    let mut push_ancestors = |start: &Path| {
+        let mut cur = Some(start);
+        for _ in 0..3 {
+            let Some(d) = cur else { break };
+            if !bases.iter().any(|b| b == d) {
+                bases.push(d.to_path_buf());
+            }
+            cur = d.parent();
+        }
+    };
+    push_ancestors(base_dir);
+    if let Some(app_dir) = app_at.parent() {
+        push_ancestors(app_dir);
+    }
+    for dir in &bases {
+        if let Some(found) = resolve_vm_or_plain_at(&dir.join(raw_path)) {
+            return Some(found);
+        }
+        if !raw_path.starts_with("src/front/") && !raw_path.starts_with("src\\front\\") {
+            if let Some(found) =
+                resolve_vm_or_plain_at(&dir.join("src").join("front").join(raw_path))
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn observe_call_arity(source: &str, sym: &str) -> usize {
+    let bytes = source.as_bytes();
+    let sym_bytes = sym.as_bytes();
+    let mut max_arity = 0usize;
+    let mut i = 0usize;
+    while i + sym_bytes.len() < bytes.len() {
+        if &bytes[i..i + sym_bytes.len()] == sym_bytes {
+            let prev_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'.');
+            if prev_ok {
+                let mut j = i + sym_bytes.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'(' {
+                    let mut depth = 1usize;
+                    let mut k = j + 1;
+                    let mut commas = 0usize;
+                    let mut has_arg_token = false;
+                    let mut in_str = false;
+                    let mut escaped = false;
+                    while k < bytes.len() && depth > 0 {
+                        let ch = bytes[k];
+                        if in_str {
+                            if escaped {
+                                escaped = false;
+                            } else if ch == b'\\' {
+                                escaped = true;
+                            } else if ch == b'"' {
+                                in_str = false;
+                            }
+                            k += 1;
+                            continue;
+                        }
+                        match ch {
+                            b'"' => {
+                                in_str = true;
+                                has_arg_token = true;
+                            }
+                            b'(' | b'[' | b'{' => {
+                                depth += 1;
+                                has_arg_token = true;
+                            }
+                            b')' | b']' | b'}' => {
+                                depth -= 1;
+                            }
+                            b',' if depth == 1 => {
+                                commas += 1;
+                            }
+                            b if !b.is_ascii_whitespace() => {
+                                has_arg_token = true;
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    let arity = if has_arg_token { commas + 1 } else { 0 };
+                    max_arity = max_arity.max(arity);
+                }
+            }
+        }
+        i += 1;
+    }
+    max_arity
+}
+
+fn sanitize_useweb_unit_id(path: &Path) -> String {
+    let raw = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("useweb_mod");
+    let mut id: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if id.is_empty() || id.as_bytes()[0].is_ascii_digit() {
+        id.insert_str(0, "m_");
+    }
+    id
+}
+
+/// Resolve `use.web <syms> from "<path>"` statements for the ACE desktop package lane:
+/// - `.at` imports resolve through `X.vm.at` -> `X.at` (skipping `.web.at` when `.vm.at` exists),
+///   register the resolved file as an `app` sibling unit, and rewrite into `use <unit_id>: <syms>`.
+/// - `.ts`/JS/npm web-only imports (or unresolved `.at` adapters) either generate explicit
+///   no-op stubs with observed call arity when `AUTO_VM_EXT_STUBS != "0"`, or fail loudly with
+///   a named `ace.useweb.unresolved` diagnostic when `AUTO_VM_EXT_STUBS=0`.
+pub(super) fn resolve_useweb_in_package_units(
+    app_at: &Path,
+    units: &mut Vec<ace_core::source::packages::PackageModuleInput>,
+    paths: &mut super::ace_route::RouteModulePaths,
+    rewrite: &(dyn Fn(&str) -> String + Sync),
+) -> Result<(), String> {
+    let root = project_root_of(app_at);
+    let mut idx = 0usize;
+    while idx < units.len() {
+        if units[idx].package != "app" || !units[idx].source.contains("use.web") {
+            idx += 1;
+            continue;
+        }
+        let unit_key = format!("{}::{}", units[idx].package, units[idx].id);
+        let unit_dir = paths
+            .get(&unit_key)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| app_at.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let mut out_lines = Vec::new();
+        let mut stub_targets: Vec<(String, bool)> = Vec::new();
+        let mut changed = false;
+
+        let orig_source = units[idx].source.clone();
+        for line in orig_source.split_inclusive('\n') {
+            let line_no_nl = line.trim_end_matches(['\r', '\n']);
+            let newline = &line[line_no_nl.len()..];
+            if let Some(parsed) = parse_useweb_line(line_no_nl) {
+                changed = true;
+                if let Some(resolved) = resolve_useweb_at_path(&unit_dir, app_at, &parsed.path) {
+                    let canon = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+                    let existing_id = paths.iter().find_map(|(key, p)| {
+                        let rest = key.strip_prefix("app::")?;
+                        let p_canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                        (p_canon == canon).then(|| rest.to_string())
+                    });
+                    let unit_id = if let Some(id) = existing_id {
+                        id
+                    } else {
+                        let base_id = sanitize_useweb_unit_id(&resolved);
+                        let mut cand_id = base_id.clone();
+                        let mut suffix = 2usize;
+                        while units
+                            .iter()
+                            .any(|u| u.package == "app" && u.id == cand_id)
+                        {
+                            cand_id = format!("{base_id}_{suffix}");
+                            suffix += 1;
+                        }
+                        let raw = std::fs::read_to_string(&resolved).map_err(|e| {
+                            format!("ace.useweb.read: {}: {e}", resolved.display())
+                        })?;
+                        let prepared = super::ace_widget_packages::promote_module_fns_to_public(
+                            &super::ace_widget_packages::normalize_legacy_json_import(
+                                prepare_package_source(&root, &rewrite(&raw)),
+                            ),
+                        );
+                        paths.insert(format!("app::{cand_id}"), resolved);
+                        units.push(ace_core::source::packages::PackageModuleInput {
+                            package: "app".into(),
+                            version: "1.0.0".into(),
+                            id: cand_id.clone(),
+                            source: prepared,
+                            provider: None,
+                        });
+                        cand_id
+                    };
+                    out_lines.push(format!("use {unit_id}: {}{newline}", parsed.syms.join(", ")));
+                } else if !super::ext_stubs::ext_stubs_enabled() {
+                    return Err(format!(
+                        "ace.useweb.unresolved: web-only import `{}` from `{}` has no VM adapter and AUTO_VM_EXT_STUBS=0",
+                        parsed.syms.join(", "),
+                        parsed.path
+                    ));
+                } else {
+                    out_lines.push(newline.to_string());
+                    for sym in parsed.syms {
+                        if !stub_targets.iter().any(|(s, _)| s == &sym) {
+                            stub_targets.push((sym, parsed.is_component));
+                        }
+                    }
+                }
+            } else {
+                out_lines.push(line.to_string());
+            }
+        }
+
+        if changed {
+            let mut next_source = out_lines.concat();
+            for (sym, is_component) in stub_targets {
+                let fn_pat = format!("fn {sym}(");
+                let pub_fn_pat = format!("pub fn {sym}(");
+                let widget_pat = format!("widget {sym}");
+                if next_source.contains(&fn_pat)
+                    || next_source.contains(&pub_fn_pat)
+                    || next_source.contains(&widget_pat)
+                {
+                    continue;
+                }
+                if is_component {
+                    next_source.push_str(&format!(
+                        "\nwidget {sym}() {{\n    view {{ text(\"\") }}\n}}\n"
+                    ));
+                } else {
+                    let arity = observe_call_arity(&next_source, &sym);
+                    let params = (0..arity)
+                        .map(|i| format!("__stub_arg_{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    next_source.push_str(&format!(
+                        "\nfn {sym}({params}) {{\n    return None\n}}\n"
+                    ));
+                }
+            }
+            units[idx].source = next_source;
+        }
+        idx += 1;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9714,6 +10040,158 @@ mod tests {
     fn mem_backend_env_lock() -> &'static std::sync::Mutex<()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         &LOCK
+    }
+
+    fn ext_stubs_env_lock() -> &'static std::sync::Mutex<()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        &LOCK
+    }
+
+    #[test]
+    fn u3_useweb_vm_adapter_resolves_and_executes_real_auto_fn() {
+        let dir = std::env::temp_dir().join(format!("u3-vm-adapter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let front = dir.join("src/front");
+        let ports = front.join("ports");
+        std::fs::create_dir_all(&ports).expect("mkdir ports");
+
+        // .web.at should be skipped when .vm.at exists.
+        std::fs::write(
+            ports.join("math_port.web.at"),
+            "fn double_val(n int) int {\n    return 0\n}\n",
+        )
+        .expect("write web.at");
+        std::fs::write(
+            ports.join("math_port.vm.at"),
+            "fn double_val(n int) int {\n    return n * 2\n}\n",
+        )
+        .expect("write vm.at");
+
+        let app_at = front.join("app.at");
+        let app_src = "use.web double_val from \"src/front/ports/math_port.at\"\nnode C {\n    msg { Run }\n    model { var result int = 0 }\n    view { text \"ok\" }\n    on {\n        .Run -> { .result = double_val(21) }\n    }\n}\n";
+        std::fs::write(&app_at, app_src).expect("write app.at");
+
+        let mut units = vec![ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app_src.into(),
+            provider: None,
+        }];
+        let mut paths = crate::ui::ace_route::RouteModulePaths::from([(
+            "app::app".to_string(),
+            app_at.clone(),
+        )]);
+
+        resolve_useweb_in_package_units(&app_at, &mut units, &mut paths, &|s| s.to_string())
+            .expect("resolve_useweb_in_package_units succeeds");
+
+        assert!(
+            units[0].source.contains("use math_port_vm: double_val"),
+            "expected rewritten use import, got:\n{}",
+            units[0].source
+        );
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[1].id, "math_port_vm");
+        assert!(units[1].source.contains("return n * 2"));
+
+        let mut bridge = crate::ui::ace_node_desktop::NodeDesktopBridge::load_prepared_package_paths(
+            units,
+            "app::app",
+            1,
+            paths,
+        )
+        .expect("package with resolved .vm.at adapter loads");
+        let engine = bridge.engine.as_mut().expect("bridge engine");
+        let _ = engine.dispatch("i0", "Run", None).expect("dispatch Run");
+        let states = engine.read_all("i0").expect("read_all i0");
+        assert!(
+            states.iter().any(|(k, v)| {
+                k == "result" && *v == crate::ui::ace_state_bridge::AceStateValue::Int(42)
+            }),
+            "expected result == 42 from .vm.at adapter, got: {states:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn u3_useweb_ts_stub_vs_env_zero_refusal() {
+        let _guard = ext_stubs_env_lock().lock().unwrap();
+        let app_at = std::path::PathBuf::from("u3_ts_stub_app/src/front/app.at");
+        let app_src = "use.web trackEvent from \"./analytics.ts\"\nnode C {\n    msg { Click }\n    model { var count int = 0 }\n    view { text \"ok\" }\n    on {\n        .Click -> {\n            trackEvent(\"btn\", 1)\n            .count += 1\n        }\n    }\n}\n";
+
+        std::env::remove_var("AUTO_VM_EXT_STUBS");
+        let mut units_stub = vec![ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app_src.into(),
+            provider: None,
+        }];
+        let mut paths = crate::ui::ace_route::RouteModulePaths::from([(
+            "app::app".to_string(),
+            app_at.clone(),
+        )]);
+        resolve_useweb_in_package_units(&app_at, &mut units_stub, &mut paths, &|s| s.to_string())
+            .expect("ts stub succeeds when AUTO_VM_EXT_STUBS != 0");
+        assert!(
+            units_stub[0]
+                .source
+                .contains("fn trackEvent(__stub_arg_0, __stub_arg_1)"),
+            "expected 2-arg stub, got:\n{}",
+            units_stub[0].source
+        );
+
+        std::env::set_var("AUTO_VM_EXT_STUBS", "0");
+        let mut units_refuse = vec![ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app_src.into(),
+            provider: None,
+        }];
+        let err = resolve_useweb_in_package_units(
+            &app_at,
+            &mut units_refuse,
+            &mut paths,
+            &|s| s.to_string(),
+        )
+        .expect_err("AUTO_VM_EXT_STUBS=0 must fail loudly");
+        std::env::remove_var("AUTO_VM_EXT_STUBS");
+        assert!(
+            err.contains("ace.useweb.unresolved") && err.contains("AUTO_VM_EXT_STUBS=0"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn u3_ordinary_unresolved_symbol_still_fails() {
+        let app_at = std::path::PathBuf::from("u3_unresolved_app/src/front/app.at");
+        let app_src = "node C {\n    msg { Click }\n    model { var count int = 0 }\n    view { text \"ok\" }\n    on {\n        .Click -> { definitely_missing_fn(1) }\n    }\n}\n";
+        let mut units = vec![ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app_src.into(),
+            provider: None,
+        }];
+        let mut paths = crate::ui::ace_route::RouteModulePaths::from([(
+            "app::app".to_string(),
+            app_at.clone(),
+        )]);
+        resolve_useweb_in_package_units(&app_at, &mut units, &mut paths, &|s| s.to_string())
+            .expect("prep itself leaves ordinary symbols untouched");
+        assert!(!units[0].source.contains("fn definitely_missing_fn"));
+        let res = crate::ui::ace_node_desktop::NodeDesktopBridge::load_prepared_package_paths(
+            units,
+            "app::app",
+            1,
+            paths,
+        );
+        assert!(
+            res.is_err(),
+            "ordinary unresolved symbol must still fail package compilation"
+        );
     }
 
     /// PLAN-120：推不出元素类型、且之后由宿主数据整体赋值的 `list` 字段归一成
