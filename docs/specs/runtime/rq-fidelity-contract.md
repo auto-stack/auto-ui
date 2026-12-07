@@ -151,3 +151,13 @@ PLAN-062（r4）追加 `resource/release/1`（跨进程资源释放，`ResourceR
 - OS063 交接面：`rq-continuous-media.md`（媒体类资源类别/槽几何/延迟
   读数/冻结负控）+ 本节分布 + `rq-render-packets §7`（字形坐标空间/
   保真判据/乱序不变量）。OS063 消费正式接口后重建再验（M-02/06/07）。
+
+## 11. Linux 纯 Wayland 窗口栈与 Aunix 交叉交付合同（PLAN-153 · SD-01 / SD-02）
+
+1. **SD-01（Linux 纯 Wayland 窗口栈与 Aunix 验收目标）**：
+   - Standalone App（`auto-ui-runtime`、`auto-ui-tools`、`shell-pack`）在 Linux 上仅编入 Wayland 窗口后端（`iced` 与 `iced_tiny_skia` 均 `default-features = false` 并显式启用 `wayland`），不得编入 `winit/x11`、`iced_tiny_skia/x11`、`x11-dl` 或 `xkbcommon-x11`；`WGPU_BACKEND=dx12` 仅在 `#[cfg(windows)]` 注入。
+   - Linux 渲染循环在存在待处理组件 Init 或 CPU continuation 时（`has_pending_init_work() || has_cpu_continuations()`），除 `RedrawRequested` 外另挂载有界 `16ms` `__frame_pump` tick，以防 Wayland `wl_surface.frame` 节流导致 `Init` 占位卡死；空闲时自动退订。
+   - Linux Native 轨验收固定在 Aunix COSMIC Wayland 会话（`WAYLAND_DISPLAY` 可达且显式清除 `DISPLAY`/`WINIT_UNIX_BACKEND`）下取得，`tests/product/` 运行器共用 `wayland_session.py`，禁止退回 X11/XWayland 或调用 `wmctrl`/`xwininfo`/`xprop`。
+2. **SD-02（Windows 交叉交付链与 Aunix 本地运行边界）**：
+   - Linux 目标二进制（`auto-ui-tool` 与 `auto`）统一在 Windows 上通过 Rust + Zig（`x86_64-linux-gnu.<glibc>`，当前钉定 `2.42`）交叉构建，严禁在 WSL 或 Aunix 上现场编译（no lazy build）。
+   - `scripts/prepare_autoui_linux.py` 产出带所有文件 SHA-256、`Cargo.lock` 摘要、源码修订与工具版本的 `manifest.json`；Aunix 入口（`scripts/aunix_wayland_suite.py`）在创建结果目录或执行前先逐文件核对清单摘要，缺工具、错架构、过期包或摘要不符均具名失败。

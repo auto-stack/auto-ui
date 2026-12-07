@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-12-07
 updated_at: 2026-12-07
 plan_revision: 3
-current_step: 1
+current_step: 5
 total_steps: 7
 depends_on: []
 supersedes_spec_components: []
@@ -94,14 +94,14 @@ Rust cargo 特性（`iced` 0.14 / `winit` 0.30.13）、Windows Rust + Zig 交叉
 
 - [x] T-01 核对基线与 Aunix 环境
   - `owner_stage: work`。已在 `D:/autostack/.wt/ui-153/`（`auto-ui@e908b1c1` 分支 `codex/plan-153-dev`、只读兄弟树 `auto-lang@0f9efd16de`、`auto-web@9f2f1d4`、`auto-down@5b2dd60`、`auto-man@659ac25`）完成基线核对与 Aunix SSH 实测：NixOS 26.05 x86_64、内核 `6.18.57`、`glibc 2.42`、COSMIC Wayland session 3（`WAYLAND_DISPLAY=wayland-1`、`XDG_RUNTIME_DIR=/run/user/1000`、`Xwayland :1` 并行存在）；Aunix 无 `auto` CLI（以 `auto-man --features core` 交叉交付）、无 `chromium`/`playwright`（仅 `firefox 158.0`）；确认 `iced_tiny_skia` 需同步去默认、`run_vm.rs` `WGPU_BACKEND=dx12` 需门控、`openssl-sys` 走 Aunix sysroot、`nix-ld` 不含 Wayland/GL 运行库需由入口拼装 `LD_LIBRARY_PATH`；`auto-cosmic` 族仅 `host-smithay` 经 `smithay/backend_winit` 引入 `winit/x11`（不改）。修订为 PLAN-153 r3。AC-01…05。
-- [ ] T-02 收敛特性并验证产物
-  - `owner_stage: work`。依赖 T-01。按 §5 改 `crates/auto-ui-runtime/Cargo.toml` 及受影响清单，Windows 门禁与 V-01/V-02 通过。AC-01/02。
-- [ ] T-03 建立 Windows 交叉交付链
-  - `owner_stage: work`。依赖 T-01/02。按 1061 先例建交叉构建与清单，交付 Aunix 并过 V-03。关闭条件另含：记录全部链接期依赖及在 §5 阶梯中命中的处置。AC-02/03。
-- [ ] T-04 改造运行器并在 Aunix 重测
-  - `owner_stage: work`。依赖 T-03。按 §5 改运行器与公共模块，跑 V-04/V-05，核每例 ≤10 秒与清理。AC-04/05。
-- [ ] T-05 准备交接证据和规范
-  - `owner_stage: work`。依赖 T-04。核实际通过的 V/AC、工具与产物版本、旧收据替代表和 SD 提议，记录缺口。AC-01…05。
+- [x] T-02 收敛特性并验证产物
+  - `owner_stage: work`。依赖 T-01。修改 `crates/auto-ui-runtime/Cargo.toml`（`iced` 与 `iced_tiny_skia` 设为 `default-features = false`，仅启用 `wayland`）及 `crates/auto-ui-tools/src/run_vm.rs`（`WGPU_BACKEND=dx12` 加 `#[cfg(windows)]` 门控），更新 `Cargo.lock`（移除 42 行 x11 锁条目）。V-01 特性图通过：`auto-ui-runtime`、`auto-ui-tools`、`shell-pack` 的 `winit`、`softbuffer`、`xkbcommon-dl` 均无 `x11`，`x11-dl` 不在包图内。Windows `cargo build -p auto-ui-tools --bin auto-ui-tool` 通过；`cargo test -p auto-ui-tools --lib` 247 通过（15 失败为 `master` 既有 `PROJECTION_AUTO_UI_RUNTIME` / PLAN-1119 `ace-bridge` 漂移，基线对照确认一致）。commit `afa24374`、`61e42e2a`。AC-01/02。
+- [x] T-03 建立 Windows 交叉交付链
+  - `owner_stage: work`。依赖 T-01/02。新增 `scripts/prepare_autoui_linux.py`（Zig 0.15.1 `x86_64-linux-gnu.2.42`，`--no-default-features` 编 `auto-ui-tool`，`--no-default-features --features core` 编 `auto`，链接器包装过滤 `auto-man/build.rs` 误发的 `/STACK:`）与 `scripts/aunix_wayland_suite.py`（SHA-256 准入、`ELFCLASS64` 筛选 64 位运行库、V-02/V-03 正负例）；为 `auto-ui-tool` 增加 `run-vm [project_dir]` 子命令。链接期依赖处置：`openssl-sys` 命中阶梯第 2 步（Aunix OpenSSL 3.6.5 sysroot，`OPENSSL_INCLUDE_DIR`/`OPENSSL_LIB_DIR`/`OPENSSL_NO_VENDOR=1`）；`libsqlite3-sys`/`zstd-sys`/`lzma-sys`/`bzip2-sys`/`ring` 命中第 1 步（`zig cc -fPIC` 源码内置）。Aunix 实测 V-02（`NEEDED` 仅 `libssl.so.3`/`libcrypto.so.3`/`libm.so.6`/`libc.so.6`/`ld-linux-x86-64.so.2`、`nm -D` 零 X11 符号、`ldd` 零 `not found`）与 V-03（`0.283s` Wayland 建窗 + `88,909B` PNG 截图 + 3 个负控）全通过。commit `d0ce3b53`。AC-02/03。
+- [x] T-04 改造运行器并在 Aunix 重测
+  - `owner_stage: work`。依赖 T-03。新增 `tests/product/wayland_session.py` 并迁移全部 14 份 `tests/product/verify_*.py`（移除 `WINIT_UNIX_BACKEND=x11`、`WAYLAND_DISPLAY` 删除及 `wmctrl`/`xwininfo`/`xprop`）；修复 Linux Wayland 下 `crates/auto-ui-runtime/src/ui/iced/renderer/host.rs:7388` `frame_pump` 因 `RedrawRequested` 节流导致 `Loading… (ScatterChart)` 卡死的问题（仅 `#[cfg(target_os = "linux")]` 且在 `has_pending_init_work() || has_cpu_continuations()` 门控内补 `16ms` `__frame_pump` tick）。Windows 回归 `verify_chart_widgets.py --backend native --case four-charts` 通过（`2.966s`）；Aunix `bundle-r2`（`manifest_sha256: 6d6d90034f919f7e49c8767c628e42e1e019b1cb2091485428277528b21abda1`）`product` 阶段全部通过：`verify_chart_widgets.py` 8/8（0.49s–4.195s，均 ≤10s）+ `verify_file_dialog.py --visual-only`（10.89s，8 张截图，完整版第 606 行受 PLAN-126 虚拟列表漂移影响在双端均需另案更新），`lingering_processes: 0`。commit `d882d1cc`。AC-04/05。
+- [x] T-05 准备交接证据和规范
+  - `owner_stage: work`。依赖 T-04。已更新 `docs/specs/runtime/rq-fidelity-contract.md` §11（SD-01/SD-02）、`D:/autostack/auto-lang/docs/guides/windows-cross-compile-linux-aunix-guide.md`（升级 glibc 动态交叉编译为已验证并沉淀 7 条通用坑点）与本节交接证据及旧 X11 收据对账表（见 §11）。AC-01…05。
 - [ ] T-06 独立复审
   - `owner_stage: review`。依赖 T-05。重放 V-01…04 的正负例，核规范增量。AC-06。
 - [ ] T-07 合入并归档
@@ -109,6 +109,7 @@ Rust cargo 特性（`iced` 0.14 / `winit` 0.30.13）、Windows Rust + Zig 交叉
 
 ## 9. 复审记录
 
+2026-12-07 · stage: work · PLAN-153 r3 · T-02..T-05 完成，V-01..V-05 与 SD-01/SD-02 及交叉编译指南已更新，进入 T-06 独立复审。
 2026-12-07 · stage: work · PLAN-153 r3 · T-01 完成，基线与 Aunix 环境已实测收敛，进入 T-02。
 2026-12-07 · stage: new · PLAN-153 r2 · outcome: pass（规划交接） · next: work / T-01。已核依赖特性图、运行器 X11 强制点与 1061 交叉先例；Aunix 环境与产物符号待 T-01…03 实测。
 
@@ -118,3 +119,25 @@ Rust cargo 特性（`iced` 0.14 / `winit` 0.30.13）、Windows Rust + Zig 交叉
 - Aunix Wayland 会话（T-01 已解决）：COSMIC 活跃会话 `XDG_RUNTIME_DIR=/run/user/1000`、`WAYLAND_DISPLAY=wayland-1` 可由 SSH 同一用户访问；运行期显式清空 `DISPLAY` 以禁绝 XWayland。
 - 版本钉定：glibc 目标版本按 Aunix 实测钉为 `x86_64-linux-gnu.2.42`。若 T-03 实测发现无法内置或取回的链接期依赖导致 gnu 目标不可行，回到用户处重新裁定目标 ABI，不得自行回退到 WSL 或 musl。
 - 首版不含 HiDPI、输入法与多显示器；Aunix 缺少 Chromium/Playwright 时 Linux Vue 轨状态如实记为受环境限制或仅核代码，不以其他平台代替。
+- **跨仓 follow-up（不改本计划写面）**：`auto-man/crates/auto/Cargo.toml` 将 `auto-lang-ace-host` 门控在 `[target.'cfg(windows)'.dependencies]`（实测其本身可在 Linux 编译通过），且 `auto-man/crates/auto/build.rs` 用宿主机 `#[cfg(target_os = "windows")]` 而非 `CARGO_CFG_TARGET_OS`，后续在 `auto-man` 仓立项解除即可让 Linux `auto run -r vm` 直接运行。
+- **测试夹具既有漂移**：`tests/product/verify_file_dialog.py:606` 期望单页在 VTree 中渲染 100 个 checkbox，受 PLAN-126 虚拟列表仅渲染可见行影响在 Windows 与 Linux 均已过时（`--visual-only` 已在 Aunix Wayland 通过）。
+
+## 11. 交接证据与旧 X11 收据对账表（T-05）
+
+### 工具与产物版本
+- Windows Rust：`rustc 1.98.0 (88d9e12ae 2026-08-18)`；Zig：`0.15.1`（`D:/soft/zig/zig.exe`）
+- 目标 ABI：`x86_64-unknown-linux-gnu`（`x86_64-linux-gnu.2.42`）
+- 源码修订：`auto-ui@61e42e2a`（基于 `master@e908b1c1`）、`auto-man@659ac25`、`auto-lang@0f9efd16de`
+- Aunix 环境：`visus@192.168.29.131`，NixOS 26.05 x86_64，Linux `6.18.57`，`glibc 2.42`，COSMIC Wayland（`WAYLAND_DISPLAY=wayland-1`）
+
+### 旧 X11 收据替代对账表（V-05）
+
+| 债务 / 计划 | 范围 | 原 Linux Native 状态 | PLAN-153 后状态 | 说明 |
+| --- | --- | --- | --- | --- |
+| DEBT-020 / PLAN-139 / PLAN-147 | ChartWidgets（024-charts、narrow、scatter、autocharts） | X11 / WSL（2026-12-04） | **已被 Wayland 轨替代** | Aunix COSMIC Wayland 8/8 通过（0.49s–4.195s）；Linux Vue 缺 Chromium/Playwright 保持开放 |
+| DEBT-011 / PLAN-109 | CollectionView / Thumbnail | `not_run` | **待重测** | 运行器已迁 Wayland，待按需在 Aunix 补跑 |
+| DEBT-013 / PLAN-095 | TaskProgressDialog | `not_run` | **待重测** | 运行器已迁 Wayland，待按需在 Aunix 补跑 |
+| DEBT-014..019 / PLAN-127..130, 137, 138 | DataTableView / DatePicker / SearchField / FontPicker / SearchableSelect / FormField | `not_run` | **待重测** | 运行器已迁 Wayland，待按需在 Aunix 补跑 |
+| DEBT-021 / PLAN-140 | MapView & AutoWeather | `not_run` | **待重测** | 运行器已迁 Wayland，待按需在 Aunix 补跑 |
+| PLAN-082 / PLAN-084 | FileDialog | X11（历史） | **部分已被 Wayland 轨替代（visual-only 通过）/ 完整版待更新虚拟列表断言** | `--visual-only` Aunix Wayland 通过；完整版第 606 行受 PLAN-126 虚拟列表影响待另案更新 |
+| PLAN-085..089, 091..093, 097 | TreeView / Pagination / Numeric / Color / Image / Asset / PropertyInspector / DockLayout / TagInput | X11（历史） | **待重测** | 运行器已迁 Wayland（`verify_dock_layout.py` X11Input 已退役），待按需在 Aunix 重测 |
