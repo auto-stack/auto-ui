@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-12-07
 updated_at: 2026-12-07
 plan_revision: 3
-current_step: 5
+current_step: 6
 total_steps: 7
 depends_on: []
 supersedes_spec_components: []
@@ -102,13 +102,14 @@ Rust cargo 特性（`iced` 0.14 / `winit` 0.30.13）、Windows Rust + Zig 交叉
   - `owner_stage: work`。依赖 T-03。新增 `tests/product/wayland_session.py` 并迁移全部 14 份 `tests/product/verify_*.py`（移除 `WINIT_UNIX_BACKEND=x11`、`WAYLAND_DISPLAY` 删除及 `wmctrl`/`xwininfo`/`xprop`）；修复 Linux Wayland 下 `crates/auto-ui-runtime/src/ui/iced/renderer/host.rs:7388` `frame_pump` 因 `RedrawRequested` 节流导致 `Loading… (ScatterChart)` 卡死的问题（仅 `#[cfg(target_os = "linux")]` 且在 `has_pending_init_work() || has_cpu_continuations()` 门控内补 `16ms` `__frame_pump` tick）。Windows 回归 `verify_chart_widgets.py --backend native --case four-charts` 通过（`2.966s`）；Aunix `bundle-r2`（`manifest_sha256: 6d6d90034f919f7e49c8767c628e42e1e019b1cb2091485428277528b21abda1`）`product` 阶段全部通过：`verify_chart_widgets.py` 8/8（0.49s–4.195s，均 ≤10s）+ `verify_file_dialog.py --visual-only`（10.89s，8 张截图，完整版第 606 行受 PLAN-126 虚拟列表漂移影响在双端均需另案更新），`lingering_processes: 0`。commit `d882d1cc`。AC-04/05。
 - [x] T-05 准备交接证据和规范
   - `owner_stage: work`。依赖 T-04。已更新 `docs/specs/runtime/rq-fidelity-contract.md` §11（SD-01/SD-02）、`D:/autostack/auto-lang/docs/guides/windows-cross-compile-linux-aunix-guide.md`（升级 glibc 动态交叉编译为已验证并沉淀 7 条通用坑点）与本节交接证据及旧 X11 收据对账表（见 §11）。AC-01…05。
-- [ ] T-06 独立复审
-  - `owner_stage: review`。依赖 T-05。重放 V-01…04 的正负例，核规范增量。AC-06。
+- [x] T-06 独立复审
+  - `owner_stage: review`。依赖 T-05。已变基至 `master@c5f66863`（rebased commit `ef699f64fa1b52033dc5a463bbd10efcd4a41a39`）并重放全部门禁：Windows `cargo build -p auto-ui-tools --bin auto-ui-tool` 与 `plan1275_windows_ui_retirement`（2/2）通过；V-01 `cargo tree` 零 `x11|tiny-xlib|xlib|xcb`；`bundle-final`（`manifest_sha256: 3607d864144bc90cab99e144b82e18fd06ed7b777eb3b37728921970c527e080`，87 文件）在 Aunix 重放 `admit`（87/87）、`elf`（V-02 零 X11 符号与 `NEEDED`）、`smoke`（V-03 0.528s 建窗 + 35,016B PNG）、`negative`（3/3 拒绝）、`product`（`verify_chart_widgets.py` 8/8 + `verify_file_dialog.py --visual-only` 10.876s，0 残留进程）全通过。AC-06。
 - [ ] T-07 合入并归档
   - `owner_stage: merge`。依赖 T-06 通过。落主、更新 README/debts、归档及专用树清理。AC-07。
 
 ## 9. 复审记录
 
+2026-12-07 · stage: review · PLAN-153 r3 · outcome: pass · 绑定修订 `auto-ui@ef699f64fa1b52033dc5a463bbd10efcd4a41a39`（基于 `master@c5f66863`）与 `bundle-final`（`manifest_sha256: 3607d864144bc90cab99e144b82e18fd06ed7b777eb3b37728921970c527e080`，87 文件）。Windows 构建 + `plan1275_windows_ui_retirement`（2/2）通过；V-01 零 X11；Aunix V-02/V-03/3 负控/V-04（8/8 chart_widgets + file_dialog visual-only）全通过且 `lingering_processes: 0`；SD-01/SD-02 与跨仓交叉编译指南已核对。next: merge / T-07。
 2026-12-07 · stage: work · PLAN-153 r3 · T-02..T-05 完成，V-01..V-05 与 SD-01/SD-02 及交叉编译指南已更新，进入 T-06 独立复审。
 2026-12-07 · stage: work · PLAN-153 r3 · T-01 完成，基线与 Aunix 环境已实测收敛，进入 T-02。
 2026-12-07 · stage: new · PLAN-153 r2 · outcome: pass（规划交接） · next: work / T-01。已核依赖特性图、运行器 X11 强制点与 1061 交叉先例；Aunix 环境与产物符号待 T-01…03 实测。
