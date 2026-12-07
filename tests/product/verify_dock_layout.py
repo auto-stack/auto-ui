@@ -19,6 +19,7 @@ import threading
 import time
 
 from verify_file_dialog import Session, free_port, owned_tree, sha, windows_for
+from wayland_session import native_vm_command, prepare_native_env
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -127,9 +128,8 @@ class NativeWorkbench(Session):
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port), AUTO_UI_TOOL_BIN=str(args.ui_tool_bin),
                    AUTO_VM_STORAGE_FILE=str(self.storage))
         env.pop("AUTO_OPEN_PATH", None)
-        if os.name != "nt":
-            env.pop("WAYLAND_DISPLAY", None)
-        self.command = [str(args.auto_bin), "run", "-r", "vm"]
+        prepare_native_env(env)
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
         app_path = Path("auto-ui") / EDITOR if app == EDITOR else Path(app)
         self.process = subprocess.Popen(
             self.command, cwd=args.out_dir / "source" / app_path, env=env, stdout=self.log,
@@ -202,8 +202,7 @@ class NativeWorkbench(Session):
 
 
 def x11_window_info(window):
-    return subprocess.check_output(["xwininfo", "-id", window], encoding="utf-8",
-                                   env=dict(os.environ, LC_ALL="C"), timeout=1.5)
+    raise RuntimeError("Wayland-only: X11 xwininfo is removed under PLAN-153")
 
 
 class X11Input:

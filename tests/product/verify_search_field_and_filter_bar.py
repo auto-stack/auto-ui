@@ -35,6 +35,7 @@ from verify_collection_view import BrowserMcp
 from verify_data_table_view import QuietHttp
 from verify_file_dialog import Session, free_port, owned_tree as _legacy_owned_tree, processes as _legacy_processes, require, windows_for
 from verify_pagination import bindable_port
+from wayland_session import close_native_window_linux, native_vm_command, prepare_native_env
 
 
 def processes():
@@ -292,9 +293,8 @@ class Native(Session):
             # lives under the real profile, so only the directory 027 lists is replaced.
             env["USERPROFILE"] = str(fm_home.parent / "home")
             env["HOME"] = str(fm_home.parent / "home")
-        if os.name != "nt":
-            env.pop("WAYLAND_DISPLAY", None)
-            env["WINIT_UNIX_BACKEND"] = "x11"
+        prepare_native_env(env)
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
         self.process = subprocess.Popen(
             self.command,
             cwd=self.out / "source" / CASES[args.case],
@@ -486,7 +486,7 @@ class Native(Session):
             require(owner.value == window["pid"], "the native window changed ownership")
             require(user.PostMessageW(handle, 0x0010, 0, 0), "could not close the owned VM window")
         else:
-            subprocess.run(["wmctrl", "-ic", handle], timeout=2, check=True)
+            close_native_window_linux(self.process, self.owned)
 
 
 class Vue:

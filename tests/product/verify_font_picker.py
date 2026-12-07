@@ -35,6 +35,7 @@ from verify_collection_view import BrowserMcp
 from verify_data_table_view import QuietHttp
 from verify_file_dialog import Session, owned_tree as _legacy_owned_tree, processes as _legacy_processes, require, windows_for
 from verify_pagination import bindable_port
+from wayland_session import close_native_window_linux, native_vm_command, prepare_native_env
 
 
 def processes():
@@ -248,10 +249,15 @@ class Native(Session):
             AUTOUI_MCP_PORT=str(self.port),
             AUTO_VM_STORAGE_FILE=str(self.out / f"vm-storage-{index}.json"),
         )
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
+        env = dict(
+            os.environ,
+            AUTO_UI_TOOL_BIN=str(args.ui_tool_bin),
+            AUTOUI_MCP_PORT=str(self.port),
+            AUTO_VM_STORAGE_FILE=str(self.out / f"vm-storage-{index}.json"),
+        )
         env.pop("AUTOUI_TEST_FIXTURES", None)
-        if os.name != "nt":
-            env.pop("WAYLAND_DISPLAY", None)
-            env["WINIT_UNIX_BACKEND"] = "x11"
+        prepare_native_env(env)
         self.process = subprocess.Popen(
             self.command,
             cwd=self.out / "source" / CASES[args.case],
@@ -431,7 +437,7 @@ class Native(Session):
             require(owner.value == window["pid"], "the native window changed ownership")
             require(user.PostMessageW(handle, 0x0010, 0, 0), "could not close the owned VM window")
         else:
-            subprocess.run(["wmctrl", "-ic", handle], timeout=2, check=True)
+            close_native_window_linux(self.process, self.owned)
 
 
 class Vue:

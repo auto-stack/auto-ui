@@ -7386,6 +7386,8 @@ fn run_session(
                         ),
                     );
                     subs.push(frame_pump_sub(app_id));
+                    #[cfg(target_os = "linux")]
+                    subs.push(app_tick(app_id, "__frame_pump", 16));
                 }
                 // PLAN-735 T-02 轴①：RedrawRequested 送达观测（恒 None
                 // 零消息面）——AUTO_SCHED_DIAG=1 时全程装配。

@@ -26,6 +26,7 @@ from verify_data_table_view import QuietHttp
 from verify_file_dialog import Session, require, windows_for
 from verify_pagination import bindable_port
 from verify_search_field_and_filter_bar import owned_tree
+from wayland_session import close_native_window_linux, native_vm_command, prepare_native_env
 
 PLAN = "PLAN-140"
 REVISION = 1
@@ -220,9 +221,8 @@ class Native(Session):
             env["AUTO_WEATHER_OFFLINE"] = "1"
             env["LOCALAPPDATA"] = str(data_root)
             env["XDG_DATA_HOME"] = str(data_root)
-        if os.name != "nt":
-            env.pop("WAYLAND_DISPLAY", None)
-            env["WINIT_UNIX_BACKEND"] = "x11"
+        prepare_native_env(env)
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
         self.process = subprocess.Popen(
             self.command,
             cwd=self.out / "source" / CASES[args.case],
@@ -282,7 +282,7 @@ class Native(Session):
             if owner.value == window["pid"]:
                 user.PostMessageW(handle, 0x0010, 0, 0)
         else:
-            subprocess.run(["wmctrl", "-ic", handle], timeout=2, check=False)
+            close_native_window_linux(self.process, self.owned)
 
     def close(self, expect_exit=False):
         try:

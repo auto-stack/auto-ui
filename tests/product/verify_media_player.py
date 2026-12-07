@@ -20,6 +20,7 @@ import threading
 import time
 
 from verify_file_dialog import Session, free_port, sha, windows_for
+from wayland_session import close_native_window_linux
 
 REPO = Path(__file__).resolve().parents[2]
 APP_SOURCE = REPO / "examples/media-preview"
@@ -308,7 +309,7 @@ class Native(Session):
         if os.name == "nt":
             assert ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0)
         else:
-            subprocess.run(["wmctrl", "-i", "-c", window], check=True, timeout=2)
+            close_native_window_linux(self.process, self.owned)
         assert self.process.wait(timeout=5) == 0
         import psutil
 

@@ -33,6 +33,7 @@ from verify_data_table_view import QuietHttp
 from verify_file_dialog import Session, require, windows_for
 from verify_pagination import bindable_port
 from verify_search_field_and_filter_bar import owned_tree
+from wayland_session import close_native_window_linux, native_vm_command, prepare_native_env
 
 PLAN = "PLAN-139"
 REVISION = 1
@@ -184,7 +185,7 @@ class Native(Session):
         self.trace = []
         self.port = bindable_port(19500 + (os.getpid() % 400) * 3)
         self.log = (self.out / f"native-{index}.log").open("wb")
-        self.command = [str(args.auto_bin), "run", "-r", "vm"]
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
         env = dict(
             os.environ,
             AUTO_UI_TOOL_BIN=str(args.ui_tool_bin),
@@ -192,9 +193,7 @@ class Native(Session):
             AUTO_VM_STORAGE_FILE=str(self.out / f"vm-storage-{index}.json"),
         )
         env.pop("AUTOUI_TEST_FIXTURES", None)
-        if os.name != "nt":
-            env.pop("WAYLAND_DISPLAY", None)
-            env["WINIT_UNIX_BACKEND"] = "x11"
+        prepare_native_env(env)
         self.process = subprocess.Popen(
             self.command,
             cwd=self.out / "source" / CASES[args.case],
@@ -259,7 +258,7 @@ class Native(Session):
             if owner.value == window["pid"]:
                 user.PostMessageW(handle, 0x0010, 0, 0)
         else:
-            subprocess.run(["wmctrl", "-ic", handle], timeout=2, check=False)
+            close_native_window_linux(self.process, self.owned)
 
     def close(self, expect_exit=False):
         try:

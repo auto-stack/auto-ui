@@ -22,6 +22,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_file_dialog as vfd
+from wayland_session import native_vm_command, prepare_native_env
 
 
 def require(condition, detail):
@@ -59,11 +60,9 @@ class ConsumerSession(vfd.Session):
         for shortcut in ('AUTO_SAVE_PATH', 'AUTO_OPEN_PATH'):
             env.pop(shortcut, None)
             require(shortcut not in os.environ, f'{shortcut} must not be set for this gate')
-        if os.name != 'nt':
-            env['WINIT_UNIX_BACKEND'] = 'x11'
-            env.pop('WAYLAND_DISPLAY', None)
+        prepare_native_env(env)
         self.log = open(out / f'consumer-{index}.log', 'wb')
-        self.command = [str(args.auto_bin), 'run', '-r', 'vm']
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
         self.process = subprocess.Popen(self.command, cwd=app, env=env, stdout=self.log,
                                         stderr=subprocess.STDOUT,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)

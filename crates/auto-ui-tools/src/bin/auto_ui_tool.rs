@@ -66,15 +66,27 @@ fn main() {
             std::process::exit(1);
         }
         [cmd] if cmd == "run-vm" => {
-            let entry = if std::path::Path::new("src/front/app.at").is_file() {
-                "src/front/app.at"
-            } else {
-                "src/app.at"
-            };
-            std::process::exit(run_internal_vm_session(entry));
+            let dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            if let Err(err) = auto_ui_tools::run_vm::run_vm_ui(&dir, Vec::new()) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
         }
-        [cmd, entry] if cmd == "run-vm" => {
-            std::process::exit(run_internal_vm_session(entry));
+        [cmd, dir] if cmd == "run-vm" => {
+            let path = std::path::Path::new(dir);
+            let abs = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                    .join(path)
+            };
+            if let Err(err) = auto_ui_tools::run_vm::run_vm_ui(&abs, Vec::new()) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
         }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {

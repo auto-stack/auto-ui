@@ -28,6 +28,7 @@ FIXTURE_DIRS = (
     "packages/themes",
     "examples/ui/stylekit",
     "packages/file-dialog",
+    "packages/pagination",
 )
 
 IGNORE_NAMES = {

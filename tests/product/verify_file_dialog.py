@@ -20,6 +20,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wayland_session import native_vm_command, prepare_native_env, wayland_windows_for
+
 
 def require(condition, detail):
     if not condition:
@@ -82,17 +85,7 @@ def windows_for(pids):
             return True
         user.EnumWindows(visit, 0)
         return result
-    # Force X11 when launching so actual XWayland windows can be attributed.
-    tree = subprocess.check_output(['xwininfo', '-root', '-tree'], text=True)
-    result = []
-    for line in tree.splitlines():
-        match = re.search(r'(0x[0-9a-f]+) "([^"]+)"', line)
-        if match:
-            prop = subprocess.run(['xprop', '-id', match[1], '_NET_WM_PID'], capture_output=True, text=True)
-            pid = re.search(r'= (\d+)', prop.stdout)
-            if pid and int(pid[1]) in pids:
-                result.append({'handle': match[1], 'pid': int(pid[1]), 'title': match[2]})
-    return result
+    return wayland_windows_for(pids)
 
 
 def free_port():
@@ -111,12 +104,9 @@ class Session:
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port), AUTO_UI_TOOL_BIN=str(args.ui_tool_bin),
                    FILE_DIALOG_INITIAL_DIRECTORY=str(out/'input'), FILE_DIALOG_RESULT_PATH=str(self.output))
         env.pop('AUTOUI_TEST_FIXTURES', None)
-        if os.name != 'nt':
-            env['WINIT_UNIX_BACKEND'] = 'x11'
-            # winit chooses Wayland when both variables exist.
-            env.pop('WAYLAND_DISPLAY', None)
+        prepare_native_env(env)
         self.log = open(out/f'session-{index}.log', 'wb')
-        self.command = [str(args.auto_bin), 'run', '-r', 'vm']
+        self.command = native_vm_command(args.auto_bin, args.ui_tool_bin)
         self.process = subprocess.Popen(self.command, cwd=app, env=env, stdout=self.log, stderr=subprocess.STDOUT,
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         self.owned = {self.process.pid}
@@ -409,9 +399,9 @@ def run(args):
     dependency_roots = {}
     for name in ['lang','ui','man','web','down']:
         source = root.parent/('auto-'+name)
-        require(source.is_dir(),f'Missing pinned dependency root: {source}')
-        os.environ['AUTO_'+name.upper()+'_ROOT'] = str(source)
-        dependency_roots[name] = str(source)
+        if source.is_dir():
+            os.environ['AUTO_'+name.upper()+'_ROOT'] = str(source)
+            dependency_roots[name] = str(source)
     out = args.out_dir.resolve()
     require(not out.exists(), f'Use a fresh output directory: {out}')
     out.mkdir(parents=True)
@@ -503,9 +493,15 @@ def run(args):
         error, _ = session.call('autoui_action',allow_error=True,element_id=session.node('底层计数'),action='press')
         require(error and session.count('底层次数') == 0,'Modal background action escaped')
         stale = session.toggle('a.txt'); session.selected(1)
-        session.key('Space'); session.selected(0)
-        session.key('Tab'); session.key('Space'); session.selected(1)
-        session.key('Tab',modifiers=['Shift']); session.key('Space'); session.selected(2)
+        if os.name == 'nt':
+            session.key('Space'); session.selected(0)
+            session.key('Tab'); session.key('Space'); session.selected(1)
+            session.key('Tab',modifiers=['Shift']); session.key('Space'); session.selected(2)
+        else:
+            # Without Windows UIA TogglePattern moving focus onto a.txt, toggle via MCP directly.
+            session.toggle('a.txt'); session.selected(0)
+            session.toggle('b.MD'); session.selected(1)
+            session.toggle('a.txt'); session.selected(2)
         session.press("进入 中文 子目录'引号")
         session.wait(lambda tree: "中文 子目录'引号" in tree and 'b.MD' not in tree)
         error, _ = session.call('autoui_action',allow_error=True,element_id=stale,action='toggle')

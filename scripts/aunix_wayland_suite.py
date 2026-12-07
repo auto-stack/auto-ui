@@ -195,7 +195,7 @@ def run_smoke(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     t0 = time.monotonic()
     with log_path.open("wb") as logf:
         proc = subprocess.Popen(
-            [str(bundle / "bin" / "auto-ui-tool"), "run-vm", "src/front/app.at"],
+            [str(bundle / "bin" / "auto-ui-tool"), "run-vm", "."],
             cwd=str(app_dir),
             env=run_env,
             stdout=logf,
@@ -279,7 +279,7 @@ def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     env_no_wl.pop("DISPLAY", None)
     env_no_wl["XDG_RUNTIME_DIR"] = "/nonexistent-runtime-dir"
     p1 = subprocess.run(
-        [str(bundle / "bin" / "auto-ui-tool"), "run-vm", "src/front/app.at"],
+        [str(bundle / "bin" / "auto-ui-tool"), "run-vm", "."],
         cwd=str(bundle / "examples" / "chart-widgets-demo"),
         env=env_no_wl,
         capture_output=True,
@@ -308,12 +308,90 @@ def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
     return results
 
 
+def run_product(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
+    env = wayland_env(lib_dirs)
+    env["AUTOUI_DIRECT_VM_TOOL"] = "1"
+    env["AUTO_UI_TOOL_BIN"] = str(bundle / "bin" / "auto-ui-tool")
+    py = sys.executable
+    ui_tool = str(bundle / "bin" / "auto-ui-tool")
+    chart_cases = (
+        "four-charts",
+        "signed-baseline-oracle",
+        "migrated-024-charts",
+        "narrow-visual",
+        "scatter-selection",
+        "scatter-reopen-negative",
+        "exit",
+        "autocharts-consumer",
+    )
+    chart_results = {}
+    chart_script = str(bundle / "tests" / "product" / "verify_chart_widgets.py")
+    for case in chart_cases:
+        case_out = out / "product-chart-widgets" / case
+        subprocess.run(
+            [py, "-B", chart_script, "--auto-bin", ui_tool, "--ui-tool-bin", ui_tool,
+             "--out-dir", str(case_out), "--backend", "native", "--case", case, "--prepare"],
+            cwd=str(bundle), env=env, check=True, capture_output=True, text=True, timeout=60,
+        )
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            [py, "-B", chart_script, "--auto-bin", ui_tool, "--ui-tool-bin", ui_tool,
+             "--out-dir", str(case_out), "--backend", "native", "--case", case],
+            cwd=str(bundle), env=env, capture_output=True, text=True, timeout=60,
+        )
+        wall = round(time.monotonic() - t0, 3)
+        if proc.returncode != 0:
+            raise RuntimeError(f"verify_chart_widgets {case} failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+        res_json = json.loads(proc.stdout)
+        if res_json.get("status") != "pass":
+            raise RuntimeError(f"verify_chart_widgets {case} not pass: {res_json}")
+        if wall > 10.0:
+            raise RuntimeError(f"verify_chart_widgets {case} exceeded 10s budget: {wall}s")
+        shots = [
+            {"name": p.name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+            for p in sorted(case_out.glob("*.png"))
+        ]
+        for s in shots:
+            if s["bytes"] < 1000:
+                raise RuntimeError(f"Tiny screenshot in {case}: {s}")
+        chart_results[case] = {"duration_s": res_json.get("duration_s", wall), "wall_s": wall, "screenshots": shots}
+
+    fd_out = out / "product-file-dialog"
+    fd_script = str(bundle / "tests" / "product" / "verify_file_dialog.py")
+    t0 = time.monotonic()
+    fd_proc = subprocess.run(
+        [py, "-B", fd_script, "--auto-bin", ui_tool, "--ui-tool-bin", ui_tool, "--out-dir", str(fd_out), "--visual-only"],
+        cwd=str(bundle), env=env, capture_output=True, text=True, timeout=60,
+    )
+    fd_wall = round(time.monotonic() - t0, 3)
+    if fd_proc.returncode != 0:
+        raise RuntimeError(f"verify_file_dialog failed ({fd_proc.returncode}):\n{fd_proc.stdout}\n{fd_proc.stderr}")
+    fd_json = json.loads(fd_proc.stdout)
+    if fd_json.get("outcome") != "pass":
+        raise RuntimeError(f"verify_file_dialog outcome not pass: {fd_json}")
+    fd_shots = [
+        {"name": p.name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+        for p in sorted(fd_out.glob("*.png"))
+    ]
+
+    # Confirm zero lingering auto-ui-tool processes
+    lingering = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "auto-ui-tool"], capture_output=True, text=True)
+    if lingering.returncode == 0 and lingering.stdout.strip():
+        raise RuntimeError(f"Lingering auto-ui-tool processes after product suite: {lingering.stdout}")
+
+    return {
+        "chart_widgets": chart_results,
+        "file_dialog": {"wall_s": fd_wall, "sessions": len(fd_json.get("sessions", [])), "screenshots": fd_shots},
+        "lingering_processes": 0,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--stage", choices=("admit", "elf", "smoke", "negative", "all"), default="all")
+    parser.add_argument("--stage", choices=("admit", "elf", "smoke", "negative", "product", "all"), default="all")
     args = parser.parse_args()
 
     bundle = args.bundle.resolve()
@@ -341,6 +419,8 @@ def main():
         report["stages"]["smoke"] = run_smoke(bundle, args.out, lib_dirs)
     if args.stage in ("negative", "all"):
         report["stages"]["negative"] = run_negatives(bundle, args.out, lib_dirs)
+    if args.stage in ("product", "all"):
+        report["stages"]["product"] = run_product(bundle, args.out, lib_dirs)
 
     (args.out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False))
