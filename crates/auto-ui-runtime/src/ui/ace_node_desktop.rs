@@ -3649,13 +3649,23 @@ impl NodeDesktopBridge {
         // PLAN-1273（D-1254-01）：依赖应用自己后端的源走包面的 merged 拓扑——
         // 与 `--project` 同一条装载路径（`back::api` 合同单元 + 进程内后端会话，
         // 零 TCP）。组件面（回放车道）没有后端提供方，也不承载记录列表上的
-        // 所有权读写；此前这类源在 `--source` 上一律装载失败。
+        // 所有权读写；此前这类源在 `--source` 上一律装载失败。split 拓扑下相对
+        // `/api/…` 字面量指向本进程起的回环代理——与示例的 `--project` 分支同一改写
+        // （媒体根改写需要示例的专属参数，不在库里重复）。
         if super::ace_back_api::source_uses_app_backend(std::path::Path::new(path), src)? {
-            return Self::load_app(
-                std::path::Path::new(path),
-                instances,
-                &(str::to_string as fn(&str) -> String),
-            );
+            let rewrite: Box<dyn Fn(&str) -> String + Sync> =
+                match super::ace_state_bridge::checked_back_split_base() {
+                    Some(base) => {
+                        let base = base.trim_end_matches('/').to_string();
+                        Box::new(move |source| {
+                            source
+                                .replace("\"/api/", &format!("\"{base}/api/"))
+                                .replace("'/api/", &format!("'{base}/api/"))
+                        })
+                    }
+                    None => Box::new(|source| source.to_string()),
+                };
+            return Self::load_app(std::path::Path::new(path), instances, rewrite.as_ref());
         }
         // Preserve typed child-event bindings on the package front door.
         let package_source = super::ace_widget_packages::normalize_package_module_placeholders(src);

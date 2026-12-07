@@ -1001,11 +1001,12 @@ fn write_binding(
 /// 后端、也不导入 `back.api` 的源返回 `Ok(false)`（行为不变）。源明明白白
 /// 导入了 `back.api` 而工程里没有合同——具名拒（与包面同一码与文案）。
 pub(super) fn source_uses_app_backend(source_path: &Path, src: &str) -> Result<bool, String> {
+    // 三种导入拼写都算：`use back.api: a, b`、裸 `use back.api`、`use back.api::name`。
+    let api_module = format!("{PACKAGE}.{MODULE}");
     let imports_api = src.lines().any(|line| {
         line.trim_start()
             .strip_prefix("use ")
-            .and_then(|rest| rest.split_once(':'))
-            .is_some_and(|(module, _)| module.trim() == format!("{PACKAGE}.{MODULE}"))
+            .is_some_and(|rest| rest.split([':', ' ']).next().is_some_and(|m| m.trim_end() == api_module))
     });
     let api_at = source_path
         .ancestors()
@@ -1141,6 +1142,19 @@ pub fn get_profile(username str, meta List<int>) User {
         front.join("app.at")
     }
 
+    /// 用完即删的临时工程。
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str, api_at: Option<&str>) -> Scratch {
+        Scratch(scratch_project(tag, api_at).parent().unwrap().parent().unwrap().to_path_buf())
+    }
+
     const SCRATCH_API: &str = "#[api(method = \"GET\", path = \"/api/notes\")]\npub fn list_notes() []Note {\n    return []\n}\n";
 
     #[test]
@@ -1153,35 +1167,58 @@ pub fn get_profile(username str, meta List<int>) User {
 
     #[test]
     fn plan1273_an_imported_back_api_selects_the_app_backend() {
-        let path = scratch_project("import", Some(SCRATCH_API));
-        assert!(source_uses_app_backend(&path, "use back.api: list_notes\nwidget App {}\n").unwrap());
+        let root = scratch("import", Some(SCRATCH_API));
+        let path = root.0.join("src/front/app.at");
+        let path = root.0.join("src/front/app.at");
+        for import in ["use back.api: list_notes", "use back.api", "use back.api::list_notes"] {
+            assert!(
+                source_uses_app_backend(&path, &format!("{import}\nwidget App {{}}\n")).unwrap(),
+                "import spelling `{import}`"
+            );
+        }
+    }
+
+    /// 缺合同时，三种导入拼写都是具名拒。
+    #[test]
+    fn plan1273_every_import_spelling_without_a_contract_is_a_named_rejection() {
+        let root = scratch("nocontract", None);
+        let path = root.0.join("src/front/app.at");
+        for import in ["use back.api: list_notes", "use back.api", "use back.api::list_notes"] {
+            let err = source_uses_app_backend(&path, &format!("{import}\nwidget App {{}}\n"))
+                .expect_err("an import without a contract is a named rejection");
+            assert!(err.contains("source.age.back-api: missing back/api.at"), "`{import}`: {err}");
+        }
     }
 
     /// 组件面的 prep 会收走导入行：只凭「调用了合同端点」也要认出来（015 的形态）。
     #[test]
     fn plan1273_a_call_to_a_contract_endpoint_selects_the_app_backend() {
-        let path = scratch_project("call", Some(SCRATCH_API));
+        let root = scratch("call", Some(SCRATCH_API));
+        let path = root.0.join("src/front/app.at");
         let src = "store S {\n    on { .Init -> { .notes = list_notes().await } }\n}\nwidget App {}\n";
         assert!(source_uses_app_backend(&path, src).unwrap());
     }
 
     #[test]
     fn plan1273_a_local_function_with_the_endpoint_name_is_not_a_backend_call() {
-        let path = scratch_project("local", Some(SCRATCH_API));
+        let root = scratch("local", Some(SCRATCH_API));
+        let path = root.0.join("src/front/app.at");
         let src = "fn list_notes() int { return 0 }\nwidget App { on { .Go -> { .n = list_notes() } } }\n";
         assert!(!source_uses_app_backend(&path, src).unwrap());
     }
 
     #[test]
     fn plan1273_an_unrelated_source_in_a_backend_project_stays_on_the_component_lane() {
-        let path = scratch_project("unrelated", Some(SCRATCH_API));
+        let root = scratch("unrelated", Some(SCRATCH_API));
+        let path = root.0.join("src/front/app.at");
         assert!(!source_uses_app_backend(&path, "widget App { model { var n int = 0 } }\n").unwrap());
     }
 
     /// 没有合同、也没有导入行：无从判断那个调用是端点——留在组件面（施工前行为）。
     #[test]
     fn plan1273_a_bare_call_in_a_project_without_a_contract_stays_on_the_component_lane() {
-        let path = scratch_project("noapi", None);
+        let root = scratch("noapi", None);
+        let path = root.0.join("src/front/app.at");
         assert!(!source_uses_app_backend(&path, ".notes = list_notes().await\n").unwrap());
     }
 
