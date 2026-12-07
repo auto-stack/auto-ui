@@ -370,7 +370,7 @@ fn dec_digit(c str) int {
 // PLAN-148: 单次探测十进制文本：返回 整数位数·10000 + 小数位·100 + 首位；非法返回 -1。
 // 全程原生字符串操作（VM 轨逐字符循环每次调用约 365 步，原生调用约 8 步）。
 // 小数位最多计到 9、整数位数最多计到 12（pack 上限）。
-pub fn dec_probe(s str) -> int {
+pub fn dec_probe(s str) int {
     var t str = s.trim()
     var n int = t.len()
     if n == 0 {
@@ -409,16 +409,16 @@ pub fn dec_probe(s str) -> int {
     return digits * 10000 + scale * 100 + dec_digit(t.substr(sign_len, 1))
 }
 
-pub fn dec_probe_digits(pr int) -> int {
+pub fn dec_probe_digits(pr int) int {
     return idiv(pr, 10000)
 }
 
-pub fn dec_probe_scale(pr int) -> int {
+pub fn dec_probe_scale(pr int) int {
     var rest int = pr - dec_probe_digits(pr) * 10000
     return idiv(rest, 100)
 }
 
-pub fn dec_probe_lead(pr int) -> int {
+pub fn dec_probe_lead(pr int) int {
     var rest int = pr - dec_probe_digits(pr) * 10000
     return rest - dec_probe_scale(pr) * 100
 }
@@ -447,7 +447,7 @@ pub fn pow10f(e int) float {
 
 // PLAN-148: 十进制文本 → scale 位定点整数（多余小数位截断），原生字符串操作。
 // 调用方须先经 dec_probe（或 dec_valid），且 |整数部分| × 10^scale 落在 32 位安全范围内。
-pub fn dec_mant(s str, scale int, p10 int) -> int {
+pub fn dec_mant(s str, scale int, p10 int) int {
     var t str = s.trim()
     var n int = t.len()
     var sign_len int = 0
@@ -498,31 +498,32 @@ pub fn dec_mant(s str, scale int, p10 int) -> int {
 }
 
 // PLAN-148: 整数向下取整除法（b > 0）。
-pub fn idiv(a int, b int) -> int {
-    // 原生整数除法 + 整数修正；不走 float→int 转换（VM 轨该转换在重复调用后不可靠）
+pub fn idiv(a int, b int) int {
+    // 向零取整的整数除法，只用加减乘和除以 2。Native VM 的整除运算符是整数除法，
+    // 生成的 Vue 里却是浮点除法，任意除数会带舍入误差；除以 2 在两边都精确，
+    // 所以用倍增折半的长除法让两条轨道逐位一致。要求 b 大于 0。
     var aa int = a
     var neg bool = false
     if aa < 0 {
         neg = true
         aa = 0 - aa
     }
-    var q int = aa / b
-    var up int = q + 1
-    var uprod int = up * b
-    while uprod <= aa {
-        q = up
-        up = q + 1
-        uprod = up * b
+    var q int = 0
+    var cur int = b
+    var mult int = 1
+    while cur + cur <= aa {
+        cur = cur + cur
+        mult = mult + mult
     }
-    var prod int = q * b
-    while prod > aa {
-        q = q - 1
-        prod = prod - b
+    while mult >= 1 {
+        if aa >= cur {
+            aa = aa - cur
+            q = q + mult
+        }
+        cur = cur / 2
+        mult = mult / 2
     }
     if neg {
-        if prod < aa {
-            q = q + 1
-        }
         q = 0 - q
     }
     return q
@@ -531,7 +532,7 @@ pub fn idiv(a int, b int) -> int {
 // PLAN-148: ±(m/p10 ∓ num/(den·p10)) → 规范化十进制串（最多 9 位小数，去尾零）。
 // 负值取自 m；num/den ≥ 0 加在有理数值上（负 m 时即从幅值中扣除），带借位的
 // 精确长除法，不累加、不经浮点。要求 scale ≤ 6、|m| < 2^29、den ≤ 100。
-pub fn dec_edge_label(m int, num int, den int, scale int) -> str {
+pub fn dec_edge_label(m int, num int, den int, scale int) str {
     var neg bool = false
     var mm int = m
     if mm < 0 {
@@ -601,6 +602,6 @@ pub fn dec_edge_label(m int, num int, den int, scale int) -> str {
     return out + "." + digits
 }
 // PLAN-148: scale 位定点整数 → 规范化十进制串。
-pub fn fmt_scaled(mant int, scale int) -> str {
+pub fn fmt_scaled(mant int, scale int) str {
     return dec_edge_label(mant, 0, 1, scale)
 }

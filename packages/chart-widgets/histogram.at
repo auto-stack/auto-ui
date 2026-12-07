@@ -6,7 +6,7 @@
 // 普通箱左闭右开，唯一末箱含右边界；相同值以 scatter_pad 对称扩域。
 // 分箱结果带稳定箱 ID（b_0…），选择动作绑定 datasetRevision，过期 revision 静默拒绝。
 
-use chart_geom: dec_valid, parse_decimal, dec_probe, dec_probe_scale, dec_probe_digits, dec_probe_lead, dec_mant, pow10, pow10f, idiv, dec_edge_label, fmt_scaled, fmt_coord2
+use chart_geom: dec_valid, dec_probe, dec_probe_scale, dec_probe_digits, dec_probe_lead, dec_mant, pow10, pow10f, idiv, dec_edge_label, fmt_scaled, fmt_coord2
 
 widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: str = "", valueLabel: str = "", binMode: str = "count", binCount: int = 10, binWidth: str = "", color: str = "#2563eb", grid: bool = true, datasetRevision: int = 0, selectedId: str = "", instanceId: str = "histogram", emptyLabel: str = "暂无数据") {
     msg { Init, FocusPrev, FocusNext, CommitFocus, SelectBin(str), BinSelectionRequested(str), ClearSelection(int) }
@@ -260,7 +260,7 @@ widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: 
                     if labs < 0 {
                         labs = 0 - labs
                     }
-                    var padm int = labs / 100
+                    var padm int = idiv(labs, 100)
                     if padm < p10 {
                         padm = p10
                     }
@@ -561,8 +561,14 @@ widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: 
             }
             if sep >= 0 {
                 var pid str = payload.substr(0, sep)
-                var revF float = parse_decimal(payload.substr(sep + 1, plen - sep - 1))
-                var rev int = revF
+                // 修订号按整数文本解析，不经 float（A2TS 轨 float→int 是类型错误，VM 轨也不可靠）
+                var revTxt str = payload.substr(sep + 1, plen - sep - 1)
+                var rev int = -1
+                if dec_valid(revTxt) {
+                    if revTxt.find(".") < 0 {
+                        rev = dec_mant(revTxt, 0, 1)
+                    }
+                }
                 if rev == .activeRevision {
                     if pid == "" {
                         .hasSelection = false
@@ -613,8 +619,14 @@ widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: 
             }
             if sep >= 0 {
                 var pid str = payload.substr(0, sep)
-                var revF float = parse_decimal(payload.substr(sep + 1, plen - sep - 1))
-                var rev int = revF
+                // 修订号按整数文本解析，不经 float（A2TS 轨 float→int 是类型错误，VM 轨也不可靠）
+                var revTxt str = payload.substr(sep + 1, plen - sep - 1)
+                var rev int = -1
+                if dec_valid(revTxt) {
+                    if revTxt.find(".") < 0 {
+                        rev = dec_mant(revTxt, 0, 1)
+                    }
+                }
                 if rev == .activeRevision {
                     if pid == "" {
                         .hasSelection = false

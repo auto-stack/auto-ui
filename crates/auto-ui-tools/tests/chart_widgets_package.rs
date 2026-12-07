@@ -950,6 +950,16 @@ widget DualHistApp {
 }
 "#;
     let mut model = mount_with_charts(consumer);
+    // 两个直方图实例的 Init 在并行测试负载下会分片续跑：先推进到无在途 Init 再读状态
+    for _ in 0..20000 {
+        if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+            break;
+        }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        model.bridge().dispatch_pending_inits(budget);
+        model.bridge().resume_cpu_slices(budget);
+    }
+    let _ = model.view();
     let ids = model.bridge().child_instance_identities_of_type("HistogramChart");
     assert_eq!(ids.len(), 2);
     let left = &ids[0];
