@@ -1391,6 +1391,7 @@ pub fn run_vm_ui_flow(
         // wait_for_fences ← wgpu acquire_texture，栈转储 44964）；dx12 是
         // 最小改动预防面（仅本子进程 env，不污染全局/其它工作负载）。
         // 用户显式设置时尊重之（不覆盖）。
+        #[cfg(windows)]
         if std::env::var_os("WGPU_BACKEND").is_none() {
             session_env.push(("WGPU_BACKEND".to_string(), "dx12".to_string()));
         }

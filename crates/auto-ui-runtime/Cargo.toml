@@ -167,13 +167,27 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 reqwest = { version = "0.12", features = ["blocking", "json", "stream", "multipart", "cookies", "gzip", "brotli"] }
 
 # ── iced 后端（Plan 015/041/414/459/617/683 门面注释随迁自 auto-lang） ──
-iced = { version = "0.14.0", features = ["tokio", "image", "svg", "advanced", "canvas", "unconditional-rendering"] }
+iced = { version = "0.14.0", default-features = false, features = [
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "thread-pool",
+    "linux-theme-detection",
+    "wayland",
+    "tokio",
+    "image",
+    "svg",
+    "advanced",
+    "canvas",
+    "unconditional-rendering",
+] }
 iced_widget = { version = "0.14" }
 iced_futures = { version = "0.14" }
 iced_wgpu = { version = "0.14", optional = true }
 libloading = { version = "0.8", optional = true }
 iced_runtime = { version = "0.14" }
-iced_tiny_skia = { version = "0.14" }
+iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland"] }
 arboard = { version = "3" }
 rfd = { version = "0.15" }
 raw-window-handle = { version = "0.6" }
