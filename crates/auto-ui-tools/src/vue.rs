@@ -9400,7 +9400,28 @@ fn route_embeds_widget_source(sources: &std::collections::BTreeSet<PathBuf>, pat
 fn ace_front(front_dir: &Path) -> AutoResult<Option<AceFront>> {
     #[cfg(feature = "ace-vue")]
     {
-        if std::env::var("AUTO_UI_ACE_VUE").ok().as_deref() != Some("1") {
+        if matches!(
+            std::env::var("AUTO_UI_ACE_VUE")
+                .ok()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("0" | "false" | "no" | "legacy" | "vm")
+        ) {
+            return Err(
+                "ace.vue/legacy-retired: AUTO_UI_ACE_VUE=0/legacy is retired on Windows; omit it or set `1`"
+                    .into(),
+            );
+        }
+        let use_ace = match std::env::var("AUTO_UI_ACE_VUE")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("1" | "true" | "yes" | "ace") => true,
+            None => cfg!(windows),
+            _ => false,
+        };
+        if !use_ace {
             return Ok(None);
         }
         let app_at = front_dir.join("app.at");
@@ -9592,7 +9613,11 @@ fn lane_list_spelling(src: &str) -> String {
             let elem = &after[..gt];
             let tail = &after[gt + 1..];
             if let Some(rest2) = tail.strip_prefix(".new()") {
-                out.push_str(&format!("[]{elem} = []"));
+                if out.trim_end().ends_with('=') {
+                    out.push_str("[]");
+                } else {
+                    out.push_str(&format!("[]{elem} = []"));
+                }
                 rest = rest2;
                 continue;
             }
@@ -9609,7 +9634,28 @@ fn ace_vue_sfcs(
     rt_href_first: &str,
     rt_href_rest: &str,
 ) -> AutoResult<Option<AceVueProducts>> {
-    if std::env::var("AUTO_UI_ACE_VUE").ok().as_deref() != Some("1") {
+    if matches!(
+        std::env::var("AUTO_UI_ACE_VUE")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("0" | "false" | "no" | "legacy" | "vm")
+    ) {
+        return Err(
+            "ace.vue/legacy-retired: AUTO_UI_ACE_VUE=0/legacy is retired on Windows; omit it or set `1`"
+                .into(),
+        );
+    }
+    let use_ace = match std::env::var("AUTO_UI_ACE_VUE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("1" | "true" | "yes" | "ace") => true,
+        None => cfg!(windows),
+        _ => false,
+    };
+    if !use_ace {
         return Ok(None);
     }
     // PLAN-118（T-06）：linked front（widget 级 `use { package: … }` / checked

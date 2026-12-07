@@ -51,13 +51,28 @@ fn p980_010_short_regression_named_reject_legacy_and_mount() {
     );
     let _ = std::fs::remove_dir_all(&ws);
 
-    // ②键未设=legacy 生成（App.vue 含三 handler——主题切换的产物面证据）。
+    // ②键未设：Windows 默认走 ACE 生成（产物含 a2x_str_eq/a2x_rt），且显式 `AUTO_UI_ACE_VUE=0` 具名拒绝。
     let ws = temp_010("keyoff");
     std::env::remove_var("AUTO_UI_ACE_VUE");
-    incremental_compile_changed(&ws, None).expect("legacy generation ok");
+    incremental_compile_changed(&ws, None).expect("default generation ok");
     let app = std::fs::read_to_string(ws.join("gen/front/vue/src/App.vue")).unwrap();
-    for handler in ["function Submit", "function SetTheme", "function SetAccent"] {
-        assert!(app.contains(handler), "legacy artifact has {handler}");
+    if cfg!(windows) {
+        assert!(
+            app.contains("a2x_str_eq") && app.contains("a2x_rt"),
+            "Windows default without AUTO_UI_ACE_VUE must emit ACE artifact"
+        );
+        std::env::set_var("AUTO_UI_ACE_VUE", "0");
+        let retired = incremental_compile_changed(&ws, None)
+            .expect_err("AUTO_UI_ACE_VUE=0 must be refused as retired");
+        std::env::remove_var("AUTO_UI_ACE_VUE");
+        assert!(
+            retired.to_string().contains("ace.vue/legacy-retired"),
+            "unexpected retired error: {retired}"
+        );
+    } else {
+        for handler in ["function Submit", "function SetTheme", "function SetAccent"] {
+            assert!(app.contains(handler), "legacy artifact has {handler}");
+        }
     }
     let _ = std::fs::remove_dir_all(&ws);
 

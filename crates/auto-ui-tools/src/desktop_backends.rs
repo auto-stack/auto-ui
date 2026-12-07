@@ -248,29 +248,49 @@ impl DesktopBackends {
             owns_io,
             managed: Vec::new(),
         };
-        let mut sessions = Vec::new();
+        let mut sessions: Vec<auto_ui_runtime::back_proxy::SessionSpec> = Vec::new();
         let mut routes = Vec::new();
         for app in entries {
             if crate::proc_host::cancelled() {
                 return Err("desktop backend startup cancelled".into());
             }
             if app.managed_process() {
-                // PLAN-133 T-02：独立模式唯一的启动路径——daemon 健康且配置
-                // 可用 → 起受管子进程 → 等就绪 → 才发布路由。任一环节具名失败。
-                let backend = spawn_managed_vm(&app, server_exe)?;
-                routes.push(serde_json::json!({
-                    "id": app.id, "target": format!("http://127.0.0.1:{}", backend.port), "strip": true
-                }));
-                owned.managed.push(backend);
-                continue;
+                #[cfg(windows)]
+                {
+                    return Err(
+                        "ace.backend/vm-retired: managed/vm desktop backend is retired on Windows; use Rust or shared ACE provider"
+                            .into(),
+                    );
+                }
+                #[cfg(not(windows))]
+                {
+                    // PLAN-133 T-02：独立模式唯一的启动路径——daemon 健康且配置
+                    // 可用 → 起受管子进程 → 等就绪 → 才发布路由。任一环节具名失败。
+                    let backend = spawn_managed_vm(&app, server_exe)?;
+                    routes.push(serde_json::json!({
+                        "id": app.id, "target": format!("http://127.0.0.1:{}", backend.port), "strip": true
+                    }));
+                    owned.managed.push(backend);
+                    continue;
+                }
             }
             if app.profile == "vm" {
-                sessions.push(auto_ui_runtime::back_proxy::SessionSpec {
-                    app_id: app.id.clone(),
-                    back_entry: auto_lang_core::config::resolve_back_api(&app.root)
-                        .ok_or("missing VM backend contract")?,
-                });
-                continue;
+                #[cfg(windows)]
+                {
+                    return Err(
+                        "ace.backend/vm-retired: managed/vm desktop backend is retired on Windows; use Rust or shared ACE provider"
+                            .into(),
+                    );
+                }
+                #[cfg(not(windows))]
+                {
+                    sessions.push(auto_ui_runtime::back_proxy::SessionSpec {
+                        app_id: app.id.clone(),
+                        back_entry: auto_lang_core::config::resolve_back_api(&app.root)
+                            .ok_or("missing VM backend contract")?,
+                    });
+                    continue;
+                }
             }
             // 共享 provider 应用：不起自有后端、不碰其端口，直接路由到
             // 已核验身份的 daemon（Notes 主窗口 / Vue 桌面 API 去重）。

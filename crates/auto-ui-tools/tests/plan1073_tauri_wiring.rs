@@ -80,20 +80,40 @@ fn generate(
 
 #[test]
 fn p1073_generate_ui_tauri_runs_the_ace_vue_lane_with_backend_and_ipc() {
-    // ── ① Key off: the legacy frontend generator, plus the IPC client and the
-    //       backend crate from the same call.
+    // ── ① Key off: on Windows defaults to ACE Vue; on non-Windows runs legacy.
     let ws0 = temp_project("proj", "tauri");
     std::env::remove_var("AUTO_UI_ACE_VUE");
+    if cfg!(windows) {
+        std::fs::write(ws0.join("src/front/app.at"), STATE_ONLY).expect("state-only source");
+    }
     generate(&ws0).expect("generate_ui(tauri) with the lane key off");
     let app0 = std::fs::read_to_string(ws0.join("gen/front/vue/src/App.vue")).unwrap();
-    assert!(
-        !app0.contains("./a2x_rt.mjs"),
-        "legacy track carries no a2x_rt import"
-    );
-    assert!(
-        !ws0.join("gen/front/vue/src/a2x_rt.mjs").exists(),
-        "legacy track writes no rt module"
-    );
+    if cfg!(windows) {
+        assert!(
+            app0.contains("./a2x_rt.mjs"),
+            "Windows default carries a2x_rt import"
+        );
+        assert!(
+            ws0.join("gen/front/vue/src/a2x_rt.mjs").is_file(),
+            "Windows default writes rt module"
+        );
+        std::env::set_var("AUTO_UI_ACE_VUE", "0");
+        let retired = generate(&ws0).expect_err("AUTO_UI_ACE_VUE=0 must be refused as retired");
+        std::env::remove_var("AUTO_UI_ACE_VUE");
+        assert!(
+            retired.to_string().contains("ace.vue/legacy-retired"),
+            "unexpected retired error: {retired}"
+        );
+    } else {
+        assert!(
+            !app0.contains("./a2x_rt.mjs"),
+            "legacy track carries no a2x_rt import"
+        );
+        assert!(
+            !ws0.join("gen/front/vue/src/a2x_rt.mjs").exists(),
+            "legacy track writes no rt module"
+        );
+    }
     assert!(
         ws0.join("gen/back/rust/Cargo.toml").is_file(),
         "backend crate generated"

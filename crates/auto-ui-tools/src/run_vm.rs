@@ -285,7 +285,18 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
         }
         return result;
     }
-    auto_ui_runtime::run_file_dynamic_ui(code, path)
+    #[cfg(windows)]
+    {
+        let _ = (code, path);
+        Err(
+            "ace.ui/vm-retired: legacy VM dynamic UI is retired on Windows; use AUTO_UI_ENGINE=ace|a2r|ac"
+                .into(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        auto_ui_runtime::run_file_dynamic_ui(code, path)
+    }
 }
 
 const CHECKED_DESKTOP_APP_ID: &str = "checked-desktop";
@@ -1308,21 +1319,10 @@ pub fn run_vm_ui_flow(
             }
             child
         } else {
-            // VM+VM split: AutoVM HTTP server as backend.
-            // PLAN-026 T-05: ready 失败显式中止(不进组件构建/Init)。
-            if !start_vm_server(project_dir, front_seed.as_deref()) {
-                if proc_host::cancelled() {
-                    return Ok(FlowEnd::Cancelled);
-                }
-                return Err("AutoVM backend not ready; aborting before UI init".into());
-            }
-            if std::env::var_os("AUTO_HTTP_BASE").is_none() {
-                std::env::set_var(
-                    "AUTO_HTTP_BASE",
-                    format!("http://127.0.0.1:{}", crate::util::http_port()),
-                );
-            }
-            None
+            return Err(
+                "ace.backend/vm-retired: split-mode VM HTTP backend is retired on Windows; use `rust` or merged AV"
+                    .into(),
+            );
         }
     } else {
         if !scoped_file_manager {

@@ -35,6 +35,17 @@ fn main() {
         // PLAN-815 T-05 R2（R2-01）：内部 VM 会话执行臂——仅由宿主自身
         // 经 `proc_host` spawn 消费，不进 --help/客户端文档。
         [flag, entry] if flag == "--internal-vm-exec" => {
+            if cfg!(windows)
+                && !matches!(
+                    std::env::var("AUTO_UI_ENGINE").ok().as_deref(),
+                    Some("ace" | "a2r" | "ac")
+                )
+            {
+                eprintln!(
+                    "ace.ui/vm-retired: --internal-vm-exec requires AUTO_UI_ENGINE=ace|a2r|ac on Windows (legacy VM is retired)"
+                );
+                std::process::exit(1);
+            }
             std::process::exit(run_internal_vm_session(entry));
         }
         // PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口——同 `--internal-vm-exec`
@@ -47,8 +58,11 @@ fn main() {
         // `auto service --server vm` 同一服务入口（service 模式，Ready 翻转带
         // 服务身份）；监听端口与宿主后端配置（地址/受管凭据）只经该子进程 env
         // 投递（AUTO_HTTP_PORT）。
-        [flag, entry] if flag == "--internal-vm-http-server" => {
-            std::process::exit(run_internal_vm_http_server(entry));
+        [flag, _entry] if flag == "--internal-vm-http-server" => {
+            eprintln!(
+                "ace.ui/vm-http-retired: --internal-vm-http-server is retired on Windows; use ACE AV or Rust service"
+            );
+            std::process::exit(1);
         }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
@@ -232,6 +246,7 @@ fn run_internal_vm_session_ace(entry: &str) -> i32 {
 /// 大栈线程上执行 `api.at`。service 模式下 bind 完成即翻 Ready 并带服务身份
 /// （`/__auto/health/ready` 200）——宿主以此判定就绪。失败以非零码结束；宿主
 /// 在就绪窗口内观察到退出即具名失败，不落入进程内后端。
+#[allow(dead_code)]
 fn run_internal_vm_http_server(entry: &str) -> i32 {
     let Some(port) = std::env::var("AUTO_HTTP_PORT")
         .ok()

@@ -111,23 +111,35 @@ const ABSENT_SRC: &str = "widget S {\n    msg Msg { Set(int) }\n\n    model {\n 
 
 #[test]
 fn p980_ace_vue_tool_wiring_key_gate_and_named_rejects() {
-    // ── ①键未设：负控源走 legacy 道（Ok，无 lane 判据）——零行为变化。
+    // ── ①键未设：Windows 默认走 ACE Vue 道；非 Windows 走 legacy 道。
     let ws0 = temp_workspace("key-off");
     std::env::remove_var("AUTO_UI_ACE_VUE");
-    let n = incremental_compile_changed(&ws0, None).expect("legacy track ok");
+    let n = incremental_compile_changed(&ws0, None).expect("default track ok");
     assert!(n > 0, "002 has incremental outputs");
     let app0 = std::fs::read_to_string(ws0.join("gen/front/vue/src/App.vue")).unwrap();
-    assert!(
-        !app0.contains("./a2x_rt.mjs"),
-        "legacy track carries no a2x_rt import"
-    );
-    assert!(
-        !ws0.join("gen/front/vue/src/a2x_rt.mjs").exists(),
-        "legacy track writes no rt module"
-    );
-    assert!(!ws0.join("gen/front/vue/src/a2x_rt.d.mts").exists());
-    let legacy = VueProject::from_workspace(&ws0).expect("legacy root project");
-    assert!(legacy.shadcn_components.iter().any(|name| name == "button"));
+    if cfg!(windows) {
+        assert!(
+            app0.contains("./a2x_rt.mjs"),
+            "Windows default track carries a2x_rt import"
+        );
+        assert!(
+            ws0.join("gen/front/vue/src/a2x_rt.mjs").is_file(),
+            "Windows default track writes rt module"
+        );
+        VueProject::from_workspace(&ws0).expect("ace root project");
+    } else {
+        assert!(
+            !app0.contains("./a2x_rt.mjs"),
+            "legacy track carries no a2x_rt import"
+        );
+        assert!(
+            !ws0.join("gen/front/vue/src/a2x_rt.mjs").exists(),
+            "legacy track writes no rt module"
+        );
+        assert!(!ws0.join("gen/front/vue/src/a2x_rt.d.mts").exists());
+        let legacy = VueProject::from_workspace(&ws0).expect("root project");
+        assert!(legacy.shadcn_components.iter().any(|name| name == "button"));
+    }
     let _ = std::fs::remove_dir_all(&ws0);
 
     // ── ②键在场：002 增量道 App.vue=产品 lane 产物 + 官方 rt 落盘。
@@ -431,10 +443,27 @@ fn p980_ace_vue_tool_wiring_key_gate_and_named_rejects() {
     assert!(!routed_vue.join("components/ChartLegend.vue").exists());
     let _ = std::fs::remove_dir_all(&routed);
 
-    // ── ⑤键未设：同一缺席源恢复 legacy Ok（拒绝只在键下收紧）。
+    // ── ⑤键未设：Windows 默认走 ACE（同一缺席源继续具名拒绝），显式 `AUTO_UI_ACE_VUE=0` 具名退役拒绝。
     std::env::remove_var("AUTO_UI_ACE_VUE");
     let ws3 = temp_workspace("absent-key-off");
     std::fs::write(ws3.join("src/front/app.at"), ABSENT_SRC).unwrap();
-    incremental_compile_changed(&ws3, None).expect("key off: legacy track accepts it");
+    if cfg!(windows) {
+        let err = incremental_compile_changed(&ws3, None)
+            .expect_err("Windows default ACE lane refuses unsupported absent source");
+        assert!(
+            err.to_string().contains("ace-vue"),
+            "unexpected error: {err}"
+        );
+        std::env::set_var("AUTO_UI_ACE_VUE", "0");
+        let retired = incremental_compile_changed(&ws3, None)
+            .expect_err("AUTO_UI_ACE_VUE=0 must be refused as retired");
+        std::env::remove_var("AUTO_UI_ACE_VUE");
+        assert!(
+            retired.to_string().contains("ace.vue/legacy-retired"),
+            "unexpected retired error: {retired}"
+        );
+    } else {
+        incremental_compile_changed(&ws3, None).expect("key off: legacy track accepts it");
+    }
     let _ = std::fs::remove_dir_all(&ws3);
 }

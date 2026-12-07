@@ -410,11 +410,9 @@ pub fn run_vue_flow(
     } else if checked_viewer {
         println!("  Image Viewer is waiting for AUTO_IMAGE_VIEWER_ROOT");
     } else if backend_impl == "vm" {
-        // Vue+VM: AutoVM HTTP server as backend.
-        crate::run_vm::start_vm_server(
-            root_dir,
-            req.and_then(|r| crate::util::request_front_dir(root_dir, r))
-                .as_deref(),
+        return Err(
+            "ace.backend/vm-retired: AUTO_BACKEND_IMPL=vm is retired on Windows; use `rust` or `av`"
+                .into(),
         );
     } else {
         // Vue+Rust: a2r-generated Rust axum server.
