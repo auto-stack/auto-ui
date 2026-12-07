@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-153
-status: executing
+status: archived
 feature_name: 纯 Wayland 窗口栈与 Aunix Linux 验收
 author: [Codex]
 created_at: 2026-12-07
 updated_at: 2026-12-07
 plan_revision: 3
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: []
 supersedes_spec_components: []
@@ -104,8 +104,8 @@ Rust cargo 特性（`iced` 0.14 / `winit` 0.30.13）、Windows Rust + Zig 交叉
   - `owner_stage: work`。依赖 T-04。已更新 `docs/specs/runtime/rq-fidelity-contract.md` §11（SD-01/SD-02）、`D:/autostack/auto-lang/docs/guides/windows-cross-compile-linux-aunix-guide.md`（升级 glibc 动态交叉编译为已验证并沉淀 7 条通用坑点）与本节交接证据及旧 X11 收据对账表（见 §11）。AC-01…05。
 - [x] T-06 独立复审
   - `owner_stage: review`。依赖 T-05。已变基至 `master@c5f66863`（rebased commit `ef699f64fa1b52033dc5a463bbd10efcd4a41a39`）并重放全部门禁：Windows `cargo build -p auto-ui-tools --bin auto-ui-tool` 与 `plan1275_windows_ui_retirement`（2/2）通过；V-01 `cargo tree` 零 `x11|tiny-xlib|xlib|xcb`；`bundle-final`（`manifest_sha256: 3607d864144bc90cab99e144b82e18fd06ed7b777eb3b37728921970c527e080`，87 文件）在 Aunix 重放 `admit`（87/87）、`elf`（V-02 零 X11 符号与 `NEEDED`）、`smoke`（V-03 0.528s 建窗 + 35,016B PNG）、`negative`（3/3 拒绝）、`product`（`verify_chart_widgets.py` 8/8 + `verify_file_dialog.py --visual-only` 10.876s，0 残留进程）全通过。AC-06。
-- [ ] T-07 合入并归档
-  - `owner_stage: merge`。依赖 T-06 通过。落主、更新 README/debts、归档及专用树清理。AC-07。
+- [x] T-07 合入并归档
+  - `owner_stage: merge`。依赖 T-06 通过。已更新 `debts.md`（DEBT-020 与运行器迁移进展）、归档本计划至 `docs/plans/archived/153-wayland-only-linux-window-stack-and-aunix-acceptance.md`，合入 `master` 并清理 `D:/autostack/.wt/ui-153/` 专用工作树与 `codex/plan-153-dev` 分支。AC-07。
 
 ## 9. 复审记录
 
