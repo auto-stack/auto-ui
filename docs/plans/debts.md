@@ -248,6 +248,7 @@
 - **状态**为待补验。Linux native VM 与 Linux Vue 均记录为 `not_run`。
 - **责任方**为 AutoUI 统一 Linux 开发与验收。
 - **关闭条件**为在 VMware 的目标自制发行版上按 109 的 V-01…09 运行适用用例，分别验证独立组件、027 FileManager、AssetPicker 和 029 Gallery。保留真实窗口或浏览器、MCP 操作、实际状态读回、失败清理、退出重开的证据，记录工具和源码版本。
+- **进展（PLAN-153，2026-12-07）**：关联运行器 `tests/product/verify_*.py` 已随 PLAN-153 迁至纯 Wayland 通道（`tests/product/wayland_session.py`，移除 `WINIT_UNIX_BACKEND=x11`/`wmctrl`），待按需在 Aunix 补跑。
 
 ## DEBT-012 MCP 快照同步的按需/限流（PLAN-112 T-10）
 
@@ -268,36 +269,42 @@
 - **来源**为 PLAN-127 r3。用户于 2026-12-01 先后指定 Linux 原生与 Linux Vue 随统一 Linux 验收进行。
 - **状态**为两轨均 `deferred / not_run`。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_data_table_view.py` 运行 PLAN-127 §6 的 V-01…04 适用用例。原生使用 `--backend native` 和 `auto run -r vm`，Vue 使用 `--backend vue` 并分别记录 Playwright 和浏览器 MCP。覆盖独立表格、026 Database、正常和失效操作、实际业务读回、截图、退出重开和进程端口回收，每例运行时间不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_data_table_view.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
 
 ## DEBT-015 DatePicker / DateRangePicker 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
 
 - **来源**为 PLAN-128 r1。2026-12-01 用户授权四项实施时未指定 Linux runner 与浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已通过同一矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_date_picker_and_date_range_picker.py` 运行 `--backend native` 与 `--backend vue` 的适用用例（脚本在非 Windows 原生下显式返回 not_run），并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖单日期/范围提交、无效与越界、键盘、边界与配置错误、外部更新、负控、016 消费者、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_date_picker_and_date_range_picker.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
 
 ## DEBT-016 SearchField / FilterBar 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
 
 - **来源**为 PLAN-129 r1。2026-11-26 制定计划与 2026-12-02 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 8 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_search_field_and_filter_bar.py` 运行 `--backend native` 与 `--backend vue` 的适用用例（脚本在非 Windows 原生下显式返回 not_run），并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖 live/submit 对照、组合输入、草稿保留、完整筛选映射、配置错误、负控、027 与 AssetBrowser 消费者、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_search_field_and_filter_bar.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
 
 ## DEBT-017 FontPicker 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
 
 - **来源**为 PLAN-130 r1。2026-11-26 制定计划与 2026-12-02 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方；原生 `input` 也没有 `onkeydown.escape` 接缝。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 10 例矩阵），原生 Escape 用例 `not_run`（Vue 轨用真实 DOM 键盘覆盖）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_font_picker.py` 运行 `--backend native` 与 `--backend vue` 的适用用例（脚本在非 Windows 原生下显式返回 not_run），并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖真实字体预览（至少两种已装载字体可区分）、不可用/加载中/未知 previewKey 失败占位、同名按 ID、键盘跳过、搜索折叠、撤权与恢复、配置错误、双实例、重开、reading-settings 消费者、截图、退出重开与进程端口回收，每例不超过 10 秒。Linux 侧字体集合按该发行版记录（以 DejaVu 族作同角色夹具）。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_font_picker.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
 
 ## DEBT-018 SearchableSelect 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
 
 - **来源**为 PLAN-137 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 8 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_searchable_select.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖同名选项按 ID 选择、禁用跳过、清空与拒绝、IME 与键盘 Esc/焦点返回、同 revision 重排废弃旧动作、隔离 AutoCharts CSV 类别映射、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_searchable_select.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
 
 ## DEBT-019 FormFieldLayout 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
 
 - **来源**为 PLAN-138 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 9 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_form_field.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖同名双字段独立关系、校验失败焦点与负控、PromptDialog 与 PropertyInspector 迁移消费者、NumericField/DatePicker/SearchableSelect 组合、截图、退出重开与进程端口回收，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_form_field.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
 
 ## DEBT-020 ChartWidgets 的 Linux 平台验收与 Vue 浏览器 MCP 驱动
 
@@ -305,9 +312,11 @@
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 驱动已完成同一 6 例矩阵）。责任方为 AutoUI 统一 Linux 验收。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_chart_widgets.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，并为 Vue 补一次 `--driver mcp --browser-mcp-config <config>` 的同一矩阵。覆盖四图种切换、带符号值域 `y0` 零基线（`<= 1.0` 逻辑像素）、`024-charts` 迁移消费、隔离 AutoCharts CSV 映射/保存重开/SVG 导出、`420x560` 窄屏无横向溢出截图与退出清理，每例不超过 10 秒。补验收据记录实际命令、源码和工具版本。
 - **进展（PLAN-147，2026-12-04）**：`verify_chart_widgets.py` 的 Vue 浏览器 MCP 驱动已可运行（框架修复见 `d74cf9c3`），提供方采用固定版本 `@playwright/mcp@0.0.86` stdio（配置与 WSL 内 Linux Vue 环境搭建见归档计划 T-05 运行前提）；ScatterChart 的 `narrow-visual` 与 `scatter-selection` 已在 Linux Vue 两驱动下通过。本债务仍开放：139 的六例矩阵尚未在 Linux 与浏览器 MCP 下补跑。
+- **进展（PLAN-153，2026-12-07）**：Linux Native 轨已于 Aunix COSMIC Wayland（`WAYLAND_DISPLAY=wayland-1`，`bundle-final` SHA-256 `3607d864144bc90cab99e144b82e18fd06ed7b777eb3b37728921970c527e080`，`auto-ui@ef699f64`）实测通过 `verify_chart_widgets.py` 全部 8/8 用例（0.49s–4.191s，0 残留进程）；Aunix 当前无 Chromium/Playwright（仅 `firefox 158.0`），Linux Vue 轨仍保持开放。
 
 ## DEBT-021 MapView 与 AutoWeather 联动的 Linux 平台验收、Vue 浏览器 MCP 与 AutoWeather `vue-tsc`
 
 - **来源**为 PLAN-140 r2。2026-12-03 交付时本机未配置 Linux runner 与 Vue 浏览器 MCP 提供方，且 `auto-weather/src/front/app.at` 既有 `.get()` 语法在 `vue-tsc` 报 TS2339（已用 `RUST_MIN_STACK=16777216` 验证 `auto gen` 通过，且 Windows Native VM `autoweather-city-sync` 实机通过）。
 - **状态**为 Linux native VM、Linux Vue 两轨 `not_run`，Windows Vue 的浏览器 MCP 驱动 `not_run`（Playwright 已完成 `map-view-demo`/`narrow` 5/5 矩阵），`auto-weather` Vue `vue-tsc` 待清既有 `.get()` 写法。责任方为 AutoUI 统一 Linux 验收与 AutoWeather Vue 适配。
 - **关闭条件**为在 VMware 的项目自研 Linux 发行版用 `tests/product/verify_map_view.py` 运行 `--backend native` 与 `--backend vue` 的适用用例，为 Vue 补一次 `--driver mcp --browser-mcp-config <config>`，并把 `auto-weather` 既有 `.get()` 迁移为数组索引后跑通 Vue `autoweather-city-sync`。每例不超过 10 秒，补验收据记录实际命令、源码和工具版本。
+- **进展（PLAN-153，2026-12-07）**：`verify_map_view.py` 已迁至纯 Wayland 通道（`wayland_session.py`），待按需在 Aunix 补跑。
