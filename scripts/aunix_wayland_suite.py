@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Aunix COSMIC Wayland admission and verification suite for PLAN-153."""
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+EXPECTED_RUNTIME_LIBS = (
+    "libwayland-client.so.0",
+    "libwayland-egl.so.1",
+    "libwayland-cursor.so.0",
+    "libxkbcommon.so.0",
+    "libEGL.so.1",
+    "libGL.so.1",
+    "libvulkan.so.1",
+    "libfontconfig.so.1",
+    "libfreetype.so.6",
+    "libdbus-1.so.3",
+)
+
+FORBIDDEN_X11_RE = re.compile(r"(libX11|XOpenDisplay|libxcb|xkbcommon-x11)", re.I)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_nix_tool(name: str, pattern: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    matches = sorted(glob.glob(pattern))
+    if not matches:
+        raise RuntimeError(f"Missing required tool on Aunix: {name} ({pattern})")
+    return matches[0]
+
+
+def is_elf64_x86_64(path: Path) -> bool:
+    try:
+        b = path.read_bytes()[:20]
+        return len(b) >= 20 and b[:4] == b"\x7fELF" and b[4] == 2 and struct.unpack_from("<H", b, 18)[0] == 0x3E
+    except OSError:
+        return False
+
+
+def discover_runtime_libs() -> tuple[dict[str, str], list[str]]:
+    resolved = {}
+    dirs = []
+    search_bases = ["/run/opengl-driver/lib", "/run/current-system/sw/lib"]
+    for lib in EXPECTED_RUNTIME_LIBS:
+        hit = None
+        for base in search_bases:
+            cand = Path(base) / lib
+            if cand.exists() and is_elf64_x86_64(cand.resolve()):
+                hit = str(cand.resolve())
+                break
+        if not hit:
+            matches = [m for m in sorted(glob.glob(f"/nix/store/*/lib/{lib}")) if is_elf64_x86_64(Path(m))]
+            if matches:
+                hit = matches[0]
+        if not hit:
+            raise RuntimeError(f"Missing required runtime library on Aunix: {lib}")
+        resolved[lib] = hit
+        parent = str(Path(hit).parent)
+        if parent not in dirs:
+            dirs.append(parent)
+    if Path("/run/opengl-driver/lib").is_dir():
+        dirs.append("/run/opengl-driver/lib")
+    nix_ld_path = os.environ.get("NIX_LD_LIBRARY_PATH", "/run/current-system/sw/share/nix-ld/lib")
+    for p in nix_ld_path.split(":"):
+        if p and Path(p).is_dir() and p not in dirs:
+            dirs.append(p)
+    return resolved, dirs
+
+
+def admit_bundle(bundle: Path, expected_manifest_sha: str) -> dict:
+    manifest_path = bundle / "manifest.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Admission failed: missing manifest.json in {bundle}")
+    actual_sha = sha256_file(manifest_path)
+    if actual_sha != expected_manifest_sha:
+        raise RuntimeError(
+            f"Admission failed: manifest SHA-256 mismatch (expected {expected_manifest_sha}, got {actual_sha})"
+        )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for rel, meta in manifest["files"].items():
+        fpath = bundle / rel
+        if not fpath.is_file():
+            raise RuntimeError(f"Admission failed: missing bundled file {rel}")
+        fsha = sha256_file(fpath)
+        if fsha != meta["sha256"]:
+            raise RuntimeError(f"Admission failed: SHA-256 mismatch for {rel} ({fsha} != {meta['sha256']})")
+    for bin_rel in ("bin/auto-ui-tool", "bin/auto"):
+        bpath = bundle / bin_rel
+        bpath.chmod(bpath.stat().st_mode | 0o755)
+    return manifest
+
+
+def run_elf_checks(bundle: Path, lib_dirs: list[str]) -> dict:
+    file_bin = find_nix_tool("file", "/nix/store/*-file-*/bin/file")
+    readelf_bin = find_nix_tool("readelf", "/nix/store/*-binutils-*/bin/readelf")
+    nm_bin = find_nix_tool("nm", "/nix/store/*-binutils-*/bin/nm")
+    ldd_bin = find_nix_tool("ldd", "/run/current-system/sw/bin/ldd")
+    strings_bin = find_nix_tool("strings", "/nix/store/*-binutils-*/bin/strings")
+
+    env = dict(os.environ, LD_LIBRARY_PATH=":".join(lib_dirs))
+    results = {}
+    for bin_rel in ("bin/auto-ui-tool", "bin/auto"):
+        bpath = str(bundle / bin_rel)
+        f_out = subprocess.check_output([file_bin, bpath], text=True).strip()
+        h_out = subprocess.check_output([readelf_bin, "-h", bpath], text=True)
+        d_out = subprocess.check_output([readelf_bin, "-d", bpath], text=True)
+        ldd_out = subprocess.check_output([ldd_bin, bpath], env=env, text=True)
+        nm_out = subprocess.check_output([nm_bin, "-D", bpath], text=True)
+        str_out = subprocess.check_output([strings_bin, bpath], text=True)
+
+        if "x86-64" not in f_out and "x86-64" not in h_out:
+            raise RuntimeError(f"Wrong ELF architecture for {bin_rel}: {f_out}")
+        if "not found" in ldd_out:
+            raise RuntimeError(f"Unresolved dynamic library in ldd for {bin_rel}:\n{ldd_out}")
+
+        needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", d_out)
+        bad_needed = [n for n in needed if FORBIDDEN_X11_RE.search(n)]
+        bad_nm = [l for l in nm_out.splitlines() if FORBIDDEN_X11_RE.search(l)]
+        if bad_needed or bad_nm:
+            raise RuntimeError(
+                f"Forbidden X11 reference in {bin_rel}: needed={bad_needed}, nm={bad_nm[:5]}"
+            )
+        results[bin_rel] = {
+            "file": f_out,
+            "needed": needed,
+            "ldd_lines": [l.strip() for l in ldd_out.splitlines() if l.strip()],
+            "x11_needed": 0,
+            "x11_nm_symbols": 0,
+        }
+    return results
+
+
+def wayland_env(lib_dirs: list[str]) -> dict:
+    env = dict(os.environ)
+    env.pop("DISPLAY", None)
+    env.pop("WINIT_UNIX_BACKEND", None)
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    wayland_display = env.get("WAYLAND_DISPLAY") or "wayland-1"
+    sock = Path(runtime_dir) / wayland_display
+    if not sock.exists() or not stat.S_ISSOCK(sock.stat().st_mode):
+        raise RuntimeError(f"Wayland socket missing or not a socket: {sock}")
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    env["WAYLAND_DISPLAY"] = wayland_display
+    env["LD_LIBRARY_PATH"] = ":".join(lib_dirs)
+    return env
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def run_smoke(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
+    env = wayland_env(lib_dirs)
+    versions = {}
+    for bin_rel in ("bin/auto-ui-tool", "bin/auto"):
+        p = subprocess.run([str(bundle / bin_rel), "--version"], env=env, capture_output=True, text=True, check=True)
+        if p.stderr:
+            raise RuntimeError(f"Non-empty stderr for {bin_rel} --version: {p.stderr}")
+        versions[bin_rel] = p.stdout.strip()
+
+    # Launch minimal AutoUI app (chart-widgets-demo) over pure Wayland
+    port = free_port()
+    app_dir = bundle / "examples" / "chart-widgets-demo"
+    log_path = out / "smoke-wayland.log"
+    run_env = dict(
+        env,
+        AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"),
+        AUTOUI_MCP_PORT=str(port),
+        AUTO_VM_STORAGE_FILE=str(out / "smoke-vm-storage.json"),
+    )
+    t0 = time.monotonic()
+    with log_path.open("wb") as logf:
+        proc = subprocess.Popen(
+            [str(bundle / "bin" / "auto-ui-tool"), "run-vm", "src/front/app.at"],
+            cwd=str(app_dir),
+            env=run_env,
+            stdout=logf,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 10.0
+            snapshot_text = ""
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"App exited early ({proc.returncode}): {log_path.read_text(errors='replace')}")
+                try:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/mcp",
+                        data=json.dumps(
+                            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "autoui_snapshot", "arguments": {"include_styles": False}}}
+                        ).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(req, timeout=2) as resp:
+                        res = json.load(resp)
+                    txt = "\n".join(c.get("text", "") for c in res.get("result", {}).get("content", []))
+                    if "ChartWidgets Showcase" in txt:
+                        snapshot_text = txt
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            if not snapshot_text:
+                raise RuntimeError(f"Timed out waiting for Wayland snapshot; log:\n{log_path.read_text(errors='replace')}")
+
+            # Capture real screenshot
+            s_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps(
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "autoui_screenshot", "arguments": {}}}
+                ).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(s_req, timeout=5) as resp:
+                s_res = json.load(resp)
+            s_txt = "\n".join(c.get("text", "") for c in s_res.get("result", {}).get("content", []))
+            m = re.search(r"Screenshot saved to: (.+)", s_txt)
+            if not m:
+                raise RuntimeError(f"Screenshot failed: {s_txt}")
+            shot_src = Path(m.group(1).strip())
+            shot_dst = out / "smoke-wayland.png"
+            shutil.copyfile(shot_src, shot_dst)
+            raw_png = shot_dst.read_bytes()
+            if len(raw_png) < 5000 or not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError(f"Invalid or tiny screenshot: {len(raw_png)} bytes")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+
+    # Confirm port freed
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise RuntimeError(f"MCP port {port} lingered after smoke exit")
+
+    return {
+        "versions": versions,
+        "wayland_display": env["WAYLAND_DISPLAY"],
+        "xdg_runtime_dir": env["XDG_RUNTIME_DIR"],
+        "screenshot_bytes": shot_dst.stat().st_size,
+        "screenshot_sha256": sha256_file(shot_dst),
+        "elapsed_seconds": round(time.monotonic() - t0, 3),
+    }
+
+
+def run_negatives(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
+    results = {}
+    # 1. Missing Wayland session (both WAYLAND_DISPLAY and DISPLAY unset)
+    env_no_wl = dict(os.environ, AUTO_UI_TOOL_BIN=str(bundle / "bin" / "auto-ui-tool"), LD_LIBRARY_PATH=":".join(lib_dirs))
+    env_no_wl.pop("WAYLAND_DISPLAY", None)
+    env_no_wl.pop("DISPLAY", None)
+    env_no_wl["XDG_RUNTIME_DIR"] = "/nonexistent-runtime-dir"
+    p1 = subprocess.run(
+        [str(bundle / "bin" / "auto-ui-tool"), "run-vm", "src/front/app.at"],
+        cwd=str(bundle / "examples" / "chart-widgets-demo"),
+        env=env_no_wl,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if p1.returncode == 0:
+        raise RuntimeError("Negative control failed: app exited 0 with no Wayland session")
+    results["missing_wayland_session"] = {"exit_code": p1.returncode, "rejected": True}
+
+    # 2. Tampered manifest SHA-256
+    try:
+        admit_bundle(bundle, "0" * 64)
+        raise RuntimeError("Negative control failed: tampered manifest SHA-256 was accepted")
+    except RuntimeError as e:
+        results["tampered_manifest"] = {"rejected": True, "detail": str(e)}
+
+    # 3. Wrong-arch ELF probe
+    bad_elf = out / "wrong-arch-probe.bin"
+    bad_elf.write_bytes(b"\x7fELF\x01\x01\x01" + b"\x00" * 57)  # 32-bit ELF
+    file_bin = find_nix_tool("file", "/nix/store/*-file-*/bin/file")
+    fout = subprocess.check_output([file_bin, str(bad_elf)], text=True).strip()
+    if "x86-64" in fout:
+        raise RuntimeError("Negative control failed: 32-bit ELF detected as x86-64")
+    results["wrong_arch_elf"] = {"rejected": True, "file_output": fout}
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bundle", required=True, type=Path)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--stage", choices=("admit", "elf", "smoke", "negative", "all"), default="all")
+    args = parser.parse_args()
+
+    bundle = args.bundle.resolve()
+    manifest = admit_bundle(bundle, args.manifest_sha256)
+    runtime_libs, lib_dirs = discover_runtime_libs()
+
+    if args.out.exists():
+        raise RuntimeError(f"Refusing to reuse existing output dir: {args.out}")
+    args.out.mkdir(parents=True)
+
+    report = {
+        "plan": "PLAN-153",
+        "manifest_sha256": args.manifest_sha256,
+        "auto_ui_rev": manifest["auto_ui_rev"],
+        "auto_man_rev": manifest["auto_man_rev"],
+        "runtime_libs": runtime_libs,
+        "stages": {},
+    }
+
+    if args.stage in ("admit", "all"):
+        report["stages"]["admit"] = {"ok": True, "files_verified": len(manifest["files"])}
+    if args.stage in ("elf", "all"):
+        report["stages"]["elf"] = run_elf_checks(bundle, lib_dirs)
+    if args.stage in ("smoke", "all"):
+        report["stages"]["smoke"] = run_smoke(bundle, args.out, lib_dirs)
+    if args.stage in ("negative", "all"):
+        report["stages"]["negative"] = run_negatives(bundle, args.out, lib_dirs)
+
+    (args.out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

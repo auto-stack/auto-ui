@@ -26,7 +26,8 @@ fn main() {
             println!(
                 "{} {} — UI engineering tool host (M815-A: describe/validate_project; T-05: generate_ui/run_ui)\n\
                  Usage: auto-ui-tool            serve framed I-TOOL protocol on stdio\n\
-                        auto-ui-tool --version  print tool version",
+                        auto-ui-tool --version  print tool version\n\
+                        auto-ui-tool run-vm [entry]  run VM/Wayland/MCP app directly",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -63,6 +64,17 @@ fn main() {
                 "ace.ui/vm-http-retired: --internal-vm-http-server is retired on Windows; use ACE AV or Rust service"
             );
             std::process::exit(1);
+        }
+        [cmd] if cmd == "run-vm" => {
+            let entry = if std::path::Path::new("src/front/app.at").is_file() {
+                "src/front/app.at"
+            } else {
+                "src/app.at"
+            };
+            std::process::exit(run_internal_vm_session(entry));
+        }
+        [cmd, entry] if cmd == "run-vm" => {
+            std::process::exit(run_internal_vm_session(entry));
         }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
