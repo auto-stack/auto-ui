@@ -3646,6 +3646,17 @@ impl NodeDesktopBridge {
         use ace_core::source::age_package::{
             FILE_LIST_BINDING, FILE_MUTATE_BINDING, FILE_OPEN_BINDING,
         };
+        // PLAN-1273（D-1254-01）：依赖应用自己后端的源走包面的 merged 拓扑——
+        // 与 `--project` 同一条装载路径（`back::api` 合同单元 + 进程内后端会话，
+        // 零 TCP）。组件面（回放车道）没有后端提供方，也不承载记录列表上的
+        // 所有权读写；此前这类源在 `--source` 上一律装载失败。
+        if super::ace_back_api::source_uses_app_backend(std::path::Path::new(path), src)? {
+            return Self::load_app(
+                std::path::Path::new(path),
+                instances,
+                &(str::to_string as fn(&str) -> String),
+            );
+        }
         // Preserve typed child-event bindings on the package front door.
         let package_source = super::ace_widget_packages::normalize_package_module_placeholders(src);
         let package_src = package_source.as_str();

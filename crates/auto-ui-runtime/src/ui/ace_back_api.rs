@@ -992,6 +992,64 @@ fn write_binding(
     Ok(())
 }
 
+/// PLAN-1273（D-1254-01）：`--source` 的源是否依赖**应用自己的后端**——
+/// 工程根下有 `src/back/api.at`，且源要么导入 `back.api`，要么调用了合同里
+/// 声明、而源里没有本地定义的端点。
+///
+/// 组件面的 prep 在合并 store 时会收走 `use back.api:` 行，所以不能只看导入；
+/// 「调用了合同端点而不是本地函数」与包面处理模块别名是同一判据。没有工程
+/// 后端、也不导入 `back.api` 的源返回 `Ok(false)`（行为不变）。源明明白白
+/// 导入了 `back.api` 而工程里没有合同——具名拒（与包面同一码与文案）。
+pub(super) fn source_uses_app_backend(source_path: &Path, src: &str) -> Result<bool, String> {
+    let imports_api = src.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("use ")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(module, _)| module.trim() == format!("{PACKAGE}.{MODULE}"))
+    });
+    let api_at = source_path
+        .ancestors()
+        .find(|p| p.join("pac.at").is_file())
+        .and_then(|root| {
+            ["src/back/api.at", "src/api.at"]
+                .into_iter()
+                .map(|rel| root.join(rel))
+                .find(|path| path.is_file())
+        });
+    let Some(api_at) = api_at else {
+        if imports_api {
+            return Err(format!(
+                "source.age.back-api: missing back/api.at ({} imports back.api)",
+                source_path.display()
+            ));
+        }
+        return Ok(false);
+    };
+    Ok(imports_api || {
+        std::fs::read_to_string(&api_at)
+            .map(|text| {
+                text.lines().any(|line| {
+                    let Some(rest) = line
+                        .trim()
+                        .strip_prefix("pub fn ")
+                        .or_else(|| line.trim().strip_prefix("fn "))
+                    else {
+                        return false;
+                    };
+                    let Some((name, after)) = rest.split_once('(') else {
+                        return false;
+                    };
+                    let name = name.trim();
+                    identifier(name)
+                        && after.contains('{')
+                        && !src.contains(&format!("fn {name}("))
+                        && src.contains(&format!("{name}("))
+                })
+            })
+            .unwrap_or(false)
+    })
+}
+
 /// PLAN-115 r2 integration: the PLAN-115 prep carries its own contract inliner;
 /// master builds a `back::api` unit through `append_contract`. This stub keeps the
 /// prep call-site compiling while the inline path is disabled.
@@ -1062,6 +1120,69 @@ pub fn get_profile(username str, meta List<int>) User {
         );
         assert!(!out.contains("json.stringify({meta: arg0})"), "{out}");
         assert!(out.contains("Http.get_json(url)"), "{out}");
+    }
+
+    /// PLAN-1273：在系统临时目录里搭一个最小工程，返回入口文件路径。
+    fn scratch_project(tag: &str, api_at: Option<&str>) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "auto-ui-p1273-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let front = root.join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::write(root.join("pac.at"), "name: scratch\n").unwrap();
+        if let Some(api) = api_at {
+            std::fs::create_dir_all(root.join("src/back")).unwrap();
+            std::fs::write(root.join("src/back/api.at"), api).unwrap();
+        }
+        front.join("app.at")
+    }
+
+    const SCRATCH_API: &str = "#[api(method = \"GET\", path = \"/api/notes\")]\npub fn list_notes() []Note {\n    return []\n}\n";
+
+    #[test]
+    fn plan1273_a_source_without_a_project_root_cannot_resolve_its_backend_import() {
+        let path = std::env::temp_dir().join("auto-ui-p1273-orphan-app.at");
+        let err = source_uses_app_backend(&path, "use back.api: list_notes\n")
+            .expect_err("an import without a contract is a named rejection");
+        assert!(err.contains("source.age.back-api: missing back/api.at"), "{err}");
+    }
+
+    #[test]
+    fn plan1273_an_imported_back_api_selects_the_app_backend() {
+        let path = scratch_project("import", Some(SCRATCH_API));
+        assert!(source_uses_app_backend(&path, "use back.api: list_notes\nwidget App {}\n").unwrap());
+    }
+
+    /// 组件面的 prep 会收走导入行：只凭「调用了合同端点」也要认出来（015 的形态）。
+    #[test]
+    fn plan1273_a_call_to_a_contract_endpoint_selects_the_app_backend() {
+        let path = scratch_project("call", Some(SCRATCH_API));
+        let src = "store S {\n    on { .Init -> { .notes = list_notes().await } }\n}\nwidget App {}\n";
+        assert!(source_uses_app_backend(&path, src).unwrap());
+    }
+
+    #[test]
+    fn plan1273_a_local_function_with_the_endpoint_name_is_not_a_backend_call() {
+        let path = scratch_project("local", Some(SCRATCH_API));
+        let src = "fn list_notes() int { return 0 }\nwidget App { on { .Go -> { .n = list_notes() } } }\n";
+        assert!(!source_uses_app_backend(&path, src).unwrap());
+    }
+
+    #[test]
+    fn plan1273_an_unrelated_source_in_a_backend_project_stays_on_the_component_lane() {
+        let path = scratch_project("unrelated", Some(SCRATCH_API));
+        assert!(!source_uses_app_backend(&path, "widget App { model { var n int = 0 } }\n").unwrap());
+    }
+
+    /// 没有合同、也没有导入行：无从判断那个调用是端点——留在组件面（施工前行为）。
+    #[test]
+    fn plan1273_a_bare_call_in_a_project_without_a_contract_stays_on_the_component_lane() {
+        let path = scratch_project("noapi", None);
+        assert!(!source_uses_app_backend(&path, ".notes = list_notes().await\n").unwrap());
     }
 
     #[test]
