@@ -86,8 +86,10 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
     let area = read_pkg("area_chart.at");
     let donut = read_pkg("donut_chart.at");
     let scatter = read_pkg("scatter_chart.at");
+    let histogram = read_pkg("histogram.at");
     mount_source(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}
+{}",
         strip_imports(&geom),
         consumer,
         strip_imports(&frame),
@@ -96,12 +98,22 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
         strip_imports(&area),
         strip_imports(&donut),
         strip_imports(&scatter),
+        strip_imports(&histogram),
     ))
 }
 
 fn read(model: &DynamicComponent, ty: &str, field: &str) -> Value {
     let ids = model.bridge().child_instance_identities_of_type(ty);
-    assert!(!ids.is_empty(), "missing child instance of type {ty}");
+    if ids.is_empty() {
+        let all: Vec<String> = model
+            .bridge()
+            .child_instance_identities()
+            .iter()
+            .map(|id| format!("{id}={:?}", model.bridge().child_instance_widget_name(id)))
+            .collect();
+        let view = format!("{:?}", model.view());
+        panic!("missing child instance of type {ty}; have {all:?}; view tail {}", &view[view.len().saturating_sub(600)..]);
+    }
     model.bridge().read_instance_state(&ids[0], field).unwrap()
 }
 
@@ -276,6 +288,8 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
     for ex in [
         "examples/chart-widgets-demo",
         "examples/chart-widgets-narrow",
+        "examples/chart-widgets-scatter",
+        "examples/chart-widgets-histogram",
         "examples/chart-widgets-autocharts",
         "examples/ui/stylekit",
         "examples/ui/024-charts",
@@ -286,6 +300,8 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
     for ex in [
         "examples/chart-widgets-demo",
         "examples/chart-widgets-narrow",
+        "examples/chart-widgets-scatter",
+        "examples/chart-widgets-histogram",
         "examples/chart-widgets-autocharts",
         "examples/ui/024-charts",
     ] {
@@ -320,6 +336,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
                 "AreaChart.vue",
                 "DonutChart.vue",
                 "ScatterChart.vue",
+                "HistogramChart.vue",
             ] {
                 assert!(
                     project.output_dir.join("src/components").join(vue_file).is_file(),
@@ -586,6 +603,9 @@ fn v08_autocharts_consumer_vue_codegen_with_scatter_chart() {
     project
         .generate()
         .unwrap_or_else(|e| panic!("auto-charts Vue codegen failed: {e}"));
+    let has_histogram = auto_charts_dir
+        .join("vendor/chart_widgets/histogram.at")
+        .is_file();
     if cfg!(windows) {
         let app_vue = project.output_dir.join("src/App.vue");
         assert!(app_vue.is_file(), "auto-charts missing generated src/App.vue");
@@ -594,12 +614,398 @@ fn v08_autocharts_consumer_vue_codegen_with_scatter_chart() {
             app_src.contains("AcePackageView") && app_src.contains("scatter_chart"),
             "auto-charts App.vue missing bundled AcePackageView / scatter_chart"
         );
+        if has_histogram {
+            assert!(
+                app_src.contains("histogram"),
+                "auto-charts App.vue missing bundled histogram"
+            );
+        }
     } else {
         assert!(
             project.output_dir.join("src/components/ScatterChart.vue").is_file(),
             "auto-charts missing generated ScatterChart.vue"
         );
+        if has_histogram {
+            assert!(
+                project.output_dir.join("src/components/HistogramChart.vue").is_file(),
+                "auto-charts missing generated HistogramChart.vue"
+            );
+        }
     }
     let _ = fs::remove_dir_all(&tmp);
 }
 
+
+// PLAN-148: 独立 Decimal 分箱 oracle（i128 定点算术，与组件实现无共享代码）。
+// 返回 (lo, hi, 末箱含右边界, 计数)；边界按精确有理数截断到 10^-9。
+fn oracle_histogram(rows: &[&str], width_mode: bool, bins: usize, width: &str) -> Vec<(String, String, bool, usize)> {
+    fn split(s: &str) -> (i128, usize) {
+        let (neg, body) = match s.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, s.trim_start_matches('+')),
+        };
+        let (ip, fp) = body.split_once('.').unwrap_or((body, ""));
+        let mant: i128 = format!("{ip}{fp}").parse().unwrap();
+        (if neg { -mant } else { mant }, fp.len())
+    }
+    let scale = rows
+        .iter()
+        .map(|r| split(r).1)
+        .chain(width_mode.then(|| split(width).1))
+        .max()
+        .unwrap();
+    let pow = |e: i32| 10i128.pow(e as u32);
+    let vals: Vec<i128> = rows.iter().map(|r| split(r).0 * pow(scale as i32 - split(r).1 as i32)).collect();
+    let (mut lo, mut hi) = (*vals.iter().min().unwrap(), *vals.iter().max().unwrap());
+    if lo == hi {
+        // scatter_pad: max(1, |v|·0.01)，定点整数
+        let pad = (lo.abs() / 100).max(pow(scale as i32));
+        lo -= pad;
+        hi += pad;
+    }
+    let span = hi - lo;
+    let n = if width_mode {
+        let w = split(width).0 * pow(scale as i32 - split(width).1 as i32);
+        let whole = span / w;
+        if span % w == 0 { whole } else { whole + 1 }
+    } else {
+        bins as i128
+    };
+    let n = n.max(1) as usize;
+    // 第 k 条边界：箱数模式 lo + k·span/n（分子/分母保留），箱宽模式 lo + k·w
+    let edge = |k: usize| -> (i128, i128) {
+        if width_mode {
+            let w = split(width).0 * pow(scale as i32 - split(width).1 as i32);
+            (lo + w * k as i128, 0)
+        } else {
+            let t = span * k as i128;
+            (lo + t / n as i128, t % n as i128)
+        }
+    };
+    let label = |(m, num): (i128, i128)| -> String {
+        let den: i128 = if width_mode { 1 } else { n as i128 };
+        // 有理数 m + num/den 截断到 10^-9（i128 除法向零截断，与符号无关）
+        let total = (m * den + num) * 10i128.pow(9 - scale as u32) / den;
+        let sign = if total < 0 { "-" } else { "" };
+        let total = total.abs();
+        let ip = total / 1_000_000_000;
+        let fp = format!("{:09}", total % 1_000_000_000);
+        let fp = fp.trim_end_matches('0');
+        if fp.is_empty() { format!("{sign}{ip}") } else { format!("{sign}{ip}.{fp}") }
+    };
+    let mut out: Vec<(String, String, bool, usize)> = (0..n)
+        .map(|k| (label(edge(k)), label(edge(k + 1)), k == n - 1, 0))
+        .collect();
+    for v in vals {
+        let k = if v >= hi {
+            n - 1
+        } else if width_mode {
+            let w = split(width).0 * pow(scale as i32 - split(width).1 as i32);
+            ((v - lo) / w).max(0) as usize
+        } else {
+            ((v - lo) * n as i128 / span).max(0) as usize
+        };
+        out[k].3 += 1;
+    }
+    out
+}
+
+struct HistBin {
+    lo: String,
+    hi: String,
+    right_closed: bool,
+    count: i64,
+}
+
+fn parse_bins(summary: &str) -> Vec<HistBin> {
+    if summary.is_empty() {
+        return Vec::new();
+    }
+    summary
+        .split(';')
+        .map(|entry| {
+            let (_id, rest) = entry.split_once(":[").expect("bin entry must have ':['");
+            let (range, count) = rest.rsplit_once(':').expect("bin entry must have count");
+            let right_closed = range.ends_with(']');
+            let range = &range[..range.len() - 1];
+            let (lo, hi) = range.split_once(',').expect("bin range must have ','");
+            HistBin {
+                lo: lo.to_string(),
+                hi: hi.to_string(),
+                right_closed,
+                count: count.parse().expect("bin count must be an integer"),
+            }
+        })
+        .collect()
+}
+
+fn mount_histogram(props: &str, rows: &str) -> DynamicComponent {
+    let source = format!(
+        r#"widget HistApp {{
+    model {{
+        k List<str> = ["v", "w"]
+        rowsM List = [{rows}]
+    }}
+    view {{
+        col {{
+            histogram-chart ({props}) {{}}
+        }}
+    }}
+}}"#
+    );
+    let model = mount_with_charts(&source);
+    // 10,000 行 × 100 箱的 Init 需要多片 CPU 续跑：直接经 bridge 推进续跑片
+    // （帧泵按 8ms 轮窗口限流，单元测试载体无帧循环），以「无在途 Init /
+    // 无 CPU 续跑」为收尾条件（错误与空态挂载的箱数本来就是 0）。
+    for _ in 0..20000 {
+        if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+            break;
+        }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        model.bridge().dispatch_pending_inits(budget);
+        model.bridge().resume_cpu_slices(budget);
+    }
+    let _ = model.view();
+    model
+}
+
+fn hist_state(model: &DynamicComponent, field: &str) -> Value {
+    read(model, "HistogramChart", field)
+}
+
+fn hist(id: &str, model: &DynamicComponent, f: &str) -> Value {
+    model.bridge().read_instance_state(id, f).unwrap()
+}
+
+fn hist_summary(model: &DynamicComponent) -> String {
+    hist_state(model, "binsSummary").to_astr().to_string()
+}
+
+fn assert_matches_oracle(model: &DynamicComponent, rows: &[&str], width_mode: bool, bins: usize, width: &str) {
+    let summary = hist_summary(model);
+    assert_eq!(hist_state(model, "paramError"), Value::Bool(false), "{summary}");
+    let got = parse_bins(&summary);
+    let exp = oracle_histogram(rows, width_mode, bins, width);
+    assert_eq!(got.len(), exp.len(), "bin count mismatch in {summary}");
+    let total: i64 = got.iter().map(|b| b.count).sum();
+    assert_eq!(total, rows.len() as i64, "counts must sum to sample size: {summary}");
+    for (g, e) in got.iter().zip(exp.iter()) {
+        assert_eq!(g.lo, e.0, "lo mismatch: {summary}");
+        assert_eq!(g.hi, e.1, "hi mismatch: {summary}");
+        assert_eq!(g.right_closed, e.2, "right-closed mismatch: {summary}");
+        assert_eq!(g.count, e.3 as i64, "count mismatch: {summary}");
+    }
+    assert_eq!(hist_state(model, "totalCount"), Value::Int(rows.len() as i32));
+    // 相邻箱共享边界，唯一末箱含右边界
+    for w in got.windows(2) {
+        assert_eq!(w[0].hi, w[1].lo, "adjacent bins must share an edge: {summary}");
+        assert!(!w[0].right_closed, "only the last bin may include its right edge: {summary}");
+    }
+    assert!(got.last().unwrap().right_closed, "last bin must include right edge: {summary}");
+}
+
+#[test]
+fn v09_histogram_binning_edges_counts_and_errors() {
+    // 1. 主 oracle：域 [0,0.4]、箱宽 0.2 → 计数 [2,3]
+    let primary = ["0", "0.1", "0.2", "0.3", "0.4"];
+    let primary_rows = "[\"0\"],[\"0.1\"],[\"0.2\"],[\"0.3\"],[\"0.4\"]";
+    let m = mount_histogram(
+        "keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"width\", binWidth: \"0.2\", datasetRevision: 1",
+        primary_rows,
+    );
+    let bins = parse_bins(&hist_summary(&m));
+    assert_eq!(
+        bins.iter().map(|b| (b.lo.as_str(), b.hi.as_str(), b.right_closed, b.count)).collect::<Vec<_>>(),
+        vec![("0", "0.2", false, 2), ("0.2", "0.4", true, 3)]
+    );
+    assert_eq!(hist_state(&m, "widthStr"), Value::Str("0.2".into()));
+    assert_eq!(hist_state(&m, "loStr"), Value::Str("0".into()));
+    assert_eq!(hist_state(&m, "hiStr"), Value::Str("0.4".into()));
+    assert_matches_oracle(&m, &primary, true, 0, "0.2");
+
+    // 2. 二进制累加落错箱的正例：箱宽 0.1，0.1/0.2/0.3 各落一箱
+    let acc = ["0", "0.1", "0.2", "0.3"];
+    let acc_rows = "[\"0\"],[\"0.1\"],[\"0.2\"],[\"0.3\"]";
+    for w in ["0.1", "0.3", "0.7"] {
+        let m = mount_histogram(
+            &format!("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"width\", binWidth: \"{w}\", datasetRevision: 1"),
+            acc_rows,
+        );
+        assert_matches_oracle(&m, &acc, true, 0, w);
+    }
+    let m = mount_histogram("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"width\", binWidth: \"0.1\"", acc_rows);
+    assert_eq!(
+        parse_bins(&hist_summary(&m)).iter().map(|b| b.count).collect::<Vec<_>>(),
+        vec![1, 1, 2]
+    );
+
+    // 3. 负数、小数与尾随零归一（"0.30" 与 "0.3" 同箱）
+    let neg = ["-2.5", "-1", "0", "1.5", "2.5", "0.3", "0.30", "-0.05"];
+    let neg_rows = "[\"-2.5\"],[\"-1\"],[\"0\"],[\"1.5\"],[\"2.5\"],[\"0.3\"],[\"0.30\"],[\"-0.05\"]";
+    for n in [1usize, 2, 3, 7, 10, 100] {
+        let m = mount_histogram(&format!("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"count\", binCount: {n}"), neg_rows);
+        assert_matches_oracle(&m, &neg, false, n, "");
+    }
+    for w in ["0.5", "1", "2.75"] {
+        let m = mount_histogram(&format!("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"width\", binWidth: \"{w}\""), neg_rows);
+        assert_matches_oracle(&m, &neg, true, 0, w);
+    }
+
+    // 4. 全同值：scatter_pad 对称扩域，全部样本落中间箱
+    let same = ["7", "7", "7", "7"];
+    let same_rows = "[\"7\"],[\"7\"],[\"7\"],[\"7\"]";
+    let m = mount_histogram("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"count\", binCount: 4", same_rows);
+    let bins = parse_bins(&hist_summary(&m));
+    assert_eq!(bins.iter().map(|b| b.count).collect::<Vec<_>>(), vec![0, 0, 4, 0]);
+    assert_eq!(bins[2].lo, "7");
+    assert_eq!(bins[2].hi, "7.5");
+    assert_matches_oracle(&m, &same, false, 4, "");
+    let m = mount_histogram("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"width\", binWidth: \"0.5\"", same_rows);
+    assert_matches_oracle(&m, &same, true, 0, "0.5");
+
+    // 5. 空数据 → 空态；缺列 / 非法参数 / 非法数值 → 具名错误
+    let m = mount_histogram("keysText: .k, rowsText: .rowsM, valueKey: \"v\"", "");
+    assert_eq!(hist_state(&m, "emptyData"), Value::Bool(true));
+    assert_eq!(hist_state(&m, "paramError"), Value::Bool(false));
+    assert_eq!(hist_state(&m, "binsSummary"), Value::Str("".into()));
+    for (props, needle) in [
+        ("valueKey: \"missing\"", "数值列不存在"),
+        ("valueKey: \"v\", binMode: \"count\", binCount: 0", "箱数须在 1 到 100 之间"),
+        ("valueKey: \"v\", binMode: \"count\", binCount: 101", "箱数须在 1 到 100 之间"),
+        ("valueKey: \"v\", binMode: \"width\", binWidth: \"\"", "箱宽不能为空"),
+        ("valueKey: \"v\", binMode: \"width\", binWidth: \"0\"", "箱宽必须为正数"),
+        ("valueKey: \"v\", binMode: \"width\", binWidth: \"-1\"", "箱宽必须为正数"),
+        ("valueKey: \"v\", binMode: \"width\", binWidth: \"abc\"", "箱宽不是合法数值"),
+        ("valueKey: \"v\", binMode: \"width\", binWidth: \"0.001\"", "超过 100 上限"),
+        ("valueKey: \"v\", binMode: \"foo\"", "分箱模式非法"),
+    ] {
+        let m = mount_histogram(&format!("keysText: .k, rowsText: .rowsM, {props}"), primary_rows);
+        assert_eq!(hist_state(&m, "paramError"), Value::Bool(true), "{props} must be a named parameter error");
+        let text = hist_state(&m, "errorText").to_astr().to_string();
+        assert!(text.contains(needle), "{props}: expected {needle}, got {text}");
+        assert_eq!(hist_state(&m, "binsSummary"), Value::Str("".into()));
+    }
+    let m = mount_histogram("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"count\", binCount: 5", "[\"0\"],[\"n/a\"]");
+    assert_eq!(hist_state(&m, "paramError"), Value::Bool(true));
+    assert!(hist_state(&m, "errorText").to_astr().to_string().contains("非法数值"));
+
+    // 6. 10,000 行上限夹具：末行把值域扩到 1000，全部样本进入计数
+    let mut rows = String::new();
+    let mut oracle_rows: Vec<String> = Vec::new();
+    for i in 0..9999 {
+        let v = format!("{}.{}", i % 97 / 10, i % 10);
+        rows.push_str(&format!("[\"{v}\"],"));
+        oracle_rows.push(v);
+    }
+    rows.push_str("[\"1000\"]");
+    oracle_rows.push("1000".to_string());
+    let refs: Vec<&str> = oracle_rows.iter().map(String::as_str).collect();
+    for n in [10usize, 100] {
+        let m = mount_histogram(&format!("keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"count\", binCount: {n}"), &rows);
+        assert_matches_oracle(&m, &refs, false, n, "");
+        assert_eq!(hist_state(&m, "loStr"), Value::Str("0".into()));
+        assert_eq!(hist_state(&m, "hiStr"), Value::Str("1000".into()));
+    }
+
+    // 7. 几何：max=3 → 频数轴上限 4；高 240·c/4，宽 480/n
+    let m = mount_histogram(
+        "keysText: .k, rowsText: .rowsM, valueKey: \"v\", binMode: \"width\", binWidth: \"0.2\"",
+        primary_rows,
+    );
+    assert_eq!(hist_state(&m, "yMax"), Value::Int(4));
+    assert_eq!(hist_state(&m, "yTick4"), Value::Str("4".into()));
+    let geom: Vec<(f64, f64, f64, f64)> = hist_state(&m, "geomSummary")
+        .to_astr()
+        .to_string()
+        .split(';')
+        .map(|e| {
+            let p: Vec<f64> = e.split(',').map(|v| v.parse().unwrap()).collect();
+            (p[0], p[1], p[2], p[3])
+        })
+        .collect();
+    let near = |a: f64, b: f64| assert!((a - b).abs() <= 0.01, "{a} != {b}");
+    near(geom[0].0, 56.0);
+    near(geom[0].1, 140.0);
+    near(geom[0].2, 240.0);
+    near(geom[0].3, 120.0);
+    near(geom[1].0, 296.0);
+    near(geom[1].1, 80.0);
+    near(geom[1].3, 180.0);
+}
+
+#[test]
+fn v10_histogram_selection_focus_stale_revision_and_dual_instance() {
+    let consumer = r#"
+widget DualHistApp {
+    model {
+        k List<str> = ["v", "w"]
+        rowsM List = [["0"], ["0.1"], ["0.2"], ["0.3"], ["0.4"]]
+    }
+    view {
+        col {
+            histogram-chart (keysText: .k, rowsText: .rowsM, valueKey: "v", binMode: "width", binWidth: "0.2", datasetRevision: 3, instanceId: "left") {}
+            histogram-chart (keysText: .k, rowsText: .rowsM, valueKey: "v", binMode: "count", binCount: 5, datasetRevision: 7, instanceId: "right", selectedId: "b_4") {}
+        }
+    }
+}
+"#;
+    let mut model = mount_with_charts(consumer);
+    let ids = model.bridge().child_instance_identities_of_type("HistogramChart");
+    assert_eq!(ids.len(), 2);
+    let left = &ids[0];
+    let right = &ids[1];
+    assert_eq!(hist(left, &model, "activeRevision"), Value::Int(3));
+    assert_eq!(hist(left, &model, "clearBtnLabel"), Value::Str("清除选择(left)".into()));
+
+    // 键盘：右方向键移动焦点不改变业务选中
+    model.on_with_input_for_instance("HistogramChart", "FocusNext", None, Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "focusedId"), Value::Str("b_0".into()));
+    assert_eq!(hist(left, &model, "hasSelection"), Value::Bool(false));
+    model.on_with_input_for_instance("HistogramChart", "FocusNext", None, Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "focusedId"), Value::Str("b_1".into()));
+
+    // Enter 提交末箱：[0.2, 0.4]、含右边界、计数 3
+    model.on_with_input_for_instance("HistogramChart", "CommitFocus", None, Some(left));
+    let _ = model.view();
+    for (f, v) in [
+        ("activeSelectedId", Value::Str("b_1".into())),
+        ("selectedRange", Value::Str("[0.2, 0.4]".into())),
+        ("selectedLo", Value::Str("0.2".into())),
+        ("selectedHi", Value::Str("0.4".into())),
+        ("selectedCount", Value::Int(3)),
+        ("selectedRightClosed", Value::Bool(true)),
+    ] {
+        assert_eq!(hist(left, &model, f), v, "{f}");
+    }
+    // 右实例不受影响；受控 selectedId 生效
+    assert_eq!(hist(right, &model, "hasSelection"), Value::Bool(true));
+    assert_eq!(hist(right, &model, "selectedCount"), Value::Int(1));
+
+    // MCP：SelectBin 选首箱；过期 revision 与跨实例 revision 的动作均被拒绝
+    model.on_with_input_for_instance("HistogramChart", "SelectBin", Some("b_0@3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "activeSelectedId"), Value::Str("b_0".into()));
+    assert_eq!(hist(left, &model, "selectedRange"), Value::Str("[0, 0.2)".into()));
+    for stale in ["b_1@99", "b_1@7", "@7", ""] {
+        model.on_with_input_for_instance("HistogramChart", "SelectBin", Some(stale.to_string()), Some(left));
+        let _ = model.view();
+        assert_eq!(hist(left, &model, "activeSelectedId"), Value::Str("b_0".into()), "stale {stale:?} must be rejected");
+    }
+    // 有效清空
+    model.on_with_input_for_instance("HistogramChart", "BinSelectionRequested", Some("@3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "hasSelection"), Value::Bool(false));
+    model.on_with_input_for_instance("HistogramChart", "BinSelectionRequested", Some("b_1@3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "hasSelection"), Value::Bool(true));
+    // 过期 ClearSelection 拒绝；匹配 revision 清除
+    model.on_with_input_for_instance("HistogramChart", "ClearSelection", Some("1".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "hasSelection"), Value::Bool(true));
+    model.on_with_input_for_instance("HistogramChart", "ClearSelection", Some("3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(hist(left, &model, "hasSelection"), Value::Bool(false));
+    assert_eq!(hist(right, &model, "hasSelection"), Value::Bool(true));
+}

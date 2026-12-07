@@ -13,7 +13,8 @@ Canonical package specification for the official `@auto/chart-widgets` library d
   - `AreaChart` (`area_chart.at`) — multi-series area chart (`linear` / `monotone`) with translucent fill and legend toggle.
   - `DonutChart` (`donut_chart.at`) — donut / ring chart with slice hover and legend toggle.
   - `ScatterChart` (`scatter_chart.at`, v0.2.0, PLAN-147) — continuous dual-axis linear scatter chart consuming `keysText`/`rowsText` string cells (`xKey`, `yKey`, `xLabel`, `yLabel`, `datasetRevision`, `selectedId`, `instanceId`), symmetric single-value expansion `max(1, abs(v)*0.01)`, per-row stable point IDs (`p_<idx>`) preserving overlapping coordinates, separated visual focus (`focusedId`) and business selection (`activeSelectedId`), revision-guarded `SelectPoint("<id>@<rev>")` / `ClearSelection(<rev>)`, the `PointSelectionRequested(str)` message carrying the same `"<id>@<rev>"` payload, keyboard arrows / `Enter` / `Escape` on a `tabindex: 0` container, and `pointsSummary` geometry readback.
-  - `chart_geom` (`chart_geom.at`) — shared `parse_decimal`, `in_set4`, `label_of_k`, `step_m_of`, `step_e_of`, `scatter_pad`, and `fmt_coord2` helpers.
+  - `HistogramChart` (`histogram.at`, v0.3.0, PLAN-148) — single-column frequency histogram consuming `keysText`/`rowsText` string cells (`valueKey`, `valueLabel`, `binMode` `"count"|"width"`, `binCount` 1…100, `binWidth` positive decimal, `datasetRevision`, `selectedId`, `instanceId`). Bins are derived by exact decimal fixed-point integer arithmetic (never by accumulating a binary float step): width mode starts at the sample minimum with uniform `binWidth` steps and a last bin that covers the maximum, count mode splits the domain `lo + k·span/n`; every bin is left-closed/right-open except the unique last bin, counts sum to the sample size, and equal-only samples use the `scatter_pad` expansion `max(1, abs(v)*0.01)`. Stable bin IDs `b_<idx>`, separated visual focus (`focusedId`) and business selection (`activeSelectedId`), revision-guarded `SelectBin("<id>@<rev>")` / `ClearSelection(<rev>)`, the `BinSelectionRequested(str)` message carrying `"<id>@<rev>"` (`"@<rev>"` = clear), keyboard arrows / `Enter` / `Escape`, named parameter errors (`paramError` / `errorText`), and `binsSummary` / `geomSummary` readback. Geometry: plot `x∈[56,536]`, `y∈[20,260]`, `y_max ∈ {4,8,20,40}·10^e`.
+  - `chart_geom` (`chart_geom.at`) — shared `parse_decimal`, `in_set4`, `label_of_k`, `step_m_of`, `step_e_of`, `scatter_pad`, and `fmt_coord2` helpers, plus the PLAN-148 fixed-point set `dec_valid`, `dec_probe` (digits/scale/lead packed in one int), `dec_mant`, `pow10`, `pow10f`, `idiv`, `dec_edge_label`, and `fmt_scaled`.
 
 ## Contract Rules
 
@@ -28,4 +29,13 @@ Canonical package specification for the official `@auto/chart-widgets` library d
 - `examples/chart-widgets-demo/` — 4-chart showcase (`ChartFrame` + `BarChart` + `LineChart` + `AreaChart` + `DonutChart`, grouped/stacked toggle, empty-state toggle).
 - `examples/chart-widgets-narrow/` — `420x560` narrow-viewport verification.
 - `examples/chart-widgets-autocharts/` — isolated AutoCharts consumer scenario (CSV string-cell mapping, save/reopen state round-trip, standalone SVG export trigger).
-- Gates: `crates/auto-ui-tools/tests/chart_widgets_package.rs` and `tests/product/verify_chart_widgets.py`.
+- `examples/chart-widgets-histogram/` — dual-instance histogram scenario (width/count modes, `Narrow Bins` revision bump, `Toggle Empty`, `Exit`).
+
+## Histogram Rules (PLAN-148 SD-01)
+
+1. **Decimal-exact binning**: cell strings are probed once per row (`dec_probe`) and reduced to integer mantissas at a shared scale; bin index, edges and labels are integer/rational arithmetic truncated toward zero at 9 decimals. No `float` accumulation takes part in bin membership, so `0.1`, `0.3` and trailing-zero twins (`"0.30"` vs `"0.3"`) always land in the same bins.
+2. **Named parameter errors precede data errors**: missing column (`数值列不存在`), empty / non-numeric / non-positive width (`箱宽不能为空` / `箱宽不是合法数值` / `箱宽必须为正数`), out-of-range count (`箱数须在 1 到 100 之间`), unknown mode (`分箱模式非法`), and more than 100 width-mode bins (`箱宽过小，需要 N 个箱，超过 100 上限`) each set `paramError` with an empty `binsSummary`; empty rows set `emptyData` without an error.
+3. **Stable IDs and revision guard**: bin IDs are positional (`b_0…b_{n-1}`) for one `(rows, params)` revision; every selection action carries `@<datasetRevision>` and is silently ignored when stale or from another instance, so a re-binned chart never inherits a selection by ID.
+4. **Fixed-point range limit**: integer part of 8+ digits (≥ 10,000,000) is the same value-range budget as `parse_decimal`; the shared scale is truncated (at most 6 decimals) only when the domain×bins product would exceed `2^29`.
+
+- Gates: `crates/auto-ui-tools/tests/chart_widgets_package.rs` (v09 binning oracle / v10 selection) and `tests/product/verify_chart_widgets.py` (`histogram-selection`, `narrow-visual`).

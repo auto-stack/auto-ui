@@ -1,6 +1,6 @@
 # `@auto/chart-widgets`
 
-Official AutoUI chart widget library (`packages/chart-widgets/`), providing shared charting containers and 5 production chart components with unified geometry, signed-domain support, interactive legend toggle, and hover tooltips.
+Official AutoUI chart widget library (`packages/chart-widgets/`), providing shared charting containers and 6 production chart components with unified geometry, signed-domain support, interactive legend toggle, and hover tooltips.
 
 ## Exports
 
@@ -10,7 +10,8 @@ Official AutoUI chart widget library (`packages/chart-widgets/`), providing shar
 - `AreaChart` (`area_chart.at`) — Multi-series area chart (`linear` / `monotone`) with translucent fill & series emphasis.
 - `DonutChart` (`donut_chart.at`) — Donut / ring chart with slice hover & legend toggle.
 - `ScatterChart` (`scatter_chart.at`, v0.2.0) — Continuous dual-axis scatter chart over string cells (`keysText` / `rowsText`, `xKey`, `yKey`), with keyboard navigation, revision-guarded point selection (`SelectPoint`, `ClearSelection`, `PointSelectionRequested`) and stable per-row point IDs.
-- `chart_geom` (`chart_geom.at`) — Shared decimal parser (`parse_decimal`), label/step helpers, and `scatter_pad` / `fmt_coord2` for continuous axes.
+- `HistogramChart` (`histogram.at`, v0.3.0) — Single-column frequency histogram over string cells (`keysText` / `rowsText`, `valueKey`) with mutually exclusive bin parameters (`binMode: "count"` + `binCount` 1…100, or `binMode: "width"` + positive `binWidth`), exact fixed-point binning (left-closed bins, last bin includes the right edge, symmetric single-value domain expansion), named parameter errors (`paramError` / `errorText`), revision-guarded selection (`SelectBin`, `ClearSelection`, `BinSelectionRequested`) and stable bin IDs (`b_0…`). Readback: `binsSummary` (`b_k:[lo,hi):count`), `totalCount`, `loStr` / `hiStr` / `widthStr`, `selectedRange` / `selectedCount`.
+- `chart_geom` (`chart_geom.at`) — Shared decimal parser (`parse_decimal`), label/step helpers, `scatter_pad` / `fmt_coord2` for continuous axes, and the exact fixed-point helpers used by `HistogramChart` (`dec_probe`, `dec_mant`, `idiv`, `dec_edge_label`, `fmt_scaled`).
 
 ## Usage
 

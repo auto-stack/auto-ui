@@ -3,7 +3,7 @@
 widget App {
     use { package: chart_widgets from "../../../../packages/chart-widgets" }
 
-    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, Exit }
+    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, Exit }
 
     model {
         mode str = "bar"
@@ -24,12 +24,21 @@ widget App {
             ["0.25", "1"],
             ["1.5", "0"]
         ]
+        histKeys List<str> = ["v", "w"]
+        histRows List = [
+            ["0", "a"],
+            ["0.1", "b"],
+            ["0.2", "c"],
+            ["0.3", "d"],
+            ["0.4", "e"]
+        ]
     }
 
     on {
         .SwitchToLine -> { .mode = "line" }
         .SwitchToBar -> { .mode = "bar" }
         .SwitchToScatter -> { .mode = "scatter" }
+        .SwitchToHistogram -> { .mode = "histogram" }
         .Exit -> { Process.exit(0) }
     }
 
@@ -41,6 +50,7 @@ widget App {
                     button "Bar" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToBar }
                     button "Line" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToLine }
                     button "Scatter" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToScatter }
+                    button "Histogram" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToHistogram }
                     button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
                 }
             }
@@ -51,7 +61,11 @@ widget App {
                     if .mode == "line" {
                         line-chart (data: .trend, index: "m", fields: ["v"], labels: ["V"]) {}
                     } else {
-                        scatter-chart (keysText: .scatterKeys, rowsText: .scatterRows, xKey: "x", yKey: "y", xLabel: "X", yLabel: "Y", datasetRevision: 1) {}
+                        if .mode == "scatter" {
+                            scatter-chart (keysText: .scatterKeys, rowsText: .scatterRows, xKey: "x", yKey: "y", xLabel: "X", yLabel: "Y", datasetRevision: 1) {}
+                        } else {
+                            histogram-chart (keysText: .histKeys, rowsText: .histRows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: "0.2", datasetRevision: 1) {}
+                        }
                     }
                 }
             }

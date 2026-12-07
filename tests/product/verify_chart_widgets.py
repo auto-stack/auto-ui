@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEMO = "examples/chart-widgets-demo"
 NARROW = "examples/chart-widgets-narrow"
 SCATTER = "examples/chart-widgets-scatter"
+HISTOGRAM = "examples/chart-widgets-histogram"
 AUTOCHARTS = "examples/chart-widgets-autocharts"
 MIGRATED_024 = "examples/ui/024-charts"
 
@@ -48,6 +49,7 @@ INPUTS = {
     DEMO: ("packages/chart-widgets",),
     NARROW: ("packages/chart-widgets",),
     SCATTER: ("packages/chart-widgets",),
+    HISTOGRAM: ("packages/chart-widgets",),
     AUTOCHARTS: ("packages/chart-widgets",),
     MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
 }
@@ -60,6 +62,7 @@ CASES = {
     "narrow-visual": NARROW,
     "scatter-selection": SCATTER,
     "scatter-reopen-negative": SCATTER,
+    "histogram-selection": HISTOGRAM,
     "exit": DEMO,
 }
 
@@ -224,6 +227,8 @@ class Native(Session):
                 self.wait(lambda t: "Narrow Charts" in t, timeout=4.5)
             elif app == SCATTER:
                 self.wait(lambda t: "Scatter Dual Instance" in t, timeout=4.5)
+            elif app == HISTOGRAM:
+                self.wait(lambda t: "Histogram Dual Instance" in t, timeout=4.5)
             elif app == AUTOCHARTS:
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
             else:
@@ -588,6 +593,8 @@ def run_case(args, s, evidence, produced):
             s.wait(lambda t: "Jan" in t and "Mar" in t)
             s.press("Bar")
             s.wait(lambda t: "Q1" in t and "Q3" in t)
+            s.press("Histogram")
+            s.wait(lambda t: "b_1 [0.2, 0.4] 计数 3" in t)
             info = s.screenshot(f"{args.backend}-{case}")
             produced["screenshot"] = info["path"]
             produced["screenshot_sha256"] = info["sha256"][:16]
@@ -600,7 +607,9 @@ def run_case(args, s, evidence, produced):
             s.seen("Q1")
             s.click_button("Scatter")
             s.seen("未选中数据点")
-            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow scatter viewport")
+            s.click_button("Histogram")
+            s.seen("b_1 [0.2, 0.4] 计数 3")
+            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow histogram viewport")
             shot = args.out_dir / f"{args.backend}-{case}.png"
             s.screenshot(shot)
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
@@ -678,6 +687,76 @@ def run_case(args, s, evidence, produced):
             # 4. Swap left axes
             s.click_button("Swap Left")
             s.seen("p_0 (y=2, x=-0.5)")
+
+    elif case == "histogram-selection":
+        # PLAN-148 V-03: keyboard and MCP select the last bin, read back [0.2, 0.4] / 3,
+        # then change the bin width and prove the previous revision's bin action is inert.
+        if is_native:
+            s.wait(lambda t: "Histogram Dual Instance" in t and "b_1 [0.2, 0.4] 计数 3" in t and "b_4 [0.32, 0.4] 计数 1" in t)
+            # 1. MCP: discover the last bin of the left instance and select it
+            s.press("b_1 [0.2, 0.4] 计数 3")
+            s.wait(lambda t: "已选 b_1 [0.2, 0.4] 计数 3" in t)
+            evidence["last_bin_readback"] = "[0.2, 0.4] count 3 (right edge included)"
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+            s.press("清除选择(left)")
+            s.wait(lambda t: "未选中箱(left)" in t and "已选 b_1" not in t)
+            # 2. Right instance (count mode) stays isolated; its own bins select and clear
+            s.press("b_4 [0.32, 0.4] 计数 1")
+            s.wait(lambda t: "已选 b_4 [0.32, 0.4] 计数 1" in t and "未选中箱(left)" in t)
+            s.press("清除选择(right)")
+            # 3. Capture the current bin node, change the bin width, select a new bin, then
+            #    fire the pre-change action: it must be rejected or leave the selection intact.
+            stale_node = s.node("b_1 [0.2, 0.4] 计数 3")
+            s.press("Narrow Bins")
+            # width 0.1 over [0, 0.4]: four bins, the last one [0.3, 0.4] closed and holding 0.3 and 0.4
+            s.wait(lambda t: "b_3 [0.3, 0.4] 计数 2" in t)
+            s.press("b_0 [0, 0.1) 计数 1")
+            s.wait(lambda t: "已选 b_0 [0, 0.1) 计数 1" in t)
+            stale_rejected = False
+            try:
+                s.call("autoui_action", element_id=stale_node, action="click")
+            except Exception:
+                stale_rejected = True
+            snap_after_stale = s.snapshot()
+            require(
+                stale_rejected or "已选 b_0 [0, 0.1) 计数 1" in snap_after_stale,
+                "stale bin action after width change unexpectedly mutated selection",
+            )
+            evidence["stale_after_width_change_rejected"] = True
+            # 4. Empty state screenshot
+            s.press("Toggle Empty")
+            s.wait(lambda t: "暂无数据" in t)
+            empty_info = s.screenshot(f"{args.backend}-{case}-empty")
+            produced["empty_screenshot"] = empty_info["path"]
+            produced["empty_screenshot_sha256"] = empty_info["sha256"][:16]
+        else:
+            s.seen("Histogram Dual Instance")
+            # 1. Keyboard: focus the left chart, ArrowRight x2 -> last bin, Enter commits, Escape clears
+            s.focus_first_tabindex()
+            s.press_key("ArrowRight")
+            s.press_key("ArrowRight")
+            s.press_key("Enter")
+            s.seen("已选 b_1 [0.2, 0.4] 计数 3")
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.press_key("Escape")
+            s.wait(lambda t: "已选 b_1" not in t and "未选中箱(left)" in t)
+            # 2. Bin button selection on the right instance
+            s.click_button("b_4 [0.32, 0.4] 计数 1")
+            s.seen("已选 b_4 [0.32, 0.4] 计数 1")
+            s.click_button("清除选择(right)")
+            # 3. Change the bin width: new revision, selection reset, new bins readable
+            s.click_button("Narrow Bins")
+            s.seen("b_3 [0.3, 0.4] 计数 2")
+            s.wait(lambda t: "已选 b_" not in t)
+            s.click_button("b_0 [0, 0.1) 计数 1")
+            s.seen("已选 b_0 [0, 0.1) 计数 1")
+            evidence["selection_reset_after_width_change"] = True
 
     elif case == "scatter-reopen-negative":
         if is_native:

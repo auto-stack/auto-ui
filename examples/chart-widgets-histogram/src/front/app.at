@@ -1,0 +1,58 @@
+// examples/chart-widgets-histogram/src/front/app.at — PLAN-148 V-03 双实例与换箱宽验证示例
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, NarrowLeftBins, ToggleEmpty, Exit }
+
+    model {
+        leftRev int = 1
+        leftWidth str = "0.2"
+        emptyMode bool = false
+        keys List<str> = ["v", "w"]
+        rows List = [
+            ["0", "a"],
+            ["0.1", "b"],
+            ["0.2", "c"],
+            ["0.3", "d"],
+            ["0.4", "e"]
+        ]
+        emptyRows List = []
+    }
+
+    on {
+        // 换箱宽：数据修订递增，旧修订的箱动作（b_k@旧rev）随之失效
+        .NarrowLeftBins -> {
+            .leftWidth = "0.1"
+            .leftRev = .leftRev + 1
+        }
+        .ToggleEmpty -> {
+            .emptyMode = !.emptyMode
+            .leftRev = .leftRev + 1
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "Histogram Dual Instance" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button "Narrow Bins" { style: "px-2 py-1 text-xs rounded border", onclick: .NarrowLeftBins }
+                    button "Toggle Empty" { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            chart-frame (title: "Left Histogram", subtitle: "Width Mode Oracle") {
+                if .emptyMode {
+                    histogram-chart (key: .leftRev.to_string(), keysText: .keys, rowsText: .emptyRows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: .leftWidth, datasetRevision: .leftRev, instanceId: "left") {}
+                } else {
+                    histogram-chart (key: .leftRev.to_string(), keysText: .keys, rowsText: .rows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: .leftWidth, datasetRevision: .leftRev, instanceId: "left") {}
+                }
+            }
+            chart-frame (title: "Right Histogram", subtitle: "Count Mode Control") {
+                histogram-chart (keysText: .keys, rowsText: .rows, valueKey: "v", valueLabel: "V2", binMode: "count", binCount: 5, datasetRevision: 7, instanceId: "right") {}
+            }
+        }
+    }
+}

@@ -1,0 +1,10 @@
+name: "chart_widgets_histogram"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "HistogramChart Dual Instance"
+title_zh: "直方图双实例验证"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}

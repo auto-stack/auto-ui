@@ -1,4 +1,4 @@
 name: "chart-widgets"
-version: "0.2.0"
+version: "0.3.0"
 namespace: "auto"
-description: "AutoUI official chart widgets (LineChart, AreaChart, BarChart, DonutChart, ScatterChart, ChartFrame) (PLAN-139/147)"
+description: "AutoUI official chart widgets (LineChart, AreaChart, BarChart, DonutChart, ScatterChart, HistogramChart, ChartFrame) (PLAN-139/147/148)"

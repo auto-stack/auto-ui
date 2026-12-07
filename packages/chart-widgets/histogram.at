@@ -1,0 +1,740 @@
+// histogram.at — Histogram 直方图组件（PLAN-148）
+//
+// 单数值列频数分布。沿 PLAN-139/147 的字符串单元格通道（keysText / rowsText）
+// 取一列十进制文本，按箱数（binMode: "count"）或正箱宽（binMode: "width"）分箱。
+// 边界与归属全程走定点整数（dec_mant/idiv），不做二进制累加，0.3 一类值不落错箱。
+// 普通箱左闭右开，唯一末箱含右边界；相同值以 scatter_pad 对称扩域。
+// 分箱结果带稳定箱 ID（b_0…），选择动作绑定 datasetRevision，过期 revision 静默拒绝。
+
+use chart_geom: dec_valid, parse_decimal, dec_probe, dec_probe_scale, dec_probe_digits, dec_probe_lead, dec_mant, pow10, pow10f, idiv, dec_edge_label, fmt_scaled, fmt_coord2
+
+widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: str = "", valueLabel: str = "", binMode: str = "count", binCount: int = 10, binWidth: str = "", color: str = "#2563eb", grid: bool = true, datasetRevision: int = 0, selectedId: str = "", instanceId: str = "histogram", emptyLabel: str = "暂无数据") {
+    msg { Init, FocusPrev, FocusNext, CommitFocus, SelectBin(str), BinSelectionRequested(str), ClearSelection(int) }
+
+    computed {
+        selectedLabelText => if .hasSelection { "已选 " + .selectedIdText + " " + .selectedRange + " 计数 " + .selectedCount.to_string() } else { "" }
+        binStatusText => .binCountActual.to_string() + " 箱 / " + .totalCount.to_string() + " 个值"
+    }
+
+    model {
+        bins List = []
+        binsSummary str = ""
+        geomSummary str = ""
+        binCountActual int = 0
+        totalCount int = 0
+        widthStr str = ""
+        loStr str = "0"
+        hiStr str = "0"
+        maxCount int = 0
+        yMax int = 4
+        yTick0 str = "0"
+        yTick1 str = "1"
+        yTick2 str = "2"
+        yTick3 str = "3"
+        yTick4 str = "4"
+        emptyData bool = true
+        emptyText str = "暂无数据"
+        paramError bool = false
+        errorText str = ""
+        activeRevision int = 0
+        activeInstance str = "histogram"
+        clearBtnLabel str = "清除选择"
+        emptySelText str = "未选中箱"
+        valueAxisTitle str = ""
+        gridPath str = "M56 200 H536 M56 140 H536 M56 80 H536 M56 20 H536"
+        hasFocus bool = false
+        focusedIdx int = 0
+        focusedId str = ""
+        hasSelection bool = false
+        activeSelectedId str = ""
+        selectedIdText str = ""
+        selectedRange str = ""
+        selectedLo str = ""
+        selectedHi str = ""
+        selectedCount int = 0
+        selectedRightClosed bool = false
+    }
+
+    on {
+        .Init -> {
+            .activeRevision = .datasetRevision
+            .activeInstance = .instanceId
+            .clearBtnLabel = "清除选择(" + .activeInstance + ")"
+            .emptySelText = "未选中箱(" + .activeInstance + ")"
+            if .emptyLabel == "" {
+                .emptyText = "暂无数据"
+            } else {
+                .emptyText = .emptyLabel
+            }
+            .bins = []
+            .binsSummary = ""
+            .geomSummary = ""
+            .binCountActual = 0
+            .totalCount = 0
+            .widthStr = ""
+            .maxCount = 0
+            .paramError = false
+            .errorText = ""
+            .hasFocus = false
+            .focusedIdx = 0
+            .focusedId = ""
+            .hasSelection = false
+            .activeSelectedId = ""
+            .selectedIdText = ""
+            .selectedRange = ""
+            .selectedLo = ""
+            .selectedHi = ""
+            .selectedCount = 0
+            .selectedRightClosed = false
+
+            if .valueLabel != "" {
+                .valueAxisTitle = .valueLabel
+            } else {
+                .valueAxisTitle = .valueKey
+            }
+
+            // 定位 valueKey 在 keysText 中的列号（避开 List 索引）
+            var col int = -1
+            var ki int = 0
+            for k in .keysText {
+                if k == .valueKey && col < 0 {
+                    col = ki
+                }
+                ki = ki + 1
+            }
+            var ok bool = true
+            if col < 0 {
+                .paramError = true
+                .errorText = "数值列不存在"
+                ok = false
+            }
+
+            // 分箱参数：箱数与正箱宽按 binMode 互斥生效
+            var widthMode bool = false
+            var nBins int = 0
+            var widthTrim str = ""
+            if ok {
+                if .binMode == "width" {
+                    widthMode = true
+                    widthTrim = .binWidth.trim()
+                    if widthTrim == "" {
+                        .paramError = true
+                        .errorText = "箱宽不能为空"
+                        ok = false
+                    } else {
+                        if !dec_valid(widthTrim) {
+                            .paramError = true
+                            .errorText = "箱宽不是合法数值"
+                            ok = false
+                        }
+                    }
+                } else {
+                    if .binMode != "count" {
+                        .paramError = true
+                        .errorText = "分箱模式非法"
+                        ok = false
+                    } else {
+                        nBins = .binCount
+                        if nBins < 1 || nBins > 100 {
+                            .paramError = true
+                            .errorText = "箱数须在 1 到 100 之间"
+                            ok = false
+                        }
+                    }
+                }
+            }
+
+            // 第一遍：对每个单元格做一次逐字符探测（合法性 / 小数位 / 整数部分位数 / 首位），
+            // 取所需小数位数与量级上界。末行极值必参与。
+            var needScale int = 0
+            var maxDigits int = 0
+            var leadDigit int = 0
+            var total int = 0
+            if ok {
+                if widthMode {
+                    var wp int = dec_probe(widthTrim)
+                    needScale = dec_probe_scale(wp)
+                    var wd int = dec_probe_digits(wp)
+                    if wd > maxDigits {
+                        maxDigits = wd
+                        leadDigit = dec_probe_lead(wp)
+                    }
+                }
+                for row in .rowsText {
+                    var s str = ""
+                    var ci int = 0
+                    for cell in row {
+                        if ci == col {
+                            s = cell
+                        }
+                        ci = ci + 1
+                    }
+                    if ok {
+                        var pr int = dec_probe(s.trim())
+                        if pr < 0 {
+                            .paramError = true
+                            .errorText = "非法数值: " + s.trim()
+                            ok = false
+                        } else {
+                            var sc int = dec_probe_scale(pr)
+                            if sc > needScale {
+                                needScale = sc
+                            }
+                            var dg int = dec_probe_digits(pr)
+                            if dg > maxDigits {
+                                maxDigits = dg
+                                leadDigit = dec_probe_lead(pr)
+                            }
+                        }
+                    }
+                    total = total + 1
+                }
+                // 整数部分达 8 位即 ≥ 10,000,000，与产品 CSV 值域预算一致
+                if ok && maxDigits >= 8 {
+                    .paramError = true
+                    .errorText = "数值超出范围 (limit 10000000)"
+                    ok = false
+                }
+            }
+
+            // 第二遍：定点值域与定点值缓存。VM int 为 32 位，定点规模按量级上界
+            // (首位+1)·10^(位数-1) 自适应：|值| 与 值域宽×箱数 的定点整数都收在
+            // 2^29 内，超出时逐位截断小数位（精度仍不低于 f32 路径）。
+            var scale int = needScale
+            var p10 int = 1
+            var lo int = 0
+            var hi int = 0
+            var span int = 0
+            var wm int = 0
+            var n int = nBins
+            var mants List = []
+            if ok && total > 0 {
+                var leadF float = leadDigit
+                leadF = leadF + 1.0
+                var dg1 int = maxDigits - 1
+                var magF float = leadF * pow10f(dg1)
+                var mult float = 1.0
+                if widthMode == false {
+                    var nbf float = nBins
+                    mult = nbf
+                }
+                var bound float = magF * mult
+                while scale > 0 {
+                    if bound * pow10f(scale) < 500000000.0 {
+                        break
+                    }
+                    scale = scale - 1
+                }
+                if scale > 6 {
+                    scale = 6
+                }
+                p10 = pow10(scale)
+                var has2 bool = false
+                for row2 in .rowsText {
+                    var s2 str = ""
+                    var ci2 int = 0
+                    for cell2 in row2 {
+                        if ci2 == col {
+                            s2 = cell2
+                        }
+                        ci2 = ci2 + 1
+                    }
+                    var mv int = dec_mant(s2, scale, p10)
+                    mants.push(mv)
+                    if !has2 {
+                        lo = mv
+                        hi = mv
+                        has2 = true
+                    } else {
+                        if mv < lo {
+                            lo = mv
+                        }
+                        if mv > hi {
+                            hi = mv
+                        }
+                    }
+                }
+                // 单值对称扩域 pad = max(1.0, abs(v) * 0.01)，定点整数运算
+                if lo == hi {
+                    var labs int = lo
+                    if labs < 0 {
+                        labs = 0 - labs
+                    }
+                    var padm int = labs / 100
+                    if padm < p10 {
+                        padm = p10
+                    }
+                    lo = lo - padm
+                    hi = hi + padm
+                }
+                span = hi - lo
+            }
+
+            // 分箱
+            var counts List = []
+            if ok && total > 0 {
+                if widthMode {
+                    wm = dec_mant(widthTrim, scale, p10)
+                    if wm <= 0 {
+                        .paramError = true
+                        .errorText = "箱宽必须为正数"
+                        ok = false
+                    } else {
+                        n = idiv(span, wm)
+                        if span - n * wm > 0 {
+                            n = n + 1
+                        }
+                        if n < 1 {
+                            n = 1
+                        }
+                        if n > 100 {
+                            .paramError = true
+                            .errorText = "箱宽过小，需要 " + n.to_string() + " 个箱，超过 100 上限"
+                            ok = false
+                        }
+                    }
+                }
+
+                if ok {
+                    .totalCount = total
+                    .loStr = fmt_scaled(lo, scale)
+                    .hiStr = fmt_scaled(hi, scale)
+                    var sq int = idiv(span, n)
+                    if widthMode {
+                        .widthStr = fmt_scaled(wm, scale)
+                    } else {
+                        .widthStr = dec_edge_label(sq, span - sq * n, n, scale)
+                    }
+                    var ci3 int = 0
+                    while ci3 < n {
+                        counts.push(0)
+                        ci3 = ci3 + 1
+                    }
+                    var lastIdx int = n - 1
+                    // 对缓存的定点值计数：idx = floor((v - lo) / 步长)，v == hi 落末箱
+                    for um in mants {
+                        var bi int = n - 1
+                        if um < hi {
+                            if widthMode {
+                                bi = idiv(um - lo, wm)
+                            } else {
+                                bi = idiv((um - lo) * n, span)
+                            }
+                            if bi < 0 {
+                                bi = 0
+                            }
+                            if bi > lastIdx {
+                                bi = lastIdx
+                            }
+                        }
+                        var cur int = counts[bi]
+                        counts[bi] = cur + 1
+                    }
+
+                    // 频数轴上限：4/8/20/40 × 10^e，四等分刻度恒为整数
+                    var maxC int = 0
+                    for c in counts {
+                        if c > maxC {
+                            maxC = c
+                        }
+                    }
+                    .maxCount = maxC
+                    var ym int = 4
+                    var gotY bool = false
+                    var e int = 0
+                    while !gotY && e < 12 {
+                        var pe int = pow10(e)
+                        if !gotY && 4 * pe >= maxC {
+                            ym = 4 * pe
+                            gotY = true
+                        }
+                        if !gotY && 8 * pe >= maxC {
+                            ym = 8 * pe
+                            gotY = true
+                        }
+                        if !gotY && 20 * pe >= maxC {
+                            ym = 20 * pe
+                            gotY = true
+                        }
+                        if !gotY && 40 * pe >= maxC {
+                            ym = 40 * pe
+                            gotY = true
+                        }
+                        e = e + 1
+                    }
+                    .yMax = ym
+                    var tk int = idiv(ym, 4)
+                    .yTick0 = "0"
+                    .yTick1 = tk.to_string()
+                    .yTick2 = (tk * 2).to_string()
+                    .yTick3 = (tk * 3).to_string()
+                    .yTick4 = (tk * 4).to_string()
+
+                    // 生成箱列表（绘图区 X:[56,536] W=480, Y:[20,260] H=240）
+                    var out List = []
+                    var summary str = ""
+                    var bi2 int = 0
+                    var selCx str = ""
+                    var selFound bool = false
+                    var selRange str = ""
+                    var selLo str = ""
+                    var selHi str = ""
+                    var selCount int = 0
+                    var selClosed bool = false
+                    var nbf2 float = n
+                    var barWf float = 480.0 / nbf2
+                    var ymf float = ym
+                    var prevEdge str = ""
+                    var geom str = ""
+                    while bi2 <= n {
+                        // 第 bi2 条边界 = lo + bi2·span/n（精确有理数，不累加）
+                        var loS str = ""
+                        // 箱宽模式边界恒为 lo + k·w（末箱右界 ≥ 最大值）；箱数模式末界即值域上界
+                        if bi2 == n && widthMode == false {
+                            loS = fmt_scaled(hi, scale)
+                        } else {
+                            if widthMode {
+                                loS = fmt_scaled(lo + bi2 * wm, scale)
+                            } else {
+                                var t int = bi2 * span
+                                var tq int = idiv(t, n)
+                                loS = dec_edge_label(lo + tq, t - tq * n, n, scale)
+                            }
+                        }
+                        if bi2 > 0 {
+                            var prevIdx int = bi2 - 1
+                            var closed bool = prevIdx == lastIdx
+                            var br str = ")"
+                            if closed {
+                                br = "]"
+                            }
+                            var pid str = "b_" + (bi2 - 1).to_string()
+                            var prevS str = prevEdge
+                            var range str = "[" + prevS + ", " + loS + br
+                            var cnt int = counts[bi2 - 1]
+                            var entry str = pid + ":" + "[" + prevS + "," + loS + br + ":" + cnt.to_string()
+                            if bi2 == 1 {
+                                summary = entry
+                            } else {
+                                summary = summary + ";" + entry
+                            }
+                            var bif float = bi2
+                            bif = bif - 1.0
+                            var cntf float = cnt
+                            var barH float = 240.0 * cntf / ymf
+                            var barXf float = 56.0 + barWf * bif
+                            var gx str = fmt_coord2(barXf)
+                            var gy str = fmt_coord2(260.0 - barH)
+                            var gw str = fmt_coord2(barWf)
+                            var gh str = fmt_coord2(barH)
+                            if bi2 == 1 {
+                                geom = gx + "," + gy + "," + gw + "," + gh
+                            } else {
+                                geom = geom + ";" + gx + "," + gy + "," + gw + "," + gh
+                            }
+                            var cxF float = barXf + barWf * 0.5
+                            out.push({
+                                id: pid,
+                                actionId: pid + "@" + .activeRevision.to_string(),
+                                x: fmt_coord2(barXf),
+                                y: fmt_coord2(260.0 - barH),
+                                w: fmt_coord2(barWf),
+                                h: fmt_coord2(barH),
+                                cx: fmt_coord2(cxF),
+                                loStr: prevS,
+                                hiStr: loS,
+                                range: range,
+                                count: cnt,
+                                label: pid + " " + range + " 计数 " + cnt.to_string()
+                            })
+                            if .selectedId == pid {
+                                selFound = true
+                                selCx = fmt_coord2(cxF)
+                                selRange = range
+                                selLo = prevS
+                                selHi = loS
+                                selCount = cnt
+                                selClosed = closed
+                            }
+                        }
+                        prevEdge = loS
+                        bi2 = bi2 + 1
+                    }
+                    .bins = out
+                    .binsSummary = summary
+                    .geomSummary = geom
+                    .binCountActual = n
+                    .emptyData = false
+                    if selFound {
+                        .hasSelection = true
+                        .activeSelectedId = .selectedId
+                        .selectedIdText = .selectedId
+                        .selectedRange = selRange
+                        .selectedLo = selLo
+                        .selectedHi = selHi
+                        .selectedCount = selCount
+                        .selectedRightClosed = selClosed
+                    }
+                }
+            } else {
+                if ok {
+                    .emptyData = true
+                }
+            }
+        }
+
+        .FocusNext -> {
+            if .binCountActual > 0 {
+                var nextIdx int = 0
+                if .hasFocus {
+                    nextIdx = .focusedIdx + 1
+                    if nextIdx >= .binCountActual {
+                        nextIdx = 0
+                    }
+                }
+                var i int = 0
+                for p in .bins {
+                    if i == nextIdx {
+                        .hasFocus = true
+                        .focusedIdx = nextIdx
+                        .focusedId = p.id
+                        break
+                    }
+                    i = i + 1
+                }
+            }
+        }
+
+        .FocusPrev -> {
+            if .binCountActual > 0 {
+                var prevIdx int = .binCountActual - 1
+                if .hasFocus {
+                    if .focusedIdx > 0 {
+                        prevIdx = .focusedIdx - 1
+                    } else {
+                        prevIdx = .binCountActual - 1
+                    }
+                }
+                var i int = 0
+                for p in .bins {
+                    if i == prevIdx {
+                        .hasFocus = true
+                        .focusedIdx = prevIdx
+                        .focusedId = p.id
+                        break
+                    }
+                    i = i + 1
+                }
+            }
+        }
+
+        .CommitFocus -> {
+            if .hasFocus && .focusedId != "" {
+                for p in .bins {
+                    if p.id == .focusedId {
+                        .hasSelection = true
+                        .activeSelectedId = p.id
+                        .selectedIdText = p.id
+                        .selectedRange = p.range
+                        .selectedLo = p.loStr
+                        .selectedHi = p.hiStr
+                        .selectedCount = p.count
+                        var lastBin int = .binCountActual - 1
+                        .selectedRightClosed = .focusedIdx == lastBin
+                        break
+                    }
+                }
+            }
+        }
+
+        .SelectBin(payload) -> {
+            // payload 格式: "<pid>@<rev>"（空 pid 如 "@3" 表示清除选择）
+                        var sep int = -1
+            var pi int = 0
+            var plen int = payload.len()
+            while pi < plen {
+                if payload.substr(pi, 1) == "@" {
+                    sep = pi
+                    break
+                }
+                pi = pi + 1
+            }
+            if sep >= 0 {
+                var pid str = payload.substr(0, sep)
+                var revF float = parse_decimal(payload.substr(sep + 1, plen - sep - 1))
+                var rev int = revF
+                if rev == .activeRevision {
+                    if pid == "" {
+                        .hasSelection = false
+                        .activeSelectedId = ""
+                        .selectedIdText = ""
+                        .selectedRange = ""
+                        .selectedLo = ""
+                        .selectedHi = ""
+                        .selectedCount = 0
+                        .selectedRightClosed = false
+                    } else {
+                        var i int = 0
+                        for p in .bins {
+                            if p.id == pid {
+                                .hasFocus = true
+                                .focusedIdx = i
+                                .focusedId = p.id
+                                .hasSelection = true
+                                .activeSelectedId = p.id
+                                .selectedIdText = p.id
+                                .selectedRange = p.range
+                                .selectedLo = p.loStr
+                                .selectedHi = p.hiStr
+                                .selectedCount = p.count
+                                var lastBin int = .binCountActual - 1
+                                .selectedRightClosed = i == lastBin
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+            }
+
+        }
+
+        .BinSelectionRequested(payload) -> {
+            // 与 SelectBin 同源的受控选择请求入口（格式 "<pid>@<rev>"，空 pid 清空）
+                        var sep int = -1
+            var pi int = 0
+            var plen int = payload.len()
+            while pi < plen {
+                if payload.substr(pi, 1) == "@" {
+                    sep = pi
+                    break
+                }
+                pi = pi + 1
+            }
+            if sep >= 0 {
+                var pid str = payload.substr(0, sep)
+                var revF float = parse_decimal(payload.substr(sep + 1, plen - sep - 1))
+                var rev int = revF
+                if rev == .activeRevision {
+                    if pid == "" {
+                        .hasSelection = false
+                        .activeSelectedId = ""
+                        .selectedIdText = ""
+                        .selectedRange = ""
+                        .selectedLo = ""
+                        .selectedHi = ""
+                        .selectedCount = 0
+                        .selectedRightClosed = false
+                    } else {
+                        var i int = 0
+                        for p in .bins {
+                            if p.id == pid {
+                                .hasFocus = true
+                                .focusedIdx = i
+                                .focusedId = p.id
+                                .hasSelection = true
+                                .activeSelectedId = p.id
+                                .selectedIdText = p.id
+                                .selectedRange = p.range
+                                .selectedLo = p.loStr
+                                .selectedHi = p.hiStr
+                                .selectedCount = p.count
+                                var lastBin int = .binCountActual - 1
+                                .selectedRightClosed = i == lastBin
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+            }
+
+        }
+
+        .ClearSelection(rev) -> {
+            if rev == .activeRevision {
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedIdText = ""
+                .selectedRange = ""
+                .selectedLo = ""
+                .selectedHi = ""
+                .selectedCount = 0
+                .selectedRightClosed = false
+            }
+        }
+    }
+
+    view {
+        col (style: "w-full min-w-0 gap-2") {
+            if .paramError {
+                col (style: "w-full py-8 items-center justify-center rounded-md bg-muted/20") {
+                    text .errorText { style: "text-xs text-destructive" }
+                }
+            } else {
+                if .emptyData {
+                    col (style: "w-full py-8 items-center justify-center rounded-md bg-muted/20") {
+                        text .emptyText { style: "text-xs text-muted-foreground" }
+                    }
+                } else {
+                    // SVG 直方图（支持 Tab 聚焦与方向键/Enter/Escape 键盘导航）
+                    col (tabindex: 0, onkeydown.left.prevent: .FocusPrev, onkeydown.up.prevent: .FocusPrev, onkeydown.right.prevent: .FocusNext, onkeydown.down.prevent: .FocusNext, onkeydown.enter.prevent: .CommitFocus, onkeydown.escape.prevent: .ClearSelection(.activeRevision), style: "w-full min-w-0 outline-none focus:ring-2 focus:ring-primary rounded-md") {
+                        svg (viewBox: "0 0 560 300", style: "w-full h-auto block") {
+                            if .grid {
+                                path (d: .gridPath, stroke: "#e2e8f0", stroke_width: "1", fill: "none") {}
+                            }
+                            path (d: "M56 20 V260 H536", stroke: "#94a3b8", stroke_width: "1", fill: "none") {}
+
+                            text (x: "50", y: "264", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick0 }
+                            text (x: "50", y: "204", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick1 }
+                            text (x: "50", y: "144", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick2 }
+                            text (x: "50", y: "84", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick3 }
+                            text (x: "50", y: "24", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick4 }
+
+                            for b in .bins {
+                                rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: .color, fill_opacity: "0.85", stroke: "#ffffff", stroke_width: "1") {}
+                            }
+                            for b in .bins {
+                                if .hasFocus && b.id == .focusedId {
+                                    rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#f59e0b", stroke_width: "2") {}
+                                }
+                                if .hasSelection && b.id == .activeSelectedId {
+                                    rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#0f172a", stroke_width: "2") {}
+                                }
+                            }
+
+                            text (x: "56", y: "276", text_anchor: "start", font_size: "10", fill: "#64748b") { .loStr }
+                            text (x: "536", y: "276", text_anchor: "end", font_size: "10", fill: "#64748b") { .hiStr }
+                            text (x: "296", y: "294", text_anchor: "middle", font_size: "11", fill: "#475569") { .valueAxisTitle }
+                        }
+                    }
+
+                    // 键盘与 MCP 导航控制栏
+                    row (style: "w-full flex-wrap items-center gap-2 text-xs") {
+                        button "上一个箱" { onclick: .FocusPrev, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        button "下一个箱" { onclick: .FocusNext, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        button "选中焦点箱" { onclick: .CommitFocus, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        button .clearBtnLabel { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    }
+
+                    // MCP / 键盘可发现箱列表（携带稳定箱 ID、区间与计数，绑定 datasetRevision）
+                    row (style: "w-full flex-wrap items-center gap-1 text-xs") {
+                        for b in .bins {
+                            button b.label { onclick: .SelectBin(b.actionId), style: "px-2 py-0.5 rounded border border-border bg-background text-foreground" }
+                        }
+                    }
+
+                    // 选中详情反馈区
+                    row (style: "w-full flex-wrap items-center justify-between gap-2 rounded-md bg-muted/20 px-3 py-2 text-xs") {
+                        if .hasSelection {
+                            text .selectedLabelText { style: "font-medium text-foreground" }
+                        } else {
+                            text .emptySelText { style: "text-muted-foreground" }
+                        }
+                        text .binStatusText { style: "text-muted-foreground" }
+                    }
+                }
+            }
+        }
+    }
+}

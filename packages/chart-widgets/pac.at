@@ -1,5 +1,5 @@
 name: "chart_widgets"
-version: "0.2.0"
+version: "0.3.0"
 scene: "ui"
 render: "vue"
 title: "ChartWidgets"

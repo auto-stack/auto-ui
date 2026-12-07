@@ -290,3 +290,317 @@ pub fn fmt_coord2(v float) str {
     return r.to_string()
 }
 
+
+// PLAN-148: 十进制文本校验/位数/定点整数化（组件侧，供 Histogram 分箱）。
+// 语法沿 parse_decimal：[+-]?digits[.digits]，整数部分必需。
+pub fn dec_valid(s str) bool {
+    var t str = s.trim()
+    var n int = t.len()
+    if n == 0 {
+        return false
+    }
+    var i int = 0
+    var c0 str = t.substr(0, 1)
+    if c0 == "+" || c0 == "-" {
+        i = 1
+    }
+    if i >= n {
+        return false
+    }
+    var digits int = 0
+    var seen_dot bool = false
+    while i < n {
+        var c str = t.substr(i, 1)
+        if c == "." {
+            if seen_dot {
+                return false
+            }
+            seen_dot = true
+            i = i + 1
+            continue
+        }
+        var dv int = dec_digit(c)
+        if dv < 0 {
+            return false
+        }
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits == 0 {
+        return false
+    }
+    return true
+}
+
+fn dec_digit(c str) int {
+    // 等值链（与后端 digit_val 同式）：逐字符热路径，不走 to_string 循环
+    if c == "0" {
+        return 0
+    }
+    if c == "1" {
+        return 1
+    }
+    if c == "2" {
+        return 2
+    }
+    if c == "3" {
+        return 3
+    }
+    if c == "4" {
+        return 4
+    }
+    if c == "5" {
+        return 5
+    }
+    if c == "6" {
+        return 6
+    }
+    if c == "7" {
+        return 7
+    }
+    if c == "8" {
+        return 8
+    }
+    if c == "9" {
+        return 9
+    }
+    return -1
+}
+
+// PLAN-148: 单次探测十进制文本：返回 整数位数·10000 + 小数位·100 + 首位；非法返回 -1。
+// 全程原生字符串操作（VM 轨逐字符循环每次调用约 365 步，原生调用约 8 步）。
+// 小数位最多计到 9、整数位数最多计到 12（pack 上限）。
+pub fn dec_probe(s str) -> int {
+    var t str = s.trim()
+    var n int = t.len()
+    if n == 0 {
+        return -1
+    }
+    var rest str = t.replace("0", "").replace("1", "").replace("2", "").replace("3", "").replace("4", "")
+    rest = rest.replace("5", "").replace("6", "").replace("7", "").replace("8", "").replace("9", "")
+    var shape_ok bool = false
+    if rest == "" || rest == "+" || rest == "-" || rest == "." || rest == "+." || rest == "-." {
+        shape_ok = true
+    }
+    if shape_ok == false {
+        return -1
+    }
+    var sign_len int = 0
+    var c0 str = t.substr(0, 1)
+    if c0 == "+" || c0 == "-" {
+        sign_len = 1
+    }
+    var dot int = t.find(".")
+    var digits int = n - sign_len
+    var scale int = 0
+    if dot >= 0 {
+        digits = dot - sign_len
+        scale = n - dot - 1
+    }
+    if digits <= 0 {
+        return -1
+    }
+    if digits > 12 {
+        digits = 12
+    }
+    if scale > 9 {
+        scale = 9
+    }
+    return digits * 10000 + scale * 100 + dec_digit(t.substr(sign_len, 1))
+}
+
+pub fn dec_probe_digits(pr int) -> int {
+    return idiv(pr, 10000)
+}
+
+pub fn dec_probe_scale(pr int) -> int {
+    var rest int = pr - dec_probe_digits(pr) * 10000
+    return idiv(rest, 100)
+}
+
+pub fn dec_probe_lead(pr int) -> int {
+    var rest int = pr - dec_probe_digits(pr) * 10000
+    return rest - dec_probe_scale(pr) * 100
+}
+
+// PLAN-148: 10^e（e ∈ 0…9），VM int 为 32 位。
+pub fn pow10(e int) int {
+    var p int = 1
+    var i int = 0
+    while i < e {
+        p = p * 10
+        i = i + 1
+    }
+    return p
+}
+
+// PLAN-148: 10^e 的浮点形态（e ∈ 0…9），供定点规模上限判断。
+pub fn pow10f(e int) float {
+    var p float = 1.0
+    var i int = 0
+    while i < e {
+        p = p * 10.0
+        i = i + 1
+    }
+    return p
+}
+
+// PLAN-148: 十进制文本 → scale 位定点整数（多余小数位截断），原生字符串操作。
+// 调用方须先经 dec_probe（或 dec_valid），且 |整数部分| × 10^scale 落在 32 位安全范围内。
+pub fn dec_mant(s str, scale int, p10 int) -> int {
+    var t str = s.trim()
+    var n int = t.len()
+    var sign_len int = 0
+    var neg bool = false
+    var c0 str = t.substr(0, 1)
+    if c0 == "+" {
+        sign_len = 1
+    } else {
+        if c0 == "-" {
+            neg = true
+            sign_len = 1
+        }
+    }
+    var dot int = t.find(".")
+    var ip_txt str = t
+    var fr_txt str = ""
+    if dot >= 0 {
+        ip_txt = t.substr(sign_len, dot - sign_len)
+        fr_txt = t.substr(dot + 1, n - dot - 1)
+    } else {
+        if sign_len > 0 {
+            ip_txt = t.substr(sign_len, n - sign_len)
+        }
+    }
+    var mant int = ip_txt.to_int()
+    var frac int = 0
+    var fd int = fr_txt.len()
+    if fd > 0 {
+        frac = fr_txt.to_int()
+    }
+    if fd > scale {
+        frac = 0
+        var cut int = fd - scale
+        if cut <= 9 {
+            frac = fr_txt.to_int() / pow10(cut)
+        }
+        fd = scale
+    }
+    while fd < scale {
+        frac = frac * 10
+        fd = fd + 1
+    }
+    var out int = mant * p10 + frac
+    if neg {
+        out = 0 - out
+    }
+    return out
+}
+
+// PLAN-148: 整数向下取整除法（b > 0）。
+pub fn idiv(a int, b int) -> int {
+    // 原生整数除法 + 整数修正；不走 float→int 转换（VM 轨该转换在重复调用后不可靠）
+    var aa int = a
+    var neg bool = false
+    if aa < 0 {
+        neg = true
+        aa = 0 - aa
+    }
+    var q int = aa / b
+    var up int = q + 1
+    var uprod int = up * b
+    while uprod <= aa {
+        q = up
+        up = q + 1
+        uprod = up * b
+    }
+    var prod int = q * b
+    while prod > aa {
+        q = q - 1
+        prod = prod - b
+    }
+    if neg {
+        if prod < aa {
+            q = q + 1
+        }
+        q = 0 - q
+    }
+    return q
+}
+
+// PLAN-148: ±(m/p10 ∓ num/(den·p10)) → 规范化十进制串（最多 9 位小数，去尾零）。
+// 负值取自 m；num/den ≥ 0 加在有理数值上（负 m 时即从幅值中扣除），带借位的
+// 精确长除法，不累加、不经浮点。要求 scale ≤ 6、|m| < 2^29、den ≤ 100。
+pub fn dec_edge_label(m int, num int, den int, scale int) -> str {
+    var neg bool = false
+    var mm int = m
+    if mm < 0 {
+        neg = true
+        mm = 0 - mm
+    }
+    var p10 int = pow10(scale)
+    // 幅值 = mm/p10 ∓ num/(den·p10) = q0 + F/(den·p10)，F 收到 [0, den·p10)
+    var q0 int = idiv(mm, p10)
+    var r0 int = mm - q0 * p10
+    var f int = r0 * den
+    if neg {
+        f = f - num
+        if f < 0 {
+            q0 = q0 - 1
+            f = f + den * p10
+        }
+    } else {
+        f = f + num
+        if f >= den * p10 {
+            q0 = q0 + 1
+            f = f - den * p10
+        }
+    }
+    var whole str = q0.to_string()
+    // F/(den·p10)：前 scale 位 = F/den，其后为 (F mod den)/den 的长除法
+    var wf int = idiv(f, den)
+    var rem int = f - wf * den
+    var digits str = ""
+    var k int = scale
+    while k > 0 {
+        k = k - 1
+        var pk int = pow10(k)
+        var d int = idiv(wf, pk)
+        wf = wf - d * pk
+        digits = digits + d.to_string()
+    }
+    var more_digits int = 9 - scale
+    while more_digits > 0 {
+        if rem == 0 {
+            break
+        }
+        rem = rem * 10
+        var d2 int = idiv(rem, den)
+        rem = rem - d2 * den
+        digits = digits + d2.to_string()
+        more_digits = more_digits - 1
+    }
+    while digits.len() > 1 {
+        if digits.substr(digits.len() - 1, 1) == "0" {
+            digits = digits.substr(0, digits.len() - 1)
+        } else {
+            break
+        }
+    }
+    if digits == "0" {
+        digits = ""
+    }
+    var sign str = ""
+    if neg && (q0 > 0 || digits.len() > 0) {
+        sign = "-"
+    }
+    var out str = sign + whole
+    if digits.len() == 0 {
+        return out
+    }
+    return out + "." + digits
+}
+// PLAN-148: scale 位定点整数 → 规范化十进制串。
+pub fn fmt_scaled(mant int, scale int) -> str {
+    return dec_edge_label(mant, 0, 1, scale)
+}
