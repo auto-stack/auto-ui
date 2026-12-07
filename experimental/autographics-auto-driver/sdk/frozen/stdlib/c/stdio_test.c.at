@@ -1,5 +1,0 @@
-#[c]
-type FILE;
-
-#[c]
-fn printf(format str, ...) int;

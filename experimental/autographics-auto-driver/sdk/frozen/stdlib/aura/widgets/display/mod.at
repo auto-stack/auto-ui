@@ -1,3 +1,0 @@
-// stdlib/aura/widgets/display/mod.at
-
-pub use Text, Image, ImageSurface, Icon, Badge, Avatar, Separator, Skeleton, Swiper

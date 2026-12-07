@@ -1,4 +1,0 @@
-use.c <unistd.h>
-
-#[c]
-pub fn getpid() int;
