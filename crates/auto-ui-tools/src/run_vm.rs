@@ -1200,12 +1200,26 @@ fn load_external_backend(
     } else {
         format!("lib{lib_stem}.so")
     };
-    let candidates = [
-        backend_dir.join("target").join("debug").join(&lib_file),
-        backend_dir.join("target").join("release").join(&lib_file),
-    ];
-    let found = candidates.iter().find(|p| p.is_file());
-    let Some(lib_path) = found else {
+    let preferred_profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let fallback_profile = if cfg!(debug_assertions) {
+        "release"
+    } else {
+        "debug"
+    };
+    let preferred_path = backend_dir.join("target").join(preferred_profile).join(&lib_file);
+    let fallback_path = backend_dir.join("target").join(fallback_profile).join(&lib_file);
+    let auto_build_enabled = std::env::var("AUTO_UI_AUTO_BUILD_BACK").as_deref() != Ok("0");
+    let lib_path = if preferred_path.is_file() {
+        preferred_path
+    } else if auto_build_enabled && backend_dir.join("Cargo.toml").is_file() {
+        ensure_external_backend_built(backend_dir, &lib_file, !cfg!(debug_assertions))?
+    } else if fallback_path.is_file() {
+        fallback_path
+    } else {
         return Err(format!(
             "backend cdylib `{}` not found under {}/target/{{debug,release}} — build the backend project first (`cargo build` in {})",
             lib_file,
@@ -1214,9 +1228,284 @@ fn load_external_backend(
         ));
     };
     auto_lang_core::vm::backend_abi::load_backend_cdylib(
-        lib_path,
+        &lib_path,
         std::sync::Arc::new(VmHostRegistry),
     )
+}
+
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn forward_slash_string(path: &Path) -> String {
+    strip_verbatim(path).to_string_lossy().replace('\\', "/")
+}
+
+fn resolve_auto_lang_root(backend_dir: &Path) -> Option<PathBuf> {
+    if let Ok(env_root) = std::env::var("AUTO_LANG_ROOT") {
+        let candidate = strip_verbatim(Path::new(&env_root));
+        if candidate.join("crates/auto-lang/Cargo.toml").is_file() {
+            return Some(candidate);
+        }
+    }
+    let clean_dir = strip_verbatim(backend_dir);
+    for ancestor in clean_dir.ancestors() {
+        if ancestor.join("crates/auto-lang/Cargo.toml").is_file() {
+            return Some(ancestor.to_path_buf());
+        }
+        let sibling = ancestor.join("auto-lang");
+        if sibling.join("crates/auto-lang/Cargo.toml").is_file() {
+            return Some(sibling);
+        }
+    }
+    None
+}
+
+fn extract_quoted_toml_path(line: &str) -> Option<(usize, usize, String)> {
+    let code = line.split('#').next().unwrap_or("");
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let is_ident_start = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+        if is_ident_start && &code[i..i + 4] == "path" {
+            let mut j = i + 4;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let quote = bytes[j];
+                    let start = j + 1;
+                    if let Some(rel_end) = code[start..].find(quote as char) {
+                        let end = start + rel_end;
+                        return Some((start, end, code[start..end].to_string()));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn auto_lang_subpath(raw_rel: &str) -> Option<String> {
+    let norm = raw_rel.replace('\\', "/");
+    if let Some(idx) = norm.find("auto-lang/") {
+        let after = &norm[idx + "auto-lang/".len()..];
+        Some(after.trim_start_matches('/').to_string())
+    } else if norm.ends_with("/auto-lang") || norm == "auto-lang" {
+        Some(String::new())
+    } else {
+        None
+    }
+}
+
+fn has_enclosing_workspace(backend_dir: &Path) -> bool {
+    let clean_dir = strip_verbatim(backend_dir);
+    for ancestor in clean_dir.ancestors().skip(1) {
+        let candidate = ancestor.join("Cargo.toml");
+        if candidate.is_file() {
+            let text = std::fs::read_to_string(&candidate).unwrap_or_default();
+            if text.lines().any(|l| l.trim() == "[workspace]") {
+                let rel = clean_dir
+                    .strip_prefix(ancestor)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                return !rel.is_empty() && !text.contains(&rel);
+            }
+            return false;
+        }
+    }
+    false
+}
+
+fn rewrite_staged_backend_manifest(
+    manifest: &str,
+    backend_dir: &Path,
+    auto_lang_root: &Path,
+) -> Option<String> {
+    let clean_dir = strip_verbatim(backend_dir);
+    let has_broken_auto_lang = manifest.lines().any(|line| {
+        extract_quoted_toml_path(line)
+            .map(|(_, _, raw_rel)| {
+                auto_lang_subpath(&raw_rel).is_some()
+                    && !Path::new(&raw_rel).is_absolute()
+                    && !clean_dir.join(&raw_rel).exists()
+            })
+            .unwrap_or(false)
+    });
+    let has_workspace_table = manifest.lines().any(|l| l.trim() == "[workspace]");
+    let needs_staging =
+        has_broken_auto_lang || (!has_workspace_table && has_enclosing_workspace(&clean_dir));
+    if !needs_staging {
+        return None;
+    }
+
+    let auto_lang_fwd = forward_slash_string(auto_lang_root);
+    let mut out_lines = Vec::new();
+    for line in manifest.lines() {
+        if let Some((start, end, raw_rel)) = extract_quoted_toml_path(line) {
+            if !Path::new(&raw_rel).is_absolute() {
+                let replacement = if let Some(sub) = auto_lang_subpath(&raw_rel) {
+                    if sub.is_empty() {
+                        auto_lang_fwd.clone()
+                    } else {
+                        format!("{auto_lang_fwd}/{sub}")
+                    }
+                } else {
+                    forward_slash_string(&clean_dir.join(&raw_rel))
+                };
+                let mut rebuilt = String::with_capacity(line.len() + replacement.len());
+                rebuilt.push_str(&line[..start]);
+                rebuilt.push_str(&replacement);
+                rebuilt.push_str(&line[end..]);
+                out_lines.push(rebuilt);
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    if !has_workspace_table {
+        out_lines.push(String::new());
+        out_lines.push("[workspace]".to_string());
+    }
+    let mut result = out_lines.join("\n");
+    result.push('\n');
+    Some(result)
+}
+
+fn ensure_external_backend_built(
+    backend_dir: &Path,
+    lib_file: &str,
+    release: bool,
+) -> Result<PathBuf, String> {
+    let clean_dir = strip_verbatim(backend_dir);
+    let profile = if release { "release" } else { "debug" };
+    let manifest_path = clean_dir.join("Cargo.toml");
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
+    let resolved_lang = resolve_auto_lang_root(&clean_dir);
+    let auto_lang_fallback = clean_dir.clone();
+    let auto_lang_ref = resolved_lang.as_deref().unwrap_or(&auto_lang_fallback);
+    let staged = rewrite_staged_backend_manifest(&manifest, &clean_dir, auto_lang_ref);
+
+    if staged.is_some()
+        && manifest.lines().any(|line| {
+            extract_quoted_toml_path(line)
+                .map(|(_, _, rel)| auto_lang_subpath(&rel).is_some() && !clean_dir.join(&rel).exists())
+                .unwrap_or(false)
+        })
+        && resolved_lang.is_none()
+    {
+        return Err(format!(
+            "unable to locate auto-lang root to build external backend `{}` (set AUTO_LANG_ROOT)",
+            clean_dir.display()
+        ));
+    }
+
+    let target_dir = clean_dir.join("target");
+    eprintln!(
+        "  ⚙ auto-building external backend ({profile}): {}",
+        clean_dir.display()
+    );
+    let staged_manifest_path = if let Some(rewritten) = staged {
+        let stage_dir = target_dir.join("auto-ui-back-build");
+        std::fs::create_dir_all(&stage_dir)
+            .map_err(|e| format!("failed to create {}: {e}", stage_dir.display()))?;
+        let staged_manifest = stage_dir.join("Cargo.toml");
+        std::fs::write(&staged_manifest, rewritten)
+            .map_err(|e| format!("failed to write {}: {e}", staged_manifest.display()))?;
+        let src_lock = clean_dir.join("Cargo.lock");
+        let dst_lock = stage_dir.join("Cargo.lock");
+        if src_lock.is_file() && !dst_lock.is_file() {
+            let _ = std::fs::copy(&src_lock, &dst_lock);
+        }
+        Some(staged_manifest)
+    } else {
+        None
+    };
+
+    let mut output = run_cargo_build(
+        &clean_dir,
+        &target_dir,
+        staged_manifest_path.as_deref(),
+        release,
+        false,
+    )?;
+    if !output.status.success()
+        && String::from_utf8_lossy(&output.stderr).contains("sccache")
+    {
+        eprintln!(
+            "  ⚠ sccache failed; retrying external backend build with RUSTC_WRAPPER=\"\""
+        );
+        output = run_cargo_build(
+            &clean_dir,
+            &target_dir,
+            staged_manifest_path.as_deref(),
+            release,
+            true,
+        )?;
+    }
+    if !output.status.success() {
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = stderr_str.lines().rev().take(20).collect();
+        let tail_joined: Vec<&str> = tail.into_iter().rev().collect();
+        return Err(format!(
+            "external backend cargo build failed ({}) in {}:\n{}",
+            output.status,
+            clean_dir.display(),
+            tail_joined.join("\n")
+        ));
+    }
+
+    let out_path = target_dir.join(profile).join(lib_file);
+    if !out_path.is_file() {
+        return Err(format!(
+            "cargo build succeeded in {} but cdylib was not found at {}",
+            clean_dir.display(),
+            out_path.display()
+        ));
+    }
+    Ok(out_path)
+}
+
+fn run_cargo_build(
+    clean_dir: &Path,
+    target_dir: &Path,
+    staged_manifest: Option<&Path>,
+    release: bool,
+    disable_rustc_wrapper: bool,
+) -> Result<std::process::Output, String> {
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.current_dir(clean_dir)
+        .arg("build")
+        .arg("--lib")
+        .arg("--target-dir")
+        .arg(target_dir);
+    if release {
+        cmd.arg("--release");
+    }
+    if let Some(manifest) = staged_manifest {
+        cmd.arg("--manifest-path").arg(manifest);
+    }
+    if disable_rustc_wrapper {
+        cmd.env("RUSTC_WRAPPER", "");
+        cmd.env_remove("CARGO_BUILD_RUSTC_WRAPPER");
+    }
+    cmd.output()
+        .map_err(|e| format!("failed to invoke `cargo build` for external backend: {e}"))
 }
 
 /// Run the UI via the AutoLang interpreter (--render=vm mode).
@@ -2618,5 +2907,76 @@ mod plan146_package_entry_tests {
                 .is_some(),
             "resolved entry must allow downstream load_app ancestors walk to locate back/api.at"
         );
+    }
+
+    #[test]
+    fn plan160_resolve_auto_lang_root_from_ancestor() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&["AUTO_LANG_ROOT"]);
+        super::process_env::EnvGuard::clear("AUTO_LANG_ROOT");
+
+        let root = ScratchDir::new("ext-back-root");
+        write_file(
+            &root.path().join("auto-lang/crates/auto-lang/Cargo.toml"),
+            "[package]\nname = \"auto-lang\"\nversion = \"0.1.0\"\n",
+        );
+        let back_dir = root.path().join("auto-os/apps/sample/sample-back");
+        std::fs::create_dir_all(&back_dir).expect("mkdir back_dir");
+
+        let found = super::resolve_auto_lang_root(&back_dir).expect("locate ancestor auto-lang");
+        assert_eq!(
+            super::forward_slash_string(&found),
+            super::forward_slash_string(&root.path().join("auto-lang"))
+        );
+    }
+
+    #[test]
+    fn plan160_rewrite_staged_backend_manifest_handles_broken_and_valid_paths() {
+        let root = ScratchDir::new("ext-back-manifest");
+        let lang_root = root.path().join("auto-lang");
+        write_file(
+            &lang_root.join("crates/auto-lang/Cargo.toml"),
+            "[package]\nname = \"auto-lang\"\n",
+        );
+        let back_dir = root.path().join("auto-os/apps/os-config/back");
+        write_file(&back_dir.join("src/lib.rs"), "");
+        write_file(&back_dir.join("src/main.rs"), "");
+
+        let broken_manifest = "[package]\nname = \"back\"\n[lib]\npath = \"src/lib.rs\"\n[[bin]]\nname = \"srv\"\npath = \"src/main.rs\"\n[dependencies]\nauto-lang = { path = \"../../auto-lang/crates/auto-lang\" }\nauto-atom = { path = \"../../auto-lang/crates/auto-atom\" }\n";
+        let rewritten = super::rewrite_staged_backend_manifest(broken_manifest, &back_dir, &lang_root)
+            .expect("broken auto-lang path triggers staged rewrite");
+        let lang_fwd = super::forward_slash_string(&lang_root);
+        let back_fwd = super::forward_slash_string(&back_dir);
+        assert!(rewritten.contains(&format!("path = \"{lang_fwd}/crates/auto-lang\"")), "{rewritten}");
+        assert!(rewritten.contains(&format!("path = \"{lang_fwd}/crates/auto-atom\"")), "{rewritten}");
+        assert!(rewritten.contains(&format!("path = \"{back_fwd}/src/lib.rs\"")), "{rewritten}");
+        assert!(rewritten.contains(&format!("path = \"{back_fwd}/src/main.rs\"")), "{rewritten}");
+        assert!(rewritten.contains("\n[workspace]\n"), "{rewritten}");
+        assert!(!rewritten.contains(r"\\?\"), "{rewritten}");
+
+        let ok_manifest = format!(
+            "[package]\nname = \"back\"\n[lib]\npath = \"src/lib.rs\"\n[dependencies]\nauto-lang = {{ path = \"{lang_fwd}/crates/auto-lang\" }}\n"
+        );
+        assert!(
+            super::rewrite_staged_backend_manifest(&ok_manifest, &back_dir, &lang_root).is_none(),
+            "valid paths with no enclosing workspace must skip staging"
+        );
+    }
+
+    #[test]
+    fn plan160_auto_build_opt_out_returns_original_error() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&["AUTO_UI_AUTO_BUILD_BACK"]);
+        super::process_env::EnvGuard::set("AUTO_UI_AUTO_BUILD_BACK", "0");
+
+        let back_dir = ScratchDir::new("ext-back-opt-out");
+        write_file(&back_dir.path().join("pac.at"), "name: \"sample-back\"\n");
+        write_file(
+            &back_dir.path().join("Cargo.toml"),
+            "[package]\nname = \"sample-back\"\nversion = \"0.1.0\"\n",
+        );
+
+        let err = super::load_external_backend(back_dir.path())
+            .err()
+            .expect("missing dll with AUTO_UI_AUTO_BUILD_BACK=0 must return error");
+        assert!(err.contains("build the backend project first"), "{err}");
     }
 }

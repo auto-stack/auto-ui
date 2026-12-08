@@ -10164,6 +10164,27 @@ fn promote_vue_component_use_blocks(root: &Path, src: &str) -> String {
     out
 }
 
+fn parse_plain_sibling_use_id(line: &str) -> Option<&str> {
+    let code = line.split("//").next().unwrap_or("").trim();
+    let rest = code.strip_prefix("use ")?.trim_start();
+    if rest.starts_with('{') || rest.starts_with('(') {
+        return None;
+    }
+    let (mod_part, _) = rest.split_once(':')?;
+    let mod_id = mod_part.trim();
+    if mod_id.is_empty() {
+        return None;
+    }
+    let valid = mod_id.bytes().enumerate().all(|(i, b)| {
+        if i == 0 {
+            b.is_ascii_alphabetic() || b == b'_'
+        } else {
+            b.is_ascii_alphanumeric() || b == b'_'
+        }
+    });
+    valid.then_some(mod_id)
+}
+
 pub(super) fn resolve_useweb_in_package_units(
     app_at: &Path,
     units: &mut Vec<ace_core::source::packages::PackageModuleInput>,
@@ -10178,7 +10199,7 @@ pub(super) fn resolve_useweb_in_package_units(
     }
     let mut idx = 0usize;
     while idx < units.len() {
-        if units[idx].package != "app" || !units[idx].source.contains("use.web") {
+        if units[idx].package != "app" {
             idx += 1;
             continue;
         }
@@ -10189,106 +10210,149 @@ pub(super) fn resolve_useweb_in_package_units(
             .or_else(|| app_at.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let mut out_lines = Vec::new();
-        let mut stub_targets: Vec<(String, bool)> = Vec::new();
-        let mut changed = false;
+        if units[idx].source.contains("use.web") {
+            let mut out_lines = Vec::new();
+            let mut stub_targets: Vec<(String, bool)> = Vec::new();
+            let mut changed = false;
 
-        let orig_source = units[idx].source.clone();
-        for line in orig_source.split_inclusive('\n') {
-            let line_no_nl = line.trim_end_matches(['\r', '\n']);
-            let newline = &line[line_no_nl.len()..];
-            if let Some(parsed) = parse_useweb_line(line_no_nl) {
-                changed = true;
-                if let Some(resolved) = resolve_useweb_at_path(&unit_dir, app_at, &parsed.path) {
-                    let canon = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-                    let existing_id = paths.iter().find_map(|(key, p)| {
-                        let rest = key.strip_prefix("app::")?;
-                        let p_canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-                        (p_canon == canon).then(|| rest.to_string())
-                    });
-                    let unit_id = if let Some(id) = existing_id {
-                        id
-                    } else {
-                        let base_id = sanitize_useweb_unit_id(&resolved);
-                        let mut cand_id = base_id.clone();
-                        let mut suffix = 2usize;
-                        while units
-                            .iter()
-                            .any(|u| u.package == "app" && u.id == cand_id)
-                        {
-                            cand_id = format!("{base_id}_{suffix}");
-                            suffix += 1;
-                        }
-                        let raw = crate::ui::ace_package_bridge::cache::read_watched_string(&resolved).map_err(|e| {
-                            format!("ace.useweb.read: {}: {e}", resolved.display())
-                        })?;
-                        let prepared_pkg = fold_local_style_declarations(
-                            &prepare_package_source(&root, &rewrite(&raw)),
-                            &root,
-                        );
-                        let prepared = super::ace_widget_packages::promote_module_fns_to_public(
-                            &super::ace_widget_packages::normalize_legacy_json_import(
-                                prepared_pkg,
-                            ),
-                        );
-                        paths.insert(format!("app::{cand_id}"), resolved);
-                        units.push(ace_core::source::packages::PackageModuleInput {
-                            package: "app".into(),
-                            version: "1.0.0".into(),
-                            id: cand_id.clone(),
-                            source: prepared,
-                            provider: None,
+            let orig_source = units[idx].source.clone();
+            for line in orig_source.split_inclusive('\n') {
+                let line_no_nl = line.trim_end_matches(['\r', '\n']);
+                let newline = &line[line_no_nl.len()..];
+                if let Some(parsed) = parse_useweb_line(line_no_nl) {
+                    changed = true;
+                    if let Some(resolved) = resolve_useweb_at_path(&unit_dir, app_at, &parsed.path)
+                    {
+                        let canon =
+                            std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+                        let existing_id = paths.iter().find_map(|(key, p)| {
+                            let rest = key.strip_prefix("app::")?;
+                            let p_canon =
+                                std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                            (p_canon == canon).then(|| rest.to_string())
                         });
-                        cand_id
-                    };
-                    out_lines.push(format!("use {unit_id}: {}{newline}", parsed.syms.join(", ")));
-                } else if !super::ext_stubs::ext_stubs_enabled() {
-                    return Err(format!(
-                        "ace.useweb.unresolved: web-only import `{}` from `{}` has no VM adapter and AUTO_VM_EXT_STUBS=0",
-                        parsed.syms.join(", "),
-                        parsed.path
-                    ));
-                } else {
-                    out_lines.push(newline.to_string());
-                    for sym in parsed.syms {
-                        if !stub_targets.iter().any(|(s, _)| s == &sym) {
-                            stub_targets.push((sym, parsed.is_component));
+                        let unit_id = if let Some(id) = existing_id {
+                            id
+                        } else {
+                            let base_id = sanitize_useweb_unit_id(&resolved);
+                            let mut cand_id = base_id.clone();
+                            let mut suffix = 2usize;
+                            while units
+                                .iter()
+                                .any(|u| u.package == "app" && u.id == cand_id)
+                            {
+                                cand_id = format!("{base_id}_{suffix}");
+                                suffix += 1;
+                            }
+                            let raw =
+                                crate::ui::ace_package_bridge::cache::read_watched_string(&resolved)
+                                    .map_err(|e| {
+                                        format!("ace.useweb.read: {}: {e}", resolved.display())
+                                    })?;
+                            let prepared_pkg = fold_local_style_declarations(
+                                &prepare_package_source(&root, &rewrite(&raw)),
+                                &root,
+                            );
+                            let prepared =
+                                super::ace_widget_packages::promote_module_fns_to_public(
+                                    &super::ace_widget_packages::normalize_legacy_json_import(
+                                        prepared_pkg,
+                                    ),
+                                );
+                            paths.insert(format!("app::{cand_id}"), resolved);
+                            units.push(ace_core::source::packages::PackageModuleInput {
+                                package: "app".into(),
+                                version: "1.0.0".into(),
+                                id: cand_id.clone(),
+                                source: prepared,
+                                provider: None,
+                            });
+                            cand_id
+                        };
+                        out_lines.push(format!("use {unit_id}: {}{newline}", parsed.syms.join(", ")));
+                    } else if !super::ext_stubs::ext_stubs_enabled() {
+                        return Err(format!(
+                            "ace.useweb.unresolved: web-only import `{}` from `{}` has no VM adapter and AUTO_VM_EXT_STUBS=0",
+                            parsed.syms.join(", "),
+                            parsed.path
+                        ));
+                    } else {
+                        out_lines.push(newline.to_string());
+                        for sym in parsed.syms {
+                            if !stub_targets.iter().any(|(s, _)| s == &sym) {
+                                stub_targets.push((sym, parsed.is_component));
+                            }
                         }
                     }
+                } else {
+                    out_lines.push(line.to_string());
                 }
-            } else {
-                out_lines.push(line.to_string());
+            }
+
+            if changed {
+                let mut next_source = out_lines.concat();
+                for (sym, is_component) in stub_targets {
+                    let fn_pat = format!("fn {sym}(");
+                    let pub_fn_pat = format!("pub fn {sym}(");
+                    let widget_pat = format!("widget {sym}");
+                    if next_source.contains(&fn_pat)
+                        || next_source.contains(&pub_fn_pat)
+                        || next_source.contains(&widget_pat)
+                    {
+                        continue;
+                    }
+                    if is_component {
+                        next_source.push_str(&format!(
+                            "\nwidget {sym}() {{\n    view {{ text(\"\") }}\n}}\n"
+                        ));
+                    } else {
+                        let arity = observe_call_arity(&next_source, &sym);
+                        let params = (0..arity)
+                            .map(|i| format!("__stub_arg_{i}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        next_source.push_str(&format!(
+                            "\nfn {sym}({params}) {{\n    return None\n}}\n"
+                        ));
+                    }
+                }
+                units[idx].source = next_source;
             }
         }
 
-        if changed {
-            let mut next_source = out_lines.concat();
-            for (sym, is_component) in stub_targets {
-                let fn_pat = format!("fn {sym}(");
-                let pub_fn_pat = format!("pub fn {sym}(");
-                let widget_pat = format!("widget {sym}");
-                if next_source.contains(&fn_pat)
-                    || next_source.contains(&pub_fn_pat)
-                    || next_source.contains(&widget_pat)
-                {
-                    continue;
-                }
-                if is_component {
-                    next_source.push_str(&format!(
-                        "\nwidget {sym}() {{\n    view {{ text(\"\") }}\n}}\n"
-                    ));
-                } else {
-                    let arity = observe_call_arity(&next_source, &sym);
-                    let params = (0..arity)
-                        .map(|i| format!("__stub_arg_{i}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    next_source.push_str(&format!(
-                        "\nfn {sym}({params}) {{\n    return None\n}}\n"
-                    ));
-                }
+        // Also discover sibling `.at` modules imported via plain `use <mod_id>:` from
+        // non-`src/front/` directories (e.g. `src/gallery/demos/013-todo.at` importing
+        // `use d013todo_todo_store: TodoStore` with sibling `d013todo_todo_store.at`).
+        let sibling_mods: Vec<String> = units[idx]
+            .source
+            .lines()
+            .filter_map(parse_plain_sibling_use_id)
+            .map(str::to_string)
+            .collect();
+        for mod_id in sibling_mods {
+            if units.iter().any(|u| u.package == "app" && u.id == mod_id) {
+                continue;
             }
-            units[idx].source = next_source;
+            let candidate = unit_dir.join(format!("{mod_id}.at"));
+            if candidate.is_file() {
+                let raw = crate::ui::ace_package_bridge::cache::read_watched_string(&candidate)
+                    .map_err(|e| format!("ace.useweb.read: {}: {e}", candidate.display()))?;
+                let prepared_pkg = fold_local_style_declarations(
+                    &prepare_package_source(&root, &rewrite(&raw)),
+                    &root,
+                );
+                let prepared = super::ace_widget_packages::promote_module_fns_to_public(
+                    &super::ace_widget_packages::normalize_legacy_json_import(prepared_pkg),
+                );
+                paths.insert(format!("app::{mod_id}"), candidate);
+                units.push(ace_core::source::packages::PackageModuleInput {
+                    package: "app".into(),
+                    version: "1.0.0".into(),
+                    id: mod_id,
+                    source: prepared,
+                    provider: None,
+                });
+            }
         }
         idx += 1;
     }
@@ -10456,6 +10520,49 @@ mod tests {
             res.is_err(),
             "ordinary unresolved symbol must still fail package compilation"
         );
+    }
+
+    #[test]
+    fn u3_useweb_loads_plain_sibling_use_module() {
+        let dir = std::env::temp_dir().join(format!("u3-sibling-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let front = dir.join("src/front");
+        let demos = dir.join("src/gallery/demos");
+        std::fs::create_dir_all(&front).expect("mkdir front");
+        std::fs::create_dir_all(&demos).expect("mkdir demos");
+
+        std::fs::write(
+            demos.join("d013todo_todo_store.at"),
+            "store TodoStore {\n    model {\n        var count int = 0\n    }\n}\n",
+        )
+        .expect("write sibling store");
+        std::fs::write(
+            demos.join("013-todo.at"),
+            "use d013todo_todo_store: TodoStore\nwidget Demo {\n    view { text \"todo\" }\n}\n",
+        )
+        .expect("write demo");
+
+        let app_at = front.join("app.at");
+        let app_src = "use.web component Demo from \"src/gallery/demos/013-todo.at\"\nnode C {\n    view { Demo {} }\n}\n";
+        let mut units = vec![ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: app_src.into(),
+            provider: None,
+        }];
+        let mut paths = crate::ui::ace_route::RouteModulePaths::from([(
+            "app::app".to_string(),
+            app_at.clone(),
+        )]);
+        resolve_useweb_in_package_units(&app_at, &mut units, &mut paths, &|s| s.to_string())
+            .expect("sibling store resolution succeeds");
+        assert!(
+            units.iter().any(|u| u.package == "app" && u.id == "d013todo_todo_store"),
+            "expected sibling unit app::d013todo_todo_store, got: {:?}",
+            units.iter().map(|u| format!("{}::{}", u.package, u.id)).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// PLAN-120：推不出元素类型、且之后由宿主数据整体赋值的 `list` 字段归一成

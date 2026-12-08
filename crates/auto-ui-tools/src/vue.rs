@@ -10642,6 +10642,16 @@ pub fn emit_gallery_vm_demos(
     rows: &[GalleryDemoRow],
     gallery_dir: &Path,
 ) -> AutoResult<(usize, Vec<String>)> {
+    let ace_engine = std::env::var("AUTO_UI_ENGINE").ok().as_deref() == Some("ace");
+    emit_gallery_vm_demos_inner(apps_dir, rows, gallery_dir, ace_engine)
+}
+
+fn emit_gallery_vm_demos_inner(
+    apps_dir: &Path,
+    rows: &[GalleryDemoRow],
+    gallery_dir: &Path,
+    ace_engine: bool,
+) -> AutoResult<(usize, Vec<String>)> {
     let demos_dir = gallery_dir.join("demos");
     let _ = fs::remove_dir_all(&demos_dir);
     fs::create_dir_all(&demos_dir).map_err(|e| format!("demos mkdir: {}", e))?;
@@ -10659,6 +10669,7 @@ pub fn emit_gallery_vm_demos(
         app_dir: &Path,
         deps_dir: Option<&Path>,
         collected: &mut std::collections::BTreeMap<String, String>,
+        missing: &mut Vec<String>,
     ) {
         for l in source.lines() {
             let t = l.trim_start();
@@ -10694,6 +10705,15 @@ pub fn emit_gallery_vm_demos(
                 }
             }
             let Some(p) = found else {
+                let is_builtin = matches!(m, "themes" | "auto" | "std" | "back" | "stylekit")
+                    || m.starts_with("themes.")
+                    || m.starts_with("auto.")
+                    || m.starts_with("std.")
+                    || m.starts_with("back.")
+                    || m.starts_with("stylekit.");
+                if !is_builtin && !missing.iter().any(|x| x == m) {
+                    missing.push(m.to_string());
+                }
                 println!(
                     "  {} gallery module `{m}` not found — tolerated (stub degradation)",
                     "⚠".bright_yellow()
@@ -10702,7 +10722,7 @@ pub fn emit_gallery_vm_demos(
             };
             let content = fs::read_to_string(&p).unwrap_or_default();
             collected.insert(m.to_string(), content.clone());
-            collect_own_modules(&content, app_dir, deps_dir, collected);
+            collect_own_modules(&content, app_dir, deps_dir, collected, missing);
         }
     }
 
@@ -10781,17 +10801,29 @@ pub fn emit_gallery_vm_demos(
 
         // 自有模块收集（跨示例冲突检测：同名模块内容不同 → 跳过后来者）
         let mut row_modules: std::collections::BTreeMap<String, String> = Default::default();
+        let mut row_missing: Vec<String> = Vec::new();
         let app_dir = apps_dir.join(&r.id).join("src").join("front");
-        collect_own_modules(source, &app_dir, deps_dir.as_deref(), &mut row_modules);
+        collect_own_modules(
+            source,
+            &app_dir,
+            deps_dir.as_deref(),
+            &mut row_modules,
+            &mut row_missing,
+        );
         // PLAN-642 T-14a: 首页页面文件入模块池——须在 store 限定改写
         // （scan_store_decls/store_qualify_source）之前插入：页面组件的
         // `store.X` 泛型接收者要参与本 demo 的真名限定（多 store 合并单元
         // 下未限定即 plan-446 A1 歧义硬错，五 stub 页 A1 实证）。
         if let Some((key, page_src)) = &stub_page {
-            row_modules.insert(
-                key.clone(),
-                inline_stylekit_recipes(page_src, recipes.as_ref()),
+            let inlined_page = inline_stylekit_recipes(page_src, recipes.as_ref());
+            collect_own_modules(
+                &inlined_page,
+                &app_dir,
+                deps_dir.as_deref(),
+                &mut row_modules,
+                &mut row_missing,
             );
+            row_modules.insert(key.clone(), inlined_page);
         }
         // PLAN-642 T-14a 边界：多 store demo（023-realworld：AuthStore +
         // ArticleStore，泛型 store.X 调用语义分属）超出 stub 档的单 store
@@ -10851,6 +10883,20 @@ pub fn emit_gallery_vm_demos(
                     m == "back" || m.starts_with("back.")
                 })
             });
+        if ace_engine {
+            if r.fullstack || has_back_seed {
+                skipped.push(format!("{}(ACE 画廊暂不内嵌全栈后端)", r.id));
+                continue;
+            }
+            if !row_missing.is_empty() {
+                skipped.push(format!(
+                    "{}(ACE 画廊缺少子包模块: {})",
+                    r.id,
+                    row_missing.join(",")
+                ));
+                continue;
+            }
+        }
         let mut source_rw = String::new();
         if r.fullstack || (r.route_stub && has_back_seed) {
             let ns = demo_ns_prefix(&r.id);
@@ -11095,7 +11141,14 @@ pub fn emit_gallery_vm_demos(
         let store_names = scan_store_decls(
             std::iter::once(source.to_string()).chain(row_modules.values().cloned()),
         );
-        if store_names.len() == 1 {
+        if ace_engine && !store_names.is_empty() {
+            skipped.push(format!("{}(ACE 画廊子组件暂不支持独立 Store)", r.id));
+            continue;
+        }
+        // Legacy VM 把所有 demo 汇入单一扁平命名空间，需将 `store.` 改写为
+        // `.StoreName.`；ACE 按模块原生解析 `store.` 且拒绝 `.StoreName.` 语法，
+        // 因此 `AUTO_UI_ENGINE=ace` 时保留原文 `store.` 接收者。
+        if !ace_engine && store_names.len() == 1 {
             // PLAN-642 T-14a: base 取"级联改写产物优先"——back 级联跑过
             // （fullstack 或带 back 种子的 route_stub）用 source_rw（模块
             // token 已 ns 改名），否则用原文；source_rw 空串判级联未跑。
@@ -11190,7 +11243,7 @@ pub fn emit_gallery_vm_demos(
                         &inline_stylekit_recipes(&raw, recipes.as_ref()),
                         &reserved_ns,
                     );
-                    collect_own_modules(&content, &app_dir, deps_dir.as_deref(), &mut row_modules);
+                    collect_own_modules(&content, &app_dir, deps_dir.as_deref(), &mut row_modules, &mut row_missing);
                     fs::write(&target, content).map_err(|e| format!("write pkg {fname}: {}", e))?;
                 }
             }
@@ -17456,6 +17509,58 @@ pub fn open_file(path str) str {
             "skip reported: {skipped:?}"
         );
         assert!(!gallery.join("demos").join("017-x.at").exists());
+    }
+
+    #[test]
+    fn plan160_ace_gallery_skips_fullstack_and_missing_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("apps");
+        let front_full = apps.join("013-todo").join("src").join("front");
+        let back_full = apps.join("013-todo").join("src").join("back");
+        fs::create_dir_all(&front_full).unwrap();
+        fs::create_dir_all(&back_full).unwrap();
+        fs::write(front_full.join("todo_store.at"), "use back.api: list\nstore S {}\n").unwrap();
+        fs::write(back_full.join("api.at"), "pub fn list() int { return 0 }\n").unwrap();
+
+        let front_missing = apps.join("016-cal").join("src").join("front");
+        fs::create_dir_all(&front_missing).unwrap();
+
+        let front_store = apps.join("038-mine").join("src").join("front");
+        fs::create_dir_all(&front_store).unwrap();
+        fs::write(
+            front_store.join("mine_store.at"),
+            "store MineStore {\n    model { var mines int = 10 }\n}\n",
+        )
+        .unwrap();
+
+        let front_ok = apps.join("002-counter").join("src").join("front");
+        fs::create_dir_all(&front_ok).unwrap();
+
+        let rows = vec![
+            fullstack_demo_row("013-todo", "use todo_store: S\n\nwidget App {\n    view {\n        text \"todo\"\n    }\n}\n"),
+            vm_demo_row(
+                "016-cal",
+                true,
+                "use missing_pkg_mod: foo\n\nwidget App {\n    view {\n        text \"cal\"\n    }\n}\n",
+            ),
+            vm_demo_row(
+                "038-mine",
+                true,
+                "use mine_store: MineStore\n\nwidget App {\n    view {\n        text \"mine\"\n    }\n}\n",
+            ),
+            vm_demo_row(
+                "002-counter",
+                true,
+                "use themes.themes: Auto\n\nwidget App {\n    model { var count int = 0 }\n    view {\n        text f\"${.count}\" {}\n    }\n}\n",
+            ),
+        ];
+        let gallery = dir.path().join("src").join("gallery");
+        let (emitted, skipped) = emit_gallery_vm_demos_inner(&apps, &rows, &gallery, true).unwrap();
+        assert_eq!(emitted, 1, "only 002-counter should emit: skipped={skipped:?}");
+        assert!(skipped.iter().any(|s| s == "013-todo(ACE 画廊暂不内嵌全栈后端)"), "{skipped:?}");
+        assert!(skipped.iter().any(|s| s == "016-cal(ACE 画廊缺少子包模块: missing_pkg_mod)"), "{skipped:?}");
+        assert!(skipped.iter().any(|s| s == "038-mine(ACE 画廊子组件暂不支持独立 Store)"), "{skipped:?}");
+        assert!(gallery.join("demos").join("002-counter.at").is_file());
     }
 
     #[test]

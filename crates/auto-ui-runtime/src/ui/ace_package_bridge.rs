@@ -472,13 +472,29 @@ impl PackageStateEngine {
         let use_lazy = Self::lazy_widget_enabled();
         let compile_start = Instant::now();
         let compile_result = if use_lazy {
-            ace_core::source::age_package::compile_age_package_widget_runtime_lazy(
+            let lazy_res = ace_core::source::age_package::compile_age_package_widget_runtime_lazy(
                 &units,
                 entry,
                 alias,
                 &live_caps,
                 &ace_core::source::age_package::WidgetLazyMode::LazyStartup,
-            )
+            );
+            match lazy_res {
+                Err(diagnostics)
+                    if diagnostics.iter().any(|d| {
+                        d.code == "source.module-symbol"
+                            && d.message.contains("__age_store_call_")
+                    }) =>
+                {
+                    ace_core::source::age_package::compile_age_package_widget_runtime(
+                        &units,
+                        entry,
+                        alias,
+                        &live_caps,
+                    )
+                }
+                other => other,
+            }
         } else {
             ace_core::source::age_package::compile_age_package_widget_runtime(
                 &units,
