@@ -1455,7 +1455,7 @@ function checkedBackendTarget(pathAndQuery, post) {
 
 async function requestWidgetJson(request, signal, fileBackend) {
   const method = typeof request === 'string' ? 'GET' : request.method ?? 'POST';
-  const post = method === 'POST' || method === 'PUT';
+  const post = method === 'POST' || method === 'PUT' || method === 'PATCH';
   const url = typeof request === 'string' ? request : request.url;
   const scoped = url.startsWith('auto:back:');
   const app = url.startsWith('auto:app:');
@@ -1477,11 +1477,12 @@ async function requestWidgetJson(request, signal, fileBackend) {
   }
   const options = { signal, mode: 'same-origin', credentials: 'same-origin', method };
   if (post) {
-    if (new TextEncoder().encode(request.json).length > _jsonMaxText) {
+    const payload = typeof request === 'string' ? '' : String(request.json ?? '');
+    if (new TextEncoder().encode(payload).length > _jsonMaxText) {
       throw new A2xTrap('Budget', 'http.client: JSON request exceeds the text limit');
     }
     options.headers = { 'Content-Type': 'application/json' };
-    options.body = request.json;
+    options.body = payload;
   }
   try {
     const response = await (scoped ? fileBackend(target, options) : fetch(target, options));

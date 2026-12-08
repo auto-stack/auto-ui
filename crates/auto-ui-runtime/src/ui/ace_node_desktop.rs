@@ -7704,6 +7704,37 @@ impl Component for AceNodeDesktopWindow {
         Some(NodeDesktopMsg::BridgeTick)
     }
 
+    fn state_snapshot(&self) -> std::collections::HashMap<String, auto_val::Value> {
+        let mut out = std::collections::HashMap::new();
+        if let Ok(h) = host().read() {
+            if let Some(session_id) = h.current {
+                if let Some(s) = h.sessions.iter().find(|s| s.id == session_id && !s.closed) {
+                    out.insert(
+                        "__ace_applies".to_string(),
+                        auto_val::Value::Int(s.applies as i32),
+                    );
+                    if let Some(frame) = s.package_frame(0) {
+                        for (name, val) in frame.model_values() {
+                            let mapped = match val {
+                                AceStateValue::Int(v) => Some(auto_val::Value::Int(*v)),
+                                AceStateValue::I64(v) => Some(auto_val::Value::Int(*v as i32)),
+                                AceStateValue::F32(v) => Some(auto_val::Value::Float(*v as f64)),
+                                AceStateValue::F64(v) => Some(auto_val::Value::Double(*v)),
+                                AceStateValue::Bool(v) => Some(auto_val::Value::Bool(*v)),
+                                AceStateValue::Str(v) => Some(auto_val::Value::str(v)),
+                                _ => None,
+                            };
+                            if let Some(v) = mapped {
+                                out.insert(name.clone(), v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn view(&self) -> View<Self::Msg> {
         let _view_scope = ViewScope::enter();
         NODE_DESKTOP_FRAMES.fetch_add(1, Ordering::Relaxed);

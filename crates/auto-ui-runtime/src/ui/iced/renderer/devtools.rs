@@ -5211,7 +5211,13 @@ where
             ),
             _ => None,
         });
-        iced::Subscription::batch(vec![tick, win, c.keyboard_subscription(), c.wake_subscription()])
+        iced::Subscription::batch(vec![
+            tick,
+            win,
+            c.keyboard_subscription(),
+            c.wake_subscription(),
+            c.mcp_subscription(),
+        ])
     })
     .window(iced::window::Settings {
         size: seed,
@@ -5244,7 +5250,23 @@ where
     C: Component + 'static,
     C::Msg: Clone + Debug + Send + 'static,
 {
-    let view = view(&component.inner).map(TickWrapMsg::Inner);
+    let inner_view = component.inner.view();
+    if let Some(ref mcp_shared) = component.mcp_shared {
+        let tree = view_to_vtree_with_paths(inner_view.clone(), |_| None);
+        let snap = crate::ui::mcp_server::StyledNodeSnapshot {
+            widget_name: component.mcp_widget_name.clone(),
+            vtree: tree,
+            computed: std::collections::HashMap::new(),
+        };
+        if let Ok(mut mcp) = mcp_shared.lock() {
+            mcp.set_styled_vtree(snap);
+            mcp.set_state(component.inner.state_snapshot());
+            mcp.set_key_bindings(component.inner.key_bindings());
+        }
+        let now_ms = crate::ui::dynamic::sched_diag_t0().elapsed().as_millis() as u64;
+        let _ = crate::ui::mcp_server::frame_heartbeat_tick(now_ms);
+    }
+    let view = inner_view.into_iced().map(TickWrapMsg::Inner);
     #[cfg(all(windows, feature = "ace-bridge"))]
     if crate::ui::iced::native_pointer_time::enabled() {
         return iced::widget::mouse_area(view)
@@ -5259,6 +5281,7 @@ where
 enum TickWrapMsg<M: Clone + Debug> {
     Inner(M),
     Tick,
+    McpPoll,
     Key(String),
     #[cfg(windows)]
     WindowOpened(iced::window::Id),
@@ -5276,12 +5299,26 @@ enum TickWrapMsg<M: Clone + Debug> {
     ViewportMeasured(String),
 }
 
+static TICK_WRAP_MCP_GATE: std::sync::Mutex<
+    Option<std::sync::Arc<crate::ui::mcp_server::ActionGate>>,
+> = std::sync::Mutex::new(None);
+
 /// run_app 的内部组件包装(DevToolsWrapper 同款手法,不动 VM 轨)。
-#[derive(Debug)]
 struct TickWrap<C: Component> {
     inner: C,
     #[cfg(windows)]
     accessible_window: Option<iced::window::Id>,
+    mcp_shared: Option<crate::ui::mcp_server::SharedStateHandle>,
+    mcp_widget_name: String,
+}
+
+impl<C: Component + Debug> Debug for TickWrap<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TickWrap")
+            .field("inner", &self.inner)
+            .field("mcp_widget_name", &self.mcp_widget_name)
+            .finish()
+    }
 }
 
 fn component_shortcut_key(
@@ -5400,7 +5437,130 @@ where
         })
     }
 
+    fn mcp_subscription(&self) -> iced::Subscription<TickWrapMsg<C::Msg>> {
+        if self.mcp_shared.is_some() {
+            iced::time::every(std::time::Duration::from_millis(16)).map(|_| TickWrapMsg::McpPoll)
+        } else {
+            iced::Subscription::none()
+        }
+    }
+
+    fn drain_mcp(&mut self) -> iced::Task<TickWrapMsg<C::Msg>> {
+        let Some(ref mcp_shared) = self.mcp_shared else {
+            return iced::Task::none();
+        };
+        let now_ms = crate::ui::dynamic::sched_diag_t0().elapsed().as_millis() as u64;
+        let _ = crate::ui::mcp_server::frame_heartbeat_tick(now_ms);
+        let gate = TICK_WRAP_MCP_GATE
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(gate) = gate {
+            while let Ok(action) = gate.try_recv() {
+                let value_str = action.value.unwrap_or_default();
+                match action.target {
+                    crate::ui::mcp_server::ActionTarget::Path { path } => {
+                        let view = self.inner.view();
+                        if let Some(target) = find_view_by_path_generic(&view, &path) {
+                            let action_str = action.action.to_string();
+                            if !value_str.is_empty()
+                                && matches!(action_str.as_str(), "type_text" | "clear")
+                            {
+                                INPUT_TEXT.with(|t| *t.borrow_mut() = value_str.clone());
+                            }
+                            if let Some(m) = extract_handler_from_view(target, &action_str) {
+                                self.inner.on(m);
+                                if let Some(tick) = self.inner.tick_msg() {
+                                    self.inner.on(tick);
+                                }
+                            }
+                        }
+                    }
+                    crate::ui::mcp_server::ActionTarget::Event { widget, event } => {
+                        let widget_event = format!("{widget}.{event}");
+                        if widget_event.contains(".key_") {
+                            if !value_str.is_empty() {
+                                if let Some(m) = self.inner.key_message(&value_str) {
+                                    self.inner.on(m);
+                                    if let Some(tick) = self.inner.tick_msg() {
+                                        self.inner.on(tick);
+                                    }
+                                }
+                            }
+                        } else {
+                            let event_name =
+                                widget_event.rsplit('.').next().unwrap_or(&widget_event);
+                            let bindings = self.inner.key_bindings();
+                            let key = bindings.iter().find_map(|(key, handler)| {
+                                let handler = handler.trim_start_matches('.');
+                                let handler_name = handler.rsplit('.').next().unwrap_or(handler);
+                                (handler_name == event_name).then(|| key.clone())
+                            });
+                            if let Some(key) = key {
+                                if let Some(m) = self.inner.key_message(&key) {
+                                    self.inner.on(m);
+                                    if let Some(tick) = self.inner.tick_msg() {
+                                        self.inner.on(tick);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    crate::ui::mcp_server::ActionTarget::Fixture { .. } => {}
+                }
+            }
+        }
+        let req = mcp_shared
+            .lock()
+            .ok()
+            .and_then(|mut mcp| mcp.take_screenshot_request());
+        if let Some(req) = req {
+            let reply_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(req.reply_tx)));
+            let name = req.name.clone();
+            let baseline = req.baseline;
+            let diff = req.diff;
+            let threshold = req.threshold;
+            return iced::window::oldest().then(move |maybe_id: Option<iced::window::Id>| {
+                match maybe_id {
+                    Some(id) => {
+                        let reply_tx = reply_tx.clone();
+                        let name = name.clone();
+                        iced::window::size(id).then(move |size| {
+                            if size.width <= 0.0 || size.height <= 0.0 {
+                                if let Some(tx) = reply_tx.lock().unwrap().take() {
+                                    let _ = tx.send(Err(
+                                        "Screenshot skipped: window size is zero (minimized or not yet laid out)".to_string(),
+                                    ));
+                                }
+                                return iced::Task::none();
+                            }
+                            let reply_tx = reply_tx.clone();
+                            let name = name.clone();
+                            iced::window::screenshot(id).then(move |ss: iced::window::Screenshot| {
+                                let result = super::host::process_screenshot(
+                                    &ss, &name, baseline, diff, threshold,
+                                );
+                                if let Some(tx) = reply_tx.lock().unwrap().take() {
+                                    let _ = tx.send(result);
+                                }
+                                iced::Task::none()
+                            })
+                        })
+                    }
+                    None => {
+                        if let Some(tx) = reply_tx.lock().unwrap().take() {
+                            let _ = tx.send(Err("No window found".to_string()));
+                        }
+                        iced::Task::none()
+                    }
+                }
+            });
+        }
+        iced::Task::none()
+    }
+
     fn update(&mut self, msg: TickWrapMsg<C::Msg>) -> iced::Task<TickWrapMsg<C::Msg>> {
+        let mut mcp_task = iced::Task::none();
         match msg {
             TickWrapMsg::Inner(m) => self.inner.on(m),
             #[cfg(windows)]
@@ -5451,6 +5611,13 @@ where
                 if let Some(m) = self.inner.tick_msg() {
                     self.inner.on(m);
                 }
+                mcp_task = self.drain_mcp();
+            }
+            TickWrapMsg::McpPoll => {
+                if host_exit_generation() > current_host_exit_since() {
+                    return iced::exit();
+                }
+                mcp_task = self.drain_mcp();
             }
             // PLAN-022 T-03:update 与 view 同在主线程 → thread_local 写读
             // 同线程,下一拍 api.mux_window_* 即真值。退化尺寸(Windows 开窗
@@ -5490,23 +5657,46 @@ where
                 iced_runtime::window::Action::RedrawAll,
             )))
         });
+        #[cfg(feature = "ace-bridge")]
+        if crate::ui::ace_widget_host::requested_exit_code().is_some() {
+            return iced::exit();
+        }
         #[cfg(windows)]
         if let Some(window) = self.accessible_window {
             let tree = self.inner.native_accessibility_tree().unwrap_or_else(window_accessibility_root);
             if super::native_accessibility::set_typed_tree(window, tree) {
-                return iced::Task::batch([focus, viewport, super::native_accessibility::publish_typed(window)]);
+                return iced::Task::batch([mcp_task, focus, viewport, super::native_accessibility::publish_typed(window)]);
             }
         }
-        iced::Task::batch([focus, viewport])
+        iced::Task::batch([mcp_task, focus, viewport])
     }
 }
 
 impl<C: Component + Default> Default for TickWrap<C> {
     fn default() -> Self {
+        let mcp_widget_name = "App".to_string();
+        let mcp_shared = std::env::var("AUTOUI_MCP_PORT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .map(|port| {
+                let (shared, gate) =
+                    crate::ui::mcp_server::start_mcp_server(mcp_widget_name.clone(), port);
+                if let Ok(mut mcp) = shared.lock() {
+                    mcp.set_backend_kind(crate::ui::mcp_server::BackendKind::Rust);
+                }
+                if let Ok(mut slot) = TICK_WRAP_MCP_GATE.lock() {
+                    *slot = Some(gate);
+                }
+                let now_ms = crate::ui::dynamic::sched_diag_t0().elapsed().as_millis() as u64;
+                let _ = crate::ui::mcp_server::frame_heartbeat_tick(now_ms);
+                shared
+            });
         Self {
             inner: C::default(),
             #[cfg(windows)]
             accessible_window: None,
+            mcp_shared,
+            mcp_widget_name,
         }
     }
 }
@@ -5525,6 +5715,11 @@ fn window_accessibility_root() -> accesskit::TreeUpdate {
 impl<C: Component> Drop for TickWrap<C> {
     fn drop(&mut self) {
         crate::ui::iced::focus_target::clear_input_focus();
+        if self.mcp_shared.is_some() {
+            if let Ok(mut slot) = TICK_WRAP_MCP_GATE.lock() {
+                *slot = None;
+            }
+        }
         #[cfg(windows)]
         if let Some(window) = self.accessible_window {
             super::native_accessibility::remove(window);
@@ -6531,7 +6726,11 @@ fn extract_handler_from_view<M: Clone + Debug>(
     action_str: &str,
 ) -> Option<M> {
     match (view, action_str) {
-        (AbstractView::Button { onclick, .. }, "press") => Some(onclick.clone()),
+        (AbstractView::Button { onclick, .. }, "press" | "click") => Some(onclick.clone()),
+        (AbstractView::Column { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
+        (AbstractView::Row { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
+        (AbstractView::Container { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
+        (AbstractView::MouseArea { on_click: Some(m), .. }, "press" | "click") => Some(m.clone()),
         (AbstractView::Input { on_change, .. }, "type_text" | "clear") => on_change.clone(),
         // Plan 053 M4: textarea Enter/submit (mirrors Input.on_submit).
         (
@@ -6553,7 +6752,7 @@ fn extract_handler_from_view<M: Clone + Debug>(
             "context_menu",
         ) => on_context_menu.clone(),
         (AbstractView::Checkbox { on_toggle, .. }, "toggle") => on_toggle.clone(),
-        (AbstractView::Radio { on_select, .. }, "press" | "select") => on_select.clone(),
+        (AbstractView::Radio { on_select, .. }, "press" | "click" | "select") => on_select.clone(),
         _ => None,
     }
 }

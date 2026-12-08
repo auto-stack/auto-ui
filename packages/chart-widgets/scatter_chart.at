@@ -354,9 +354,37 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
             }
             if sep >= 0 {
                 var pid str = payload.substr(0, sep)
-                var revStr str = payload.substr(sep + 1, plen - sep - 1)
-                var revF float = parse_decimal(revStr)
-                var rev int = revF
+                var revStr str = payload.substr(sep + 1, plen - sep - 1).trim()
+                var rev int = -1
+                var rlen int = revStr.len()
+                if rlen > 0 {
+                    var ri int = 0
+                    var rval int = 0
+                    var rok bool = true
+                    while ri < rlen {
+                        var rc str = revStr.substr(ri, 1)
+                        var rd int = -1
+                        if rc == "0" { rd = 0 }
+                        if rc == "1" { rd = 1 }
+                        if rc == "2" { rd = 2 }
+                        if rc == "3" { rd = 3 }
+                        if rc == "4" { rd = 4 }
+                        if rc == "5" { rd = 5 }
+                        if rc == "6" { rd = 6 }
+                        if rc == "7" { rd = 7 }
+                        if rc == "8" { rd = 8 }
+                        if rc == "9" { rd = 9 }
+                        if rd < 0 {
+                            rok = false
+                            break
+                        }
+                        rval = rval * 10 + rd
+                        ri = ri + 1
+                    }
+                    if rok {
+                        rev = rval
+                    }
+                }
                 if rev == .activeRevision {
                     if pid == "" {
                         .hasSelection = false
@@ -405,9 +433,37 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
             }
             if sep2 >= 0 {
                 var pid2 str = payload.substr(0, sep2)
-                var revStr2 str = payload.substr(sep2 + 1, plen2 - sep2 - 1)
-                var revF2 float = parse_decimal(revStr2)
-                var rev2 int = revF2
+                var revStr2 str = payload.substr(sep2 + 1, plen2 - sep2 - 1).trim()
+                var rev2 int = -1
+                var rlen2 int = revStr2.len()
+                if rlen2 > 0 {
+                    var ri2 int = 0
+                    var rval2 int = 0
+                    var rok2 bool = true
+                    while ri2 < rlen2 {
+                        var rc2 str = revStr2.substr(ri2, 1)
+                        var rd2 int = -1
+                        if rc2 == "0" { rd2 = 0 }
+                        if rc2 == "1" { rd2 = 1 }
+                        if rc2 == "2" { rd2 = 2 }
+                        if rc2 == "3" { rd2 = 3 }
+                        if rc2 == "4" { rd2 = 4 }
+                        if rc2 == "5" { rd2 = 5 }
+                        if rc2 == "6" { rd2 = 6 }
+                        if rc2 == "7" { rd2 = 7 }
+                        if rc2 == "8" { rd2 = 8 }
+                        if rc2 == "9" { rd2 = 9 }
+                        if rd2 < 0 {
+                            rok2 = false
+                            break
+                        }
+                        rval2 = rval2 * 10 + rd2
+                        ri2 = ri2 + 1
+                    }
+                    if rok2 {
+                        rev2 = rval2
+                    }
+                }
                 if rev2 == .activeRevision {
                     if pid2 == "" {
                         .hasSelection = false
@@ -464,42 +520,42 @@ widget ScatterChart (keysText: List<str> = [], rowsText: List = [], xKey: str = 
                 col (tabindex: 0, onkeydown.left.prevent: .FocusPrev, onkeydown.up.prevent: .FocusPrev, onkeydown.right.prevent: .FocusNext, onkeydown.down.prevent: .FocusNext, onkeydown.enter.prevent: .CommitFocus, onkeydown.escape.prevent: .ClearSelection(.activeRevision), style: "w-full min-w-0 outline-none focus:ring-2 focus:ring-primary rounded-md") {
                     svg (viewBox: "0 0 560 300", style: "w-full h-auto block") {
                         if .grid {
-                            path (d: .gridPath, stroke: "#e2e8f0", stroke_width: "1", fill: "none") {}
+                            path (d: .gridPath, stroke: "#e2e8f0", stroke-width: "1", fill: "none") {}
                         }
                         // 坐标轴线
-                        path (d: "M56 20 V260 H536", stroke: "#94a3b8", stroke_width: "1", fill: "none") {}
+                        path (d: "M56 20 V260 H536", stroke: "#94a3b8", stroke-width: "1", fill: "none") {}
 
                         // Y 轴刻度标签
-                        text (x: "50", y: "24", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick4 }
-                        text (x: "50", y: "84", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick3 }
-                        text (x: "50", y: "144", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick2 }
-                        text (x: "50", y: "204", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick1 }
-                        text (x: "50", y: "264", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick0 }
+                        text (x: "50", y: "24", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick4 }
+                        text (x: "50", y: "84", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick3 }
+                        text (x: "50", y: "144", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick2 }
+                        text (x: "50", y: "204", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick1 }
+                        text (x: "50", y: "264", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick0 }
 
                         // X 轴刻度标签
-                        text (x: "56", y: "276", text_anchor: "middle", font_size: "10", fill: "#64748b") { .xTick0 }
-                        text (x: "176", y: "276", text_anchor: "middle", font_size: "10", fill: "#64748b") { .xTick1 }
-                        text (x: "296", y: "276", text_anchor: "middle", font_size: "10", fill: "#64748b") { .xTick2 }
-                        text (x: "416", y: "276", text_anchor: "middle", font_size: "10", fill: "#64748b") { .xTick3 }
-                        text (x: "536", y: "276", text_anchor: "middle", font_size: "10", fill: "#64748b") { .xTick4 }
+                        text (x: "56", y: "276", text-anchor: "middle", font-size: "10", fill: "#64748b") { .xTick0 }
+                        text (x: "176", y: "276", text-anchor: "middle", font-size: "10", fill: "#64748b") { .xTick1 }
+                        text (x: "296", y: "276", text-anchor: "middle", font-size: "10", fill: "#64748b") { .xTick2 }
+                        text (x: "416", y: "276", text-anchor: "middle", font-size: "10", fill: "#64748b") { .xTick3 }
+                        text (x: "536", y: "276", text-anchor: "middle", font-size: "10", fill: "#64748b") { .xTick4 }
 
                         // 轴标题
-                        text (x: "296", y: "294", text_anchor: "middle", font_size: "11", fill: "#475569") { .xAxisTitle }
-                        text (x: "14", y: "14", text_anchor: "start", font_size: "11", fill: "#475569") { .yAxisTitle }
+                        text (x: "296", y: "294", text-anchor: "middle", font-size: "11", fill: "#475569") { .xAxisTitle }
+                        text (x: "14", y: "14", text-anchor: "start", font-size: "11", fill: "#475569") { .yAxisTitle }
 
                         // 全部数据点
                         for p in .points {
-                            circle (cx: p.cx, cy: p.cy, r: "4", fill: .color, fill_opacity: "0.85") {}
+                            circle (cx: p.cx, cy: p.cy, r: "4", fill: .color, fill-opacity: "0.85") {}
                         }
 
                         // 视觉焦点环（与业务选中分离）
                         if .hasFocus {
-                            circle (cx: .focusedCx, cy: .focusedCy, r: "8", fill: "none", stroke: "#f59e0b", stroke_width: "2") {}
+                            circle (cx: .focusedCx, cy: .focusedCy, r: "8", fill: "none", stroke: "#f59e0b", stroke-width: "2") {}
                         }
 
                         // 业务选中高亮环
                         if .hasSelection {
-                            circle (cx: .selectedCx, cy: .selectedCy, r: "6", fill: "#2563eb", stroke: "#0f172a", stroke_width: "2") {}
+                            circle (cx: .selectedCx, cy: .selectedCy, r: "6", fill: "#2563eb", stroke: "#0f172a", stroke-width: "2") {}
                         }
                     }
                 }

@@ -298,18 +298,34 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         project
             .generate()
             .unwrap_or_else(|e| panic!("relocated {ex} failed to generate: {e}"));
-        for vue_file in [
-            "ChartFrame.vue",
-            "BarChart.vue",
-            "LineChart.vue",
-            "AreaChart.vue",
-            "DonutChart.vue",
-            "ScatterChart.vue",
-        ] {
+        if cfg!(windows) {
+            let app_vue = project.output_dir.join("src/App.vue");
+            assert!(app_vue.is_file(), "{ex} missing generated src/App.vue");
+            let app_src = fs::read_to_string(&app_vue).unwrap();
             assert!(
-                project.output_dir.join("src/components").join(vue_file).is_file(),
-                "{ex} missing generated {vue_file}"
+                app_src.contains("AcePackageView") && app_src.contains("bar_chart"),
+                "{ex} App.vue missing bundled AcePackageView / bar_chart"
             );
+            if ex != "examples/ui/024-charts" {
+                assert!(
+                    app_src.contains("chart_frame"),
+                    "{ex} App.vue missing bundled chart_frame"
+                );
+            }
+        } else {
+            for vue_file in [
+                "ChartFrame.vue",
+                "BarChart.vue",
+                "LineChart.vue",
+                "AreaChart.vue",
+                "DonutChart.vue",
+                "ScatterChart.vue",
+            ] {
+                assert!(
+                    project.output_dir.join("src/components").join(vue_file).is_file(),
+                    "{ex} missing generated {vue_file}"
+                );
+            }
         }
     }
 
@@ -570,10 +586,20 @@ fn v08_autocharts_consumer_vue_codegen_with_scatter_chart() {
     project
         .generate()
         .unwrap_or_else(|e| panic!("auto-charts Vue codegen failed: {e}"));
-    assert!(
-        project.output_dir.join("src/components/ScatterChart.vue").is_file(),
-        "auto-charts missing generated ScatterChart.vue"
-    );
+    if cfg!(windows) {
+        let app_vue = project.output_dir.join("src/App.vue");
+        assert!(app_vue.is_file(), "auto-charts missing generated src/App.vue");
+        let app_src = fs::read_to_string(&app_vue).unwrap();
+        assert!(
+            app_src.contains("AcePackageView") && app_src.contains("scatter_chart"),
+            "auto-charts App.vue missing bundled AcePackageView / scatter_chart"
+        );
+    } else {
+        assert!(
+            project.output_dir.join("src/components/ScatterChart.vue").is_file(),
+            "auto-charts missing generated ScatterChart.vue"
+        );
+    }
     let _ = fs::remove_dir_all(&tmp);
 }
 

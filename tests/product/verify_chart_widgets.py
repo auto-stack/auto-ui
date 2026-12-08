@@ -203,6 +203,7 @@ class Native(Session):
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         self.owned = {self.process.pid}
+        self.windows = []
         try:
             deadline = time.monotonic() + 5.5
             listener = None

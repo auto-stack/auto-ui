@@ -165,6 +165,119 @@ pub(super) fn effective_font_size(iced_style: &IcedStyle) -> Option<f32> {
 /// # Returns
 ///
 /// `AppResult<String>` - Ok("UI closed") on normal exit, Err on failure.
+pub(super) fn process_screenshot(
+    screenshot: &iced::window::Screenshot,
+    name: &str,
+    baseline: bool,
+    diff: bool,
+    threshold: f64,
+) -> Result<String, String> {
+    let width = screenshot.size.width;
+    let height = screenshot.size.height;
+    let img = image::RgbaImage::from_raw(width, height, screenshot.rgba.as_ref().to_vec())
+        .ok_or_else(|| "Failed to create RGBA image from screenshot bytes".to_string())?;
+
+    if baseline {
+        let dir = std::path::Path::new("tests/screenshots");
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create tests/screenshots: {}", e))?;
+        let path = dir.join(format!("{}.png", name));
+        img.save(&path)
+            .map_err(|e| format!("Failed to save baseline PNG: {}", e))?;
+        return Ok(format!("Baseline saved: {}", path.display()));
+    }
+
+    if diff {
+        let baseline_path =
+            std::path::Path::new("tests/screenshots").join(format!("{}.png", name));
+        let baseline_img = image::open(&baseline_path)
+            .map_err(|e| {
+                format!(
+                    "Failed to load baseline '{}': {}",
+                    baseline_path.display(),
+                    e
+                )
+            })?
+            .to_rgba8();
+        return compare_pngs(&baseline_img, &img, name, threshold);
+    }
+
+    // Default: legacy timestamped capture.
+    let tmp_dir = std::path::Path::new("tmp");
+    std::fs::create_dir_all(tmp_dir)
+        .map_err(|e| format!("Failed to create tmp/ directory: {}", e))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = tmp_dir.join(format!("autoui-screenshot-{}.png", timestamp));
+    img.save(&path)
+        .map_err(|e| format!("Failed to save PNG: {}", e))?;
+    let abs_path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    Ok(format!(
+        "Screenshot saved to: {}",
+        abs_path.to_string_lossy()
+    ))
+}
+
+fn compare_pngs(
+    baseline: &image::RgbaImage,
+    current: &image::RgbaImage,
+    name: &str,
+    threshold: f64,
+) -> Result<String, String> {
+    let (bw, bh) = baseline.dimensions();
+    let (cw, ch) = current.dimensions();
+    if (bw, bh) != (cw, ch) {
+        let pct = 100.0;
+        return Ok(format!(
+            "Screenshot DIFFERS from baseline '{}': size mismatch ({}x{} vs {}x{}, {:.1}%) — threshold {:.1}%",
+            name, bw, bh, cw, ch, pct, threshold * 100.0
+        ));
+    }
+    let total = (bw as usize) * (bh as usize);
+    let mut differing: usize = 0;
+    let mut diff_img = image::RgbaImage::new(bw, bh);
+    for y in 0..bh {
+        for x in 0..bw {
+            let b = baseline.get_pixel(x, y);
+            let c = current.get_pixel(x, y);
+            if b.0 != c.0 {
+                differing += 1;
+                diff_img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            } else {
+                diff_img.put_pixel(x, y, *b);
+            }
+        }
+    }
+    let diff_frac = if total == 0 {
+        0.0
+    } else {
+        differing as f64 / total as f64
+    };
+    let diff_pct = diff_frac * 100.0;
+    if diff_frac > threshold {
+        let tmp_dir = std::path::Path::new("tmp");
+        std::fs::create_dir_all(tmp_dir)
+            .map_err(|e| format!("Failed to create tmp/ directory: {}", e))?;
+        let diff_path = tmp_dir.join(format!("{}-diff.png", name));
+        diff_img
+            .save(&diff_path)
+            .map_err(|e| format!("Failed to save diff PNG: {}", e))?;
+        Ok(format!(
+            "Screenshot DIFFERS from baseline '{}': {:.2}% pixels changed (threshold {:.2}%) | diff: {}",
+            name, diff_pct, threshold * 100.0, diff_path.display()
+        ))
+    } else {
+        Ok(format!(
+            "Screenshot matches baseline '{}' ({:.2}% pixels changed, threshold {:.2}%)",
+            name,
+            diff_pct,
+            threshold * 100.0
+        ))
+    }
+}
+
 pub fn run_dynamic_iced(component: DynamicComponent) -> AppResult<String> {
     run_dynamic_iced_multi(vec![component])
 }
@@ -401,133 +514,6 @@ fn run_session(
             {
                 let _ = component.write_state("accent_color", auto_val::Value::str(&a));
             }
-        }
-    }
-
-    /// Save an iced Screenshot as a PNG file in the tmp/ directory (Plan 285).
-    /// Plan 371 Task 20: process a captured screenshot according to the requested
-    /// mode. Returns a human-readable result string.
-    ///
-    /// - Default (no name): save a timestamped PNG to `tmp/`, return its path.
-    /// - `baseline=true`: save to `tests/screenshots/<name>.png` (overwrite).
-    /// - `diff=true`: compare against `tests/screenshots/<name>.png`; return a
-    ///   `matches`/`DIFFERS` verdict with the diff percentage, and save a
-    ///   highlighted diff image to `tmp/<name>-diff.png` when they differ.
-    fn process_screenshot(
-        screenshot: &iced::window::Screenshot,
-        name: &str,
-        baseline: bool,
-        diff: bool,
-        threshold: f64,
-    ) -> Result<String, String> {
-        let width = screenshot.size.width;
-        let height = screenshot.size.height;
-        let img = image::RgbaImage::from_raw(width, height, screenshot.rgba.as_ref().to_vec())
-            .ok_or_else(|| "Failed to create RGBA image from screenshot bytes".to_string())?;
-
-        if baseline {
-            let dir = std::path::Path::new("tests/screenshots");
-            std::fs::create_dir_all(dir)
-                .map_err(|e| format!("Failed to create tests/screenshots: {}", e))?;
-            let path = dir.join(format!("{}.png", name));
-            img.save(&path)
-                .map_err(|e| format!("Failed to save baseline PNG: {}", e))?;
-            return Ok(format!("Baseline saved: {}", path.display()));
-        }
-
-        if diff {
-            let baseline_path =
-                std::path::Path::new("tests/screenshots").join(format!("{}.png", name));
-            let baseline_img = image::open(&baseline_path)
-                .map_err(|e| {
-                    format!(
-                        "Failed to load baseline '{}': {}",
-                        baseline_path.display(),
-                        e
-                    )
-                })?
-                .to_rgba8();
-            return compare_pngs(&baseline_img, &img, name, threshold);
-        }
-
-        // Default: legacy timestamped capture.
-        let tmp_dir = std::path::Path::new("tmp");
-        std::fs::create_dir_all(tmp_dir)
-            .map_err(|e| format!("Failed to create tmp/ directory: {}", e))?;
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let path = tmp_dir.join(format!("autoui-screenshot-{}.png", timestamp));
-        img.save(&path)
-            .map_err(|e| format!("Failed to save PNG: {}", e))?;
-        let abs_path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        Ok(format!(
-            "Screenshot saved to: {}",
-            abs_path.to_string_lossy()
-        ))
-    }
-
-    /// Plan 371 Task 20: per-pixel comparison of two RGBA images. Returns a
-    /// verdict string and, when they differ beyond `threshold`, writes a
-    /// highlighted diff image (changed pixels → red) to `tmp/<name>-diff.png`.
-    fn compare_pngs(
-        baseline: &image::RgbaImage,
-        current: &image::RgbaImage,
-        name: &str,
-        threshold: f64,
-    ) -> Result<String, String> {
-        let (bw, bh) = baseline.dimensions();
-        let (cw, ch) = current.dimensions();
-        if (bw, bh) != (cw, ch) {
-            let pct = 100.0;
-            return Ok(format!(
-            "Screenshot DIFFERS from baseline '{}': size mismatch ({}x{} vs {}x{}, {:.1}%) — threshold {:.1}%",
-            name, bw, bh, cw, ch, pct, threshold * 100.0
-        ));
-        }
-        let total = (bw as usize) * (bh as usize);
-        let mut differing: usize = 0;
-        let mut diff_img = image::RgbaImage::new(bw, bh);
-        for y in 0..bh {
-            for x in 0..bw {
-                let b = baseline.get_pixel(x, y);
-                let c = current.get_pixel(x, y);
-                if b.0 != c.0 {
-                    differing += 1;
-                    // Mark changed pixel red, keep alpha.
-                    diff_img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
-                } else {
-                    diff_img.put_pixel(x, y, *b);
-                }
-            }
-        }
-        let diff_frac = if total == 0 {
-            0.0
-        } else {
-            differing as f64 / total as f64
-        };
-        let diff_pct = diff_frac * 100.0;
-        if diff_frac > threshold {
-            // Save the highlighted diff image.
-            let tmp_dir = std::path::Path::new("tmp");
-            std::fs::create_dir_all(tmp_dir)
-                .map_err(|e| format!("Failed to create tmp/ directory: {}", e))?;
-            let diff_path = tmp_dir.join(format!("{}-diff.png", name));
-            diff_img
-                .save(&diff_path)
-                .map_err(|e| format!("Failed to save diff PNG: {}", e))?;
-            Ok(format!(
-            "Screenshot DIFFERS from baseline '{}': {:.2}% pixels changed (threshold {:.2}%) | diff: {}",
-            name, diff_pct, threshold * 100.0, diff_path.display()
-        ))
-        } else {
-            Ok(format!(
-                "Screenshot matches baseline '{}' ({:.2}% pixels changed, threshold {:.2}%)",
-                name,
-                diff_pct,
-                threshold * 100.0
-            ))
         }
     }
 
