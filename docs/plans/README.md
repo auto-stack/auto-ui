@@ -1,5 +1,15 @@
 # auto-ui 计划管理
 
+## AV 全量启动与首屏修复批次（2026-12-08）
+
+| 计划 | 主题 | 状态 |
+|---|---|---|
+| [PLAN-155](155-av-startup-screenshot-audit.md) | AutoUI 示例与 AutoOS 应用 AV 启动截图审计 | execution_done |
+| [PLAN-156](archived/156-av-framework-rendering-and-runtime-fixes.md) | AV 框架渲染与运行时共性问题修复 | archived |
+| [PLAN-157](archived/157-av-cli-backend-unblock-and-rust-api-apps.md) | AV CLI 后端放行与 api=rust 应用适配 | archived |
+| [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
+| [PLAN-159](archived/159-av-full-matrix-reverification-and-diff.md) | AV 全量矩阵复测与前后对比交付 | archived (67/71 出窗) |
+
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
 ## FeaturePack 宿主托管
@@ -27,6 +37,12 @@
 | [139 正式图表包](archived/139-official-chart-widgets.md) | 已归档 `1af0ac8e`（r2、8/8，Windows 两门通过，`packages/chart-widgets/` 已发布且 `024-charts` 已迁移，Linux 与浏览器 MCP 转 DEBT-020）。 |
 | [140 MapView](archived/140-map-view-and-autoweather.md) | 已归档 `4908ecb1`（AutoWeather `3ab34ed`，r2、8/8，`packages/map-view/` 已发布且 AutoWeather 城市列表已双向联动，AutoWeather `vue-tsc` 既有 `.get()`/Linux/浏览器 MCP 转 DEBT-021）。 |
 | [147 ScatterChart](archived/147-scatter-chart-and-autocharts.md) | 已归档 `d74cf9c3`（AutoCharts `8897f2c`，r1、8/8，Windows/Linux × Native/Vue 四轨与 Vue 双驱动均实机通过，`packages/chart-widgets/` 0.2.0 已发布且 AutoCharts 固定版本已接入）。 |
+| [148 Histogram](148-histogram-and-autocharts.md) | drafting r1、0/7。AutoCharts 单列分布、分箱及保存导出。 |
+| [149 Sparkline](149-sparkline-and-automonitor.md) | drafting r1、0/7。AutoMonitor 每核 CPU 趋势，可与 148 并行。 |
+| [150 ComboChart](150-combo-chart-and-autocharts.md) | drafting r1、0/7。等 148 落地，沿 AutoCharts 加入柱线组合。 |
+| [151 Heatmap](151-heatmap-and-color-scale.md) | drafting r1、0/7。离散热力图与供 MapChart 复用的色阶。 |
+| [152 MapChart](152-map-chart-and-autocharts.md) | drafting r1、0/7。等 150/151 落地，接入 AutoCharts 离线区域指标。 |
+| [153 纯 Wayland 窗口栈](archived/153-wayland-only-linux-window-stack-and-aunix-acceptance.md) | archived，7/7。Linux 仅经 Wayland 建窗，Windows 交叉构建并在 Aunix COSMIC Wayland 实测通过（`auto-ui@ef699f64`，`bundle-final`）。 |
 
 ## 共用资源视图（2026-11-20）
 
