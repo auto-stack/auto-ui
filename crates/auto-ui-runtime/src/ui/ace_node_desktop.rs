@@ -2152,6 +2152,106 @@ struct AcFileBindings {
 
 /// view 树投影：文本叶计数 + 按钮目标（label=StrLit、onclick=.Msg）+
 /// 输入目标（value 绑定字段 + oninput 消息）。
+/// PLAN-024: 可随纯 ABC 字节码束一同分发的精简 AGE 视图描述符（零 `.at` 源码）。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum BytecodeButtonArg {
+    Int(i32),
+    Bool(bool),
+    Str(String),
+    F32(f32),
+    F64(f64),
+    State(String),
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BytecodeButtonSpec {
+    pub label: String,
+    pub msg: String,
+    pub args: Option<Vec<BytecodeButtonArg>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BytecodeInputSpec {
+    pub field: String,
+    pub msg: String,
+    pub numeric: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BytecodeViewDescriptor {
+    pub node_name: String,
+    pub text_leaf_count: usize,
+    pub buttons: Vec<BytecodeButtonSpec>,
+    pub inputs: Vec<BytecodeInputSpec>,
+}
+
+/// Producer 侧从组件源导出零源码纯描述 [`BytecodeViewDescriptor`]。
+pub fn export_bytecode_view_descriptor(src: &str) -> Result<BytecodeViewDescriptor, String> {
+    let standalone_source = super::ace_widget_packages::normalize_event_placeholders(src, false);
+    let src = standalone_source.as_str();
+    let candidates = match project_component_candidates(src) {
+        Ok(c) => c,
+        Err(ds) => {
+            let style_only = ds.iter().all(|d| d.code == "source.age.style-call");
+            if style_only {
+                project_component_candidates(&blank_style_surface(src)).map_err(|ds| diags(&ds))?
+            } else {
+                return Err(diags(&ds));
+            }
+        }
+    };
+    let node = candidates
+        .first()
+        .ok_or_else(|| "no AGE node candidate in source".to_string())?;
+    let mut shape = ViewShape::default();
+    project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
+    let buttons = shape
+        .buttons
+        .into_iter()
+        .map(|b| {
+            let args = b
+                .payload
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .map(|item| match item {
+                            ButtonPayload::State(name) => Ok(BytecodeButtonArg::State(name)),
+                            ButtonPayload::Value(AceStateValue::Int(v)) => Ok(BytecodeButtonArg::Int(v)),
+                            ButtonPayload::Value(AceStateValue::Bool(v)) => Ok(BytecodeButtonArg::Bool(v)),
+                            ButtonPayload::Value(AceStateValue::Str(v)) => Ok(BytecodeButtonArg::Str(v)),
+                            ButtonPayload::Value(AceStateValue::F32(v)) => Ok(BytecodeButtonArg::F32(v)),
+                            ButtonPayload::Value(AceStateValue::F64(v)) => Ok(BytecodeButtonArg::F64(v)),
+                            ButtonPayload::Value(other) => Err(format!(
+                                "unsupported bytecode button arg variant `{other:?}`"
+                            )),
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            Ok(BytecodeButtonSpec {
+                label: b.label,
+                msg: b.msg,
+                args,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let inputs = shape
+        .inputs
+        .into_iter()
+        .map(|i| BytecodeInputSpec {
+            field: i.field,
+            msg: i.msg,
+            numeric: i.numeric,
+        })
+        .collect();
+    Ok(BytecodeViewDescriptor {
+        node_name: node.name.name.clone(),
+        text_leaf_count: shape.text_leaf_count,
+        buttons,
+        inputs,
+    })
+}
+
 #[derive(Default)]
 struct ViewShape {
     text_leaf_count: usize,
@@ -4013,6 +4113,138 @@ impl NodeDesktopBridge {
         })
     }
 
+    /// PLAN-024：从已通过 `admit_bytes` 校验的纯 ABC [`ComponentEventSessionProgram`] 与
+    /// [`BytecodeViewDescriptor`] 直接构造桌面桥（零源码编译、`compile_count == 0`）。
+    pub fn load_bytecode(
+        program: ace_av::component_event_sessions::ComponentEventSessionProgram,
+        view: &BytecodeViewDescriptor,
+        path: &str,
+        instances: usize,
+    ) -> Result<Self, String> {
+        if instances == 0 {
+            return Err("instances must be >= 1".to_string());
+        }
+        let buttons: Vec<ButtonSpec> = view
+            .buttons
+            .iter()
+            .map(|b| ButtonSpec {
+                label: b.label.clone(),
+                msg: b.msg.clone(),
+                payload: b.args.as_ref().map(|items| {
+                    items
+                        .iter()
+                        .map(|arg| match arg {
+                            BytecodeButtonArg::Int(v) => ButtonPayload::Value(AceStateValue::Int(*v)),
+                            BytecodeButtonArg::Bool(v) => ButtonPayload::Value(AceStateValue::Bool(*v)),
+                            BytecodeButtonArg::Str(v) => {
+                                ButtonPayload::Value(AceStateValue::Str(v.clone()))
+                            }
+                            BytecodeButtonArg::F32(v) => ButtonPayload::Value(AceStateValue::F32(*v)),
+                            BytecodeButtonArg::F64(v) => ButtonPayload::Value(AceStateValue::F64(*v)),
+                            BytecodeButtonArg::State(name) => ButtonPayload::State(name.clone()),
+                        })
+                        .collect()
+                }),
+            })
+            .collect();
+        let mut inputs: Vec<InputSpec> = view
+            .inputs
+            .iter()
+            .map(|i| InputSpec {
+                field: i.field.clone(),
+                msg: i.msg.clone(),
+                numeric: i.numeric,
+            })
+            .collect();
+
+        let texts_available = program.texts_available;
+        let mut e = AceStateEngine::from_program(program);
+        let identities: Vec<String> = (0..instances).map(|i| format!("i{i}")).collect();
+        let mut last_states = Vec::with_capacity(instances);
+        for id in &identities {
+            e.mount(id, Vec::new())?;
+            last_states.push(e.read_all(id).unwrap_or_default());
+        }
+        let field_names = last_states
+            .first()
+            .map(|row| row.iter().map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default();
+        for spec in &mut inputs {
+            let kind = last_states
+                .first()
+                .and_then(|row| row.iter().find(|(n, _)| *n == spec.field).map(|(_, v)| v));
+            match kind {
+                Some(AceStateValue::Int(_)) => spec.numeric = true,
+                Some(AceStateValue::Str(_)) | Some(AceStateValue::Bool(_)) => {}
+                _ => {
+                    return Err(format!(
+                        "input target binds field `{}` which is not a live str/int state",
+                        spec.field
+                    ))
+                }
+            }
+        }
+        e.set_http_provider(std::sync::Arc::new(std::sync::Mutex::new(
+            super::ace_state_bridge::UiHttpProvider::new(),
+        )));
+        e.set_widget_host_provider(super::ace_widget_host::UiWidgetHostProvider::shared());
+        let initial_texts = if texts_available {
+            e.read_texts(&identities[0]).unwrap_or_default()
+        } else {
+            vec![String::new(); view.text_leaf_count]
+        };
+        let text_leaf_count = if initial_texts.is_empty() {
+            view.text_leaf_count
+        } else {
+            initial_texts.len()
+        };
+        Ok(Self {
+            path: path.to_string(),
+            node_name: view.node_name.clone(),
+            engine: Some(BridgeEngine::Component(e)),
+            identities,
+            session: None,
+            instances,
+            buttons,
+            inputs,
+            pending_texts: VecDeque::new(),
+            deferred_snapshot: false,
+            text_leaf_count,
+            last_texts: vec![initial_texts; instances],
+            last_states,
+            checked_toast_watermark: std::collections::BTreeMap::new(),
+            field_names,
+            dispatch_log: Vec::new(),
+            tick_accum_ms: Vec::new(),
+            errors: Vec::new(),
+            script: Vec::new(),
+            tick_no: 0,
+            streams: None,
+            stream_routes: Vec::new(),
+            view_items: Vec::new(),
+            widget_initial_bools: Default::default(),
+            public_assets: None,
+            expanded_static: false,
+            literal_navigation_menu: false,
+            routes: None,
+            route_actions: Default::default(),
+            route_button_spans: Vec::new(),
+            control_events: 0,
+            package_route_handlers: None,
+            shortcuts: Default::default(),
+            actions: Default::default(),
+            pending_shortcuts: VecDeque::new(),
+            route_requests: VecDeque::new(),
+            route_activation: None,
+            sqlite_bridge: None,
+            package_units: None,
+            package_entry: None,
+            a2r_overlay: None,
+            ac_file_bindings: None,
+            checked_package_view_source: false,
+        })
+    }
+
     /// 事件引擎面（静态面源 → false——Hello 类无事件）。
     pub fn engine_face(&self) -> bool {
         self.engine.is_some()
@@ -4701,13 +4933,18 @@ impl NodeDesktopBridge {
                     })
                     .collect();
                 // PLAN-104：可见性按各实例状态在开窗时求值（叶序与 texts 一致）。
+                // PLAN-024：纯 ABC 字节码挂载无 AST `view_items`，可见性按文本叶数默认全可见。
                 s.visibility = self
                     .last_states
                     .iter()
                     .map(|row| {
                         let mut vis = Vec::new();
-                        mark_leaf_visibility(&self.view_items, row, true, &mut vis)
-                            .unwrap_or_default();
+                        if self.view_items.is_empty() && self.text_leaf_count > 0 {
+                            vis.resize(self.text_leaf_count, true);
+                        } else {
+                            mark_leaf_visibility(&self.view_items, row, true, &mut vis)
+                                .unwrap_or_default();
+                        }
                         vis
                     })
                     .collect();
@@ -4749,7 +4986,8 @@ impl NodeDesktopBridge {
                 s.publish_focus(focus);
                 // PLAN-131：带 authored 按钮的预览页也走控件视图——按钮在控件树里
                 // 按 `button_targets` 派发，不再退回文本转储。
-                let flat_widget_view = s.package_frames.is_empty()
+                let flat_widget_view = !self.view_items.is_empty()
+                    && s.package_frames.is_empty()
                     && self.inputs.is_empty()
                     && (widgets::contains_media(&self.view_items)
                         // 纯文本/布局页（无媒体）同样走控件视图：样式由适配器投影，
@@ -6216,7 +6454,11 @@ impl NodeDesktopBridge {
         // PLAN-104：状态变化后重算该实例的条件可见性与元素 label 展示行。
         if let Some(row) = self.last_states.get(instance).cloned() {
             let mut vis = Vec::new();
-            let _ = mark_leaf_visibility(&self.view_items, &row, true, &mut vis);
+            if self.view_items.is_empty() && self.text_leaf_count > 0 {
+                vis.resize(self.text_leaf_count, true);
+            } else {
+                let _ = mark_leaf_visibility(&self.view_items, &row, true, &mut vis);
+            }
             let mut labels = Vec::new();
             collect_element_labels(&self.view_items, &row, &mut labels);
             if let Ok(mut h) = host().write() {
@@ -9040,5 +9282,58 @@ mod p064_a20_media_proxy_tests {
             "discover_and_append_front_packages took {:?}, expected < 2s",
             elapsed
         );
+    }
+
+    #[test]
+    fn load_bytecode_mounts_pure_abc_without_source_compilation() {
+        let src = r#"
+node BytecodeCounter {
+    model { var count int = 0 }
+    msg { Inc }
+    view {
+        col {
+            text "ASE M0 Counter A"
+            button "+" { onclick: .Inc }
+        }
+    }
+    on {
+        .Inc -> { .count = .count + 1 }
+    }
+}
+"#;
+        let compiled = ace_av::component_event_sessions::ComponentEventSessionProgram::compile(
+            src,
+            "counter/main.at",
+            ace_av::age_component::LegacyWidgetAlias::Reject,
+        )
+        .expect("compile source");
+        let bundle = compiled.to_abc_bundle().expect("export abc bundle");
+        let view = super::export_bytecode_view_descriptor(src).expect("export view descriptor");
+
+        let admitted = ace_av::component_event_sessions::ComponentEventSessionProgram::from_abc_bundle(
+            &bundle,
+        )
+        .expect("admit pure abc bundle");
+        let mut bridge = super::NodeDesktopBridge::load_bytecode(admitted, &view, "counter/main.at", 1)
+            .expect("load_bytecode");
+        assert_eq!(
+            bridge.execution_audit().expect("audit").compile_count,
+            0
+        );
+        let session = bridge.open().expect("open");
+        super::push_event(0, 0);
+        let outcome = bridge.step();
+        assert!(
+            matches!(outcome, super::StepOutcome::Dispatched { .. }),
+            "unexpected outcome: {outcome:?}, errors: {:?}",
+            bridge.errors
+        );
+        let states = bridge.states(0).expect("states");
+        assert!(matches!(
+            states.iter().find(|(k, _)| k == "count").map(|(_, v)| v),
+            Some(super::AceStateValue::Int(1))
+        ));
+        bridge.close_session().expect("close_session");
+        assert!(super::host_session_stats(session).expect("stats").closed);
     }
 }

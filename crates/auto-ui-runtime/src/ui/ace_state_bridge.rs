@@ -366,6 +366,23 @@ impl AceStateEngine {
     /// 源形状，错误带具名诊断码。
     pub fn new(src: &str, module_path: &str, alias: LegacyWidgetAlias) -> Result<Self, String> {
         let program = ComponentEventSessionProgram::compile(src, module_path, alias)?;
+        Ok(Self::from_compiled(src, module_path, alias, program))
+    }
+
+    /// PLAN-024：从已通过 `wire::admit_bytes` + `FunctionCode::admit_unit` 校验的
+    /// 纯 ABC [`ComponentEventSessionProgram`] 直接构建状态执行引擎（零源码编译，
+    /// `audit.compile_count == 0`）。
+    pub fn from_program(program: ComponentEventSessionProgram) -> Self {
+        let module_path = program.module_path().to_string();
+        Self::from_compiled("", &module_path, LegacyWidgetAlias::Reject, program)
+    }
+
+    fn from_compiled(
+        src: &str,
+        module_path: &str,
+        alias: LegacyWidgetAlias,
+        program: ComponentEventSessionProgram,
+    ) -> Self {
         let compile_count = program.compile_count;
         let program_has_http = program.has_http_effects();
         let tick_interval_ms = {
@@ -377,7 +394,7 @@ impl AceStateEngine {
                 None
             }
         };
-        Ok(Self {
+        Self {
             src: src.to_string(),
             module_path: module_path.to_string(),
             alias,
@@ -401,7 +418,7 @@ impl AceStateEngine {
                 compile_count,
                 ..Default::default()
             },
-        })
+        }
     }
 
     pub(crate) fn accepts_clock_tick(&self) -> bool {
