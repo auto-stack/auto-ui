@@ -492,6 +492,251 @@ impl WidgetHostProvider for UiWidgetHostProvider {
         }
     }
 
+    fn editor_ape_outline(&mut self, key: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_outline(&sk).unwrap_or_else(|| "[]".to_string()))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = key;
+            Err(HostError::Io("code_editor_ape_outline: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_state(&mut self) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_state())
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            Err(HostError::Io("code_editor_ape_state: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_action(&mut self, action_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_action(action_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = action_json;
+            Err(HostError::Io("code_editor_ape_action: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_diff_catalog(&mut self) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_diff_catalog())
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            Err(HostError::Io("code_editor_ape_diff_catalog: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_diff(&mut self, path_a: &str, path_b: &str, ctx: i32, provider_id: &str, filter_id: &str, hide_unimportant: bool) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_diff(path_a, path_b, ctx.max(0) as usize, provider_id, filter_id, hide_unimportant))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (path_a, path_b, ctx, provider_id, filter_id, hide_unimportant);
+            Err(HostError::Io("code_editor_ape_diff: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_tab_open(&mut self, plugin_id: &str, tab_type: &str, init_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_tab_open(plugin_id, tab_type, init_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (plugin_id, tab_type, init_json);
+            Err(HostError::Io("code_editor_ape_tab_open: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_tab_event(&mut self, tab_id: &str, action: &str, payload_json: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_tab_event(tab_id, action, payload_json))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (tab_id, action, payload_json);
+            Err(HostError::Io("code_editor_ape_tab_event: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_tab_close(&mut self, tab_id: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_tab_close(tab_id))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = tab_id;
+            Err(HostError::Io("code_editor_ape_tab_close: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_tab_view(&mut self, tab_id: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_tab_view(tab_id))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = tab_id;
+            Err(HostError::Io("code_editor_ape_tab_view: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_task_catalog(&mut self) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_task_catalog())
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            Err(HostError::Io("code_editor_ape_task_catalog: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_task_run(&mut self, plugin_id: &str, task_id: &str, args_json: &str, workspace_root: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_task_run(plugin_id, task_id, args_json, workspace_root))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (plugin_id, task_id, args_json, workspace_root);
+            Err(HostError::Io("code_editor_ape_task_run: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_task_poll(&mut self, run_id: &str, since_seq: i32) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_task_poll(run_id, since_seq.max(0) as u64))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (run_id, since_seq);
+            Err(HostError::Io("code_editor_ape_task_poll: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_task_cancel(&mut self, run_id: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            Ok(crate::ui::code_editor::code_editor_ape_task_cancel(run_id))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = run_id;
+            Err(HostError::Io("code_editor_ape_task_cancel: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_syntax_viewport(&mut self, key: &str, start_line: i32, end_line: i32, carry_state: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_syntax_viewport(&sk, start_line.max(0) as usize, end_line.max(0) as usize, carry_state))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, start_line, end_line, carry_state);
+            Err(HostError::Io("code_editor_ape_syntax_viewport: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_folding(&mut self, key: &str, start_line: i32, end_line: i32) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_folding(&sk, start_line.max(0) as usize, end_line.max(0) as usize))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, start_line, end_line);
+            Err(HostError::Io("code_editor_ape_folding: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_decorations(&mut self, key: &str, start_line: i32, end_line: i32) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_decorations(&sk, start_line.max(0) as usize, end_line.max(0) as usize))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, start_line, end_line);
+            Err(HostError::Io("code_editor_ape_decorations: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_lsp_symbols(&mut self, key: &str, file_path: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_lsp_symbols(&sk, file_path))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, file_path);
+            Err(HostError::Io("code_editor_ape_lsp_symbols: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_lsp_navigate(&mut self, key: &str, file_path: &str, mode: &str, line: i32, col: i32) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_lsp_navigate(&sk, file_path, mode, line.max(0) as usize, col.max(0) as usize))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, file_path, mode, line, col);
+            Err(HostError::Io("code_editor_ape_lsp_navigate: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_lsp_format(&mut self, key: &str, file_path: &str, tab_size: i32, insert_spaces: bool) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_lsp_format(&sk, file_path, tab_size.max(1) as u32, insert_spaces))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, file_path, tab_size, insert_spaces);
+            Err(HostError::Io("code_editor_ape_lsp_format: the `code-editor` feature is disabled".into()))
+        }
+    }
+
+    fn editor_ape_doc_event(&mut self, key: &str, kind: &str, file_path: &str) -> Result<String, HostError> {
+        #[cfg(feature = "code-editor")]
+        {
+            let sk = Self::editor_key(key);
+            Ok(crate::ui::code_editor::code_editor_ape_doc_event(&sk, kind, file_path))
+        }
+        #[cfg(not(feature = "code-editor"))]
+        {
+            let _ = (key, kind, file_path);
+            Err(HostError::Io("code_editor_ape_doc_event: the `code-editor` feature is disabled".into()))
+        }
+    }
+
     fn scroll_to(&mut self, handle: &str, axis: &str, offset: f32) -> Result<bool, HostError> {
         let axis = if axis == "x" {
             crate::ui::scroll::Axis::X
