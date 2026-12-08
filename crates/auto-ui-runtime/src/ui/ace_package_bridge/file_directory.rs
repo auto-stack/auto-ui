@@ -60,6 +60,18 @@ impl FileDirectoryBinding {
         &self.reply
     }
 
+    pub(super) fn cache_parts(&self) -> (&str, usize, bool) {
+        (&self.reply, self.anchor.start, self.include_extension)
+    }
+
+    pub(super) fn from_cached(reply: String, anchor_start: usize, include_extension: bool) -> Self {
+        Self {
+            reply,
+            anchor: Span { start: anchor_start, end: anchor_start },
+            include_extension,
+        }
+    }
+
     pub(crate) fn pending_path<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<&'a str>, String> {
         let value = |name| states.iter().find(|(field, _)| field == name).map(|(_, v)| v);
         match (value(PENDING), value(PATH)) {

@@ -60,7 +60,7 @@ use ace_core::source::packages::PackageModuleInput;
 mod package_images;
 mod package_view;
 pub(crate) mod package_viewport;
-mod widgets;
+pub(in crate::ui) mod widgets;
 pub use widgets::Action as WidgetAction;
 
 /// PLAN-980 ④-A #2b：桥的后端面——组件面单源引擎 / AGE 包闭包引擎。
@@ -4224,11 +4224,11 @@ impl NodeDesktopBridge {
         let checked = engine.has_checked_view();
         let mut shape = ViewShape::default();
         if !checked {
-            project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
+            project_view_shape(&node.view_items, &mut shape, false, &mut 0)?;
             let rejected_condition = if shape.inputs.is_empty() {
-                unsupported_widget_condition(&node.view.tree, false)
+                unsupported_widget_condition(&node.view_items, false)
             } else {
-                ace_core::source::age_component::view_contains_cond(&node.view.tree)
+                ace_core::source::age_component::view_contains_cond(&node.view_items)
             };
             if let Some(sp) = rejected_condition {
                 return Err(format!(
@@ -4254,7 +4254,7 @@ impl NodeDesktopBridge {
                 ));
             }
             let mut visibility = Vec::new();
-            mark_leaf_visibility(&node.view.tree, &snapshot.states, true, &mut visibility)?;
+            mark_leaf_visibility(&node.view_items, &snapshot.states, true, &mut visibility)?;
             last_states.push(snapshot.states);
             last_texts.push(snapshot.texts);
         }
@@ -4278,11 +4278,7 @@ impl NodeDesktopBridge {
             }
         }
         let (ac_file_dir, ac_file_mut, ac_file_open) = engine.file_bindings();
-        let ac_file_root = node
-            .members
-            .iter()
-            .find(|row| row.role == "bind" && row.name == "file:root")
-            .and_then(|row| row.text.clone());
+        let ac_file_root = node.file_root.clone();
         let ac_file_bindings = (ac_file_root.is_some()
             || ac_file_dir.is_some()
             || ac_file_mut.is_some()
@@ -4298,7 +4294,7 @@ impl NodeDesktopBridge {
         });
         let mut bridge = Self {
             path: entry.to_string(),
-            node_name: node.name.name.clone(),
+            node_name: node.name.clone(),
             engine: Some(BridgeEngine::Package(engine)),
             identities,
             session: None,
@@ -4319,28 +4315,18 @@ impl NodeDesktopBridge {
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
-            view_items: node.view.tree.clone(),
-            widget_initial_bools: widgets::initial_bools(&node.fields),
+            view_items: node.view_items,
+            widget_initial_bools: node.widget_initial_bools,
             public_assets: None,
             expanded_static: false,
-            literal_navigation_menu: widgets::literal_navigation_menu_page(&node),
+            literal_navigation_menu: node.literal_navigation_menu,
             routes: None,
             route_actions: Default::default(),
             route_button_spans: Vec::new(),
             control_events: 0,
             package_route_handlers: None,
-            shortcuts: if checked {
-                super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages)
-            } else {
-                Default::default()
-            },
-            actions: node
-                .members
-                .iter()
-                .filter(|row| row.role == "actions")
-                .find_map(|row| row.text.as_deref())
-                .map(super::ace_actions::parse)
-                .unwrap_or_default(),
+            shortcuts: node.shortcuts,
+            actions: node.actions,
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,

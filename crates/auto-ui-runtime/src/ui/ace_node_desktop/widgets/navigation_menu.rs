@@ -175,7 +175,7 @@ pub(super) fn is_menu(element: &ComponentViewElement) -> bool {
     is_tag(element, "")
 }
 
-pub(in crate::ui::ace_node_desktop) fn is_literal_page(node: &ComponentNode) -> bool {
+pub(in crate::ui) fn is_literal_page(node: &ComponentNode) -> bool {
     fn contains_menu(items: &[ComponentViewItem]) -> bool {
         element_children_of(items).any(|element| is_menu(element) || contains_menu(&element.items))
     }
