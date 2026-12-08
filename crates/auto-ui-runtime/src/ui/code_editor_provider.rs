@@ -239,6 +239,29 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
     fn ape_task_cancel(&self, run_id: &str) -> String {
         crate::ui::code_editor::code_editor_ape_task_cancel(run_id)
     }
+
+    fn ape_syntax_viewport(
+        &self,
+        key: &str,
+        start_line: usize,
+        end_line: usize,
+        carry_state: &str,
+    ) -> String {
+        crate::ui::code_editor::code_editor_ape_syntax_viewport(
+            key,
+            start_line,
+            end_line,
+            carry_state,
+        )
+    }
+
+    fn ape_folding(&self, key: &str, start_line: usize, end_line: usize) -> String {
+        crate::ui::code_editor::code_editor_ape_folding(key, start_line, end_line)
+    }
+
+    fn ape_decorations(&self, key: &str, start_line: usize, end_line: usize) -> String {
+        crate::ui::code_editor::code_editor_ape_decorations(key, start_line, end_line)
+    }
 }
 
 /// 装配 UI 兼容默认 code editor host provider = editor 注册表 adapter

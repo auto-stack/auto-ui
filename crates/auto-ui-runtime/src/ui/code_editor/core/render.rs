@@ -54,6 +54,7 @@ pub fn render(
     let config = core.config();
     let mut list = EditorDrawList {
         revision: core.revision.load(Ordering::Relaxed),
+        decorations: core.ape_decorations_snapshot(),
         ..EditorDrawList::default()
     };
 

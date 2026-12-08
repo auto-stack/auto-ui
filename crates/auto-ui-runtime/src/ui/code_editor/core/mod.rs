@@ -394,6 +394,10 @@ pub struct CodeEditorCore {
     /// or doc lines (fresh_fold_map) under their own locks — lock order
     /// cache → editor/doc, no reverse path exists.
     fold_regions_cache: Mutex<Option<(u64, Vec<fold::FoldRegion>)>>,
+    /// PLAN-1295: APE `editor.folding/v1` override keyed by `(generation, revision)`.
+    ape_fold_regions: Mutex<Option<(u64, u64, Vec<fold::FoldRegion>)>>,
+    /// PLAN-1295: APE `editor.decoration/v1` readonly overlay keyed by `(generation, revision)`.
+    ape_decorations: Mutex<Option<(u64, u64, Vec<crate::ui::code_editor::draw::DecorationDraw>)>>,
     /// Plan 428 P1: the fold map computed by the last render (regions +
     /// merged hidden ranges). Hit testing and the gutter read this.
     fold_map: Mutex<Arc<fold::FoldMap>>,
@@ -613,6 +617,8 @@ impl CodeEditorCore {
             gutter_width_cache: Mutex::new((0, 0.0)),
             folds: Mutex::new(BTreeSet::new()),
             fold_regions_cache: Mutex::new(None),
+            ape_fold_regions: Mutex::new(None),
+            ape_decorations: Mutex::new(None),
             fold_map: Mutex::new(Arc::new(fold::FoldMap::default())),
             caret_follow: Mutex::new(None),
         };
@@ -1450,6 +1456,11 @@ impl CodeEditorCore {
         recompute: impl FnOnce() -> Vec<fold::FoldRegion>,
     ) -> Vec<fold::FoldRegion> {
         let rev = self.revision.load(Ordering::Relaxed);
+        if let Some((_, cached_rev, regions)) = self.ape_fold_regions.lock().unwrap().as_ref() {
+            if *cached_rev == rev {
+                return regions.clone();
+            }
+        }
         let mut cache = self.fold_regions_cache.lock().unwrap();
         if let Some((cached_rev, regions)) = cache.as_ref() {
             if *cached_rev == rev {
@@ -2626,6 +2637,85 @@ pub fn code_editor_ape_task_poll(run_id: &str, since_seq: u64) -> String {
 /// PLAN-1244: cancel and reap a running `process.task/v1` task.
 pub fn code_editor_ape_task_cancel(run_id: &str) -> String {
     ape::ape_task_cancel_json(run_id)
+}
+
+/// PLAN-1295: run `editor.syntax/v2` on a viewport line slice.
+pub fn code_editor_ape_syntax_viewport(
+    key: &str,
+    start_line: usize,
+    end_line: usize,
+    carry_state: &str,
+) -> String {
+    ape::ape_syntax_viewport_json(key, start_line, end_line, carry_state)
+}
+
+/// PLAN-1295: run `editor.folding/v1` and cache APE fold regions on the editor.
+pub fn code_editor_ape_folding(key: &str, start_line: usize, end_line: usize) -> String {
+    ape::ape_folding_json(key, start_line, end_line)
+}
+
+/// PLAN-1295: run `editor.decoration/v1` and cache readonly decorations on the editor.
+pub fn code_editor_ape_decorations(key: &str, start_line: usize, end_line: usize) -> String {
+    ape::ape_decorations_json(key, start_line, end_line)
+}
+
+impl CodeEditorCore {
+    pub(crate) fn set_ape_fold_regions(
+        &self,
+        generation: u64,
+        revision: u64,
+        regions: Vec<fold::FoldRegion>,
+    ) {
+        *self.ape_fold_regions.lock().unwrap() = Some((generation, revision, regions));
+    }
+
+    pub(crate) fn clear_ape_fold_regions(&self) {
+        *self.ape_fold_regions.lock().unwrap() = None;
+    }
+
+    pub(crate) fn set_ape_decorations(
+        &self,
+        generation: u64,
+        revision: u64,
+        items: Vec<crate::ui::code_editor::draw::DecorationDraw>,
+    ) {
+        *self.ape_decorations.lock().unwrap() = Some((generation, revision, items));
+    }
+
+    pub(crate) fn clear_ape_decorations(&self) {
+        *self.ape_decorations.lock().unwrap() = None;
+    }
+
+    pub(crate) fn ape_decorations_snapshot(&self) -> Vec<crate::ui::code_editor::draw::DecorationDraw> {
+        let rev = self.revision.load(Ordering::Relaxed);
+        if let Some((_, cached_rev, items)) = self.ape_decorations.lock().unwrap().as_ref() {
+            if *cached_rev == rev {
+                return items.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Extract `[start_line, end_line)` UTF-8 text slice + `(revision, lang, start, total_lines)`.
+    pub(crate) fn viewport_slice(
+        &self,
+        start_line: usize,
+        end_line: usize,
+    ) -> (u64, String, usize, usize, String) {
+        let rev = self.revision.load(Ordering::Relaxed);
+        let lang = self.config().lang;
+        let doc = self.doc.lock().unwrap();
+        let all_lines: Vec<String> = doc.lines().map(|l| l.into_owned()).collect();
+        let total = all_lines.len();
+        let start = start_line.min(total);
+        let end = if end_line == 0 {
+            total
+        } else {
+            end_line.min(total).max(start)
+        };
+        let slice = all_lines[start..end].join("\n");
+        (rev, lang, start, total, slice)
+    }
 }
 
 /// Read the active APE diagnostics JSON array (`"[]"` if unavailable).
