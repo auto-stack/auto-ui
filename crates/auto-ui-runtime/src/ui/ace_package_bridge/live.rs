@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ace_av::age_package::live_session::{
-    ParkedStep, ParkedWidgetEvent, WidgetProgram, WidgetSession, WidgetStoreLease,
-    WidgetStoreOwner, PARKED,
+    ParkedStep, ParkedWidgetEvent, WidgetLazyConfig, WidgetLazyStats, WidgetProgram, WidgetSession,
+    WidgetStoreLease, WidgetStoreOwner, PARKED,
 };
 use ace_core::source::age_package::{
     compile_age_package_widget_runtime, AgePackageCompilation, AgePackageComponent,
@@ -113,6 +113,10 @@ impl LivePackage {
         self.program.uses_http()
     }
 
+    pub(super) fn lazy_stats(&self) -> Option<WidgetLazyStats> {
+        self.program.lazy_stats()
+    }
+
     pub(super) fn cache_parts(
         &self,
     ) -> (&Arc<WidgetProgram>, &AgePackageDescription, &AgeWidgetRefs, usize, usize, bool) {
@@ -149,6 +153,24 @@ impl LivePackage {
         compiled: &AgePackageCompilation,
         entry: &str,
         component: &AgePackageComponent,
+    ) -> Result<Option<Self>, String> {
+        Self::prepare_from_compiled_with(compiled, entry, component, None)
+    }
+
+    pub(super) fn prepare_from_compiled_lazy(
+        compiled: &AgePackageCompilation,
+        entry: &str,
+        component: &AgePackageComponent,
+        lazy_config: WidgetLazyConfig,
+    ) -> Result<Option<Self>, String> {
+        Self::prepare_from_compiled_with(compiled, entry, component, Some(lazy_config))
+    }
+
+    fn prepare_from_compiled_with(
+        compiled: &AgePackageCompilation,
+        entry: &str,
+        component: &AgePackageComponent,
+        lazy_config: Option<WidgetLazyConfig>,
     ) -> Result<Option<Self>, String> {
         if (component.fields.is_empty() && !component.requests_navigation) || !component.params.is_empty() {
             return Ok(None);
@@ -197,7 +219,10 @@ impl LivePackage {
             .ok_or("missing checked widget runtime")?
             .timers
             .len();
-        let program = WidgetProgram::prepare(compiled, entry)?;
+        let program = match lazy_config {
+            Some(config) => WidgetProgram::prepare_lazy(compiled, entry, config)?,
+            None => WidgetProgram::prepare(compiled, entry)?,
+        };
         let live_children = program.has_live_children();
         if requires_child_state && !live_children {
             return Ok(None);

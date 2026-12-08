@@ -705,10 +705,12 @@ pub(super) fn try_restore_bridge_by_key(
     };
 
     if emit_diag && cache_diag_enabled() {
+        let lazy_stubs = live_package.lazy_stats().map_or(0, |s| s.lazy_stubs);
         eprintln!(
-            "[ace-cache] HIT entry={} units={} restore_verify_ms={} total_ms={} dir={}",
+            "[ace-cache] HIT entry={} units={} lazy_stubs={} restore_verify_ms={} total_ms={} dir={}",
             entry,
             stats.units_restored,
+            lazy_stubs,
             stats.restore_verify_ms,
             total_start.elapsed().as_millis(),
             dir.display(),
@@ -964,10 +966,12 @@ pub(in crate::ui) fn try_restore_app_fast_at(
     let hash_ms = hash_start.elapsed().as_millis();
     let restored = try_restore_bridge_by_key(dir, &manifest.pkg_key, &manifest.entry, false)?;
     if cache_diag_enabled() {
+        let lazy_stubs = restored.live_package.lazy_stats().map_or(0, |s| s.lazy_stubs);
         eprintln!(
-            "[ace-cache] FAST-HIT app={} watched_files={} hash_ms={} verify_ms={} total_ms={} dir={}",
+            "[ace-cache] FAST-HIT app={} watched_files={} lazy_stubs={} hash_ms={} verify_ms={} total_ms={} dir={}",
             app_at.display(),
             manifest.watched_files.len(),
+            lazy_stubs,
             hash_ms,
             restored.restore_verify_ms,
             total_start.elapsed().as_millis(),

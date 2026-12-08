@@ -449,6 +449,13 @@ impl PackageStateEngine {
         self.live_package.is_some()
     }
 
+    fn lazy_widget_enabled() -> bool {
+        !matches!(
+            std::env::var("AUTO_AV_LAZY").ok().as_deref(),
+            Some("0" | "false" | "FALSE" | "no")
+        )
+    }
+
     pub(in crate::ui) fn new_with_root_in(
         units: Vec<PackageModuleInput>,
         entry: &str,
@@ -462,13 +469,25 @@ impl PackageStateEngine {
             }
         }
 
+        let use_lazy = Self::lazy_widget_enabled();
         let compile_start = Instant::now();
-        let (compiled, has_widget_runtime) = match ace_core::source::age_package::compile_age_package_widget_runtime(
-            &units,
-            entry,
-            alias,
-            &live_caps,
-        ) {
+        let compile_result = if use_lazy {
+            ace_core::source::age_package::compile_age_package_widget_runtime_lazy(
+                &units,
+                entry,
+                alias,
+                &live_caps,
+                &ace_core::source::age_package::WidgetLazyMode::LazyStartup,
+            )
+        } else {
+            ace_core::source::age_package::compile_age_package_widget_runtime(
+                &units,
+                entry,
+                alias,
+                &live_caps,
+            )
+        };
+        let (compiled, has_widget_runtime) = match compile_result {
             Ok(compiled) => (compiled, true),
             Err(diagnostics)
                 if diagnostics.iter().all(|diagnostic| {
@@ -570,10 +589,38 @@ impl PackageStateEngine {
             return Err("ace.desktop.file-binding: file requests require a checked entry view".into());
         }
         let live_package = if has_entry_view && has_widget_runtime {
-            LivePackage::prepare_from_compiled(&compiled, entry, component)?.map(Arc::new)
+            if use_lazy {
+                let lazy_cfg = ace_av::age_package::live_session::WidgetLazyConfig {
+                    inputs: units.clone(),
+                    entry: entry.to_owned(),
+                    alias,
+                    capabilities: live_caps.to_vec(),
+                    package_key: cache::package_cache_key(&units, entry, alias, &live_caps),
+                    cache_dir: cache_dir.map(Path::to_path_buf),
+                };
+                LivePackage::prepare_from_compiled_lazy(&compiled, entry, component, lazy_cfg)?
+                    .map(Arc::new)
+            } else {
+                LivePackage::prepare_from_compiled(&compiled, entry, component)?.map(Arc::new)
+            }
         } else {
             None
         };
+        if std::env::var_os("AUTO_AV_CACHE_DIAG").is_some() {
+            if let Some(lp) = live_package.as_ref() {
+                if let Some(stats) = lp.lazy_stats() {
+                    eprintln!(
+                        "[ace-lazy] STARTUP entry={} total_handlers={} eager={} lazy_stubs={} untouched_pct={:.1}% compile_ms={}",
+                        entry,
+                        stats.total_handlers,
+                        stats.eager_handlers,
+                        stats.lazy_stubs,
+                        stats.untouched_pct(),
+                        compile_start.elapsed().as_millis(),
+                    );
+                }
+            }
+        }
         if todo_reply.is_some() && live_package.is_none() {
             return Err("ace.desktop.todo-binding: a checked live entry view is required".into());
         }
