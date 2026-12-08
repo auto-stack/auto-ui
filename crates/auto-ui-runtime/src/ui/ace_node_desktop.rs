@@ -3771,30 +3771,33 @@ impl NodeDesktopBridge {
         if ace_core::source::age_component::project_component_candidates(src)
             .is_ok_and(|nodes| {
                 nodes.iter().any(ace_core::source::age_component::node_needs_package_view_data_lane)
-                    || (nodes.first().is_some_and(|n| n.name.name == "App")
-                        && nodes.iter().any(|n| {
-                            unsupported_widget_condition(&n.view.tree, false).is_some()
-                                || view_needs_package_lane(&n.view.tree)
-                                || n.fields.iter().any(|f| f.name == "interval")
-                        }))
             })
         {
-            let units = vec![ace_core::source::packages::PackageModuleInput {
-                package: "app".into(),
-                version: "1.0.0".into(),
-                id: "app".into(),
-                source: package_src.into(),
-                provider: None,
-            }];
-            return Self::load_front_package(
-                std::path::Path::new(path),
-                units,
-                instances,
-                RouteModulePaths::new(),
-                &(str::to_string as fn(&str) -> String),
-            );
+            return Self::load_front_package_single(package_src, path, instances);
         }
         Self::load_component_source(src, path, instances)
+    }
+
+    fn load_front_package_single(package_src: &str, path: &str, instances: usize) -> Result<Self, String> {
+        let units = vec![ace_core::source::packages::PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: package_src.into(),
+            provider: None,
+        }];
+        Self::load_front_package(
+            std::path::Path::new(path),
+            units,
+            instances,
+            RouteModulePaths::new(),
+            &(str::to_string as fn(&str) -> String),
+        )
+    }
+
+    fn load_single_file_app_package(src: &str, path: &str, instances: usize) -> Result<Self, String> {
+        let package_source = super::ace_widget_packages::normalize_package_module_placeholders(src);
+        Self::load_front_package_single(package_source.as_str(), path, instances)
     }
 
     fn load_component_source(src: &str, path: &str, instances: usize) -> Result<Self, String> {
@@ -8246,38 +8249,42 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
     // Prepare real project sources (e.g. `use themes.themes:` in 001/002/005/010)
     // using the nearest `pac.at` root; preparation errors are surfaced as named
     // failures rather than silently falling back to unprepared source.
-    let prepared = if auto_lang_core::use_scanner::scan_use_statements(src)
+    let effective_instances = std::env::var("AUTO_UI_INSTANCES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(instances);
+    let single_file_app_pkg = !auto_lang_core::use_scanner::scan_use_statements(src)
         .iter()
         .any(|import| import.module == "back.api")
-    {
-        src.to_string()
-    } else if ace_core::source::age_component::project_component_candidates(src)
-        .is_ok_and(|nodes| {
+        && ace_core::source::age_component::project_component_candidates(src).is_ok_and(|nodes| {
             nodes.first().is_some_and(|n| n.name.name == "App")
                 && nodes.iter().any(|n| {
                     unsupported_widget_condition(&n.view.tree, false).is_some()
                         || view_needs_package_lane(&n.view.tree)
                         || n.fields.iter().any(|f| f.name == "interval")
                 })
-        })
-    {
-        src.to_string()
-    } else if let Some(root) = std::path::Path::new(path)
-        .ancestors()
-        .find(|p| p.join("pac.at").is_file())
-    {
-        crate::ui::ace_source_prep::prepare_component_source(root, src)
-            .map_err(|e| format!("ace.desktop/source-prep: {e}"))?
-            .source
+        });
+    let bridge = if single_file_app_pkg {
+        NodeDesktopBridge::load_single_file_app_package(src, path, effective_instances)?
     } else {
-        src.to_string()
+        let prepared = if auto_lang_core::use_scanner::scan_use_statements(src)
+            .iter()
+            .any(|import| import.module == "back.api")
+        {
+            src.to_string()
+        } else if let Some(root) = std::path::Path::new(path)
+            .ancestors()
+            .find(|p| p.join("pac.at").is_file())
+        {
+            crate::ui::ace_source_prep::prepare_component_source(root, src)
+                .map_err(|e| format!("ace.desktop/source-prep: {e}"))?
+                .source
+        } else {
+            src.to_string()
+        };
+        NodeDesktopBridge::load(&prepared, path, effective_instances)?
     };
-    let effective_instances = std::env::var("AUTO_UI_INSTANCES")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(instances);
-    let bridge = NodeDesktopBridge::load(&prepared, path, effective_instances)?;
     run_node_desktop_window(bridge, access)
 }
 
