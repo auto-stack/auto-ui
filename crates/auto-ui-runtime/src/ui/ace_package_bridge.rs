@@ -542,7 +542,10 @@ impl PackageStateEngine {
             .enumerate()
             .find(|(_, component)| component.module == entry)
             .ok_or_else(|| format!("entry module `{entry}` declares no component"))?;
-        let has_entry_view = compiled.symbol_of_in(entry, &widget_view_fn_name_at(entry_node, 0)).is_some();
+        let has_entry_view = compiled.symbol_of_in(entry, &widget_view_fn_name_at(entry_node, 0)).is_some()
+            || compiled.widget_runtime.iter().any(|rt| {
+                rt.node == entry_node && compiled.symbol_of_in(entry, &rt.view).is_some()
+            });
         if !has_entry_view && component.members.iter().any(|row| row.role == "timer") {
             return Err("ace.desktop.timer-view: timers require an ordinary checked entry view".into());
         }

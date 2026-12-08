@@ -440,7 +440,15 @@ pub(super) fn route_candidates_skeleton(
     };
     let stub_unit = stub_one(unit);
     let stub_units: Vec<PackageModuleInput> = units.iter().map(stub_one).collect();
-    route_candidates(&stub_unit, &stub_units)
+    ace_core::source::packages::project_age_package_unit_skeleton(
+        &stub_unit.source,
+        &stub_unit.package,
+        &stub_units,
+        &[PACKAGES_CAPABILITY.to_string()],
+        FrontBudget::WORK_OWNED_64MIB,
+    )
+    .map(|syntax| syntax.age_components.into_iter().map(|(node, _, _)| node).collect())
+    .map_err(package_diagnostics)
 }
 
 pub(super) fn route_syntax(

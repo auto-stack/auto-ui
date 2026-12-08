@@ -9,7 +9,7 @@ use ace_core::source::{
     ast::ExprKind,
     config_document::{parse_config_document, ConfigLine, ConfigPairValue},
     cst::FrontBudget,
-    packages::{project_age_package_unit, PackageModuleInput, PACKAGES_CAPABILITY},
+    packages::{project_age_package_unit_skeleton, PackageModuleInput, PACKAGES_CAPABILITY},
 };
 use auto_lang_core::{pac_declares_dep, pac_workspace_member_dir, resolve_module_path};
 use auto_lang_core::use_scanner::{scan_use_statements, UseStatement};
@@ -497,6 +497,9 @@ pub(super) fn append_project_dependencies(
         let cur_pkg = &units[index].package;
         let has_unknown_import = scanned.iter().any(|stmt| {
             let m = stmt.module.as_str();
+            if m == "back.api" || m.starts_with("std.") || m.starts_with("auto.") {
+                return false;
+            }
             if let Some((pkg, mod_id)) = m.split_once('.') {
                 !known.contains(&(pkg.to_string(), mod_id.to_string()))
             } else {
@@ -508,7 +511,7 @@ pub(super) fn append_project_dependencies(
             continue;
         }
         let relevant = super::ace_route::relevant_units_for(&units[index], units);
-        let syntax = project_age_package_unit(
+        let syntax = project_age_package_unit_skeleton(
             &units[index].source,
             &units[index].package,
             &relevant,
@@ -825,7 +828,7 @@ fn active_uses(
     let mut imports = scan_use_statements(source);
     if source.contains("Env") && source.contains("track") {
         let syntax = match scope {
-            Some((package, units)) => project_age_package_unit(
+            Some((package, units)) => project_age_package_unit_skeleton(
                 source,
                 package,
                 units,

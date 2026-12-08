@@ -587,11 +587,11 @@ impl LivePackage {
                     true
                 }
             });
-            let queued: Vec<OwnedEvent> = {
-                let mut queue = queue.lock().unwrap_or_else(|error| error.into_inner());
-                queue.drain(..).collect()
-            };
-            if queued.is_empty() && parked.is_empty() {
+            let next_event = queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .pop_front();
+            if next_event.is_none() && parked.is_empty() {
                 push(&outbox, OwnerProgress::Exit);
                 return Ok(());
             }
@@ -608,124 +608,143 @@ impl LivePackage {
                 let next_revision = &mut next_revision;
                 let outbox = &outbox;
                 session.with_http_worker_owner(Arc::clone(&provider), cancel.clone(), timeout, || {
-                    for event in queued {
+                    let step_parked = |
+                        parked: &mut Vec<(ParkedWidgetEvent, OwnedEvent, u64)>,
+                        next_revision: &mut u64,
+                        file_dialog: &mut CheckedFileDialogIo,
+                    | {
+                        // One segment per parked event (round-robin): a segment either completes
+                        // the event or parks it again. The segment re-enters the event's own
+                        // dispatch path (root or child instance); `execute` resumes from the frame.
+                        for (mut parked_event, owned, seq) in std::mem::take(parked) {
+                            let resumed = session.resume_parked_event(&mut parked_event, &limits, || {
+                                let args = owned.args.iter().filter_map(AceStateValue::to_field_value).collect::<Vec<_>>();
+                                if owned.instance.is_empty() {
+                                    session.dispatch(&owned.message, &args, &limits)
+                                } else {
+                                    session.dispatch_child(&owned.instance, &owned.message, &args, &limits)
+                                }
+                            });
+                            let message = owned.message.clone();
+                            match resumed {
+                                Ok(ParkedStep::Parked) => parked.push((parked_event, owned, seq)),
+                                Ok(ParkedStep::Done { conflicts }) => {
+                                    *next_revision += 1;
+                                    let revision = *next_revision;
+                                    let tail = session.routed_transaction(&limits, || {
+                                        self.update_session(session, file_dialog, revision, None, bindings, &limits)
+                                    });
+                                    if tail.is_ok() {
+                                        self.collect_root_forwards(session);
+                                    }
+                                    match tail {
+                                        Ok(frame) => push(outbox, OwnerProgress::Committed {
+                                            message,
+                                            seq,
+                                            frame,
+                                            conflicts,
+                                        }),
+                                        Err(error) => {
+                                            eprintln!("[ace-owner] failed msg={} err={error}", message);
+                                            push(outbox, OwnerProgress::Failed {
+                                                message,
+                                                seq,
+                                                error,
+                                            });
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!("[ace-owner] failed msg={} err={error}", message);
+                                    push(outbox, OwnerProgress::Failed {
+                                        message,
+                                        seq,
+                                        error,
+                                    });
+                                }
+                            }
+                        }
+                    };
+                    if !parked.is_empty() {
+                        step_parked(parked, next_revision, file_dialog);
+                    }
+                    let mut event_parked = false;
+                    if let Some(event) = next_event {
+                        let mut patch_failed = false;
                         if !event.fixture_patches.is_empty() {
                             if let Err(error) = session.routed_transaction(&limits, || {
                                 session.set_root_scalars(&event.fixture_patches).map(|_| ())
                             }) {
                                 eprintln!("[ace-owner] failed msg={} err={error}", event.message);
                                 push(outbox, OwnerProgress::Failed {
-                                    message: event.message,
+                                    message: event.message.clone(),
                                     seq: event.seq,
                                     error,
                                 });
-                                continue;
+                                patch_failed = true;
                             }
                         }
-                        *next_revision += 1;
-                        let revision = *next_revision;
-                        let live = LiveEvent {
-                            instance: &event.instance,
-                            message: &event.message,
-                            args: &event.args,
-                            input: event.input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
-                            record: event.record.as_deref(),
-                            fixture_patches: &[],
-                        };
-                        let outcome = session.routed_transaction(&limits, || {
-                            self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
-                        });
-                        // PLAN-131（红点修复）：子→父的根转发由会话在本次事件里登记；
-                        // 与非 owner 路径（`update`）同一纪律——交出结果**之前**先收进
-                        // `root_forwards`，桥发布这项结果时统一重放。owner 路径此前漏了
-                        // 这一步，有状态子组件的转发被静默丢掉。
-                        if outcome.is_ok() {
-                            self.collect_root_forwards(session);
-                        }
-                        match outcome {
-                            Ok(frame) => push(outbox, OwnerProgress::Committed {
-                                message: event.message,
-                                seq: event.seq,
-                                frame,
-                                conflicts: Vec::new(),
-                            }),
-                            Err(error) if error == PARKED => {
-                                match session.take_parked(&event.message) {
-                                    Some(event_parked) => parked.push((event_parked, event.clone(), event.seq)),
-                                    None => push(outbox, OwnerProgress::Failed {
+                        if !patch_failed {
+                            *next_revision += 1;
+                            let revision = *next_revision;
+                            let live = LiveEvent {
+                                instance: &event.instance,
+                                message: &event.message,
+                                args: &event.args,
+                                input: event.input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
+                                record: event.record.as_deref(),
+                                fixture_patches: &[],
+                            };
+                            let outcome = session.routed_transaction(&limits, || {
+                                self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
+                            });
+                            // PLAN-131（红点修复）：子→父的根转发由会话在本次事件里登记；
+                            // 与非 owner 路径（`update`）同一纪律——交出结果**之前**先收进
+                            // `root_forwards`，桥发布这项结果时统一重放。owner 路径此前漏了
+                            // 这一步，有状态子组件的转发被静默丢掉。
+                            if outcome.is_ok() {
+                                self.collect_root_forwards(session);
+                            }
+                            match outcome {
+                                Ok(frame) => push(outbox, OwnerProgress::Committed {
+                                    message: event.message,
+                                    seq: event.seq,
+                                    frame,
+                                    conflicts: Vec::new(),
+                                }),
+                                Err(error) if error == PARKED => {
+                                    match session.take_parked(&event.message) {
+                                        Some(event_parked_item) => {
+                                            parked.push((event_parked_item, event.clone(), event.seq));
+                                            event_parked = true;
+                                        }
+                                        None => push(outbox, OwnerProgress::Failed {
+                                            message: event.message,
+                                            seq: event.seq,
+                                            error: "ace.desktop.widget-parked: handler parked without a frame".into(),
+                                        }),
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!("[ace-owner] failed msg={} err={error}", event.message);
+                                    push(outbox, OwnerProgress::Failed {
                                         message: event.message,
                                         seq: event.seq,
-                                        error: "ace.desktop.widget-parked: handler parked without a frame".into(),
-                                    }),
+                                        error,
+                                    });
                                 }
-                            }
-                            Err(error) => {
-                                eprintln!("[ace-owner] failed msg={} err={error}", event.message);
-                                push(outbox, OwnerProgress::Failed {
-                                    message: event.message,
-                                    seq: event.seq,
-                                    error,
-                                });
                             }
                         }
                     }
-                    // One segment per parked event (round-robin): a segment either completes
-                    // the event or parks it again. The segment re-enters the event's own
-                    // dispatch path (root or child instance); `execute` resumes from the frame.
-                    for (mut parked_event, owned, seq) in std::mem::take(parked) {
-                        let resumed = session.resume_parked_event(&mut parked_event, &limits, || {
-                            let args = owned.args.iter().filter_map(AceStateValue::to_field_value).collect::<Vec<_>>();
-                            if owned.instance.is_empty() {
-                                session.dispatch(&owned.message, &args, &limits)
-                            } else {
-                                session.dispatch_child(&owned.instance, &owned.message, &args, &limits)
-                            }
-                        });
-                        let message = owned.message.clone();
-                        match resumed {
-                            Ok(ParkedStep::Parked) => parked.push((parked_event, owned, seq)),
-                            Ok(ParkedStep::Done { conflicts }) => {
-                                *next_revision += 1;
-                                let revision = *next_revision;
-                                let tail = session.routed_transaction(&limits, || {
-                                    self.update_session(session, file_dialog, revision, None, bindings, &limits)
-                                });
-                                if tail.is_ok() {
-                                    self.collect_root_forwards(session);
-                                }
-                                match tail {
-                                    Ok(frame) => push(outbox, OwnerProgress::Committed {
-                                        message,
-                                        seq,
-                                        frame,
-                                        conflicts,
-                                    }),
-                                    Err(error) => {
-                                        eprintln!("[ace-owner] failed msg={} err={error}", message);
-                                        push(outbox, OwnerProgress::Failed {
-                                            message,
-                                            seq,
-                                            error,
-                                        });
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("[ace-owner] failed msg={} err={error}", message);
-                                push(outbox, OwnerProgress::Failed {
-                                    message,
-                                    seq,
-                                    error,
-                                });
-                            }
-                        }
+                    if event_parked && !parked.is_empty() {
+                        step_parked(parked, next_revision, file_dialog);
                     }
                 });
             }
             // 段结束：忙计数回到"挂起事件数"。
+            let has_parked = !parked.is_empty();
             parked_count.store(parked.len(), Ordering::Relaxed);
-            let waiting = !parked.is_empty() || !queue.lock().unwrap_or_else(|error| error.into_inner()).is_empty();
-            if waiting {
+            if has_parked {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }

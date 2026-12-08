@@ -2795,6 +2795,8 @@ pub(super) fn discover_and_append_front_packages(
     units: &mut Vec<PackageModuleInput>,
     paths: &RouteModulePaths,
 ) -> Result<BTreeMap<String, std::path::PathBuf>, String> {
+    let diag = std::env::var_os("AUTO_AV_CACHE_DIAG").is_some();
+    let t_imp = std::time::Instant::now();
     let importers: Vec<(
         std::path::PathBuf,
         String,
@@ -2814,6 +2816,8 @@ pub(super) fn discover_and_append_front_packages(
             Some((path, unit.source.clone(), nodes))
         })
         .collect();
+    let importers_ms = t_imp.elapsed().as_millis();
+    let t_pkg = std::time::Instant::now();
     let mut package_paths = BTreeMap::new();
     let mut pkg_dirs = BTreeMap::new();
     for (path, source, nodes) in &importers {
@@ -2826,8 +2830,16 @@ pub(super) fn discover_and_append_front_packages(
         )?;
         package_paths.extend(appended);
     }
+    let pkg_ms = t_pkg.elapsed().as_millis();
+    let t_deps = std::time::Instant::now();
     let parent = app_at.parent().unwrap_or_else(|| std::path::Path::new("."));
     super::ace_widget_packages::append_project_dependencies(parent, units, &pkg_dirs)?;
+    if diag {
+        eprintln!(
+            "[ace-phase-discover] importers_ms={importers_ms} pkg_ms={pkg_ms} deps_ms={}",
+            t_deps.elapsed().as_millis()
+        );
+    }
     Ok(package_paths)
 }
 
@@ -4368,11 +4380,17 @@ impl NodeDesktopBridge {
                 }
             }
 
+            let diag = std::env::var_os("AUTO_AV_CACHE_DIAG").is_some();
+            let t_front = std::time::Instant::now();
             let read_guard = super::ace_package_bridge::cache::begin_app_read_recording();
             let source = crate::ui::ace_package_bridge::cache::read_watched_string(app_at)
                 .map_err(|error| format!("ace.app.source: {}: {error}", app_at.display()))?;
             let (units, paths) =
                 super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
+            let front_units_ms = t_front.elapsed().as_millis();
+            if diag {
+                eprintln!("[ace-phase-prep] front_units_ms={front_units_ms} units={}", units.len());
+            }
             let (bridge, backend) =
                 Self::load_front_package_in(app_at, units, instances, paths, rewrite, cache_dir)?;
             let watched_paths = read_guard.finish();
@@ -4420,13 +4438,19 @@ impl NodeDesktopBridge {
         rewrite: &(dyn Fn(&str) -> String + Sync),
         cache_dir: Option<&std::path::Path>,
     ) -> Result<(Self, Option<std::path::PathBuf>), String> {
+        let diag = std::env::var_os("AUTO_AV_CACHE_DIAG").is_some();
+        let t0 = std::time::Instant::now();
         super::ace_source_prep::resolve_useweb_in_package_units(
             app_at,
             &mut units,
             &mut paths,
             rewrite,
         )?;
+        let useweb_ms = t0.elapsed().as_millis();
+        let t1 = std::time::Instant::now();
         let mut units = super::ace_source_prep::prepare_store_units(units);
+        let store_prep_ms = t1.elapsed().as_millis();
+        let t2 = std::time::Instant::now();
         // PLAN-116 R-23 / PLAN-1155（T-04 复验）：load_app 的单元链只过
         // `prepare_store_units`（纯 store 仿真），不过带 `rewrite_vm_natives`
         // 的 `prepare_package_source`——030 的 `dialog_open`/`file_basename`
@@ -4436,6 +4460,8 @@ impl NodeDesktopBridge {
             unit.source = super::ace_source_prep::rewrite_vm_natives(&unit.source);
             unit.source = super::ace_source_prep::copy_reused_list_stores(&unit.source);
         }
+        let natives_ms = t2.elapsed().as_millis();
+        let t3 = std::time::Instant::now();
         // PLAN-120：无路由应用的包控件也要装配。路由外壳在 `load_package_paths`
         // 里做这一步；这里的整应用此前只看入口单元。
         // PLAN-1146：`use { package: … }` 可以声明在任一兄弟单元里（015 的
@@ -4444,6 +4470,8 @@ impl NodeDesktopBridge {
         let mut package_paths =
             discover_and_append_front_packages(app_at, &mut units, &paths)?;
         let _ = &mut package_paths;
+        let discover_ms = t3.elapsed().as_millis();
+        let t4 = std::time::Instant::now();
         // PLAN-1174: project bare `var xs = []` store fields whose assignments
         // uniquely match a checked `GET -> []Record` contract in `src/back/api.at`.
         super::ace_back_api::project_store_http_lists(app_at, &mut units);
@@ -4464,8 +4492,16 @@ impl NodeDesktopBridge {
             // `append_contract` 看不到导入；仍按工程入口挂上受检后端会话。
             None => super::ace_back_api_legacy::back_api_entry(app_at),
         };
+        let back_api_ms = t4.elapsed().as_millis();
+        let t5 = std::time::Instant::now();
         let mut bridge =
             Self::load_prepared_package_paths_in(units, "app::app", instances, paths, cache_dir)?;
+        let bridge_ms = t5.elapsed().as_millis();
+        if diag {
+            eprintln!(
+                "[ace-phase-prep] useweb_ms={useweb_ms} store_prep_ms={store_prep_ms} natives_ms={natives_ms} discover_ms={discover_ms} back_api_ms={back_api_ms} bridge_ms={bridge_ms}"
+            );
+        }
         Self::attach_app_backend(&mut bridge, backend.clone())?;
         Ok((bridge, backend))
     }

@@ -311,6 +311,29 @@ fn add_back_api_imports(src: &str, items: &[String]) -> String {
     out
 }
 
+fn ident_used_outside_span(source: &str, name: &str, skip_start: usize, skip_end: usize) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let bytes = source.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut from = 0usize;
+    while let Some(rel) = source[from..].find(name) {
+        let pos = from + rel;
+        let end = pos + name.len();
+        from = pos + 1;
+        if pos >= skip_start && pos < skip_end {
+            continue;
+        }
+        let left_ok = pos == 0 || !is_ident(bytes[pos - 1]);
+        let right_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn append_contract(
     app_at: &Path,
     units: &mut Vec<PackageModuleInput>,
@@ -320,9 +343,34 @@ pub(super) fn append_contract(
     let mut module_aliases: Vec<(String, String)> = Vec::new();
     for unit in units.iter() {
         if unit.source.contains("back.api") {
-            // A routed consumer may import both an endpoint and a package
-            // Store. Read its imports in the same scope as route admission.
-            // Recoverable page diagnostics remain with the page compiler.
+            let key = format!("{}::{}", unit.package, unit.id);
+            if let Ok(tree) = ace_core::source::item_tree::scan_module_item_tree(&key, &unit.source) {
+                for u in &tree.uses {
+                    match u.module_path.as_slice() {
+                        [package, module] if package == PACKAGE && module == MODULE => {
+                            if u.symbols.is_empty() {
+                                let alias = u.alias.as_deref().unwrap_or(MODULE).to_string();
+                                module_aliases.push((alias, unit.source.clone()));
+                            } else {
+                                for sym in &u.symbols {
+                                    if u.is_pub || ident_used_outside_span(&unit.source, sym, u.span.start, u.span.end) {
+                                        names.insert(sym.clone());
+                                    }
+                                }
+                            }
+                        }
+                        [package, module, name] if package == PACKAGE && module == MODULE => {
+                            let bound = u.alias.as_deref().unwrap_or(name.as_str());
+                            if u.is_pub || ident_used_outside_span(&unit.source, bound, u.span.start, u.span.end) {
+                                names.insert(name.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            // Fallback to full route admission only if skeleton scanning fails.
             let Ok(syntax) = super::ace_route::route_syntax(unit, units) else {
                 continue;
             };
