@@ -5630,33 +5630,6 @@ impl NodeDesktopBridge {
         }
     }
 
-    pub(crate) fn apply_package_fixture(
-        &mut self,
-        patches: &[(String, ace_av::age_component::ComponentFieldValue)],
-        trigger: Option<(&str, &[AceStateValue])>,
-    ) -> Result<Vec<String>, String> {
-        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
-            return Err("autoui_fixture is only supported on checked package sessions".into());
-        };
-        let Some(id) = self.identities.first().cloned() else {
-            return Err("no active package instance".into());
-        };
-        let outcome = engine.dispatch_fixture(&id, patches, trigger)?;
-        match outcome {
-            DispatchOutcome::Delivered(states) => {
-                let msg = trigger.map(|(m, _)| m).unwrap_or("");
-                self.publish_package_frame(0, msg, states);
-            }
-            DispatchOutcome::InFlight => {
-                self.set_package_worker_pending(0, true);
-            }
-            DispatchOutcome::Dropped(reason) => {
-                return Err(format!("fixture dropped: {reason:?}"));
-            }
-        }
-        Ok(patches.iter().map(|(k, _)| k.clone()).collect())
-    }
-
     fn publish_package_frame(
         &mut self,
         instance: usize,
