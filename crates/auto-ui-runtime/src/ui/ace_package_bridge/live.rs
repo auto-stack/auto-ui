@@ -551,6 +551,19 @@ impl LivePackage {
                 let outbox = &outbox;
                 session.with_http_worker_owner(Arc::clone(&provider), cancel.clone(), timeout, || {
                     for event in queued {
+                        if !event.fixture_patches.is_empty() {
+                            if let Err(error) = session.routed_transaction(&limits, || {
+                                session.set_root_scalars(&event.fixture_patches).map(|_| ())
+                            }) {
+                                eprintln!("[ace-owner] failed msg={} err={error}", event.message);
+                                push(outbox, OwnerProgress::Failed {
+                                    message: event.message,
+                                    seq: event.seq,
+                                    error,
+                                });
+                                continue;
+                            }
+                        }
                         *next_revision += 1;
                         let revision = *next_revision;
                         let live = LiveEvent {
@@ -559,7 +572,7 @@ impl LivePackage {
                             args: &event.args,
                             input: event.input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
                             record: event.record.as_deref(),
-                            fixture_patches: &event.fixture_patches,
+                            fixture_patches: &[],
                         };
                         let outcome = session.routed_transaction(&limits, || {
                             self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
@@ -588,11 +601,14 @@ impl LivePackage {
                                     }),
                                 }
                             }
-                            Err(error) => push(outbox, OwnerProgress::Failed {
-                                message: event.message,
-                                seq: event.seq,
-                                error,
-                            }),
+                            Err(error) => {
+                                eprintln!("[ace-owner] failed msg={} err={error}", event.message);
+                                push(outbox, OwnerProgress::Failed {
+                                    message: event.message,
+                                    seq: event.seq,
+                                    error,
+                                });
+                            }
                         }
                     }
                     // One segment per parked event (round-robin): a segment either completes
@@ -626,18 +642,24 @@ impl LivePackage {
                                         frame,
                                         conflicts,
                                     }),
-                                    Err(error) => push(outbox, OwnerProgress::Failed {
-                                        message,
-                                        seq,
-                                        error,
-                                    }),
+                                    Err(error) => {
+                                        eprintln!("[ace-owner] failed msg={} err={error}", message);
+                                        push(outbox, OwnerProgress::Failed {
+                                            message,
+                                            seq,
+                                            error,
+                                        });
+                                    }
                                 }
                             }
-                            Err(error) => push(outbox, OwnerProgress::Failed {
-                                message,
-                                seq,
-                                error,
-                            }),
+                            Err(error) => {
+                                eprintln!("[ace-owner] failed msg={} err={error}", message);
+                                push(outbox, OwnerProgress::Failed {
+                                    message,
+                                    seq,
+                                    error,
+                                });
+                            }
                         }
                     }
                 });
