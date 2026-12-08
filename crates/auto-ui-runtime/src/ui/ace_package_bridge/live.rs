@@ -113,11 +113,41 @@ impl LivePackage {
         self.program.uses_http()
     }
 
-    pub(super) fn prepare(
-        units: &[PackageModuleInput],
+    pub(super) fn cache_parts(
+        &self,
+    ) -> (&Arc<WidgetProgram>, &AgePackageDescription, &AgeWidgetRefs, usize, usize, bool) {
+        (
+            &self.program,
+            &self.description,
+            &self.widget_refs,
+            self.root,
+            self.timers,
+            self.live_children,
+        )
+    }
+
+    pub(super) fn from_cached(
+        description: AgePackageDescription,
+        widget_refs: AgeWidgetRefs,
+        program: Arc<WidgetProgram>,
+        root: usize,
+        timers: usize,
+        live_children: bool,
+    ) -> Self {
+        Self {
+            description,
+            widget_refs,
+            program,
+            root,
+            timers,
+            live_children,
+            root_forwards: Default::default(),
+        }
+    }
+
+    pub(super) fn prepare_from_compiled(
+        compiled: &AgePackageCompilation,
         entry: &str,
-        alias: LegacyWidgetAlias,
-        ordinary: &AgePackageCompilation,
         component: &AgePackageComponent,
     ) -> Result<Option<Self>, String> {
         if (component.fields.is_empty() && !component.requests_navigation) || !component.params.is_empty() {
@@ -133,8 +163,8 @@ impl LivePackage {
         let mut needs_current_models = has_todo_service || has_shared_store ||
             component.emits_outbound || component.has_watches || component.requests_focus
             || component.requests_navigation || uses_context(component);
-        for site in ordinary.widget_refs.values().flatten() {
-            let child = ordinary
+        for site in compiled.widget_refs.values().flatten() {
+            let child = compiled
                 .description
                 .components
                 .iter()
@@ -153,13 +183,45 @@ impl LivePackage {
                 || uses_context(child)
                 || child.members.iter().any(|row| row.role == "timer");
         }
-        // PLAN-118（T-03）：子件带状态但无 outbound/watch/focus/timer 需求
-        // 时，旧判据回退无状态重放道——对 031-paint×ColorPicker 这种重模型
-        // （重放单帧 ~6M 步、每字段状态函数重复整模型；且冻结核验步数预算
-        // 2M 直接拒）不可用。改为**优先 live 道**：live 准备/编译不可用时由
-        // 下方 `compile_age_package_widget_runtime` 的 widget-runtime 诊断
-        // 回退（既有 Ok(None) 路径），无状态道仍保留给不支持 live 的组件。
         let _ = (requires_child_state, needs_current_models);
+        let root = compiled
+            .description
+            .components
+            .iter()
+            .position(|node| node.module == entry)
+            .ok_or("missing checked widget root")?;
+        let timers = compiled
+            .widget_runtime
+            .iter()
+            .find(|runtime| runtime.node == root)
+            .ok_or("missing checked widget runtime")?
+            .timers
+            .len();
+        let program = WidgetProgram::prepare(compiled, entry)?;
+        let live_children = program.has_live_children();
+        if requires_child_state && !live_children {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            description: compiled.description.clone(),
+            widget_refs: compiled.widget_refs.clone(),
+            program,
+            root,
+            timers,
+            live_children,
+            root_forwards: Default::default(),
+        }))
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn prepare(
+        units: &[PackageModuleInput],
+        entry: &str,
+        alias: LegacyWidgetAlias,
+        ordinary: &AgePackageCompilation,
+        component: &AgePackageComponent,
+    ) -> Result<Option<Self>, String> {
+        let _ = ordinary;
         let compiled = match compile_age_package_widget_runtime(
             units,
             entry,
@@ -186,9 +248,6 @@ impl LivePackage {
                 return Ok(None)
             }
             Err(diagnostics) => {
-                // PLAN-120（T-14）：受检包面诊断只有首条会被用户看到；blocker
-                // 枚举需要单元归属与全部诊断。`AUTO_UI_PACKAGE_DIAG=1` 时把
-                // 单元表与每条诊断按单元切片打到 stderr（默认零输出）。
                 if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
                     for (index, unit) in units.iter().enumerate() {
                         eprintln!(
@@ -225,33 +284,7 @@ impl LivePackage {
                 return Err(super::package_diagnostic(&diagnostics));
             }
         };
-        let root = compiled
-            .description
-            .components
-            .iter()
-            .position(|node| node.module == entry)
-            .ok_or("missing checked widget root")?;
-        let timers = compiled
-            .widget_runtime
-            .iter()
-            .find(|runtime| runtime.node == root)
-            .ok_or("missing checked widget runtime")?
-            .timers
-            .len();
-        let program = WidgetProgram::prepare(&compiled, entry)?;
-        let live_children = program.has_live_children();
-        if requires_child_state && !live_children {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            description: compiled.description,
-            widget_refs: compiled.widget_refs,
-            program,
-            root,
-            timers,
-            live_children,
-            root_forwards: Default::default(),
-        }))
+        Self::prepare_from_compiled(&compiled, entry, component)
     }
 
     pub(super) fn mount(

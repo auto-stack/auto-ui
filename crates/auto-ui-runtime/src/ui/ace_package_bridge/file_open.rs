@@ -45,6 +45,17 @@ impl FileOpenBinding {
         &self.reply
     }
 
+    pub(super) fn cache_parts(&self) -> (&str, usize) {
+        (&self.reply, self.anchor.start)
+    }
+
+    pub(super) fn from_cached(reply: String, anchor_start: usize) -> Self {
+        Self {
+            reply,
+            anchor: Span { start: anchor_start, end: anchor_start },
+        }
+    }
+
     pub(crate) fn pending_path<'a>(&self, states: &'a [(String, AceStateValue)]) -> Result<Option<&'a str>, String> {
         let value = |name| states.iter().find(|(field, _)| field == name).map(|(_, value)| value);
         match (value(PENDING), value(PATH)) {

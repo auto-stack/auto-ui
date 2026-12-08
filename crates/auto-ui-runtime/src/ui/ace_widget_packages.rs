@@ -543,7 +543,7 @@ pub(super) fn append_project_dependencies(
                     let cur_pkg = units[index - 1].package.clone();
                     let key = (cur_pkg.clone(), package.clone());
                     if !known.contains(&key) {
-                        let source = std::fs::read_to_string(&sibling_path).map_err(|error| {
+                        let source = crate::ui::ace_package_bridge::cache::read_watched_string(&sibling_path).map_err(|error| {
                             format!(
                                 "ace.widget.project-dependency: {}: {error}",
                                 sibling_path.display()
@@ -584,7 +584,7 @@ pub(super) fn append_project_dependencies(
                     });
             if !sibling_module {
                 let declared = base.ancestors().any(|parent| {
-                    std::fs::read_to_string(parent.join("pac.at")).is_ok_and(|manifest| {
+                    crate::ui::ace_package_bridge::cache::read_watched_string(parent.join("pac.at")).is_ok_and(|manifest| {
                         pac_declares_dep(&manifest, package)
                             || pac_workspace_member_dir(&manifest, package).is_some()
                     })
@@ -616,7 +616,7 @@ pub(super) fn append_project_dependencies(
                 if known.contains(&existing_key) {
                     continue;
                 }
-                let source = std::fs::read_to_string(&path).map_err(|error| {
+                let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path).map_err(|error| {
                     format!("ace.widget.project-dependency: {}: {error}", path.display())
                 })?;
                 let source =
@@ -633,7 +633,7 @@ pub(super) fn append_project_dependencies(
                 });
                 continue;
             }
-            let source = std::fs::read_to_string(&path)
+            let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path)
                 .map_err(|error| format!("ace.widget.project-dependency: {}: {error}", path.display()))?;
             let source = promote_module_fns_to_public(&normalize_package_module_placeholders(&source));
             let version = if sibling_module {
@@ -660,7 +660,7 @@ pub(super) fn append_project_dependencies(
 fn project_package_version(dir: &Path) -> Option<String> {
     let manifest = dir
         .ancestors()
-        .find_map(|path| std::fs::read_to_string(path.join("pac.at")).ok())?;
+        .find_map(|path| crate::ui::ace_package_bridge::cache::read_watched_string(path.join("pac.at")).ok())?;
     parse_config_document(&manifest).ok()?.lines.into_iter().find_map(|line| {
         let ConfigLine::Pair(pair) = line else { return None };
         if pair.key.name != "version" { return None; }
@@ -725,6 +725,10 @@ fn append_package_sources(
     source_paths: &mut BTreeMap<String, PathBuf>,
     nested: &mut VecDeque<PackageRequest>,
 ) -> Result<(), String> {
+    let pac_at = package.dir.join("pac.at");
+    if pac_at.is_file() {
+        crate::ui::ace_package_bridge::cache::record_watched_file(&pac_at);
+    }
     let import_name = &request.name;
     let mut pending = BTreeSet::new();
     enqueue_widgets(package, &request.tags, &mut pending)?;
@@ -762,7 +766,7 @@ fn append_package_sources(
             }
             continue;
         }
-        let source = std::fs::read_to_string(&canonical)
+        let source = crate::ui::ace_package_bridge::cache::read_watched_string(&canonical)
             .map_err(|error| format!("ace.widget.module: {}: {error}", path.display()))?;
         let source = promote_module_fns_to_public(&normalize_package_module_placeholders(&source));
         source_paths.insert(key, canonical);

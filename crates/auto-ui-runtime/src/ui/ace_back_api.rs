@@ -45,7 +45,7 @@ pub(super) fn project_store_http_lists(app_at: &Path, units: &mut [PackageModule
     else {
         return;
     };
-    let Ok(source) = std::fs::read_to_string(&path) else {
+    let Ok(source) = crate::ui::ace_package_bridge::cache::read_watched_string(&path) else {
         return;
     };
     let Ok(ast) = auto_lang_core::Parser::from(source.as_str()).parse() else {
@@ -356,7 +356,8 @@ pub(super) fn append_contract(
         .find_map(auto_lang_core::config::resolve_back_api)
         .ok_or_else(|| "source.age.back-api: missing back/api.at".to_string())?;
     let error = |message: String| format!("source.age.back-api: {}: {message}", path.display());
-    let source = std::fs::read_to_string(&path).map_err(|err| error(err.to_string()))?;
+    let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path)
+        .map_err(|err| error(err.to_string()))?;
     let ast = auto_lang_core::Parser::from(source.as_str())
         .parse()
         .map_err(|err| error(err.to_string()))?;
@@ -1027,7 +1028,7 @@ pub(super) fn source_uses_app_backend(source_path: &Path, src: &str) -> Result<b
         return Ok(false);
     };
     Ok(imports_api || {
-        std::fs::read_to_string(&api_at)
+        crate::ui::ace_package_bridge::cache::read_watched_string(&api_at)
             .map(|text| {
                 text.lines().any(|line| {
                     let Some(rest) = line

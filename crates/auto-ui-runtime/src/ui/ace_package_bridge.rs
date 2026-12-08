@@ -10,7 +10,6 @@
 use ace_av::age_component::{ComponentFieldValue, ComponentScenario, InitialValue, LegacyWidgetAlias, ScenarioOp};
 use ace_av::age_package::{ExecLimits, WidgetViewItem};
 use ace_core::atom_text::Span;
-use ace_core::source::age_component::ComponentNode;
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, widget_timer_interval_ms, widget_view_fn_name_at,
     AgePackageCompilation, ImageSurfaceEventPayload, TODO_SERVICE_BINDING,
@@ -24,6 +23,7 @@ use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex}};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+pub(in crate::ui) mod cache;
 mod frame;
 mod live;
 
@@ -294,6 +294,7 @@ pub struct PackageStateEngine {
     todo_tabs: BTreeMap<String, TodoTab>,
     /// PLAN-120（T-15）：`msg` 声明的载荷元数（脚本化 `send` / 流事件用）。
     message_arities: BTreeMap<String, usize>,
+    cache_key: Option<String>,
 }
 
 /// The outcome of replaying child-to-parent root forwards drained by one update.
@@ -304,6 +305,16 @@ pub(crate) struct RootReplay {
     /// `None` while a replayed HTTP transition is still in flight or was refused.
     pub states: Option<Vec<(String, AceStateValue)>>,
     pub errors: Vec<String>,
+}
+
+pub(in crate::ui) struct RootNodeMeta {
+    pub(super) name: String,
+    pub(super) file_root: Option<String>,
+    pub(super) shortcuts: BTreeMap<String, String>,
+    pub(super) actions: super::ace_actions::Registry,
+    pub(super) widget_initial_bools: BTreeMap<String, bool>,
+    pub(super) literal_navigation_menu: bool,
+    pub(super) view_items: Vec<ace_core::source::age_component::ComponentViewItem>,
 }
 
 impl PackageStateEngine {
@@ -375,8 +386,120 @@ impl PackageStateEngine {
         units: Vec<PackageModuleInput>,
         entry: &str,
         alias: LegacyWidgetAlias,
-    ) -> Result<(Self, ComponentNode), String> {
-        let compiled = compile_package(&units, entry, alias, 1, Vec::new())?;
+    ) -> Result<(Self, RootNodeMeta), String> {
+        let dir = cache::resolve_cache_dir();
+        Self::new_with_root_in(units, entry, alias, dir.as_deref())
+    }
+
+    pub(in crate::ui) fn from_restored(
+        entry: &str,
+        alias: LegacyWidgetAlias,
+        restored: cache::RestoredBridge,
+    ) -> (Self, RootNodeMeta) {
+        let timers = restored
+            .timers
+            .into_iter()
+            .map(|(ms, message)| PackageTimer {
+                interval: Duration::from_millis(ms),
+                message,
+            })
+            .collect();
+        let engine = Self {
+            units: Vec::new(),
+            entry: entry.to_string(),
+            entry_node: restored.entry_node,
+            event_anchor: restored.event_anchor,
+            alias,
+            message_spans: restored.message_spans,
+            message_arities: restored.message_arities,
+            slots: Vec::new(),
+            next_generation: 1,
+            checked_views: true,
+            startup_handlers: BTreeSet::new(),
+            live_package: Some(restored.live_package),
+            http_work: BTreeMap::new(),
+            event_log: VecDeque::new(),
+            pending_progress: VecDeque::new(),
+            next_event_seq: 1,
+            current_event_seq: None,
+            event_meta: BTreeMap::new(),
+            created: Instant::now(),
+            timers,
+            file_directory: restored.file_directory,
+            file_mutation: restored.file_mutation,
+            file_open: restored.file_open,
+            file_backend: None,
+            photo_backend_app: None,
+            routed_backends: BTreeMap::new(),
+            routed_store_owner: None,
+            preferences: restored.preferences,
+            todo_reply: restored.todo_reply,
+            todo_service: None,
+            todo_tabs: BTreeMap::new(),
+            cache_key: Some(restored.pkg_key),
+        };
+        (engine, restored.root_meta)
+    }
+
+    pub(in crate::ui) fn cache_key(&self) -> Option<&str> {
+        self.cache_key.as_deref()
+    }
+
+    pub(in crate::ui) fn has_live_package(&self) -> bool {
+        self.live_package.is_some()
+    }
+
+    pub(in crate::ui) fn new_with_root_in(
+        units: Vec<PackageModuleInput>,
+        entry: &str,
+        alias: LegacyWidgetAlias,
+        cache_dir: Option<&Path>,
+    ) -> Result<(Self, RootNodeMeta), String> {
+        let live_caps = [PACKAGES_CAPABILITY.to_string(), "av.text.scan/1".to_string()];
+        if let Some(dir) = cache_dir {
+            if let Some(restored) = cache::try_restore_bridge_at(dir, &units, entry, alias, &live_caps) {
+                return Ok(Self::from_restored(entry, alias, restored));
+            }
+        }
+
+        let compile_start = Instant::now();
+        let (compiled, has_widget_runtime) = match ace_core::source::age_package::compile_age_package_widget_runtime(
+            &units,
+            entry,
+            alias,
+            &live_caps,
+        ) {
+            Ok(compiled) => (compiled, true),
+            Err(diagnostics)
+                if diagnostics.iter().all(|diagnostic| {
+                    diagnostic.code.starts_with("source.age.widget-runtime-")
+                }) =>
+            {
+                (compile_package(&units, entry, alias, 1, Vec::new())?, false)
+            }
+            Err(diagnostics) => {
+                if std::env::var_os("AUTO_UI_PACKAGE_DIAG").is_some() {
+                    for (index, unit) in units.iter().enumerate() {
+                        eprintln!(
+                            "[package-diag] unit {index} {}::{} bytes={}",
+                            unit.package,
+                            unit.id,
+                            unit.source.len()
+                        );
+                    }
+                    for diagnostic in &diagnostics {
+                        eprintln!(
+                            "[package-diag] {}: {} @{}..{}",
+                            diagnostic.code,
+                            diagnostic.message,
+                            diagnostic.span.start,
+                            diagnostic.span.end
+                        );
+                    }
+                }
+                return Err(package_diagnostic(&diagnostics));
+            }
+        };
         let (entry_node, component) = compiled
             .description
             .components
@@ -446,8 +569,8 @@ impl PackageStateEngine {
         if (file_directory.is_some() || file_mutation.is_some() || file_open.is_some()) && !has_entry_view {
             return Err("ace.desktop.file-binding: file requests require a checked entry view".into());
         }
-        let live_package = if has_entry_view {
-            LivePackage::prepare(&units, entry, alias, &compiled, component)?.map(Arc::new)
+        let live_package = if has_entry_view && has_widget_runtime {
+            LivePackage::prepare_from_compiled(&compiled, entry, component)?.map(Arc::new)
         } else {
             None
         };
@@ -459,16 +582,23 @@ impl PackageStateEngine {
         } else {
             BTreeSet::new()
         };
-        let engine = Self {
+        let event_anchor = component.head_span;
+        let message_spans: BTreeMap<String, Span> = component.messages.iter()
+            .map(|message| (message.name.clone(), message.span)).collect();
+        let message_arities: BTreeMap<String, usize> = component.messages.iter()
+            .map(|message| (message.name.clone(), message.payload.len())).collect();
+        let timer_specs: Vec<(u64, String)> = timers
+            .iter()
+            .map(|timer| (timer.interval.as_millis() as u64, timer.message.clone()))
+            .collect();
+        let mut engine = Self {
             units,
             entry: entry.to_string(),
             entry_node,
-            event_anchor: component.head_span,
+            event_anchor,
             alias,
-            message_spans: component.messages.iter()
-                .map(|message| (message.name.clone(), message.span)).collect(),
-            message_arities: component.messages.iter()
-                .map(|message| (message.name.clone(), message.payload.len())).collect(),
+            message_spans,
+            message_arities,
             slots: Vec::new(),
             next_generation: 1,
             checked_views,
@@ -493,6 +623,7 @@ impl PackageStateEngine {
             todo_reply,
             todo_service: None,
             todo_tabs: BTreeMap::new(),
+            cache_key: None,
         };
         // Verify that both reply constructors match the package before a host can
         // authorize any access. This compilation never runs the filesystem.
@@ -500,7 +631,57 @@ impl PackageStateEngine {
             engine.compile(1, binding.check_replies(entry_node))?;
         }
         let node = compiled.entry_node().ok_or_else(|| format!("entry module `{entry}` declares no component"))?;
-        Ok((engine, node.clone()))
+        let actions_text = node
+            .members
+            .iter()
+            .filter(|row| row.role == "actions")
+            .find_map(|row| row.text.as_deref());
+        let file_root = node
+            .members
+            .iter()
+            .find(|row| row.role == "bind" && row.name == "file:root")
+            .and_then(|row| row.text.clone());
+        let root_meta = RootNodeMeta {
+            name: node.name.name.clone(),
+            file_root,
+            shortcuts: if checked_views {
+                super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages)
+            } else {
+                Default::default()
+            },
+            actions: actions_text.map(super::ace_actions::parse).unwrap_or_default(),
+            widget_initial_bools: super::ace_node_desktop::widgets::initial_bools(&node.fields),
+            literal_navigation_menu: super::ace_node_desktop::widgets::literal_navigation_menu_page(node),
+            view_items: node.view.tree.clone(),
+        };
+        if checked_views {
+            if let (Some(dir), Some(live)) = (cache_dir, engine.live_package.as_ref()) {
+                engine.cache_key = cache::save_bridge_at(
+                    dir,
+                    cache::SaveBridgeInput {
+                        units: &engine.units,
+                        entry: &engine.entry,
+                        alias: engine.alias,
+                        capabilities: &live_caps,
+                        entry_node: engine.entry_node,
+                        event_anchor: engine.event_anchor,
+                        message_spans: &engine.message_spans,
+                        message_arities: &engine.message_arities,
+                        timers: &timer_specs,
+                        file_directory: engine.file_directory.as_ref(),
+                        file_mutation: engine.file_mutation.as_ref(),
+                        file_open: engine.file_open.as_ref(),
+                        preferences: &engine.preferences,
+                        todo_reply: engine.todo_reply.as_deref(),
+                        actions_text,
+                        root_meta: &root_meta,
+                        live,
+                        compile_ms: compile_start.elapsed().as_millis() as u64,
+                    },
+                );
+            }
+        }
+        Ok((engine, root_meta))
     }
 
     pub(crate) fn has_checked_view(&self) -> bool {

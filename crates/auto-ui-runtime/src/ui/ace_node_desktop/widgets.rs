@@ -32,7 +32,7 @@ mod carousel;
 pub use carousel::CarouselAction;
 use carousel::CarouselState;
 pub use navigation_menu::MenuAction;
-pub(super) use navigation_menu::is_literal_page as literal_navigation_menu_page;
+pub(in crate::ui) use navigation_menu::is_literal_page as literal_navigation_menu_page;
 use navigation_menu::{MenuControl, MenuControlKind, MenuState};
 
 type WidgetView = View<NodeDesktopMsg>;
@@ -276,7 +276,7 @@ impl State {
     }
 }
 
-pub(super) fn initial_bools(fields: &[ComponentField]) -> BTreeMap<String, bool> {
+pub(in crate::ui) fn initial_bools(fields: &[ComponentField]) -> BTreeMap<String, bool> {
     fields
         .iter()
         .filter_map(|field| match field.init.kind {

@@ -11,6 +11,7 @@
 //! the renderer owns all GPU resources.
 
 pub mod assets;
+pub mod audio;
 pub mod core;
 pub mod games;
 pub mod host;

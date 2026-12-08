@@ -60,7 +60,7 @@ use ace_core::source::packages::PackageModuleInput;
 mod package_images;
 mod package_view;
 pub(crate) mod package_viewport;
-mod widgets;
+pub(in crate::ui) mod widgets;
 pub use widgets::Action as WidgetAction;
 
 /// PLAN-980 ④-A #2b：桥的后端面——组件面单源引擎 / AGE 包闭包引擎。
@@ -2152,6 +2152,106 @@ struct AcFileBindings {
 
 /// view 树投影：文本叶计数 + 按钮目标（label=StrLit、onclick=.Msg）+
 /// 输入目标（value 绑定字段 + oninput 消息）。
+/// PLAN-024: 可随纯 ABC 字节码束一同分发的精简 AGE 视图描述符（零 `.at` 源码）。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum BytecodeButtonArg {
+    Int(i32),
+    Bool(bool),
+    Str(String),
+    F32(f32),
+    F64(f64),
+    State(String),
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BytecodeButtonSpec {
+    pub label: String,
+    pub msg: String,
+    pub args: Option<Vec<BytecodeButtonArg>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BytecodeInputSpec {
+    pub field: String,
+    pub msg: String,
+    pub numeric: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BytecodeViewDescriptor {
+    pub node_name: String,
+    pub text_leaf_count: usize,
+    pub buttons: Vec<BytecodeButtonSpec>,
+    pub inputs: Vec<BytecodeInputSpec>,
+}
+
+/// Producer 侧从组件源导出零源码纯描述 [`BytecodeViewDescriptor`]。
+pub fn export_bytecode_view_descriptor(src: &str) -> Result<BytecodeViewDescriptor, String> {
+    let standalone_source = super::ace_widget_packages::normalize_event_placeholders(src, false);
+    let src = standalone_source.as_str();
+    let candidates = match project_component_candidates(src) {
+        Ok(c) => c,
+        Err(ds) => {
+            let style_only = ds.iter().all(|d| d.code == "source.age.style-call");
+            if style_only {
+                project_component_candidates(&blank_style_surface(src)).map_err(|ds| diags(&ds))?
+            } else {
+                return Err(diags(&ds));
+            }
+        }
+    };
+    let node = candidates
+        .first()
+        .ok_or_else(|| "no AGE node candidate in source".to_string())?;
+    let mut shape = ViewShape::default();
+    project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
+    let buttons = shape
+        .buttons
+        .into_iter()
+        .map(|b| {
+            let args = b
+                .payload
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .map(|item| match item {
+                            ButtonPayload::State(name) => Ok(BytecodeButtonArg::State(name)),
+                            ButtonPayload::Value(AceStateValue::Int(v)) => Ok(BytecodeButtonArg::Int(v)),
+                            ButtonPayload::Value(AceStateValue::Bool(v)) => Ok(BytecodeButtonArg::Bool(v)),
+                            ButtonPayload::Value(AceStateValue::Str(v)) => Ok(BytecodeButtonArg::Str(v)),
+                            ButtonPayload::Value(AceStateValue::F32(v)) => Ok(BytecodeButtonArg::F32(v)),
+                            ButtonPayload::Value(AceStateValue::F64(v)) => Ok(BytecodeButtonArg::F64(v)),
+                            ButtonPayload::Value(other) => Err(format!(
+                                "unsupported bytecode button arg variant `{other:?}`"
+                            )),
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            Ok(BytecodeButtonSpec {
+                label: b.label,
+                msg: b.msg,
+                args,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let inputs = shape
+        .inputs
+        .into_iter()
+        .map(|i| BytecodeInputSpec {
+            field: i.field,
+            msg: i.msg,
+            numeric: i.numeric,
+        })
+        .collect();
+    Ok(BytecodeViewDescriptor {
+        node_name: node.name.name.clone(),
+        text_leaf_count: shape.text_leaf_count,
+        buttons,
+        inputs,
+    })
+}
+
 #[derive(Default)]
 struct ViewShape {
     text_leaf_count: usize,
@@ -2729,6 +2829,30 @@ pub(super) fn discover_and_append_front_packages(
     let parent = app_at.parent().unwrap_or_else(|| std::path::Path::new("."));
     super::ace_widget_packages::append_project_dependencies(parent, units, &pkg_dirs)?;
     Ok(package_paths)
+}
+
+fn back_dir_at_files(app_at: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let root = super::ace_source_prep::project_root_of(app_at).join("src/back");
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("at") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 #[cfg(test)]
@@ -4047,6 +4171,138 @@ impl NodeDesktopBridge {
         })
     }
 
+    /// PLAN-024：从已通过 `admit_bytes` 校验的纯 ABC [`ComponentEventSessionProgram`] 与
+    /// [`BytecodeViewDescriptor`] 直接构造桌面桥（零源码编译、`compile_count == 0`）。
+    pub fn load_bytecode(
+        program: ace_av::component_event_sessions::ComponentEventSessionProgram,
+        view: &BytecodeViewDescriptor,
+        path: &str,
+        instances: usize,
+    ) -> Result<Self, String> {
+        if instances == 0 {
+            return Err("instances must be >= 1".to_string());
+        }
+        let buttons: Vec<ButtonSpec> = view
+            .buttons
+            .iter()
+            .map(|b| ButtonSpec {
+                label: b.label.clone(),
+                msg: b.msg.clone(),
+                payload: b.args.as_ref().map(|items| {
+                    items
+                        .iter()
+                        .map(|arg| match arg {
+                            BytecodeButtonArg::Int(v) => ButtonPayload::Value(AceStateValue::Int(*v)),
+                            BytecodeButtonArg::Bool(v) => ButtonPayload::Value(AceStateValue::Bool(*v)),
+                            BytecodeButtonArg::Str(v) => {
+                                ButtonPayload::Value(AceStateValue::Str(v.clone()))
+                            }
+                            BytecodeButtonArg::F32(v) => ButtonPayload::Value(AceStateValue::F32(*v)),
+                            BytecodeButtonArg::F64(v) => ButtonPayload::Value(AceStateValue::F64(*v)),
+                            BytecodeButtonArg::State(name) => ButtonPayload::State(name.clone()),
+                        })
+                        .collect()
+                }),
+            })
+            .collect();
+        let mut inputs: Vec<InputSpec> = view
+            .inputs
+            .iter()
+            .map(|i| InputSpec {
+                field: i.field.clone(),
+                msg: i.msg.clone(),
+                numeric: i.numeric,
+            })
+            .collect();
+
+        let texts_available = program.texts_available;
+        let mut e = AceStateEngine::from_program(program);
+        let identities: Vec<String> = (0..instances).map(|i| format!("i{i}")).collect();
+        let mut last_states = Vec::with_capacity(instances);
+        for id in &identities {
+            e.mount(id, Vec::new())?;
+            last_states.push(e.read_all(id).unwrap_or_default());
+        }
+        let field_names = last_states
+            .first()
+            .map(|row| row.iter().map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default();
+        for spec in &mut inputs {
+            let kind = last_states
+                .first()
+                .and_then(|row| row.iter().find(|(n, _)| *n == spec.field).map(|(_, v)| v));
+            match kind {
+                Some(AceStateValue::Int(_)) => spec.numeric = true,
+                Some(AceStateValue::Str(_)) | Some(AceStateValue::Bool(_)) => {}
+                _ => {
+                    return Err(format!(
+                        "input target binds field `{}` which is not a live str/int state",
+                        spec.field
+                    ))
+                }
+            }
+        }
+        e.set_http_provider(std::sync::Arc::new(std::sync::Mutex::new(
+            super::ace_state_bridge::UiHttpProvider::new(),
+        )));
+        e.set_widget_host_provider(super::ace_widget_host::UiWidgetHostProvider::shared());
+        let initial_texts = if texts_available {
+            e.read_texts(&identities[0]).unwrap_or_default()
+        } else {
+            vec![String::new(); view.text_leaf_count]
+        };
+        let text_leaf_count = if initial_texts.is_empty() {
+            view.text_leaf_count
+        } else {
+            initial_texts.len()
+        };
+        Ok(Self {
+            path: path.to_string(),
+            node_name: view.node_name.clone(),
+            engine: Some(BridgeEngine::Component(e)),
+            identities,
+            session: None,
+            instances,
+            buttons,
+            inputs,
+            pending_texts: VecDeque::new(),
+            deferred_snapshot: false,
+            text_leaf_count,
+            last_texts: vec![initial_texts; instances],
+            last_states,
+            checked_toast_watermark: std::collections::BTreeMap::new(),
+            field_names,
+            dispatch_log: Vec::new(),
+            tick_accum_ms: Vec::new(),
+            errors: Vec::new(),
+            script: Vec::new(),
+            tick_no: 0,
+            streams: None,
+            stream_routes: Vec::new(),
+            view_items: Vec::new(),
+            widget_initial_bools: Default::default(),
+            public_assets: None,
+            expanded_static: false,
+            literal_navigation_menu: false,
+            routes: None,
+            route_actions: Default::default(),
+            route_button_spans: Vec::new(),
+            control_events: 0,
+            package_route_handlers: None,
+            shortcuts: Default::default(),
+            actions: Default::default(),
+            pending_shortcuts: VecDeque::new(),
+            route_requests: VecDeque::new(),
+            route_activation: None,
+            sqlite_bridge: None,
+            package_units: None,
+            package_entry: None,
+            a2r_overlay: None,
+            ac_file_bindings: None,
+            checked_package_view_source: false,
+        })
+    }
+
     /// 事件引擎面（静态面源 → false——Hello 类无事件）。
     pub fn engine_face(&self) -> bool {
         self.engine.is_some()
@@ -4077,23 +4333,93 @@ impl NodeDesktopBridge {
         instances: usize,
         rewrite: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_app_in(app_at, instances, rewrite, dir.as_deref())
+    }
+
+    pub(super) fn load_app_in(
+        app_at: &std::path::Path,
+        instances: usize,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         on_widget_stack("compile", || {
-            let source = std::fs::read_to_string(app_at)
-                .map_err(|error| format!("ace.app.source: {}: {error}", app_at.display()))?;
+            let guest_active =
+                super::ace_ac_guest::engine_selected() || super::ace_a2r_guest::engine_selected();
             let modules = front_route_modules(app_at)?;
+            let back_files = back_dir_at_files(app_at);
+            let rewrite_probe = rewrite("/api/__ace_cache_probe__");
+            if let Some(dir) = cache_dir.filter(|_| !guest_active) {
+                if let Some((restored, backend)) = super::ace_package_bridge::cache::try_restore_app_fast_at(
+                    dir,
+                    app_at,
+                    &rewrite_probe,
+                    &modules,
+                    &back_files,
+                ) {
+                    let (engine, node) = PackageStateEngine::from_restored(
+                        "app::app",
+                        LegacyWidgetAlias::Accept,
+                        restored,
+                    );
+                    let mut bridge = Self::from_package_engine(engine, node, "app::app", instances, None)?;
+                    Self::attach_app_backend(&mut bridge, backend)?;
+                    return Ok(bridge);
+                }
+            }
+
+            let read_guard = super::ace_package_bridge::cache::begin_app_read_recording();
+            let source = crate::ui::ace_package_bridge::cache::read_watched_string(app_at)
+                .map_err(|error| format!("ace.app.source: {}: {error}", app_at.display()))?;
             let (units, paths) =
                 super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
-            Self::load_front_package(app_at, units, instances, paths, rewrite)
+            let (bridge, backend) =
+                Self::load_front_package_in(app_at, units, instances, paths, rewrite, cache_dir)?;
+            let watched_paths = read_guard.finish();
+
+            if let Some(dir) = cache_dir.filter(|_| !guest_active && bridge.routes.is_none()) {
+                if let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() {
+                    if engine.has_checked_view() && engine.has_live_package() {
+                        if let Some(pkg_key) = engine.cache_key() {
+                            super::ace_package_bridge::cache::save_app_fast_at(
+                                dir,
+                                app_at,
+                                &rewrite_probe,
+                                "app::app",
+                                pkg_key,
+                                backend.as_deref(),
+                                &modules,
+                                &back_files,
+                                &watched_paths,
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(bridge)
         })
     }
 
     fn load_front_package(
         app_at: &std::path::Path,
+        units: Vec<PackageModuleInput>,
+        instances: usize,
+        paths: RouteModulePaths,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
+    ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_front_package_in(app_at, units, instances, paths, rewrite, dir.as_deref())
+            .map(|(bridge, _)| bridge)
+    }
+
+    fn load_front_package_in(
+        app_at: &std::path::Path,
         mut units: Vec<PackageModuleInput>,
         instances: usize,
         mut paths: RouteModulePaths,
         rewrite: &(dyn Fn(&str) -> String + Sync),
-    ) -> Result<Self, String> {
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<(Self, Option<std::path::PathBuf>), String> {
         super::ace_source_prep::resolve_useweb_in_package_units(
             app_at,
             &mut units,
@@ -4138,7 +4464,16 @@ impl NodeDesktopBridge {
             // `append_contract` 看不到导入；仍按工程入口挂上受检后端会话。
             None => super::ace_back_api_legacy::back_api_entry(app_at),
         };
-        let mut bridge = Self::load_prepared_package_paths(units, "app::app", instances, paths)?;
+        let mut bridge =
+            Self::load_prepared_package_paths_in(units, "app::app", instances, paths, cache_dir)?;
+        Self::attach_app_backend(&mut bridge, backend.clone())?;
+        Ok((bridge, backend))
+    }
+
+    fn attach_app_backend(
+        bridge: &mut Self,
+        backend: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
         if let Some(back_entry) = backend {
             let spec = crate::back_proxy::SessionSpec {
                 app_id: "checked-desktop".into(),
@@ -4177,7 +4512,7 @@ impl NodeDesktopBridge {
                 _ => {}
             }
         }
-        Ok(bridge)
+        Ok(())
     }
 
     fn load_package_paths(
@@ -4191,7 +4526,8 @@ impl NodeDesktopBridge {
         // prep 同一映射）；否则受检 AGE 停在 model 形态或
         // `storage calls require the owning host`。
         let units = super::ace_source_prep::prepare_store_units(units);
-        Self::load_prepared_package_paths(units, entry, instances, paths)
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_prepared_package_paths_in(units, entry, instances, paths, dir.as_deref())
     }
 
     pub(super) fn load_prepared_package_paths(
@@ -4199,6 +4535,17 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
         paths: RouteModulePaths,
+    ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_prepared_package_paths_in(units, entry, instances, paths, dir.as_deref())
+    }
+
+    pub(super) fn load_prepared_package_paths_in(
+        units: Vec<PackageModuleInput>,
+        entry: &str,
+        instances: usize,
+        paths: RouteModulePaths,
+        cache_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let unit = units
             .iter()
@@ -4210,7 +4557,7 @@ impl NodeDesktopBridge {
             .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
         // A desktop session admits only the page it is about to mount.
         let Some(table) = RouteTable::from_root(node, &units, unit, false)? else {
-            return Self::load_package_leaf(units, entry, instances);
+            return Self::load_package_leaf_in(units, entry, instances, cache_dir);
         };
         let prepared =
             super::ace_route::prepare_page(&unit.source, &candidates, Some(&Default::default()))?;
@@ -4226,7 +4573,7 @@ impl NodeDesktopBridge {
                 &mut shell_units,
             )?;
         }
-        let mut bridge = Self::load_package_leaf(shell_units, entry, instances)?;
+        let mut bridge = Self::load_package_leaf_in(shell_units, entry, instances, cache_dir)?;
         let links = if bridge.uses_checked_package_view_projection() {
             Vec::new()
         } else {
@@ -4249,20 +4596,43 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
     ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_package_leaf_in(units, entry, instances, dir.as_deref())
+    }
+
+    pub(super) fn load_package_leaf_in(
+        units: Vec<PackageModuleInput>,
+        entry: &str,
+        instances: usize,
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         if instances == 0 {
             return Err("a package bridge needs at least one instance".to_string());
         }
         let ac_units = units.clone();
-        let (mut engine, node) =
-            PackageStateEngine::new_with_root(units, entry, LegacyWidgetAlias::Accept)?;
+        let (engine, node) =
+            PackageStateEngine::new_with_root_in(units, entry, LegacyWidgetAlias::Accept, cache_dir)?;
+        Self::from_package_engine(engine, node, entry, instances, Some(ac_units))
+    }
+
+    fn from_package_engine(
+        mut engine: PackageStateEngine,
+        node: super::ace_package_bridge::RootNodeMeta,
+        entry: &str,
+        instances: usize,
+        ac_units: Option<Vec<PackageModuleInput>>,
+    ) -> Result<Self, String> {
+        if instances == 0 {
+            return Err("a package bridge needs at least one instance".to_string());
+        }
         let checked = engine.has_checked_view();
         let mut shape = ViewShape::default();
         if !checked {
-            project_view_shape(&node.view.tree, &mut shape, false, &mut 0)?;
+            project_view_shape(&node.view_items, &mut shape, false, &mut 0)?;
             let rejected_condition = if shape.inputs.is_empty() {
-                unsupported_widget_condition(&node.view.tree, false)
+                unsupported_widget_condition(&node.view_items, false)
             } else {
-                ace_core::source::age_component::view_contains_cond(&node.view.tree)
+                ace_core::source::age_component::view_contains_cond(&node.view_items)
             };
             if let Some(sp) = rejected_condition {
                 return Err(format!(
@@ -4288,7 +4658,7 @@ impl NodeDesktopBridge {
                 ));
             }
             let mut visibility = Vec::new();
-            mark_leaf_visibility(&node.view.tree, &snapshot.states, true, &mut visibility)?;
+            mark_leaf_visibility(&node.view_items, &snapshot.states, true, &mut visibility)?;
             last_states.push(snapshot.states);
             last_texts.push(snapshot.texts);
         }
@@ -4312,11 +4682,7 @@ impl NodeDesktopBridge {
             }
         }
         let (ac_file_dir, ac_file_mut, ac_file_open) = engine.file_bindings();
-        let ac_file_root = node
-            .members
-            .iter()
-            .find(|row| row.role == "bind" && row.name == "file:root")
-            .and_then(|row| row.text.clone());
+        let ac_file_root = node.file_root.clone();
         let ac_file_bindings = (ac_file_root.is_some()
             || ac_file_dir.is_some()
             || ac_file_mut.is_some()
@@ -4332,7 +4698,7 @@ impl NodeDesktopBridge {
         });
         let mut bridge = Self {
             path: entry.to_string(),
-            node_name: node.name.name.clone(),
+            node_name: node.name.clone(),
             engine: Some(BridgeEngine::Package(engine)),
             identities,
             session: None,
@@ -4353,51 +4719,43 @@ impl NodeDesktopBridge {
             tick_no: 0,
             streams: None,
             stream_routes: Vec::new(),
-            view_items: node.view.tree.clone(),
-            widget_initial_bools: widgets::initial_bools(&node.fields),
+            view_items: node.view_items,
+            widget_initial_bools: node.widget_initial_bools,
             public_assets: None,
             expanded_static: false,
-            literal_navigation_menu: widgets::literal_navigation_menu_page(&node),
+            literal_navigation_menu: node.literal_navigation_menu,
             routes: None,
             route_actions: Default::default(),
             route_button_spans: Vec::new(),
             control_events: 0,
             package_route_handlers: None,
-            shortcuts: if checked {
-                super::ace_shortcuts::widget_shortcuts(&node.members, &node.messages)
-            } else {
-                Default::default()
-            },
-            actions: node
-                .members
-                .iter()
-                .filter(|row| row.role == "actions")
-                .find_map(|row| row.text.as_deref())
-                .map(super::ace_actions::parse)
-                .unwrap_or_default(),
+            shortcuts: node.shortcuts,
+            actions: node.actions,
             pending_shortcuts: VecDeque::new(),
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
-            package_units: Some(ac_units.clone()),
+            package_units: ac_units.clone(),
             package_entry: Some(entry.to_string()),
             a2r_overlay: None,
             ac_file_bindings,
             checked_package_view_source: checked,
         };
-        if super::ace_ac_guest::engine_selected() {
-            bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
-        } else if super::ace_a2r_guest::engine_selected() {
-            // Keep the package engine (full view/text projection) and layer
-            // the A2R module on top for state/handlers.
-            let overlay = super::ace_a2r_guest::A2rGuestEngine::load_package(
-                &ac_units,
-                entry,
-                instances,
-                None,
-                super::ace_a2r_guest::SourceBinding::Require,
-            )?;
-            bridge.a2r_overlay = Some(overlay);
+        if let Some(ac_units) = ac_units {
+            if super::ace_ac_guest::engine_selected() {
+                bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
+            } else if super::ace_a2r_guest::engine_selected() {
+                // Keep the package engine (full view/text projection) and layer
+                // the A2R module on top for state/handlers.
+                let overlay = super::ace_a2r_guest::A2rGuestEngine::load_package(
+                    &ac_units,
+                    entry,
+                    instances,
+                    None,
+                    super::ace_a2r_guest::SourceBinding::Require,
+                )?;
+                bridge.a2r_overlay = Some(overlay);
+            }
         }
         Ok(bridge)
     }
@@ -4735,13 +5093,18 @@ impl NodeDesktopBridge {
                     })
                     .collect();
                 // PLAN-104：可见性按各实例状态在开窗时求值（叶序与 texts 一致）。
+                // PLAN-024：纯 ABC 字节码挂载无 AST `view_items`，可见性按文本叶数默认全可见。
                 s.visibility = self
                     .last_states
                     .iter()
                     .map(|row| {
                         let mut vis = Vec::new();
-                        mark_leaf_visibility(&self.view_items, row, true, &mut vis)
-                            .unwrap_or_default();
+                        if self.view_items.is_empty() && self.text_leaf_count > 0 {
+                            vis.resize(self.text_leaf_count, true);
+                        } else {
+                            mark_leaf_visibility(&self.view_items, row, true, &mut vis)
+                                .unwrap_or_default();
+                        }
                         vis
                     })
                     .collect();
@@ -4783,7 +5146,8 @@ impl NodeDesktopBridge {
                 s.publish_focus(focus);
                 // PLAN-131：带 authored 按钮的预览页也走控件视图——按钮在控件树里
                 // 按 `button_targets` 派发，不再退回文本转储。
-                let flat_widget_view = s.package_frames.is_empty()
+                let flat_widget_view = !self.view_items.is_empty()
+                    && s.package_frames.is_empty()
                     && self.inputs.is_empty()
                     && (widgets::contains_media(&self.view_items)
                         // 纯文本/布局页（无媒体）同样走控件视图：样式由适配器投影，
@@ -6250,7 +6614,11 @@ impl NodeDesktopBridge {
         // PLAN-104：状态变化后重算该实例的条件可见性与元素 label 展示行。
         if let Some(row) = self.last_states.get(instance).cloned() {
             let mut vis = Vec::new();
-            let _ = mark_leaf_visibility(&self.view_items, &row, true, &mut vis);
+            if self.view_items.is_empty() && self.text_leaf_count > 0 {
+                vis.resize(self.text_leaf_count, true);
+            } else {
+                let _ = mark_leaf_visibility(&self.view_items, &row, true, &mut vis);
+            }
             let mut labels = Vec::new();
             collect_element_labels(&self.view_items, &row, &mut labels);
             if let Ok(mut h) = host().write() {
@@ -9114,5 +9482,178 @@ mod p064_a20_media_proxy_tests {
             "discover_and_append_front_packages took {:?}, expected < 2s",
             elapsed
         );
+    }
+
+    #[test]
+    fn load_bytecode_mounts_pure_abc_without_source_compilation() {
+        let src = r#"
+node BytecodeCounter {
+    model { var count int = 0 }
+    msg { Inc }
+    view {
+        col {
+            text "ASE M0 Counter A"
+            button "+" { onclick: .Inc }
+        }
+    }
+    on {
+        .Inc -> { .count = .count + 1 }
+    }
+}
+"#;
+        let compiled = ace_av::component_event_sessions::ComponentEventSessionProgram::compile(
+            src,
+            "counter/main.at",
+            ace_av::age_component::LegacyWidgetAlias::Reject,
+        )
+        .expect("compile source");
+        let bundle = compiled.to_abc_bundle().expect("export abc bundle");
+        let view = super::export_bytecode_view_descriptor(src).expect("export view descriptor");
+
+        let admitted = ace_av::component_event_sessions::ComponentEventSessionProgram::from_abc_bundle(
+            &bundle,
+        )
+        .expect("admit pure abc bundle");
+        let mut bridge = super::NodeDesktopBridge::load_bytecode(admitted, &view, "counter/main.at", 1)
+            .expect("load_bytecode");
+        assert_eq!(
+            bridge.execution_audit().expect("audit").compile_count,
+            0
+        );
+        let session = bridge.open().expect("open");
+        super::push_event(0, 0);
+        let outcome = bridge.step();
+        assert!(
+            matches!(outcome, super::StepOutcome::Dispatched { .. }),
+            "unexpected outcome: {outcome:?}, errors: {:?}",
+            bridge.errors
+        );
+        let states = bridge.states(0).expect("states");
+        assert!(matches!(
+            states.iter().find(|(k, _)| k == "count").map(|(_, v)| v),
+            Some(super::AceStateValue::Int(1))
+        ));
+        bridge.close_session().expect("close_session");
+        assert!(super::host_session_stats(session).expect("stats").closed);
+    }
+
+    #[test]
+    fn app_fast_cache_hits_and_invalidates_on_edit_or_new_file() {
+        use std::path::PathBuf;
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let proj = std::env::temp_dir().join(format!("auto-ui-fast-proj-{uniq}"));
+        let cache = std::env::temp_dir().join(format!("auto-ui-fast-cache-{uniq}"));
+        let front = proj.join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        std::fs::write(proj.join("pac.at"), "name: \"fast-demo\"\nversion: \"1.0.0\"\n").unwrap();
+        let store_path = front.join("counter_store.at");
+        std::fs::write(
+            &store_path,
+            r#"
+store CounterStore {
+    model { var count int = 10 }
+    msg { Inc }
+    on { .Inc -> { .count += 1 } }
+}
+"#,
+        )
+        .unwrap();
+        let app_at = front.join("app.at");
+        std::fs::write(
+            &app_at,
+            r#"
+use counter_store: CounterStore
+widget App {
+    msg { Tick }
+    model { var interval int = 100 }
+    on { .Tick -> { store.Inc() } }
+    view { text f"count:${.store.count}" {} }
+}
+"#,
+        )
+        .unwrap();
+
+        let id_rewrite = |s: &str| s.to_string();
+        let modules = super::front_route_modules(&app_at).unwrap();
+        let back_files: Vec<PathBuf> = Vec::new();
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules,
+            &back_files,
+        )
+        .is_none());
+
+        // 1. Cold load populates both ManagedStore and AppFastManifest.
+        let mut cold = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+            .expect("cold load_app_in");
+        cold.open().unwrap();
+        let cold_states = cold.states(0).unwrap();
+        cold.close_session().unwrap();
+        assert!(cold_states.iter().any(|(k, v)| k.ends_with("count") && v == &super::AceStateValue::Int(10)));
+
+        // 2. Fast manifest now hits cleanly before warm load_app_in.
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules,
+            &back_files,
+        )
+        .is_some());
+
+        let mut warm = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+            .expect("warm load_app_in");
+        warm.open().unwrap();
+        assert_eq!(warm.states(0).unwrap(), cold_states);
+        warm.close_session().unwrap();
+
+        // 3. Editing a watched front store file invalidates AppFastManifest and recompiles new state.
+        std::fs::write(
+            &store_path,
+            r#"
+store CounterStore {
+    model { var count int = 42 }
+    msg { Inc }
+    on { .Inc -> { .count += 1 } }
+}
+"#,
+        )
+        .unwrap();
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules,
+            &back_files,
+        )
+        .is_none());
+        let mut edited = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+            .expect("edited load_app_in");
+        edited.open().unwrap();
+        assert!(edited.states(0).unwrap().iter().any(|(k, v)| k.ends_with("count") && v == &super::AceStateValue::Int(42)));
+        edited.close_session().unwrap();
+
+        // 4. Adding a brand-new .at file under src/front invalidates AppFastManifest immediately.
+        std::fs::write(front.join("extra.at"), "pub fn helper() int { 1 }\n").unwrap();
+        let modules_after = super::front_route_modules(&app_at).unwrap();
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules_after,
+            &back_files,
+        )
+        .is_none());
+
+        let _ = std::fs::remove_dir_all(&proj);
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }
