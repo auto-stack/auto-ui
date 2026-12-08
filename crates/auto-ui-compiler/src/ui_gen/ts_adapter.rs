@@ -2060,7 +2060,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
         // Plan 408 P12 §10.7: Await expression — `expr.await`.
         // Transpile the inner expression (recursing so `.path` → `props.path`
         // and state refs get `.value`), then wrap as `(await <expr>)`.
-        Expr::Await { expr } => {
+        Expr::Await { expr, .. } => {
             write!(out, "(await ").ok();
             transpile_expr(expr, ctx, out);
             write!(out, ")").ok();

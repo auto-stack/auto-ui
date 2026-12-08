@@ -435,7 +435,7 @@ fn scan_expr(e: &Expr, targets: &HashSet<String>, out: &mut HashMap<String, usiz
         | Expr::BoxExpr(a)
         | Expr::ArcExpr(a)
         | Expr::Yield(a) => scan_expr(a, targets, out),
-        Expr::Await { expr } => scan_expr(expr, targets, out),
+        Expr::Await { expr, .. } => scan_expr(expr, targets, out),
         Expr::NullCoalesce(a, b) => {
             scan_expr(a, targets, out);
             scan_expr(b, targets, out);

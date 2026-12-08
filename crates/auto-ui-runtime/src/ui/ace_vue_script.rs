@@ -935,7 +935,7 @@ fn generate_widget_with_lane_stores(
             | Expr::ArcExpr(inner)
             | Expr::Yield(inner)
             | Expr::ErrorPropagate(inner)
-            | Expr::Await { expr: inner }
+            | Expr::Await { expr: inner, .. }
             | Expr::Cast { expr: inner, .. }
             | Expr::To { expr: inner, .. } => expr_contains_call(inner),
             Expr::Index(a, i) => expr_contains_call(a) || expr_contains_call(i),
@@ -1020,7 +1020,7 @@ fn generate_widget_with_lane_stores(
             | Expr::ArcExpr(inner)
             | Expr::Yield(inner)
             | Expr::ErrorPropagate(inner)
-            | Expr::Await { expr: inner }
+            | Expr::Await { expr: inner, .. }
             | Expr::Cast { expr: inner, .. }
             | Expr::To { expr: inner, .. } => expr_contains_http_effect(inner),
             Expr::Index(a, i) => expr_contains_http_effect(a) || expr_contains_http_effect(i),
@@ -1091,7 +1091,7 @@ fn generate_widget_with_lane_stores(
             | Expr::ArcExpr(inner)
             | Expr::Yield(inner)
             | Expr::ErrorPropagate(inner)
-            | Expr::Await { expr: inner }
+            | Expr::Await { expr: inner, .. }
             | Expr::Cast { expr: inner, .. }
             | Expr::To { expr: inner, .. } => expr_contains_foreign_call(inner, api),
             Expr::Index(a, i) => {
@@ -1179,7 +1179,7 @@ fn generate_widget_with_lane_stores(
             | Expr::ArcExpr(inner)
             | Expr::Yield(inner)
             | Expr::ErrorPropagate(inner)
-            | Expr::Await { expr: inner }
+            | Expr::Await { expr: inner, .. }
             | Expr::Cast { expr: inner, .. }
             | Expr::To { expr: inner, .. } => expr_contains_contract_call(inner, api),
             Expr::Index(a, i) => {

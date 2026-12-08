@@ -1110,7 +1110,7 @@ fn rewrite_expr_with_locals(
         Expr::Cast { expr, .. } | Expr::To { expr, .. } => {
             rewrite_expr_with_locals(expr, state_fields, locals)
         }
-        Expr::Await { expr } | Expr::Go { expr } => {
+        Expr::Await { expr, .. } | Expr::Go { expr } => {
             rewrite_expr_with_locals(expr, state_fields, locals)
         }
         Expr::TupleDestruct { expr, .. } => rewrite_expr_with_locals(expr, state_fields, locals),

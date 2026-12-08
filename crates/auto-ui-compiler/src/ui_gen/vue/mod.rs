@@ -16058,7 +16058,7 @@ pub(crate) fn collect_called_bare_names_expr(
         | Expr::Err(e)
         | Expr::BoxExpr(e)
         | Expr::ArcExpr(e)
-        | Expr::Await { expr: e }
+        | Expr::Await { expr: e, .. }
         | Expr::Go { expr: e } => {
             collect_called_bare_names_expr(e, out);
         }
