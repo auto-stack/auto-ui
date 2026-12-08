@@ -5468,7 +5468,9 @@ where
                             {
                                 INPUT_TEXT.with(|t| *t.borrow_mut() = value_str.clone());
                             }
-                            if let Some(m) = extract_handler_from_view(target, &action_str) {
+                            if let Some(m) =
+                                extract_handler_from_view(target, &action_str, &value_str)
+                            {
                                 self.inner.on(m);
                                 if let Some(tick) = self.inner.tick_msg() {
                                     self.inner.on(tick);
@@ -6659,7 +6661,7 @@ where
                     if !value_str.is_empty() && matches!(action_str, "type_text" | "clear") {
                         INPUT_TEXT.with(|t| *t.borrow_mut() = value_str.to_string());
                     }
-                    if let Some(m) = extract_handler_from_view(target, action_str) {
+                    if let Some(m) = extract_handler_from_view(target, action_str, value_str) {
                         w.inner.on(m);
                     }
                 }
@@ -6735,6 +6737,7 @@ pub fn find_view_by_path_generic<'a, M: Clone + Debug>(
 fn extract_handler_from_view<M: Clone + Debug>(
     view: &AbstractView<M>,
     action_str: &str,
+    value_str: &str,
 ) -> Option<M> {
     match (view, action_str) {
         (AbstractView::Button { onclick, .. }, "press" | "click") => Some(onclick.clone()),
@@ -6742,12 +6745,24 @@ fn extract_handler_from_view<M: Clone + Debug>(
         (AbstractView::Row { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
         (AbstractView::Container { onclick: Some(m), .. }, "press" | "click") => Some(m.clone()),
         (AbstractView::MouseArea { on_click: Some(m), .. }, "press" | "click") => Some(m.clone()),
+        (AbstractView::Input { on_text: Some(cb), .. }, "type_text") => {
+            Some(cb.call(value_str.to_string()))
+        }
+        (AbstractView::Input { on_text: Some(cb), .. }, "clear") => {
+            Some(cb.call(String::new()))
+        }
         (AbstractView::Input { on_change, .. }, "type_text" | "clear") => on_change.clone(),
         // Plan 053 M4: textarea Enter/submit (mirrors Input.on_submit).
         (
             AbstractView::Input { on_submit, .. } | AbstractView::Textarea { on_submit, .. },
             "submit",
         ) => on_submit.clone(),
+        (AbstractView::Textarea { on_text: Some(cb), .. }, "type_text") => {
+            Some(cb.call(value_str.to_string()))
+        }
+        (AbstractView::Textarea { on_text: Some(cb), .. }, "clear") => {
+            Some(cb.call(String::new()))
+        }
         (AbstractView::Textarea { on_change, .. }, "type_text" | "clear") => on_change.clone(),
         (AbstractView::CodeEditor { on_change, .. }, "type_text" | "clear") => on_change.clone(),
         (AbstractView::CodeEditor { on_cursor, .. }, "cursor") => on_cursor.clone(),
@@ -7884,6 +7899,36 @@ mod tick_wrap_focus_tests {
         assert!(
             !is_input_focused(id),
             "closing a TickWrap window must clear stale input focus"
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod extract_handler_tests {
+    use super::extract_handler_from_view;
+    use crate::ui::View;
+
+    #[test]
+    fn extract_handler_from_view_dispatches_on_text_for_input_and_textarea() {
+        let input = View::input("查找").on_text(|s| format!("in:{s}")).build();
+        assert_eq!(
+            extract_handler_from_view(&input, "type_text", "L").as_deref(),
+            Some("in:L")
+        );
+        assert_eq!(
+            extract_handler_from_view(&input, "clear", "L").as_deref(),
+            Some("in:")
+        );
+
+        let ta = View::textarea("body").on_text(|s| format!("ta:{s}")).build();
+        assert_eq!(
+            extract_handler_from_view(&ta, "type_text", "Z").as_deref(),
+            Some("ta:Z")
+        );
+        assert_eq!(
+            extract_handler_from_view(&ta, "clear", "Z").as_deref(),
+            Some("ta:")
         );
     }
 }

@@ -149,8 +149,10 @@ impl PackageEventInput {
 /// scanned media entry (17 fields, about 750 bytes of JSON) about 21 KB, so
 /// the 8 MiB probe default admits fewer than 400 tracks: 020 with a real
 /// library of 393 stopped at `live slot data would reach 8492851 bytes`.
-/// 64 MiB admits about 3,000.
-const SLOT_BYTES: usize = 64 * 1024 * 1024;
+/// 64 MiB admits about 3,000 tracks, but multi-call desktop `Tick` frames
+/// sharing large `Rc` lists (such as 600-row diff views) are charged across
+/// multiple live frame slots by `deep_size`, so allow 256 MiB on desktop.
+const SLOT_BYTES: usize = 256 * 1024 * 1024;
 
 fn frame_limits() -> ExecLimits {
     // A checked frame can replay and materialize a full file listing or tree.
