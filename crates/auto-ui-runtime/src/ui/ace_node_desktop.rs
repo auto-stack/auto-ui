@@ -8251,6 +8251,17 @@ pub(crate) fn run_ace_node_desktop_ui_with_access(
         .any(|import| import.module == "back.api")
     {
         src.to_string()
+    } else if ace_core::source::age_component::project_component_candidates(src)
+        .is_ok_and(|nodes| {
+            nodes.first().is_some_and(|n| n.name.name == "App")
+                && nodes.iter().any(|n| {
+                    unsupported_widget_condition(&n.view.tree, false).is_some()
+                        || view_needs_package_lane(&n.view.tree)
+                        || n.fields.iter().any(|f| f.name == "interval")
+                })
+        })
+    {
+        src.to_string()
     } else if let Some(root) = std::path::Path::new(path)
         .ancestors()
         .find(|p| p.join("pac.at").is_file())
@@ -8533,7 +8544,32 @@ pub(crate) fn run_ace_node_desktop_app_ui_with_access(
         Some((guard, rewrite)) => (Some(guard), rewrite),
         None => (None, Box::new(|source| source.to_string())),
     };
-    let bridge = NodeDesktopBridge::load_app(app_at, effective_instances, rewrite.as_ref())?;
+    let mut bridge = NodeDesktopBridge::load_app(app_at, effective_instances, rewrite.as_ref())?;
+    if bridge.needs_todo_service() {
+        if let Some(project) = app_at
+            .ancestors()
+            .find(|dir| dir.join("src/back/api.at").is_file())
+        {
+            use ase_m0::todo_service::{RealmId, ServiceBinding, TODO_APP, TODO_VERSION};
+            use ase_m0::{Registry, RegistryApp};
+            let registry = Registry {
+                dir: project.to_path_buf(),
+                apps: vec![RegistryApp {
+                    identity: TODO_APP.into(),
+                    version: TODO_VERSION.into(),
+                    package: "todo".into(),
+                    root: "src/back".into(),
+                    entry: "api".into(),
+                    sources: vec!["api.at".into(), "db.at".into()],
+                    capabilities: Vec::new(),
+                }],
+            };
+            let code_root = std::env::temp_dir()
+                .join(format!("ace-desktop-todo-code-{}", std::process::id()));
+            let service = ServiceBinding::new(registry, code_root);
+            bridge.install_todo_service(service, RealmId(1))?;
+        }
+    }
     run_node_desktop_window(bridge, access)
 }
 

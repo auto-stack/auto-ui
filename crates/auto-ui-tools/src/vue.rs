@@ -10815,6 +10815,10 @@ pub fn emit_gallery_vm_demos(
         let modules_conflict = row_modules
             .iter()
             .any(|(m, c)| module_files.get(m).is_some_and(|prev| prev != c));
+        if source.contains("use back.api:") {
+            skipped.push(format!("{}(use back.api 需后端服务)", r.id));
+            continue;
+        }
         if widget_decls != 1 || has_at_import || modules_conflict {
             skipped.push(r.id.clone());
             continue;
@@ -11118,67 +11122,77 @@ pub fn emit_gallery_vm_demos(
         // （024 chart 画布空 / 026 文件树空实证：包目录缺席 → 包内
         // widget 全部缺注册 → 实例渲染 Empty）。同名异容沿用模块冲突
         // 策略：保持首者 + 告警跳过后来者。
-        for l in source.lines() {
-            let t = l.trim_start();
-            if !(t.starts_with("use { package:") || t.starts_with("use{package:")) {
-                continue;
-            }
-            let Some(from_pos) = t.find("from") else {
-                continue;
-            };
-            let seg = t[from_pos + 4..].trim();
-            let Some(q) = seg.find('"') else { continue };
-            let rest = &seg[q + 1..];
-            let Some(end) = rest.find('"') else { continue };
-            let pkg_rel = &rest[..end];
-            let pkg_dir = app_dir.join(pkg_rel.trim_start_matches("./"));
-            let Ok(entries) = fs::read_dir(&pkg_dir) else {
-                println!(
-                    "  {} gallery demo `{}`: package dir `{}` not found — widgets not embedded",
-                    "⚠".bright_yellow(),
-                    r.id,
-                    pkg_dir.display()
-                );
-                continue;
-            };
-            let target_dir = demos_dir.join(pkg_rel.trim_start_matches("./"));
-            fs::create_dir_all(&target_dir).map_err(|e| format!("demos pkg mkdir: {}", e))?;
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.extension().map(|x| x != "at").unwrap_or(true) {
+        let mut pkg_queue: Vec<(PathBuf, PathBuf, String)> =
+            vec![(app_dir.to_path_buf(), demos_dir.to_path_buf(), source.to_string())];
+        let mut visited_pkgs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        while let Some((src_base, dst_base, unit_src)) = pkg_queue.pop() {
+            for l in unit_src.lines() {
+                let t = l.trim_start();
+                if !(t.starts_with("use { package:") || t.starts_with("use{package:")) {
                     continue;
                 }
-                if p.file_name().map_or(false, |n| n == "package.at") {
-                    continue;
-                }
-                let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                let Some(from_pos) = t.find("from") else {
                     continue;
                 };
-                let target = target_dir.join(fname);
-                if target.exists() {
-                    let prev = fs::read_to_string(&target).unwrap_or_default();
-                    let cur = fs::read_to_string(&p).unwrap_or_default();
-                    if prev != cur {
-                        println!(
-                            "  {} gallery package file conflict: {} (kept first)",
-                            "⚠".bright_yellow(),
-                            target.display()
-                        );
+                let seg = t[from_pos + 4..].trim();
+                let Some(q) = seg.find('"') else { continue };
+                let rest = &seg[q + 1..];
+                let Some(end) = rest.find('"') else { continue };
+                let pkg_rel = &rest[..end];
+                let pkg_dir = src_base.join(pkg_rel.trim_start_matches("./"));
+                let pkg_key = fs::canonicalize(&pkg_dir).unwrap_or_else(|_| pkg_dir.clone());
+                if !visited_pkgs.insert(pkg_key) {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&pkg_dir) else {
+                    println!(
+                        "  {} gallery demo `{}`: package dir `{}` not found — widgets not embedded",
+                        "⚠".bright_yellow(),
+                        r.id,
+                        pkg_dir.display()
+                    );
+                    continue;
+                };
+                let target_dir = dst_base.join(pkg_rel.trim_start_matches("./"));
+                fs::create_dir_all(&target_dir).map_err(|e| format!("demos pkg mkdir: {}", e))?;
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.extension().map(|x| x != "at").unwrap_or(true) {
                         continue;
                     }
+                    if p.file_name().map_or(false, |n| n == "package.at") {
+                        let target = target_dir.join("package.at");
+                        if !target.exists() {
+                            fs::copy(&p, &target)
+                                .map_err(|e| format!("copy pkg package.at: {}", e))?;
+                        }
+                        continue;
+                    }
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let target = target_dir.join(fname);
+                    if target.exists() {
+                        let prev = fs::read_to_string(&target).unwrap_or_default();
+                        let cur = fs::read_to_string(&p).unwrap_or_default();
+                        if prev != cur {
+                            println!(
+                                "  {} gallery package file conflict: {} (kept first)",
+                                "⚠".bright_yellow(),
+                                target.display()
+                            );
+                            continue;
+                        }
+                    }
+                    let raw = fs::read_to_string(&p).unwrap_or_default();
+                    pkg_queue.push((pkg_dir.clone(), target_dir.clone(), raw.clone()));
+                    let content = rename_reserved_root_fields(
+                        &inline_stylekit_recipes(&raw, recipes.as_ref()),
+                        &reserved_ns,
+                    );
+                    collect_own_modules(&content, &app_dir, deps_dir.as_deref(), &mut row_modules);
+                    fs::write(&target, content).map_err(|e| format!("write pkg {fname}: {}", e))?;
                 }
-                let raw = fs::read_to_string(&p).unwrap_or_default();
-                // PLAN-642 T-04: 包内组件自身的 `use <mod>:` fn 模块链
-                // （024 chart_geom 实证）必须同样进 demos/ + 嵌入 VM 模块池，
-                // 否则组件 Init 的几何计算 CALL reloc miss → 画布空。
-                // PLAN-642 T-13①: 包文件同 ns 改名保留字段（015 子件读
-                // 父态 dark_mode 一类引用须与适配器改名后字段对齐）。
-                let content = rename_reserved_root_fields(
-                    &inline_stylekit_recipes(&raw, recipes.as_ref()),
-                    &reserved_ns,
-                );
-                collect_own_modules(&content, &app_dir, deps_dir.as_deref(), &mut row_modules);
-                fs::write(&target, content).map_err(|e| format!("write pkg {fname}: {}", e))?;
             }
         }
         // PLAN-642 T-13①: 自有模块统一保留字段改名——置于全部收集点

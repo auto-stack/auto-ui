@@ -320,33 +320,70 @@ pub(super) fn normalize_legacy_json_import(mut source: String) -> String {
 }
 
 pub(super) fn normalize_event_placeholders(src: &str, preserve_child_event: bool) -> String {
+    let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
-    let mut cursor = 0;
-    for (start, marker) in src.match_indices("$event") {
-        let end = start + marker.len();
-        out.push_str(&src[cursor..start]);
-        if preserve_child_event && src[end..].trim_start().starts_with(')') {
-            out.push_str(marker);
-        } else {
-            out.push_str("nevent");
-        }
-        cursor = end;
-    }
-    out.push_str(&src[cursor..]);
-    let chars: Vec<char> = out.chars().collect();
-    let mut result = String::with_capacity(out.len());
     let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '$' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
-            result.push('n');
-            result.push(chars[i + 1]);
-            i += 2;
-        } else {
-            result.push(chars[i]);
-            i += 1;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            if b == b'\n' {
+                in_comment = false;
+            }
+            continue;
         }
+        if in_str {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            out.push_str("//");
+            i += 2;
+            in_comment = true;
+            continue;
+        }
+        if b == b'"' {
+            out.push('"');
+            i += 1;
+            in_str = true;
+            continue;
+        }
+        if src[i..].starts_with("$event") {
+            let end = i + "$event".len();
+            if preserve_child_event && src[end..].trim_start().starts_with(')') {
+                out.push_str("$event");
+            } else {
+                out.push_str("nevent");
+            }
+            i = end;
+            continue;
+        }
+        if b == b'$' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            out.push('n');
+            out.push(bytes[i + 1] as char);
+            i += 2;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    result
+    out
 }
 
 pub(super) fn append_widget_packages(

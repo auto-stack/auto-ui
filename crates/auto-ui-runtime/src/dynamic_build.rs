@@ -11,6 +11,9 @@ pub fn has_ui_keywords(code: &str) -> bool {
         if trimmed.starts_with("widget ") || trimmed.starts_with("widget{") {
             return true;
         }
+        if trimmed.starts_with("node ") || trimmed.starts_with("node{") {
+            return true;
+        }
         if trimmed.starts_with("app ") || trimmed.starts_with("app{") {
             return true;
         }

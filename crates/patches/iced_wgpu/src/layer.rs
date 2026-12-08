@@ -25,6 +25,7 @@ pub struct Layer {
     pub text: text::Batch,
     pending_meshes: Vec<Mesh>,
     pending_text: Vec<Text>,
+    retained_paragraphs: Vec<Paragraph>,
 }
 
 impl Layer {
@@ -72,6 +73,7 @@ impl Layer {
         clip_bounds: Rectangle,
         transformation: Transformation,
     ) {
+        self.retained_paragraphs.push(paragraph.clone());
         let paragraph = Text::Paragraph {
             paragraph: paragraph.downgrade(),
             position,
@@ -330,6 +332,7 @@ impl graphics::Layer for Layer {
         self.images.clear();
         self.pending_meshes.clear();
         self.pending_text.clear();
+        self.retained_paragraphs.clear();
     }
 
     fn start(&self) -> usize {
@@ -386,6 +389,8 @@ impl graphics::Layer for Layer {
         self.primitives.append(&mut layer.primitives);
         self.images.append(&mut layer.images);
         self.text.append(&mut layer.text);
+        self.retained_paragraphs
+            .append(&mut layer.retained_paragraphs);
     }
 }
 
@@ -400,6 +405,7 @@ impl Default for Layer {
             images: image::Batch::default(),
             pending_meshes: Vec::new(),
             pending_text: Vec::new(),
+            retained_paragraphs: Vec::new(),
         }
     }
 }

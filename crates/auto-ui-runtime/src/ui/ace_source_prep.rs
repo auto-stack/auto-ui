@@ -411,20 +411,21 @@ pub fn fold_local_style_declarations(src: &str, project_root: &Path) -> String {
             None => (line, ""),
         };
         let t = body.trim_start();
-        if t.starts_with("style ") && t.contains('=') {
-            let key = t
-                .strip_prefix("style ")
-                .and_then(|rest| rest.split_once('='))
-                .map(|(k, _)| k.trim())
-                .unwrap_or("");
-            if resolved.iter().any(|(n, _)| key == n.as_str())
-                || parametric_locals
-                    .iter()
-                    .any(|n| key.starts_with(&format!("{n}(")))
-            {
-                out.push_str(&" ".repeat(body.len()));
-                out.push_str(nl);
-                continue;
+        if let Some(rest) = t.strip_prefix("pub style ").or_else(|| t.strip_prefix("style ")) {
+            if rest.contains('=') {
+                let key = rest
+                    .split_once('=')
+                    .map(|(k, _)| k.trim())
+                    .unwrap_or("");
+                if resolved.iter().any(|(n, _)| key == n.as_str())
+                    || parametric_locals
+                        .iter()
+                        .any(|n| key.starts_with(&format!("{n}(")))
+                {
+                    out.push_str(&" ".repeat(body.len()));
+                    out.push_str(nl);
+                    continue;
+                }
             }
         }
         out.push_str(line);
@@ -6447,6 +6448,9 @@ pub(crate) fn rewrite_missing_text_builtins(src: &str) -> String {
     if used[1] {
         out.push_str(TO_FLOAT_HELPER);
     }
+    if used[0] || used[1] {
+        out.push_str(DIGIT_HELPER);
+    }
     out
 }
 
@@ -6627,7 +6631,9 @@ pub fn plan1153_is_digit(s str) bool {
     }
     return false
 }
+";
 
+const DIGIT_HELPER: &str = "\
 /// 单个十进制数字字符 → 0..9，其余 → -1。
 pub fn plan1153_digit(c str) int {
     if c == \"0\" { return 0 }
@@ -10086,6 +10092,78 @@ fn sanitize_useweb_unit_id(path: &Path) -> String {
 /// - `.ts`/JS/npm web-only imports (or unresolved `.at` adapters) either generate explicit
 ///   no-op stubs with observed call arity when `AUTO_VM_EXT_STUBS != "0"`, or fail loudly with
 ///   a named `ace.useweb.unresolved` diagnostic when `AUTO_VM_EXT_STUBS=0`.
+fn promote_vue_component_use_blocks(root: &Path, src: &str) -> String {
+    let lines: Vec<&str> = src.split_inclusive('\n').collect();
+    let mut header_imports = Vec::new();
+    let mut kept = Vec::with_capacity(lines.len());
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed == "use {" {
+            let mut j = i + 1;
+            let mut entries = Vec::new();
+            let mut closed = false;
+            while j < lines.len() {
+                let inner = lines[j].trim();
+                if inner == "}" {
+                    closed = true;
+                    break;
+                }
+                if !inner.is_empty() && !inner.starts_with("//") {
+                    entries.push(inner);
+                }
+                j += 1;
+            }
+            if closed && !entries.is_empty() {
+                let mut promoted = Vec::new();
+                let mut all_promoted = true;
+                for entry in &entries {
+                    let Some(rest) = entry.strip_prefix("component:") else {
+                        all_promoted = false;
+                        break;
+                    };
+                    let rest = rest.trim();
+                    let Some((name, path_part)) = rest.split_once(" from ") else {
+                        all_promoted = false;
+                        break;
+                    };
+                    let name = name.trim();
+                    let rel = path_part.trim().trim_matches('"');
+                    let Some(stem) = rel.strip_suffix(".vue") else {
+                        all_promoted = false;
+                        break;
+                    };
+                    let vm_rel = format!("{stem}.vm.at");
+                    if root.join(&vm_rel).is_file() {
+                        promoted.push(format!("use.web component {name} from \"{vm_rel}\"\n"));
+                    } else {
+                        all_promoted = false;
+                        break;
+                    }
+                }
+                if all_promoted {
+                    header_imports.extend(promoted);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        kept.push(lines[i]);
+        i += 1;
+    }
+    if header_imports.is_empty() {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 64);
+    for imp in header_imports {
+        out.push_str(&imp);
+    }
+    for line in kept {
+        out.push_str(line);
+    }
+    out
+}
+
 pub(super) fn resolve_useweb_in_package_units(
     app_at: &Path,
     units: &mut Vec<ace_core::source::packages::PackageModuleInput>,
@@ -10093,6 +10171,11 @@ pub(super) fn resolve_useweb_in_package_units(
     rewrite: &(dyn Fn(&str) -> String + Sync),
 ) -> Result<(), String> {
     let root = project_root_of(app_at);
+    for unit in units.iter_mut() {
+        if unit.package == "app" && unit.source.contains(".vue\"") {
+            unit.source = promote_vue_component_use_blocks(&root, &unit.source);
+        }
+    }
     let mut idx = 0usize;
     while idx < units.len() {
         if units[idx].package != "app" || !units[idx].source.contains("use.web") {
@@ -10139,9 +10222,13 @@ pub(super) fn resolve_useweb_in_package_units(
                         let raw = std::fs::read_to_string(&resolved).map_err(|e| {
                             format!("ace.useweb.read: {}: {e}", resolved.display())
                         })?;
+                        let prepared_pkg = fold_local_style_declarations(
+                            &prepare_package_source(&root, &rewrite(&raw)),
+                            &root,
+                        );
                         let prepared = super::ace_widget_packages::promote_module_fns_to_public(
                             &super::ace_widget_packages::normalize_legacy_json_import(
-                                prepare_package_source(&root, &rewrite(&raw)),
+                                prepared_pkg,
                             ),
                         );
                         paths.insert(format!("app::{cand_id}"), resolved);
