@@ -110,7 +110,7 @@ consumer Plan and is not replaced by these component-level checks.
 
 ## Picker 对话框生成保证（PLAN-079 SD-03，D2 定谳）
 
-- 页面 handler 的 `dialog_open_files`/`dialog_open`（`pickLocalFiles().await`
+- 页面 handler 的 `dialog_open_files`/`dialog_open`（`pickLocalFiles().wait`
   形态）在 parked 后必须可靠生成 OS 对话框：**parked 段的存活是生成前提**
   ——该段是 `rfd::FileDialog::pick_files` 的唯一执行载体。任何路径（实例
   卸载 teardown-cancel、代际 supersede）取消 parked 段都会同时丢弃尚未

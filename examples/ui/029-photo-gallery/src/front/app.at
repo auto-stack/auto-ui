@@ -1116,7 +1116,7 @@ widget App {
                 var answered bool = false
                 var payload str = ""
                 try {
-                    let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).await
+                    let answer = photo_window(.dir, .qf_text, photo_gallery_window_sort(.sort_dir), .store.want_start, .store.want_limit, .store.want_snapshot).wait
                     payload = json.stringify(answer)
                     answered = true
                 } catch {
@@ -1203,12 +1203,12 @@ widget App {
             store.Miss()
             var item str = ""
             try {
-                let around = photo_neighbors(.dir, .qf_text, key, .win_want_id).await
+                let around = photo_neighbors(.dir, .qf_text, key, .win_want_id).wait
                 let st str = around.status
                 if st == "ok" {
                     .win_prev = around.prev
                     .win_next = around.next
-                    let one = photo_window(.dir, .qf_text, key, around.position, 1, "").await
+                    let one = photo_window(.dir, .qf_text, key, around.position, 1, "").wait
                     item = json.stringify(one)
                 }
             } catch {

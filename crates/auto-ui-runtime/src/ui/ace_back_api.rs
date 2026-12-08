@@ -220,7 +220,7 @@ pub(super) fn project_store_http_lists(app_at: &Path, units: &mut [PackageModule
                 for (url, fn_name) in rewrites {
                     let needle = format!(".{field} = Http.get_json(\"{url}\")");
                     if t == needle {
-                        replaced = Some(format!("{indent}.{field} = {fn_name}().await{nl}"));
+                        replaced = Some(format!("{indent}.{field} = {fn_name}().wait{nl}"));
                         if !added_items.contains(fn_name) {
                             added_items.push(fn_name.clone());
                         }
@@ -829,7 +829,7 @@ fn write_binding(
     let unsupported = || format!("unsupported checked signature for `{name}`");
     let method = endpoint.method.as_str();
     // PLAN-1134（T-02/T-03）：服务端声明 `T`、`~T` 或 `Future<T>` 都生成
-    // **同一个单层 `~T`** UI 客户端（调用方 `.await`；旧 parser 把 `~T` 记成
+    // **同一个单层 `~T`** UI 客户端（调用方 `.wait`；旧 parser 把 `~T` 记成
     // `Future<T>` 拼写）。
     let trimmed_resp = endpoint.response_decl.trim();
     let response_decl = if let Some(rest) = trimmed_resp.strip_prefix('~') {
@@ -984,7 +984,7 @@ fn write_binding(
     let path = path.join(" + ");
     let params = params.join(", ");
     let fields = fields.join(", ");
-    // PLAN-1134（T-02）：UI 客户端声明 `~T`——调用方显式 `.await`，服务内部
+    // PLAN-1134（T-02）：UI 客户端声明 `~T`——调用方显式 `.wait`，服务内部
     // 用原始声明类型。运行时值仍在客户端体内由 `Http` 车道挂起/续跑产出。
     writeln!(source, "pub fn {name}({params}) ~{} {{", result.spelling()).unwrap();
     writeln!(source, "    let url = {path}").unwrap();
@@ -1244,7 +1244,7 @@ pub fn get_profile(username str, meta List<int>) User {
     fn plan1273_a_call_to_a_contract_endpoint_selects_the_app_backend() {
         let root = scratch("call", Some(SCRATCH_API));
         let path = root.0.join("src/front/app.at");
-        let src = "store S {\n    on { .Init -> { .notes = list_notes().await } }\n}\nwidget App {}\n";
+        let src = "store S {\n    on { .Init -> { .notes = list_notes().wait } }\n}\nwidget App {}\n";
         assert!(source_uses_app_backend(&path, src).unwrap());
     }
 
@@ -1268,7 +1268,7 @@ pub fn get_profile(username str, meta List<int>) User {
     fn plan1273_a_bare_call_in_a_project_without_a_contract_stays_on_the_component_lane() {
         let root = scratch("noapi", None);
         let path = root.0.join("src/front/app.at");
-        assert!(!source_uses_app_backend(&path, ".notes = list_notes().await\n").unwrap());
+        assert!(!source_uses_app_backend(&path, ".notes = list_notes().wait\n").unwrap());
     }
 
     #[test]
@@ -1650,7 +1650,7 @@ mod plan1134_tests {
         )
         .unwrap();
         let app_at = proj.join("src/front/app.at");
-        let consumer = "use back.api: snap\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let v = snap().await\n        }\n    }\n}\n";
+        let consumer = "use back.api: snap\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let v = snap().wait\n        }\n    }\n}\n";
         let mut units = vec![unit("app", consumer)];
         append_contract(&app_at, &mut units, BackendTarget::Scoped)
             .expect("a `~T` service declaration must append");
@@ -1701,7 +1701,7 @@ mod plan1134_structured_body_tests {
             "#[api(method = \"POST\", path = \"/api/window\")]\n",
             "pub fn query_window(q Query) int {\n    return q.start\n}\n",
         );
-        let consumer = "use back.api: query_window, Query\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = query_window(Query { start: 0, limit: 10 }).await\n        }\n    }\n}\n";
+        let consumer = "use back.api: query_window, Query\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = query_window(Query { start: 0, limit: 10 }).wait\n        }\n    }\n}\n";
         let generated = project(api, consumer).expect("a record body must be accepted");
         assert!(
             generated.contains("pub fn query_window(arg0 Query) ~int {"),
@@ -1718,7 +1718,7 @@ mod plan1134_structured_body_tests {
     }
 
     /// PLAN-1135（T-02 / V-01）：相册窗口端点的生成客户端——嵌套记录请求体按形参名
-    /// 投递，响应是带记录数组的结构化结果，调用方 `.await` 一层。
+    /// 投递，响应是带记录数组的结构化结果，调用方 `.wait` 一层。
     ///
     /// 生成面如此；**装载面不接受**：记录形参的客户端在 widget 运行时 MIR 校验被拒
     /// （`mir.dyn.whitelist`，PLAN-1135 §9 D-1135-6），所以 029 的两个窗口端点改用
@@ -1751,7 +1751,7 @@ widget Probe {
     }
     on {
         .Go -> {
-            let w = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: \"\", search: \"\", sort: \"mtime_desc\" }, start: 0, limit: 12, snapshot: \"\" }).await
+            let w = photo_window(PhotoWindowRequest { query: PhotoQuery { dir: \"\", search: \"\", sort: \"mtime_desc\" }, start: 0, limit: 12, snapshot: \"\" }).wait
         }
     }
 }
@@ -1785,7 +1785,7 @@ widget Probe {
             "#[api(method = \"POST\", path = \"/api/node\")]\n",
             "pub fn save(n Node) int {\n    return 1\n}\n",
         );
-        let error = project(api, "use back.api: save, Node\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = save(Node { name: \"a\", next: .seed }).await\n        }\n    }\n}\n")
+        let error = project(api, "use back.api: save, Node\nwidget Probe {\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let r = save(Node { name: \"a\", next: .seed }).wait\n        }\n    }\n}\n")
             .expect_err("a recursive record stays unsupported");
         assert!(
             error.contains("unsupported")
@@ -1820,7 +1820,7 @@ mod plan1135_gallery_api_tests {
                 .join("../../examples/ui/029-photo-gallery/src/back/api.at"),
         )
         .expect("read the gallery api.at");
-        let consumer = "use back.api: photo_window, photo_neighbors\nwidget Probe {\n    msg { Go }\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let w = photo_window(\"\", \"\", \"mtime_desc\", 0, 12, \"\").await\n            let n = photo_neighbors(\"\", \"\", \"mtime_desc\", \"\").await\n        }\n    }\n}\n";
+        let consumer = "use back.api: photo_window, photo_neighbors\nwidget Probe {\n    msg { Go }\n    view {\n        text \"x\" {\n        }\n    }\n    on {\n        .Go -> {\n            let w = photo_window(\"\", \"\", \"mtime_desc\", 0, 12, \"\").wait\n            let n = photo_neighbors(\"\", \"\", \"mtime_desc\", \"\").wait\n        }\n    }\n}\n";
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("src/back")).unwrap();
         std::fs::create_dir_all(dir.path().join("src/front")).unwrap();
@@ -1886,7 +1886,7 @@ mod plan1174_store_projection_tests {
             units[1].source
         );
         assert!(
-            units[1].source.contains(".contacts = list_contacts().await"),
+            units[1].source.contains(".contacts = list_contacts().wait"),
             "{}",
             units[1].source
         );
@@ -1911,7 +1911,7 @@ mod plan1174_store_projection_tests {
             units[1].source
         );
         assert!(
-            units[1].source.contains(".books = list_books().await"),
+            units[1].source.contains(".books = list_books().wait"),
             "{}",
             units[1].source
         );

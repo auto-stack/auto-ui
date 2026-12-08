@@ -22,36 +22,36 @@ store BlogStore {
         .Init -> {
             .loading = true
             let cat = if .category == "All" { "" } else { .category }
-            .articles = list_posts(cat).await
+            .articles = list_posts(cat).wait
             .loading = false
         }
         .SetCategory(c str) -> {
             .category = c
             let cat = if c == "All" { "" } else { c }
-            .articles = list_posts(cat).await
+            .articles = list_posts(cat).wait
         }
         .LoadArticle(id int) -> {
-            .current = get_post(id).await
+            .current = get_post(id).wait
         }
         .AddPost(title str, author str, post_category str, summary str, body str) -> {
-            create_post(title, author, post_category, summary, body).await
+            create_post(title, author, post_category, summary, body).wait
             let cat = if .category == "All" { "" } else { .category }
-            .articles = list_posts(cat).await
+            .articles = list_posts(cat).wait
         }
         .RemovePost(id int) -> {
-            delete_post(id).await
+            delete_post(id).wait
             let cat = if .category == "All" { "" } else { .category }
-            .articles = list_posts(cat).await
+            .articles = list_posts(cat).wait
         }
         .ClapPost(id int) -> {
-            let new_claps = clap_post(id).await
+            let new_claps = clap_post(id).wait
             if .current != None {
                 if .current.id == id {
                     .current.claps = new_claps
                 }
             }
             let cat = if .category == "All" { "" } else { .category }
-            .articles = list_posts(cat).await
+            .articles = list_posts(cat).wait
         }
     }
 }

@@ -221,7 +221,7 @@ store SysStore {
                 .kill_target_name = ""
                 .selected_pid = 0
                 .selected_proc_name = ""
-                let killed = kill_process(target).await
+                let killed = kill_process(target).wait
                 .Refresh()
             }
         }
@@ -382,7 +382,7 @@ store SysStore {
         }
 
         .Refresh -> {
-            let snap = system_snapshot().await
+            let snap = system_snapshot().wait
             if snap == nil || snap.summary == nil || snap.summary.cpu < 0.0 {
                 .backend_ok = "false"
             } else {

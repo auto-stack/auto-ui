@@ -1070,7 +1070,7 @@ pub(crate) fn parse_watch_block_inner(
 /// members; other backends ignore the block.
 /// Plan 426: parse a `setup { ... }` preamble block (consumes `setup`).
 /// Statement set = handler-statement subset (let / expression statements);
-/// `await` is REJECTED in the MVP (async setup needs a Suspense boundary —
+/// `.wait` is rejected in the MVP (async setup needs a Suspense boundary —
 /// separate task). A `refs: [f1, f2]` suffix after a `let` statement
 /// annotates ref fields (script-side access injects `.value`).
 pub(crate) fn parse_setup_block_inner(
@@ -1114,7 +1114,7 @@ pub(crate) fn parse_setup_block_inner(
             continue;
         }
         let stmt = cx.parse_stmt()?;
-        // MVP: reject await — async setup requires a Suspense boundary,
+        // MVP: reject `.wait` — async setup requires a Suspense boundary,
         // registered as future work. Covers expression statements and
         // `let x = <awaiting expr>` initializers alike.
         let contains_await = match &stmt {
@@ -1124,7 +1124,7 @@ pub(crate) fn parse_setup_block_inner(
         };
         if contains_await {
             return Err(SyntaxError::Generic {
-                    message: "`await` is not allowed in a setup block (async setup requires a Suspense boundary - not yet supported)".into(),
+                    message: "`.wait` is not allowed in a setup block (async setup requires a Suspense boundary - not yet supported)".into(),
                     span: pos_to_span(cx.cur_pos()),
                 }.into());
         }

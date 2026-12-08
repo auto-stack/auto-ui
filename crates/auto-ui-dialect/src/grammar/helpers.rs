@@ -311,7 +311,7 @@ pub(crate) fn damerau_levenshtein_1(a: &str, b: &str) -> bool {
     }
 }
 
-/// Plan 426: does an expression contain an `.await`? Setup-block MVP rejects
+/// Plan 426: does an expression contain an `.wait`? Setup-block MVP rejects
 /// awaits (async setup needs a Suspense boundary — future work).
 pub(crate) fn stmt_expr_contains_await(expr: &Expr) -> bool {
     match expr {

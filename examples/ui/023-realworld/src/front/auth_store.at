@@ -16,13 +16,13 @@ store AuthStore {
 
     on {
         .Init -> {
-            .me = current_user("Bearer " + .me.token).await
+            .me = current_user("Bearer " + .me.token).wait
         }
         .Login(email str, password str) -> {
-            .me = login(email, password).await
+            .me = login(email, password).wait
         }
         .Register(username str, email str, password str) -> {
-            .me = register(username, email, password).await
+            .me = register(username, email, password).wait
         }
         .Logout -> {
             .me = User { id: 0, email: "", username: "", bio: "", image: "", token: "" }

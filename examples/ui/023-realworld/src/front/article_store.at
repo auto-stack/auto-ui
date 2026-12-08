@@ -32,7 +32,7 @@ store ArticleStore {
     on {
         .Init -> {
             .loading = true
-            .articles = list_articles().await
+            .articles = list_articles().wait
             .loading = false
             .all_tags = ""
             for article in .articles {
@@ -49,7 +49,7 @@ store ArticleStore {
         // root Init to trigger article loading without page-Init support.
         .LoadFeed -> {
             .loading = true
-            .articles = list_articles().await
+            .articles = list_articles().wait
             .loading = false
             .all_tags = ""
             for article in .articles {
@@ -61,52 +61,52 @@ store ArticleStore {
             }
         }
         .OpenArticle(slug str) -> {
-            .current_article = get_article(slug).await
-            .comments = list_comments(slug).await
+            .current_article = get_article(slug).wait
+            .comments = list_comments(slug).wait
         }
         .SetTag(t str) -> { .active_tag = t }
         .ClearTag -> { .active_tag = "" }
         .CreateArticle(slug str, title str, description str, body str, tagList str) -> {
-            create_article(slug, title, description, body, tagList, "Bearer " + AuthStore.me.token).await
-            .articles = list_articles().await
+            create_article(slug, title, description, body, tagList, "Bearer " + AuthStore.me.token).wait
+            .articles = list_articles().wait
         }
         .UpdateArticle(slug str, title str, description str, body str) -> {
-            update_article(slug, title, description, body).await
-            .current_article = get_article(slug).await
-            .articles = list_articles().await
+            update_article(slug, title, description, body).wait
+            .current_article = get_article(slug).wait
+            .articles = list_articles().wait
         }
         .DeleteArticle(slug str) -> {
-            delete_article(slug).await
-            .articles = list_articles().await
+            delete_article(slug).wait
+            .articles = list_articles().wait
         }
         .CreateComment(slug str, body str) -> {
-            create_comment(slug, body, "Sarah Chen").await
-            .comments = list_comments(slug).await
+            create_comment(slug, body, "Sarah Chen").wait
+            .comments = list_comments(slug).wait
         }
         .DeleteComment(id int) -> {
-            delete_comment(id).await
-            .comments = list_comments(.current_article.slug).await
+            delete_comment(id).wait
+            .comments = list_comments(.current_article.slug).wait
         }
         .Favorite(slug str) -> {
-            favorite_article(slug).await
-            .articles = list_articles().await
-            .current_article = get_article(slug).await
+            favorite_article(slug).wait
+            .articles = list_articles().wait
+            .current_article = get_article(slug).wait
             .favorited.push(slug)
         }
         .Unfavorite(slug str) -> {
-            unfavorite_article(slug).await
-            .articles = list_articles().await
-            .current_article = get_article(slug).await
+            unfavorite_article(slug).wait
+            .articles = list_articles().wait
+            .current_article = get_article(slug).wait
         }
         .ViewProfile(username str) -> {
-            .viewed_profile = get_profile(username).await
+            .viewed_profile = get_profile(username).wait
         }
         .Follow(username str) -> {
-            follow(username).await
+            follow(username).wait
             .following.push(username)
         }
         .UnfollowStr(username str) -> {
-            unfollow(username).await
+            unfollow(username).wait
         }
     }
 }
