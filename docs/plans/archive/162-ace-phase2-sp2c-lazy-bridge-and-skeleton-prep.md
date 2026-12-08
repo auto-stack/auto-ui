@@ -13,5 +13,5 @@
 - [x] `ace_package_bridge` unit tests PASS (`cargo test -p auto-ui-runtime --features ace-bridge ace_package_bridge` — 2/2 PASS)
 - [x] `ace_route` unit tests PASS (`cargo test -p auto-ui-runtime --features ace-bridge ace_route` — 8/8 PASS)
 - [x] `plan111_package_text_input` and `plan143_package_view_compat` PASS (1/1 PASS, 1/1 PASS)
-- [ ] Rebuild `release` and `debug` `auto-ui-tool.exe` (`--features ape-av`)
+- [x] Rebuild `release` and `debug` `auto-ui-tool.exe` (`--features ape-av`)
 - [x] Plan archived to `docs/plans/archive/`, merged cleanly into `master`, worktree removed
