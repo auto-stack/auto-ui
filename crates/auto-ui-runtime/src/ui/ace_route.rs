@@ -416,6 +416,33 @@ pub(super) fn route_candidates(
         .map(|syntax| syntax.age_components.into_iter().map(|(node, _, _)| node).collect())
 }
 
+/// Phase 2 (`SP2-C`): Stub all `on` handler bodies via Tier A `ModuleItemTree` before calling
+/// `project_age_package_unit`, avoiding full-file CST parsing of huge untouched handler bodies
+/// during package discovery and non-routed leaf detection.
+pub(super) fn route_candidates_skeleton(
+    unit: &PackageModuleInput,
+    units: &[PackageModuleInput],
+) -> Result<Vec<ComponentNode>, String> {
+    let keep = std::collections::BTreeSet::new();
+    let stub_one = |u: &PackageModuleInput| -> PackageModuleInput {
+        let key = format!("{}::{}", u.package, u.id);
+        let src = match ace_core::source::item_tree::scan_module_item_tree(&key, &u.source) {
+            Ok(tree) => ace_core::source::item_tree::stub_untouched_handlers(&u.source, &tree, &keep),
+            Err(_) => u.source.clone(),
+        };
+        PackageModuleInput {
+            package: u.package.clone(),
+            version: u.version.clone(),
+            id: u.id.clone(),
+            source: src,
+            provider: u.provider.clone(),
+        }
+    };
+    let stub_unit = stub_one(unit);
+    let stub_units: Vec<PackageModuleInput> = units.iter().map(stub_one).collect();
+    route_candidates(&stub_unit, &stub_units)
+}
+
 pub(super) fn route_syntax(
     unit: &PackageModuleInput,
     units: &[PackageModuleInput],

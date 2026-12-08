@@ -2806,7 +2806,7 @@ pub(super) fn discover_and_append_front_packages(
         })
         .filter_map(|unit| {
             let relevant = super::ace_route::relevant_units_for(unit, units);
-            let nodes = super::ace_route::route_candidates(unit, &relevant).ok()?;
+            let nodes = super::ace_route::route_candidates_skeleton(unit, &relevant).ok()?;
             let path = paths
                 .get(&format!("app::{}", unit.id))
                 .cloned()
@@ -4551,7 +4551,7 @@ impl NodeDesktopBridge {
             .iter()
             .find(|unit| format!("{}::{}", unit.package, unit.id) == entry)
             .ok_or_else(|| format!("entry module `{entry}` is not in the package units"))?;
-        let candidates = route_candidates(unit, &units)?;
+        let candidates = super::ace_route::route_candidates_skeleton(unit, &units)?;
         let node = candidates
             .first()
             .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
@@ -4559,6 +4559,10 @@ impl NodeDesktopBridge {
         let Some(table) = RouteTable::from_root(node, &units, unit, false)? else {
             return Self::load_package_leaf_in(units, entry, instances, cache_dir);
         };
+        let candidates = route_candidates(unit, &units)?;
+        let node = candidates
+            .first()
+            .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
         let prepared =
             super::ace_route::prepare_page(&unit.source, &candidates, Some(&Default::default()))?;
         let mut shell_units = table.entry_units(&units, entry);
