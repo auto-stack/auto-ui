@@ -35,7 +35,8 @@ pub(super) fn contract_source(
     names: &std::collections::BTreeSet<String>,
 ) -> Result<String, String> {
     let error = |message: String| format!("source.age.back-api: {}: {message}", api_at.display());
-    let source = std::fs::read_to_string(api_at).map_err(|err| error(err.to_string()))?;
+    let source = crate::ui::ace_package_bridge::cache::read_watched_string(api_at)
+        .map_err(|err| error(err.to_string()))?;
     let ast = auto_lang_core::Parser::from(source.as_str())
         .parse()
         .map_err(|err| error(err.to_string()))?;
@@ -102,7 +103,8 @@ pub(super) fn legacy_append_contract(
         .find_map(auto_lang_core::config::resolve_back_api)
         .ok_or_else(|| "source.age.back-api: missing back/api.at".to_string())?;
     let error = |message: String| format!("source.age.back-api: {}: {message}", path.display());
-    let source = std::fs::read_to_string(&path).map_err(|err| error(err.to_string()))?;
+    let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path)
+        .map_err(|err| error(err.to_string()))?;
     let ast = auto_lang_core::Parser::from(source.as_str())
         .parse()
         .map_err(|err| error(err.to_string()))?;

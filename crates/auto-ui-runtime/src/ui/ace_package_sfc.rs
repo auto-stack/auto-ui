@@ -167,7 +167,7 @@ fn p119_package_list_spelling(src: &str) -> String {
 /// PLAN-120：入口是否以 `use <模块>: <Store>` 导入同目录下的纯 store 单元；
 /// 是则返回该单元的路径。
 pub fn same_package_store_import(app_at: &Path) -> Option<PathBuf> {
-    let raw = std::fs::read_to_string(app_at).ok()?;
+    let raw = crate::ui::ace_package_bridge::cache::read_watched_string(app_at).ok()?;
     let front = app_at.parent()?;
     for line in raw.lines() {
         let Some((module, name)) = line.trim().strip_prefix("use ").and_then(|rest| rest.split_once(':')) else {
@@ -179,7 +179,7 @@ pub fn same_package_store_import(app_at: &Path) -> Option<PathBuf> {
         }
         let declared = format!("store {name}");
         let declares = |path: &Path| {
-            std::fs::read_to_string(path).is_ok_and(|source| {
+            crate::ui::ace_package_bridge::cache::read_watched_string(path).is_ok_and(|source| {
                 source.lines().any(|line| line.trim_start().starts_with(&declared))
             })
         };
@@ -208,7 +208,8 @@ fn non_routed_store_product(
     modules: &[PathBuf],
     store_path: PathBuf,
 ) -> Result<RoutedPackageSfc, String> {
-    let raw = std::fs::read_to_string(app_at).map_err(|error| format!("{}: {error}", app_at.display()))?;
+    let raw = crate::ui::ace_package_bridge::cache::read_watched_string(app_at)
+        .map_err(|error| format!("{}: {error}", app_at.display()))?;
     // 调用方给的模块表不一定含 store 单元（别名写法 `use store: <Store>` 推不出
     // 文件名）；缺了就带上同目录的全部单元。
     let owns_modules = modules.iter().any(|path| {

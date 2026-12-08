@@ -32,7 +32,7 @@ pub struct PreparedComponentSource {
 
 /// 解析工程 `pac.at` 的 `dep <name> { path: "<rel>" }` 声明（行扫描，够用即可）。
 pub fn pac_dep_roots(project_root: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(pac) = std::fs::read_to_string(project_root.join("pac.at")) else {
+    let Ok(pac) = crate::ui::ace_package_bridge::cache::read_watched_string(project_root.join("pac.at")) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -322,7 +322,7 @@ pub fn fold_local_style_declarations(src: &str, project_root: &Path) -> String {
             if path.extension().and_then(|ext| ext.to_str()) != Some("at") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = crate::ui::ace_package_bridge::cache::read_watched_string(&path) else {
                 continue;
             };
             for line in text.lines() {
@@ -1727,7 +1727,7 @@ fn back_api_records(project_root: &Path) -> std::collections::BTreeMap<String, V
     else {
         return records;
     };
-    let Ok(source) = std::fs::read_to_string(&path) else {
+    let Ok(source) = crate::ui::ace_package_bridge::cache::read_watched_string(&path) else {
         return records;
     };
     let mut current: Option<String> = None;
@@ -2364,7 +2364,7 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             format!("{last}.at"),
         ]
         .into_iter()
-        .find_map(|rel| std::fs::read_to_string(project_root.join(rel)).ok());
+        .find_map(|rel| crate::ui::ace_package_bridge::cache::read_watched_string(project_root.join(rel)).ok());
         // PLAN-115（019 真语料）：`use <alias>: <Store>` 的模块段是**作者侧别名**
         // （VM 合并单元后按符号解析，别名任取），受检包面按**单元键**解析
         // （`frontdoor.rs` 的 `unit_key(package, module)` → `scope.stores`），别名
@@ -2440,7 +2440,7 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             ""
         };
         if let Some(file) = module_file(dep_root, sub) {
-            if let Ok(dep_src) = std::fs::read_to_string(&file) {
+            if let Ok(dep_src) = crate::ui::ace_package_bridge::cache::read_watched_string(&file) {
                 for item in items.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     if let Some(lit) = style_literal(&dep_src, item) {
                         if !styles.iter().any(|(n, _)| n == item) {
@@ -2540,7 +2540,7 @@ fn front_unit_declaring_store(
             if path.extension().and_then(|extension| extension.to_str()) != Some("at") {
                 continue;
             }
-            let Ok(unit_src) = std::fs::read_to_string(&path) else {
+            let Ok(unit_src) = crate::ui::ace_package_bridge::cache::read_watched_string(&path) else {
                 continue;
             };
             if unit_src == own {
@@ -3188,7 +3188,7 @@ fn prepare_component_source_for_target(
                 if path.extension().and_then(|e| e.to_str()) != Some("at") {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(text) = crate::ui::ace_package_bridge::cache::read_watched_string(&path) else {
                     continue;
                 };
                 for line in text.lines() {
@@ -3325,7 +3325,7 @@ fn prepare_component_source_for_target(
                 ""
             };
             if let Some(file) = module_file(dep_root, sub) {
-                if let Ok(dep_src) = std::fs::read_to_string(&file) {
+                if let Ok(dep_src) = crate::ui::ace_package_bridge::cache::read_watched_string(&file) {
                     for item in items.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                         if let Some(lit) = style_literal(&dep_src, item) {
                             inlined.push(InlinedStyle {
@@ -3351,7 +3351,7 @@ fn prepare_component_source_for_target(
                 // PLAN-115（019 页单元 `use store: VideoStore`）：模块段是作者侧别名、
                 // 没有同名单元文件时，按 store 类型名找唯一声明它的兄弟单元（与包面
                 // prep 的别名归一同一规则；找不到或不唯一则不猜）。
-                let unit_src = std::fs::read_to_string(&file)
+                let unit_src = crate::ui::ace_package_bridge::cache::read_watched_string(&file)
                     .ok()
                     .or_else(|| front_unit_declaring_store(project_root, items, src).map(|(_, s)| s));
                 if let Some(unit_src) = unit_src {
@@ -3402,7 +3402,7 @@ fn prepare_component_source_for_target(
                                         format!("{last}.at"),
                                     ] {
                                         if let Ok(dep_src) =
-                                            std::fs::read_to_string(project_root.join(&rel))
+                                            crate::ui::ace_package_bridge::cache::read_watched_string(project_root.join(&rel))
                                         {
                                             for dep_item in dep_items
                                                 .split(',')
@@ -4139,7 +4139,7 @@ fn first_route_page(app_root: &Path, src: &str) -> Option<String> {
                 format!("src/front/components/{page}.at"),
                 format!("src/front/{page}.at"),
             ] {
-                if let Ok(s) = std::fs::read_to_string(app_root.join(&rel)) {
+                if let Ok(s) = crate::ui::ace_package_bridge::cache::read_watched_string(app_root.join(&rel)) {
                     return Some(s);
                 }
             }
@@ -4442,7 +4442,7 @@ fn inline_memory_backend(app_root: &Path, store_src: &str) -> Option<String> {
     if !uses_todo_api {
         return None;
     }
-    let read = |rel: &str| std::fs::read_to_string(app_root.join(rel)).ok();
+    let read = |rel: &str| crate::ui::ace_package_bridge::cache::read_watched_string(app_root.join(rel)).ok();
     let api_src = read("src/back/api.at").or_else(|| read("src/api.at"))?;
     let db_src = read("src/back/db.at").or_else(|| read("src/db.at"))?;
     // 列表字段与元素类型（store model 的第一条 `var <name> []<Elem> = …`）。
@@ -10139,7 +10139,7 @@ pub(super) fn resolve_useweb_in_package_units(
                             cand_id = format!("{base_id}_{suffix}");
                             suffix += 1;
                         }
-                        let raw = std::fs::read_to_string(&resolved).map_err(|e| {
+                        let raw = crate::ui::ace_package_bridge::cache::read_watched_string(&resolved).map_err(|e| {
                             format!("ace.useweb.read: {}: {e}", resolved.display())
                         })?;
                         let prepared = super::ace_widget_packages::promote_module_fns_to_public(

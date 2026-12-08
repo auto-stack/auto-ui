@@ -23,7 +23,7 @@ use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex}};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-mod cache;
+pub(in crate::ui) mod cache;
 mod frame;
 mod live;
 
@@ -294,6 +294,7 @@ pub struct PackageStateEngine {
     todo_tabs: BTreeMap<String, TodoTab>,
     /// PLAN-120（T-15）：`msg` 声明的载荷元数（脚本化 `send` / 流事件用）。
     message_arities: BTreeMap<String, usize>,
+    cache_key: Option<String>,
 }
 
 /// The outcome of replaying child-to-parent root forwards drained by one update.
@@ -306,7 +307,7 @@ pub(crate) struct RootReplay {
     pub errors: Vec<String>,
 }
 
-pub(super) struct RootNodeMeta {
+pub(in crate::ui) struct RootNodeMeta {
     pub(super) name: String,
     pub(super) file_root: Option<String>,
     pub(super) shortcuts: BTreeMap<String, String>,
@@ -390,7 +391,65 @@ impl PackageStateEngine {
         Self::new_with_root_in(units, entry, alias, dir.as_deref())
     }
 
-    pub(super) fn new_with_root_in(
+    pub(in crate::ui) fn from_restored(
+        entry: &str,
+        alias: LegacyWidgetAlias,
+        restored: cache::RestoredBridge,
+    ) -> (Self, RootNodeMeta) {
+        let timers = restored
+            .timers
+            .into_iter()
+            .map(|(ms, message)| PackageTimer {
+                interval: Duration::from_millis(ms),
+                message,
+            })
+            .collect();
+        let engine = Self {
+            units: Vec::new(),
+            entry: entry.to_string(),
+            entry_node: restored.entry_node,
+            event_anchor: restored.event_anchor,
+            alias,
+            message_spans: restored.message_spans,
+            message_arities: restored.message_arities,
+            slots: Vec::new(),
+            next_generation: 1,
+            checked_views: true,
+            startup_handlers: BTreeSet::new(),
+            live_package: Some(restored.live_package),
+            http_work: BTreeMap::new(),
+            event_log: VecDeque::new(),
+            pending_progress: VecDeque::new(),
+            next_event_seq: 1,
+            current_event_seq: None,
+            event_meta: BTreeMap::new(),
+            created: Instant::now(),
+            timers,
+            file_directory: restored.file_directory,
+            file_mutation: restored.file_mutation,
+            file_open: restored.file_open,
+            file_backend: None,
+            photo_backend_app: None,
+            routed_backends: BTreeMap::new(),
+            routed_store_owner: None,
+            preferences: restored.preferences,
+            todo_reply: restored.todo_reply,
+            todo_service: None,
+            todo_tabs: BTreeMap::new(),
+            cache_key: Some(restored.pkg_key),
+        };
+        (engine, restored.root_meta)
+    }
+
+    pub(in crate::ui) fn cache_key(&self) -> Option<&str> {
+        self.cache_key.as_deref()
+    }
+
+    pub(in crate::ui) fn has_live_package(&self) -> bool {
+        self.live_package.is_some()
+    }
+
+    pub(in crate::ui) fn new_with_root_in(
         units: Vec<PackageModuleInput>,
         entry: &str,
         alias: LegacyWidgetAlias,
@@ -399,48 +458,7 @@ impl PackageStateEngine {
         let live_caps = [PACKAGES_CAPABILITY.to_string(), "av.text.scan/1".to_string()];
         if let Some(dir) = cache_dir {
             if let Some(restored) = cache::try_restore_bridge_at(dir, &units, entry, alias, &live_caps) {
-            let timers = restored
-                .timers
-                .into_iter()
-                .map(|(ms, message)| PackageTimer {
-                    interval: Duration::from_millis(ms),
-                    message,
-                })
-                .collect();
-            let engine = Self {
-                units,
-                entry: entry.to_string(),
-                entry_node: restored.entry_node,
-                event_anchor: restored.event_anchor,
-                alias,
-                message_spans: restored.message_spans,
-                message_arities: restored.message_arities,
-                slots: Vec::new(),
-                next_generation: 1,
-                checked_views: true,
-                startup_handlers: BTreeSet::new(),
-                live_package: Some(restored.live_package),
-                http_work: BTreeMap::new(),
-                event_log: VecDeque::new(),
-                pending_progress: VecDeque::new(),
-                next_event_seq: 1,
-                current_event_seq: None,
-                event_meta: BTreeMap::new(),
-                created: Instant::now(),
-                timers,
-                file_directory: restored.file_directory,
-                file_mutation: restored.file_mutation,
-                file_open: restored.file_open,
-                file_backend: None,
-                photo_backend_app: None,
-                routed_backends: BTreeMap::new(),
-                routed_store_owner: None,
-                preferences: restored.preferences,
-                todo_reply: restored.todo_reply,
-                todo_service: None,
-                todo_tabs: BTreeMap::new(),
-            };
-                return Ok((engine, restored.root_meta));
+                return Ok(Self::from_restored(entry, alias, restored));
             }
         }
 
@@ -573,7 +591,7 @@ impl PackageStateEngine {
             .iter()
             .map(|timer| (timer.interval.as_millis() as u64, timer.message.clone()))
             .collect();
-        let engine = Self {
+        let mut engine = Self {
             units,
             entry: entry.to_string(),
             entry_node,
@@ -605,6 +623,7 @@ impl PackageStateEngine {
             todo_reply,
             todo_service: None,
             todo_tabs: BTreeMap::new(),
+            cache_key: None,
         };
         // Verify that both reply constructors match the package before a host can
         // authorize any access. This compilation never runs the filesystem.
@@ -637,7 +656,7 @@ impl PackageStateEngine {
         };
         if checked_views {
             if let (Some(dir), Some(live)) = (cache_dir, engine.live_package.as_ref()) {
-                cache::save_bridge_at(
+                engine.cache_key = cache::save_bridge_at(
                     dir,
                     cache::SaveBridgeInput {
                         units: &engine.units,
