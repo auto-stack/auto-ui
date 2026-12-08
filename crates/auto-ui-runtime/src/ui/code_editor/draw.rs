@@ -128,6 +128,18 @@ pub struct ScrollbarDraw {
     pub color: Rgba,
 }
 
+/// Read-only editor decoration projected from `editor.decoration/v1` (PLAN-1295).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecorationDraw {
+    pub line: usize,
+    pub col_byte: Option<usize>,
+    pub kind: String,
+    pub text: String,
+    pub tone: String,
+    pub hover: Option<String>,
+    pub action_id: Option<String>,
+}
+
 /// Complete rendering instructions for one frame of a code editor.
 #[derive(Debug, Clone, Default)]
 pub struct EditorDrawList {
@@ -142,6 +154,8 @@ pub struct EditorDrawList {
     pub search_matches: Vec<(Rect, Rgba)>,
     /// Body text pieces (Plan 428 P2: per visible run × syntax span).
     pub text_runs: Vec<TextRun>,
+    /// Read-only editor decorations (`editor.decoration/v1`, PLAN-1295).
+    pub decorations: Vec<DecorationDraw>,
     /// Lines currently hidden by folding — adapters mix this into their
     /// raster cache keys (fold toggles must invalidate the gutter image
     /// even though the text revision is unchanged).

@@ -14758,6 +14758,25 @@ fn collect_local_elems(
                 "auto_ui_runtime::ui::code_editor::code_editor_ape_task_cancel(&({a0}))",
                 a0 = arg(0)?
             )),
+            "code_editor_ape_syntax_viewport" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_syntax_viewport(&({a0}), ({a1}).max(0) as usize, ({a2}).max(0) as usize, &({a3}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?,
+                a3 = arg(3)?
+            )),
+            "code_editor_ape_folding" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_folding(&({a0}), ({a1}).max(0) as usize, ({a2}).max(0) as usize)",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?
+            )),
+            "code_editor_ape_decorations" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_decorations(&({a0}), ({a1}).max(0) as usize, ({a2}).max(0) as usize)",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?
+            )),
             // PLAN-716 组B: 帧时间戳观测（供②——直调纪律，实现体单源
             // ui::frame_bench；AUTO_FRAME_BENCH 门控在通道层）。
             "frame_begin_ms" => Some(
@@ -17536,6 +17555,38 @@ widget App {
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_run("));
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_poll("));
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_task_cancel("));
+    }
+
+    #[test]
+    fn plan1295_ape_editor_view_builtins_emit_runtime_calls() {
+        let src = r#"widget EditorViewBridge {
+    model { var out str = "" }
+    view { text(.out) {} }
+    on {
+        .Syn -> { .out = code_editor_ape_syntax_viewport("ed", 0, 50, "") }
+        .Fold -> { .out = code_editor_ape_folding("ed", 0, 50) }
+        .Dec -> { .out = code_editor_ape_decorations("ed", 0, 50) }
+    }
+}
+"#;
+        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let ast = parser
+            .parse_domain(&auto_ui_dialect::UiDialect)
+            .map(auto_ui_dialect::UiCode)
+            .expect("parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                _ => None,
+            })
+            .expect("widget decl");
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+        let code = RustGenerator::new().generate(&widget).expect("generate");
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_syntax_viewport("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_folding("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_decorations("));
     }
 
     #[test]

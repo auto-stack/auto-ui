@@ -287,6 +287,51 @@ pub fn admit_package_for_host(
             }
             return Ok(());
         }
+        auto_ape::SYNTAX_V2_POINT => {
+            auto_ape::validate_editor_view_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            #[cfg(not(feature = "ape-av"))]
+            if matches!(package.payload(), Payload::Source | Payload::Abc) {
+                return Err(auto_ape::Error::Compatibility(
+                    "AV provider not enabled".into(),
+                ));
+            }
+            auto_ape::ViewportSyntaxProvider::prepare(package.payload(), bytes)?;
+            return Ok(());
+        }
+        auto_ape::FOLDING_POINT => {
+            auto_ape::validate_editor_view_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            #[cfg(not(feature = "ape-av"))]
+            if matches!(package.payload(), Payload::Source | Payload::Abc) {
+                return Err(auto_ape::Error::Compatibility(
+                    "AV provider not enabled".into(),
+                ));
+            }
+            auto_ape::FoldingProvider::prepare(package.payload(), bytes)?;
+            return Ok(());
+        }
+        auto_ape::DECORATION_POINT => {
+            auto_ape::validate_editor_view_permissions(
+                package.point(),
+                package.payload(),
+                package.permissions(),
+            )?;
+            #[cfg(not(feature = "ape-av"))]
+            if matches!(package.payload(), Payload::Source | Payload::Abc) {
+                return Err(auto_ape::Error::Compatibility(
+                    "AV provider not enabled".into(),
+                ));
+            }
+            auto_ape::DecorationProvider::prepare(package.payload(), bytes)?;
+            return Ok(());
+        }
         _ => {}
     }
     let provider = ActiveProvider::prepare(package, bytes)?;
@@ -2068,6 +2113,304 @@ pub(super) fn ape_task_cancel_json(run_id: &str) -> String {
         .to_string();
     };
     run_ape_task_cancel_with_tasks(&h.tasks, run_id)
+}
+
+fn select_editor_view_package(
+    catalog: &Catalog,
+    point: &str,
+    lang: &str,
+) -> Option<(Package, auto_ape::Contribution, u64)> {
+    let entries = catalog.select_all_for_point(point).ok()?;
+    if let Some(ext) = suffix(lang) {
+        if let Some((pkg, contrib, gen)) = entries.iter().find(|(_, c, _)| c.matches_suffix(ext)) {
+            return Some(((*pkg).clone(), contrib.clone(), *gen));
+        }
+    }
+    if let Some((pkg, contrib, gen)) = entries
+        .iter()
+        .find(|(_, c, _)| c.language.as_deref() == Some(lang))
+    {
+        return Some(((*pkg).clone(), contrib.clone(), *gen));
+    }
+    if let Some((pkg, contrib, gen)) = entries
+        .iter()
+        .find(|(_, c, _)| c.language.as_deref() == Some("all"))
+    {
+        return Some(((*pkg).clone(), contrib.clone(), *gen));
+    }
+    None
+}
+
+fn syntax_viewport_err_json(key: &str, start_line: usize, err: &str) -> String {
+    serde_json::json!({
+        "ok": false,
+        "key": key,
+        "plugin_id": "",
+        "generation": 0,
+        "revision": 0,
+        "start_line": start_line,
+        "tokens": [],
+        "next_state": serde_json::Value::Null,
+        "err": err,
+    })
+    .to_string()
+}
+
+fn folding_err_json(key: &str, err: &str) -> String {
+    serde_json::json!({
+        "ok": false,
+        "key": key,
+        "plugin_id": "",
+        "generation": 0,
+        "revision": 0,
+        "ranges": [],
+        "err": err,
+    })
+    .to_string()
+}
+
+fn decorations_err_json(key: &str, err: &str) -> String {
+    serde_json::json!({
+        "ok": false,
+        "key": key,
+        "plugin_id": "",
+        "generation": 0,
+        "revision": 0,
+        "items": [],
+        "err": err,
+    })
+    .to_string()
+}
+
+pub(crate) fn run_ape_syntax_viewport_with_core(
+    store: &PackageStore,
+    catalog: &Catalog,
+    core: &CodeEditorCore,
+    key: &str,
+    start_line: usize,
+    end_line: usize,
+    carry_state: &str,
+) -> String {
+    let (revision, lang, clamped_start, _total_lines, text) =
+        core.viewport_slice(start_line, end_line);
+    let Some((pkg, contrib, generation)) =
+        select_editor_view_package(catalog, auto_ape::SYNTAX_V2_POINT, &lang)
+    else {
+        return syntax_viewport_err_json(key, clamped_start, "no active editor.syntax/v2 plugin");
+    };
+    let Ok(bytes) = store.read_contribution_payload(&pkg, &contrib) else {
+        return syntax_viewport_err_json(key, clamped_start, "failed to read syntax_v2 payload");
+    };
+    let Ok(provider) = auto_ape::ViewportSyntaxProvider::prepare(contrib.payload, &bytes) else {
+        return syntax_viewport_err_json(key, clamped_start, "failed to prepare editor.syntax/v2");
+    };
+    let req = auto_ape::ViewportSyntaxRequest {
+        document_revision: revision,
+        language: lang,
+        start_line: clamped_start,
+        text,
+        carry_state: if carry_state.is_empty() {
+            None
+        } else {
+            Some(carry_state.to_string())
+        },
+    };
+    match provider.highlight_viewport_with_cancel(&req, &AtomicBool::new(false)) {
+        Ok(resp) => serde_json::json!({
+            "ok": true,
+            "key": key,
+            "plugin_id": pkg.id(),
+            "generation": generation,
+            "revision": resp.document_revision,
+            "start_line": resp.start_line,
+            "tokens": resp.tokens,
+            "next_state": resp.next_state,
+            "err": "",
+        })
+        .to_string(),
+        Err(e) => syntax_viewport_err_json(key, clamped_start, &e.to_string()),
+    }
+}
+
+pub(crate) fn run_ape_folding_with_core(
+    store: &PackageStore,
+    catalog: &Catalog,
+    core: &CodeEditorCore,
+    key: &str,
+    start_line: usize,
+    end_line: usize,
+) -> String {
+    let (revision, lang, clamped_start, total_lines, text) =
+        core.viewport_slice(start_line, end_line);
+    let Some((pkg, contrib, generation)) =
+        select_editor_view_package(catalog, auto_ape::FOLDING_POINT, &lang)
+    else {
+        core.clear_ape_fold_regions();
+        return folding_err_json(key, "no active editor.folding/v1 plugin");
+    };
+    let Ok(bytes) = store.read_contribution_payload(&pkg, &contrib) else {
+        core.clear_ape_fold_regions();
+        return folding_err_json(key, "failed to read folding payload");
+    };
+    let Ok(provider) = auto_ape::FoldingProvider::prepare(contrib.payload, &bytes) else {
+        core.clear_ape_fold_regions();
+        return folding_err_json(key, "failed to prepare editor.folding/v1");
+    };
+    let req = auto_ape::FoldingRequest {
+        document_revision: revision,
+        language: lang,
+        start_line: clamped_start,
+        total_lines,
+        text,
+    };
+    match provider.fold_with_cancel(&req, &AtomicBool::new(false)) {
+        Ok(resp) => {
+            let fold_regions: Vec<crate::ui::code_editor::core::fold::FoldRegion> = resp
+                .ranges
+                .iter()
+                .map(|r| crate::ui::code_editor::core::fold::FoldRegion {
+                    opener: r.start_line,
+                    end: r.end_line,
+                })
+                .collect();
+            core.set_ape_fold_regions(generation, revision, fold_regions);
+            serde_json::json!({
+                "ok": true,
+                "key": key,
+                "plugin_id": pkg.id(),
+                "generation": generation,
+                "revision": resp.document_revision,
+                "ranges": resp.ranges,
+                "err": "",
+            })
+            .to_string()
+        }
+        Err(e) => {
+            core.clear_ape_fold_regions();
+            folding_err_json(key, &e.to_string())
+        }
+    }
+}
+
+pub(crate) fn run_ape_decorations_with_core(
+    store: &PackageStore,
+    catalog: &Catalog,
+    core: &CodeEditorCore,
+    key: &str,
+    start_line: usize,
+    end_line: usize,
+) -> String {
+    let (revision, lang, clamped_start, total_lines, text) =
+        core.viewport_slice(start_line, end_line);
+    let clamped_end = if end_line == 0 {
+        total_lines
+    } else {
+        end_line.min(total_lines).max(clamped_start)
+    };
+    let Some((pkg, contrib, generation)) =
+        select_editor_view_package(catalog, auto_ape::DECORATION_POINT, &lang)
+    else {
+        core.clear_ape_decorations();
+        return decorations_err_json(key, "no active editor.decoration/v1 plugin");
+    };
+    let Ok(bytes) = store.read_contribution_payload(&pkg, &contrib) else {
+        core.clear_ape_decorations();
+        return decorations_err_json(key, "failed to read decoration payload");
+    };
+    let Ok(provider) = auto_ape::DecorationProvider::prepare(contrib.payload, &bytes) else {
+        core.clear_ape_decorations();
+        return decorations_err_json(key, "failed to prepare editor.decoration/v1");
+    };
+    let req = auto_ape::DecorationRequest {
+        document_revision: revision,
+        language: lang,
+        file_path: None,
+        start_line: clamped_start,
+        end_line: clamped_end,
+        text,
+    };
+    match provider.decorate_with_cancel(&req, &AtomicBool::new(false)) {
+        Ok(resp) => {
+            let draws: Vec<crate::ui::code_editor::draw::DecorationDraw> = resp
+                .items
+                .iter()
+                .map(|it| crate::ui::code_editor::draw::DecorationDraw {
+                    line: it.line,
+                    col_byte: it.col_byte,
+                    kind: it.kind.as_str().to_string(),
+                    text: it.text.clone(),
+                    tone: it.tone.as_str().to_string(),
+                    hover: it.hover.clone(),
+                    action_id: it.action_id.clone(),
+                })
+                .collect();
+            core.set_ape_decorations(generation, revision, draws);
+            serde_json::json!({
+                "ok": true,
+                "key": key,
+                "plugin_id": pkg.id(),
+                "generation": generation,
+                "revision": resp.document_revision,
+                "items": resp.items,
+                "err": "",
+            })
+            .to_string()
+        }
+        Err(e) => {
+            core.clear_ape_decorations();
+            decorations_err_json(key, &e.to_string())
+        }
+    }
+}
+
+pub(super) fn ape_syntax_viewport_json(
+    key: &str,
+    start_line: usize,
+    end_line: usize,
+    carry_state: &str,
+) -> String {
+    let Some(h) = host() else {
+        return syntax_viewport_err_json(key, start_line, "ape host disabled");
+    };
+    let norm = super::normalize_payload_key(key);
+    let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
+        return syntax_viewport_err_json(key, start_line, "editor not found");
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    run_ape_syntax_viewport_with_core(&h.store, &catalog, &core, key, start_line, end_line, carry_state)
+}
+
+pub(super) fn ape_folding_json(key: &str, start_line: usize, end_line: usize) -> String {
+    let Some(h) = host() else {
+        return folding_err_json(key, "ape host disabled");
+    };
+    let norm = super::normalize_payload_key(key);
+    let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
+        return folding_err_json(key, "editor not found");
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    run_ape_folding_with_core(&h.store, &catalog, &core, key, start_line, end_line)
+}
+
+pub(super) fn ape_decorations_json(key: &str, start_line: usize, end_line: usize) -> String {
+    let Some(h) = host() else {
+        return decorations_err_json(key, "ape host disabled");
+    };
+    let norm = super::normalize_payload_key(key);
+    let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
+        return decorations_err_json(key, "editor not found");
+    };
+    let catalog = h
+        .store
+        .catalog()
+        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
+    run_ape_decorations_with_core(&h.store, &catalog, &core, key, start_line, end_line)
 }
 
 fn publish_catalog_update(
@@ -4184,5 +4527,150 @@ elif mode == "sleep":
         let sleep_after: serde_json::Value =
             serde_json::from_str(&run_ape_task_poll_with_tasks(&tasks, &sleep_id, 0)).unwrap();
         assert_eq!(sleep_after["status"], "cancelled");
+    }
+
+    #[test]
+    fn ape_editor_view_viewport_syntax_folding_override_and_decorations_e2e() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = PackageStore::for_host(dir.path(), "autoedit").unwrap();
+
+        let pkg_dir = dir.path().join("view_pkg");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("syntax_v2.json"),
+            br#"{"words":[{"word":"fn","category":"keyword"}],"line_comments":["//"],"block_comment":{"start":"/*","end":"*/"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("folding.json"),
+            br#"[{"strategy":"marker_pair","start_prefix":"// #region","end_prefix":"// #endregion","kind":"region"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("decorations.json"),
+            br#"[{"needle":"TODO","kind":"gutter_badge","text":"TODO","tone":"warning"}]"#,
+        )
+        .unwrap();
+        let pac = pkg_dir.join("pac.at");
+        std::fs::write(
+            &pac,
+            r#"{
+  schema: "ape.plugin/v2"
+  id: "acme.view-pack"
+  version: "1.0.0"
+  host: "autoedit"
+  contributes: [
+    { id: "syn2", point: "editor.syntax/v2", language: "auto", suffixes: [".at"], payload: "resource", file: "syntax_v2.json" },
+    { id: "fold", point: "editor.folding/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "folding.json" },
+    { id: "dec", point: "editor.decoration/v1", language: "auto", suffixes: [".at"], payload: "resource", file: "decorations.json" }
+  ]
+}"#,
+        )
+        .unwrap();
+        let apkg = dir.path().join("acme.view-pack.apepkg");
+        auto_ape::store::pack_apepkg(&pac, &pkg_dir, &apkg).unwrap();
+        let cat = store
+            .apply_with(0, Command::Install(&apkg), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+
+        let mut fs = FontSystem::new();
+        let cfg = crate::ui::code_editor::core::CodeEditorConfig {
+            lang: "auto".to_string(),
+            ..Default::default()
+        };
+        let core = CodeEditorCore::new("test-ape-view", cfg, &mut fs);
+        core.set_text(
+            "// #region demo\nfn a() /* open\n// TODO fix\n*/\n// #endregion\n",
+            &mut fs,
+        );
+
+        // 1. Viewport syntax v2 with carry_state across two slices
+        let s1: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store,
+            &cat,
+            &core,
+            "test-ape-view",
+            1,
+            2,
+            "",
+        ))
+        .unwrap();
+        assert_eq!(s1["ok"], true);
+        assert_eq!(s1["next_state"], "block_comment");
+
+        let s2: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store,
+            &cat,
+            &core,
+            "test-ape-view",
+            2,
+            4,
+            "block_comment",
+        ))
+        .unwrap();
+        assert_eq!(s2["ok"], true);
+        assert!(s2["next_state"].is_null());
+
+        // 2. Folding override + render
+        let f1: serde_json::Value = serde_json::from_str(&run_ape_folding_with_core(
+            &store,
+            &cat,
+            &core,
+            "test-ape-view",
+            0,
+            0,
+        ))
+        .unwrap();
+        assert_eq!(f1["ok"], true);
+        assert_eq!(f1["ranges"][0]["start_line"], 0);
+        assert_eq!(f1["ranges"][0]["end_line"], 4);
+
+        // 3. Decorations projection into EditorDrawList
+        let d1: serde_json::Value = serde_json::from_str(&run_ape_decorations_with_core(
+            &store,
+            &cat,
+            &core,
+            "test-ape-view",
+            0,
+            5,
+        ))
+        .unwrap();
+        assert_eq!(d1["ok"], true);
+        assert_eq!(d1["items"][0]["line"], 2);
+        let list = crate::ui::code_editor::core::render::render(&core, &mut fs, 400.0, 300.0, None);
+        assert_eq!(list.decorations.len(), 1);
+        assert_eq!(list.decorations[0].text, "TODO");
+
+        // 4. Revoke clears APE fold regions & decorations
+        let revoked = store
+            .apply_with(cat.revision(), Command::Revoke("acme.view-pack"), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+        let f_rev: serde_json::Value = serde_json::from_str(&run_ape_folding_with_core(
+            &store,
+            &revoked,
+            &core,
+            "test-ape-view",
+            0,
+            0,
+        ))
+        .unwrap();
+        assert_eq!(f_rev["ok"], false);
+        let d_rev: serde_json::Value = serde_json::from_str(&run_ape_decorations_with_core(
+            &store,
+            &revoked,
+            &core,
+            "test-ape-view",
+            0,
+            5,
+        ))
+        .unwrap();
+        assert_eq!(d_rev["ok"], false);
+        let list_after =
+            crate::ui::code_editor::core::render::render(&core, &mut fs, 400.0, 300.0, None);
+        assert!(list_after.decorations.is_empty());
     }
 }
