@@ -2479,14 +2479,14 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
             out.push('\n');
         }
     }
-    own_helper_results(&parenthesize_multiline_operands(&rewrite_vm_natives(
-        &inline_back_api_contract(
+    own_helper_results(&parenthesize_multiline_operands(&rewrite_canvas_scene_bindings(
+        &rewrite_vm_natives(&inline_back_api_contract(
             project_root,
             &rewrite_optional_model_fields(
                 project_root,
                 &rewrite_bare_button_labels(&promote_view_interpolated_strings(&out)),
             ),
-        ),
+        )),
     )))
 }
 
@@ -8631,12 +8631,9 @@ fn normalize_widget_model_package(src: &str) -> String {
         let line_end = rest.find('\n').map(|i| i + 1).unwrap_or(rest.len());
         let line = &rest[..line_end];
         let consumed = match parse_model_field(line) {
-            Some(ModelField::Typed { indent, name, ty, .. }) if ty.starts_with("[]") => {
-                let out = format!(
-                    "{indent}var {name} List<{}>{}",
-                    &ty[2..],
-                    &line[line.trim_start().len() + "var ".len() + name.len() + 1 + ty.len()..]
-                );
+            Some(ModelField::Typed { indent, name, ty, rest }) if ty.starts_with("[]") => {
+                let nl = if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" };
+                let out = format!("{indent}var {name} List<{}>{rest}{nl}", &ty[2..]);
                 Some((out, line))
             }
             // 裸 `List`（无元素类型）与无类型空列表同样按 push 点定型：包面对

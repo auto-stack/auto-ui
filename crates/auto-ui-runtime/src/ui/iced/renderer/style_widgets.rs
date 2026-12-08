@@ -1273,6 +1273,12 @@ fn apply_row_style<M: Clone + Debug + 'static>(
         }
         if let Some(ref h) = is.height {
             r = r.height(iced_length(h));
+        } else if let Some(mh) = is.min_height {
+            if mh >= 9999.0 {
+                r = r.height(iced::Length::Fill);
+            } else {
+                r = r.height(iced::Length::Fixed(mh));
+            }
         }
         if let Some(ref a) = is.align_items {
             r = r.align_y(iced_alignment_vertical(*a));
@@ -1307,11 +1313,14 @@ fn apply_row_style<M: Clone + Debug + 'static>(
                 cont = cont.width(iced_length(w));
             }
             let row_height_fill =
-                matches!(is.height, Some(IcedSize::Full | IcedSize::FillPortion(_)));
+                matches!(is.height, Some(IcedSize::Full | IcedSize::FillPortion(_)))
+                    || is.min_height.is_some_and(|mh| mh >= 9999.0);
             if row_height_fill {
                 cont = cont.height(iced::Length::Fill);
             } else if let Some(ref h) = is.height {
                 cont = cont.height(iced_length(h));
+            } else if let Some(mh) = is.min_height {
+                cont = cont.height(iced::Length::Fixed(mh));
             }
         }
         if let Some(mw) = row_max_width {
@@ -1338,11 +1347,14 @@ fn apply_row_style<M: Clone + Debug + 'static>(
                 cont = cont.width(iced_length(w));
             }
             let row_height_fill =
-                matches!(is.height, Some(IcedSize::Full | IcedSize::FillPortion(_)));
+                matches!(is.height, Some(IcedSize::Full | IcedSize::FillPortion(_)))
+                    || is.min_height.is_some_and(|mh| mh >= 9999.0);
             if row_height_fill {
                 cont = cont.height(iced::Length::Fill);
             } else if let Some(ref h) = is.height {
                 cont = cont.height(iced_length(h));
+            } else if let Some(mh) = is.min_height {
+                cont = cont.height(iced::Length::Fixed(mh));
             }
         }
         if let Some(mw) = row_max_width {

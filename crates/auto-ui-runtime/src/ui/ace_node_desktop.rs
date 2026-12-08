@@ -3123,6 +3123,29 @@ fn unsupported_widget_condition(
     })
 }
 
+fn view_needs_package_lane(items: &[ace_core::source::age_component::ComponentViewItem]) -> bool {
+    use ace_core::source::age_component::{ComponentEntryValue, ComponentViewItem};
+    items.iter().any(|item| match item {
+        ComponentViewItem::For(_) => true,
+        ComponentViewItem::Cond(condition) => {
+            view_needs_package_lane(&condition.then_items)
+                || view_needs_package_lane(&condition.else_items)
+        }
+        ComponentViewItem::Element(element) => {
+            matches!(element.tag.as_str(), "input" | "textarea")
+                || element.items.iter().any(|child| {
+                    matches!(
+                        child,
+                        ComponentViewItem::Entry(entry)
+                            if matches!(entry.value, ComponentEntryValue::If { .. })
+                    )
+                })
+                || view_needs_package_lane(&element.items)
+        }
+        _ => false,
+    })
+}
+
 fn cond_atom(
     expr: &ace_core::source::ast::Expr,
     states: &[(String, AceStateValue)],
@@ -3746,7 +3769,15 @@ impl NodeDesktopBridge {
             }
         }
         if ace_core::source::age_component::project_component_candidates(src)
-            .is_ok_and(|nodes| nodes.iter().any(ace_core::source::age_component::node_needs_package_view_data_lane))
+            .is_ok_and(|nodes| {
+                nodes.iter().any(ace_core::source::age_component::node_needs_package_view_data_lane)
+                    || (nodes.first().is_some_and(|n| n.name.name == "App")
+                        && nodes.iter().any(|n| {
+                            unsupported_widget_condition(&n.view.tree, false).is_some()
+                                || view_needs_package_lane(&n.view.tree)
+                                || n.fields.iter().any(|f| f.name == "interval")
+                        }))
+            })
         {
             let units = vec![ace_core::source::packages::PackageModuleInput {
                 package: "app".into(),

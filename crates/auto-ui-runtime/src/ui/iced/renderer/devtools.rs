@@ -2793,8 +2793,11 @@ pub(super) fn extract_view_style<M: Clone + std::fmt::Debug>(
         AbstractView::Rich { style, .. } => style.as_ref(),
         // Plan 422: Popover 的 chrome 在 content 上(anchor 各自带)。
         AbstractView::Popover { .. } => None,
-        // Plan 484: MouseArea 的 style(尺寸/定位类)参与 absolute/z 判定。
-        AbstractView::MouseArea { style, .. } => style.as_ref(),
+        // Plan 484: MouseArea 的 style(尺寸/定位类)参与 absolute/z 判定；若未自带，
+        // 透传内部 content 的 style（如带 onclick 的像素格）。
+        AbstractView::MouseArea { content, style, .. } => {
+            style.as_ref().or_else(|| extract_view_style(content))
+        }
         // PLAN-009 P1: terminal 的 style 参与常规定位/边距判定。
         AbstractView::Terminal { style, .. } => style.as_ref(),
         AbstractView::ManagedScrollContent { .. } => None,

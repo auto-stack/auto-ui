@@ -1536,6 +1536,7 @@ pub fn convert_color(color: &Color) -> iced::Color {
         // Plan 370 D-GAP-2/D-GAP-5: semantic colors use dark-mode + accent-aware RGB
         Color::Primary
         | Color::Secondary
+        | Color::Accent
         | Color::Background
         | Color::Surface
         | Color::Muted
@@ -1548,6 +1549,7 @@ pub fn convert_color(color: &Color) -> iced::Color {
         | Color::Info
         | Color::OnPrimary
         | Color::OnSecondary
+        | Color::OnAccent
         | Color::OnBackground
         | Color::OnSurface
         | Color::OnDestructive

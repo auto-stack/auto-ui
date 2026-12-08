@@ -326,6 +326,7 @@ impl Color {
             // 主题真源在 theme.rs;light 值随 stella 暖纸系同步。)
             Color::Primary => (99, 102, 241),         // indigo-500
             Color::Secondary => (139, 92, 246),       // violet-500
+            Color::Accent => (232, 226, 214),         // 暖纸 accent
             Color::Background => (245, 241, 232),     // 暖纸 #f5f1e8(Plan 518)
             Color::Surface => (251, 248, 242),        // #fbf8f2(Plan 518)
             Color::Popover => (255, 255, 255),        // zinc light popover 纯白(PLAN-695)
@@ -338,6 +339,7 @@ impl Color {
             Color::Info => (59, 130, 246),            // blue-500
             Color::OnPrimary => (248, 250, 252),      // light primary foreground in light mode
             Color::OnSecondary => (42, 39, 35),       // 墨色暖黑 #2a2723(Plan 518)
+            Color::OnAccent => (42, 39, 35),          // 墨色暖黑 #2a2723
             Color::OnDestructive => (248, 250, 252),  // white text on destructive red
             Color::OnBackground => (42, 39, 35),      // 墨色 #2a2723(Plan 518)
             Color::Border => (227, 221, 209),         // 暖灰 #e3ddd1(Plan 518)

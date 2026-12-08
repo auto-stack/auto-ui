@@ -1,0 +1,6 @@
+name: "ace-node-counter"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "ACE Node Counter"
+window: "800x600"

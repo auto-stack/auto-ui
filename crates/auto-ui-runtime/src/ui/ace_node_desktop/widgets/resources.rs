@@ -7,7 +7,7 @@ use auto_media_core::image_pipeline::{
     global_media_registry, media_uri, queue_media_path, MediaAssetTicket, MediaPriority,
 };
 
-use super::{literal, CountingTexts, Renderer, WidgetView};
+use super::{expression, literal, CountingTexts, Renderer, WidgetView};
 use crate::ui::style::{SizeValue, StyleClass};
 use crate::ui::{Style, View};
 
@@ -160,7 +160,8 @@ impl Renderer<'_> {
             element.tag.as_str(),
             "imagesurface" | "image-surface" | "image_surface"
         );
-        let source = self.image_source(literal(element, "src").unwrap_or_default(), surface);
+        let src_expr = expression(element, "src").and_then(|expr| self.display(expr));
+        let source = self.image_source(src_expr.as_deref().unwrap_or_default(), surface);
         let fit = literal(element, "fit").unwrap_or("contain");
         if surface {
             let mut surface = View::image_surface(source);

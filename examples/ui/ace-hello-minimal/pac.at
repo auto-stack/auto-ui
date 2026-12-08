@@ -1,0 +1,6 @@
+name: "ace-hello-minimal"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "ACE Hello Minimal"
+window: "800x600"

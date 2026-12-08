@@ -56,6 +56,25 @@ pub struct StretchLine<'a, Message> {
     fill_height: bool,
 }
 
+/// Separate widget trees for width-probe and measure passes so `tree.children`
+/// (which holds the live `Paragraph` handles drawn into `window.renderer.layers`)
+/// is only laid out once per frame at its final bounded size.
+struct StretchLineState {
+    measure_trees: Vec<Tree>,
+}
+
+fn sync_measure_trees<Message>(measure_trees: &mut Vec<Tree>, children: &[Element<'_, Message>]) {
+    if measure_trees.len() > children.len() {
+        measure_trees.truncate(children.len());
+    }
+    for (tree, child) in measure_trees.iter_mut().zip(children.iter()) {
+        tree.diff(child);
+    }
+    for child in children.iter().skip(measure_trees.len()) {
+        measure_trees.push(Tree::new(child));
+    }
+}
+
 /// 行高解析：`fill_height` 且入射上限有界 → 上限（定高行吃满 flex-grow
 /// 分配空间）；否则 auto 语义——内容高，仅被有界上限压矮（无界保持内容高，
 /// scroll 内容臂不塌缩也不越权撑满）。纯函数便于单测。
@@ -82,6 +101,16 @@ fn fill_portion(length: Length) -> f32 {
 impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer>
     for StretchLine<'_, Message>
 {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<StretchLineState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(StretchLineState {
+            measure_trees: self.children.iter().map(Tree::new).collect(),
+        })
+    }
+
     fn size(&self) -> Size<Length> {
         Size {
             width: Length::Shrink,
@@ -95,6 +124,8 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer>
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(&self.children);
+        let state = tree.state.downcast_mut::<StretchLineState>();
+        sync_measure_trees(&mut state.measure_trees, &self.children);
     }
 
     fn layout(
@@ -106,6 +137,10 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer>
         let n = self.children.len();
         if n == 0 {
             return layout::Node::new(Size::ZERO);
+        }
+        let state = tree.state.downcast_mut::<StretchLineState>();
+        if state.measure_trees.len() != n {
+            sync_measure_trees(&mut state.measure_trees, &self.children);
         }
         let max = limits.max();
         let avail_w = max.width.max(0.0);
@@ -148,7 +183,7 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer>
                 let node =
                     child
                         .as_widget_mut()
-                        .layout(&mut tree.children[i], renderer, &child_limits);
+                        .layout(&mut state.measure_trees[i], renderer, &child_limits);
                 let w = node.size().width;
                 available -= w;
                 final_w[i] = w;
@@ -192,7 +227,7 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer>
             );
             let node = child
                 .as_widget_mut()
-                .layout(&mut tree.children[i], renderer, &child_limits);
+                .layout(&mut state.measure_trees[i], renderer, &child_limits);
             natural_h = natural_h.max(node.size().height);
             if probe {
                 eprintln!(

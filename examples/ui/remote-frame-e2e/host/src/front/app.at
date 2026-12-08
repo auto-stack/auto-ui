@@ -31,7 +31,7 @@ widget App {
     }
 
     on {
-        LocalInc -> {
+        .LocalInc -> {
             .local = .local + 1
         }
     }

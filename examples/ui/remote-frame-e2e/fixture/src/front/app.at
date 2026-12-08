@@ -40,10 +40,10 @@ widget RfFixture {
     }
 
     on {
-        Inc -> {
+        .Inc -> {
             .count = .count + 1
         }
-        Reset -> {
+        .Reset -> {
             .count = 0
         }
     }

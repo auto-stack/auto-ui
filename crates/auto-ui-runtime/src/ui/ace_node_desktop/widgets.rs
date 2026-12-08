@@ -1437,6 +1437,31 @@ impl Renderer<'_> {
         el: &ComponentViewElement,
         classes: &mut String,
     ) -> Result<(), String> {
+        for item in &el.items {
+            if let ace_core::source::age_component::ComponentViewItem::Entry(entry) = item {
+                if matches!(entry.key.as_str(), "style" | "class") {
+                    if let ace_core::source::age_component::ComponentEntryValue::If {
+                        cond,
+                        then_value,
+                        else_value,
+                        ..
+                    } = &entry.value
+                    {
+                        let chosen = if super::eval_view_cond(cond, self.values)? {
+                            then_value
+                        } else {
+                            else_value
+                        };
+                        if let ExprKind::StrLit(value) = &chosen.kind {
+                            if !classes.is_empty() {
+                                classes.push(' ');
+                            }
+                            classes.push_str(value);
+                        }
+                    }
+                }
+            }
+        }
         for part in conditional_classes(el) {
             let value = match part {
                 ComponentClassPart::Value(value) => value,
@@ -1851,11 +1876,19 @@ impl Renderer<'_> {
                 if let Some(label) = label.and_then(|expr| self.display(expr)) {
                     // PLAN-132：标题/正文的字号字重前景取共用默认表；容器已带同一
                     // 类串（间距在外层），文字这里只取排版部分。
-                    let heading = match auto_ui_compiler::style::base_defaults::tag_default(&el.tag) {
-                        Some(_) if matches!(el.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "text" | "label") => "",
-                        _ => "text-foreground",
+                    let label_view = if matches!(
+                        el.tag.as_str(),
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "text" | "label" | "span"
+                    ) && !classes.is_empty()
+                    {
+                        View::text_styled(label, classes)
+                    } else {
+                        let heading = match auto_ui_compiler::style::base_defaults::tag_default(&el.tag) {
+                            Some(_) if matches!(el.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "text" | "label") => "",
+                            _ => "text-foreground",
+                        };
+                        if heading.is_empty() { View::text(label) } else { View::text_styled(label, heading) }
                     };
-                    let label_view = if heading.is_empty() { View::text(label) } else { View::text_styled(label, heading) };
                     children.insert(0, label_view);
                 }
                 if let Some(axes) = scroll_axes(el, classes) {
@@ -1915,7 +1948,7 @@ impl Renderer<'_> {
                 let is_row = match rederive_layout(Some(&parsed)) {
                     Some(RederivedLayout::Row) => true,
                     Some(RederivedLayout::Column) => false,
-                    _ => matches!(el.tag.as_str(), "row" | "tr"),
+                    _ => matches!(el.tag.as_str(), "row" | "tr" | "table-row"),
                 };
                 // PLAN-132：行/列默认间距 16（共用表的 `gap-4`；Iced 渲染器不消费
                 // Gap 类，显式写入 spacing）。显式 gap-* 照旧生效，否则保持 8。

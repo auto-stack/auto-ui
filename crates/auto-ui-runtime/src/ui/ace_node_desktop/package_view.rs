@@ -68,6 +68,7 @@ pub(super) fn owns_viewport(frame: &PackageFrame) -> bool {
             .rev()
             .find_map(|class| match class {
                 StyleClass::Height(size) => Some(matches!(size, SizeValue::Full | SizeValue::Screen)),
+                StyleClass::MinHeight(mh) => Some(*mh >= 9999.0),
                 _ => None,
             })
             .unwrap_or(false)
@@ -727,7 +728,26 @@ impl FrameView<'_> {
                 src: format!("lucide:{}", prop(element, "name").unwrap_or_default()),
                 style,
             },
-            "text" | "span" | "h1" | "h2" | "h3" | "th" | "td"
+            "image" => {
+                let src = prop(element, "src").unwrap_or_default().to_owned();
+                let fit = prop(element, "fit").unwrap_or("contain");
+                let fit_class = match fit {
+                    "cover" => "object-cover",
+                    "fill" => "object-fill",
+                    "none" => "object-none",
+                    "scale-down" => "object-scale-down",
+                    _ => "object-contain",
+                };
+                let mut merged = style.unwrap_or_default();
+                if let Ok(extra) = Style::parse(fit_class) {
+                    merged.classes.extend(extra.classes);
+                }
+                View::Image {
+                    src,
+                    style: Some(merged),
+                }
+            }
+            "text" | "span" | "h1" | "h2" | "h3" | "th" | "td" | "table-head" | "table-cell"
             | "alert-dialog-title" | "alert-dialog-description" | "dialog-title" | "dialog-description"
                 if children.is_empty() =>
             {
@@ -757,7 +777,7 @@ impl FrameView<'_> {
                 View::container(block).with_style(style.unwrap_or_default()).build()
             }
             // PLAN-132：表格单元格是带内边距与下分隔线的容器，表头取 muted 底。
-            "th" | "td" if children.is_empty() => {
+            "th" | "td" | "table-head" | "table-cell" if children.is_empty() => {
                 let text = label.unwrap_or_default().to_owned();
                 let text_style = Style::parse("text-sm text-foreground").ok();
                 View::container(View::Text { content: text, style: text_style, selectable: false })
@@ -796,7 +816,7 @@ impl FrameView<'_> {
                     children.insert(0, View::text(label.to_owned()));
                 }
                 let layout = rederive_layout(style.as_ref()).unwrap_or(match tag {
-                    "row" | "tr" | "mouse-area" | "alert-dialog-footer" | "dialog-footer" => RederivedLayout::Row,
+                    "row" | "tr" | "table-row" | "mouse-area" | "alert-dialog-footer" | "dialog-footer" => RederivedLayout::Row,
                     "grid" => RederivedLayout::Grid {
                         cols: prop(element, "cols").or_else(|| prop(element, "columns"))
                             .and_then(|cols| cols.parse::<u16>().ok()).map_or(1, |cols| usize::from(cols.max(1))),
