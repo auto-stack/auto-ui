@@ -2831,6 +2831,30 @@ pub(super) fn discover_and_append_front_packages(
     Ok(package_paths)
 }
 
+fn back_dir_at_files(app_at: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let root = super::ace_source_prep::project_root_of(app_at).join("src/back");
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("at") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 #[test]
 fn desktop_view_loop_keeps_item_order_and_optional_index() {
@@ -4275,23 +4299,93 @@ impl NodeDesktopBridge {
         instances: usize,
         rewrite: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_app_in(app_at, instances, rewrite, dir.as_deref())
+    }
+
+    pub(super) fn load_app_in(
+        app_at: &std::path::Path,
+        instances: usize,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         on_widget_stack("compile", || {
-            let source = std::fs::read_to_string(app_at)
-                .map_err(|error| format!("ace.app.source: {}: {error}", app_at.display()))?;
+            let guest_active =
+                super::ace_ac_guest::engine_selected() || super::ace_a2r_guest::engine_selected();
             let modules = front_route_modules(app_at)?;
+            let back_files = back_dir_at_files(app_at);
+            let rewrite_probe = rewrite("/api/__ace_cache_probe__");
+            if let Some(dir) = cache_dir.filter(|_| !guest_active) {
+                if let Some((restored, backend)) = super::ace_package_bridge::cache::try_restore_app_fast_at(
+                    dir,
+                    app_at,
+                    &rewrite_probe,
+                    &modules,
+                    &back_files,
+                ) {
+                    let (engine, node) = PackageStateEngine::from_restored(
+                        "app::app",
+                        LegacyWidgetAlias::Accept,
+                        restored,
+                    );
+                    let mut bridge = Self::from_package_engine(engine, node, "app::app", instances, None)?;
+                    Self::attach_app_backend(&mut bridge, backend)?;
+                    return Ok(bridge);
+                }
+            }
+
+            let read_guard = super::ace_package_bridge::cache::begin_app_read_recording();
+            let source = crate::ui::ace_package_bridge::cache::read_watched_string(app_at)
+                .map_err(|error| format!("ace.app.source: {}: {error}", app_at.display()))?;
             let (units, paths) =
                 super::ace_route::front_package_units_with(app_at, &source, &modules, rewrite)?;
-            Self::load_front_package(app_at, units, instances, paths, rewrite)
+            let (bridge, backend) =
+                Self::load_front_package_in(app_at, units, instances, paths, rewrite, cache_dir)?;
+            let watched_paths = read_guard.finish();
+
+            if let Some(dir) = cache_dir.filter(|_| !guest_active && bridge.routes.is_none()) {
+                if let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() {
+                    if engine.has_checked_view() && engine.has_live_package() {
+                        if let Some(pkg_key) = engine.cache_key() {
+                            super::ace_package_bridge::cache::save_app_fast_at(
+                                dir,
+                                app_at,
+                                &rewrite_probe,
+                                "app::app",
+                                pkg_key,
+                                backend.as_deref(),
+                                &modules,
+                                &back_files,
+                                &watched_paths,
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(bridge)
         })
     }
 
     fn load_front_package(
         app_at: &std::path::Path,
+        units: Vec<PackageModuleInput>,
+        instances: usize,
+        paths: RouteModulePaths,
+        rewrite: &(dyn Fn(&str) -> String + Sync),
+    ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_front_package_in(app_at, units, instances, paths, rewrite, dir.as_deref())
+            .map(|(bridge, _)| bridge)
+    }
+
+    fn load_front_package_in(
+        app_at: &std::path::Path,
         mut units: Vec<PackageModuleInput>,
         instances: usize,
         mut paths: RouteModulePaths,
         rewrite: &(dyn Fn(&str) -> String + Sync),
-    ) -> Result<Self, String> {
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<(Self, Option<std::path::PathBuf>), String> {
         super::ace_source_prep::resolve_useweb_in_package_units(
             app_at,
             &mut units,
@@ -4336,7 +4430,16 @@ impl NodeDesktopBridge {
             // `append_contract` 看不到导入；仍按工程入口挂上受检后端会话。
             None => super::ace_back_api_legacy::back_api_entry(app_at),
         };
-        let mut bridge = Self::load_prepared_package_paths(units, "app::app", instances, paths)?;
+        let mut bridge =
+            Self::load_prepared_package_paths_in(units, "app::app", instances, paths, cache_dir)?;
+        Self::attach_app_backend(&mut bridge, backend.clone())?;
+        Ok((bridge, backend))
+    }
+
+    fn attach_app_backend(
+        bridge: &mut Self,
+        backend: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
         if let Some(back_entry) = backend {
             let spec = crate::back_proxy::SessionSpec {
                 app_id: "checked-desktop".into(),
@@ -4375,7 +4478,7 @@ impl NodeDesktopBridge {
                 _ => {}
             }
         }
-        Ok(bridge)
+        Ok(())
     }
 
     fn load_package_paths(
@@ -4389,7 +4492,8 @@ impl NodeDesktopBridge {
         // prep 同一映射）；否则受检 AGE 停在 model 形态或
         // `storage calls require the owning host`。
         let units = super::ace_source_prep::prepare_store_units(units);
-        Self::load_prepared_package_paths(units, entry, instances, paths)
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_prepared_package_paths_in(units, entry, instances, paths, dir.as_deref())
     }
 
     pub(super) fn load_prepared_package_paths(
@@ -4397,6 +4501,17 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
         paths: RouteModulePaths,
+    ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_prepared_package_paths_in(units, entry, instances, paths, dir.as_deref())
+    }
+
+    pub(super) fn load_prepared_package_paths_in(
+        units: Vec<PackageModuleInput>,
+        entry: &str,
+        instances: usize,
+        paths: RouteModulePaths,
+        cache_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let unit = units
             .iter()
@@ -4408,7 +4523,7 @@ impl NodeDesktopBridge {
             .ok_or_else(|| "no AGE node candidate in the entry module".to_string())?;
         // A desktop session admits only the page it is about to mount.
         let Some(table) = RouteTable::from_root(node, &units, unit, false)? else {
-            return Self::load_package_leaf(units, entry, instances);
+            return Self::load_package_leaf_in(units, entry, instances, cache_dir);
         };
         let prepared =
             super::ace_route::prepare_page(&unit.source, &candidates, Some(&Default::default()))?;
@@ -4424,7 +4539,7 @@ impl NodeDesktopBridge {
                 &mut shell_units,
             )?;
         }
-        let mut bridge = Self::load_package_leaf(shell_units, entry, instances)?;
+        let mut bridge = Self::load_package_leaf_in(shell_units, entry, instances, cache_dir)?;
         let links = if bridge.uses_checked_package_view_projection() {
             Vec::new()
         } else {
@@ -4447,12 +4562,35 @@ impl NodeDesktopBridge {
         entry: &str,
         instances: usize,
     ) -> Result<Self, String> {
+        let dir = super::ace_package_bridge::cache::resolve_cache_dir();
+        Self::load_package_leaf_in(units, entry, instances, dir.as_deref())
+    }
+
+    pub(super) fn load_package_leaf_in(
+        units: Vec<PackageModuleInput>,
+        entry: &str,
+        instances: usize,
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         if instances == 0 {
             return Err("a package bridge needs at least one instance".to_string());
         }
         let ac_units = units.clone();
-        let (mut engine, node) =
-            PackageStateEngine::new_with_root(units, entry, LegacyWidgetAlias::Accept)?;
+        let (engine, node) =
+            PackageStateEngine::new_with_root_in(units, entry, LegacyWidgetAlias::Accept, cache_dir)?;
+        Self::from_package_engine(engine, node, entry, instances, Some(ac_units))
+    }
+
+    fn from_package_engine(
+        mut engine: PackageStateEngine,
+        node: super::ace_package_bridge::RootNodeMeta,
+        entry: &str,
+        instances: usize,
+        ac_units: Option<Vec<PackageModuleInput>>,
+    ) -> Result<Self, String> {
+        if instances == 0 {
+            return Err("a package bridge needs at least one instance".to_string());
+        }
         let checked = engine.has_checked_view();
         let mut shape = ViewShape::default();
         if !checked {
@@ -4563,25 +4701,27 @@ impl NodeDesktopBridge {
             route_requests: VecDeque::new(),
             route_activation: None,
             sqlite_bridge: None,
-            package_units: Some(ac_units.clone()),
+            package_units: ac_units.clone(),
             package_entry: Some(entry.to_string()),
             a2r_overlay: None,
             ac_file_bindings,
             checked_package_view_source: checked,
         };
-        if super::ace_ac_guest::engine_selected() {
-            bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
-        } else if super::ace_a2r_guest::engine_selected() {
-            // Keep the package engine (full view/text projection) and layer
-            // the A2R module on top for state/handlers.
-            let overlay = super::ace_a2r_guest::A2rGuestEngine::load_package(
-                &ac_units,
-                entry,
-                instances,
-                None,
-                super::ace_a2r_guest::SourceBinding::Require,
-            )?;
-            bridge.a2r_overlay = Some(overlay);
+        if let Some(ac_units) = ac_units {
+            if super::ace_ac_guest::engine_selected() {
+                bridge.adopt_ac_guest_package(&ac_units, entry, instances)?;
+            } else if super::ace_a2r_guest::engine_selected() {
+                // Keep the package engine (full view/text projection) and layer
+                // the A2R module on top for state/handlers.
+                let overlay = super::ace_a2r_guest::A2rGuestEngine::load_package(
+                    &ac_units,
+                    entry,
+                    instances,
+                    None,
+                    super::ace_a2r_guest::SourceBinding::Require,
+                )?;
+                bridge.a2r_overlay = Some(overlay);
+            }
         }
         Ok(bridge)
     }
@@ -9321,5 +9461,125 @@ node BytecodeCounter {
         ));
         bridge.close_session().expect("close_session");
         assert!(super::host_session_stats(session).expect("stats").closed);
+    }
+
+    #[test]
+    fn app_fast_cache_hits_and_invalidates_on_edit_or_new_file() {
+        use std::path::PathBuf;
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let proj = std::env::temp_dir().join(format!("auto-ui-fast-proj-{uniq}"));
+        let cache = std::env::temp_dir().join(format!("auto-ui-fast-cache-{uniq}"));
+        let front = proj.join("src/front");
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        std::fs::write(proj.join("pac.at"), "name: \"fast-demo\"\nversion: \"1.0.0\"\n").unwrap();
+        let store_path = front.join("counter_store.at");
+        std::fs::write(
+            &store_path,
+            r#"
+store CounterStore {
+    model { var count int = 10 }
+    msg { Inc }
+    on { .Inc -> { .count += 1 } }
+}
+"#,
+        )
+        .unwrap();
+        let app_at = front.join("app.at");
+        std::fs::write(
+            &app_at,
+            r#"
+use counter_store: CounterStore
+widget App {
+    msg { Tick }
+    model { var interval int = 100 }
+    on { .Tick -> { store.Inc() } }
+    view { text f"count:${.store.count}" {} }
+}
+"#,
+        )
+        .unwrap();
+
+        let id_rewrite = |s: &str| s.to_string();
+        let modules = super::front_route_modules(&app_at).unwrap();
+        let back_files: Vec<PathBuf> = Vec::new();
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules,
+            &back_files,
+        )
+        .is_none());
+
+        // 1. Cold load populates both ManagedStore and AppFastManifest.
+        let mut cold = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+            .expect("cold load_app_in");
+        cold.open().unwrap();
+        let cold_states = cold.states(0).unwrap();
+        cold.close_session().unwrap();
+        assert!(cold_states.iter().any(|(k, v)| k.ends_with("count") && v == &super::AceStateValue::Int(10)));
+
+        // 2. Fast manifest now hits cleanly before warm load_app_in.
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules,
+            &back_files,
+        )
+        .is_some());
+
+        let mut warm = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+            .expect("warm load_app_in");
+        warm.open().unwrap();
+        assert_eq!(warm.states(0).unwrap(), cold_states);
+        warm.close_session().unwrap();
+
+        // 3. Editing a watched front store file invalidates AppFastManifest and recompiles new state.
+        std::fs::write(
+            &store_path,
+            r#"
+store CounterStore {
+    model { var count int = 42 }
+    msg { Inc }
+    on { .Inc -> { .count += 1 } }
+}
+"#,
+        )
+        .unwrap();
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules,
+            &back_files,
+        )
+        .is_none());
+        let mut edited = super::NodeDesktopBridge::load_app_in(&app_at, 1, &id_rewrite, Some(&cache))
+            .expect("edited load_app_in");
+        edited.open().unwrap();
+        assert!(edited.states(0).unwrap().iter().any(|(k, v)| k.ends_with("count") && v == &super::AceStateValue::Int(42)));
+        edited.close_session().unwrap();
+
+        // 4. Adding a brand-new .at file under src/front invalidates AppFastManifest immediately.
+        std::fs::write(front.join("extra.at"), "pub fn helper() int { 1 }\n").unwrap();
+        let modules_after = super::front_route_modules(&app_at).unwrap();
+        assert!(crate::ui::ace_package_bridge::cache::try_restore_app_fast_at(
+            &cache,
+            &app_at,
+            "/api/__ace_cache_probe__",
+            &modules_after,
+            &back_files,
+        )
+        .is_none());
+
+        let _ = std::fs::remove_dir_all(&proj);
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }

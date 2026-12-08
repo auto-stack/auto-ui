@@ -70,7 +70,7 @@ fn ac_page_modules(app: &Path, source: &str) -> Result<Vec<PathBuf>, String> {
                 continue;
             };
             if selected.insert(path.clone()) {
-                let source = std::fs::read_to_string(path)
+                let source = crate::ui::ace_package_bridge::cache::read_watched_string(path)
                     .map_err(|error| format!("ace.route.module: {}: {error}", path.display()))?;
                 queue.push(source);
             }
@@ -126,7 +126,7 @@ fn ac_page_component_modules(
     // `true` = already inside the components package.
     let mut queue: Vec<(bool, String)> = vec![(false, source.to_string())];
     for module in page_modules {
-        if let Ok(src) = std::fs::read_to_string(module) {
+        if let Ok(src) = crate::ui::ace_package_bridge::cache::read_watched_string(module) {
             queue.push((false, src));
         }
     }
@@ -146,7 +146,7 @@ fn ac_page_component_modules(
             if !path.is_file() || !selected.insert(path.clone()) {
                 continue;
             }
-            let source = std::fs::read_to_string(&path)
+            let source = crate::ui::ace_package_bridge::cache::read_watched_string(&path)
                 .map_err(|error| format!("ace.route.module: {}: {error}", path.display()))?;
             queue.push((true, source));
         }
@@ -236,7 +236,7 @@ pub(super) fn front_package_units_with(
     let mut units = vec![unit("app".into(), source.into())];
     for module in modules {
         if let Some(id) = module.file_stem().and_then(|name| name.to_str()) {
-            let source = std::fs::read_to_string(module)
+            let source = crate::ui::ace_package_bridge::cache::read_watched_string(module)
                 .map_err(|error| format!("ace.route.module: {}: {error}", module.display()))?;
             units.push(unit(id.into(), source));
             paths.insert(format!("app::{id}"), module.clone());
@@ -251,7 +251,7 @@ pub fn ac_page_units(
     app: &Path,
     rewrite: &(dyn Fn(&str) -> String + Sync),
 ) -> Result<(Vec<PackageModuleInput>, String), String> {
-    let source = std::fs::read_to_string(app)
+    let source = crate::ui::ace_package_bridge::cache::read_watched_string(app)
         .map_err(|error| format!("ace.route.source: {}: {error}", app.display()))?;
     // PLAN-1097 T-03b P-01: the AC page entry carries the page's reachable
     // module closure, not every sibling page (an unrelated sibling's binding
@@ -269,7 +269,7 @@ pub fn ac_page_units(
         for path in &component_modules {
             let relative = path.strip_prefix(&components_dir).unwrap_or(path);
             let id = relative.with_extension("").to_string_lossy().replace(['/', '\\'], ".");
-            let raw = std::fs::read_to_string(path)
+            let raw = crate::ui::ace_package_bridge::cache::read_watched_string(path)
                 .map_err(|error| format!("ace.route.module: {}: {error}", path.display()))?;
             units.push(PackageModuleInput {
                 package: "components".into(),

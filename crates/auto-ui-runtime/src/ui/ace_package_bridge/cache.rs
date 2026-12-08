@@ -1,7 +1,8 @@
 //! Host-side `ManagedStore` persistent cache for `PackageStateEngine` & `LivePackage`
 //! (Design 76 §4.1 / PLAN-160).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,6 +10,7 @@ use std::time::Instant;
 use ace_av::age_component::LegacyWidgetAlias;
 use ace_av::age_package::live_session::{
     compute_widget_package_cache_key, WidgetCacheStore, WidgetProgram,
+    WIDGET_PROGRAM_CACHE_VERSION,
 };
 use ace_core::atom_text::Span;
 use ace_core::source::age_component::ImportedStore;
@@ -20,6 +22,7 @@ use ace_core::source::age_package::{
 use ace_core::source::packages::PackageModuleInput;
 use auto_ui_dialect::preferences::PreferenceBinding;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::file_directory::FileDirectoryBinding;
 use super::file_mutation::FileMutationBinding;
@@ -28,8 +31,69 @@ use super::live::LivePackage;
 use super::RootNodeMeta;
 
 const BRIDGE_CACHE_VERSION: &str = "au-bridge/v1";
+const APP_FAST_CACHE_VERSION: &str = "au-app-fast/v1";
 
-pub(super) struct RestoredBridge {
+thread_local! {
+    static APP_READ_WATCHER: RefCell<Option<BTreeSet<PathBuf>>> = const { RefCell::new(None) };
+}
+
+pub(in crate::ui) struct AppReadGuard(bool);
+
+pub(in crate::ui) fn begin_app_read_recording() -> AppReadGuard {
+    let installed = APP_READ_WATCHER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(BTreeSet::new());
+            true
+        } else {
+            false
+        }
+    });
+    AppReadGuard(installed)
+}
+
+impl AppReadGuard {
+    pub(in crate::ui) fn finish(mut self) -> BTreeSet<PathBuf> {
+        let out = if self.0 {
+            APP_READ_WATCHER.with(|cell| cell.borrow_mut().take()).unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        self.0 = false;
+        out
+    }
+}
+
+impl Drop for AppReadGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            APP_READ_WATCHER.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            self.0 = false;
+        }
+    }
+}
+
+pub(in crate::ui) fn record_watched_file(path: &Path) {
+    APP_READ_WATCHER.with(|cell| {
+        if let Some(set) = cell.borrow_mut().as_mut() {
+            let normalized = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            set.insert(normalized);
+        }
+    });
+}
+
+pub(in crate::ui) fn read_watched_string(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let p = path.as_ref();
+    let content = std::fs::read_to_string(p)?;
+    record_watched_file(p);
+    Ok(content)
+}
+
+pub(in crate::ui) struct RestoredBridge {
+    pub(super) pkg_key: String,
+    pub(super) restore_verify_ms: u64,
     pub(super) entry_node: usize,
     pub(super) event_anchor: Span,
     pub(super) message_spans: BTreeMap<String, Span>,
@@ -171,7 +235,7 @@ fn cache_diag_enabled() -> bool {
     std::env::var_os("AUTO_AV_CACHE_DIAG").is_some()
 }
 
-pub(super) fn resolve_cache_dir() -> Option<PathBuf> {
+pub(in crate::ui) fn resolve_cache_dir() -> Option<PathBuf> {
     if std::env::var("AUTO_AV_CACHE")
         .ok()
         .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
@@ -575,6 +639,16 @@ pub(super) fn try_restore_bridge_at(
     alias: LegacyWidgetAlias,
     capabilities: &[String],
 ) -> Option<RestoredBridge> {
+    let pkg_key = package_cache_key(units, entry, alias, capabilities);
+    try_restore_bridge_by_key(dir, &pkg_key, entry, true)
+}
+
+pub(super) fn try_restore_bridge_by_key(
+    dir: &Path,
+    pkg_key: &str,
+    entry: &str,
+    emit_diag: bool,
+) -> Option<RestoredBridge> {
     let total_start = Instant::now();
     let store = match WidgetCacheStore::open(dir) {
         Ok(store) => store,
@@ -585,8 +659,7 @@ pub(super) fn try_restore_bridge_at(
             return None;
         }
     };
-    let pkg_key = package_cache_key(units, entry, alias, capabilities);
-    let (program, extra_meta, stats) = WidgetProgram::restore_from_cache_or_miss(&store, &pkg_key)?;
+    let (program, extra_meta, stats) = WidgetProgram::restore_from_cache_or_miss(&store, pkg_key)?;
     let Some(meta_bytes) = extra_meta else {
         if cache_diag_enabled() {
             eprintln!("[ace-cache] manifest missing bridge extra_meta for `{entry}`");
@@ -631,7 +704,7 @@ pub(super) fn try_restore_bridge_at(
         view_items: Vec::new(),
     };
 
-    if cache_diag_enabled() {
+    if emit_diag && cache_diag_enabled() {
         eprintln!(
             "[ace-cache] HIT entry={} units={} restore_verify_ms={} total_ms={} dir={}",
             entry,
@@ -643,6 +716,8 @@ pub(super) fn try_restore_bridge_at(
     }
 
     Some(RestoredBridge {
+        pkg_key: pkg_key.to_owned(),
+        restore_verify_ms: stats.restore_verify_ms,
         entry_node: meta.entry_node,
         event_anchor: Span {
             start: meta.event_anchor.0,
@@ -700,9 +775,9 @@ pub(super) struct SaveBridgeInput<'a> {
     pub(super) compile_ms: u64,
 }
 
-pub(super) fn save_bridge_at(dir: &Path, input: SaveBridgeInput<'_>) {
+pub(super) fn save_bridge_at(dir: &Path, input: SaveBridgeInput<'_>) -> Option<String> {
     if input.root_meta.literal_navigation_menu {
-        return;
+        return None;
     }
     let store = match WidgetCacheStore::open(dir) {
         Ok(store) => store,
@@ -710,7 +785,7 @@ pub(super) fn save_bridge_at(dir: &Path, input: SaveBridgeInput<'_>) {
             if cache_diag_enabled() {
                 eprintln!("[ace-cache] open store for save failed ({}): {error}", dir.display());
             }
-            return;
+            return None;
         }
     };
     let pkg_key = package_cache_key(input.units, input.entry, input.alias, input.capabilities);
@@ -772,7 +847,7 @@ pub(super) fn save_bridge_at(dir: &Path, input: SaveBridgeInput<'_>) {
         widget_refs: widget_refs_to_dto(widget_refs),
     };
     let Ok(meta_bytes) = serde_json::to_vec(&meta) else {
-        return;
+        return None;
     };
     match program.save_to_cache(&store, &pkg_key, Some(&meta_bytes)) {
         Ok(stats) => {
@@ -789,12 +864,203 @@ pub(super) fn save_bridge_at(dir: &Path, input: SaveBridgeInput<'_>) {
                     dir.display(),
                 );
             }
+            Some(pkg_key)
         }
         Err(error) => {
             if cache_diag_enabled() {
                 eprintln!("[ace-cache] save failed for `{}`: {error}", input.entry);
             }
+            None
         }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct AppFastManifest {
+    format_version: String,
+    entry: String,
+    pkg_key: String,
+    backend_entry: Option<String>,
+    front_modules: Vec<String>,
+    back_files: Vec<String>,
+    watched_files: Vec<(String, String)>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn canonical_path_string(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical.to_string_lossy().into_owned()
+}
+
+fn normalize_path_list(paths: &[PathBuf]) -> Vec<String> {
+    let mut items: Vec<String> = paths.iter().map(|p| canonical_path_string(p)).collect();
+    items.sort();
+    items.dedup();
+    items
+}
+
+fn compute_app_fast_key(app_at: &Path, rewrite_probe: &str) -> String {
+    let mut hasher = Sha256::new();
+    for part in [
+        APP_FAST_CACHE_VERSION,
+        BRIDGE_CACHE_VERSION,
+        WIDGET_PROGRAM_CACHE_VERSION,
+        &canonical_path_string(app_at),
+        rewrite_probe,
+    ] {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    sha256_hex(&hasher.finalize())
+}
+
+fn app_fast_manifest_path(dir: &Path, app_at: &Path, rewrite_probe: &str) -> PathBuf {
+    let key = compute_app_fast_key(app_at, rewrite_probe);
+    dir.join("app-fast-v1").join(format!("{key}.json"))
+}
+
+pub(in crate::ui) fn try_restore_app_fast_at(
+    dir: &Path,
+    app_at: &Path,
+    rewrite_probe: &str,
+    front_modules: &[PathBuf],
+    back_files: &[PathBuf],
+) -> Option<(RestoredBridge, Option<PathBuf>)> {
+    let total_start = Instant::now();
+    let manifest_path = app_fast_manifest_path(dir, app_at, rewrite_probe);
+    let bytes = std::fs::read(&manifest_path).ok()?;
+    let manifest: AppFastManifest = serde_json::from_slice(&bytes).ok()?;
+    if manifest.format_version != APP_FAST_CACHE_VERSION {
+        return None;
+    }
+    if normalize_path_list(front_modules) != manifest.front_modules
+        || normalize_path_list(back_files) != manifest.back_files
+    {
+        return None;
+    }
+    if let Some(backend) = manifest.backend_entry.as_deref() {
+        if !Path::new(backend).is_file() {
+            return None;
+        }
+    }
+    let hash_start = Instant::now();
+    for (path_str, expected_hex) in &manifest.watched_files {
+        let Ok(file_bytes) = std::fs::read(path_str) else {
+            return None;
+        };
+        if sha256_hex(&file_bytes) != *expected_hex {
+            return None;
+        }
+    }
+    let hash_ms = hash_start.elapsed().as_millis();
+    let restored = try_restore_bridge_by_key(dir, &manifest.pkg_key, &manifest.entry, false)?;
+    if cache_diag_enabled() {
+        eprintln!(
+            "[ace-cache] FAST-HIT app={} watched_files={} hash_ms={} verify_ms={} total_ms={} dir={}",
+            app_at.display(),
+            manifest.watched_files.len(),
+            hash_ms,
+            restored.restore_verify_ms,
+            total_start.elapsed().as_millis(),
+            dir.display(),
+        );
+    }
+    let backend = manifest.backend_entry.map(PathBuf::from);
+    Some((restored, backend))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn save_app_fast_at(
+    dir: &Path,
+    app_at: &Path,
+    rewrite_probe: &str,
+    entry: &str,
+    pkg_key: &str,
+    backend_entry: Option<&Path>,
+    front_modules: &[PathBuf],
+    back_files: &[PathBuf],
+    watched_paths: &BTreeSet<PathBuf>,
+) {
+    let mut all_paths: BTreeSet<PathBuf> = watched_paths.clone();
+    all_paths.insert(std::fs::canonicalize(app_at).unwrap_or_else(|_| app_at.to_path_buf()));
+    let pac_at = crate::ui::ace_source_prep::project_root_of(app_at).join("pac.at");
+    if pac_at.is_file() {
+        all_paths.insert(std::fs::canonicalize(&pac_at).unwrap_or(pac_at));
+    }
+    for p in front_modules.iter().chain(back_files.iter()) {
+        if p.is_file() {
+            all_paths.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+        }
+    }
+    if let Some(backend) = backend_entry {
+        if backend.is_file() {
+            all_paths.insert(std::fs::canonicalize(backend).unwrap_or_else(|_| backend.to_path_buf()));
+        }
+    }
+
+    let mut hashed = BTreeMap::<String, String>::new();
+    for p in all_paths {
+        let canonical = canonical_path_string(&p);
+        let Ok(file_bytes) = std::fs::read(&canonical) else {
+            return;
+        };
+        hashed.insert(canonical, sha256_hex(&file_bytes));
+    }
+
+    let manifest = AppFastManifest {
+        format_version: APP_FAST_CACHE_VERSION.to_owned(),
+        entry: entry.to_owned(),
+        pkg_key: pkg_key.to_owned(),
+        backend_entry: backend_entry.map(canonical_path_string),
+        front_modules: normalize_path_list(front_modules),
+        back_files: normalize_path_list(back_files),
+        watched_files: hashed.into_iter().collect(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&manifest) else {
+        return;
+    };
+    let manifest_path = app_fast_manifest_path(dir, app_at, rewrite_probe);
+    let Some(parent) = manifest_path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let tmp_path = parent.join(format!(
+        "{}.tmp.{}",
+        manifest_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fast"),
+        std::process::id()
+    ));
+    if std::fs::write(&tmp_path, &bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return;
+    }
+    if std::fs::rename(&tmp_path, &manifest_path).is_err() {
+        let _ = std::fs::remove_file(&manifest_path);
+        if std::fs::rename(&tmp_path, &manifest_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return;
+        }
+    }
+    if cache_diag_enabled() {
+        eprintln!(
+            "[ace-cache] FAST-SAVE app={} watched_files={} pkg_key={}",
+            app_at.display(),
+            manifest.watched_files.len(),
+            pkg_key
+        );
     }
 }
 
