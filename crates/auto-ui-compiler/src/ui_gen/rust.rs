@@ -14777,6 +14777,32 @@ fn collect_local_elems(
                 a1 = arg(1)?,
                 a2 = arg(2)?
             )),
+            "code_editor_ape_lsp_symbols" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_lsp_symbols(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_ape_lsp_navigate" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_lsp_navigate(&({a0}), &({a1}), &({a2}), ({a3}).max(0) as usize, ({a4}).max(0) as usize)",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?,
+                a3 = arg(3)?,
+                a4 = arg(4)?
+            )),
+            "code_editor_ape_lsp_format" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_lsp_format(&({a0}), &({a1}), ({a2}).max(1) as u32, {a3})",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?,
+                a3 = arg(3)?
+            )),
+            "code_editor_ape_doc_event" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_doc_event(&({a0}), &({a1}), &({a2}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?,
+                a2 = arg(2)?
+            )),
             // PLAN-716 组B: 帧时间戳观测（供②——直调纪律，实现体单源
             // ui::frame_bench；AUTO_FRAME_BENCH 门控在通道层）。
             "frame_begin_ms" => Some(
@@ -17587,6 +17613,40 @@ widget App {
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_syntax_viewport("));
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_folding("));
         assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_decorations("));
+    }
+
+    #[test]
+    fn plan1296_ape_lsp_and_doc_event_builtins_emit_runtime_calls() {
+        let src = r#"widget LspDocBridge {
+    model { var out str = "" }
+    view { text(.out) {} }
+    on {
+        .Syms -> { .out = code_editor_ape_lsp_symbols("ed", "main.at") }
+        .Nav -> { .out = code_editor_ape_lsp_navigate("ed", "main.at", "definition", 1, 2) }
+        .Fmt -> { .out = code_editor_ape_lsp_format("ed", "main.at", 4, true) }
+        .Ev -> { .out = code_editor_ape_doc_event("ed", "did_save", "main.at") }
+    }
+}
+"#;
+        let session = auto_lang_core::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_lang_core::Parser::from(src).with_session(session);
+        let ast = parser
+            .parse_domain(&auto_ui_dialect::UiDialect)
+            .map(auto_ui_dialect::UiCode)
+            .expect("parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                _ => None,
+            })
+            .expect("widget decl");
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+        let code = RustGenerator::new().generate(&widget).expect("generate");
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_lsp_symbols("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_lsp_navigate("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_lsp_format("));
+        assert!(code.contains("auto_ui_runtime::ui::code_editor::code_editor_ape_doc_event("));
     }
 
     #[test]

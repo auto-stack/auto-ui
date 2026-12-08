@@ -2659,6 +2659,37 @@ pub fn code_editor_ape_decorations(key: &str, start_line: usize, end_line: usize
     ape::ape_decorations_json(key, start_line, end_line)
 }
 
+/// PLAN-1296: dual-track LSP documentSymbol + syntax outline fallback.
+pub fn code_editor_ape_lsp_symbols(key: &str, file_path: &str) -> String {
+    ape::ape_lsp_symbols_json(key, file_path)
+}
+
+/// PLAN-1296: LSP definition / references navigation.
+pub fn code_editor_ape_lsp_navigate(
+    key: &str,
+    file_path: &str,
+    mode: &str,
+    line: usize,
+    col: usize,
+) -> String {
+    ape::ape_lsp_navigate_json(key, file_path, mode, line, col)
+}
+
+/// PLAN-1296: LSP document formatting.
+pub fn code_editor_ape_lsp_format(
+    key: &str,
+    file_path: &str,
+    tab_size: u32,
+    insert_spaces: bool,
+) -> String {
+    ape::ape_lsp_format_json(key, file_path, tab_size, insert_spaces)
+}
+
+/// PLAN-1296: document lifecycle event hook (`did_open|did_change|did_save|did_close`).
+pub fn code_editor_ape_doc_event(key: &str, kind: &str, file_path: &str) -> String {
+    ape::ape_doc_event_json(key, kind, file_path)
+}
+
 impl CodeEditorCore {
     pub(crate) fn set_ape_fold_regions(
         &self,

@@ -262,6 +262,35 @@ impl CodeEditorHostProvider for CodeEditorRegistryProvider {
     fn ape_decorations(&self, key: &str, start_line: usize, end_line: usize) -> String {
         crate::ui::code_editor::code_editor_ape_decorations(key, start_line, end_line)
     }
+
+    fn ape_lsp_symbols(&self, key: &str, file_path: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_lsp_symbols(key, file_path)
+    }
+
+    fn ape_lsp_navigate(
+        &self,
+        key: &str,
+        file_path: &str,
+        mode: &str,
+        line: usize,
+        col: usize,
+    ) -> String {
+        crate::ui::code_editor::code_editor_ape_lsp_navigate(key, file_path, mode, line, col)
+    }
+
+    fn ape_lsp_format(
+        &self,
+        key: &str,
+        file_path: &str,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> String {
+        crate::ui::code_editor::code_editor_ape_lsp_format(key, file_path, tab_size, insert_spaces)
+    }
+
+    fn ape_doc_event(&self, key: &str, kind: &str, file_path: &str) -> String {
+        crate::ui::code_editor::code_editor_ape_doc_event(key, kind, file_path)
+    }
 }
 
 /// 装配 UI 兼容默认 code editor host provider = editor 注册表 adapter
