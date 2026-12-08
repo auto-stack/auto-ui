@@ -1781,6 +1781,183 @@ fn back_api_records(project_root: &Path) -> std::collections::BTreeMap<String, V
     records
 }
 
+/// Promote plain `"…${…}…"` strings inside `view { ... }` blocks to `f"…${…}…"`.
+///
+/// Legacy Aura VM and Vue ACE interpolate `${...}` in plain double-quoted view
+/// strings, whereas ACE desktop (`ace_core`) only interpolates `f"..."` / backtick
+/// strings. Restricting promotion to `view { ... }` blocks leaves `on {}`,
+/// `model {}`, `actions {}`, already-prefixed `f"..."`, and escaped `"\${...}"`
+/// byte-identical.
+fn promote_view_interpolated_strings(src: &str) -> String {
+    if !src.contains("${") {
+        return src.to_string();
+    }
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut view_depth: Option<usize> = None;
+    let mut pending_view = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+
+        // Line comment `// ...`
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let end = src[i..].find('\n').map(|off| i + off).unwrap_or(bytes.len());
+            out.push_str(&src[i..end]);
+            i = end;
+            continue;
+        }
+
+        // Block comment `/* ... */`
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let end = src[i + 2..]
+                .find("*/")
+                .map(|off| i + 2 + off + 2)
+                .unwrap_or(bytes.len());
+            out.push_str(&src[i..end]);
+            i = end;
+            continue;
+        }
+
+        // Backtick string `` `...` `` (pass through verbatim)
+        if b == b'`' {
+            pending_view = false;
+            let start = i;
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let ch = src[i..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+                i += ch.len_utf8();
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '`' {
+                    break;
+                }
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+
+        // Double-quoted string literal `"..."`
+        if b == b'"' {
+            pending_view = false;
+            let prev_is_ident = i > 0
+                && matches!(
+                    bytes[i - 1],
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+                );
+            let start = i;
+            i += 1;
+            let mut escaped = false;
+            let mut has_interp = false;
+            let mut in_interp = false;
+            let mut interp_empty = true;
+            let mut interp_depth = 0usize;
+            while i < bytes.len() {
+                let ch = src[i..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+                let cur = i;
+                i += ch.len_utf8();
+                if escaped {
+                    escaped = false;
+                    if in_interp && !ch.is_whitespace() {
+                        interp_empty = false;
+                    }
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if in_interp {
+                    if ch == '{' {
+                        interp_depth += 1;
+                    } else if ch == '}' {
+                        if interp_depth == 0 {
+                            if !interp_empty {
+                                has_interp = true;
+                            }
+                            in_interp = false;
+                        } else {
+                            interp_depth -= 1;
+                        }
+                    } else if ch == '"' {
+                        // Unescaped quote inside `${...}` — bail out cleanly at closing quote.
+                        in_interp = false;
+                        has_interp = false;
+                        break;
+                    } else if !ch.is_whitespace() {
+                        interp_empty = false;
+                    }
+                    continue;
+                }
+                if ch == '$' && bytes.get(i) == Some(&b'{') {
+                    in_interp = true;
+                    interp_empty = true;
+                    interp_depth = 0;
+                    i += 1;
+                    continue;
+                }
+                if ch == '"' {
+                    let _ = cur;
+                    break;
+                }
+            }
+            if view_depth.is_some() && !prev_is_ident && has_interp {
+                out.push('f');
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+
+        // Identifier token detection for `view {`
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &src[start..i];
+            out.push_str(word);
+            pending_view = view_depth.is_none() && word == "view";
+            continue;
+        }
+
+        if b == b'{' {
+            brace_depth += 1;
+            if pending_view && view_depth.is_none() {
+                view_depth = Some(brace_depth);
+            }
+            pending_view = false;
+            out.push('{');
+            i += 1;
+            continue;
+        }
+
+        if b == b'}' {
+            pending_view = false;
+            if view_depth == Some(brace_depth) {
+                view_depth = None;
+            }
+            brace_depth = brace_depth.saturating_sub(1);
+            out.push('}');
+            i += 1;
+            continue;
+        }
+
+        if !b.is_ascii_whitespace() {
+            pending_view = false;
+        }
+        let ch = src[i..].chars().next().unwrap_or(char::REPLACEMENT_CHARACTER);
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// PLAN-115：`button <标识符> {`（动态标签）收成插值标签 `button f"${<标识符>}" {`。
 ///
 /// 019 的分类 chip 用循环变量当标签（`for cat in … { button cat { … } }`）。受检视图
@@ -2305,7 +2482,10 @@ pub fn prepare_package_source(project_root: &Path, src: &str) -> String {
     own_helper_results(&parenthesize_multiline_operands(&rewrite_vm_natives(
         &inline_back_api_contract(
             project_root,
-            &rewrite_optional_model_fields(project_root, &rewrite_bare_button_labels(&out)),
+            &rewrite_optional_model_fields(
+                project_root,
+                &rewrite_bare_button_labels(&promote_view_interpolated_strings(&out)),
+            ),
         ),
     )))
 }
@@ -12050,6 +12230,43 @@ view fn tile(x int) int"), "{out}");
             "ChatSidebar should receive Contact from sibling types.at even when store_types is empty: {}",
             units[2].source
         );
+    }
+
+    #[test]
+    fn promote_view_interpolated_strings_rewrites_only_plain_view_interpolations() {
+        let src = r#"widget StatusBar {
+    model {
+        var tpl str = "${.not_view}"
+    }
+    view {
+        row {
+            text "EOL ${.store.eol_label}" { style: "plain" }
+            text "${.store.line}:${.store.col}" {}
+            text f"already ${.store.edits}" {}
+            text "escaped \${.store.line}" {}
+            text "empty ${ }" {}
+            row (style: "${r.lcell}") {
+                button (text: "${r.file}:${r.line}: ${r.preview}", variant: "text") {}
+            }
+        }
+    }
+    on {
+        .Init -> {
+            let s str = "${.in_on}"
+        }
+    }
+}
+"#;
+        let out = promote_view_interpolated_strings(src);
+        assert!(out.contains(r#"var tpl str = "${.not_view}""#), "{out}");
+        assert!(out.contains(r#"text f"EOL ${.store.eol_label}" { style: "plain" }"#), "{out}");
+        assert!(out.contains(r#"text f"${.store.line}:${.store.col}" {}"#), "{out}");
+        assert!(out.contains(r#"text f"already ${.store.edits}" {}"#), "{out}");
+        assert!(out.contains(r#"text "escaped \${.store.line}" {}"#), "{out}");
+        assert!(out.contains(r#"text "empty ${ }" {}"#), "{out}");
+        assert!(out.contains(r#"row (style: f"${r.lcell}") {"#), "{out}");
+        assert!(out.contains(r#"button (text: f"${r.file}:${r.line}: ${r.preview}", variant: "text") {}"#), "{out}");
+        assert!(out.contains(r#"let s str = "${.in_on}""#), "{out}");
     }
 
 }
