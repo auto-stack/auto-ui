@@ -1184,7 +1184,29 @@ impl PackageStateEngine {
         self.dispatch_checked_input(index, node, instance, message, args, anchor, None, None)
     }
 
+    pub(crate) fn dispatch_fixture(
+        &mut self,
+        identity: &str,
+        patches: &[(String, ComponentFieldValue)],
+        trigger: Option<(&str, &[AceStateValue])>,
+    ) -> Result<DispatchOutcome, String> {
+        let index = self.slot(identity).ok_or_else(|| format!("instance `{identity}` is not mounted"))?;
+        let (message, args): (&str, &[AceStateValue]) = match trigger {
+            Some((msg, args)) => (msg, args),
+            None => ("", &[]),
+        };
+        let anchor = Span { start: self.event_anchor.start, end: self.event_anchor.start };
+        self.dispatch_checked_fixture(index, self.entry_node, &[], message, args, anchor, None, None, patches)
+    }
+
     fn dispatch_checked_input(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>)
+        -> Result<DispatchOutcome, String>
+    {
+        self.dispatch_checked_fixture(index, node, instance, message, args, anchor, input, record, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_checked_fixture(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>, fixture_patches: &[(String, ComponentFieldValue)])
         -> Result<DispatchOutcome, String>
     {
         let (identity, generation) = (self.slots[index].identity.clone(), self.slots[index].generation);
@@ -1192,7 +1214,7 @@ impl PackageStateEngine {
         self.next_event_seq += 1;
         self.current_event_seq = Some(seq);
         self.event_meta.insert(seq, EventMeta { latched: self.http_work.contains_key(&index), dispatched_ms: self.elapsed_ms(), settled_ms: None });
-        let result = self.dispatch_checked_inner(index, node, instance, message, args, anchor, input, record);
+        let result = self.dispatch_checked_inner(index, node, instance, message, args, anchor, input, record, fixture_patches);
         self.current_event_seq = None;
         let terminal = match &result {
             Ok(DispatchOutcome::Delivered(_)) => EventTerminal::Ok,
@@ -1227,7 +1249,8 @@ impl PackageStateEngine {
         }
     }
 
-    fn dispatch_checked_inner(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>)
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_checked_inner(&mut self, index: usize, node: usize, instance: &[usize], message: &str, args: &[AceStateValue], anchor: Span, input: Option<(&str, &str)>, record: Option<&[ComponentFieldValue]>, fixture_patches: &[(String, ComponentFieldValue)])
         -> Result<DispatchOutcome, String>
     {
         if node == self.entry_node && self.preferences.iter().any(|binding| binding.restore == message) {
@@ -1238,14 +1261,14 @@ impl PackageStateEngine {
         }
         if let Some(live) = &self.live_package {
             if live.uses_http() {
-                return self.start_http_update(index, LiveEvent { instance, message, args, input, record });
+                return self.start_http_update(index, LiveEvent { instance, message, args, input, record, fixture_patches });
             }
             let slot = &mut self.slots[index];
             let mount = slot.widget.as_deref().ok_or("checked widget is not mounted")?;
             let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
             let revision = previous.revision + 1;
             let frame = live.update(
-                mount, revision, Some(LiveEvent { instance, message, args, input, record }),
+                mount, revision, Some(LiveEvent { instance, message, args, input, record, fixture_patches }),
                 LiveBindings {
                     file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
                     mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
@@ -1289,6 +1312,7 @@ impl PackageStateEngine {
                     instance: event.instance.to_vec(), message: event.message.to_owned(), args: event.args.to_vec(), seq,
                     input: event.input.map(|(field, text)| (field.to_owned(), text.to_owned())),
                     record: event.record.map(<[ComponentFieldValue]>::to_vec),
+                    fixture_patches: event.fixture_patches.to_vec(),
                 }
             };
             queue.lock().unwrap_or_else(|error| error.into_inner()).push_back(owned);
@@ -1298,6 +1322,7 @@ impl PackageStateEngine {
             instance: event.instance.to_vec(), message: event.message.to_owned(), args: event.args.to_vec(), seq,
             input: event.input.map(|(field, text)| (field.to_owned(), text.to_owned())),
             record: event.record.map(<[ComponentFieldValue]>::to_vec),
+            fixture_patches: event.fixture_patches.to_vec(),
         };
         self.spawn_owner(index, vec![owned])?;
         Ok(DispatchOutcome::InFlight)

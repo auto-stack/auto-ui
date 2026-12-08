@@ -5506,7 +5506,13 @@ where
                             }
                         }
                     }
-                    crate::ui::mcp_server::ActionTarget::Fixture { .. } => {}
+                    crate::ui::mcp_server::ActionTarget::Fixture { request_id } => {
+                        let ack = self.inner.apply_mcp_fixture(&value_str);
+                        if let Ok(mut mcp) = mcp_shared.lock() {
+                            mcp.set_state(self.inner.state_snapshot());
+                            mcp.finish_fixture(request_id, ack);
+                        }
+                    }
                 }
             }
         }
@@ -5674,6 +5680,7 @@ where
 
 impl<C: Component + Default> Default for TickWrap<C> {
     fn default() -> Self {
+        let inner = C::default();
         let mcp_widget_name = "App".to_string();
         let mcp_shared = std::env::var("AUTOUI_MCP_PORT")
             .ok()
@@ -5682,7 +5689,11 @@ impl<C: Component + Default> Default for TickWrap<C> {
                 let (shared, gate) =
                     crate::ui::mcp_server::start_mcp_server(mcp_widget_name.clone(), port);
                 if let Ok(mut mcp) = shared.lock() {
-                    mcp.set_backend_kind(crate::ui::mcp_server::BackendKind::Rust);
+                    mcp.set_backend_kind(if inner.supports_mcp_fixture() {
+                        crate::ui::mcp_server::BackendKind::Vm
+                    } else {
+                        crate::ui::mcp_server::BackendKind::Rust
+                    });
                 }
                 if let Ok(mut slot) = TICK_WRAP_MCP_GATE.lock() {
                     *slot = Some(gate);
@@ -5692,7 +5703,7 @@ impl<C: Component + Default> Default for TickWrap<C> {
                 shared
             });
         Self {
-            inner: C::default(),
+            inner,
             #[cfg(windows)]
             accessible_window: None,
             mcp_shared,

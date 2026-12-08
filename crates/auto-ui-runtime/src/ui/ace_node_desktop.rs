@@ -5572,6 +5572,33 @@ impl NodeDesktopBridge {
         }
     }
 
+    pub(crate) fn apply_package_fixture(
+        &mut self,
+        patches: &[(String, ace_av::age_component::ComponentFieldValue)],
+        trigger: Option<(&str, &[AceStateValue])>,
+    ) -> Result<Vec<String>, String> {
+        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+            return Err("autoui_fixture is only supported on checked package sessions".into());
+        };
+        let Some(id) = self.identities.first().cloned() else {
+            return Err("no active package instance".into());
+        };
+        let outcome = engine.dispatch_fixture(&id, patches, trigger)?;
+        match outcome {
+            DispatchOutcome::Delivered(states) => {
+                let msg = trigger.map(|(m, _)| m).unwrap_or("");
+                self.publish_package_frame(0, msg, states);
+            }
+            DispatchOutcome::InFlight => {
+                self.set_package_worker_pending(0, true);
+            }
+            DispatchOutcome::Dropped(reason) => {
+                return Err(format!("fixture dropped: {reason:?}"));
+            }
+        }
+        Ok(patches.iter().map(|(k, _)| k.clone()).collect())
+    }
+
     fn step_package_timers(&mut self) -> StepOutcome {
         let service = self.step_todo_service();
         if !matches!(service, StepOutcome::Idle) {
@@ -5601,6 +5628,33 @@ impl NodeDesktopBridge {
                 StepOutcome::DispatchRefused(error)
             }
         }
+    }
+
+    pub(crate) fn apply_package_fixture(
+        &mut self,
+        patches: &[(String, ace_av::age_component::ComponentFieldValue)],
+        trigger: Option<(&str, &[AceStateValue])>,
+    ) -> Result<Vec<String>, String> {
+        let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+            return Err("autoui_fixture is only supported on checked package sessions".into());
+        };
+        let Some(id) = self.identities.first().cloned() else {
+            return Err("no active package instance".into());
+        };
+        let outcome = engine.dispatch_fixture(&id, patches, trigger)?;
+        match outcome {
+            DispatchOutcome::Delivered(states) => {
+                let msg = trigger.map(|(m, _)| m).unwrap_or("");
+                self.publish_package_frame(0, msg, states);
+            }
+            DispatchOutcome::InFlight => {
+                self.set_package_worker_pending(0, true);
+            }
+            DispatchOutcome::Dropped(reason) => {
+                return Err(format!("fixture dropped: {reason:?}"));
+            }
+        }
+        Ok(patches.iter().map(|(k, _)| k.clone()).collect())
     }
 
     fn publish_package_frame(
@@ -7704,6 +7758,95 @@ impl Component for AceNodeDesktopWindow {
         Some(NodeDesktopMsg::BridgeTick)
     }
 
+    fn supports_mcp_fixture(&self) -> bool {
+        true
+    }
+
+    fn apply_mcp_fixture(&mut self, payload_json: &str) -> crate::ui::mcp_server::FixtureAck {
+        let parsed: serde_json::Value = match serde_json::from_str(payload_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return crate::ui::mcp_server::FixtureAck::Error {
+                    code: "invalid_schema".into(),
+                    message: format!("invalid fixture payload: {e}"),
+                };
+            }
+        };
+        let mut patches: Vec<(String, ace_av::age_component::ComponentFieldValue)> = Vec::new();
+        if let Some(obj) = parsed.get("state").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                let cv = match v {
+                    serde_json::Value::Bool(b) => ace_av::age_component::ComponentFieldValue::Bool(*b),
+                    serde_json::Value::Number(n) => {
+                        if let Some(i) = n.as_i64() {
+                            ace_av::age_component::ComponentFieldValue::Int(i as i32)
+                        } else if let Some(f) = n.as_f64() {
+                            ace_av::age_component::ComponentFieldValue::F64(f)
+                        } else {
+                            continue;
+                        }
+                    }
+                    serde_json::Value::String(s) => ace_av::age_component::ComponentFieldValue::Str(s.clone()),
+                    _ => continue,
+                };
+                patches.push((k.clone(), cv));
+            }
+        }
+        let mut trig_name: Option<String> = None;
+        let mut trig_args: Vec<AceStateValue> = Vec::new();
+        if let Some(ev) = parsed
+            .get("trigger")
+            .and_then(|t| t.get("event"))
+            .and_then(|v| v.as_str())
+        {
+            let ev = ev.trim();
+            if let Some(open) = ev.find('(') {
+                if ev.ends_with(')') {
+                    trig_name = Some(ev[..open].trim().to_string());
+                    let inner = ev[open + 1..ev.len() - 1].trim();
+                    if !inner.is_empty() {
+                        for part in inner.split(',') {
+                            let p = part.trim();
+                            if p == "true" {
+                                trig_args.push(AceStateValue::Bool(true));
+                            } else if p == "false" {
+                                trig_args.push(AceStateValue::Bool(false));
+                            } else if let Ok(i) = p.parse::<i32>() {
+                                trig_args.push(AceStateValue::Int(i));
+                            } else if (p.starts_with('"') && p.ends_with('"')) || (p.starts_with('\'') && p.ends_with('\'')) {
+                                trig_args.push(AceStateValue::Str(p[1..p.len() - 1].to_string()));
+                            } else {
+                                trig_args.push(AceStateValue::Str(p.to_string()));
+                            }
+                        }
+                    }
+                } else {
+                    trig_name = Some(ev.to_string());
+                }
+            } else if !ev.is_empty() {
+                trig_name = Some(ev.to_string());
+            }
+        }
+        let res = with_bridge(|b| {
+            let trig = trig_name.as_deref().map(|n| (n, trig_args.as_slice()));
+            b.apply_package_fixture(&patches, trig)
+        });
+        match res {
+            Some(Ok(changed)) => crate::ui::mcp_server::FixtureAck::Applied {
+                changed,
+                trigger: trig_name,
+            },
+            Some(Err(message)) => crate::ui::mcp_server::FixtureAck::Error {
+                code: "fixture_failed".into(),
+                message,
+            },
+            None => crate::ui::mcp_server::FixtureAck::Error {
+                code: "backend_unsupported".into(),
+                message: "node desktop bridge is not initialized".into(),
+            },
+        }
+    }
+
     fn state_snapshot(&self) -> std::collections::HashMap<String, auto_val::Value> {
         let mut out = std::collections::HashMap::new();
         if let Ok(h) = host().read() {
@@ -7725,6 +7868,9 @@ impl Component for AceNodeDesktopWindow {
                                 _ => None,
                             };
                             if let Some(v) = mapped {
+                                if let Some(bare) = name.strip_prefix("st_") {
+                                    out.entry(bare.to_string()).or_insert_with(|| v.clone());
+                                }
                                 out.insert(name.clone(), v);
                             }
                         }

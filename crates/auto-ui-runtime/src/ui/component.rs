@@ -85,6 +85,17 @@ pub trait Component: Sized + Debug {
         false
     }
 
+    fn supports_mcp_fixture(&self) -> bool {
+        false
+    }
+
+    fn apply_mcp_fixture(&mut self, _payload_json: &str) -> crate::ui::mcp_server::FixtureAck {
+        crate::ui::mcp_server::FixtureAck::Error {
+            code: "backend_unsupported".into(),
+            message: "autoui_fixture is VM-only".into(),
+        }
+    }
+
     /// Handle messages - Auto's equivalent of `fn on(ev Msg)`
     ///
     /// This is where state mutations happen based on incoming messages.

@@ -46,6 +46,7 @@ pub(super) struct LiveEvent<'a> {
     pub input: Option<(&'a str, &'a str)>,
     /// PLAN-110（Q8）：记录载荷（字段按声明序），经 `dispatch_fields` 派发。
     pub record: Option<&'a [ace_av::age_component::ComponentFieldValue]>,
+    pub fixture_patches: &'a [(String, ace_av::age_component::ComponentFieldValue)],
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +69,7 @@ pub(super) struct OwnedEvent {
     pub input: Option<(String, String)>,
     /// PLAN-110（Q8）：记录载荷（字段按声明序）。
     pub record: Option<Vec<ace_av::age_component::ComponentFieldValue>>,
+    pub fixture_patches: Vec<(String, ace_av::age_component::ComponentFieldValue)>,
 }
 
 /// PLAN-1134（T-02）：实例 owner 产出的一项结果（每项对应一个事件的终态）。
@@ -557,6 +559,7 @@ impl LivePackage {
                             args: &event.args,
                             input: event.input.as_ref().map(|(field, text)| (field.as_str(), text.as_str())),
                             record: event.record.as_deref(),
+                            fixture_patches: &event.fixture_patches,
                         };
                         let outcome = session.routed_transaction(&limits, || {
                             self.update_session(session, file_dialog, revision, Some(live), bindings, &limits)
@@ -659,17 +662,22 @@ impl LivePackage {
     ) -> Result<PackageFrame, String> {
         let LiveBindings { file, directory, mutation, open } = bindings;
         if let Some(event) = event {
-            let args = event.args.iter().filter_map(AceStateValue::to_field_value).collect::<Vec<_>>();
-            if event.instance.is_empty()
-                && (mutation.is_some_and(|binding| binding.reply_name() == event.message)
-                    || directory.is_some_and(|binding| binding.reply_name() == event.message))
-            {
-                return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
+            if !event.fixture_patches.is_empty() {
+                session.set_root_scalars(event.fixture_patches)?;
             }
-            if let Some(fields) = event.record {
-                session.dispatch_fields(event.message, fields, limits)?;
-            } else {
-                session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
+            if !event.message.is_empty() {
+                let args = event.args.iter().filter_map(AceStateValue::to_field_value).collect::<Vec<_>>();
+                if event.instance.is_empty()
+                    && (mutation.is_some_and(|binding| binding.reply_name() == event.message)
+                        || directory.is_some_and(|binding| binding.reply_name() == event.message))
+                {
+                    return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
+                }
+                if let Some(fields) = event.record {
+                    session.dispatch_fields(event.message, fields, limits)?;
+                } else {
+                    session.dispatch_input(event.instance, event.message, &args, event.input, limits)?;
+                }
             }
         }
         // PLAN-120: drive the FileDialog host mailbox (fd_command → model →
