@@ -1501,7 +1501,10 @@ fn api_contract_import_names(src: &str) -> Vec<String> {
         }
         for name in tail.split(',') {
             let name = name.trim();
-            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            if !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !names.iter().any(|existing| existing == name)
+            {
                 names.push(name.to_string());
             }
         }
