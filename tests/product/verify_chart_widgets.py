@@ -63,6 +63,7 @@ CASES = {
     "scatter-selection": SCATTER,
     "scatter-reopen-negative": SCATTER,
     "histogram-selection": HISTOGRAM,
+    "histogram-reopen-negative": HISTOGRAM,
     "exit": DEMO,
 }
 
@@ -770,6 +771,18 @@ def run_case(args, s, evidence, produced):
             s.click_button("p_2 (x=0.25, y=1)")
             s.seen("p_2 (x=0.25, y=1)")
 
+    elif case == "histogram-reopen-negative":
+        if is_native:
+            s.wait(lambda t: "Histogram Dual Instance" in t and "b_1 [0.2, 0.4] 计数 3" in t)
+            old_node = s.node("b_1 [0.2, 0.4] 计数 3")
+            s.press("b_1 [0.2, 0.4] 计数 3")
+            s.wait(lambda t: "已选 b_1 [0.2, 0.4] 计数 3" in t)
+            evidence["pre_close_node_id"] = old_node
+        else:
+            s.seen("Histogram Dual Instance")
+            s.click_button("b_1 [0.2, 0.4] 计数 3")
+            s.seen("已选 b_1 [0.2, 0.4] 计数 3")
+
     elif case == "exit":
         if is_native:
             try:
@@ -824,7 +837,7 @@ def main():
             except BaseException:
                 s.close(expect_exit=False)
                 raise
-            if args.case == "scatter-reopen-negative":
+            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative"):
                 closed_rejected = False
                 try:
                     s.call("autoui_action", element_id=evidence["pre_close_node_id"], action="click")
@@ -834,7 +847,10 @@ def main():
                 evidence["closed_session_action_rejected"] = True
                 s2 = Native(args, report, 1)
                 try:
-                    s2.wait(lambda t: "Scatter Dual Instance" in t and "未选中数据点" in t)
+                    if args.case == "scatter-reopen-negative":
+                        s2.wait(lambda t: "Scatter Dual Instance" in t and "未选中数据点" in t)
+                    else:
+                        s2.wait(lambda t: "Histogram Dual Instance" in t and "未选中箱(left)" in t)
                     evidence["reopened_session_clean"] = True
                     s2.close(expect_exit=False)
                 except BaseException:

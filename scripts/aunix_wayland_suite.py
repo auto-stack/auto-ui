@@ -321,6 +321,8 @@ def run_product(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
         "narrow-visual",
         "scatter-selection",
         "scatter-reopen-negative",
+        "histogram-selection",
+        "histogram-reopen-negative",
         "exit",
         "autocharts-consumer",
     )

@@ -22,6 +22,7 @@ FIXTURE_DIRS = (
     "examples/chart-widgets-demo",
     "examples/chart-widgets-narrow",
     "examples/chart-widgets-scatter",
+    "examples/chart-widgets-histogram",
     "examples/chart-widgets-autocharts",
     "examples/file-dialog",
     "packages/chart-widgets",
@@ -221,6 +222,12 @@ def main():
 
     ui_root = Path(__file__).resolve().parents[1]
     man_root = ui_root.parent / "auto-man"
+    if not (man_root / "Cargo.toml").is_file():
+        for anc in ui_root.parents[1:]:
+            cand = anc / "auto-man"
+            if (cand / "Cargo.toml").is_file():
+                man_root = cand
+                break
     if not (man_root / "Cargo.toml").is_file():
         raise RuntimeError(f"Missing sibling auto-man repo at {man_root}")
 

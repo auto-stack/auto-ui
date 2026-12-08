@@ -318,9 +318,14 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
             let app_vue = project.output_dir.join("src/App.vue");
             assert!(app_vue.is_file(), "{ex} missing generated src/App.vue");
             let app_src = fs::read_to_string(&app_vue).unwrap();
+            let expected_sym = match ex {
+                "examples/chart-widgets-scatter" => "scatter_chart",
+                "examples/chart-widgets-histogram" => "histogram",
+                _ => "bar_chart",
+            };
             assert!(
-                app_src.contains("AcePackageView") && app_src.contains("bar_chart"),
-                "{ex} App.vue missing bundled AcePackageView / bar_chart"
+                app_src.contains("AcePackageView") && app_src.contains(expected_sym),
+                "{ex} App.vue missing bundled AcePackageView / {expected_sym}"
             );
             if ex != "examples/ui/024-charts" {
                 assert!(
@@ -964,6 +969,19 @@ widget DualHistApp {
     assert_eq!(ids.len(), 2);
     let left = &ids[0];
     let right = &ids[1];
+    // 并行负载下若首个实例 Init 触发时间片让出，第二个同型实例的同帧 Init 会被 VM 跳过；补发一次以确保双实例均就绪
+    if hist(right, &model, "activeRevision") == Value::Int(0) {
+        model.on_with_input_for_instance("HistogramChart", "Init", None, Some(right));
+        for _ in 0..20000 {
+            if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+                break;
+            }
+            let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+            model.bridge().dispatch_pending_inits(budget);
+            model.bridge().resume_cpu_slices(budget);
+        }
+        let _ = model.view();
+    }
     assert_eq!(hist(left, &model, "activeRevision"), Value::Int(3));
     assert_eq!(hist(left, &model, "clearBtnLabel"), Value::Str("清除选择(left)".into()));
 

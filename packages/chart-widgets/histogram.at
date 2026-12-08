@@ -433,14 +433,15 @@ widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: 
                                 geom = geom + ";" + gx + "," + gy + "," + gw + "," + gh
                             }
                             var cxF float = barXf + barWf * 0.5
+                            var gcx str = fmt_coord2(cxF)
                             out.push({
                                 id: pid,
                                 actionId: pid + "@" + .activeRevision.to_string(),
-                                x: fmt_coord2(barXf),
-                                y: fmt_coord2(260.0 - barH),
-                                w: fmt_coord2(barWf),
-                                h: fmt_coord2(barH),
-                                cx: fmt_coord2(cxF),
+                                x: gx,
+                                y: gy,
+                                w: gw,
+                                h: gh,
+                                cx: gcx,
                                 loStr: prevS,
                                 hiStr: loS,
                                 range: range,
@@ -449,7 +450,7 @@ widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: 
                             })
                             if .selectedId == pid {
                                 selFound = true
-                                selCx = fmt_coord2(cxF)
+                                selCx = gcx
                                 selRange = range
                                 selLo = prevS
                                 selHi = loS
@@ -693,31 +694,31 @@ widget HistogramChart (keysText: List<str> = [], rowsText: List = [], valueKey: 
                     col (tabindex: 0, onkeydown.left.prevent: .FocusPrev, onkeydown.up.prevent: .FocusPrev, onkeydown.right.prevent: .FocusNext, onkeydown.down.prevent: .FocusNext, onkeydown.enter.prevent: .CommitFocus, onkeydown.escape.prevent: .ClearSelection(.activeRevision), style: "w-full min-w-0 outline-none focus:ring-2 focus:ring-primary rounded-md") {
                         svg (viewBox: "0 0 560 300", style: "w-full h-auto block") {
                             if .grid {
-                                path (d: .gridPath, stroke: "#e2e8f0", stroke_width: "1", fill: "none") {}
+                                path (d: .gridPath, stroke: "#e2e8f0", stroke-width: "1", fill: "none") {}
                             }
-                            path (d: "M56 20 V260 H536", stroke: "#94a3b8", stroke_width: "1", fill: "none") {}
+                            path (d: "M56 20 V260 H536", stroke: "#94a3b8", stroke-width: "1", fill: "none") {}
 
-                            text (x: "50", y: "264", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick0 }
-                            text (x: "50", y: "204", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick1 }
-                            text (x: "50", y: "144", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick2 }
-                            text (x: "50", y: "84", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick3 }
-                            text (x: "50", y: "24", text_anchor: "end", font_size: "10", fill: "#64748b") { .yTick4 }
+                            text (x: "50", y: "264", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick0 }
+                            text (x: "50", y: "204", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick1 }
+                            text (x: "50", y: "144", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick2 }
+                            text (x: "50", y: "84", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick3 }
+                            text (x: "50", y: "24", text-anchor: "end", font-size: "10", fill: "#64748b") { .yTick4 }
 
                             for b in .bins {
-                                rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: .color, fill_opacity: "0.85", stroke: "#ffffff", stroke_width: "1") {}
+                                rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: .color, fill-opacity: "0.85", stroke: "#ffffff", stroke-width: "1") {}
                             }
                             for b in .bins {
                                 if .hasFocus && b.id == .focusedId {
-                                    rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#f59e0b", stroke_width: "2") {}
+                                    rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#f59e0b", stroke-width: "2") {}
                                 }
                                 if .hasSelection && b.id == .activeSelectedId {
-                                    rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#0f172a", stroke_width: "2") {}
+                                    rect (x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#0f172a", stroke-width: "2") {}
                                 }
                             }
 
-                            text (x: "56", y: "276", text_anchor: "start", font_size: "10", fill: "#64748b") { .loStr }
-                            text (x: "536", y: "276", text_anchor: "end", font_size: "10", fill: "#64748b") { .hiStr }
-                            text (x: "296", y: "294", text_anchor: "middle", font_size: "11", fill: "#475569") { .valueAxisTitle }
+                            text (x: "56", y: "276", text-anchor: "start", font-size: "10", fill: "#64748b") { .loStr }
+                            text (x: "536", y: "276", text-anchor: "end", font-size: "10", fill: "#64748b") { .hiStr }
+                            text (x: "296", y: "294", text-anchor: "middle", font-size: "11", fill: "#475569") { .valueAxisTitle }
                         }
                     }
 

@@ -420,7 +420,8 @@ pub fn dec_probe_scale(pr int) int {
 
 pub fn dec_probe_lead(pr int) int {
     var rest int = pr - dec_probe_digits(pr) * 10000
-    return rest - dec_probe_scale(pr) * 100
+    var sc int = idiv(rest, 100)
+    return rest - sc * 100
 }
 
 // PLAN-148: 10^e（e ∈ 0…9），VM int 为 32 位。
@@ -502,26 +503,39 @@ pub fn idiv(a int, b int) int {
     // 向零取整的整数除法，只用加减乘和除以 2。Native VM 的整除运算符是整数除法，
     // 生成的 Vue 里却是浮点除法，任意除数会带舍入误差；除以 2 在两边都精确，
     // 所以用倍增折半的长除法让两条轨道逐位一致。要求 b 大于 0。
+    if b == 1 {
+        return a
+    }
     var aa int = a
     var neg bool = false
     if aa < 0 {
         neg = true
         aa = 0 - aa
     }
-    var q int = 0
-    var cur int = b
-    var mult int = 1
-    while cur + cur <= aa {
-        cur = cur + cur
-        mult = mult + mult
+    if aa < b {
+        return 0
     }
-    while mult >= 1 {
-        if aa >= cur {
-            aa = aa - cur
-            q = q + mult
+    var q int = 0
+    if aa < b * 10 {
+        while aa >= b {
+            aa = aa - b
+            q = q + 1
         }
-        cur = cur / 2
-        mult = mult / 2
+    } else {
+        var cur int = b
+        var mult int = 1
+        while cur <= aa - cur {
+            cur = cur + cur
+            mult = mult + mult
+        }
+        while mult >= 1 {
+            if aa >= cur {
+                aa = aa - cur
+                q = q + mult
+            }
+            cur = cur / 2
+            mult = mult / 2
+        }
     }
     if neg {
         q = 0 - q
