@@ -88,9 +88,9 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
     let scatter = read_pkg("scatter_chart.at");
     let histogram = read_pkg("histogram.at");
     let sparkline = read_pkg("sparkline.at");
+    let combo = read_pkg("combo_chart.at");
     mount_source(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}
-{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         strip_imports(&geom),
         consumer,
         strip_imports(&frame),
@@ -101,6 +101,7 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
         strip_imports(&scatter),
         strip_imports(&histogram),
         strip_imports(&sparkline),
+        strip_imports(&combo),
     ))
 }
 
@@ -293,6 +294,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         "examples/chart-widgets-scatter",
         "examples/chart-widgets-histogram",
         "examples/chart-widgets-sparkline",
+        "examples/chart-widgets-combo",
         "examples/chart-widgets-autocharts",
         "examples/ui/stylekit",
         "examples/ui/024-charts",
@@ -306,6 +308,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         "examples/chart-widgets-scatter",
         "examples/chart-widgets-histogram",
         "examples/chart-widgets-sparkline",
+        "examples/chart-widgets-combo",
         "examples/chart-widgets-autocharts",
         "examples/ui/024-charts",
     ] {
@@ -326,6 +329,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
                 "examples/chart-widgets-scatter" => "scatter_chart",
                 "examples/chart-widgets-histogram" => "histogram",
                 "examples/chart-widgets-sparkline" => "sparkline",
+                "examples/chart-widgets-combo" => "combo_chart",
                 _ => "bar_chart",
             };
             assert!(
@@ -348,6 +352,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
                 "ScatterChart.vue",
                 "HistogramChart.vue",
                 "Sparkline.vue",
+                "ComboChart.vue",
             ] {
                 assert!(
                     project.output_dir.join("src/components").join(vue_file).is_file(),
@@ -1229,4 +1234,206 @@ widget DualSparkApp {
     model.on_with_input_for_instance("Sparkline", "ClearSelection", Some("1".to_string()), Some(left));
     let _ = model.view();
     assert_eq!(model.bridge().read_instance_state(left, "isSelected").unwrap(), Value::Bool(false));
+}
+
+fn mount_combo(props: &str, keys: &str, rows: &str) -> DynamicComponent {
+    let source = format!(
+        r#"widget ComboApp {{
+    model {{
+        keysM List<str> = [{keys}]
+        rowsM List = [{rows}]
+    }}
+    view {{
+        col {{
+            ComboChart ({props}) {{}}
+        }}
+    }}
+}}"#
+    );
+    let model = mount_with_charts(&source);
+    for _ in 0..20000 {
+        if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+            break;
+        }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        model.bridge().dispatch_pending_inits(budget);
+        model.bridge().resume_cpu_slices(budget);
+    }
+    let _ = model.view();
+    model
+}
+
+fn combo_state(model: &DynamicComponent, field: &str) -> Value {
+    read(model, "ComboChart", field)
+}
+
+#[test]
+fn v13_combo_chart_shared_signed_domain_center_alignment_and_duplicate_labels() {
+    // 1. V-02 exact oracle: [Mon,-2,4], [Tue,3,-1] -> Y domain [-2,4], zeroY = 260 - (0 - (-2))/6 * 240 = 180.00
+    let m1 = mount_combo(
+        "keysText: .keysM, rowsText: .rowsM, indexKey: \"cat\", barKey: \"actual\", lineKey: \"target\", datasetRevision: 1",
+        "\"cat\", \"actual\", \"target\"",
+        "[\"Mon\", \"-2\", \"4\"], [\"Tue\", \"3\", \"-1\"]",
+    );
+    assert_eq!(combo_state(&m1, "paramError"), Value::Bool(false));
+    assert_eq!(combo_state(&m1, "emptyData"), Value::Bool(false));
+    assert_eq!(combo_state(&m1, "rowCount"), Value::Int(2));
+    assert_eq!(combo_state(&m1, "yMinStr"), Value::Str("-2".into()));
+    assert_eq!(combo_state(&m1, "yMaxStr"), Value::Str("4".into()));
+    assert_eq!(combo_state(&m1, "zeroYStr"), Value::Str("180".into()));
+
+    let rows_sum = combo_state(&m1, "rowsSummary").to_astr().to_string();
+    let entries: Vec<&str> = rows_sum.split(';').collect();
+    assert_eq!(entries.len(), 2);
+    // Check bx + bw/2 == cx for every row and exact coordinates for [-2,4]..[3,-1]
+    for entry in &entries {
+        let mut fields = std::collections::HashMap::new();
+        for part in entry.split('|') {
+            if let Some((k, v)) = part.split_once('=') {
+                fields.insert(k, v.parse::<f64>().unwrap_or(0.0));
+            }
+        }
+        let bx = fields["bx"];
+        let bw = fields["bw"];
+        let cx = fields["cx"];
+        assert!(
+            ((bx + bw / 2.0) - cx).abs() < 0.02,
+            "bar center {} != line cx {} in {entry}",
+            bx + bw / 2.0,
+            cx
+        );
+    }
+    assert!(rows_sum.contains("r_0:Mon|bar=-2|line=4|"), "{rows_sum}");
+    assert!(rows_sum.contains("|bx=144|bw=64|cx=176|by=180|bh=80|cy=20"), "{rows_sum}");
+    assert!(rows_sum.contains("r_1:Tue|bar=3|line=-1|"), "{rows_sum}");
+    assert!(rows_sum.contains("|bx=384|bw=64|cx=416|by=60|bh=120|cy=220"), "{rows_sum}");
+
+    // 2. Duplicate category labels remain two distinct rows with unique IDs
+    let mut m_dup = mount_combo(
+        "keysText: .keysM, rowsText: .rowsM, indexKey: \"cat\", barKey: \"actual\", lineKey: \"target\", datasetRevision: 2",
+        "\"cat\", \"actual\", \"target\"",
+        "[\"Mon\", \"-2\", \"4\"], [\"Mon\", \"1\", \"2\"]",
+    );
+    assert_eq!(combo_state(&m_dup, "rowCount"), Value::Int(2));
+    m_dup.on_with_input_for_instance("ComboChart", "SelectRow", Some("r_1@2".to_string()), None);
+    let _ = m_dup.view();
+    assert_eq!(combo_state(&m_dup, "activeSelectedId"), Value::Str("r_1".into()));
+    assert_eq!(
+        combo_state(&m_dup, "selectedReadout"),
+        Value::Str("r_1 Mon: Actual=1, Target=2".into())
+    );
+
+    // 3. Empty data and named parameter/cell errors
+    let m_empty = mount_combo(
+        "keysText: .keysM, rowsText: .rowsM, indexKey: \"cat\", barKey: \"actual\", lineKey: \"target\"",
+        "\"cat\", \"actual\", \"target\"",
+        "",
+    );
+    assert_eq!(combo_state(&m_empty, "emptyData"), Value::Bool(true));
+    assert_eq!(combo_state(&m_empty, "paramError"), Value::Bool(false));
+
+    for (props, rows, needle) in [
+        ("keysText: .keysM, rowsText: .rowsM, indexKey: \"cat\", barKey: \"missing\", lineKey: \"target\"", "[\"Mon\", \"1\", \"2\"]", "组合图列映射缺失"),
+        ("keysText: .keysM, rowsText: .rowsM, indexKey: \"cat\", barKey: \"actual\", lineKey: \"actual\"", "[\"Mon\", \"1\", \"2\"]", "不能重复"),
+        ("keysText: .keysM, rowsText: .rowsM, indexKey: \"cat\", barKey: \"actual\", lineKey: \"target\"", "[\"Mon\", \"bad\", \"2\"]", "组合图数值非法"),
+    ] {
+        let me = mount_combo(props, "\"cat\", \"actual\", \"target\"", rows);
+        assert_eq!(combo_state(&me, "paramError"), Value::Bool(true), "{props}");
+        let err = combo_state(&me, "errorText").to_astr().to_string();
+        assert!(err.contains(needle), "expected {needle}, got {err}");
+    }
+}
+
+#[test]
+fn v14_combo_chart_legend_toggle_readback_stale_revision_and_dual_instance() {
+    let consumer = r#"
+widget DualComboApp {
+    model {
+        keysM List<str> = ["cat", "actual", "target"]
+        r0 List = [["Mon", "-2", "4"], ["Tue", "3", "-1"]]
+        r1 List = [["Jan", "10", "8"], ["Feb", "18", "15"]]
+    }
+    view {
+        col {
+            ComboChart (keysText: .keysM, rowsText: .r0, indexKey: "cat", barKey: "actual", lineKey: "target", instanceId: "left", datasetRevision: 3) {}
+            ComboChart (keysText: .keysM, rowsText: .r1, indexKey: "cat", barKey: "actual", lineKey: "target", instanceId: "right", datasetRevision: 9) {}
+        }
+    }
+}
+"#;
+    let mut model = mount_with_charts(consumer);
+    for _ in 0..20000 {
+        if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+            break;
+        }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        model.bridge().dispatch_pending_inits(budget);
+        model.bridge().resume_cpu_slices(budget);
+    }
+    let _ = model.view();
+    let ids = model.bridge().child_instance_identities_of_type("ComboChart");
+    assert_eq!(ids.len(), 2);
+    let left = &ids[0];
+    let right = &ids[1];
+    if model.bridge().read_instance_state(right, "activeRevision").unwrap() == Value::Int(0) {
+        model.on_with_input_for_instance("ComboChart", "Init", None, Some(right));
+        for _ in 0..20000 {
+            if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+                break;
+            }
+            let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+            model.bridge().dispatch_pending_inits(budget);
+            model.bridge().resume_cpu_slices(budget);
+        }
+        let _ = model.view();
+    }
+
+    // 1. V-03: Toggle Target line off -> axis preserved [-2,4], zeroY preserved 180
+    model.on_with_input_for_instance("ComboChart", "ToggleLine", None, Some(left));
+    model.on_with_input_for_instance("ComboChart", "SelectRow", Some("r_0@3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "showLine").unwrap(), Value::Bool(false));
+    assert_eq!(model.bridge().read_instance_state(left, "yMinStr").unwrap(), Value::Str("-2".into()));
+    assert_eq!(model.bridge().read_instance_state(left, "yMaxStr").unwrap(), Value::Str("4".into()));
+    assert_eq!(model.bridge().read_instance_state(left, "zeroYStr").unwrap(), Value::Str("180".into()));
+    assert_eq!(
+        model.bridge().read_instance_state(left, "selectedReadout").unwrap(),
+        Value::Str("r_0 Mon: Actual=-2".into())
+    );
+    // Right instance remains isolated
+    assert_eq!(model.bridge().read_instance_state(right, "showLine").unwrap(), Value::Bool(true));
+    assert_eq!(model.bridge().read_instance_state(right, "hasSelection").unwrap(), Value::Bool(false));
+
+    // 2. Toggle Bar off as well -> bothHidden true & readout updated; axis still preserved
+    model.on_with_input_for_instance("ComboChart", "ToggleBar", None, Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "bothHidden").unwrap(), Value::Bool(true));
+    assert_eq!(
+        model.bridge().read_instance_state(left, "selectedReadout").unwrap(),
+        Value::Str("r_0 Mon: 两系列均已隐藏".into())
+    );
+
+    // 3. Restore Bar & Line -> Mon (r_0) immediately reads both -2 and 4
+    model.on_with_input_for_instance("ComboChart", "ToggleBar", None, Some(left));
+    model.on_with_input_for_instance("ComboChart", "ToggleLine", None, Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "bothHidden").unwrap(), Value::Bool(false));
+    assert_eq!(
+        model.bridge().read_instance_state(left, "selectedReadout").unwrap(),
+        Value::Str("r_0 Mon: Actual=-2, Target=4".into())
+    );
+
+    // 4. Stale / cross-instance revision rejected; matching ClearSelection clears left
+    for stale in ["r_1@1", "r_1@9", "@9"] {
+        model.on_with_input_for_instance("ComboChart", "SelectRow", Some(stale.to_string()), Some(left));
+        let _ = model.view();
+        assert_eq!(model.bridge().read_instance_state(left, "activeSelectedId").unwrap(), Value::Str("r_0".into()));
+    }
+    model.on_with_input_for_instance("ComboChart", "ClearSelection", Some("9".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(true));
+
+    model.on_with_input_for_instance("ComboChart", "ClearSelection", Some("3".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(false));
 }

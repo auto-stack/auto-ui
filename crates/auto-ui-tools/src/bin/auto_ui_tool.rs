@@ -28,7 +28,8 @@ fn main() {
                  Usage: auto-ui-tool            serve framed I-TOOL protocol on stdio\n\
                         auto-ui-tool --version  print tool version\n\
                         auto-ui-tool run-vm [entry]   run VM/Wayland/MCP app directly\n\
-                        auto-ui-tool gen-vue [dir]    generate Vue frontend for project",
+                        auto-ui-tool gen-vue [dir]    generate Vue frontend for project\n\
+                        auto-ui-tool serve-back <api.at> [port]  serve HTTP backend proxy",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -103,6 +104,27 @@ fn main() {
             }
             return;
         }
+        [cmd, api] if cmd == "serve-back" => {
+            if let Err(err) = run_serve_back(api, None) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        [cmd, api, port_str] if cmd == "serve-back" => {
+            let port: u16 = match port_str.parse() {
+                Ok(p) => p,
+                Err(_) => {
+                    eprintln!("invalid port: {port_str}");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(err) = run_serve_back(api, Some(port)) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
                 Ok(out) => {
@@ -152,6 +174,45 @@ fn run_gen_vue(dir: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("{e}"))?;
     project.output_dir = abs.join("gen/front/vue");
     project.generate().map_err(|e| format!("{e}"))
+}
+
+/// Serve an `.at` backend HTTP API via `auto_ui_runtime::back_proxy` until stdin closes.
+fn run_serve_back(api: &str, port: Option<u16>) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let path = std::path::Path::new(api);
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let requested = match port {
+        Some(p) if p > 0 => p,
+        _ => std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .map_err(|e| format!("ephemeral port bind: {e}"))?,
+    };
+    let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
+        port: requested,
+        sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
+            app_id: "charts".to_string(),
+            back_entry: abs,
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| format!("back_proxy start: {e}"))?;
+    println!("READY http://127.0.0.1:{}/apps/charts", proxy.port);
+    let _ = std::io::stdout().flush();
+    let mut buf = [0u8; 64];
+    let mut stdin = std::io::stdin();
+    while let Ok(n) = stdin.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+    }
+    drop(proxy);
+    Ok(())
 }
 
 /// 内部 VM 会话执行臂：stdin 上的行 `q` 请求会话退出（真实交互通道，

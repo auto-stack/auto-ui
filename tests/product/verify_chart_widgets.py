@@ -43,6 +43,7 @@ NARROW = "examples/chart-widgets-narrow"
 SCATTER = "examples/chart-widgets-scatter"
 HISTOGRAM = "examples/chart-widgets-histogram"
 SPARKLINE = "examples/chart-widgets-sparkline"
+COMBO = "examples/chart-widgets-combo"
 AUTOCHARTS = "examples/chart-widgets-autocharts"
 MIGRATED_024 = "examples/ui/024-charts"
 
@@ -52,6 +53,7 @@ INPUTS = {
     SCATTER: ("packages/chart-widgets",),
     HISTOGRAM: ("packages/chart-widgets",),
     SPARKLINE: ("packages/chart-widgets",),
+    COMBO: ("packages/chart-widgets",),
     AUTOCHARTS: ("packages/chart-widgets",),
     MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
 }
@@ -68,6 +70,8 @@ CASES = {
     "histogram-reopen-negative": HISTOGRAM,
     "sparkline-selection": SPARKLINE,
     "sparkline-reopen-negative": SPARKLINE,
+    "combo-selection": COMBO,
+    "combo-reopen-negative": COMBO,
     "exit": DEMO,
 }
 
@@ -237,6 +241,8 @@ class Native(Session):
                 self.wait(lambda t: "Histogram Dual Instance" in t, timeout=4.5)
             elif app == SPARKLINE:
                 self.wait(lambda t: "Sparkline Dual Instance" in t, timeout=4.5)
+            elif app == COMBO:
+                self.wait(lambda t: "ComboChart Dual Instance" in t, timeout=4.5)
             elif app == AUTOCHARTS:
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
             else:
@@ -609,6 +615,10 @@ def run_case(args, s, evidence, produced):
             s.wait(lambda t: "Core 0 25% (core_0)" in t)
             s.press("Core 0 25% (core_0)")
             s.wait(lambda t: "清除选择(sparkline)" in t)
+            s.press("Combo")
+            s.wait(lambda t: "Mon (r_0)" in t and "未选中类别" in t)
+            s.press("Mon (r_0)")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and "未选中类别" not in t)
             info = s.screenshot(f"{args.backend}-{case}")
             produced["screenshot"] = info["path"]
             produced["screenshot_sha256"] = info["sha256"][:16]
@@ -629,6 +639,12 @@ def run_case(args, s, evidence, produced):
             require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow sparkline viewport")
             s.click_button("Core 0 25% (core_0)")
             s.seen("清除选择(sparkline)")
+            s.click_button("Combo")
+            s.seen("Mon (r_0)")
+            s.seen("未选中类别")
+            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow combo viewport")
+            s.click_button("Mon (r_0)")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and "未选中类别" not in t)
             shot = args.out_dir / f"{args.backend}-{case}.png"
             s.screenshot(shot)
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
@@ -886,6 +902,98 @@ def run_case(args, s, evidence, produced):
             s.click_button("Core 0 25% (core_0)")
             s.seen("清除选择(left)")
 
+    elif case == "combo-selection":
+        if is_native:
+            s.wait(
+                lambda t: "ComboChart Dual Instance" in t
+                and "Mon (r_0)" in t
+                and "Tue (r_1)" in t
+                and "Mon (r_2)" in t
+                and "Jan (r_0)" in t
+                and t.count("未选中类别") == 2
+            )
+            s.press("Mon (r_0)")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and t.count("未选中类别") == 1)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+            s.press("隐藏 Target")
+            s.wait(lambda t: "显示 Target" in t and "r_0 Mon: Actual=-2" in t and "Target=4" not in t)
+            s.press("隐藏 Actual")
+            s.wait(lambda t: "显示 Actual" in t and "两系列均已隐藏（坐标与数据已保留）" in t and "r_0 Mon: 两系列均已隐藏" in t)
+            s.press("显示 Actual")
+            s.press("显示 Target")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t)
+            s.press("Mon (r_2)")
+            s.wait(lambda t: "r_2 Mon: Actual=1, Target=2" in t)
+            s.press("Jan (r_0)")
+            s.wait(lambda t: "未选中类别" not in t and "r_0 Jan: Plan=10, Quota=8" in t and "r_2 Mon: Actual=1, Target=2" in t)
+            s.press("清除选择(right)")
+            s.wait(lambda t: t.count("未选中类别") == 1 and "r_2 Mon: Actual=1, Target=2" in t)
+            stale_node = s.node("Mon (r_2)")
+            s.press("Bump Revision")
+            s.wait(lambda t: "Wed (r_0)" in t and t.count("未选中类别") == 2)
+            stale_rejected = False
+            try:
+                s.call("autoui_action", element_id=stale_node, action="press")
+            except Exception:
+                stale_rejected = True
+            snap_after_stale = s.snapshot()
+            require(
+                stale_rejected and snap_after_stale.count("未选中类别") == 2,
+                "stale combo action after Bump Revision unexpectedly mutated selection",
+            )
+            evidence["stale_after_bump_rejected"] = True
+            s.press("Toggle Empty")
+            s.wait(lambda t: "暂无数据" in t)
+            empty_info = s.screenshot(f"{args.backend}-{case}-empty")
+            produced["empty_screenshot"] = empty_info["path"]
+            produced["empty_screenshot_sha256"] = empty_info["sha256"][:16]
+        else:
+            s.wait(lambda t: "ComboChart Dual Instance" in t and "Mon (r_0)" in t and "Jan (r_0)" in t and t.count("未选中类别") == 2)
+            s.focus_first_tabindex()
+            s.press_key("Enter")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and t.count("未选中类别") == 1)
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.press_key("Escape")
+            s.wait(lambda t: t.count("未选中类别") == 2)
+            s.click_button("Mon (r_0)")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and t.count("未选中类别") == 1)
+            s.click_button("隐藏 Target")
+            s.wait(lambda t: "显示 Target" in t and "r_0 Mon: Actual=-2" in t and "Target=4" not in t)
+            s.click_button("隐藏 Actual")
+            s.wait(lambda t: "显示 Actual" in t and "两系列均已隐藏（坐标与数据已保留）" in t and "r_0 Mon: 两系列均已隐藏" in t)
+            s.click_button("显示 Actual")
+            s.click_button("显示 Target")
+            s.seen("r_0 Mon: Actual=-2, Target=4")
+            s.click_button("Mon (r_2)")
+            s.seen("r_2 Mon: Actual=1, Target=2")
+            s.click_button("Jan (r_0)")
+            s.wait(lambda t: "未选中类别" not in t and "r_0 Jan: Plan=10, Quota=8" in t)
+            s.click_button("清除选择(right)")
+            s.wait(lambda t: t.count("未选中类别") == 1 and "r_2 Mon: Actual=1, Target=2" in t)
+            s.click_button("Bump Revision")
+            s.wait(lambda t: "Wed (r_0)" in t and t.count("未选中类别") == 2)
+            s.click_button("Toggle Empty")
+            s.seen("暂无数据")
+            evidence["vue_combo_keyboard_legend_and_reset_ok"] = True
+
+    elif case == "combo-reopen-negative":
+        if is_native:
+            s.wait(lambda t: "ComboChart Dual Instance" in t and "Mon (r_0)" in t and t.count("未选中类别") == 2)
+            old_node = s.node("Mon (r_0)")
+            s.press("Mon (r_0)")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and t.count("未选中类别") == 1)
+            evidence["pre_close_node_id"] = old_node
+        else:
+            s.wait(lambda t: "ComboChart Dual Instance" in t and "Mon (r_0)" in t and t.count("未选中类别") == 2)
+            s.click_button("Mon (r_0)")
+            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and t.count("未选中类别") == 1)
+
     elif case == "exit":
         if is_native:
             try:
@@ -940,7 +1048,7 @@ def main():
             except BaseException:
                 s.close(expect_exit=False)
                 raise
-            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative"):
+            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative", "combo-reopen-negative"):
                 closed_rejected = False
                 try:
                     s.call("autoui_action", element_id=evidence["pre_close_node_id"], action="click")
@@ -954,8 +1062,10 @@ def main():
                         s2.wait(lambda t: "Scatter Dual Instance" in t and "未选中数据点" in t)
                     elif args.case == "histogram-reopen-negative":
                         s2.wait(lambda t: "Histogram Dual Instance" in t and "未选中箱(left)" in t)
-                    else:
+                    elif args.case == "sparkline-reopen-negative":
                         s2.wait(lambda t: "Sparkline Dual Instance" in t and "清除选择(left)" not in t)
+                    else:
+                        s2.wait(lambda t: "ComboChart Dual Instance" in t and t.count("未选中类别") == 2)
                     evidence["reopened_session_clean"] = True
                     s2.close(expect_exit=False)
                 except BaseException:

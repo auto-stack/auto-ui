@@ -1,0 +1,67 @@
+// examples/chart-widgets-combo/src/front/app.at — PLAN-150 V-02/V-03 双实例、图例隐藏保持域与重复类别区分示例
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, BumpRevision, ToggleEmpty, Exit }
+
+    model {
+        leftRev int = 1
+        altMode bool = false
+        emptyMode bool = false
+        keys List<str> = ["cat", "actual", "target"]
+        rowsPrimary List = [
+            ["Mon", "-2", "4"],
+            ["Tue", "3", "-1"],
+            ["Mon", "1", "2"]
+        ]
+        rowsBumped List = [
+            ["Wed", "5", "6"],
+            ["Thu", "-1", "2"]
+        ]
+        rowsSecondary List = [
+            ["Jan", "10", "8"],
+            ["Feb", "18", "15"]
+        ]
+        emptyRows List = []
+    }
+
+    on {
+        .BumpRevision -> {
+            .altMode = !.altMode
+            .leftRev = .leftRev + 1
+        }
+        .ToggleEmpty -> {
+            .emptyMode = !.emptyMode
+            .leftRev = .leftRev + 1
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "ComboChart Dual Instance" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button "Bump Revision" { style: "px-2 py-1 text-xs rounded border", onclick: .BumpRevision }
+                    button "Toggle Empty" { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            chart-frame (title: "Weekly Actual vs Target", subtitle: "Shared Y Axis (Zero Baseline)") {
+                if .emptyMode {
+                    ComboChart (key: .leftRev.to_string(), keysText: .keys, rowsText: .emptyRows, indexKey: "cat", barKey: "actual", lineKey: "target", barLabel: "Actual", lineLabel: "Target", unit: "", instanceId: "left", datasetRevision: .leftRev) {}
+                } else {
+                    if .altMode {
+                        ComboChart (key: "alt-" + .leftRev.to_string(), keysText: .keys, rowsText: .rowsBumped, indexKey: "cat", barKey: "actual", lineKey: "target", barLabel: "Actual", lineLabel: "Target", unit: "", instanceId: "left", datasetRevision: .leftRev) {}
+                    } else {
+                        ComboChart (key: .leftRev.to_string(), keysText: .keys, rowsText: .rowsPrimary, indexKey: "cat", barKey: "actual", lineKey: "target", barLabel: "Actual", lineLabel: "Target", unit: "", instanceId: "left", datasetRevision: .leftRev) {}
+                    }
+                }
+            }
+            chart-frame (title: "Secondary Combo", subtitle: "Isolated Instance") {
+                ComboChart (keysText: .keys, rowsText: .rowsSecondary, indexKey: "cat", barKey: "actual", lineKey: "target", barLabel: "Plan", lineLabel: "Quota", unit: "", instanceId: "right", datasetRevision: 7) {}
+            }
+        }
+    }
+}

@@ -14,7 +14,7 @@ pub type NarrowTrend {
 widget App {
     use { package: chart_widgets from "../../../../packages/chart-widgets" }
 
-    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, SwitchToSparkline, Exit }
+    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, SwitchToSparkline, SwitchToCombo, Exit }
 
     model {
         mode str = "bar"
@@ -50,6 +50,11 @@ widget App {
             ["3", "100"],
             ["4", "25"]
         ]
+        comboKeys List<str> = ["cat", "actual", "target"]
+        comboRows List = [
+            ["Mon", "-2", "4"],
+            ["Tue", "3", "-1"]
+        ]
     }
 
     on {
@@ -58,6 +63,7 @@ widget App {
         .SwitchToScatter -> { .mode = "scatter" }
         .SwitchToHistogram -> { .mode = "histogram" }
         .SwitchToSparkline -> { .mode = "sparkline" }
+        .SwitchToCombo -> { .mode = "combo" }
         .Exit -> { Process.exit(0) }
     }
 
@@ -71,6 +77,7 @@ widget App {
                     button "Scatter" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToScatter }
                     button "Histogram" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToHistogram }
                     button "Sparkline" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToSparkline }
+                    button "Combo" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToCombo }
                     button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
                 }
             }
@@ -87,7 +94,11 @@ widget App {
                             if .mode == "histogram" {
                                 histogram-chart (keysText: .histKeys, rowsText: .histRows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: "0.2", datasetRevision: 1) {}
                             } else {
-                                Sparkline (name: "Core 0", samplesText: .sparkRows, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", datasetRevision: 1) {}
+                                if .mode == "sparkline" {
+                                    Sparkline (name: "Core 0", samplesText: .sparkRows, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", datasetRevision: 1) {}
+                                } else {
+                                    ComboChart (keysText: .comboKeys, rowsText: .comboRows, indexKey: "cat", barKey: "actual", lineKey: "target", barLabel: "Actual", lineLabel: "Target", instanceId: "combo", datasetRevision: 1) {}
+                                }
                             }
                         }
                     }

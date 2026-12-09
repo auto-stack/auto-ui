@@ -1,0 +1,10 @@
+name: "chart_widgets_combo"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "ComboChart Dual Instance"
+title_zh: "ComboChart 双实例验证"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}
