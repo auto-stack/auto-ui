@@ -11,8 +11,8 @@ description = "PLAN-016 Node2D lowering generator: explicit research entry (node
 # the auto-lang tip; the two graphs must never name the same package.
 
 [dependencies]
-auto-ui-compiler = { path = "../../crates/auto-ui-compiler" }
-auto-ui-dialect = { path = "../../crates/auto-ui-dialect" }
+auto-ui-compiler = { path = "../auto-ui-compiler" }
+auto-ui-dialect = { path = "../auto-ui-dialect" }
 auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
 auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
 # PLAN-034：resources-request/resources-meta JSON 的读写（元数据绑定面）。

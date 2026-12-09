@@ -404,6 +404,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "age-ace-session"
+version = "0.1.0"
+dependencies = [
+ "ace-av",
+ "ace-core",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -990,6 +998,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

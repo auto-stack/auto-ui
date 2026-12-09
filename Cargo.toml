@@ -23,6 +23,12 @@ members = [
     "crates/auto-cosmic/demo",
     "crates/auto-cosmic/host-libcosmic",
     "crates/auto-cosmic/host-smithay",
+    "crates/age-ace-session",
+]
+exclude = [
+    "crates/autographics-auto-driver",
+    "crates/autographics-node2d-pilot",
+    "crates/autographics-prototype",
 ]
 resolver = "2"
 

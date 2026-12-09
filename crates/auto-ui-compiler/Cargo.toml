@@ -50,4 +50,4 @@ sha2 = "0.10"
 # PLAN-980 IF-980-FIELDS（B-DIALECT-V）：ui_domain_validation 消费共享字段级
 # 覆盖/清单机制（ace-core::source::field_manifest，接既有 mapping_complete/
 # component_coverage）；仅 dev/test 面，生产依赖闭包不变。
-ace-core = { path = "../../../auto-lang/experimental/ace/crates/core" }
+ace-core = { path = "../../../auto-lang/crates/core" }

@@ -5176,16 +5176,16 @@ const DELIVERY_VENDOR_TREES: [(&str, &str); 3] = [
     // 101 红（预存生产回归，2026-11-06 立项）。同形镜像随包——
     // crates/auto-lang-core 的 `../../experimental/...` 相对依赖零改写。
     (
-        "experimental/ace/crates/semantics-contract",
-        "experimental/ace/crates/semantics-contract",
+        "crates/semantics-contract",
+        "crates/semantics-contract",
     ),
     // PLAN-980 RUST（driver V01 显形，非 980 引入）：auto-bindgen 自 967/973
     // 起非 optional 依赖 ace-foreign-contract（叶子 crate，依赖=已随包的
     // semantics-contract + registry）——同形镜像随包，bindgen 的
-    // `../../experimental/...` 相对依赖零改写。
+    // `../foreign-contract` 相对依赖零改写。
     (
-        "experimental/ace/crates/foreign-contract",
-        "experimental/ace/crates/foreign-contract",
+        "crates/foreign-contract",
+        "crates/foreign-contract",
     ),
 ];
 
@@ -5273,16 +5273,16 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     // 交付闭包，feature 改写为空（autodown-core 同型先例）。
     strip_deps: &[
         "autodown-core = { path = \"../../../auto-down/autodown/packages/engine/rust\", optional = true }",
-        "ace-av = { path = \"../../../auto-lang/experimental/ace/crates/av\", optional = true }",
+        "ace-av = { path = \"../../../auto-lang/crates/av\", optional = true }",
         "auto-lang-ace-host = { path = \"../../../auto-lang/crates/auto-lang-ace-host\", optional = true }",
-        "ace-abi = { path = \"../../../auto-lang/experimental/ace/crates/abi\", optional = true }",
-        "ace-a2x-core = { path = \"../../../auto-lang/experimental/ace/crates/a2x-core\", optional = true }",
-        "ace-a2x-rust = { path = \"../../../auto-lang/experimental/ace/crates/a2x-rust\", optional = true }",
-        "ace-source-query = { path = \"../../../auto-lang/experimental/ace/crates/source-query\", optional = true }",
-        "ace-foreign-contract = { path = \"../../../auto-lang/experimental/ace/crates/foreign-contract\", optional = true }",
+        "ace-abi = { path = \"../../../auto-lang/crates/abi\", optional = true }",
+        "ace-a2x-core = { path = \"../../../auto-lang/crates/a2x-core\", optional = true }",
+        "ace-a2x-rust = { path = \"../../../auto-lang/crates/a2x-rust\", optional = true }",
+        "ace-source-query = { path = \"../../../auto-lang/crates/source-query\", optional = true }",
+        "ace-foreign-contract = { path = \"../../../auto-lang/crates/foreign-contract\", optional = true }",
     ],
     strip_dev_deps: &[
-        "ace-av = { path = \"../../../auto-lang/experimental/ace/crates/av\" }",
+        "ace-av = { path = \"../../../auto-lang/crates/av\" }",
     ],
     // PLAN-018 T-04：ui-iced 拍平后 runtime 的 autodown feature 定义为
     // `["dep:autodown-core"]`（原 `["ui-iced", "dep:autodown-core"]`）——
@@ -5337,7 +5337,7 @@ const PROJECTION_AUTO_UI_CRATE: DeliveryProjectionSpec = DeliveryProjectionSpec 
 /// 包 vendored，该 path 越根必须在投影段剥除——原为交付生成具名拒的根因）。
 const PROJECTION_AUTO_UI_COMPILER: DeliveryProjectionSpec = DeliveryProjectionSpec {
     strip_deps: &[],
-    strip_dev_deps: &["ace-core = { path = \"../../../auto-lang/experimental/ace/crates/core\" }"],
+    strip_dev_deps: &["ace-core = { path = \"../../../auto-lang/crates/core\" }"],
     feature_rewrites: &[],
     installed_rewrites: &[],
     dep_rewrites: &[],
@@ -8898,7 +8898,9 @@ mod tests {
         );
         let after = fs::read_to_string(&staged).unwrap();
         assert!(
-            !after.contains("= { path = \"../../../auto-lang/experimental/ace"),
+            !after
+                .lines()
+                .any(|l| l.trim_start().starts_with("ace-") && l.contains("path =")),
             "no ace path dep line survives (comments may mention the tree): {after}"
         );
         assert!(

@@ -12,7 +12,7 @@ use std::path::Path;
 
 fn fixture_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../experimental/autographics-node2d-pilot/fixtures/minimal")
+        .join("../autographics-node2d-pilot/fixtures/minimal")
 }
 
 fn read_fixture(name: &str) -> String {

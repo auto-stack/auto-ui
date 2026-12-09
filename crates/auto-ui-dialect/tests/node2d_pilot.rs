@@ -12,7 +12,7 @@ use auto_ui_dialect::UiDialect;
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../experimental/autographics-node2d-pilot/fixtures/minimal")
+        .join("../autographics-node2d-pilot/fixtures/minimal")
 }
 
 fn parse_node2d(src: &str) -> Result<Vec<Node2DStmt>, String> {

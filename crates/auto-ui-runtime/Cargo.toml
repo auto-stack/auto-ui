@@ -98,29 +98,29 @@ auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }
 sha2 = "0.10"
 # PLAN-980 B-STATE：ACE 状态执行桥消费组件面（场景脱糖→共享 verify→AV）与
 # scheduler 一次性执行入口（异步宿主）。经组内兄弟树解析（../auto-lang）。
-ace-av = { path = "../../../auto-lang/experimental/ace/crates/av", optional = true }
+ace-av = { path = "../../../auto-lang/crates/av", optional = true }
 # PLAN-120 T-14：受检控件宿主读回通道（`WidgetHostProvider` 契约与 HostError；
 # ace-av 已传递依赖本 crate，直连只为在 provider 实现侧命名 trait）。
-ace-av-core = { path = "../../../auto-lang/experimental/ace/crates/av-core", optional = true }
+ace-av-core = { path = "../../../auto-lang/crates/av-core", optional = true }
 # PLAN-1118 AutoScape 外壳：严格 `app://` 地址解析单一语法源（ase-m0 crate
 # 经组内兄弟树解析；仅解析面消费，不触碰其 headless run 面）。
 ase-m0 = { path = "../../../auto-lang/experimental/ase-m0", optional = true }
 # PLAN-980 NATIVE：view 树（元素/属性行）类型消费（经 ace-av 的面亦可，此处
 # 直用核心类型以走完整 Expr 事实）。
-ace-core = { path = "../../../auto-lang/experimental/ace/crates/core", optional = true }
+ace-core = { path = "../../../auto-lang/crates/core", optional = true }
 # PLAN-1097 T-02: the AC guest arm loads the loadable module built by
 # `ace-native build-module` (receipt-bound loader in `acmod_load`).
-ace-native = { path = "../../../auto-lang/experimental/ace/crates/native", optional = true }
+ace-native = { path = "../../../auto-lang/crates/native", optional = true }
 # PLAN-980 WEB：976 TS/JS provider 的 fragment 消费（UI 中立接口）。
-ace-a2x-ts = { path = "../../../auto-lang/experimental/ace/crates/a2x-ts", optional = true }
+ace-a2x-ts = { path = "../../../auto-lang/crates/a2x-ts", optional = true }
 # PLAN-980 HELLO：E0 门面宿主安装与 F0 provider 注册（Windows 门在源 crate 内）。
 auto-lang-ace-host = { path = "../../../auto-lang/crates/auto-lang-ace-host", optional = true }
 # PLAN-980 RUST（AXR0）：A2R 生成面（组件场景 fileset + F0×A2R 链接 fileset）。
-ace-abi = { path = "../../../auto-lang/experimental/ace/crates/abi", optional = true }
-ace-a2x-core = { path = "../../../auto-lang/experimental/ace/crates/a2x-core", optional = true }
-ace-a2x-rust = { path = "../../../auto-lang/experimental/ace/crates/a2x-rust", optional = true }
-ace-source-query = { path = "../../../auto-lang/experimental/ace/crates/source-query", optional = true }
-ace-foreign-contract = { path = "../../../auto-lang/experimental/ace/crates/foreign-contract", optional = true }
+ace-abi = { path = "../../../auto-lang/crates/abi", optional = true }
+ace-a2x-core = { path = "../../../auto-lang/crates/a2x-core", optional = true }
+ace-a2x-rust = { path = "../../../auto-lang/crates/a2x-rust", optional = true }
+ace-source-query = { path = "../../../auto-lang/crates/source-query", optional = true }
+ace-foreign-contract = { path = "../../../auto-lang/crates/foreign-contract", optional = true }
 # PLAN-900 T-03：UiCompatInstaller 进程期自注册（原 auto-lang facade 迁入）。
 inventory = "0.3"
 auto-ui-compiler = { path = "../auto-ui-compiler" }
@@ -401,8 +401,8 @@ path = "tests/fixtures/fp_daemon_fixture.rs"
 
 [dev-dependencies]# PLAN-060: exercise the actual WGPU canvas geometry backend without a device.
 # PLAN-980：集成测试直用组件面类型（feature 门下编译，不进交付闭包；交付投影剥除）。
-ace-av = { path = "../../../auto-lang/experimental/ace/crates/av" }
-ace-native = { path = "../../../auto-lang/experimental/ace/crates/native" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+ace-native = { path = "../../../auto-lang/crates/native" }
 iced_wgpu = "0.14"
 # PLAN-018 T-03：iced_test 仅测试工具箱——自 optional+feature 门转 dev 依赖。
 iced_test = { version = "0.14" }
