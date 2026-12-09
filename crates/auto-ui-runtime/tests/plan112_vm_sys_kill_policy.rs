@@ -45,7 +45,7 @@ impl Drop for RestoreEnv {
             Some(v) => std::env::set_var(VM_SYS_KILL_POLICY_ENV, v),
             None => std::env::remove_var(VM_SYS_KILL_POLICY_ENV),
         }
-        auto_lang_core::vm::host_capabilities::clear_process_default_sys_kill_gate();
+        auto_lang_core::host_runtime::host_capabilities::clear_process_default_sys_kill_gate();
     }
 }
 
@@ -164,12 +164,12 @@ fn p112_deny_gate_spares_target_through_the_vm() {
         res.contains("not-killed") || stdout.contains("not-killed"),
         "denial must report false to the caller; res={res:?} stdout={stdout:?}"
     );
-    let text = auto_lang_core::vm::host_capabilities::sys_kill_denial_text(
+    let text = auto_lang_core::host_runtime::host_capabilities::sys_kill_denial_text(
         pid,
         "host holds no process-kill authorization",
     );
     assert!(
-        text.contains(auto_lang_core::vm::host_capabilities::SYS_KILL_PERMISSION_DENIED)
+        text.contains(auto_lang_core::host_runtime::host_capabilities::SYS_KILL_PERMISSION_DENIED)
             && text.contains(&pid.to_string()),
         "denial diagnostic must carry the stable code and pid: {text}"
     );

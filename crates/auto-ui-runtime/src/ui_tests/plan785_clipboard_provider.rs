@@ -49,7 +49,7 @@ mod plan785_provider {
     #[test]
     fn shim_absent_error_and_provider_delegation() {
         use auto_lang_core::vm::engine::AutoVM;
-        use auto_lang_core::vm::host_capabilities::ClipboardTextProvider;
+        use auto_lang_core::host_runtime::host_capabilities::ClipboardTextProvider;
         use auto_lang_core::vm::native::{shim_clipboard_set_text, shim_clipboard_text};
         use auto_lang_core::vm::task::AutoTask;
         use auto_lang_core::vm::virt_memory::VirtualFlash;
@@ -148,7 +148,7 @@ mod plan785_provider {
         let _bridge = crate::ui::vm_bridge::VmBridge::new(&widget).expect("bridge");
 
         assert!(
-            auto_lang_core::vm::host_capabilities::process_default_clipboard_text_provider()
+            auto_lang_core::host_runtime::host_capabilities::process_default_clipboard_text_provider()
                 .is_some(),
             "VmBridge 构造须注册进程默认 clipboard text provider（PLAN-785 UI 装配）"
         );
@@ -160,7 +160,7 @@ mod plan785_provider {
     #[test]
     fn merge_native_interface_preserves_instance_provider() {
         use auto_lang_core::vm::engine::AutoVM;
-        use auto_lang_core::vm::host_capabilities::ClipboardTextProvider;
+        use auto_lang_core::host_runtime::host_capabilities::ClipboardTextProvider;
         use auto_lang_core::vm::native::NativeInterface;
         use auto_lang_core::vm::virt_memory::VirtualFlash;
 
@@ -239,16 +239,16 @@ mod plan785_provider {
         // F-785-R1-01→R2-01：crate 级共享测试锁——持有者仅限**清空/替换
         // 进程默认槽**的测试（跨操作原子）；普通程序测试零配合豁免（其
         // 唯一槽写 if-absent 补缺对非缺席断言无害）。
-        auto_lang_core::vm::host_capabilities::test_default_slot_lock()
+        auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock()
     }
 
     struct DefaultGuard(
-        Option<Arc<dyn auto_lang_core::vm::host_capabilities::ClipboardTextProvider>>,
+        Option<Arc<dyn auto_lang_core::host_runtime::host_capabilities::ClipboardTextProvider>>,
     );
 
     impl DefaultGuard {
         fn new() -> Self {
-            Self(auto_lang_core::vm::host_capabilities::process_default_clipboard_text_provider())
+            Self(auto_lang_core::host_runtime::host_capabilities::process_default_clipboard_text_provider())
         }
     }
 
@@ -256,10 +256,10 @@ mod plan785_provider {
         fn drop(&mut self) {
             match self.0.take() {
                 Some(p) => {
-                    auto_lang_core::vm::host_capabilities::set_process_default_clipboard_text_provider(p)
+                    auto_lang_core::host_runtime::host_capabilities::set_process_default_clipboard_text_provider(p)
                 }
                 None => {
-                    auto_lang_core::vm::host_capabilities::clear_process_default_clipboard_text_provider()
+                    auto_lang_core::host_runtime::host_capabilities::clear_process_default_clipboard_text_provider()
                 }
             }
         }
@@ -267,7 +267,7 @@ mod plan785_provider {
 
     struct FakeClipboard(Option<&'static str>);
 
-    impl auto_lang_core::vm::host_capabilities::ClipboardTextProvider for FakeClipboard {
+    impl auto_lang_core::host_runtime::host_capabilities::ClipboardTextProvider for FakeClipboard {
         fn text(&self) -> Option<String> {
             self.0.map(|s| s.to_string())
         }
@@ -283,7 +283,7 @@ mod plan785_provider {
     /// （A→B）经高层入口持续生效。
     #[test]
     fn high_level_compat_default_respects_explicit_choice() {
-        use auto_lang_core::vm::host_capabilities::{
+        use auto_lang_core::host_runtime::host_capabilities::{
             clear_process_default_clipboard_text_provider, process_default_clipboard_text_provider,
             set_process_default_clipboard_text_provider,
         };

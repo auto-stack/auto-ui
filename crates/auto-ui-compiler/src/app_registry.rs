@@ -573,8 +573,8 @@ pub fn host_extra_roots() -> Vec<(String, PathBuf)> {
     let front = PathBuf::from("..").join("auto-os-config").join("auto");
     let apps = PathBuf::from("..").join("auto-os").join("apps");
     let mut roots = extra_roots_from(
-        auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.apps.extra_dirs").as_deref(),
-        auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.apps.scan_siblings").as_deref(),
+        auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.extra_dirs").as_deref(),
+        auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.scan_siblings").as_deref(),
         &front,
         &apps,
     );
@@ -596,7 +596,7 @@ pub fn host_extra_roots() -> Vec<(String, PathBuf)> {
 /// （对称 `shell.apps.scan_siblings`）。
 pub fn gallery_extra_roots() -> Vec<(String, PathBuf)> {
     let roots = gallery_extra_roots_from(
-        auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.apps.scan_galleries").as_deref(),
+        auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.scan_galleries").as_deref(),
         Path::new(".."),
     );
     if std::env::var("AUTO_MEMO_DIAG").ok().as_deref() == Some("1") {

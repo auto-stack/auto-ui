@@ -22,7 +22,7 @@ mod plan794_scroll {
     use std::sync::Arc;
 
     use auto_lang_core::vm::engine::AutoVM;
-    use auto_lang_core::vm::host_capabilities::{
+    use auto_lang_core::host_runtime::host_capabilities::{
         ScrollAnchorStateDto, ScrollAxisDto, ScrollHostProvider, ScrollIntentDto, ScrollSnapshotDto,
     };
     use auto_lang_core::vm::task::AutoTask;
@@ -430,16 +430,16 @@ mod plan794_scroll {
     ///（进程默认槽 save/restore 持 crate 级共享隔离锁——F-785-R1-01）。
     #[test]
     fn identity_clone_merge_and_instance_isolation() {
-        let _slot = auto_lang_core::vm::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::vm::host_capabilities::process_default_scroll_host_provider();
+        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_scroll_host_provider();
 
         // 进程默认 A → vm1 快照 A；换默认 B → vm2 快照 B；实例覆盖 C 只影响 vm2。
         let a = FakeScroll::new();
         let b = FakeScroll::new();
         let c = FakeScroll::new();
-        auto_lang_core::vm::host_capabilities::set_process_default_scroll_host_provider(a.clone());
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_scroll_host_provider(a.clone());
         let vm1 = AutoVM::new(VirtualFlash::new(0), 64);
-        auto_lang_core::vm::host_capabilities::set_process_default_scroll_host_provider(b.clone());
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_scroll_host_provider(b.clone());
         let vm2 = AutoVM::new(VirtualFlash::new(0), 64);
 
         let handle_of = |vm: &AutoVM| -> String {
@@ -465,7 +465,7 @@ mod plan794_scroll {
         );
         // 进程默认不被实例覆盖改写。
         let cur =
-            auto_lang_core::vm::host_capabilities::process_default_scroll_host_provider().unwrap();
+            auto_lang_core::host_runtime::host_capabilities::process_default_scroll_host_provider().unwrap();
         ScrollHostProvider::enqueue_intent(
             &*cur,
             "@scrollctl:默认",
@@ -506,10 +506,10 @@ mod plan794_scroll {
         // 还原进程默认。
         match saved {
             Some(p) => {
-                auto_lang_core::vm::host_capabilities::set_process_default_scroll_host_provider(p)
+                auto_lang_core::host_runtime::host_capabilities::set_process_default_scroll_host_provider(p)
             }
             None => {
-                auto_lang_core::vm::host_capabilities::clear_process_default_scroll_host_provider()
+                auto_lang_core::host_runtime::host_capabilities::clear_process_default_scroll_host_provider()
             }
         }
     }

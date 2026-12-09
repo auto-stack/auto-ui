@@ -151,7 +151,7 @@ mod plan701_shell_recent_supply {
     /// call would pollute the user's real Recent items.)
     #[test]
     fn shell_add_recent_empty_path_is_false() {
-        assert!(!auto_lang_core::vm::native::shell_add_recent(""));
+        assert!(!auto_lang_core::host_runtime::shell_shims::shell_add_recent(""));
     }
 }
 

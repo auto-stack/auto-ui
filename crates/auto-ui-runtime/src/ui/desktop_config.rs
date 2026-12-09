@@ -521,7 +521,7 @@ fn apply_per_theme_wallpaper_slots(cfg: &mut DesktopConfig) {
 pub fn load() -> DesktopConfig {
     let src = desktop_config_path().and_then(|p| std::fs::read_to_string(p).ok());
     let (mut cfg, migrated) = load_from(src.as_deref(), &mut |k| {
-        auto_lang_core::vm::ffi::stdlib::storage_host_read(k)
+        auto_lang_core::host_runtime::storage::storage_host_read(k)
     });
     if migrated {
         let _ = save(&cfg);
@@ -763,7 +763,7 @@ mod tests {
         );
 
         // 有键（用户自定义面）→ no-op
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.icons",
             "011-calculator,auto-term".into(),
         );
@@ -774,7 +774,7 @@ mod tests {
         );
 
         // 空串（损坏态）→ 重新播种
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish("shell.desktop.icons", String::new());
+        auto_lang_core::host_runtime::storage::storage_host_publish("shell.desktop.icons", String::new());
         ensure_desktop_icons_seeded();
         assert_eq!(
             storage_host_read("shell.desktop.icons").as_deref(),

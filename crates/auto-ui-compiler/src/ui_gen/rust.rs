@@ -14548,7 +14548,7 @@ fn collect_local_elems(
 
     /// PLAN-681 T-05（F1 内建函数面）：VM 内建函数名 → a2r 宿主调用，
     /// 单源映射表。语义锚 = vm/native.rs 的 shim 族：
-    /// - console_log/lines/clear → `auto_lang_core::vm::ui_console` ring——与 VM
+    /// - console_log/lines/clear → `auto_lang_core::host_runtime::ui_console` ring——与 VM
     ///   解释轨**同一实现**（newest-first、DEFAULT_LINES=200、push 返回
     ///   bool 的 VM 语义以块表达式 `{ push; true }` 保形）；
     /// - code_editor_* → `auto_ui_runtime::ui::code_editor` 注册表（VM shim 同一
@@ -14579,15 +14579,15 @@ fn collect_local_elems(
             |i: usize| -> Option<String> { pos_args.get(i).map(|e| self.ast_expr_to_rust(e)) };
         match fn_name {
             "console_log" => Some(format!(
-                "{{ auto_lang_core::vm::ui_console::ui_console_push(&({})); true }}",
+                "{{ auto_lang_core::host_runtime::ui_console::ui_console_push(&({})); true }}",
                 arg(0)?
             )),
             "console_lines" => Some(
-                "auto_lang_core::vm::ui_console::ui_console_lines(auto_lang_core::vm::ui_console::DEFAULT_LINES)"
+                "auto_lang_core::host_runtime::ui_console::ui_console_lines(auto_lang_core::host_runtime::ui_console::DEFAULT_LINES)"
                     .to_string(),
             ),
             "console_clear" => Some(
-                "{ auto_lang_core::vm::ui_console::ui_console_clear(); true }".to_string(),
+                "{ auto_lang_core::host_runtime::ui_console::ui_console_clear(); true }".to_string(),
             ),
             "file_basename" => Some(format!("auto_lang_core::a2r_std::fs::basename(&({}))", arg(0)?)),
             "code_editor_select_all" | "code_editor_undo" | "code_editor_redo" => Some(format!(
@@ -14658,7 +14658,7 @@ fn collect_local_elems(
             // PLAN-701 供⑥: shell 跳转列表 Recent 一调用（SHAddToRecentDocs；
             // 非 Windows 返 false no-op——实现体单源 vm::native::shell_add_recent）。
             "shell_add_recent" => Some(format!(
-                "auto_lang_core::vm::native::shell_add_recent(&({}))",
+                "auto_lang_core::host_runtime::shell_shims::shell_add_recent(&({}))",
                 arg(0)?
             )),
             // PLAN-710 回补（T-00 普查第四类——基线解析期被 G-A 语法占位
@@ -16357,29 +16357,29 @@ fn collect_local_elems(
                         args.get(1).cloned().unwrap_or_else(|| "String::new()".to_owned())
                     ),
                     "Time.now_sec" | "time.now_sec" | "time_now_sec" => {
-                        "auto_lang_core::vm::ffi::stdlib::shim_time_now_sec() as i32".to_string()
+                        "auto_lang_core::host_runtime::time_shims::shim_time_now_sec() as i32".to_string()
                     }
                     "Time.now_ms" | "time.now_ms" | "time_now_ms" => {
                         // PLAN-052：int 域统一 i32（与 now_sec 同口径）——
                         // chat `Time.now_ms() > .typing_until`（i32 态）的
                         // i64/i32 比较 E0308 株。
-                        "auto_lang_core::vm::ffi::stdlib::shim_time_now_ms() as i32".to_string()
+                        "auto_lang_core::host_runtime::time_shims::shim_time_now_ms() as i32".to_string()
                     }
                     "Time.now" | "time.now" => {
-                        "auto_lang_core::vm::ffi::stdlib::shim_time_now()".to_string()
+                        "auto_lang_core::host_runtime::time_shims::shim_time_now()".to_string()
                     }
                     "storage.get" | "Storage.get" => {
                         let key = args.first().cloned().unwrap_or_else(|| "\"\"".to_string());
-                        format!("auto_lang_core::vm::ffi::stdlib::shim_storage_get(({}).to_string())", key)
+                        format!("auto_lang_core::host_runtime::storage::shim_storage_get(({}).to_string())", key)
                     }
                     "storage.set" | "Storage.set" => {
                         let key = args.get(0).cloned().unwrap_or_else(|| "\"\"".to_string());
                         let val = args.get(1).cloned().unwrap_or_else(|| "\"\"".to_string());
-                        format!("auto_lang_core::vm::ffi::stdlib::shim_storage_set(({}).to_string(), ({}).to_string())", key, val)
+                        format!("auto_lang_core::host_runtime::storage::shim_storage_set(({}).to_string(), ({}).to_string())", key, val)
                     }
                     "storage.remove" | "Storage.remove" => {
                         let key = args.first().cloned().unwrap_or_else(|| "\"\"".to_string());
-                        format!("auto_lang_core::vm::ffi::stdlib::shim_storage_remove(({}).to_string())", key)
+                        format!("auto_lang_core::host_runtime::storage::shim_storage_remove(({}).to_string())", key)
                     }
                     _ => {
                         // Store emissions on this instance. The parent drains them
@@ -21019,19 +21019,19 @@ widget StorageDemo {
             }
         }
         assert!(
-            code.contains("auto_lang_core::vm::ffi::stdlib::shim_storage_set"),
+            code.contains("auto_lang_core::host_runtime::storage::shim_storage_set"),
             "storage.set lowered:\n{code}"
         );
         assert!(
-            code.contains("auto_lang_core::vm::ffi::stdlib::shim_storage_get"),
+            code.contains("auto_lang_core::host_runtime::storage::shim_storage_get"),
             "storage.get lowered:\n{code}"
         );
         assert!(
-            code.contains("auto_lang_core::vm::ffi::stdlib::shim_storage_remove"),
+            code.contains("auto_lang_core::host_runtime::storage::shim_storage_remove"),
             "storage.remove lowered:\n{code}"
         );
         assert!(
-            code.contains("auto_lang_core::vm::ffi::stdlib::shim_time_now_sec() as i32"),
+            code.contains("auto_lang_core::host_runtime::time_shims::shim_time_now_sec() as i32"),
             "Time.now_sec lowered:\n{code}"
         );
     }

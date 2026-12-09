@@ -1019,7 +1019,7 @@ fn route_shared_resource(
     // 不透明 `/api/__auto/media/{id}/{rev}` URI，session 内 auto.image 原生
     // 创建的条目同进程可读——字节保真 + ETag/304 语义直答）。
     if sub_path.starts_with("/api/__auto/media/") {
-        return auto_lang_core::vm::ffi::stdlib::media_response_for_vm_request(
+        return auto_lang_core::host_runtime::http_shims::media_response_for_vm_request(
             &req.method,
             sub_path,
             media_validator(req),

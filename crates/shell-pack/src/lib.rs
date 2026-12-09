@@ -227,9 +227,9 @@ impl Component for Desktop {
                 self.on(DesktopMsg::SendCmd("workspace_add".to_string()));
             }
             DesktopMsg::Init => {
-                let mut pos = auto_lang_core::vm::ffi::stdlib::shim_storage_get(("shell.dock.position".to_string()).to_string());
+                let mut pos = auto_lang_core::host_runtime::storage::shim_storage_get(("shell.dock.position".to_string()).to_string());
                 if pos == ("top".to_string().as_str()) { self.__dock_position = "top".to_string(); self.__dock_border = "border-b".to_string(); };
-                let mut en = auto_lang_core::vm::ffi::stdlib::shim_storage_get(("shell.dock.enabled".to_string()).to_string());
+                let mut en = auto_lang_core::host_runtime::storage::shim_storage_get(("shell.dock.enabled".to_string()).to_string());
                 if en == ("false".to_string().as_str()) { self.__dock_enabled = "0".to_string(); };
             }
         }
@@ -434,7 +434,7 @@ impl Component for DesktopSurface {
                 if (self.menu_id.as_str()) != ("".to_string().as_str()) { self.on(DesktopSurfaceMsg::SendCmd(format!("{}{}", "activate\t", self.menu_id))); self.menu_id = "".to_string(); };
             }
             DesktopSurfaceMsg::MenuRemove => {
-                if (self.menu_id.as_str()) != ("".to_string().as_str()) { let mut hay = format!("{}{}", format!("{}{}", ",", self.__desktop_hidden), ","); let mut needle = format!("{}{}", format!("{}{}", ",", self.menu_id), ","); if (hay).contains(&needle) == false { if (self.__desktop_hidden.as_str()) == ("".to_string().as_str()) { self.__desktop_hidden = self.menu_id.clone().clone(); } else { self.__desktop_hidden = format!("{}{}", format!("{}{}", self.__desktop_hidden, ","), self.menu_id); }; auto_lang_core::vm::ffi::stdlib::shim_storage_set(("shell.desktop.hidden".to_string()).to_string(), (self.__desktop_hidden.clone()).to_string()); }; self.menu_id = "".to_string(); };
+                if (self.menu_id.as_str()) != ("".to_string().as_str()) { let mut hay = format!("{}{}", format!("{}{}", ",", self.__desktop_hidden), ","); let mut needle = format!("{}{}", format!("{}{}", ",", self.menu_id), ","); if (hay).contains(&needle) == false { if (self.__desktop_hidden.as_str()) == ("".to_string().as_str()) { self.__desktop_hidden = self.menu_id.clone().clone(); } else { self.__desktop_hidden = format!("{}{}", format!("{}{}", self.__desktop_hidden, ","), self.menu_id); }; auto_lang_core::host_runtime::storage::shim_storage_set(("shell.desktop.hidden".to_string()).to_string(), (self.__desktop_hidden.clone()).to_string()); }; self.menu_id = "".to_string(); };
             }
             DesktopSurfaceMsg::MenuWallpaper => {
                 self.menu_id = "".to_string();
@@ -469,7 +469,7 @@ impl Component for DesktopSurface {
             DesktopSurfaceMsg::ResetIconsBlank => {
                 self.blank_menu = "".to_string();
                 self.__desktop_hidden = "".to_string();
-                auto_lang_core::vm::ffi::stdlib::shim_storage_set(("shell.desktop.hidden".to_string()).to_string(), ("".to_string()).to_string());
+                auto_lang_core::host_runtime::storage::shim_storage_set(("shell.desktop.hidden".to_string()).to_string(), ("".to_string()).to_string());
                 self.on(DesktopSurfaceMsg::SendCmd("refresh_desktop_icons".to_string()));
             }
             DesktopSurfaceMsg::RunningSync => {

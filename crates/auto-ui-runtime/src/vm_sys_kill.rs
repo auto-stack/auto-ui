@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use auto_lang_core::vm::host_capabilities::{SysKillDecision, SysKillGate};
+use auto_lang_core::host_runtime::host_capabilities::{SysKillDecision, SysKillGate};
 
 use crate::back_proxy::SysKillPolicy;
 
@@ -130,10 +130,10 @@ pub fn install_vm_sys_kill_gate_from_env() -> Result<(), String> {
     let policy = parse_policy(raw.as_deref())?;
     match policy {
         SysKillPolicy::AllowAll => {
-            auto_lang_core::vm::host_capabilities::clear_process_default_sys_kill_gate();
+            auto_lang_core::host_runtime::host_capabilities::clear_process_default_sys_kill_gate();
         }
         policy => {
-            auto_lang_core::vm::host_capabilities::set_process_default_sys_kill_gate(
+            auto_lang_core::host_runtime::host_capabilities::set_process_default_sys_kill_gate(
                 gate_from_policy(policy),
             );
         }
@@ -143,5 +143,5 @@ pub fn install_vm_sys_kill_gate_from_env() -> Result<(), String> {
 
 /// 只读查询：当前进程默认是否登记了门（诊断/测试用）。
 pub fn process_default_gate_installed() -> bool {
-    auto_lang_core::vm::host_capabilities::process_default_sys_kill_gate().is_some()
+    auto_lang_core::host_runtime::host_capabilities::process_default_sys_kill_gate().is_some()
 }

@@ -17,7 +17,7 @@
 //!
 //! 两者返回 "" on cancel/unavailable（headless CI included）。
 
-use auto_lang_core::vm::host_capabilities::DialogHostProvider;
+use auto_lang_core::host_runtime::host_capabilities::DialogHostProvider;
 use std::sync::Arc;
 
 /// 过滤解析（T-01 冻结语义，自 vm/native.rs 与 ui/dialog.rs 两处重复
@@ -639,7 +639,7 @@ pub fn unparented_save(default_name: &str) -> String {
 /// 3. 实例级 `AutoVM::set_dialog_host_provider` 在 1/2 之上按 VM 独立
 ///    生效（构造期快照 + 实例覆盖，不受后续进程默认变化影响）。
 pub fn install_process_default() {
-    auto_lang_core::vm::host_capabilities::set_process_default_dialog_host_provider_if_absent(
+    auto_lang_core::host_runtime::host_capabilities::set_process_default_dialog_host_provider_if_absent(
         Arc::new(ParentedOsDialogProvider),
     );
 }
@@ -665,25 +665,25 @@ mod tests {
             }
         }
 
-        let _slot = auto_lang_core::vm::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::vm::host_capabilities::process_default_dialog_host_provider();
+        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_dialog_host_provider();
 
         // 空槽 → 补缺成功（仅入槽，不弹 OS 对话框——ParentedOsDialogProvider
         // 惰性：不调用即零 OS 面）。
-        auto_lang_core::vm::host_capabilities::clear_process_default_dialog_host_provider();
+        auto_lang_core::host_runtime::host_capabilities::clear_process_default_dialog_host_provider();
         install_process_default();
         assert!(
-            auto_lang_core::vm::host_capabilities::process_default_dialog_host_provider().is_some(),
+            auto_lang_core::host_runtime::host_capabilities::process_default_dialog_host_provider().is_some(),
             "空槽时兼容默认须补缺"
         );
 
         // 显式默认 → 兼容安装不覆盖（哨兵可区分）。
-        auto_lang_core::vm::host_capabilities::set_process_default_dialog_host_provider(Arc::new(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_dialog_host_provider(Arc::new(
             Fake("@plan804-explicit:哨兵-🎉"),
         ));
         install_process_default();
         let cur =
-            auto_lang_core::vm::host_capabilities::process_default_dialog_host_provider().unwrap();
+            auto_lang_core::host_runtime::host_capabilities::process_default_dialog_host_provider().unwrap();
         assert_eq!(
             DialogHostProvider::open(&*cur, "f"),
             "@plan804-explicit:哨兵-🎉:open",
@@ -693,10 +693,10 @@ mod tests {
         // 还原。
         match saved {
             Some(p) => {
-                auto_lang_core::vm::host_capabilities::set_process_default_dialog_host_provider(p)
+                auto_lang_core::host_runtime::host_capabilities::set_process_default_dialog_host_provider(p)
             }
             None => {
-                auto_lang_core::vm::host_capabilities::clear_process_default_dialog_host_provider()
+                auto_lang_core::host_runtime::host_capabilities::clear_process_default_dialog_host_provider()
             }
         }
     }

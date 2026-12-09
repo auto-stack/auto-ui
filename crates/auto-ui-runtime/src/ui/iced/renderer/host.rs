@@ -30,7 +30,7 @@ pub fn startup_window_size() -> iced::Size {
     // PLAN-046-B (auto-musk T7): baseline height lands in session KV so .at
     // code (`platformViewportHeight`) reads a real value from frame one;
     // OS-actual corrections flow through both __window_resized funnels.
-    auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+    auto_lang_core::host_runtime::storage::storage_host_publish(
         "vm.window_inner_height",
         format!("{}", resolved.height),
     );
@@ -448,18 +448,18 @@ fn run_session(
     }
     // PLAN-575 D1 挂点②：main 装配处（run_session 唯一管线，I3）装全局
     // panic 审计 hook——只追加日志，不改 panic 语义（G3 零行为变更）。
-    auto_lang_core::vm::ffi::stdlib::install_exit_audit_panic_hook();
+    auto_lang_core::host_runtime::exit_audit::install_exit_audit_panic_hook();
     // PLAN-765 T-03（纪要三 F-9）：Windows 原生崩溃审计钩（未处理 SEH
     // 异常兜底落笔，落笔后 CONTINUE_SEARCH 保 WER 语义——覆盖边界见
     // stdlib 文档）。
     #[cfg(windows)]
-    auto_lang_core::vm::ffi::stdlib::install_native_crash_audit();
+    auto_lang_core::host_runtime::exit_audit::install_native_crash_audit();
     // PLAN-765 r2 T-05 诊断：ExitProcess IAT 追踪钩（env 门控）——四审计面
     // +WER 全零痕的静默码 1 死亡复现后，唯一未覆盖进程内路径=依赖直调
     // ExitProcess。见 stdlib::install_exit_process_trace 文档。
     #[cfg(windows)]
     if std::env::var("P765_EXIT_TRACE").map_or(false, |v| v == "1") {
-        auto_lang_core::vm::ffi::stdlib::install_exit_process_trace();
+        auto_lang_core::host_runtime::exit_audit::install_exit_process_trace();
     }
     // PLAN-708 T-02（S-02）：生成器默认注册表后台预热——首帧带 preview-card
     // 的页面渲染原本内联承担 OnceLock 首建全量（register_defaults + schema
@@ -552,13 +552,13 @@ fn run_session(
 
     // Plan 414 §5.4: seed the in-app console so the panel has content the
     // moment it opens (print() output joins these lines live).
-    auto_lang_core::vm::ui_console::ui_console_push(&format!(
+    auto_lang_core::host_runtime::ui_console::ui_console_push(&format!(
         "[boot] AutoUI VM app \"{}\" started ({} app window{})",
         widget_name,
         components.len(),
         if components.len() > 1 { "s" } else { "" }
     ));
-    auto_lang_core::vm::ui_console::ui_console_push(&format!(
+    auto_lang_core::host_runtime::ui_console::ui_console_push(&format!(
         "[boot] MCP automation on 127.0.0.1:{}",
         crate::ui::mcp_server::mcp_port()
     ));
@@ -617,7 +617,7 @@ fn run_session(
                     )
                         .ok()
                         .as_deref()
-                        .or(auto_lang_core::vm::ffi::stdlib::storage_host_read(
+                        .or(auto_lang_core::host_runtime::storage::storage_host_read(
                             "shell.apps.shell_model",
                         )
                         .as_deref()));
@@ -873,7 +873,7 @@ fn run_session(
                     // 退役（解释态两合法形态 = inproc 直挂 / `-q` 经 native
                     // 臂）。读到 outproc 时忽略留痕（I3 退役非静默）——不
                     // 再影响 launch 路由。
-                    if auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.apps.process_model")
+                    if auto_lang_core::host_runtime::storage::storage_host_read("shell.apps.process_model")
                         .as_deref()
                         .map(str::trim)
                         == Some("outproc")
@@ -2875,7 +2875,7 @@ fn run_session(
                         }
                         *state.window_size.borrow_mut() = iced::Size::new(w, h);
                         // PLAN-046-B: keep .at-visible viewport height fresh.
-                        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+                        auto_lang_core::host_runtime::storage::storage_host_publish(
                             "vm.window_inner_height",
                             format!("{}", h),
                         );
@@ -6513,7 +6513,7 @@ fn run_session(
                             let w: f32 = ws.parse().unwrap_or(1280.0);
                             let h: f32 = hs.parse().unwrap_or(800.0);
                             sync_host_resized(state, iced::Size::new(w, h));
-                            auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+                            auto_lang_core::host_runtime::storage::storage_host_publish(
                                 "vm.window_inner_height",
                                 format!("{}", h),
                             );
@@ -7651,6 +7651,6 @@ fn run_session(
     // PLAN-575 D1 挂点③：正常返回路径（iced::exit() 关窗/电源键确认退出
     // 都落到这里）——区分"走到正常退出"与"被外界终止"（外界 TerminateProcess
     // 三挂点均不落笔 = 审计零记录 ⇒ 外部击杀实锤）。
-    auto_lang_core::vm::ffi::stdlib::exit_audit(0, "main_return");
+    auto_lang_core::host_runtime::exit_audit::exit_audit(0, "main_return");
     Ok("UI closed".to_string())
 }

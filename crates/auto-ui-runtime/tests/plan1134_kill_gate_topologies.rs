@@ -54,7 +54,7 @@ impl Drop for PolicyEnv {
             Some(value) => std::env::set_var(CHECKED_BACK_SPLIT_ENV, value),
             None => std::env::remove_var(CHECKED_BACK_SPLIT_ENV),
         }
-        auto_lang_core::vm::host_capabilities::clear_process_default_sys_kill_gate();
+        auto_lang_core::host_runtime::host_capabilities::clear_process_default_sys_kill_gate();
     }
 }
 

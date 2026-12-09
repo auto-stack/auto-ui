@@ -55,12 +55,12 @@ impl DesktopSession {
                         .map(|l| l.port())
                         .unwrap_or(port)
                 );
-                auto_lang_core::vm::ui_console::ui_console_push(&line);
+                auto_lang_core::host_runtime::ui_console::ui_console_push(&line);
                 eprintln!("{line}");
             }
             Err(e) => {
                 let line = format!("[remote] ws listen failed (remote disabled): {e:?}");
-                auto_lang_core::vm::ui_console::ui_console_push(&line);
+                auto_lang_core::host_runtime::ui_console::ui_console_push(&line);
                 eprintln!("{line}");
             }
         }

@@ -4949,7 +4949,7 @@ mod tests {
         ];
         let _guard = t2_isolate_storage("w5-cells");
         let raw = "b=3:0,d=1:1,";
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.positions",
             raw.to_string(),
         );
@@ -5002,7 +5002,7 @@ mod tests {
     #[test]
     fn w5_desktop_positions_last_wins() {
         let _guard = t2_isolate_storage("w5-positions");
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.positions",
             "a=0:0,b=1:0,a=2:3,".to_string(),
         );
@@ -5241,19 +5241,19 @@ mod tests {
             push_notification(&mut ds, "success", &format!("m{i}"));
         }
         // 槽位形态：slot0 = 最新，仅 10 槽落盘。
-        let slot0 = auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.notes.0")
+        let slot0 = auto_lang_core::host_runtime::storage::storage_host_read("shell.notes.0")
             .expect("slot0 已写");
         assert!(
             slot0.contains("\"msg\":\"m11\""),
             "slot0=MRU front: {slot0}"
         );
         assert!(slot0.contains("\"kind\":\"success\""));
-        let slot11 = auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.notes.11");
+        let slot11 = auto_lang_core::host_runtime::storage::storage_host_read("shell.notes.11");
         assert!(
             slot11.is_none() || slot11.as_deref() == Some(""),
             "仅 10 槽，无 slot11"
         );
-        let slot9 = auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.notes.9")
+        let slot9 = auto_lang_core::host_runtime::storage::storage_host_read("shell.notes.9")
             .expect("slot9 已写");
         assert!(
             slot9.contains("\"msg\":\"m2\""),
@@ -5513,7 +5513,7 @@ mod tests {
         );
         // ⑤ 落盘断言：slot0 = 空串（全量重写语义）。
         assert_eq!(
-            auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.notes.0").as_deref(),
+            auto_lang_core::host_runtime::storage::storage_host_read("shell.notes.0").as_deref(),
             Some(""),
             "空历史落盘为空槽"
         );
@@ -6101,11 +6101,11 @@ mod tests {
         let key_a = wallpaper_layout_key("D:/wp/a.jpg");
         let key_b = wallpaper_layout_key("D:/wp/b.jpg");
         // A：calc 摆 (0,0)；B：calc 摆 (3,3)。
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             &key_a,
             "011-calculator=0:0,".to_string(),
         );
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             &key_b,
             "011-calculator=3:3,".to_string(),
         );
@@ -6115,7 +6115,7 @@ mod tests {
         assert_eq!(la, vec![("011-calculator".to_string(), (0usize, 0usize))]);
         assert_eq!(lb, vec![("011-calculator".to_string(), (3usize, 3usize))]);
         // C 键缺席 → 回退缺省底稿（首次切到该壁纸继承默认摆布）。
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.positions",
             "011-calculator=5:1,".to_string(),
         );
@@ -6128,7 +6128,7 @@ mod tests {
         );
         // 迁移快照语义：effective 布局写回键（即使缺席键也固化当前摆布）。
         let snapshot = load_desktop_positions_for(Some(&key_c));
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             &key_c,
             serialize_positions(&snapshot),
         );
@@ -6267,16 +6267,16 @@ mod tests {
     fn native_hole_mode_reads_storage_key() {
         let _store = t2_isolate_storage("494-hole-mode");
         let key = "shell.native.hole";
-        auto_lang_core::vm::ffi::stdlib::storage_raw_remove(key);
+        auto_lang_core::host_runtime::storage::storage_raw_remove(key);
         // 缺省 off。
         assert!(!load_native_hole_mode());
         // 坏值 off。
-        auto_lang_core::vm::ffi::stdlib::storage_raw_set(key.into(), "yes".into());
+        auto_lang_core::host_runtime::storage::storage_raw_set(key.into(), "yes".into());
         assert!(!load_native_hole_mode());
         // "true" 开。
-        auto_lang_core::vm::ffi::stdlib::storage_raw_set(key.into(), "true".into());
+        auto_lang_core::host_runtime::storage::storage_raw_set(key.into(), "true".into());
         assert!(load_native_hole_mode());
-        auto_lang_core::vm::ffi::stdlib::storage_raw_remove(key);
+        auto_lang_core::host_runtime::storage::storage_raw_remove(key);
         let _ = std::fs::remove_file(&_store);
     }
 
@@ -7239,11 +7239,11 @@ mod tests {
             "未知 builtin 项"
         );
         // 图标/排除键逗号解析（空段剔除）。
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.icons",
             " a , b,,c ".into(),
         );
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish("shell.desktop.hidden", " b ".into());
+        auto_lang_core::host_runtime::storage::storage_host_publish("shell.desktop.hidden", " b ".into());
         assert_eq!(
             load_desktop_id_list("shell.desktop.icons"),
             vec!["a", "b", "c"]
@@ -7314,11 +7314,11 @@ mod tests {
         ];
         // PLAN-012 W4：dock_pinned 缺省空（t3_session_with_shell 不动）。
         // storage：custom 014-weather + 重叠 011-calculator；hidden 013-todo。
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.icons",
             "014-weather,011-calculator".into(),
         );
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.hidden",
             "013-todo".into(),
         );
@@ -7515,7 +7515,7 @@ mod tests {
         let mut ds = t3_session_with_shell();
         let comp = crate::ui::shell::build_desktop_surface_component().expect("desktop.at 装载");
         ds.desktop.desktop_app = Some(ds.allocate_app(comp));
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.icons",
             "014-weather,011-calculator".into(),
         );
@@ -7594,7 +7594,7 @@ mod tests {
                 .expect("MenuRemove handler");
         }
         assert_eq!(
-            auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.desktop.hidden").as_deref(),
+            auto_lang_core::host_runtime::storage::storage_host_read("shell.desktop.hidden").as_deref(),
             Some("014-weather"),
             "移除 = shell.desktop.hidden 直写"
         );
@@ -7749,7 +7749,7 @@ mod tests {
         let mut ds = t3_session_with_shell();
         let comp = crate::ui::shell::build_desktop_surface_component().expect("desktop.at 装载");
         ds.desktop.desktop_app = Some(ds.allocate_app(comp));
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.desktop.icons",
             "014-weather,011-calculator".into(),
         );

@@ -20,7 +20,7 @@
 // - `run_file_dynamic_ui_inner`（`auto run` UI 入口）
 // - `VmBridge` 两构造（UI 组件桥）
 
-use auto_lang_core::vm::host_capabilities::DndHostProvider;
+use auto_lang_core::host_runtime::host_capabilities::DndHostProvider;
 
 /// 委托既有 ui::native_dnd 管线的 provider 形态（无状态）。
 pub struct UiDndHostProvider;
@@ -45,7 +45,7 @@ impl DndHostProvider for UiDndHostProvider {
 ///    拖出接线）；
 /// 3. 实例级 `AutoVM::set_dnd_host_provider` 在 1/2 之上按 VM 独立生效。
 pub fn install_process_default() {
-    auto_lang_core::vm::host_capabilities::set_process_default_dnd_host_provider_if_absent(
+    auto_lang_core::host_runtime::host_capabilities::set_process_default_dnd_host_provider_if_absent(
         std::sync::Arc::new(UiDndHostProvider),
     );
 }
@@ -67,25 +67,25 @@ mod tests {
             }
         }
 
-        let _slot = auto_lang_core::vm::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::vm::host_capabilities::process_default_dnd_host_provider();
+        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_dnd_host_provider();
 
         // 空槽 → 补缺成功（仅入槽；UiDndHostProvider 惰性——不调用即零
         // COM 面）。
-        auto_lang_core::vm::host_capabilities::clear_process_default_dnd_host_provider();
+        auto_lang_core::host_runtime::host_capabilities::clear_process_default_dnd_host_provider();
         install_process_default();
         assert!(
-            auto_lang_core::vm::host_capabilities::process_default_dnd_host_provider().is_some(),
+            auto_lang_core::host_runtime::host_capabilities::process_default_dnd_host_provider().is_some(),
             "空槽时兼容默认须补缺"
         );
 
         // 显式默认 → 兼容安装不覆盖（哨兵布尔可区分）。
-        auto_lang_core::vm::host_capabilities::set_process_default_dnd_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_dnd_host_provider(
             std::sync::Arc::new(Fake(true)),
         );
         install_process_default();
         let cur =
-            auto_lang_core::vm::host_capabilities::process_default_dnd_host_provider().unwrap();
+            auto_lang_core::host_runtime::host_capabilities::process_default_dnd_host_provider().unwrap();
         assert!(
             DndHostProvider::start(&*cur, "{}".to_string()),
             "兼容安装不得覆盖显式默认（空对象载荷应返回哨兵 true 而非走真 adapter 的 false）"
@@ -94,10 +94,10 @@ mod tests {
         // 还原。
         match saved {
             Some(p) => {
-                auto_lang_core::vm::host_capabilities::set_process_default_dnd_host_provider(p)
+                auto_lang_core::host_runtime::host_capabilities::set_process_default_dnd_host_provider(p)
             }
             None => {
-                auto_lang_core::vm::host_capabilities::clear_process_default_dnd_host_provider()
+                auto_lang_core::host_runtime::host_capabilities::clear_process_default_dnd_host_provider()
             }
         }
     }

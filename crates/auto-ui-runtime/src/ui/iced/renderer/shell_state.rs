@@ -448,7 +448,7 @@ fn persist_notes(state: &crate::ui::session::DesktopSession) {
                 .to_string()
             })
             .unwrap_or_default();
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             &format!("shell.notes.{slot}"),
             value,
         );
@@ -463,7 +463,7 @@ pub(crate) fn restore_notifications(state: &mut crate::ui::session::DesktopSessi
     let mut restored: Vec<crate::ui::session::NotificationEntry> = Vec::new();
     for slot in 0..10usize {
         let Some(raw) =
-            auto_lang_core::vm::ffi::stdlib::storage_host_read(&format!("shell.notes.{slot}"))
+            auto_lang_core::host_runtime::storage::storage_host_read(&format!("shell.notes.{slot}"))
         else {
             break;
         };
@@ -1516,7 +1516,7 @@ pub(super) fn dashboard_layout(
 /// `shell.dashboard.enabled`（csv）读回——None = 未配置（首次召唤自动
 /// 纳入全部候选，§5.6 默认策略）；Some = 用户显式清单（单一事实）。
 fn dashboard_enabled_list() -> Option<Vec<String>> {
-    auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.dashboard.enabled").map(|csv| {
+    auto_lang_core::host_runtime::storage::storage_host_read("shell.dashboard.enabled").map(|csv| {
         csv.split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -1528,7 +1528,7 @@ fn dashboard_enabled_list() -> Option<Vec<String>> {
 /// 存储覆写面（PLAN-035 SD-02：合法域 {2,3}——"3"→3；"1"/"2"→2 旧值
 /// 迁移；坏值/缺席 = None，由消费臂回落声明与缺省）。
 fn dashboard_span_from_storage(id: &str) -> Option<usize> {
-    auto_lang_core::vm::ffi::stdlib::storage_host_read(&format!("shell.dashboard.span.{id}"))
+    auto_lang_core::host_runtime::storage::storage_host_read(&format!("shell.dashboard.span.{id}"))
         .and_then(|v| match v.trim() {
             "3" => Some(3usize),
             "1" | "2" => Some(2usize),
@@ -1992,7 +1992,7 @@ fn dashboard_set_pinned(state: &mut crate::ui::session::DesktopSession, id: &str
     } else {
         list.retain(|s| s != id);
     }
-    auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+    auto_lang_core::host_runtime::storage::storage_host_publish(
         "shell.dashboard.enabled",
         list.join(","),
     );
@@ -2001,14 +2001,14 @@ fn dashboard_set_pinned(state: &mut crate::ui::session::DesktopSession, id: &str
 
 /// `shell.dashboard.enabled` 是否已在 storage 显式配置。
 fn dashboard_enabled_list_from_storage() -> bool {
-    auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.dashboard.enabled").is_some()
+    auto_lang_core::host_runtime::storage::storage_host_read("shell.dashboard.enabled").is_some()
 }
 
 /// PLAN-024 T-05：面板编辑——列跨度（storage `shell.dashboard.span.<id>`
 /// 直写 + 面板活刷新）。
 fn dashboard_set_span(state: &mut crate::ui::session::DesktopSession, id: &str, span: u8) {
     let span = span.clamp(1, 2);
-    auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+    auto_lang_core::host_runtime::storage::storage_host_publish(
         &format!("shell.dashboard.span.{id}"),
         span.to_string(),
     );
@@ -2924,7 +2924,7 @@ fn execute_set_wallpaper(state: &mut crate::ui::session::DesktopSession, path: &
         let old_key = current_wallpaper_layout_key(state);
         if let Some(old_key) = old_key {
             let snapshot = load_desktop_positions_for(Some(&old_key));
-            auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+            auto_lang_core::host_runtime::storage::storage_host_publish(
                 &old_key,
                 serialize_positions(&snapshot),
             );
@@ -4922,14 +4922,14 @@ pub(crate) fn desktop_dock_edges(
 /// Plan 494：真洞模式 boot 读入（storage `shell.native.hole`，"true" 开；
 /// 缺席/坏值 = off——坏配置不炸桌面，472 dock 配置同型）。
 pub(super) fn load_native_hole_mode() -> bool {
-    auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.native.hole").as_deref()
+    auto_lang_core::host_runtime::storage::storage_host_read("shell.native.hole").as_deref()
         == Some("true")
 }
 
 /// Plan 508 G4：远程 WS token 读入（storage `shell.remote.token`；空值/
 /// 缺席 = None 不监听——缺省拒绝，远程面零暴露）。
 pub(super) fn load_remote_token() -> Option<String> {
-    auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.remote.token")
+    auto_lang_core::host_runtime::storage::storage_host_read("shell.remote.token")
         .filter(|t| !t.trim().is_empty())
 }
 
@@ -4959,7 +4959,7 @@ pub(super) fn load_hotkey_overrides() -> Vec<(String, String)> {
         HotkeyAction::CycleWindow,
     ] {
         let key = format!("shell.keys.{}", action.storage_suffix());
-        if let Some(v) = auto_lang_core::vm::ffi::stdlib::storage_host_read(&key) {
+        if let Some(v) = auto_lang_core::host_runtime::storage::storage_host_read(&key) {
             if !v.trim().is_empty() {
                 out.push((action.storage_suffix().to_string(), v));
             }
@@ -5119,7 +5119,7 @@ pub(super) fn wallpapers_dir_or_default(
 /// `shell.desktop.icons` / 排除 `shell.desktop.hidden`，
 /// `load_dock_pinned` 同形：空段剔除、缺席空表）。
 pub(super) fn load_desktop_id_list(key: &str) -> Vec<String> {
-    auto_lang_core::vm::ffi::stdlib::storage_host_read(key)
+    auto_lang_core::host_runtime::storage::storage_host_read(key)
         .map(|raw| {
             raw.split(',')
                 .map(|s| s.trim().to_string())
@@ -5250,8 +5250,8 @@ pub(super) fn load_desktop_positions() -> Vec<(String, (usize, usize))> {
 /// 摆布）；None = 缺省底稿直读（#hex/builtin 壁纸无布局语境）。
 pub(super) fn load_desktop_positions_for(key: Option<&str>) -> Vec<(String, (usize, usize))> {
     let raw = key
-        .and_then(|k| auto_lang_core::vm::ffi::stdlib::storage_host_read(k))
-        .or_else(|| auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.desktop.positions"))
+        .and_then(|k| auto_lang_core::host_runtime::storage::storage_host_read(k))
+        .or_else(|| auto_lang_core::host_runtime::storage::storage_host_read("shell.desktop.positions"))
         .unwrap_or_default();
     parse_positions_csv(&raw)
 }
@@ -5461,7 +5461,7 @@ fn desktop_icon_apply_drop(
         .collect();
     let write_key = current_wallpaper_layout_key(state)
         .unwrap_or_else(|| "shell.desktop.positions".to_string());
-    auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+    auto_lang_core::host_runtime::storage::storage_host_publish(
         &write_key,
         serialize_positions(&positions),
     );

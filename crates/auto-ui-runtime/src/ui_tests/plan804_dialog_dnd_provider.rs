@@ -81,7 +81,7 @@ mod plan804_dialog_dnd {
         }
     }
 
-    impl auto_lang_core::vm::host_capabilities::DialogHostProvider for FakeDialog {
+    impl auto_lang_core::host_runtime::host_capabilities::DialogHostProvider for FakeDialog {
         fn open(&self, filter: &str) -> String {
             self.received_open.lock().unwrap().push(filter.to_string());
             if let Some(cb) = &self.on_call {
@@ -121,7 +121,7 @@ mod plan804_dialog_dnd {
         }
     }
 
-    impl auto_lang_core::vm::host_capabilities::DndHostProvider for FakeDnd {
+    impl auto_lang_core::host_runtime::host_capabilities::DndHostProvider for FakeDnd {
         fn start(&self, payload_json: String) -> bool {
             self.received.lock().unwrap().push(payload_json);
             self.ret

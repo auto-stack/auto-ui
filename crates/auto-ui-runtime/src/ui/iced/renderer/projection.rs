@@ -4338,11 +4338,11 @@ fn dynamic_view_impl_inner(
         };
         if changed {
             *last = Some((sw, sh));
-            auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+            auto_lang_core::host_runtime::storage::storage_host_publish(
                 "vm.window_inner_width",
                 format!("{:.0}", sw),
             );
-            auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+            auto_lang_core::host_runtime::storage::storage_host_publish(
                 "vm.window_inner_height",
                 format!("{:.0}", sh),
             );

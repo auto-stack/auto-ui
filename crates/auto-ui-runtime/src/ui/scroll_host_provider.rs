@@ -29,7 +29,7 @@
 // - `run_file_dynamic_ui_inner`（`auto run` UI 入口）
 // - `VmBridge` 两构造（UI 组件桥）
 
-use auto_lang_core::vm::host_capabilities::{
+use auto_lang_core::host_runtime::host_capabilities::{
     ScrollAnchorStateDto, ScrollAxisDto, ScrollHostProvider, ScrollIntentDto, ScrollSnapshotDto,
 };
 use std::sync::Arc;
@@ -126,7 +126,7 @@ fn to_ui_axis(axis: ScrollAxisDto) -> crate::ui::scroll::Axis {
 /// 3. 实例级 `AutoVM::set_scroll_host_provider` 在 1/2 之上按 VM 独立
 ///    生效（构造期快照 + 实例覆盖，不受后续进程默认变化影响）。
 pub fn install_process_default() {
-    auto_lang_core::vm::host_capabilities::set_process_default_scroll_host_provider_if_absent(
+    auto_lang_core::host_runtime::host_capabilities::set_process_default_scroll_host_provider_if_absent(
         Arc::new(ScrollControllerProvider),
     );
 }
@@ -168,24 +168,24 @@ mod tests {
             }
         }
 
-        let _slot = auto_lang_core::vm::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::vm::host_capabilities::process_default_scroll_host_provider();
+        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_scroll_host_provider();
 
         // 空槽 → 补缺成功（仅入槽，不触注册表）。
-        auto_lang_core::vm::host_capabilities::clear_process_default_scroll_host_provider();
+        auto_lang_core::host_runtime::host_capabilities::clear_process_default_scroll_host_provider();
         install_process_default();
         assert!(
-            auto_lang_core::vm::host_capabilities::process_default_scroll_host_provider().is_some(),
+            auto_lang_core::host_runtime::host_capabilities::process_default_scroll_host_provider().is_some(),
             "空槽时兼容默认须补缺"
         );
 
         // 显式默认 → 兼容安装不覆盖（哨兵句柄可区分）。
-        auto_lang_core::vm::host_capabilities::set_process_default_scroll_host_provider(Arc::new(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_scroll_host_provider(Arc::new(
             Fake("@plan794-explicit:哨兵-🎉"),
         ));
         install_process_default();
         let cur =
-            auto_lang_core::vm::host_capabilities::process_default_scroll_host_provider().unwrap();
+            auto_lang_core::host_runtime::host_capabilities::process_default_scroll_host_provider().unwrap();
         assert_eq!(
             ScrollHostProvider::next_controller_handle(&*cur),
             "@plan794-explicit:哨兵-🎉",
@@ -195,10 +195,10 @@ mod tests {
         // 还原。
         match saved {
             Some(p) => {
-                auto_lang_core::vm::host_capabilities::set_process_default_scroll_host_provider(p)
+                auto_lang_core::host_runtime::host_capabilities::set_process_default_scroll_host_provider(p)
             }
             None => {
-                auto_lang_core::vm::host_capabilities::clear_process_default_scroll_host_provider()
+                auto_lang_core::host_runtime::host_capabilities::clear_process_default_scroll_host_provider()
             }
         }
     }

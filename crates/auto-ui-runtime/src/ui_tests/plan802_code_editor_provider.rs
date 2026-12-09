@@ -52,7 +52,7 @@ mod plan802_assembly {
     use std::sync::Arc;
 
     use auto_lang_core::vm::engine::AutoVM;
-    use auto_lang_core::vm::host_capabilities::{
+    use auto_lang_core::host_runtime::host_capabilities::{
         CodeEditorCursorDto, CodeEditorHostProvider, CodeEditorScrollOffsetDto,
     };
     use auto_lang_core::vm::native::NativeInterface;
@@ -138,20 +138,20 @@ mod plan802_assembly {
     ///（785/794 同款面；构造式缺席用 `AutoVM::new_without_host_snapshot`）。
     #[test]
     fn snapshot_instance_override_clone_merge_identity() {
-        let _slot = auto_lang_core::vm::host_capabilities::test_default_slot_lock();
+        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
         let saved =
-            auto_lang_core::vm::host_capabilities::process_default_code_editor_host_provider();
+            auto_lang_core::host_runtime::host_capabilities::process_default_code_editor_host_provider();
 
         // 构造式缺席：跳过快照=无 provider（不依赖全局槽时序）。
         let bare = AutoVM::new_without_host_snapshot(VirtualFlash::new(0), 64);
         assert!(bare.code_editor_provider().is_none(), "构造式缺席");
 
         // 快照隔离：vm1 快照 A；换默认 B 后 vm1 仍 A，vm2 快照 B。
-        auto_lang_core::vm::host_capabilities::set_process_default_code_editor_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(
             Arc::new(Fake("@A")),
         );
         let vm1 = AutoVM::new(VirtualFlash::new(0), 256);
-        auto_lang_core::vm::host_capabilities::set_process_default_code_editor_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(
             Arc::new(Fake("@B")),
         );
         let vm2 = AutoVM::new(VirtualFlash::new(0), 256);
@@ -167,7 +167,7 @@ mod plan802_assembly {
         let mut t2 = AutoTask::new(0, 256, 0);
         assert_eq!(read_text_lane(&vm2, &mut t2), "@B", "兄弟 VM 不受覆盖影响");
         // 后改进程默认不影响已建实例（vm2 换默认 D 后仍 B）。
-        auto_lang_core::vm::host_capabilities::set_process_default_code_editor_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(
             Arc::new(Fake("@D")),
         );
         let mut t2 = AutoTask::new(0, 256, 0);
@@ -192,9 +192,9 @@ mod plan802_assembly {
         // 还原全局槽。
         match saved {
             Some(p) => {
-                auto_lang_core::vm::host_capabilities::set_process_default_code_editor_host_provider(p)
+                auto_lang_core::host_runtime::host_capabilities::set_process_default_code_editor_host_provider(p)
             }
-            None => auto_lang_core::vm::host_capabilities::clear_process_default_code_editor_host_provider(),
+            None => auto_lang_core::host_runtime::host_capabilities::clear_process_default_code_editor_host_provider(),
         }
     }
 }
@@ -206,7 +206,7 @@ mod plan802_real_adapter {
 
     use crate::ui::code_editor_provider::CodeEditorRegistryProvider;
     use auto_lang_core::vm::engine::AutoVM;
-    use auto_lang_core::vm::host_capabilities::CodeEditorHostProvider;
+    use auto_lang_core::host_runtime::host_capabilities::CodeEditorHostProvider;
     use auto_lang_core::vm::task::AutoTask;
     use auto_lang_core::vm::virt_memory::VirtualFlash;
 
@@ -456,7 +456,7 @@ mod plan802_real_adapter {
 mod plan802_scroll {
     use crate::ui::code_editor_provider::CodeEditorRegistryProvider;
     use crate::ui::scroll::controller;
-    use auto_lang_core::vm::host_capabilities::CodeEditorHostProvider;
+    use auto_lang_core::host_runtime::host_capabilities::CodeEditorHostProvider;
 
     /// editor 寄宿 scroller 三项：handle 约定绑定 → offset 投影读出；
     /// scroll_to 双轴 intent 入队（X 先 Y 后）→ drain 折叠 → clamp；未绑定
@@ -521,7 +521,7 @@ mod plan802_scroll {
 
 mod plan802_clipboard {
     use crate::ui::code_editor_provider::CodeEditorRegistryProvider;
-    use auto_lang_core::vm::host_capabilities::CodeEditorHostProvider;
+    use auto_lang_core::host_runtime::host_capabilities::CodeEditorHostProvider;
 
     /// cut/copy/paste 经 OS 剪贴板真往返：copy 不删、cut 删、paste 插入；
     /// readonly 编辑器 cut/paste=false、copy=true（PLAN-089 面）。剪贴板

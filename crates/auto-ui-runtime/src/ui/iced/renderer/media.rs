@@ -435,7 +435,7 @@ pub(crate) fn load_image_bytes(url: &str) -> Option<Vec<u8>> {
     // 展开为绝对地址（复用 stdlib 单源助手——与 VM 轨 `Http.get` 同一词汇）。
     // 此前相对路径落本地文件臂恒失败：VM 壳无页面源，musk 面板帧区
     // `/api/canvas/frame?...` 永远读不到（web 轨浏览器 origin 正常，实测恒 "?"）。
-    let url: &str = &auto_lang_core::vm::ffi::stdlib::resolve_http_base_url(url);
+    let url: &str = &auto_lang_core::host_runtime::http_shims::resolve_http_base_url(url);
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -551,7 +551,7 @@ pub(super) struct NativeHttpImage {
 pub(super) fn native_http_image_source(src: &str) -> Option<NativeHttpImage> {
     let mut source: NativeHttpImage =
         serde_json::from_str(src.strip_prefix("native-http-image:")?).ok()?;
-    source.uri = auto_lang_core::vm::ffi::stdlib::resolve_http_base_url(&source.uri);
+    source.uri = auto_lang_core::host_runtime::http_shims::resolve_http_base_url(&source.uri);
     (source.uri.starts_with("http://") || source.uri.starts_with("https://") || source.uri.starts_with("/api/"))
         .then_some(source)
 }

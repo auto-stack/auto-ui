@@ -7466,7 +7466,7 @@ export default router
         //（iced/renderer.rs load_desktop_wallpaper 同源 storage）；vue 侧
         // 无 storage 桥，生成期注入（运行期改动经下次生成生效）。
         let wallpaper =
-            auto_lang_core::vm::ffi::stdlib::storage_host_read("shell.desktop.wallpaper")
+            auto_lang_core::host_runtime::storage::storage_host_read("shell.desktop.wallpaper")
                 .unwrap_or_default();
         fs::write(src_dir.join("App.vue"), generate_host_app_vue(&wallpaper))
             .map_err(|e| format!("Failed to write host App.vue: {}", e))?;

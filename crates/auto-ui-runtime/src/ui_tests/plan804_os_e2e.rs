@@ -27,7 +27,7 @@
 
 /// V-04：真模态文件对话框（cfg(ui-dialog)；windows 由外层 mod 门控）。
 mod dialog_e2e {
-    use auto_lang_core::vm::host_capabilities::DialogHostProvider as _;
+    use auto_lang_core::host_runtime::host_capabilities::DialogHostProvider as _;
     use std::sync::mpsc;
 
     // ── 原始 user32/kernel32 extern（ui-dialog-only 构建无 windows crate

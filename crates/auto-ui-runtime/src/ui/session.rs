@@ -507,7 +507,7 @@ pub struct DesktopState {
         Option<std::sync::Arc<dyn Fn() -> crate::ui::osconfig_daemon::DaemonStatus + Send + Sync>>,
     /// Plan 501：外部后端 cdylib 句柄（launch 声明 back.project 的 App 时
     /// 装载；驻会话——丢弃即卸载致 vtable 悬垂，见 backend_abi 文档）。
-    pub back_keepalive: Option<auto_lang_core::vm::backend_abi::LoadedBackend>,
+    pub back_keepalive: Option<auto_lang_core::host_runtime::backend_abi::LoadedBackend>,
     /// PLAN-037：桌面 back proxy 句柄（**懒启**——首个需要供给的 launch
     /// 才 `back_proxy::start`；boot 零常驻 = 无 listener 线程，AC-06 断言
     /// 面）。驻会话至进程终（listener accept 空闲近零成本，不拆循环）。
@@ -2718,7 +2718,7 @@ impl DesktopCommand {
 /// probe `target/debug` → `target/release`；缺失返回 Err（调用方降级桩）。
 fn load_back_cdylib(
     back_root: &std::path::Path,
-) -> Result<auto_lang_core::vm::backend_abi::LoadedBackend, String> {
+) -> Result<auto_lang_core::host_runtime::backend_abi::LoadedBackend, String> {
     let pac = std::fs::read_to_string(back_root.join("pac.at")).unwrap_or_default();
     let fields = crate::ui::app_registry::parse_pac_fields(&pac);
     let lib_stem = fields
@@ -2745,9 +2745,9 @@ fn load_back_cdylib(
         ));
     };
     struct DesktopBackendRegistry;
-    impl auto_lang_core::vm::backend_abi::BackendRegistry for DesktopBackendRegistry {
-        fn host_call(&self, name: &str, f: auto_lang_core::vm::backend_abi::BackendHostCallFn) {
-            auto_lang_core::vm::host_bridge::register_host_call(name, f);
+    impl auto_lang_core::host_runtime::backend_abi::BackendRegistry for DesktopBackendRegistry {
+        fn host_call(&self, name: &str, f: auto_lang_core::host_runtime::backend_abi::BackendHostCallFn) {
+            auto_lang_core::host_runtime::host_bridge::register_host_call(name, f);
         }
         fn inject_event(&self, _tag: &str, _json: &str) -> bool {
             false // 桌面 shell SSE 通道暂无外部后端回流消费方
@@ -2756,7 +2756,7 @@ fn load_back_cdylib(
             eprintln!("[backend] {msg}");
         }
     }
-    auto_lang_core::vm::backend_abi::load_backend_cdylib(
+    auto_lang_core::host_runtime::backend_abi::load_backend_cdylib(
         &lib_path,
         std::sync::Arc::new(DesktopBackendRegistry),
     )
@@ -5188,7 +5188,7 @@ impl DesktopSession {
                             .unwrap_or_else(|| "<unknown>".into());
                         let line =
                             format!("[render] {app}: auto -> independent (coverage downgrade)");
-                        auto_lang_core::vm::ui_console::ui_console_push(&line);
+                        auto_lang_core::host_runtime::ui_console::ui_console_push(&line);
                         eprintln!("[autodesk-broker] {line}");
                     }
                     clients.insert(client.pipe.clone(), client);
@@ -8192,13 +8192,13 @@ pub struct ShimHostStorage;
 
 impl HostStorage for ShimHostStorage {
     fn get(&self, key: &str) -> String {
-        auto_lang_core::vm::ffi::stdlib::shim_storage_get(key.to_string())
+        auto_lang_core::host_runtime::storage::shim_storage_get(key.to_string())
     }
     fn set(&self, key: &str, val: &str) {
-        auto_lang_core::vm::ffi::stdlib::shim_storage_set(key.to_string(), val.to_string());
+        auto_lang_core::host_runtime::storage::shim_storage_set(key.to_string(), val.to_string());
     }
     fn remove(&self, key: &str) {
-        auto_lang_core::vm::ffi::stdlib::shim_storage_remove(key.to_string());
+        auto_lang_core::host_runtime::storage::shim_storage_remove(key.to_string());
     }
 }
 

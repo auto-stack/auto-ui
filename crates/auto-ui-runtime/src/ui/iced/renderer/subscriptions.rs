@@ -2531,15 +2531,15 @@ mod hotkey_subscription_tests {
         assert!(load_hotkey_overrides().is_empty(), "缺席键 = 不覆盖");
 
         // 合法覆盖 + 坏值 + 未知动作键共存
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.keys.workspace_next",
             "ctrl+alt+right".to_string(),
         );
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.keys.workspace_prev",
             "ctrl+alt+!!!bad".to_string(),
         );
-        auto_lang_core::vm::ffi::stdlib::storage_host_publish(
+        auto_lang_core::host_runtime::storage::storage_host_publish(
             "shell.keys.cycle_window",
             "alt+tab".to_string(),
         );

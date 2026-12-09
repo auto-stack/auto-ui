@@ -12,7 +12,7 @@
 //!   高层入口（run_with_capture）的兼容默认装配不覆盖显式默认；空槽补缺。
 
 mod plan779_provider {
-    use auto_lang_core::vm::host_capabilities::FrameProvider;
+    use auto_lang_core::host_runtime::host_capabilities::FrameProvider;
     use std::sync::Arc;
 
     /// core 剪断（永久回归锚）：选定 frame shim 实现文件零 `ui::frame_bench`
@@ -67,7 +67,7 @@ mod plan779_provider {
         let _bridge = crate::ui::vm_bridge::VmBridge::new(&widget).expect("bridge");
 
         assert!(
-            auto_lang_core::vm::host_capabilities::process_default_frame_provider().is_some(),
+            auto_lang_core::host_runtime::host_capabilities::process_default_frame_provider().is_some(),
             "VmBridge 构造须注册进程默认 frame provider（PLAN-779 UI 装配）"
         );
     }
@@ -78,7 +78,7 @@ mod plan779_provider {
     #[test]
     fn merge_native_interface_preserves_instance_provider() {
         use auto_lang_core::vm::engine::AutoVM;
-        use auto_lang_core::vm::host_capabilities::FrameProvider;
+        use auto_lang_core::host_runtime::host_capabilities::FrameProvider;
         use auto_lang_core::vm::native::NativeInterface;
         use auto_lang_core::vm::virt_memory::VirtualFlash;
         use std::sync::Arc;
@@ -127,14 +127,14 @@ mod plan779_provider {
         // F-785-R2-01：crate 级共享测试锁——本文件高层入口测试 clear/set
         // frame 槽（跨操作原子）；普通程序测试零配合豁免（install 的
         // if-absent 补缺对非缺席断言无害）。
-        auto_lang_core::vm::host_capabilities::test_default_slot_lock()
+        auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock()
     }
 
     struct DefaultGuard(Option<Arc<dyn FrameProvider>>);
 
     impl DefaultGuard {
         fn new() -> Self {
-            Self(auto_lang_core::vm::host_capabilities::process_default_frame_provider())
+            Self(auto_lang_core::host_runtime::host_capabilities::process_default_frame_provider())
         }
     }
 
@@ -142,10 +142,10 @@ mod plan779_provider {
         fn drop(&mut self) {
             match self.0.take() {
                 Some(p) => {
-                    auto_lang_core::vm::host_capabilities::set_process_default_frame_provider(p)
+                    auto_lang_core::host_runtime::host_capabilities::set_process_default_frame_provider(p)
                 }
                 None => {
-                    auto_lang_core::vm::host_capabilities::clear_process_default_frame_provider()
+                    auto_lang_core::host_runtime::host_capabilities::clear_process_default_frame_provider()
                 }
             }
         }
@@ -171,7 +171,7 @@ mod plan779_provider {
     /// 替换（A→B）经高层入口持续生效。
     #[test]
     fn high_level_compat_default_respects_explicit_choice() {
-        use auto_lang_core::vm::host_capabilities::{
+        use auto_lang_core::host_runtime::host_capabilities::{
             clear_process_default_frame_provider, process_default_frame_provider,
             set_process_default_frame_provider,
         };

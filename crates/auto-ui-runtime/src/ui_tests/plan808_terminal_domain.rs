@@ -526,19 +526,19 @@ mod plan808_assembly {
     /// provider and do not touch binding identity.
     #[test]
     fn snapshot_override_clone_merge_identity() {
-        let _slot = auto_lang_core::vm::host_capabilities::test_default_slot_lock();
-        let saved = auto_lang_core::vm::host_capabilities::process_default_terminal_host_provider();
+        let _slot = auto_lang_core::host_runtime::host_capabilities::test_default_slot_lock();
+        let saved = auto_lang_core::host_runtime::host_capabilities::process_default_terminal_host_provider();
 
         let bare = AutoVM::new_without_host_snapshot(VirtualFlash::new(0), 64);
         assert!(bare.terminal_provider().is_none(), "构造式缺席");
 
         let a = Arc::new(Recording::default());
-        auto_lang_core::vm::host_capabilities::set_process_default_terminal_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_terminal_host_provider(
             a.clone(),
         );
         let vm1 = AutoVM::new(VirtualFlash::new(0), 256);
         let b = Arc::new(Recording::default());
-        auto_lang_core::vm::host_capabilities::set_process_default_terminal_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_terminal_host_provider(
             b.clone(),
         );
         let vm2 = AutoVM::new(VirtualFlash::new(0), 256);
@@ -566,7 +566,7 @@ mod plan808_assembly {
 
         // Later process-default changes do not affect existing instances.
         let d = Arc::new(Recording::default());
-        auto_lang_core::vm::host_capabilities::set_process_default_terminal_host_provider(
+        auto_lang_core::host_runtime::host_capabilities::set_process_default_terminal_host_provider(
             d.clone(),
         );
         let mut task = AutoTask::new(0, 256, 0);
@@ -592,10 +592,10 @@ mod plan808_assembly {
 
         match saved {
             Some(p) => {
-                auto_lang_core::vm::host_capabilities::set_process_default_terminal_host_provider(p)
+                auto_lang_core::host_runtime::host_capabilities::set_process_default_terminal_host_provider(p)
             }
             None => {
-                auto_lang_core::vm::host_capabilities::clear_process_default_terminal_host_provider(
+                auto_lang_core::host_runtime::host_capabilities::clear_process_default_terminal_host_provider(
                 )
             }
         }
@@ -2003,7 +2003,7 @@ mod plan808_vm_bridge_assembly {
         terminal, terminal_dispose, terminal_drain_inputs_for, terminal_push_input,
     };
     use crate::ui::vm_bridge::VmBridge;
-    use auto_lang_core::vm::host_capabilities as host;
+    use auto_lang_core::host_runtime::host_capabilities as host;
     use auto_lang_core::vm::task::AutoTask;
 
     fn minimal_widget() -> auto_ui_compiler::aura::AuraWidget {

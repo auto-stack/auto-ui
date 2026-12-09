@@ -793,7 +793,7 @@ mod musk_vm_track_p053_4_merged_api_call {
     fn merged_mode_api_impl_direct_call_lands_result() {
         // 分支①隔离：测试进程 host 桥须为空（auto.host.call 改写不参与）。
         assert!(
-            !auto_lang_core::vm::host_bridge::has_host_calls(),
+            !auto_lang_core::host_runtime::host_bridge::has_host_calls(),
             "测试进程 host 桥须为空（PLAN-060 M3 分支①隔离）"
         );
         let (decls, import_stmts) = parse_src(IMPL_SRC);

@@ -1065,7 +1065,7 @@ impl DynamicComponent {
     /// 写入当前墙钟字段。返回是否有实际变更。
     /// 字段不存在时经 `write_or_insert_state` 追加到根态。
     pub fn write_framework_clock(&mut self) -> bool {
-        let now_sec = auto_lang_core::vm::ffi::stdlib::shim_time_now_sec();
+        let now_sec = auto_lang_core::host_runtime::time_shims::shim_time_now_sec();
         let hhmm = chrono::Local::now().format("%H:%M").to_string();
         let mut changed = false;
         let prev_sec = self.read_state(Self::CLOCK_SEC_FIELD).ok();

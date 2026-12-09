@@ -33,7 +33,7 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     auto_ui_runtime::vm_sys_kill::install_vm_sys_kill_gate_from_env().map_err(|error| {
         auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;
-    let launch = auto_lang_core::vm::host_capabilities::http_service::current_http_service_launch();
+    let launch = auto_lang_core::host_runtime::http_service_launch::current_http_service_launch();
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
     if auto_ui_runtime::has_ui_keywords(&code) {
         return execute_vm_entry(&code, Some(path));
@@ -44,7 +44,7 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
         .name("auto-vm-exec".into())
         .spawn(move || {
             let (result, stdout) =
-                auto_lang_core::vm::host_capabilities::http_service::with_http_service_launch(
+                auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(
                     launch,
                     || auto_lang_core::run_with_capture_and_path(&code, &path),
                 )?;
@@ -876,7 +876,7 @@ fn prepare_checked_back_topology_for_plan(
             if should_register_photos {
                 // PLAN-1135 / PLAN-146：照片字节由前端相对地址所解析到的服务供，
                 // `resolve_http_base_url("/")` 剥去尾斜杠与前端解析保持同源（未设时为空串，零 TCP）。
-                let resolved_base = auto_lang_core::vm::ffi::stdlib::resolve_http_base_url("/");
+                let resolved_base = auto_lang_core::host_runtime::http_shims::resolve_http_base_url("/");
                 let base = resolved_base.trim_end_matches('/');
                 auto_ui_runtime::back_proxy::register_checked_photos(
                     CHECKED_DESKTOP_APP_ID,
@@ -1137,9 +1137,9 @@ pub fn start_vm_server(project_dir: &Path, front_dir: Option<&Path>) -> bool {
 /// 事件回流复用 renderer 的 SSE 注入通道(与 ash-runner 手写宿主同构)。
 struct VmHostRegistry;
 
-impl auto_lang_core::vm::backend_abi::BackendRegistry for VmHostRegistry {
-    fn host_call(&self, name: &str, f: auto_lang_core::vm::backend_abi::BackendHostCallFn) {
-        auto_lang_core::vm::host_bridge::register_host_call(name, f);
+impl auto_lang_core::host_runtime::backend_abi::BackendRegistry for VmHostRegistry {
+    fn host_call(&self, name: &str, f: auto_lang_core::host_runtime::backend_abi::BackendHostCallFn) {
+        auto_lang_core::host_runtime::host_bridge::register_host_call(name, f);
     }
     fn inject_event(&self, tag: &str, json: &str) -> bool {
         auto_ui_runtime::ui::iced::renderer::inject_shell_event(tag, json)
@@ -1155,7 +1155,7 @@ impl auto_lang_core::vm::backend_abi::BackendRegistry for VmHostRegistry {
 /// 返回 keepalive——调用方必须持有到会话结束。
 pub fn prepare_external_backend_from_root(
     backend_dir: &Path,
-) -> Result<auto_lang_core::vm::backend_abi::LoadedBackend, String> {
+) -> Result<auto_lang_core::host_runtime::backend_abi::LoadedBackend, String> {
     if backend_dir.join("api.at").is_file() {
         auto_lang_core::set_external_back_root(backend_dir.to_path_buf());
         println!(
@@ -1178,7 +1178,7 @@ pub fn prepare_external_backend_from_root(
 /// `libx.dylib` / Linux `libx.so`);缺失时给出"先构建后端"的明确指引。
 fn load_external_backend(
     backend_dir: &Path,
-) -> Result<auto_lang_core::vm::backend_abi::LoadedBackend, String> {
+) -> Result<auto_lang_core::host_runtime::backend_abi::LoadedBackend, String> {
     use auto_val::{AutoStr, Obj, Value};
     let pac_path = backend_dir.join("pac.at");
     let lib_stem = if pac_path.is_file() {
@@ -1227,7 +1227,7 @@ fn load_external_backend(
             backend_dir.display()
         ));
     };
-    auto_lang_core::vm::backend_abi::load_backend_cdylib(
+    auto_lang_core::host_runtime::backend_abi::load_backend_cdylib(
         &lib_path,
         std::sync::Arc::new(VmHostRegistry),
     )
@@ -1639,7 +1639,7 @@ pub fn run_vm_ui_flow(
     // 后端根,前端无需本地 back/,零复制);② libloading 装载 cdylib +
     // ABI 校验 + 注册进宿主桥(vm::host_bridge,与 ash-runner 同表)。
     // 无 back.project 配置时零行为变化(本地 back/ 现状)。
-    let mut _backend_keepalive: Option<auto_lang_core::vm::backend_abi::LoadedBackend> = None;
+    let mut _backend_keepalive: Option<auto_lang_core::host_runtime::backend_abi::LoadedBackend> = None;
     // T-05 R4（F-815-T05-R4-01）：托管形态下后端/主题上下文不再写宿主
     // 进程全局 env（None/无效根不清理 → 串行下一请求沿用上一后端的
     // 根因），改为**每请求精确条目**经 RunIo 传给会话子进程 spawn：

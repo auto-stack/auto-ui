@@ -4337,7 +4337,7 @@ impl VmBridge {
     }
 
     pub(crate) fn restore_preferences(&self) -> Result<()> {
-        use auto_lang_core::vm::ffi::stdlib::storage_host_read_fresh;
+        use auto_lang_core::host_runtime::storage::storage_host_read_fresh;
 
         for binding in &self.preferences {
             if let Some(value) = storage_host_read_fresh(&binding.key) {
@@ -4367,7 +4367,7 @@ impl VmBridge {
     }
 
     fn persist_preferences(&self, before: Vec<Option<Value>>) {
-        use auto_lang_core::vm::ffi::stdlib::storage_host_publish;
+        use auto_lang_core::host_runtime::storage::storage_host_publish;
 
         for (binding, before) in self.preferences.iter().zip(before) {
             let Ok(after) = self.read_state(&binding.field) else {
