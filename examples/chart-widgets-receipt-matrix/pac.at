@@ -1,0 +1,10 @@
+name: "chart_widgets_receipt_matrix"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "Receipt Duration Matrix"
+title_zh: "测试耗时收据矩阵"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}

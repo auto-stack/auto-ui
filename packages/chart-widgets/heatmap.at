@@ -1,0 +1,881 @@
+// heatmap.at — Heatmap 热力图组件（PLAN-151）
+//
+// 有序 rowIds × colIds 离散分档矩阵图，消费 color_scale 实现左闭右开 / 末档全闭、
+// 外界饱和与独立缺测纹理/说明。支持同名异 ID 行列区分、2D 键盘焦点导航、MCP 读回、
+// 数据修订门控，以及尺度/结构错误时保留最后有效结果并锁定交互动作。
+
+use chart_geom: parse_decimal, dec_valid, fmt_coord2
+use color_scale: color_scale_validate, color_scale_is_missing, color_scale_bin, color_scale_color, color_scale_bin_range, color_scale_legend_summary, color_scale_text_color
+
+pub type HeatAxis {
+    id str
+    label str
+    x str
+    y str
+}
+
+pub type HeatCell {
+    rowIdx int
+    colIdx int
+    cellId str
+    actionId str
+    rowId str
+    rowLabel str
+    colId str
+    colLabel str
+    rawVal str
+    dispVal str
+    binIdx int
+    binRange str
+    status str
+    reason str
+    isMissing bool
+    fillColor str
+    textColor str
+    rx str
+    ry str
+    rw str
+    rh str
+    tx str
+    ty str
+    btnLabel str
+    readout str
+}
+
+pub type HeatHatchLine {
+    x1 str
+    y1 str
+    x2 str
+    y2 str
+}
+
+pub type HeatLegendBin {
+    idx int
+    x str
+    w str
+    labelX str
+    color str
+    rangeText str
+}
+
+fn hm_min_float(a float, b float) float {
+    if a < b { return a }
+    return b
+}
+
+fn hm_digits_nonneg(raw str) int {
+    var s str = raw.trim()
+    var n int = s.len()
+    if n == 0 { return -1 }
+    var i int = 0
+    var val int = 0
+    while i < n {
+        var c str = s.substr(i, 1)
+        var d int = -1
+        if c == "0" { d = 0 }
+        if c == "1" { d = 1 }
+        if c == "2" { d = 2 }
+        if c == "3" { d = 3 }
+        if c == "4" { d = 4 }
+        if c == "5" { d = 5 }
+        if c == "6" { d = 6 }
+        if c == "7" { d = 7 }
+        if c == "8" { d = 8 }
+        if c == "9" { d = 9 }
+        if d < 0 { return -1 }
+        val = val * 10 + d
+        i = i + 1
+    }
+    return val
+}
+
+fn hm_action_sep(payload str) int {
+    var n int = payload.len()
+    var i int = 0
+    while i < n {
+        if payload.substr(i, 1) == "@" {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn hm_action_id(payload str) str {
+    var sep int = hm_action_sep(payload)
+    if sep < 0 { return "" }
+    return payload.substr(0, sep)
+}
+
+fn hm_action_rev(payload str) int {
+    var sep int = hm_action_sep(payload)
+    if sep < 0 { return -1 }
+    var rest str = payload.substr(sep + 1, payload.len() - sep - 1).trim()
+    return hm_digits_nonneg(rest)
+}
+
+fn hm_find_id(ids List<str>, target str) int {
+    var i int = 0
+    for id in ids {
+        if id.trim() == target {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn hm_format_cell_readout(cellId str, rowLabel str, colLabel str, rawVal str, binRange str, status str, reason str, unit str, missingLabel str, isMissing bool) str {
+    var head str = cellId + " (" + rowLabel + " / " + colLabel + "): "
+    if isMissing {
+        var rtxt str = reason
+        if rtxt == "" { rtxt = "无数据" }
+        return head + missingLabel + " (" + rtxt + ")"
+    }
+    var valOut str = rawVal
+    if unit != "" {
+        valOut = valOut + " " + unit
+    }
+    var extra str = binRange
+    if status != "" && status != "ok" {
+        extra = extra + " [" + status + "]"
+    }
+    if reason != "" {
+        extra = extra + " (" + reason + ")"
+    }
+    return head + valOut + " " + extra
+}
+
+widget Heatmap (rowIds: List<str> = [], rowLabels: List<str> = [], colIds: List<str> = [], colLabels: List<str> = [], cellsText: List = [], breaksText: List<str> = [], colors: List<str> = [], unit: str = "", rowHeader: str = "Row", missingLabel: str = "缺测", missingColor: str = "#e2e8f0", datasetRevision: int = 0, selectedId: str = "", instanceId: str = "heatmap", emptyLabel: str = "暂无数据") {
+    msg { Init, FocusLeft, FocusRight, FocusUp, FocusDown, CommitFocus, SelectCell(str), CellSelectionRequested(str), ClearSelection(int) }
+
+    model {
+        rowHeaders List<HeatAxis> = []
+        colHeaders List<HeatAxis> = []
+        cells List<HeatCell> = []
+        hatchLines List<HeatHatchLine> = []
+        legendBins List<HeatLegendBin> = []
+
+        rowCount int = 0
+        colCount int = 0
+        cellCount int = 0
+        emptyData bool = true
+        hasValidResult bool = false
+        paramError bool = false
+        actionsLocked bool = false
+        errorText str = ""
+        emptyText str = "暂无数据"
+        activeRevision int = 0
+        activeInstance str = "heatmap"
+        activeUnit str = ""
+        activeRowHeader str = "Row"
+        activeMissingLabel str = "缺测"
+        activeMissingColor str = "#e2e8f0"
+        clearBtnLabel str = "清除选择"
+
+        legendY str = "290"
+        legendSwatchY str = "276"
+        legendTextY str = "306"
+        missingSwatchX str = "520"
+        missingLabelX str = "552"
+        legendSummary str = ""
+        cellsSummary str = ""
+
+        hasFocus bool = false
+        focusedIdx int = -1
+        focusedId str = ""
+        focusX str = "0"
+        focusY str = "0"
+        focusW str = "0"
+        focusH str = "0"
+        focusedReadout str = ""
+
+        hasSelection bool = false
+        activeSelectedId str = ""
+        selX str = "0"
+        selY str = "0"
+        selW str = "0"
+        selH str = "0"
+        selectedReadout str = "未选单元格"
+    }
+
+    on {
+        .Init -> {
+            .activeRevision = .datasetRevision
+            .activeInstance = .instanceId
+            .activeUnit = .unit.trim()
+            if .rowHeader.trim() != "" {
+                .activeRowHeader = .rowHeader.trim()
+            } else {
+                .activeRowHeader = "Row"
+            }
+            if .missingLabel.trim() != "" {
+                .activeMissingLabel = .missingLabel.trim()
+            } else {
+                .activeMissingLabel = "缺测"
+            }
+            if .missingColor.trim() != "" {
+                .activeMissingColor = .missingColor.trim()
+            } else {
+                .activeMissingColor = "#e2e8f0"
+            }
+            .clearBtnLabel = "清除选择(" + .activeInstance + ")"
+            if .emptyLabel.trim() != "" {
+                .emptyText = .emptyLabel.trim()
+            } else {
+                .emptyText = "暂无数据"
+            }
+
+            // ---- 1. 合法性与空态预检：任一尺度或结构错误不覆盖最后有效矩阵且锁住旧动作 ----
+            var err str = ""
+            var nRows int = .rowIds.len()
+            var nCols int = .colIds.len()
+            var scaleCheck str = color_scale_validate(.breaksText, .colors)
+            if scaleCheck != "" {
+                err = scaleCheck
+            }
+            if err == "" && nRows != .rowLabels.len() {
+                err = "行 ID 与行显示标签数量不匹配"
+            }
+            if err == "" && nCols != .colLabels.len() {
+                err = "列 ID 与列显示标签数量不匹配"
+            }
+
+            var normRows List<str> = []
+            if err == "" {
+                var ri int = 0
+                while ri < nRows {
+                    var rid str = .rowIds[ri].trim()
+                    if rid == "" {
+                        err = "热力图行 ID 不能为空"
+                        break
+                    }
+                    if hm_find_id(normRows, rid) >= 0 {
+                        err = "热力图行 ID 重复: " + rid
+                        break
+                    }
+                    normRows.push(rid)
+                    ri = ri + 1
+                }
+            }
+
+            var normCols List<str> = []
+            if err == "" {
+                var ci int = 0
+                while ci < nCols {
+                    var cid str = .colIds[ci].trim()
+                    if cid == "" {
+                        err = "热力图列 ID 不能为空"
+                        break
+                    }
+                    if hm_find_id(normCols, cid) >= 0 {
+                        err = "热力图列 ID 重复: " + cid
+                        break
+                    }
+                    normCols.push(cid)
+                    ci = ci + 1
+                }
+            }
+
+            if err == "" && (nRows == 0 || nCols == 0) {
+                .rowHeaders = []
+                .colHeaders = []
+                .cells = []
+                .hatchLines = []
+                .legendBins = []
+                .rowCount = 0
+                .colCount = 0
+                .cellCount = 0
+                .emptyData = true
+                .hasValidResult = false
+                .paramError = false
+                .actionsLocked = false
+                .errorText = ""
+                .legendSummary = color_scale_legend_summary(.breaksText, .colors)
+                .cellsSummary = ""
+                .hasFocus = false
+                .focusedIdx = -1
+                .focusedId = ""
+                .focusedReadout = ""
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选单元格"
+                return
+            }
+
+            // 预扫描单元格坐标、重复与数值语法
+            var seenCoords List<str> = []
+            var parsedRowIdx List<int> = []
+            var parsedColIdx List<int> = []
+            var parsedRaw List<str> = []
+            var parsedStatus List<str> = []
+            var parsedReason List<str> = []
+            var parsedBin List<int> = []
+            var parsedMissing List<bool> = []
+            if err == "" {
+                for entry in .cellsText {
+                    var fLen int = 0
+                    var cRow str = ""
+                    var cCol str = ""
+                    var cVal str = ""
+                    var cStatus str = ""
+                    var cReason str = ""
+                    for item in entry {
+                        if fLen == 0 { cRow = ("" + item).trim() }
+                        if fLen == 1 { cCol = ("" + item).trim() }
+                        if fLen == 2 { cVal = ("" + item).trim() }
+                        if fLen == 3 { cStatus = ("" + item).trim() }
+                        if fLen == 4 { cReason = ("" + item).trim() }
+                        fLen = fLen + 1
+                    }
+                    if fLen < 3 {
+                        err = "热力图单元格字段不足（须至少包含 rowId, colId, value）"
+                        break
+                    }
+                    var rPos int = hm_find_id(normRows, cRow)
+                    if rPos < 0 {
+                        err = "热力图单元格引用未知行 ID: " + cRow
+                        break
+                    }
+                    var cPos int = hm_find_id(normCols, cCol)
+                    if cPos < 0 {
+                        err = "热力图单元格引用未知列 ID: " + cCol
+                        break
+                    }
+                    var coordKey str = cRow + "::" + cCol
+                    if hm_find_id(seenCoords, coordKey) >= 0 {
+                        err = "热力图单元格坐标重复: " + coordKey
+                        break
+                    }
+                    var bIdx int = color_scale_bin(cVal, .breaksText)
+                    if bIdx == -2 {
+                        err = "热力图单元格数值非法: " + coordKey + "=" + cVal
+                        break
+                    }
+                    seenCoords.push(coordKey)
+                    parsedRowIdx.push(rPos)
+                    parsedColIdx.push(cPos)
+                    parsedRaw.push(cVal)
+                    parsedStatus.push(cStatus)
+                    parsedReason.push(cReason)
+                    parsedBin.push(bIdx)
+                    parsedMissing.push(bIdx == -1)
+                }
+            }
+
+            if err != "" {
+                .paramError = true
+                .errorText = err
+                .actionsLocked = true
+                if !.hasValidResult {
+                    .emptyData = true
+                    .cellsSummary = ""
+                }
+                return
+            }
+
+            // ---- 2. 合法装载：构建行列坐标、单元格几何与图例 ----
+            var gridX float = 132.0
+            var gridY float = 42.0
+            var gridW float = 492.0
+            var nRf float = nRows
+            var nCf float = nCols
+            var cellW float = gridW / nCf
+            var cellH float = hm_min_float(220.0 / nRf, 44.0)
+
+            var rHdrs List<HeatAxis> = []
+            var rBuild int = 0
+            while rBuild < nRows {
+                var rBf float = rBuild
+                var ryVal float = gridY + rBf * cellH + cellH / 2.0 + 4.0
+                var rhId str = normRows[rBuild]
+                var rhLab str = .rowLabels[rBuild]
+                var rhY str = fmt_coord2(ryVal)
+                rHdrs.push(HeatAxis {
+                    id: rhId,
+                    label: rhLab,
+                    x: "12",
+                    y: rhY
+                })
+                rBuild = rBuild + 1
+            }
+
+            var cHdrs List<HeatAxis> = []
+            var cBuild int = 0
+            while cBuild < nCols {
+                var cBf float = cBuild
+                var cxVal float = gridX + cBf * cellW + cellW / 2.0
+                var chId str = normCols[cBuild]
+                var chLab str = .colLabels[cBuild]
+                var chX str = fmt_coord2(cxVal)
+                cHdrs.push(HeatAxis {
+                    id: chId,
+                    label: chLab,
+                    x: chX,
+                    y: "28"
+                })
+                cBuild = cBuild + 1
+            }
+
+            var outCells List<HeatCell> = []
+            var outHatch List<HeatHatchLine> = []
+            var sumParts str = ""
+            var revStr str = .activeRevision.to_string()
+
+            var rr int = 0
+            while rr < nRows {
+                var rrf float = rr
+                var ryCell float = gridY + rrf * cellH
+                var cc int = 0
+                while cc < nCols {
+                    var ccf float = cc
+                    var rxCell float = gridX + ccf * cellW
+                    var rId str = normRows[rr]
+                    var rLab str = .rowLabels[rr]
+                    var cId str = normCols[cc]
+                    var cLab str = .colLabels[cc]
+                    var cidFull str = rId + "::" + cId
+
+                    var matchIdx int = hm_find_id(seenCoords, cidFull)
+                    var rawV str = ""
+                    var dispV str = ""
+                    var bIdx2 int = -1
+                    var stVal str = "missing"
+                    var rsVal str = "未产生记录"
+                    var missFlag bool = true
+                    if matchIdx >= 0 {
+                        rawV = parsedRaw[matchIdx]
+                        bIdx2 = parsedBin[matchIdx]
+                        missFlag = parsedMissing[matchIdx]
+                        stVal = parsedStatus[matchIdx]
+                        rsVal = parsedReason[matchIdx]
+                        if !missFlag {
+                            dispV = rawV
+                            if stVal == "" { stVal = "ok" }
+                        } else {
+                            if stVal == "" { stVal = "missing" }
+                            if rsVal == "" { rsVal = "缺测" }
+                        }
+                    }
+
+                    var bRange str = color_scale_bin_range(bIdx2, .breaksText)
+                    var fColor str = color_scale_color(bIdx2, .colors, .activeMissingColor)
+                    var tColor str = color_scale_text_color(fColor)
+                    if missFlag {
+                        outHatch.push(HeatHatchLine {
+                            x1: fmt_coord2(rxCell + 4.0),
+                            y1: fmt_coord2(ryCell + cellH - 4.0),
+                            x2: fmt_coord2(rxCell + cellW - 4.0),
+                            y2: fmt_coord2(ryCell + 4.0)
+                        })
+                        outHatch.push(HeatHatchLine {
+                            x1: fmt_coord2(rxCell + 4.0),
+                            y1: fmt_coord2(ryCell + cellH * 0.5),
+                            x2: fmt_coord2(rxCell + cellW * 0.5),
+                            y2: fmt_coord2(ryCell + 4.0)
+                        })
+                        outHatch.push(HeatHatchLine {
+                            x1: fmt_coord2(rxCell + cellW * 0.5),
+                            y1: fmt_coord2(ryCell + cellH - 4.0),
+                            x2: fmt_coord2(rxCell + cellW - 4.0),
+                            y2: fmt_coord2(ryCell + cellH * 0.5)
+                        })
+                    }
+
+                    var actId str = cidFull + "@" + revStr
+                    var btnLab str = rLab + " / " + cLab + " (" + cidFull + ")"
+                    var roStr str = hm_format_cell_readout(cidFull, rLab, cLab, rawV, bRange, stVal, rsVal, .activeUnit, .activeMissingLabel, missFlag)
+                    outCells.push(HeatCell {
+                        rowIdx: rr,
+                        colIdx: cc,
+                        cellId: cidFull,
+                        actionId: actId,
+                        rowId: rId,
+                        rowLabel: rLab,
+                        colId: cId,
+                        colLabel: cLab,
+                        rawVal: rawV,
+                        dispVal: dispV,
+                        binIdx: bIdx2,
+                        binRange: bRange,
+                        status: stVal,
+                        reason: rsVal,
+                        isMissing: missFlag,
+                        fillColor: fColor,
+                        textColor: tColor,
+                        rx: fmt_coord2(rxCell),
+                        ry: fmt_coord2(ryCell),
+                        rw: fmt_coord2(cellW),
+                        rh: fmt_coord2(cellH),
+                        tx: fmt_coord2(rxCell + cellW / 2.0),
+                        ty: fmt_coord2(ryCell + cellH / 2.0 + 4.0),
+                        btnLabel: btnLab,
+                        readout: roStr
+                    })
+                    var cellTag str = rawV
+                    if missFlag { cellTag = "MISSING" }
+                    var segTxt str = cidFull + ":" + bIdx2.to_string() + ":" + fColor + ":" + cellTag
+                    if sumParts == "" {
+                        sumParts = segTxt
+                    } else {
+                        sumParts = sumParts + "|" + segTxt
+                    }
+                    cc = cc + 1
+                }
+                rr = rr + 1
+            }
+
+            // 图例条几何（位于网格下方）
+            var gridBottom float = gridY + nRf * cellH
+            var legSwY float = gridBottom + 20.0
+            var legTxtY float = legSwY + 26.0
+            var nBins int = .colors.len()
+            var nBinsF float = nBins
+            var swatchW float = 340.0 / nBinsF
+            var outLeg List<HeatLegendBin> = []
+            var bi int = 0
+            while bi < nBins {
+                var biF float = bi
+                var bxVal float = gridX + biF * swatchW
+                var legX str = fmt_coord2(bxVal)
+                var legW str = fmt_coord2(swatchW)
+                var legLX str = fmt_coord2(bxVal + swatchW / 2.0)
+                var legColor str = .colors[bi].trim()
+                var legRange str = color_scale_bin_range(bi, .breaksText)
+                outLeg.push(HeatLegendBin {
+                    idx: bi,
+                    x: legX,
+                    w: legW,
+                    labelX: legLX,
+                    color: legColor,
+                    rangeText: legRange
+                })
+                bi = bi + 1
+            }
+
+            .rowCount = nRows
+            .colCount = nCols
+            .cellCount = outCells.len()
+            .rowHeaders = rHdrs
+            .colHeaders = cHdrs
+            .cells = outCells
+            .hatchLines = outHatch
+            .legendBins = outLeg
+            .emptyData = false
+            .hasValidResult = true
+            .paramError = false
+            .actionsLocked = false
+            .errorText = ""
+            .legendSwatchY = fmt_coord2(legSwY)
+            .legendTextY = fmt_coord2(legTxtY)
+            .legendY = fmt_coord2(legSwY + 11.0)
+            .missingSwatchX = fmt_coord2(gridX + 356.0)
+            .missingLabelX = fmt_coord2(gridX + 394.0)
+            .legendSummary = color_scale_legend_summary(.breaksText, .colors)
+            .cellsSummary = sumParts
+
+            // 焦点默认首格，外部 selectedId 命中则高亮
+            .hasFocus = false
+            .focusedIdx = -1
+            .hasSelection = false
+            .activeSelectedId = ""
+            .selectedReadout = "未选单元格"
+            var wantId str = .selectedId.trim()
+            var ci int = 0
+            for c2 in .cells {
+                if ci == 0 {
+                    .hasFocus = true
+                    .focusedIdx = 0
+                    .focusedId = c2.cellId
+                    .focusX = c2.rx
+                    .focusY = c2.ry
+                    .focusW = c2.rw
+                    .focusH = c2.rh
+                    .focusedReadout = c2.readout
+                }
+                if wantId != "" && c2.cellId == wantId {
+                    .hasSelection = true
+                    .activeSelectedId = c2.cellId
+                    .selX = c2.rx
+                    .selY = c2.ry
+                    .selW = c2.rw
+                    .selH = c2.rh
+                    .selectedReadout = c2.readout
+                }
+                ci = ci + 1
+            }
+        }
+
+        .FocusLeft -> {
+            if .actionsLocked || .paramError || .emptyData || .cellCount == 0 { return }
+            var cur int = .focusedIdx
+            if cur < 0 { cur = 0 }
+            var col int = cur % .colCount
+            var row int = cur / .colCount
+            if col > 0 {
+                cur = row * .colCount + (col - 1)
+            }
+            var fi int = 0
+            for c3 in .cells {
+                if fi == cur {
+                    .hasFocus = true
+                    .focusedIdx = cur
+                    .focusedId = c3.cellId
+                    .focusX = c3.rx
+                    .focusY = c3.ry
+                    .focusW = c3.rw
+                    .focusH = c3.rh
+                    .focusedReadout = c3.readout
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        .FocusRight -> {
+            if .actionsLocked || .paramError || .emptyData || .cellCount == 0 { return }
+            var cur int = .focusedIdx
+            if cur < 0 { cur = 0 }
+            var col int = cur % .colCount
+            var row int = cur / .colCount
+            if col + 1 < .colCount {
+                cur = row * .colCount + (col + 1)
+            }
+            var fi int = 0
+            for c3 in .cells {
+                if fi == cur {
+                    .hasFocus = true
+                    .focusedIdx = cur
+                    .focusedId = c3.cellId
+                    .focusX = c3.rx
+                    .focusY = c3.ry
+                    .focusW = c3.rw
+                    .focusH = c3.rh
+                    .focusedReadout = c3.readout
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        .FocusUp -> {
+            if .actionsLocked || .paramError || .emptyData || .cellCount == 0 { return }
+            var cur int = .focusedIdx
+            if cur < 0 { cur = 0 }
+            var col int = cur % .colCount
+            var row int = cur / .colCount
+            if row > 0 {
+                cur = (row - 1) * .colCount + col
+            }
+            var fi int = 0
+            for c3 in .cells {
+                if fi == cur {
+                    .hasFocus = true
+                    .focusedIdx = cur
+                    .focusedId = c3.cellId
+                    .focusX = c3.rx
+                    .focusY = c3.ry
+                    .focusW = c3.rw
+                    .focusH = c3.rh
+                    .focusedReadout = c3.readout
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        .FocusDown -> {
+            if .actionsLocked || .paramError || .emptyData || .cellCount == 0 { return }
+            var cur int = .focusedIdx
+            if cur < 0 { cur = 0 }
+            var col int = cur % .colCount
+            var row int = cur / .colCount
+            if row + 1 < .rowCount {
+                cur = (row + 1) * .colCount + col
+            }
+            var fi int = 0
+            for c3 in .cells {
+                if fi == cur {
+                    .hasFocus = true
+                    .focusedIdx = cur
+                    .focusedId = c3.cellId
+                    .focusX = c3.rx
+                    .focusY = c3.ry
+                    .focusW = c3.rw
+                    .focusH = c3.rh
+                    .focusedReadout = c3.readout
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        .CommitFocus -> {
+            if .actionsLocked || .paramError || .emptyData || .focusedIdx < 0 || .focusedIdx >= .cellCount { return }
+            var fi int = 0
+            for c4 in .cells {
+                if fi == .focusedIdx {
+                    .hasSelection = true
+                    .activeSelectedId = c4.cellId
+                    .selX = c4.rx
+                    .selY = c4.ry
+                    .selW = c4.rw
+                    .selH = c4.rh
+                    .selectedReadout = c4.readout
+                    return
+                }
+                fi = fi + 1
+            }
+        }
+        .SelectCell(payload str) -> {
+            if .actionsLocked || .paramError || .emptyData { return }
+            var rev int = hm_action_rev(payload)
+            if rev != .activeRevision { return }
+            var wantId str = hm_action_id(payload)
+            if wantId == "" {
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选单元格"
+                return
+            }
+            var k int = 0
+            for c5 in .cells {
+                if c5.cellId == wantId {
+                    .hasFocus = true
+                    .focusedIdx = k
+                    .focusedId = c5.cellId
+                    .focusX = c5.rx
+                    .focusY = c5.ry
+                    .focusW = c5.rw
+                    .focusH = c5.rh
+                    .focusedReadout = c5.readout
+
+                    .hasSelection = true
+                    .activeSelectedId = c5.cellId
+                    .selX = c5.rx
+                    .selY = c5.ry
+                    .selW = c5.rw
+                    .selH = c5.rh
+                    .selectedReadout = c5.readout
+                    return
+                }
+                k = k + 1
+            }
+        }
+        .CellSelectionRequested(payload str) -> {
+            if .actionsLocked || .paramError || .emptyData { return }
+            var rev int = hm_action_rev(payload)
+            if rev != .activeRevision { return }
+            var wantId str = hm_action_id(payload)
+            if wantId == "" {
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选单元格"
+                return
+            }
+            var k int = 0
+            for c6 in .cells {
+                if c6.cellId == wantId {
+                    .hasFocus = true
+                    .focusedIdx = k
+                    .focusedId = c6.cellId
+                    .focusX = c6.rx
+                    .focusY = c6.ry
+                    .focusW = c6.rw
+                    .focusH = c6.rh
+                    .focusedReadout = c6.readout
+
+                    .hasSelection = true
+                    .activeSelectedId = c6.cellId
+                    .selX = c6.rx
+                    .selY = c6.ry
+                    .selW = c6.rw
+                    .selH = c6.rh
+                    .selectedReadout = c6.readout
+                    return
+                }
+                k = k + 1
+            }
+        }
+        .ClearSelection(rev int) -> {
+            if .actionsLocked || .paramError || rev != .activeRevision { return }
+            .hasSelection = false
+            .activeSelectedId = ""
+            .selectedReadout = "未选单元格"
+        }
+    }
+
+    view {
+        col (style: "w-full min-w-0 gap-2 text-xs") {
+            if .paramError {
+                text .errorText { style: "text-xs font-medium text-destructive" }
+            }
+            if .emptyData {
+                col (style: "items-center justify-center py-8 border border-dashed border-border rounded") {
+                    text .emptyText { style: "text-xs text-muted-foreground" }
+                }
+            } else {
+                col (
+                    style: "w-full min-w-0 outline-none focus:ring-2 focus:ring-primary rounded-md",
+                    tabindex: 0,
+                    onkeydown.left.prevent: .FocusLeft,
+                    onkeydown.right.prevent: .FocusRight,
+                    onkeydown.up.prevent: .FocusUp,
+                    onkeydown.down.prevent: .FocusDown,
+                    onkeydown.enter.prevent: .CommitFocus,
+                    onkeydown.escape.prevent: .ClearSelection(.activeRevision)
+                ) {
+                    svg (viewBox: "0 0 640 320", style: "w-full h-auto block") {
+                        // 左上角表头与列表头
+                        text .activeRowHeader { x: "12", y: "28", text-anchor: "start", font-size: "11", font-weight: "600", fill: "#64748b" }
+                        for ch in .colHeaders {
+                            text ch.label { x: ch.x, y: ch.y, text-anchor: "middle", font-size: "11", font-weight: "600", fill: "#64748b" }
+                        }
+                        // 行表头
+                        for rh in .rowHeaders {
+                            text rh.label { x: rh.x, y: rh.y, text-anchor: "start", font-size: "11", font-weight: "600", fill: "#64748b" }
+                        }
+                        // 热力单元格矩形与数值
+                        for c in .cells {
+                            rect (x: c.rx, y: c.ry, width: c.rw, height: c.rh, fill: c.fillColor, stroke: "#ffffff", stroke-width: "2") {}
+                            if !c.isMissing {
+                                text c.dispVal { x: c.tx, y: c.ty, text-anchor: "middle", font-size: "11", font-weight: "600", fill: c.textColor }
+                            }
+                        }
+                        // 缺测斜线纹理
+                        for hl in .hatchLines {
+                            line (x1: hl.x1, y1: hl.y1, x2: hl.x2, y2: hl.y2, stroke: "#94a3b8", stroke-width: "1") {}
+                        }
+                        // 色阶图例条与缺测示例框
+                        for lb in .legendBins {
+                            rect (x: lb.x, y: .legendSwatchY, width: lb.w, height: "14", fill: lb.color, stroke: "#cbd5e1", stroke-width: "0.5") {}
+                            text lb.rangeText { x: lb.labelX, y: .legendTextY, text-anchor: "middle", font-size: "9", fill: "#64748b" }
+                        }
+                        rect (x: .missingSwatchX, y: .legendSwatchY, width: "28", height: "14", fill: .activeMissingColor, stroke: "#94a3b8", stroke-width: "1") {}
+                        text .activeMissingLabel { x: .missingLabelX, y: .legendTextY, text-anchor: "start", font-size: "9", fill: "#64748b" }
+                        // 焦点与选中高亮框
+                        if .hasFocus {
+                            rect (x: .focusX, y: .focusY, width: .focusW, height: .focusH, fill: "none", stroke: "#f59e0b", stroke-width: "2") {}
+                        }
+                        if .hasSelection {
+                            rect (x: .selX, y: .selY, width: .selW, height: .selH, fill: "none", stroke: "#0f172a", stroke-width: "2.5") {}
+                        }
+                    }
+                }
+                row (style: "w-full flex-wrap items-center gap-1") {
+                    button "左移" { onclick: .FocusLeft, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    button "右移" { onclick: .FocusRight, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    button "上移" { onclick: .FocusUp, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    button "下移" { onclick: .FocusDown, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    button "选中焦点格" { onclick: .CommitFocus, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    button .clearBtnLabel { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                }
+                row (style: "w-full flex-wrap items-center gap-1") {
+                    for cbtn in .cells {
+                        button cbtn.btnLabel { onclick: .CellSelectionRequested(cbtn.actionId), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    }
+                }
+                row (style: "w-full items-center justify-between gap-2 px-2 py-1 rounded bg-muted/40") {
+                    text .selectedReadout { style: "font-medium text-foreground" }
+                    text .focusedReadout { style: "text-muted-foreground" }
+                }
+            }
+        }
+    }
+}

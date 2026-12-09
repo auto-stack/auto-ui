@@ -1,0 +1,38 @@
+// Default receipt fixture placeholder (replaced cleanly during verify_chart_widgets --prepare from real JSON reports).
+
+pub fn receipt_row_ids() List<str> {
+    return ["four-charts", "combo-selection"]
+}
+
+pub fn receipt_row_labels() List<str> {
+    return ["four-charts", "combo-selection"]
+}
+
+pub fn receipt_col_ids() List<str> {
+    return ["native:autoui-mcp", "vue:playwright"]
+}
+
+pub fn receipt_col_labels() List<str> {
+    return ["Native VM", "Vue PW"]
+}
+
+pub fn receipt_cells() List {
+    return [
+        ["four-charts", "native:autoui-mcp", "1.8", "pass", "report-native-native-four-charts.json"],
+        ["four-charts", "vue:playwright", "1.4", "pass", "report-vue-playwright-four-charts.json"],
+        ["combo-selection", "native:autoui-mcp", "6.2", "fail", "stale timeout"],
+        ["combo-selection", "vue:playwright", "", "missing", "未产生收据"]
+    ]
+}
+
+pub fn receipt_breaks() List<str> {
+    return ["0", "2", "5", "10"]
+}
+
+pub fn receipt_colors() List<str> {
+    return ["#dcfce7", "#fef08a", "#fca5a5"]
+}
+
+pub fn receipt_source_summary() str {
+    return "Receipts: 3 present (1 fail), 1 missing"
+}

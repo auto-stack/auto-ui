@@ -1,0 +1,97 @@
+// examples/chart-widgets-heatmap/src/front/app.at — PLAN-151 V-02/V-03 双实例、同名行异 ID、色阶与缺失区分示例
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, ReorderRescale, ToggleEmpty, Exit }
+
+    model {
+        leftRev int = 1
+        altMode bool = false
+        emptyMode bool = false
+
+        rowIdsA List<str> = ["suite_a", "suite_b", "e2e"]
+        rowLabelsA List<str> = ["Suite", "Suite", "E2E"]
+        colIdsA List<str> = ["win_native", "win_vue", "linux_native"]
+        colLabelsA List<str> = ["Win Native", "Win Vue", "Linux Native"]
+        cellsA List = [
+            ["suite_a", "win_native", "0", "pass", ""],
+            ["suite_a", "win_vue", "10", "pass", ""],
+            ["suite_a", "linux_native", "30", "pass", ""],
+            ["suite_b", "win_native", "31", "fail", "timeout"],
+            ["suite_b", "win_vue", "", "missing", "未采集"],
+            ["e2e", "win_native", "5", "pass", ""],
+            ["e2e", "win_vue", "22", "pass", ""]
+        ]
+        breaksA List<str> = ["0", "10", "30"]
+        colorsA List<str> = ["#dbeafe", "#2563eb"]
+
+        // Reorder/Rescale 缩小列数至 2 并更换边界与颜色，使重排前第 3 列控件句柄彻底失效
+        rowIdsB List<str> = ["e2e", "suite_b", "suite_a"]
+        rowLabelsB List<str> = ["E2E", "Suite", "Suite"]
+        colIdsB List<str> = ["win_vue", "win_native"]
+        colLabelsB List<str> = ["Win Vue", "Win Native"]
+        cellsB List = [
+            ["e2e", "win_vue", "4", "pass", ""],
+            ["e2e", "win_native", "18", "pass", ""],
+            ["suite_b", "win_vue", "52", "fail", "slow"],
+            ["suite_b", "win_native", "12", "pass", ""],
+            ["suite_a", "win_vue", "0", "pass", ""]
+        ]
+        breaksB List<str> = ["0", "5", "20", "50"]
+        colorsB List<str> = ["#dcfce7", "#fef08a", "#dc2626"]
+
+        rowIdsSec List<str> = ["aux_0", "aux_1"]
+        rowLabelsSec List<str> = ["Aux A", "Aux B"]
+        colIdsSec List<str> = ["pw", "mcp"]
+        colLabelsSec List<str> = ["PW", "MCP"]
+        cellsSec List = [
+            ["aux_0", "pw", "3", "pass", ""],
+            ["aux_0", "mcp", "14", "pass", ""],
+            ["aux_1", "pw", "29", "pass", ""],
+            ["aux_1", "mcp", "40", "pass", ""]
+        ]
+        emptyRows List<str> = []
+        emptyCols List<str> = []
+        emptyCells List = []
+    }
+
+    on {
+        .ReorderRescale -> {
+            .altMode = !.altMode
+            .leftRev = .leftRev + 1
+        }
+        .ToggleEmpty -> {
+            .emptyMode = !.emptyMode
+            .leftRev = .leftRev + 1
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "Heatmap Dual Instance" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button "Reorder / Rescale" { style: "px-2 py-1 text-xs rounded border", onclick: .ReorderRescale }
+                    button "Toggle Empty" { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            chart-frame (title: "Test Duration Matrix", subtitle: "Discrete Scale & Missing Hatch") {
+                if .emptyMode {
+                    Heatmap (key: "empty-" + .leftRev.to_string(), rowIds: .emptyRows, rowLabels: .emptyRows, colIds: .emptyCols, colLabels: .emptyCols, cellsText: .emptyCells, breaksText: .breaksA, colors: .colorsA, unit: "s", rowHeader: "Suite", instanceId: "left", datasetRevision: .leftRev) {}
+                } else {
+                    if .altMode {
+                        Heatmap (key: "alt-" + .leftRev.to_string(), rowIds: .rowIdsB, rowLabels: .rowLabelsB, colIds: .colIdsB, colLabels: .colLabelsB, cellsText: .cellsB, breaksText: .breaksB, colors: .colorsB, unit: "s", rowHeader: "Suite", instanceId: "left", datasetRevision: .leftRev) {}
+                    } else {
+                        Heatmap (key: .leftRev.to_string(), rowIds: .rowIdsA, rowLabels: .rowLabelsA, colIds: .colIdsA, colLabels: .colLabelsA, cellsText: .cellsA, breaksText: .breaksA, colors: .colorsA, unit: "s", rowHeader: "Suite", instanceId: "left", datasetRevision: .leftRev) {}
+                    }
+                }
+            }
+            chart-frame (title: "Secondary Heatmap", subtitle: "Isolated Instance") {
+                Heatmap (rowIds: .rowIdsSec, rowLabels: .rowLabelsSec, colIds: .colIdsSec, colLabels: .colLabelsSec, cellsText: .cellsSec, breaksText: .breaksA, colors: .colorsA, unit: "s", rowHeader: "Group", instanceId: "right", datasetRevision: 7) {}
+            }
+        }
+    }
+}

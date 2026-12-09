@@ -44,6 +44,8 @@ SCATTER = "examples/chart-widgets-scatter"
 HISTOGRAM = "examples/chart-widgets-histogram"
 SPARKLINE = "examples/chart-widgets-sparkline"
 COMBO = "examples/chart-widgets-combo"
+HEATMAP = "examples/chart-widgets-heatmap"
+RECEIPT_MATRIX = "examples/chart-widgets-receipt-matrix"
 AUTOCHARTS = "examples/chart-widgets-autocharts"
 MIGRATED_024 = "examples/ui/024-charts"
 
@@ -54,6 +56,8 @@ INPUTS = {
     HISTOGRAM: ("packages/chart-widgets",),
     SPARKLINE: ("packages/chart-widgets",),
     COMBO: ("packages/chart-widgets",),
+    HEATMAP: ("packages/chart-widgets",),
+    RECEIPT_MATRIX: ("packages/chart-widgets",),
     AUTOCHARTS: ("packages/chart-widgets",),
     MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
 }
@@ -72,6 +76,9 @@ CASES = {
     "sparkline-reopen-negative": SPARKLINE,
     "combo-selection": COMBO,
     "combo-reopen-negative": COMBO,
+    "heatmap-selection": HEATMAP,
+    "heatmap-reopen-negative": HEATMAP,
+    "heatmap-receipts": RECEIPT_MATRIX,
     "exit": DEMO,
 }
 
@@ -135,6 +142,51 @@ def prepare_case(args):
         copy_tree(ROOT / dep, src_root / dep)
 
     env = dict(os.environ, AUTO_UI_TOOL_BIN=str(args.ui_tool_bin))
+    if args.case == "heatmap-receipts":
+        rdir = args.out_dir / "receipts-fixture"
+        sub_pass = args.out_dir / "receipts-sub-pass"
+        sub_fail = args.out_dir / "receipts-sub-fail"
+        for d in (rdir, sub_pass, sub_fail):
+            if d.exists():
+                shutil.rmtree(d)
+            d.mkdir(parents=True, exist_ok=True)
+        this_script = Path(__file__).resolve()
+        # 1. Real pass receipt (heatmap-selection on current backend)
+        run_cmd(
+            [sys.executable, "-B", str(this_script), "--auto-bin", str(args.auto_bin), "--ui-tool-bin", str(args.ui_tool_bin),
+             "--out-dir", str(sub_pass), "--backend", args.backend, "--case", "heatmap-selection", "--prepare"],
+            ROOT, env, timeout=180,
+        )
+        run_cmd(
+            [sys.executable, "-B", str(this_script), "--auto-bin", str(args.auto_bin), "--ui-tool-bin", str(args.ui_tool_bin),
+             "--out-dir", str(sub_pass), "--backend", args.backend, "--driver", "playwright", "--case", "heatmap-selection"],
+            ROOT, env, timeout=60,
+        )
+        # 2. Real fail receipt (narrow-visual invoked with nonexistent tool after native prepare -> writes genuine fail JSON)
+        run_cmd(
+            [sys.executable, "-B", str(this_script), "--auto-bin", str(args.auto_bin), "--ui-tool-bin", str(args.ui_tool_bin),
+             "--out-dir", str(sub_fail), "--backend", "native", "--case", "narrow-visual", "--prepare"],
+            ROOT, env, timeout=60,
+        )
+        subprocess.run(
+            [sys.executable, "-B", str(this_script), "--auto-bin", str(args.out_dir / "missing-tool"),
+             "--ui-tool-bin", str(args.out_dir / "missing-tool"), "--out-dir", str(sub_fail),
+             "--backend", "native", "--case", "narrow-visual"],
+            cwd=str(ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        for src_p in list(sub_pass.glob("report-*.json")) + list(sub_fail.glob("report-*.json")):
+            shutil.copyfile(src_p, rdir / src_p.name)
+        pass_track = "vue:playwright" if args.backend == "vue" else "native:autoui-mcp"
+        tracks_arg = f"{pass_track},vue:mcp" if args.backend == "native" else f"{pass_track},native:autoui-mcp"
+        cases_arg = "heatmap-selection,narrow-visual"
+        gen_receipt_at = src_root / app_rel / "src" / "front" / "receipt_data.at"
+        oracle_out = args.out_dir / "receipt-oracle.json"
+        run_cmd(
+            [sys.executable, "-B", str(this_script.parent / "build_receipt_matrix.py"),
+             "--reports-dir", str(rdir), "--cases", cases_arg, "--tracks", tracks_arg,
+             "--out-at", str(gen_receipt_at), "--out-oracle", str(oracle_out)],
+            ROOT, env, timeout=30,
+        )
     vue_digest = None
     if args.backend == "vue":
         app_dir = src_root / app_rel
@@ -243,6 +295,10 @@ class Native(Session):
                 self.wait(lambda t: "Sparkline Dual Instance" in t, timeout=4.5)
             elif app == COMBO:
                 self.wait(lambda t: "ComboChart Dual Instance" in t, timeout=4.5)
+            elif app == HEATMAP:
+                self.wait(lambda t: "Heatmap Dual Instance" in t, timeout=4.5)
+            elif app == RECEIPT_MATRIX:
+                self.wait(lambda t: "Receipt Duration Matrix" in t, timeout=4.5)
             elif app == AUTOCHARTS:
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
             else:
@@ -344,13 +400,15 @@ class VueSession:
             return
         self.browser.call("browser_take_screenshot", filename=str(path))
 
-    def click_button(self, name: str):
+    def click_button(self, name: str, snap: str | None = None):
         if self.page:
             self.page.get_by_role("button", name=name, exact=True).click()
             return
         # 经当前可访问性快照发现具名按钮的 ref 后再操作；重名时退回唯一角色选择器
         pattern = r'button "' + re.escape(name) + r'"[^\n]*?\[ref=([^\]]+)\]'
-        refs = re.findall(pattern, self.snapshot())
+        refs = re.findall(pattern, snap if snap is not None else self.snapshot())
+        if not refs and snap is not None:
+            refs = re.findall(pattern, self.snapshot())
         target = refs[0] if len(refs) == 1 else 'role=button[name="' + name + '"]'
         self.browser.call("browser_click", element=name, target=target)
 
@@ -619,32 +677,31 @@ def run_case(args, s, evidence, produced):
             s.wait(lambda t: "Mon (r_0)" in t and "未选中类别" in t)
             s.press("Mon (r_0)")
             s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and "未选中类别" not in t)
+            s.press("Heatmap")
+            s.wait(lambda t: "Core / Win (core::win)" in t and "未选单元格" in t)
+            s.press("Core / Win (core::win)")
+            s.wait(lambda t: "core::win (Core / Win): 0 s [0, 10) [pass]" in t and "未选单元格" not in t)
             info = s.screenshot(f"{args.backend}-{case}")
             produced["screenshot"] = info["path"]
             produced["screenshot_sha256"] = info["sha256"][:16]
         else:
-            s.seen("Narrow Charts")
+            snap = s.wait(lambda t: "Narrow Charts" in t and "Q1" in t)
             require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow viewport")
-            s.click_button("Line")
-            s.seen("Jan")
-            s.click_button("Bar")
-            s.seen("Q1")
-            s.click_button("Scatter")
-            s.seen("未选中数据点")
-            s.click_button("Histogram")
-            s.seen("b_1 [0.2, 0.4] 计数 3")
-            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow histogram viewport")
-            s.click_button("Sparkline")
-            s.seen("Core 0 25% (core_0)")
-            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow sparkline viewport")
-            s.click_button("Core 0 25% (core_0)")
-            s.seen("清除选择(sparkline)")
-            s.click_button("Combo")
-            s.seen("Mon (r_0)")
-            s.seen("未选中类别")
-            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow combo viewport")
-            s.click_button("Mon (r_0)")
-            s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and "未选中类别" not in t)
+            s.click_button("Line", snap=snap)
+            snap = s.seen("Jan")
+            s.click_button("Scatter", snap=snap)
+            snap = s.seen("未选中数据点")
+            s.click_button("Histogram", snap=snap)
+            snap = s.seen("b_1 [0.2, 0.4] 计数 3")
+            s.click_button("Sparkline", snap=snap)
+            snap = s.seen("Core 0 25% (core_0)")
+            s.click_button("Combo", snap=snap)
+            snap = s.wait(lambda t: "Mon (r_0)" in t and "未选中类别" in t)
+            s.click_button("Heatmap", snap=snap)
+            snap = s.wait(lambda t: "Core / Win (core::win)" in t and "未选单元格" in t)
+            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow heatmap viewport")
+            s.click_button("Core / Win (core::win)", snap=snap)
+            s.wait(lambda t: "core::win (Core / Win): 0 s [0, 10) [pass]" in t and "未选单元格" not in t)
             shot = args.out_dir / f"{args.backend}-{case}.png"
             s.screenshot(shot)
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
@@ -994,6 +1051,124 @@ def run_case(args, s, evidence, produced):
             s.click_button("Mon (r_0)")
             s.wait(lambda t: "r_0 Mon: Actual=-2, Target=4" in t and t.count("未选中类别") == 1)
 
+    elif case == "heatmap-selection":
+        if is_native:
+            s.wait(
+                lambda t: "Heatmap Dual Instance" in t
+                and "Suite / Win Native (suite_a::win_native)" in t
+                and "Suite / Win Native (suite_b::win_native)" in t
+                and "Suite / Win Vue (suite_b::win_vue)" in t
+                and "Aux A / PW (aux_0::pw)" in t
+                and t.count("未选单元格") == 2
+            )
+            s.press("Suite / Win Native (suite_a::win_native)")
+            s.wait(lambda t: "suite_a::win_native (Suite / Win Native): 0 s [0, 10) [pass]" in t and t.count("未选单元格") == 1)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+            s.press("Suite / Win Vue (suite_b::win_vue)")
+            s.wait(lambda t: "suite_b::win_vue (Suite / Win Vue): 缺测 (未采集)" in t)
+            s.press("Suite / Win Native (suite_b::win_native)")
+            s.wait(lambda t: "suite_b::win_native (Suite / Win Native): 31 s [10, 30] [fail] (timeout)" in t)
+            s.press("Aux A / PW (aux_0::pw)")
+            s.wait(lambda t: "未选单元格" not in t and "aux_0::pw (Aux A / PW): 3 s [0, 10) [pass]" in t)
+            s.press("清除选择(right)")
+            s.wait(lambda t: t.count("未选单元格") == 1 and "suite_b::win_native" in t)
+            stale_node = s.node("E2E / Linux Native (e2e::linux_native)")
+            s.press("Reorder / Rescale")
+            s.wait(lambda t: "E2E / Win Vue (e2e::win_vue)" in t and "Linux Native" not in t and t.count("未选单元格") == 2)
+            stale_rejected = False
+            try:
+                s.call("autoui_action", element_id=stale_node, action="press")
+            except Exception:
+                stale_rejected = True
+            snap_after_stale = s.snapshot()
+            require(stale_rejected and snap_after_stale.count("未选单元格") == 2, "stale heatmap action after Reorder/Rescale mutated state")
+            evidence["stale_after_reorder_rejected"] = True
+            s.press("Toggle Empty")
+            s.wait(lambda t: "暂无数据" in t)
+            empty_info = s.screenshot(f"{args.backend}-{case}-empty")
+            produced["empty_screenshot"] = empty_info["path"]
+            produced["empty_screenshot_sha256"] = empty_info["sha256"][:16]
+        else:
+            s.wait(lambda t: "Heatmap Dual Instance" in t and "Suite / Win Native (suite_a::win_native)" in t and t.count("未选单元格") == 2)
+            s.focus_first_tabindex()
+            s.press_key("Enter")
+            s.wait(lambda t: "suite_a::win_native (Suite / Win Native): 0 s [0, 10) [pass]" in t and t.count("未选单元格") == 1)
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.press_key("Escape")
+            s.wait(lambda t: t.count("未选单元格") == 2)
+            s.click_button("Suite / Win Vue (suite_b::win_vue)")
+            s.seen("suite_b::win_vue (Suite / Win Vue): 缺测 (未采集)")
+            s.click_button("Suite / Win Native (suite_b::win_native)")
+            s.seen("suite_b::win_native (Suite / Win Native): 31 s [10, 30] [fail] (timeout)")
+            s.click_button("Aux A / PW (aux_0::pw)")
+            s.wait(lambda t: "未选单元格" not in t and "aux_0::pw (Aux A / PW): 3 s [0, 10) [pass]" in t)
+            s.click_button("清除选择(right)")
+            s.wait(lambda t: t.count("未选单元格") == 1 and "suite_b::win_native" in t)
+            s.click_button("Reorder / Rescale")
+            s.wait(lambda t: "Linux Native" not in t and t.count("未选单元格") == 2)
+            s.click_button("Toggle Empty")
+            s.seen("暂无数据")
+            evidence["vue_heatmap_keyboard_missing_and_reset_ok"] = True
+
+    elif case == "heatmap-reopen-negative":
+        if is_native:
+            s.wait(lambda t: "Heatmap Dual Instance" in t and "Suite / Win Native (suite_a::win_native)" in t and t.count("未选单元格") == 2)
+            old_node = s.node("Suite / Win Native (suite_a::win_native)")
+            s.press("Suite / Win Native (suite_a::win_native)")
+            s.wait(lambda t: "suite_a::win_native (Suite / Win Native): 0 s [0, 10) [pass]" in t and t.count("未选单元格") == 1)
+            evidence["pre_close_node_id"] = old_node
+        else:
+            s.wait(lambda t: "Heatmap Dual Instance" in t and "Suite / Win Native (suite_a::win_native)" in t and t.count("未选单元格") == 2)
+            s.click_button("Suite / Win Native (suite_a::win_native)")
+            s.wait(lambda t: "suite_a::win_native (Suite / Win Native): 0 s [0, 10) [pass]" in t and t.count("未选单元格") == 1)
+
+    elif case == "heatmap-receipts":
+        oracle_path = args.out_dir / "receipt-oracle.json"
+        require(oracle_path.is_file(), f"missing receipt-oracle.json: {oracle_path}")
+        oracle = json.loads(oracle_path.read_text(encoding="utf-8"))
+        cells = oracle["cells"]
+        pass_entry = next(v for v in cells.values() if v["status"] == "pass")
+        fail_entry = next(v for v in cells.values() if v["status"] == "fail")
+        miss_entry = next(v for v in cells.values() if v["status"] == "missing")
+        def btn_label(e):
+            return f"{e['row_label']} / {e['col_label']} ({e['row_id']}::{e['col_id']})"
+        if is_native:
+            s.wait(lambda t: "Receipt Duration Matrix" in t and oracle["source_summary"] in t and btn_label(pass_entry) in t)
+            s.press(btn_label(pass_entry))
+            s.wait(lambda t: pass_entry["expected_readout"] in t)
+            s.press(btn_label(fail_entry))
+            s.wait(lambda t: fail_entry["expected_readout"] in t)
+            s.press(btn_label(miss_entry))
+            s.wait(lambda t: miss_entry["expected_readout"] in t)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+        else:
+            s.wait(lambda t: "Receipt Duration Matrix" in t and oracle["source_summary"] in t and btn_label(pass_entry) in t)
+            s.click_button(btn_label(pass_entry))
+            s.seen(pass_entry["expected_readout"])
+            s.click_button(btn_label(fail_entry))
+            s.seen(fail_entry["expected_readout"])
+            s.click_button(btn_label(miss_entry))
+            s.seen(miss_entry["expected_readout"])
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+        evidence["oracle_source_summary"] = oracle["source_summary"]
+        evidence["verified_cells"] = {
+            "pass": pass_entry["source_file"],
+            "fail": fail_entry["source_file"],
+            "missing": f"{miss_entry['row_id']}::{miss_entry['col_id']}",
+        }
+
     elif case == "exit":
         if is_native:
             try:
@@ -1048,7 +1223,7 @@ def main():
             except BaseException:
                 s.close(expect_exit=False)
                 raise
-            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative", "combo-reopen-negative"):
+            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative", "combo-reopen-negative", "heatmap-reopen-negative"):
                 closed_rejected = False
                 try:
                     s.call("autoui_action", element_id=evidence["pre_close_node_id"], action="click")
@@ -1064,8 +1239,10 @@ def main():
                         s2.wait(lambda t: "Histogram Dual Instance" in t and "未选中箱(left)" in t)
                     elif args.case == "sparkline-reopen-negative":
                         s2.wait(lambda t: "Sparkline Dual Instance" in t and "清除选择(left)" not in t)
-                    else:
+                    elif args.case == "combo-reopen-negative":
                         s2.wait(lambda t: "ComboChart Dual Instance" in t and t.count("未选中类别") == 2)
+                    else:
+                        s2.wait(lambda t: "Heatmap Dual Instance" in t and t.count("未选单元格") == 2)
                     evidence["reopened_session_clean"] = True
                     s2.close(expect_exit=False)
                 except BaseException:

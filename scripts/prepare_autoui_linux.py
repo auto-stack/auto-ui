@@ -25,6 +25,8 @@ FIXTURE_DIRS = (
     "examples/chart-widgets-histogram",
     "examples/chart-widgets-sparkline",
     "examples/chart-widgets-combo",
+    "examples/chart-widgets-heatmap",
+    "examples/chart-widgets-receipt-matrix",
     "examples/chart-widgets-autocharts",
     "examples/file-dialog",
     "packages/chart-widgets",

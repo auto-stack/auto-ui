@@ -1,0 +1,51 @@
+// examples/chart-widgets-receipt-matrix/src/front/app.at — PLAN-151 V-04 真实测试收据耗时矩阵消费端
+
+use receipt_data: receipt_row_ids, receipt_row_labels, receipt_col_ids, receipt_col_labels, receipt_cells, receipt_breaks, receipt_colors, receipt_source_summary
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, Exit }
+
+    model {
+        rowIds List<str> = []
+        rowLabels List<str> = []
+        colIds List<str> = []
+        colLabels List<str> = []
+        cells List = []
+        breaks List<str> = []
+        colors List<str> = []
+        summary str = ""
+        rev int = 1
+    }
+
+    on {
+        .Init -> {
+            .rowIds = receipt_row_ids()
+            .rowLabels = receipt_row_labels()
+            .colIds = receipt_col_ids()
+            .colLabels = receipt_col_labels()
+            .cells = receipt_cells()
+            .breaks = receipt_breaks()
+            .colors = receipt_colors()
+            .summary = receipt_source_summary()
+            .rev = 2
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                col (style: "gap-0.5") {
+                    text "Receipt Duration Matrix" { style: "text-sm font-semibold text-foreground" }
+                    text .summary { style: "text-xs text-muted-foreground" }
+                }
+                button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+            }
+            chart-frame (title: "AutoUI Chart Verification Durations", subtitle: "Generated from real verify_chart_widgets JSON receipts") {
+                Heatmap (key: .rev.to_string(), rowIds: .rowIds, rowLabels: .rowLabels, colIds: .colIds, colLabels: .colLabels, cellsText: .cells, breaksText: .breaks, colors: .colors, unit: "s", rowHeader: "Case", instanceId: "receipts", datasetRevision: .rev) {}
+            }
+        }
+    }
+}

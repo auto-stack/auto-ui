@@ -30,6 +30,7 @@ fn strip_imports(source: &str) -> String {
         .lines()
         .filter(|line| {
             !(line.starts_with("use chart_geom:")
+                || line.starts_with("use color_scale:")
                 || line.starts_with("use {")
                 || line.starts_with("use themes"))
         })
@@ -68,11 +69,13 @@ fn mount_source(source: &str) -> DynamicComponent {
     .unwrap();
     let _ = component.view();
     component.fire_init();
-    for _ in 0..32 {
-        if !component.has_pending_init_work() {
+    for _ in 0..64 {
+        if !component.has_pending_init_work() && !component.has_cpu_continuations() {
             break;
         }
-        component.poll_frame_pump();
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        component.bridge().dispatch_pending_inits(budget);
+        component.bridge().resume_cpu_slices(budget);
     }
     let _ = component.view();
     component
@@ -89,9 +92,12 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
     let histogram = read_pkg("histogram.at");
     let sparkline = read_pkg("sparkline.at");
     let combo = read_pkg("combo_chart.at");
+    let color_scale = read_pkg("color_scale.at");
+    let heatmap = read_pkg("heatmap.at");
     mount_source(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         strip_imports(&geom),
+        strip_imports(&color_scale),
         consumer,
         strip_imports(&frame),
         strip_imports(&bar),
@@ -102,6 +108,7 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
         strip_imports(&histogram),
         strip_imports(&sparkline),
         strip_imports(&combo),
+        strip_imports(&heatmap),
     ))
 }
 
@@ -295,6 +302,8 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         "examples/chart-widgets-histogram",
         "examples/chart-widgets-sparkline",
         "examples/chart-widgets-combo",
+        "examples/chart-widgets-heatmap",
+        "examples/chart-widgets-receipt-matrix",
         "examples/chart-widgets-autocharts",
         "examples/ui/stylekit",
         "examples/ui/024-charts",
@@ -309,6 +318,8 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         "examples/chart-widgets-histogram",
         "examples/chart-widgets-sparkline",
         "examples/chart-widgets-combo",
+        "examples/chart-widgets-heatmap",
+        "examples/chart-widgets-receipt-matrix",
         "examples/chart-widgets-autocharts",
         "examples/ui/024-charts",
     ] {
@@ -330,6 +341,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
                 "examples/chart-widgets-histogram" => "histogram",
                 "examples/chart-widgets-sparkline" => "sparkline",
                 "examples/chart-widgets-combo" => "combo_chart",
+                "examples/chart-widgets-heatmap" | "examples/chart-widgets-receipt-matrix" => "heatmap",
                 _ => "bar_chart",
             };
             assert!(
@@ -353,6 +365,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
                 "HistogramChart.vue",
                 "Sparkline.vue",
                 "ComboChart.vue",
+                "Heatmap.vue",
             ] {
                 assert!(
                     project.output_dir.join("src/components").join(vue_file).is_file(),
@@ -1436,4 +1449,210 @@ widget DualComboApp {
     model.on_with_input_for_instance("ComboChart", "ClearSelection", Some("3".to_string()), Some(left));
     let _ = model.view();
     assert_eq!(model.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(false));
+}
+
+#[test]
+fn v15_color_scale_and_heatmap_boundaries_missing_and_errors() {
+    fn mount_heatmap(props: &str, rids: &str, rlabs: &str, cids: &str, clabs: &str, cells: &str, breaks: &str, colors: &str) -> DynamicComponent {
+        let src = format!(
+            r#"
+widget HeatHost {{
+    msg {{ Init }}
+    model {{
+        rids List<str> = [{rids}]
+        rlabs List<str> = [{rlabs}]
+        cids List<str> = [{cids}]
+        clabs List<str> = [{clabs}]
+        cells List = [{cells}]
+        breaks List<str> = [{breaks}]
+        cols List<str> = [{colors}]
+        probeBins str = ""
+    }}
+    on {{
+        .Init -> {{
+            var b0 int = color_scale_bin("-5", .breaks)
+            var b1 int = color_scale_bin("0", .breaks)
+            var b2 int = color_scale_bin("9.9", .breaks)
+            var b3 int = color_scale_bin("10", .breaks)
+            var b4 int = color_scale_bin("30", .breaks)
+            var b5 int = color_scale_bin("31", .breaks)
+            var bm int = color_scale_bin("", .breaks)
+            var bi int = color_scale_bin("bad", .breaks)
+            .probeBins = b0.to_string() + "," + b1.to_string() + "," + b2.to_string() + "," + b3.to_string() + "," + b4.to_string() + "," + b5.to_string() + "," + bm.to_string() + "," + bi.to_string()
+        }}
+    }}
+    view {{
+        col {{
+            Heatmap ({props}) {{}}
+        }}
+    }}
+}}
+"#
+        );
+        mount_with_charts(&src)
+    }
+
+    // 1. V-02: Pure color_scale boundaries & Heatmap rendering on [0, 10, 30] -> [#dbeafe, #2563eb]
+    let m = mount_heatmap(
+        "rowIds: .rids, rowLabels: .rlabs, colIds: .cids, colLabels: .clabs, cellsText: .cells, breaksText: .breaks, colors: .cols, unit: \"s\", datasetRevision: 2",
+        "\"r0\", \"r1\"",
+        "\"Suite A\", \"Suite B\"",
+        "\"c0\", \"c1\", \"c2\"",
+        "\"M\", \"T\", \"W\"",
+        "[\"r0\", \"c0\", \"0\"], [\"r0\", \"c1\", \"10\"], [\"r0\", \"c2\", \"30\"], [\"r1\", \"c0\", \"31\"], [\"r1\", \"c1\", \"\"]",
+        "\"0\", \"10\", \"30\"",
+        "\"#dbeafe\", \"#2563eb\"",
+    );
+    assert_eq!(m.read_state("probeBins").unwrap(), Value::Str("0,0,0,1,1,1,-1,-2".into()));
+    let hs = |field: &str| read(&m, "Heatmap", field);
+    assert_eq!(hs("paramError"), Value::Bool(false));
+    assert_eq!(hs("emptyData"), Value::Bool(false));
+    assert_eq!(hs("legendSummary"), Value::Str("0:[0, 10)=#dbeafe;1:[10, 30]=#2563eb".into()));
+    let cells_sum = hs("cellsSummary").to_astr().to_string();
+    assert!(cells_sum.contains("r0::c0:0:#dbeafe:0|"), "{cells_sum}");
+    assert!(cells_sum.contains("r0::c1:1:#2563eb:10|"), "{cells_sum}");
+    assert!(cells_sum.contains("r0::c2:1:#2563eb:30|"), "{cells_sum}");
+    assert!(cells_sum.contains("r1::c0:1:#2563eb:31|"), "{cells_sum}");
+    assert!(cells_sum.contains("r1::c1:-1:#e2e8f0:MISSING|"), "{cells_sum}");
+    assert!(cells_sum.contains("r1::c2:-1:#e2e8f0:MISSING"), "{cells_sum}");
+
+    // 2. Named error rejections (descending breaks, duplicate breaks, color count mismatch, duplicate row ID,
+    //    duplicate cell coordinate, unknown axis, invalid value)
+    for (label, rids, rlabs, cids, clabs, cells, breaks, cols, needle) in [
+        ("desc", "\"r0\"", "\"R\"", "\"c0\"", "\"C\"", "[\"r0\",\"c0\",\"1\"]", "\"30\",\"10\",\"0\"", "\"#a\",\"#b\"", "严格递增"),
+        ("dup_break", "\"r0\"", "\"R\"", "\"c0\"", "\"C\"", "[\"r0\",\"c0\",\"1\"]", "\"0\",\"10\",\"10\"", "\"#a\",\"#b\"", "不能重复"),
+        ("col_mismatch", "\"r0\"", "\"R\"", "\"c0\"", "\"C\"", "[\"r0\",\"c0\",\"1\"]", "\"0\",\"10\",\"30\"", "\"#a\"", "颜色数量"),
+        ("dup_row", "\"r0\",\"r0\"", "\"R1\",\"R2\"", "\"c0\"", "\"C\"", "[\"r0\",\"c0\",\"1\"]", "\"0\",\"10\"", "\"#a\"", "行 ID 重复"),
+        ("dup_col", "\"r0\"", "\"R\"", "\"c0\",\"c0\"", "\"C1\",\"C2\"", "[\"r0\",\"c0\",\"1\"]", "\"0\",\"10\"", "\"#a\"", "列 ID 重复"),
+        ("dup_coord", "\"r0\"", "\"R\"", "\"c0\"", "\"C\"", "[\"r0\",\"c0\",\"1\"],[\"r0\",\"c0\",\"2\"]", "\"0\",\"10\"", "\"#a\"", "坐标重复"),
+        ("bad_axis", "\"r0\"", "\"R\"", "\"c0\"", "\"C\"", "[\"rx\",\"c0\",\"1\"]", "\"0\",\"10\"", "\"#a\"", "未知行 ID"),
+        ("bad_val", "\"r0\"", "\"R\"", "\"c0\"", "\"C\"", "[\"r0\",\"c0\",\"nan_bad\"]", "\"0\",\"10\"", "\"#a\"", "数值非法"),
+    ] {
+        let mut me = mount_heatmap(
+            "rowIds: .rids, rowLabels: .rlabs, colIds: .cids, colLabels: .clabs, cellsText: .cells, breaksText: .breaks, colors: .cols, datasetRevision: 1",
+            rids, rlabs, cids, clabs, cells, breaks, cols,
+        );
+        assert_eq!(read(&me, "Heatmap", "paramError"), Value::Bool(true), "{label}");
+        assert_eq!(read(&me, "Heatmap", "actionsLocked"), Value::Bool(true), "{label}");
+        let err = read(&me, "Heatmap", "errorText").to_astr().to_string();
+        assert!(err.contains(needle), "{label}: expected {needle}, got {err}");
+        me.on_with_input_for_instance("Heatmap", "SelectCell", Some("r0::c0@1".to_string()), None);
+        let _ = me.view();
+        assert_eq!(read(&me, "Heatmap", "hasSelection"), Value::Bool(false), "{label} locked action");
+    }
+
+    // 3. Preserving last valid matrix + locking actions when re-initialized with broken scale
+    let preserve_src = r##"
+widget HeatPreserveHost {
+    msg { Init, BreakScale }
+    model {
+        breaks List<str> = ["0", "10", "30"]
+    }
+    on {
+        .BreakScale -> { .breaks = ["30", "10", "0"] }
+    }
+    view {
+        col {
+            Heatmap (rowIds: ["r0"], rowLabels: ["Row"], colIds: ["c0", "c1"], colLabels: ["A", "B"], cellsText: [["r0", "c0", "5"], ["r0", "c1", "20"]], breaksText: .breaks, colors: ["#dbeafe", "#2563eb"], datasetRevision: 4) {}
+        }
+    }
+}
+"##;
+    let mut mp = mount_with_charts(preserve_src);
+    mp.on_with_input_for_instance("Heatmap", "SelectCell", Some("r0::c0@4".to_string()), None);
+    let _ = mp.view();
+    assert_eq!(read(&mp, "Heatmap", "activeSelectedId"), Value::Str("r0::c0".into()));
+    mp.on_with_input_for_instance("HeatPreserveHost", "BreakScale", None, None);
+    let _ = mp.view();
+    mp.on_with_input_for_instance("Heatmap", "Init", None, None);
+    for _ in 0..32 {
+        if !mp.has_pending_init_work() && !mp.has_cpu_continuations() { break; }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        mp.bridge().dispatch_pending_inits(budget);
+        mp.bridge().resume_cpu_slices(budget);
+    }
+    let _ = mp.view();
+    assert_eq!(read(&mp, "Heatmap", "paramError"), Value::Bool(true));
+    assert_eq!(read(&mp, "Heatmap", "actionsLocked"), Value::Bool(true));
+    assert_eq!(read(&mp, "Heatmap", "hasValidResult"), Value::Bool(true));
+    assert_eq!(read(&mp, "Heatmap", "cellsSummary"), Value::Str("r0::c0:0:#dbeafe:5|r0::c1:1:#2563eb:20".into()));
+    mp.on_with_input_for_instance("Heatmap", "SelectCell", Some("r0::c1@4".to_string()), None);
+    let _ = mp.view();
+    assert_eq!(read(&mp, "Heatmap", "activeSelectedId"), Value::Str("r0::c0".into()));
+}
+
+#[test]
+fn v16_heatmap_duplicate_labels_keyboard_stale_revision_and_dual_instance() {
+    let src = r##"
+widget DualHeatHost {
+    msg { Init }
+    model {
+        rowsL List<str> = ["suite_a", "suite_b"]
+        rlabsL List<str> = ["Suite", "Suite"]
+        colsL List<str> = ["win", "linux"]
+        clabsL List<str> = ["Win", "Linux"]
+        cellsL List = [["suite_a", "win", "5", "pass", ""], ["suite_b", "win", "", "missing", "未采集"], ["suite_b", "linux", "25", "pass", ""]]
+        rowsR List<str> = ["aux_0"]
+        rlabsR List<str> = ["Aux"]
+        colsR List<str> = ["pw", "mcp"]
+        clabsR List<str> = ["PW", "MCP"]
+        cellsR List = [["aux_0", "pw", "12", "pass", ""], ["aux_0", "mcp", "29", "pass", ""]]
+        br List<str> = ["0", "10", "30"]
+        co List<str> = ["#dbeafe", "#2563eb"]
+    }
+    view {
+        col {
+            Heatmap (rowIds: .rowsL, rowLabels: .rlabsL, colIds: .colsL, colLabels: .clabsL, cellsText: .cellsL, breaksText: .br, colors: .co, unit: "s", instanceId: "left", datasetRevision: 3) {}
+            Heatmap (rowIds: .rowsR, rowLabels: .rlabsR, colIds: .colsR, colLabels: .clabsR, cellsText: .cellsR, breaksText: .br, colors: .co, unit: "s", instanceId: "right", datasetRevision: 9) {}
+        }
+    }
+}
+"##;
+    let mut m = mount_with_charts(src);
+    let ids = m.bridge().child_instance_identities_of_type("Heatmap");
+    assert_eq!(ids.len(), 2);
+    let left = &ids[0];
+    let right = &ids[1];
+    if m.bridge().read_instance_state(right, "activeRevision").unwrap() == Value::Int(0) {
+        m.on_with_input_for_instance("Heatmap", "Init", None, Some(right));
+        for _ in 0..32 {
+            if !m.has_pending_init_work() && !m.has_cpu_continuations() { break; }
+            let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+            m.bridge().dispatch_pending_inits(budget);
+            m.bridge().resume_cpu_slices(budget);
+        }
+        let _ = m.view();
+    }
+
+    // 1. Duplicate "Suite" rows distinguished by ID & keyboard 2D nav reaches missing cell suite_b::win
+    m.on_with_input_for_instance("Heatmap", "SelectCell", Some("suite_a::win@3".to_string()), Some(left));
+    let _ = m.view();
+    assert_eq!(m.bridge().read_instance_state(left, "selectedReadout").unwrap(), Value::Str("suite_a::win (Suite / Win): 5 s [0, 10) [pass]".into()));
+
+    m.on_with_input_for_instance("Heatmap", "FocusDown", None, Some(left));
+    m.on_with_input_for_instance("Heatmap", "CommitFocus", None, Some(left));
+    let _ = m.view();
+    assert_eq!(m.bridge().read_instance_state(left, "activeSelectedId").unwrap(), Value::Str("suite_b::win".into()));
+    assert_eq!(m.bridge().read_instance_state(left, "selectedReadout").unwrap(), Value::Str("suite_b::win (Suite / Win): 缺测 (未采集)".into()));
+
+    // Right instance remains untouched; select right independently
+    assert_eq!(m.bridge().read_instance_state(right, "hasSelection").unwrap(), Value::Bool(false));
+    m.on_with_input_for_instance("Heatmap", "CellSelectionRequested", Some("aux_0::mcp@9".to_string()), Some(right));
+    let _ = m.view();
+    assert_eq!(m.bridge().read_instance_state(right, "activeSelectedId").unwrap(), Value::Str("aux_0::mcp".into()));
+
+    // 2. Stale / cross-instance actions rejected on left
+    for stale in ["suite_a::win@1", "suite_a::win@9", "@9"] {
+        m.on_with_input_for_instance("Heatmap", "SelectCell", Some(stale.to_string()), Some(left));
+        let _ = m.view();
+        assert_eq!(m.bridge().read_instance_state(left, "activeSelectedId").unwrap(), Value::Str("suite_b::win".into()));
+    }
+    m.on_with_input_for_instance("Heatmap", "ClearSelection", Some("9".to_string()), Some(left));
+    let _ = m.view();
+    assert_eq!(m.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(true));
+
+    m.on_with_input_for_instance("Heatmap", "ClearSelection", Some("3".to_string()), Some(left));
+    let _ = m.view();
+    assert_eq!(m.bridge().read_instance_state(left, "hasSelection").unwrap(), Value::Bool(false));
+    assert_eq!(m.bridge().read_instance_state(right, "hasSelection").unwrap(), Value::Bool(true));
 }

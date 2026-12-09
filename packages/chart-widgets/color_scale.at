@@ -1,0 +1,184 @@
+// color_scale.at — 可复用离散数值色阶与缺失求值模块（PLAN-151，签发给 Heatmap 与 PLAN-152 MapChart）
+//
+// 契约：
+// - breaksText 为有限、严格递增的十进制边界数组（至少 2 个边界 b_0 < b_1 < ... < b_k）；
+// - colors 长度须等于 breaksText.len() - 1（k 档）；
+// - 除末档 [b_{k-1}, b_k] 闭合外，其余档位均左闭右开 [b_i, b_{i+1})；
+// - 超出端点向边档饱和（v < b_0 -> 0，v > b_k -> k - 1）；
+// - 缺失标记（"" / "null" / "missing" / "na" / "n/a" / "none" / "-" / "nan"）返回 -1，与数值 "0" 严格区分。
+
+use chart_geom: parse_decimal, dec_valid
+
+fn cs_hex_digit(ch str) int {
+    if ch == "0" { return 0 }
+    if ch == "1" { return 1 }
+    if ch == "2" { return 2 }
+    if ch == "3" { return 3 }
+    if ch == "4" { return 4 }
+    if ch == "5" { return 5 }
+    if ch == "6" { return 6 }
+    if ch == "7" { return 7 }
+    if ch == "8" { return 8 }
+    if ch == "9" { return 9 }
+    var lo str = ch.to_lower()
+    if lo == "a" { return 10 }
+    if lo == "b" { return 11 }
+    if lo == "c" { return 12 }
+    if lo == "d" { return 13 }
+    if lo == "e" { return 14 }
+    if lo == "f" { return 15 }
+    return -1
+}
+
+fn cs_hex_byte(s str, pos int) int {
+    var hi int = cs_hex_digit(s.substr(pos, 1))
+    var lo int = cs_hex_digit(s.substr(pos + 1, 1))
+    if hi < 0 || lo < 0 {
+        return -1
+    }
+    return hi * 16 + lo
+}
+
+pub fn color_scale_is_missing(raw str) bool {
+    var s str = raw.trim().to_lower()
+    if s == "" || s == "null" || s == "none" || s == "missing" || s == "na" || s == "n/a" || s == "-" || s == "nan" {
+        return true
+    }
+    return false
+}
+
+pub fn color_scale_validate(breaksText List<str>, colors List<str>) str {
+    var nb int = breaksText.len()
+    var nc int = colors.len()
+    if nb < 2 {
+        return "色阶边界至少需要 2 个数值"
+    }
+    if nc != nb - 1 {
+        return "色阶颜色数量(" + nc.to_string() + ")须等于边界数量减 1(" + (nb - 1).to_string() + ")"
+    }
+    var prev float = 0.0
+    var i int = 0
+    while i < nb {
+        var bStr str = breaksText[i].trim()
+        if !dec_valid(bStr) {
+            return "色阶边界不是合法十进制数值: " + breaksText[i]
+        }
+        var cur float = parse_decimal(bStr)
+        if i > 0 {
+            if cur < prev {
+                return "色阶边界必须严格递增（存在倒序: " + breaksText[i] + "）"
+            }
+            if cur == prev {
+                return "色阶边界不能重复: " + breaksText[i]
+            }
+        }
+        prev = cur
+        i = i + 1
+    }
+    var ci int = 0
+    while ci < nc {
+        if colors[ci].trim() == "" {
+            return "色阶第 " + ci.to_string() + " 档颜色不能为空"
+        }
+        ci = ci + 1
+    }
+    return ""
+}
+
+pub fn color_scale_bin(valStr str, breaksText List<str>) int {
+    var nb int = breaksText.len()
+    if nb < 2 {
+        return -2
+    }
+    if color_scale_is_missing(valStr) {
+        return -1
+    }
+    var trimmed str = valStr.trim()
+    if !dec_valid(trimmed) {
+        return -2
+    }
+    var v float = parse_decimal(trimmed)
+    var k int = nb - 1
+    var loBound float = parse_decimal(breaksText[0].trim())
+    if v < loBound {
+        return 0
+    }
+    var hiBound float = parse_decimal(breaksText[nb - 1].trim())
+    if v >= hiBound {
+        return k - 1
+    }
+    var i int = 0
+    while i < k - 1 {
+        var nextBound float = parse_decimal(breaksText[i + 1].trim())
+        if v < nextBound {
+            return i
+        }
+        i = i + 1
+    }
+    return k - 1
+}
+
+pub fn color_scale_color(binIdx int, colors List<str>, missingColor str) str {
+    var fb str = "#e2e8f0"
+    if missingColor.trim() != "" {
+        fb = missingColor.trim()
+    }
+    if binIdx < 0 || binIdx >= colors.len() {
+        return fb
+    }
+    var c str = colors[binIdx].trim()
+    if c == "" {
+        return fb
+    }
+    return c
+}
+
+pub fn color_scale_bin_range(binIdx int, breaksText List<str>) str {
+    var nb int = breaksText.len()
+    if binIdx < 0 || nb < 2 || binIdx + 1 >= nb {
+        return "缺测"
+    }
+    var lo str = breaksText[binIdx].trim()
+    var hi str = breaksText[binIdx + 1].trim()
+    if binIdx == nb - 2 {
+        return "[" + lo + ", " + hi + "]"
+    }
+    return "[" + lo + ", " + hi + ")"
+}
+
+pub fn color_scale_legend_summary(breaksText List<str>, colors List<str>) str {
+    var nc int = colors.len()
+    if color_scale_validate(breaksText, colors) != "" {
+        return ""
+    }
+    var out str = ""
+    var i int = 0
+    while i < nc {
+        var item str = i.to_string() + ":" + color_scale_bin_range(i, breaksText) + "=" + colors[i].trim()
+        if out == "" {
+            out = item
+        } else {
+            out = out + ";" + item
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn color_scale_text_color(hexColor str) str {
+    var h str = hexColor.trim()
+    if h.len() != 7 || h.substr(0, 1) != "#" {
+        return "#0f172a"
+    }
+    var r int = cs_hex_byte(h, 1)
+    var g int = cs_hex_byte(h, 3)
+    var b int = cs_hex_byte(h, 5)
+    if r < 0 || g < 0 || b < 0 {
+        return "#0f172a"
+    }
+    var luma int = r * 299 + g * 587 + b * 114
+    if luma < 145000 {
+        return "#ffffff"
+    }
+    return "#0f172a"
+}
