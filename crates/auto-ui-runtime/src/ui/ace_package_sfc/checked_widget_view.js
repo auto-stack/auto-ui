@@ -242,7 +242,24 @@ function checkedViewItems(tape) {
   while (index < cells.length) {
     const current = stack[stack.length - 1];
     const operation = next();
-    if (operation === 'element') {
+    if (operation.startsWith('\u001fE\u001f')) {
+      const sep = operation.indexOf('\u001f', 3);
+      if (sep < 0) throw new Error('ace.widget.view: invalid element header');
+      const element = {
+        tag: operation.slice(3, sep),
+        site: operation.slice(sep + 1),
+        properties: new Map(),
+        events: [],
+        children: [],
+      };
+      current.children.push(element);
+      stack.push(element);
+    } else if (operation.startsWith('\u001fX\u001f')) {
+      const tag = operation.slice(3);
+      if (stack.length <= 1 || stack.pop().tag !== tag) {
+        throw new Error('ace.widget.view: unbalanced elements');
+      }
+    } else if (operation === 'element') {
       const element = { tag: next(), site: next(), properties: new Map(), events: [], children: [] };
       current.children.push(element);
       stack.push(element);
@@ -261,6 +278,8 @@ function checkedViewItems(tape) {
       }
     } else if (stack.length === 1) {
       throw new Error(`ace.widget.view: '${operation}' outside an element`);
+    } else if (operation.startsWith('\u001fP\u001f')) {
+      current.properties.set(operation.slice(3), next());
     } else if (operation === 'loop-key') {
       current.loopKey = next();
     } else if (operation === 'property') {
@@ -1430,27 +1449,38 @@ function checkedBackendTarget(pathAndQuery, post) {
     throw new A2xTrap('Fail', 'http.client: invalid backend request');
   }
   if (post) return encoded;
-  const json = pathAndQuery.slice(separator + 1);
-  if (new TextEncoder().encode(json).length > _jsonMaxText) {
+  const rawQuery = pathAndQuery.slice(separator + 1);
+  if (rawQuery === '') return encoded;
+  if (new TextEncoder().encode(rawQuery).length > _jsonMaxText) {
     throw new A2xTrap('Budget', 'http.client: JSON request exceeds the text limit');
   }
-  let params;
-  try {
-    params = JSON.parse(json);
-  } catch {
-    throw new A2xTrap('Fail', 'http.client: invalid backend query');
-  }
-  if (params === null || typeof params !== 'object' || Array.isArray(params)) {
-    throw new A2xTrap('Fail', 'http.client: invalid backend query');
-  }
   const query = new URLSearchParams();
-  for (const [name, value] of Object.entries(params)) {
-    if (!['string', 'number', 'boolean'].includes(typeof value)) {
-      throw new A2xTrap('Fail', 'http.client: invalid backend query parameter');
+  if (rawQuery.startsWith('{')) {
+    let params;
+    try {
+      params = JSON.parse(rawQuery);
+    } catch {
+      throw new A2xTrap('Fail', 'http.client: invalid backend query');
     }
-    query.append(name, String(value));
+    if (params === null || typeof params !== 'object' || Array.isArray(params)) {
+      throw new A2xTrap('Fail', 'http.client: invalid backend query');
+    }
+    for (const [name, value] of Object.entries(params)) {
+      if (!['string', 'number', 'boolean'].includes(typeof value)) {
+        throw new A2xTrap('Fail', 'http.client: invalid backend query parameter');
+      }
+      query.append(name, String(value));
+    }
+    return query.size === 0 ? encoded : `${encoded}?${query}`;
   }
-  return query.size === 0 ? path : `${path}?${query}`;
+  for (const part of rawQuery.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) {
+      throw new A2xTrap('Fail', 'http.client: invalid backend query');
+    }
+    query.append(part.slice(0, eq), part.slice(eq + 1));
+  }
+  return `${encoded}?${query}`;
 }
 
 async function requestWidgetJson(request, signal, fileBackend) {

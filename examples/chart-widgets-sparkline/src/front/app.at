@@ -1,0 +1,109 @@
+// examples/chart-widgets-sparkline/src/front/app.at — PLAN-149 V-02/V-03 双实例、缺测断线与拓扑重置示例
+
+widget App {
+    use { package: chart_widgets from "../../../../packages/chart-widgets" }
+
+    msg { Init, AdvanceTick, ChangeTopology, ToggleEmpty, Exit }
+
+    model {
+        leftRev int = 1
+        tickStep int = 0
+        topoFlag bool = false
+        emptyMode bool = false
+        core0Samples List = [
+            ["0", "0"],
+            ["1", "50"],
+            ["2", ""],
+            ["3", "100"],
+            ["4", "25"]
+        ]
+        core0Tick1 List = [
+            ["0", "0"],
+            ["1", "50"],
+            ["2", ""],
+            ["3", "100"],
+            ["4", "25"],
+            ["5", "75"]
+        ]
+        core0Tick2 List = [
+            ["0", "0"],
+            ["1", "50"],
+            ["2", ""],
+            ["3", "100"],
+            ["4", "25"],
+            ["5", "75"],
+            ["6", "60"]
+        ]
+        core0Topo List = [
+            ["10", "30"],
+            ["11", "80"]
+        ]
+        core1Samples List = [
+            ["0", "15"],
+            ["1", "45"],
+            ["2", ""]
+        ]
+        auxSamples List = [
+            ["0", "40"],
+            ["1", "65"],
+            ["2", "55"],
+            ["3", "72"]
+        ]
+        emptyRows List = []
+    }
+
+    on {
+        .AdvanceTick -> {
+            .tickStep = .tickStep + 1
+            .leftRev = .leftRev + 1
+        }
+        .ChangeTopology -> {
+            .topoFlag = !.topoFlag
+            .leftRev = .leftRev + 1
+        }
+        .ToggleEmpty -> {
+            .emptyMode = !.emptyMode
+            .leftRev = .leftRev + 1
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "Sparkline Dual Instance" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-2") {
+                    button "Advance Tick" { style: "px-2 py-1 text-xs rounded border", onclick: .AdvanceTick }
+                    button "Change Topology" { style: "px-2 py-1 text-xs rounded border", onclick: .ChangeTopology }
+                    button "Toggle Empty" { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            chart-frame (title: "CPU Performance", subtitle: "Last 60 seconds") {
+                if .emptyMode {
+                    Sparkline (key: .leftRev.to_string(), name: "Core 0", samplesText: .emptyRows, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", instanceId: "left", datasetRevision: .leftRev) {}
+                } else {
+                    row (style: "grid grid-cols-1 md:grid-cols-2 gap-3") {
+                        if .topoFlag {
+                            Sparkline (key: "topo-" + .leftRev.to_string(), name: "Core A", samplesText: .core0Topo, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_a", instanceId: "left", datasetRevision: .leftRev) {}
+                        } else {
+                            if .tickStep == 0 {
+                                Sparkline (key: .leftRev.to_string(), name: "Core 0", samplesText: .core0Samples, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", instanceId: "left", datasetRevision: .leftRev) {}
+                            } else {
+                                if .tickStep == 1 {
+                                    Sparkline (key: "t1-" + .leftRev.to_string(), name: "Core 0", samplesText: .core0Tick1, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", instanceId: "left", datasetRevision: .leftRev) {}
+                                } else {
+                                    Sparkline (key: "t2-" + .leftRev.to_string(), name: "Core 0", samplesText: .core0Tick2, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", instanceId: "left", datasetRevision: .leftRev) {}
+                                }
+                            }
+                            Sparkline (key: "c1-" + .leftRev.to_string(), name: "Core 1", samplesText: .core1Samples, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_1", instanceId: "left", datasetRevision: .leftRev) {}
+                        }
+                    }
+                }
+            }
+            chart-frame (title: "Secondary Monitor", subtitle: "Isolated Instance") {
+                Sparkline (name: "Aux Core", samplesText: .auxSamples, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "aux_0", instanceId: "secondary", datasetRevision: 7) {}
+            }
+        }
+    }
+}

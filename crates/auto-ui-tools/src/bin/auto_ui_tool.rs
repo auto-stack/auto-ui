@@ -27,7 +27,8 @@ fn main() {
                 "{} {} — UI engineering tool host (M815-A: describe/validate_project; T-05: generate_ui/run_ui)\n\
                  Usage: auto-ui-tool            serve framed I-TOOL protocol on stdio\n\
                         auto-ui-tool --version  print tool version\n\
-                        auto-ui-tool run-vm [entry]  run VM/Wayland/MCP app directly",
+                        auto-ui-tool run-vm [entry]   run VM/Wayland/MCP app directly\n\
+                        auto-ui-tool gen-vue [dir]    generate Vue frontend for project",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -88,6 +89,20 @@ fn main() {
             }
             return;
         }
+        [cmd] if cmd == "gen-vue" => {
+            if let Err(err) = run_gen_vue(None) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        [cmd, dir] if cmd == "gen-vue" => {
+            if let Err(err) = run_gen_vue(Some(dir)) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
                 Ok(out) => {
@@ -118,6 +133,25 @@ fn main() {
         eprintln!("auto-ui-tool exiting with code {code}");
     }
     std::process::exit(code);
+}
+
+/// Generate the Vue frontend (`gen/front/vue`) directly from `pac.at`.
+fn run_gen_vue(dir: Option<&str>) -> Result<(), String> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let abs = match dir {
+        Some(d) => {
+            let p = std::path::Path::new(d);
+            if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
+        }
+        None => cwd,
+    };
+    let descriptor =
+        auto_project_model::parse_file(&abs.join("pac.at")).map_err(|e| format!("{e}"))?;
+    let request = auto_project_model::GenerationRequest::from_descriptor(&descriptor);
+    let mut project = auto_ui_tools::vue::VueProject::from_workspace_with_request(&abs, &request)
+        .map_err(|e| format!("{e}"))?;
+    project.output_dir = abs.join("gen/front/vue");
+    project.generate().map_err(|e| format!("{e}"))
 }
 
 /// 内部 VM 会话执行臂：stdin 上的行 `q` 请求会话退出（真实交互通道，

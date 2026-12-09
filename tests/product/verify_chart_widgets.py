@@ -42,6 +42,7 @@ DEMO = "examples/chart-widgets-demo"
 NARROW = "examples/chart-widgets-narrow"
 SCATTER = "examples/chart-widgets-scatter"
 HISTOGRAM = "examples/chart-widgets-histogram"
+SPARKLINE = "examples/chart-widgets-sparkline"
 AUTOCHARTS = "examples/chart-widgets-autocharts"
 MIGRATED_024 = "examples/ui/024-charts"
 
@@ -50,6 +51,7 @@ INPUTS = {
     NARROW: ("packages/chart-widgets",),
     SCATTER: ("packages/chart-widgets",),
     HISTOGRAM: ("packages/chart-widgets",),
+    SPARKLINE: ("packages/chart-widgets",),
     AUTOCHARTS: ("packages/chart-widgets",),
     MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
 }
@@ -64,6 +66,8 @@ CASES = {
     "scatter-reopen-negative": SCATTER,
     "histogram-selection": HISTOGRAM,
     "histogram-reopen-negative": HISTOGRAM,
+    "sparkline-selection": SPARKLINE,
+    "sparkline-reopen-negative": SPARKLINE,
     "exit": DEMO,
 }
 
@@ -130,7 +134,8 @@ def prepare_case(args):
     vue_digest = None
     if args.backend == "vue":
         app_dir = src_root / app_rel
-        run_cmd([str(args.auto_bin), "gen"], app_dir, env, timeout=90)
+        gen_cmd = [str(args.auto_bin), "gen"] if os.name == "nt" else [str(args.ui_tool_bin), "gen-vue", str(app_dir)]
+        run_cmd(gen_cmd, app_dir, env, timeout=90)
         vue_dir = generated_app(args)
         npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
         if not (vue_dir / "node_modules").exists():
@@ -230,6 +235,8 @@ class Native(Session):
                 self.wait(lambda t: "Scatter Dual Instance" in t, timeout=4.5)
             elif app == HISTOGRAM:
                 self.wait(lambda t: "Histogram Dual Instance" in t, timeout=4.5)
+            elif app == SPARKLINE:
+                self.wait(lambda t: "Sparkline Dual Instance" in t, timeout=4.5)
             elif app == AUTOCHARTS:
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
             else:
@@ -333,7 +340,7 @@ class VueSession:
 
     def click_button(self, name: str):
         if self.page:
-            self.page.get_by_role("button", name=name).click()
+            self.page.get_by_role("button", name=name, exact=True).click()
             return
         # 经当前可访问性快照发现具名按钮的 ref 后再操作；重名时退回唯一角色选择器
         pattern = r'button "' + re.escape(name) + r'"[^\n]*?\[ref=([^\]]+)\]'
@@ -459,6 +466,8 @@ def vue_session(args, report, url, index):
                 s.seen("ChartWidgets Showcase")
             elif app == NARROW:
                 s.seen("Narrow Charts")
+            elif app == SPARKLINE:
+                s.seen("Sparkline Dual Instance")
             elif app == AUTOCHARTS:
                 s.seen("AutoCharts Consumer")
             else:
@@ -596,6 +605,10 @@ def run_case(args, s, evidence, produced):
             s.wait(lambda t: "Q1" in t and "Q3" in t)
             s.press("Histogram")
             s.wait(lambda t: "b_1 [0.2, 0.4] 计数 3" in t)
+            s.press("Sparkline")
+            s.wait(lambda t: "Core 0 25% (core_0)" in t)
+            s.press("Core 0 25% (core_0)")
+            s.wait(lambda t: "清除选择(sparkline)" in t)
             info = s.screenshot(f"{args.backend}-{case}")
             produced["screenshot"] = info["path"]
             produced["screenshot_sha256"] = info["sha256"][:16]
@@ -611,6 +624,11 @@ def run_case(args, s, evidence, produced):
             s.click_button("Histogram")
             s.seen("b_1 [0.2, 0.4] 计数 3")
             require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow histogram viewport")
+            s.click_button("Sparkline")
+            s.seen("Core 0 25% (core_0)")
+            require(not s.has_horizontal_overflow(), "horizontal overflow detected on 420x560 narrow sparkline viewport")
+            s.click_button("Core 0 25% (core_0)")
+            s.seen("清除选择(sparkline)")
             shot = args.out_dir / f"{args.backend}-{case}.png"
             s.screenshot(shot)
             require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
@@ -783,6 +801,91 @@ def run_case(args, s, evidence, produced):
             s.click_button("b_1 [0.2, 0.4] 计数 3")
             s.seen("已选 b_1 [0.2, 0.4] 计数 3")
 
+    elif case == "sparkline-selection":
+        if is_native:
+            s.wait(
+                lambda t: "Sparkline Dual Instance" in t
+                and "Core 0 25% (core_0)" in t
+                and "Core 1 当前不可用 (core_1)" in t
+                and "Aux Core 72% (aux_0)" in t
+            )
+            s.press("Core 0 25% (core_0)")
+            s.wait(lambda t: "清除选择(left)" in t and "清除选择(secondary)" not in t)
+            evidence["zero_and_trailing_missing_rendered"] = True
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+            s.press("清除选择(left)")
+            s.wait(lambda t: "清除选择(left)" not in t)
+            s.press("Aux Core 72% (aux_0)")
+            s.wait(lambda t: "清除选择(secondary)" in t and "清除选择(left)" not in t)
+            s.press("清除选择(secondary)")
+            s.wait(lambda t: "清除选择(secondary)" not in t)
+            # Re-select left Core 0, then Advance Tick -> selection resets when revision increments
+            s.press("Core 0 25% (core_0)")
+            s.wait(lambda t: "清除选择(left)" in t)
+            s.press("Advance Tick")
+            s.wait(lambda t: "Core 0 75% (core_0)" in t and "清除选择(left)" not in t)
+            # Capture Core 1 button before topology reset, then verify it is rejected afterwards
+            stale_node = s.node("Core 1 当前不可用 (core_1)")
+            s.press("Change Topology")
+            s.wait(lambda t: "Core A 80% (core_a)" in t and "Core 1 当前不可用" not in t)
+            stale_rejected = False
+            try:
+                s.call("autoui_action", element_id=stale_node, action="press")
+            except Exception:
+                stale_rejected = True
+            snap_after_stale = s.snapshot()
+            require(
+                stale_rejected and "清除选择(left)" not in snap_after_stale,
+                "stale sparkline action after topology change unexpectedly mutated selection",
+            )
+            evidence["stale_after_topology_rejected"] = True
+            s.press("Toggle Empty")
+            s.wait(lambda t: "暂无数据" in t)
+            empty_info = s.screenshot(f"{args.backend}-{case}-empty")
+            produced["empty_screenshot"] = empty_info["path"]
+            produced["empty_screenshot_sha256"] = empty_info["sha256"][:16]
+        else:
+            s.seen("Sparkline Dual Instance")
+            s.seen("Core 0 25% (core_0)")
+            s.seen("Core 1 当前不可用 (core_1)")
+            s.seen("Aux Core 72% (aux_0)")
+            s.focus_first_tabindex()
+            s.press_key("Enter")
+            s.seen("清除选择(left)")
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.press_key("Escape")
+            s.wait(lambda t: "清除选择(left)" not in t)
+            s.click_button("Aux Core 72% (aux_0)")
+            s.seen("清除选择(secondary)")
+            s.click_button("清除选择(secondary)")
+            s.wait(lambda t: "清除选择(secondary)" not in t)
+            s.click_button("Advance Tick")
+            s.seen("Core 0 75% (core_0)")
+            s.click_button("Change Topology")
+            s.seen("Core A 80% (core_a)")
+            s.wait(lambda t: "Core 1 当前不可用" not in t)
+            s.click_button("Toggle Empty")
+            s.seen("暂无数据")
+            evidence["vue_keyboard_and_topology_reset_ok"] = True
+
+    elif case == "sparkline-reopen-negative":
+        if is_native:
+            s.wait(lambda t: "Sparkline Dual Instance" in t and "Core 0 25% (core_0)" in t)
+            old_node = s.node("Core 0 25% (core_0)")
+            s.press("Core 0 25% (core_0)")
+            s.wait(lambda t: "清除选择(left)" in t)
+            evidence["pre_close_node_id"] = old_node
+        else:
+            s.seen("Sparkline Dual Instance")
+            s.click_button("Core 0 25% (core_0)")
+            s.seen("清除选择(left)")
+
     elif case == "exit":
         if is_native:
             try:
@@ -837,7 +940,7 @@ def main():
             except BaseException:
                 s.close(expect_exit=False)
                 raise
-            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative"):
+            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative"):
                 closed_rejected = False
                 try:
                     s.call("autoui_action", element_id=evidence["pre_close_node_id"], action="click")
@@ -849,8 +952,10 @@ def main():
                 try:
                     if args.case == "scatter-reopen-negative":
                         s2.wait(lambda t: "Scatter Dual Instance" in t and "未选中数据点" in t)
-                    else:
+                    elif args.case == "histogram-reopen-negative":
                         s2.wait(lambda t: "Histogram Dual Instance" in t and "未选中箱(left)" in t)
+                    else:
+                        s2.wait(lambda t: "Sparkline Dual Instance" in t and "清除选择(left)" not in t)
                     evidence["reopened_session_clean"] = True
                     s2.close(expect_exit=False)
                 except BaseException:

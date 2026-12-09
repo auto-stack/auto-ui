@@ -1,0 +1,652 @@
+// sparkline.at — Sparkline 迷你趋势图组件（PLAN-149）
+//
+// 紧凑无坐标轴迷你趋势图，面向 AutoMonitor 每核 CPU 与指标卡/表格单元格。
+// 沿 PLAN-139/147/148 的字符串单元格通道（samplesText: [[time, value], ...]）保真接收样本，
+// 区分数值 0 与缺失（""/null/none/missing/-/NaN），缺失处断成独立线段/面积而不连线也不归零。
+// 支持共享固定值域（yMin/yMax）与有界时间滑窗（windowSpan/maxSlots），末样本缺失显示“当前不可用”。
+// 选择动作绑定 cardId@datasetRevision，过期 revision 或跨实例动作静默拒绝。
+
+use chart_geom: parse_decimal, dec_valid, dec_mant, scatter_pad, fmt_coord2
+
+fn is_missing_token(raw str) bool {
+    var s str = raw.trim().to_lower()
+    if s == "" || s == "null" || s == "none" || s == "missing" || s == "-" || s == "nan" {
+        return true
+    }
+    return false
+}
+
+pub type SparkSegment {
+    isDot bool
+    cx str
+    cy str
+    lineD str
+    areaD str
+}
+
+widget Sparkline (name: str = "", samplesText: List = [], samplesSeries: str = "", yMin: str = "", yMax: str = "", windowSpan: str = "", maxSlots: int = 60, unit: str = "%", color: str = "#0d9488", showArea: bool = true, selected: bool = false, focused: bool = false, selectable: bool = true, cardId: str = "sparkline", instanceId: str = "sparkline", datasetRevision: int = 0, emptyLabel: str = "暂无数据", unavailableLabel: str = "当前不可用") {
+    msg { Init, SelectCard(str), CardSelectionRequested(str), ClearSelection(int), FocusCard }
+
+    computed {
+        cardButtonLabel => .name + " " + .latestDisplay + " (" + .activeCardId + ")"
+        effectiveSelected => .selected || .isSelected
+        effectiveFocused => .focused || .isFocused
+    }
+
+    model {
+        segments List<SparkSegment> = []
+        segmentCount int = 0
+        validCount int = 0
+        missingCount int = 0
+        totalCount int = 0
+        retainedCount int = 0
+        droppedCount int = 0
+        windowStart str = ""
+        windowEnd str = ""
+        domMinStr str = "0"
+        domMaxStr str = "100"
+        segmentsSummary str = ""
+        ratiosSummary str = ""
+        latestMissing bool = false
+        latestTime str = ""
+        latestValue str = ""
+        latestDisplay str = "暂无数据"
+        lastValidValue str = ""
+        lastValidTime str = ""
+        statusReadback str = ""
+        emptyData bool = true
+        emptyText str = "暂无数据"
+        paramError bool = false
+        errorText str = ""
+        activeRevision int = 0
+        activeCardId str = "sparkline"
+        activeInstance str = "sparkline"
+        cardActionId str = ""
+        clearBtnLabel str = "清除选择"
+        isSelected bool = false
+        isFocused bool = false
+        activeSelectedId str = ""
+    }
+
+    on {
+        .Init -> {
+            .activeRevision = .datasetRevision
+            .activeCardId = .cardId
+            .activeInstance = .instanceId
+            .cardActionId = .activeCardId + "@" + .activeRevision.to_string()
+            .clearBtnLabel = "清除选择(" + .activeInstance + ")"
+            if .emptyLabel == "" {
+                .emptyText = "暂无数据"
+            } else {
+                .emptyText = .emptyLabel
+            }
+            var unavailTxt str = "当前不可用"
+            if .unavailableLabel != "" {
+                unavailTxt = .unavailableLabel
+            }
+
+            .segments = []
+            .segmentCount = 0
+            .validCount = 0
+            .missingCount = 0
+            .totalCount = 0
+            .retainedCount = 0
+            .droppedCount = 0
+            .windowStart = ""
+            .windowEnd = ""
+            .segmentsSummary = ""
+            .ratiosSummary = ""
+            .latestMissing = false
+            .latestTime = ""
+            .latestValue = ""
+            .latestDisplay = .emptyText
+            .lastValidValue = ""
+            .lastValidTime = ""
+            .statusReadback = ""
+            .emptyData = true
+            .paramError = false
+            .errorText = ""
+            .isSelected = .selected
+            .isFocused = .focused
+            if .selected {
+                .activeSelectedId = .cardId
+            } else {
+                .activeSelectedId = ""
+            }
+
+            // 1. 校验域与窗口参数
+            var ok bool = true
+            var fixedDomain bool = false
+            var domMin float = 0.0
+            var domMax float = 100.0
+            var yMinTrim str = .yMin.trim()
+            var yMaxTrim str = .yMax.trim()
+            if yMinTrim != "" || yMaxTrim != "" {
+                if yMinTrim == "" || yMaxTrim == "" {
+                    .paramError = true
+                    .errorText = "固定值域须同时指定最小值与最大值"
+                    ok = false
+                } else {
+                    if !dec_valid(yMinTrim) || !dec_valid(yMaxTrim) {
+                        .paramError = true
+                        .errorText = "固定值域边界不是合法数值"
+                        ok = false
+                    } else {
+                        domMin = parse_decimal(yMinTrim)
+                        domMax = parse_decimal(yMaxTrim)
+                        if domMax <= domMin {
+                            .paramError = true
+                            .errorText = "固定值域上限须大于下限"
+                            ok = false
+                        } else {
+                            fixedDomain = true
+                            .domMinStr = yMinTrim
+                            .domMaxStr = yMaxTrim
+                        }
+                    }
+                }
+            }
+
+            var hasSpan bool = false
+            var spanVal float = 0.0
+            var spanTrim str = .windowSpan.trim()
+            if ok && spanTrim != "" {
+                if !dec_valid(spanTrim) {
+                    .paramError = true
+                    .errorText = "时间窗口不是合法数值"
+                    ok = false
+                } else {
+                    spanVal = parse_decimal(spanTrim)
+                    if spanVal <= 0.0 {
+                        .paramError = true
+                        .errorText = "时间窗口必须为正数"
+                        ok = false
+                    } else {
+                        hasSpan = true
+                    }
+                }
+            }
+
+            if ok && .maxSlots <= 0 {
+                .paramError = true
+                .errorText = "最大样本槽数须大于 0"
+                ok = false
+            }
+
+            // 2. 校验有序时间戳与样本合法性（区分 0 与缺失；支持 samplesText 列表与 samplesSeries 标量串）
+            var parsed List = []
+            var total int = 0
+            var hasPrevT bool = false
+            var prevT float = 0.0
+            var latestT float = 0.0
+            var srcRows List = []
+            var seriesTrim str = .samplesSeries.trim()
+            if seriesTrim != "" {
+                var slen int = seriesTrim.len()
+                var pos int = 0
+                while pos <= slen {
+                    var nextSemi int = slen
+                    var si int = pos
+                    while si < slen {
+                        if seriesTrim.substr(si, 1) == ";" {
+                            nextSemi = si
+                            break
+                        }
+                        si = si + 1
+                    }
+                    var itemStr str = seriesTrim.substr(pos, nextSemi - pos).trim()
+                    if itemStr != "" {
+                        var commaPos int = itemStr.find(",")
+                        if commaPos < 0 {
+                            .paramError = true
+                            .errorText = "样本序列格式非法: " + itemStr
+                            ok = false
+                            break
+                        }
+                        var tPart str = itemStr.substr(0, commaPos)
+                        var vPart str = itemStr.substr(commaPos + 1, itemStr.len() - commaPos - 1)
+                        srcRows.push([tPart, vPart])
+                    }
+                    if nextSemi >= slen {
+                        break
+                    }
+                    pos = nextSemi + 1
+                }
+            } else {
+                srcRows = .samplesText
+            }
+            if ok {
+                for row in srcRows {
+                    var tRaw str = ""
+                    var vRaw str = ""
+                    var ci int = 0
+                    for cell in row {
+                        if ci == 0 {
+                            tRaw = cell
+                        }
+                        if ci == 1 {
+                            vRaw = cell
+                        }
+                        ci = ci + 1
+                    }
+                    var tTrim str = tRaw.trim()
+                    if !dec_valid(tTrim) {
+                        .paramError = true
+                        .errorText = "时间戳不是合法数值: " + tTrim
+                        ok = false
+                        break
+                    }
+                    var tf float = parse_decimal(tTrim)
+                    if hasPrevT && tf < prevT {
+                        .paramError = true
+                        .errorText = "时间戳必须按升序排列"
+                        ok = false
+                        break
+                    }
+                    hasPrevT = true
+                    prevT = tf
+                    latestT = tf
+
+                    var vTrim str = vRaw.trim()
+                    var miss bool = is_missing_token(vTrim)
+                    var vf float = 0.0
+                    if !miss {
+                        if !dec_valid(vTrim) {
+                            .paramError = true
+                            .errorText = "样本数值非法: " + vTrim
+                            ok = false
+                            break
+                        }
+                        vf = parse_decimal(vTrim)
+                    }
+                    parsed.push({ t: tf, tStr: tTrim, missing: miss, v: vf, vStr: vTrim })
+                    total = total + 1
+                }
+            }
+
+            .totalCount = total
+            if ok && total == 0 {
+                .emptyData = true
+                .latestDisplay = .emptyText
+                .statusReadback = .name + ": " + .emptyText
+            }
+
+            // 3. 窗口裁剪：保留 t >= latestT - windowSpan，并限制最多 maxSlots 条
+            if ok && total > 0 {
+                .emptyData = false
+                var timeFiltered List = []
+                var timeKept int = 0
+                var cutoff float = latestT - spanVal
+                for item in parsed {
+                    var keep bool = true
+                    if hasSpan && item.t < cutoff {
+                        keep = false
+                    }
+                    if keep {
+                        timeFiltered.push(item)
+                        timeKept = timeKept + 1
+                    }
+                }
+
+                var skipHead int = 0
+                if timeKept > .maxSlots {
+                    skipHead = timeKept - .maxSlots
+                }
+                var retained List = []
+                var rIdx int = 0
+                var retCount int = 0
+                var valCount int = 0
+                var missCount int = 0
+                var tMin float = 0.0
+                var tMax float = 0.0
+                var hasT bool = false
+                var vMin float = 0.0
+                var vMax float = 0.0
+                var hasV bool = false
+                var lastVStr str = ""
+                var lastVTime str = ""
+                var tailMiss bool = false
+                var tailTStr str = ""
+                var tailVStr str = ""
+
+                for item2 in timeFiltered {
+                    if rIdx >= skipHead {
+                        retained.push(item2)
+                        retCount = retCount + 1
+                        if !hasT {
+                            tMin = item2.t
+                            tMax = item2.t
+                            .windowStart = item2.tStr
+                            hasT = true
+                        } else {
+                            tMax = item2.t
+                        }
+                        .windowEnd = item2.tStr
+                        tailTStr = item2.tStr
+                        tailMiss = item2.missing
+                        tailVStr = item2.vStr
+                        if item2.missing {
+                            missCount = missCount + 1
+                        } else {
+                            valCount = valCount + 1
+                            lastVStr = item2.vStr
+                            lastVTime = item2.tStr
+                            if !hasV {
+                                vMin = item2.v
+                                vMax = item2.v
+                                hasV = true
+                            } else {
+                                if item2.v < vMin {
+                                    vMin = item2.v
+                                }
+                                if item2.v > vMax {
+                                    vMax = item2.v
+                                }
+                            }
+                        }
+                    }
+                    rIdx = rIdx + 1
+                }
+
+                .retainedCount = retCount
+                .droppedCount = total - retCount
+                .validCount = valCount
+                .missingCount = missCount
+                .latestMissing = tailMiss
+                .latestTime = tailTStr
+                .lastValidValue = lastVStr
+                .lastValidTime = lastVTime
+                if tailMiss {
+                    .latestValue = ""
+                    .latestDisplay = unavailTxt
+                } else {
+                    .latestValue = tailVStr
+                    .latestDisplay = tailVStr + .unit
+                }
+
+                // 自动值域（未指定 yMin/yMax 时）
+                if !fixedDomain {
+                    if !hasV {
+                        domMin = 0.0
+                        domMax = 100.0
+                    } else {
+                        if vMin == vMax {
+                            var pad float = scatter_pad(vMin)
+                            domMin = vMin - pad
+                            domMax = vMax + pad
+                        } else {
+                            domMin = vMin
+                            domMax = vMax
+                        }
+                    }
+                    .domMinStr = fmt_coord2(domMin)
+                    .domMaxStr = fmt_coord2(domMax)
+                }
+
+                // 4. 分段 SVG 几何构建（viewBox 0 0 200 56，绘图区 x∈[4,196] y∈[6,50]）
+                var tSpan float = tMax - tMin
+                var domSpan float = domMax - domMin
+                var segList List<SparkSegment> = []
+                var segCount int = 0
+                var segSum str = ""
+                var ratioSum str = ""
+                var curCount int = 0
+                var curLine str = ""
+                var firstX str = ""
+                var firstY str = ""
+                var lastX str = ""
+
+                for sItem in retained {
+                    var xf float = 100.0
+                    if tSpan > 0.0 {
+                        xf = 4.0 + ((sItem.t - tMin) / tSpan) * 192.0
+                    }
+                    var ratioItem str = ""
+                    if sItem.missing {
+                        ratioItem = sItem.tStr + ":missing"
+                        if curCount > 0 {
+                            var dotOnly bool = curCount == 1
+                            var areaStr str = ""
+                            var lineStr str = curLine
+                            if dotOnly {
+                                lineStr = ""
+                            } else {
+                                areaStr = curLine + " L " + lastX + " 50 L " + firstX + " 50 Z"
+                            }
+                            segList.push(SparkSegment {
+                                isDot: dotOnly,
+                                cx: firstX,
+                                cy: firstY,
+                                lineD: lineStr,
+                                areaD: areaStr
+                            })
+                            var segDesc str = lineStr
+                            if dotOnly {
+                                segDesc = "dot@" + firstX + "," + firstY
+                            }
+                            if segCount == 0 {
+                                segSum = segDesc
+                            } else {
+                                segSum = segSum + ";" + segDesc
+                            }
+                            segCount = segCount + 1
+                            curCount = 0
+                            curLine = ""
+                            firstX = ""
+                            firstY = ""
+                            lastX = ""
+                        }
+                    } else {
+                        var ratio float = (sItem.v - domMin) / domSpan
+                        ratioItem = sItem.tStr + ":" + fmt_coord2(ratio)
+                        var plotRatio float = ratio
+                        if plotRatio < 0.0 {
+                            plotRatio = 0.0
+                        }
+                        if plotRatio > 1.0 {
+                            plotRatio = 1.0
+                        }
+                        var yf float = 50.0 - plotRatio * 44.0
+                        var xs str = fmt_coord2(xf)
+                        var ys str = fmt_coord2(yf)
+                        if curCount == 0 {
+                            firstX = xs
+                            firstY = ys
+                            curLine = "M " + xs + " " + ys
+                        } else {
+                            curLine = curLine + " L " + xs + " " + ys
+                        }
+                        lastX = xs
+                        curCount = curCount + 1
+                    }
+                    if ratioSum == "" {
+                        ratioSum = ratioItem
+                    } else {
+                        ratioSum = ratioSum + "," + ratioItem
+                    }
+                }
+                if curCount > 0 {
+                    var dotOnly2 bool = curCount == 1
+                    var areaStr2 str = ""
+                    var lineStr2 str = curLine
+                    if dotOnly2 {
+                        lineStr2 = ""
+                    } else {
+                        areaStr2 = curLine + " L " + lastX + " 50 L " + firstX + " 50 Z"
+                    }
+                    segList.push(SparkSegment {
+                        isDot: dotOnly2,
+                        cx: firstX,
+                        cy: firstY,
+                        lineD: lineStr2,
+                        areaD: areaStr2
+                    })
+                    var segDesc2 str = lineStr2
+                    if dotOnly2 {
+                        segDesc2 = "dot@" + firstX + "," + firstY
+                    }
+                    if segCount == 0 {
+                        segSum = segDesc2
+                    } else {
+                        segSum = segSum + ";" + segDesc2
+                    }
+                    segCount = segCount + 1
+                }
+
+                .segments = segList
+                .segmentCount = segCount
+                .segmentsSummary = segSum
+                .ratiosSummary = ratioSum
+                if tailMiss {
+                    if lastVTime != "" {
+                        .statusReadback = .name + " (" + .activeCardId + "): " + unavailTxt + " @ t=" + tailTStr + " (末次有效 " + lastVStr + .unit + " @ t=" + lastVTime + ")"
+                    } else {
+                        .statusReadback = .name + " (" + .activeCardId + "): " + unavailTxt + " @ t=" + tailTStr
+                    }
+                } else {
+                    .statusReadback = .name + " (" + .activeCardId + "): " + tailVStr + .unit + " @ t=" + tailTStr
+                }
+            }
+        }
+
+        .FocusCard -> {
+            .isFocused = true
+        }
+
+        .SelectCard(payload) -> {
+            // payload 格式: "<cardId>@<rev>"（空 cardId 如 "@3" 表示清除选择）
+            var sep int = -1
+            var pi int = 0
+            var plen int = payload.len()
+            while pi < plen {
+                if payload.substr(pi, 1) == "@" {
+                    sep = pi
+                    break
+                }
+                pi = pi + 1
+            }
+            if sep >= 0 {
+                var cid str = payload.substr(0, sep)
+                var revTxt str = payload.substr(sep + 1, plen - sep - 1).trim()
+                var rev int = -1
+                if dec_valid(revTxt) {
+                    if revTxt.find(".") < 0 {
+                        rev = dec_mant(revTxt, 0, 1)
+                    }
+                }
+                if rev == .activeRevision {
+                    if cid == "" {
+                        .isSelected = false
+                        .activeSelectedId = ""
+                    } else {
+                        if cid == .activeCardId {
+                            .isFocused = true
+                            .isSelected = true
+                            .activeSelectedId = .activeCardId
+                        }
+                    }
+                }
+            }
+        }
+
+        .CardSelectionRequested(payload) -> {
+            // 与 SelectCard 同源的受控选择请求入口（格式 "<cardId>@<rev>"，空 cardId 清空）
+            var sep2 int = -1
+            var pi2 int = 0
+            var plen2 int = payload.len()
+            while pi2 < plen2 {
+                if payload.substr(pi2, 1) == "@" {
+                    sep2 = pi2
+                    break
+                }
+                pi2 = pi2 + 1
+            }
+            if sep2 >= 0 {
+                var cid2 str = payload.substr(0, sep2)
+                var revTxt2 str = payload.substr(sep2 + 1, plen2 - sep2 - 1).trim()
+                var rev2 int = -1
+                if dec_valid(revTxt2) {
+                    if revTxt2.find(".") < 0 {
+                        rev2 = dec_mant(revTxt2, 0, 1)
+                    }
+                }
+                if rev2 == .activeRevision {
+                    if cid2 == "" {
+                        .isSelected = false
+                        .activeSelectedId = ""
+                    } else {
+                        if cid2 == .activeCardId {
+                            .isFocused = true
+                            .isSelected = true
+                            .activeSelectedId = .activeCardId
+                        }
+                    }
+                }
+            }
+        }
+
+        .ClearSelection(rev) -> {
+            if rev == .activeRevision {
+                .isSelected = false
+                .activeSelectedId = ""
+            }
+        }
+    }
+
+    view {
+        col (style: if .effectiveSelected { "w-full min-w-0 rounded-lg border-2 border-primary bg-card p-3 gap-2 shadow-sm overflow-hidden" } else { if .effectiveFocused { "w-full min-w-0 rounded-lg border border-border ring-2 ring-amber-500 bg-card p-3 gap-2 overflow-hidden" } else { "w-full min-w-0 rounded-lg border border-border bg-card p-3 gap-2 overflow-hidden" } }) {
+            row (style: "w-full items-center justify-between gap-2") {
+                if .name != "" {
+                    text .name { style: "text-xs font-semibold text-foreground truncate" }
+                } else {
+                    text .activeCardId { style: "text-xs font-semibold text-foreground truncate" }
+                }
+                if .latestMissing {
+                    text .latestDisplay { style: "text-xs font-medium text-muted-foreground shrink-0" }
+                } else {
+                    if .effectiveSelected {
+                        text .latestDisplay { style: "text-xs font-bold px-1.5 py-0.5 rounded bg-primary/15 text-primary tabular-nums shrink-0" }
+                    } else {
+                        text .latestDisplay { style: "text-xs font-semibold text-foreground tabular-nums shrink-0" }
+                    }
+                }
+            }
+
+            if .paramError {
+                col (style: "w-full py-3 items-center justify-center rounded bg-muted/20") {
+                    text .errorText { style: "text-xs text-destructive" }
+                }
+            } else {
+                if .emptyData {
+                    col (style: "w-full py-3 items-center justify-center rounded bg-muted/20") {
+                        text .emptyText { style: "text-xs text-muted-foreground" }
+                    }
+                } else {
+                    col (tabindex: 0, onkeydown.enter.prevent: .SelectCard(.cardActionId), onkeydown.escape.prevent: .ClearSelection(.activeRevision), style: "w-full min-w-0 outline-none focus:ring-2 focus:ring-primary rounded overflow-hidden") {
+                        svg (viewBox: "0 0 200 56", style: "w-full h-14 block") {
+                            for seg in .segments {
+                                if seg.isDot {
+                                    circle (cx: seg.cx, cy: seg.cy, r: "2.5", fill: .color) {}
+                                } else {
+                                    if .showArea {
+                                        path (d: seg.areaD, fill: .color, fill-opacity: "0.18") {}
+                                    }
+                                    path (d: seg.lineD, fill: "none", stroke: .color, stroke-width: "2", stroke-linejoin: "round", stroke-linecap: "round") {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if .selectable {
+                row (style: "w-full items-center justify-between gap-2 text-xs") {
+                    button .cardButtonLabel { onclick: .SelectCard(.cardActionId), style: "px-2 py-0.5 rounded border border-border bg-background text-foreground truncate" }
+                    if .effectiveSelected {
+                        button .clearBtnLabel { onclick: .ClearSelection(.activeRevision), style: "px-2 py-0.5 rounded border border-border bg-background text-foreground shrink-0" }
+                    }
+                }
+            }
+        }
+    }
+}

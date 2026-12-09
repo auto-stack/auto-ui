@@ -1,0 +1,10 @@
+name: "chart_widgets_sparkline"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "Sparkline Dual Instance"
+title_zh: "Sparkline 双实例验证"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}

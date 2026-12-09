@@ -1,21 +1,32 @@
 // examples/chart-widgets-narrow/app.at — 420x560 narrow viewport smoke test
 
+pub type NarrowSale {
+    q str
+    a int
+    b int
+}
+
+pub type NarrowTrend {
+    m str
+    v int
+}
+
 widget App {
     use { package: chart_widgets from "../../../../packages/chart-widgets" }
 
-    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, Exit }
+    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, SwitchToSparkline, Exit }
 
     model {
         mode str = "bar"
-        sales List = [
-            { q: "Q1", a: 40, b: 25 },
-            { q: "Q2", a: 85, b: 50 },
-            { q: "Q3", a: 60, b: 75 }
+        sales List<NarrowSale> = [
+            NarrowSale { q: "Q1", a: 40, b: 25 },
+            NarrowSale { q: "Q2", a: 85, b: 50 },
+            NarrowSale { q: "Q3", a: 60, b: 75 }
         ]
-        trend List = [
-            { m: "Jan", v: 20 },
-            { m: "Feb", v: 55 },
-            { m: "Mar", v: 42 }
+        trend List<NarrowTrend> = [
+            NarrowTrend { m: "Jan", v: 20 },
+            NarrowTrend { m: "Feb", v: 55 },
+            NarrowTrend { m: "Mar", v: 42 }
         ]
         scatterKeys List<str> = ["x", "y"]
         scatterRows List = [
@@ -32,6 +43,13 @@ widget App {
             ["0.3", "d"],
             ["0.4", "e"]
         ]
+        sparkRows List = [
+            ["0", "0"],
+            ["1", "50"],
+            ["2", ""],
+            ["3", "100"],
+            ["4", "25"]
+        ]
     }
 
     on {
@@ -39,6 +57,7 @@ widget App {
         .SwitchToBar -> { .mode = "bar" }
         .SwitchToScatter -> { .mode = "scatter" }
         .SwitchToHistogram -> { .mode = "histogram" }
+        .SwitchToSparkline -> { .mode = "sparkline" }
         .Exit -> { Process.exit(0) }
     }
 
@@ -46,11 +65,12 @@ widget App {
         col (style: "w-full min-h-screen bg-background p-3 gap-2") {
             row (style: "w-full items-center justify-between gap-2") {
                 text "Narrow Charts" { style: "text-sm font-semibold text-foreground" }
-                row (style: "items-center gap-1") {
+                row (style: "items-center flex-wrap gap-1") {
                     button "Bar" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToBar }
                     button "Line" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToLine }
                     button "Scatter" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToScatter }
                     button "Histogram" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToHistogram }
+                    button "Sparkline" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToSparkline }
                     button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
                 }
             }
@@ -64,7 +84,11 @@ widget App {
                         if .mode == "scatter" {
                             scatter-chart (keysText: .scatterKeys, rowsText: .scatterRows, xKey: "x", yKey: "y", xLabel: "X", yLabel: "Y", datasetRevision: 1) {}
                         } else {
-                            histogram-chart (keysText: .histKeys, rowsText: .histRows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: "0.2", datasetRevision: 1) {}
+                            if .mode == "histogram" {
+                                histogram-chart (keysText: .histKeys, rowsText: .histRows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: "0.2", datasetRevision: 1) {}
+                            } else {
+                                Sparkline (name: "Core 0", samplesText: .sparkRows, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", datasetRevision: 1) {}
+                            }
                         }
                     }
                 }

@@ -87,8 +87,9 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
     let donut = read_pkg("donut_chart.at");
     let scatter = read_pkg("scatter_chart.at");
     let histogram = read_pkg("histogram.at");
+    let sparkline = read_pkg("sparkline.at");
     mount_source(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}
 {}",
         strip_imports(&geom),
         consumer,
@@ -99,6 +100,7 @@ fn mount_with_charts(consumer: &str) -> DynamicComponent {
         strip_imports(&donut),
         strip_imports(&scatter),
         strip_imports(&histogram),
+        strip_imports(&sparkline),
     ))
 }
 
@@ -290,6 +292,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         "examples/chart-widgets-narrow",
         "examples/chart-widgets-scatter",
         "examples/chart-widgets-histogram",
+        "examples/chart-widgets-sparkline",
         "examples/chart-widgets-autocharts",
         "examples/ui/stylekit",
         "examples/ui/024-charts",
@@ -302,6 +305,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
         "examples/chart-widgets-narrow",
         "examples/chart-widgets-scatter",
         "examples/chart-widgets-histogram",
+        "examples/chart-widgets-sparkline",
         "examples/chart-widgets-autocharts",
         "examples/ui/024-charts",
     ] {
@@ -321,6 +325,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
             let expected_sym = match ex {
                 "examples/chart-widgets-scatter" => "scatter_chart",
                 "examples/chart-widgets-histogram" => "histogram",
+                "examples/chart-widgets-sparkline" => "sparkline",
                 _ => "bar_chart",
             };
             assert!(
@@ -342,6 +347,7 @@ fn v04_relocated_vue_codegen_and_strict_missing_dep() {
                 "DonutChart.vue",
                 "ScatterChart.vue",
                 "HistogramChart.vue",
+                "Sparkline.vue",
             ] {
                 assert!(
                     project.output_dir.join("src/components").join(vue_file).is_file(),
@@ -1036,4 +1042,191 @@ widget DualHistApp {
     let _ = model.view();
     assert_eq!(hist(left, &model, "hasSelection"), Value::Bool(false));
     assert_eq!(hist(right, &model, "hasSelection"), Value::Bool(true));
+}
+
+fn mount_sparkline(props: &str, samples: &str) -> DynamicComponent {
+    let source = format!(
+        r#"widget SparkApp {{
+    model {{
+        samplesM List = [{samples}]
+    }}
+    view {{
+        col {{
+            Sparkline ({props}) {{}}
+        }}
+    }}
+}}"#
+    );
+    let model = mount_with_charts(&source);
+    for _ in 0..20000 {
+        if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+            break;
+        }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        model.bridge().dispatch_pending_inits(budget);
+        model.bridge().resume_cpu_slices(budget);
+    }
+    let _ = model.view();
+    model
+}
+
+fn spark_state(model: &DynamicComponent, field: &str) -> Value {
+    read(model, "Sparkline", field)
+}
+
+#[test]
+fn v11_sparkline_missing_gap_fixed_domain_and_window_oracle() {
+    // 1. V-02 exact oracle: (0,0),(1,50),(2,missing),(3,100),(4,25) in [0,100]
+    let m1 = mount_sparkline(
+        "name: \"Core 0\", samplesText: .samplesM, yMin: \"0\", yMax: \"100\", unit: \"%\", cardId: \"core_0\", datasetRevision: 1",
+        "[\"0\", \"0\"], [\"1\", \"50\"], [\"2\", \"\"], [\"3\", \"100\"], [\"4\", \"25\"]",
+    );
+    assert_eq!(spark_state(&m1, "paramError"), Value::Bool(false));
+    assert_eq!(spark_state(&m1, "emptyData"), Value::Bool(false));
+    assert_eq!(spark_state(&m1, "segmentCount"), Value::Int(2));
+    assert_eq!(spark_state(&m1, "validCount"), Value::Int(4));
+    assert_eq!(spark_state(&m1, "missingCount"), Value::Int(1));
+    assert_eq!(
+        spark_state(&m1, "ratiosSummary"),
+        Value::Str("0:0,1:0.5,2:missing,3:1,4:0.25".into())
+    );
+    assert_eq!(
+        spark_state(&m1, "segmentsSummary"),
+        Value::Str("M 4 50 L 52 28;M 148 6 L 196 39".into())
+    );
+    assert_eq!(spark_state(&m1, "latestMissing"), Value::Bool(false));
+    assert_eq!(spark_state(&m1, "latestValue"), Value::Str("25".into()));
+    assert_eq!(spark_state(&m1, "latestDisplay"), Value::Str("25%".into()));
+
+    // 1b. Scalar samplesSeries channel matches samplesText oracle identically
+    let m1s = mount_sparkline(
+        "name: \"Core 0\", samplesSeries: \"0,0;1,50;2,;3,100;4,25\", yMin: \"0\", yMax: \"100\", unit: \"%\", cardId: \"core_0\", datasetRevision: 1",
+        "",
+    );
+    assert_eq!(spark_state(&m1s, "paramError"), Value::Bool(false));
+    assert_eq!(spark_state(&m1s, "segmentCount"), Value::Int(2));
+    assert_eq!(
+        spark_state(&m1s, "ratiosSummary"),
+        Value::Str("0:0,1:0.5,2:missing,3:1,4:0.25".into())
+    );
+    assert_eq!(
+        spark_state(&m1s, "segmentsSummary"),
+        Value::Str("M 4 50 L 52 28;M 148 6 L 196 39".into())
+    );
+
+    // 2. Trailing missing sample: zero is NOT missing, missing is NOT zero
+    let m2 = mount_sparkline(
+        "name: \"Core 1\", samplesText: .samplesM, yMin: \"0\", yMax: \"100\", unit: \"%\", cardId: \"core_1\", datasetRevision: 1",
+        "[\"0\", \"0\"], [\"1\", \"50\"], [\"2\", \"null\"]",
+    );
+    assert_eq!(spark_state(&m2, "paramError"), Value::Bool(false));
+    assert_eq!(spark_state(&m2, "segmentCount"), Value::Int(1));
+    assert_eq!(spark_state(&m2, "latestMissing"), Value::Bool(true));
+    assert_eq!(spark_state(&m2, "latestDisplay"), Value::Str("当前不可用".into()));
+    assert_eq!(spark_state(&m2, "lastValidValue"), Value::Str("50".into()));
+    assert_eq!(spark_state(&m2, "lastValidTime"), Value::Str("1".into()));
+
+    // 3. Empty series -> emptyData
+    let m3 = mount_sparkline(
+        "name: \"Core 2\", samplesText: .samplesM, yMin: \"0\", yMax: \"100\"",
+        "",
+    );
+    assert_eq!(spark_state(&m3, "paramError"), Value::Bool(false));
+    assert_eq!(spark_state(&m3, "emptyData"), Value::Bool(true));
+
+    // 4. Rolling 60s / maxSlots=60 window pruning on 120 samples (t = 0..119)
+    let long_samples = (0..120)
+        .map(|i| format!("[\"{i}\", \"{}\"]", (i * 7) % 101))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let m4 = mount_sparkline(
+        "name: \"Core 3\", samplesText: .samplesM, yMin: \"0\", yMax: \"100\", windowSpan: \"60\", maxSlots: 60",
+        &long_samples,
+    );
+    assert_eq!(spark_state(&m4, "paramError"), Value::Bool(false));
+    assert_eq!(spark_state(&m4, "totalCount"), Value::Int(120));
+    assert_eq!(spark_state(&m4, "retainedCount"), Value::Int(60));
+    assert_eq!(spark_state(&m4, "droppedCount"), Value::Int(60));
+    assert_eq!(spark_state(&m4, "windowStart"), Value::Str("60".into()));
+    assert_eq!(spark_state(&m4, "windowEnd"), Value::Str("119".into()));
+
+    // 5. Named parameter & sequence errors
+    for (props, samples, needle) in [
+        ("samplesText: .samplesM, yMin: \"100\", yMax: \"100\"", "[\"0\", \"10\"]", "固定值域上限须大于下限"),
+        ("samplesText: .samplesM, yMin: \"0\", yMax: \"100\"", "[\"0\", \"abc\"]", "样本数值非法"),
+        ("samplesText: .samplesM, yMin: \"0\", yMax: \"100\"", "[\"5\", \"10\"], [\"4\", \"20\"]", "时间戳必须按升序排列"),
+    ] {
+        let me = mount_sparkline(props, samples);
+        assert_eq!(spark_state(&me, "paramError"), Value::Bool(true), "{props}");
+        let err = spark_state(&me, "errorText").to_astr().to_string();
+        assert!(err.contains(needle), "expected {needle}, got {err}");
+    }
+}
+
+#[test]
+fn v12_sparkline_dual_instance_selection_and_stale_revision_guard() {
+    let consumer = r#"
+widget DualSparkApp {
+    model {
+        s0 List = [["0", "0"], ["1", "50"], ["2", ""], ["3", "100"], ["4", "25"]]
+        s1 List = [["0", "15"], ["1", "45"], ["2", ""]]
+    }
+    view {
+        col {
+            Sparkline (name: "Core 0", samplesText: .s0, yMin: "0", yMax: "100", cardId: "core_0", instanceId: "left", datasetRevision: 1) {}
+            Sparkline (name: "Core 1", samplesText: .s1, yMin: "0", yMax: "100", cardId: "core_1", instanceId: "right", datasetRevision: 7) {}
+        }
+    }
+}
+"#;
+    let mut model = mount_with_charts(consumer);
+    for _ in 0..20000 {
+        if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+            break;
+        }
+        let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+        model.bridge().dispatch_pending_inits(budget);
+        model.bridge().resume_cpu_slices(budget);
+    }
+    let _ = model.view();
+    let ids = model.bridge().child_instance_identities_of_type("Sparkline");
+    assert_eq!(ids.len(), 2);
+    let left = &ids[0];
+    let right = &ids[1];
+    if model.bridge().read_instance_state(right, "activeRevision").unwrap() == Value::Int(0) {
+        model.on_with_input_for_instance("Sparkline", "Init", None, Some(right));
+        for _ in 0..20000 {
+            if !model.has_pending_init_work() && !model.has_cpu_continuations() {
+                break;
+            }
+            let budget = auto_lang_core::vm::engine::CpuSliceBudget::d2_default();
+            model.bridge().dispatch_pending_inits(budget);
+            model.bridge().resume_cpu_slices(budget);
+        }
+        let _ = model.view();
+    }
+
+    assert_eq!(model.bridge().read_instance_state(left, "activeCardId").unwrap(), Value::Str("core_0".into()));
+    assert_eq!(model.bridge().read_instance_state(right, "activeCardId").unwrap(), Value::Str("core_1".into()));
+
+    // Select left card with matching revision -> only left selected
+    model.on_with_input_for_instance("Sparkline", "SelectCard", Some("core_0@1".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "isSelected").unwrap(), Value::Bool(true));
+    assert_eq!(model.bridge().read_instance_state(right, "isSelected").unwrap(), Value::Bool(false));
+
+    // Stale revision or cross-card Clear/Select ignored
+    model.on_with_input_for_instance("Sparkline", "ClearSelection", Some("7".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "isSelected").unwrap(), Value::Bool(true));
+
+    model.on_with_input_for_instance("Sparkline", "CardSelectionRequested", Some("core_1@1".to_string()), Some(left));
+    model.on_with_input_for_instance("Sparkline", "SelectCard", Some("core_0@0".to_string()), Some(right));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(right, "isSelected").unwrap(), Value::Bool(false));
+
+    // Matching ClearSelection clears left
+    model.on_with_input_for_instance("Sparkline", "ClearSelection", Some("1".to_string()), Some(left));
+    let _ = model.view();
+    assert_eq!(model.bridge().read_instance_state(left, "isSelected").unwrap(), Value::Bool(false));
 }
