@@ -48,6 +48,8 @@ HEATMAP = "examples/chart-widgets-heatmap"
 RECEIPT_MATRIX = "examples/chart-widgets-receipt-matrix"
 AUTOCHARTS = "examples/chart-widgets-autocharts"
 MIGRATED_024 = "examples/ui/024-charts"
+MAP_CHART = "examples/map-chart-demo"
+MAP_NARROW = "examples/map-chart-narrow"
 
 INPUTS = {
     DEMO: ("packages/chart-widgets",),
@@ -60,6 +62,8 @@ INPUTS = {
     RECEIPT_MATRIX: ("packages/chart-widgets",),
     AUTOCHARTS: ("packages/chart-widgets",),
     MIGRATED_024: ("packages/chart-widgets", "packages/themes", "examples/ui/stylekit"),
+    MAP_CHART: ("packages/chart-widgets", "packages/map-view", "packages/map-chart"),
+    MAP_NARROW: ("packages/chart-widgets", "packages/map-view", "packages/map-chart"),
 }
 
 CASES = {
@@ -79,6 +83,9 @@ CASES = {
     "heatmap-selection": HEATMAP,
     "heatmap-reopen-negative": HEATMAP,
     "heatmap-receipts": RECEIPT_MATRIX,
+    "map-chart-selection": MAP_CHART,
+    "map-chart-reopen-negative": MAP_CHART,
+    "map-chart-narrow": MAP_NARROW,
     "exit": DEMO,
 }
 
@@ -213,6 +220,7 @@ def prepare_case(args):
         "ui_tool_bin": str(args.ui_tool_bin),
         "source_digest": tree_digest(src_root / app_rel),
         "pkg_digest": tree_digest(src_root / "packages" / "chart-widgets"),
+        "deps_digest": {dep: tree_digest(src_root / dep) for dep in INPUTS[app_rel]},
         "vue_dist_digest": vue_digest,
         "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
@@ -227,6 +235,8 @@ def verify_prepared(args):
     src_root = args.out_dir / "source"
     require(m["source_digest"] == tree_digest(src_root / CASES[args.case]), "prepared source digest mismatch")
     require(m["pkg_digest"] == tree_digest(src_root / "packages" / "chart-widgets"), "prepared package digest mismatch")
+    for dep, expected_digest in (m.get("deps_digest") or {}).items():
+        require(expected_digest == tree_digest(src_root / dep), f"prepared {dep} digest mismatch")
     if args.backend == "vue":
         dist_index = generated_app(args) / "dist" / "index.html"
         require(dist_index.is_file(), f"missing vue dist: {dist_index}")
@@ -301,6 +311,10 @@ class Native(Session):
                 self.wait(lambda t: "Receipt Duration Matrix" in t, timeout=4.5)
             elif app == AUTOCHARTS:
                 self.wait(lambda t: "AutoCharts Consumer" in t, timeout=4.5)
+            elif app == MAP_CHART:
+                self.wait(lambda t: "MapChart Dual Instance" in t, timeout=4.5)
+            elif app == MAP_NARROW:
+                self.wait(lambda t: "MapChart Narrow" in t, timeout=4.5)
             else:
                 self.wait(lambda t: "Charts" in t or "Line" in t or "折线" in t, timeout=4.5)
             self.windows = []
@@ -370,11 +384,12 @@ class Native(Session):
 
 
 class VueSession:
-    def __init__(self, page=None, browser=None, tool_schemas=None, output_dir=None):
+    def __init__(self, page=None, browser=None, tool_schemas=None, output_dir=None, external_requests=None):
         self.page = page
         self.browser = browser
         self.tool_schemas = tool_schemas or {}
         self.output_dir = output_dir
+        self.external_requests = external_requests if external_requests is not None else []
 
     def snapshot(self) -> str:
         if self.page:
@@ -515,16 +530,27 @@ def browser_site(args):
 def vue_session(args, report, url, index):
     if args.driver == "playwright":
         from playwright.sync_api import sync_playwright
+        import urllib.parse
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            vw = 420 if CASES[args.case] == NARROW else 1280
-            vh = 560 if CASES[args.case] == NARROW else 800
+            vw = 420 if CASES[args.case] in (NARROW, MAP_NARROW) else 1280
+            vh = 560 if CASES[args.case] in (NARROW, MAP_NARROW) else 800
             page = browser.new_page(viewport={"width": vw, "height": vh})
             errors = []
+            external_requests = []
             page.on("pageerror", lambda e: errors.append(str(e)))
+            if CASES[args.case] in (MAP_CHART, MAP_NARROW):
+                def _guard(route):
+                    parsed = urllib.parse.urlparse(route.request.url)
+                    if parsed.scheme in ("http", "https", "ws", "wss") and parsed.hostname not in ("127.0.0.1", "localhost"):
+                        external_requests.append(route.request.url)
+                        route.abort()
+                        return
+                    route.continue_()
+                page.route("**/*", _guard)
             page.goto(url, wait_until="networkidle")
-            s = VueSession(page=page, output_dir=args.out_dir)
+            s = VueSession(page=page, output_dir=args.out_dir, external_requests=external_requests)
             app = CASES[args.case]
             if app == DEMO:
                 s.seen("ChartWidgets Showcase")
@@ -534,18 +560,23 @@ def vue_session(args, report, url, index):
                 s.seen("Sparkline Dual Instance")
             elif app == AUTOCHARTS:
                 s.seen("AutoCharts Consumer")
+            elif app == MAP_CHART:
+                s.seen("MapChart Dual Instance")
+            elif app == MAP_NARROW:
+                s.seen("MapChart Narrow")
             else:
                 s.wait(lambda t: len(t.strip()) > 0)
             report["sessions"].append({"url": url, "driver": "playwright", "index": index})
             try:
                 yield s
+                require(not external_requests, f"unexpected external network requests: {external_requests}")
                 require(not errors, f"pageerror: {errors}")
             finally:
                 browser.close()
     else:
         cfg = json.loads(args.browser_mcp_config.read_text(encoding="utf-8"))
-        vw = 420 if CASES[args.case] == NARROW else 1280
-        vh = 560 if CASES[args.case] == NARROW else 800
+        vw = 420 if CASES[args.case] in (NARROW, MAP_NARROW) else 1280
+        vh = 560 if CASES[args.case] in (NARROW, MAP_NARROW) else 800
         with ChartBrowserMcp(cfg, args.out_dir / f"mcp-{index}.log", str(args.out_dir)) as mcp:
             mcp.call("browser_navigate", url=url, reply_timeout=30)
             mcp.call("browser_resize", width=vw, height=vh, reply_timeout=30)
@@ -1169,6 +1200,137 @@ def run_case(args, s, evidence, produced):
             "missing": f"{miss_entry['row_id']}::{miss_entry['col_id']}",
         }
 
+    elif case == "map-chart-selection":
+        if is_native:
+            s.wait(
+                lambda t: "MapChart Dual Instance" in t
+                and "North (01): 0 t" in t
+                and "East (1): 10 t" in t
+                and "South (B): —" in t
+                and "Coast (C): 30 t" in t
+                and "未知 CSV 区域 ID: 1 条 (unknown)" in t
+                and "West (west): 8 t" in t
+                and t.count("未选区域") == 2
+            )
+            s.press("North (01): 0 t")
+            s.wait(lambda t: "01 (North): 0 t [0, 10)" in t and t.count("未选区域") == 1)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+            s.press("South (B): —")
+            s.wait(lambda t: "B (South): 缺测 (无匹配记录)" in t)
+            s.press("Coast")
+            s.wait(lambda t: "C (Coast): 30 t [10, 30]" in t)
+            s.press("West (west): 8 t")
+            s.wait(lambda t: t.count("未选区域") == 0 and "west (West): 8 t [0, 10)" in t and "C (Coast): 30 t [10, 30]" in t)
+            s.press("清除选择(right)")
+            s.wait(lambda t: t.count("未选区域") == 1 and "C (Coast): 30 t [10, 30]" in t)
+            stale_node = s.node("North (01): 0 t")
+            s.press("Swap CSV")
+            s.wait(lambda t: "North (01): 25 t" in t and "South (B): 18 t" in t and t.count("未选区域") == 2)
+            stale_rejected = False
+            try:
+                s.call("autoui_action", element_id=stale_node, action="press")
+            except Exception:
+                stale_rejected = True
+            snap_after_stale = s.snapshot()
+            require(stale_rejected and snap_after_stale.count("未选区域") == 2, "stale MapChart action after Swap CSV mutated state")
+            evidence["stale_after_swap_rejected"] = True
+            s.press("Toggle Empty")
+            s.wait(lambda t: "暂无地理统计数据" in t)
+            empty_info = s.screenshot(f"{args.backend}-{case}-empty")
+            produced["empty_screenshot"] = empty_info["path"]
+            produced["empty_screenshot_sha256"] = empty_info["sha256"][:16]
+        else:
+            snap = s.wait(
+                lambda t: "MapChart Dual Instance" in t
+                and "North (01): 0 t" in t
+                and "East (1): 10 t" in t
+                and "South (B): —" in t
+                and "Coast (C): 30 t" in t
+                and "未知 CSV 区域 ID: 1 条 (unknown)" in t
+                and "West (west): 8 t" in t
+                and t.count("未选区域") == 2
+            )
+            s.focus_first_tabindex()
+            s.press_key("Enter")
+            s.wait(lambda t: "01 (North): 0 t [0, 10)" in t and t.count("未选区域") == 1)
+            svg_styles = s.evaluate("""() => Array.from(document.querySelectorAll('svg path')).map(p => ({
+                fill: p.getAttribute('fill') || '',
+                stroke: p.getAttribute('stroke') || '',
+                dash: p.getAttribute('stroke-dasharray') || ''
+            }))""")
+            require(any(p["fill"] == "#dbeafe" and p["stroke"] == "#0f172a" for p in svg_styles), f"expected 01 fill #dbeafe preserved under #0f172a stroke: {svg_styles}")
+            require(any(p["fill"] == "#e2e8f0" and p["dash"] == "4 2" for p in svg_styles), f"expected missing B dashed fill #e2e8f0: {svg_styles}")
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.press_key("Escape")
+            s.wait(lambda t: t.count("未选区域") == 2)
+            s.click_button("South", snap=snap)
+            snap = s.wait(lambda t: "B (South): 缺测 (无匹配记录)" in t)
+            s.click_button("West (west): 8 t", snap=snap)
+            snap = s.wait(lambda t: "west (West): 8 t [0, 10)" in t and t.count("未选区域") == 0)
+            s.click_button("Swap CSV", snap=snap)
+            s.wait(lambda t: "North (01): 25 t" in t and "South (B): 18 t" in t and "west (West): 8 t [0, 10)" in t and t.count("未选区域") == 1)
+            evidence["external_requests"] = len(s.external_requests)
+            evidence["vue_map_bidirectional_and_svg_fills_ok"] = True
+
+    elif case == "map-chart-reopen-negative":
+        if is_native:
+            s.wait(lambda t: "MapChart Dual Instance" in t and "North (01): 0 t" in t and t.count("未选区域") == 2)
+            old_node = s.node("North (01): 0 t")
+            s.press("North (01): 0 t")
+            s.wait(lambda t: "01 (North): 0 t [0, 10)" in t)
+            s.press("Invalid GeoJSON")
+            s.wait(lambda t: "out-of-bounds" in t and "North (01): 0 t" in t)
+            s.press("Duplicate CSV ID")
+            s.wait(lambda t: "CSV 区域 ID 重复: 01" in t and "North (01): 0 t" in t)
+            s.press("Restore Valid")
+            s.wait(lambda t: "out-of-bounds" not in t and "重复" not in t)
+            evidence["pre_close_node_id"] = old_node
+            evidence["stale_lock_and_restore_ok"] = True
+        else:
+            snap = s.wait(lambda t: "MapChart Dual Instance" in t and "North (01): 0 t" in t and t.count("未选区域") == 2)
+            s.click_button("North (01): 0 t", snap=snap)
+            snap = s.wait(lambda t: "01 (North): 0 t [0, 10)" in t)
+            s.click_button("Invalid GeoJSON", snap=snap)
+            snap = s.wait(lambda t: "out-of-bounds" in t and "North (01): 0 t" in t)
+            s.click_button("Duplicate CSV ID", snap=snap)
+            snap = s.wait(lambda t: "CSV 区域 ID 重复: 01" in t and "North (01): 0 t" in t)
+            s.click_button("Restore Valid", snap=snap)
+            snap = s.wait(lambda t: "out-of-bounds" not in t and "重复" not in t)
+            s.click_button("Toggle Empty", snap=snap)
+            s.seen("暂无地理统计数据")
+            evidence["vue_stale_lock_and_empty_ok"] = True
+
+    elif case == "map-chart-narrow":
+        if is_native:
+            s.wait(lambda t: "MapChart Narrow" in t and "North (01): 0 t" in t and "East (1): 22 t" in t)
+            s.press("East (1): 22 t")
+            s.wait(lambda t: "1 (East): 22 t [10, 30]" in t)
+            info = s.screenshot(f"{args.backend}-{case}")
+            produced["screenshot"] = info["path"]
+            produced["screenshot_sha256"] = info["sha256"][:16]
+        else:
+            snap = s.wait(lambda t: "MapChart Narrow" in t and "North (01): 0 t" in t and "East (1): 22 t" in t)
+            require(not s.has_horizontal_overflow(), "horizontal overflow on 420x560 map-chart-narrow viewport")
+            s.click_button("East (1): 22 t", snap=snap)
+            s.wait(lambda t: "1 (East): 22 t [10, 30]" in t)
+            shot = args.out_dir / f"{args.backend}-{case}.png"
+            s.screenshot(shot)
+            require(shot.is_file() and shot.stat().st_size > 1000, f"invalid screenshot: {shot}")
+            produced["screenshot"] = str(shot)
+            produced["screenshot_sha256"] = sha256_file(shot)
+            s.emulate_dark()
+            dark_shot = args.out_dir / f"{args.backend}-{case}-dark.png"
+            s.screenshot(dark_shot)
+            require(dark_shot.is_file() and dark_shot.stat().st_size > 1000, f"invalid dark screenshot: {dark_shot}")
+            produced["dark_screenshot"] = str(dark_shot)
+            produced["dark_screenshot_sha256"] = sha256_file(dark_shot)
+
     elif case == "exit":
         if is_native:
             try:
@@ -1223,7 +1385,7 @@ def main():
             except BaseException:
                 s.close(expect_exit=False)
                 raise
-            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative", "combo-reopen-negative", "heatmap-reopen-negative"):
+            if args.case in ("scatter-reopen-negative", "histogram-reopen-negative", "sparkline-reopen-negative", "combo-reopen-negative", "heatmap-reopen-negative", "map-chart-reopen-negative"):
                 closed_rejected = False
                 try:
                     s.call("autoui_action", element_id=evidence["pre_close_node_id"], action="click")
@@ -1241,6 +1403,8 @@ def main():
                         s2.wait(lambda t: "Sparkline Dual Instance" in t and "清除选择(left)" not in t)
                     elif args.case == "combo-reopen-negative":
                         s2.wait(lambda t: "ComboChart Dual Instance" in t and t.count("未选中类别") == 2)
+                    elif args.case == "map-chart-reopen-negative":
+                        s2.wait(lambda t: "MapChart Dual Instance" in t and t.count("未选区域") == 2)
                     else:
                         s2.wait(lambda t: "Heatmap Dual Instance" in t and t.count("未选单元格") == 2)
                     evidence["reopened_session_clean"] = True

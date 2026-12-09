@@ -1,0 +1,29 @@
+// examples/map-chart-narrow/src/front/app.at — PLAN-152 420x560 窄窗主题适配示例
+
+widget App {
+    use { package: map_chart from "../../../../packages/map-chart" }
+
+    msg { Init, Exit }
+
+    model {
+        geo str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"01\",\"type\":\"Feature\",\"properties\":{\"name\":\"North\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,35.0],[112.0,35.0],[112.0,45.0],[100.0,45.0],[100.0,35.0]]]}},{\"id\":\"1\",\"type\":\"Feature\",\"properties\":{\"name\":\"East\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[114.0,25.0],[130.0,25.0],[130.0,40.0],[114.0,40.0],[114.0,25.0]],[[119.0,30.0],[124.0,30.0],[124.0,35.0],[119.0,35.0],[119.0,30.0]]]}},{\"id\":\"B\",\"type\":\"Feature\",\"properties\":{\"name\":\"South\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,20.0],[112.0,20.0],[112.0,32.0],[100.0,32.0],[100.0,20.0]]]}}]}"
+        keys List<str> = ["region_id", "metric"]
+        rows List = [["01", "0"], ["1", "22"], ["unknown", "9"]]
+        breaks List<str> = ["0", "10", "30"]
+        colors List<str> = ["#dbeafe", "#2563eb"]
+    }
+
+    on {
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-3 gap-2") {
+            row (style: "w-full items-center justify-between gap-2") {
+                text "MapChart Narrow" { style: "text-sm font-semibold text-foreground" }
+                button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+            }
+            MapChart (instanceId: "narrow", geojson: .geo, keysText: .keys, rowsText: .rows, idKey: "region_id", valueKey: "metric", breaksText: .breaks, colors: .colors, unit: "t", centerLon: 115.0, centerLat: 32.0, zoom: 2.0, datasetRevision: 1, title: "Narrow Choropleth") {}
+        }
+    }
+}

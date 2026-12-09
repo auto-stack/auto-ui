@@ -1,0 +1,19 @@
+name: "map_chart_narrow"
+version: "0.1.0"
+description: "420x560 narrow-viewport MapChart visual smoke test"
+scene: "ui"
+render: "vue"
+title: "MapChart Narrow"
+desktop: "true"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}
+
+dep map_view {
+    path: "../../packages/map-view"
+}
+
+dep map_chart {
+    path: "../../packages/map-chart"
+}

@@ -1,0 +1,4 @@
+name: "map-chart"
+version: "0.1.0"
+namespace: "auto"
+description: "Official MapChart choropleth package composing map_view + chart_widgets.color_scale (PLAN-152)"

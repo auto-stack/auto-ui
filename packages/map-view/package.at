@@ -1,4 +1,4 @@
 name: "map-view"
-version: "0.1.0"
+version: "0.2.0"
 namespace: "auto"
-description: "Official MapView widget package (PLAN-140)"
+description: "Official MapView widget package (PLAN-140 / PLAN-152 v0.2.0 controlled fills)"

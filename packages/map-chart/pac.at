@@ -1,0 +1,6 @@
+name: "map_chart"
+version: "0.1.0"
+description: "Offline GeoJSON + CSV choropleth MapChart widget composing map_view and chart_widgets.color_scale"
+scene: "ui"
+render: "vue"
+title: "MapChart"

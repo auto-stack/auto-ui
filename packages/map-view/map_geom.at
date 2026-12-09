@@ -15,7 +15,7 @@ fn mv_is_str(v) bool {
 }
 
 fn mv_has(rec, key str) bool {
-    return json.has_key(json.stringify(rec), key)
+    return json.has_key(rec, key)
 }
 
 pub fn mv_clamp_zoom(z float) float {
@@ -53,10 +53,10 @@ pub fn mv_ring_closed(ring List) bool {
     let last = ring[n - 1]
     if !mv_is_arr(first) || !mv_is_arr(last) { return false }
     if first.len() < 2 || last.len() < 2 { return false }
-    let x0 = first[0]
-    let y0 = first[1]
-    let x1 = last[0]
-    let y1 = last[1]
+    let x0 = first[0] + 0.0
+    let y0 = first[1] + 0.0
+    let x1 = last[0] + 0.0
+    let y1 = last[1] + 0.0
     let dx = if x0 > x1 { x0 - x1 } else { x1 - x0 }
     let dy = if y0 > y1 { y0 - y1 } else { y1 - y0 }
     return dx < 0.000001 && dy < 0.000001
@@ -71,10 +71,10 @@ pub fn mv_point_in_ring(px float, py float, ring List) bool {
     while i < n {
         let pi = ring[i]
         let pj = ring[j]
-        let xi = pi[0]
-        let yi = pi[1]
-        let xj = pj[0]
-        let yj = pj[1]
+        let xi = pi[0] + 0.0
+        let yi = pi[1] + 0.0
+        let xj = pj[0] + 0.0
+        let yj = pj[1] + 0.0
         let intersect = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 0.000000001) + xi)
         if intersect {
             inside = !inside
@@ -164,8 +164,8 @@ pub fn mv_validate_geojson(geojson_str str) {
                 if coords.len() < 2 {
                     return { ok: false, error: "map-view: invalid Point coordinates on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
                 }
-                let lon = coords[0]
-                let lat = coords[1]
+                let lon = coords[0] + 0.0
+                let lat = coords[1] + 0.0
                 if lon < -180.0 || lon > 180.0 || lat < -85.0 || lat > 85.0 {
                     return { ok: false, error: "map-view: out-of-bounds coordinates on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
                 }
@@ -186,8 +186,8 @@ pub fn mv_validate_geojson(geojson_str str) {
                             return { ok: false, error: "map-view: unclosed or invalid Polygon ring on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
                         }
                         for pt in ring {
-                            let lon = pt[0]
-                            let lat = pt[1]
+                            let lon = pt[0] + 0.0
+                            let lat = pt[1] + 0.0
                             if lon < -180.0 || lon > 180.0 || lat < -85.0 || lat > 85.0 {
                                 return { ok: false, error: "map-view: out-of-bounds Polygon coord on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
                             }
@@ -217,8 +217,8 @@ pub fn mv_validate_geojson(geojson_str str) {
                                     return { ok: false, error: "map-view: unclosed MultiPolygon ring on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
                                 }
                                 for pt in ring {
-                                    let lon float = pt[0]
-                                    let lat float = pt[1]
+                                    let lon = pt[0] + 0.0
+                                    let lat = pt[1] + 0.0
                                     if lon < -180.0 || lon > 180.0 || lat < -85.0 || lat > 85.0 {
                                         return { ok: false, error: "map-view: out-of-bounds MultiPolygon coord on " + fid, empty: true, points: [], polys: [], items: [], fitLon: 0.0, fitLat: 20.0, fitZoom: 1.0 }
                                     }
@@ -268,20 +268,138 @@ pub fn mv_validate_geojson(geojson_str str) {
     }
 }
 
-pub fn mv_hit_test(points List, polys List, lon float, lat float) str {
-    for pt in points {
-        let px = pt.lon
-        let py = pt.lat
+pub fn mv_hit_test(in_points List, in_polys List, lon float, lat float) str {
+    for pt in in_points {
+        let px = pt.lon + 0.0
+        let py = pt.lat + 0.0
         let dx = if px > lon { px - lon } else { lon - px }
         let dy = if py > lat { py - lat } else { lat - py }
         if dx <= 1.5 && dy <= 1.5 {
             return pt.id
         }
     }
-    for poly in polys {
+    for poly in in_polys {
         if mv_point_in_rings(lon, lat, poly.rings) {
             return poly.id
         }
     }
     return ""
+}
+
+pub fn mv_lookup_poly_style(fills_json str, fid str) {
+    let trimmed = fills_json.trim()
+    if trimmed == "" {
+        return { matched: false, fill: "", missing: false }
+    }
+    try {
+        let arr = json.parse(trimmed)
+        if !mv_is_arr(arr) {
+            return { matched: false, fill: "", missing: false }
+        }
+        for item in arr {
+            if mv_is_obj(item) && mv_has(item, "id") && mv_is_str(item.id) && item.id == fid {
+                var fillCol str = "#93c5fd"
+                if mv_has(item, "fill") && mv_is_str(item.fill) {
+                    let rawFill str = item.fill
+                    if rawFill.trim() != "" {
+                        fillCol = rawFill.trim()
+                    }
+                }
+                var missFlag bool = false
+                if mv_has(item, "missing") {
+                    missFlag = item.missing == true
+                }
+                return { matched: true, fill: fillCol, missing: missFlag }
+            }
+        }
+    } catch {}
+    return { matched: false, fill: "", missing: false }
+}
+
+pub fn mv_poly_styles_summary(in_poly_paths List) str {
+    var out str = ""
+    for p in in_poly_paths {
+        let seg str = f"${p.id}:${p.fill}:${p.stroke}:${p.strokeDash}"
+        if out == "" {
+            out = seg
+        } else {
+            out = out + "|" + seg
+        }
+    }
+    return out
+}
+
+pub fn mv_build_poly_paths(in_polys List, in_lon float, in_lat float, in_zoom float, in_selected_id str, in_fills_json str) List {
+    var outPolys List = []
+    for poly in in_polys {
+        var d str = ""
+        for ring in poly.rings {
+            var ri int = 0
+            for pt in ring {
+                let pLon = pt[0] + 0.0
+                let pLat = pt[1] + 0.0
+                let px = mv_project_x(pLon, in_lon, in_zoom)
+                let py = mv_project_y(pLat, in_lat, in_zoom)
+                if ri == 0 {
+                    d = d + f"M ${px} ${py}"
+                } else {
+                    d = d + f" L ${px} ${py}"
+                }
+                ri = ri + 1
+            }
+            d = d + " Z "
+        }
+        let isSel = poly.id == in_selected_id
+        let st = mv_lookup_poly_style(in_fills_json, poly.id)
+        var fillStr str = if isSel { "#2563eb" } else { "#93c5fd" }
+        var strokeStr str = if isSel { "#1d4ed8" } else { "#3b82f6" }
+        var strokeW str = "1.5"
+        var opacityStr str = "0.45"
+        var dashStr str = ""
+        if st.matched {
+            fillStr = st.fill
+            if isSel {
+                strokeStr = "#0f172a"
+                strokeW = "3"
+            } else {
+                strokeStr = if st.missing { "#94a3b8" } else { "#ffffff" }
+                strokeW = "1.5"
+                if st.missing {
+                    dashStr = "4 2"
+                }
+            }
+            opacityStr = if st.missing { "0.55" } else { "0.85" }
+        }
+        outPolys.push({
+            id: poly.id,
+            name: poly.name,
+            d: d,
+            fill: fillStr,
+            stroke: strokeStr,
+            strokeWidth: strokeW,
+            fillOpacity: opacityStr,
+            strokeDash: dashStr
+        })
+    }
+    return outPolys
+}
+
+pub fn mv_build_point_markers(in_points List, in_lon float, in_lat float, in_zoom float, in_selected_id str) List {
+    var outPts List = []
+    for p in in_points {
+        let mLon = p.lon + 0.0
+        let mLat = p.lat + 0.0
+        let cx = mv_project_x(mLon, in_lon, in_zoom)
+        let cy = mv_project_y(mLat, in_lat, in_zoom)
+        let isSel = p.id == in_selected_id
+        outPts.push({
+            id: p.id,
+            name: p.name,
+            cx: f"${cx}",
+            cy: f"${cy}",
+            r: if isSel { "7" } else { "5" },
+            fill: if isSel { "#dc2626" } else { "#2563eb" }
+        })
+    }
+    return outPts
 }

@@ -2,7 +2,7 @@
 
 > 2026-11-30 交付更新：PLAN-090 r3 已交付 Windows 原生 VM 与 Vue；Linux 原生后续见 CL-17。
 
-> 版本 r15，2026-12-07。主责 auto-ui。127–130、137–140 和 147 已归档。148–152 已立项，接续顺序、可并行项和参考图见 §3.6。平台补验按归档和债务记录跟踪。
+> 版本 r16，2026-12-09。主责 auto-ui。127–130、137–140、147–152 均已交付并归档。接续顺序与实测收据见 §3.6 及变更记录。平台补验按归档和债务记录跟踪。
 
 以已有组件、示例和应用中的重复实现为起点，将常见交互收成正式组件。优先解决文件选择、树导航和分页的复用，让普通用户、MCP 和无人值守测试使用同一套可见控件。组件负责交互和状态合同，应用负责数据、文件写入、导入事务和业务权限。
 
@@ -59,7 +59,7 @@
 | CL-29 | ComboBox 可搜索选择框 | 内置 combobox/autocomplete、画廊 Popover + Command、096 键盘与代际 | 受控单选、过滤与清空、稳定 ID、中文和键盘。先验 AutoCharts CSV 列映射 | [PLAN-137](../../plans/archived/137-searchable-combobox.md)，已交付 `d7668f7a`（`packages/searchable-select/`） |
 | CL-30 | FormField 共用表单字段 | 内置 form 族、094 PromptDialog、092 PropertyInspector、087/128 正式字段 | 标签、必填、说明、错误关联与校验焦点。组合 137 的最终联验待其包可用 | [PLAN-138](../../plans/archived/138-form-field.md)，已交付 `a90b7b60`（`packages/form-field/`） |
 | CL-31 | 正式图表包与共用容器 | 024、107 双端收据、AutoCharts 的柱图与 SVG 校验 | 139 发布折线、面积、柱状和环形图。147 已交连续坐标和 AutoCharts 双列映射，148–151 沿正式包扩展 | [PLAN-139](../../plans/archived/139-official-chart-widgets.md) 已归档 `1af0ac8e`。[PLAN-147](../../plans/archived/147-scatter-chart-and-autocharts.md) 已归档（AutoUI `d74cf9c3` / AutoCharts `8897f2c`）。148–151 见 §3.6 |
-| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、MapView 区域命中、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择。MapChart 利用热力图色阶编码区域指标 | [PLAN-140 MapView](../../plans/archived/140-map-view-and-autoweather.md) 已归档（AutoUI `4908ecb1` / AutoWeather `3ab34ed`）。[PLAN-152](../../plans/152-map-chart-and-autocharts.md) r1、0/7 |
+| CL-32 | MapView / MapChart 地理地图 | AutoWeather 城市 ID 与经纬度、MapView 区域命中、139 图例与提示 | MapView 离线浏览与 AutoWeather 双向选择。MapChart 复用 151 色阶与 MapView 受控填色接缝 | [PLAN-140 MapView](../../plans/archived/140-map-view-and-autoweather.md)（AutoUI `4908ecb1` / AutoWeather `3ab34ed`）与 [PLAN-152 MapChart](../../plans/archived/152-map-chart-and-autocharts.md)（`map_view` 0.2.0 / `map_chart` 0.1.0）均已归档 |
 
 未标外仓的复用定位均为本仓相对路径：示例在 `examples/ui/`，schema 在 `crates/auto-ui-compiler/schema/aura.at`。Reader外仓只读来源在095/097 §4列出完整位置和版本。Blueprint 单源仍是语言仓 `packages/blueprints`，不得因抽取 UI 包而产生第二份可编辑通用工具实现。
 
@@ -149,7 +149,7 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 | 可与 1 并行 | Sparkline 迷你趋势图 | AutoMonitor 每核 CPU 的滚动序列、固定值域、最新值和缺测断线 | [PLAN-149](../../plans/archived/149-sparkline-and-automonitor.md)（已归档 `chart_widgets` 0.4.0） · [参考图](assets/chart-sparkline-reference-v1.png) |
 | 2 | ComboChart 柱线组合图 | 148 合入后接续 AutoCharts 的映射/工程写面，首版单类别轴和同单位 Y 轴 | [PLAN-150](../../plans/archived/150-combo-chart-and-autocharts.md)（已归档 `chart_widgets` 0.5.0） · [参考图](assets/chart-combo-reference-v1.png) |
 | 3 | Heatmap 热力图 | 实际测试收据生成二维耗时矩阵；交付共享色阶。只依赖 139，公共文件协调后可提前做 | [PLAN-151](../../plans/archived/151-heatmap-and-color-scale.md)（已归档 `chart_widgets` 0.6.0） · [参考图](assets/chart-heatmap-reference-v1.png) |
-| 4 | MapChart 地理统计地图 | 139/140 已交，等 151 的色阶与 150 的 AutoCharts 写面落地后，接入离线 GeoJSON/CSV 区域指标 | [PLAN-152](../../plans/152-map-chart-and-autocharts.md) · [参考图](assets/chart-map-chart-reference-v1.png) |
+| 4 | MapChart 地理统计地图 | 139/140/150/151 已交，组合 `map-view` 0.2.0 + `color_scale` 接入离线 GeoJSON/CSV 区域指标 | [PLAN-152](../../plans/archived/152-map-chart-and-autocharts.md)（已归档 `map-view` 0.2.0 / `map-chart` 0.1.0） · [参考图](assets/chart-map-chart-reference-v1.png) |
 
 饼图和水平条形图分别沿环形和柱状几何做变体。箱线、K 线和桑基继续按消费者需求排序。
 
@@ -158,7 +158,7 @@ CollectionView 与 Thumbnail 由正式包提供。AssetBrowser 在 091 交付基
 ### 3.7 地理地图接续
 
 - **MapView 已交付。** [PLAN-140](../../plans/archived/140-map-view-and-autoweather.md) 用本地 GeoJSON 显示点和区域，接入 AutoWeather 的城市列表。应用提供城市 ID、经纬度与天气数据。在线瓦片、地址搜索、导航与实时定位按产品需要扩展。[AutoWeather 城市模型](../../../../auto-weather/src/front/app.at) · [MapView 规范](../../specs/ui/map-view.md)
-- **MapChart 已立项。** AutoCharts 用稳定区域 ID 把 CSV 指标匹配到区域，显示分级颜色、图例、区域名和具体数值，区分缺失值与零。MapView 继续承担地理投影与要素命中，图表侧复用 151 的色阶和数据提示。[PLAN-152](../../plans/152-map-chart-and-autocharts.md)
+- **MapChart 已交付。** [PLAN-152](../../plans/archived/152-map-chart-and-autocharts.md) 在 `packages/map-chart/`（`map_chart` 0.1.0）组合 `packages/map-view/` 0.2.0 的 `polyFillsJson` 受控填色接缝与 `packages/chart-widgets/color_scale.at`（PLAN-151），按 CSV 文本 ID 精确匹配 GeoJSON Feature string ID（区分 `"01"` 与 `"1"`）、分离缺测与 `"0"`、输出未知 ID 诊断与 `staleLock` 保护，并在 AutoCharts 新增离线本地 GeoJSON 导入与 `"Map"` 页签。[MapChart 规范](../../specs/ui/map-chart.md) · [MapView 规范](../../specs/ui/map-view.md)
 - **验收用离线夹具。** Windows、Linux 原生 VM 与生成 Vue 使用同一份固定地理数据。为缩放、适应范围和地点/区域选择提供可发现的按钮或列表，键盘及 MCP 可读回地理要素 ID、视口和数值。无人值守验证数据替换后旧动作拒绝、缺失数据反馈、关闭重开及资源回收。在线图源由使用方提供，离线门可在无网络下独立运行。
 
 ## 4. 统一组件合同
@@ -235,3 +235,4 @@ Q-01 原始消费证据现可在Reader主检出的[实测报告及同目录截�
 | 2026-12-09 | PLAN-149 Sparkline 迷你趋势图与 AutoMonitor 每核 CPU 交付 | `chart_widgets` 0.4.0（`packages/chart-widgets/sparkline.at`，与 `auto-monitor/vendor/chart_widgets/` 12 文件 SHA-256 逐字节一致）；修复 `checked_widget_view.js` 压缩 VIEW 帧解码与 `checkedBackendTarget` 查询串校验；为 `auto-ui-tool` 增加 `gen-vue [dir]` 以解除 Linux `--prepare` 依赖 Windows ACE host 阻塞。`chart_widgets_package` 12/12、`auto-monitor` `ace_acceptance.py` 4/4 & `probe_sparkline.py`（确定性 Vue 缺测 2 段 + 真实 sysinfo Native）及 Win Native / Win Vue (PW+MCP) / Linux Native (Aunix Wayland 12/12) / Linux Vue (WSL glibc-2.35 + PW+MCP) 四轨全部实测通过并归档。 |
 | 2026-12-09 | PLAN-150 ComboChart 柱线组合图与 AutoCharts 消费交付 | `chart_widgets` 0.5.0（`packages/chart-widgets/combo_chart.at`，与 `auto-charts/vendor/chart_widgets/` 13 文件 SHA-256 逐字节一致）；`auto-ui-tool` 新增 `serve-back <api.at> [port]`；AutoCharts 补齐命名记录 `SampleRec`/`HeaderRow`、Combo 三列映射与 `/api/v1/combo/{validate,save,export}`（schema v4）并修复 `ComboChart` SVG 位置式 `text` 跨 `gen-vue`/ACE 兼容。`chart_widgets_package` 14/14、`auto-charts` `ace_acceptance.py` 5/5 & `probe_combo.py`（SVG 几何/XML 转义独立对账 + Vue PW E2E）及 Win Native / Win Vue (PW+MCP) / Linux Native (Aunix Wayland 14/14+file_dialog) / Linux Vue (WSL glibc-2.35 + PW+MCP) 四轨全部实测通过并归档。 |
 | 2026-12-09 | PLAN-151 Heatmap 热力图与共享 `color_scale` 交付（并签发给 PLAN-152 `MapChart`） | `chart_widgets` 0.6.0（`packages/chart-widgets/color_scale.at` 纯色阶模块 + `packages/chart-widgets/heatmap.at`），新增 `examples/chart-widgets-heatmap/` 与真实收据消费矩阵 `tests/product/build_receipt_matrix.py` -> `examples/chart-widgets-receipt-matrix/`，扩展 `chart-widgets-narrow` `Heatmap` 页签及 `verify_chart_widgets.py` 跨端验证。`chart_widgets_package` 16/16（`v01..v16`）、Win Native VM（5 用例 ≤8.4s）、Win Vue（PW 1.5s / MCP ≤7.5s）、WSL Ubuntu-22.04 Vue（PW 1.4s / MCP ≤5.8s）、Linux Native Aunix Wayland（全阶段通过，0 残留进程）四轨全部实测通过并归档。 |
+| 2026-12-09 | PLAN-152 MapChart 地理统计地图与 AutoCharts 区域值交付（全系列图表计划收官） | `packages/map-view` 0.2.0（新增可选 `polyFillsJson` 受控多边形填色接缝与 `polyStylesSummary`，选中描边 `#0f172a` 下保持统计填色，兼容 PLAN-140 / `auto-weather`）、`packages/map-chart` 0.1.0（组合 `map_view` + `chart_widgets.color_scale`，精确 ID 关联 `"01"!="1"`、零值/缺测分离、未知 ID 诊断、`staleLock` 保护、键盘与双向修订门控联动）、`examples/map-chart-{demo,narrow}/`；AutoCharts 同步 `vendor/{chart-widgets,map-view,map-chart}` 21 文件 SHA-256 逐字节一致，新增离线 `POST /api/v1/map/geojson`（≤2 MiB，0 外网请求）与 `"Map"` 页签（`csv.at` 严格 RFC 8259 数字判定保真前导零字符串 ID）。`map_view_component` 5/5、`map_chart_package` 3/3、`chart_widgets_package` 16/16（含 `>=4 MiB` `App.ace.js` 拆包校验）、AutoCharts `ace_acceptance.py` 5/5 & `probe_map.py --rebuild-vue` (`external_requests: 0`) 及 Win Native (≤8.516s) + `verify_map_view` 3/3 (≤4.216s) / Win Vue (PW ≤1.518s, MCP ≤4.72s) / Linux Native Aunix Wayland (3.57s / 4.099s / 1.476s, 0 残留进程) / WSL Ubuntu-22.04 Vue (PW ≤1.637s, MCP ≤4.202s) 四轨全部实测通过并归档。 |

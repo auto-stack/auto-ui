@@ -1,0 +1,1109 @@
+// packages/map-chart/map_chart.at — 离线 GeoJSON + CSV 地理统计地图组件（PLAN-152）
+//
+// 组合 `@auto/map-view` 0.2.0 受控多边形填色接缝与 `@auto/chart-widgets` color_scale 离散色阶：
+// - 按 GeoJSON Feature string ID 与 CSV 文本 ID 精确关联（严格保留大小写与前导零，如 "01" != "1"）；
+// - 拒绝重复有效 CSV ID、非法值、非法色阶或非法 GeoJSON，保留最后有效矩阵与地图几何并锁定操作；
+// - 未知 CSV ID 给出数量诊断，缺测行与合法数值 "0" 严格分离并显示图例与交互读回；
+// - 地图画布点击、区域列表按钮、2D 键盘焦点与 MCP 共用同一修订门控选择路径。
+
+use auto.json
+use chart_widgets.color_scale: color_scale_validate, color_scale_is_missing, color_scale_bin, color_scale_color, color_scale_bin_range, color_scale_legend_summary
+use chart_widgets.chart_geom: dec_valid, parse_decimal
+use map_view.map_geom: mv_validate_geojson
+
+pub type MapRegionRow {
+    id str
+    name str
+    kind str
+    rawVal str
+    dispVal str
+    binIdx int
+    binRange str
+    fillColor str
+    isMissing bool
+    actionId str
+    btnLabel str
+    readout str
+}
+
+pub type MapLegendBin {
+    idx int
+    color str
+    rangeText str
+}
+
+fn mc_esc(raw str) str {
+    return ("" + raw).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+fn mc_action_sep(payload str) int {
+    var s str = "" + payload
+    var n int = s.len()
+    var i int = n - 1
+    while i >= 0 {
+        if s.substr(i, 1) == "@" {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn mc_action_id(payload str) str {
+    var pos int = mc_action_sep(payload)
+    if pos < 0 { return "" }
+    return ("" + payload).substr(0, pos)
+}
+
+fn mc_digits_nonneg(raw str) int {
+    var s str = raw.trim()
+    var n int = s.len()
+    if n == 0 { return -999999 }
+    var out int = 0
+    var i int = 0
+    while i < n {
+        var ch str = s.substr(i, 1)
+        var d int = -1
+        if ch == "0" { d = 0 }
+        if ch == "1" { d = 1 }
+        if ch == "2" { d = 2 }
+        if ch == "3" { d = 3 }
+        if ch == "4" { d = 4 }
+        if ch == "5" { d = 5 }
+        if ch == "6" { d = 6 }
+        if ch == "7" { d = 7 }
+        if ch == "8" { d = 8 }
+        if ch == "9" { d = 9 }
+        if d < 0 { return -999999 }
+        out = out * 10 + d
+        i = i + 1
+    }
+    return out
+}
+
+fn mc_action_rev(payload str) int {
+    var pos int = mc_action_sep(payload)
+    if pos < 0 { return -999999 }
+    var s str = "" + payload
+    var tail str = s.substr(pos + 1, s.len() - pos - 1)
+    return mc_digits_nonneg(tail)
+}
+
+fn mc_find_str(items List<str>, target str) int {
+    var idx int = 0
+    for it in items {
+        if it == target {
+            return idx
+        }
+        idx = idx + 1
+    }
+    return -1
+}
+
+fn mc_readout(rid str, rname str, rawVal str, binRange str, unit str, missingLabel str, isMissing bool, hasCsvRow bool) str {
+    var head str = rid + " (" + rname + "): "
+    if isMissing {
+        var why str = if hasCsvRow { missingLabel } else { "无匹配记录" }
+        return head + missingLabel + " (" + why + ")"
+    }
+    var valTxt str = rawVal
+    if unit != "" {
+        valTxt = valTxt + " " + unit
+    }
+    return head + valTxt + " " + binRange
+}
+
+fn mc_build_legend(breaksText List<str>, colors List<str>) List<MapLegendBin> {
+    var legList List<MapLegendBin> = []
+    var bi int = 0
+    var nBins int = colors.len()
+    while bi < nBins {
+        var colHex str = colors[bi].trim()
+        var rangeTxt str = color_scale_bin_range(bi, breaksText)
+        legList.push(MapLegendBin {
+            idx: bi,
+            color: colHex,
+            rangeText: rangeTxt
+        })
+        bi = bi + 1
+    }
+    return legList
+}
+
+widget MapChart (instanceId: str = "map-chart", geojson: str = "", keysText: List<str> = [], rowsText: List = [], idKey: str = "id", valueKey: str = "value", breaksText: List<str> = [], colors: List<str> = [], unit: str = "", missingLabel: str = "缺测", missingColor: str = "#e2e8f0", centerLon: float = 0.0, centerLat: float = 20.0, zoom: float = 1.0, selectedId: str = "", datasetRevision: int = 1, title: str = "MapChart", emptyLabel: str = "暂无地理统计数据") {
+    use { package: map_view from "../map-view" }
+    use { package: chart_widgets from "../chart-widgets" }
+
+    msg {
+        Init,
+        Tick,
+        Sync,
+        ApplyDataset,
+        FocusPrev,
+        FocusNext,
+        CommitFocus,
+        SelectRegion(str),
+        RegionSelectionRequested(str),
+        ClearSelection(int),
+        OnMapSelReq(str),
+        OnMapViewReq(str),
+        "regionSelectionRequested"(str)
+    }
+
+    model {
+        activeRevision int = 1
+        activeInstance str = "map-chart"
+        activeTitle str = "MapChart"
+        activeEmptyLabel str = "暂无地理统计数据"
+        activeMissingLabel str = "缺测"
+        activeMissingColor str = "#e2e8f0"
+        clearBtnLabel str = "清除选择(map-chart)"
+
+        activeGeojson str = ""
+        activeFillsJson str = ""
+        activeLon float = 0.0
+        activeLat float = 20.0
+        activeZoom float = 1.0
+        viewportSummary str = "Zoom 1.0x | (0.0, 20.0)"
+
+        lastGeojson str = "__uninit__"
+        lastRev int = -999
+        lastSelectedProp str = "__uninit__"
+
+        regions List<MapRegionRow> = []
+        legendBins List<MapLegendBin> = []
+        regionCount int = 0
+        unknownIdCount int = 0
+        unknownSummary str = ""
+        fillsSummary str = ""
+        legendSummary str = ""
+
+        emptyData bool = true
+        hasValidResult bool = false
+        paramError bool = false
+        staleLock bool = false
+        errorText str = ""
+
+        hasFocus bool = false
+        focusedIdx int = -1
+        focusedId str = ""
+        focusedReadout str = ""
+
+        hasSelection bool = false
+        activeSelectedId str = ""
+        selectedReadout str = "未选区域"
+    }
+
+    watch {
+        .geojson, .keysText, .rowsText, .idKey, .valueKey, .breaksText, .colors, .unit, .missingLabel, .missingColor, .centerLon, .centerLat, .zoom, .selectedId, .datasetRevision, .title, .emptyLabel -> {
+            .activeTitle = if .title.trim() != "" { .title.trim() } else { "MapChart" }
+            .activeEmptyLabel = if .emptyLabel.trim() != "" { .emptyLabel.trim() } else { "暂无地理统计数据" }
+            .activeMissingLabel = if .missingLabel.trim() != "" { .missingLabel.trim() } else { "缺测" }
+            .activeMissingColor = if .missingColor.trim() != "" { .missingColor.trim() } else { "#e2e8f0" }
+            if .geojson != .lastGeojson || .datasetRevision != .lastRev {
+                .lastGeojson = .geojson
+                .lastRev = .datasetRevision
+
+                var errMsg str = color_scale_validate(.breaksText, .colors)
+                var gjTrim str = .geojson.trim()
+                if errMsg == "" && gjTrim == "" {
+                    .paramError = false
+                    .errorText = ""
+                    .staleLock = false
+                    .activeRevision = .datasetRevision
+                    .activeGeojson = ""
+                    .activeLon = .centerLon
+                    .activeLat = .centerLat
+                    .activeZoom = .zoom
+                    .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+                    .activeFillsJson = ""
+                    .fillsSummary = ""
+                    .legendSummary = color_scale_legend_summary(.breaksText, .colors)
+                    .unknownIdCount = 0
+                    .unknownSummary = ""
+                    .regions = []
+                    .legendBins = []
+                    .regionCount = 0
+                    .emptyData = true
+                    .hasValidResult = false
+                    .hasFocus = false
+                    .focusedIdx = -1
+                    .focusedId = ""
+                    .focusedReadout = ""
+                    .hasSelection = false
+                    .activeSelectedId = ""
+                    .selectedReadout = "未选区域"
+                } else {
+                    var gjEmpty bool = true
+                    var gjItems List = []
+                    if errMsg == "" {
+                        let gjRes = mv_validate_geojson(.geojson)
+                        let gjOk bool = gjRes.ok == true
+                        if !gjOk {
+                            errMsg = "" + gjRes.error
+                        } else {
+                            gjEmpty = gjRes.empty == true
+                            gjItems = gjRes.items
+                        }
+                    }
+
+                    var wantIdKey str = .idKey.trim()
+                    var wantValKey str = .valueKey.trim()
+                    if errMsg == "" && (wantIdKey == "" || wantValKey == "") {
+                        errMsg = "区域 ID 列与数值列名不能为空"
+                    }
+
+                    var idCol int = mc_find_str(.keysText, wantIdKey)
+                    var valCol int = mc_find_str(.keysText, wantValKey)
+                    if errMsg == "" && (.rowsText.len() > 0 || .keysText.len() > 0) {
+                        if idCol < 0 {
+                            errMsg = "CSV 缺少区域 ID 列: " + wantIdKey
+                        } else {
+                            if valCol < 0 {
+                                errMsg = "CSV 缺少数值列: " + wantValKey
+                            }
+                        }
+                    }
+
+                    var csvIds List<str> = []
+                    var csvVals List<str> = []
+                    var csvBins List<int> = []
+                    if errMsg == "" {
+                        for row in .rowsText {
+                            var rId str = ""
+                            var rVal str = ""
+                            var ci int = 0
+                            for cell in row {
+                                if ci == idCol { rId = ("" + cell).trim() }
+                                if ci == valCol { rVal = ("" + cell).trim() }
+                                ci = ci + 1
+                            }
+                            if rId == "" {
+                                errMsg = "CSV 存在空区域 ID"
+                                break
+                            }
+                            if mc_find_str(csvIds, rId) >= 0 {
+                                errMsg = "CSV 区域 ID 重复: " + rId
+                                break
+                            }
+                            var bIdx int = color_scale_bin(rVal, .breaksText)
+                            if bIdx == -2 {
+                                errMsg = "CSV 区域数值非法: " + rId + "=" + rVal
+                                break
+                            }
+                            csvIds.push(rId)
+                            csvVals.push(rVal)
+                            csvBins.push(bIdx)
+                        }
+                    }
+
+                    if errMsg != "" {
+                        .paramError = true
+                        .errorText = errMsg
+                        .staleLock = true
+                        if !.hasValidResult {
+                            .emptyData = true
+                            .regions = []
+                            .legendBins = []
+                            .regionCount = 0
+                            .unknownIdCount = 0
+                            .unknownSummary = ""
+                            .fillsSummary = ""
+                        }
+                    } else {
+                        var legSum str = color_scale_legend_summary(.breaksText, .colors)
+                        if gjEmpty {
+                            .paramError = false
+                            .errorText = ""
+                            .staleLock = false
+                            .activeRevision = .datasetRevision
+                            .activeGeojson = .geojson
+                            .activeLon = .centerLon
+                            .activeLat = .centerLat
+                            .activeZoom = .zoom
+                            .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+                            .activeFillsJson = "[]"
+                            .fillsSummary = ""
+                            .legendSummary = legSum
+                            .unknownIdCount = csvIds.len()
+                            .unknownSummary = if csvIds.len() > 0 { "未知 CSV 区域 ID: " + csvIds.len().to_string() + " 条" } else { "" }
+                            .regions = []
+                            .legendBins = mc_build_legend(.breaksText, .colors)
+                            .regionCount = 0
+                            .emptyData = true
+                            .hasValidResult = false
+                            .hasFocus = false
+                            .focusedIdx = -1
+                            .focusedId = ""
+                            .focusedReadout = ""
+                            .hasSelection = false
+                            .activeSelectedId = ""
+                            .selectedReadout = "未选区域"
+                        } else {
+                            var missTok str = .activeMissingLabel
+                            var missHex str = .activeMissingColor
+                            var unitTxt str = .unit.trim()
+                            var revStr str = .datasetRevision.to_string()
+
+                            var featIds List<str> = []
+                            var outRegions List<MapRegionRow> = []
+                            var fillsParts str = "["
+                            var fSum str = ""
+                            var fi int = 0
+
+                            for item in gjItems {
+                                var fid str = "" + item.id
+                                var fname str = "" + item.name
+                                var fkind str = "" + item.kind
+                                featIds.push(fid)
+
+                                var csvPos int = mc_find_str(csvIds, fid)
+                                var hasCsv bool = csvPos >= 0
+                                var rawV str = ""
+                                var bIdx2 int = -1
+                                var isMiss bool = true
+                                var dispV str = "—"
+                                if hasCsv {
+                                    rawV = csvVals[csvPos]
+                                    bIdx2 = csvBins[csvPos]
+                                    isMiss = bIdx2 == -1
+                                    if !isMiss {
+                                        dispV = "" + rawV
+                                        if unitTxt != "" {
+                                            dispV = dispV + " " + unitTxt
+                                        }
+                                    }
+                                }
+                                var bRange str = color_scale_bin_range(bIdx2, .breaksText)
+                                var fCol str = color_scale_color(bIdx2, .colors, missHex)
+                                var roTxt str = mc_readout(fid, fname, rawV, bRange, unitTxt, missTok, isMiss, hasCsv)
+                                var actId str = fid + "@" + revStr
+                                var btnTxt str = fname + " (" + fid + "): " + dispV
+
+                                outRegions.push(MapRegionRow {
+                                    id: fid,
+                                    name: fname,
+                                    kind: fkind,
+                                    rawVal: rawV,
+                                    dispVal: dispV,
+                                    binIdx: bIdx2,
+                                    binRange: bRange,
+                                    fillColor: fCol,
+                                    isMissing: isMiss,
+                                    actionId: actId,
+                                    btnLabel: btnTxt,
+                                    readout: roTxt
+                                })
+
+                                var missJson str = if isMiss { "true" } else { "false" }
+                                var objTxt str = "{\"id\":\"" + mc_esc(fid) + "\",\"fill\":\"" + mc_esc(fCol) + "\",\"missing\":" + missJson + "}"
+                                if fi > 0 {
+                                    fillsParts = fillsParts + ","
+                                }
+                                fillsParts = fillsParts + objTxt
+
+                                var segTxt str = fid + ":" + bIdx2.to_string() + ":" + fCol + ":" + (if isMiss { "MISSING" } else { rawV })
+                                if fSum == "" {
+                                    fSum = segTxt
+                                } else {
+                                    fSum = fSum + "|" + segTxt
+                                }
+                                fi = fi + 1
+                            }
+                            fillsParts = fillsParts + "]"
+
+                            var unkCount int = 0
+                            var unkSample str = ""
+                            for cid in csvIds {
+                                if mc_find_str(featIds, cid) < 0 {
+                                    unkCount = unkCount + 1
+                                    if unkSample == "" {
+                                        unkSample = cid
+                                    } else {
+                                        if unkCount <= 3 {
+                                            unkSample = unkSample + ", " + cid
+                                        }
+                                    }
+                                }
+                            }
+                            var unkSum str = ""
+                            if unkCount > 0 {
+                                unkSum = "未知 CSV 区域 ID: " + unkCount.to_string() + " 条 (" + unkSample + ")"
+                            }
+
+                            .activeRevision = .datasetRevision
+                            .paramError = false
+                            .errorText = ""
+                            .staleLock = false
+                            .activeGeojson = .geojson
+                            .activeLon = .centerLon
+                            .activeLat = .centerLat
+                            .activeZoom = .zoom
+                            .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+                            .activeFillsJson = fillsParts
+                            .fillsSummary = fSum
+                            .legendSummary = legSum
+                            .unknownIdCount = unkCount
+                            .unknownSummary = unkSum
+                            .legendBins = mc_build_legend(.breaksText, .colors)
+                            var wRegCount int = outRegions.len()
+                            .regions = outRegions
+                            .regionCount = wRegCount
+                            .emptyData = false
+                            .hasValidResult = true
+                            .hasFocus = false
+                            .focusedIdx = -1
+                            .focusedId = ""
+                            .focusedReadout = ""
+                            .hasSelection = false
+                            .activeSelectedId = ""
+                            .selectedReadout = "未选区域"
+                            var wantSel str = .selectedId.trim()
+                            var ri int = 0
+                            for r0 in .regions {
+                                if ri == 0 {
+                                    .hasFocus = true
+                                    .focusedIdx = 0
+                                    .focusedId = r0.id
+                                    .focusedReadout = r0.readout
+                                }
+                                if wantSel != "" && r0.id == wantSel {
+                                    .hasSelection = true
+                                    .activeSelectedId = r0.id
+                                    .selectedReadout = r0.readout
+                                }
+                                ri = ri + 1
+                            }
+                        }
+                    }
+                }
+            } else {
+                if .selectedId != .lastSelectedProp {
+                    .lastSelectedProp = .selectedId
+                    if !.staleLock && !.paramError {
+                        var want str = .selectedId.trim()
+                        if want == "" {
+                            .hasSelection = false
+                            .activeSelectedId = ""
+                            .selectedReadout = "未选区域"
+                        } else {
+                            var ri int = 0
+                            for r1 in .regions {
+                                if r1.id == want {
+                                    .hasFocus = true
+                                    .focusedIdx = ri
+                                    .focusedId = r1.id
+                                    .focusedReadout = r1.readout
+                                    .hasSelection = true
+                                    .activeSelectedId = r1.id
+                                    .selectedReadout = r1.readout
+                                    break
+                                }
+                                ri = ri + 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    on {
+        .Init -> {
+            .activeInstance = .instanceId
+            .activeTitle = if .title.trim() != "" { .title.trim() } else { "MapChart" }
+            .activeEmptyLabel = if .emptyLabel.trim() != "" { .emptyLabel.trim() } else { "暂无地理统计数据" }
+            .activeMissingLabel = if .missingLabel.trim() != "" { .missingLabel.trim() } else { "缺测" }
+            .activeMissingColor = if .missingColor.trim() != "" { .missingColor.trim() } else { "#e2e8f0" }
+            .clearBtnLabel = "清除选择(" + .activeInstance + ")"
+            .activeRevision = .datasetRevision
+            .lastGeojson = "__uninit__"
+            .lastRev = -999
+            .lastSelectedProp = .selectedId
+            .ApplyDataset()
+        }
+
+        .Tick -> {
+            .Sync()
+        }
+
+        .Sync -> {
+            .activeTitle = if .title.trim() != "" { .title.trim() } else { "MapChart" }
+            .activeEmptyLabel = if .emptyLabel.trim() != "" { .emptyLabel.trim() } else { "暂无地理统计数据" }
+            .activeMissingLabel = if .missingLabel.trim() != "" { .missingLabel.trim() } else { "缺测" }
+            .activeMissingColor = if .missingColor.trim() != "" { .missingColor.trim() } else { "#e2e8f0" }
+            if .geojson != .lastGeojson || .datasetRevision != .lastRev {
+                .ApplyDataset()
+            } else {
+                if .selectedId != .lastSelectedProp {
+                    .lastSelectedProp = .selectedId
+                    if .staleLock || .paramError { return }
+                    var want str = .selectedId.trim()
+                    if want == "" {
+                        .hasSelection = false
+                        .activeSelectedId = ""
+                        .selectedReadout = "未选区域"
+                        return
+                    }
+                    var ri int = 0
+                    for r1 in .regions {
+                        if r1.id == want {
+                            .hasFocus = true
+                            .focusedIdx = ri
+                            .focusedId = r1.id
+                            .focusedReadout = r1.readout
+                            .hasSelection = true
+                            .activeSelectedId = r1.id
+                            .selectedReadout = r1.readout
+                            return
+                        }
+                        ri = ri + 1
+                    }
+                }
+            }
+        }
+
+        .ApplyDataset -> {
+            .lastGeojson = .geojson
+            .lastRev = .datasetRevision
+
+            var errMsg str = color_scale_validate(.breaksText, .colors)
+            var gjTrim str = .geojson.trim()
+            if errMsg == "" && gjTrim == "" {
+                .paramError = false
+                .errorText = ""
+                .staleLock = false
+                .activeRevision = .datasetRevision
+                .activeGeojson = ""
+                .activeLon = .centerLon
+                .activeLat = .centerLat
+                .activeZoom = .zoom
+                .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+                .activeFillsJson = ""
+                .fillsSummary = ""
+                .legendSummary = color_scale_legend_summary(.breaksText, .colors)
+                .unknownIdCount = 0
+                .unknownSummary = ""
+                .regions = []
+                .legendBins = []
+                .regionCount = 0
+                .emptyData = true
+                .hasValidResult = false
+                .hasFocus = false
+                .focusedIdx = -1
+                .focusedId = ""
+                .focusedReadout = ""
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选区域"
+                return
+            }
+
+            var gjEmpty bool = true
+            var gjItems List = []
+            if errMsg == "" {
+                let gjRes = mv_validate_geojson(.geojson)
+                let gjOk bool = gjRes.ok == true
+                if !gjOk {
+                    errMsg = "" + gjRes.error
+                } else {
+                    gjEmpty = gjRes.empty == true
+                    gjItems = gjRes.items
+                }
+            }
+
+            var wantIdKey str = .idKey.trim()
+            var wantValKey str = .valueKey.trim()
+            if errMsg == "" && (wantIdKey == "" || wantValKey == "") {
+                errMsg = "区域 ID 列与数值列名不能为空"
+            }
+
+            var idCol int = mc_find_str(.keysText, wantIdKey)
+            var valCol int = mc_find_str(.keysText, wantValKey)
+            if errMsg == "" && (.rowsText.len() > 0 || .keysText.len() > 0) {
+                if idCol < 0 {
+                    errMsg = "CSV 缺少区域 ID 列: " + wantIdKey
+                } else {
+                    if valCol < 0 {
+                        errMsg = "CSV 缺少数值列: " + wantValKey
+                    }
+                }
+            }
+
+            var csvIds List<str> = []
+            var csvVals List<str> = []
+            var csvBins List<int> = []
+            if errMsg == "" {
+                for row in .rowsText {
+                    var rId str = ""
+                    var rVal str = ""
+                    var ci int = 0
+                    for cell in row {
+                        if ci == idCol { rId = ("" + cell).trim() }
+                        if ci == valCol { rVal = ("" + cell).trim() }
+                        ci = ci + 1
+                    }
+                    if rId == "" {
+                        errMsg = "CSV 存在空区域 ID"
+                        break
+                    }
+                    if mc_find_str(csvIds, rId) >= 0 {
+                        errMsg = "CSV 区域 ID 重复: " + rId
+                        break
+                    }
+                    var bIdx int = color_scale_bin(rVal, .breaksText)
+                    if bIdx == -2 {
+                        errMsg = "CSV 区域数值非法: " + rId + "=" + rVal
+                        break
+                    }
+                    csvIds.push(rId)
+                    csvVals.push(rVal)
+                    csvBins.push(bIdx)
+                }
+            }
+
+            if errMsg != "" {
+                .paramError = true
+                .errorText = errMsg
+                .staleLock = true
+                if !.hasValidResult {
+                    .emptyData = true
+                    .regions = []
+                    .legendBins = []
+                    .regionCount = 0
+                    .unknownIdCount = 0
+                    .unknownSummary = ""
+                    .fillsSummary = ""
+                }
+                return
+            }
+
+            var legSum str = color_scale_legend_summary(.breaksText, .colors)
+
+            if gjEmpty {
+                .paramError = false
+                .errorText = ""
+                .staleLock = false
+                .activeRevision = .datasetRevision
+                .activeGeojson = .geojson
+                .activeLon = .centerLon
+                .activeLat = .centerLat
+                .activeZoom = .zoom
+                .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+                .activeFillsJson = "[]"
+                .fillsSummary = ""
+                .legendSummary = legSum
+                .unknownIdCount = csvIds.len()
+                .unknownSummary = if csvIds.len() > 0 { "未知 CSV 区域 ID: " + csvIds.len().to_string() + " 条" } else { "" }
+                .regions = []
+                .legendBins = mc_build_legend(.breaksText, .colors)
+                .regionCount = 0
+                .emptyData = true
+                .hasValidResult = false
+                .hasFocus = false
+                .focusedIdx = -1
+                .focusedId = ""
+                .focusedReadout = ""
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选区域"
+                return
+            }
+
+            var missTok str = .activeMissingLabel
+            var missHex str = .activeMissingColor
+            var unitTxt str = .unit.trim()
+            var revStr str = .datasetRevision.to_string()
+
+            var featIds List<str> = []
+            var outRegions List<MapRegionRow> = []
+            var fillsParts str = "["
+            var fSum str = ""
+            var fi int = 0
+
+            for item in gjItems {
+                var fid str = "" + item.id
+                var fname str = "" + item.name
+                var fkind str = "" + item.kind
+                featIds.push(fid)
+
+                var csvPos int = mc_find_str(csvIds, fid)
+                var hasCsv bool = csvPos >= 0
+                var rawV str = ""
+                var bIdx2 int = -1
+                var isMiss bool = true
+                var dispV str = "—"
+                if hasCsv {
+                    rawV = csvVals[csvPos]
+                    bIdx2 = csvBins[csvPos]
+                    isMiss = bIdx2 == -1
+                    if !isMiss {
+                        dispV = "" + rawV
+                        if unitTxt != "" {
+                            dispV = dispV + " " + unitTxt
+                        }
+                    }
+                }
+                var bRange str = color_scale_bin_range(bIdx2, .breaksText)
+                var fCol str = color_scale_color(bIdx2, .colors, missHex)
+                var roTxt str = mc_readout(fid, fname, rawV, bRange, unitTxt, missTok, isMiss, hasCsv)
+                var actId str = fid + "@" + revStr
+                var btnTxt str = fname + " (" + fid + "): " + dispV
+
+                outRegions.push(MapRegionRow {
+                    id: fid,
+                    name: fname,
+                    kind: fkind,
+                    rawVal: rawV,
+                    dispVal: dispV,
+                    binIdx: bIdx2,
+                    binRange: bRange,
+                    fillColor: fCol,
+                    isMissing: isMiss,
+                    actionId: actId,
+                    btnLabel: btnTxt,
+                    readout: roTxt
+                })
+
+                var missJson str = if isMiss { "true" } else { "false" }
+                var objTxt str = "{\"id\":\"" + mc_esc(fid) + "\",\"fill\":\"" + mc_esc(fCol) + "\",\"missing\":" + missJson + "}"
+                if fi > 0 {
+                    fillsParts = fillsParts + ","
+                }
+                fillsParts = fillsParts + objTxt
+
+                var segTxt str = fid + ":" + bIdx2.to_string() + ":" + fCol + ":" + (if isMiss { "MISSING" } else { rawV })
+                if fSum == "" {
+                    fSum = segTxt
+                } else {
+                    fSum = fSum + "|" + segTxt
+                }
+                fi = fi + 1
+            }
+            fillsParts = fillsParts + "]"
+
+            var unkCount int = 0
+            var unkSample str = ""
+            for cid in csvIds {
+                if mc_find_str(featIds, cid) < 0 {
+                    unkCount = unkCount + 1
+                    if unkSample == "" {
+                        unkSample = cid
+                    } else {
+                        if unkCount <= 3 {
+                            unkSample = unkSample + ", " + cid
+                        }
+                    }
+                }
+            }
+            var unkSum str = ""
+            if unkCount > 0 {
+                unkSum = "未知 CSV 区域 ID: " + unkCount.to_string() + " 条 (" + unkSample + ")"
+            }
+
+            .activeRevision = .datasetRevision
+            .paramError = false
+            .errorText = ""
+            .staleLock = false
+            .activeGeojson = .geojson
+            .activeLon = .centerLon
+            .activeLat = .centerLat
+            .activeZoom = .zoom
+            .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+            .activeFillsJson = fillsParts
+            .fillsSummary = fSum
+            .legendSummary = legSum
+            .unknownIdCount = unkCount
+            .unknownSummary = unkSum
+            .legendBins = mc_build_legend(.breaksText, .colors)
+            var regCount int = outRegions.len()
+            .regions = outRegions
+            .regionCount = regCount
+            .emptyData = false
+            .hasValidResult = true
+            .hasFocus = false
+            .focusedIdx = -1
+            .focusedId = ""
+            .focusedReadout = ""
+            .hasSelection = false
+            .activeSelectedId = ""
+            .selectedReadout = "未选区域"
+            var wantSel str = .selectedId.trim()
+            var ri int = 0
+            for r0 in .regions {
+                if ri == 0 {
+                    .hasFocus = true
+                    .focusedIdx = 0
+                    .focusedId = r0.id
+                    .focusedReadout = r0.readout
+                }
+                if wantSel != "" && r0.id == wantSel {
+                    .hasSelection = true
+                    .activeSelectedId = r0.id
+                    .selectedReadout = r0.readout
+                }
+                ri = ri + 1
+            }
+        }
+
+        .FocusPrev -> {
+            if .staleLock || .paramError || .emptyData || .regionCount == 0 { return }
+            var cur int = .focusedIdx
+            if cur <= 0 {
+                cur = 0
+            } else {
+                cur = cur - 1
+            }
+            var ri int = 0
+            for r in .regions {
+                if ri == cur {
+                    .hasFocus = true
+                    .focusedIdx = cur
+                    .focusedId = r.id
+                    .focusedReadout = r.readout
+                    return
+                }
+                ri = ri + 1
+            }
+        }
+
+        .FocusNext -> {
+            if .staleLock || .paramError || .emptyData || .regionCount == 0 { return }
+            var cur int = .focusedIdx
+            if cur < 0 {
+                cur = 0
+            } else {
+                if cur + 1 < .regionCount {
+                    cur = cur + 1
+                }
+            }
+            var ri int = 0
+            for r in .regions {
+                if ri == cur {
+                    .hasFocus = true
+                    .focusedIdx = cur
+                    .focusedId = r.id
+                    .focusedReadout = r.readout
+                    return
+                }
+                ri = ri + 1
+            }
+        }
+
+        .CommitFocus -> {
+            if .staleLock || .paramError || .emptyData || .focusedIdx < 0 || .focusedIdx >= .regionCount { return }
+            var ri int = 0
+            for r in .regions {
+                if ri == .focusedIdx {
+                    .hasSelection = true
+                    .activeSelectedId = r.id
+                    .selectedReadout = r.readout
+                    ."regionSelectionRequested"(r.actionId)
+                    return
+                }
+                ri = ri + 1
+            }
+        }
+
+        .SelectRegion(payload str) -> {
+            if .staleLock || .paramError || .emptyData { return }
+            var rev int = mc_action_rev(payload)
+            if rev != .activeRevision { return }
+            var wantId str = mc_action_id(payload)
+            if wantId == "" {
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选区域"
+                return
+            }
+            var ri int = 0
+            for r in .regions {
+                if r.id == wantId {
+                    .hasFocus = true
+                    .focusedIdx = ri
+                    .focusedId = r.id
+                    .focusedReadout = r.readout
+                    .hasSelection = true
+                    .activeSelectedId = r.id
+                    .selectedReadout = r.readout
+                    return
+                }
+                ri = ri + 1
+            }
+        }
+
+        .RegionSelectionRequested(payload str) -> {
+            if .staleLock || .paramError || .emptyData { return }
+            var rev int = mc_action_rev(payload)
+            if rev != .activeRevision { return }
+            var wantId str = mc_action_id(payload)
+            if wantId == "" {
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedReadout = "未选区域"
+                ."regionSelectionRequested"("@" + .activeRevision.to_string())
+                return
+            }
+            var ri int = 0
+            for r in .regions {
+                if r.id == wantId {
+                    .hasFocus = true
+                    .focusedIdx = ri
+                    .focusedId = r.id
+                    .focusedReadout = r.readout
+                    .hasSelection = true
+                    .activeSelectedId = r.id
+                    .selectedReadout = r.readout
+                    ."regionSelectionRequested"(r.actionId)
+                    return
+                }
+                ri = ri + 1
+            }
+        }
+
+        .ClearSelection(rev int) -> {
+            if .staleLock || .paramError || rev != .activeRevision { return }
+            .hasSelection = false
+            .activeSelectedId = ""
+            .selectedReadout = "未选区域"
+            ."regionSelectionRequested"("@" + .activeRevision.to_string())
+        }
+
+        .OnMapSelReq(payload str) -> {
+            if .staleLock || .paramError || .emptyData { return }
+            try {
+                let req = json.parse(payload)
+                let fid str = "" + req.featureId
+                if fid == "" {
+                    .hasSelection = false
+                    .activeSelectedId = ""
+                    .selectedReadout = "未选区域"
+                    ."regionSelectionRequested"("@" + .activeRevision.to_string())
+                    return
+                }
+                var ri int = 0
+                for r in .regions {
+                    if r.id == fid {
+                        .hasFocus = true
+                        .focusedIdx = ri
+                        .focusedId = r.id
+                        .focusedReadout = r.readout
+                        .hasSelection = true
+                        .activeSelectedId = r.id
+                        .selectedReadout = r.readout
+                        ."regionSelectionRequested"(r.actionId)
+                        return
+                    }
+                    ri = ri + 1
+                }
+            } catch {}
+        }
+
+        .OnMapViewReq(payload str) -> {
+            try {
+                let req = json.parse(payload)
+                let cLon = req.centerLon + 0.0
+                let cLat = req.centerLat + 0.0
+                let zVal = req.zoom + 0.0
+                .activeLon = cLon
+                .activeLat = cLat
+                .activeZoom = zVal
+                .viewportSummary = f"Zoom ${.activeZoom}x | (${.activeLon}, ${.activeLat})"
+            } catch {}
+        }
+    }
+
+    view {
+        col (style: "w-full min-w-0 gap-2 text-xs") {
+            if .paramError {
+                row (style: "w-full px-2.5 py-1.5 rounded bg-destructive/10 border border-destructive/30") {
+                    text .errorText { style: "text-xs font-medium text-destructive" }
+                }
+            }
+            if .unknownSummary != "" {
+                row (style: "w-full px-2.5 py-1 rounded bg-muted/40 border border-border") {
+                    text .unknownSummary { style: "text-xs text-muted-foreground" }
+                }
+            }
+            if .emptyData {
+                col (style: "w-full items-center justify-center py-8 border border-dashed border-border rounded") {
+                    text .activeEmptyLabel { style: "text-xs text-muted-foreground" }
+                }
+            } else {
+                row (style: "w-full min-w-0 flex-wrap gap-3 items-start") {
+                    col (style: "flex-1 min-w-[260px] gap-2") {
+                        map-view (
+                            instanceId: .activeInstance + "-mv",
+                            geojson: .activeGeojson,
+                            polyFillsJson: .activeFillsJson,
+                            datasetRevision: .activeRevision,
+                            centerLon: .activeLon,
+                            centerLat: .activeLat,
+                            zoom: .activeZoom,
+                            selectedId: .activeSelectedId,
+                            title: .activeTitle,
+                            emptyLabel: .activeEmptyLabel,
+                            onselectionRequested: .OnMapSelReq,
+                            onviewRequested: .OnMapViewReq
+                        ) {}
+                    }
+                    col (style: "w-full md:w-72 shrink-0 min-w-0 gap-2") {
+                        col (style: "w-full min-w-0 p-2 rounded border border-border bg-card gap-1.5") {
+                            text "离散色阶图例" { style: "text-xs font-semibold text-foreground" }
+                            for lb in .legendBins {
+                                row (style: "w-full items-center gap-2") {
+                                    svg (viewBox: "0 0 24 14", style: "w-6 h-3.5 shrink-0 block") {
+                                        rect (x: "0", y: "0", width: "24", height: "14", fill: lb.color, stroke: "#cbd5e1", stroke-width: "1") {}
+                                    }
+                                    text lb.rangeText { style: "text-xs text-foreground" }
+                                }
+                            }
+                            row (style: "w-full items-center gap-2") {
+                                svg (viewBox: "0 0 24 14", style: "w-6 h-3.5 shrink-0 block") {
+                                    rect (x: "0", y: "0", width: "24", height: "14", fill: .activeMissingColor, stroke: "#94a3b8", stroke-width: "1", stroke-dasharray: "4 2") {}
+                                }
+                                text .activeMissingLabel { style: "text-xs text-muted-foreground" }
+                            }
+                        }
+                        col (
+                            style: "w-full min-w-0 p-2 rounded border border-border bg-card gap-1.5 outline-none focus:ring-2 focus:ring-primary",
+                            tabindex: 0,
+                            onkeydown.up.prevent: .FocusPrev,
+                            onkeydown.left.prevent: .FocusPrev,
+                            onkeydown.down.prevent: .FocusNext,
+                            onkeydown.right.prevent: .FocusNext,
+                            onkeydown.enter.prevent: .CommitFocus,
+                            onkeydown.escape.prevent: .ClearSelection(.activeRevision)
+                        ) {
+                            row (style: "w-full flex-wrap items-center gap-1") {
+                                button "上一区域" { onclick: .FocusPrev, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                                button "下一区域" { onclick: .FocusNext, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                                button "选中焦点区" { onclick: .CommitFocus, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                                button .clearBtnLabel { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                            }
+                            col (style: "w-full min-w-0 gap-1") {
+                                for r in .regions {
+                                    if r.id == .activeSelectedId {
+                                        button r.btnLabel {
+                                            onclick: .RegionSelectionRequested(r.actionId),
+                                            style: "w-full text-left px-2 py-1 text-xs rounded border border-primary bg-primary/15 text-foreground font-medium"
+                                        }
+                                    } else {
+                                        button r.btnLabel {
+                                            onclick: .RegionSelectionRequested(r.actionId),
+                                            style: "w-full text-left px-2 py-1 text-xs rounded border border-border bg-background text-foreground"
+                                        }
+                                    }
+                                }
+                            }
+                            col (style: "w-full gap-0.5 pt-1 border-t border-border") {
+                                text .selectedReadout { style: "text-xs font-medium text-foreground" }
+                                text .focusedReadout { style: "text-xs text-muted-foreground" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

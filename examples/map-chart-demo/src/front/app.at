@@ -1,0 +1,99 @@
+// examples/map-chart-demo/src/front/app.at — PLAN-152 V-02/V-03 双实例与错误恢复示例
+
+widget App {
+    use { package: map_chart from "../../../../packages/map-chart" }
+
+    msg { Init, SwapCsv, SetInvalidGeo, SetDupCsv, RestoreValid, ToggleEmpty, Exit }
+
+    model {
+        leftRev int = 1
+        swapMode bool = false
+        emptyMode bool = false
+
+        validGeo str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"01\",\"type\":\"Feature\",\"properties\":{\"name\":\"North\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,35.0],[112.0,35.0],[112.0,45.0],[100.0,45.0],[100.0,35.0]]]}},{\"id\":\"1\",\"type\":\"Feature\",\"properties\":{\"name\":\"East\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[114.0,25.0],[130.0,25.0],[130.0,40.0],[114.0,40.0],[114.0,25.0]],[[119.0,30.0],[124.0,30.0],[124.0,35.0],[119.0,35.0],[119.0,30.0]]]}},{\"id\":\"B\",\"type\":\"Feature\",\"properties\":{\"name\":\"South\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,20.0],[112.0,20.0],[112.0,32.0],[100.0,32.0],[100.0,20.0]]]}},{\"id\":\"C\",\"type\":\"Feature\",\"properties\":{\"name\":\"Coast\"},\"geometry\":{\"type\":\"MultiPolygon\",\"coordinates\":[[[[132.0,25.0],[138.0,25.0],[138.0,32.0],[132.0,32.0],[132.0,25.0]]],[[[132.0,34.0],[138.0,34.0],[138.0,40.0],[132.0,40.0],[132.0,34.0]]]]}}]}"
+        invalidGeo str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"bad\",\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[999.0,0.0]}}]}"
+        emptyGeo str = ""
+        activeGeo str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"01\",\"type\":\"Feature\",\"properties\":{\"name\":\"North\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,35.0],[112.0,35.0],[112.0,45.0],[100.0,45.0],[100.0,35.0]]]}},{\"id\":\"1\",\"type\":\"Feature\",\"properties\":{\"name\":\"East\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[114.0,25.0],[130.0,25.0],[130.0,40.0],[114.0,40.0],[114.0,25.0]],[[119.0,30.0],[124.0,30.0],[124.0,35.0],[119.0,35.0],[119.0,30.0]]]}},{\"id\":\"B\",\"type\":\"Feature\",\"properties\":{\"name\":\"South\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[100.0,20.0],[112.0,20.0],[112.0,32.0],[100.0,32.0],[100.0,20.0]]]}},{\"id\":\"C\",\"type\":\"Feature\",\"properties\":{\"name\":\"Coast\"},\"geometry\":{\"type\":\"MultiPolygon\",\"coordinates\":[[[[132.0,25.0],[138.0,25.0],[138.0,32.0],[132.0,32.0],[132.0,25.0]]],[[[132.0,34.0],[138.0,34.0],[138.0,40.0],[132.0,40.0],[132.0,34.0]]]]}}]}"
+
+        secGeo str = "{\"type\":\"FeatureCollection\",\"features\":[{\"id\":\"west\",\"type\":\"Feature\",\"properties\":{\"name\":\"West\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[95.0,25.0],[105.0,25.0],[105.0,38.0],[95.0,38.0],[95.0,25.0]]]}},{\"id\":\"central\",\"type\":\"Feature\",\"properties\":{\"name\":\"Central\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[107.0,25.0],[118.0,25.0],[118.0,38.0],[107.0,38.0],[107.0,25.0]]]}}]}"
+
+        keys List<str> = ["region_id", "metric"]
+        rowsA List = [["01", "0"], ["1", "10"], ["C", "30"], ["unknown", "9"]]
+        rowsB List = [["01", "25"], ["1", "4"], ["B", "18"], ["C", "0"]]
+        rowsDup List = [["01", "5"], ["01", "12"], ["C", "20"]]
+        rowsSec List = [["west", "8"], ["central", "28"]]
+        activeRows List = [["01", "0"], ["1", "10"], ["C", "30"], ["unknown", "9"]]
+
+        breaks List<str> = ["0", "10", "30"]
+        colors List<str> = ["#dbeafe", "#2563eb"]
+    }
+
+    on {
+        .SwapCsv -> {
+            .swapMode = !.swapMode
+            .emptyMode = false
+            .activeGeo = .validGeo
+            if .swapMode {
+                .activeRows = .rowsB
+            } else {
+                .activeRows = .rowsA
+            }
+            .leftRev = .leftRev + 1
+        }
+        .SetInvalidGeo -> {
+            .emptyMode = false
+            .activeGeo = .invalidGeo
+            .activeRows = .rowsA
+            .leftRev = .leftRev + 1
+        }
+        .SetDupCsv -> {
+            .emptyMode = false
+            .activeGeo = .validGeo
+            .activeRows = .rowsDup
+            .leftRev = .leftRev + 1
+        }
+        .RestoreValid -> {
+            .emptyMode = false
+            .activeGeo = .validGeo
+            if .swapMode {
+                .activeRows = .rowsB
+            } else {
+                .activeRows = .rowsA
+            }
+            .leftRev = .leftRev + 1
+        }
+        .ToggleEmpty -> {
+            .emptyMode = !.emptyMode
+            if .emptyMode {
+                .activeGeo = .emptyGeo
+            } else {
+                .activeGeo = .validGeo
+                if .swapMode {
+                    .activeRows = .rowsB
+                } else {
+                    .activeRows = .rowsA
+                }
+            }
+            .leftRev = .leftRev + 1
+        }
+        .Exit -> { Process.exit(0) }
+    }
+
+    view {
+        col (style: "w-full min-h-screen bg-background p-4 gap-3") {
+            row (style: "w-full items-center justify-between gap-2 flex-wrap") {
+                text "MapChart Dual Instance" { style: "text-sm font-semibold text-foreground" }
+                row (style: "items-center gap-2 flex-wrap") {
+                    button "Swap CSV" { style: "px-2 py-1 text-xs rounded border", onclick: .SwapCsv }
+                    button "Invalid GeoJSON" { style: "px-2 py-1 text-xs rounded border", onclick: .SetInvalidGeo }
+                    button "Duplicate CSV ID" { style: "px-2 py-1 text-xs rounded border", onclick: .SetDupCsv }
+                    button "Restore Valid" { style: "px-2 py-1 text-xs rounded border", onclick: .RestoreValid }
+                    button "Toggle Empty" { style: "px-2 py-1 text-xs rounded border", onclick: .ToggleEmpty }
+                    button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
+                }
+            }
+            MapChart (instanceId: "left", geojson: .activeGeo, keysText: .keys, rowsText: .activeRows, idKey: "region_id", valueKey: "metric", breaksText: .breaks, colors: .colors, unit: "t", centerLon: 118.0, centerLat: 32.0, zoom: 2.0, datasetRevision: .leftRev, title: "Regional Totals") {}
+            MapChart (instanceId: "right", geojson: .secGeo, keysText: .keys, rowsText: .rowsSec, idKey: "region_id", valueKey: "metric", breaksText: .breaks, colors: .colors, unit: "t", centerLon: 106.0, centerLat: 31.0, zoom: 3.0, datasetRevision: 7, title: "Secondary Regions") {}
+        }
+    }
+}

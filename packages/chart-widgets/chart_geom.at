@@ -32,7 +32,7 @@ pub fn parse_decimal(s str) float {
             i = 1
         }
     }
-    var int_part int = 0
+    var int_part float = 0.0
     var digits int = 0
     var seen_dot bool = false
     var frac float = 0.0
@@ -40,38 +40,38 @@ pub fn parse_decimal(s str) float {
     var frac_digits int = 0
     while i < n {
         var c str = t.substr(i, 1)
-        var dv int = -1
+        var dvf float = -1.0
         if c == "0" {
-            dv = 0
+            dvf = 0.0
         }
         if c == "1" {
-            dv = 1
+            dvf = 1.0
         }
         if c == "2" {
-            dv = 2
+            dvf = 2.0
         }
         if c == "3" {
-            dv = 3
+            dvf = 3.0
         }
         if c == "4" {
-            dv = 4
+            dvf = 4.0
         }
         if c == "5" {
-            dv = 5
+            dvf = 5.0
         }
         if c == "6" {
-            dv = 6
+            dvf = 6.0
         }
         if c == "7" {
-            dv = 7
+            dvf = 7.0
         }
         if c == "8" {
-            dv = 8
+            dvf = 8.0
         }
         if c == "9" {
-            dv = 9
+            dvf = 9.0
         }
-        if dv < 0 {
+        if dvf < 0.0 {
             if c == "." {
                 if seen_dot {
                     return 0.0
@@ -85,12 +85,11 @@ pub fn parse_decimal(s str) float {
         if seen_dot {
             if frac_digits < 15 {
                 frac_scale = frac_scale * 10.0
-                var dvf float = dv
                 frac = frac + dvf / frac_scale
                 frac_digits = frac_digits + 1
             }
         } else {
-            int_part = int_part * 10 + dv
+            int_part = int_part * 10.0 + dvf
             digits = digits + 1
         }
         i = i + 1
@@ -98,8 +97,7 @@ pub fn parse_decimal(s str) float {
     if digits == 0 {
         return 0.0
     }
-    var ipf float = int_part
-    var v float = ipf + frac
+    var v float = int_part + frac
     if neg {
         v = 0.0 - v
     }
@@ -197,13 +195,13 @@ pub fn step_e_of(step float) int {
                 zi = zi + 1
             }
         }
-        if step_me_match(step, 1, p10) {
+        if step_me_match(step, 1.0, p10) {
             return ee
         }
-        if step_me_match(step, 2, p10) {
+        if step_me_match(step, 2.0, p10) {
             return ee
         }
-        if step_me_match(step, 5, p10) {
+        if step_me_match(step, 5.0, p10) {
             return ee
         }
         ee = ee + 1
@@ -228,13 +226,13 @@ pub fn step_m_of(step float) int {
                 zi = zi + 1
             }
         }
-        if step_me_match(step, 1, p10) {
+        if step_me_match(step, 1.0, p10) {
             return 1
         }
-        if step_me_match(step, 2, p10) {
+        if step_me_match(step, 2.0, p10) {
             return 2
         }
-        if step_me_match(step, 5, p10) {
+        if step_me_match(step, 5.0, p10) {
             return 5
         }
         ee = ee + 1
@@ -242,8 +240,7 @@ pub fn step_m_of(step float) int {
     return 1
 }
 
-fn step_me_match(step float, m int, p10 float) bool {
-    var mf float = m
+fn step_me_match(step float, mf float, p10 float) bool {
     var cand float = mf * p10
     var diff float = cand - step
     if diff < 0.0 {

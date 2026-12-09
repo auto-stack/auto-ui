@@ -330,6 +330,9 @@ def run_product(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
         "heatmap-selection",
         "heatmap-reopen-negative",
         "heatmap-receipts",
+        "map-chart-selection",
+        "map-chart-reopen-negative",
+        "map-chart-narrow",
         "exit",
         "autocharts-consumer",
     )

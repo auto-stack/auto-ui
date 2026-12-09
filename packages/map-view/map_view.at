@@ -1,9 +1,9 @@
 // packages/map-view/map_view.at — Controlled offline GeoJSON MapView widget (PLAN-140).
 
 use auto.json
-use map_geom: mv_clamp_zoom, mv_clamp_lon, mv_clamp_lat, mv_project_x, mv_project_y, mv_validate_geojson, mv_hit_test
+use map_geom: mv_clamp_zoom, mv_clamp_lon, mv_clamp_lat, mv_validate_geojson, mv_hit_test, mv_build_poly_paths, mv_build_point_markers, mv_poly_styles_summary
 
-widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "default", datasetRevision: int = 1, baseRevision: int = 1, action_epoch: int = 1, centerLon: float = 0.0, centerLat: float = 20.0, zoom: float = 1.0, selectedId: str = "", title: str = "MapView", emptyLabel: str = "暂无地理要素") {
+widget MapView (instanceId: str = "map-0", geojson: str = "", polyFillsJson: str = "", datasetId: str = "default", datasetRevision: int = 1, baseRevision: int = 1, action_epoch: int = 1, centerLon: float = 0.0, centerLat: float = 20.0, zoom: float = 1.0, selectedId: str = "", title: str = "MapView", emptyLabel: str = "暂无地理要素") {
     msg {
         Init,
         Tick,
@@ -35,6 +35,7 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
         staleLock bool = false
         errorMsg str = ""
         lastGeojson str = "__uninit__"
+        lastPolyFills str = "__uninit__"
         lastDatasetRev int = -1
         lastPropLon float = 999.0
         lastPropLat float = 999.0
@@ -48,7 +49,66 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
         items List = []
         polyPaths List = []
         pointMarkers List = []
+        polyStylesSummary str = ""
         statusLine str = "Zoom 1.0x | (0.0, 20.0)"
+    }
+
+    watch {
+        .geojson, .polyFillsJson, .datasetRevision, .centerLon, .centerLat, .zoom, .selectedId -> {
+            var needRebuild bool = false
+            if .geojson != .lastGeojson || .datasetRevision != .lastDatasetRev {
+                .lastGeojson = .geojson
+                .lastDatasetRev = .datasetRevision
+                .activeEpoch = .activeEpoch + 1
+                needRebuild = true
+                let res = mv_validate_geojson(.geojson)
+                if res.ok {
+                    .hasValid = !res.empty
+                    .isEmpty = res.empty
+                    .staleLock = false
+                    .errorMsg = ""
+                    .points = res.points
+                    .polys = res.polys
+                    .items = res.items
+                    .fitLon = res.fitLon
+                    .fitLat = res.fitLat
+                    .fitZoom = res.fitZoom
+                } else {
+                    .errorMsg = res.error
+                    .staleLock = true
+                    if !.hasValid {
+                        .isEmpty = true
+                        .points = []
+                        .polys = []
+                        .items = []
+                    }
+                }
+            }
+            if .centerLon != .lastPropLon || .centerLat != .lastPropLat || .zoom != .lastPropZoom {
+                .lastPropLon = .centerLon
+                .lastPropLat = .centerLat
+                .lastPropZoom = .zoom
+                .viewLon = mv_clamp_lon(.centerLon)
+                .viewLat = mv_clamp_lat(.centerLat)
+                .viewZoom = mv_clamp_zoom(.zoom)
+                needRebuild = true
+            }
+            if .selectedId != .lastPropSelected {
+                .lastPropSelected = .selectedId
+                .curSelectedId = .selectedId
+                needRebuild = true
+            }
+            if .polyFillsJson != .lastPolyFills {
+                .lastPolyFills = .polyFillsJson
+                needRebuild = true
+            }
+            if needRebuild {
+                .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+                .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+                .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
+                .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
+            }
+        }
     }
 
     on {
@@ -63,6 +123,7 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
             .lastPropZoom = .zoom
             .lastPropSelected = .selectedId
             .lastGeojson = .geojson
+            .lastPolyFills = .polyFillsJson
             .lastDatasetRev = .datasetRevision
 
             let res = mv_validate_geojson(.geojson)
@@ -88,50 +149,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                 }
             }
 
-            // Project polygons & points into SVG viewBox 560x320
-            var outPolys List = []
-            for poly in .polys {
-                var d str = ""
-                for ring in poly.rings {
-                    var ri int = 0
-                    for pt in ring {
-                        let px = mv_project_x(pt[0], .viewLon, .viewZoom)
-                        let py = mv_project_y(pt[1], .viewLat, .viewZoom)
-                        if ri == 0 {
-                            d = d + f"M ${px} ${py}"
-                        } else {
-                            d = d + f" L ${px} ${py}"
-                        }
-                        ri = ri + 1
-                    }
-                    d = d + " Z "
-                }
-                let isSel = poly.id == .curSelectedId
-                outPolys.push({
-                    id: poly.id,
-                    name: poly.name,
-                    d: d,
-                    fill: if isSel { "#2563eb" } else { "#93c5fd" },
-                    stroke: if isSel { "#1d4ed8" } else { "#3b82f6" }
-                })
-            }
-            .polyPaths = outPolys
-
-            var outPts List = []
-            for p in .points {
-                let cx = mv_project_x(p.lon, .viewLon, .viewZoom)
-                let cy = mv_project_y(p.lat, .viewLat, .viewZoom)
-                let isSel2 = p.id == .curSelectedId
-                outPts.push({
-                    id: p.id,
-                    name: p.name,
-                    cx: f"${cx}",
-                    cy: f"${cy}",
-                    r: if isSel2 { "7" } else { "5" },
-                    fill: if isSel2 { "#dc2626" } else { "#2563eb" }
-                })
-            }
-            .pointMarkers = outPts
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
         }
 
@@ -183,50 +203,14 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                 .curSelectedId = .selectedId
                 needRebuild = true
             }
+            if .polyFillsJson != .lastPolyFills {
+                .lastPolyFills = .polyFillsJson
+                needRebuild = true
+            }
             if needRebuild {
-                var outPolys List = []
-                for poly in .polys {
-                    var d str = ""
-                    for ring in poly.rings {
-                        var ri int = 0
-                        for pt in ring {
-                            let px = mv_project_x(pt[0], .viewLon, .viewZoom)
-                            let py = mv_project_y(pt[1], .viewLat, .viewZoom)
-                            if ri == 0 {
-                                d = d + f"M ${px} ${py}"
-                            } else {
-                                d = d + f" L ${px} ${py}"
-                            }
-                            ri = ri + 1
-                        }
-                        d = d + " Z "
-                    }
-                    let isSel = poly.id == .curSelectedId
-                    outPolys.push({
-                        id: poly.id,
-                        name: poly.name,
-                        d: d,
-                        fill: if isSel { "#2563eb" } else { "#93c5fd" },
-                        stroke: if isSel { "#1d4ed8" } else { "#3b82f6" }
-                    })
-                }
-                .polyPaths = outPolys
-
-                var outPts List = []
-                for p in .points {
-                    let cx = mv_project_x(p.lon, .viewLon, .viewZoom)
-                    let cy = mv_project_y(p.lat, .viewLat, .viewZoom)
-                    let isSel2 = p.id == .curSelectedId
-                    outPts.push({
-                        id: p.id,
-                        name: p.name,
-                        cx: f"${cx}",
-                        cy: f"${cy}",
-                        r: if isSel2 { "7" } else { "5" },
-                        fill: if isSel2 { "#dc2626" } else { "#2563eb" }
-                    })
-                }
-                .pointMarkers = outPts
+                .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+                .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+                .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
                 .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             }
         }
@@ -236,6 +220,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
             let nz = mv_clamp_zoom(.viewZoom * 2.0)
             if nz == .viewZoom { return }
             .viewZoom = nz
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -257,6 +244,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
             let nz = mv_clamp_zoom(.viewZoom / 2.0)
             if nz == .viewZoom { return }
             .viewZoom = nz
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -278,6 +268,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
             .viewLon = .fitLon
             .viewLat = .fitLat
             .viewZoom = .fitZoom
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -297,6 +290,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
         .PanLeft(ep) -> {
             if ep != .activeEpoch { return }
             .viewLon = mv_clamp_lon(.viewLon - 20.0 / .viewZoom)
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -316,6 +312,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
         .PanRight(ep) -> {
             if ep != .activeEpoch { return }
             .viewLon = mv_clamp_lon(.viewLon + 20.0 / .viewZoom)
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -335,6 +334,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
         .PanUp(ep) -> {
             if ep != .activeEpoch { return }
             .viewLat = mv_clamp_lat(.viewLat + 10.0 / .viewZoom)
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -354,6 +356,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
         .PanDown(ep) -> {
             if ep != .activeEpoch { return }
             .viewLat = mv_clamp_lat(.viewLat - 10.0 / .viewZoom)
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             .statusLine = f"Zoom ${.viewZoom}x | (${.viewLon}, ${.viewLat})"
             let payload = json.stringify({
@@ -375,6 +380,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                 return
             }
             .curSelectedId = fid
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             let payload = json.stringify({
                 instanceId: .instanceId,
@@ -393,6 +401,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                 return
             }
             .curSelectedId = ""
+            .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+            .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+            .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
             .seq = .seq + 1
             let payload = json.stringify({
                 instanceId: .instanceId,
@@ -415,6 +426,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                     return
                 }
                 .curSelectedId = fid
+                .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+                .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+                .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
                 .seq = .seq + 1
                 let payload = json.stringify({
                     instanceId: .instanceId,
@@ -439,6 +453,9 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                 let hitId = mv_hit_test(.points, .polys, lon, lat)
                 if hitId != "" && hitId != .curSelectedId {
                     .curSelectedId = hitId
+                    .polyPaths = mv_build_poly_paths(.polys, .viewLon, .viewLat, .viewZoom, .curSelectedId, .polyFillsJson)
+                    .pointMarkers = mv_build_point_markers(.points, .viewLon, .viewLat, .viewZoom, .curSelectedId)
+                    .polyStylesSummary = mv_poly_styles_summary(.polyPaths)
                     .seq = .seq + 1
                     let payload = json.stringify({
                         instanceId: .instanceId,
@@ -487,7 +504,11 @@ widget MapView (instanceId: str = "map-0", geojson: str = "", datasetId: str = "
                     svg (viewBox: "0 0 560 320", style: "w-full h-auto") {
                         rect (x: "0", y: "0", width: "560", height: "320", fill: "transparent") {}
                         for poly in .polyPaths {
-                            path (d: poly.d, fill: poly.fill, stroke: poly.stroke, stroke-width: "1.5", fill-opacity: "0.45") {}
+                            if poly.strokeDash != "" {
+                                path (d: poly.d, fill: poly.fill, stroke: poly.stroke, stroke-width: poly.strokeWidth, stroke-dasharray: poly.strokeDash, fill-opacity: poly.fillOpacity) {}
+                            } else {
+                                path (d: poly.d, fill: poly.fill, stroke: poly.stroke, stroke-width: poly.strokeWidth, fill-opacity: poly.fillOpacity) {}
+                            }
                         }
                         for pt in .pointMarkers {
                             circle (cx: pt.cx, cy: pt.cy, r: pt.r, fill: pt.fill, stroke: "#ffffff", stroke-width: "1.5") {}

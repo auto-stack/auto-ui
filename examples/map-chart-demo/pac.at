@@ -1,0 +1,19 @@
+name: "map_chart_demo"
+version: "0.1.0"
+description: "Offline GeoJSON + CSV MapChart showcase (dual instances, V-02 exact IDs, hole, MultiPolygon, staleLock & recovery)"
+scene: "ui"
+render: "vue"
+title: "MapChart Demo"
+desktop: "true"
+
+dep chart_widgets {
+    path: "../../packages/chart-widgets"
+}
+
+dep map_view {
+    path: "../../packages/map-view"
+}
+
+dep map_chart {
+    path: "../../packages/map-chart"
+}
