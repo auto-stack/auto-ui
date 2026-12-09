@@ -19,8 +19,8 @@ pub const MAX_INSTANCES: usize = 512;
 /// A GPU-resident mesh uploaded from `MeshData`.
 pub struct GpuMesh {
     pub texture: Option<std::sync::Arc<crate::renderer::sprite::SpriteTexture>>,
-    texture_bind_group: Option<wgpu::BindGroup>,
-    double_sided: bool,
+    pub(super) texture_bind_group: Option<wgpu::BindGroup>,
+    pub(super) double_sided: bool,
     pub device_ordinal: Option<u64>,
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
@@ -537,6 +537,10 @@ pub struct MeshPipeline {
     shadow_sabotage: bool,
     pbr: Option<(PbrGpu, OpaquePbrFrame)>,
     opaque_pbr_revision: u64,
+    instancing: Option<super::instancing::InstancedGpu>,
+    instanced_frame: Option<(super::instancing::InstancedFrame, [f32; 3])>,
+    instanced_revision: u64,
+    last_stats: Option<Render3dStats>,
     color_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     color_bind_group: wgpu::BindGroup,
@@ -712,6 +716,43 @@ impl MeshPipeline {
             + self.instance_buf.size()
             + self.editor_grid_owned_bytes()
             + self.pbr.as_ref().map_or(0, |(resources, _)| resources.owned_bytes())
+            + self.instanced_buffer_bytes()
+    }
+
+    pub fn set_instanced_frame(
+        &mut self,
+        gpu: &GpuDevice,
+        frame: Option<(super::instancing::InstancedFrame, [f32; 3])>,
+    ) -> Result<(), RendererError> {
+        if let Some((_, ambient)) = &frame {
+            if self.device_ordinal != Some(gpu.token().ordinal) {
+                return Err(RendererError::ResourceReleased {
+                    key: "foreign instancing device epoch".into(),
+                });
+            }
+            if !ambient.iter().all(|v| v.is_finite()) {
+                return Err(RendererError::ReportIo("ambient must be finite".into()));
+            }
+            if self.instancing.is_none() {
+                let gpu_inst = super::instancing::InstancedGpu::new(
+                    gpu.device(),
+                    self.target_format,
+                    &self.texture_layout,
+                )?;
+                self.instancing = Some(gpu_inst);
+            }
+        }
+        self.instanced_frame = frame;
+        self.instanced_revision = self.instanced_revision.wrapping_add(1);
+        Ok(())
+    }
+
+    pub fn instanced_revision(&self) -> u64 {
+        self.instanced_revision
+    }
+
+    pub fn last_render_stats(&self) -> Option<Render3dStats> {
+        self.last_stats.clone()
     }
     pub fn owned_depth_texture_bytes(&self) -> u64 {
         u64::from(SHADOW_MAP_SIZE) * u64::from(SHADOW_MAP_SIZE) * 4
@@ -1087,6 +1128,10 @@ impl MeshPipeline {
             shadow_sabotage: false,
             pbr: None,
             opaque_pbr_revision: 0,
+            instancing: None,
+            instanced_frame: None,
+            instanced_revision: 0,
+            last_stats: None,
             color_pipeline,
             shadow_pipeline,
             color_bind_group,
@@ -1149,6 +1194,25 @@ impl MeshPipeline {
         instances: &[MeshInstance],
         shadows: bool,
     ) -> Render3dStats {
+        if instances.is_empty() {
+            if let Some((frame, ambient)) = self.instanced_frame.clone() {
+                if let Ok(stats) = self.render_instanced_with(
+                    device,
+                    queue,
+                    view,
+                    width,
+                    height,
+                    clear,
+                    camera_vp,
+                    light,
+                    ambient,
+                    store,
+                    &frame,
+                ) {
+                    return stats;
+                }
+            }
+        }
         let caster = self.pbr.as_ref().and_then(|(_, frame)| frame.lighting.shadow());
         let shadows = shadows && !self.shadow_sabotage && (self.pbr.is_none() || caster.is_some());
         let light = caster.as_ref().unwrap_or(light);
@@ -1323,11 +1387,121 @@ impl MeshPipeline {
             }
         }
         queue.submit([encoder.finish()]);
-        Render3dStats {
+        let stats = Render3dStats {
             draw_calls: draws,
             instances: model_bytes.len() as u32 / 64,
             shadow_enabled: shadows,
+        };
+        self.last_stats = Some(stats.clone());
+        stats
+    }
+
+    pub fn instanced_buffer_bytes(&self) -> u64 {
+        self.instancing
+            .as_ref()
+            .map_or(0, super::instancing::InstancedGpu::buffer_bytes)
+    }
+
+    pub fn clear_instancing(&mut self) {
+        self.instancing = None;
+        self.instanced_frame = None;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_instanced(
+        &mut self,
+        gpu: &GpuDevice,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        clear: [f32; 4],
+        camera_vp: &Mat4,
+        light: &LightDef,
+        ambient: [f32; 3],
+        store: &MeshStore,
+        frame: &super::instancing::InstancedFrame,
+    ) -> Result<Render3dStats, RendererError> {
+        self.render_instanced_with(
+            gpu.device(),
+            gpu.queue(),
+            view,
+            width,
+            height,
+            clear,
+            camera_vp,
+            light,
+            ambient,
+            store,
+            frame,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_instanced_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        clear: [f32; 4],
+        camera_vp: &Mat4,
+        light: &LightDef,
+        ambient: [f32; 3],
+        store: &MeshStore,
+        frame: &super::instancing::InstancedFrame,
+    ) -> Result<Render3dStats, RendererError> {
+        match &self.depth {
+            Some((w, h, _)) if *w == width && *h == height => {}
+            _ => {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("agp3d depth"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Depth32Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                self.depth = Some((
+                    width,
+                    height,
+                    tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                ));
+            }
         }
+        let depth_view = self.depth.as_ref().unwrap().2.clone();
+        if self.instancing.is_none() {
+            let gpu_inst = super::instancing::InstancedGpu::new(
+                device,
+                self.target_format,
+                &self.texture_layout,
+            )?;
+            self.instancing = Some(gpu_inst);
+        }
+        let instancing = self.instancing.as_mut().expect("initialized");
+        let stats = instancing
+            .render(
+                device,
+                queue,
+                view,
+                &depth_view,
+                clear,
+                camera_vp,
+                light,
+                ambient,
+                store,
+                frame,
+                &self.uploads,
+            )
+            .map_err(|err| RendererError::ReportIo(err.to_string()))?;
+        self.last_stats = Some(stats.clone());
+        Ok(stats)
     }
 }
 

@@ -1655,6 +1655,14 @@ impl SurfaceRuntime {
     pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::at(x, y, w, h)
     }
+
+    pub fn last_scene_stats(&self, id: SurfaceId) -> Option<crate::render3d::Render3dStats> {
+        let slot = self.slots.get(&id)?;
+        match &slot.content {
+            SurfaceContent::Scene3d(scene) => scene.mesh.last_render_stats(),
+            _ => None,
+        }
+    }
 }
 
 // Silences the unused-import warning for Shape (2D content authors would use
@@ -1672,6 +1680,10 @@ fn scene_fingerprint(scene: &Scene3dContent) -> u64 {
     let pbr_revision = scene.mesh.opaque_pbr_revision();
     if pbr_revision != 0 {
         pbr_revision.hash(&mut hasher);
+    }
+    let inst_revision = scene.mesh.instanced_revision();
+    if inst_revision != 0 {
+        inst_revision.hash(&mut hasher);
     }
     for c in scene.view_proj.to_cols_array() {
         c.to_bits().hash(&mut hasher);

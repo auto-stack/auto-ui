@@ -4,7 +4,8 @@
 use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_resources::{
-    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+    CAP_AGE2D_TILEMAP, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
 };
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, lifecycle_budget, select_exit, AgeLifecycleBudget,
@@ -150,6 +151,54 @@ impl AgeSession {
             modules, entry, 1, Vec::new(),
             &[CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_OPAQUE_PBR, CAP_AGE3D_TRANSFORM_CLIPS],
         )
+    }
+
+    pub fn open_procedural_instancing_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(
+            modules, entry, 1, Vec::new(),
+            &[CAP_AGE3D_PROCEDURAL_INSTANCING],
+        )
+    }
+
+    pub fn stage_modules(
+        &self,
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<AgePackageCompilation, Vec<String>> {
+        if self.stopped {
+            return Err(vec![
+                "source.session.stopped: restart the session before editing".into(),
+            ]);
+        }
+        Self::validate_modules(modules, entry)?;
+        Self::compile_modules(modules, entry, self.instances, self.ops.clone(), self.capabilities)
+    }
+
+    pub fn commit_modules(
+        &mut self,
+        modules: Vec<(String, String)>,
+        entry: String,
+        compiled: AgePackageCompilation,
+    ) -> Result<u64, Vec<String>> {
+        if self.stopped {
+            return Err(vec![
+                "source.session.stopped: restart the session before editing".into(),
+            ]);
+        }
+        self.compiled = compiled;
+        self.modules = modules;
+        self.entry = entry;
+        self.source = self
+            .modules
+            .iter()
+            .map(|(_, src)| src.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.body_generation += 1;
+        Ok(self.body_generation)
     }
 
     fn open_module_set(

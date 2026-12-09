@@ -10,6 +10,7 @@ pub mod anim;
 pub mod camera;
 pub mod collision;
 pub mod editor_grid;
+pub mod instancing;
 pub mod light;
 pub mod pbr;
 pub mod pipeline;
@@ -18,6 +19,13 @@ pub mod procedural;
 pub use anim::BobAnimation;
 pub use camera::{Camera3d, Projection};
 pub use collision::*;
+pub use instancing::{
+    InstancedBatch, InstancedFrame, InstancedItem, InstancingError, MAX_INSTANCED_BATCH,
+    MAX_SURFACE_INSTANCES,
+};
 pub use light::{LightError, LightParams, shadow_vp_look_at, AMBIENT};
 pub use pipeline::{sample_light, LightDef, MeshInstance, MeshPipeline, MeshStore, Render3dStats};
-pub use procedural::{cylinder_mesh, ground_mesh, CYLINDER_POSITIONS};
+pub use procedural::{
+    cylinder_mesh, generate_primitive, ground_mesh, PrimitiveKind, PrimitiveSpec, ProceduralError,
+    CYLINDER_POSITIONS, MAX_PRIMITIVE_SEGMENTS,
+};
