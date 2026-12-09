@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-152
-status: reviewing
+status: archived
 feature_name: MapChart 地理统计地图与 AutoCharts 区域值
 author: [Codex]
 created_at: 2026-12-07
 updated_at: 2026-12-09
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: [PLAN-139, PLAN-140, PLAN-150, PLAN-151]
 supersedes_spec_components: [docs/specs/ui/map-view.md]
@@ -92,10 +92,11 @@ AutoLang `.at`、包严格解析、语义主题与 SVG，跨 Native VM 和生成
 - [x] T-03 接入首个消费者
 - [x] T-04 完成四轨产品验收
 - [x] T-05 准备交接证据和规范
-- [ ] T-06 独立复审
-- [ ] T-07 合入并归档
+- [x] T-06 独立复审
+- [x] T-07 合入并归档
 
 ## 9. 复审记录
 
 - 2026-12-07 · stage: new · PLAN-152 r1 · outcome: pass（规划交接） · next: work / T-01。
 - 2026-12-09 · stage: work · T-01..T-05 完成，四轨实测与 Rust/AutoCharts 门全绿；准备 T-06 同树独立复审。
+- 2026-12-09 · stage: review · PLAN-152 r1 (`auto-ui@a2d7d6ff`, `auto-charts@2c2b53d2`) · outcome: pass · T-06 独立复审通过（修复 SD-02 包依赖说明与 `v05` 重复 loop 后复审 pass） · next: T-07 合入归档与主干落地复验。
