@@ -170,10 +170,10 @@ widget watch {
     on {
         .Init -> {
             .video_id = router.param("id")
-            add_view(.video_id).await
-            .video = get_video(.video_id).await
+            add_view(.video_id).wait
+            .video = get_video(.video_id).wait
             if .video != None {
-                let rel = list_videos(.video.category, "recommend", "").await
+                let rel = list_videos(.video.category, "recommend", "").wait
                 var filtered []Video = []
                 for v in rel {
                     if v.id != .video_id {
@@ -186,16 +186,16 @@ widget watch {
         }
         .GoHome -> { router.push("/") }
         .ToggleLike -> {
-            toggle_like(.video_id).await
-            .video = get_video(.video_id).await
+            toggle_like(.video_id).wait
+            .video = get_video(.video_id).wait
         }
         .OpenRelated(id int) -> {
             router.push("/watch/" + id.to_string())
             .video_id = id
-            add_view(id).await
-            .video = get_video(id).await
+            add_view(id).wait
+            .video = get_video(id).wait
             if .video != None {
-                let rel = list_videos(.video.category, "recommend", "").await
+                let rel = list_videos(.video.category, "recommend", "").wait
                 var filtered []Video = []
                 for v in rel {
                     if v.id != id {

@@ -2057,7 +2057,7 @@ fn transpile_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
             }
         }
 
-        // Plan 408 P12 §10.7: Await expression — `expr.await`.
+        // Plan 408 P12 §10.7: Await expression — `expr.wait`.
         // Transpile the inner expression (recursing so `.path` → `props.path`
         // and state refs get `.value`), then wrap as `(await <expr>)`.
         Expr::Await { expr, .. } => {
@@ -3028,7 +3028,7 @@ pub fn stmts_contain_api_call_with(stmts: &[Stmt], api_fns: &[String]) -> bool {
             // Plan 444 (ash-shell-057 ④): index/coalesce operands too.
             Expr::Index(a, i) => walk_expr(a, api_fns) || walk_expr(i, api_fns),
             Expr::NullCoalesce(l, r) => walk_expr(l, api_fns) || walk_expr(r, api_fns),
-            // Plan 408 P12 §10.7: `.await` expressions require an async handler.
+            // Plan 408 P12 §10.7: `.wait` expressions require an async handler.
             Expr::Await { .. } => true,
             _ => false,
         }
@@ -3044,7 +3044,7 @@ pub fn stmts_contain_api_call_with(stmts: &[Stmt], api_fns: &[String]) -> bool {
                     .iter()
                     .any(|b| walk_expr(&b.cond, api_fns) || check_stmts(&b.body.stmts, api_fns))
                     // Plan 444 (ash-shell-057 ④): else branches hid api calls
-                    // (and `.await`s) from async detection — TS1308.
+                    // (and `.wait`s) from async detection — TS1308.
                     || if_stmt
                         .else_
                         .as_ref()

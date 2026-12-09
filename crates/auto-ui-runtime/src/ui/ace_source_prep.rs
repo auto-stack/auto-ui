@@ -2227,7 +2227,7 @@ fn clone_store_handler_field_reads(src: &str) -> String {
                                 .iter()
                                 .map(|arg| if str_member(arg) { format!("{arg}.clone()") } else { (*arg).to_string() })
                                 .collect();
-                            // PLAN-1173: preserve trailing tokens after `)` (e.g. `.await`).
+                            // PLAN-1173: preserve trailing tokens after `)` (e.g. `.wait`).
                             body = format!(
                                 "{}{}({}){}",
                                 indent,
@@ -5570,18 +5570,18 @@ mod field_read_local_tests {
     }
 
     /// PLAN-1173: cloning `.str_field` arguments in a store handler call must
-    /// preserve trailing tokens after `)` — specifically `.await` (015/019).
+    /// preserve trailing tokens after `)` — specifically `.wait` (015/019).
     #[test]
     fn plan1173_clone_store_field_reads_preserves_trailing_await() {
-        let src = "store VideoStore {\n    model {\n        var active_tab str = \"recommend\"\n        var query str = \"\"\n        var videos []Video = []\n    }\n    on {\n        .Init -> {\n            .videos = list_videos(filter_cat, .active_tab, .query).await\n        }\n        .Update -> {\n            update_note(.active_tab, .query).await\n        }\n    }\n}\n";
+        let src = "store VideoStore {\n    model {\n        var active_tab str = \"recommend\"\n        var query str = \"\"\n        var videos []Video = []\n    }\n    on {\n        .Init -> {\n            .videos = list_videos(filter_cat, .active_tab, .query).wait\n        }\n        .Update -> {\n            update_note(.active_tab, .query).wait\n        }\n    }\n}\n";
         let out = clone_store_handler_field_reads(src);
         assert!(
-            out.contains(".videos = list_videos(filter_cat, .active_tab.clone(), .query.clone()).await"),
-            "trailing `.await` must be preserved on assignment call: {out}"
+            out.contains(".videos = list_videos(filter_cat, .active_tab.clone(), .query.clone()).wait"),
+            "trailing `.wait` must be preserved on assignment call: {out}"
         );
         assert!(
-            out.contains("update_note(.active_tab.clone(), .query.clone()).await"),
-            "trailing `.await` must be preserved on bare call: {out}"
+            out.contains("update_note(.active_tab.clone(), .query.clone()).wait"),
+            "trailing `.wait` must be preserved on bare call: {out}"
         );
     }
 }

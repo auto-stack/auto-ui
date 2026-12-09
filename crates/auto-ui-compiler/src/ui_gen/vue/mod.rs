@@ -6736,23 +6736,23 @@ widget App {
         );
     }
 
-    /// Plan 426 T2 MVP: `await` inside a setup block is a hard parse error
+    /// Plan 426 T2 MVP: `.wait` inside a setup block is a hard parse error
     /// (async setup needs a Suspense boundary — registered as future work).
     #[test]
     fn test_plan426_setup_rejects_await() {
         let session = auto_lang_core::session::CompilerSession::ui();
-        let src = "widget App {\n    setup {\n        let x = load().await\n    }\n    view { col { text \"x\" } }\n}\n";
+        let src = "widget App {\n    setup {\n        let x = load().wait\n    }\n    view { col { text \"x\" } }\n}\n";
         // PLAN-841: UI sources enter through the explicit domain port;
         // plain parse() no longer carries the UI grammar.
         let err = auto_lang_core::parser::Parser::from(src)
             .with_session(session)
             .parse_domain(&auto_ui_dialect::UiDialect)
             .err()
-            .expect("await in setup must fail to parse");
+            .expect(".wait in setup must fail to parse");
         let msg = format!("{:?}", err);
         assert!(
-            msg.contains("await") || msg.contains("Suspense"),
-            "error mentions await/Suspense: {}",
+            msg.contains(".wait") && msg.contains("Suspense"),
+            "error mentions .wait/Suspense: {}",
             msg
         );
     }

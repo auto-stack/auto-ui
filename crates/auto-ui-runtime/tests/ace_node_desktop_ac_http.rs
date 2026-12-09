@@ -386,9 +386,9 @@ fn a_closed_lane_cancels_the_parked_dispatch_and_the_late_answer_is_dropped() {
 /// PLAN-1173 (V-01/V-02/V-03 AutoUI AC bridge): a real `use back.api` +
 /// `store` package page loaded via `NodeDesktopBridge::load_app` under
 /// `AUTO_UI_ENGINE=ac`. Exercises:
-/// - `clone_store_handler_field_reads` preserving trailing `.await` on a
-///   store `.str` field argument (`create_card(.draft).await`);
-/// - bare awaited statement + awaited typed list read (`all_cards().await`);
+/// - `clone_store_handler_field_reads` preserving trailing `.wait` on a
+///   store `.str` field argument (`create_card(.draft).wait`);
+/// - bare awaited statement + awaited typed list read (`all_cards().wait`);
 /// - live interaction (`Bump`) while suspended and exactly-once commit;
 /// - HTTP 500 error reply leaving committed state intact;
 /// - closing the lane while a request is in flight drops the late reply.
@@ -438,11 +438,11 @@ store BoardStore {
     msg { Create, Load }
     on {
         .Create -> {
-            create_card(.draft).await
+            create_card(.draft).wait
             .commits = .commits + 1
         }
         .Load -> {
-            .cards = all_cards().await
+            .cards = all_cards().wait
             .commits = .commits + 1
         }
     }
@@ -535,12 +535,12 @@ widget App {
         Some(v) => std::env::set_var("AUTO_UI_ENGINE", v),
         None => std::env::remove_var("AUTO_UI_ENGINE"),
     }
-    let mut bridge = load.expect("package page with explicit .await loads as AC");
+    let mut bridge = load.expect("package page with explicit .wait loads as AC");
     bridge.open().expect("open");
     assert_eq!(bridge.evidence()["engine"], "ac");
     assert_eq!(int(&bridge, "st_commits"), 0);
 
-    // 1) Dispatch Create: parks on bare awaited `create_card(.draft).await`; Bump stays live.
+    // 1) Dispatch Create: parks on bare awaited `create_card(.draft).wait`; Bump stays live.
     let step1 = bridge.dispatch_typed(0, "Create", &[]);
     assert!(
         matches!(step1, StepOutcome::Idle),
@@ -565,7 +565,7 @@ widget App {
     assert!(bridge.errors.is_empty(), "errors after Create 200: {:?}", bridge.errors);
     assert_eq!(int(&bridge, "st_commits"), 1);
 
-    // 2) Dispatch Load: parks on `.cards = all_cards().await` (GET /api/cards).
+    // 2) Dispatch Load: parks on `.cards = all_cards().wait` (GET /api/cards).
     assert!(matches!(
         bridge.dispatch_typed(0, "Load", &[]),
         StepOutcome::Idle
@@ -634,9 +634,9 @@ widget App {
 }
 
 /// PLAN-1225 T-02 (D-1173-01): a single handler performing two consecutive
-/// `.await` HTTP calls with JSON decoding (POST returning a record with
+/// `.wait` HTTP calls with JSON decoding (POST returning a record with
 /// `[]str`, then GET returning `[]Card`) commits cleanly with zero duplicate
-/// requests, and an HTTP 500 on the second `.await` rolls back cleanly.
+/// requests, and an HTTP 500 on the second `.wait` rolls back cleanly.
 #[test]
 fn a_handler_with_two_consecutive_json_awaits_commits_once_and_rolls_back_on_error() {
     let _guard = SERIAL
@@ -684,8 +684,8 @@ store BoardStore {
     msg { CreateAndLoad }
     on {
         .CreateAndLoad -> {
-            let created = create_card(.draft).await
-            .cards = all_cards().await
+            let created = create_card(.draft).wait
+            .cards = all_cards().wait
             .commits = .commits + 1
         }
     }
