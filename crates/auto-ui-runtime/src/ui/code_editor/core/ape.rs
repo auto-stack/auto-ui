@@ -5469,4 +5469,248 @@ while True:
         assert_eq!(fb["source"], "syntax_fallback");
         assert_eq!(fb["outline"][0]["title"], "lsp_fn() {");
     }
+
+    #[test]
+    fn plan008_auto_parser_dist_packages_e2e() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_src_1 = dir.path().join("sql_v1");
+        let pkg_src_2 = dir.path().join("sql_v2");
+        std::fs::create_dir_all(&pkg_src_1).unwrap();
+        std::fs::create_dir_all(&pkg_src_2).unwrap();
+
+        let write_sql_pkg = |src_dir: &Path, version: &str, extra_kw: bool| -> std::path::PathBuf {
+            let words = if extra_kw {
+                r#"[{"word":"SELECT","category":"keyword"},{"word":"FROM","category":"keyword"},{"word":"WHERE","category":"keyword"}]"#
+            } else {
+                r#"[{"word":"SELECT","category":"keyword"},{"word":"FROM","category":"keyword"}]"#
+            };
+            std::fs::write(
+                src_dir.join("syntax_v2.json"),
+                format!(
+                    r#"{{"words":{words},"line_comments":["--"],"string_delimiters":["'"],"highlight_numbers":true,"ignore_case":true}}"#
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                src_dir.join("folding.json"),
+                r#"[{"strategy":"indent_block","min_indent_step":2,"ignore_blank_lines":true,"comment_prefixes":["--"],"kind":"block"}]"#,
+            )
+            .unwrap();
+            std::fs::write(
+                src_dir.join("outline.json"),
+                r#"[{"prefix":"CREATE TABLE ","level":1,"strip_prefix":true},{"prefix":"CREATE VIEW ","level":1,"strip_prefix":true}]"#,
+            )
+            .unwrap();
+            let pac = src_dir.join("plugin.at");
+            std::fs::write(
+                &pac,
+                format!(
+                    r#"{{
+  schema: "ape.plugin/v2"
+  id: "acme.sql-plan008"
+  version: "{version}"
+  host: "autoedit"
+  host_api: "1.0.0"
+  contributes: [
+    {{ id: "syntax", point: "editor.syntax/v2", payload: "resource", file: "syntax_v2.json", language: "sql", suffixes: [".sql"] }}
+    {{ id: "folding", point: "editor.folding/v1", payload: "resource", file: "folding.json", language: "sql", suffixes: [".sql"] }}
+    {{ id: "outline", point: "editor.outline/v1", payload: "resource", file: "outline.json", language: "sql", suffixes: [".sql"] }}
+  ]
+}}
+"#
+                ),
+            )
+            .unwrap();
+            let out_pkg = dir.path().join(format!("sql-{version}.apepkg"));
+            auto_ape::store::pack_apepkg(&pac, src_dir, &out_pkg).unwrap();
+            out_pkg
+        };
+
+        let apkg_v1 = write_sql_pkg(&pkg_src_1, "0.1.0", false);
+        let apkg_v2 = write_sql_pkg(&pkg_src_2, "0.2.0", true);
+        let root = dir.path().join("host-root");
+        let store = PackageStore::for_host(&root, "autoedit").unwrap();
+        let cat1 = auto_ape::sideload_apepkg(&store, 0, &apkg_v1, |p, b| {
+            admit_package_for_host("autoedit", p, b)
+        })
+        .unwrap();
+
+        let mut fs = FontSystem::new();
+        let cfg = crate::ui::code_editor::core::CodeEditorConfig {
+            lang: "ape:.sql".to_string(),
+            ..Default::default()
+        };
+        let core = CodeEditorCore::new("plan008-sql", cfg, &mut fs);
+        core.set_text(
+            "CREATE TABLE users\n  select id From users where id = 1;\n",
+            &mut fs,
+        );
+        let v1_syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat1, &core, "plan008-sql", 0, 10, "",
+        ))
+        .unwrap();
+        assert_eq!(v1_syn["ok"], true);
+        // Before upgrade, `where` is not highlighted as keyword (only 2 keywords: select, From).
+        let kw_count_v1 = v1_syn["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["category"] == "keyword")
+            .count();
+        assert_eq!(kw_count_v1, 2);
+
+        // Hot upgrade v0.1.0 -> v0.2.0 adds `WHERE`.
+        let cat2 = store
+            .apply_with(cat1.revision(), Command::Update(&apkg_v2), |p, b| {
+                admit_package_for_host("autoedit", p, b)
+            })
+            .unwrap();
+        let v2_syn: serde_json::Value = serde_json::from_str(&run_ape_syntax_viewport_with_core(
+            &store, &cat2, &core, "plan008-sql", 0, 10, "",
+        ))
+        .unwrap();
+        assert_eq!(v2_syn["ok"], true);
+        let kw_count_v2 = v2_syn["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["category"] == "keyword")
+            .count();
+        assert_eq!(kw_count_v2, 3);
+
+        let f_sql: serde_json::Value = serde_json::from_str(&run_ape_folding_with_core(
+            &store, &cat2, &core, "plan008-sql", 0, 10,
+        ))
+        .unwrap();
+        assert_eq!(f_sql["ok"], true);
+        assert!(!f_sql["ranges"].as_array().unwrap().is_empty());
+
+        let lsp_sessions = Arc::new(Mutex::new(auto_ape::LspSessionManager::new()));
+        let out_sql: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+            &store,
+            &cat2,
+            &lsp_sessions,
+            &core,
+            "plan008-sql",
+            "schema.sql",
+            dir.path(),
+            Some(&["sql"]),
+        ))
+        .unwrap();
+        assert_eq!(out_sql["ok"], true);
+        assert_eq!(out_sql["source"], "syntax_fallback");
+        assert_eq!(out_sql["outline"][0]["title"], "users");
+
+        // When PLAN008_AUTOEDIT_DIST is provided, sideload ALL 9 real `auto-parser pack-all` `.apepkg` files!
+        if let Some(dist_raw) = std::env::var_os("PLAN008_AUTOEDIT_DIST") {
+            let dist_dir = Path::new(&dist_raw);
+            let real_root = dir.path().join("real-autoedit-root");
+            let real_store = PackageStore::for_host(&real_root, "autoedit").unwrap();
+            let mut rev = 0u64;
+            let mut count = 0usize;
+            for pkg_name in [
+                "autodown.apepkg",
+                "css.apepkg",
+                "html.apepkg",
+                "json.apepkg",
+                "pymini.apepkg",
+                "sql.apepkg",
+                "toml.apepkg",
+                "tsmini.apepkg",
+                "yaml.apepkg",
+            ] {
+                let p = dist_dir.join(pkg_name);
+                assert!(p.is_file(), "missing dist package `{}`", p.display());
+                let cat = auto_ape::sideload_apepkg(&real_store, rev, &p, |pkg, bytes| {
+                    admit_package_for_host("autoedit", pkg, bytes)
+                })
+                .unwrap();
+                rev = cat.revision();
+                count += 1;
+            }
+            assert_eq!(count, 9);
+            let real_cat = real_store.catalog().unwrap();
+            let state_json: serde_json::Value =
+                serde_json::from_str(&build_ape_state_json(&real_store, &real_root, &real_cat, None))
+                    .unwrap();
+            assert_eq!(state_json["ok"], true);
+            assert_eq!(state_json["installed"].as_array().unwrap().len(), 9);
+
+            let lsp_mgr = Arc::new(Mutex::new(auto_ape::LspSessionManager::new()));
+            let large_json = format!(
+                "{{\n{}\n  \"tail\": true\n}}\n",
+                (0..1200)
+                    .map(|i| format!("  \"k{i}\": {{\n    \"v\": {i}\n  }},"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            assert!(large_json.len() > 35_000);
+            let sample_cases = [
+                (".sql", "query.sql", "select id From users where active = true;\nCREATE TABLE docs (\n  id INT\n);\n", true, true, true),
+                (".py", "app.py", "def greet(name):\n    if True:\n        return name\n", true, true, true),
+                (".yaml", "cfg.yaml", "service:\n  name: \"api\"\n  port: 8080\n  tls: true\n", true, true, false),
+                (".ts", "app.ts", "class App {\n  run(): number {\n    return 1;\n  }\n}\n", true, true, true),
+                (".html", "page.html", "<html>\n  <style>\nbody { color: #111; }\n  </style>\n  <script>\nfunction go() {\n  return 1;\n}\n  </script>\n</html>\n", true, true, false),
+                (".css", "site.css", "/* theme */\nbody {\n  color: #111827;\n}\n", true, true, false),
+                (".toml", "cfg.toml", "[server]\nhost = \"127.0.0.1\"\n[server.tls]\nenabled = true\n", true, false, true),
+                (".md", "doc.md", "# Title 1\nUse `code` here\n## Section\n### Detail\n", true, false, true),
+                (".json", "big.json", large_json.as_str(), true, true, false),
+            ];
+
+            for (idx, (suf, fname, text, check_syn, check_fold, check_out)) in
+                sample_cases.iter().enumerate()
+            {
+                let key = format!("plan008-real-{idx}");
+                let cfg = crate::ui::code_editor::core::CodeEditorConfig {
+                    lang: format!("ape:{suf}"),
+                    ..Default::default()
+                };
+                let ed = CodeEditorCore::new(&key, cfg, &mut fs);
+                ed.set_text(text, &mut fs);
+
+                if *check_syn {
+                    let (sl, el) = if *suf == ".json" { (1000, 1080) } else { (0, 64) };
+                    let syn: serde_json::Value = serde_json::from_str(
+                        &run_ape_syntax_viewport_with_core(&real_store, &real_cat, &ed, &key, sl, el, ""),
+                    )
+                    .unwrap();
+                    assert_eq!(syn["ok"], true, "syntax failed for {suf}: {syn}");
+                    assert!(
+                        !syn["tokens"].as_array().unwrap().is_empty(),
+                        "expected tokens for {suf}"
+                    );
+                }
+                if *check_fold {
+                    let (sl, el) = if *suf == ".json" { (0, 200) } else { (0, 64) };
+                    let fld: serde_json::Value = serde_json::from_str(
+                        &run_ape_folding_with_core(&real_store, &real_cat, &ed, &key, sl, el),
+                    )
+                    .unwrap();
+                    assert_eq!(fld["ok"], true, "folding failed for {suf}: {fld}");
+                    assert!(
+                        !fld["ranges"].as_array().unwrap().is_empty(),
+                        "expected fold ranges for {suf}"
+                    );
+                }
+                if *check_out {
+                    let out: serde_json::Value = serde_json::from_str(&run_ape_lsp_symbols_with_core(
+                        &real_store,
+                        &real_cat,
+                        &lsp_mgr,
+                        &ed,
+                        &key,
+                        fname,
+                        dir.path(),
+                        Some(&["auto"]),
+                    ))
+                    .unwrap();
+                    assert_eq!(out["ok"], true, "outline failed for {suf}: {out}");
+                    assert!(
+                        !out["outline"].as_array().unwrap().is_empty(),
+                        "expected outline items for {suf}"
+                    );
+                }
+            }
+        }
+    }
 }
