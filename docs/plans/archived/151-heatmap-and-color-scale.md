@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-151
-status: reviewing
+status: archived
 feature_name: Heatmap 热力图与共享数值色阶
 author: [Codex]
 created_at: 2026-12-07
 updated_at: 2026-12-09
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: [PLAN-139]
 supersedes_spec_components: [docs/specs/ui/chart-widgets.md]
@@ -18,7 +18,7 @@ touched_goals: [PLAN-151]
 
 ## 0. 变更摘要
 
-2026-12-07 r1 立项；2026-12-09 完成 T-01..T-05 实施、四轨与真实收据消费者实测，进入 T-06 独立复审（`reviewing` 6/7）。
+2026-12-07 r1 立项；2026-12-09 完成 T-01..T-07 全流程、四轨与真实收据消费者实测、T-06 独立复审（`pass`）及 `master` 合入归档（`archived` 7/7）。
 
 ## 1. 目标
 
@@ -64,8 +64,8 @@ AutoLang `.at`（显式 `HeatAxis`/`HeatCell`/`HeatHatchLine`/`HeatLegendBin` �
 | ID | 状态 | 证据 |
 | --- | --- | --- |
 | AC-01..AC-05 | done | `chart_widgets_package` 16/16 及 Win/WSL/Aunix 四轨实测全部通过 |
-| AC-06 | in_progress | 待 T-06 `research` 独立复审 |
-| AC-07 | pending | 待 T-07 合入 `master` 并清理工作树 |
+| AC-06 | done | T-06 `research` (`edefbdff`) 同树独立复审 `pass` |
+| AC-07 | done | 合入 `master`、落主复测 16/16 及工作树清理完成 |
 
 ## 8. 执行步骤
 
@@ -74,10 +74,11 @@ AutoLang `.at`（显式 `HeatAxis`/`HeatCell`/`HeatHatchLine`/`HeatLegendBin` �
 - [x] T-03 接入首个消费者 (`build_receipt_matrix.py`, `examples/chart-widgets-receipt-matrix`)
 - [x] T-04 完成四轨产品验收 (`Win Native VM`, `Win Vue`, `WSL Vue`, `Aunix Wayland`)
 - [x] T-05 准备交接证据和规范 (`docs/specs/ui/chart-widgets.md` SD-01, `component-library-extension-strategy.md`)
-- [ ] T-06 独立复审
-- [ ] T-07 合入并归档
+- [x] T-06 独立复审
+- [x] T-07 合入并归档
 
 ## 9. 复审记录
 
 - 2026-12-07 · stage: new · PLAN-151 r1 · outcome: pass（规划交接） · next: work / T-01。
 - 2026-12-09 · stage: work (T-01..T-05) · complete · next: review / T-06。
+- 2026-12-09 · stage: review (T-06) · outcome: pass（`research` 独立复审，对齐 `#0f172a` / `#ffffff` 文本对比度说明） · next: merge / T-07。
