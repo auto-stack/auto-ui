@@ -100,3 +100,4 @@ AutoLang `.at`、包严格解析、语义主题与 SVG，跨 Native VM 和生成
 - 2026-12-07 · stage: new · PLAN-152 r1 · outcome: pass（规划交接） · next: work / T-01。
 - 2026-12-09 · stage: work · T-01..T-05 完成，四轨实测与 Rust/AutoCharts 门全绿；准备 T-06 同树独立复审。
 - 2026-12-09 · stage: review · PLAN-152 r1 (`auto-ui@a2d7d6ff`, `auto-charts@2c2b53d2`) · outcome: pass · T-06 独立复审通过（修复 SD-02 包依赖说明与 `v05` 重复 loop 后复审 pass） · next: T-07 合入归档与主干落地复验。
+- 2026-12-09 · stage: rebase · 变基到 `auto-ui/master@6a6a49cb`（Plan 1316 已退役旧 `DynamicComponent` 单元测试与 `serve-back`）；`map_chart_package.rs` 保留重定位 Vue 生成与严格缺包门，运行时交互/状态对齐由 ACE 原生 VM 与 Vue E2E 实测复验覆盖。
