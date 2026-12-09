@@ -38,26 +38,10 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     if auto_ui_runtime::has_ui_keywords(&code) {
         return execute_vm_entry(&code, Some(path));
     }
-    let path = path.to_string();
-    let handle = std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .name("auto-vm-exec".into())
-        .spawn(move || {
-            let (result, stdout) =
-                auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(
-                    launch,
-                    || auto_lang_core::run_with_capture_and_path(&code, &path),
-                )?;
-            if !stdout.is_empty() {
-                println!("{stdout}");
-            }
-            Ok(result)
-        })
-        .expect("spawn VM exec thread");
-    match handle.join() {
-        Ok(r) => r,
-        Err(_) => Err("execution thread panicked".into()),
-    }
+    let _ = (launch, path);
+    Err(auto_lang_core::error::AutoError::Msg(
+        "ace.ui/vm-retired: legacy AutoVM non-UI script execution retired by PLAN-1317".into(),
+    ))
 }
 
 /// PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口（`--internal-vm-exec-ace`）。
