@@ -1,5 +1,13 @@
 # auto-ui 计划管理
 
+## AGE 后 M2 3D 增强（Wave 1，2026-12-09）
+
+依据 [AGE 后 M2 3D 架构设计](../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../design/autographics/age-3d-enhancement-roadmap.md)，Wave 1 采用两份协同 Plan 模式（`auto-ui` 同组统筹 `auto-lang` 3D 数学/Schema 前置，`age-examples` 承接轨道 A 官方示例复刻）：
+
+| 计划 | 主题 | 状态 |
+|---|---|---|
+| [PLAN-163](163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/033-age-w1-1-threejs-geometry-and-instancing-examples.md)） | drafting r1, 0/10 |
+
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
 | 计划 | 主题 | 状态 |
@@ -9,6 +17,7 @@
 | [PLAN-157](archived/157-av-cli-backend-unblock-and-rust-api-apps.md) | AV CLI 后端放行与 api=rust 应用适配 | archived |
 | [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
 | [PLAN-159](archived/159-av-full-matrix-reverification-and-diff.md) | AV 全量矩阵复测与前后对比交付 | archived (67/71 出窗) |
+| [PLAN-160](160-av-external-back-autobuild-and-remaining-four.md) | AV 外部后端自动构建与剩余 4 项验证收口 | executing |
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
@@ -38,10 +47,10 @@
 | [140 MapView](archived/140-map-view-and-autoweather.md) | 已归档 `4908ecb1`（AutoWeather `3ab34ed`，r2、8/8，`packages/map-view/` 已发布且 AutoWeather 城市列表已双向联动，AutoWeather `vue-tsc` 既有 `.get()`/Linux/浏览器 MCP 转 DEBT-021）。 |
 | [147 ScatterChart](archived/147-scatter-chart-and-autocharts.md) | 已归档 `d74cf9c3`（AutoCharts `8897f2c`，r1、8/8，Windows/Linux × Native/Vue 四轨与 Vue 双驱动均实机通过，`packages/chart-widgets/` 0.2.0 已发布且 AutoCharts 固定版本已接入）。 |
 | [148 Histogram](148-histogram-and-autocharts.md) | drafting r1、0/7。AutoCharts 单列分布、分箱及保存导出。 |
-| [149 Sparkline](149-sparkline-and-automonitor.md) | drafting r1、0/7。AutoMonitor 每核 CPU 趋势，可与 148 并行。 |
-| [150 ComboChart](150-combo-chart-and-autocharts.md) | drafting r1、0/7。等 148 落地，沿 AutoCharts 加入柱线组合。 |
-| [151 Heatmap](151-heatmap-and-color-scale.md) | drafting r1、0/7。离散热力图与供 MapChart 复用的色阶。 |
-| [152 MapChart](152-map-chart-and-autocharts.md) | drafting r1、0/7。等 150/151 落地，接入 AutoCharts 离线区域指标。 |
+| [149 Sparkline](archived/149-sparkline-and-automonitor.md) | 已归档 `b82cfce4`（`auto-monitor@5b3a43c`，r1、7/7，Windows/Linux × Native/Vue 四轨与 Vue 双驱动及 AutoMonitor 实测全绿，`chart_widgets` 0.4.0 已发布）。 |
+| [150 ComboChart](archived/150-combo-chart-and-autocharts.md) | 已归档 `d001b0de`（`auto-charts@aedfb1a`，r1、7/7，Windows/Linux × Native/Vue 四轨与 Vue 双驱动及 AutoCharts 实测全绿，`chart_widgets` 0.5.0 已发布）。 |
+| [151 Heatmap](archived/151-heatmap-and-color-scale.md) | 已归档 `2f18ef35`（r1、7/7，Windows/Linux × Native/Vue 四轨与 Vue 双驱动及真实收据消费矩阵实测全绿，`chart_widgets` 0.6.0 已发布，`color_scale` 已签发给 152）。 |
+| [152 MapChart](archived/152-map-chart-and-autocharts.md) | 已归档 `3a8af9ad`（`auto-charts@805258f`，r1、7/7，Windows/Linux × Native/Vue 四轨与 Vue 双驱动及 AutoCharts Map 离线 E2E 实测通过，`map_view` 0.2.0 与 `map_chart` 0.1.0 已发布）。 |
 | [153 纯 Wayland 窗口栈](archived/153-wayland-only-linux-window-stack-and-aunix-acceptance.md) | archived，7/7。Linux 仅经 Wayland 建窗，Windows 交叉构建并在 Aunix COSMIC Wayland 实测通过（`auto-ui@ef699f64`，`bundle-final`）。 |
 
 ## 共用资源视图（2026-11-20）
