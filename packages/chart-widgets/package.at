@@ -1,4 +1,4 @@
 name: "chart-widgets"
-version: "0.4.0"
+version: "0.6.0"
 namespace: "auto"
-description: "AutoUI official chart widgets (LineChart, AreaChart, BarChart, DonutChart, ScatterChart, HistogramChart, Sparkline, ChartFrame) (PLAN-139/147/148/149)"
+description: "AutoUI official chart widgets (LineChart, AreaChart, BarChart, DonutChart, ScatterChart, HistogramChart, Sparkline, ComboChart, Heatmap, ChartFrame) + shared color_scale (PLAN-139/147/148/149/150/151)"

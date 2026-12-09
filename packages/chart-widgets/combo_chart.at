@@ -1,0 +1,876 @@
+// combo_chart.at — ComboChart 柱线组合图组件（PLAN-150）
+//
+// 有序类别单柱 + 单线组合图：共用连续有符号 Y 值域（必含 0），柱中心与折线
+// 采样点 X 坐标严格对齐，同类别名按稳定行 ID（r_0, r_1, ...）独立区分。
+// 支持图例显隐（隐藏单系列保持同一 Y 域，双隐藏保留坐标上下文）、同类别
+// 可见系列读回、键盘导航及 datasetRevision 过期动作门控。
+
+use chart_geom: parse_decimal, dec_valid, step_m_of, step_e_of, label_of_k, fmt_coord2
+
+pub type ComboRow {
+    id str
+    actionId str
+    rawCat str
+    rawBar str
+    rawLine str
+    slotX str
+    slotW str
+    bx str
+    by str
+    bw str
+    bh str
+    cx str
+    cy str
+    btnLabel str
+    showXLab bool
+}
+
+pub type ComboTick {
+    y str
+    yText str
+    label str
+}
+
+fn combo_clamp_bw(w float) float {
+    if w < 4.0 {
+        return 4.0
+    }
+    if w > 64.0 {
+        return 64.0
+    }
+    return w
+}
+
+fn combo_digits_nonneg(raw str) int {
+    var s str = raw.trim()
+    var n int = s.len()
+    if n == 0 {
+        return -1
+    }
+    var i int = 0
+    var val int = 0
+    while i < n {
+        var c str = s.substr(i, 1)
+        var d int = -1
+        if c == "0" { d = 0 }
+        if c == "1" { d = 1 }
+        if c == "2" { d = 2 }
+        if c == "3" { d = 3 }
+        if c == "4" { d = 4 }
+        if c == "5" { d = 5 }
+        if c == "6" { d = 6 }
+        if c == "7" { d = 7 }
+        if c == "8" { d = 8 }
+        if c == "9" { d = 9 }
+        if d < 0 {
+            return -1
+        }
+        val = val * 10 + d
+        i = i + 1
+    }
+    return val
+}
+
+fn combo_action_sep(payload str) int {
+    var n int = payload.len()
+    var i int = 0
+    while i < n {
+        if payload.substr(i, 1) == "@" {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn combo_action_id(payload str) str {
+    var sep int = combo_action_sep(payload)
+    if sep < 0 {
+        return ""
+    }
+    return payload.substr(0, sep)
+}
+
+fn combo_action_rev(payload str) int {
+    var sep int = combo_action_sep(payload)
+    if sep < 0 {
+        return -1
+    }
+    var rest str = payload.substr(sep + 1, payload.len() - sep - 1).trim()
+    return combo_digits_nonneg(rest)
+}
+
+fn combo_format_val(v str, unit str) str {
+    if unit == "" {
+        return v
+    }
+    return v + " " + unit
+}
+
+fn combo_format_readout(rid str, cat str, raw_bar str, raw_line str, bar_lab str, line_lab str, unit str, show_bar bool, show_line bool) str {
+    if rid == "" {
+        return ""
+    }
+    var head str = rid + " " + cat + ": "
+    if !show_bar && !show_line {
+        return head + "两系列均已隐藏"
+    }
+    var parts str = ""
+    if show_bar {
+        parts = bar_lab + "=" + combo_format_val(raw_bar, unit)
+    }
+    if show_line {
+        var lpart str = line_lab + "=" + combo_format_val(raw_line, unit)
+        if parts == "" {
+            parts = lpart
+        } else {
+            parts = parts + ", " + lpart
+        }
+    }
+    return head + parts
+}
+
+fn combo_toggle_label(series_name str, visible bool) str {
+    if visible {
+        return "隐藏 " + series_name
+    }
+    return "显示 " + series_name
+}
+
+fn combo_abs(v float) float {
+    if v < 0.0 {
+        return 0.0 - v
+    }
+    return v
+}
+
+widget ComboChart (keysText: List<str> = [], rowsText: List = [], indexKey: str = "", barKey: str = "", lineKey: str = "", barLabel: str = "Actual", lineLabel: str = "Target", unit: str = "", barColor: str = "#2563eb", lineColor: str = "#0d9488", grid: bool = true, datasetRevision: int = 0, selectedId: str = "", instanceId: str = "combo", emptyLabel: str = "暂无数据") {
+    msg { Init, ToggleBar, ToggleLine, FocusPrev, FocusNext, CommitFocus, SelectRow(str), RowSelectionRequested(str), ClearSelection(int) }
+
+    model {
+        rows List<ComboRow> = []
+        yTicks List<ComboTick> = []
+        rowCount int = 0
+        emptyData bool = true
+        paramError bool = false
+        errorText str = ""
+        emptyText str = "暂无数据"
+        activeRevision int = 0
+        activeInstance str = "combo"
+        activeBarLabel str = "Actual"
+        activeLineLabel str = "Target"
+        activeUnit str = ""
+        clearBtnLabel str = "清除选择"
+        barToggleLabel str = "隐藏 Actual"
+        lineToggleLabel str = "隐藏 Target"
+        showBar bool = true
+        showLine bool = true
+        bothHidden bool = false
+
+        yMinStr str = "0"
+        yMaxStr str = "100"
+        zeroYStr str = "260"
+        yAxisTitle str = ""
+        xAxisTitle str = ""
+        gridPath str = "M56 260 H536"
+        linePath str = ""
+        geomSummary str = ""
+        rowsSummary str = ""
+
+        hasFocus bool = false
+        focusedIdx int = 0
+        focusedId str = ""
+        focusedSlotX str = "56"
+        focusedSlotW str = "0"
+        focusedCat str = ""
+        focusedRawBar str = ""
+        focusedRawLine str = ""
+        focusedReadout str = ""
+
+        hasSelection bool = false
+        activeSelectedId str = ""
+        selectedSlotX str = "56"
+        selectedSlotW str = "0"
+        selectedCat str = ""
+        selectedRawBar str = ""
+        selectedRawLine str = ""
+        selectedReadout str = ""
+    }
+
+    on {
+        .Init -> {
+            .activeRevision = .datasetRevision
+            .activeInstance = .instanceId
+            if .activeInstance == "" {
+                .activeInstance = "combo"
+            }
+            .clearBtnLabel = "清除选择(" + .activeInstance + ")"
+            if .barLabel == "" {
+                .activeBarLabel = "Actual"
+            } else {
+                .activeBarLabel = .barLabel
+            }
+            if .lineLabel == "" {
+                .activeLineLabel = "Target"
+            } else {
+                .activeLineLabel = .lineLabel
+            }
+            .activeUnit = .unit.trim()
+            .barToggleLabel = combo_toggle_label(.activeBarLabel, true)
+            .lineToggleLabel = combo_toggle_label(.activeLineLabel, true)
+            .showBar = true
+            .showLine = true
+            .bothHidden = false
+            .paramError = false
+            .errorText = ""
+            if .emptyLabel == "" {
+                .emptyText = "暂无数据"
+            } else {
+                .emptyText = .emptyLabel
+            }
+            .xAxisTitle = .indexKey
+            if .activeUnit != "" {
+                .yAxisTitle = .activeUnit
+            } else {
+                .yAxisTitle = .activeBarLabel + " / " + .activeLineLabel
+            }
+
+            if .rowsText.len() == 0 {
+                .emptyData = true
+                .rowCount = 0
+                .rows = []
+                .geomSummary = ""
+                .rowsSummary = ""
+            } else {
+                var idxCol int = -1
+                var barCol int = -1
+                var lineCol int = -1
+                var ki int = 0
+                for k in .keysText {
+                    if k == .indexKey && idxCol < 0 {
+                        idxCol = ki
+                    }
+                    if k == .barKey && barCol < 0 {
+                        barCol = ki
+                    }
+                    if k == .lineKey && lineCol < 0 {
+                        lineCol = ki
+                    }
+                    ki = ki + 1
+                }
+
+                if idxCol < 0 || barCol < 0 || lineCol < 0 {
+                    .emptyData = false
+                    .paramError = true
+                    .errorText = "组合图列映射缺失"
+                } else {
+                    if idxCol == barCol || idxCol == lineCol || barCol == lineCol {
+                        .emptyData = false
+                        .paramError = true
+                        .errorText = "组合图类别、柱、线列不能重复"
+                    } else {
+                        var total int = 0
+                        var yMin float = 0.0
+                        var yMax float = 0.0
+                        var badErr str = ""
+                        var riScan int = 0
+                        for row in .rowsText {
+                            var sc str = ""
+                            var sb str = ""
+                            var sl str = ""
+                            var ci int = 0
+                            for cell in row {
+                                if ci == idxCol { sc = cell }
+                                if ci == barCol { sb = cell }
+                                if ci == lineCol { sl = cell }
+                                ci = ci + 1
+                            }
+                            var rb str = sb.trim()
+                            var rl str = sl.trim()
+                            if !dec_valid(rb) || !dec_valid(rl) {
+                                var rnum int = riScan + 1
+                                badErr = "组合图数值非法（行 " + rnum.to_string() + "）"
+                                break
+                            }
+                            var bv float = parse_decimal(rb)
+                            var lv float = parse_decimal(rl)
+                            if combo_abs(bv) >= 10000000.0 || combo_abs(lv) >= 10000000.0 {
+                                var rnum2 int = riScan + 1
+                                badErr = "组合图数值超出范围（行 " + rnum2.to_string() + "）"
+                                break
+                            }
+                            if bv < yMin { yMin = bv }
+                            if lv < yMin { yMin = lv }
+                            if bv > yMax { yMax = bv }
+                            if lv > yMax { yMax = lv }
+                            total = total + 1
+                            riScan = riScan + 1
+                        }
+
+                        if badErr != "" {
+                            .emptyData = false
+                            .paramError = true
+                            .errorText = badErr
+                        } else {
+                            if total == 0 {
+                                .emptyData = true
+                                .rowCount = 0
+                            } else {
+                                .emptyData = false
+                                var span float = yMax - yMin
+                                if span <= 0.0 {
+                                    yMin = 0.0
+                                    yMax = 100.0
+                                    span = 100.0
+                                }
+
+                                var rawStep float = span / 4.0
+                                var rawStepAdj float = rawStep - rawStep / 10000000.0
+                                var step float = 1.0
+                                var foundStep bool = false
+                                var ee int = 0 - 12
+                                while ee <= 12 {
+                                    var p10 float = 1.0
+                                    var zi int = 0
+                                    if ee >= 0 {
+                                        while zi < ee {
+                                            p10 = p10 * 10.0
+                                            zi = zi + 1
+                                        }
+                                    } else {
+                                        var ne int = 0 - ee
+                                        while zi < ne {
+                                            p10 = p10 / 10.0
+                                            zi = zi + 1
+                                        }
+                                    }
+                                    var c1 float = p10
+                                    var c2 float = 2.0 * p10
+                                    var c5 float = 5.0 * p10
+                                    if c1 >= rawStepAdj {
+                                        step = c1
+                                        foundStep = true
+                                        break
+                                    }
+                                    if c2 >= rawStepAdj {
+                                        step = c2
+                                        foundStep = true
+                                        break
+                                    }
+                                    if c5 >= rawStepAdj {
+                                        step = c5
+                                        foundStep = true
+                                        break
+                                    }
+                                    ee = ee + 1
+                                }
+                                if !foundStep {
+                                    step = rawStep
+                                }
+
+                                var stepM int = step_m_of(step)
+                                var stepE int = step_e_of(step)
+                                var eps float = step / 1000000.0
+                                var kStart float = 0.0
+                                var kStartI int = 0
+                                if yMin > 0.0 {
+                                    var kg int = 0
+                                    while kStart * step < yMin - eps && kg < 64 {
+                                        kStart = kStart + 1.0
+                                        kStartI = kStartI + 1
+                                        kg = kg + 1
+                                    }
+                                } else {
+                                    if yMin < 0.0 {
+                                        var kg2 int = 0
+                                        while kStart * step - step >= yMin - eps && kg2 < 64 {
+                                            kStart = kStart - 1.0
+                                            kStartI = kStartI - 1
+                                            kg2 = kg2 + 1
+                                        }
+                                    }
+                                }
+
+                                var ticks List<ComboTick> = []
+                                var gp str = ""
+                                var tk float = kStart
+                                var tkI int = kStartI
+                                var tg int = 0
+                                while tk * step <= yMax + eps && tg < 16 {
+                                    var tv float = tk * step
+                                    var ty float = 260.0 - (tv - yMin) / span * 240.0
+                                    var tyS str = fmt_coord2(ty)
+                                    var tyTxt str = fmt_coord2(ty + 4.0)
+                                    var tlab str = label_of_k(tkI, stepM, stepE)
+                                    ticks.push({
+                                        y: tyS,
+                                        yText: tyTxt,
+                                        label: tlab
+                                    })
+                                    var seg str = "M56 " + tyS + " H536"
+                                    if gp == "" {
+                                        gp = seg
+                                    } else {
+                                        gp = gp + " " + seg
+                                    }
+                                    tk = tk + 1.0
+                                    tkI = tkI + 1
+                                    tg = tg + 1
+                                }
+                                if gp == "" {
+                                    gp = "M56 260 H536 M56 20 H536"
+                                }
+
+                                var zeroY float = 260.0 - (0.0 - yMin) / span * 240.0
+                                .yMinStr = fmt_coord2(yMin)
+                                .yMaxStr = fmt_coord2(yMax)
+                                .zeroYStr = fmt_coord2(zeroY)
+                                .yTicks = ticks
+                                .gridPath = gp
+
+                                var nFloat float = total
+                                var slotW float = 480.0 / nFloat
+                                var bw float = combo_clamp_bw(slotW * 0.56)
+                                var halfBw float = bw / 2.0
+                                var xStep int = 1
+                                if total > 20 {
+                                    xStep = total / 16 + 1
+                                }
+
+                                var rowList List<ComboRow> = []
+                                var lp str = ""
+                                var rsum str = ""
+                                var rIdx int = 0
+                                var initSelFound bool = false
+                                var initSelSlotX str = "56"
+                                var initSelSlotW str = "0"
+                                var initSelCat str = ""
+                                var initSelRawBar str = ""
+                                var initSelRawLine str = ""
+
+                                for row2 in .rowsText {
+                                    var sc2 str = ""
+                                    var sb2 str = ""
+                                    var sl2 str = ""
+                                    var ci2 int = 0
+                                    for cell2 in row2 {
+                                        if ci2 == idxCol { sc2 = cell2 }
+                                        if ci2 == barCol { sb2 = cell2 }
+                                        if ci2 == lineCol { sl2 = cell2 }
+                                        ci2 = ci2 + 1
+                                    }
+                                    var cat2 str = sc2.trim()
+                                    var rb2 str = sb2.trim()
+                                    var rl2 str = sl2.trim()
+                                    var bv2 float = parse_decimal(rb2)
+                                    var lv2 float = parse_decimal(rl2)
+
+                                    var rIdxf float = rIdx
+                                    var slotX float = 56.0 + rIdxf * slotW
+                                    var cx float = slotX + slotW / 2.0
+                                    var bx float = cx - halfBw
+
+                                    var barY float = 260.0 - (bv2 - yMin) / span * 240.0
+                                    var by float = barY
+                                    var bh float = 0.0
+                                    if bv2 >= 0.0 {
+                                        by = barY
+                                        bh = zeroY - barY
+                                    } else {
+                                        by = zeroY
+                                        bh = barY - zeroY
+                                    }
+                                    if bh < 0.0 {
+                                        bh = 0.0
+                                    }
+                                    var cy float = 260.0 - (lv2 - yMin) / span * 240.0
+
+                                    var rid str = "r_" + rIdx.to_string()
+                                    var actId str = rid + "@" + .activeRevision.to_string()
+                                    var slotXS str = fmt_coord2(slotX)
+                                    var slotWS str = fmt_coord2(slotW)
+                                    var bxS str = fmt_coord2(bx)
+                                    var byS str = fmt_coord2(by)
+                                    var bwS str = fmt_coord2(bw)
+                                    var bhS str = fmt_coord2(bh)
+                                    var cxS str = fmt_coord2(cx)
+                                    var cyS str = fmt_coord2(cy)
+                                    var btnLab str = cat2 + " (" + rid + ")"
+                                    var showLab bool = rIdx % xStep == 0 || rIdx == total - 1
+
+                                    if lp == "" {
+                                        lp = "M" + cxS + " " + cyS
+                                    } else {
+                                        lp = lp + " L" + cxS + " " + cyS
+                                    }
+                                    var rentry str = rid + ":" + cat2 + "|bar=" + rb2 + "|line=" + rl2 + "|bx=" + bxS + "|bw=" + bwS + "|cx=" + cxS + "|by=" + byS + "|bh=" + bhS + "|cy=" + cyS
+                                    if rsum == "" {
+                                        rsum = rentry
+                                    } else {
+                                        rsum = rsum + ";" + rentry
+                                    }
+
+                                    rowList.push({
+                                        id: rid,
+                                        actionId: actId,
+                                        rawCat: cat2,
+                                        rawBar: rb2,
+                                        rawLine: rl2,
+                                        slotX: slotXS,
+                                        slotW: slotWS,
+                                        bx: bxS,
+                                        by: byS,
+                                        bw: bwS,
+                                        bh: bhS,
+                                        cx: cxS,
+                                        cy: cyS,
+                                        btnLabel: btnLab,
+                                        showXLab: showLab
+                                    })
+
+                                    if .selectedId != "" && rid == .selectedId {
+                                        initSelFound = true
+                                        initSelSlotX = slotXS
+                                        initSelSlotW = slotWS
+                                        initSelCat = cat2
+                                        initSelRawBar = rb2
+                                        initSelRawLine = rl2
+                                    }
+                                    rIdx = rIdx + 1
+                                }
+
+                                .rows = rowList
+                                .rowCount = total
+                                .linePath = lp
+                                .rowsSummary = rsum
+                                .geomSummary = "yMin=" + .yMinStr + ";yMax=" + .yMaxStr + ";zeroY=" + .zeroYStr + ";count=" + total.to_string()
+
+                                if total > 0 {
+                                    var firstRow = rowList[0]
+                                    .hasFocus = true
+                                    .focusedIdx = 0
+                                    .focusedId = firstRow.id
+                                    .focusedSlotX = firstRow.slotX
+                                    .focusedSlotW = firstRow.slotW
+                                    .focusedCat = firstRow.rawCat
+                                    .focusedRawBar = firstRow.rawBar
+                                    .focusedRawLine = firstRow.rawLine
+                                    .focusedReadout = combo_format_readout(firstRow.id, firstRow.rawCat, firstRow.rawBar, firstRow.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                                }
+
+                                if initSelFound {
+                                    .hasSelection = true
+                                    .activeSelectedId = .selectedId
+                                    .selectedSlotX = initSelSlotX
+                                    .selectedSlotW = initSelSlotW
+                                    .selectedCat = initSelCat
+                                    .selectedRawBar = initSelRawBar
+                                    .selectedRawLine = initSelRawLine
+                                    .selectedReadout = combo_format_readout(.selectedId, initSelCat, initSelRawBar, initSelRawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                                } else {
+                                    .hasSelection = false
+                                    .activeSelectedId = ""
+                                    .selectedCat = ""
+                                    .selectedRawBar = ""
+                                    .selectedRawLine = ""
+                                    .selectedReadout = ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        .ToggleBar -> {
+            .showBar = !.showBar
+            .barToggleLabel = combo_toggle_label(.activeBarLabel, .showBar)
+            .bothHidden = !.showBar && !.showLine
+            if .hasFocus {
+                .focusedReadout = combo_format_readout(.focusedId, .focusedCat, .focusedRawBar, .focusedRawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+            }
+            if .hasSelection {
+                .selectedReadout = combo_format_readout(.activeSelectedId, .selectedCat, .selectedRawBar, .selectedRawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+            }
+        }
+
+        .ToggleLine -> {
+            .showLine = !.showLine
+            .lineToggleLabel = combo_toggle_label(.activeLineLabel, .showLine)
+            .bothHidden = !.showBar && !.showLine
+            if .hasFocus {
+                .focusedReadout = combo_format_readout(.focusedId, .focusedCat, .focusedRawBar, .focusedRawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+            }
+            if .hasSelection {
+                .selectedReadout = combo_format_readout(.activeSelectedId, .selectedCat, .selectedRawBar, .selectedRawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+            }
+        }
+
+        .FocusPrev -> {
+            if .rowCount > 0 {
+                var nextIdx int = .focusedIdx - 1
+                if nextIdx < 0 {
+                    nextIdx = .rowCount - 1
+                }
+                var i int = 0
+                for r in .rows {
+                    if i == nextIdx {
+                        .hasFocus = true
+                        .focusedIdx = i
+                        .focusedId = r.id
+                        .focusedSlotX = r.slotX
+                        .focusedSlotW = r.slotW
+                        .focusedCat = r.rawCat
+                        .focusedRawBar = r.rawBar
+                        .focusedRawLine = r.rawLine
+                        .focusedReadout = combo_format_readout(r.id, r.rawCat, r.rawBar, r.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                        break
+                    }
+                    i = i + 1
+                }
+            }
+        }
+
+        .FocusNext -> {
+            if .rowCount > 0 {
+                var nextIdx2 int = .focusedIdx + 1
+                if nextIdx2 >= .rowCount {
+                    nextIdx2 = 0
+                }
+                var i2 int = 0
+                for r2 in .rows {
+                    if i2 == nextIdx2 {
+                        .hasFocus = true
+                        .focusedIdx = i2
+                        .focusedId = r2.id
+                        .focusedSlotX = r2.slotX
+                        .focusedSlotW = r2.slotW
+                        .focusedCat = r2.rawCat
+                        .focusedRawBar = r2.rawBar
+                        .focusedRawLine = r2.rawLine
+                        .focusedReadout = combo_format_readout(r2.id, r2.rawCat, r2.rawBar, r2.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                        break
+                    }
+                    i2 = i2 + 1
+                }
+            }
+        }
+
+        .CommitFocus -> {
+            if .hasFocus {
+                var ci int = 0
+                for r3 in .rows {
+                    if r3.id == .focusedId {
+                        .focusedIdx = ci
+                        .hasSelection = true
+                        .activeSelectedId = r3.id
+                        .selectedSlotX = r3.slotX
+                        .selectedSlotW = r3.slotW
+                        .selectedCat = r3.rawCat
+                        .selectedRawBar = r3.rawBar
+                        .selectedRawLine = r3.rawLine
+                        .selectedReadout = combo_format_readout(r3.id, r3.rawCat, r3.rawBar, r3.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                        break
+                    }
+                    ci = ci + 1
+                }
+            }
+        }
+
+        .SelectRow(payload) -> {
+            var rev int = combo_action_rev(payload)
+            if rev == .activeRevision {
+                var rid str = combo_action_id(payload)
+                if rid == "" {
+                    .hasSelection = false
+                    .activeSelectedId = ""
+                    .selectedCat = ""
+                    .selectedRawBar = ""
+                    .selectedRawLine = ""
+                    .selectedReadout = ""
+                } else {
+                    var i3 int = 0
+                    for r4 in .rows {
+                        if r4.id == rid {
+                            .hasFocus = true
+                            .focusedIdx = i3
+                            .focusedId = r4.id
+                            .focusedSlotX = r4.slotX
+                            .focusedSlotW = r4.slotW
+                            .focusedCat = r4.rawCat
+                            .focusedRawBar = r4.rawBar
+                            .focusedRawLine = r4.rawLine
+                            .focusedReadout = combo_format_readout(r4.id, r4.rawCat, r4.rawBar, r4.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                            .hasSelection = true
+                            .activeSelectedId = r4.id
+                            .selectedSlotX = r4.slotX
+                            .selectedSlotW = r4.slotW
+                            .selectedCat = r4.rawCat
+                            .selectedRawBar = r4.rawBar
+                            .selectedRawLine = r4.rawLine
+                            .selectedReadout = combo_format_readout(r4.id, r4.rawCat, r4.rawBar, r4.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                            break
+                        }
+                        i3 = i3 + 1
+                    }
+                }
+            }
+        }
+
+        .RowSelectionRequested(payload) -> {
+            var rev2 int = combo_action_rev(payload)
+            if rev2 == .activeRevision {
+                var rid2 str = combo_action_id(payload)
+                if rid2 == "" {
+                    .hasSelection = false
+                    .activeSelectedId = ""
+                    .selectedCat = ""
+                    .selectedRawBar = ""
+                    .selectedRawLine = ""
+                    .selectedReadout = ""
+                } else {
+                    var i4 int = 0
+                    for r5 in .rows {
+                        if r5.id == rid2 {
+                            .hasFocus = true
+                            .focusedIdx = i4
+                            .focusedId = r5.id
+                            .focusedSlotX = r5.slotX
+                            .focusedSlotW = r5.slotW
+                            .focusedCat = r5.rawCat
+                            .focusedRawBar = r5.rawBar
+                            .focusedRawLine = r5.rawLine
+                            .focusedReadout = combo_format_readout(r5.id, r5.rawCat, r5.rawBar, r5.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                            .hasSelection = true
+                            .activeSelectedId = r5.id
+                            .selectedSlotX = r5.slotX
+                            .selectedSlotW = r5.slotW
+                            .selectedCat = r5.rawCat
+                            .selectedRawBar = r5.rawBar
+                            .selectedRawLine = r5.rawLine
+                            .selectedReadout = combo_format_readout(r5.id, r5.rawCat, r5.rawBar, r5.rawLine, .activeBarLabel, .activeLineLabel, .activeUnit, .showBar, .showLine)
+                            break
+                        }
+                        i4 = i4 + 1
+                    }
+                }
+            }
+        }
+
+        .ClearSelection(rev) -> {
+            if rev == .activeRevision {
+                .hasSelection = false
+                .activeSelectedId = ""
+                .selectedCat = ""
+                .selectedRawBar = ""
+                .selectedRawLine = ""
+                .selectedReadout = ""
+            }
+        }
+    }
+
+    view {
+        col (style: "w-full min-w-0 gap-2") {
+            if .paramError {
+                col (style: "w-full py-8 items-center justify-center rounded-md bg-muted/20") {
+                    text .errorText { style: "text-xs text-destructive" }
+                }
+            } else {
+                if .emptyData {
+                    col (style: "w-full py-8 items-center justify-center rounded-md bg-muted/20") {
+                        text .emptyText { style: "text-xs text-muted-foreground" }
+                    }
+                } else {
+                    // 图例切换栏（隐藏单系列保持同一 Y 域，双隐藏给出明确提示并保留坐标）
+                    row (style: "w-full flex-wrap items-center justify-between gap-2 text-xs") {
+                        row (style: "items-center flex-wrap gap-2") {
+                            button .barToggleLabel { onclick: .ToggleBar, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                            button .lineToggleLabel { onclick: .ToggleLine, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        }
+                        if .bothHidden {
+                            text "两系列均已隐藏（坐标与数据已保留）" { style: "text-amber-600 font-medium" }
+                        }
+                    }
+
+                    // SVG 柱线组合图（共用连续 Y 轴与零基线，支持 Tab 聚焦与方向键/Enter/Escape）
+                    col (tabindex: 0, onkeydown.left.prevent: .FocusPrev, onkeydown.up.prevent: .FocusPrev, onkeydown.right.prevent: .FocusNext, onkeydown.down.prevent: .FocusNext, onkeydown.enter.prevent: .CommitFocus, onkeydown.escape.prevent: .ClearSelection(.activeRevision), style: "w-full min-w-0 outline-none focus:ring-2 focus:ring-primary rounded-md") {
+                        svg (viewBox: "0 0 560 300", style: "w-full h-auto block") {
+                            if .grid {
+                                path (d: .gridPath, stroke: "#e2e8f0", stroke-width: "1", fill: "none") {}
+                            }
+                            // 坐标轴与零基线
+                            path (d: "M56 20 V260 H536", stroke: "#94a3b8", stroke-width: "1", fill: "none") {}
+                            line (x1: "56", y1: .zeroYStr, x2: "536", y2: .zeroYStr, stroke: "#64748b", stroke-width: "1") {}
+
+                            // Y 轴刻度标签
+                            for t in .yTicks {
+                                text t.label { x: "50", y: t.yText, text-anchor: "end", font-size: "10", fill: "#64748b" }
+                            }
+
+                            // X 轴有序类别标签
+                            for r in .rows {
+                                if r.showXLab {
+                                    text r.rawCat { x: r.cx, y: "276", text-anchor: "middle", font-size: "10", fill: "#64748b" }
+                                }
+                            }
+
+                            // 轴标题
+                            text .xAxisTitle { x: "296", y: "294", text-anchor: "middle", font-size: "11", fill: "#475569" }
+                            text .yAxisTitle { x: "14", y: "14", text-anchor: "start", font-size: "11", fill: "#475569" }
+
+                            // 柱系列（居中对齐槽位中心 cx）
+                            if .showBar {
+                                for r in .rows {
+                                    rect (x: r.bx, y: r.by, width: r.bw, height: r.bh, fill: .barColor, fill-opacity: "0.85") {}
+                                }
+                            }
+
+                            // 折线与采样点（圆点 X 严格等于柱中心 cx）
+                            if .showLine {
+                                path (d: .linePath, stroke: .lineColor, stroke-width: "2", fill: "none") {}
+                                for r in .rows {
+                                    circle (cx: r.cx, cy: r.cy, r: "4", fill: "#ffffff", stroke: .lineColor, stroke-width: "2") {}
+                                }
+                            }
+
+                            // 视觉焦点与业务选中高亮槽
+                            if .hasFocus {
+                                rect (x: .focusedSlotX, y: "20", width: .focusedSlotW, height: "240", fill: "none", stroke: "#f59e0b", stroke-width: "2") {}
+                            }
+                            if .hasSelection {
+                                rect (x: .selectedSlotX, y: "20", width: .selectedSlotW, height: "240", fill: "none", stroke: "#0f172a", stroke-width: "2") {}
+                            }
+                        }
+                    }
+
+                    // 键盘与 MCP 导航控制栏
+                    row (style: "w-full flex-wrap items-center gap-2 text-xs") {
+                        button "上一个类别" { onclick: .FocusPrev, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        button "下一个类别" { onclick: .FocusNext, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        button "选中焦点类别" { onclick: .CommitFocus, style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                        button .clearBtnLabel { onclick: .ClearSelection(.activeRevision), style: "px-2 py-1 rounded border border-border bg-background text-foreground" }
+                    }
+
+                    // MCP / 键盘可发现类别记录列表（同名类别按 r_0, r_1, ... 独立区分）
+                    row (style: "w-full flex-wrap items-center gap-1 text-xs") {
+                        for r in .rows {
+                            button r.btnLabel { onclick: .SelectRow(r.actionId), style: "px-2 py-0.5 rounded border border-border bg-background text-foreground" }
+                        }
+                    }
+
+                    // 同类别可见系列值反馈区
+                    row (style: "w-full flex-wrap items-center justify-between gap-2 rounded-md bg-muted/20 px-3 py-2 text-xs") {
+                        if .hasSelection {
+                            text .selectedReadout { style: "font-medium text-foreground" }
+                        } else {
+                            text "未选中类别" { style: "text-muted-foreground" }
+                        }
+                        if .hasFocus {
+                            text .focusedReadout { style: "text-muted-foreground" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

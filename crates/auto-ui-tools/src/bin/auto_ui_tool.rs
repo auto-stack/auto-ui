@@ -28,7 +28,8 @@ fn main() {
                  Usage: auto-ui-tool            serve framed I-TOOL protocol on stdio\n\
                         auto-ui-tool --version  print tool version\n\
                         auto-ui-tool run-vm [entry]   run VM/Wayland/MCP app directly\n\
-                        auto-ui-tool gen-vue [dir]    generate Vue frontend for project",
+                        auto-ui-tool gen-vue [dir]    generate Vue frontend for project\n\
+                        auto-ui-tool serve-back <api.at> [port]  serve HTTP backend proxy",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -103,6 +104,27 @@ fn main() {
             }
             return;
         }
+        [cmd, api] if cmd == "serve-back" => {
+            if let Err(err) = run_serve_back(api, None) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        [cmd, api, port_str] if cmd == "serve-back" => {
+            let port: u16 = match port_str.parse() {
+                Ok(p) => p,
+                Err(_) => {
+                    eprintln!("invalid port: {port_str}");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(err) = run_serve_back(api, Some(port)) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         [cmd, rest @ ..] if cmd == "ape" => {
             match auto_ui_runtime::ui::code_editor::core::ape::manage_catalog_cli(rest) {
                 Ok(out) => {
@@ -152,6 +174,13 @@ fn run_gen_vue(dir: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("{e}"))?;
     project.output_dir = abs.join("gen/front/vue");
     project.generate().map_err(|e| format!("{e}"))
+}
+
+/// Legacy `.at` backend HTTP proxy command — retired in PLAN-1316.
+fn run_serve_back(api: &str, _port: Option<u16>) -> Result<(), String> {
+    Err(format!(
+        "ace.backend/vm-retired: `auto-ui-tool serve-back` ({api}) legacy AutoVM back_proxy path was retired by PLAN-1316; use a2r Rust backend (`auto-web`)"
+    ))
 }
 
 /// 内部 VM 会话执行臂：stdin 上的行 `q` 请求会话退出（真实交互通道，

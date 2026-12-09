@@ -14,7 +14,7 @@ pub type NarrowTrend {
 widget App {
     use { package: chart_widgets from "../../../../packages/chart-widgets" }
 
-    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, SwitchToSparkline, Exit }
+    msg { Init, SwitchToLine, SwitchToBar, SwitchToScatter, SwitchToHistogram, SwitchToSparkline, SwitchToCombo, SwitchToHeatmap, Exit }
 
     model {
         mode str = "bar"
@@ -50,6 +50,21 @@ widget App {
             ["3", "100"],
             ["4", "25"]
         ]
+        comboKeys List<str> = ["cat", "actual", "target"]
+        comboRows List = [
+            ["Mon", "-2", "4"],
+            ["Tue", "3", "-1"]
+        ]
+        heatRows List<str> = ["core", "e2e"]
+        heatCols List<str> = ["win", "linux"]
+        heatCells List = [
+            ["core", "win", "0", "pass", ""],
+            ["core", "linux", "12", "pass", ""],
+            ["e2e", "win", "", "missing", "未采集"],
+            ["e2e", "linux", "35", "fail", "slow"]
+        ]
+        heatBreaks List<str> = ["0", "10", "30"]
+        heatColors List<str> = ["#dbeafe", "#2563eb"]
     }
 
     on {
@@ -58,6 +73,8 @@ widget App {
         .SwitchToScatter -> { .mode = "scatter" }
         .SwitchToHistogram -> { .mode = "histogram" }
         .SwitchToSparkline -> { .mode = "sparkline" }
+        .SwitchToCombo -> { .mode = "combo" }
+        .SwitchToHeatmap -> { .mode = "heatmap" }
         .Exit -> { Process.exit(0) }
     }
 
@@ -71,6 +88,8 @@ widget App {
                     button "Scatter" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToScatter }
                     button "Histogram" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToHistogram }
                     button "Sparkline" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToSparkline }
+                    button "Combo" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToCombo }
+                    button "Heatmap" { style: "px-2 py-1 text-xs rounded border", onclick: .SwitchToHeatmap }
                     button "Exit" { style: "px-2 py-1 text-xs rounded border", onclick: .Exit }
                 }
             }
@@ -87,7 +106,15 @@ widget App {
                             if .mode == "histogram" {
                                 histogram-chart (keysText: .histKeys, rowsText: .histRows, valueKey: "v", valueLabel: "V", binMode: "width", binWidth: "0.2", datasetRevision: 1) {}
                             } else {
-                                Sparkline (name: "Core 0", samplesText: .sparkRows, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", datasetRevision: 1) {}
+                                if .mode == "sparkline" {
+                                    Sparkline (name: "Core 0", samplesText: .sparkRows, yMin: "0", yMax: "100", windowSpan: "60", maxSlots: 60, unit: "%", cardId: "core_0", datasetRevision: 1) {}
+                                } else {
+                                    if .mode == "combo" {
+                                        ComboChart (keysText: .comboKeys, rowsText: .comboRows, indexKey: "cat", barKey: "actual", lineKey: "target", barLabel: "Actual", lineLabel: "Target", instanceId: "combo", datasetRevision: 1) {}
+                                    } else {
+                                        Heatmap (rowIds: .heatRows, rowLabels: ["Core", "E2E"], colIds: .heatCols, colLabels: ["Win", "Linux"], cellsText: .heatCells, breaksText: .heatBreaks, colors: .heatColors, unit: "s", rowHeader: "Suite", instanceId: "heatmap", datasetRevision: 1) {}
+                                    }
+                                }
                             }
                         }
                     }

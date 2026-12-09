@@ -325,6 +325,11 @@ def run_product(bundle: Path, out: Path, lib_dirs: list[str]) -> dict:
         "histogram-reopen-negative",
         "sparkline-selection",
         "sparkline-reopen-negative",
+        "combo-selection",
+        "combo-reopen-negative",
+        "heatmap-selection",
+        "heatmap-reopen-negative",
+        "heatmap-receipts",
         "exit",
         "autocharts-consumer",
     )
