@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-150
-status: reviewing
+status: archived
 feature_name: ComboChart 柱线组合图与 AutoCharts
 author: [Codex]
 created_at: 2026-12-07
 updated_at: 2026-12-09
 plan_revision: 1
-current_step: 6
+current_step: 7
 total_steps: 7
 depends_on: [PLAN-139, PLAN-148]
 supersedes_spec_components: [docs/specs/ui/chart-widgets.md, ../../../auto-charts/docs/specs/charts/basic-capabilities.md]
@@ -18,7 +18,7 @@ touched_goals: [PLAN-150]
 
 ## 0. 变更摘要
 
-2026-12-07 r1 立项；2026-12-09 完成 T-01..T-05 实施、四轨与独立 Oracle 实测及 SD-01/SD-02 规范增量，当前 `reviewing` 6/7（待 T-06 独立复审与 T-07 合入归档）。
+2026-12-07 r1 立项；2026-12-09 完成 T-01..T-07 全流程、四轨与独立 Oracle 实测、T-06 独立复审（`pass`）及 `main`/`master` 合入归档（`archived` 7/7）。
 
 ## 1. 目标
 
@@ -78,10 +78,10 @@ AutoLang `.at`（显式 `SampleRec`/`HeaderRow` 命名记录与 `ComboRow`/`Comb
 - [x] T-03 接入首个消费者（`auto-charts` v4/`serve-back`、`ace_acceptance.py` 5/5、`probe_combo.py` + Vue E2E）
 - [x] T-04 完成四轨产品验收（Win Native / Win Vue / Aunix Wayland / WSL Linux Vue 全通过并核截图）
 - [x] T-05 准备交接证据和规范（SD-01/SD-02、strategy §3.6/§7、SHA-256 13/13 对齐、工作树干净提交）
-- [ ] T-06 独立复审（`research` subagent 复审中）
-- [ ] T-07 合入并归档
+- [x] T-06 独立复审（`research` subagent 同树复审 `pass`：核 `auto-ui@85220241` 与 `auto-charts@aedfb1a`、重放 `chart_widgets_package` 14/14、`ace_acceptance.py` 5/5、`probe_combo.py --skip-vue` `2.659s` 及 13/13 SHA-256 校验）
+- [x] T-07 合入并归档（`--ff-only` 合入 `auto-charts/main` 与 `auto-ui/master`、主仓复验 14/14、移除草稿并更新索引及清理 `.wt/ui-150`）
 
 ## 8. 复审记录
 
 - 2026-12-07 · stage: new · PLAN-150 r1 · outcome: pass（规划交接） · next: work / T-01。
-- （待 T-06 补充独立复审结论与 T-07 合入收据。）
+- 2026-12-09 · stage: review · PLAN-150 T-06（`research` subagent `8c833785`） · outcome: pass · rev: `auto-ui@85220241` / `auto-charts@aedfb1a`（独立重放 `chart_widgets_package` 14/14 `91.23s`、`ace_acceptance.py` 5/5 `20.721s`、`probe_combo.py --skip-vue` `2.659s`、13/13 SHA-256 一致、SD-01/SD-02 & strategy §3.6/§7 已对齐） · next: merge / T-07。
