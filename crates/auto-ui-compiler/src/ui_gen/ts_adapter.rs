@@ -27,9 +27,8 @@ pub const VM_ONLY_OBJECT_NATIVES: &[&str] =
 // Preserve the string return type when TypeScript checks cross-track guards.
 pub(super) const VUE_TRACK_VALUE: &str = "String('vue')";
 
+use super::ts_emit::TsEmitter;
 use auto_lang_core::ast::*;
-use auto_lang_core::trans::typescript::TypeScriptTrans;
-use auto_lang_core::trans::Sink;
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -883,15 +882,13 @@ fn transpile_stmt(stmt: &Stmt, ctx: &AuraTsContext, out: &mut Vec<u8>) {
             writeln!(out).ok();
         }
 
-        // Fallback — delegate to a2ts for anything else
+        // Fallback — emit via self-contained TsEmitter
         _ => {
-            let mut ts = TypeScriptTrans::new("fragment".into());
-            let mut sink = Sink::new("fragment".into());
-            let _ = ts.stmt(stmt, &mut sink);
-            if ts.needs_range {
+            let mut emitter = TsEmitter::new();
+            out.extend_from_slice(&emitter.emit_stmt(stmt));
+            if emitter.needs_range {
                 ctx.used_range.set(true);
             }
-            let _ = out.write_all(&sink.body);
         }
     }
 }
@@ -2494,13 +2491,11 @@ fn builtin_type_annotation(ty: &Type) -> Option<String> {
 /// Handles: literals, arrays, objects, lambdas, closures, f-strings,
 /// indexing, ranges, tag construction, etc.
 fn delegate_expr(expr: &Expr, ctx: &AuraTsContext, out: &mut Vec<u8>) {
-    let mut ts = TypeScriptTrans::new("fragment".into());
-    let mut sink = Sink::new("fragment".into());
-    let _ = ts.expr(expr, &mut sink);
-    if ts.needs_range {
+    let mut emitter = TsEmitter::new();
+    out.extend_from_slice(&emitter.emit_expr(expr));
+    if emitter.needs_range {
         ctx.used_range.set(true);
     }
-    let _ = out.write_all(&sink.body);
 }
 
 // ---------------------------------------------------------------------------

@@ -20,6 +20,7 @@ pub mod import_policy;
 pub mod rust;
 pub mod sidebar_contract;
 pub mod ts_adapter;
+pub mod ts_emit;
 pub mod vue;
 // PLAN-674 T-03/T-04：a2r codegen prop/event 词汇单源（per-kind
 // builder 方法面；表体落 ui_gen 的组合律依据见 vocab.rs 头注）。

@@ -11,14 +11,13 @@
 //!   mapping is separate work; PR-4a keeps these as placeholders).
 //!
 //! Long-tail delegation: unrecognized `Stmt`/`Expr` variants fall back to
-//! `trans::typescript::TypeScriptTrans`. ArkTS is a strict subset of TypeScript,
+//! `ts_emit::TsEmitter`. ArkTS is a strict subset of TypeScript,
 //! so generic TS syntax produced by the delegate is valid ArkTS in the vast
 //! majority of cases (this is the key reuse point — no need to reimplement the
 //! full expression transpiler here).
 
+use super::ts_emit::TsEmitter;
 use auto_lang_core::ast::*;
-use auto_lang_core::trans::typescript::TypeScriptTrans;
-use auto_lang_core::trans::Sink;
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -136,12 +135,10 @@ fn transpile_stmt(stmt: &Stmt, ctx: &ArkAdapterCtx, out: &mut Vec<u8>) {
             writeln!(out, "continue;").ok();
         }
 
-        // Fallback — delegate to TypeScriptTrans (ArkTS is a TS subset)
+        // Fallback — emit via self-contained TsEmitter (ArkTS is a TS subset)
         _ => {
-            let mut ts = TypeScriptTrans::new("fragment".into());
-            let mut sink = Sink::new("fragment".into());
-            let _ = ts.stmt(stmt, &mut sink);
-            let _ = out.write_all(&sink.body);
+            let mut emitter = TsEmitter::new();
+            out.extend_from_slice(&emitter.emit_stmt(stmt));
         }
     }
 }
@@ -621,15 +618,11 @@ fn transpile_assign_target(expr: &Expr, ctx: &ArkAdapterCtx, out: &mut Vec<u8>) 
     }
 }
 
-/// Delegate an expression to the TypeScriptTrans transpiler for standard
-/// transpilation. ArkTS is a TS subset, so the emitted output is valid ArkTS
-/// for the long tail of expression kinds (f-strings, ranges, lambdas, casts,
-/// option/result constructors, tuples, etc.) not handled explicitly above.
+/// Emit an expression via self-contained TsEmitter for standard ArkTS/TS
+/// transpilation.
 fn delegate_expr(expr: &Expr, _ctx: &ArkAdapterCtx, out: &mut Vec<u8>) {
-    let mut ts = TypeScriptTrans::new("fragment".into());
-    let mut sink = Sink::new("fragment".into());
-    let _ = ts.expr(expr, &mut sink);
-    let _ = out.write_all(&sink.body);
+    let mut emitter = TsEmitter::new();
+    out.extend_from_slice(&emitter.emit_expr(expr));
 }
 
 // ---------------------------------------------------------------------------
