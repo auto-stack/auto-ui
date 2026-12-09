@@ -146,30 +146,8 @@ impl PixelsChild {
             .unwrap_or(false)
     }
 
-    /// 处理一条宿主消息：端点状态机 + 像素臂语义（BufferAlloc 开段 /
-    /// StateSnapshot 写回真实组件由渲染宿主侧接线）。返回需回发的消息
-    /// 与"是否需要发起截图"。
-    pub fn on_protocol(
-        &mut self,
-        msg: ProtocolMsg,
-        component: Option<&mut crate::ui::dynamic::DynamicComponent>,
-    ) -> (Vec<ProtocolMsg>, bool) {
-        // StateSnapshot：先逐字段写真实组件（像素臂的内容真源），再过
-        // 端点状态机（其会话垫片不承载状态）。
-        if let ProtocolMsg::Control(super::message::ControlMsg::StateSnapshot { payload, .. }) =
-            &msg
-        {
-            if let Some(component) = component {
-                if let Ok((revision, fields)) =
-                    super::client_runtime::decode_state_snapshot(payload)
-                {
-                    for (field, value) in fields {
-                        let _ = component.write_state(&field, value);
-                    }
-                    let _ = revision;
-                }
-            }
-        }
+    /// 处理一条宿主消息：端点状态机 + 像素臂语义（BufferAlloc 开段）。
+    pub fn on_protocol(&mut self, msg: ProtocolMsg) -> (Vec<ProtocolMsg>, bool) {
         let replies = match self.endpoint.on_message(msg.clone()) {
             Ok(r) => r,
             Err(_) => return (Vec::new(), false),
@@ -290,61 +268,7 @@ where
         .map_err(|e| format!("pixels child: {e}"))
 }
 
-/// 像素桥协议轮询订阅（MCP/native_dock 订阅同型：std 通道短轮询——
-/// PipeEnd 读线程已把帧搬进 inbox，try_recv 零阻塞）。child 管道 EOF =
-/// 流终止（订阅 diff 重订阅自愈，下一轮消息面自然重拉）。
-pub fn pixels_protocol_subscription() -> iced::Subscription<crate::ui::session::DesktopMessage> {
-    use crate::ui::session::{DesktopEvent, DesktopMessage};
-
-    struct PixelsProtocolRecipe;
-
-    impl std::hash::Hash for PixelsProtocolRecipe {
-        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            "auto-lang-pixels-protocol".hash(state);
-        }
-    }
-
-    impl iced_futures::subscription::Recipe for PixelsProtocolRecipe {
-        type Output = DesktopMessage;
-
-        fn hash(&self, state: &mut iced_futures::subscription::Hasher) {
-            std::hash::Hash::hash(self, state);
-        }
-
-        fn stream(
-            self: Box<Self>,
-            _input: iced_futures::subscription::EventStream,
-        ) -> iced_futures::BoxStream<Self::Output> {
-            use iced_futures::futures::stream::{unfold, StreamExt};
-            unfold((), |()| async move {
-                loop {
-                    // 管道 inbox 探测（PipeEnd 读线程已搬帧，try_recv 零阻塞）；
-                    // 空拍隔 5ms 重试，消息到达即转 update 事件面。
-                    let polled = poll_transport();
-                    match polled {
-                        Some(Ok(msg)) => {
-                            return Some((
-                                DesktopMessage::Desktop(DesktopEvent::PixelsProtocol(Box::new(
-                                    msg,
-                                ))),
-                                (),
-                            ));
-                        }
-                        Some(Err(_codec)) => continue,
-                        None => {
-                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                        }
-                    }
-                }
-            })
-            .boxed()
-        }
-    }
-
-    iced_futures::subscription::from_recipe(PixelsProtocolRecipe)
-}
-
-/// 订阅层轮询的管道句柄（`run_independent_child` 装填；child 端点在
+/// 订阅层轮询的管道句柄（`run_independent_native_child` 装填；child 端点在
 /// session 内，管道 Arc 两处共享——读 inbox 与 update 层发送互不阻塞）。
 static PIXELS_POLL: OnceLock<Arc<Mutex<Box<dyn Transport + Send>>>> = OnceLock::new();
 
@@ -461,7 +385,7 @@ mod tests {
             let got = guard.recv_wait(20);
             drop(guard);
             let Some(Ok(msg)) = got else { continue };
-            let (replies, want_capture) = child.on_protocol(msg, None);
+            let (replies, want_capture) = child.on_protocol(msg);
             for r in replies {
                 host_end.send(&r).unwrap();
             }
@@ -493,14 +417,11 @@ mod tests {
         frames.push(m2);
         // 宿主把 f2 合成进新槽 → 归还此前前台槽（两槽轮转的另一槽）。
         let freed_slot = 1 - slot_f2;
-        let replies = child.on_protocol(
-            ProtocolMsg::Frame(FrameMsg::FrameAck {
-                wid: 7,
-                frame_id: 1,
-                slot: freed_slot,
-            }),
-            None,
-        );
+        let replies = child.on_protocol(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 7,
+            frame_id: 1,
+            slot: freed_slot,
+        }));
         for r in replies.0 {
             host_end.send(&r).unwrap();
         }
@@ -534,27 +455,21 @@ mod tests {
         assert_eq!(&bytes[..4], &[1, 2, 3, 255], "末帧槽内容 = f3");
 
         // 输入消息：无 handler 派发但触发截图（v1.3 输入边界）。
-        let (replies, want) = child.on_protocol(
-            ProtocolMsg::Input(InputMsg::PointerPressed {
-                wid: 7,
-                button: MouseButton::Left,
-                x: 10.0,
-                y: 10.0,
-                modifiers: 0,
-            }),
-            None,
-        );
+        let (replies, want) = child.on_protocol(ProtocolMsg::Input(InputMsg::PointerPressed {
+            wid: 7,
+            button: MouseButton::Left,
+            x: 10.0,
+            y: 10.0,
+            modifiers: 0,
+        }));
         assert!(replies.is_empty());
         assert!(want, "输入触发截图");
         // f3 合成后宿主归还 f2 的槽——f4 才再次有 credit（不覆盖在途槽）。
-        let replies = child.on_protocol(
-            ProtocolMsg::Frame(FrameMsg::FrameAck {
-                wid: 7,
-                frame_id: 2,
-                slot: slot_f2,
-            }),
-            None,
-        );
+        let replies = child.on_protocol(ProtocolMsg::Frame(FrameMsg::FrameAck {
+            wid: 7,
+            frame_id: 2,
+            slot: slot_f2,
+        }));
         for r in replies.0 {
             host_end.send(&r).unwrap();
         }

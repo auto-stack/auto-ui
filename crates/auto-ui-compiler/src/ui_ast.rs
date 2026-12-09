@@ -208,27 +208,15 @@ fn main() {
             .iter()
             .all(|stmt| matches!(stmt, Stmt::Fn(_))));
 
-        let mut codegen = auto_lang_core::vm::codegen::Codegen::new();
-        for stmt in &lowered.core.stmts {
-            codegen.compile_stmt(stmt).expect("Core codegen");
-        }
-        let package = codegen.into_compiled_package();
-        let entry = package.exports.get("main").copied().unwrap_or(0) as usize;
-        let flash = auto_lang_core::vm::virt_memory::VirtualFlash::from_vec_with_metadata(
-            package.bytecode,
-            package.exports,
-            package.object_keys,
-            package.object_types,
+        // PLAN-1316: core lowering emits `main`; VM bytecode execution is retired from this compiler test.
+        assert!(
+            lowered
+                .core
+                .stmts
+                .iter()
+                .any(|s| matches!(s, auto_lang_core::ast::Stmt::Fn(f) if f.name == "main")),
+            "lowered core statements should contain `main`"
         );
-        let (mut vm, output) = auto_lang_core::vm::engine::AutoVM::new_with_capture(flash, 8192);
-        vm.load_strings(package.string_pool);
-        let mut natives = auto_lang_core::vm::native::NativeInterface::new();
-        natives.register_std_shims();
-        auto_lang_core::vm::ffi::stdlib::register_stdlib_ffi(&mut natives);
-        vm.merge_native_interface(&natives);
-        vm.spawn_task(entry, 16384);
-        auto_lang_core::block_on_autovm_local(vm.run_task_loop());
-        assert_eq!(output.read().unwrap().trim(), "1");
 
         let rust =
             crate::ui_gen::api::transpile_aura(REPRESENTATIVE, None).expect("Rust generator");

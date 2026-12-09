@@ -103,19 +103,19 @@ fn main() {
             .expect("split topology needs a project directory above the entry");
         let api = auto_lang_core::config::resolve_back_api(project)
             .expect("split topology requires src/back/api.at");
-        let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
-            sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
+        let proxy = auto_ui_runtime::native_proxy::start(auto_ui_runtime::native_proxy::BackProxyConfig {
+            sessions: vec![auto_ui_runtime::native_proxy::SessionSpec {
                 app_id: "checked-desktop".into(),
                 back_entry: api,
             }],
             // PLAN-1135: gallery window reads and photo bytes share one proxy.
-            native_photos: vec![auto_ui_runtime::back_proxy::NativePhotoApp {
+            native_photos: vec![auto_ui_runtime::native_proxy::NativePhotoApp {
                 app_id: "checked-desktop".into(),
                 photo_root: None,
             }],
             ..Default::default()
         })
-        .expect("checked back proxy starts");
+        .expect("checked native proxy starts");
         let base = format!("http://127.0.0.1:{}/apps/checked-desktop", proxy.port);
         std::env::set_var(
             auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
@@ -127,20 +127,20 @@ fn main() {
         std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
         // PLAN-1135: gallery window reads register under the checked session's
         // application identity (root from AUTO_PHOTO_ROOT).
-        auto_ui_runtime::back_proxy::register_checked_photos("checked-desktop", None, "");
+        auto_ui_runtime::native_proxy::register_checked_photos("checked-desktop", None, "");
         eprintln!("[ace-desktop] topology: merged (in-process backend, zero TCP)");
     }
-    // The back proxy outlives the window: the program's media requests keep
+    // The native proxy outlives the window: the program's media requests keep
     // being answered for as long as the session is open.
     let mut media_proxy = None;
     let mut bridge = if let Some(app) = &project_app {
         let rewrite: Box<dyn Fn(&str) -> String + Sync> = match (&media_root, &app_id) {
             (Some(root), Some(id)) => {
-                let proxy = auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
+                let proxy = auto_ui_runtime::native_proxy::start(auto_ui_runtime::native_proxy::BackProxyConfig {
                     lazy_sessions: false,
                     port: 0,
                     sessions: Vec::new(),
-                    native_media: vec![auto_ui_runtime::back_proxy::NativeMediaApp {
+                    native_media: vec![auto_ui_runtime::native_proxy::NativeMediaApp {
                         app_id: id.clone(),
                         media_root: Some(root.clone()),
                     }],

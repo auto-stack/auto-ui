@@ -31,11 +31,8 @@
 use super::view::View;
 use super::vnode::{id_from_path, VNode, VNodeId, VNodeKind, VNodeProps, VTree};
 
-// 导入 DynamicMessage 和 EventRouter（仅在 interpreter feature 启用时）
-#[cfg(feature = "interpreter")]
-use super::interpreter::DynamicMessage;
+use super::event_router::DynamicMessage;
 
-#[cfg(feature = "interpreter")]
 use super::event_router::{EventContext, EventRouter, EventType};
 
 /// 主转换函数：View<M> → VTree
@@ -1709,121 +1706,5 @@ where
 
         // 其他 View 类型没有事件,忽略
         _ => {}
-    }
-}
-
-#[cfg(test)]
-#[cfg(feature = "interpreter")]
-mod tests_with_events {
-    use super::interpreter::DynamicMessage;
-    use super::*;
-
-    #[test]
-    fn test_button_event_extraction() {
-        let view: View<DynamicMessage> = View::Button {
-            label: "Click Me".to_string(),
-            onclick: DynamicMessage::String("button-clicked".to_string()),
-            style: None,
-            on_right_click: None,
-            content: None,
-        };
-
-        let (vtree, router) = view_to_vtree_with_events(view);
-
-        // 验证 VTree 结构
-        assert_eq!(vtree.node_count(), 1);
-        let root = vtree.root().unwrap();
-        assert_eq!(root.kind, VNodeKind::Button);
-
-        // 验证事件已注册
-        assert!(router.has_handlers(root.id));
-
-        // 验证可以获取事件消息
-        let msg = router.on_click(root.id);
-        assert!(msg.is_some());
-        if let Some(DynamicMessage::String(s)) = msg {
-            assert_eq!(s, "button-clicked");
-        } else {
-            panic!("Expected String message");
-        }
-    }
-
-    #[test]
-    fn test_column_with_button_events() {
-        let view: View<DynamicMessage> = View::Column {
-            children: vec![
-                View::Button {
-                    label: "Button 1".to_string(),
-                    onclick: DynamicMessage::String("click-1".to_string()),
-                    style: None,
-                    on_right_click: None,
-                    content: None,
-                },
-                View::Button {
-                    label: "Button 2".to_string(),
-                    onclick: DynamicMessage::String("click-2".to_string()),
-                    style: None,
-                    on_right_click: None,
-                    content: None,
-                },
-            ],
-            spacing: 10,
-            padding: 0,
-            style: None,
-            onclick: None,
-            on_right_click: None,
-        };
-
-        let (vtree, router) = view_to_vtree_with_events(view);
-
-        // 验证树结构
-        assert_eq!(vtree.node_count(), 3); // Column + 2 Buttons
-
-        let root = vtree.root().unwrap();
-        assert_eq!(root.children.len(), 2);
-
-        // 验证两个按钮的事件都已注册
-        let button1_id = root.children[0];
-        let button2_id = root.children[1];
-
-        assert!(router.has_handlers(button1_id));
-        assert!(router.has_handlers(button2_id));
-
-        // 验证事件消息不同
-        let msg1 = router.on_click(button1_id).unwrap();
-        let msg2 = router.on_click(button2_id).unwrap();
-
-        if let (DynamicMessage::String(s1), DynamicMessage::String(s2)) = (msg1, msg2) {
-            assert_eq!(s1, "click-1");
-            assert_eq!(s2, "click-2");
-        } else {
-            panic!("Expected String messages");
-        }
-    }
-
-    #[test]
-    fn test_checkbox_toggle_event() {
-        let view: View<DynamicMessage> = View::Checkbox {
-            is_checked: true,
-            label: "Check me".to_string(),
-            on_toggle: Some(DynamicMessage::String("toggled".to_string())),
-            style: None,
-        };
-
-        let (vtree, router) = view_to_vtree_with_events(view);
-
-        let root = vtree.root().unwrap();
-
-        // 验证 toggle 事件已注册
-        assert!(router.has_handlers(root.id));
-
-        let msg = router.on_toggle(root.id, true);
-        assert!(msg.is_some());
-
-        if let Some(DynamicMessage::String(s)) = msg {
-            assert_eq!(s, "toggled");
-        } else {
-            panic!("Expected String message");
-        }
     }
 }

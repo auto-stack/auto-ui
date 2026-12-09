@@ -3891,7 +3891,7 @@ impl NodeDesktopBridge {
                     // PLAN-1134（T-03）：split 下同一 `checked-desktop` 会话在
                     // 回环代理上运行，这里不挂进程内会话。
                     if super::ace_state_bridge::checked_back_split_base().is_none() {
-                        let spec = crate::back_proxy::SessionSpec {
+                        let spec = crate::native_proxy::SessionSpec {
                             app_id: "checked-desktop".into(),
                             back_entry,
                         };
@@ -4511,7 +4511,7 @@ impl NodeDesktopBridge {
         backend: Option<std::path::PathBuf>,
     ) -> Result<(), String> {
         if let Some(back_entry) = backend {
-            let spec = crate::back_proxy::SessionSpec {
+            let spec = crate::native_proxy::SessionSpec {
                 app_id: "checked-desktop".into(),
                 back_entry,
             };
@@ -4534,7 +4534,7 @@ impl NodeDesktopBridge {
                 _ => return Err("checked backend requires a desktop package".into()),
             }
         } else if super::ace_state_bridge::checked_back_split_base().is_none()
-            && crate::back_proxy::has_checked_photos("checked-desktop")
+            && crate::native_proxy::has_checked_photos("checked-desktop")
         {
             // PLAN-146：仅声明 `photo_root`（无 `src/back/api.at`）的包在 merged 拓扑下
             // 仍挂接进程内照片会话，使 `/api/photos/*` 直达同一受检照片身份（零 TCP）。
@@ -4866,7 +4866,7 @@ impl NodeDesktopBridge {
 
     pub(super) fn set_routed_backends(
         &mut self,
-        backends: BTreeMap<String, Arc<crate::back_proxy::FileBackendSession>>,
+        backends: BTreeMap<String, Arc<crate::native_proxy::FileBackendSession>>,
     ) {
         if let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() {
             engine.set_routed_backends(backends);
@@ -8873,7 +8873,7 @@ fn resolve_pac_media_decl(app_at: &std::path::Path) -> Option<(String, Option<St
 /// PLAN-064 A20：受检回环媒体代理守卫——Drop 时调用 `remove_app(&app_id)` 摘除
 /// 媒体路由，防止长驻进程或早退路径继续对外提供陈旧媒体索引。
 struct PacMediaProxyGuard {
-    proxy: crate::back_proxy::RunningProxy,
+    proxy: crate::native_proxy::RunningProxy,
     app_id: String,
 }
 
@@ -8910,11 +8910,11 @@ fn start_pac_media_proxy_with_env_root(
         .and_then(|l| l.local_addr())
         .map(|addr| addr.port())
         .unwrap_or(0);
-    let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
+    let proxy = crate::native_proxy::start(crate::native_proxy::BackProxyConfig {
         lazy_sessions: false,
         port: ephemeral_port,
         sessions: Vec::new(),
-        native_media: vec![crate::back_proxy::NativeMediaApp {
+        native_media: vec![crate::native_proxy::NativeMediaApp {
             app_id: app_id.clone(),
             media_root: effective_root,
         }],

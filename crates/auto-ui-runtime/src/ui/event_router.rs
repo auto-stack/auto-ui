@@ -32,9 +32,24 @@ use std::sync::{Arc, RwLock};
 // 导入 VNodeId
 use super::vnode::VNodeId;
 
-// PLAN-018：基线恒含解释器——DynamicMessage 恒自 interpreter 模块导入
-// （原 ui-interpreter 门与占位符枚举随拍平退出）。
-use super::interpreter::DynamicMessage;
+/// 动态消息（保留类型信息，VM 无关数据结构）
+#[derive(Clone, Debug)]
+pub enum DynamicMessage {
+    String(String),
+
+    Typed {
+        widget_name: String,
+        event_name: String,
+        args: Vec<auto_val::Value>,
+    },
+
+    TypedInst {
+        widget_name: String,
+        event_name: String,
+        args: Vec<auto_val::Value>,
+        instance: String,
+    },
+}
 
 /// 事件上下文 - 提供事件处理时的上下文信息
 #[derive(Debug, Clone)]

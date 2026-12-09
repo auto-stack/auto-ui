@@ -1792,7 +1792,7 @@ mod virtual_scroll_tests {
         use crate::ui::iced::renderer::IntoIcedElement;
         use crate::ui::terminal::terminal_dispose;
         use crate::ui::view::View;
-        use auto_lang_core::vm::ffi::stdlib::{lock_storage_for_test, storage_host_read_fresh};
+        use auto_lang_core::host_runtime::storage::{lock_storage_for_test, storage_host_read_fresh};
         use iced_test::simulator;
         let _serial = lock_storage_for_test();
         let path =

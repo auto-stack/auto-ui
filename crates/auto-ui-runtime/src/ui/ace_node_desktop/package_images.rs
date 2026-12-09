@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use auto_lang_core::vm::ffi::{
-    async_http::{cancel_live_op, register_live_op, submit_client_job, take_live_op},
-    stdlib::{alloc_async_id, resolve_http_base_url, AsyncResult},
+use auto_lang_core::host_runtime::async_http::{
+    alloc_async_id, cancel_live_op, register_live_op, resolve_http_base_url, submit_client_job,
+    take_live_op, AsyncResult,
 };
 use auto_media_core::image_pipeline::{
     global_media_registry, global_media_worker_pool, media_surface_status, media_uri,
@@ -96,7 +96,7 @@ impl PackageImages {
         }
         surface.callbacks = callbacks;
         surface.ready_projected = matches!(
-            crate::back_proxy::native_files::media_status(source), MediaSurfaceStatus::Ready
+            crate::native_proxy::native_files::media_status(source), MediaSurfaceStatus::Ready
         );
     }
 
@@ -255,7 +255,7 @@ impl HttpSurface {
         let status = if self.ticket.is_some() {
             media_surface_status(&self.source)
         } else {
-            crate::back_proxy::native_files::media_status(&self.source)
+            crate::native_proxy::native_files::media_status(&self.source)
         };
         match status {
             MediaSurfaceStatus::Ready if self.ready_projected => self.callbacks.loaded.as_ref(),

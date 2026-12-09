@@ -138,7 +138,6 @@ pub mod vnode_converter;
 pub mod widget;
 // PLAN-646 Select Anything——框选语义纯函数 + 结果信封。依赖
 // mcp_server/vtree_atom（StyledNodeSnapshot/VTreeAtomBuilder），同门控。
-pub mod handler_codegen;
 pub mod selection;
 // PLAN-814 R9-03：vm_bridge 类型面依赖 interpreter（dynamic/memo 字段族
 // 与 ui::dynamic 消费）——随 ui-interpreter 门（旧巨树 bare-ui 同为预存
@@ -240,31 +239,17 @@ pub mod ace_ts_provider;
 #[cfg(feature = "ace-bridge")]
 // PLAN-980 WEB 切片#6c（路线 B 核心）：lane 派生 handler 函数体。
 pub mod ace_vue_script;
-pub mod vm_bridge;
-// PLAN-045：VM 渲染组件级 memo（菜单族四件 + sidebar nav 块；opt-in，
-// 缺省原始路径逐字节不变）。类型面依赖 interpreter 的 View/DynamicMessage，
-// 同门控。
-pub mod memo_deps;
-// PLAN-051 C2：子→父 msg 参数回调通用路由表（handler_codegen 无 feature 门，
-// 故本模块同样不门控）。
-pub mod child_emit;
 pub mod session;
-// PLAN-042 T-01：宿主系统日志环（三层采集归一：log trap / syslog! 双写宏 /
-// App log 动词）。纯 std + log，零 feature 门（headless 单测同轨可用）。
+pub mod shell;
 pub mod syslog;
-// PLAN-037：桌面后端供给层（launch 决策树四臂 + 按需 proxy 装载 +
-// 前端 URL 内存态前缀化；658 谓词/前缀化函数迁入 auto-man 复用）。
-pub mod back_provision;
 pub mod native_http;
 pub mod shell_projection;
 // PLAN-615 T-06: OS 系统主题读取（深/浅色个人化跟随地基；纯 std 全平台可编译）。
 pub mod system_theme;
 
 // Plan 463 T2：桌面布局引擎（free/grid/master-stack 纯函数 + snap 几何）。
-pub mod layout;
 
-// Plan 463 T5：桌面 shell（特权 .at App 装配）。
-pub mod shell;
+// Plan 463 T5：桌面 shell。
 
 // Plan 463 T7：应用注册表（apps 目录扫描 → LaunchApp 目标清单）。
 // PLAN-815 T-04: moved to auto-ui-compiler; re-export keeps paths.
@@ -345,34 +330,13 @@ pub mod autodown_math;
 #[cfg(feature = "autodown")]
 pub mod autodown_editor;
 
-pub mod interpreter;
-
-pub mod aura_view_builder;
-
+pub(crate) mod aura_layout_helpers;
 pub mod debug_id_map;
 
 pub mod event_router;
 
-pub mod hot_reload;
-
-pub mod dynamic;
-
-pub mod widget_registry;
-
-// PLAN-066: 原生组件外部注册 SPI（NativeWidgetRegistry + View::Custom 派发
-// 通道）。跟随 ui-interpreter 门控——消费方（aura_view_builder 派发 /
-// iced renderer lowering）都在其内。
-pub mod native_widget;
-
-// PLAN-029 T-02：doc-surface 实验文档表面 leaf（wry WebView2 子表面挂进
-// 真实原生 VM 窗口的组件分配区域）。feature 门控，缺省不编译。
 #[cfg(all(windows, feature = "doc-surface"))]
 pub mod doc_surface;
-
-pub mod state_migration;
-
-// PLAN-056: 候选 bundle 来源快照（root+use 图内容 hash）与失效检测。
-pub mod reload_bundle;
 
 pub use auto_ui_compiler::i18n_lookup;
 

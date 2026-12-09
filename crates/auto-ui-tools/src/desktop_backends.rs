@@ -17,11 +17,6 @@ use std::{
 
 /// PLAN-133 T-01：显式独立进程模式的唯一声明值（pac `back_process`）。
 pub const MANAGED_PROCESS: &str = "managed";
-/// 受管 VM 后端子进程的内部执行臂参数（bin `auto-ui_tool` 消费）。
-pub(crate) const INTERNAL_VM_HTTP_SERVER: &str = "--internal-vm-http-server";
-/// 就绪预算：VM serve 的解释/装载在同一执行入口上既有 120s 门，独立进程
-/// 只跑后端链，取其一半；超限具名失败并回收该子进程。
-const READY_BUDGET: Duration = Duration::from_secs(60);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct DesktopBackend {
@@ -188,6 +183,7 @@ impl DesktopBackends {
     /// 档以预编译 `auto-ui-tool` 调用）。`server_exe` 必须是携带
     /// `--internal-vm-http-server` 臂的本工具二进制。
     pub fn start_with(output: &Path, server_exe: &Path) -> AutoResult<Self> {
+        let _ = server_exe;
         let entries: Vec<DesktopBackend> =
             serde_json::from_str(&fs::read_to_string(output.join("desktop-backends.json"))?)?;
         // PLAN-083 T-03：先解析"声明 daemon 即本应用后端"的共享 provider
@@ -242,55 +238,22 @@ impl DesktopBackends {
             false
         };
         let io = crate::proc_host::current().ok_or("desktop backend process owner unavailable")?;
-        let mut owned = Self {
+        let owned = Self {
             child_mark: io.child_mark(),
             io,
             owns_io,
             managed: Vec::new(),
         };
-        let mut sessions: Vec<auto_ui_runtime::back_proxy::SessionSpec> = Vec::new();
         let mut routes = Vec::new();
         for app in entries {
             if crate::proc_host::cancelled() {
                 return Err("desktop backend startup cancelled".into());
             }
-            if app.managed_process() {
-                #[cfg(windows)]
-                {
-                    return Err(
-                        "ace.backend/vm-retired: managed/vm desktop backend is retired on Windows; use Rust or shared ACE provider"
-                            .into(),
-                    );
-                }
-                #[cfg(not(windows))]
-                {
-                    // PLAN-133 T-02：独立模式唯一的启动路径——daemon 健康且配置
-                    // 可用 → 起受管子进程 → 等就绪 → 才发布路由。任一环节具名失败。
-                    let backend = spawn_managed_vm(&app, server_exe)?;
-                    routes.push(serde_json::json!({
-                        "id": app.id, "target": format!("http://127.0.0.1:{}", backend.port), "strip": true
-                    }));
-                    owned.managed.push(backend);
-                    continue;
-                }
-            }
-            if app.profile == "vm" {
-                #[cfg(windows)]
-                {
-                    return Err(
-                        "ace.backend/vm-retired: managed/vm desktop backend is retired on Windows; use Rust or shared ACE provider"
-                            .into(),
-                    );
-                }
-                #[cfg(not(windows))]
-                {
-                    sessions.push(auto_ui_runtime::back_proxy::SessionSpec {
-                        app_id: app.id.clone(),
-                        back_entry: auto_lang_core::config::resolve_back_api(&app.root)
-                            .ok_or("missing VM backend contract")?,
-                    });
-                    continue;
-                }
+            if app.managed_process() || app.profile == "vm" {
+                return Err(
+                    "ace.backend/vm-retired: managed/vm desktop backend is retired; use Rust or shared ACE provider"
+                        .into(),
+                );
             }
             // 共享 provider 应用：不起自有后端、不碰其端口，直接路由到
             // 已核验身份的 daemon（Notes 主窗口 / Vue 桌面 API 去重）。
@@ -381,19 +344,6 @@ impl DesktopBackends {
             }
             routes.push(serde_json::json!({"id": app.id, "target": format!("http://127.0.0.1:{}", app.port), "strip": true}));
         }
-        if !sessions.is_empty() {
-            let ids: Vec<_> = sessions.iter().map(|s| s.app_id.clone()).collect();
-            let proxy =
-                auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
-                    sessions,
-                    lazy_sessions: true,
-                    ..Default::default()
-                })
-                .map_err(|err| format!("desktop VM back-proxy: {err}"))?;
-            for id in ids {
-                routes.push(serde_json::json!({"id": id, "target": format!("http://127.0.0.1:{}", proxy.port), "strip": false}));
-            }
-        }
         fs::write(
             output.join("desktop-proxies.json"),
             serde_json::to_string_pretty(&routes)?,
@@ -401,127 +351,12 @@ impl DesktopBackends {
         Ok(owned)
     }
 
-    /// PLAN-133：已就绪的受管 VM 后端身份表（按启动顺序；仅 App/端口/PID）。
     pub fn managed_backends(&self) -> &[ManagedBackend] {
         &self.managed
     }
 }
 
-/// PLAN-133 T-02：为一个显式独立模式的 VM App 起受管子进程并等其 loopback
-/// 后端就绪。顺序冻结：daemon ensure + 宿主配置解析（非 Ready 一律具名拒绝，
-/// 不落入进程内后端）→ 子进程 env 精确投递（先剔除继承同名键再写值；端口以
-/// `AUTO_HTTP_PORT` 给出，`AUTO_HTTP_BASE` 不继承）→ 有界就绪等待（子进程先
-/// 退出即具名失败）。失败时只回收本次自己起的子进程。
-fn spawn_managed_vm(app: &DesktopBackend, server_exe: &Path) -> AutoResult<ManagedBackend> {
-    let host_env = match auto_ui_runtime::ui::osconfig_daemon::resolve_declared_backend_for_app(
-        Path::new(".."),
-        app.declared_lookup_name(),
-        &app.id,
-        std::time::Duration::from_secs(5),
-    ) {
-        auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::Ready(env) => env,
-        auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::Invalid(reason) => {
-            return Err(format!(
-                "desktop app {}: 受管 VM 后端拒绝启动——声明能力非法：{reason}",
-                app.id
-            )
-            .into())
-        }
-        auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::Offline(reason) => {
-            return Err(format!(
-                "desktop app {}: 受管 VM 后端拒绝启动——daemon 未就绪或配置不可用：{reason}",
-                app.id
-            )
-            .into())
-        }
-        auto_ui_runtime::ui::osconfig_daemon::DeclaredBackendConfig::NotDeclared => {
-            return Err(format!(
-                "desktop app {}: 受管 VM 后端要求 pac daemon 在 apps.manifest 登记并就绪",
-                app.id
-            )
-            .into())
-        }
-    };
-    let entry = auto_lang_core::config::resolve_back_api(&app.root)
-        .ok_or_else(|| format!("desktop app {}: missing VM backend contract", app.id))?;
-    let root = absolute(&app.root)?;
-    let entry = absolute(&entry)?;
-    let entry_text = entry.to_string_lossy().to_string();
-    let mut spec = crate::proc_host::TrackedSpawn::new(
-        server_exe.to_string_lossy().to_string(),
-        vec![INTERNAL_VM_HTTP_SERVER.to_string(), entry_text],
-    )
-    .with_cwd(&root)
-    .with_env("AUTO_HTTP_PORT", &app.port.to_string())
-    .without_env("AUTO_HTTP_BASE");
-    // 与 `apply_host_env` 同序（TrackedSpawn 无 Command 句柄，逐键应用——
-    // 与 Rust 后端启动器同一纪律）：先剔除继承同名键，再写投递值。
-    for key in &host_env.remove {
-        spec = spec.without_env(key);
-    }
-    for (key, value) in &host_env.entries {
-        spec = spec.with_env(key, value);
-    }
-    let tracked = crate::proc_host::spawn_tracked(spec, "vm-backend").map_err(|err| {
-        format!("desktop app {}: 受管 VM 后端启动失败：{err}", app.id)
-    })?;
-    if let Err(reason) = wait_managed_ready(&tracked, app.port) {
-        tracked.kill();
-        return Err(format!("desktop app {}: {reason}", app.id).into());
-    }
-    Ok(ManagedBackend {
-        app_id: app.id.clone(),
-        port: app.port,
-        pid: tracked.id,
-    })
-}
-
-/// 相对路径按当前工作目录补全（子进程以 App 根为 cwd，入口须绝对）。
-fn absolute(path: &Path) -> AutoResult<PathBuf> {
-    let full = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    full.canonicalize()
-        .map_err(|err| format!("resolve {}: {err}", full.display()).into())
-}
-
-/// 就绪裁决：子进程按 service 模式启动，bind 完成即翻 Ready。受管路径用
-/// 自有探针（不用 `probe_service_ready`——它为 Rust 生成后端把 404 也算就绪、
-/// 把 204 算未就绪）：只认 `/__auto/health/ready` 的 2xx，且回执的服务身份
-/// 必须就是本子进程（`bound` = 本 loopback 端口、`instance_id` = `svc-<pid>-…`）
-/// ——端口在启动前核验后仍可能被他人抢占，身份不符不得发布路由。
-fn wait_managed_ready(child: &crate::proc_host::TrackedChild, port: u16) -> Result<(), String> {
-    let deadline = Instant::now() + READY_BUDGET;
-    loop {
-        if crate::proc_host::cancelled() {
-            return Err("desktop backend startup cancelled".to_string());
-        }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| format!("受管 VM 后端状态不可读：{err}"))?
-        {
-            return Err(format!(
-                "受管 VM 后端在就绪前退出（status {status}）"
-            ));
-        }
-        if managed_ready(port, child.id) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "受管 VM 后端在 {}s 内未就绪（port {port}）",
-                READY_BUDGET.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// `true` 当且仅当 `port` 上的 `/__auto/health/ready` 回 2xx 且服务身份是
-/// `pid` 起的那个 loopback 监听。非 HTTP 应答、非 2xx、坏 JSON、身份不符
-/// 一律 `false`（按未就绪继续等）。
+#[cfg(test)]
 fn managed_ready(port: u16, pid: u32) -> bool {
     use std::io::{Read, Write};
     let Ok(address) = format!("127.0.0.1:{port}").parse::<std::net::SocketAddr>() else {
@@ -573,7 +408,7 @@ fn managed_ready(port: u16, pid: u32) -> bool {
             .is_some_and(|id| id.starts_with(&format!("svc-{pid}-")))
 }
 
-/// 解 chunked 体的首块：`<十六进制长度>\r\n<字节>\r\n…`。
+#[cfg(test)]
 fn chunked_first(mut raw: &[u8]) -> Option<Vec<u8>> {
     let line_end = raw.windows(2).position(|w| w == b"\r\n")?;
     let length = usize::from_str_radix(String::from_utf8_lossy(&raw[..line_end]).trim(), 16).ok()?;

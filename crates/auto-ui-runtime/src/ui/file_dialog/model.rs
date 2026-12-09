@@ -1297,7 +1297,7 @@ mod message_identity_tests {
         let other = model.row_id("/directory/prefix");
         let wire =
             crate::ui::mcp_types::encode_payload("Choose", &[auto_val::Value::str(id.clone())]);
-        let (event, args) = crate::ui::dynamic::decode_payload(&wire);
+        let (event, args) = crate::ui::mcp_types::decode_payload(&wire);
         assert_eq!(event, "Choose");
         assert_eq!(args.len(), 1);
         assert_ne!(

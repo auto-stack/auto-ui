@@ -10,6 +10,151 @@ use super::*;
 use iced::widget::column;
 use std::sync::Arc;
 
+fn canvas_css_color(s: &str) -> iced::Color {
+    let hex = s.trim_start_matches('#');
+    if hex.len() == 8 {
+        return match u32::from_str_radix(hex, 16) {
+            Ok(v) => iced::Color::from_rgba8(
+                ((v >> 24) & 0xFF) as u8,
+                ((v >> 16) & 0xFF) as u8,
+                ((v >> 8) & 0xFF) as u8,
+                (v & 0xFF) as f32 / 255.0,
+            ),
+            Err(_) => iced::Color::BLACK,
+        };
+    }
+    crate::ui::style::Color::from_hex(s)
+        .map(|c| {
+            let (r, g, b) = c.to_rgb8();
+            iced::Color::from_rgb8(r, g, b)
+        })
+        .unwrap_or(iced::Color::BLACK)
+}
+
+#[derive(Clone)]
+pub(super) struct CanvasPainter {
+    pub(super) scene: crate::ui::view::CanvasScene,
+    pub(super) clear: Option<String>,
+    pub(super) extent: Option<(f32, f32)>,
+}
+
+impl<M: Clone + 'static> iced::widget::canvas::Program<M> for CanvasPainter {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke};
+        let mut frame = Frame::new(renderer, bounds.size());
+        if let Some(clear) = &self.clear {
+            frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), canvas_css_color(clear));
+        }
+        let (sx, sy) = match self.extent {
+            Some((w, h)) if bounds.width > 0.0 && bounds.height > 0.0 => {
+                (bounds.width / w, bounds.height / h)
+            }
+            _ => (1.0, 1.0),
+        };
+        let eraser_color = self.clear.as_deref().unwrap_or("#ffffff");
+        for stroke in &self.scene.strokes {
+            if stroke.points.is_empty() {
+                continue;
+            }
+            let pts: Vec<iced::Point> = stroke
+                .points
+                .iter()
+                .map(|(x, y)| iced::Point::new(x * sx, y * sy))
+                .collect();
+            let color = if stroke.eraser {
+                canvas_css_color(eraser_color)
+            } else {
+                canvas_css_color(&stroke.color)
+            };
+            if pts.len() == 1 {
+                frame.fill(&Path::circle(pts[0], stroke.width / 2.0), color);
+                continue;
+            }
+            let path = Path::new(|b| {
+                b.move_to(pts[0]);
+                for p in &pts[1..] {
+                    b.line_to(*p);
+                }
+            });
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_color(color)
+                    .with_width(stroke.width)
+                    .with_line_cap(LineCap::Round)
+                    .with_line_join(LineJoin::Round),
+            );
+        }
+        for edge in &self.scene.edges {
+            let path = Path::new(|b| {
+                b.move_to(iced::Point::new(edge.x1 * sx, edge.y1 * sy));
+                b.line_to(iced::Point::new(edge.x2 * sx, edge.y2 * sy));
+            });
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_color(canvas_css_color(&edge.color))
+                    .with_width(edge.width)
+                    .with_line_cap(LineCap::Round),
+            );
+        }
+        for node in &self.scene.nodes {
+            let center = iced::Point::new(node.x * sx, node.y * sy);
+            let color = canvas_css_color(&node.color);
+            if node.shape == "rect" {
+                let (w, h) = (node.w.unwrap_or(40.0) * sx, node.h.unwrap_or(40.0) * sy);
+                frame.fill_rectangle(
+                    iced::Point::new(center.x - w / 2.0, center.y - h / 2.0),
+                    iced::Size::new(w, h),
+                    color,
+                );
+            } else {
+                frame.fill(&Path::circle(center, node.r.unwrap_or(16.0) * sx), color);
+            }
+        }
+        for label in &self.scene.labels {
+            frame.fill_text(iced::widget::canvas::Text {
+                content: label.text.clone(),
+                position: iced::Point::new(label.x * sx, label.y * sy),
+                color: canvas_css_color(&label.color),
+                size: iced::Pixels(label.size.clamp(1.0, 96.0)),
+                ..Default::default()
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+pub(super) fn desktop_wallpaper_element<M: 'static>(path: &str) -> iced::Element<'static, M> {
+    match load_image_bytes(path) {
+        Some(data) => {
+            let handle = get_or_create_image_handle(path, data, 0.0, None, None);
+            iced::widget::image(handle)
+                .width(iced::Length::Fill)
+                .height(iced::Length::Fill)
+                .content_fit(iced::ContentFit::Cover)
+                .into()
+        }
+        None => iced::widget::container(iced::widget::Space::new())
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .style(move |_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgb8(20, 26, 41))),
+                ..Default::default()
+            })
+            .into(),
+    }
+}
+
 // View projection recurses through layout and widget content. Give each arm
 // its own frame so a nested view does not reserve space for every widget at
 // each level, especially in unoptimized builds on the Windows main thread.
@@ -3034,7 +3179,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 let eff_h = is
                     .as_ref()
                     .and_then(|is| is.height.as_ref().map(iced_length));
-                let wid_opt = wid.parse::<u64>().ok().map(crate::ui::session::Wid);
+                let wid_opt = wid.parse::<u64>().ok().map(crate::ui::iced::snapshot::Wid);
                 let snap = wid_opt.and_then(crate::ui::iced::snapshot::snapshot_window_stale);
                 if let Some((snap, fresh)) = snap {
                     if !fresh {
@@ -3216,7 +3361,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             if tw <= 0.5 || th <= 0.5 {
                                 continue;
                             }
-                            let wid_opt = Some(t.wid).map(crate::ui::session::Wid);
+                            let wid_opt = Some(t.wid).map(crate::ui::iced::snapshot::Wid);
                             let snap =
                                 wid_opt.and_then(crate::ui::iced::snapshot::snapshot_window_stale);
                             let inner: iced::Element<'static, M> = if let Some((snap, fresh)) = snap
@@ -3772,7 +3917,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 if crate::ui::sched_diag::enabled() {
                     eprintln!(
                         "[SCHED-DIAG] video_build t={}ms paused(baked)={} src..{}",
-                        crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+                        crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
                         paused,
                         src.chars().rev().take(24).collect::<String>(),
                     );
@@ -3831,29 +3976,6 @@ pub(crate) fn with_media_view_scope<R>(ns: u64, f: impl FnOnce() -> R) -> R {
 ///
 /// Plan 459：拆借视图由调用方按窗口构造（`split_ref_at`）；`sync_mcp` 仅在
 /// primary App 的视图为 true —— MCP 快照永远指向 primary（T8 单 App 语义）。
-pub(super) fn dynamic_view(
-    state: crate::ui::session::SessionViewRef<'_>,
-    sync_mcp: bool,
-) -> iced::Element<'_, IcedMessage> {
-    // PLAN-033：投影期安装本组件主题 scope——语义色转换（style_iced_adapter
-    // convert_color）与 view 构建期（view_with_debug_gated guard）同读一份
-    // 快照。缺此安装时投影落 legacy 全局槽，design 绑定族不达像素（V-02
-    // 双端一致性的根因）。
-    let _theme_guard = state.component.theme_scope_guard();
-    dynamic_view_impl(state, sync_mcp, false)
-}
-
-/// PLAN-002 N5：vwin 托管 app 客户区渲染——根节点默认底角圆角（与窗框
-/// `WIN_RADIUS` 对齐；见 [`round_bottom_root_default`]）。
-pub(super) fn dynamic_view_vwin(
-    state: crate::ui::session::SessionViewRef<'_>,
-    sync_mcp: bool,
-) -> iced::Element<'_, IcedMessage> {
-    // PLAN-033：同 dynamic_view——vwin 托管面投影亦在组件 scope 内转换。
-    let _theme_guard = state.component.theme_scope_guard();
-    dynamic_view_impl(state, sync_mcp, true)
-}
-
 /// PLAN-002 N5：vwin 托管 app 根节点默认底角圆角（纯函数，测试靶）——
 /// 根节点自带不透明底色时其方角会探出圆角窗框。根 style 已含任何
 /// radius 类（全角/方向性）= 应用作者显式声明，不干预；根无 style
@@ -3900,977 +4022,6 @@ pub(super) fn round_bottom_root_default<M: Clone + std::fmt::Debug>(
     }
 }
 
-fn dynamic_view_impl(
-    state: crate::ui::session::SessionViewRef<'_>,
-    sync_mcp: bool,
-    round_bottom: bool,
-) -> iced::Element<'_, IcedMessage> {
-    // 媒体会话域（2026-10-10 小组件独立播放配套）：本次视图构建内 `video`
-    // `key:` 与 app_id 合成引擎稳定键——mini face 与主窗两条构建路同域，
-    // 共享同一 mpv 运行时（升格/降格无缝交接）。
-    let view = with_media_view_scope(state.app_id.0, || {
-        dynamic_view_impl_inner(state, sync_mcp, round_bottom)
-    });
-    #[cfg(feature = "mpv-widget")]
-    state.app.video_scope.reconcile(state.app_id.0);
-    view
-}
-
-fn dynamic_view_impl_inner(
-    state: crate::ui::session::SessionViewRef<'_>,
-    sync_mcp: bool,
-    round_bottom: bool,
-) -> iced::Element<'_, IcedMessage> {
-    // PLAN-024：face（命名视图活渲染面）渲染分支——dashboard 面板的格位
-    // 直显。与主视图管线完全分离：不走 app 级 dirty/cached 缓存（与该 app
-    // 主窗的渲染缓存互不踩踏）、不做 MCP 同步、不碰 DevTools 捕获——每帧
-    // 经 view_named 新鲜构建（与 app 主窗共享同一 component/VM 桥，状态
-    // 一致即视觉一致 = 活渲染面本体）。面板关闭即不推 face 层（装配层
-    // 门控），重建成本只在面板打开期发生（§10.4 度量点留 T-08）。
-    if let Some(face_name) = state.view_name {
-        let mut path: Vec<usize> = Vec::new();
-        return match state.component.view_named(face_name) {
-            Some(view) => {
-                let converted = convert_view_messages(view);
-                #[cfg(windows)]
-                return super::native_accessibility::with_scope(
-                    state.window,
-                    state.component,
-                    || render_dynamic_view(converted, None, &mut path),
-                );
-                #[cfg(not(windows))]
-                render_dynamic_view(converted, None, &mut path)
-            }
-            None => iced::widget::text(format!("[dashboard] face `{face_name}` missing"))
-                .size(14)
-                .into(),
-        };
-    }
-
-    // Plan 309 续篇 II: set the single INSPECT_CAPTURE flag read by
-    // `into_iced` + `wrap_debug` during this build. Plain click/hover =
-    // inspect over all widgets; Alt held = native. T4c 裁定 M1：修饰键直读
-    // desktop.current_modifiers（唯一源，update 臂经消息载荷写回）。
-    let alt_held = state.desktop.current_modifiers.borrow().alt();
-    let capture =
-        state.app.devtools.debug_mode && *state.app.devtools.inspect_mode.borrow() && !alt_held;
-    INSPECT_CAPTURE.with(|c| c.set(capture));
-
-    // PLAN-530 步骤4 泄漏定位门控：P530_NOMCP=1 时整段跳过 per-frame MCP
-    // 同步 + capture 路径（view_with_debug_gated/vtree/id_map），用于
-    // A/B 判别每帧保留源。
-    let p530_nomcp = std::env::var("P530_NOMCP").as_deref() == Ok("1");
-
-    // PLAN-721 T-DOCS-1: desktop 内嵌 app 轻量快照自发布（T8 单 App 语义
-    // 之外的 per-app 面）——primary 走下方完整同步块；内嵌 app 在自身脏帧
-    // 发布紧凑面（state 全量 + 源模板 AURA 文本）到 app_surfaces，供
-    // autoui_snapshot 的 `app` 选择器消费。双门控防每帧税：仅 MCP 最近
-    // 活跃（Plan 314 心跳纪律）+ 自身视图真脏。
-    if !sync_mcp && !p530_nomcp {
-        if let Some(ref mcp_handle) = state.desktop.mcp_shared {
-            let mcp_active = mcp_handle.lock().unwrap().mcp_active_recently(5);
-            if mcp_active && *state.app.view_dirty.borrow() {
-                // 键身份：源路径上溯（跳过 front/src/pages 段）取 app 目录
-                // 名——根 widget 名全 app 撞名（"App"），app 目录名才是
-                // 稳定唯一面（registry id 同源目录名）。
-                let app_label = {
-                    let from_source = state.component.source_path().and_then(|p| {
-                        let mut cur: &std::path::Path = p.as_ref();
-                        loop {
-                            let parent = cur.parent()?;
-                            let name = parent
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            if name.is_empty()
-                                || name == "front"
-                                || name == "src"
-                                || name == "pages"
-                            {
-                                cur = parent;
-                            } else {
-                                return Some(name);
-                            }
-                        }
-                    });
-                    from_source.unwrap_or_else(|| state.component.widget_name().to_string())
-                };
-                let state_vals = state.component.read_all_state_materialized();
-                let mut pairs: Vec<(&String, &auto_val::Value)> = state_vals.iter().collect();
-                pairs.sort_by(|a, b| a.0.cmp(b.0));
-                let mut state_text = String::new();
-                for (k, v) in pairs {
-                    state_text.push_str(&format!("  {} = {}\n", k, v));
-                }
-                // PLAN-721 T-4：子命名空间段——child_state_map 逐实例自有
-                // 字段面（T-19 作用域分裂定案：写入是否落错对象）。
-                for (cname, cfields) in state.component.bridge().read_all_child_states() {
-                    state_text.push_str(&format!("== child [{}] ==\n", cname));
-                    let mut cpairs: Vec<(&String, &auto_val::Value)> = cfields.iter().collect();
-                    cpairs.sort_by(|a, b| a.0.cmp(b.0));
-                    for (k, v) in cpairs {
-                        state_text.push_str(&format!("  {} = {}\n", k, v));
-                    }
-                }
-                // PLAN-721 T-4：root 字段可达实例对象段（store Obj 全字段
-                // ——VM 内方法调用 world vs root 扁平镜像分裂对质）。
-                for (fname, fid, ffields) in state.component.bridge().read_root_field_objects() {
-                    state_text.push_str(&format!("== obj {}@{} ==\n", fname, fid));
-                    let mut fpairs: Vec<(&String, &auto_val::Value)> = ffields.iter().collect();
-                    fpairs.sort_by(|a, b| a.0.cmp(b.0));
-                    for (k, v) in fpairs {
-                        state_text.push_str(&format!("  {} = {}\n", k, v));
-                    }
-                }
-                let ws_now = *state.window_size.borrow();
-                let mut builder =
-                    crate::ui::aura_snapshot_builder::AuraSnapshotBuilder::new(&state_vals)
-                        .with_status(false);
-                if ws_now.width > 0.0 && ws_now.height > 0.0 {
-                    builder = builder.with_viewport(ws_now.width, ws_now.height);
-                }
-                let template_text = builder.build(
-                    state.component.widget_name(),
-                    state.component.view_template(),
-                );
-                let key = format!("{}:{}", state.app_id.0, app_label);
-                let surface = crate::ui::mcp_server::AppSurface {
-                    widget_name: app_label,
-                    state_text,
-                    template_text,
-                    updated_ms: crate::ui::dynamic::sched_diag_t0().elapsed().as_millis() as u64,
-                };
-                mcp_handle.lock().unwrap().set_app_surface(key, surface);
-            }
-        }
-    }
-
-    // Plan 370 D-GAP-2/D-GAP-5: sync dark mode + accent to iced_adapter thread_locals
-    // so semantic colors (bg-primary, text-foreground, etc.) resolve correctly.
-    // PLAN-050：值变化时标 view_dirty——fence 家族 chrome 等在 view 求值期
-    // 解析类串（family_of 按 dark_mode 选 static），Element 缓存若不随主题
-    // 翻转重建，预览臂会卡在首帧的暗色档（编辑臂 palette 在 draw 期取用
-    // 不受影响，两臂曾因此分叉）。
-    // PLAN-725 T-01：块上移至 MCP 同步块之前——view_dirty 写点必须先于
-    // 脏帧单建读点（原位置在同步块后，主重建读在其后自然接住；单建
-    // 提升后由本块先落位保序）。
-    {
-        static LAST_SYNCED_DARK: std::sync::atomic::AtomicBool =
-            std::sync::atomic::AtomicBool::new(true);
-        if let Ok(dark_val) = state.component.read_state("dark_mode") {
-            let is_dark = match dark_val {
-                auto_val::Value::Bool(b) => b,
-                _ => false,
-            };
-            if LAST_SYNCED_DARK.swap(is_dark, std::sync::atomic::Ordering::SeqCst) != is_dark {
-                *state.app.view_dirty.borrow_mut() = true;
-                // PLAN-051 T10（DEBTS 050 处置）：值变化臂顺带重着色既有
-                // fence buffer——编辑壳 hljs 主题在 buffer 构建期选定，不随
-                // 全局翻转自换（wontfix 前提「运行时切换器」由 settings 面
-                // 落地成立）。
-                // PLAN-551：调用随 autodown_editor 模块同门控 all(autodown,
-                // code-editor)——ui-iced 单开时跳过。
-                #[cfg(feature = "autodown")]
-                crate::ui::autodown_editor::retheme_all_fence_buffers();
-            }
-            crate::ui::style_iced_adapter::set_dark_mode(is_dark);
-        }
-    }
-    if let Ok(accent_val) = state.component.read_state("accent_color") {
-        let name = match accent_val {
-            auto_val::Value::Str(s) => s.as_str().to_string(),
-            _ => "indigo".to_string(),
-        };
-        crate::ui::style_iced_adapter::set_accent_name(&name);
-    }
-
-    // ── PLAN-725 T-01：脏帧单建（单帧单建本体）─────────────────────────
-    // view_with_debug_gated 此前每脏帧跑两遍（MCP 同步块第一遍 + 主重建
-    // 第二遍——T-00 实测 s3a/s3b 双计）。现将主重建的模板建**提升**到同步
-    // 块之前，产物（view/id_map/probe）存 frame_build；同步块与主重建段
-    // 共用（同步块消费克隆，主重建段消费原件）。非脏帧零成本（if dirty
-    // 直落）。capture_debug 一并提前（唯一计算点——快道/needs_bounds/
-    // live_probe 保留决策与建_probe 门一致）。
-    let dirty = *state.app.view_dirty.borrow();
-    // PLAN-725 T-00：帧脏标记入分段探针（present 行 dirty= 字段）。
-    crate::ui::frame_segments::note_dirty(dirty);
-    let mcp_active = !p530_nomcp && state.desktop.mcp_shared.is_some();
-    let mcp_wants_live = mcp_active
-        && (dirty
-            || state
-                .desktop
-                .mcp_shared
-                .as_ref()
-                .map(|m| m.lock().unwrap().mcp_active_recently(30))
-                .unwrap_or(false));
-    let capture_debug = state.app.devtools.debug_mode || mcp_wants_live;
-    let mut frame_build: Option<(
-        crate::ui::view::View<crate::ui::interpreter::DynamicMessage>,
-        crate::ui::debug_id_map::DebugIdMap,
-        crate::ui::debug::BuildProbe,
-    )> = None;
-    if dirty {
-        let p725_t_build = std::time::Instant::now();
-        // Plan 307 Task 18: gate the probe by debug_mode. When F12 is off the
-        // probe is disabled (all record_* no-ops → zero overhead), and
-        // live_probe is set to None so the inspector UI degrades to placeholders.
-        let (view, id_map, probe) = state.component.view_with_debug_gated(capture_debug);
-        if capture_debug {
-            *state.app.live_probe.borrow_mut() = Some(probe.clone());
-        } else {
-            *state.app.live_probe.borrow_mut() = None;
-        }
-        crate::ui::frame_segments::note_s3b_build(p725_t_build.elapsed());
-        frame_build = Some((view, id_map, probe));
-    }
-
-    // PLAN-725 T-02：编辑器 on_change 载荷静态消费判定的绑定表面随帧下发
-    //（render_dynamic_view 无 state；小 map 克隆 ≪ 一次 O(doc) 全文物化）。
-    P725_INPUT_BINDINGS.with(|b| {
-        *b.borrow_mut() = Some(state.component.input_state_map().clone());
-    });
-
-    // Sync state to MCP shared handle for AI agent inspection (Plan 278)
-    // Must run in view() — not update() — because iced may not fire any events
-    // initially, meaning update() might never run before an MCP client connects.
-    if sync_mcp && !p530_nomcp {
-        if let Some(ref mcp_handle) = state.desktop.mcp_shared {
-            let mut mcp = mcp_handle.lock().unwrap();
-            // PLAN-062 Phase2 T11：MCP 同步块此前**每帧**全量模板重建
-            // （view_with_debug_gated + vtree 快照 + read_all_state）——三个
-            // 500ms 消息泵（__hot_reload/PollStream/__bounds_collected）每条
-            // 消息都过 view()，实机 ~6 重建/s 定罪（AUTO_DEBUG_KEYS 计数 ×
-            // 每重建 446-U7 WARN 3.4 条 = 实测 855/45s 吻合），叠加 retain
-            // 泄漏即空闲斜率主驱动。快照语义只需与视图同步：仅当视图真变
-            // （view_dirty——boot 首帧恒 true）、窗口尺寸变化、或尚未同步过
-            // 时才重建；静止视图零重建，快照仍然准确（视图未变）。update
-            // 间隙的异步脏写经 hot_reload 500ms 泵桥接（12095），MCP 快照
-            // 至多 500ms 陈旧——与既有异步语义一致。
-            let ws_now = *state.window_size.borrow();
-            let gate_dirty = *state.app.view_dirty.borrow();
-            let gate_ws = ws_now.width > 0.0
-                && *state.app.mcp_synced_ws.borrow() != (ws_now.width, ws_now.height);
-            if !gate_dirty && !gate_ws && mcp.has_view() {
-                drop(mcp);
-            } else {
-                // PLAN-725 T-00：S3a 打点起点（MCP 同步块第一遍全量建——块体）。
-                let p725_t_s3a = std::time::Instant::now();
-                if !mcp.has_view() {
-                    eprintln!("AutoUI MCP: first state sync in view()");
-                }
-                // Plan 370 D-GAP-4: materialize VmRef list fields (e.g. store.notes) to
-                // inline Value::Array so the MCP snapshot/inspect tools can expand
-                // `for` loops and evaluate `.len()` without VM heap access.
-                // PLAN-633: 状态采集移到本帧视图构建**之后**——挂载期子件 Init
-                // （画廊内嵌全栈 demo：Demo*.Init → store → #[api] → db 种子）在
-                // view 构建中派发并写根态，先采后建会把 Init 写入漏在本帧快照外，
-                // 且 view_dirty 门控使其后无再同步帧 → MCP 快照永久滞留挂载前空值
-                // （013 todos=[] 实证；白盒直读同刻为 4 条）。
-                // PLAN-682 F1a：同步块自带属性面。此前探针被丢弃（_probe）且
-                // computed 恒写空 map，styled_vtree 的属性面（style/onclick 行）
-                // 只能靠 __bounds_collected 回路的 from_live 覆盖——该回路仅脏帧
-                // 运行，纯 resize 等非脏帧冻结为空属性态 ⇒ 快照投影双态（jade
-                // D-18 / auto-edit F-RV6 家族，字节基线间歇漂移）。此处接住探针，
-                // 按与 live_cache 合并（Plan 309 Phase 2b / Plan 371 Task 8）同构
-                // 的 path→VNodeId 派生填充 raw_class/events；bounds 等测量字段仍
-                // 由 bounds 回路回填（ComputedNodeLite 全 Option，缺失即省略）。
-                // 代价：本块原本就在重建视图，门 false → true 只是把既有构建的
-                // 探针记录打开（record_* 为纯内存写入，无额外遍历）。
-                // PLAN-725 T-01：单帧单建——脏帧复用主重建产物（提升点已建，
-                // 此处零模板走查）；非脏同步帧（gate_ws/首同步）无提升产物，就地
-                // 自建维持原语义（probe=true）。复用形态：vtree 与 mcp.update 各
-                // 取一克隆，主重建段消费原件（AbstractView 克隆 O(widgets) ≪ 模板
-                // 重解释——T-00 实测 s3a 5.2ms vs 全建 3.3ms 的减量即此）。
-                let mut p725_sync_owned: Option<(
-                    crate::ui::view::View<crate::ui::interpreter::DynamicMessage>,
-                    crate::ui::debug_id_map::DebugIdMap,
-                    crate::ui::debug::BuildProbe,
-                )> = None;
-                let (view, id_map, sync_probe): (
-                    &crate::ui::view::View<crate::ui::interpreter::DynamicMessage>,
-                    &crate::ui::debug_id_map::DebugIdMap,
-                    &crate::ui::debug::BuildProbe,
-                ) = match frame_build.as_ref() {
-                    Some((v, im, p)) => (v, im, p),
-                    None => {
-                        p725_sync_owned = Some(state.component.view_with_debug_gated(true));
-                        let (v, im, p) = p725_sync_owned.as_ref().expect("just set");
-                        (v, im, p)
-                    }
-                };
-                let mut computed: HashMap<
-                    crate::ui::vnode::VNodeId,
-                    crate::ui::mcp_server::ComputedNodeLite,
-                > = HashMap::new();
-                for (path_u16, entry) in sync_probe.snapshot() {
-                    let vid =
-                        crate::ui::vnode::VNodeId::new(crate::ui::vnode::id_from_path(path_u16));
-                    let node = computed.entry(vid).or_default();
-                    if entry.raw_class.is_some() {
-                        node.raw_class = entry.raw_class.clone();
-                    }
-                    if !entry.events.is_empty() {
-                        // ComputedNodeLite.events 是 (event, handler) 元组面——
-                        // 探针的 EventHandlerInfo 经 from_computed 同款映射转换。
-                        node.events = entry
-                            .events
-                            .iter()
-                            .map(|e| (e.event.clone(), e.handler.clone()))
-                            .collect();
-                    }
-                    // PLAN-088 T-02B: for 循环上下文随探针入快照（for_iter prop 的
-                    // 序列化臂 vtree_atom 既有；此前仅 raw_class/events 入站，实例
-                    // 标注到不了 MCP 消费面）。
-                    if let Some(f) = &entry.for_context {
-                        node.for_context = Some((f.var.clone(), f.index, f.value_repr.clone()));
-                    }
-                }
-                let state_vals = state.component.read_all_state_materialized();
-                if std::env::var("AUTO_MEMO_DIAG").ok().as_deref() == Some("1") {
-                    let tap = computed
-                        .values()
-                        .any(|c| c.events.iter().any(|(_, h)| h.contains("TapParagraph")));
-                    let plen = state_vals.get("paragraphs").map(|v| match v {
-                        auto_val::Value::Array(a) => a.len() as i64,
-                        _ => -1,
-                    });
-                    let route = state_vals
-                        .get("__current_route")
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "?".to_string());
-                    let n_comp = computed.len();
-                    let n_probe = sync_probe.snapshot().len();
-                    eprintln!(
-                        "[MEMO-DIAG] sync computed={n_comp} probe_entries={n_probe} tap_present={tap} paragraphs_len={plen:?} route={route}"
-                    );
-                }
-                let input_map = state.component.input_state_map().clone();
-                let view_template = Some(state.component.view_template().clone());
-                // Bind action metadata against this frame's View. Publishing the
-                // snapshot first hashes the previous frame's handlers, leaving a
-                // settled conditional button permanently stale until another frame.
-                // PLAN-725 T-01：mcp.update 消费克隆（主重建段消费原件）。
-                mcp.update(
-                    view.clone(),
-                    id_map.clone(),
-                    state_vals,
-                    input_map,
-                    view_template,
-                    state.component.key_bindings().clone(),
-                );
-                // Plan 446 批一(J1 诊断层根因修复): styled_vtree 此前仅在
-                // __bounds_collected 回路后设置,而 bounds 只在 view() 脏重建时请求
-                // ——boot 后无重建则 styled 永不落盘,快照首问必走源树回退(子 widget
-                // 裸引用/循环未展开 = os-config C1/J1 现场"空壳")。这里随每帧 MCP
-                // 同步直接推送 vtree 快照;bounds/计算样式注释仍由 6403 回路后补。
-                {
-                    let span_map = state.component.span_map().clone();
-                    let vtree = crate::ui::vnode_converter::view_to_vtree_with_paths(
-                        view.clone(),
-                        |path: &[u16]| {
-                            let p: Vec<usize> = path.iter().map(|&x| x as usize).collect();
-                            id_map
-                                .get(&p)
-                                .and_then(|aura_id| span_map.get(&aura_id))
-                                .and_then(|info| info.span)
-                                .map(|(offset, len)| crate::ui::debug::SourceSpan { offset, len })
-                        },
-                    );
-                    mcp.set_styled_vtree(crate::ui::mcp_server::StyledNodeSnapshot {
-                        widget_name: state.component.widget_name().to_string(),
-                        vtree: vtree.clone(),
-                        computed,
-                    });
-                    // Plan 483 D4：缓存这份与 shared.view 同源的 vtree，供
-                    // `__bounds_collected` 回路覆盖 styled_vtree 时取用（见
-                    // AppState::mcp_sync_vtree 文档注释——禁止改用 live_vtree 源）。
-                    *state.app.mcp_sync_vtree.borrow_mut() = Some(vtree);
-                }
-                // PLAN-646: 源码全文随帧发布——`autoui_select_rect` 信封切片用
-                //（ensure 幂等：装载过零开销；未装载过此处读盘一次）。
-                ensure_source_loaded(state);
-                if let Some(ref code) = *state.app.source_code.borrow() {
-                    mcp.set_source_code(code.clone());
-                }
-                // Sync window size for layout annotations (Plan 281)
-                let ws = state.window_size.borrow();
-                let iced::Size { width, height } = *ws;
-                if width > 0.0 && height > 0.0 {
-                    mcp.set_window_size(width, height);
-                    *state.app.mcp_synced_ws.borrow_mut() = (width, height);
-                }
-                // PLAN-725 T-00：S3a MCP 同步块计时发布（vtree 转换+read_all_state_
-                // materialized+mcp.update 整段；builds 仅在就地自建臂计——T-01 复用
-                // 臂的建已由 s3b 提升点计过）。
-                if p725_sync_owned.is_some() {
-                    crate::ui::frame_segments::note_s3a_mcp(p725_t_s3a.elapsed());
-                } else {
-                    crate::ui::frame_segments::note_s3a_mcp_nobuild(p725_t_s3a.elapsed());
-                }
-            } // PLAN-062 T11 gate_dirty/gate_ws 门控结束
-        }
-    } // sync_mcp 门控（459：仅 primary App 视图执行 MCP 同步）
-
-    // Plan 409 §10 续 11: 同步窗口宽度,供 VM builder 响应式布局(grid 列数)。
-    crate::ui::style_iced_adapter::set_window_width(state.window_size.borrow().width);
-    // PLAN-020 T-00b: 高度随帧同步(window_size = 逻辑 px;分屏矩形投影
-    // 窗口尺寸面的消费源,与 width 同点同规约)。
-    crate::ui::style_iced_adapter::set_window_height(state.window_size.borrow().height);
-    // PLAN-028 T-02:窗口尺寸真值发布(分体轨桥;变化才发布——每帧两次
-    // f32 比较,发布仅随真实变化,稳态零写入)。消费面:同进程 .at
-    // storage.get 直读;分体轨后端经共享 storage 文件按拍拉取
-    // (AUTO_VM_STORAGE_FILE 钉扎,runbook 惯例)。__window_resized 事件臂
-    // 的 vm.window_inner_height 发布(Plan 046-B)语义保留。
-    {
-        static PUBLISHED: std::sync::OnceLock<std::sync::Mutex<Option<(f32, f32)>>> =
-            std::sync::OnceLock::new();
-        let (sw, sh) = {
-            let sz = state.window_size.borrow();
-            (sz.width, sz.height)
-        };
-        let mut last = PUBLISHED
-            .get_or_init(|| std::sync::Mutex::new(None))
-            .lock()
-            .unwrap();
-        let changed = match *last {
-            Some((lw, lh)) => (lw - sw).abs() >= 0.5 || (lh - sh).abs() >= 0.5,
-            None => true,
-        };
-        if changed {
-            *last = Some((sw, sh));
-            auto_lang_core::host_runtime::storage::storage_host_publish(
-                "vm.window_inner_width",
-                format!("{:.0}", sw),
-            );
-            auto_lang_core::host_runtime::storage::storage_host_publish(
-                "vm.window_inner_height",
-                format!("{:.0}", sh),
-            );
-        }
-    }
-    // PLAN-530 步骤2 表面追踪：view 重建时的宽度信号轨迹。
-    if std::env::var("P530_TRACE").as_deref() == Ok("1") {
-        let sz = state.window_size.borrow();
-        eprintln!(
-            "[P530-TRACE] view rebuild: dirty={} window={:.0}x{:.0} app_id={}",
-            *state.app.view_dirty.borrow(),
-            sz.width,
-            sz.height,
-            state.app_id.0
-        );
-    }
-
-    // Resolve pending hover messages: pick the smallest counter (= deepest element).
-    // This handles the case where nested mouse_areas both fire on_move — child has
-    // smaller counter, so it wins. When mouse leaves child, only parent fires on_move,
-    // so parent becomes the new deepest candidate.
-    {
-        let mut pending = state.app.devtools.pending_hovers.borrow_mut();
-        if !pending.is_empty() {
-            if let Some(best) = pending.iter().min_by_key(|(c, _)| *c) {
-                *state.app.devtools.hovered_widget.borrow_mut() = Some(best.1.clone());
-            }
-            pending.clear();
-        }
-    }
-
-    // === View rendering with Element cache ===
-    //
-    // iced calls view(&self) after each update() and requires owned Element return.
-    // Element doesn't impl Clone, so we use take() to return the cached instance.
-    //
-    // When view_dirty=true: rebuild AbstractView from template → render Element → cache it → take and return.
-    // When view_dirty=false: if cache exists, take and return it directly (preserves button hover/press state).
-    //                         if cache is empty (shouldn't happen normally), rebuild from cached AbstractView.
-
-    // PLAN-725 T-01：dirty 读点已随单建提升（dark 同步后——主题翻转帧本帧
-    // 即脏）；frame_build 同源。
-
-    // Fast path: return cached Element when nothing changed.
-    if !dirty {
-        if let Some(el) = state.app.cached_rendered.borrow_mut().take() {
-            // PLAN-731 T-00: 防御快道同样过 S5 根探针（路径覆盖一致）。
-            // PLAN-132（AC-09）：快道同样包窗口根宿主，模态弹层的宿主视口与慢道一致。
-            let host = crate::ui::iced::popover::VirtualWindowScope::window_host(
-                crate::ui::iced::frame_probe::FrameProbe::new(
-                    crate::ui::iced::right_press_area::PointerPressArea::new(el),
-                ),
-            );
-            return crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(host).into();
-        }
-        // Cache empty — fall through to rebuild (uses cached AbstractView if available)
-    }
-
-    // Sync console buffer → console_output for DevTools Console tab.
-    // Plan 459：缓冲条目带 AppId 标签（0=进程级），按游标增量排空——各 App
-    // 只收自己的 print/console_log 行 + 进程级行（boot/shell），双窗日志
-    // 互不串扰；游标同时消除旧全量拷贝路径的重复累积。
-    {
-        let mut buf = state.app.devtools.console_buffer.lock().unwrap();
-        let start = state.app.devtools.console_drained.get().min(buf.len());
-        let fresh: Vec<String> = buf[start..]
-            .iter()
-            .filter(|(tag, _)| *tag == 0 || *tag == state.app_id.0)
-            .map(|(_, line)| line.clone())
-            .collect();
-        state.app.devtools.console_drained.set(buf.len());
-        drop(buf);
-        if !fresh.is_empty() {
-            state.app.devtools.console_output.borrow_mut().extend(fresh);
-        }
-    }
-
-    // Plan 314 Task 4: decouple *data* capture from the F12 visual overlay.
-    // `capture_debug` gates the live VTree/probe/inspector-cache population so an
-    // MCP client gets the full runtime VTree + box model + computed style WITHOUT
-    // opening F12. Visual overlays (hover/selected highlight, inspect mouse_area)
-    // remain gated on `debug_mode` alone (see `wrap_debug`'s `if !self.debug_mode`
-    // early-return), so MCP-only capture never perturbs the rendered layout.
-    // PLAN-650 E-2/E-4：capture 以 F12 为主；MCP 仅在 **dirty 重建帧** 追加
-    //（静止 fall-through 帧不再为 MCP 付 live_vtree/needs_bounds——快照走
-    // 既有 gate_dirty/gate_ws 同步，视图未变时仍然准确）。
-    // PLAN-725 T-01：dirty/mcp_active/mcp_wants_live/capture_debug 已随单建
-    // 提升点计算（快道前唯一计算点），此处直用。
-
-    // Plan 314 Task 4: request a layout-bounds collection this frame whenever we
-    // are capturing DevTools/MCP data. `update()` checks `needs_bounds` at its
-    // end and, when true, runs the LayoutCollector → `__bounds_collected` →
-    // `backfill_bounds` + `set_layout_bounds` chain — the ONLY writer of the
-    // measured `ComputedNode.bounds` (the `bbox`) and `layout_bounds`. This
-    // view() body is reached only on a rebuild (steady state returns the cached
-    // Element at the fast path above), so it bounds the round-trips to ~one per
-    // changed frame, not every frame. Gated on `capture_debug` so ordinary
-    // non-debug/non-MCP runs pay zero bounds-collection overhead.
-    // PLAN-650 E-2：非 dirty 帧不请求 bounds（结构未变，沿用上次测量）。
-    if capture_debug && dirty {
-        *state.app.devtools.needs_bounds.borrow_mut() = true;
-    }
-
-    // PLAN-631 T-01：剖析计时——builder（模板→AbstractView 转换）与
-    // render（AbstractView→iced Element）两段耗时随 `[P631-PROFILE]` 行
-    // 逐重建帧吐出（P631_PROFILE=1 启用；Style::parse 计数见 ui::style::profile）。
-    let p631_profile = crate::ui::style::profile::enabled();
-    let p631_t_builder = p631_profile.then(std::time::Instant::now);
-    // PLAN-725 T-00：S3b 打点起点（脏帧主建 / 非脏 fall-through 克隆）。
-    let p725_t_s3b = std::time::Instant::now();
-    let (converted, debug_id_map) = if dirty {
-        // PLAN-725 T-01：单帧单建——消费提升点的构建产物（view/id_map/
-        // probe；live_probe 保留决策已随提升点落位），此处只做注入/转换/
-        // 缓存写回。probe=true 形态的 MCP 快照消费已由同步块克隆完成。
-        let (mut view, debug_id_map, _probe) = frame_build
-            .take()
-            .expect("PLAN-725 T-01: dirty frame must carry the hoisted build");
-        let debug_id_map = Some(debug_id_map);
-        let p725_t_tail = std::time::Instant::now();
-        inject_todo_list(&mut view, &state.app.todos, state.component.widget_name());
-        if !state.app.input_values.is_empty() {
-            patch_input_values_for_component(&mut view, &state.app.input_values, state.component);
-        }
-        // PLAN-002 N5：vwin 客户区根节点默认底角圆角（convert 前作用于源
-        // 树；缓存帧继承已合并结果，app 与 flag 恒定配对无漂移）。
-        if round_bottom {
-            round_bottom_root_default(&mut view);
-        }
-        let converted = convert_view_messages(view);
-        *state.app.cached_converted_view.borrow_mut() = Some(converted.clone());
-        *state.app.devtools.cached_debug_id_map.borrow_mut() = debug_id_map.clone();
-        // PLAN-062 F2: 新缓存已写回——换代提交帧账本（释放上一脏帧经
-        // retain_heap_result 拿下的宿主份额；旧缓存树同帧淘汰，无悬挂）。
-        state.component.commit_dirty_frame();
-        // PLAN-725 T-00：S3b 尾段（注入/转换/缓存写回——建本体已在提升点
-        // 计入 note_s3b_build）。
-        crate::ui::frame_segments::note_s3b_clone(p725_t_tail.elapsed());
-        (converted, debug_id_map)
-    } else {
-        // Cache miss on non-dirty frame: rebuild from cached AbstractView (cheaper than template rebuild)
-        let cached = state.app.cached_converted_view.borrow();
-        if let Some(ref converted) = *cached {
-            // `live_probe` is intentionally NOT refreshed here: the probe is
-            // template-derived and stable across cache hits, so the retained
-            // probe from the last dirty rebuild remains valid.
-            let debug_id_map = state.app.devtools.cached_debug_id_map.borrow().clone();
-            // PLAN-725 T-00：S3b fall-through 克隆臂（深克隆 cached_converted_
-            // view——无 view_with_debug_gated 调用，不计 builds）。
-            let out = (converted.clone(), debug_id_map);
-            drop(cached);
-            crate::ui::frame_segments::note_s3b_clone(p725_t_s3b.elapsed());
-            out
-        } else {
-            drop(cached);
-            // Plan 307 Task 18: gate the probe by debug_mode (same as the dirty
-            // branch above). When F12 off the probe is disabled + live_probe None.
-            let (mut view, debug_id_map, probe) =
-                state.component.view_with_debug_gated(capture_debug);
-            let debug_id_map = Some(debug_id_map);
-            if capture_debug {
-                *state.app.live_probe.borrow_mut() = Some(probe);
-            } else {
-                *state.app.live_probe.borrow_mut() = None;
-            }
-            inject_todo_list(&mut view, &state.app.todos, state.component.widget_name());
-            if !state.app.input_values.is_empty() {
-                patch_input_values_for_component(
-                    &mut view,
-                    &state.app.input_values,
-                    state.component,
-                );
-            }
-            let converted = convert_view_messages(view);
-            *state.app.cached_converted_view.borrow_mut() = Some(converted.clone());
-            *state.app.devtools.cached_debug_id_map.borrow_mut() = debug_id_map.clone();
-            // PLAN-062 F2: 首帧构建同契约换代提交（与 dirty 分支一致）。
-            state.component.commit_dirty_frame();
-            // PLAN-725 T-00：S3b 首帧/缓存击穿重建臂（builds 计数）。
-            crate::ui::frame_segments::note_s3b_build(p725_t_s3b.elapsed());
-            (converted, debug_id_map)
-        }
-    };
-    let p631_builder_us = p631_t_builder
-        .as_ref()
-        .map(|t0| t0.elapsed().as_micros() as u64);
-
-    // Plan 307 Task 5: build a live VTree once per frame for the DevTools inspector.
-    // `converted` is the exact View<IcedMessage> tree about to be rendered. Built
-    // here (before `converted` is moved into render_dynamic_view and before
-    // `debug_id_map` is moved into debug_ctx) as a side-effect snapshot only.
-    // PLAN-650 E-2/E-4：仅 debug_mode 或 dirty 重建帧构建；静止 fall-through
-    // 非 F12 帧跳过（MCP 快照仍由 gate_dirty 同步块提供，视图未变即准确）。
-    if !p530_nomcp && (state.app.devtools.debug_mode || dirty) {
-        if let Some(id_map) = &debug_id_map {
-            let span_map = state.component.span_map().clone();
-            let vtree = crate::ui::vnode_converter::view_to_vtree_with_paths(
-                converted.clone(),
-                |path: &[u16]| {
-                    let p: Vec<usize> = path.iter().map(|&x| x as usize).collect();
-                    id_map
-                        .get(&p)
-                        .and_then(|aura_id| span_map.get(&aura_id))
-                        .and_then(|info| info.span)
-                        .map(|(offset, len)| crate::ui::debug::SourceSpan { offset, len })
-                },
-            );
-            *state.app.live_vtree.borrow_mut() = Some(vtree);
-        } else {
-            *state.app.live_vtree.borrow_mut() = None;
-            *state.app.live_probe.borrow_mut() = None;
-            *state.app.live_cache.borrow_mut() = None;
-        }
-    }
-
-    // Clear view_dirty after consuming the change.
-    // Do this BEFORE rendering so that subscriptions/events arriving during
-    // render processing don't get missed.
-    *state.app.view_dirty.borrow_mut() = false;
-
-    let debug_ctx = if let Some(id_map) = debug_id_map {
-        let span_map = state.component.span_map().clone();
-        Some(DebugRenderCtx {
-            hovered_id: state.app.devtools.hovered_widget.borrow().clone(),
-            selected_id: state.app.devtools.selected_widget.borrow().clone(),
-            wrapper_counter: std::cell::RefCell::new(0),
-            span_map,
-            debug_id_map: id_map,
-            id_to_aura: std::cell::RefCell::new(std::collections::HashMap::new()),
-            aura_to_id: std::cell::RefCell::new(std::collections::HashMap::new()),
-            element_styles: std::cell::RefCell::new(std::collections::HashMap::new()),
-            tree_stack: std::cell::RefCell::new(Vec::new()),
-            component_tree: std::cell::RefCell::new(None),
-            debug_mode: state.app.devtools.debug_mode,
-            capture_data: capture_debug,
-            inspector_cache: std::cell::RefCell::new(crate::ui::debug::InspectorCache::new()),
-        })
-    } else {
-        None
-    };
-
-    // Plan 483: 脏重建时清填 input Id 登记(DFS 序同渲染侧;缓存帧沿用
-    // 上次登记——结构未变)。
-    // PLAN-650 E-2：仅 dirty 帧刷新；非 dirty fall-through 沿用上次（结构未变）。
-    if dirty {
-        let mut ids = Vec::new();
-        collect_input_ids(&converted, &mut ids);
-        *state.app.devtools.input_ids.borrow_mut() = ids;
-    }
-
-    let mut path = Vec::new();
-    let p631_t_render = p631_profile.then(std::time::Instant::now);
-    // PLAN-725 T-00：S4 Element 段打点（render_dynamic_view 全树新建）。
-    let p725_t_s4 = std::time::Instant::now();
-    // Child receivers are allocated by view building above. Capture ownership
-    // only now; taking it at view entry leaves first-frame controls unbound.
-    #[cfg(windows)]
-    let rendered = super::native_accessibility::with_scope(state.window, state.component, || {
-        render_dynamic_view(converted, debug_ctx.as_ref(), &mut path)
-    });
-    #[cfg(not(windows))]
-    let rendered = render_dynamic_view(converted, debug_ctx.as_ref(), &mut path);
-    crate::ui::frame_segments::note_s4_element(p725_t_s4.elapsed());
-    // PLAN-725 T-00：臂累积表随 s4 发布（勘定钻取面）。
-    crate::ui::frame_segments::flush_arms();
-    if p631_profile {
-        let (calls, nanos) = crate::ui::style::profile::take();
-        let builder_ms = p631_builder_us.unwrap_or(0) as f64 / 1000.0;
-        let render_ms = p631_t_render
-            .map(|t0| t0.elapsed().as_micros() as u64)
-            .unwrap_or(0) as f64
-            / 1000.0;
-        eprintln!(
-            "[P631-PROFILE] rebuild builder_ms={:.2} render_ms={:.2} style_parse_calls={} style_parse_ms={:.2}",
-            builder_ms,
-            render_ms,
-            calls,
-            nanos as f64 / 1_000_000.0
-        );
-    }
-
-    // Plan 412 续(toast 修正 3):toast 的消费/入队/到期 Task 都在 update
-    // (&mut)完成;dynamic_view 只按 DynamicState.toasts 渲染恒定双层
-    // Stack —— 槽 0 = 主内容,槽 1 = toast 层(无 toast 时为零尺寸空层)。
-    // 根节点结构恒定,iced 内部 widget-tree 的 diff 得以保留 scrollable
-    // 滚动位置等交互状态;toast 层不设 opaque —— 命中测试穿透,不夺焦点、
-    // 不拦截主界面交互,纯悬浮展示。
-    let toasts = state.desktop.toasts.borrow();
-    let toast_el: iced::Element<'static, IcedMessage> = if toasts.is_empty() {
-        iced::widget::container(iced::widget::Space::new()).into()
-    } else {
-        build_toast_layer(&toasts)
-    };
-    // Plan 412 续(toast 修正 4):Stack 默认 Shrink×Shrink —— 布局时 base 层
-    // (主内容)按收缩限制排版,整窗随内容收缩、悬浮层 Fill 落在收缩盒里,
-    // toast 卡片全部挤出可视区(iced 文档:子节点用 Fill 策略时必须显式给
-    // Stack 设宽高)。显式 Fill×Fill:主内容恢复整窗排版,toast 层九宫格
-    // 锚点以整窗为参照。
-    // Plan 504：fit 待测量期间整链 Shrink —— Fill 会把测量钉回窗口尺寸。
-    // Plan 512：fit 窗常驻 Shrink + 测量锚点（fit_enabled）——动态重测
-    // 才能量到内容自然尺寸（首测后回 Fill 会把重测钉回窗口尺寸）。
-    let fit_pending = state.fit_pending.get() || state.fit_enabled.get();
-    let mut stack = iced::widget::Stack::new().push(rendered).push(toast_el);
-    // PLAN-646: marquee 拖拽中注入全窗蒙层（canvas 纯绘制；非 opaque 层
-    // 命中测试穿透——toast 层同款，不夺焦点不拦截交互）。零尺寸不注入。
-    if let Some(m) = *state.app.devtools.marquee.borrow() {
-        let r = m.rect();
-        if r.width > 0.5 || r.height > 0.5 {
-            stack = stack.push(
-                iced::widget::canvas(MarqueePainter { rect: r })
-                    .width(iced::Length::Fill)
-                    .height(iced::Length::Fill),
-            );
-        }
-    }
-    let rendered: iced::Element<'static, IcedMessage> = if fit_pending {
-        stack
-            // P679-D1：宽 = Fill（同锚点——Shrink 宽会零化 Fill 后代），
-            // 高 = Shrink（自然高测量；toast Fill 高在 fit 窗塌 0 = 登记
-            // 边界：fit 窗内 toast 不显示）。
-            .width(iced::Length::Fill)
-            .height(iced::Length::Shrink)
-            .into()
-    } else {
-        stack
-            .width(iced::Length::Fill)
-            .height(iced::Length::Fill)
-            .into()
-    };
-
-    // Copy element style metadata and component tree from DebugRenderCtx to DynamicState
-    if let Some(ref ctx) = debug_ctx {
-        let styles = ctx.element_styles.borrow();
-        *state.app.devtools.debug_element_styles.borrow_mut() = styles.clone();
-        let tree = ctx.component_tree.borrow();
-        *state.app.devtools.component_tree.borrow_mut() = tree.clone();
-        // Cache aura_to_id mapping for source-click → component-highlight reverse lookup
-        let aura_map = ctx.aura_to_id.borrow();
-        *state.app.aura_to_id_cache.borrow_mut() = aura_map.clone();
-        // Plan 307 Task 12: copy the `VNodeId <-> iced widget id` map into
-        // DynamicState for later bounds backfill (Task 13) and inspector panels
-        // (tasks 15-16). InspectorCache derives Clone.
-        let mut cache = ctx.inspector_cache.borrow().clone();
-
-        // Plan 307 Task 17: derive `hovered_vnode` from the aura_N hover string
-        // using the freshly-built per-frame cache (VNodeId <-> iced id map).
-        // `hovered_widget` was resolved from pending_hovers earlier in this same
-        // view() pass. Mirror it into hovered_vnode so the left-tree hover tint
-        // (Task 14, keyed on VNodeId) tracks the same node the overlay highlights.
-        // When hovered_widget is None the cursor left all widgets → clear it.
-        // Done before moving `cache` into live_cache.
-        let hovered_aura = state.app.devtools.hovered_widget.borrow().clone();
-        let new_hovered_vnode = hovered_aura.as_deref().and_then(|s| cache.iced_to_vnode(s));
-        *state.app.devtools.hovered_vnode.borrow_mut() = new_hovered_vnode;
-
-        // Plan 309 Phase 2b: merge `raw_class` from `live_probe` into the cache
-        // by path → VNodeId, so the Computed tab (which reads the cache) can
-        // render the declared class string. The probe is keyed by the SAME
-        // build path the VTree flattens to (Plan 309 Phase 1 Fix A reconciled
-        // the ForLoop single-body case), so `id_from_path` resolves to the
-        // VNodeId the Computed tab selects by. Probe entries without a class
-        // are skipped (no-op record_raw_class never created them).
-        //
-        // Plan 371 Task 8: ALSO merge `events` so autoui_vtree / autoui_find
-        // can show handler info per node (previously events were always empty
-        // in the live snapshot).
-        if let Some(probe) = state.app.live_probe.borrow().as_ref() {
-            for (path_u16, entry) in probe.snapshot() {
-                let vid = crate::ui::vnode::VNodeId::new(crate::ui::vnode::id_from_path(path_u16));
-                let node = cache.get_mut_or_default(vid);
-                if entry.raw_class.is_some() {
-                    node.raw_class = entry.raw_class.clone();
-                }
-                if !entry.events.is_empty() {
-                    node.events = entry.events.clone();
-                }
-                // PLAN-088 T-02B: ForIter 同站合并（缺此则 __bounds_collected
-                // 回路的 from_live 覆盖会把同步块已并入的 for_context 抹掉）。
-                if entry.for_context.is_some() {
-                    node.for_context = entry.for_context.clone();
-                }
-            }
-        }
-
-        // Plan 307 Task 18 / Plan 314 Task 4: retain the per-frame cache when
-        // F12/debug is on OR an MCP client may read it (`capture_debug`). When
-        // neither, drop it to None so no inspector data lingers and the panels
-        // degrade to placeholders. (The cache object is always constructed above
-        // — this just gates whether it is retained.)
-        if capture_debug {
-            *state.app.live_cache.borrow_mut() = Some(cache);
-        } else {
-            *state.app.live_cache.borrow_mut() = None;
-        }
-    }
-
-    let result: iced::Element<'static, IcedMessage> = if state.app.devtools.debug_mode {
-        if *state.app.devtools.devtools_open.borrow() {
-            // Row layout: [main content] [draggable divider] [DevTools panel]
-            let panel = render_devtools_panel(state);
-            let is_dragging = *state.app.devtools.dragging_divider.borrow();
-            let divider_bg = if is_dragging {
-                iced::Color::from_rgb(0.3, 0.5, 0.9) // blue while dragging
-            } else {
-                iced::Color::from_rgb(0.82, 0.82, 0.82) // gray normally
-            };
-            let divider = mouse_area(
-                container(iced::widget::Space::new().width(6))
-                    .style(move |_: &iced::Theme| container::Style {
-                        background: Some(iced::Background::Color(divider_bg)),
-                        ..Default::default()
-                    })
-                    .width(6)
-                    .height(iced::Length::Fill),
-            )
-            .on_press(IcedMessage {
-                widget: String::new(),
-                event: "__divider_press".to_string(),
-                input_value: None,
-            });
-            let layout = row![rendered, divider, panel]
-                .width(iced::Length::Fill)
-                .height(iced::Length::Fill);
-            container(layout)
-                .width(iced::Length::Fill)
-                .height(iced::Length::Fill)
-                .into()
-        } else {
-            fit_aware_root(rendered, state.app_id, fit_pending)
-        }
-    } else {
-        fit_aware_root(rendered, state.app_id, fit_pending)
-    };
-
-    // Pick up pending screenshot request from MCP thread (Plan 285).
-    // Plan 462：仅 primary（sync_mcp 门控，T8 单 App 语义）—— desktop 模式
-    // 下非 primary App 的 view 此前会偷走共享请求，而它们几乎收不到
-    // update，请求滞留至 MCP 工具超时（实测复现于 ui_desktop 双窗 demo）。
-    if sync_mcp {
-        if let Some(ref mcp_handle) = state.desktop.mcp_shared {
-            if let Some(req) = mcp_handle.lock().unwrap().take_screenshot_request() {
-                *state.app.devtools.screenshot_request.borrow_mut() = Some(req);
-            }
-        }
-    }
-
-    // PLAN-631 F-7: 指针按下记忆根包装——placement "pointer" 的锚源(窗口
-    // 根单包装,纯委托,ButtonPressed 事件现场记账;见 ui::iced::right_press_area)。
-    let result: iced::Element<'static, IcedMessage> =
-        crate::ui::iced::right_press_area::PointerPressArea::new(result).into();
-
-    // PLAN-731 T-00: S5 分段根包装探针（最外层——括号覆盖含指针包装在内的
-    // 全树 layout/draw；纯委托零行为差，门关零开销）。
-    let result: iced::Element<'static, IcedMessage> =
-        crate::ui::iced::frame_probe::FrameProbe::new(result).into();
-    // PLAN-132（AC-05）：键盘焦点遍历——最外层，Tab/Shift+Tab 在可聚焦控件间移动。
-    // PLAN-132（AC-09）：窗口根宿主——其中的模态弹层（Sheet/Dialog）以整窗为宿主。
-    let host: iced::Element<'static, IcedMessage> =
-        crate::ui::iced::popover::VirtualWindowScope::window_host(result).into();
-    let result: iced::Element<'static, IcedMessage> =
-        crate::ui::iced::keyboard_navigation::KeyboardNavigation::new(host).into();
-
-    // PLAN-725 T-04① 勘定：put-then-take 死写移除。iced view() 契约要求
-    // owned Element 返回——原「写缓存后立即 take 返回」使缓存入口态恒空，
-    // 上方快道从不命中（:18005 旧注释「Element 缓存 take 空后的
-    // fall-through 帧」早已承认）。非脏帧真实路径=cached_converted_view
-    // 克隆+全树 Element 重建（fall-through 臂，孤儿帧行可见其成本）。
-    // 快道保留为防御面（未来若引入真缓存写者即激活）；本帧产物直接返回。
-    result
-}
-
-/// Plan 504：App 窗口根容器。常态 Fill×Fill；`fit_pending`（pac.at
-/// `window: "fit"`，见 [`startup_window_fit`] / `LaunchSpec.fit`）期间
-/// Shrink×Shrink 并挂 `aura_fit_root_<appid>` Id —— LayoutCollector 首帧
-/// 经此锚点量出内容自然尺寸，`__fit_measured` 路由据此收缩窗口。
-/// Plan 512：fit 窗**常驻** Shrink + 锚点（fit_pending || fit_enabled）——
-/// 首测后回 Fill 会把动态重测钉回窗口尺寸；用户锁定放大窗时内容左上角
-/// 对齐、余量露窗口底色（v1 语义，待澄清③重解锁为增强候选）。
-/// Plan 512 S3 实证修正：锚点外套一层 vertical scrollable —— 活树布局受
-/// 当前窗口钳制（内容自然高超出窗口即被裁到窗口高，增长方向永远量不到）；
-/// scrollable 内部以无限高约束排版内容，锚点（挂在内容侧）由此量到真实
-/// 自然尺寸。副作用：内容超出窗口的瞬态（重测 lag / 用户锁定缩小窗）出
-/// 滚动条而非裁剪，语义可接受。宽度方向受滚动视口钳制（v1 仅高度方向
-/// 可增长量测，见 plan 512 待澄清）。
-fn fit_aware_root(
-    content: iced::Element<'static, IcedMessage>,
-    app_id: crate::ui::session::AppId,
-    fit_active: bool,
-) -> iced::Element<'static, IcedMessage> {
-    if fit_active {
-        // PLAN-002 N4（用户复核裁定 2026-09-09）：内容在放大窗内居中——
-        // 最大化/手动拉大的 fit 窗内容不再左上角沉底（512 v1 语义升级，
-        // 待澄清③就此定案）。
-        // PLAN-040 F1（2026-09-22 用户裁定：fit 窗宽度也随内容）：滚动区
-        // 改 Both 双向 + 隐藏滚动条，锚点回 Shrink×Shrink——双轴无界约束
-        // 下量到内容**自然宽 × 自然高**（P679-D1 的宽度 Fill 视口钳制使
-        // Fill 根 app 恒量到窗口宽、fit 宽度方向永不生效，calculator 停在
-        // 60% viewport 实录）。003 的 Shrink 宽链塌 0 发生在**有界**视口
-        // （Fill 后代解析 0）；无界约束下 Fill 后代解析为内在尺寸，与 512
-        // S3 高度方向同机理。
-        container(
-            scrollable(
-                container(content)
-                    .width(iced::Length::Shrink)
-                    .height(iced::Length::Shrink)
-                    .id(iced::widget::Id::from(format!(
-                        "aura_fit_root_{}",
-                        app_id.0
-                    ))),
-            )
-            .direction(scrollable::Direction::Both {
-                vertical: scrollable::Scrollbar::hidden(),
-                horizontal: scrollable::Scrollbar::hidden(),
-            })
-            .width(iced::Length::Fill)
-            .height(iced::Length::Fill),
-        )
-        .width(iced::Length::Fill)
-        .height(iced::Length::Fill)
-        .center_x(iced::Length::Fill)
-        .center_y(iced::Length::Fill)
-        .into()
-    } else {
-        container(content)
-            .width(iced::Length::Fill)
-            .height(iced::Length::Fill)
-            .into()
-    }
-}
 
 #[cfg(test)]
 #[test]

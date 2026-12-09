@@ -580,7 +580,7 @@ pub fn photo_id(title: &str) -> String {
 }
 
 pub struct Topology {
-    proxy: Option<auto_ui_runtime::back_proxy::RunningProxy>,
+    proxy: Option<auto_ui_runtime::native_proxy::RunningProxy>,
     split_before: Option<String>,
 }
 
@@ -607,7 +607,7 @@ pub fn topology(kind: &str, photos: &str, api: &Path) -> Topology {
     match kind {
         "merged" => {
             std::env::remove_var(CHECKED_BACK_SPLIT_ENV);
-            auto_ui_runtime::back_proxy::register_checked_photos(
+            auto_ui_runtime::native_proxy::register_checked_photos(
                 "checked-desktop",
                 Some(photos.to_string()),
                 "",
@@ -619,24 +619,21 @@ pub fn topology(kind: &str, photos: &str, api: &Path) -> Topology {
         }
         _ => {
             let proxy =
-                auto_ui_runtime::back_proxy::start(auto_ui_runtime::back_proxy::BackProxyConfig {
+                auto_ui_runtime::native_proxy::start(auto_ui_runtime::native_proxy::BackProxyConfig {
                     port: std::net::TcpListener::bind("127.0.0.1:0")
                         .unwrap()
                         .local_addr()
                         .unwrap()
                         .port(),
                     lazy_sessions: false,
-                    sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
-                        app_id: "checked-desktop".into(),
-                        back_entry: api.to_path_buf(),
-                    }],
-                    native_photos: vec![auto_ui_runtime::back_proxy::NativePhotoApp {
+                    sessions: Vec::new(),
+                    native_photos: vec![auto_ui_runtime::native_proxy::NativePhotoApp {
                         app_id: "checked-desktop".into(),
                         photo_root: Some(photos.to_string()),
                     }],
                     ..Default::default()
                 })
-                .expect("the back proxy starts");
+                .expect("the native proxy starts");
             let base = format!("http://127.0.0.1:{}/apps/checked-desktop", proxy.port);
             let split_before = std::env::var(CHECKED_BACK_SPLIT_ENV).ok();
             std::env::set_var(CHECKED_BACK_SPLIT_ENV, &base);

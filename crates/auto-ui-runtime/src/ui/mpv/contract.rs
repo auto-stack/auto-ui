@@ -223,7 +223,7 @@ impl MediaContract {
             if crate::ui::sched_diag::enabled() {
                 eprintln!(
                     "[SCHED-DIAG] mpv_apply t={}ms STALE skip: epoch={} < applied={} (paused={})",
-                    crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+                    crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
                     down.epoch,
                     self.applied.epoch,
                     down.paused,
@@ -326,7 +326,7 @@ impl MediaContract {
                 .unwrap_or_default();
             eprintln!(
                 "[SCHED-DIAG] mpv_apply t={}ms paused: applied={} -> down={}{} vol={:.0} mute={} pos={:?} src..{}",
-                crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+                crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
                 applied_paused_before,
                 down.paused,
                 if down.paused != applied_paused_before { " WRITE" } else { " same" },
@@ -574,7 +574,7 @@ impl MediaContract {
                     if crate::ui::sched_diag::enabled() {
                         eprintln!(
                             "[SCHED-DIAG] mpv_poll t={}ms play_state baseline={} (no event)",
-                            crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+                            crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
                             playing,
                         );
                     }
@@ -586,7 +586,7 @@ impl MediaContract {
                     if crate::ui::sched_diag::enabled() {
                         eprintln!(
                             "[SCHED-DIAG] mpv_poll t={}ms play_state EDGE -> {} (PlayStateChange event)",
-                            crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+                            crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
                             playing,
                         );
                     }

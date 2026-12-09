@@ -4,7 +4,7 @@
 //! dispatch 臂在槽未设时触发 UI 宿主装配钩子回调本包安装器）。
 //! 模块整体 cfg(feature = "autodown")（ui/mod.rs 声明处门控）。
 
-use auto_lang_core::vm::autodown_natives::AutodownEngine;
+use auto_lang_core::host_runtime::autodown_engine::AutodownEngine;
 use autodown_core::block_model::{
     applyOp, blockFull, collapsedSel, findBlock, rng, spansText, Attr, BlockNode, BlockType,
     InlineSpan, Mark, Value,
@@ -306,7 +306,7 @@ fn block_from_json(j: &J) -> Option<BlockNode> {
 
 /// 注册进 SDK 进程默认引擎槽（幂等覆盖：显式注册权威，779 同形）。
 pub fn install() {
-    auto_lang_core::vm::autodown_natives::set_autodown_engine(std::sync::Arc::new(
+    auto_lang_core::host_runtime::autodown_engine::set_autodown_engine(std::sync::Arc::new(
         AutodownCoreEngine,
     ));
 }

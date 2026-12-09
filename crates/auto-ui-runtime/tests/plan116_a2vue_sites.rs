@@ -9,7 +9,7 @@
 #[path = "support/plan116_a2vue_prepared.rs"]
 mod prepared;
 
-use auto_ui_runtime::back_proxy::{start, BackProxyConfig, NativeMediaApp};
+use auto_ui_runtime::native_proxy::{start, BackProxyConfig, NativeMediaApp};
 use prepared::{BrowserFixture, MUSIC, VIDEO};
 use std::fs;
 use std::path::PathBuf;

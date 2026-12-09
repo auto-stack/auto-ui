@@ -27,17 +27,18 @@ pub fn enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("AUTO_SCHED_DIAG").ok().as_deref() == Some("1"))
 }
 
-/// 泵/恢复链路 trace 行。`app` 为 None 表示会话级（订阅装配汇总等）。
-/// 时间基准复用 [`crate::ui::dynamic::sched_diag_t0`]（与既有 SCHED-DIAG
-/// /MEMO-DIAG 行同轴对读）。
-// PLAN-814 R9-03：AppId 参数面属 session（ui-iced 门）——消费方全部在
-// renderer 侧，trace 随同门（enabled/record 等纯通道保持无门）。
-pub fn trace(app: Option<crate::ui::session::AppId>, phase: &str, detail: &str) {
+/// Shared monotonic origin for `[SCHED-DIAG]` trace timestamps.
+pub fn sched_diag_t0() -> std::time::Instant {
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    *T0.get_or_init(std::time::Instant::now)
+}
+
+pub fn trace(app: Option<u64>, phase: &str, detail: &str) {
     if enabled() {
-        let t0 = crate::ui::dynamic::sched_diag_t0();
+        let t0 = sched_diag_t0();
         match app {
             Some(id) => eprintln!(
-                "[SCHED-DIAG] {} t={}ms app={:?} {}",
+                "[SCHED-DIAG] {} t={}ms app={} {}",
                 phase,
                 t0.elapsed().as_millis(),
                 id,

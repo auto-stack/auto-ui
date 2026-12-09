@@ -4166,7 +4166,9 @@ widget Browser {
 
 #[test]
 fn checked_file_manager_preferences_restore_and_save_committed_state() {
-    use auto_lang_core::vm::ffi::stdlib::{storage_host_publish, storage_host_read_fresh, storage_raw_remove};
+    use auto_lang_core::host_runtime::storage::{
+        storage_host_publish, storage_host_read_fresh, storage_raw_remove,
+    };
     use auto_ui_runtime::ui::ace_state_bridge::AceStateValue;
 
     let original = include_str!("../../../examples/ui/027-file-manager/src/front/app.at");

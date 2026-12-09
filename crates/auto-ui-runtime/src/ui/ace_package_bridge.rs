@@ -17,7 +17,7 @@ use ace_core::source::age_package::{
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 
 use crate::ui::ace_state_bridge::{initial_of, AceStateValue, DispatchOutcome, DropReason};
-use crate::back_proxy::{FileBackendSession, SessionSpec};
+use crate::native_proxy::{FileBackendSession, SessionSpec};
 use crate::ui::iced::image_surface_input::ImageSurfaceCarry;
 use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex}};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -889,10 +889,10 @@ impl PackageStateEngine {
         }
         let generation = self.next_generation;
         let file_backend = match &self.file_backend {
-            Some((spec, Some(source))) => Some(Arc::new(crate::back_proxy::native_files::open(spec, source)?)),
-            Some((spec, None)) => Some(Arc::new(crate::back_proxy::native_files::open_app(spec)?)),
+            Some((spec, Some(source))) => Some(Arc::new(crate::native_proxy::native_files::open(spec, source)?)),
+            Some((spec, None)) => Some(Arc::new(crate::native_proxy::native_files::open_app(spec)?)),
             None => match &self.photo_backend_app {
-                Some(app_id) => Some(Arc::new(crate::back_proxy::native_files::open_photo_only(app_id)?)),
+                Some(app_id) => Some(Arc::new(crate::native_proxy::native_files::open_photo_only(app_id)?)),
                 None => self.routed_backends.get(identity).cloned(),
             },
         };

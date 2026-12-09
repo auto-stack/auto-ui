@@ -3087,9 +3087,9 @@ fn ensure_natives_layer(output_dir: &Path) {
     let src = output_dir.join("src");
     let lib = src.join("lib");
     let reg_set: std::collections::HashSet<&str> =
-        auto_lang_core::vm::codegen::bare_native_intrinsics()
-            .keys()
-            .map(|s| s.as_str())
+        auto_lang_core::host_runtime::native_intrinsics::BARE_NATIVE_INTRINSIC_NAMES
+            .iter()
+            .copied()
             .collect();
 
     // 1. 裸用面扫描：src/**/*.{ts,vue} 的标识符 token ∩ 注册表。

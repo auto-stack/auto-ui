@@ -1,10 +1,10 @@
 use ace_av::age_package::{WidgetElement, WidgetViewItem};
 
 use crate::ui::ace_svg;
-use crate::ui::aura_view_builder::parse_coords_extent;
+use crate::ui::aura_layout_helpers::parse_coords_extent;
 use crate::ui::view::{MediaEventHandler, MediaEventPayload, PointerMoveHandler};
 use crate::ui::ace_package_bridge::PenPhase;
-use crate::ui::aura_view_builder::{rederive_layout, RederivedLayout};
+use crate::ui::aura_layout_helpers::{rederive_layout, RederivedLayout};
 use crate::ui::iced::image_surface_input::ImageSurfaceCallback;
 use crate::ui::style::{SizeValue, StyleClass};
 use crate::ui::style::StyleClass as _;
@@ -834,7 +834,7 @@ impl FrameView<'_> {
     fn image_surface(&self, element: &WidgetElement, path: &[usize], style: Option<Style>) -> View<NodeDesktopMsg> {
         let bindings = self.frame.image_surface(path).expect("published image surface");
         let source = prop(element, "src").unwrap_or_default();
-        let private = crate::back_proxy::native_files::is_media(source);
+        let private = crate::native_proxy::native_files::is_media(source);
         let callbacks = || SurfaceCallbacks {
             revision: self.frame.revision,
             loaded: bindings.loaded.and_then(|target| self.frame.queued_action(target)),

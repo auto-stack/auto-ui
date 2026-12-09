@@ -100,7 +100,7 @@ pub trait AcHostProvider: Send + Sync {
 
     /// PLAN-1173: attach the in-process checked backend session (`auto:back:`)
     /// when a desktop package loads in merged topology.
-    fn set_app_backend(&mut self, _spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
+    fn set_app_backend(&mut self, _spec: crate::native_proxy::SessionSpec) -> Result<(), String> {
         Ok(())
     }
 
@@ -1131,8 +1131,8 @@ impl AcHostProvider for UiAcHostProvider {
         UiAcHostProvider::revoke_root(self, instance);
     }
 
-    fn set_app_backend(&mut self, spec: crate::back_proxy::SessionSpec) -> Result<(), String> {
-        let session = std::sync::Arc::new(crate::back_proxy::native_files::open_app(&spec)?);
+    fn set_app_backend(&mut self, spec: crate::native_proxy::SessionSpec) -> Result<(), String> {
+        let session = std::sync::Arc::new(crate::native_proxy::native_files::open_app(&spec)?);
         let mut http = self
             .http
             .lock()
@@ -1142,7 +1142,7 @@ impl AcHostProvider for UiAcHostProvider {
     }
 
     fn set_photo_backend(&mut self, app_id: &str) -> Result<(), String> {
-        let session = std::sync::Arc::new(crate::back_proxy::native_files::open_photo_only(app_id)?);
+        let session = std::sync::Arc::new(crate::native_proxy::native_files::open_photo_only(app_id)?);
         let mut http = self
             .http
             .lock()

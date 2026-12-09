@@ -16,9 +16,9 @@
 //! 都是补零编号，自然序与字典序对它们一致，所以这条规则独立于被测实现。
 
 use ace_av::component_event_sessions::{HttpFailure, HttpProvider};
-use auto_ui_runtime::back_proxy::{
-    BackProxyConfig, RunningProxy, SessionSpec, checked_photo_query_stats,
-    open_checked_file_session, register_checked_photos, start,
+use auto_ui_runtime::native_proxy::{
+    BackProxyConfig, RunningProxy, checked_photo_query_stats,
+    open_checked_photo_session, register_checked_photos, start,
 };
 use auto_ui_runtime::ui::ace_state_bridge::{CHECKED_BACK_SPLIT_ENV, UiHttpProvider};
 use std::collections::BTreeMap;
@@ -217,12 +217,6 @@ fn record(
     value
 }
 
-fn api_at() -> PathBuf {
-    // Only its declarations are loaded for the session; the photo reads never reach it.
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/ui/029-photo-gallery/src/back/api.at")
-}
-
 fn ephemeral_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("bind :0")
@@ -264,11 +258,7 @@ fn lanes() -> Lanes {
 /// merged：进程内会话，开在生产用的那张共享态上（`with_backend` 不读 split 基址）。
 fn merged_provider(app: &str) -> UiHttpProvider {
     let backend = Arc::new(
-        open_checked_file_session(SessionSpec {
-            app_id: app.into(),
-            back_entry: api_at(),
-        })
-        .expect("the in-process backend opens"),
+        open_checked_photo_session(app).expect("the in-process photo backend opens"),
     );
     UiHttpProvider::with_backend(Some(backend))
 }

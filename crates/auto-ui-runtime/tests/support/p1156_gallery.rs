@@ -59,7 +59,7 @@ impl Gallery {
     pub fn query_stats(&self) -> Option<auto_media_core::photo_service::QueryStats> {
         self._topology
             .photo_query_stats("checked-desktop")
-            .or_else(|| auto_ui_runtime::back_proxy::checked_photo_query_stats("checked-desktop"))
+            .or_else(|| auto_ui_runtime::native_proxy::checked_photo_query_stats("checked-desktop"))
     }
 
     /// Deliver the `key` event of the loaded grid's card number `index` to the

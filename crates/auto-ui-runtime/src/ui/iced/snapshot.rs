@@ -24,7 +24,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::ui::session::Wid;
+/// Window identifier (legacy OS window handle wrapper).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Wid(pub u64);
 
 /// 缩略长边上限（计划详细设计 §1）。
 pub const THUMB_MAX: u32 = 256;

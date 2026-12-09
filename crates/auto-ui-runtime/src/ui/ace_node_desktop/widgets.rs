@@ -3,7 +3,7 @@ use crate::ui::ace_widget_props::{
     conditional_classes, element_children, expression, flag, literal, self_field, square_style,
     style,
 };
-use crate::ui::aura_view_builder::{
+use crate::ui::aura_layout_helpers::{
     extract_absolute_position, fold_floats, rederive_layout, RederivedLayout,
 };
 use crate::ui::scroll::ScrollAxes;

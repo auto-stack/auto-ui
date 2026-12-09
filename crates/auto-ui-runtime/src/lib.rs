@@ -21,27 +21,12 @@ pub mod ui;
 // 落点——首员 = ui-dialog 单门控的 OS 文件对话框）。
 pub mod host_adapters;
 
-// PLAN-658: 单进程多后端宿主（画廊内嵌 demo 后端 session）；PLAN-814
-// T-04 随 UI 运行域迁入（media/photo 服务面，photo_service 残边清偿=T-06）。
-pub mod back_proxy;
+// PLAN-1316: VM-free native HTTP/media/photo/sys-kill proxy host.
+pub mod native_proxy;
 
-// PLAN-112: VM 合并模式的结束进程授权门（宿主策略 → core SysKillGate；
-// 与 back_proxy 的 HTTP 会话门分属两条调用链）。
-pub mod vm_sys_kill;
-
-// PLAN-814 T-04：UI 动态构建管线（原 auto-lang lib.rs Plan 015 UI glue 区
-// 整体随迁）——collect_module_imports 模块装载链 → build_dynamic_component
-// → run_file_dynamic_ui。公开面经 crate 根再导出，旧 crate 根路径不变。
-mod dynamic_build;
-
-// Plan 370 shared test support: builds the real 015-notes DynamicComponent.
-// Must precede the plan370_* test modules that depend on it（auto-lang 侧
-// 测试树经再导出消费）。
-#[cfg(test)]
-pub(crate) mod plan370_test_support;
-
-#[cfg(test)]
-mod ui_tests;
+#[cfg(all(feature = "ace-bridge", test))]
+// placeholder: ui_tests removed in PLAN-1316
+const _PLAN_1316_UI_TESTS_RETIRED: () = ();
 
 // ── 根再导出：旧 crate 根路径在 runtime 内保持（迁移引用零改写） ──
 
@@ -57,27 +42,27 @@ pub use ui::{
 };
 
 pub use ui::{
-    event_router::{EventContext, EventRouter, EventType},
-    hot_reload::{HotReloadComponent, UIWatcher},
-    interpreter::{DynamicMessage, InterpreterBridge},
+    event_router::{DynamicMessage, EventContext, EventRouter, EventType},
 };
 
 pub use ui::iced::{ComponentIced, IntoIcedElement};
 
-// dynamic_build 管线公开面（原 auto-lang lib.rs 根项，cfg 门原样）。
-// PLAN-814 R8-03：load_ext_imports_for_vm 唯一 crate 内消费方是
-// test-gated 的 plan370_test_support——再导出门与消费方同门（非测试
-// lib 构建不再产生未用再导出告警）；stmt_symbol_name 仅模块内消费，
-// 根再导出删除（R5 cfg(test) 条件声明同款纪律）。
-pub(crate) use dynamic_build::collect_module_imports;
-// stmt_symbol_name 消费方（vm_bridge 测试 mod/plan339）均 test-gated。
-#[cfg(test)]
-pub(crate) use dynamic_build::load_ext_imports_for_vm;
-pub use dynamic_build::run_file_dynamic_ui_with_scenario;
-#[cfg(test)]
-pub(crate) use dynamic_build::stmt_symbol_name;
-pub use dynamic_build::ui_module_parse_failures;
-pub use dynamic_build::{build_dynamic_component, has_ui_keywords, run_file_dynamic_ui};
+/// Used by CLI to decide whether to run on main thread for iced.
+pub fn has_ui_keywords(code: &str) -> bool {
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("widget ") || trimmed.starts_with("widget{") {
+            return true;
+        }
+        if trimmed.starts_with("node ") || trimmed.starts_with("node{") {
+            return true;
+        }
+        if trimmed.starts_with("app ") || trimmed.starts_with("app{") {
+            return true;
+        }
+    }
+    false
+}
 
 // ── 宿主能力装配单点（原 auto-lang 实装随迁） ──
 //

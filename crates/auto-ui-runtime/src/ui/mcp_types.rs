@@ -361,6 +361,32 @@ pub(crate) fn encode_payload(event_name: &str, args: &[auto_val::Value]) -> Stri
     out
 }
 
+/// 解码由 [`encode_payload`] 编码的 `(event_name, args)`。
+pub(crate) fn decode_payload(encoded: &str) -> (String, Vec<auto_val::Value>) {
+    let parts: Vec<&str> = encoded.split(PAYLOAD_SEP).collect();
+    let event = parts.first().copied().unwrap_or("").to_string();
+    let mut args = Vec::new();
+    let mut idx = 1;
+    while idx + 1 < parts.len() {
+        let tc = parts[idx];
+        let raw = parts[idx + 1];
+        let val = match tc {
+            "i" => raw.parse::<i32>().map(auto_val::Value::Int).ok(),
+            "u" => raw.parse::<u32>().map(auto_val::Value::Uint).ok(),
+            "b" => Some(auto_val::Value::Bool(raw == "1")),
+            "f" => raw.parse::<f64>().map(auto_val::Value::Float).ok(),
+            "d" => raw.parse::<f64>().map(auto_val::Value::Double).ok(),
+            "s" => Some(auto_val::Value::Str(raw.into())),
+            _ => None,
+        };
+        if let Some(v) = val {
+            args.push(v);
+        }
+        idx += 2;
+    }
+    (event, args)
+}
+
 /// pane 几何读回条目（原 iced/scroll_state_reader 单源上移；纯数据）。
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ScrollStateEntry {

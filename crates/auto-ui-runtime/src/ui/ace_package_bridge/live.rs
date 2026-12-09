@@ -316,7 +316,7 @@ impl LivePackage {
         &self,
         generation: u64,
         preferences: &[auto_ui_dialect::preferences::PreferenceBinding],
-        backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
+        backend: Option<Arc<crate::native_proxy::FileBackendSession>>,
         store: Option<(&WidgetStoreOwner, &str)>,
         bindings: LiveBindings<'_>,
     ) -> Result<(Arc<Mutex<MountedWidget>>, Vec<Arc<WidgetStoreLease>>, PackageFrame), String> {
@@ -467,7 +467,7 @@ impl LivePackage {
         revision: u64,
         event: Option<LiveEvent<'_>>,
         bindings: LiveBindings<'_>,
-        http: Option<(Arc<AtomicBool>, Option<Arc<crate::back_proxy::FileBackendSession>>)>,
+        http: Option<(Arc<AtomicBool>, Option<Arc<crate::native_proxy::FileBackendSession>>)>,
     ) -> Result<PackageFrame, String> {
         let mut mounted = mount
             .lock()
@@ -526,7 +526,7 @@ impl LivePackage {
     pub(super) fn run_owner(
         self: &Arc<Self>,
         mount: Arc<Mutex<MountedWidget>>,
-        backend: Option<Arc<crate::back_proxy::FileBackendSession>>,
+        backend: Option<Arc<crate::native_proxy::FileBackendSession>>,
         cancel: Arc<AtomicBool>,
         timeout: Duration,
         first_revision: u64,

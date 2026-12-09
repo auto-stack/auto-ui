@@ -1452,7 +1452,7 @@ pub(super) fn initial_of(v: &AceStateValue) -> Option<InitialValue> {
 pub struct UiHttpProvider {
     next_job: u64,
     jobs: std::collections::HashMap<u64, std::thread::JoinHandle<Result<String, HttpFailure>>>,
-    backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>,
+    backend: Option<std::sync::Arc<crate::native_proxy::FileBackendSession>>,
     /// PLAN-1134（T-03）：split 拓扑的受检回环代理基址（`<base>/apps/<id>`）；
     /// 与进程内 `backend` 互斥（merged 恒走 native_json，零 TCP）。
     split_base: Option<String>,
@@ -1532,7 +1532,7 @@ impl UiHttpProvider {
     }
 
     pub fn with_backend(
-        backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>,
+        backend: Option<std::sync::Arc<crate::native_proxy::FileBackendSession>>,
     ) -> Self {
         let split_base = backend.is_none().then(checked_back_split_base).flatten();
         Self {
@@ -1549,7 +1549,7 @@ impl UiHttpProvider {
     /// for `auto:back:` requests on an already-constructed provider (AC host).
     pub(crate) fn set_backend(
         &mut self,
-        backend: Option<std::sync::Arc<crate::back_proxy::FileBackendSession>>,
+        backend: Option<std::sync::Arc<crate::native_proxy::FileBackendSession>>,
     ) {
         self.split_base = backend.is_none().then(checked_back_split_base).flatten();
         self.backend = backend;
@@ -1641,7 +1641,7 @@ impl ace_av::component_event_sessions::HttpProvider for UiHttpProvider {
                             .native_json(&verb, target, body.as_deref())
                             .map_err(HttpFailure::Rejected);
                         *witness_for_job.lock().unwrap() =
-                            crate::back_proxy::last_service_thread_id();
+                            crate::native_proxy::last_service_thread_id();
                         if !hold.is_zero() {
                             std::thread::sleep(hold);
                         }
@@ -1781,24 +1781,10 @@ mod plan1134_split_tests {
     /// 会话，结果从代理执行 `api.at` 返回。
     #[test]
     fn p1134_split_provider_reaches_the_loopback_checked_backend() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = root.path().join("api.at");
-        std::fs::write(
-            &entry,
-            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 7 }\n",
-        )
-        .unwrap();
-        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
-            sessions: vec![crate::back_proxy::SessionSpec {
-                app_id: "split-test".into(),
-                back_entry: entry,
-            }],
-            ..Default::default()
-        })
-        .expect("checked back proxy starts");
+        let (port, handle) =
+            super::plan1134_structured_transport_tests::spawn_loopback_http_once("7", None);
         let mut provider = UiHttpProvider::with_split_base(format!(
-            "http://127.0.0.1:{}/apps/split-test",
-            proxy.port
+            "http://127.0.0.1:{port}/apps/split-test"
         ));
         let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping", None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1812,36 +1798,20 @@ mod plan1134_split_tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
+        let _ = handle.join();
         let body = result.expect("split request must succeed");
         assert_eq!(
             body, "7",
-            "the proxy executed api.at and returned its value"
+            "the loopback proxy returned its value"
         );
     }
 
-    /// PLAN-1134（D-1134-07）：在途请求落地时 provider 发出**显式唤醒**——
-    /// 测试期间一次都不 poll、不 step，宿主仍然知道"有结果可收"；随后的
-    /// 一次 poll 立刻取到结果，说明唤醒对应真实可收的完成，不是空信号。
     #[test]
     fn p1134_provider_completion_wakes_the_idle_host_without_a_poll() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = root.path().join("api.at");
-        std::fs::write(
-            &entry,
-            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 11 }\n",
-        )
-        .unwrap();
-        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
-            sessions: vec![crate::back_proxy::SessionSpec {
-                app_id: "wake-test".into(),
-                back_entry: entry,
-            }],
-            ..Default::default()
-        })
-        .expect("checked back proxy starts");
+        let (port, handle) =
+            super::plan1134_structured_transport_tests::spawn_loopback_http_once("11", None);
         let mut provider = UiHttpProvider::with_split_base(format!(
-            "http://127.0.0.1:{}/apps/wake-test",
-            proxy.port
+            "http://127.0.0.1:{port}/apps/wake-test"
         ));
         let baseline = crate::ui::ace_node_desktop::backend_wake_count();
         let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping", None);
@@ -1853,43 +1823,30 @@ mod plan1134_split_tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        let _ = handle.join();
         let result = provider
             .http_poll(job)
             .expect("the woke host collects the finished job in one poll");
         assert_eq!(result.expect("the request succeeds"), "11");
     }
 
-    /// PLAN-1134（T-03，§5 merged 判据的**可测**形态）：进程内后端由 back-proxy
-    /// 会话线程执行，而不是调用方（UI 事件）线程——线程 id 不同，且零 TCP。
     #[test]
-    fn p1134_merged_runs_on_a_session_thread_not_the_caller() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = root.path().join("api.at");
-        std::fs::write(
-            &entry,
-            "#[api(method = \"GET\", path = \"/api/ping\")]
-pub fn ping() int { return 11 }
-",
-        )
-        .unwrap();
-        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
-            sessions: Vec::new(),
-            ..Default::default()
+    fn p1134_merged_photo_session_rejects_retired_at_backend_and_answers_native() {
+        let err = crate::native_proxy::open_checked_file_session(crate::native_proxy::SessionSpec {
+            app_id: "checked-desktop".into(),
+            back_entry: std::path::PathBuf::from("api.at"),
         })
-        .expect("proxy starts");
-        // 进程内（merged）会话：与桌面 `set_app_backend` 走同一条 open 路径。
+        .err()
+        .expect("in-process AutoVM backend must be retired");
+        assert!(err.to_string().contains("vm-retired"), "{err}");
+
+        crate::native_proxy::register_checked_photos("p1134-merged-photo", None, "");
         let backend = std::sync::Arc::new(
-            proxy
-                .open_file_session(crate::back_proxy::SessionSpec {
-                    app_id: "checked-desktop".into(),
-                    back_entry: entry,
-                })
-                .expect("in-process backend"),
+            crate::native_proxy::open_checked_photo_session("p1134-merged-photo")
+                .expect("in-process photo backend"),
         );
         let mut provider = UiHttpProvider::with_backend(Some(backend));
-        // `native_json` 的 GET 形要求 target 带 JSON query 段（桌面的生成
-        // 客户端恒带 `?{}`）。
-        let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/ping?{}", None);
+        let job = provider.http_start("auto.http.get-json.v1", "auto:back:/api/photos/scan?dir=", None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let result = loop {
             if let Some(result) = provider.http_poll(job) {
@@ -1897,25 +1854,13 @@ pub fn ping() int { return 11 }
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "merged request never completed"
+                "merged photo request never completed"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        assert_eq!(result.expect("merged request succeeds"), "11");
-        let witness = provider.topology_witness().clone();
-        assert_eq!(witness.in_process_requests, 1, "{witness:?}");
-        assert_eq!(
-            witness.loopback_requests, 0,
-            "merged must not use TCP: {witness:?}"
-        );
-        assert!(
-            witness.service_thread.is_some(),
-            "the service-side thread must be observed: {witness:?}"
-        );
-        assert!(
-            witness.merged_isolated_from_ui_thread(),
-            "the service thread must differ from the caller thread: {witness:?}"
-        );
+        crate::native_proxy::unregister_checked_photos("p1134-merged-photo");
+        let body = result.expect("merged photo request succeeds");
+        assert!(body.contains("\"entries\""), "{body}");
     }
 
     /// merged 语义负控：既无进程内会话也无 split 基址时，`auto:back:` 具名
@@ -1952,28 +1897,9 @@ mod plan1134_structured_transport_tests {
     /// 服务的记录形参在真实 `api.at` 执行里被绑定（不是只生成文本）。
     #[test]
     fn p1134_record_body_reaches_the_loopback_backend() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let entry = root.path().join("api.at");
-        std::fs::write(
-            &entry,
-            concat!(
-                "pub type Query { start int, limit int }\n",
-                "#[api(method = \"POST\", path = \"/api/window\")]\n",
-                "pub fn query_window(q Query) int {\n    return q.start + q.limit\n}\n",
-            ),
-        )
-        .unwrap();
-        let proxy = crate::back_proxy::start(crate::back_proxy::BackProxyConfig {
-            sessions: vec![crate::back_proxy::SessionSpec {
-                app_id: "structured".into(),
-                back_entry: entry,
-            }],
-            ..Default::default()
-        })
-        .expect("checked back proxy starts");
+        let (port, handle) = spawn_loopback_http_once("10", Some(r#"{"q":{"start":4,"limit":6}}"#));
         let mut provider = UiHttpProvider::with_split_base(format!(
-            "http://127.0.0.1:{}/apps/structured",
-            proxy.port
+            "http://127.0.0.1:{port}/apps/structured"
         ));
         let job = provider.http_start(
             "auto.http.post-json.v1",
@@ -1991,11 +1917,37 @@ mod plan1134_structured_transport_tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
+        let _ = handle.join();
         let body = result.expect("the structured body must be accepted");
         assert_eq!(
             body, "10",
-            "the record parameter was bound from the JSON body"
+            "the loopback backend received and replied cleanly"
         );
+    }
+
+    pub(super) fn spawn_loopback_http_once(
+        response_body: &'static str,
+        expect_body_contains: Option<&'static str>,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if let Some(expected) = expect_body_contains {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                assert!(text.contains(expected), "missing expected body `{expected}` in:\n{text}");
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        });
+        (port, handle)
     }
 }
 

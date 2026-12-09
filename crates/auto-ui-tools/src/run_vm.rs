@@ -30,7 +30,7 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     // PLAN-112: VM 合并模式的结束进程授权门——必须在解释器（=VM 构造期
     // 快照宿主能力）之前按宿主策略登记。非法策略具名中止，不静默退回无门；
     // 未设置/allow-all = 迁移前无门行为逐字不变。
-    auto_ui_runtime::vm_sys_kill::install_vm_sys_kill_gate_from_env().map_err(|error| {
+    auto_ui_runtime::native_proxy::install_vm_sys_kill_gate_from_env().map_err(|error| {
         auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;
     let launch = auto_lang_core::host_runtime::http_service_launch::current_http_service_launch();
@@ -40,7 +40,7 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
     }
     let path = path.to_string();
     let handle = std::thread::Builder::new()
-        .stack_size(auto_lang_core::vm_thread_stack_size())
+        .stack_size(16 * 1024 * 1024)
         .name("auto-vm-exec".into())
         .spawn(move || {
             let (result, stdout) =
@@ -78,7 +78,7 @@ pub fn run_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
 /// （`start_vm_server`、受管 VM HTTP 后端）用来跑非 UI 的 `api.at`，它们继承
 /// 进程环境；在那里放宽会把后端错误地送进 ACE UI 车道。
 pub fn run_ace_entry_file(path: &str) -> auto_lang_core::AutoResult<String> {
-    auto_ui_runtime::vm_sys_kill::install_vm_sys_kill_gate_from_env().map_err(|error| {
+    auto_ui_runtime::native_proxy::install_vm_sys_kill_gate_from_env().map_err(|error| {
         auto_lang_core::error::AutoError::Msg(format!("sys kill policy: {error}"))
     })?;
     let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))?;
@@ -285,18 +285,11 @@ fn execute_vm_entry(code: &str, path: Option<&str>) -> auto_lang_core::AutoResul
         }
         return result;
     }
-    #[cfg(windows)]
-    {
-        let _ = (code, path);
-        Err(
-            "ace.ui/vm-retired: legacy VM dynamic UI is retired on Windows; use AUTO_UI_ENGINE=ace|a2r|ac"
-                .into(),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        auto_ui_runtime::run_file_dynamic_ui(code, path)
-    }
+    let _ = (code, path);
+    Err(
+        "ace.ui/vm-retired: legacy VM dynamic UI is retired; use AUTO_UI_ENGINE=ace|a2r|ac"
+            .into(),
+    )
 }
 
 const CHECKED_DESKTOP_APP_ID: &str = "checked-desktop";
@@ -776,7 +769,7 @@ fn record_ace_entry_trace(
 struct CheckedBackTopologyGuard {
     topology: &'static str,
     app_id: String,
-    proxy: Option<auto_ui_runtime::back_proxy::RunningProxy>,
+    proxy: Option<auto_ui_runtime::native_proxy::RunningProxy>,
     registered_merged_photos: bool,
     photo_registered: bool,
     prev_split_env: Option<std::ffi::OsString>,
@@ -802,7 +795,7 @@ impl Drop for CheckedBackTopologyGuard {
             }
         }
         if self.registered_merged_photos {
-            auto_ui_runtime::back_proxy::unregister_checked_photos(&self.app_id);
+            auto_ui_runtime::native_proxy::unregister_checked_photos(&self.app_id);
         }
         match &self.prev_split_env {
             Some(value) => std::env::set_var(
@@ -872,13 +865,11 @@ fn prepare_checked_back_topology_for_plan(
                 std::env::var_os(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
             std::env::remove_var(auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV);
             // 清掉前一次同进程会话的残留照片登记，再按本次包意图登记。
-            auto_ui_runtime::back_proxy::unregister_checked_photos(CHECKED_DESKTOP_APP_ID);
+            auto_ui_runtime::native_proxy::unregister_checked_photos(CHECKED_DESKTOP_APP_ID);
             if should_register_photos {
-                // PLAN-1135 / PLAN-146：照片字节由前端相对地址所解析到的服务供，
-                // `resolve_http_base_url("/")` 剥去尾斜杠与前端解析保持同源（未设时为空串，零 TCP）。
                 let resolved_base = auto_lang_core::host_runtime::http_shims::resolve_http_base_url("/");
                 let base = resolved_base.trim_end_matches('/');
-                auto_ui_runtime::back_proxy::register_checked_photos(
+                auto_ui_runtime::native_proxy::register_checked_photos(
                     CHECKED_DESKTOP_APP_ID,
                     effective_photo_root,
                     base,
@@ -900,8 +891,8 @@ fn prepare_checked_back_topology_for_plan(
             })?;
             let (should_register_photos, effective_photo_root) =
                 resolve_effective_photo_registration(plan)?;
-            let policy = auto_ui_runtime::vm_sys_kill::parse_policy(
-                std::env::var(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV)
+            let policy = auto_ui_runtime::native_proxy::parse_policy(
+                std::env::var(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV)
                     .ok()
                     .as_deref(),
             )
@@ -911,17 +902,17 @@ fn prepare_checked_back_topology_for_plan(
                 .map(|addr| addr.port())
                 .unwrap_or(0);
             let native_photos = if should_register_photos {
-                vec![auto_ui_runtime::back_proxy::NativePhotoApp {
+                vec![auto_ui_runtime::native_proxy::NativePhotoApp {
                     app_id: CHECKED_DESKTOP_APP_ID.into(),
                     photo_root: effective_photo_root,
                 }]
             } else {
                 Vec::new()
             };
-            let proxy = auto_ui_runtime::back_proxy::start(
-                auto_ui_runtime::back_proxy::BackProxyConfig {
+            let proxy = auto_ui_runtime::native_proxy::start(
+                auto_ui_runtime::native_proxy::BackProxyConfig {
                     port: ephemeral_port,
-                    sessions: vec![auto_ui_runtime::back_proxy::SessionSpec {
+                    sessions: vec![auto_ui_runtime::native_proxy::SessionSpec {
                         app_id: CHECKED_DESKTOP_APP_ID.into(),
                         back_entry: api,
                     }],
@@ -1943,10 +1934,9 @@ mod plan1134_launcher_tests {
     fn topology_selection_is_explicit_and_named() {
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
             "AUTO_UI_BACK_TOPOLOGY",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
         ]);
-        // 显式钉住策略：相邻用例可能改写它，共享锁只保证互斥、不保证取值。
-        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
         let dir = scratch("topology");
         let front = dir.join("src/front");
         std::fs::create_dir_all(&front).unwrap();
@@ -1962,12 +1952,10 @@ pub fn ping() int { return 7 }
         std::fs::write(&entry, "widget App { view { text \"x\" {} } }
 ").unwrap();
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
-        let split_guard =
-            super::prepare_checked_back_topology(&entry).expect("split topology must start");
-        let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
-            .expect("split base is published");
-        assert!(base.starts_with("http://127.0.0.1:") && base.ends_with("/apps/checked-desktop"), "{base}");
-        drop(split_guard);
+        let split_err = super::prepare_checked_back_topology(&entry)
+            .err()
+            .expect("split AutoVM back_proxy session must be retired");
+        assert!(split_err.contains("vm-retired"), "{split_err}");
 
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
         let _merged_guard =
@@ -1986,19 +1974,17 @@ pub fn ping() int { return 7 }
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// PLAN-1135（T-02）：启动器登记的照片根在两种拓扑下都能应答窗口读。
     #[test]
     #[cfg(feature = "ace-vue")]
     fn photo_window_reads_are_registered_in_both_topologies() {
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
             "AUTO_PHOTO_ROOT",
             "AUTO_UI_BACK_TOPOLOGY",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
         ]);
-        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
         let dir = scratch("photos");
         std::fs::create_dir_all(dir.join("src/front")).unwrap();
-        std::fs::create_dir_all(dir.join("src/back")).unwrap();
         let png: &[u8] = &[
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
             0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
@@ -2008,46 +1994,59 @@ pub fn ping() int { return 7 }
         ];
         std::fs::write(dir.join("only.png"), png).unwrap();
         std::fs::write(
-            dir.join("src/back/api.at"),
-            "#[api(method = \"GET\", path = \"/api/ping\")]
-pub fn ping() int { return 7 }
-",
+            dir.join("pac.at"),
+            "name: \"photos\"\nscene: \"ui\"\nphoto_root: \"\"\n",
         )
         .unwrap();
         let entry = dir.join("src/front/app.at");
-        std::fs::write(&entry, "widget App { view { text \"x\" {} } }
-").unwrap();
+        std::fs::write(&entry, "widget App { view { text \"x\" {} } }\n").unwrap();
         std::env::set_var("AUTO_PHOTO_ROOT", &dir);
         let body = r#"{"req":{"query":{"dir":"","search":"","sort":"mtime_desc"},"start":0,"limit":12,"snapshot":""}}"#;
 
-        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
-        let split_guard =
-            super::prepare_checked_back_topology(&entry).expect("split topology must start");
-        let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
-            .expect("split base is published");
-        let mut stream = std::net::TcpStream::connect((("127.0.0.1"), base.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap())).expect("connect the loopback proxy");
-        write!(stream, "POST /apps/checked-desktop/api/photos/window HTTP/1.1
-Host: 127.0.0.1
-Content-Type: application/json
-Content-Length: {}
-Connection: close
-
-{body}", body.len()).unwrap();
+        let ephemeral = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .unwrap_or(0);
+        let split_proxy = auto_ui_runtime::native_proxy::start(
+            auto_ui_runtime::native_proxy::BackProxyConfig {
+                port: ephemeral,
+                native_photos: vec![auto_ui_runtime::native_proxy::NativePhotoApp {
+                    app_id: "checked-desktop".into(),
+                    photo_root: Some(dir.to_string_lossy().into_owned()),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("native photo proxy starts");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", split_proxy.port))
+            .expect("connect the loopback proxy");
         use std::io::{Read, Write};
+        write!(
+            stream,
+            "POST /apps/checked-desktop/api/photos/window HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
         let mut raw = String::new();
         stream.read_to_string(&mut raw).unwrap();
-        assert!(raw.contains("\"status\":\"ok\"") && raw.contains("\"total\":1") && raw.contains("only"), "split answers the window: {raw}");
-        drop(split_guard);
+        assert!(
+            raw.contains("\"status\":\"ok\"") && raw.contains("\"total\":1") && raw.contains("only"),
+            "native proxy answers the window: {raw}"
+        );
+        split_proxy.remove_app("checked-desktop");
 
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
         let _merged_guard =
             super::prepare_checked_back_topology(&entry).expect("merged topology must start");
-        let session = auto_ui_runtime::back_proxy::open_checked_file_session(auto_ui_runtime::back_proxy::SessionSpec {
-            app_id: "checked-desktop".into(),
-            back_entry: dir.join("src/back/api.at"),
-        })
-        .expect("the in-process session opens");
-        let merged = auto_ui_runtime::back_proxy::native_json_for_tests(&session, "auto.http.post-json.v1", "/api/photos/window", Some(body)).expect("merged answers the window");
+        let session = auto_ui_runtime::native_proxy::open_checked_photo_session("checked-desktop")
+            .expect("the in-process photo session opens");
+        let merged = auto_ui_runtime::native_proxy::native_json_for_tests(
+            &session,
+            "auto.http.post-json.v1",
+            "/api/photos/window",
+            Some(body),
+        )
+        .expect("merged answers the window");
         assert!(merged.contains("\"status\":\"ok\"") && merged.contains("\"total\":1"), "{merged}");
         drop(session);
         drop(_merged_guard);
@@ -2080,10 +2079,10 @@ mod plan064_ace_entry_tests {
         fn install(engine: Option<&str>, policy: Option<&str>) -> Self {
             let guard = Self {
                 engine: std::env::var_os("AUTO_UI_ENGINE"),
-                policy: std::env::var_os(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV),
+                policy: std::env::var_os(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV),
             };
             Self::apply("AUTO_UI_ENGINE", engine);
-            Self::apply(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV, policy);
+            Self::apply(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV, policy);
             guard
         }
 
@@ -2103,7 +2102,7 @@ mod plan064_ace_entry_tests {
             };
             restore("AUTO_UI_ENGINE", &self.engine);
             restore(
-                auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+                auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
                 &self.policy,
             );
         }
@@ -2115,7 +2114,7 @@ mod plan064_ace_entry_tests {
     fn ace_entry_without_ace_lane_is_named_refusal() {
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
             "AUTO_UI_ENGINE",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
         ]);
         let _guard = EnvGuard::install(None, None);
         let dir = std::env::temp_dir().join(format!("p064-ace-entry-{}", std::process::id()));
@@ -2141,7 +2140,7 @@ mod plan064_ace_entry_tests {
     fn ace_entry_fails_closed_on_invalid_sys_kill_policy_like_generic_entry() {
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
             "AUTO_UI_ENGINE",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
         ]);
         let _guard = EnvGuard::install(None, Some("bogus"));
         let ace = super::run_ace_entry_file("does-not-matter.at")
@@ -2489,10 +2488,10 @@ mod plan146_package_entry_tests {
             "AUTO_PHOTO_ROOT",
             "AUTO_HTTP_BASE",
             "AUTO_HTTP_PORT",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
             auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
         ]);
-        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
         super::process_env::EnvGuard::clear("AUTO_HTTP_BASE");
         super::process_env::EnvGuard::clear("AUTO_HTTP_PORT");
 
@@ -2503,11 +2502,6 @@ mod plan146_package_entry_tests {
         );
         let entry = dir.path().join("src/front/app.at");
         write_file(&entry, "widget App { view { text \"g\" {} } }\n");
-        let api = dir.path().join("src/back/api.at");
-        write_file(
-            &api,
-            "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() int { return 42 }\n",
-        );
         let empty_photos = dir.path().join("empty_photos");
         std::fs::create_dir_all(&empty_photos).unwrap();
         let real_photos = dir.path().join("real_photos");
@@ -2521,15 +2515,10 @@ mod plan146_package_entry_tests {
         let merged_empty =
             super::prepare_checked_back_topology(&entry).expect("merged empty photo dir");
         assert!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none());
-        assert!(auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
-        let sess = auto_ui_runtime::back_proxy::open_checked_file_session(
-            auto_ui_runtime::back_proxy::SessionSpec {
-                app_id: "checked-desktop".into(),
-                back_entry: api.clone(),
-            },
-        )
-        .expect("open merged session");
-        let scan = auto_ui_runtime::back_proxy::native_json_for_tests(
+        assert!(auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"));
+        let sess = auto_ui_runtime::native_proxy::open_checked_photo_session("checked-desktop")
+            .expect("open merged photo session");
+        let scan = auto_ui_runtime::native_proxy::native_json_for_tests(
             &sess,
             "auto.http.get-json.v1",
             "/api/photos/scan?dir=",
@@ -2540,18 +2529,10 @@ mod plan146_package_entry_tests {
             scan.contains("\"entries\":[]") && !scan.contains("\"root_missing\":true"),
             "{scan}"
         );
-        let ping = auto_ui_runtime::back_proxy::native_json_for_tests(
-            &sess,
-            "auto.http.get-json.v1",
-            "/api/ping",
-            None,
-        )
-        .expect("merged ping");
-        assert_eq!(ping.trim(), "42");
         drop(sess);
         drop(merged_empty);
         assert!(
-            !auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"),
+            !auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"),
             "Drop must unregister checked photos"
         );
 
@@ -2560,14 +2541,9 @@ mod plan146_package_entry_tests {
         super::process_env::EnvGuard::set("AUTO_HTTP_BASE", "http://127.0.0.1:17833/");
         let merged_real =
             super::prepare_checked_back_topology(&entry).expect("merged real photo dir");
-        let sess = auto_ui_runtime::back_proxy::open_checked_file_session(
-            auto_ui_runtime::back_proxy::SessionSpec {
-                app_id: "checked-desktop".into(),
-                back_entry: api.clone(),
-            },
-        )
-        .expect("open merged session 2");
-        let win = auto_ui_runtime::back_proxy::native_json_for_tests(
+        let sess = auto_ui_runtime::native_proxy::open_checked_photo_session("checked-desktop")
+            .expect("open merged photo session 2");
+        let win = auto_ui_runtime::native_proxy::native_json_for_tests(
             &sess,
             "auto.http.post-json.v1",
             "/api/photos/window",
@@ -2584,21 +2560,23 @@ mod plan146_package_entry_tests {
         drop(merged_real);
         super::process_env::EnvGuard::clear("AUTO_HTTP_BASE");
 
-        // 3. split → 真实回环应答 /api/ping + /api/photos/window + 同身份 /thumb & /full 字节
-        super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "split");
-        let split_guard =
-            super::prepare_checked_back_topology(&entry).expect("split topology starts");
-        let base = auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base()
-            .expect("split base set");
-        let port: u16 = base
-            .split(':')
-            .nth(2)
-            .unwrap()
-            .split('/')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
+        // 3. native_proxy loopback photo service + remove_app cleanup
+        let ephemeral = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .unwrap_or(0);
+        let split_proxy = auto_ui_runtime::native_proxy::start(
+            auto_ui_runtime::native_proxy::BackProxyConfig {
+                port: ephemeral,
+                native_photos: vec![auto_ui_runtime::native_proxy::NativePhotoApp {
+                    app_id: "checked-desktop".into(),
+                    photo_root: Some(real_photos.to_string_lossy().into_owned()),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("native photo proxy starts");
+        let port = split_proxy.port;
 
         let http_raw = |req: &str| -> Vec<u8> {
             let mut stream =
@@ -2611,15 +2589,6 @@ mod plan146_package_entry_tests {
             let _ = stream.read_to_end(&mut buf);
             buf
         };
-
-        let ping_resp = String::from_utf8_lossy(&http_raw(
-            "GET /apps/checked-desktop/api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        ))
-        .into_owned();
-        assert!(
-            ping_resp.contains("200 OK") && ping_resp.ends_with("42"),
-            "split /api/ping: {ping_resp}"
-        );
 
         let win_req = format!(
             "POST /apps/checked-desktop/api/photos/window HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{win_body}",
@@ -2650,26 +2619,16 @@ mod plan146_package_entry_tests {
             "split full image must serve real PNG bytes under same checked-desktop identity"
         );
 
-        // 4. Drop 回收：环境变量还原、路由摘除（再请求返回 404）
-        drop(split_guard);
-        assert!(
-            auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none(),
-            "Drop must restore CHECKED_BACK_SPLIT_ENV"
-        );
+        // 4. remove_app cleanup -> 404
+        split_proxy.remove_app("checked-desktop");
         let after_drop = String::from_utf8_lossy(&http_raw(
             "GET /apps/checked-desktop/api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         ))
         .into_owned();
         assert!(
             after_drop.contains("404"),
-            "removed app must not remain routed after drop: {after_drop}"
+            "removed app must not remain routed after remove_app: {after_drop}"
         );
-
-        // 5. 回收后以有效配置再启恢复
-        let split_again =
-            super::prepare_checked_back_topology(&entry).expect("re-start after cleanup");
-        assert!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_some());
-        drop(split_again);
     }
 
     /// V-01/V-02：仅声明 `photo_root`（无 `src/back/api.at`）的包在 merged 下可打开进程内
@@ -2682,13 +2641,13 @@ mod plan146_package_entry_tests {
             "AUTO_PHOTO_ROOT",
             "AUTO_HTTP_BASE",
             "AUTO_HTTP_PORT",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
             auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
         ]);
         super::process_env::EnvGuard::clear("AUTO_PHOTO_ROOT");
         super::process_env::EnvGuard::clear("AUTO_HTTP_BASE");
         super::process_env::EnvGuard::clear("AUTO_HTTP_PORT");
-        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
 
         let dir = ScratchDir::new("photo-only-topo");
         let photos = dir.path().join("photos");
@@ -2708,16 +2667,16 @@ mod plan146_package_entry_tests {
             .expect("split without api.at must fail");
         assert!(err.contains("requires a backend api.at"), "{err}");
         assert!(auto_ui_runtime::ui::ace_state_bridge::checked_back_split_base().is_none());
-        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        assert!(!auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"));
 
         // 切回 merged → 用 pac.at 相对 photo_root 登记并打开零 TCP 照片会话
         super::process_env::EnvGuard::set("AUTO_UI_BACK_TOPOLOGY", "merged");
         let guard = super::prepare_checked_back_topology(&entry)
             .expect("merged photo-only must succeed after split failure");
-        assert!(auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
-        let session = auto_ui_runtime::back_proxy::open_checked_photo_session("checked-desktop")
+        assert!(auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"));
+        let session = auto_ui_runtime::native_proxy::open_checked_photo_session("checked-desktop")
             .expect("open photo-only session");
-        let scan = auto_ui_runtime::back_proxy::native_json_for_tests(
+        let scan = auto_ui_runtime::native_proxy::native_json_for_tests(
             &session,
             "auto.http.get-json.v1",
             "/api/photos/scan?dir=",
@@ -2726,7 +2685,7 @@ mod plan146_package_entry_tests {
         .expect("photo-only scan");
         assert!(scan.contains("sample.png"), "{scan}");
         // 受检边界不得放宽：越界 `dir=..` 仍拒绝
-        let escape_err = auto_ui_runtime::back_proxy::native_json_for_tests(
+        let escape_err = auto_ui_runtime::native_proxy::native_json_for_tests(
             &session,
             "auto.http.get-json.v1",
             "/api/photos/scan?dir=..",
@@ -2736,7 +2695,7 @@ mod plan146_package_entry_tests {
         assert!(escape_err.contains("HTTP 400"), "{escape_err}");
         drop(session);
         drop(guard);
-        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        assert!(!auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"));
     }
 
     /// V-02：文件授权门（`file-manager` 授予与非 `file-manager` 隔离、空根拒绝）及
@@ -2749,11 +2708,11 @@ mod plan146_package_entry_tests {
             "AUTO_FILE_MANAGER_WRITES",
             "AUTO_PHOTO_ROOT",
             "AUTO_UI_BACK_TOPOLOGY",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
             auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
         ]);
         super::process_env::EnvGuard::clear("AUTO_FILE_MANAGER_WRITES");
-        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
 
         let fm = ScratchDir::new("fm-access");
         let sandbox = fm.path().join("sandbox");
@@ -2797,7 +2756,7 @@ mod plan146_package_entry_tests {
         let non_photo_guard = super::prepare_checked_back_topology(&fm_entry)
             .expect("non-photo manifest app ignores ambient AUTO_PHOTO_ROOT");
         assert!(!non_photo_guard.photo_registered());
-        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        assert!(!auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"));
         drop(non_photo_guard);
 
         let photo_app = ScratchDir::new("photo-bad-env");
@@ -2811,7 +2770,7 @@ mod plan146_package_entry_tests {
             .err()
             .expect("file AUTO_PHOTO_ROOT must fail for photo_root-declaring app");
         assert!(err.contains("must name a directory"), "{err}");
-        assert!(!auto_ui_runtime::back_proxy::has_checked_photos("checked-desktop"));
+        assert!(!auto_ui_runtime::native_proxy::has_checked_photos("checked-desktop"));
 
         super::process_env::EnvGuard::clear("AUTO_PHOTO_ROOT");
         let recovered = super::prepare_checked_back_topology(&photo_entry)
@@ -2829,10 +2788,10 @@ mod plan146_package_entry_tests {
             "AUTO_UI_ENGINE",
             "AUTO_UI_BACK_TOPOLOGY",
             "AUTO_UI_ACE_ENTRY_TRACE",
-            auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV,
+            auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
             auto_ui_runtime::ui::ace_state_bridge::CHECKED_BACK_SPLIT_ENV,
         ]);
-        super::process_env::EnvGuard::clear(auto_ui_runtime::vm_sys_kill::VM_SYS_KILL_POLICY_ENV);
+        super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
         super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
 
         let dir = ScratchDir::new("trace");

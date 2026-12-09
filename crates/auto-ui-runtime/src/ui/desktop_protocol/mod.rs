@@ -30,8 +30,6 @@ pub mod client_entry;
 pub mod client_runtime;
 pub mod codec;
 pub mod coverage;
-pub mod demo;
-pub mod dual_mode;
 pub mod editor_frame;
 pub mod endpoint;
 /// PLAN-062 T-02：字体内容身份（glyph run 的 Host 侧字体解析）。
@@ -48,7 +46,6 @@ pub mod native_projector;
 /// 应用 → 帧后 applied 读回。补齐 G-2 真载体（a2r exe）的 caps 门。
 pub mod native_theme_carrier;
 pub mod pixels;
-pub mod remote;
 /// PLAN-693 —— a2r exe 三模式 CLI（independent/rq/desktop 底座参数化 +
 /// 优先级链 CLI > env > pac > independent；F-3 关闭口径的解析单源）。
 pub mod render_cli;
@@ -74,7 +71,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 
 pub use codec::{Channel, CodecError};
 pub use endpoint::{AppEndpoint, FrameSource, HostAction, HostEndpoint, HostState, ProtocolError};
-pub use host::{ProtocolHost, SurfaceStore};
+pub use host::SurfaceStore;
 pub use loopback::{loopback_pair, LoopbackEnd};
 pub use message::{
     ControlMsg, DrawList, DrawOp, FontBlob, FrameMsg, HandshakeMsg, InputMsg, ObserveMsg,

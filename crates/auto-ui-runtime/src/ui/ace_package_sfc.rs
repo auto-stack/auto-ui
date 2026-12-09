@@ -1008,7 +1008,7 @@ impl<'a> TmplCtx<'a> {
             }
             let extent = if expression(element, "coords").is_some() {
                 let (width, height) = literal(element, "coords")
-                    .and_then(crate::ui::aura_view_builder::parse_coords_extent)
+                    .and_then(crate::ui::aura_layout_helpers::parse_coords_extent)
                     .filter(|(width, height)| width.is_finite() && height.is_finite())
                     .ok_or_else(|| "source.age.sfc-pointer: coords must have a finite WxH extent".to_owned())?;
                 format!(", {width}, {height}")

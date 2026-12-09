@@ -33,6 +33,7 @@ fn compiled_faces() -> ShellFaces {
         ("desktop", 2, g.viewport_w, g.viewport_h),
         ("switcher", 3, g.viewport_w, g.viewport_h),
         ("notification_center", 4, g.viewport_w, g.viewport_h),
+        ("dashboard", 5, g.viewport_w, g.viewport_h),
     ] {
         faces.push((face, mount_face(id, w, h).expect("编译面装载")));
     }
@@ -196,9 +197,7 @@ fn compiled_faces_smoke_roundtrip() {
     );
 }
 
-/// ④ boot 时延度量行（AC-01）：同一进程内对拍解释装载（parse +
-/// build_dynamic_component ×2）与编译装配（Default + RqProjector ×2）。
-/// 行格式 [p036-metrics]——T-09 汇总（多轮均值/独立进程口径）。
+/// ④ boot 时延度量行（AC-01）：编译装配（Default + RqProjector ×2）。
 #[test]
 fn boot_latency_metric_row() {
     let g = geom();
@@ -210,15 +209,10 @@ fn boot_latency_metric_row() {
         compiled = Some((chrome.is_some(), background.is_some()));
     }
     let compiled_ms = t0.elapsed().as_secs_f64() * 1000.0 / 3.0;
-    let t1 = std::time::Instant::now();
-    let interpreted = ShellFaces::load(g);
-    let interpreted_ms = t1.elapsed().as_secs_f64() * 1000.0;
     let (c_ok, b_ok) = compiled.expect("编译装配应执行");
     assert!(c_ok && b_ok, "编译双面装载");
     eprintln!(
-        "[p036-metrics] shell boot faces: interpreted={:.1}ms compiled={:.1}ms (interpreted_ok={}, 1轮/进程内)",
-        interpreted_ms,
+        "[p036-metrics] shell boot faces: compiled={:.1}ms",
         compiled_ms,
-        interpreted.is_ok()
     );
 }

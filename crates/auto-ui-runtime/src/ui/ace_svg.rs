@@ -1,4 +1,4 @@
-use super::aura_view_builder::{is_svg_shape_tag, SVG_SHAPE_TAGS};
+use super::aura_layout_helpers::{is_svg_shape_tag, SVG_SHAPE_TAGS};
 use ace_core::source::age_component::{
     ComponentEntryValue, ComponentViewElement, ComponentViewItem,
 };

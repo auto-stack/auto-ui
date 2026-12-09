@@ -24,16 +24,16 @@ pub use auto_media_core::image_pipeline::{
 
 pub fn media_surface_status(src: &str) -> MediaSurfaceStatus {
     #[cfg(feature = "ace-bridge")]
-    if crate::back_proxy::native_files::is_media(src) {
-        return crate::back_proxy::native_files::media_status(src);
+    if crate::native_proxy::native_files::is_media(src) {
+        return crate::native_proxy::native_files::media_status(src);
     }
     auto_media_core::image_pipeline::media_surface_status(src)
 }
 
 pub fn resolve_media_render(src: &str) -> Option<(MediaAssetId, u32, u32, std::sync::Arc<[u8]>)> {
     #[cfg(feature = "ace-bridge")]
-    if crate::back_proxy::native_files::is_media(src) {
-        return crate::back_proxy::native_files::media_render(src);
+    if crate::native_proxy::native_files::is_media(src) {
+        return crate::native_proxy::native_files::media_render(src);
     }
     auto_media_core::image_pipeline::resolve_media_render(src)
 }

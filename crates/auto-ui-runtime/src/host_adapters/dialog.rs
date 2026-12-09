@@ -505,7 +505,7 @@ fn os_open(attach_parent: bool, filter: &str) -> String {
             "[DLG-DIAG] host open enter filter={} thread={:?} t={}ms",
             filter,
             std::thread::current().id(),
-            crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+            crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
         );
         diag_probe::note_state("open enter");
     }
@@ -531,7 +531,7 @@ fn os_open(attach_parent: bool, filter: &str) -> String {
         eprintln!(
             "[DLG-DIAG] host open exit len={} t={}ms",
             out.len(),
-            crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+            crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
         );
     }
     out
@@ -545,7 +545,7 @@ fn os_open_files(attach_parent: bool, filter: &str) -> Vec<String> {
             "[DLG-DIAG] host open_files enter filter={} thread={:?} t={}ms",
             filter,
             std::thread::current().id(),
-            crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+            crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
         );
         diag_probe::note_state("open_files enter");
     }
@@ -573,7 +573,7 @@ fn os_open_files(attach_parent: bool, filter: &str) -> Vec<String> {
         eprintln!(
             "[DLG-DIAG] host open_files exit n={} t={}ms",
             out.len(),
-            crate::ui::dynamic::sched_diag_t0().elapsed().as_millis(),
+            crate::ui::sched_diag::sched_diag_t0().elapsed().as_millis(),
         );
     }
     out

@@ -13,9 +13,17 @@
 //!   上传（497 快照同通道口径）→ Image 挂客户区。
 
 use crate::ui::desktop_protocol::message::{DrawList, DrawOp, Rgba8};
-use crate::ui::desktop_protocol::stage3::PixelsSurface;
 use crate::ui::iced::renderer::INTER_FONT;
-use crate::ui::session::{DesktopMessage, DesktopSession, Wid};
+use crate::ui::iced::snapshot::Wid;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PixelsSurface {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+    pub revision: u64,
+}
 
 pub(crate) fn to_color(c: Rgba8) -> iced::Color {
     iced::Color::from_rgba8(c.r, c.g, c.b, c.a as f32 / 255.0)
@@ -369,7 +377,7 @@ pub(crate) fn resolve_drawlist_image(src: &str, w: u32, h: u32) -> Option<ImageH
 /// quad → 真图标）。wid 非法 = 未解析降级。
 fn resolve_thumbnail(src: &str, rest: &str, w: u32, h: u32) -> Option<ImageHandle> {
     use crate::ui::iced::snapshot;
-    use crate::ui::session::Wid;
+use crate::ui::iced::snapshot::Wid;
     // fallback 语法拆分（`!` 后为 lucide 名）。
     let (wid_part, fallback) = match rest.split_once('!') {
         Some((wid, fb)) => (wid, Some(fb.to_string())),
@@ -439,7 +447,7 @@ fn resolve_workspace(src: &str, rest: &str, w: u32, h: u32) -> Option<ImageHandl
             continue;
         }
         let snap =
-            crate::ui::iced::snapshot::snapshot_window_stale(crate::ui::session::Wid(tile.wid))
+            crate::ui::iced::snapshot::snapshot_window_stale(Wid(tile.wid))
                 .map(|(s, _)| s);
         blit_rgba_rect(
             pm.data_mut(),
@@ -1437,34 +1445,6 @@ pub fn pixels_element<'a, M: 'a>(surface: &PixelsSurface) -> iced::Element<'a, M
         .into()
 }
 
-/// PLAN-073 F-1 hold 关闭（OS063 域）：v2 臂栅格化 scale 读点——桌面壳
-/// 宿主窗落簿值（boot 一次性 Task + `Rescaled` 事件双源；缺省 1.0 =
-/// 未落簿旧行为，与 `displaylist_element` 内部钳制同律）。
-pub(crate) fn broker_v2_device_scale(state: &DesktopSession) -> f32 {
-    state.desktop.device_scale.get().max(1.0)
-}
-
-/// 虚拟窗 wid → broker 表面内容（非 broker 窗 = None，调用方走本地
-/// dynamic_view 既有路径）。
-pub fn broker_client_content(
-    state: &DesktopSession,
-    wid: Wid,
-) -> Option<iced::Element<'_, DesktopMessage>> {
-    let client = state.broker_clients.values().find(|c| c.wid == Some(wid))?;
-    // 像素前缓冲优先（independent 臂），回退命令帧（queue 臂）。
-    if let Some(px) = client.composed_pixels() {
-        return Some(pixels_element(px));
-    }
-    // PLAN-683：v2 合成面优先（remote 臂——DisplayListPainter）。
-    // PLAN-073 F-1 hold 关闭（OS063 域）：桌面壳宿主窗设备 scale 落簿
-    // 驱动 GlyphRun 位图栅格化分辨率——与 rqhost 主宿主同律 1:1 纹理
-    // 映射，HiDPI 桌面嵌载不再软字。
-    if let Some(v2) = client.composed_v2() {
-        return Some(displaylist_element(v2, broker_v2_device_scale(state)));
-    }
-    client.composed().map(drawlist_element)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1705,7 +1685,7 @@ mod tests {
     #[test]
     fn t028_thumbnail_miss_hit_and_swr() {
         use crate::ui::iced::snapshot::{self, WindowSnapshot};
-        use crate::ui::session::Wid;
+    use crate::ui::iced::snapshot::Wid;
 
         // 真 miss：当帧占位 + 抓取请求入队（宿主 update 排空）。
         let miss_wid = Wid(428_001);

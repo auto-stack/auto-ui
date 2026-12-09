@@ -18,7 +18,7 @@ pub(super) struct DesktopRoutes {
     history: Vec<String>,
     current: Option<ActivePage>,
     transitions: Vec<serde_json::Value>,
-    backends: BTreeMap<String, Arc<crate::back_proxy::FileBackendSession>>,
+    backends: BTreeMap<String, Arc<crate::native_proxy::FileBackendSession>>,
     store_owner: Option<Arc<WidgetStoreOwner>>,
     route_activations: BTreeMap<String, (usize, PackageQueuedAction)>,
 }
@@ -51,7 +51,7 @@ impl DesktopRoutes {
 
     pub(super) fn set_backends(
         &mut self,
-        backends: BTreeMap<String, Arc<crate::back_proxy::FileBackendSession>>,
+        backends: BTreeMap<String, Arc<crate::native_proxy::FileBackendSession>>,
     ) {
         self.backends = backends;
     }

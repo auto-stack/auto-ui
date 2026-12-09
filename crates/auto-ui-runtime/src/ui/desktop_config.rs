@@ -473,7 +473,7 @@ pub const DEFAULT_DESKTOP_ICONS: [&str; 11] = [
 /// 不再触发）。有键非空 = 用户/预置态，no-op。`shell.desktop.hidden`
 /// 空串是合法用户态（PLAN-012 W4 缺省空），**不**播种。
 pub fn ensure_desktop_icons_seeded() {
-    use auto_lang_core::vm::ffi::stdlib::{storage_host_publish, storage_host_read};
+    use auto_lang_core::host_runtime::storage::{storage_host_publish, storage_host_read};
     if let Some(v) = storage_host_read("shell.desktop.icons") {
         if !v.trim().is_empty() {
             return;
@@ -747,7 +747,7 @@ mod tests {
     /// 有键（用户自定义面）no-op。
     #[test]
     fn desktop_icons_seed_only_when_missing() {
-        use auto_lang_core::vm::ffi::stdlib::{lock_storage_for_test, storage_host_read};
+        use auto_lang_core::host_runtime::storage::{lock_storage_for_test, storage_host_read};
         let _ser = lock_storage_for_test();
         let dir = std::env::temp_dir().join(format!("auto-t04-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -19,8 +19,6 @@ use crate::ui::desktop_protocol::message::FrameMode;
 use crate::ui::desktop_protocol::native_projector::RqProjector;
 use crate::ui::desktop_protocol::pixels;
 use crate::ui::desktop_protocol::transport;
-use crate::ui::dynamic::DynamicComponent;
-
 /// 客户端启动参数（组件由各轨自行装载后送入——本入口不关心来源）。
 pub struct ClientOpts {
     pub app_name: String,
@@ -112,421 +110,6 @@ pub fn connect(
         }
     }
 }
-
-/// 解释轨客户端（`DynamicComponent`）：
-/// - `Commands` → [`RqProjector`] 投影（PLAN-033 T-02 改接：View 全
-///   展开渲染 + 启动覆盖门，与 native 轨同臂——`-q` 对两轨一视同仁，
-///   解释组件免每 app iced/wgpu 后端）+ 泛型泵命令帧；
-/// - `Pixels` → **已退役**（PLAN-033 T-04：解释态两合法形态 = inproc
-///   直挂 / `-q` 经 native 臂——拒绝退出留痕；a2r 轨像素兜底不受影响）。
-pub fn run_dynamic_client(
-    component: DynamicComponent,
-    opts: ClientOpts,
-    target: ClientTarget,
-) -> Result<(), String> {
-    let render = RequestedRender {
-        mode: opts.frame_mode,
-        auto_downgraded: opts.auto_downgraded,
-    };
-    // exit-on-EOF 策略档观测（rqhost/桌面端点两 adopt 形同款）。
-    let reconnect_pipe_target = matches!(
-        target,
-        ClientTarget::Rqhost { .. } | ClientTarget::Desktop { .. }
-    );
-    match opts.frame_mode {
-        FrameMode::Pixels => Err(
-            "[render] 解释轨 pixels 臂已退役（PLAN-033）——VM 轨两合法形态 = inproc 直挂 / -q 经 native 臂".to_string(),
-        ),
-        FrameMode::Commands if opts.remote => {
-            // PLAN-683（remote 模式）：headless iced 宿主——组件树照常
-            // 渲染（tiny_skia 记录层截获），DisplayList v2 产线帧；覆盖
-            // 门不适用（组件覆盖 = iced 全集，构造保证）。
-            let (per_app_pipe, app_end) = connect(&target, &opts.app_name, render)?;
-            let config = ClientConfig {
-                app_name: opts.app_name.clone(),
-                title: opts.title,
-                width: opts.width,
-                height: opts.height,
-            };
-            let reconnect = reconnect_for(&target, per_app_pipe);
-            // PLAN-102 D-2：MCP 共位门——显式 `AUTOUI_MCP_PORT` 才启动
-            //（musk canvas spawn 注入；桌面 outproc 子批/裸 `-q` 不设 =
-            // 行为零变化，不占 9247 族缺省口）。此前 rq 客户端臂绕过
-            // run_session，vtree/pick/state/act 面整面缺席。
-            let mcp_port = std::env::var("AUTOUI_MCP_PORT")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .and_then(|v| v.parse::<u16>().ok());
-            if let Some(port) = mcp_port {
-                let (mcp_shared, mcp_action_gate) = crate::ui::mcp_server::start_mcp_server(
-                    component.widget_name().to_string(),
-                    port,
-                );
-                mcp_shared
-                    .lock()
-                    .unwrap()
-                    .set_backend_kind(crate::ui::mcp_server::BackendKind::Vm);
-                mcp_shared.lock().unwrap().set_headless_render(true);
-                let source = super::headless::McpHeadlessSource::new(
-                    component,
-                    opts.width,
-                    opts.height,
-                    mcp_shared,
-                    mcp_action_gate,
-                );
-                let (exit, source) =
-                    client_runtime::run_client_session_v2(app_end, source, config, reconnect);
-                if reconnect_pipe_target && matches!(exit, client_runtime::ClientExit::HostLost) {
-                    eprintln!("[rqhost-client] host lost → exit（exit-on-EOF 策略档）");
-                }
-                println!("[autodesk-client] exit={exit:?} revision={}", source.revision());
-                return Ok(());
-            }
-            let source =
-                super::headless::HeadlessFrameSource::new(component, opts.width, opts.height);
-            let (exit, source) =
-                client_runtime::run_client_session_v2(app_end, source, config, reconnect);
-            if reconnect_pipe_target && matches!(exit, client_runtime::ClientExit::HostLost) {
-                eprintln!("[rqhost-client] host lost → exit（exit-on-EOF 策略档）");
-            }
-            println!("[autodesk-client] exit={exit:?} revision={}", source.revision());
-            Ok(())
-        }
-        FrameMode::Commands => {
-            let (per_app_pipe, app_end) = connect(&target, &opts.app_name, render)?;
-            let mut projector = RqProjector::new(component, opts.width, opts.height);
-            if let Err(gate) = projector.ensure_covered() {
-                eprintln!("[render] {gate}");
-                return Err(gate);
-            }
-            let config = ClientConfig {
-                app_name: opts.app_name.clone(),
-                title: opts.title,
-                width: opts.width,
-                height: opts.height,
-            };
-            let reconnect = reconnect_for(&target, per_app_pipe);
-            let (exit, projector) =
-                client_runtime::run_client_session(app_end, projector, config, reconnect);
-            if reconnect_pipe_target && matches!(exit, client_runtime::ClientExit::HostLost) {
-                eprintln!("[rqhost-client] host lost → exit（exit-on-EOF 策略档）");
-            }
-            println!("[autodesk-client] exit={exit:?} revision={}", projector.revision());
-            Ok(())
-        }
-    }
-}
-
-// ================================ 测试 ================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::desktop_protocol::endpoint::FrameSource;
-
-    fn example_source(dir: &str) -> Option<String> {
-        let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/ui/");
-        let path = format!("{base}{dir}/src/front/app.at");
-        std::fs::read_to_string(&path).ok()
-    }
-
-    /// PLAN-033 T-02 冒烟：VM 源（`DynamicComponent`）经 Commands 臂新装配
-    /// （RqProjector + ensure_covered + 产帧）——001/003 单文件载体 Covered
-    /// 且帧非空（AC-01 单元级证据；027 多文件 front 的 Covered/真渲由
-    /// T-07 e2e 启动门承载——ensure_covered 即门，VM 全构建需真装载器
-    /// 路径语义，naive 合并不通）。
-    #[test]
-    fn vm_queue_arm_assembly_covered() {
-        for dir in ["001-helloworld", "003-converter"] {
-            let Some(src) = example_source(dir) else {
-                eprintln!("[p033] skip: {dir} 载体缺席");
-                return;
-            };
-            let component =
-                crate::build_dynamic_component(&src, None).unwrap_or_else(|e| panic!("{dir}: {e}"));
-            let mut projector = RqProjector::new(component, 480.0, 320.0);
-            projector
-                .ensure_covered()
-                .unwrap_or_else(|gate| panic!("{dir} 未过覆盖门: {gate}"));
-            let frame = projector.render_frame();
-            assert!(!frame.ops.is_empty(), "{dir} 空帧");
-            assert!(projector.revision() >= 1);
-        }
-    }
-
-    // ---------------- PLAN-693 T-02：Desktop 连接语义 ----------------
-
-    fn ce_pipe(tag: &str) -> String {
-        format!(
-            "{}-ce-{tag}-{}",
-            crate::ui::desktop_protocol::rqhost::RQHOST_PIPE,
-            std::process::id()
-        )
-    }
-
-    fn ce_render() -> broker::RequestedRender {
-        broker::RequestedRender {
-            mode: FrameMode::Commands,
-            auto_downgraded: false,
-        }
-    }
-
-    /// AC-03（不孵化语义·缺度态）：desktop 端点缺席 = 干净报错提示先启动
-    /// 虚拟桌面——`adopt` 本就只连不孵（无 spawn 分支可进），报错即全部
-    /// 语义；孵化不发生在此结构性可见（connect 无 spawner 注入点）。
-    #[test]
-    fn desktop_connect_absent_endpoint_errs_clean() {
-        let endpoint = ce_pipe("absent");
-        let target = ClientTarget::Desktop {
-            endpoint: endpoint.clone(),
-            app_name: "t".to_string(),
-        };
-        // Ok 侧 Transport 非 Debug——match 取 Err（勿 unwrap_err）。
-        let err = match connect(&target, "t", ce_render()) {
-            Ok(_) => panic!("缺席端点不应连上（不孵化语义）"),
-            Err(e) => e,
-        };
-        assert!(
-            err.contains("请先启动虚拟桌面") && err.contains(&endpoint),
-            "报错须含端点名与先启动桌面提示：{err}"
-        );
-        // 宿主亡策略同 rqhost：exit-on-EOF（reconnect=None）。
-        assert!(
-            reconnect_for(&target, "per-app".into()).is_none(),
-            "Desktop 档 = exit-on-EOF（None）"
-        );
-    }
-
-    /// AC-03（不孵化语义·在度态）：进程内 RqServe 替身（rqhost 测试同款
-    /// 形态）——端点在位 = adopt 全链通（rendezvous→per-app 转连），连接
-    /// 语义与 Rqhost 同构的单元级证据。
-    #[test]
-    fn desktop_connect_adopts_live_serve() {
-        let endpoint = ce_pipe("live");
-        let (serve, _claim) = crate::ui::desktop_protocol::rqhost::RqServe::start(&endpoint)
-            .unwrap_or_else(|e| panic!("serve 替身启动失败: {e:?}"));
-        let target = ClientTarget::Desktop {
-            endpoint: endpoint.clone(),
-            app_name: "t".to_string(),
-        };
-        let (per_app, _app_end) = match connect(&target, "t", ce_render()) {
-            Ok(v) => v,
-            Err(e) => panic!("adopt 失败: {e}"),
-        };
-        assert!(!per_app.is_empty(), "per-app 管道名回传");
-        assert!(
-            per_app != endpoint,
-            "转连 per-app 管道（非 well-known 本名）"
-        );
-        serve.stop(&endpoint);
-    }
-
-    /// PLAN-074 T-01 红线（OS063 DG-1 复现钉）：VM 组件 + `ClientTarget::Broker`
-    /// 孵化全链——真实 DesktopSession broker（进程内 harness，t3 同款真实管道）
-    /// 收纳 incubation 后，宿主 `attach_pending_incubations` 预算内必须达
-    /// Active + wid 落地。T-02 定案：修复前红根因 = 宿主 ResolveAndAttach
-    /// 组件解析臂静默弃臂（harness 未注册 app_resolver → 不回 Welcome →
-    /// 预算耗尽）——incubate 合同 = 宿主经注册表装载，harness 按合同注册
-    /// （同 `enable_broker_incubates_into_real_session` 形）后此测必须绿；
-    /// 错名臂具名失败由 V-04 负控（session.rs 测试）钉住。
-    #[test]
-    fn p074_broker_incubate_vm_client_attach_active() {
-        use crate::ui::session::DesktopSession;
-        use std::sync::atomic::AtomicBool;
-        use std::time::{Duration, Instant};
-
-        let broker_pipe = format!("autodesk-broker-p074-{}", std::process::id());
-        let mut session = DesktopSession::__test_session();
-        session.__test_open_desktop();
-        // incubate 合同（宿主注册表装载）：harness 注册同名 app——与客户端
-        // Hello 的 app_name 一致（生产 = 桌面注册表 id）。
-        let code = r#"widget t { view { text "p074 attach probe" } }"#.to_string();
-        session.desktop.app_resolver = Some(std::sync::Arc::new(move |name: &str| {
-            if name == "p074attach" {
-                Some(crate::ui::session::LaunchSpec {
-                    media_root: None,
-                    photo_root: None,
-                    back_entry: None,
-                    code: code.clone(),
-                    source_path: None,
-                    title: Some("p074".into()),
-                    name: None,
-                    daemon: None,
-                    back_root: None,
-                    fit: false,
-                    exe: None,
-                    opens: Vec::new(),
-                    render_decl: None,
-                })
-            } else {
-                None
-            }
-        }));
-        session.enable_broker(&broker_pipe, std::sync::Arc::new(AtomicBool::new(false)));
-
-        // 客户端臂：VM 组件 + Broker target（run_dynamic_client 阻塞至
-        // EOF——独立线程；exit-on-EOF 由宿主 drop 收口）。组件在客户端线程
-        // 内构建（DynamicComponent 非 Send——真实 CLI 形态即进程内装载）。
-        let client_thread = std::thread::spawn(move || {
-            let client_src = r#"widget t { view { text "p074 attach probe" } }"#;
-            let component = crate::build_dynamic_component(client_src, None).expect("build");
-            let opts = ClientOpts {
-                app_name: "p074attach".to_string(),
-                title: "p074".to_string(),
-                width: 480.0,
-                height: 320.0,
-                frame_mode: FrameMode::Commands,
-                auto_downgraded: false,
-                remote: true,
-            };
-            let target = ClientTarget::Broker {
-                broker_pipe: broker_pipe.clone(),
-            };
-            let _ = run_dynamic_client(component, opts, target);
-        });
-
-        // 宿主臂：等 pending（客户端 connect + incubate 记录）→ attach 预算。
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while session.pending_incubations() == 0 {
-            assert!(Instant::now() < deadline, "10s 内客户端未发起孵化请求");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        session.attach_pending_incubations(5000);
-        assert_eq!(
-            session.broker_clients.len(),
-            1,
-            "attach 必须落地（DG-1 修复判据：预算内 Active + wid）"
-        );
-        let client = session.broker_clients.values().next().unwrap();
-        assert!(client.wid.is_some(), "attach 必须开虚拟窗");
-        assert!(
-            client.endpoint.state == crate::ui::desktop_protocol::endpoint::HostState::Active,
-            "端点必须达 Active（宿主必须收到客户端 Hello 后续握手）"
-        );
-
-        // 收尾：宿主 drop → EOF → 客户端线程 exit-on-EOF 自退。
-        drop(session);
-        if let Err(e) = client_thread.join() {
-            eprintln!("[p074-client] thread PANIC: {e:?}");
-        }
-    }
-
-    /// PLAN-075 T-01/T-02（DG-2）：attach 预算 env 档——延迟 Hello 客户端
-    /// （手动 transport，确定性）默认 5000 档必失败；env 大档必成功；
-    /// 非法/0/缺席 = 5000。env 恐慌安全还原（autocenter 同律）。
-    #[test]
-    fn p075_attach_budget_env_tiers() {
-        use crate::ui::desktop_protocol::broker;
-        use crate::ui::session::DesktopSession;
-        use std::sync::atomic::AtomicBool;
-        use std::time::{Duration, Instant};
-
-        let key = "AUTO_BROKER_ATTACH_BUDGET_MS";
-        let mut prev = std::env::var(key).ok();
-        let restore = |v: Option<String>| match v {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        };
-        let run_case = |tag: &str, delay_ms: u64| -> bool {
-            let broker_pipe = format!("autodesk-broker-p075-{}-{}", tag, std::process::id());
-            let mut session = DesktopSession::__test_session();
-            session.__test_open_desktop();
-            // incubate 合同（宿主注册表装载）：harness 注册同名 app——与
-            // 客户端 Hello 的 app_name 一致（PLAN-074 T-02 同律）。
-            let code = r#"widget t { view { text "p075 budget probe" } }"#.to_string();
-            session.desktop.app_resolver = Some(std::sync::Arc::new(move |name: &str| {
-                if name == "p075" {
-                    Some(crate::ui::session::LaunchSpec {
-                        media_root: None,
-                        photo_root: None,
-                        back_entry: None,
-                        code: code.clone(),
-                        source_path: None,
-                        title: Some("p075".into()),
-                        name: None,
-                        daemon: None,
-                        back_root: None,
-                        fit: false,
-                        exe: None,
-                        opens: Vec::new(),
-                        render_decl: None,
-                    })
-                } else {
-                    None
-                }
-            }));
-            session.enable_broker(&broker_pipe, std::sync::Arc::new(AtomicBool::new(false)));
-            let bp = broker_pipe.clone();
-            let cli = std::thread::spawn(move || {
-                let render = broker::RequestedRender {
-                    mode: FrameMode::Commands,
-                    auto_downgraded: false,
-                };
-                let (_name, mut end) =
-                    broker::request_incubation_render(&bp, "p075", render, 3000).expect("incubate");
-                std::thread::sleep(Duration::from_millis(delay_ms));
-                let src =
-                    crate::build_dynamic_component(r#"widget t { view { text "p075" } }"#, None)
-                        .expect("build");
-                let mut app = crate::ui::desktop_protocol::endpoint::AppEndpoint::new(
-                    crate::ui::desktop_protocol::headless::HeadlessFrameSource::new(
-                        src, 480.0, 320.0,
-                    ),
-                    "p075",
-                    "p075",
-                    480.0,
-                    320.0,
-                );
-                let hello = app.connect().expect("hello");
-                let _ = end.send(&hello);
-                let _ = end.recv_wait(1500);
-            });
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while session.pending_incubations() == 0 {
-                assert!(Instant::now() < deadline, "20s 无孵化请求");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let attached = !session
-                .attach_pending_incubations(DesktopSession::broker_attach_budget_ms())
-                .is_empty();
-            session.shutdown_broker();
-            drop(session);
-            if let Err(e) = cli.join() {
-                eprintln!("[p075] client thread PANIC: {e:?}");
-            }
-            attached
-        };
-
-        // ①默认档：延迟 5.2s > 5000ms = 必失败（零行为变化钉）。
-        restore(None);
-        assert!(
-            !run_case("default", 5_200),
-            "默认 5000 档：延迟 Hello 5.2s 必须失败"
-        );
-        // ②大档（env 15000）：5.2s < 15s = 必成功（接线前红）。
-        restore(Some("15000".to_string()));
-        assert!(run_case("big", 5_200), "env 15000 档：延迟 5.2s 必须成功");
-        // ③非法/④0 档：= 5000 → 失败。
-        restore(Some("garbage".to_string()));
-        assert!(!run_case("bad", 5_200), "非法 env = 5000 原值");
-        restore(Some("0".to_string()));
-        assert!(!run_case("zero", 5_200), "0 视为非法回落 5000");
-        // ⑤解析单点三态。
-        restore(Some("30000".to_string()));
-        assert_eq!(DesktopSession::broker_attach_budget_ms(), 30_000);
-        restore(Some("abc".to_string()));
-        assert_eq!(DesktopSession::broker_attach_budget_ms(), 5_000);
-        restore(None);
-        assert_eq!(DesktopSession::broker_attach_budget_ms(), 5_000);
-        restore(prev.take());
-    }
-}
-
-/// native 轨三态 → 二态分派（Plan 020 T-04）。**PLAN-032 T-06 翻转**
-///（ramp v3 数据门达标——2026-09-19 复测 judged 22/22 = 100% ≥ 95%，
-/// 六缺项全清偿：012 SelfCenter / 018·041 hidden / 018·021 定位族
-///（absolute 真渲 + fixed/sticky 降级放行）/ 024 样式 grid / 046
 /// tabs kind；报告 `docs/plans/reports/p032-native-flip-row.md`）：
 /// native `Auto` 缺省 = **queue**（Covered → Commands；翻转前 025-032
 /// 期间缺省 independent——026/029 两复测未达标的在案裁定由 p032 收
@@ -659,5 +242,75 @@ where
             );
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::desktop_protocol::endpoint::FrameSource;
+    fn ce_pipe(tag: &str) -> String {
+        format!(
+            "{}-ce-{tag}-{}",
+            crate::ui::desktop_protocol::rqhost::RQHOST_PIPE,
+            std::process::id()
+        )
+    }
+
+    fn ce_render() -> broker::RequestedRender {
+        broker::RequestedRender {
+            mode: FrameMode::Commands,
+            auto_downgraded: false,
+        }
+    }
+
+    /// AC-03（不孵化语义·缺度态）：desktop 端点缺席 = 干净报错提示先启动
+    /// 虚拟桌面——`adopt` 本就只连不孵（无 spawn 分支可进），报错即全部
+    /// 语义；孵化不发生在此结构性可见（connect 无 spawner 注入点）。
+    #[test]
+    fn desktop_connect_absent_endpoint_errs_clean() {
+        let endpoint = ce_pipe("absent");
+        let target = ClientTarget::Desktop {
+            endpoint: endpoint.clone(),
+            app_name: "t".to_string(),
+        };
+        // Ok 侧 Transport 非 Debug——match 取 Err（勿 unwrap_err）。
+        let err = match connect(&target, "t", ce_render()) {
+            Ok(_) => panic!("缺席端点不应连上（不孵化语义）"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("请先启动虚拟桌面") && err.contains(&endpoint),
+            "报错须含端点名与先启动桌面提示：{err}"
+        );
+        // 宿主亡策略同 rqhost：exit-on-EOF（reconnect=None）。
+        assert!(
+            reconnect_for(&target, "per-app".into()).is_none(),
+            "Desktop 档 = exit-on-EOF（None）"
+        );
+    }
+
+    /// AC-03（不孵化语义·在度态）：进程内 RqServe 替身（rqhost 测试同款
+    /// 形态）——端点在位 = adopt 全链通（rendezvous→per-app 转连），连接
+    /// 语义与 Rqhost 同构的单元级证据。
+    #[test]
+    fn desktop_connect_adopts_live_serve() {
+        let endpoint = ce_pipe("live");
+        let (serve, _claim) = crate::ui::desktop_protocol::rqhost::RqServe::start(&endpoint)
+            .unwrap_or_else(|e| panic!("serve 替身启动失败: {e:?}"));
+        let target = ClientTarget::Desktop {
+            endpoint: endpoint.clone(),
+            app_name: "t".to_string(),
+        };
+        let (per_app, _app_end) = match connect(&target, "t", ce_render()) {
+            Ok(v) => v,
+            Err(e) => panic!("adopt 失败: {e}"),
+        };
+        assert!(!per_app.is_empty(), "per-app 管道名回传");
+        assert!(
+            per_app != endpoint,
+            "转连 per-app 管道（非 well-known 本名）"
+        );
+        serve.stop(&endpoint);
     }
 }

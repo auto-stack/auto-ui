@@ -94,7 +94,7 @@ impl<M> TextInputCallback<M> {
 /// 收 `(x, y)` **组件局部逻辑坐标**(coords 声明的 viewBox 系;缺省时为
 /// bounds 局部物理 px——raw 模式),返回消息。坐标换算在引擎层完成
 /// (iced PointerArea widget / vue 生成端内联表达式),组件代码不感知屏幕。
-use crate::ui::interpreter::DynamicMessage;
+use crate::ui::event_router::DynamicMessage;
 
 pub struct PointerMoveHandler<M> {
     callback: Arc<dyn Fn(f32, f32) -> M + Send + Sync>,

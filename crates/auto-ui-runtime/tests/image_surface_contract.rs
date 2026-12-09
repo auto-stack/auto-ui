@@ -1,14 +1,9 @@
 //! Cross-generator contract coverage for Plan 547 ImageSurface.
 //!
 //! The fixture is parsed once through the regular file driver, then the same
-//! extracted AuraWidget is consumed by the VM builder and Rust generator while
-//! the file driver also supplies the Vue output. This keeps all three checks
-//! tied to one source contract rather than three hand-built test trees.
+//! extracted AuraWidget is consumed by the Rust and Vue generators, keeping both
+//! checks tied to one source contract.
 
-
-use auto_ui_runtime::ui::aura_view_builder::AuraViewBuilder;
-use auto_ui_runtime::ui::view::View;
-use auto_ui_runtime::ui::vm_bridge::VmBridge;
 use auto_ui_compiler::ui_gen::{generate_component_from_file, BackendGenerator, ComponentGenOptions, RustGenerator};
 
 fn fixture_path() -> std::path::PathBuf {
@@ -30,67 +25,6 @@ fn image_surface_contract_is_preserved_across_generators() {
         .iter()
         .find(|widget| widget.name == "ImageViewer")
         .expect("ImageViewer widget");
-
-    // VM builder: scalar props, media URI and all five typed callbacks survive
-    // Aura extraction and DynamicMessage conversion.
-    let bridge = VmBridge::new(widget).expect("VM bridge");
-    let view = AuraViewBuilder::new(&bridge, &widget.name).build(&widget.view_tree);
-    let View::ImageSurface {
-        src,
-        alt,
-        width,
-        height,
-        quality,
-        fit,
-        zoom,
-        offset_x,
-        offset_y,
-        rotation,
-        filter,
-        on_error: Some(on_error),
-        on_loaded: Some(on_loaded),
-        on_wheel: Some(on_wheel),
-        on_pan: Some(on_pan),
-        on_double_click: Some(on_double_click),
-        ..
-    } = view
-    else {
-        panic!("fixture did not build an ImageSurface: {view:?}");
-    };
-    assert_eq!(src, "/api/__auto/media/demo/7");
-    assert_eq!(alt, "hero");
-    assert_eq!((width, height, quality), (640, 480, 80));
-    assert_eq!(fit, "width");
-    assert_eq!((zoom, offset_x, offset_y, rotation), (1.25, 12.5, -4.0, 90));
-    assert_eq!(filter, "linear");
-
-    let event_name = |message: auto_ui_runtime::ui::interpreter::DynamicMessage| match message {
-        auto_ui_runtime::ui::interpreter::DynamicMessage::Typed { event_name, .. } => event_name,
-        other => panic!("expected typed ImageSurface callback, got {other:?}"),
-    };
-    assert_eq!(event_name(on_error), "ImageFailed");
-    assert_eq!(event_name(on_loaded), "ImageLoaded");
-    // PLAN-089 T-02: 输入三臂改载荷回调。fixture 绑定为无参形态
-    // （`onwheel: .ZoomAt`），事件期零载荷派发——与 Vue「空声明 → 无参
-    // 调用」同语义；载荷路径（declared 参数形态）由 aura_view_builder
-    // 单测覆盖（image_surface_vm_builder）。
-    use auto_ui_runtime::ui::iced::image_surface_input::ImageSurfaceCarry;
-    assert_eq!(
-        event_name(on_wheel.call(ImageSurfaceCarry::Wheel { delta_y: -1.0, x: 1.0, y: 2.0 })),
-        "ZoomAt"
-    );
-    assert_eq!(
-        event_name(on_pan.call(ImageSurfaceCarry::Pan {
-            dx: 3.0,
-            dy: 4.0,
-            phase: auto_ui_runtime::ui::iced::image_surface::ImageSurfacePanPhase::Move,
-        })),
-        "PanBy"
-    );
-    assert_eq!(
-        event_name(on_double_click.call(ImageSurfaceCarry::DoubleClick { x: 5.0, y: 6.0 })),
-        "ToggleFit"
-    );
 
     // Rust generator: the same fixture emits the backend-neutral constructor,
     // live state bindings, transform props and all event hooks.

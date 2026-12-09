@@ -396,8 +396,8 @@ pub fn run_vue_flow(
         std::env::var_os("AUTO_IMAGE_VIEWER_ROOT").as_deref().map(Path::new).map(|root| {
             let back_entry = auto_lang_core::config::resolve_back_api(root_dir)
                 .ok_or_else(|| AutoError::from("Image Viewer requires its back/api.at"))?;
-            auto_ui_runtime::back_proxy::start_file_viewer(
-                auto_ui_runtime::back_proxy::SessionSpec { app_id: project.name.clone(), back_entry },
+            auto_ui_runtime::native_proxy::start_file_viewer(
+                auto_ui_runtime::native_proxy::SessionSpec { app_id: project.name.clone(), back_entry },
                 root, &project.front_dir,
             ).map_err(|error| AutoError::from(format!("Image Viewer grant: {error}")))
         }).transpose()?
@@ -462,8 +462,8 @@ pub fn run_vue_flow(
 
 fn start_file_browser(
     project: &Path, output: &Path, directory: &Path,
-) -> AutoResult<auto_ui_runtime::back_proxy::BrowserFileServer> {
-    use auto_ui_runtime::back_proxy::{start_file_browser_with_writes, SessionSpec};
+) -> AutoResult<auto_ui_runtime::native_proxy::BrowserFileServer> {
+    use auto_ui_runtime::native_proxy::{start_file_browser_with_writes, SessionSpec};
 
     let back_entry = auto_lang_core::config::resolve_back_api(project)
         .ok_or_else(|| AutoError::from("File Manager requires its back/api.at"))?;
@@ -502,8 +502,8 @@ pub fn start_gallery_back_proxy(project_dir: &Path) -> Option<u16> {
     let Ok(apps_dir) = gallery_apps_dir(project_dir) else {
         return None;
     };
-    let mut sessions: Vec<auto_ui_runtime::back_proxy::SessionSpec> = Vec::new();
-    let native_media: Vec<auto_ui_runtime::back_proxy::NativeMediaApp> =
+    let mut sessions: Vec<auto_ui_runtime::native_proxy::SessionSpec> = Vec::new();
+    let native_media: Vec<auto_ui_runtime::native_proxy::NativeMediaApp> =
         gallery_rows_via_cache(&apps_dir, true)
             .into_iter()
             .filter_map(|row| {
@@ -515,10 +515,13 @@ pub fn start_gallery_back_proxy(project_dir: &Path) -> Option<u16> {
                     .join("src")
                     .join("back")
                     .join("api.at");
-                // PLAN-037 T-02: 谓词（back_needs_session）随 UI 运行域在
-                // auto-ui-runtime 公开（814-B 迁移，815 T-05 消费）。
                 let needs_session = std::fs::read_to_string(&back_api)
-                    .map(|c| auto_ui_runtime::ui::back_provision::back_needs_session(&c))
+                    .map(|c| {
+                        c.contains("~Stream")
+                            || c.contains("~Promise")
+                            || c.contains("#[api")
+                            || c.lines().any(|l| l.trim_start().starts_with("use auto."))
+                    })
                     .unwrap_or(false);
                 // Plan 672 条目 4: fullstack 档（普通 #[api] CRUD）同样建
                 // session——VM 臂此前靠 inproc 合并编译 CALL 面消费（谓词原
@@ -532,7 +535,7 @@ pub fn start_gallery_back_proxy(project_dir: &Path) -> Option<u16> {
                 // 数据冻结真身之二，与 N2 死亡窗口叠加）。
                 let routable_session = row.routable && back_api.is_file();
                 if (needs_session || fullstack_session || routable_session) && back_api.is_file() {
-                    sessions.push(auto_ui_runtime::back_proxy::SessionSpec {
+                    sessions.push(auto_ui_runtime::native_proxy::SessionSpec {
                         app_id: row.id.clone(),
                         back_entry: back_api,
                     });
@@ -540,7 +543,7 @@ pub fn start_gallery_back_proxy(project_dir: &Path) -> Option<u16> {
                 if !(row.loadable || row.fullstack || row.route_stub) {
                     return None;
                 }
-                Some(auto_ui_runtime::back_proxy::NativeMediaApp {
+                Some(auto_ui_runtime::native_proxy::NativeMediaApp {
                     app_id: row.id.clone(),
                     media_root: pac_media_root(&row.pac),
                 })
@@ -551,18 +554,14 @@ pub fn start_gallery_back_proxy(project_dir: &Path) -> Option<u16> {
     }
     let app_count = native_media.len();
     let session_count = sessions.len();
-    let config = auto_ui_runtime::back_proxy::BackProxyConfig {
+    let config = auto_ui_runtime::native_proxy::BackProxyConfig {
         port: 0,
         sessions,
-        // PLAN-675 T-08: lazy 档——点开 demo 即载对应会话（全量预装载
-        // 赶不上点击：走查实证 N2 死亡窗口内路由 demo 会话永远轮空，
-        // 且 12 家 VM 常驻改为按访问付费更省）。
         lazy_sessions: true,
         native_media,
-        // PLAN-043 Part 1: ui-gallery 当前无 photo 声明者——空表。
         native_photos: Vec::new(),
     };
-    match auto_ui_runtime::back_proxy::start(config) {
+    match auto_ui_runtime::native_proxy::start(config) {
         Ok(proxy) => {
             let base = format!("http://127.0.0.1:{}", proxy.port);
             set_gallery_proxy_root(Some(base.clone()));

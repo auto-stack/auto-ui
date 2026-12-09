@@ -90,7 +90,6 @@ native-dnd = ["dep:windows-core"]
 doc-surface = ["dep:wry"]
 
 [dependencies]
-auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
 auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }
 # PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
@@ -298,10 +297,6 @@ required-features = ["ui-iced"]
 name = "p023_probe"
 
 [[example]]
-name = "plan804_real_host"
-required-features = ["ui-iced"]
-
-[[example]]
 name = "regen_page"
 required-features = ["ui-iced"]
 
@@ -315,10 +310,6 @@ required-features = ["ui-iced"]
 
 [[example]]
 name = "ui_counter"
-required-features = ["ui-iced"]
-
-[[example]]
-name = "ui_dual_app"
 required-features = ["ui-iced"]
 
 [[example]]

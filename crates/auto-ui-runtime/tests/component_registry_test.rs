@@ -328,23 +328,9 @@ fn package_families_modeled() {
         .contains(&"CarouselDemo".to_string()));
 }
 
-/// Plan 435 P8-6(D13):桌面端接入 —— ①WidgetRegistry 折叠桥接(kebab tag
-/// 命中 Pascal widget,与 vue map_tag 同语义);②包组件可经
-/// load_package 的 full_widgets 注册进 WidgetRegistry(视图 + decl)。
+/// Plan 435 P8-6(D13): 包组件全量对:视图 + decl 齐备（`WidgetRegistry` VM 桥接已随 PLAN-1316 退役）
 #[test]
 fn desktop_registry_bridges_package_components() {
-    use auto_ui_runtime::ui::widget_registry::WidgetRegistry;
-
-    // ① 折叠桥接(ui feature 门控:WidgetRegistry 在 iced 后端)
-    {
-        let mut reg_ui = WidgetRegistry::new();
-        reg_ui.register(minimal_widget("CopyButton"));
-        assert!(reg_ui.get("CopyButton").is_some(), "精确命中");
-        assert!(reg_ui.get("copy-button").is_some(), "kebab 折叠命中");
-        assert!(reg_ui.get("Copy-Button").is_some(), "混合折叠命中");
-    }
-
-    // ② 包组件全量对:视图 + decl 齐备
     let components = gallery_or_skip!();
     let mut reg = ComponentRegistry::new();
     let pkg = reg

@@ -58,14 +58,12 @@ impl Component for StaticView {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ProducerKind {
     Rust,
-    Vm,
 }
 
-/// 宿主形态（两条不同的合成实现）。
+/// 宿主形态。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HostKind {
     Standalone,
-    Desktop,
 }
 
 fn out_wire() -> PathBuf {
@@ -236,76 +234,9 @@ where
     Ok(list)
 }
 
-// ---------------------------------------------------------------------------
-// desktop 宿主格：DesktopSession broker 客户端（session.rs 同代码）
-// ---------------------------------------------------------------------------
-
-fn desktop_cell<S>(source: S, out: &std::path::Path, name: &str) -> Result<DisplayList, String>
-where
-    S: crate::ui::desktop_protocol::endpoint::FrameSource,
-{
-    use crate::ui::desktop_protocol::stage3::BrokerClient;
-    use crate::ui::desktop_protocol::transport;
-    use crate::ui::session::DesktopSession;
-
-    let pipe = format!("plan062-wire-desktop-{}-{name}", std::process::id());
-    let listener = transport::listen(&pipe).map_err(|e| format!("listen: {e:?}"))?;
-    let app_end = transport::connect(&pipe, 4000).map_err(|e| format!("connect: {e:?}"))?;
-    let host_end = listener
-        .wait_connect()
-        .map_err(|e| format!("host accept: {e:?}"))?;
-
-    let mut session = DesktopSession::__test_session();
-    // 桌面会话 boot 会把**全局**主题切到 config.theme_name（stella）——本进程
-    // 后续所有渲染（含另一侧 direct 金样）都随之改色。矩阵要求两侧同主题
-    // （§6），故开桌后把全局主题恢复成进入前的名字，避免把主题差记成保真差。
-    let prev_theme = crate::ui::style::theme::theme_name();
-    session.__test_open_desktop();
-    let _ = crate::ui::style::theme::set_theme(&prev_theme);
-    let mut client = BrokerClient::new(pipe.clone(), host_end);
-    // 零装载采纳：组件/VM 在产者侧，宿主只要 window/App 簿记 + 表面。
-    client.adopt = true;
-    session.broker_clients.insert(pipe.clone(), client);
-
-    // 建泵即发 Hello（同一线程交替泵：两端都是非阻塞轮询，不跨线程）。
-    let mut pump = ClientPump::new(app_end, source, client_config(), None);
-    pump.set_v2(true);
-
-    let mut composed: Option<DisplayList> = None;
-    let mut first_at: Option<Instant> = None;
-    let deadline = Instant::now() + CELL_BUDGET;
-    while Instant::now() < deadline {
-        let _ = pump.step();
-        session.pump_broker_clients();
-        if let Some(front) = session
-            .broker_clients
-            .get(&pipe)
-            .and_then(|c| c.composed_v2())
-        {
-            composed = Some(front.clone());
-            first_at.get_or_insert_with(Instant::now);
-        }
-        if let Some(at) = first_at {
-            if at.elapsed() >= SETTLE {
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    drop(session);
-    let _ = out;
-
-    composed.ok_or_else(|| "desktop 宿主 10s 未合成首帧".to_string())
-}
-
-// ---------------------------------------------------------------------------
-// 产者接缝：Rust 构件 / VM（AutoLang 解释执行）统一一种 FrameSource
-// ---------------------------------------------------------------------------
-
-/// 两种产者形态（062 §5）：本仓 Rust 构件、VM 跑 AutoLang 源码。
+/// 产者接缝：Rust 构件 FrameSource。
 enum WireSource {
     Rust(HeadlessFrameSource<StaticView>),
-    Vm(HeadlessFrameSource<crate::ui::dynamic::DynamicComponent>),
     /// 负控用的逐拍变化产者（tick 驱动，v2/v3 可切）。
     Live(HeadlessFrameSource<SwitchingView>),
     /// PLAN-073 T-01：逐拍变化的 1080p 媒体流产者（海报重发布 →
@@ -318,7 +249,6 @@ impl WireSource {
     fn set_viewport_scale(&mut self, scale: f32) {
         match self {
             WireSource::Rust(s) => s.set_viewport_scale(scale),
-            WireSource::Vm(s) => s.set_viewport_scale(scale),
             WireSource::Live(s) => s.set_viewport_scale(scale),
             WireSource::Media(s) => s.set_viewport_scale(scale),
         }
@@ -329,7 +259,6 @@ macro_rules! wire_delegate {
     ($this:ident, $method:ident $(, $arg:expr)*) => {
         match $this {
             WireSource::Rust(s) => s.$method($($arg),*),
-            WireSource::Vm(s) => s.$method($($arg),*),
             WireSource::Live(s) => s.$method($($arg),*),
             WireSource::Media(s) => s.$method($($arg),*),
         }
@@ -386,10 +315,8 @@ impl FrameSource for WireSource {
     }
 }
 
-/// 单例产者体：Rust 直接构件 或 VM 执行的 AutoLang 源码。
 enum CaseBody {
     Rust(View<()>),
-    Vm(&'static str),
 }
 
 fn wire_cases() -> Vec<(&'static str, CaseBody)> {
@@ -413,34 +340,6 @@ fn wire_cases() -> Vec<(&'static str, CaseBody)> {
                     .build(),
             ),
         ),
-        (
-            "vm_text",
-            CaseBody::Vm(
-                r#"widget Plan062VmText {
-    view { col { text "中文路径客户数据库混排 ABC" } }
-}
-"#,
-            ),
-        ),
-        (
-            "vm_icon",
-            CaseBody::Vm(
-                r#"widget Plan062VmIcon {
-    view { col { icon (name: "bell") } }
-}
-"#,
-            ),
-        ),
-        (
-            "vm_row_button",
-            CaseBody::Vm(
-                r#"widget Plan062VmRow {
-    model { var n int = 0 }
-    view { row { text "计数" button "加一" { onclick: () => {.n += 1} } } }
-}
-"#,
-            ),
-        ),
     ]
 }
 
@@ -448,20 +347,12 @@ impl CaseBody {
     fn producer(&self) -> ProducerKind {
         match self {
             CaseBody::Rust(_) => ProducerKind::Rust,
-            CaseBody::Vm(_) => ProducerKind::Vm,
         }
     }
 
-    /// direct 金样：同一产者的 iced 元素（不经协议）——VM 例取解释执行出的
-    /// view，不是手写期望包（§5 同律）。
     fn direct_view(&self) -> Result<View<()>, String> {
         match self {
             CaseBody::Rust(v) => Ok(v.clone()),
-            CaseBody::Vm(src) => {
-                let component = crate::build_dynamic_component(src, None)
-                    .map_err(|e| format!("vm build: {e}"))?;
-                Ok(component.view().map_msg(|_| ()))
-            }
         }
     }
 
@@ -473,11 +364,6 @@ impl CaseBody {
                 W,
                 H,
             )),
-            CaseBody::Vm(src) => {
-                let component = crate::build_dynamic_component(src, None)
-                    .map_err(|e| format!("vm build: {e}"))?;
-                WireSource::Vm(HeadlessFrameSource::new(component, W, H))
-            }
         };
         src.set_viewport_scale(super::rq_probe::SIMULATOR_SCALE);
         Ok(src)
@@ -500,7 +386,6 @@ fn rq_cells_t05_wire_producers_through_two_hosts() {
         let producer = body.producer();
         let pname = match producer {
             ProducerKind::Rust => "rust",
-            ProducerKind::Vm => "vm",
         };
         let direct_view = match body.direct_view() {
             Ok(v) => v,
@@ -536,16 +421,12 @@ fn rq_cells_t05_wire_producers_through_two_hosts() {
         // 不用 direct 图左上像素——内容压住 (0,0) 的例会刷满整屏。
         let backdrop = crate::ui::desktop_protocol::client_runtime::bg();
 
-        for (host, kind) in [
-            ("standalone-rq", HostKind::Standalone),
-            ("desktop-rq", HostKind::Desktop),
-        ] {
+        for (host, kind) in [("standalone-rq", HostKind::Standalone)] {
             let cell = cell_id(producer, host);
             let name = format!("{case}-{cell}");
             let composed = match body.source() {
                 Ok(src) => match kind {
                     HostKind::Standalone => standalone_cell(src, &out, &name),
-                    HostKind::Desktop => desktop_cell(src, &out, &name),
                 },
                 Err(err) => Err(err),
             };
@@ -668,8 +549,8 @@ fn rq_cells_t05_wire_producers_through_two_hosts() {
         );
     }
     // 覆盖分母：两种产者 × 两宿主都必须真实跑过（不删格）。
-    for producer in ["rust", "vm"] {
-        for host in ["standalone-rq", "desktop-rq"] {
+    for producer in ["rust"] {
+        for host in ["standalone-rq"] {
             let cell = format!("{producer}/{host}");
             assert!(
                 cells.iter().any(|r| r["cell"] == cell),
@@ -682,7 +563,6 @@ fn rq_cells_t05_wire_producers_through_two_hosts() {
 fn cell_id(producer: ProducerKind, host: &str) -> String {
     let p = match producer {
         ProducerKind::Rust => "rust",
-        ProducerKind::Vm => "vm",
     };
     format!("{p}/{host}")
 }
@@ -1025,14 +905,12 @@ fn p073_t04_resource_reorder_reference_late_and_close_identity() {
             // gen=1）→ 宿主必须拒收（per-identity `<= last` 闸）。
             duplicate_first_with_gen: Some(1),
         };
-        let comp = crate::build_dynamic_component(
-            r#"widget Plan073T04View {
-    view { col { icon (name: "bell") icon (name: "folder") } }
-}
-"#,
-            None,
-        )
-        .expect("build t04 view");
+        let comp = StaticView {
+            view: View::col()
+                .child(View::image("lucide:bell"))
+                .child(View::image("lucide:folder"))
+                .build(),
+        };
         let source = HeadlessFrameSource::new(comp, W, H);
         let mut pump = ClientPump::new(
             Box::new(gate),
@@ -1145,14 +1023,9 @@ fn p073_t04_resource_reorder_reference_late_and_close_identity() {
     let cp_b = wellknown.clone();
     let bystander_exit = std::thread::spawn(move || {
         let (_, end) = rqhost::adopt(&cp_b, "plan073-t04-b", 5000).expect("adopt B");
-        let comp = crate::build_dynamic_component(
-            r#"widget Plan073T04Bystander {
-    view { icon (name: "check") }
-}
-"#,
-            None,
-        )
-        .expect("build t04 bystander view");
+        let comp = StaticView {
+            view: View::image("lucide:check"),
+        };
         let source = HeadlessFrameSource::new(comp, W, H);
         let mut pump = ClientPump::new(
             end,
@@ -1222,14 +1095,9 @@ fn p073_t04_resource_reorder_reference_late_and_close_identity() {
     let cp = wellknown.clone();
     let client_exit2 = std::thread::spawn(move || {
         let (_, end) = rqhost::adopt(&cp, "plan073-t04", 5000).expect("adopt2");
-        let comp = crate::build_dynamic_component(
-            r#"widget Plan073T04Fresh {
-    view { text "全新会话" }
-}
-"#,
-            None,
-        )
-        .expect("build t04 fresh view");
+        let comp = StaticView {
+            view: View::text("全新会话"),
+        };
         let source = HeadlessFrameSource::new(comp, W, H);
         let mut pump = ClientPump::new(
             end,

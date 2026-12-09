@@ -484,7 +484,7 @@ pub(super) fn highlight_code(
             let (dark, accent) = crate::ui::code_editor::theme::theme_source();
             crate::ui::code_editor::core::highlight::highlight_segments(l, code, dark, &accent)
         }
-        _ => auto_lang_core::vm::shell_bridge::highlight_rgb(code),
+        _ => auto_lang_core::host_runtime::shell_bridge::highlight_rgb(code),
     };
     colored
         .into_iter()
@@ -2531,7 +2531,7 @@ mod plan732_wikilink_payload_tests {
         };
         let iced_msg = IcedMessage::from_dynamic(&msg);
         assert_eq!(iced_msg.widget, "Editor");
-        let (clean, args) = crate::ui::dynamic::decode_payload(&iced_msg.event);
+        let (clean, args) = crate::ui::mcp_types::decode_payload(&iced_msg.event);
         assert_eq!(clean, "OpenWikiLink", "事件名与 PAYLOAD_SEP 不冲突");
         assert_eq!(args.len(), 2, "双实参到齐");
         assert!(
@@ -2553,7 +2553,7 @@ mod plan732_wikilink_payload_tests {
             ],
         };
         let iced_msg = IcedMessage::from_dynamic(&msg);
-        let (clean, args) = crate::ui::dynamic::decode_payload(&iced_msg.event);
+        let (clean, args) = crate::ui::mcp_types::decode_payload(&iced_msg.event);
         assert_eq!(clean, "OpenWikiLink");
         assert!(
             matches!(&args[1], auto_val::Value::Str(s) if s.as_str().is_empty()),
@@ -2678,7 +2678,7 @@ mod plan737_mcp_link_dispatch_tests {
         // 派发腿：**裸键**（MCP 载荷 sk 不带前缀）查表——键幂等归一后同域。
         let msg = ade_link_dispatch_message(key, &act).expect("裸键派发命中");
         assert_eq!(msg.widget, key);
-        let (clean, args) = crate::ui::dynamic::decode_payload(&msg.event);
+        let (clean, args) = crate::ui::mcp_types::decode_payload(&msg.event);
         assert_eq!(clean, "OpenWikiLink");
         assert!(
             matches!(&args[0], auto_val::Value::Str(s) if s.as_str() == "目标页"),

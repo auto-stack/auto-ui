@@ -52,44 +52,6 @@ pub fn read_app_theme_accent(app: &str) -> (Option<String>, Option<String>) {
     (fields.get("theme").cloned(), fields.get("accent").cloned())
 }
 
-/// desktop launch 播种：把配置里的 theme/accent/mode 写进 App **已声明**
-/// 的 state var（`dark_mode` bool / `accent_color` str / `mode` str）。
-/// 语义同 Plan 458 env 播种——只做初始值，运行时交互（点击切换）照旧优先；
-/// 未声明对应 var 的 App 静默跳过；坏值（未知 theme/accent 预设）跳过。
-pub fn seed_app_config(component: &mut crate::ui::dynamic::DynamicComponent, app: &str) {
-    seed_app_config_fields(component, &read_app_config(app));
-}
-
-/// 播种纯逻辑（字段表 → 已声明 var），文件 IO 之外的全部语义；
-/// 单测直接驱动本函数。
-pub fn seed_app_config_fields(
-    component: &mut crate::ui::dynamic::DynamicComponent,
-    fields: &HashMap<String, String>,
-) {
-    if fields.is_empty() {
-        return;
-    }
-    if let Some(t) = fields.get("theme") {
-        if crate::ui::style::theme::THEME_PREFS.contains(&t.as_str())
-            && component.read_state("dark_mode").is_ok()
-        {
-            let _ = component.write_state("dark_mode", auto_val::Value::Bool(t == "dark"));
-        }
-    }
-    if let Some(a) = fields.get("accent") {
-        if crate::ui::style::theme::ACCENT_PRESETS.contains(&a.as_str())
-            && component.read_state("accent_color").is_ok()
-        {
-            let _ = component.write_state("accent_color", auto_val::Value::str(a));
-        }
-    }
-    if let Some(m) = fields.get("mode") {
-        if component.read_state("mode").is_ok() {
-            let _ = component.write_state("mode", auto_val::Value::str(m));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,52 +73,5 @@ mod tests {
         assert!(read_app_config("__plan504_no_such_app__").is_empty());
         let (t, a) = read_app_theme_accent("__plan504_no_such_app__");
         assert!(t.is_none() && a.is_none());
-    }
-
-    /// 播种：theme/accent/mode 写已声明 var；坏预设值跳过；未声明 var
-    /// 静默跳过（不报错不改值）。
-    #[test]
-    fn seed_fields_writes_declared_vars_only() {
-        let src = "widget P {\n    model {\n        var dark_mode bool = true\n        var accent_color str = \"indigo\"\n        var mode str = \"basic\"\n    }\n    view { text \"${.mode}\" }\n}\n";
-        let mut comp = crate::build_dynamic_component(src, None).unwrap();
-        let mut f = HashMap::new();
-        f.insert("theme".to_string(), "light".to_string());
-        f.insert("accent".to_string(), "coral".to_string());
-        f.insert("mode".to_string(), "scientific".to_string());
-        seed_app_config_fields(&mut comp, &f);
-        assert_eq!(
-            comp.read_state("dark_mode").unwrap(),
-            auto_val::Value::Bool(false),
-            "theme=light → dark_mode=false"
-        );
-        assert_eq!(
-            comp.read_state("accent_color").unwrap(),
-            auto_val::Value::str("coral")
-        );
-        assert_eq!(
-            comp.read_state("mode").unwrap(),
-            auto_val::Value::str("scientific")
-        );
-        // 坏 accent 预设跳过（保留上一值）。
-        f.insert("accent".to_string(), "neon".to_string());
-        seed_app_config_fields(&mut comp, &f);
-        assert_eq!(
-            comp.read_state("accent_color").unwrap(),
-            auto_val::Value::str("coral"),
-            "未知预设不覆盖"
-        );
-    }
-
-    /// 未声明对应 var 的 App：播种静默跳过（无 panic、无新 var）。
-    #[test]
-    fn seed_fields_skips_undeclared_vars() {
-        let src = "widget Q {\n    model { var n int = 0 }\n    view { text \"${.n}\" }\n}\n";
-        let mut comp = crate::build_dynamic_component(src, None).unwrap();
-        let mut f = HashMap::new();
-        f.insert("theme".to_string(), "light".to_string());
-        f.insert("mode".to_string(), "scientific".to_string());
-        seed_app_config_fields(&mut comp, &f);
-        assert!(comp.read_state("dark_mode").is_err());
-        assert!(comp.read_state("mode").is_err());
     }
 }

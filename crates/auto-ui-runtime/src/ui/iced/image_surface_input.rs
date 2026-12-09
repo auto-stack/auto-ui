@@ -29,7 +29,7 @@ use super::image_surface::{
     normalize_image_surface_event, ImageSurfaceEvent, ImageSurfaceInputEvent,
     ImageSurfaceInputState, ImageSurfacePanPhase,
 };
-use crate::ui::interpreter::DynamicMessage;
+use crate::ui::event_router::DynamicMessage;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
 use iced::advanced::renderer;
