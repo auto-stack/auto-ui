@@ -1392,6 +1392,10 @@ impl PackageStateEngine {
         Ok((action.message.clone(), outcome))
     }
 
+    pub(super) fn uses_http(&self) -> bool {
+        self.live_package.as_ref().is_some_and(|live| live.uses_http())
+    }
+
     pub(super) fn root_guest_action(
         &self,
         identity: &str,
@@ -1401,7 +1405,8 @@ impl PackageStateEngine {
         let frame = self.slots[self.slot(identity)?].frame.as_deref()?;
         let action = frame.enabled_action(target)?;
         let message = action.message.as_str();
-        (frame.revision == revision
+        (self.uses_http()
+            && frame.revision == revision
             && action.node == self.entry_node
             && action.instance.is_empty()
             && !self.is_host_only_message(message))

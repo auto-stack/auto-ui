@@ -321,10 +321,6 @@ impl A2rGuestEngine {
             .any(|handler| handler.msg.as_deref() == Some(msg))
     }
 
-    pub(super) fn has_widget_http_import(&self) -> bool {
-        self.instances.first().is_some_and(|copy| copy.http_host.is_some())
-    }
-
     pub fn stopped_instances(&self) -> Vec<usize> {
         self.stopped
             .iter()

@@ -5998,9 +5998,11 @@ impl NodeDesktopBridge {
         }
         if matches!(input, PackageEventInput::Activation) {
             if let Some((message, action)) = engine.root_guest_action(id, revision, target) {
-                if self.a2r_overlay.as_ref().is_some_and(|overlay| {
-                    overlay.has_widget_http_import() && overlay.has_handler(message)
-                }) {
+                if self
+                    .a2r_overlay
+                    .as_ref()
+                    .is_some_and(|overlay| overlay.has_handler(message))
+                {
                     let message = message.to_owned();
                     return match input.arguments(action) {
                         Ok(args) => self.dispatch_event(instance, &message, Some(&args)),
@@ -6335,10 +6337,8 @@ impl NodeDesktopBridge {
         let package_checked =
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
-        let project_guest = package_checked
-            && self.a2r_overlay.as_ref().is_some_and(|overlay| {
-                overlay_dispatch && overlay.has_widget_http_import()
-            });
+        let project_guest = overlay_dispatch
+            && matches!(self.engine.as_ref(), Some(BridgeEngine::Package(engine)) if engine.uses_http());
         let guest_before = if project_guest {
             if matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.http_pending(identity)) {
                 return StepOutcome::DispatchRefused(format!(
@@ -9631,17 +9631,9 @@ node BytecodeCounter {
     }
 
     #[test]
-    fn a2r_http_package_click_dispatches_to_rust_and_projects_state() {
-        use super::{NodeDesktopBridge, PackageModuleInput, StepOutcome};
-        use crate::ui::ace_a2r_guest::{A2rGuestEngine, SourceBinding};
+    fn checked_http_root_action_rejects_stale_or_unknown_targets() {
+        use super::{BridgeEngine, NodeDesktopBridge, PackageModuleInput};
 
-        let dir = tempfile::tempdir().unwrap();
-        let api = dir.path().join("api.at");
-        std::fs::write(
-            &api,
-            "#[api(method = \"GET\", path = \"/api/inc\")]\npub fn inc(n int) int { return n + 1 }",
-        )
-        .unwrap();
         let units = vec![PackageModuleInput {
             package: "app".into(),
             version: "1.0.0".into(),
@@ -9661,23 +9653,21 @@ node Probe {
 "#.into(),
             provider: None,
         }];
-        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units.clone(), "app::app", 1, None)
-            .unwrap();
-        bridge.a2r_overlay = Some(
-            A2rGuestEngine::load_package(
-                &units, "app::app", 1, Some(dir.path()), SourceBinding::Require,
-            )
-            .unwrap(),
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units, "app::app", 1, None)
+            .expect("checked HTTP package");
+        bridge.open().expect("open checked window");
+        let Some(BridgeEngine::Package(engine)) = bridge.engine.as_ref() else {
+            panic!("expected checked package");
+        };
+        let identity = &bridge.identities[0];
+        let frame = engine.package_frame(identity).expect("mounted frame");
+        assert_eq!(
+            engine.root_guest_action(identity, frame.revision, 0).map(|(msg, _)| msg),
+            Some("Fetch"),
         );
-        NodeDesktopBridge::attach_app_backend(&mut bridge, Some(api)).unwrap();
-        let session = bridge.open().unwrap();
-        super::push_script_click(session, 0, 0);
-        let outcome = bridge.step();
-        assert!(matches!(outcome, StepOutcome::Dispatched { .. }), "{outcome:?}");
-        let evidence = bridge.evidence();
-        assert_eq!(evidence["guest_dispatches"], 1);
-        assert_eq!(evidence["frames"][0]["states"], serde_json::json!([["out", "41"]]));
-        bridge.close_session().unwrap();
+        assert!(engine.root_guest_action(identity, frame.revision + 1, 0).is_none());
+        assert!(engine.root_guest_action(identity, frame.revision, usize::MAX).is_none());
+        bridge.close_session().expect("close checked window");
     }
 
     #[test]
