@@ -287,16 +287,13 @@ impl std::fmt::Debug for DesktopOptions {
     }
 }
 
-/// Fail-closed desktop runner entry replacing legacy `run_dynamic_desktop_with_options`
-/// after PLAN-1316 retired the in-process `DynamicComponent` / AutoVM desktop session.
+/// Zero-AutoVM desktop runner entry replacing legacy `run_dynamic_desktop_with_options`
+/// using the compiled outproc `shell-pack` shell and ACE child dispatch (`desktop_host`).
 pub fn run_desktop_with_options(opts: DesktopOptions) -> AppResult<String> {
-    if let Some(dir) = opts.shell_pack {
+    if let Some(dir) = opts.shell_pack.clone() {
         crate::ui::shell::set_shell_pack_override(dir);
     }
-    Err(std::io::Error::other(
-        "ace.ui/vm-retired: legacy in-process DynamicComponent desktop session was retired by PLAN-1316; use `ui-desktop --ace-min` or the Vue desktop track (`desktop.ps1 -Track vue`)",
-    )
-    .into())
+    super::desktop_host::run_desktop(opts)
 }
 
 /// Fullscreen variant of [`run_desktop_with_options`].

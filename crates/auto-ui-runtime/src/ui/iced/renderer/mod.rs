@@ -1159,6 +1159,7 @@ pub fn store_input_text(text: &str) {
 // INSPECT_CAPTURE/TEXTAREA_CONTENTS/P725_INPUT_BINDINGS/SpanHighlighter/
 // IntoIcedElement trait）、IcedMessage 与 convert_view_messages、全部测试。
 // 消息序/active 判据/last-owner exit/纹理与 external pin 寿命零改。
+mod desktop_host;
 mod host;
 mod media;
 #[cfg(windows)]
