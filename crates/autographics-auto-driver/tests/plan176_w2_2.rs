@@ -241,7 +241,16 @@ fn plan176_scene_player_physics_witness_and_restart_are_deterministic() {
         (load(&json), load(&png), load(&stats))
     };
     let source = temporary.join("main.at");
-    std::fs::write(&source, SCENE).unwrap();
+    let file_backed = SCENE.replace(
+        "primitive3d marker_mesh {\n            kind: \"box\"\n            width: 0.1\n            height: 0.1\n            depth: 0.1",
+        "model3d marker_mesh {\n            model: marker",
+    );
+    assert_ne!(file_backed, SCENE);
+    let export = "let marker = model3d.glb(\"marker.glb\")\n";
+    std::fs::write(temporary.join("resources.at"), export).unwrap();
+    let glb = include_bytes!("../research/asset-probe/two-parts.glb");
+    std::fs::write(temporary.join("marker.glb"), glb).unwrap();
+    std::fs::write(&source, format!("use resources: marker\n{file_backed}")).unwrap();
     let first = run("a", &[]);
     let second = run("b", &["--tick", "0.1", "--send", "Restart"]);
     assert_eq!(first, second);
@@ -249,9 +258,17 @@ fn plan176_scene_player_physics_witness_and_restart_are_deterministic() {
     let stats: serde_json::Value = serde_json::from_slice(&first.2).unwrap();
     assert_eq!(witness["tick"], 18);
     assert_eq!(witness["body_count"], 3);
-    assert_eq!(stats["draw_calls"], 3);
-    assert_eq!(stats["instances"], 3);
+    assert_eq!(stats["draw_calls"], 4);
+    assert_eq!(stats["instances"], 4);
     assert!(witness["bodies"][0]["position"][1].as_f64().unwrap() < 2.1);
+    let (_, view) = file_backed.split_once("    view-3d {").unwrap();
+    let no_handlers = view.replace(".mark", "0.1");
+    std::fs::write(
+        &source,
+        format!("use resources: marker\nnode World {{\n    view-3d {{{no_handlers}"),
+    )
+    .unwrap();
+    assert_eq!(run("static", &[]), first);
     for file in std::fs::read_dir(&temporary).unwrap() {
         std::fs::remove_file(file.unwrap().path()).unwrap();
     }

@@ -624,12 +624,25 @@ impl AgeSession {
 
     /// Prepare the stopping snapshot before releasing a host-owned surface.
     pub fn stop_checked(&mut self, release: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.stop_with_snapshot(|session| session.observe().map(Some), release)
+    }
+
+    /// Stop a resident scene that already owns its last published observation.
+    pub fn stop_resident_scene(&mut self, release: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.stop_with_snapshot(|_| Ok(None), release)
+    }
+
+    fn stop_with_snapshot(
+        &mut self,
+        observe: impl FnOnce(&Self) -> Result<Option<ObservedAgePackage>, String>,
+        release: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         if !self.active {
             return Ok(());
         }
-        let observed = self.observe()?;
+        let observed = observe(self)?;
         release()?;
-        self.last_observed = Some(observed);
+        self.last_observed = observed;
         self.stopped = true;
         self.active = false;
         self.stops += 1;

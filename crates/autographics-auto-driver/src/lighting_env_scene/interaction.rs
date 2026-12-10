@@ -1,7 +1,8 @@
 //! Common pointer picking and camera state for the lighting-env surface.
 
 use ace_av::age_package::{InteractionEventSession, ObservedCameraController3d};
-use ace_core::source::age_package::{AgePackageCompilation, AgeViewExit};
+use ace_core::source::age_package::{AgePackageCompilation, AgeSceneElement, AgeViewExit};
+use ace_core::source::age_resources::MODEL3D_GLB_SYMBOL;
 use ace_core::source::packages::{PackageModuleInput, PACKAGES_CAPABILITY};
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::camera_controls::{
@@ -38,7 +39,16 @@ impl InteractionProfile {
         if roots.next().is_some() {
             return Err("interaction-camera: entry must name a single view-3d node".into());
         }
-        let events = if root.handler_msgs.is_empty() {
+        let file_backed_physics = root
+            .scene
+            .iter()
+            .any(|row| matches!(row.element, AgeSceneElement::Physics3d(_)))
+            && compiled
+                .description
+                .resources
+                .iter()
+                .any(|resource| resource.op == MODEL3D_GLB_SYMBOL);
+        let events = if root.handler_msgs.is_empty() && !file_backed_physics {
             None
         } else {
             let inputs: Vec<_> = modules

@@ -1151,11 +1151,16 @@ impl LightingEnvSession {
 
     pub fn close(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
         self.check_device(runtime)?;
-        self.session.stop_checked(|| {
+        let release = || {
             runtime
                 .drop_viewed_surface(self.view)
                 .map_err(|error| error.to_string())
-        })?;
+        };
+        if self.interaction.is_some() {
+            self.session.stop_resident_scene(release)?;
+        } else {
+            self.session.stop_checked(release)?;
+        }
         #[cfg(windows)]
         {
             self.ac = None;
