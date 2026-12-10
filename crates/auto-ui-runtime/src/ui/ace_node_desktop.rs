@@ -5996,6 +5996,19 @@ impl NodeDesktopBridge {
                 };
             }
         }
+        if matches!(input, PackageEventInput::Activation) {
+            if let Some((message, action)) = engine.root_guest_action(id, revision, target) {
+                if self.a2r_overlay.as_ref().is_some_and(|overlay| {
+                    overlay.has_widget_http_import() && overlay.has_handler(message)
+                }) {
+                    let message = message.to_owned();
+                    return match input.arguments(action) {
+                        Ok(args) => self.dispatch_event(instance, &message, Some(&args)),
+                        Err(error) => StepOutcome::DispatchRefused(error),
+                    };
+                }
+            }
+        }
         match engine.dispatch_frame(id, revision, target, input) {
             Ok((message, DispatchOutcome::Delivered(states))) => {
                 self.publish_package_frame(instance, &message, states)
@@ -6322,6 +6335,21 @@ impl NodeDesktopBridge {
         let package_checked =
             matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.has_checked_view());
         let package_any = matches!(self.engine.as_ref(), Some(BridgeEngine::Package(_)));
+        let project_guest = package_checked
+            && self.a2r_overlay.as_ref().is_some_and(|overlay| {
+                overlay_dispatch && overlay.has_widget_http_import()
+            });
+        let guest_before = if project_guest {
+            if matches!(self.engine.as_ref(), Some(BridgeEngine::Package(e)) if e.http_pending(identity)) {
+                return StepOutcome::DispatchRefused(format!(
+                    "{:?}",
+                    super::ace_state_bridge::DropReason::HttpBusy
+                ));
+            }
+            self.a2r_overlay.as_ref().and_then(|overlay| overlay.read_all(identity))
+        } else {
+            None
+        };
         // PLAN-113 T-03：宿主桥在引擎派发**之前**镜像消息（app 面惰性
         if let (Some(bridge), Some(states)) =
             (self.sqlite_bridge.as_mut(), states_snapshot.as_ref())
@@ -6342,6 +6370,23 @@ impl NodeDesktopBridge {
             engine.dispatch(identity, msg_name, args)
         };
         match dispatch_result {
+            Ok((DispatchOutcome::Delivered(states), _)) if project_guest => {
+                let Some(BridgeEngine::Package(engine)) = self.engine.as_mut() else {
+                    unreachable!("the guest projects a checked package frame");
+                };
+                let patches = states
+                    .iter()
+                    .filter(|state| !guest_before.as_ref().is_some_and(|row| row.contains(state)))
+                    .filter_map(|(name, value)| Some((name.clone(), value.to_field_value()?)))
+                    .collect::<Vec<_>>();
+                match engine.project_guest_state(identity, &patches) {
+                    Ok(states) => self.publish_package_frame(instance, msg_name, states),
+                    Err(error) => {
+                        self.errors.push(error.clone());
+                        StepOutcome::DispatchRefused(error)
+                    }
+                }
+            }
             Ok((DispatchOutcome::Delivered(states), _)) if package_checked && !overlay_dispatch => {
                 self.publish_package_frame(instance, msg_name, states)
             }
@@ -9583,6 +9628,56 @@ node BytecodeCounter {
         ));
         bridge.close_session().expect("close_session");
         assert!(super::host_session_stats(session).expect("stats").closed);
+    }
+
+    #[test]
+    fn a2r_http_package_click_dispatches_to_rust_and_projects_state() {
+        use super::{NodeDesktopBridge, PackageModuleInput, StepOutcome};
+        use crate::ui::ace_a2r_guest::{A2rGuestEngine, SourceBinding};
+
+        let dir = tempfile::tempdir().unwrap();
+        let api = dir.path().join("api.at");
+        std::fs::write(
+            &api,
+            "#[api(method = \"GET\", path = \"/api/inc\")]\npub fn inc(n int) int { return n + 1 }",
+        )
+        .unwrap();
+        let units = vec![PackageModuleInput {
+            package: "app".into(),
+            version: "1.0.0".into(),
+            id: "app".into(),
+            source: r#"
+node Probe {
+    model { var out int = 0 }
+    msg { Fetch }
+    view { button "Fetch" { onclick: .Fetch } }
+    on {
+        .Fetch -> {
+            let number int = Http.get_json("auto:back:/api/inc?n=40")
+            .out = number
+        }
+    }
+}
+"#.into(),
+            provider: None,
+        }];
+        let mut bridge = NodeDesktopBridge::load_package_leaf_in(units.clone(), "app::app", 1, None)
+            .unwrap();
+        bridge.a2r_overlay = Some(
+            A2rGuestEngine::load_package(
+                &units, "app::app", 1, Some(dir.path()), SourceBinding::Require,
+            )
+            .unwrap(),
+        );
+        NodeDesktopBridge::attach_app_backend(&mut bridge, Some(api)).unwrap();
+        let session = bridge.open().unwrap();
+        super::push_script_click(session, 0, 0);
+        let outcome = bridge.step();
+        assert!(matches!(outcome, StepOutcome::Dispatched { .. }), "{outcome:?}");
+        let evidence = bridge.evidence();
+        assert_eq!(evidence["guest_dispatches"], 1);
+        assert_eq!(evidence["frames"][0]["states"], serde_json::json!([["out", "41"]]));
+        bridge.close_session().unwrap();
     }
 
     #[test]

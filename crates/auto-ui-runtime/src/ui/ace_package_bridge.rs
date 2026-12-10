@@ -99,7 +99,7 @@ impl PackageEventInput {
         }
     }
 
-    fn arguments(self, action: &PackageAction) -> Result<Vec<AceStateValue>, String> {
+    pub(super) fn arguments(self, action: &PackageAction) -> Result<Vec<AceStateValue>, String> {
         let refused = || String::from("ace.desktop.widget-input: invalid host event payload");
         if !self.matches_surface(action) {
             return Err(refused());
@@ -1392,6 +1392,43 @@ impl PackageStateEngine {
         Ok((action.message.clone(), outcome))
     }
 
+    pub(super) fn root_guest_action(
+        &self,
+        identity: &str,
+        revision: u64,
+        target: usize,
+    ) -> Option<(&str, &PackageAction)> {
+        let frame = self.slots[self.slot(identity)?].frame.as_deref()?;
+        let action = frame.enabled_action(target)?;
+        let message = action.message.as_str();
+        (frame.revision == revision
+            && action.node == self.entry_node
+            && action.instance.is_empty()
+            && !self.is_host_only_message(message))
+        .then_some((message, action))
+    }
+
+    fn is_host_only_message(&self, message: &str) -> bool {
+        self.preferences.iter().any(|binding| binding.restore == message)
+            || self.file_open.as_ref().is_some_and(|binding| binding.reply_name() == message)
+            || self.file_mutation.as_ref().is_some_and(|binding| binding.reply_name() == message)
+            || self.file_directory.as_ref().is_some_and(|binding| binding.reply_name() == message)
+    }
+
+    /// Reproject scalars changed by a Rust handler through the checked view.
+    /// The empty message applies the state without dispatching an AV handler.
+    pub(super) fn project_guest_state(
+        &mut self,
+        identity: &str,
+        patches: &[(String, ComponentFieldValue)],
+    ) -> Result<Vec<(String, AceStateValue)>, String> {
+        let index = self.slot(identity).ok_or("checked view is not mounted")?;
+        self.update_live_frame(
+            index,
+            LiveEvent { instance: &[], message: "", args: &[], input: None, record: None, fixture_patches: patches },
+        )
+    }
+
     /// A report of a controlled media element or of a seek bar, for the checked
     /// event the element bound. The report's payload is the argument.
     pub(crate) fn dispatch_media(
@@ -1509,24 +1546,11 @@ impl PackageStateEngine {
             return Err("ace.desktop.file-reply: only the file binding can deliver its reply".into());
         }
         if let Some(live) = &self.live_package {
+            let event = LiveEvent { instance, message, args, input, record, fixture_patches };
             if live.uses_http() {
-                return self.start_http_update(index, LiveEvent { instance, message, args, input, record, fixture_patches });
+                return self.start_http_update(index, event);
             }
-            let slot = &mut self.slots[index];
-            let mount = slot.widget.as_deref().ok_or("checked widget is not mounted")?;
-            let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
-            let revision = previous.revision + 1;
-            let frame = live.update(
-                mount, revision, Some(LiveEvent { instance, message, args, input, record, fixture_patches }),
-                LiveBindings {
-                    file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
-                    mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
-                }, None,
-            )?;
-            let states = frame.states.clone();
-            preferences::save_changes(&self.preferences, &previous.states, &states);
-            slot.publish_frame(frame, Instant::now());
-            return Ok(DispatchOutcome::Delivered(states));
+            return self.update_live_frame(index, event).map(DispatchOutcome::Delivered);
         }
         let mut trial = self.slots[index].clone();
         let values: Vec<_> = args.iter().filter_map(initial_of).collect();
@@ -1543,6 +1567,29 @@ impl PackageStateEngine {
         }
         self.slots[index] = trial;
         Ok(DispatchOutcome::Delivered(states))
+    }
+
+    fn update_live_frame(
+        &mut self,
+        index: usize,
+        event: LiveEvent<'_>,
+    ) -> Result<Vec<(String, AceStateValue)>, String> {
+        let live = self.live_package.as_ref().ok_or("checked live view is unavailable")?;
+        let slot = &mut self.slots[index];
+        let mount = slot.widget.as_deref().ok_or("checked widget is not mounted")?;
+        let previous = slot.frame.as_ref().ok_or("missing checked widget frame")?;
+        let revision = previous.revision + 1;
+        let frame = live.update(
+            mount, revision, Some(event),
+            LiveBindings {
+                file: slot.file_session.as_deref(), directory: self.file_directory.as_ref(),
+                mutation: self.file_mutation.as_ref(), open: self.file_open.as_ref(),
+            }, None,
+        )?;
+        let states = frame.states.clone();
+        preferences::save_changes(&self.preferences, &previous.states, &states);
+        slot.publish_frame(frame, Instant::now());
+        Ok(states)
     }
 
     /// PLAN-1134（T-02）：`uses_http` 包的每个事件都交给该实例的 owner：首个事件
