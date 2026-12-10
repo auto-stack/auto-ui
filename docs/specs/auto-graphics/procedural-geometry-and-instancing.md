@@ -12,7 +12,7 @@
 
 - 7 种原语统一输出右手系逆时针（CCW）绕序三角形、单位外法线与 `[0, 1]` 范围 UV0（存于 `MeshVisual`，按 `spec` 与 `double_sided` 计算确定性 SHA-256 内容键 `source_sha256`）。保留原有 Squash 冻结的 `ground_mesh()` 与 `cylinder_mesh()` 行为不变。
 - GPU 实例化着色器（`instancing.wgsl`）采用每实例 `80B` 存储缓冲（`model: mat4x4<f32>` 64B + `color: vec4<f32>` 16B，颜色按 `inst.color * vert_color` 相乘；原型侧生成白色基础网格以共享同形体缓存），并通过 3×3 伴随余因子矩阵转换非等比缩放法线。
-- 相同几何内容键在同设备 `MeshStore` 中共享，动态帧（`advance` / `step` / `set_instanced_frame`）仅刷新实例存储缓冲，不触发网格顶点/索引重传；每批单次 `draw_indexed(0..index_count, 0, 0..instance_count)`，并在 `Render3dStats` 暴露 `draw_calls` 与 `instances` 供宿主观测。
+- 相同几何内容键在同设备 `MeshStore` 中共享，动态帧（`advance` / `step` / `set_instanced_frame`）仅刷新实例存储缓冲，不触发网格顶点/索引重传；每批单次 `draw_indexed(0..index_count, 0, first..first + instance_count)`，并在 `Render3dStats` 暴露 `draw_calls` 与 `instances` 供宿主观测。
 
 ## 版本化预算与生命周期
 

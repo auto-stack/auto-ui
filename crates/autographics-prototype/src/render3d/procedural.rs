@@ -927,7 +927,7 @@ fn build_capsule(
     let base = positions.len() as u32;
     let rings = profile.len() as u32;
     for (y, ring_r, nr, ny) in &profile {
-        let v_frac = (*y + half_l + radius) / total_h;
+        let v_frac = ((*y + half_l + radius) / total_h).clamp(0.0, 1.0);
         for ix in 0..=radial_segments {
             let u_frac = ix as f32 / radial_segments as f32;
             let theta = u_frac * TAU;

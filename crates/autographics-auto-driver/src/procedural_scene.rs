@@ -402,7 +402,7 @@ fn spec_from_observed(obs: &ObservedPrimitiveSpec) -> Result<PrimitiveSpec, Stri
             radius: obs.radius.unwrap_or(0.5),
             tube: obs.tube.unwrap_or(0.2),
             radial_segments: opt_seg(obs.radial_segments.or(obs.segments), 16)?,
-            tubular_segments: opt_seg(obs.tubular_segments, 24)?,
+            tubular_segments: opt_seg(obs.tubular_segments.or(obs.segments), 24)?,
         },
         other => {
             return Err(format!("invalid procedural geometry: unknown primitive kind `{other}`"));

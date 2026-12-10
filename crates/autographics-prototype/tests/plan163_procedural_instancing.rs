@@ -448,16 +448,30 @@ fn v_admit_life_rejections_preserve_last_good_and_20_lifecycle_rounds() {
     let (after_bad_digest, _, _, _) = runtime.capture(surface, "after_bad").unwrap();
     assert_eq!(baseline_digest, after_bad_digest);
 
-    // Device-epoch mismatch + clear_instancing check
+    // Device-epoch mismatch + clear_instancing check (must bump instanced_revision so SurfaceRuntime redraws)
     let foreign_gpu = GpuDevice::new().unwrap();
     runtime
-        .with_scene3d_mut(surface, |scene, gpu| {
+        .with_scene3d_mut(surface, |scene, _gpu| {
             let err = scene
                 .mesh
                 .set_instanced_frame(&foreign_gpu, Some((valid_frame.clone(), AMBIENT)));
             assert!(err.is_err(), "foreign device epoch must be rejected");
             scene.mesh.clear_instancing();
             assert_eq!(scene.mesh.instanced_buffer_bytes(), 0);
+            assert!(scene.mesh.last_render_stats().is_none());
+        })
+        .unwrap();
+    runtime.frame(None, &Default::default()).unwrap();
+    let cleared_stats = runtime.last_scene_stats(surface).unwrap();
+    assert_eq!(cleared_stats.draw_calls, 0);
+    assert_eq!(cleared_stats.instances, 0);
+    let (cleared_digest, _, _, _) = runtime.capture(surface, "cleared").unwrap();
+    assert_ne!(
+        cleared_digest, baseline_digest,
+        "clear_instancing() must bump revision so SurfaceRuntime re-renders empty sky"
+    );
+    runtime
+        .with_scene3d_mut(surface, |scene, gpu| {
             scene
                 .mesh
                 .set_instanced_frame(gpu, Some((valid_frame.clone(), AMBIENT)))

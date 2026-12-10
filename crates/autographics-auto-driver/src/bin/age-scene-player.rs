@@ -171,7 +171,9 @@ fn run() -> Result<(), String> {
                 "instances": stats.instances,
                 "mesh_uploads": mesh_uploads,
             });
-            fs::write(stats_path, serde_json::to_string_pretty(&payload).unwrap())
+            let json_text =
+                serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
+            fs::write(stats_path, json_text)
                 .map_err(|error| format!("{}: {error}", stats_path.display()))?;
         }
         scene.close(&mut runtime)?;
@@ -292,7 +294,9 @@ fn run() -> Result<(), String> {
             "instances": stats.instances,
             "mesh_uploads": 0,
         });
-        fs::write(stats_path, serde_json::to_string_pretty(&payload).unwrap())
+        let json_text =
+            serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
+        fs::write(stats_path, json_text)
             .map_err(|error| format!("{}: {error}", stats_path.display()))?;
     }
     scene.close(&mut runtime)?;

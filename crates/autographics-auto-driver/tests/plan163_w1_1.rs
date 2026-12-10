@@ -232,5 +232,22 @@ node CliDemo {
     assert_eq!(parsed["instances"], 256);
     assert_eq!(parsed["mesh_uploads"], 1);
 
+    // Negative control: --instancing with --ac-modules must fail closed with named error
+    let out_ac_png = dir.join("out_ac.png");
+    let ac_err = Command::new(exe)
+        .arg(&dir)
+        .arg(&out_ac_png)
+        .arg("--instancing")
+        .arg("--ac-modules")
+        .arg(&dir)
+        .output()
+        .expect("run age-scene-player negative ac check");
+    assert!(!ac_err.status.success());
+    let ac_stderr = String::from_utf8_lossy(&ac_err.stderr);
+    assert!(
+        ac_stderr.contains("instancing.backend-unsupported"),
+        "expected instancing.backend-unsupported, got: {ac_stderr}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

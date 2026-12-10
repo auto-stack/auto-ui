@@ -724,12 +724,12 @@ impl MeshPipeline {
         gpu: &GpuDevice,
         frame: Option<(super::instancing::InstancedFrame, [f32; 3])>,
     ) -> Result<(), RendererError> {
+        if self.device_ordinal != Some(gpu.token().ordinal) {
+            return Err(RendererError::ResourceReleased {
+                key: "foreign instancing device epoch".into(),
+            });
+        }
         if let Some((_, ambient)) = &frame {
-            if self.device_ordinal != Some(gpu.token().ordinal) {
-                return Err(RendererError::ResourceReleased {
-                    key: "foreign instancing device epoch".into(),
-                });
-            }
             if !ambient.iter().all(|v| v.is_finite()) {
                 return Err(RendererError::ReportIo("ambient must be finite".into()));
             }
@@ -1217,8 +1217,8 @@ impl MeshPipeline {
         let shadows = shadows && !self.shadow_sabotage && (self.pbr.is_none() || caster.is_some());
         let light = caster.as_ref().unwrap_or(light);
         // Ensure a depth buffer matching the target.
-        match &self.depth {
-            Some((w, h, _)) if *w == width && *h == height => {}
+        let depth_view = match &self.depth {
+            Some((w, h, view)) if *w == width && *h == height => view.clone(),
             _ => {
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("agp3d depth"),
@@ -1234,14 +1234,11 @@ impl MeshPipeline {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
-                self.depth = Some((
-                    width,
-                    height,
-                    tex.create_view(&wgpu::TextureViewDescriptor::default()),
-                ));
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                self.depth = Some((width, height, view.clone()));
+                view
             }
-        }
-        let depth_view = self.depth.as_ref().unwrap().2.clone();
+        };
 
         // Uniforms.
         let cam_bytes = mat4_bytes(camera_vp);
@@ -1405,6 +1402,8 @@ impl MeshPipeline {
     pub fn clear_instancing(&mut self) {
         self.instancing = None;
         self.instanced_frame = None;
+        self.last_stats = None;
+        self.instanced_revision = self.instanced_revision.wrapping_add(1);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1421,6 +1420,11 @@ impl MeshPipeline {
         store: &MeshStore,
         frame: &super::instancing::InstancedFrame,
     ) -> Result<Render3dStats, RendererError> {
+        if self.device_ordinal != Some(gpu.token().ordinal) {
+            return Err(RendererError::ResourceReleased {
+                key: "foreign instancing device epoch".into(),
+            });
+        }
         self.render_instanced_with(
             gpu.device(),
             gpu.queue(),
@@ -1451,8 +1455,8 @@ impl MeshPipeline {
         store: &MeshStore,
         frame: &super::instancing::InstancedFrame,
     ) -> Result<Render3dStats, RendererError> {
-        match &self.depth {
-            Some((w, h, _)) if *w == width && *h == height => {}
+        let depth_view = match &self.depth {
+            Some((w, h, view)) if *w == width && *h == height => view.clone(),
             _ => {
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("agp3d depth"),
@@ -1468,14 +1472,11 @@ impl MeshPipeline {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
-                self.depth = Some((
-                    width,
-                    height,
-                    tex.create_view(&wgpu::TextureViewDescriptor::default()),
-                ));
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                self.depth = Some((width, height, view.clone()));
+                view
             }
-        }
-        let depth_view = self.depth.as_ref().unwrap().2.clone();
+        };
         if self.instancing.is_none() {
             let gpu_inst = super::instancing::InstancedGpu::new(
                 device,

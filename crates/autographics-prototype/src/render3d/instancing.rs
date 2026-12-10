@@ -300,11 +300,13 @@ impl InstancedGpu {
             first += count;
         }
 
-        if frame.total_instances > self.instance_capacity {
-            let next_cap = frame
-                .total_instances
-                .next_power_of_two()
-                .min(MAX_SURFACE_INSTANCES);
+        let total = first as usize;
+        if total > MAX_SURFACE_INSTANCES {
+            return Err(InstancingError::Budget("surface instances exceed 65536"));
+        }
+
+        if total > self.instance_capacity {
+            let next_cap = total.next_power_of_two().min(MAX_SURFACE_INSTANCES);
             self.instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("agp3d instancing storage"),
                 size: (next_cap * INSTANCE_STRIDE_BYTES) as u64,
@@ -345,8 +347,8 @@ impl InstancedGpu {
         queue.write_buffer(&self.light_buf, 0, &light_bytes);
         uploads.record(48);
 
-        if frame.total_instances > 0 {
-            let mut inst_bytes = Vec::with_capacity(frame.total_instances * INSTANCE_STRIDE_BYTES);
+        if total > 0 {
+            let mut inst_bytes = Vec::with_capacity(total * INSTANCE_STRIDE_BYTES);
             for batch in &frame.batches {
                 for item in &batch.items {
                     let cols = item.model.to_cols_array();
@@ -409,7 +411,7 @@ impl InstancedGpu {
         queue.submit([encoder.finish()]);
         Ok(Render3dStats {
             draw_calls,
-            instances: frame.total_instances as u32,
+            instances: total as u32,
             shadow_enabled: false,
         })
     }
