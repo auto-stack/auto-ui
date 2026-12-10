@@ -818,6 +818,33 @@ impl JsonDecoder<'_> {
     }
 }
 
+/// Decode a named request object into the declared argument types in source
+/// order, using the same record and collection representation as the client.
+pub(crate) fn decode_backend_args(
+    source: &mut String,
+    endpoint: &EndpointContract,
+    types: &[ApiType],
+) -> Result<Vec<String>, String> {
+    let indent = "            ";
+    let mut decoder = JsonDecoder { records: types, next_local: 0 };
+    endpoint.params.iter().enumerate().map(|(index, parameter)| {
+        let ty = JsonType::parse(&parameter.declared_ty, types).ok_or_else(|| {
+            format!("ACE/AV backend {}: unsupported type `{}` for `{}`", endpoint.path, parameter.declared_ty, parameter.name)
+        })?;
+        let wire = format!("input.{}", parameter.name);
+        if let JsonType::Optional(inner) = ty {
+            let local = format!("optional{index}");
+            writeln!(source, "{indent}var {local} ?{} = None", inner.spelling()).unwrap();
+            writeln!(source, "{indent}if {wire} != nil {{").unwrap();
+            let value = decoder.decode(source, &inner, &wire, "                ", &mut Vec::new())?;
+            writeln!(source, "{indent}    {local} = Some({value})\n{indent}}}").unwrap();
+            Ok(local)
+        } else {
+            decoder.decode(source, &ty, &wire, indent, &mut Vec::new())
+        }
+    }).collect()
+}
+
 fn write_binding(
     source: &mut String,
     endpoint: &EndpointContract,

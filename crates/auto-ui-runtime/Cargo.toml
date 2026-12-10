@@ -17,7 +17,7 @@ default = ["ui-iced"]
 # 剥除这些 optional path 行并把本 feature 改写为空（autodown-core 同型先例）。
 # PLAN-1119：+autodown——外壳网络文档只读视图复用既有 autodown 渲染面
 # （V-05 冻结命令 `--features ace-bridge` 单 feature 即含文档渲染）。
-ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-native", "dep:ace-a2x-ts", "dep:ase-m0", "dep:libloading", "autodown"]
+ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-syntax-runtime", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-native", "dep:ace-a2x-ts", "dep:ase-m0", "dep:libloading", "autodown"]
 ui = ["auto-ui-compiler/ui"]
 # PLAN-018（Design52 D）：稳定UI基线（解释器/image-pipeline/code-editor/
 # 剪贴板/对话框/native-dock/clipboard + iced后端依赖）恒在——deps非optional、
@@ -119,6 +119,7 @@ ace-abi = { path = "../../../auto-lang/crates/abi", optional = true }
 ace-a2x-core = { path = "../../../auto-lang/crates/a2x-core", optional = true }
 ace-a2x-rust = { path = "../../../auto-lang/crates/a2x-rust", optional = true }
 ace-source-query = { path = "../../../auto-lang/crates/source-query", optional = true }
+ace-syntax-runtime = { path = "../../../auto-lang/crates/syntax-runtime", optional = true }
 ace-foreign-contract = { path = "../../../auto-lang/crates/foreign-contract", optional = true }
 # PLAN-900 T-03：UiCompatInstaller 进程期自注册（原 auto-lang facade 迁入）。
 inventory = "0.3"

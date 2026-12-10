@@ -19,14 +19,17 @@ pub(crate) fn open(spec: &SessionSpec, source_dir: &Path) -> Result<FileBackendS
 }
 
 pub(crate) fn open_app(spec: &SessionSpec) -> Result<FileBackendSession, String> {
-    open_file_session(&NATIVE_FILES, 0, spec, Arc::new(FileSession::default()))
-        .map_err(|error| error.to_string())
+    let session = super::new_in_process_session(&NATIVE_FILES, &spec.app_id)
+        .map_err(|error| error.to_string())?;
+    let handle = super::spawn_app_session(spec).map_err(|error| error.to_string())?;
+    NATIVE_FILES.sessions.lock().unwrap().insert(session.key.clone(), handle);
+    Ok(session)
 }
 
 /// PLAN-146：为仅声明 `photo_root`（无 `src/back/api.at`）的受检包打开进程内照片会话——
 /// 零 TCP、不孵化 VM 后端线程，`/api/photos/*` 直达已登记的受检照片服务。
 pub(crate) fn open_photo_only(app_id: &str) -> Result<FileBackendSession, String> {
-    super::open_photo_only_session(&NATIVE_FILES, app_id).map_err(|error| error.to_string())
+    super::new_in_process_session(&NATIVE_FILES, app_id).map_err(|error| error.to_string())
 }
 
 /// PLAN-1135：给受检桌面的应用身份（如 `checked-desktop`）挂上有序照片读。

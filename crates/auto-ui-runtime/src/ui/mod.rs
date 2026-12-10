@@ -201,7 +201,7 @@ pub mod ace_package_lane;
 #[cfg(feature = "ace-bridge")]
 pub mod ace_package_sfc;
 #[cfg(feature = "ace-bridge")]
-mod ace_back_api;
+pub(crate) mod ace_back_api;
 #[cfg(feature = "ace-bridge")]
 mod ace_actions;
 #[cfg(feature = "ace-bridge")]

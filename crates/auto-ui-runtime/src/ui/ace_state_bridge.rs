@@ -1831,15 +1831,7 @@ mod plan1134_split_tests {
     }
 
     #[test]
-    fn p1134_merged_photo_session_rejects_retired_at_backend_and_answers_native() {
-        let err = crate::native_proxy::open_checked_file_session(crate::native_proxy::SessionSpec {
-            app_id: "checked-desktop".into(),
-            back_entry: std::path::PathBuf::from("api.at"),
-        })
-        .err()
-        .expect("in-process AutoVM backend must be retired");
-        assert!(err.to_string().contains("vm-retired"), "{err}");
-
+    fn p1134_merged_photo_session_answers_native() {
         crate::native_proxy::register_checked_photos("p1134-merged-photo", None, "");
         let backend = std::sync::Arc::new(
             crate::native_proxy::open_checked_photo_session("p1134-merged-photo")

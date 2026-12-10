@@ -6,7 +6,7 @@
 //! - Process-kill authorization policy gates (`SysKillPolicy`, `PolicyGate`, `install_vm_sys_kill_gate_from_env`)
 //! - In-process `FileBackendSession` handle (`open_checked_photo_session`, `native_json_for_tests`, `BrowserFileServer`)
 //!
-//! Legacy in-process AutoVM `.at` `SessionRuntime` execution has been retired (`ace.backend/vm-retired`).
+//! Checked desktop app session specs run on ACE/AV when `ace-bridge` is enabled.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read, Write};
@@ -42,6 +42,8 @@ const FILE_SESSION_PREFIX: &str = "file-session-";
 
 mod browser_files;
 mod photo_query;
+#[cfg(feature = "ace-bridge")]
+mod av_backend;
 pub use browser_files::{
     start_file_browser, start_file_browser_with_writes, start_file_viewer, BrowserFileServer,
 };
@@ -345,6 +347,20 @@ fn vm_retired_error(app_id: &str) -> std::io::Error {
     )
 }
 
+fn spawn_app_session(spec: &SessionSpec) -> std::io::Result<SessionHandle> {
+    #[cfg(feature = "ace-bridge")]
+    {
+        av_backend::spawn(spec)
+    }
+    #[cfg(not(feature = "ace-bridge"))]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!("ACE/AV backend for `{}` requires the ace-bridge feature", spec.app_id),
+        ))
+    }
+}
+
 /// 启动 native proxy：绑定端口、注册原生 media/photo 路由、进入 accept 循环。
 pub fn start(config: BackProxyConfig) -> std::io::Result<RunningProxy> {
     start_proxy(config, None)
@@ -371,14 +387,14 @@ fn start_proxy(
         bind_with_fallback(want_port)?
     };
 
-    let sessions = HashMap::new();
+    let mut sessions = HashMap::new();
     let mut catalog: HashMap<String, SessionSpec> = HashMap::new();
     for spec in &config.sessions {
         if config.lazy_sessions {
             catalog.insert(spec.app_id.clone(), spec.clone());
             continue;
         }
-        return Err(vm_retired_error(&spec.app_id));
+        sessions.insert(spec.app_id.clone(), spawn_app_session(spec)?);
     }
 
     let shared = Arc::new(ProxyShared {
@@ -568,7 +584,7 @@ fn file_nonce() -> std::io::Result<String> {
 }
 
 #[cfg(feature = "ace-bridge")]
-fn open_photo_only_session(
+fn new_in_process_session(
     shared: &Arc<ProxyShared>,
     app_id: &str,
 ) -> std::io::Result<FileBackendSession> {
