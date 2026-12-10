@@ -15,8 +15,36 @@ use a2r_std::{http, sys};
 use auto_host_runtime::a2r_std::{fs, re};
 use serde_json::{json, Value};
 
+use super::{ProxyReply, ProxyRequest};
+
+mod uploads;
+
+pub(super) const UPLOAD_REQUEST: &str = "__DesktopAvUploadRequest";
+const UPLOAD_SESSION: &str = "__DesktopAvUploadSession";
+const UPLOAD_RECEIPT: &str = "__DesktopAvUploadReceipt";
+
 type Operation = (&'static str, &'static str, &'static str, &'static str);
 const OPERATIONS: &[Operation] = &[
+    (
+        "http.upload_receive",
+        "upload_receive",
+        "req __DesktopAvUploadRequest, root str, staging str, options str",
+        UPLOAD_SESSION,
+    ),
+    ("http.upload_metadata", "upload_metadata", "session __DesktopAvUploadSession", "str"),
+    (
+        "http.upload_commit",
+        "upload_commit",
+        "session __DesktopAvUploadSession, target str",
+        UPLOAD_RECEIPT,
+    ),
+    (
+        "http.upload_reject",
+        "upload_reject",
+        "session __DesktopAvUploadSession, status int, message str",
+        UPLOAD_RECEIPT,
+    ),
+    ("http.upload_error", "upload_error", "status int, message str", UPLOAD_RECEIPT),
     (
         "File.read_text_range",
         "read_range",
@@ -178,7 +206,11 @@ fn hoist_top_level_uses(source: &str) -> String {
     out.join("\n") + if source.ends_with('\n') { "\n" } else { "" }
 }
 
-pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<String, String> {
+pub(super) fn adapt(
+    source: &str,
+    used: &mut BTreeSet<&'static str>,
+    has_upload: bool,
+) -> Result<String, String> {
     let hoisted = hoist_top_level_uses(source);
     let source = hoisted.as_str();
     let grammar = packages_age_grammar()?;
@@ -303,6 +335,24 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
                 edits.push((*module_start..*module_end, MODULE.to_string()));
             }
         }
+        if has_upload {
+            let private_type = match token {
+                "UploadRequest" => Some(UPLOAD_REQUEST),
+                "UploadSession" => Some(UPLOAD_SESSION),
+                "UploadReceipt" => Some(UPLOAD_RECEIPT),
+                _ => None,
+            };
+            if let Some(private_type) = private_type {
+                let previous = index.checked_sub(1).and_then(|index| tokens.get(index));
+                if previous.is_some_and(|token| token.2 == "type") {
+                    return Err(format!("ACE/AV upload resource type {token} is reserved"));
+                }
+                imports.insert(private_type.to_string());
+                used.insert("upload_resources");
+                edits.push((start..end, private_type.to_string()));
+                continue;
+            }
+        }
         if token == "type"
             && tokens
                 .get(index + 2..index + 4)
@@ -359,6 +409,9 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
         else {
             continue;
         };
+        if name.starts_with("upload_") && !has_upload {
+            continue;
+        }
         if !callee.contains('.')
             && tokens
                 .windows(2)
@@ -430,6 +483,11 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
             "pub type __DesktopAvHttpReply {\n    code int\n    payload Str\n    fn status() int { return .code }\n    fn body() Str { return .payload.clone() }\n}\n\n",
         );
     }
+    if used.contains("upload_resources") {
+        for resource in [UPLOAD_REQUEST, UPLOAD_SESSION, UPLOAD_RECEIPT] {
+            writeln!(source, "pub type {resource} {{ handle int }}\n").unwrap();
+        }
+    }
     if used.contains("sys_processes") {
         source.push_str(
             "pub type __DesktopAvProc {\n    pid int\n    name Str\n    cpu float\n    mem_mb int\n    disk_kbs float\n    net_kbs float\n    status Str\n    user Str\n}\n\n",
@@ -453,16 +511,26 @@ pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
             let fields = parameters
                 .split(", ")
                 .map(|parameter| {
-                    let (param_name, _) = parameter.split_once(' ').unwrap();
-                    format!("{param_name}: {param_name}")
+                    let (param_name, param_type) = parameter.split_once(' ').unwrap();
+                    let value = if matches!(param_type, UPLOAD_REQUEST | UPLOAD_SESSION) {
+                        format!("{param_name}.handle")
+                    } else {
+                        param_name.to_string()
+                    };
+                    format!("{param_name}: {value}")
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("json.stringify({{{fields}}})")
         };
+        let conversion = if matches!(result, UPLOAD_SESSION | UPLOAD_RECEIPT) {
+            format!("let handle int = response\n    return {result} {{ handle: handle }}")
+        } else {
+            format!("let result {result} = response\n    return result")
+        };
         writeln!(
             source,
-            "pub fn __desktop_av_{name}({parameters}) {result} {{\n    let response = json.parse(Http.post_json(\"{PREFIX}{name}\", {body_json}))\n    let result {result} = response\n    return result\n}}\n"
+            "pub fn __desktop_av_{name}({parameters}) {result} {{\n    let response = json.parse(Http.post_json(\"{PREFIX}{name}\", {body_json}))\n    {conversion}\n}}\n"
         )
         .unwrap();
     }
@@ -480,6 +548,20 @@ enum HostJob {
 pub(super) struct Host {
     next: u64,
     jobs: HashMap<u64, HostJob>,
+    uploads: uploads::Uploads,
+}
+
+impl Host {
+    pub(super) fn begin_upload(&mut self, request: &ProxyRequest) -> Result<i32, String> {
+        self.uploads.begin(request)
+    }
+
+    pub(super) fn finish_upload(
+        &mut self,
+        response: Result<String, String>,
+    ) -> Result<ProxyReply, String> {
+        self.uploads.finish(response)
+    }
 }
 
 impl HttpProvider for Host {
@@ -499,6 +581,12 @@ impl HttpProvider for Host {
                 let operation = operation.to_owned();
                 HostJob::Network(std::thread::spawn(move || host_reply(&operation, &args)))
             }
+            Some((operation, args)) if operation.starts_with("upload_") => HostJob::Ready(
+                self.uploads
+                    .dispatch(operation, &args)
+                    .map(|value| value.to_string())
+                    .ok_or_else(invalid_host_request),
+            ),
             Some((operation, args)) => HostJob::Ready(host_reply(operation, &args)),
             None => HostJob::Ready(Err(invalid_host_request())),
         };

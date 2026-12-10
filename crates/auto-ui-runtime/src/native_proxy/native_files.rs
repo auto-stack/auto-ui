@@ -124,25 +124,10 @@ impl FileBackendSession {
             }
             _ => return Err(refused()),
         };
-        // The backend is reached under /api/ by plain segments. A checked
-        // binding spells a path parameter's text as it is, so everything
-        // outside the unreserved characters is percent-encoded here (a
-        // profile name such as `Sarah Chen`).
-        let Some(encoded_path) = path.strip_prefix("/api/") else {
+        let path = checked_api_path(path).ok_or_else(refused)?;
+        if body.len() > MAX_BODY_BYTES {
             return Err(refused());
-        };
-        let mut segments = Vec::new();
-        for segment in encoded_path.split('/') {
-            if segment.is_empty() {
-                return Err(refused());
-            }
-            segments.push(percent_encode_path(segment));
         }
-        let path = if body.len() > MAX_BODY_BYTES {
-            return Err(refused());
-        } else {
-            format!("/api/{}", segments.join("/"))
-        };
         let req = ParsedRequest {
             method: method.into(),
             path: format!("/apps/{}{path}", self.key),
@@ -193,6 +178,54 @@ impl FileBackendSession {
             _ => Err("checked backend expected a JSON response".into()),
         }
     }
+
+    /// Submit raw upload bytes to this checked backend session without
+    /// opening a listener or converting the body to text.
+    pub fn native_upload(
+        &self,
+        method: &str,
+        target: &str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), String> {
+        if self.port != 0 || !matches!(method, "POST" | "PUT") {
+            return Err("invalid in-process upload request".into());
+        }
+        let path = checked_api_path(target).ok_or("invalid in-process upload path")?;
+        let limits = a2r_std::http::UploadServeLimits::from_env();
+        if body.len() as u64 > limits.max_wire_bytes {
+            let receipt = a2r_std::http::upload_error(413, "upload body exceeds wire limit");
+            return Ok((receipt.status, receipt.json.into_bytes()));
+        }
+        let req = ParsedRequest {
+            method: method.into(),
+            path: format!("/apps/{}{path}", self.key),
+            query: String::new(),
+            headers,
+            body,
+        };
+        if let Some((status, body)) = self.sys_kill_policy_reply(&req, &path) {
+            return Ok((status, body.into_bytes()));
+        }
+        match route_request(&self.shared, &req) {
+            ProxyReply::Response { status, body, .. } => Ok((status, body)),
+            _ => Err("checked upload expected a receipt".into()),
+        }
+    }
+}
+
+fn checked_api_path(path: &str) -> Option<String> {
+    // Checked bindings spell path parameters as text. Encode each segment
+    // without changing the separators between the segments.
+    let mut encoded = String::from("/api");
+    for segment in path.strip_prefix("/api/")?.split('/') {
+        if segment.is_empty() {
+            return None;
+        }
+        encoded.push('/');
+        encoded.push_str(&percent_encode_path(segment));
+    }
+    Some(encoded)
 }
 
 pub(crate) fn is_media(source: &str) -> bool {

@@ -1375,6 +1375,7 @@ dependencies = [
  "auto-ui-compiler",
  "auto-ui-dialect",
  "auto-val",
+ "auto-web",
  "autodown-core",
  "autographics-auto-driver",
  "axum",

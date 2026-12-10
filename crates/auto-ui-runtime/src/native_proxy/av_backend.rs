@@ -10,7 +10,6 @@ use std::time::Duration;
 use ace_av::age_component::ComponentFieldValue;
 use ace_av::age_package::live_session::{WidgetProgram, WidgetSession};
 use ace_av::age_package::ExecLimits;
-use ace_av_core::http_client::HttpProvider;
 use ace_av_core::CancelFlag;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_package::compile_age_package_widget_runtime;
@@ -147,6 +146,12 @@ fn handle_external_bridge_request(
             .map(|path| (route, path))
     });
     let (fn_name, args) = if let Some((route, path)) = matched {
+        if route.response == ResponseKind::Upload {
+            return fallback.map_or_else(
+                || ProxyReply::json(501, error_json("no in-process upload adapter")),
+                |backend| backend.handle(request),
+            );
+        }
         match bind_request(route, request, path) {
             Ok(args) => (route.fn_name.as_str(), args),
             Err(error) => return ProxyReply::json(400, error_json(&error)),
@@ -185,9 +190,15 @@ impl Backend {
             std::fs::read_to_string(api).map_err(|error| format!("{}: {error}", api.display()))?;
         let module = ApiExtractor::new().extract_from_source("api", source.as_str())?;
         let routes = ApiContract::build(&module).endpoints;
+        let has_upload = routes.iter().any(|route| route.response == ResponseKind::Upload);
+        if has_upload && module.types.iter().any(|ty| {
+            matches!(ty.name.as_str(), "UploadRequest" | "UploadSession" | "UploadReceipt")
+        }) {
+            return Err("ACE/AV upload routes must use standard resource types".into());
+        }
         let mut used_host_operations = BTreeSet::new();
         let cleaned = strip_stream_declarations(&strip_api_attributes(&source), &routes);
-        let mut entry = host::adapt(&cleaned, &mut used_host_operations)?;
+        let mut entry = host::adapt(&cleaned, &mut used_host_operations, has_upload)?;
         entry.push_str(
             "\nwidget BackendDispatch {\n    model { var response str = \"null\" }\n    msg {\n",
         );
@@ -226,7 +237,7 @@ impl Backend {
                 .to_string();
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            let adapted = host::adapt(&source, &mut used_host_operations)?;
+            let adapted = host::adapt(&source, &mut used_host_operations, has_upload)?;
             sibling_units.push((name, adapted));
         }
         let shared_types = extract_shared_api_types(&mut entry, &mut sibling_units);
@@ -255,7 +266,7 @@ impl Backend {
         .map_err(|diagnostics| format!("ACE/AV backend {}: {diagnostics:?}", api.display()))?;
         let program = WidgetProgram::prepare(&compiled, ENTRY)?;
         let limits = ExecLimits::default();
-        let host: Arc<Mutex<dyn HttpProvider>> = Arc::new(Mutex::new(host::Host::default()));
+        let host = Arc::new(Mutex::new(host::Host::default()));
         let session = program.open_with_http_worker_and_host(
             1,
             0,
@@ -289,16 +300,27 @@ impl Backend {
                 error_json("SSE stream is not supported on in-process AV backend"),
             );
         }
-        let args = match bind_request(route, request, path) {
+        let mut args = match bind_request(route, request, path) {
             Ok(args) => args,
             Err(error) => return ProxyReply::json(400, error_json(&error)),
         };
+        let host = Arc::new(Mutex::new(host::Host::default()));
+        let upload = route.params.iter().find(|param| param.source == ParamSource::Upload);
+        if let Some(param) = upload {
+            let handle = match host.lock().unwrap().begin_upload(request) {
+                Ok(handle) => handle,
+                Err(error) => return ProxyReply::json(500, error_json(&error)),
+            };
+            args.as_object_mut()
+                .expect("bound arguments are a JSON object")
+                .insert(param.name.clone(), handle.into());
+        }
         let result = self
             .session
             .with_http_worker(
                 // Each request owns its jobs, so timed-out requests do not
                 // leave stale completions in the resident backend.
-                Arc::new(Mutex::new(host::Host::default())),
+                Arc::clone(&host),
                 Arc::new(CancelFlag::default()),
                 TIMEOUT,
                 || {
@@ -319,6 +341,12 @@ impl Backend {
                     })
                     .ok_or_else(|| "ACE/AV backend produced no response".to_string())
             });
+        if upload.is_some() {
+            return match host.lock().unwrap().finish_upload(result) {
+                Ok(reply) => reply,
+                Err(error) => ProxyReply::json(500, error_json(&error)),
+            };
+        }
         match result {
             Ok(response) => ProxyReply::json(200, response),
             Err(error) => ProxyReply::json(500, error_json(&error)),
@@ -555,7 +583,11 @@ fn write_handler(
     route: &EndpointContract,
     types: &[ApiType],
 ) -> Result<(), String> {
-    if !matches!(route.response, ResponseKind::Json | ResponseKind::Void) {
+    let upload = route.response == ResponseKind::Upload;
+    if !upload && route.params.iter().any(|param| param.source == ParamSource::Upload) {
+        return Err(format!("ACE/AV upload requires UploadReceipt for {}", route.path));
+    }
+    if !matches!(route.response, ResponseKind::Json | ResponseKind::Void | ResponseKind::Upload) {
         return Err(format!(
             "ACE/AV backend does not support {:?} for {}",
             route.response, route.path
@@ -566,10 +598,37 @@ fn write_handler(
     if !route.params.is_empty() {
         writeln!(output, "            let input = json.parse(payload)").unwrap();
     }
-    let args = crate::ui::ace_back_api::decode_backend_args(output, route, types)?.join(", ");
+    let args = if upload {
+        let mut wire = route.clone();
+        let uploads: Vec<_> = wire.params.iter().enumerate()
+            .filter(|(_, param)| param.source == ParamSource::Upload)
+            .map(|(index, _)| index)
+            .collect();
+        let [index] = uploads.as_slice() else {
+            return Err(format!("ACE/AV upload requires one UploadRequest for {}", route.path));
+        };
+        if !matches!(route.method.as_str(), "POST" | "PUT") || wire.params.iter().any(|param|
+            matches!(param.source, ParamSource::Body | ParamSource::WholeBody | ParamSource::Meta)
+        ) {
+            return Err(format!("ACE/AV upload requires POST/PUT and path or query arguments for {}", route.path));
+        }
+        let request = &mut wire.params[*index];
+        request.declared_ty = "int".into();
+        let mut args = crate::ui::ace_back_api::decode_backend_args(output, &wire, types)?;
+        args[*index] = format!("{} {{ handle: {} }}", host::UPLOAD_REQUEST, args[*index]);
+        args.join(", ")
+    } else {
+        crate::ui::ace_back_api::decode_backend_args(output, route, types)?.join(", ")
+    };
     let wait = if route.is_async { ".wait" } else { "" };
     let call = format!("{}({args}){wait}", route.fn_name);
-    if route.response == ResponseKind::Void {
+    if upload {
+        writeln!(
+            output,
+            "            let receipt = {call}\n            .response = json.stringify(receipt.handle)"
+        )
+        .unwrap();
+    } else if route.response == ResponseKind::Void {
         writeln!(
             output,
             "            {call}\n            .response = \"null\""
@@ -609,7 +668,7 @@ fn bind_request(
     path: Map<String, Value>,
 ) -> Result<Value, String> {
     use auto_api_contract::ParamKind;
-    let body: Value = if request.body.is_empty() {
+    let body: Value = if request.body.is_empty() || route.response == ResponseKind::Upload {
         Value::Null
     } else {
         serde_json::from_slice(&request.body).map_err(|error| error.to_string())?
@@ -617,6 +676,9 @@ fn bind_request(
     let query = parse_query(&request.query);
     let mut args = Map::new();
     for param in &route.params {
+        if param.source == ParamSource::Upload {
+            continue;
+        }
         let wire_value = match param.source {
             ParamSource::Path => path.get(&param.name).and_then(Value::as_str),
             ParamSource::Query => query.get(&param.name).map(String::as_str),
