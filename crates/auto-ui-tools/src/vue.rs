@@ -2118,18 +2118,10 @@ fn write_vue_sfc(path: &Path, code: &str) -> Result<bool, String> {
             path.display()
         )
     })?;
-    let (imports, body) = script
-        .split_once(CHECKED_PACKAGE_VIEW_START)
-        .and_then(|(imports, body)| {
-            body.strip_suffix("\n})();\n</script>\n")
-                .map(|body| (imports, body))
-        })
-        .ok_or_else(|| {
-            format!(
-                "Checked Vue component {} has no complete factory",
-                path.display()
-            )
-        })?;
+    let missing_factory = || format!("Checked Vue component {} has no complete factory", path.display());
+    let (script, remaining_blocks) = script.split_once("\n</script>").ok_or_else(missing_factory)?;
+    let (imports, factory) = script.split_once(CHECKED_PACKAGE_VIEW_START).ok_or_else(missing_factory)?;
+    let (body, setup_bindings) = factory.rsplit_once("\n})();").ok_or_else(missing_factory)?;
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -2137,7 +2129,7 @@ fn write_vue_sfc(path: &Path, code: &str) -> Result<bool, String> {
     let module = serde_json::to_string(&format!("./{stem}.ace.js")).expect("serialize module path");
     let sfc = format!(
         "{template}<script setup lang=\"ts\">\nimport {{ createAcePackageView }} from {module}\n\
-         const AcePackageView = createAcePackageView()\n</script>\n"
+         const AcePackageView = createAcePackageView(){setup_bindings}\n</script>{remaining_blocks}"
     );
     // Invoke the factory from setup each time so package state and host
     // resources retain the lifetime of their own component instance.
@@ -13362,6 +13354,15 @@ mod tests {
         fs::remove_file(&factory).unwrap();
         assert!(write_vue_sfc(&app, &large).unwrap());
         assert_eq!(fs::read_to_string(factory).unwrap(), module);
+
+        let large_themed = large.replace("</script>",
+            "const dark_mode = AcePackageView.appearance[\"mode\"];\n</script>");
+        let large_themed = format!("{large_themed}<style scoped>p {{ color: black; }}</style>\n");
+        assert!(write_vue_sfc(&app, &large_themed).unwrap());
+        let themed_sfc = fs::read_to_string(&app).unwrap();
+        assert!(themed_sfc.contains("const dark_mode = AcePackageView.appearance[\"mode\"];"));
+        assert!(themed_sfc.ends_with("<style scoped>p { color: black; }</style>\n"));
+        assert!(!fs::read_to_string(output.path().join("App.ace.js")).unwrap().contains("const dark_mode"));
     }
 
     /// PLAN-051 B-03（①）: four-combination main.ts — adjacent import

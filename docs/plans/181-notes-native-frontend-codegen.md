@@ -79,6 +79,7 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 
 - Windows 和 Linux 的原生 Rust 生成器测试各为 80 通过、2 条原有忽略。双端用正式 `auto-ui-tool` 发射新的最小 app，Cargo 编译完整产生的 `main.rs`，两条运行用例均成功。覆盖 Unicode `find/substr/split`、空匹配、缺失、JSON 字符转义与数值类型、有效及越界写入、两个实例各自的输入回调。源和结果归 `D:/autostack/plan-artifacts/plan-181/auto-ui`，见 `{windows,linux}-frontend-cases-verified.log` 和 `{windows,linux}-runtime-verified.log`。
 - 已声明 `str` 的 prop 保持字符串，文本事件按该类型写回。缺少显式载荷的原生处理器，可从对声明字段的直接且一致的赋值推导参数；缺少证据的参数仍拒绝生成带参变体。附件集合在声明的动态组件 prop 边界保存 JSON 字段类型，动态预览 URL 继续进入视图。完整 Notes 的依赖 record、真实资源服务和 Windows 产品回归仍待验证。
+- 跨文件普通记录候选在 Windows 从真实 `.at` 源发射、编译并通过两个运行用例，覆盖记录构造、字段读取和传入子组件。Linux 运行复验单独记录。Windows 大组件工厂拆分针对保留主题绑定和尾部样式的回归通过。同源 Notes 已写出 `App.vue`、`App.ace.js` 和声明文件，完整 Vue 命令随后在 `assets.at` 的后端装配失败，ACE 测试仍报 `FpEditDraft`。证据在 `plan-artifacts/plan-181/auto-ui/windows-{records-runtime,vue-factory}.log` 和 OS-062 的 `notes-followup`。
 
 ## 10. 待澄清事项
 
