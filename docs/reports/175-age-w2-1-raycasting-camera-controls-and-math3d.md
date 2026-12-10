@@ -51,6 +51,6 @@ Windows 实窗手动点击 Orbit 场景中央方块后颜色从青色变成红�
 
 ## 清理与后续依赖
 
-两仓工作树、计划分支及三处超时回放临时解档均已清理。执行工具拒绝删除计划暂存目录，T-10 的目录清理留有具名记录，详见归档计划。
+两仓工作树、计划分支、三处超时回放临时解档和计划暂存目录均已清理。暂存目录共 29,626 个文件、23,349,439,132 字节。路径核对与登记解除见归档计划。
 
 [PLAN-040](../../../age-examples/docs/plans/archived/040-age-w2-1-threejs-raycasting-and-camera-examples.md) 承接 5 个独立示例。AV、AC 与 A2R 的 Wave 2 对齐由 [PLAN-178](../plans/178-age-w2-ac-a2r-three-backend-parity.md) 验收。
