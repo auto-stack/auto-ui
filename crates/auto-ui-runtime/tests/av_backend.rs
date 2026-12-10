@@ -257,3 +257,99 @@ fn all_12_demo_backends_load_on_av() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn merged_av_upload_dispatch_preserves_binary_body_and_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("objects");
+    let staging = temp.path().join("staging");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    let api = temp.path().join("api.at");
+    let root_literal = serde_json::to_string(&root).unwrap();
+    let staging_literal = serde_json::to_string(&staging).unwrap();
+    let options = serde_json::to_string(
+        r#"{"mode":"raw","raw_content_types":["application/octet-stream"]}"#,
+    )
+    .unwrap();
+    let multipart_options = serde_json::to_string(r#"{"mode":"multipart"}"#).unwrap();
+    std::fs::write(
+        &api,
+        format!(
+            r#"
+#[api(method = "POST", path = "/api/upload/:name")]
+pub fn save(name str, request UploadRequest) ~UploadReceipt {{
+var session UploadSession = http.upload_receive(request, {root_literal}, {staging_literal}, {options})
+var metadata str = http.upload_metadata(session)
+    var state str = json.object_text(metadata, "state", "")
+if state == "failed" {{
+    return http.upload_reject(session, 0, "")
+}}
+return http.upload_commit(session, name)
+}}
+#[api(method = "POST", path = "/api/upload-form")]
+pub fn save_form(request UploadRequest) ~UploadReceipt {{
+    var session UploadSession = http.upload_receive(request, {root_literal}, {staging_literal}, {multipart_options})
+    return http.upload_commit(session, "form.bin")
+}}
+#[api(method = "GET", path = "/api/value")]
+pub fn value() int {{ return 42 }}
+"#,
+        ),
+    )
+    .unwrap();
+    let spec = SessionSpec {
+        app_id: "av-upload-probe".into(),
+        back_entry: api,
+    };
+    let session = open_checked_file_session(spec).expect("checked in-process AV worker");
+    assert!(session.base_url().starts_with("http://127.0.0.1:0/"));
+    let send = |path: &str, content_type: &str, body: &[u8]| {
+        let (status, body) = session
+            .native_upload(
+                "POST",
+                path,
+                vec![
+                    ("content-type".into(), content_type.into()),
+                    ("content-length".into(), body.len().to_string()),
+                ],
+                body.to_vec(),
+            )
+            .unwrap();
+        (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap())
+    };
+    let bytes = [0, 0xff, 0x80, 0x0a];
+    let (status, receipt) = send("/api/upload/example.bin", "application/octet-stream", &bytes);
+    assert_eq!(status, 201, "{receipt}");
+    assert_eq!(receipt["path"], "example.bin");
+    assert_eq!(std::fs::read(root.join("example.bin")).unwrap(), bytes);
+
+    let (status, receipt) = send("/api/upload/example.bin", "application/octet-stream", b"changed");
+    assert_eq!(status, 409, "{receipt}");
+    assert_eq!(std::fs::read(root.join("example.bin")).unwrap(), bytes);
+
+    let (status, receipt) = send("/api/upload/invalid.bin", "text/plain", b"unexpected");
+    assert_eq!(status, 415, "{receipt}");
+    assert!(!root.join("invalid.bin").exists());
+    // This exercises the upload contract above the checked JSON proxy limit.
+    let file = vec![0xA7; 17 * 1024 * 1024];
+    let mut multipart = b"--upload-test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"form.bin\"\r\n\r\n".to_vec();
+    multipart.extend_from_slice(&file);
+    multipart.extend_from_slice(b"\r\n--upload-test--\r\n");
+    let (status, receipt) = send("/api/upload-form", "multipart/form-data; boundary=upload-test", &multipart);
+    assert_eq!(status, 201, "{receipt}");
+    assert_eq!(std::fs::read(root.join("form.bin")).unwrap(), file);
+    let cleanup_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while staging.read_dir().unwrap().next().is_some() {
+        assert!(
+            std::time::Instant::now() < cleanup_deadline,
+            "terminal upload left a staging file"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        native_json_for_tests(&session, "auto.http.get-json.v1", "/api/value", None).unwrap(),
+        "42"
+    );
+    session.close().unwrap().join().unwrap();
+}

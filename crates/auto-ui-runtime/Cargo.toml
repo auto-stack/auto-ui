@@ -18,7 +18,7 @@ age-renderqueue = ["dep:agp", "dep:autographics-auto-driver", "dep:glam", "dep:w
 # 剥除这些 optional path 行并把本 feature 改写为空（autodown-core 同型先例）。
 # PLAN-1119：+autodown——外壳网络文档只读视图复用既有 autodown 渲染面
 # （V-05 冻结命令 `--features ace-bridge` 单 feature 即含文档渲染）。
-ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-syntax-runtime", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-native", "dep:ace-a2x-ts", "dep:ase-m0", "dep:libloading", "autodown"]
+ace-bridge = ["dep:ace-av", "dep:auto-lang-ace-host", "dep:ace-abi", "dep:ace-a2x-core", "dep:ace-a2x-rust", "dep:ace-source-query", "dep:ace-syntax-runtime", "dep:ace-foreign-contract", "dep:ace-core", "dep:ace-av-core", "dep:ace-native", "dep:ace-a2x-ts", "dep:ase-m0", "dep:libloading", "dep:auto-web", "autodown"]
 ui = ["auto-ui-compiler/ui"]
 # PLAN-018（Design52 D）：稳定UI基线（解释器/image-pipeline/code-editor/
 # 剪贴板/对话框/native-dock/clipboard + iced后端依赖）恒在——deps非optional、
@@ -141,6 +141,7 @@ auto-text-core = { path = "../../../auto-lang/crates/auto-text-core" }
 auto-terminal-core = { path = "../../../auto-lang/crates/auto-terminal-core" }
 # a2r-std：frame_bench 帧时间戳通道同源（PLAN-716 组B 契约）。
 a2r-std = { path = "../../../auto-lang/crates/a2r-std" }
+auto-web = { path = "../../../auto-web/crates/auto-web", optional = true }
 # Plan 019 批次七: autodown-core（跨仓 path 指向 auto-down 主检出 crate）。
 autodown-core = { path = "../../../auto-down/autodown/packages/engine/rust", optional = true }
 
