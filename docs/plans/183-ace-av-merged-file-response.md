@@ -1,0 +1,34 @@
+---
+plan_id: PLAN-183
+status: executing
+feature_name: ACE/AV 合并后端的进程内文件响应
+author: [codex]
+created_at: 2026-12-11
+updated_at: 2026-12-11
+plan_revision: 1
+current_step: 1
+total_steps: 5
+depends_on: [PLAN-182, auto-lang/PLAN-1329]
+supersedes_spec_components: []
+new_spec_components: []
+touched_goals: []
+---
+
+# PLAN-183 ACE/AV 合并后端的进程内文件响应
+
+Windows Notes 同源 ACE 回归越过上传端点后，在加载 `/api/assets/v1/:aid/raw` 时报告 `ACE/AV backend does not support File`。本计划与 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md) 对接。
+
+## 合同
+
+- 按受检 API 合同识别标准 `FileResponse`。响应描述符留在当前宿主请求内，以私有类型句柄跨越 AV 调用边界。
+- 使用 AutoWeb 现有文件服务执行路径、授权与响应决策。保留 GET、HEAD、条件请求、单范围、名称编码、Content-Disposition、错误状态与有界流关闭行为。
+- 保持合并会话原进程内拓扑。普通 JSON、Void 与上传沿其现有入口验证。
+- 在 Windows 和 Linux 用同一最小受检文件端点验证真实字节与状态。随后运行 Windows 原版 Notes ACE 同源门。
+
+## 执行步骤
+
+- [x] T-01 · 复现真实 Windows 同源阻断并登记。
+- [ ] T-02 · 接入受检 AV 资源和文件服务，验证非法资源声明被拒绝。
+- [ ] T-03 · 两端验证内容、状态、头、无体响应及关闭行为。
+- [ ] T-04 · 重跑 Notes 的 ACE 合并同源回归。
+- [ ] T-05 · 独立复审，合入并回填 OS-062。
