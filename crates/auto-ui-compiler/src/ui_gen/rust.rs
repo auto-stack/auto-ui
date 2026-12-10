@@ -14953,7 +14953,19 @@ fn collect_local_elems(
                         .iter()
                         .filter_map(|a| match a {
                             auto_ui_dialect::ir::Arg::Pair(n, e) => {
-                                Some(format!("{}: {}", n.as_str(), self.ast_expr_to_rust(e)))
+                                let field = n.as_str();
+                                let mut value = self.ast_expr_to_rust(e);
+                                if matches!(e, Expr::Dot(..) | Expr::Index(..))
+                                    && API_STRUCT_FIELDS.with(|types| {
+                                        types.borrow().get(node.name.as_str())
+                                            .and_then(|fields| fields.get(field))
+                                            .is_some_and(|ty| ty == "String")
+                                    })
+                                {
+                                    // A constructor owns its text even when read from a borrowed row.
+                                    value = format!("({value}).clone()");
+                                }
+                                Some(format!("{field}: {value}"))
                             }
                             _ => None,
                         })
@@ -22215,6 +22227,28 @@ widget Demo {
             "字段缺漏由 Default 兜底:
 {code}"
         );
+    }
+
+    #[test]
+    fn record_constructor_copies_borrowed_text_fields() {
+        use auto_ui_dialect::ir::{Expr, Node};
+
+        let mut generator = RustGenerator::new();
+        generator.register_front_records(std::collections::HashMap::from([(
+            "WorkRow".into(),
+            std::collections::HashMap::from([
+                ("title".into(), "String".into()),
+                ("revision".into(), "i32".into()),
+            ]),
+        )]));
+        let mut row = Node::new("WorkRow");
+        for field in ["title", "revision"] {
+            let source = Expr::Dot(Box::new(Expr::Ident("borrowed".into())), field.into());
+            row.add_arg_unified(field, source);
+        }
+        let code = generator.ast_expr_to_rust(&Expr::Node(row));
+        assert!(code.contains("title: (borrowed.title).clone()"), "{code}");
+        assert!(code.contains("revision: borrowed.revision"), "{code}");
     }
 
     /// PLAN-039 T-14（E-D3）：显式 int 局部 + 集合元素 Asn——联合格
