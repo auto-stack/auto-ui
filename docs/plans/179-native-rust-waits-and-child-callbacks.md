@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-179
-status: executing
+status: execution_done
 feature_name: Native Rust Future 等待与子组件实例回调
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 0
+current_step: 3
 total_steps: 5
 depends_on: []
 supersedes_spec_components: [docs/specs/runtime/component-and-store-instances.md]
@@ -63,16 +63,22 @@ SD-01 更新 docs/specs/runtime/component-and-store-instances.md 的 Native Rust
 
 实施树 C:/Users/zhaop/.codex/worktrees/ui-179/auto-ui，分支 codex/ui-179-native-rust-waits-callbacks。AutoUI 主检出持活动计划。
 
-- [ ] T-01 · work · 追踪 API 产物、等待语义及子组件生成入口；冻结两条最小复现，AC-01/02。
-- [ ] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
-- [ ] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
+- [x] T-01 · work · 追踪 API 产物、等待语义及子组件生成入口；冻结两条最小复现，AC-01/02。
+- [x] T-02 · work · 在真实入口修复两个投影及现有对照，完成 V-01/02 双端证据。
+- [x] T-03 · work · 跑受影响检查，冻结实现提交和 SD-01，回到 OS-062 消费。
 - [ ] T-04 · review · 按 AC-03 复核。
 - [ ] T-05 · merge · 按 AC-04 落地。
 
 ## 9. 复审记录
 
 - 2026-12-10 · stage: new · auto-ui/PLAN-179 r1 · outcome: pass · next: work。已授权修复和双端验证。
+- 2026-12-10 · stage: work · T-01。OS-062 原 Windows 工具在最小 `ProbeStore` 与双 `FpNoteEditor` 源上生成成功（2.020 s），生成 Rust 同时含两个 `/* expr */` 和 callback 绑定编译错误。已核实 split HTTP 写入可能先返占位数据，merged 真实委派在返回前完成，且旧代码按组件类型合并回调。
+- 2026-12-10 · stage: work · Linux 工具前置。原基线 `--no-default-features` 连到两处未设平台门的 Win32 桌面 placement 符号（196.442 s，rc=101）；限定实际 Win32 placement 分支的提交为 `51cd4fa3`。重建工具 66.510 s，成功。修复候选通过其真实生成入口，从同一最小源生成调用及两个实例消息（应用总墙钟 23.518 s）。生成后的原生编译及运行按 V-01/02 单独记录。
+- 2026-12-10 · stage: work · V-01/02。在候选 `938f031d716a5edbb67ccc7332480f4ba464ab0b` 上，Windows MSVC 和 Ubuntu-22.04 WSL 的真实 `generate_ui(rust)` 各输出同一最小 Auto 源的 Rust，全文件差异为三个入口项目名。split HTTP 探针断言 reserve/finish 顺序、响应真实值、HTTP 409 的类型化错误和无效响应后不再发下一请求。实例探针从实际两个按钮读取并派发生成的消息，编辑、新建的计数和回调分别推进。Linux 与 Windows 各 2/2；实例探针 0.042 / 0.161 s，等待探针 0.216 / 0.193 s。等待负控在既有 catch 边界内捕获生成的响应错误。生成产物仍有既有风格诊断与新后缀的命名警告。
+- 2026-12-10 · stage: work · V-01/02 准备与重试。首个 Linux 构建报告旧非等待函数的 JSON 占位返回与 `SaveReply` 签名不符（178.272 s），候选末提交保留其旧后台发起语义并补返回型转换。最终 Windows/Linux 工具预备分别 227.066 / 235.158 s，真实生成 3.879 / 42.007 s，生成代码的 Cargo 编译 283.460 / 282.872 s，运行计时见上一条。探针在独立生成目录附加运行断言，使用相同 UI 源内 Iced patch 并以仓库锁播种生成 workspace；此准备追回 OS-062 已知开发 workspace 补丁缺口。Windows 工具前额外等待 11.675 s。日志 `windows-runtime-probe.log`、`linux-runtime-probe.log`、`windows-probe-prep.log`、`candidate-linux-2-probe-prep.log`。
+- 2026-12-10 · stage: work · V-03。原生生成器全组两端各 75 过、0 败、2 个既有重型用例忽略；Windows 0.841 s，Linux 1.027 s。Windows/Linux 单独等待发射例 0.238 / 0.075 s，双调用位例 0.166 / 0.108 s，既有单实例例 0.404 / 0.265 s。准备 154.027 / 76.189 s；Windows 固定组前等其他构建 307.801 s；发现、清理未分测。Linux 首轮的双调用测试源使用了不受支持的同一行 model 分隔写法，修成实际语法后复跑通过。编译器测试未受之后的 tools 单路径提交影响。日志 `{windows,linux}-rust-cases.log`。
+- 2026-12-10 · stage: work · outcome: execution_done · next: independent review。实施 `45798cd2`、`938f031d` 和 Linux 工具前置 `51cd4fa3`，依赖 AutoLang `76fc458a6e`、AutoDown `6cdc2630`、AutoWeb `60ff12fb`。SD-01 为实施树中的待复核稿。OS-062 固定组合以 AutoUI `2bd97d6d` 回移两项修复，独立验收随 OS-062。
 
 ## 10. 待澄清事项
 
-T-01 核实不同原生客户端的失败值约定和已有动态调用位身份机制。交付时按实测披露各路径的证据。
+本次等待覆盖直接导入的原生 API 调用。分离模式取得实际 HTTP payload，合并模式要求真实的已完成委派；未可发射的等待保留具名诊断。动态列表逐行状态与一般 Future 局部变量由现有运行合同和已支持形态管理。
