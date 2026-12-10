@@ -4,7 +4,7 @@
 
 | 计划 | 交付范围 | 状态 |
 |---|---|---|
-| [PLAN-169](169-age-renderqueue-standalone-renderhost.md) | RenderClient 与独立 RenderHost 首版。复用旧 RQ 路径和 AGE `SurfaceRuntime`，用 UI 按钮控制 3D 相机验证 Windows direct／RQ 一致性。见 [RQ 路线 §5](../design/autoui/renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移) | execution_done r1，6/8，Windows 前台对照通过，待 T-07 独立复审 |
+| [PLAN-169](archive/169-age-renderqueue-standalone-renderhost.md) | RenderClient 与独立 RenderHost 首版。Windows 实窗验证 UI 按钮控制 3D 相机，direct／RQ 两姿态客户区逐像素一致。[RQ 路线 §5](../design/autoui/renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移) | archived r1，7/8，交付 `39e39cb7`，待清理确认 |
 
 ## AGE 后 M2 3D 增强（Wave 1，2026-12-09）
 

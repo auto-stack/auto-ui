@@ -1,5 +1,7 @@
 # RenderQueue完整功能与直接渲染一致性
 
+2026-12-10 AGE 目标设计见 [§8.1 AGE RenderQueue](#81-age-renderqueue)。首个交付切片与跨仓依赖见 [RQ 路线 §5](renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移)。
+
 2026-11-11 target-state r6/当前验收边界：1003与OS068已正式交付，989 r7按OS068明示修约接收≤60Hz/DWM呈现、M-04机制、P-03异层配对、M-01协议面及Video机制/后端owner移交。严格光子/>60Hz/字节计数/replay p95/原生100ms和完整Video产品后端不冒已交；未被明示修约的原required证据仍核适用性/缺证。当前调度见[子路线v7](renderqueue-refactoring-roadmap.md)与[989 r7](../../../../auto-lang/docs/plans/989-split-refactor-joint-delivery-and-tag-readiness.md)，原更强技术目标保留为历史/后继输入，不再据旧字面自动阻已修约子项。P2与有限升级恢复定义尚阻989 T-02；本轮只规划，不改canonical/实施。
 
 2026-11-10 target-state r5当前：OS066归档仍有AC-02 partial及Demo/产品/最终性能余项，新的[OS068](../../../../auto-os/docs/plans/068-windows-rq-remaining-fixes-and-full-acceptance.md)负责有限修复与完整终验；[语言1003](../../../../auto-lang/docs/plans/1003-generated-debug-policy-c-production.md)负责生产C默认/迁移回退。OS068准备/机制修复可先，最终C同源重建和六格/性能等1003正式交付，之后供989 r6消费；见[子路线v6](renderqueue-refactoring-roadmap.md)。全能力/全Demo/active产品、异步批量/资源复用/帧调度/隔离、M-01～08与真实物理/GPU/高刷原门保持，缺设备保持未完成；不以owner名字或归档计数签完整PASS。本轮只设计/立约，不改canonical或实施。
@@ -147,9 +149,27 @@ UI061 T-01先冻结测量定义、输入轨迹、样本长度/重复次数、运
 
 两轴分别演进：执行引擎VM/a2r→ACE；组件/图形引擎当前AutoUI/iced→AGE。wire只含可版本化的渲染/资源/输入/服务数据，不暴露任一引擎对象或Rust ABI。ACE与AGE可分别接入，禁止绑成一次全栈默认切换。
 
-AGE可以提供新的producer和Host replay后端；共用surface/session/resource/输入控制平面，不强迫AGE全部3D效果降成旧2D DisplayList。未来3D以版本化图形包/资源/材质能力扩展，App仍不持有GPU；Host只执行受支持的图形数据，不能接受任意App原生代码/闭包。shader/device capability、资源隔离和同步另立可验合同，当前不虚构AGE production wire。
+### 8.1 AGE RenderQueue
 
-迁移顺序：同一能力语料→ACE旧UI producer对照→AGE producer/replayer对照→两者组合→真实产品迁移→默认切换/旧路径退役。可并存版本与回退必须有实际闭包。沿[AGE M4](../autographics/m4-autoui-integration-roadmap.md)的Schema成熟及旧编译器替换实际启动门；本轮不提前实施M4，也不让当前RQ完善等待ACE/AGE全部完成。
+**Windows 独立窗口首版已交付。** 同一个 ACE AV 样例支持 direct 和独立 RenderHost。该版本使用现有 UI 命令、共享帧槽及指针／焦点路由，增加一个带静态网格的 3D 区域和相机更新。实际命令、资源和运行入口见 [AGE RenderQueue 规范](../../specs/runtime/age-renderqueue.md) 与 [PLAN-169](../../plans/archive/169-age-renderqueue-standalone-renderhost.md)。
+
+`RenderQueue` 是应用提交的有序命令流。`RenderCommand` 是应用交给渲染后端的数据命令。`RenderClient` 是应用侧生成和提交命令的适配层，`RenderHost` 是持有 GPU 设备、目标表面并重放命令的宿主。名称描述目标架构。迁移期间保留 `DrawList` 和 `DisplayList` 载荷，以及 `auto rqhost` 兼容入口。
+
+```text
+AGE App（业务状态、布局、命中、事件、CPU 场景投影）
+  → 同一批 RenderCommand 与资源引用
+     ├─ direct → 本进程 AGE SurfaceRuntime → 本地窗口
+     └─ RQ → RenderClient → 现有 RQ 传输 → RenderHost → AGE SurfaceRuntime → 宿主表面
+宿主窗口事件 → 现有会话、表面及焦点路由 → App handler → 下一帧
+```
+
+- **RenderClient。** 复用旧 AutoUI 的命令生成和传输机制。UI 沿用 `DisplayList` 命令、录制及编码路径，适配现有 `HeadlessFrameSource` 的 Iced 记录入口。复用 RQ 握手、能力协商、共享内存帧槽、提交确认和背压。AGE 的 2D/3D 命令从 CPU 场景投影生成，通过版本化载荷扩展。资源按会话和代次登记，帧引用已登记的资源，提交相机、实例变换或光照等变化。静态网格、材质和纹理可跨帧复用。应用侧保有业务状态及事件处理，RQ 进程提交命令和资源数据，GPU 设备与呈现表面由宿主独占。[旧 UI 帧源](../../../crates/auto-ui-runtime/src/ui/desktop_protocol/headless.rs) · [RQ 帧接口](../../../crates/auto-ui-runtime/src/ui/desktop_protocol/endpoint.rs) · [AGE 场景投影](../../../crates/autographics-auto-driver/src/lighting_env_scene.rs)
+- **RenderHost。** 复用旧 RQHost 的进程采纳、会话与表面身份、窗口事件和焦点／捕获／IME 路由、资源释放及断连回收。把重放接到 `SurfaceRuntime`，由宿主创建或接入所在窗口系统的 GPU 设备。远程 UI 的 `DisplayList` 需能绘入 AGE 目标纹理，再与 2D/3D 一起合成。现有 `SurfaceContent::Iced` 持有进程内 UI 逻辑，需为远程命令补重放接缝，应用 handler 仍由应用执行。独立窗口与 AutoOS 桌面共用命令重放接口，各自装配窗口和输出。[现有 RQHost](../../../crates/auto-ui-runtime/src/ui/desktop_protocol/rqhost.rs) · [AGE SurfaceRuntime](../../../crates/autographics-prototype/src/host/surface_runtime.rs)
+- **协议与兼容。** 复用 §5 的帧事务、资源代次和 ACK 语义。初版为样例所需的 AGE 载荷协商能力，保持既有 UI 载荷可用。缺少必需能力或资源代次错误时，拒绝该提交并保留上一完整帧。Track A 的 `AgeViewport` 管生产 UI 与视口的身份、事件及生命周期，RQ 负责渲染数据交付。界面按钮通过具名 `msg` 改变场景状态，传给 RenderHost 的相机数据由场景投影生成。[跨仓路线 Design 10 §3](../../../../auto-os/docs/design/10-v0.6-age-autoui-desktop-web-roadmap.md#3-三条主线的冻结接口边界contract-boundaries)
+
+**首个验收用例为 UI 按钮控制 3D 相机。** 用同一 AGE 应用和资源，在同一 Windows 环境分别跑 direct 与真实跨进程 RQ。固定视口、DPI、初始相机、场景和输入序列。用真实点击触发具名消息，在两路核对应用的相机状态、规范化的渲染命令与初始／点击后客户区画面。RQ 要观测到宿主输入回传及应用更新后的帧实际呈现，GPU 设备和窗口归 RenderHost 进程，移动相机时静态网格只上传一次，关闭时回收该会话的目标和资源。禁用输入回传或相机更新重放时，验收必须失败。保留迁移前的 direct 画面作为基准。
+
+这一用例验证首条完整链路。生产混合组件覆盖、AutoOS 桌面合成、默认切换和旧入口退役沿 [RQ 路线 §5](renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移)分阶段验收。
 
 ## 9. 来源与文档职责
 

@@ -1,6 +1,8 @@
 # AutoUI RenderQueue完善子路线
 
-2026-11-12，**v13当前**。总调度见[拆分重构路线v56](../../../../auto-lang/docs/plans/reports/v06-extraction-execution-roadmap.md)，本次[收口状态复核](../../../../auto-lang/docs/plans/reports/split-refactor-closeout-status-audit-2026-11-12.md)核到1006/989均已正式归档；不再等待其实施。989已签有限支持域本路线/联合M1 ready=true，但原恢复合同仍有有限差额待处理。[1015 r1](../../../../auto-lang/docs/plans/archive/1015-split-refactor-closeout-supplement-and-contract-alignment.md)现已archived9/9、正式落地/清理齐；按归档用户移交边界本路线有限M1收口，013 AddTodo按本轮用户裁定列为M2 AutoUI修复项，不阻M1。本轮仅核查/状态同步，不实施。
+2026-12-10，AGE RenderQueue 的首个交付切片见 [§5](#5-age-renderqueue-迁移)。
+
+2026-11-12，**v13 Windows RQ 收口记录**。总调度见[拆分重构路线v56](../../../../auto-lang/docs/plans/reports/v06-extraction-execution-roadmap.md)，本次[收口状态复核](../../../../auto-lang/docs/plans/reports/split-refactor-closeout-status-audit-2026-11-12.md)核到1006/989均已正式归档；不再等待其实施。989已签有限支持域本路线/联合M1 ready=true，但原恢复合同仍有有限差额待处理。[1015 r1](../../../../auto-lang/docs/plans/archive/1015-split-refactor-closeout-supplement-and-contract-alignment.md)现已archived9/9、正式落地/清理齐；按归档用户移交边界本路线有限M1收口，013 AddTodo按本轮用户裁定列为M2 AutoUI修复项，不阻M1。本轮仅核查/状态同步，不实施。
 
 ## 1. 当前已交与支持范围
 
@@ -50,6 +52,20 @@ RQ服务/数据/故障恢复/旁观18/18是真实补验；standalone与desktop-R
 联合v0.6-M1仍需1013等当前ACE/AGE签章、到期批门与全仓可消费清单。1013未正式交付且检测到ACE测试活动，不沿旧暂停记录推断无推进；批门最新1014不含1015，待独占窗口跑，不能并发/代签。实际打标/推送由用户指令启动。
 
 OS062仍属Linux支线，正式v0.6按版本现行ACE/AGE M2、Linux/App及专项门。当前不建新计划/施工、跑窗口/安装/恢复、停止其他任务、改canonical/归档、提交或发布。
+
+## 5. AGE RenderQueue 迁移
+
+2026-12-10，[AutoUI PLAN-169](../../plans/archive/169-age-renderqueue-standalone-renderhost.md) 已独立复审并合入。交付范围为 Windows 本机独立窗口、一个 AV 混合样例和首版静态场景协议。AGE 应用通过 `RenderClient` 复用旧 AutoUI 的命令生成与传输，`RenderHost` 复用旧 RQHost 的会话和输入路由，并用 AGE `SurfaceRuntime` 渲染。真实鼠标点击后，direct、独立 RQ 和同管道重开的两姿态客户区均逐像素一致。[正式规范](../../specs/runtime/age-renderqueue.md) · [独立复审](../../reviews/169-age-renderqueue-standalone-renderhost.md)
+
+**PLAN-169 在同一合同内安排共享协议、客户端、宿主与联调验收。** 首次实现会同时涉及帧载荷、能力协商、资源代次和表面身份。真实按钮事件跨进程驱动 AGE 画面是共同交付条件。先冻结共享字段和样例，之后客户端与宿主的专属代码可并行。协议定义、编解码和共享测试样例由共享协议任务统一维护。
+
+| 计划内顺序 | 交付边界 | 完成条件 |
+|---|---|---|
+| 1. 固定样例与协议 | 确认可运行的 AGE 混合 UI 样例、direct 基准、现有 UI 命令载荷和首版相机／资源命令、能力及兼容规则 | 固定源、资源、真实运行入口及点击轨迹。对旧 UI 载荷和未知 AGE 能力建立可重复检查 |
+| 2. RenderClient 与 RenderHost | 客户端接现有 RQ 产帧和传输，宿主接会话、输入和 `SurfaceRuntime`。两侧共享首版协议测试 | 同一命令样本完成生成、跨进程提交和宿主重放。输入回到原应用，静态资源随会话复用 |
+| 3. 首个端到端验收 | Windows 上同源应用以 direct 和独立 RenderHost 运行，真实点击 UI 按钮控制 3D 相机 | 两路相机状态、命令及客户区图像一致，输入回传／重放负控会失败。验证 RQ 的 GPU／窗口归属、静态网格上传次数和关窗回收 |
+
+**后续拆分按可独立验收的交付面。** 首个独立窗口用例可基于现有的 AGE 混合样例。生产 `AgeViewport` 契约由 Design 10 Track A 独立推进，生产 RQ 接入按两边正式接口组合验收。AutoOS 的桌面 AGE 融合由 Track B2 独立交付，在 `G-A2` 和 `G-B1` 基础上消费这套 RenderHost 重放接口，并验虚拟窗口、共享设备、遮挡和资源回收。PLAN-075（Track B1）按既有普通 ACE RQ 合成范围推进，完整桌面矩阵沿 B2 验收。[跨仓路线 Design 10](../../../../auto-os/docs/design/10-v0.6-age-autoui-desktop-web-roadmap.md) · [AutoOS PLAN-075](../../../../auto-os/docs/plans/075-ace-age-single-window-desktop-composition.md)
 
 <details>
 <summary>v8子路线快照（1006/989交付前，已由v9取代）</summary>
