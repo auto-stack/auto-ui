@@ -1,7 +1,7 @@
 // Directory indexing seam. Filesystem work is delegated to the host helper;
 // this module documents the metadata-only Auto contract.
-pub fn supported_extension(ext str) bool {
-    return ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp"
+pub fn supported_extension(extension str) bool {
+    return extension == "jpg" || extension == "jpeg" || extension == "png" || extension == "webp"
 }
 
 pub fn redact_relative_path(path str) str {

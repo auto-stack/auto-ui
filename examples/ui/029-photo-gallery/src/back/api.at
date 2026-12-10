@@ -45,13 +45,13 @@ pub type PhotoNeighbors = {
 /// POST /api/photos/window — one bounded, ordered range of a directory.
 #[api(method = "POST", path = "/api/photos/window")]
 pub fn photo_window(dir str, search str, sort str, start int, limit int, snapshot str) PhotoWindow {
-    return {status: "unavailable", start: 0, items: [], total: 0, has_more: false, snapshot: ""}
+    return PhotoWindow {status: "unavailable", start: 0, items: [], total: 0, has_more: false, snapshot: ""}
 }
 
 /// POST /api/photos/neighbors — the items adjacent to one photo in that order.
 #[api(method = "POST", path = "/api/photos/neighbors")]
 pub fn photo_neighbors(dir str, search str, sort str, id str) PhotoNeighbors {
-    return {status: "unavailable", prev: "", next: "", position: 0, total: 0, snapshot: ""}
+    return PhotoNeighbors {status: "unavailable", prev: "", next: "", position: 0, total: 0, snapshot: ""}
 }
 
 pub type GalleryInfo = {

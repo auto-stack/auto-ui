@@ -44,7 +44,13 @@ pub fn create_message(sender str, text str) Message {
         mine: true,
     }
     nextid = nextid + 1
-    messages.push(msg)
+    messages.push(Message {
+        id: msg.id,
+        sender: msg.sender.clone(),
+        text: msg.text.clone(),
+        time: msg.time.clone(),
+        mine: msg.mine,
+    })
     return msg
 }
 
@@ -75,6 +81,12 @@ pub fn bot_reply(contact_id str, query str) Message {
         mine: false,
     }
     nextid = nextid + 1
-    messages.push(msg)
+    messages.push(Message {
+        id: msg.id,
+        sender: msg.sender.clone(),
+        text: msg.text.clone(),
+        time: msg.time.clone(),
+        mine: msg.mine,
+    })
     return msg
 }

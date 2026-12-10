@@ -19,9 +19,10 @@ pub type DirListing = {
 fn impl_list(path str) DirListing {
     let raw str = fs.session_list(path)
     if raw == "" {
-        return { ok: false, path: "", entries: [] }
+        return DirListing { ok: false, path: "", entries: [] }
     }
-    return json.parse(raw)
+    let parsed DirListing = json.parse(raw)
+    return parsed
 }
 
 fn impl_home() str {
