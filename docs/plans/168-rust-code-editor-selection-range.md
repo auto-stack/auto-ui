@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-168
-status: executing
+status: reviewed
 feature_name: rust-code-editor-selection-range
 author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 0
+current_step: 2
 total_steps: 2
 depends_on: []
 affects: [auto-ui, auto-pub]
@@ -61,9 +61,9 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 有原生 TODO 工具时登记 T-01、T-02。后续使用 `D:/autostack/.wt/ui-168/auto-ui` 的计划树，分支 `plan-ui-168-dev`。
 
-- [ ] T-01 重放组件入口并冻结失败对照
+- [x] T-01 重放组件入口并冻结失败对照
   - owner_stage 为 work。用上述 AutoPub 既有用例和当前 AutoUI 版本对照，记录实际结果、精确代码位置及端点契约。关联 AC-01。
-- [ ] T-02 修复公开入口并验证 AutoPub 消费路径
+- [x] T-02 修复公开入口并验证 AutoPub 消费路径
   - owner_stage 为 work，依赖 T-01。按 §6 验收并记录移除兼容限制所需的 AutoUI 提交。关联 AC-01。
 
 ## 9. 复审记录
@@ -71,6 +71,8 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 2026-12-10 取号。stage 为 new，PLAN-168 r1，outcome 为 pass（草案就绪），next 为 T-01。产品实现及测试待执行。
 
 2026-12-10 用户授权实现并合入 168 以解除 AutoPub 005 的 G-04 阻断。stage 为 work，隔离树为 `D:/autostack/.wt/ui-168/auto-ui`，分支为 `plan-ui-168-dev`，基线 `17f39bcf`，配套 AutoLang `db9d8718e4`、AutoDown `8742af2`、AutoWeb `589326f`。已核对 `code_editor_cursor` 仅返回光标和字节数，范围着色此前只有查找。测试、复审和合入待完成。
+
+2026-12-10 终审通过。stage 为 review，baseline 为 `3b284a55`，reviewed_commit 为 `b193c0af`，AC-01 和 SD-01 已核对，next 为 merge。核心用例及 AutoPub 消费回放见 [168 终审](../reviews/168-rust-code-editor-selection-range.md)。
 
 ## 10. 待澄清事项
 
