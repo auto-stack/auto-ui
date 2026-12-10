@@ -23,6 +23,7 @@ impl InteractionProfile {
     pub(super) fn open(
         compiled: &AgePackageCompilation,
         modules: &[(String, String)],
+        capabilities: &[&str],
     ) -> Result<Self, String> {
         let entry = &compiled.description.entry;
         let mut roots = compiled
@@ -51,11 +52,7 @@ impl InteractionProfile {
                 })
                 .collect();
             let caps: Vec<_> = std::iter::once(PACKAGES_CAPABILITY)
-                .chain(
-                    crate::age_session::INTERACTION_CAMERA_CAPABILITIES
-                        .iter()
-                        .copied(),
-                )
+                .chain(capabilities.iter().copied())
                 .map(str::to_owned)
                 .collect();
             Some(InteractionEventSession::open(

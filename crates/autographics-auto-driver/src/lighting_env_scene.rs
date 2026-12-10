@@ -45,10 +45,13 @@ use crate::authoring::scene_assets::SceneAsset;
 use crate::procedural_scene::{spec_from_observed, DEFAULT_SKY};
 
 mod interaction;
+mod physics;
 
 use interaction::camera_config;
 use interaction::InteractionProfile;
 pub use interaction::{PickingEvent3d, PointerPhase3d};
+pub use physics::{PhysicsInput, PhysicsWitness};
+use physics::{PhysicsScene, VisualRow};
 
 #[derive(Clone)]
 struct ProjectedLightingEnv {
@@ -61,6 +64,8 @@ struct ProjectedLightingEnv {
     time_varying: bool,
     picks: Vec<PickBatch>,
     scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
+    physics_visuals: BTreeMap<String, VisualRow>,
+    physics_camera_target: Option<String>,
 }
 
 #[derive(Clone)]
@@ -80,6 +85,7 @@ pub struct LightingEnvCandidate {
     compiled: AgePackageCompilation,
     projected: ProjectedLightingEnv,
     interaction: Option<InteractionProfile>,
+    physics: Option<PhysicsScene>,
 }
 
 pub struct PreparedLightingEnv {
@@ -113,6 +119,7 @@ pub struct LightingEnvSession {
     project_root: Option<PathBuf>,
     current: ProjectedLightingEnv,
     interaction: Option<InteractionProfile>,
+    physics: Option<PhysicsScene>,
 }
 
 impl PreparedLightingEnv {
@@ -514,6 +521,7 @@ impl PreparedLightingEnv {
             project_root,
             current,
             interaction,
+            physics: None,
         })
     }
 }
@@ -529,7 +537,7 @@ impl LightingEnvSession {
         default_vp: Mat4,
     ) -> Result<Self, String> {
         let session = AgeSession::open_interaction_camera_modules(modules, entry).map_err(join)?;
-        let interaction = InteractionProfile::open(session.compiled(), modules)?;
+        let interaction = InteractionProfile::open(session.compiled(), modules, session.scene_capabilities())?;
         let current = project_interaction(
             &interaction, session.compiled(), None, Some(&project_root), pixels,
             default_eye, default_vp, None,
@@ -682,6 +690,9 @@ impl LightingEnvSession {
     }
 
     pub fn send(&mut self, runtime: &mut SurfaceRuntime, message: &str) -> Result<(), String> {
+        if self.physics.is_some() && matches!(message, "Restart" | ".Restart") {
+            return self.reset_physics(runtime);
+        }
         if self.interaction.as_ref().is_some_and(|profile| profile.events.is_some()) {
             return self.dispatch_interaction(runtime, 0.0, |events, limits| events.send(message, limits));
         }
@@ -880,6 +891,9 @@ impl LightingEnvSession {
         seconds: f32,
         dispatch: impl FnOnce(&InteractionEventSession, &ExecLimits) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.physics.is_some() {
+            return self.step_physics(runtime, seconds, CameraControlInput::default(), &[], Some(Box::new(dispatch)));
+        }
         let next = self.next_generation(runtime)?;
         let next_elapsed = self.elapsed + seconds;
         if !seconds.is_finite() || seconds < 0.0 || !next_elapsed.is_finite() {
@@ -934,6 +948,9 @@ impl LightingEnvSession {
         };
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
         let mut candidate = self.project_for(time_override, pixels, next_vp)?;
+        if let Some(physics) = &self.physics {
+            physics.synchronize(&mut candidate)?;
+        }
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         runtime
             .resize_surface(self.surface, pixels)
@@ -956,6 +973,9 @@ impl LightingEnvSession {
 
     /// Reset simulation clock (`t = 0.0`) while keeping current scene surface mounted.
     pub fn reset_elapsed(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        if self.physics.is_some() {
+            return self.reset_physics(runtime);
+        }
         let next = self.next_generation(runtime)?;
         let mut candidate = self.project_for(None, self.pixels, self.default_vp)?;
         candidate.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
@@ -1021,6 +1041,9 @@ impl LightingEnvSession {
         seconds: f32,
         input: CameraControlInput,
     ) -> Result<(), String> {
+        if self.physics.is_some() {
+            return self.step_physics(runtime, seconds, input, &[], None);
+        }
         let next = self.next_generation(runtime)?;
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("invalid: lighting-env tick seconds must be finite and non-negative".into());
@@ -1059,9 +1082,10 @@ impl LightingEnvSession {
             return Err("lighting-env.native: stage_update requires AV session".into());
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
-        let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
-        let interaction = if self.interaction.is_some() && !self.session.has_module_set(modules, entry) {
-            Some(InteractionProfile::open(&compiled, modules)?)
+        let replacement = !self.session.has_module_set(modules, entry);
+        let time_override = (self.elapsed > 0.0 && !(self.physics.is_some() && replacement)).then_some(self.elapsed);
+        let interaction = if self.interaction.is_some() && replacement {
+            Some(InteractionProfile::open(&compiled, modules, self.session.scene_capabilities())?)
         } else {
             None
         };
@@ -1076,6 +1100,16 @@ impl LightingEnvSession {
                 self.default_eye, self.default_vp,
             )?
         };
+        let physics = if let Some(physical) = &self.physics {
+            if let Some(profile) = &interaction {
+                Some(PhysicsScene::from_projected(&compiled, profile.component, &mut projected)?)
+            } else {
+                physical.synchronize(&mut projected)?;
+                None
+            }
+        } else {
+            None
+        };
         projected.advance_camera(&self.current, CameraControlInput::default(), 0.0)?;
         Ok(LightingEnvCandidate {
             owner: self.session.pid(),
@@ -1085,6 +1119,7 @@ impl LightingEnvSession {
             compiled,
             projected,
             interaction,
+            physics,
         })
     }
 
@@ -1104,6 +1139,10 @@ impl LightingEnvSession {
         self.current = candidate.projected;
         if let Some(interaction) = candidate.interaction {
             self.interaction = Some(interaction);
+        }
+        if let Some(physics) = candidate.physics {
+            self.physics = Some(physics);
+            self.elapsed = 0.0;
         }
         self.mesh_uploads += uploads;
         self.generation = next;
@@ -1126,7 +1165,9 @@ impl LightingEnvSession {
         self.current.models.clear();
         self.current.scene_assets.clear();
         self.current.picks.clear();
+        self.current.physics_visuals.clear();
         self.interaction = None;
+        self.physics = None;
         self.current.frame.batches.clear();
         self.current.frame.total_instances = 0;
         Ok(())
@@ -1254,7 +1295,7 @@ fn project_ac(
         |row, attr, count, t, width| state.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false)
 }
 
 #[cfg(windows)]
@@ -1275,7 +1316,7 @@ fn project_a2r(
         |row, attr, count, t, width| guest.batch_values(row, attr, count, t, width),
     )?
     .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false)
 }
 
 fn project(
@@ -1289,7 +1330,7 @@ fn project(
     let observed: ObservedLightingEnvScene =
         observe_lighting_env(compiled, 0, 0, time_override, &ExecLimits::default())?
             .ok_or("lighting-env.component: expected at least one lighting-env or procedural element")?;
-    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None)
+    build_projected(observed, &[], project_root, pixels, default_eye, default_vp, None, false)
 }
 
 fn project_interaction(
@@ -1319,7 +1360,10 @@ fn project_interaction(
         )
     };
     let observed = observed.ok_or("interaction-camera: view has no lighting or 3D interaction rows")?;
-    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous)
+    let has_physics = description.components[index].scene.iter().any(|row| {
+        matches!(row.element, ace_core::source::age_package::AgeSceneElement::Physics3d(_))
+    });
+    build_projected(observed, &assets, root, pixels, default_eye, default_vp, previous, has_physics)
 }
 
 fn build_projected(
@@ -1330,12 +1374,14 @@ fn build_projected(
     default_eye: Vec3,
     default_vp: Mat4,
     previous: Option<&ProjectedLightingEnv>,
+    record_physics: bool,
 ) -> Result<ProjectedLightingEnv, String> {
 
     let mut models = BTreeMap::new();
     let mut batches = Vec::new();
     let mut picks = Vec::new();
     let mut positions = BTreeMap::new();
+    let mut physics_visuals = BTreeMap::new();
     let time_varying = observed.procedural.as_ref().is_some_and(|scene| !scene.instanced.is_empty());
 
     if let Some(proc_scene) = &observed.procedural {
@@ -1374,6 +1420,9 @@ fn build_projected(
                 rot,
                 Vec3::from_array(prim.position),
             );
+            if record_physics {
+                physics_visuals.insert(prim.name.clone(), VisualRow::single(matrix, vec![(batches.len(), Mat4::IDENTITY)]));
+            }
             let item = InstancedLitItem::admit(
                 matrix,
                 [prim.color[0], prim.color[1], prim.color[2], prim.opacity],
@@ -1428,6 +1477,9 @@ fn build_projected(
                     .and_then(|it| it.with_normal_scale(inst.normal_scale))
                     .map_err(|e| e.to_string())?,
                 );
+            }
+            if record_physics {
+                physics_visuals.insert(inst.name.clone(), VisualRow::instanced(batches.len(), items.iter().map(|item| item.model).collect()));
             }
             let blending = BlendMode::parse(&inst.blending).map_err(|e| e.to_string())?;
             batches.push(
@@ -1484,6 +1536,10 @@ fn build_projected(
             (parts, Vec3::ZERO)
         };
         positions.insert(row.name.as_str(), row_transform.transform_point3(target));
+        if record_physics {
+            let meshes = parts.iter().enumerate().map(|(offset, (_, local))| (batches.len() + offset, *local)).collect();
+            physics_visuals.insert(row.name.clone(), VisualRow::single(row_transform, meshes));
+        }
         for (index, local) in parts {
             let transform = row_transform * local;
             let mesh = &model.meshes[index];
@@ -1516,6 +1572,7 @@ fn build_projected(
         projection,
     };
     let mut camera_target = camera.target;
+    let physics_camera_target = observed.controller.as_ref().and_then(|control| control.target_node.clone());
     let controller = observed.controller.as_ref().map(|control| {
         let mut config = camera_config(control)?;
         if let Some(name) = &control.target_node {
@@ -1665,6 +1722,8 @@ fn build_projected(
         time_varying,
         picks,
         scene_assets: loaded,
+        physics_visuals,
+        physics_camera_target,
     })
 }
 

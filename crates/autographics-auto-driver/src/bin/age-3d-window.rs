@@ -23,7 +23,7 @@ use agp::renderer::target::OffscreenTarget;
 use agp::renderer::{GpuDevice, WindowTarget};
 #[cfg(windows)]
 use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
-use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PointerPhase3d};
+use autographics_auto_driver::lighting_env_scene::{LightingEnvSession, PhysicsInput, PointerPhase3d};
 #[cfg(windows)]
 use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
@@ -48,6 +48,13 @@ enum SceneProfile {
     LightingEnv,
     Instancing,
     InteractionCamera,
+    Physics,
+}
+
+impl SceneProfile {
+    fn uses_interaction(self) -> bool {
+        matches!(self, Self::InteractionCamera | Self::Physics)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -215,6 +222,9 @@ impl ActiveSession {
         let Self::Lighting(scene) = self else {
             return "Click to pick  |  Esc to quit";
         };
+        if scene.has_physics() {
+            return "WASD to move or drive  |  Space to jump or brake  |  R to restart";
+        }
         match scene.camera_controls().map(|config| (config.mode, config.pointer_lock)) {
             Some((CameraMode::Orbit | CameraMode::Follow, _)) => {
                 "Drag to orbit  |  Scroll to zoom  |  Click to pick  |  Esc to quit"
@@ -664,6 +674,7 @@ struct WindowInteraction {
     dragging: bool,
     input: CameraControlInput,
     held: HashSet<KeyCode>,
+    jump_pending: bool,
 }
 
 impl WindowHost {
@@ -704,7 +715,23 @@ impl WindowHost {
         } else {
             CameraControlInput::default()
         };
-        if let Err(error) = scene.step_camera(&mut self.runtime, dt, input) {
+        let result = if scene.has_physics() {
+            let pressed = |key, arrow| pointer.held.contains(&key) || pointer.held.contains(&arrow);
+            let scalar = |pressed| f32::from(u8::from(pressed));
+            let physics = PhysicsInput {
+                forward: scalar(pressed(KeyCode::KeyW, KeyCode::ArrowUp)) - scalar(pressed(KeyCode::KeyS, KeyCode::ArrowDown)),
+                strafe: scalar(pressed(KeyCode::KeyD, KeyCode::ArrowRight)) - scalar(pressed(KeyCode::KeyA, KeyCode::ArrowLeft)),
+                jump: std::mem::take(&mut pointer.jump_pending),
+                brake: pointer.held.contains(&KeyCode::Space),
+            };
+            scene.step_physics_input(&mut self.runtime, dt, CameraControlInput {
+                movement: Vec3::ZERO,
+                ..input
+            }, physics)
+        } else {
+            scene.step_camera(&mut self.runtime, dt, input)
+        };
+        if let Err(error) = result {
             eprintln!("{error}");
         }
         pointer.input.look = Vec2::ZERO;
@@ -1157,6 +1184,30 @@ impl ApplicationHandler for WindowHost {
                             ActiveSession::Lighting(scene) => scene.camera_controls().map(|control| control.mode),
                             ActiveSession::Procedural(_) => None,
                         };
+                        let physics = matches!(&self.session, ActiveSession::Lighting(scene) if scene.has_physics());
+                        if physics && code == KeyCode::KeyR {
+                            if event.state == ElementState::Pressed && !event.repeat {
+                                if let Err(error) = self.session.reset_elapsed(&mut self.runtime) {
+                                    eprintln!("{error}");
+                                }
+                            }
+                            return;
+                        }
+                        if physics && matches!(code,
+                            KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS
+                            | KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown
+                            | KeyCode::Space
+                        ) {
+                            if event.state == ElementState::Pressed {
+                                pointer.held.insert(code);
+                                if code == KeyCode::Space && !event.repeat {
+                                    pointer.jump_pending = true;
+                                }
+                            } else {
+                                pointer.held.remove(&code);
+                            }
+                            return;
+                        }
                         let camera_key = match code {
                             KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS => {
                                 matches!(mode, Some(CameraMode::FirstPerson | CameraMode::Fly))
@@ -1252,7 +1303,7 @@ fn load_modules(project: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 fn resolve_tex_root(project: &Path, profile: SceneProfile) -> Option<PathBuf> {
-    if !matches!(profile, SceneProfile::PostFx | SceneProfile::InteractionCamera) {
+    if !matches!(profile, SceneProfile::PostFx) && !profile.uses_interaction() {
         return None;
     }
     if project.file_name().and_then(|s| s.to_str()) == Some("src") && !project.join("textures").is_dir() {
@@ -1313,7 +1364,8 @@ fn parse_profile(raw: &str) -> Result<SceneProfile, String> {
         "lighting-env" => Ok(SceneProfile::LightingEnv),
         "instancing" => Ok(SceneProfile::Instancing),
         "interaction-camera" => Ok(SceneProfile::InteractionCamera),
-        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing)")),
+        "physics" => Ok(SceneProfile::Physics),
+        other => Err(format!("unknown profile `{other}` (expected postfx|lighting-env|instancing|interaction-camera|physics)")),
     }
 }
 
@@ -1373,7 +1425,7 @@ fn discover_default_launch() -> Result<Option<(PathBuf, Option<GameManifest>)>, 
 
 fn parse_args() -> Result<LaunchConfig, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
+    let usage = "usage: age-3d-window [project-directory] [--postfx|--lighting-env|--instancing|--interaction-camera|--physics] [--backend av|ac|a2r] [--ac-load DIR|--a2r-load DIR] [--size WxH] [--title TITLE] [--game auto|neon-tunnel-runner|none] [--smoke-frames N --smoke-out PATH] [--smoke-hit]";
 
     let has_explicit_project = args
         .first()
@@ -1430,6 +1482,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
             "--lighting-env" => profile = SceneProfile::LightingEnv,
             "--instancing" => profile = SceneProfile::Instancing,
             "--interaction-camera" => profile = SceneProfile::InteractionCamera,
+            "--physics" => profile = SceneProfile::Physics,
             "--backend" => {
                 i += 1;
                 let val = rest.get(i).and_then(|s| s.to_str()).ok_or(usage)?;
@@ -1485,7 +1538,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
         return Err("--smoke-frames and --smoke-out must be supplied together".into());
     }
 
-    let backend = backend.unwrap_or(if cfg!(windows) && profile != SceneProfile::InteractionCamera {
+    let backend = backend.unwrap_or(if cfg!(windows) && !profile.uses_interaction() {
         BackendKind::Ac
     } else {
         BackendKind::Av
@@ -1540,6 +1593,15 @@ fn mount_session(
     let mut guard = TempDirGuard(None);
 
     let session = match cfg.profile {
+        SceneProfile::Physics => {
+            if cfg.backend != BackendKind::Av {
+                return Err("age3d.physics-rapier3d.v1: requires AV".into());
+            }
+            ActiveSession::Lighting(LightingEnvSession::mount_physics(
+                runtime, &modules, "main", tex_root.unwrap_or_else(|| cfg.project.clone()),
+                pixels, DEFAULT_EYE, vp,
+            )?)
+        }
         SceneProfile::InteractionCamera => {
             if cfg.backend != BackendKind::Av {
                 return Err("age3d.interaction-camera.v1: requires AV".into());
@@ -1702,7 +1764,7 @@ fn run_smoke(
 
     let (w, h) = (cfg.width, cfg.height);
     let mut hud = HudState::new(cfg.game_mode, session.backend());
-    if cfg.profile == SceneProfile::InteractionCamera {
+    if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
     }
     let mut iced = IcedSurface::new(runtime.gpu(), Size::new(w as f32, h as f32), 1.0)
@@ -1815,7 +1877,7 @@ fn run() -> Result<(), String> {
     let supports_smooth_steer =
         cfg.game_mode && session.send(&mut runtime, "SteerRelease").is_ok();
     let mut hud = HudState::new(cfg.game_mode, session.backend());
-    if cfg.profile == SceneProfile::InteractionCamera {
+    if cfg.profile.uses_interaction() {
         hud.interaction_controls = Some(session.interaction_controls());
     }
 
@@ -1837,7 +1899,7 @@ fn run() -> Result<(), String> {
         active_steer: 0,
         physics_accum: 0.0,
         last_tick: Instant::now(),
-        interaction: (cfg.profile == SceneProfile::InteractionCamera).then(WindowInteraction::default),
+        interaction: cfg.profile.uses_interaction().then(WindowInteraction::default),
         _temp_guard: temp_guard,
     };
     event_loop.run_app(&mut host).map_err(|error| error.to_string())

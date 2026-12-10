@@ -5,7 +5,7 @@ use ace_core::source::age_component::ComponentScenario;
 use ace_core::source::age_h0::LegacyWidgetAlias;
 use ace_core::source::age_resources::{
     CAP_AGE2D_TILEMAP, CAP_AGE3D_INTERACTION_CAMERA, CAP_AGE3D_LIGHTING_ENV, CAP_AGE3D_MATERIALS_POSTFX, CAP_AGE3D_OPAQUE_PBR,
-    CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
+    CAP_AGE3D_PROCEDURAL_INSTANCING, CAP_AGE3D_RAPIER_PHYSICS, CAP_AGE3D_RESOURCE, CAP_AGE3D_SCENE_ASSET, CAP_AGE3D_TRANSFORM_CLIPS,
 };
 use ace_core::source::age_package::{
     compile_age_package_with_scenario, lifecycle_budget, select_exit, AgeLifecycleBudget,
@@ -17,13 +17,22 @@ pub use ace_av::age_package::{
     ObservedAgeComponent, ObservedAgePackage, ObservedSceneAssetRow, ObservedTileMapRow,
 };
 
-pub(crate) const INTERACTION_CAMERA_CAPABILITIES: &[&str] = &[
+const INTERACTION_CAMERA_CAPABILITIES: &[&str] = &[
     CAP_AGE3D_PROCEDURAL_INSTANCING,
     CAP_AGE3D_LIGHTING_ENV,
     CAP_AGE3D_MATERIALS_POSTFX,
     CAP_AGE3D_RESOURCE,
     CAP_AGE3D_SCENE_ASSET,
     CAP_AGE3D_INTERACTION_CAMERA,
+];
+const PHYSICS_CAPABILITIES: &[&str] = &[
+    CAP_AGE3D_PROCEDURAL_INSTANCING,
+    CAP_AGE3D_LIGHTING_ENV,
+    CAP_AGE3D_MATERIALS_POSTFX,
+    CAP_AGE3D_RESOURCE,
+    CAP_AGE3D_SCENE_ASSET,
+    CAP_AGE3D_INTERACTION_CAMERA,
+    CAP_AGE3D_RAPIER_PHYSICS,
 ];
 
 /// 一个已打开（已受检）的 AGE Session。
@@ -190,6 +199,21 @@ impl AgeSession {
             modules, entry, 1, Vec::new(),
             INTERACTION_CAMERA_CAPABILITIES,
         )
+    }
+
+    pub fn open_physics_modules(
+        modules: &[(String, String)],
+        entry: &str,
+    ) -> Result<Self, Vec<String>> {
+        Self::open_module_set(modules, entry, 1, Vec::new(), PHYSICS_CAPABILITIES)
+    }
+
+    pub fn scene_capabilities(&self) -> &'static [&'static str] {
+        self.capabilities
+    }
+
+    pub fn scene_modules(&self) -> &[(String, String)] {
+        &self.modules
     }
 
     pub fn open_materials_postfx_modules(

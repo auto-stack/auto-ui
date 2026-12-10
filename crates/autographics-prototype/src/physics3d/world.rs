@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 
 use glam::Vec3;
 use rapier3d::prelude::{
     ActiveCollisionTypes, ActiveEvents, ChannelEventCollector, ColliderBuilder, ColliderHandle,
-    CollisionEvent, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle,
+    CollisionEvent, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle, SharedShape,
 };
 
 use super::math_bridge::{
@@ -78,11 +79,11 @@ pub enum ColliderShape {
         radius: f32,
     },
     ConvexHull {
-        vertices: Vec<Vec3>,
+        vertices: Arc<[Vec3]>,
     },
     TriMesh {
-        vertices: Vec<Vec3>,
-        triangles: Vec<[u32; 3]>,
+        vertices: Arc<[Vec3]>,
+        triangles: Arc<[[u32; 3]]>,
     },
 }
 
@@ -139,6 +140,13 @@ impl fmt::Display for PhysicsError {
 
 impl std::error::Error for PhysicsError {}
 
+impl PhysicsError {
+    pub fn invalid_input(reason: String) -> Self {
+        Self(reason)
+    }
+}
+
+#[derive(Clone)]
 struct BodyBinding {
     handle: RigidBodyHandle,
     scale: Vec3,
@@ -152,8 +160,8 @@ struct ColliderBinding {
 pub struct PhysicsWorldState {
     config: WorldConfig,
     pub(super) world: PhysicsWorld,
-    bodies: BTreeMap<BodyId, BodyBinding>,
-    colliders: HashMap<ColliderHandle, ColliderBinding>,
+    bodies: Arc<BTreeMap<BodyId, BodyBinding>>,
+    colliders: Arc<HashMap<ColliderHandle, ColliderBinding>>,
     pub(super) characters: BTreeMap<BodyId, Character>,
     pub(super) vehicles: BTreeMap<BodyId, Vehicle>,
     accumulator: f64,
@@ -209,7 +217,7 @@ impl PhysicsWorldState {
             };
             let handle = world.insert_body(
                 builder
-                    .position(to_physics_pose(body.transform))
+                    .pose(to_physics_pose(body.transform))
                     .linvel(to_physics_vector(body.linear_velocity))
                     .linear_damping(body.linear_damping)
                     .angular_damping(body.angular_damping)
@@ -225,6 +233,7 @@ impl PhysicsWorldState {
         }
 
         let mut collider_bindings = HashMap::with_capacity(colliders.len());
+        let mut mesh_shapes = HashMap::new();
         for collider in colliders {
             let body = bindings.get(&collider.body).ok_or_else(|| {
                 PhysicsError(format!(
@@ -232,7 +241,10 @@ impl PhysicsWorldState {
                     collider.body
                 ))
             })?;
-            let handle = world.insert_collider(collider_builder(collider)?, Some(body.handle));
+            let handle = world.insert_collider(
+                collider_builder(collider, &mut mesh_shapes)?,
+                Some(body.handle),
+            );
             collider_bindings.insert(
                 handle,
                 ColliderBinding {
@@ -241,12 +253,15 @@ impl PhysicsWorldState {
                 },
             );
         }
+        for (_, body) in world.bodies.iter_mut() {
+            body.recompute_mass_properties_from_colliders(&world.colliders);
+        }
 
         Ok(Self {
             config,
             world,
-            bodies: bindings,
-            colliders: collider_bindings,
+            bodies: Arc::new(bindings),
+            colliders: Arc::new(collider_bindings),
             characters: BTreeMap::new(),
             vehicles: BTreeMap::new(),
             accumulator: 0.0,
@@ -261,6 +276,10 @@ impl PhysicsWorldState {
 
     pub fn collider_count(&self) -> usize {
         self.colliders.len()
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.tick
     }
 
     pub fn reset(
@@ -315,6 +334,12 @@ impl PhysicsWorldState {
         validate_transform(transform)?;
         let handle = self.handle(id)?;
         self.world.bodies[handle].set_position(to_physics_pose(transform), true);
+        if self.bodies[id].scale != transform.scale {
+            Arc::make_mut(&mut self.bodies)
+                .get_mut(id)
+                .expect("body handle is registered")
+                .scale = transform.scale;
+        }
         self.refresh_queries = true;
         Ok(())
     }
@@ -330,6 +355,15 @@ impl PhysicsWorldState {
         dt: f32,
         publish: impl FnOnce(&Self, &PhysicsStep) -> Result<(), String>,
     ) -> Result<PhysicsStep, PhysicsError> {
+        self.advance_with_input(dt, |_| Ok(()), publish)
+    }
+
+    pub fn advance_with_input(
+        &mut self,
+        dt: f32,
+        prepare: impl FnOnce(&mut Self) -> Result<(), PhysicsError>,
+        publish: impl FnOnce(&Self, &PhysicsStep) -> Result<(), String>,
+    ) -> Result<PhysicsStep, PhysicsError> {
         if !nonnegative(dt) {
             return Err(PhysicsError(
                 "physics.step: elapsed time must be finite and nonnegative".into(),
@@ -340,21 +374,38 @@ impl PhysicsWorldState {
         // Authored f32 time and 60 copies of the f32 step can differ by a few ulps.
         let available_steps = (available / fixed + 1.0e-5).floor() as u8;
         let steps = available_steps.min(self.config.max_substeps);
-        if steps == 0 {
-            let no_step = PhysicsStep {
-                substeps: 0,
-                tick: self.tick,
-                events: Vec::new(),
-            };
-            publish(self, &no_step)
-                .map_err(|reason| PhysicsError(format!("physics.publish: {reason}")))?;
-            self.accumulator = available;
-            return Ok(no_step);
+        let checkpoint = Self {
+            config: self.config,
+            world: snapshot(&self.world),
+            bodies: Arc::clone(&self.bodies),
+            colliders: Arc::clone(&self.colliders),
+            characters: self.characters.clone(),
+            vehicles: self.vehicles.clone(),
+            accumulator: self.accumulator,
+            tick: self.tick,
+            refresh_queries: self.refresh_queries,
+        };
+        let result = self.stage_step(steps, prepare, publish);
+        match result {
+            Ok(step) => {
+                self.accumulator = (available - fixed * f64::from(steps)).max(0.0);
+                self.tick = step.tick;
+                Ok(step)
+            }
+            Err(error) => {
+                *self = checkpoint;
+                Err(error)
+            }
         }
+    }
 
-        let checkpoint = snapshot(&self.world);
-        let characters = self.characters.clone();
-        let vehicles = self.vehicles.clone();
+    fn stage_step(
+        &mut self,
+        steps: u8,
+        prepare: impl FnOnce(&mut Self) -> Result<(), PhysicsError>,
+        publish: impl FnOnce(&Self, &PhysicsStep) -> Result<(), String>,
+    ) -> Result<PhysicsStep, PhysicsError> {
+        prepare(self)?;
         let (collector, collisions) = collision_channel();
         let mut events = Vec::new();
         for step in 1..=steps {
@@ -374,9 +425,6 @@ impl PhysicsWorldState {
             }
             self.world.step_with_events(&(), &collector);
             if !self.world.quarantine().is_empty() {
-                self.world = checkpoint;
-                self.characters = characters;
-                self.vehicles = vehicles;
                 return Err(PhysicsError(
                     "physics.step: solver rejected a non-finite state".into(),
                 ));
@@ -384,21 +432,16 @@ impl PhysicsWorldState {
             events.extend(self.collect_events(&collisions, self.tick + u64::from(step)));
         }
         events.sort();
-        let previous_refresh = std::mem::replace(&mut self.refresh_queries, false);
+        if steps > 0 {
+            self.refresh_queries = false;
+        }
         let step = PhysicsStep {
             substeps: steps,
             tick: self.tick + u64::from(steps),
             events,
         };
-        if let Err(reason) = publish(self, &step) {
-            self.world = checkpoint;
-            self.characters = characters;
-            self.vehicles = vehicles;
-            self.refresh_queries = previous_refresh;
-            return Err(PhysicsError(format!("physics.publish: {reason}")));
-        }
-        self.accumulator = (available - fixed * f64::from(steps)).max(0.0);
-        self.tick = step.tick;
+        publish(self, &step)
+            .map_err(|reason| PhysicsError(format!("physics.publish: {reason}")))?;
         Ok(step)
     }
 
@@ -501,7 +544,16 @@ pub(super) fn positive(value: f32) -> bool {
     value.is_finite() && value > 0.0
 }
 
-fn collider_builder(spec: &ColliderSpec) -> Result<ColliderBuilder, PhysicsError> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MeshShapeKey {
+    Hull(*const Vec3),
+    TriMesh(*const Vec3, *const [u32; 3]),
+}
+
+fn collider_builder(
+    spec: &ColliderSpec,
+    mesh_shapes: &mut HashMap<MeshShapeKey, SharedShape>,
+) -> Result<ColliderBuilder, PhysicsError> {
     validate_transform(spec.local_transform)?;
     if !nonnegative(spec.density)
         || !nonnegative(spec.friction)
@@ -531,28 +583,45 @@ fn collider_builder(spec: &ColliderSpec) -> Result<ColliderBuilder, PhysicsError
         } if positive(*half_height) && positive(*radius) => {
             ColliderBuilder::cylinder(*half_height, *radius)
         }
-        ColliderShape::ConvexHull { vertices } if valid_vertices(vertices) => {
-            let points: Vec<_> = vertices.iter().copied().map(to_physics_vector).collect();
-            ColliderBuilder::convex_hull(&points)
-                .ok_or_else(|| PhysicsError("physics.collider: convex hull is degenerate".into()))?
+        ColliderShape::ConvexHull { vertices } => {
+            let key = MeshShapeKey::Hull(vertices.as_ptr());
+            ColliderBuilder::new(mesh_shape(mesh_shapes, key, || {
+                if !valid_vertices(vertices) {
+                    return Err(PhysicsError(
+                        "physics.collider: invalid hull vertices".into(),
+                    ));
+                }
+                let points: Vec<_> = vertices.iter().copied().map(to_physics_vector).collect();
+                SharedShape::convex_hull(&points).ok_or_else(|| {
+                    PhysicsError("physics.collider: convex hull is degenerate".into())
+                })
+            })?)
         }
         ColliderShape::TriMesh {
             vertices,
             triangles,
-        } if valid_vertices(vertices)
-            && !triangles.is_empty()
-            && triangles
-                .iter()
-                .flatten()
-                .all(|index| (*index as usize) < vertices.len()) =>
-        {
-            ColliderBuilder::trimesh(
-                vertices.iter().copied().map(to_physics_vector).collect(),
-                triangles.clone(),
-            )
-            .map_err(|error| {
-                PhysicsError(format!("physics.collider: invalid triangle mesh: {error}"))
-            })?
+        } => {
+            let key = MeshShapeKey::TriMesh(vertices.as_ptr(), triangles.as_ptr());
+            ColliderBuilder::new(mesh_shape(mesh_shapes, key, || {
+                if !valid_vertices(vertices)
+                    || triangles.is_empty()
+                    || triangles
+                        .iter()
+                        .flatten()
+                        .any(|index| *index as usize >= vertices.len())
+                {
+                    return Err(PhysicsError(
+                        "physics.collider: invalid triangle mesh arrays".into(),
+                    ));
+                }
+                SharedShape::trimesh(
+                    vertices.iter().copied().map(to_physics_vector).collect(),
+                    triangles.to_vec(),
+                )
+                .map_err(|error| {
+                    PhysicsError(format!("physics.collider: invalid triangle mesh: {error}"))
+                })
+            })?)
         }
         _ => {
             return Err(PhysicsError(
@@ -579,6 +648,19 @@ fn collider_builder(spec: &ColliderSpec) -> Result<ColliderBuilder, PhysicsError
         Some(mass) => builder.mass(mass),
         None => builder.density(if spec.is_sensor { 0.0 } else { spec.density }),
     })
+}
+
+fn mesh_shape(
+    cache: &mut HashMap<MeshShapeKey, SharedShape>,
+    key: MeshShapeKey,
+    build: impl FnOnce() -> Result<SharedShape, PhysicsError>,
+) -> Result<SharedShape, PhysicsError> {
+    use std::collections::hash_map::Entry;
+    // The input Arc allocations live for the entire admission pass.
+    match cache.entry(key) {
+        Entry::Occupied(entry) => Ok(entry.get().clone()),
+        Entry::Vacant(entry) => Ok(entry.insert(build()?).clone()),
+    }
 }
 
 fn valid_vertices(vertices: &[Vec3]) -> bool {

@@ -1,0 +1,900 @@
+//! AGE physics admission, event dispatch, and synchronization for offscreen and live scenes.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+
+use ace_av::age_package::{
+    project_physics3d, ColliderGeometry, ExecLimits, InteractionEventSession, PhysicsBodyRef,
+    PhysicsCommand, PhysicsMessage, RigidBodyMode,
+};
+use ace_core::source::age_package::AgePackageCompilation;
+use ace_core::source::age_resources::CAP_AGE3D_RAPIER_PHYSICS;
+use agp::core::scene::Transform;
+use agp::host::surface_runtime::SurfaceRuntime;
+use agp::physics3d::{
+    BodyId, BodyKind, BodySpec, CharacterSpec, ColliderShape, ColliderSpec, PhysicsError,
+    PhysicsEvent, PhysicsEventKind, PhysicsHit, PhysicsWorldState, SweepShape, VehicleInput,
+    VehicleSpec, WheelSpec, WorldConfig,
+};
+use agp::render3d::camera_controls::CameraControlInput;
+use agp::render3d::physics_sync::PhysicsRenderBinding;
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use serde::Serialize;
+
+use super::{
+    join, project_interaction, publish, AgeSession, InteractionProfile, LightingEnvSession,
+    PreparedLightingEnv, ProjectedLightingEnv,
+};
+
+const EVENT_HISTORY_LIMIT: usize = 4_096;
+type Dispatch<'a> = dyn FnOnce(&InteractionEventSession, &ExecLimits) -> Result<(), String> + 'a;
+
+#[derive(Clone)]
+pub(super) struct VisualRow {
+    poses: Vec<Mat4>,
+    parts: Vec<(usize, Mat4)>,
+    instanced: bool,
+}
+
+impl VisualRow {
+    pub(super) fn single(pose: Mat4, parts: Vec<(usize, Mat4)>) -> Self {
+        Self {
+            poses: vec![pose],
+            parts,
+            instanced: false,
+        }
+    }
+
+    pub(super) fn instanced(batch: usize, poses: Vec<Mat4>) -> Self {
+        Self {
+            poses,
+            parts: vec![(batch, Mat4::IDENTITY)],
+            instanced: true,
+        }
+    }
+}
+
+struct WheelBinding {
+    parts: Vec<(usize, Mat4)>,
+    mesh_rotation: Quat,
+    mesh_scale: Vec3,
+}
+
+struct VehicleBinding {
+    chassis: BodyId,
+    wheels: [WheelBinding; 4],
+}
+
+struct AuthoredBinding {
+    body: BodyId,
+    visual: String,
+    item: usize,
+    pose: Mat4,
+}
+
+pub(super) struct PhysicsScene {
+    world: PhysicsWorldState,
+    seed: i32,
+    body_order: Vec<BodyId>,
+    body_by_visual: BTreeMap<String, BodyId>,
+    bodies: Vec<PhysicsRenderBinding>,
+    authored: Vec<AuthoredBinding>,
+    characters: BTreeMap<String, BodyId>,
+    vehicles: BTreeMap<String, VehicleBinding>,
+    events: VecDeque<EventWitness>,
+    total_events: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PhysicsInput {
+    pub forward: f32,
+    pub strafe: f32,
+    pub jump: bool,
+    pub brake: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PhysicsWitness {
+    pub profile: &'static str,
+    pub seed: i32,
+    pub tick: u64,
+    pub body_count: usize,
+    pub collider_count: usize,
+    pub bodies: Vec<BodyWitness>,
+    pub characters: BTreeMap<String, CharacterWitness>,
+    pub vehicles: BTreeMap<String, VehicleWitness>,
+    pub total_events: u64,
+    pub events: Vec<EventWitness>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BodyWitness {
+    pub body: PhysicsBodyRef,
+    #[serde(flatten)]
+    pub pose: PoseWitness,
+    pub velocity: [f32; 3],
+    pub sleeping: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PoseWitness {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CharacterWitness {
+    pub body: PhysicsBodyRef,
+    pub grounded: bool,
+    pub sliding: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct VehicleWitness {
+    pub chassis: PhysicsBodyRef,
+    pub speed: f32,
+    pub wheels: [WheelWitness; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WheelWitness {
+    #[serde(flatten)]
+    pub pose: PoseWitness,
+    pub grounded: bool,
+    pub suspension_length: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EventWitness {
+    pub tick: u64,
+    pub kind: &'static str,
+    pub first: PhysicsBodyRef,
+    pub second: PhysicsBodyRef,
+}
+
+impl PhysicsScene {
+    pub(super) fn from_projected(
+        compiled: &AgePackageCompilation,
+        component: usize,
+        projected: &mut ProjectedLightingEnv,
+    ) -> Result<Self, String> {
+        let scene = project_physics3d(&compiled.description, component)
+            .ok_or("physics.world: missing checked physicsWorld3d")?;
+        let mut body_specs = Vec::new();
+        let mut colliders = Vec::new();
+        let mut bodies = Vec::new();
+        let mut body_by_visual = BTreeMap::new();
+        let mut authored = Vec::new();
+        let mut body_ranges = BTreeMap::new();
+        for (name, config) in &scene.bodies {
+            let visual = visual(projected, &config.target_node)?;
+            if visual.poses.len() > 4_096 - body_specs.len() {
+                return Err("physics.budget: too many rigid bodies".into());
+            }
+            body_ranges.insert(
+                name.as_str(),
+                body_specs.len()..body_specs.len() + visual.poses.len(),
+            );
+            for (index, &matrix) in visual.poses.iter().enumerate() {
+                let id = BodyId {
+                    name: name.clone(),
+                    instance: visual.instanced.then_some(index as u32),
+                };
+                let kind = match config.mode {
+                    RigidBodyMode::Fixed => BodyKind::Fixed,
+                    RigidBodyMode::Dynamic => BodyKind::Dynamic,
+                    RigidBodyMode::Kinematic => BodyKind::Kinematic,
+                };
+                let transform = decompose(matrix)?;
+                if kind != BodyKind::Dynamic {
+                    authored.push(AuthoredBinding {
+                        body: id.clone(),
+                        visual: config.target_node.clone(),
+                        item: index,
+                        pose: matrix,
+                    });
+                }
+                body_specs.push(BodySpec {
+                    id: id.clone(),
+                    kind,
+                    transform,
+                    linear_velocity: Vec3::from_array(config.linear_velocity),
+                    linear_damping: config.linear_damping,
+                    angular_damping: config.angular_damping,
+                    ccd_enabled: config.ccd_enabled,
+                });
+                if !visual.instanced {
+                    body_by_visual.insert(config.target_node.clone(), id.clone());
+                }
+                for &(batch, local) in &visual.parts {
+                    bodies.push(PhysicsRenderBinding {
+                        body: id.clone(),
+                        batch,
+                        item: index,
+                        body_from_mesh: local,
+                    });
+                }
+            }
+        }
+        for config in &scene.colliders {
+            let range = body_ranges
+                .get(config.body.as_str())
+                .ok_or("physics.collider: body is missing")?;
+            if range.len() > 8_192 - colliders.len() {
+                return Err("physics.budget: too many colliders".into());
+            }
+            let shape = match &config.geometry {
+                ColliderGeometry::Box(extents) => ColliderShape::Box {
+                    half_extents: Vec3::from_array(*extents),
+                },
+                ColliderGeometry::Sphere(radius) => ColliderShape::Sphere { radius: *radius },
+                ColliderGeometry::Capsule {
+                    half_height,
+                    radius,
+                } => ColliderShape::Capsule {
+                    half_height: *half_height,
+                    radius: *radius,
+                },
+                ColliderGeometry::Cylinder {
+                    half_height,
+                    radius,
+                } => ColliderShape::Cylinder {
+                    half_height: *half_height,
+                    radius: *radius,
+                },
+                ColliderGeometry::ConvexHull(vertices) => ColliderShape::ConvexHull {
+                    vertices: vertices.iter().copied().map(Vec3::from_array).collect(),
+                },
+                ColliderGeometry::TriMesh {
+                    vertices,
+                    triangles,
+                } => ColliderShape::TriMesh {
+                    vertices: vertices.iter().copied().map(Vec3::from_array).collect(),
+                    triangles: triangles.as_slice().into(),
+                },
+            };
+            for body in &body_specs[range.clone()] {
+                colliders.push(ColliderSpec {
+                    body: body.id.clone(),
+                    shape: shape.clone(),
+                    local_transform: Transform {
+                        translation: Vec3::from_array(config.offset),
+                        rotation: Quat::from_euler(
+                            EulerRot::XYZ,
+                            config.rotation[0],
+                            config.rotation[1],
+                            config.rotation[2],
+                        ),
+                        ..Transform::default()
+                    },
+                    mass: config.mass,
+                    density: config.density,
+                    friction: config.friction,
+                    restitution: config.restitution,
+                    is_sensor: config.is_sensor,
+                });
+            }
+        }
+        let mut world = PhysicsWorldState::new(
+            WorldConfig {
+                gravity: Vec3::from_array(scene.world.gravity),
+                fixed_dt: scene.world.fixed_dt,
+                max_substeps: scene.world.max_substeps,
+            },
+            &body_specs,
+            &colliders,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut characters = BTreeMap::new();
+        for (name, config) in scene.characters {
+            let body = single_id(config.body);
+            world
+                .add_character(&CharacterSpec {
+                    body: body.clone(),
+                    radius: config.radius,
+                    half_height: config.half_height,
+                    max_slope_deg: config.max_slope_deg,
+                    step_height: config.step_height,
+                    snap_to_ground: config.snap_to_ground,
+                    jump_speed: config.jump_speed,
+                })
+                .map_err(|error| error.to_string())?;
+            characters.insert(name, body);
+        }
+        let mut vehicles = BTreeMap::new();
+        for (name, config) in scene.vehicles {
+            let chassis = single_id(config.body);
+            let chassis_pose = world
+                .state(&chassis)
+                .ok_or("physics.vehicle: chassis state is missing")?
+                .transform;
+            let mut wheels = Vec::with_capacity(4);
+            let mut wheel_specs = Vec::with_capacity(4);
+            for (index, wheel_name) in config.wheel_nodes.iter().enumerate() {
+                let visual = visual(projected, wheel_name)?;
+                let pose = decompose(visual.poses[0])?;
+                wheel_specs.push(WheelSpec {
+                    attachment: chassis_pose.rotation.inverse()
+                        * (pose.translation - chassis_pose.translation)
+                        + Vec3::Y * config.rest_length,
+                    radius: config.wheel_radius,
+                    rest_length: config.rest_length,
+                    steerable: index < 2,
+                    driven: index >= 2,
+                });
+                wheels.push(WheelBinding {
+                    parts: visual.parts.clone(),
+                    mesh_rotation: chassis_pose.rotation.inverse() * pose.rotation,
+                    mesh_scale: pose.scale,
+                });
+            }
+            world
+                .add_vehicle(&VehicleSpec {
+                    chassis: chassis.clone(),
+                    wheels: wheel_specs
+                        .try_into()
+                        .map_err(|_| "physics.vehicle: expected four wheel specifications")?,
+                    suspension_stiffness: config.suspension_stiffness,
+                    suspension_damping: config.suspension_damping,
+                    suspension_travel: config.suspension_travel,
+                    max_steer_deg: config.max_steer_deg,
+                    max_engine_force: config.max_engine_force,
+                    max_brake_force: config.max_brake_force,
+                })
+                .map_err(|error| error.to_string())?;
+            vehicles.insert(
+                name,
+                VehicleBinding {
+                    chassis,
+                    wheels: wheels
+                        .try_into()
+                        .map_err(|_| "physics.vehicle: expected four wheel bindings")?,
+                },
+            );
+        }
+        let mounted = Self {
+            world,
+            seed: scene.world.seed,
+            body_order: body_specs.into_iter().map(|body| body.id).collect(),
+            body_by_visual,
+            bodies,
+            authored,
+            characters,
+            vehicles,
+            events: VecDeque::new(),
+            total_events: 0,
+        };
+        mounted.synchronize(projected)?;
+        Ok(mounted)
+    }
+
+    pub(super) fn synchronize(&self, projected: &mut ProjectedLightingEnv) -> Result<(), String> {
+        synchronize(
+            &self.world,
+            &self.bodies,
+            &self.body_by_visual,
+            &self.vehicles,
+            projected,
+        )
+    }
+
+    fn witness(&self) -> PhysicsWitness {
+        let bodies = self
+            .body_order
+            .iter()
+            .filter_map(|body| {
+                let state = self.world.state(body)?;
+                Some(BodyWitness {
+                    body: body_ref(body),
+                    pose: pose_witness(state.transform),
+                    velocity: state.linear_velocity.to_array(),
+                    sleeping: state.sleeping,
+                })
+            })
+            .collect();
+        let characters = self
+            .characters
+            .iter()
+            .filter_map(|(name, body)| {
+                let state = self.world.character_state(body)?;
+                Some((
+                    name.clone(),
+                    CharacterWitness {
+                        body: body_ref(body),
+                        grounded: state.grounded,
+                        sliding: state.sliding,
+                    },
+                ))
+            })
+            .collect();
+        let vehicles = self
+            .vehicles
+            .iter()
+            .filter_map(|(name, binding)| {
+                let state = self.world.vehicle_state(&binding.chassis)?;
+                Some((
+                    name.clone(),
+                    VehicleWitness {
+                        chassis: body_ref(&binding.chassis),
+                        speed: state.speed,
+                        wheels: state.wheels.map(|wheel| WheelWitness {
+                            pose: pose_witness(wheel.transform),
+                            grounded: wheel.grounded,
+                            suspension_length: wheel.suspension_length,
+                        }),
+                    },
+                ))
+            })
+            .collect();
+        PhysicsWitness {
+            profile: CAP_AGE3D_RAPIER_PHYSICS,
+            seed: self.seed,
+            tick: self.world.tick(),
+            body_count: self.world.body_count(),
+            collider_count: self.world.collider_count(),
+            bodies,
+            characters,
+            vehicles,
+            total_events: self.total_events,
+            events: self.events.iter().cloned().collect(),
+        }
+    }
+}
+
+impl LightingEnvSession {
+    pub fn mount_physics(
+        runtime: &mut SurfaceRuntime,
+        modules: &[(String, String)],
+        entry: &str,
+        project_root: PathBuf,
+        pixels: [f32; 2],
+        default_eye: Vec3,
+        default_vp: Mat4,
+    ) -> Result<Self, String> {
+        let session = AgeSession::open_physics_modules(modules, entry).map_err(join)?;
+        let interaction =
+            InteractionProfile::open(session.compiled(), modules, session.scene_capabilities())?;
+        let mut current = project_interaction(
+            &interaction,
+            session.compiled(),
+            None,
+            Some(&project_root),
+            pixels,
+            default_eye,
+            default_vp,
+            None,
+        )?;
+        let physics =
+            PhysicsScene::from_projected(session.compiled(), interaction.component, &mut current)?;
+        let mut mounted = PreparedLightingEnv {
+            session,
+            #[cfg(windows)]
+            ac: None,
+            #[cfg(windows)]
+            a2r: None,
+            project_root: Some(project_root),
+            current,
+            interaction: Some(interaction),
+        }
+        .mount(runtime, pixels, default_eye, default_vp)?;
+        mounted.physics = Some(physics);
+        Ok(mounted)
+    }
+
+    pub fn physics_witness(&self) -> Option<PhysicsWitness> {
+        self.physics.as_ref().map(PhysicsScene::witness)
+    }
+
+    pub fn has_physics(&self) -> bool {
+        self.physics.is_some()
+    }
+
+    pub fn physics_raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        range: f32,
+    ) -> Result<Option<PhysicsHit>, String> {
+        self.physics
+            .as_ref()
+            .ok_or("physics.world: no active physics")?
+            .world
+            .raycast(origin, direction, range, true)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn physics_shapecast(
+        &self,
+        shape: SweepShape,
+        origin: Vec3,
+        direction: Vec3,
+        range: f32,
+    ) -> Result<Option<PhysicsHit>, String> {
+        self.physics
+            .as_ref()
+            .ok_or("physics.world: no active physics")?
+            .world
+            .shapecast(shape, origin, direction, range, true)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn physics_command(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        command: PhysicsCommand,
+    ) -> Result<(), String> {
+        self.step_physics(
+            runtime,
+            0.0,
+            CameraControlInput::default(),
+            &[command],
+            None,
+        )
+    }
+
+    pub fn step_physics_input(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        seconds: f32,
+        camera: CameraControlInput,
+        input: PhysicsInput,
+    ) -> Result<(), String> {
+        let physics = self
+            .physics
+            .as_ref()
+            .ok_or("physics.world: no active physics")?;
+        let mut commands = Vec::new();
+        if let Some((name, _)) = physics.characters.first_key_value() {
+            let forward = self.current.camera.target - self.current.camera.eye;
+            let forward = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
+            let right = forward.cross(Vec3::Y);
+            let velocity =
+                (forward * input.forward + right * input.strafe).clamp_length_max(1.0) * 4.0;
+            commands.push(PhysicsCommand::CharacterMove {
+                id: name.clone(),
+                velocity: velocity.to_array(),
+                jump: input.jump,
+            });
+        }
+        if let Some((name, _)) = physics.vehicles.first_key_value() {
+            commands.push(PhysicsCommand::VehicleDrive {
+                id: name.clone(),
+                throttle: input.forward,
+                steer: input.strafe,
+                brake: f32::from(u8::from(input.brake)),
+            });
+        }
+        self.step_physics(runtime, seconds, camera, &commands, None)
+    }
+
+    pub(super) fn reset_physics(&mut self, runtime: &mut SurfaceRuntime) -> Result<(), String> {
+        let generation = self.next_generation(runtime)?;
+        let compiled = self.session.compiled();
+        let interaction = InteractionProfile::open(
+            compiled,
+            self.session.scene_modules(),
+            self.session.scene_capabilities(),
+        )?;
+        let mut projected = project_interaction(
+            &interaction,
+            compiled,
+            None,
+            self.project_root.as_deref(),
+            self.pixels,
+            self.default_eye,
+            self.default_vp,
+            Some(&self.current),
+        )?;
+        let physics =
+            PhysicsScene::from_projected(compiled, interaction.component, &mut projected)?;
+        let uploads = publish(runtime, self.surface, &projected)?;
+        self.current = projected;
+        self.physics = Some(physics);
+        self.interaction = Some(interaction);
+        self.elapsed = 0.0;
+        self.generation = generation;
+        self.mesh_uploads += uploads;
+        Ok(())
+    }
+
+    pub(super) fn step_physics(
+        &mut self,
+        runtime: &mut SurfaceRuntime,
+        seconds: f32,
+        camera: CameraControlInput,
+        commands: &[PhysicsCommand],
+        dispatch: Option<Box<Dispatch<'_>>>,
+    ) -> Result<(), String> {
+        let generation = self.next_generation(runtime)?;
+        let elapsed = self.elapsed + seconds;
+        if !seconds.is_finite() || seconds < 0.0 || !elapsed.is_finite() {
+            return Err("physics.step: invalid elapsed duration".into());
+        }
+        let profile = self
+            .interaction
+            .as_ref()
+            .ok_or("physics.world: missing resident profile")?;
+        let event_session = profile.events.as_ref();
+        let limits = ExecLimits::default();
+        let physical = self
+            .physics
+            .as_mut()
+            .ok_or("physics.world: no active physics")?;
+        let operation = || {
+            let project = || {
+                project_interaction(
+                    profile,
+                    self.session.compiled(),
+                    (elapsed > 0.0).then_some(elapsed),
+                    self.project_root.as_deref(),
+                    self.pixels,
+                    self.default_eye,
+                    self.default_vp,
+                    Some(&self.current),
+                )
+            };
+            let mut reproject = self.current.time_varying;
+            if let (Some(events), Some(dispatch)) = (event_session, dispatch) {
+                dispatch(events, &limits)?;
+                reproject = true;
+            }
+            let pre_step = reproject.then(project).transpose()?;
+            let author_projection = pre_step.as_ref().unwrap_or(&self.current);
+            let mut changed = Vec::new();
+            for (index, binding) in physical.authored.iter().enumerate() {
+                let matrix = *visual(author_projection, &binding.visual)?
+                    .poses
+                    .get(binding.item)
+                    .ok_or("physics.pose: missing authored instance")?;
+                if matrix != binding.pose {
+                    changed.push((index, matrix, decompose(matrix)?));
+                }
+            }
+            let mut result = None;
+            let step = physical
+                .world
+                .advance_with_input(
+                    seconds,
+                    |world| {
+                        for &(index, _, pose) in &changed {
+                            world.teleport(&physical.authored[index].body, pose)?;
+                        }
+                        for command in commands {
+                            apply_command(
+                                world,
+                                &physical.characters,
+                                &physical.vehicles,
+                                command,
+                            )?;
+                        }
+                        Ok(())
+                    },
+                    |world, step| {
+                        let mut candidate = if let Some(events) =
+                            event_session.filter(|_| !step.events.is_empty())
+                        {
+                            for event in &step.events {
+                                events.physics_event(
+                                    message(event.kind),
+                                    &body_ref(&event.first),
+                                    &body_ref(&event.second),
+                                    &limits,
+                                )?;
+                            }
+                            project()?
+                        } else {
+                            pre_step.unwrap_or_else(|| self.current.clone())
+                        };
+                        synchronize(
+                            world,
+                            &physical.bodies,
+                            &physical.body_by_visual,
+                            &physical.vehicles,
+                            &mut candidate,
+                        )?;
+                        candidate.advance_camera(&self.current, camera, seconds)?;
+                        let uploads = publish(runtime, self.surface, &candidate)?;
+                        result = Some((candidate, uploads));
+                        Ok(())
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            let (candidate, uploads) = result.ok_or("physics.publish: missing projected frame")?;
+            Ok((step, candidate, uploads, changed))
+        };
+        let (step, candidate, uploads, changed) = match event_session {
+            Some(events) => events.transaction(&limits, operation),
+            None => operation(),
+        }?;
+        for (index, matrix, _) in changed {
+            physical.authored[index].pose = matrix;
+        }
+        for event in &step.events {
+            if physical.events.len() == EVENT_HISTORY_LIMIT {
+                physical.events.pop_front();
+            }
+            physical.events.push_back(event_witness(event));
+            physical.total_events += 1;
+        }
+        self.current = candidate;
+        self.elapsed = elapsed;
+        self.generation = generation;
+        self.mesh_uploads += uploads;
+        Ok(())
+    }
+}
+
+fn synchronize(
+    world: &PhysicsWorldState,
+    body_bindings: &[PhysicsRenderBinding],
+    body_by_visual: &BTreeMap<String, BodyId>,
+    vehicles: &BTreeMap<String, VehicleBinding>,
+    projected: &mut ProjectedLightingEnv,
+) -> Result<(), String> {
+    projected
+        .frame
+        .apply_body_transforms(world, body_bindings)
+        .map_err(|error| error.to_string())?;
+    for vehicle in vehicles.values() {
+        let state = world
+            .vehicle_state(&vehicle.chassis)
+            .ok_or("physics.vehicle: missing staged state")?;
+        for (wheel, binding) in state.wheels.iter().zip(&vehicle.wheels) {
+            let pose = Transform {
+                rotation: wheel.transform.rotation * binding.mesh_rotation,
+                scale: binding.mesh_scale,
+                ..wheel.transform
+            };
+            for &(batch, local) in &binding.parts {
+                let item = projected
+                    .frame
+                    .batches
+                    .get_mut(batch)
+                    .and_then(|batch| batch.items.first_mut())
+                    .ok_or("physics.vehicle: missing wheel draw item")?;
+                let matrix = pose.to_matrix() * local;
+                if !matrix.is_finite() {
+                    return Err("physics.vehicle: non-finite wheel pose".into());
+                }
+                item.model = matrix;
+            }
+        }
+    }
+    if let Some(target) = &projected.physics_camera_target {
+        if let (Some(body), Some(controller)) = (body_by_visual.get(target), &projected.controller)
+        {
+            let base = visual(projected, target)?.poses[0].transform_point3(Vec3::ZERO);
+            let pose = world
+                .state(body)
+                .ok_or("physics.camera: missing target body")?
+                .transform;
+            projected.camera_target = controller.config().target + pose.translation - base;
+        }
+    }
+    Ok(())
+}
+
+fn visual<'a>(projected: &'a ProjectedLightingEnv, name: &str) -> Result<&'a VisualRow, String> {
+    projected
+        .physics_visuals
+        .get(name)
+        .filter(|row| !row.parts.is_empty() && !row.poses.is_empty())
+        .ok_or_else(|| format!("physics.target: {name:?} has no mounted mesh"))
+}
+
+fn decompose(matrix: Mat4) -> Result<Transform, String> {
+    let determinant = matrix.determinant();
+    if !matrix.is_finite() || !determinant.is_finite() || determinant == 0.0 {
+        return Err("physics.pose: singular or non-finite render transform".into());
+    }
+    let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+    Ok(Transform {
+        scale,
+        rotation,
+        translation,
+    })
+}
+
+fn apply_command(
+    world: &mut PhysicsWorldState,
+    characters: &BTreeMap<String, BodyId>,
+    vehicles: &BTreeMap<String, VehicleBinding>,
+    command: &PhysicsCommand,
+) -> Result<(), PhysicsError> {
+    match command {
+        PhysicsCommand::ApplyImpulse { body, impulse } => {
+            world.apply_impulse(&from_ref(body), Vec3::from_array(*impulse))
+        }
+        PhysicsCommand::SetLinearVelocity { body, velocity } => {
+            world.set_linear_velocity(&from_ref(body), Vec3::from_array(*velocity))
+        }
+        PhysicsCommand::TeleportBody {
+            body,
+            position,
+            rotation,
+        } => {
+            let id = from_ref(body);
+            let previous = world.state(&id).ok_or_else(|| {
+                PhysicsError::invalid_input(format!("physics.body: unknown body {id:?}"))
+            })?;
+            world.teleport(
+                &id,
+                Transform {
+                    translation: Vec3::from_array(*position),
+                    rotation: Quat::from_array(*rotation),
+                    ..previous.transform
+                },
+            )
+        }
+        PhysicsCommand::CharacterMove { id, velocity, jump } => {
+            let body = characters.get(id).ok_or_else(|| {
+                PhysicsError::invalid_input(format!("physics.character: unknown controller {id:?}"))
+            })?;
+            world.character_move(body, Vec3::from_array(*velocity), *jump)
+        }
+        PhysicsCommand::VehicleDrive {
+            id,
+            throttle,
+            steer,
+            brake,
+        } => {
+            let vehicle = vehicles.get(id).ok_or_else(|| {
+                PhysicsError::invalid_input(format!("physics.vehicle: unknown controller {id:?}"))
+            })?;
+            world.vehicle_drive(
+                &vehicle.chassis,
+                VehicleInput {
+                    throttle: *throttle,
+                    steer: *steer,
+                    brake: *brake,
+                },
+            )
+        }
+    }
+}
+
+fn single_id(name: String) -> BodyId {
+    BodyId {
+        name,
+        instance: None,
+    }
+}
+
+fn body_ref(body: &BodyId) -> PhysicsBodyRef {
+    PhysicsBodyRef {
+        name: body.name.clone(),
+        instance: body.instance,
+    }
+}
+
+fn from_ref(body: &PhysicsBodyRef) -> BodyId {
+    BodyId {
+        name: body.name.clone(),
+        instance: body.instance,
+    }
+}
+
+fn pose_witness(transform: Transform) -> PoseWitness {
+    PoseWitness {
+        position: transform.translation.to_array(),
+        rotation: transform.rotation.to_array(),
+    }
+}
+
+fn message(kind: PhysicsEventKind) -> PhysicsMessage {
+    match kind {
+        PhysicsEventKind::CollisionStart => PhysicsMessage::CollisionStart,
+        PhysicsEventKind::CollisionEnd => PhysicsMessage::CollisionEnd,
+        PhysicsEventKind::TriggerEnter => PhysicsMessage::TriggerEnter,
+        PhysicsEventKind::TriggerExit => PhysicsMessage::TriggerExit,
+    }
+}
+
+fn event_witness(event: &PhysicsEvent) -> EventWitness {
+    EventWitness {
+        tick: event.tick,
+        kind: message(event.kind).name(),
+        first: body_ref(&event.first),
+        second: body_ref(&event.second),
+    }
+}

@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use ace_av::age_package::PhysicsCommand;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
@@ -63,7 +64,7 @@ fn load_instancing_modules(project: &PathBuf) -> Result<Vec<(String, String)>, S
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction-camera actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH";
+    let usage = "usage: age-scene-player <project-directory> <output.png> [--pbr|--clips|--instancing|--lighting-env|--postfx|--interaction-camera|--physics] [--ac-modules DIR|--ac-load DIR|--a2r-modules DIR|--a2r-load DIR] [--stats-json PATH] [--send EVENT|--tick SECONDS|--step SECONDS]...\ninteraction actions: --pointer-move X,Y --pointer-down X,Y --pointer-up X,Y --look DX,DY --wheel LINES --keys WASDQE --lock true|false --resize WxH --scale FACTOR --interaction-json PATH\nphysics actions: --physics-command JSON --physics-json PATH --send Restart";
     let [project, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -73,7 +74,8 @@ fn run() -> Result<(), String> {
     let lighting_env = options.first().is_some_and(|arg| arg == "--lighting-env");
     let postfx = options.first().is_some_and(|arg| arg == "--postfx");
     let interaction = options.first().is_some_and(|arg| arg == "--interaction-camera");
-    let options = &options[usize::from(pbr || clips || instancing || lighting_env || postfx || interaction)..];
+    let physics = options.first().is_some_and(|arg| arg == "--physics");
+    let options = &options[usize::from(pbr || clips || instancing || lighting_env || postfx || interaction || physics)..];
     enum BackendInput {
         Ac { prebuilt: bool, directory: PathBuf },
         A2r { prebuilt: bool, directory: PathBuf },
@@ -104,6 +106,9 @@ fn run() -> Result<(), String> {
     if interaction && backend_input.is_some() {
         return Err("age3d.interaction-camera.v1: requires AV".into());
     }
+    if physics && backend_input.is_some() {
+        return Err("age3d.physics-rapier3d.v1: requires AV".into());
+    }
     enum Action<'a> {
         Send(&'a str),
         Tick(f32),
@@ -115,10 +120,12 @@ fn run() -> Result<(), String> {
         Lock(bool),
         Resize([f32; 2]),
         Scale(f32),
+        Physics(PhysicsCommand),
     }
     let mut actions = Vec::new();
     let mut stats_json: Option<PathBuf> = None;
     let mut interaction_json = None;
+    let mut physics_json = None;
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return Err(usage.into());
@@ -133,7 +140,7 @@ fn run() -> Result<(), String> {
                     .ok_or("scene action argument must be UTF-8")?;
                 actions.push(Action::Send(value));
             }
-            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env || postfx || interaction => {
+            Some(name @ ("--tick" | "--step")) if clips || instancing || lighting_env || postfx || interaction || physics => {
                 let value = value
                     .to_str()
                     .ok_or("scene action argument must be UTF-8")?;
@@ -149,8 +156,14 @@ fn run() -> Result<(), String> {
                     Action::Step(seconds)
                 });
             }
-            Some("--interaction-json") if interaction => interaction_json = Some(PathBuf::from(value)),
-            Some(flag) if interaction => {
+            Some("--physics-json") if physics => physics_json = Some(PathBuf::from(value)),
+            Some("--physics-command") if physics => {
+                let raw = value.to_str().ok_or("physics.command: argument must be UTF-8")?;
+                let command = serde_json::from_str(raw).map_err(|error| format!("physics.command: {error}"))?;
+                actions.push(Action::Physics(command));
+            }
+            Some("--interaction-json") if interaction || physics => interaction_json = Some(PathBuf::from(value)),
+            Some(flag) if interaction || physics => {
                 let raw = value.to_str().ok_or("interaction action must be UTF-8")?;
                 let action = match flag {
                     "--pointer-move" => Action::Pointer(PointerPhase3d::Move, parse_pair(raw)?),
@@ -183,13 +196,13 @@ fn run() -> Result<(), String> {
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
 
-    if postfx || lighting_env || interaction {
+    if postfx || lighting_env || interaction || physics {
         #[cfg(not(windows))]
         if backend_input.is_some() {
             return Err("the AC/A2R scene player requires Windows x64".into());
         }
         let modules = load_instancing_modules(&project)?;
-        let tex_root = if postfx || interaction {
+        let tex_root = if postfx || interaction || physics {
             Some(
                 if project.file_name().and_then(|s| s.to_str()) == Some("src")
                     && !project.join("textures").is_dir()
@@ -205,7 +218,7 @@ fn run() -> Result<(), String> {
         } else {
             None
         };
-        let label = if interaction { "interaction-camera" } else if postfx { "postfx" } else { "lighting-env" };
+        let label = if physics { "physics" } else if interaction { "interaction-camera" } else if postfx { "postfx" } else { "lighting-env" };
         let pixels = [480.0, 320.0];
         let default_vp = default_instancing_view_proj();
         #[cfg(windows)]
@@ -333,6 +346,10 @@ fn run() -> Result<(), String> {
         #[cfg(windows)]
         let mut scene = match prepared {
             Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if physics => LightingEnvSession::mount_physics(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?,
             None if interaction => LightingEnvSession::mount_interaction_camera(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -356,7 +373,12 @@ fn run() -> Result<(), String> {
             )?,
         };
         #[cfg(not(windows))]
-        let mut scene = if interaction {
+        let mut scene = if physics {
+            LightingEnvSession::mount_physics(
+                &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
+                pixels, DEFAULT_EYE, default_vp,
+            )?
+        } else if interaction {
             LightingEnvSession::mount_interaction_camera(
                 &mut runtime, &modules, "main", tex_root.unwrap_or_else(|| project.clone()),
                 pixels, DEFAULT_EYE, default_vp,
@@ -407,6 +429,7 @@ fn run() -> Result<(), String> {
                 Action::Lock(locked) => input.pointer_locked = locked,
                 Action::Resize(size) => scene.resize(&mut runtime, size)?,
                 Action::Scale(factor) => scale = factor,
+                Action::Physics(command) => scene.physics_command(&mut runtime, command)?,
             }
         }
         if let Some(path) = interaction_json {
@@ -423,6 +446,11 @@ fn run() -> Result<(), String> {
                 "picks": picks,
             });
             fs::write(path, serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(path) = physics_json {
+            let witness = scene.physics_witness().ok_or("physics.world: missing witness")?;
+            fs::write(path, serde_json::to_vec_pretty(&witness).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
         }
         return finish_w1_scene_player(

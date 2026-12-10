@@ -197,26 +197,7 @@ fn plan176_vehicle_accelerates_steers_and_publishes_suspension() {
         },
     );
     chassis_shape.mass = Some(85.0);
-    let spec = VehicleSpec {
-        chassis: chassis.id.clone(),
-        wheels: std::array::from_fn(|index| WheelSpec {
-            attachment: Vec3::new(
-                if index % 2 == 0 { -0.76 } else { 0.76 },
-                -0.10,
-                if index < 2 { 0.9 } else { -0.9 },
-            ),
-            radius: 0.29,
-            rest_length: 0.48,
-            steerable: index < 2,
-            driven: index >= 2,
-        }),
-        suspension_stiffness: 22.0,
-        suspension_damping: 3.4,
-        suspension_travel: 0.25,
-        max_steer_deg: 28.0,
-        max_engine_force: 240.0,
-        max_brake_force: 900.0,
-    };
+    let spec = four_wheel_spec(&chassis.id);
     let run = |steer: f32| {
         let dt = WorldConfig::default().fixed_dt;
         let mut world = PhysicsWorldState::new(
@@ -319,6 +300,101 @@ fn plan176_vehicle_accelerates_steers_and_publishes_suspension() {
     assert!(left.0.transform.translation.x < -0.25, "{left:?}");
     assert!(right.0.transform.translation.x > 0.25, "{right:?}");
     assert_eq!(right, run(0.45));
+}
+
+fn four_wheel_spec(chassis: &BodyId) -> VehicleSpec {
+    VehicleSpec {
+        chassis: chassis.clone(),
+        wheels: std::array::from_fn(|index| WheelSpec {
+            attachment: Vec3::new(
+                if index % 2 == 0 { -0.76 } else { 0.76 },
+                -0.10,
+                if index < 2 { 0.9 } else { -0.9 },
+            ),
+            radius: 0.29,
+            rest_length: 0.48,
+            steerable: index < 2,
+            driven: index >= 2,
+        }),
+        suspension_stiffness: 22.0,
+        suspension_damping: 3.4,
+        suspension_travel: 0.25,
+        max_steer_deg: 28.0,
+        max_engine_force: 240.0,
+        max_brake_force: 900.0,
+    }
+}
+
+#[test]
+fn plan176_vehicle_leaves_a_ramp_and_lands_without_losing_suspension() {
+    let mut chassis = body("car", BodyKind::Dynamic, Vec3::new(0.0, 0.86, -4.0));
+    chassis.linear_damping = 0.20;
+    chassis.angular_damping = 1.0;
+    let floor = body("floor", BodyKind::Fixed, Vec3::new(0.0, -0.2, 0.0));
+    let mut ramp = body("ramp", BodyKind::Fixed, Vec3::new(0.0, 0.56, 5.0));
+    ramp.transform.rotation = Quat::from_rotation_x(-0.23);
+    let mut chassis_shape = collider(
+        &chassis,
+        ColliderShape::Box {
+            half_extents: Vec3::new(0.65, 0.2, 1.0),
+        },
+    );
+    chassis_shape.mass = Some(85.0);
+    let colliders = [
+        chassis_shape,
+        collider(
+            &floor,
+            ColliderShape::Box {
+                half_extents: Vec3::new(15.0, 0.2, 80.0),
+            },
+        ),
+        collider(
+            &ramp,
+            ColliderShape::Box {
+                half_extents: Vec3::new(3.0, 0.09, 2.9),
+            },
+        ),
+    ];
+    let config = WorldConfig::default();
+    let mut world =
+        PhysicsWorldState::new(config, &[chassis.clone(), floor, ramp], &colliders).unwrap();
+    world.add_vehicle(&four_wheel_spec(&chassis.id)).unwrap();
+    for _ in 0..45 {
+        world.advance(config.fixed_dt).unwrap();
+    }
+    world
+        .vehicle_drive(
+            &chassis.id,
+            VehicleInput {
+                throttle: 1.0,
+                ..VehicleInput::default()
+            },
+        )
+        .unwrap();
+    let mut airborne = false;
+    let mut landed = false;
+    let mut peak: f32 = 0.0;
+    for _ in 0..215 {
+        world.advance(config.fixed_dt).unwrap();
+        let position = world.state(&chassis.id).unwrap().transform.translation;
+        peak = peak.max(position.y);
+        let wheels = world.vehicle_state(&chassis.id).unwrap().wheels;
+        assert!(wheels
+            .iter()
+            .all(|wheel| wheel.transform.translation.is_finite()));
+        if position.z > 7.5 && position.y > 1.05 && wheels.iter().all(|wheel| !wheel.grounded) {
+            airborne = true;
+        }
+        if airborne && position.z > 10.0 && wheels.iter().all(|wheel| wheel.grounded) {
+            landed = true;
+            break;
+        }
+    }
+    assert!(
+        peak > 1.6 && airborne && landed,
+        "peak={peak}, airborne={airborne}, landed={landed}, body={:?}",
+        world.state(&chassis.id)
+    );
 }
 
 #[test]
