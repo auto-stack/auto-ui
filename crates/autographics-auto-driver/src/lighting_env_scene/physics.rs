@@ -52,6 +52,10 @@ impl VisualRow {
             instanced: true,
         }
     }
+
+    pub(super) fn origin(&self) -> Option<Vec3> {
+        self.poses.first().map(|pose| pose.w_axis.truncate())
+    }
 }
 
 struct WheelBinding {
@@ -606,8 +610,7 @@ impl LightingEnvSession {
         dispatch: Option<Box<Dispatch<'_>>>,
     ) -> Result<(), String> {
         let generation = self.next_generation(runtime)?;
-        let elapsed = self.elapsed + seconds;
-        if !seconds.is_finite() || seconds < 0.0 || !elapsed.is_finite() {
+        if !seconds.is_finite() || seconds < 0.0 {
             return Err("physics.step: invalid elapsed duration".into());
         }
         let profile = self
@@ -621,11 +624,21 @@ impl LightingEnvSession {
             .as_mut()
             .ok_or("physics.world: no active physics")?;
         let operation = || {
-            let project = || {
+            let fixed_dt = f64::from(physical.world.fixed_dt());
+            let starting_tick = physical.world.tick();
+            let time_varying = self.current.time_varying;
+            let animated_bodies = time_varying
+                && physical.authored.iter().any(|binding| {
+                    self.current
+                        .physics_visuals
+                        .get(&binding.visual)
+                        .is_some_and(|row| row.instanced)
+                });
+            let project = |tick: u64| {
                 project_interaction(
                     profile,
                     self.session.compiled(),
-                    (elapsed > 0.0).then_some(elapsed),
+                    (tick > 0).then_some((tick as f64 * fixed_dt) as f32),
                     self.project_root.as_deref(),
                     self.pixels,
                     self.default_eye,
@@ -633,31 +646,26 @@ impl LightingEnvSession {
                     Some(&self.current),
                 )
             };
-            let mut reproject = self.current.time_varying;
-            if let (Some(events), Some(dispatch)) = (event_session, dispatch) {
-                dispatch(events, &limits)?;
-                reproject = true;
-            }
-            let pre_step = reproject.then(project).transpose()?;
-            let author_projection = pre_step.as_ref().unwrap_or(&self.current);
-            let mut changed = Vec::new();
-            for (index, binding) in physical.authored.iter().enumerate() {
-                let matrix = *visual(author_projection, &binding.visual)?
-                    .poses
-                    .get(binding.item)
-                    .ok_or("physics.pose: missing authored instance")?;
-                if matrix != binding.pose {
-                    changed.push((index, matrix, decompose(matrix)?));
+            let authored = &physical.authored;
+            let mut poses: Vec<_> = authored.iter().map(|binding| binding.pose).collect();
+            let (first_projection, initial_changes) = match (event_session, dispatch) {
+                (Some(events), Some(dispatch)) => {
+                    dispatch(events, &limits)?;
+                    let frame = project(starting_tick)?;
+                    let changes = authored_changes(authored, &mut poses, &frame)?;
+                    (Some((starting_tick, frame)), changes)
                 }
-            }
+                _ => (None, Vec::new()),
+            };
             let mut result = None;
             let step = physical
                 .world
-                .advance_with_input(
+                .advance_with_substeps(
                     seconds,
+                    (first_projection, poses),
                     |world| {
-                        for &(index, _, pose) in &changed {
-                            world.teleport(&physical.authored[index].body, pose)?;
+                        for (index, pose) in initial_changes {
+                            world.teleport(&authored[index].body, pose)?;
                         }
                         for command in commands {
                             apply_command(
@@ -669,11 +677,10 @@ impl LightingEnvSession {
                         }
                         Ok(())
                     },
-                    |world, step| {
-                        let mut candidate = if let Some(events) =
-                            event_session.filter(|_| !step.events.is_empty())
-                        {
-                            for event in &step.events {
+                    |world, (projection, poses), tick, fixed_events| {
+                        let resident = event_session.filter(|_| !fixed_events.is_empty());
+                        if let Some(events) = resident {
+                            for event in fixed_events {
                                 events.physics_event(
                                     message(event.kind),
                                     &body_ref(&event.first),
@@ -681,9 +688,23 @@ impl LightingEnvSession {
                                     &limits,
                                 )?;
                             }
-                            project()?
-                        } else {
-                            pre_step.unwrap_or_else(|| self.current.clone())
+                        }
+                        if resident.is_some() || animated_bodies {
+                            let frame = project(tick)?;
+                            for (index, pose) in authored_changes(authored, poses, &frame)? {
+                                world
+                                    .teleport(&authored[index].body, pose)
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            *projection = Some((tick, frame));
+                        }
+                        Ok(())
+                    },
+                    |world, step, (projection, poses)| {
+                        let mut candidate = match projection {
+                            Some((tick, frame)) if !time_varying || tick == step.tick => frame,
+                            _ if time_varying && step.substeps > 0 => project(step.tick)?,
+                            _ => self.current.clone(),
                         };
                         synchronize(
                             world,
@@ -694,20 +715,21 @@ impl LightingEnvSession {
                         )?;
                         candidate.advance_camera(&self.current, camera, seconds)?;
                         let uploads = publish(runtime, self.surface, &candidate)?;
-                        result = Some((candidate, uploads));
+                        result = Some((candidate, uploads, poses));
                         Ok(())
                     },
                 )
                 .map_err(|error| error.to_string())?;
-            let (candidate, uploads) = result.ok_or("physics.publish: missing projected frame")?;
-            Ok((step, candidate, uploads, changed))
+            let (candidate, uploads, poses) =
+                result.ok_or("physics.publish: missing projected frame")?;
+            Ok((step, candidate, uploads, poses))
         };
-        let (step, candidate, uploads, changed) = match event_session {
+        let (step, candidate, uploads, poses) = match event_session {
             Some(events) => events.transaction(&limits, operation),
             None => operation(),
         }?;
-        for (index, matrix, _) in changed {
-            physical.authored[index].pose = matrix;
+        for (binding, pose) in physical.authored.iter_mut().zip(poses) {
+            binding.pose = pose;
         }
         for event in &step.events {
             if physical.events.len() == EVENT_HISTORY_LIMIT {
@@ -717,11 +739,30 @@ impl LightingEnvSession {
             physical.total_events += 1;
         }
         self.current = candidate;
-        self.elapsed = elapsed;
+        self.elapsed = (step.tick as f64 * f64::from(physical.world.fixed_dt())) as f32;
         self.generation = generation;
         self.mesh_uploads += uploads;
         Ok(())
     }
+}
+
+fn authored_changes(
+    bindings: &[AuthoredBinding],
+    poses: &mut [Mat4],
+    projected: &ProjectedLightingEnv,
+) -> Result<Vec<(usize, Transform)>, String> {
+    let mut changes = Vec::new();
+    for (index, (binding, pose)) in bindings.iter().zip(poses).enumerate() {
+        let matrix = *visual(projected, &binding.visual)?
+            .poses
+            .get(binding.item)
+            .ok_or("physics.pose: missing authored instance")?;
+        if matrix != *pose {
+            *pose = matrix;
+            changes.push((index, decompose(matrix)?));
+        }
+    }
+    Ok(changes)
 }
 
 fn synchronize(
@@ -760,15 +801,13 @@ fn synchronize(
             }
         }
     }
-    if let Some(target) = &projected.physics_camera_target {
-        if let (Some(body), Some(controller)) = (body_by_visual.get(target), &projected.controller)
-        {
-            let base = visual(projected, target)?.poses[0].transform_point3(Vec3::ZERO);
+    if let Some((target, offset)) = &projected.physics_camera_target {
+        if let Some(body) = body_by_visual.get(target) {
             let pose = world
                 .state(body)
                 .ok_or("physics.camera: missing target body")?
                 .transform;
-            projected.camera_target = controller.config().target + pose.translation - base;
+            projected.camera_target = pose.translation + *offset;
         }
     }
     Ok(())

@@ -282,6 +282,10 @@ impl PhysicsWorldState {
         self.tick
     }
 
+    pub fn fixed_dt(&self) -> f32 {
+        self.config.fixed_dt
+    }
+
     pub fn reset(
         &mut self,
         bodies: &[BodySpec],
@@ -364,6 +368,25 @@ impl PhysicsWorldState {
         prepare: impl FnOnce(&mut Self) -> Result<(), PhysicsError>,
         publish: impl FnOnce(&Self, &PhysicsStep) -> Result<(), String>,
     ) -> Result<PhysicsStep, PhysicsError> {
+        self.advance_with_substeps(
+            dt,
+            (),
+            prepare,
+            |_, _, _, _| Ok(()),
+            |world, step, ()| publish(world, step),
+        )
+    }
+
+    /// Apply changes from each fixed tick before the next tick while retaining a
+    /// single publication and solver checkpoint for the whole advance.
+    pub fn advance_with_substeps<S>(
+        &mut self,
+        dt: f32,
+        staged: S,
+        prepare: impl FnOnce(&mut Self) -> Result<(), PhysicsError>,
+        after_substep: impl FnMut(&mut Self, &mut S, u64, &[PhysicsEvent]) -> Result<(), String>,
+        publish: impl FnOnce(&Self, &PhysicsStep, S) -> Result<(), String>,
+    ) -> Result<PhysicsStep, PhysicsError> {
         if !nonnegative(dt) {
             return Err(PhysicsError(
                 "physics.step: elapsed time must be finite and nonnegative".into(),
@@ -385,7 +408,7 @@ impl PhysicsWorldState {
             tick: self.tick,
             refresh_queries: self.refresh_queries,
         };
-        let result = self.stage_step(steps, prepare, publish);
+        let result = self.stage_step(steps, staged, prepare, after_substep, publish);
         match result {
             Ok(step) => {
                 self.accumulator = (available - fixed * f64::from(steps)).max(0.0);
@@ -399,18 +422,19 @@ impl PhysicsWorldState {
         }
     }
 
-    fn stage_step(
+    fn stage_step<S>(
         &mut self,
         steps: u8,
+        mut staged: S,
         prepare: impl FnOnce(&mut Self) -> Result<(), PhysicsError>,
-        publish: impl FnOnce(&Self, &PhysicsStep) -> Result<(), String>,
+        mut after_substep: impl FnMut(&mut Self, &mut S, u64, &[PhysicsEvent]) -> Result<(), String>,
+        publish: impl FnOnce(&Self, &PhysicsStep, S) -> Result<(), String>,
     ) -> Result<PhysicsStep, PhysicsError> {
         prepare(self)?;
         let (collector, collisions) = collision_channel();
         let mut events = Vec::new();
         for step in 1..=steps {
-            let mut preview = (step == 1
-                && self.refresh_queries
+            let mut preview = (self.refresh_queries
                 && (!self.characters.is_empty() || !self.vehicles.is_empty()))
             .then(|| {
                 let mut world = snapshot(&self.world);
@@ -429,18 +453,20 @@ impl PhysicsWorldState {
                     "physics.step: solver rejected a non-finite state".into(),
                 ));
             }
-            events.extend(self.collect_events(&collisions, self.tick + u64::from(step)));
-        }
-        events.sort();
-        if steps > 0 {
             self.refresh_queries = false;
+            let tick = self.tick + u64::from(step);
+            let mut fixed_events = self.collect_events(&collisions, tick);
+            fixed_events.sort();
+            after_substep(self, &mut staged, tick, &fixed_events)
+                .map_err(|reason| PhysicsError(format!("physics.substep: {reason}")))?;
+            events.extend(fixed_events);
         }
         let step = PhysicsStep {
             substeps: steps,
             tick: self.tick + u64::from(steps),
             events,
         };
-        publish(self, &step)
+        publish(self, &step, staged)
             .map_err(|reason| PhysicsError(format!("physics.publish: {reason}")))?;
         Ok(step)
     }

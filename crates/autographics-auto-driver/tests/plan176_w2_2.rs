@@ -92,10 +92,37 @@ node World {
 }
 "#;
 
-#[test]
-fn plan176_av_host_dispatches_physics_events_and_keeps_last_good() {
-    let gpu = GpuDevice::new().unwrap();
-    let mut runtime = SurfaceRuntime::new(gpu).unwrap();
+const FOLLOW_SCENE: &str = r#"
+node World {
+    msg { Move }
+    model { var x float = 1.0 }
+    on { .Move -> { .x = 3.0 } }
+    view-3d {
+        physicsWorld3d simulation {}
+        cameraController3d follow {
+            mode: "follow"
+            target_node: "marker"
+            target: (0.5, 0.0, 0.0)
+            damping: 0.0
+        }
+        primitive3d marker {
+            kind: "box"
+            position: (.x, 0.0, 0.0)
+        }
+        rigidBody3d marker_body {
+            target_node: "marker"
+            body_type: "kinematic"
+        }
+        collider3d marker_shape {
+            body: "marker_body"
+            shape: "box"
+            half_extents: (0.5, 0.5, 0.5)
+        }
+    }
+}
+"#;
+
+fn mount_source(runtime: &mut SurfaceRuntime, source: &str) -> LightingEnvSession {
     let camera = Camera3d {
         eye: Vec3::new(4.0, 4.0, 7.0),
         target: Vec3::ZERO,
@@ -107,16 +134,23 @@ fn plan176_av_host_dispatches_physics_events_and_keeps_last_good() {
             far: 50.0,
         },
     };
-    let mut scene = LightingEnvSession::mount_physics(
-        &mut runtime,
-        &[("main".into(), SCENE.into())],
+    LightingEnvSession::mount_physics(
+        runtime,
+        &[("main".into(), source.into())],
         "main",
         ".".into(),
         [384.0, 256.0],
         camera.eye,
         camera.view_proj(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn plan176_av_host_dispatches_physics_events_and_keeps_last_good() {
+    let gpu = GpuDevice::new().unwrap();
+    let mut runtime = SurfaceRuntime::new(gpu).unwrap();
+    let mut scene = mount_source(&mut runtime, SCENE);
     let capture_color =
         |scene: &LightingEnvSession| scene.current_frame().batches[0].items[0].color[0];
     assert_eq!(capture_color(&scene), 0.1);
@@ -203,6 +237,69 @@ fn plan176_av_host_dispatches_physics_events_and_keeps_last_good() {
     assert_eq!(capture_color(&scene), 0.1);
     scene.physics_command(&mut runtime, impulse).unwrap();
     assert_eq!(run(&mut runtime, &mut scene), first);
+    scene.close(&mut runtime).unwrap();
+}
+
+#[test]
+fn plan176_follow_keeps_the_authored_offset_after_a_physics_tick() {
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
+    let mut scene = mount_source(&mut runtime, FOLLOW_SCENE);
+    assert_eq!(scene.camera().target.x, 1.5);
+    scene.send(&mut runtime, "Move").unwrap();
+    assert_eq!(scene.camera().target.x, 3.5);
+    for _ in 0..2 {
+        scene.step(&mut runtime, 1.0 / 60.0).unwrap();
+        assert_eq!(
+            scene.physics_witness().unwrap().bodies[0].pose.position[0],
+            3.0
+        );
+        assert_eq!(scene.camera().target.x, 3.5);
+    }
+    scene.close(&mut runtime).unwrap();
+}
+
+#[test]
+fn plan176_trigger_updates_author_pose_at_the_same_fixed_tick_in_each_grouping() {
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().unwrap()).unwrap();
+    let source = SCENE.replace("(3.0, 1.2, 0.0)", "(.mark, 1.2, 0.0)");
+    let mut scene = mount_source(&mut runtime, &source);
+    let dt = 1.0 / 60.0;
+    for _ in 0..4 {
+        scene.step(&mut runtime, 8.0 * dt).unwrap();
+    }
+    let grouped = scene.physics_witness().unwrap();
+    assert_eq!(grouped.tick, 32);
+    assert_eq!(grouped.bodies[2].pose.position[0], 1.0);
+    assert_eq!(grouped.events[0].tick, 28);
+    assert_eq!(
+        scene.current_frame().batches[2].items[0].model.w_axis.x,
+        1.0
+    );
+    scene.send(&mut runtime, "Restart").unwrap();
+    for _ in 0..32 {
+        scene.step(&mut runtime, dt).unwrap();
+    }
+    assert_eq!(scene.physics_witness().unwrap(), grouped);
+    assert_eq!(
+        scene.current_frame().batches[2].items[0].model.w_axis.x,
+        1.0
+    );
+    scene.close(&mut runtime).unwrap();
+
+    let invalid_after_enter = source.replace("width: 0.1", "width: 0.5 - .mark");
+    let mut scene = mount_source(&mut runtime, &invalid_after_enter);
+    for _ in 0..3 {
+        scene.step(&mut runtime, 8.0 * dt).unwrap();
+    }
+    let previous = scene.physics_witness().unwrap();
+    let generation = scene.generation();
+    for _ in 0..2 {
+        let rejection = scene.step(&mut runtime, 8.0 * dt).unwrap_err();
+        assert!(rejection.contains("physics.substep"), "{rejection}");
+        assert_eq!(scene.physics_witness().unwrap(), previous);
+        assert_eq!(scene.generation(), generation);
+        assert_eq!(scene.current_frame().batches[0].items[0].color[0], 0.1);
+    }
     scene.close(&mut runtime).unwrap();
 }
 

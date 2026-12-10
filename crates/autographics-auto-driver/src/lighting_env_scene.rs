@@ -65,7 +65,7 @@ struct ProjectedLightingEnv {
     picks: Vec<PickBatch>,
     scene_assets: BTreeMap<String, (Arc<SceneAsset>, Arc<ModelData>)>,
     physics_visuals: BTreeMap<String, VisualRow>,
-    physics_camera_target: Option<String>,
+    physics_camera_target: Option<(String, Vec3)>,
 }
 
 #[derive(Clone)]
@@ -1577,13 +1577,16 @@ fn build_projected(
         projection,
     };
     let mut camera_target = camera.target;
-    let physics_camera_target = observed.controller.as_ref().and_then(|control| control.target_node.clone());
+    let mut physics_camera_target = None;
     let controller = observed.controller.as_ref().map(|control| {
         let mut config = camera_config(control)?;
         if let Some(name) = &control.target_node {
             config.target += positions.get(name.as_str()).ok_or_else(|| {
                 format!("cameraController3d: target_node {name:?} has no projected position")
             })?;
+            if let Some(origin) = physics_visuals.get(name).and_then(VisualRow::origin) {
+                physics_camera_target = Some((name.clone(), config.target - origin));
+            }
         }
         let mut controller = CameraController3d::new(config).map_err(|error| {
             format!("{} @{}..{}: {}: {error}", observed.module, control.span.start, control.span.end, control.name)
