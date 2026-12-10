@@ -16,7 +16,7 @@
 | [PLAN-164](archive/164-age-w1-2-lighting-sky-ibl-and-fog.md) | AGE W1-2 多类型光源、程序化天空、轻量 IBL 与雾效 AV 扩展（协同 [age-examples/PLAN-034](../../../age-examples/docs/plans/archived/034-age-w1-2-threejs-lighting-and-environment-examples.md)；`auto-lang` `db9d8718e4`、`auto-ui` `af914315`） | archived, 10/10 |
 | [PLAN-165](archive/165-age-w1-3-materials-blending-and-hdr-bloom.md) | AGE W1-3 PBR 贴图扩展、透明混合排序与 HDR Bloom 后处理 AV 扩展（协同 [age-examples/PLAN-035](../../../age-examples/docs/plans/archived/035-age-w1-3-threejs-materials-and-postfx-examples.md)；`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`、`age-examples` `1bb2668`） | archived, 10/10 |
 | [PLAN-170](archive/170-age-w1-ac-a2r-three-backend-parity.md) | AGE Wave 1 收口门（一）：W1-1..W1-3 AC / A2R 三端对齐与批函数 ABI 扩展（协同已归档 [age-examples/PLAN-036](../../../age-examples/docs/plans/archived/036-age-w1-closing-gate-track-b-and-three-backend.md) `cd45ff4`；`auto-lang` `344ca261d9`、`auto-ui` `a2948227`） | archived, 10/10 |
-| [PLAN-171](archive/171-age-3d-interactive-game-window.md) | AGE 3D 交互式桌面游戏窗口（`age-3d-window` `31c4548a`）与完整试玩游戏循环（协同 [age-examples/PLAN-037](../../../age-examples/docs/plans/037-neon-tunnel-runner-playable-window-polish.md)） | archived, 8/8 |
+| [PLAN-171](archive/171-age-3d-interactive-game-window.md) | AGE 3D 交互式桌面游戏窗口（`age-3d-window` `31c4548a`）与完整试玩游戏循环（协同已归档 [age-examples/PLAN-037](../../../age-examples/docs/plans/archived/037-neon-tunnel-runner-playable-window-polish.md) `521d22a`） | archived, 8/8 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
