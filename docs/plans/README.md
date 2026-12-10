@@ -4,7 +4,7 @@
 
 | 计划 | 交付范围 | 状态 |
 |---|---|---|
-| [PLAN-169](169-age-renderqueue-standalone-renderhost.md) | RenderClient 与独立 RenderHost 首版。复用旧 RQ 路径和 AGE `SurfaceRuntime`，用 UI 按钮控制 3D 相机验证 Windows direct／RQ 一致性。见 [RQ 路线 §5](../design/autoui/renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移) | executing r1，4/8，direct 基准与两端实施已交工作证据，T-05 前台对照待验 |
+| [PLAN-169](169-age-renderqueue-standalone-renderhost.md) | RenderClient 与独立 RenderHost 首版。复用旧 RQ 路径和 AGE `SurfaceRuntime`，用 UI 按钮控制 3D 相机验证 Windows direct／RQ 一致性。见 [RQ 路线 §5](../design/autoui/renderqueue-refactoring-roadmap.md#5-age-renderqueue-迁移) | execution_done r1，6/8，Windows 前台对照通过，待 T-07 独立复审 |
 
 ## AGE 后 M2 3D 增强（Wave 1，2026-12-09）
 
@@ -14,7 +14,7 @@
 |---|---|---|
 | [PLAN-163](archive/163-age-w1-1-procedural-geometry-instancing-and-math3d.md) | AGE W1-1 程序化几何原语、GPU 实例化与 3D 数学前置 AV 扩展（协同 [age-examples/PLAN-033](../../../age-examples/docs/plans/archived/033-age-w1-1-threejs-geometry-and-instancing-examples.md)；`auto-lang` `306a82d9a1`、`auto-ui` `6e77f64a`） | archived, 10/10 |
 | [PLAN-164](archive/164-age-w1-2-lighting-sky-ibl-and-fog.md) | AGE W1-2 多类型光源、程序化天空、轻量 IBL 与雾效 AV 扩展（协同 [age-examples/PLAN-034](../../../age-examples/docs/plans/archived/034-age-w1-2-threejs-lighting-and-environment-examples.md)；`auto-lang` `db9d8718e4`、`auto-ui` `af914315`） | archived, 10/10 |
-| [PLAN-165](archive/165-age-w1-3-materials-blending-and-hdr-bloom.md) | AGE W1-3 PBR 贴图扩展、透明混合排序与 HDR Bloom 后处理 AV 扩展（协同 [age-examples/PLAN-035](../../../age-examples/docs/plans/035-age-w1-3-threejs-materials-and-postfx-examples.md)；`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`） | archived, 10/10 |
+| [PLAN-165](archive/165-age-w1-3-materials-blending-and-hdr-bloom.md) | AGE W1-3 PBR 贴图扩展、透明混合排序与 HDR Bloom 后处理 AV 扩展（协同 [age-examples/PLAN-035](../../../age-examples/docs/plans/archived/035-age-w1-3-threejs-materials-and-postfx-examples.md)；`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`、`age-examples` `1bb2668`） | archived, 10/10 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 

@@ -106,6 +106,6 @@
 
 ### 4.4 W1-3 PBR 贴图、透明混合与 HDR Bloom 协同计划（已交付归档 `10/10`）
 
-* **协同计划**：[auto-ui/PLAN-165](../../plans/archive/165-age-w1-3-materials-blending-and-hdr-bloom.md)（`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`）→ [age-examples/PLAN-035](../../../../age-examples/docs/plans/035-age-w1-3-threejs-materials-and-postfx-examples.md)（轨道 A 第三批 5 例，待引擎合入后启动执行）。
+* **协同计划**：[auto-ui/PLAN-165](../../plans/archive/165-age-w1-3-materials-blending-and-hdr-bloom.md)（`auto-lang` `0f5dacd52f`、`auto-ui` `edc21f24`）→ [age-examples/PLAN-035](../../../../age-examples/docs/plans/archived/035-age-w1-3-threejs-materials-and-postfx-examples.md)（`1bb2668`，轨道 A 第三批 5 例 `9/9 <= 3.94s` 全绿归档）。
 * **`auto-lang` 能力与 Schema 前置**：启用 `age3d.materials-postfx.v1`（`CAP_AGE3D_MATERIALS_POSTFX`），为 `primitive3d`/`instancedMesh` 增加 5 通道 PBR 贴图（`albedo_map`/`normal_map`/`roughness_map`/`metallic_map`/`emissive_map` + `normal_scale`）、透明度与混合（`opacity`/`transparent`/`blending`）及 `postfx3d`（`tonemapping`/`exposure`/`bloom_*`），前门强制拦截路径穿越并经 `IF-AGE-GFX-AV/W1-3` 同步到 AV。
 * **`auto-ui` GPU 管线与宿主**：`MeshStore::get_or_upload_scene_with_uv` 按需上传 UV0、`lighting_env.wgsl` 切线空间导数法线扰动 + 透明实例后向距离排序、`postfx.rs`/`postfx.wgsl` `Rgba16Float` HDR 离屏与 4 级 Bloom/5 曲线 ToneMapping，以及 `LightingEnvSession::mount_materials_postfx` 与 `age-scene-player --postfx` E2E 闭环。
