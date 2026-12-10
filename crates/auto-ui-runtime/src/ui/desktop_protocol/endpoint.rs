@@ -118,9 +118,9 @@ pub trait FrameSource {
         &[]
     }
 
-    /// The peer copied the frame out of the transport; this is not a GPU fence.
-    fn on_frame_sent(&mut self, _frame_id: u64) {}
-    fn on_frame_ack(&mut self, _frame_id: u64) {}
+    fn on_frame_sent(&mut self, _frame_id: u64, _slot: u8) {}
+    /// The ACK returns a transport slot and carries no GPU completion guarantee.
+    fn on_frame_ack(&mut self, _frame_id: u64, _returned_slot: u8) {}
 
     /// 内容单调版本（每次可观测状态变化 +1；宿主缓存键，413 §7.3 同源）。
     fn revision(&self) -> u64;
@@ -511,7 +511,10 @@ impl<S: FrameSource> AppEndpoint<S> {
         self.next_frame_id += 1;
         let mut encoded = Vec::new();
         payload.encode(&mut encoded);
-        shm.write_slot(slot, &encoded).map_err(ProtocolError::Shm)?;
+        if let Err(error) = shm.write_slot(slot, &encoded) {
+            self.return_frame_slot(slot);
+            return Err(ProtocolError::Shm(error));
+        }
         let len = encoded.len() as u32;
         Ok(ProtocolMsg::Frame(
             super::message::FrameMsg::FrameReadyShared {
@@ -690,6 +693,14 @@ impl<S: FrameSource> AppEndpoint<S> {
                 self.state = Active;
                 self.slot_count = 2;
                 self.free_slots = vec![1]; // 槽 0 视为在写首帧
+                if self
+                    .session
+                    .required_capabilities()
+                    .contains(&super::age_scene::CAP_AGE_SCENE)
+                {
+                    // Keep the host's front reserved until a successful swap.
+                    self.used_slots.extend([0, 1]);
+                }
                 self.last_slot = 0;
                 self.bm_last_slot = 0;
                 self.bm_free_slots.clear();
@@ -737,7 +748,7 @@ impl<S: FrameSource> AppEndpoint<S> {
                 // Host fence 管理，App 不得据 ACK 判资源已完成）。
                 self.in_flight.remove(&slot);
                 self.free_slots.push(slot);
-                self.session.on_frame_ack(frame_id);
+                self.session.on_frame_ack(frame_id, slot);
                 Ok(vec![])
             }
             // PLAN-034（D3）：位图槽归还——同 FrameAck 纪律。

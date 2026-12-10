@@ -719,9 +719,8 @@ fn apply_actions(
                     .shm
                     .get(&surface)
                     .and_then(|s| s.read_slot(slot).ok());
-                if super::shm::is_display_list_payload(super::shm::frame_payload_kind(
-                    slot_payload.as_deref().unwrap_or(&[]),
-                )) {
+                let kind = super::shm::frame_payload_kind(slot_payload.as_deref().unwrap_or(&[]));
+                if super::shm::is_display_list_payload(kind) {
                     let ready_v2 = slot_payload.as_deref().and_then(|payload| {
                         super::shm::display_list_from_slot_payload(payload).ok()
                     });
@@ -756,6 +755,15 @@ fn apply_actions(
                                 }));
                             }
                         }
+                    } else if kind == super::age_scene::AGE_DISPLAY_LIST {
+                        eprintln!(
+                            "[rq-admission] invalid AGE frame surface={surface} frame={frame_id}"
+                        );
+                        to_app.push(ProtocolMsg::Frame(FrameMsg::FrameAck {
+                            wid,
+                            frame_id,
+                            slot,
+                        }));
                     }
                 } else {
                     let ready = slot_payload

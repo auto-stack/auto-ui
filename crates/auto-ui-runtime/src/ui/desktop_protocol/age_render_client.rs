@@ -9,7 +9,7 @@ pub struct RenderClient<C: Component> {
     ui: HeadlessFrameSource<C>,
     scene: fn(&C) -> &AgeScene,
     pending_mesh: Option<u64>,
-    sent_mesh: Option<(u64, u64)>,
+    sent_mesh: Option<(u64, u8, u64)>,
     mesh_acknowledged: Option<u64>,
 }
 
@@ -45,21 +45,20 @@ impl<C: Component> FrameSource for RenderClient<C> {
         self.mesh_acknowledged = None;
     }
 
-    fn on_frame_sent(&mut self, frame_id: u64) {
+    fn on_frame_sent(&mut self, frame_id: u64, slot: u8) {
         if let Some(generation) = self.pending_mesh.take() {
-            if self
-                .sent_mesh
-                .is_none_or(|(_, previous)| previous != generation)
-            {
-                self.sent_mesh = Some((frame_id, generation));
-            }
+            self.sent_mesh = Some((frame_id, slot, generation));
         }
     }
 
-    fn on_frame_ack(&mut self, frame_id: u64) {
-        if let Some((sent, generation)) = self.sent_mesh {
-            if frame_id >= sent {
-                self.mesh_acknowledged = Some(generation);
+    fn on_frame_ack(&mut self, frame_id: u64, returned_slot: u8) {
+        if let Some((sent, submitted_slot, generation)) = self.sent_mesh {
+            if frame_id == sent {
+                // Acceptance returns the previous front. Rejection returns
+                // the submitted slot, so the next frame must retry the mesh.
+                if returned_slot != submitted_slot {
+                    self.mesh_acknowledged = Some(generation);
+                }
                 self.sent_mesh = None;
             }
         }
@@ -74,9 +73,8 @@ impl<C: Component> FrameSource for RenderClient<C> {
         let mut scene = (self.scene)(self.component()).clone();
         if self.mesh_acknowledged == Some(scene.mesh_generation) {
             scene.mesh = None;
-        } else if scene.mesh.is_some() {
-            self.pending_mesh = Some(scene.mesh_generation);
         }
+        self.pending_mesh = scene.mesh.as_ref().map(|_| scene.mesh_generation);
         list.ops.push(DisplayOp::AgeScene(Box::new(scene)));
         list
     }

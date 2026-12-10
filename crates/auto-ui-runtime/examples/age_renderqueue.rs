@@ -341,8 +341,6 @@ impl Runner {
                     store
                         .compose_v2(*surface, slot, list)
                         .map_err(|e| e.to_string())?;
-                    client.on_frame_sent(revision);
-                    client.on_frame_ack(revision);
                     live.present(
                         store
                             .front_v2(*surface)

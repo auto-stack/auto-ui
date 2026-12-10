@@ -1,11 +1,18 @@
 use std::sync::Arc;
 
 use auto_ui_runtime::ui::desktop_protocol::{
+    age_render_client::RenderClient,
     age_scene::{AgeMesh, AgeScene, CAP_AGE_SCENE},
     codec::Reader,
+    endpoint::{AppEndpoint, FrameSource, ProtocolError},
+    headless::HeadlessFrameSource,
     host::SurfaceStore,
-    message::{CapabilitySet, DisplayList, DisplayOp, Rgba8, WRect},
+    loopback::loopback_pair,
+    message::{CapabilitySet, DisplayList, DisplayOp, FrameMsg, ProtocolMsg, Rgba8, WRect},
+    rqhost::{adopt_one_with_capabilities, composed_v2, pump_client, RqIds},
+    shm::{display_list_from_slot_payload, SharedFrameBuffer},
 };
+use auto_ui_runtime::ui::{Component, View};
 
 fn scene(generation: u64, register: bool) -> AgeScene {
     AgeScene {
@@ -112,4 +119,99 @@ fn validated_mesh_survives_bad_frames_and_is_scoped_to_surface() {
     surfaces
         .compose_v2(reopened, 0, receive(scene(2, true)))
         .unwrap();
+}
+
+#[derive(Debug)]
+struct CameraFixture(AgeScene);
+
+impl Component for CameraFixture {
+    type Msg = ();
+
+    fn on(&mut self, _: ()) {}
+
+    fn view(&self) -> View<()> {
+        View::col().build()
+    }
+}
+
+#[test]
+fn rejected_shared_registration_returns_credit_and_is_retried() {
+    let client = RenderClient::new(
+        HeadlessFrameSource::new(CameraFixture(scene(1, true)), 400.0, 320.0),
+        |fixture| &fixture.0,
+    );
+    let mut app = AppEndpoint::new(client, "age-camera", "age-camera", 400.0, 320.0);
+    let (mut app_end, host_end) = loopback_pair();
+    let mut caps = CapabilitySet::all_optional();
+    caps.optional.push(CAP_AGE_SCENE.into());
+    let mut ids = RqIds::default();
+    app_end.send(&app.connect().unwrap());
+    let (mut host, _) =
+        adopt_one_with_capabilities("age-camera".into(), Box::new(host_end), &mut ids, 100, caps)
+            .unwrap();
+    let mut buffer = None;
+    while let Some(reply) = app_end.try_recv() {
+        let reply = reply.unwrap();
+        if let ProtocolMsg::Frame(FrameMsg::BufferAlloc {
+            shm: Some(name),
+            slots,
+            ..
+        }) = &reply
+        {
+            buffer = Some(SharedFrameBuffer::open(name, *slots, 16384).unwrap());
+        }
+        for response in app.on_message(reply).unwrap() {
+            app_end.send(&response);
+        }
+    }
+    let buffer = buffer.unwrap();
+
+    // Corrupt a valid registration in the shared slot twice, once before
+    // decoding and once at admission. Both frames must return the same credit.
+    for attempt in 0..4 {
+        let frame = app.produce_frame_shared_v2(&buffer, None).unwrap();
+        let ProtocolMsg::Frame(FrameMsg::FrameReadyShared { frame_id, slot, .. }) = frame else {
+            panic!("expected shared AGE frame");
+        };
+        let raw = buffer.read_slot(slot).unwrap();
+        let mut list = display_list_from_slot_payload(&raw).unwrap();
+        assert_eq!(list.age_scene().unwrap().mesh.is_some(), attempt < 3);
+        if attempt == 0 {
+            buffer.write_slot(slot, &raw[..1]).unwrap();
+        } else if attempt == 1 {
+            let Some(DisplayOp::AgeScene(scene)) = list.ops.last_mut() else {
+                panic!("expected AGE scene command");
+            };
+            scene.viewport.x = 400.0;
+            let mut invalid = Vec::new();
+            list.encode(&mut invalid);
+            buffer.write_slot(slot, &invalid).unwrap();
+        }
+
+        app.session.on_frame_sent(frame_id, slot);
+        assert!(matches!(
+            app.produce_frame_shared_v2(&buffer, None),
+            Err(ProtocolError::Backpressure { resource: "frame" })
+        ));
+        app_end.send(&frame);
+        assert!(pump_client(&mut host, &mut ids).1);
+        let ack = app_end
+            .try_recv()
+            .expect("host returned slot credit")
+            .unwrap();
+        assert!(matches!(ack, ProtocolMsg::Frame(FrameMsg::FrameAck {
+            frame_id: received, slot: returned, ..
+        }) if received == frame_id && (returned == slot) == (attempt < 2)));
+        app.on_message(ack).unwrap();
+
+        let front = composed_v2(&host).and_then(DisplayList::age_scene);
+        if attempt < 2 {
+            assert!(front.is_none());
+        } else {
+            assert_eq!(
+                front.unwrap().mesh.as_deref(),
+                scene(1, true).mesh.as_deref()
+            );
+        }
+    }
 }
