@@ -501,6 +501,10 @@ For a live `code_editor` instance, `code_editor_selection` returns the ordered, 
 
 `code_editor_set_range_highlight` paints a single half-open document range independently of search matches or the user's caret and selection. The range must use valid UTF-8 boundaries and be nonempty. Passing `None` clears it. Invalid input or an absent instance returns `false`. Editing the document invalidates its marker, and a disposed instance's marker is unavailable to subsequent users of the same key. The visible part of the range follows wrapping and folding.
 
+## Native Rust editor IME undo and redo (PLAN-166)
+
+IME preedit updates the composition display. A nonempty commit in an editable `code_editor` creates one undo transaction for the entire string, including any replaced text. An empty commit clears the composition without editing the buffer. Each accepted commit publishes one text change. Ctrl+Z undoes the latest transaction, preserving earlier edits such as a preceding newline. Ctrl+Y, Ctrl+Shift+Z and the programmatic redo reapply the same transaction. When undoing a selection replacement immediately, the editor restores the previous caret and selection. Redo collapses the selection at the end of the committed text.
+
 ## ACE desktop launcher package-lane routing (PLAN-146)
 
 When `auto-ui-tool` runs the ACE Iced desktop entry (`--internal-vm-exec-ace` or `AUTO_UI_ENGINE=ace|a2r|ac`), the launcher resolves the entry to a normalized absolute path (stripping Windows `\\?\` verbatim prefixes) and routes it to the checked package lane (`prepare_checked_back_topology` -> `run_ace_node_desktop_app_entry_with_access` -> `NodeDesktopBridge::load_app`) if any of three package-intent criteria holds at the entry's actual product root:

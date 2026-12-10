@@ -265,7 +265,29 @@ enum Drag {
 /// shared across threads unsynchronized. This wrapper only asserts the
 /// move-between-threads bound, matching how the leaked statics in this
 /// module are used (single UI-thread app + serialized MCP access).
-struct SendEditor(ViEditor<'static, 'static>);
+struct SendEditor {
+    engine: ViEditor<'static, 'static>,
+    ime_selection: Option<ImeSelectionUndo>,
+}
+
+impl SendEditor {
+    fn new(engine: ViEditor<'static, 'static>) -> Self {
+        Self {
+            engine,
+            ime_selection: None,
+        }
+    }
+}
+
+/// Caret and selection before the most recent IME replacement. The native
+/// undo history stores the text edits. This state restores the selection
+/// when undoing that replacement before another edit or history step.
+struct ImeSelectionUndo {
+    revision: u64,
+    undone: bool,
+    caret: Cursor,
+    selection: Selection,
+}
 
 /// PLAN-728: files above this size load through the file-backed paged arm
 /// (prescan + page table; the full-read `read_to_string` stays for small
@@ -457,13 +479,13 @@ pub(crate) struct EditorGuard<'a> {
 impl std::ops::Deref for EditorGuard<'_> {
     type Target = ViEditor<'static, 'static>;
     fn deref(&self) -> &Self::Target {
-        &self.inner.0
+        &self.inner.engine
     }
 }
 
 impl std::ops::DerefMut for EditorGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner.0
+        &mut self.inner.engine
     }
 }
 
@@ -610,7 +632,7 @@ impl CodeEditorCore {
         let this = Self {
             key,
             config: Mutex::new(config.clone()),
-            editor: Mutex::new(SendEditor(vi)),
+            editor: Mutex::new(SendEditor::new(vi)),
             focused: std::sync::atomic::AtomicBool::new(false),
             drag: Mutex::new(Drag::None),
             click: Mutex::new(None),
@@ -682,21 +704,21 @@ impl CodeEditorCore {
                 // ViEditor does not expose a syntax setter — rebuild the
                 // editor around the same buffer (text/cursor preserved;
                 // undo history resets on language switch).
-                if let BufferRef::Arc(arc) = editor.0.buffer_ref().clone() {
+                if let BufferRef::Arc(arc) = editor.engine.buffer_ref().clone() {
                     let system = highlight::syntax_system();
                     let mut syntax_editor = SyntaxEditor::new(arc, system, "base16-eighties.dark")
                         .expect("bootstrap syntax theme must exist");
                     if let Some(ext) = highlight::lang_to_extension(&new_config.lang) {
                         syntax_editor.syntax_by_extension(ext);
                     }
-                    let cursor = editor.0.cursor(); // raw guard
+                    let cursor = editor.engine.cursor();
                     let passthrough = !new_config.vi;
                     let mut vi = ViEditor::new(syntax_editor);
                     vi.set_passthrough(passthrough);
                     vi.set_auto_indent(true);
                     vi.set_tab_width(font_system, new_config.tab_width.max(1));
                     vi.set_cursor(cursor);
-                    *editor = SendEditor(vi);
+                    *editor = SendEditor::new(vi);
                     *self.applied_theme.lock().unwrap() = None; // force theme re-sync
                 }
             }
@@ -706,14 +728,14 @@ impl CodeEditorCore {
                 } else {
                     Wrap::None
                 };
-                editor.0.with_buffer_mut(|b| b.set_wrap(font_system, wrap));
+                editor.engine.with_buffer_mut(|b| b.set_wrap(font_system, wrap));
             }
             if vi_changed {
-                editor.0.set_passthrough(!new_config.vi);
+                editor.engine.set_passthrough(!new_config.vi);
             }
             if tab_changed {
                 editor
-                    .0
+                    .engine
                     .set_tab_width(font_system, new_config.tab_width.max(1));
             }
             let _ = font_changed; // metrics applied in render() each frame
@@ -1691,11 +1713,33 @@ impl CodeEditorCore {
                 if self.is_readonly() {
                     return CoreOutput::default();
                 }
+                if content.is_empty() {
+                    return CoreOutput {
+                        request_redraw: true,
+                        ..CoreOutput::default()
+                    }
+                    .captured();
+                }
                 let old = self.edit_baseline();
                 let mut editor = self.editor_lock();
+                let caret = editor.cursor();
+                let selection = editor.selection();
+                // Close any pending Vi insert group. The deletion of the
+                // selected text and the committed string are one change.
+                let _ = editor.finish_change();
+                editor.start_change();
                 editor.insert_string(&content, None);
-                drop(editor);
+                let _ = editor.finish_change();
                 self.bump_after_edit();
+                editor.inner.ime_selection = (!matches!(selection, Selection::None)).then_some(
+                    ImeSelectionUndo {
+                        revision: self.revision(),
+                        undone: false,
+                        caret,
+                        selection,
+                    },
+                );
+                drop(editor);
                 self.push_delta_from_texts(&old, &self.buffer_text());
                 CoreOutput {
                     text_changed: true,
@@ -1719,9 +1763,7 @@ impl CodeEditorCore {
     /// agent writes and set_text. Wraps `handle_key_inner` with a
     /// before/after text snapshot, deriving one minimal interval delta per
     /// actual mutation. Pure motions/selection keys skip the O(N) read
-    /// (`key_may_mutate`). Texts are compared rather than the revision
-    /// watermark: the Ctrl+Z/Y undo/redo arms historically do NOT bump the
-    /// revision, so it cannot serve as the changed-signal here.
+    /// (`key_may_mutate`). Text comparison filters out no-op edit commands.
     fn handle_key(
         &self,
         font_system: &mut FontSystem,
@@ -1830,16 +1872,7 @@ impl CodeEditorCore {
                         }
                     }
                     'z' | 'Z' => {
-                        let mut editor = self.editor_lock();
-                        // Clear the selection first: a selection spanning text
-                        // that undo is about to remove would panic the engine's
-                        // delete_range on the next edit.
-                        editor.set_selection(Selection::None);
-                        if modifiers.shift {
-                            editor.redo();
-                        } else {
-                            editor.undo();
-                        }
+                        self.move_history(modifiers.shift);
                         CoreOutput {
                             text_changed: true,
                             cursor_changed: true,
@@ -1847,9 +1880,7 @@ impl CodeEditorCore {
                         }
                     }
                     'y' | 'Y' => {
-                        let mut editor = self.editor_lock();
-                        editor.set_selection(Selection::None);
-                        editor.redo();
+                        self.move_history(true);
                         CoreOutput {
                             text_changed: true,
                             cursor_changed: true,
@@ -2463,24 +2494,39 @@ impl CodeEditorCore {
     fn do_undo(&self) {
         // Plan 673 §4.3: native-driven edits join the same delta queue.
         let old = self.edit_baseline();
-        let mut editor = self.editor_lock();
-        // Clear the selection first: a selection spanning text that undo is
-        // about to remove would panic the engine's delete_range later.
-        editor.set_selection(Selection::None);
-        editor.undo();
-        drop(editor);
-        self.bump_after_edit();
+        self.move_history(false);
         self.push_delta_from_texts(&old, &self.buffer_text());
     }
 
     fn do_redo(&self) {
         let old = self.edit_baseline();
-        let mut editor = self.editor_lock();
-        editor.set_selection(Selection::None);
-        editor.redo();
-        drop(editor);
-        self.bump_after_edit();
+        self.move_history(true);
         self.push_delta_from_texts(&old, &self.buffer_text());
+    }
+
+    fn move_history(&self, redo: bool) {
+        let mut editor = self.editor_lock();
+        let revision = self.revision();
+        let ime_selection = editor.inner.ime_selection.take();
+        // A selection may point into text removed by the history step.
+        editor.set_selection(Selection::None);
+        if redo {
+            editor.redo();
+        } else {
+            editor.undo();
+        }
+        self.bump_after_edit();
+        if let Some(mut state) =
+            ime_selection.filter(|state| state.revision == revision && state.undone == redo)
+        {
+            if !redo {
+                editor.set_cursor(state.caret);
+                editor.set_selection(state.selection);
+            }
+            state.revision = self.revision();
+            state.undone = !redo;
+            editor.inner.ime_selection = Some(state);
+        }
     }
 
     fn do_select_all(&self) {
@@ -3291,6 +3337,59 @@ mod tests {
             list.background.map(|(_, c)| c),
             Some(crate::ui::code_editor::theme::active_code_theme(true, "indigo").background)
         );
+    }
+
+    #[test]
+    fn ime_commit_undoes_and_redoes_as_one_edit() {
+        let mut fs = FontSystem::new();
+        let mut clipboard = NullClipboard;
+        let cases = [
+            ("single-line", "正文", EditorKey::End, none_mods(), "正文中", "正文中文"),
+            ("after-newline", "标题", EditorKey::Enter, none_mods(), "标题\n", "标题\n文"),
+            ("replace-selection", "原稿\n保留", EditorKey::Char('a'), ctrl_mods(), "原稿\n保留", "文"),
+        ];
+        for (case, source, start_key, modifiers, before, after) in cases {
+            let core = CodeEditorCore::new(case, CodeEditorConfig::default(), &mut fs);
+            core.set_focused(true);
+            core.set_text(source, &mut fs);
+
+            let press = |key, modifiers| EditorInput::KeyPressed { key, text: None, modifiers };
+            core.handle_input(&mut fs, press(EditorKey::End, none_mods()), &mut clipboard);
+            core.handle_input(&mut fs, press(start_key, modifiers), &mut clipboard);
+            if case == "single-line" {
+                core.handle_input(&mut fs, EditorInput::ImeCommit("中".to_owned()), &mut clipboard);
+            }
+            assert_eq!(core.text(), before, "{case}: before composition");
+            let selected = core.selection_range();
+            core.take_deltas();
+            let preedit = core.handle_input(&mut fs, EditorInput::ImePreedit("wen".to_owned()), &mut clipboard);
+            assert!(!preedit.text_changed, "{case}: preedit");
+            let empty = core.handle_input(&mut fs, EditorInput::ImeCommit(String::new()), &mut clipboard);
+            assert!(!empty.text_changed && core.preedit().is_none(), "{case}: empty commit");
+            assert_eq!(core.selection_range(), selected, "{case}: empty commit preserves selection");
+            assert!(core.take_deltas().1.is_empty(), "{case}: no composition deltas");
+
+            core.handle_input(&mut fs, EditorInput::ImePreedit("wen".to_owned()), &mut clipboard);
+            let commit = core.handle_input(&mut fs, EditorInput::ImeCommit("文".to_owned()), &mut clipboard);
+            assert!(commit.text_changed && commit.captured, "{case}: commit");
+            assert_eq!(core.text(), after, "{case}: committed text");
+            assert_eq!(core.take_deltas().1.len(), 1, "{case}: one commit delta");
+            assert!(core.selection_range().is_none(), "{case}: selection collapsed");
+
+            core.handle_input(&mut fs, press(EditorKey::Char('z'), ctrl_mods()), &mut clipboard);
+            assert_eq!(core.text(), before, "{case}: one undo");
+            assert_eq!(core.selection_range(), selected, "{case}: undo restores selection");
+            assert_eq!(core.take_deltas().1.len(), 1, "{case}: one undo delta");
+
+            core.handle_input(&mut fs, press(EditorKey::Char('y'), ctrl_mods()), &mut clipboard);
+            assert_eq!(core.text(), after, "{case}: one redo");
+            assert!(core.selection_range().is_none(), "{case}: redo collapses selection");
+            core.do_undo();
+            assert_eq!(core.text(), before, "{case}: menu undo");
+            assert_eq!(core.selection_range(), selected, "{case}: menu restores selection");
+            core.do_redo();
+            assert_eq!(core.text(), after, "{case}: menu redo");
+        }
     }
 
     /// Plan 414 §4: the line-number gutter keeps at least two digit columns

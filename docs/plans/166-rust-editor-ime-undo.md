@@ -6,7 +6,7 @@ author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 0
+current_step: 1
 total_steps: 2
 depends_on: []
 affects: [auto-ui, auto-pub]
@@ -61,7 +61,7 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 
 使用 `C:/Users/zhaop/.codex/worktrees/ui-166/auto-ui` 的计划树，分支 `codex/ui-166`。
 
-- [ ] T-01 重放组件入口并冻结失败对照
+- [x] T-01 重放组件入口并冻结失败对照
   - owner_stage 为 work。用上述 AutoPub 既有用例和当前 AutoUI 版本对照，记录实际结果、精确代码位置及端点契约。关联 AC-01。
 - [ ] T-02 修复公开入口并验证 AutoPub 消费路径
   - owner_stage 为 work，依赖 T-01。按 §6 验收并记录移除兼容限制所需的 AutoUI 提交。关联 AC-01。
@@ -71,6 +71,8 @@ Rust、AutoUI Runtime、iced 原生组件入口。
 2026-12-10 取号。stage 为 new，PLAN-166 r1，outcome 为 pass（草案就绪），next 为 T-01。产品实现及测试待执行。
 
 2026-12-10 开工。用户已授权实现并合入 PLAN-166，再用真实中文输入法复验 AutoPub 001、002、004。AutoUI 基线为 `ab552bd9`，AutoPub 消费基线为 `0b2db80`。以该组合中既有的 `ime_commit_should_be_undoable` 冻结失败对照。AutoUI 主检出已有其他任务的未提交内容，本次使用独立计划树。
+
+2026-12-10 T-01。AutoUI `ab552bd9` 与 AutoPub `0b2db80` 的既有 `editor_ime` 用例显式执行后失败，Ctrl+Z 后实际为 `abc中`，期望 `abc`。`ImeCommit` 调用 `insert_string` 时未开始或结束 ViEditor 事务。机器占用核对 0.150 s，独立 dev 准备 316.003 s，失败用例整进程 1.933 s。取证依赖 AutoLang `2e94fabda8`、AutoDown `6cdc263`、AutoWeb `ad00b68`。实现计划树已跟进 AutoUI 当时的 `master` `42778ec7`。
 
 ## 10. 待澄清事项
 
