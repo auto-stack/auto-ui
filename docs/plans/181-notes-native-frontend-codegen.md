@@ -6,7 +6,7 @@ author: [codex]
 created_at: 2026-12-10
 updated_at: 2026-12-10
 plan_revision: 1
-current_step: 1
+current_step: 2
 total_steps: 7
 depends_on: [auto-ui/PLAN-179, auto-lang/PLAN-1329]
 supersedes_spec_components: []
@@ -38,7 +38,7 @@ Notes `565cb09`、Todo `6539eb15`、UI `2bd97d6d`、Lang `9e45b3ee` 的两端原
 
 ## 5. 详细设计
 
-- `crates/auto-ui-compiler/src/ui_gen/rust.rs` 的 JSON 和字符串调用使用原有语义、序列化和 UTF-8 字节约定。保留空匹配和缺失返回、正常拼接。下标赋值使用源绑定对应的 Rust 写位置。
+- `crates/auto-ui-compiler/src/ui_gen/rust.rs` 的 JSON 调用复用现有序列化。原生前端 `find` 与当前 `len/substr` 使用相同的 Unicode 字符索引，也与 ACE 的字符扫描一致。保留空匹配、缺失返回及正常拼接。下标赋值使用源绑定对应的 Rust 写位置。
 - 声明为 str 的输入 prop 保持文本，依据真实成员访问区分字符串方法和动态记录，Store 消息参数来自源绑定的类型证据。保留输入事件和 PLAN-179 实例回调。
 - `crates/auto-ui-tools/src/rust_ui.rs` 注册已知依赖与 API record，贯通构造、字段、Store、组件和迭代。保留声明动态值的运行语义。消费 AutoLang 提供的合并后端资源签名。
 
@@ -64,7 +64,7 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 实施树 `C:/Users/zhaop/.codex/worktrees/ui-181/auto-ui`，分支 `codex/ui-181-notes-native-frontend`。
 
 - [x] T-01 · work · 双端诊断对账、路径和验证职责登记。
-- [ ] T-02 · work · 字符串/JSON 内建及下标左值，AC-01。
+- [x] T-02 · work · 字符串/JSON 内建及下标左值，AC-01。
 - [ ] T-03 · work · 文本输入、Store payload 和已声明 record，AC-01/02。
 - [ ] T-04 · work · API 记录、依赖、资源 wrapper 对接，AC-02。
 - [ ] T-05 · work · 双端最小复现、原生生成与同源产品门，AC-02。
@@ -74,6 +74,11 @@ SD-01 核对原生类型、组件实例和 Store 现行规范。行为与已声�
 ## 9. 复审记录
 
 - 2026-12-10 · stage: new · outcome: pass · next: work。用户已授权，前端可独立推进；资源及完整产品依赖语言候选。
+
+## 9.1 执行证据
+
+- Windows 和 Linux 的原生 Rust 生成器测试各为 80 通过、2 条原有忽略。双端用正式 `auto-ui-tool` 发射新的最小 app，Cargo 编译完整产生的 `main.rs`，两条运行用例均成功。覆盖 Unicode `find/substr/split`、空匹配、缺失、JSON 字符转义与数值类型、有效及越界写入、两个实例各自的输入回调。源和结果归 `D:/autostack/plan-artifacts/plan-181/auto-ui`，见 `{windows,linux}-frontend-cases-verified.log` 和 `{windows,linux}-runtime-verified.log`。
+- 已声明 `str` 的 prop 保持字符串，文本事件按该类型写回。缺少显式载荷的原生处理器，可从对声明字段的直接且一致的赋值推导参数；缺少证据的参数仍拒绝生成带参变体。附件集合在声明的动态组件 prop 边界保存 JSON 字段类型，动态预览 URL 继续进入视图。完整 Notes 的依赖 record、真实资源服务和 Windows 产品回归仍待验证。
 
 ## 10. 待澄清事项
 

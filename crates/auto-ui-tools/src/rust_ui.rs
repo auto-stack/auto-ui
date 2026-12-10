@@ -619,7 +619,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     deduplicate_imports(&mut all_api_imports);
     if !all_api_imports.is_empty() {
         all_components.push('\n');
-        all_components.push_str(&generate_api_client(project_dir, &all_api_imports));
+        all_components.push_str(&generate_api_client(project_dir, &all_api_imports)?);
     } else if let Some(module) = parse_api_module(project_dir) {
         // PLAN-052：无 `use back.api` 调用的工程（chat 全走 Http.* 直连）
         // 仍需要 back api.at 的实体型——F2 裁决后 front 同名 TypeDecl 被
@@ -904,7 +904,7 @@ pub(crate) fn compile_rust_ui_app(
     deduplicate_imports(&mut all_api_imports);
     if !all_api_imports.is_empty() {
         all_components.push('\n');
-        all_components.push_str(&generate_api_client(project_dir, &all_api_imports));
+        all_components.push_str(&generate_api_client(project_dir, &all_api_imports)?);
     } else if let Some(module) = parse_api_module(project_dir) {
         // PLAN-052：无 `use back.api` 调用的工程（chat 全走 Http.* 直连）
         // 仍需要 back api.at 的实体型——F2 裁决后 front 同名 TypeDecl 被
@@ -2106,12 +2106,25 @@ fn merged_db_delegate(
 /// Generate API client functions for Rust UI.
 /// Parses the API definition from src/back/api.at and generates reqwest HTTP calls (Plan 388 W1: migrated from ureq).
 /// Falls back to heuristic stubs if the API file can't be parsed.
-fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
+fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> AutoResult<String> {
     // AUTO_HTTP_PORT lets multiple `auto run` instances coexist; default 8080.
     let base_url = crate::util::http_base_url();
 
     // Try to parse api.at to get real endpoint definitions
-    let api_module = parse_api_module(project_dir);
+    let mut api_module = parse_api_module(project_dir);
+    if let Some(module) = &mut api_module {
+        // Resource endpoints remain on the backend HTTP transport. The Rust UI
+        // call generator handles JSON arguments and results.
+        if let Some(endpoint) = module.endpoints.iter().find(|endpoint| {
+            endpoint.response.is_http_exclusive() && api_imports.contains(&endpoint.fn_name)
+        }) {
+            return Err(format!(
+                "Rust UI endpoint {} requires a resource HTTP client ({:?})",
+                endpoint.fn_name, endpoint.response
+            ).into());
+        }
+        module.endpoints.retain(|endpoint| !endpoint.response.is_http_exclusive());
+    }
     eprintln!(
         "[plan060] api_client project_dir={} merged={} module={:?} endpoints={}",
         project_dir.display(),
@@ -2136,10 +2149,10 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
 
     if merged_mode {
         if let Some(module) = &api_module {
-            return generate_merged_api_client(module, project_dir, &api_type_structs);
+            return Ok(generate_merged_api_client(module, project_dir, &api_type_structs));
         }
         // Fallback to stubs if no api.at found
-        return generate_api_stubs(api_imports);
+        return Ok(generate_api_stubs(api_imports));
     }
 
     // Split mode: generate HTTP client functions.
@@ -2153,7 +2166,7 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
         if merged_db_impl(project_dir, module).is_some()
             || merged_absorb(project_dir, module).is_some()
         {
-            return generate_merged_api_client(module, project_dir, &api_type_structs);
+            return Ok(generate_merged_api_client(module, project_dir, &api_type_structs));
         }
     }
     if let Some(module) = &api_module {
@@ -2173,11 +2186,11 @@ fn generate_api_client(project_dir: &Path, api_imports: &[String]) -> String {
             }
             code.push('\n');
         }
-        return code;
+        return Ok(code);
     }
 
     // Fallback: heuristic stubs based on function name convention
-    generate_api_stubs(api_imports)
+    Ok(generate_api_stubs(api_imports))
 }
 
 /// PLAN-039 T-13（批次 E，E-D5-A 类型化株）：back api.at `pub type` →
