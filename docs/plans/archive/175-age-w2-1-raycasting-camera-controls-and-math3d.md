@@ -22,7 +22,7 @@ touched_goals: [GOAL-008]
 
 2026-12-10 首版执行合同，`drafting` / `0/10`。本计划仅规划，尚未创建工作树、修改源码/资产、运行编译或启动实施。
 
-依据 [AGE 后 M2 3D 架构设计](../../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../../design/autographics/age-3d-enhancement-roadmap.md) 的 Wave 2 推进决议，延续 **“两份协同 Plan 模式”**：本计划由 `auto-ui` 同组统筹 **`auto-lang`（`math3d.at` 噪声/阻尼/射线数学扩展 + 共同 Schema/AV 端口）** 与 **`auto-ui`（3D Raycasting 命中系统 + `Orbit`/`Follow`/`FirstPerson`/`Fly` 通用相机控制器 + 宿主/实窗接线）**，不在 `auto-lang` 单独另立 Plan；配套 Three.js r187 轨道 A 5 例复刻由 [age-examples/PLAN-040](../../../../age-examples/docs/plans/040-age-w2-1-threejs-raycasting-and-camera-examples.md) 承接。
+依据 [AGE 后 M2 3D 架构设计](../../design/autographics/age-3d-threejs-wgpu-architecture.md) 与 [AGE 后 M2 3D 能力增强路线图](../../design/autographics/age-3d-enhancement-roadmap.md) 的 Wave 2 推进决议，延续 **“两份协同 Plan 模式”**：本计划由 `auto-ui` 同组统筹 **`auto-lang`（`math3d.at` 噪声/阻尼/射线数学扩展 + 共同 Schema/AV 端口）** 与 **`auto-ui`（3D Raycasting 命中系统 + `Orbit`/`Follow`/`FirstPerson`/`Fly` 通用相机控制器 + 宿主/实窗接线）**，不在 `auto-lang` 单独另立 Plan；配套 Three.js r187 轨道 A 5 例复刻由 [age-examples/PLAN-040](../../../../age-examples/docs/plans/archived/040-age-w2-1-threejs-raycasting-and-camera-examples.md) 承接。
 
 ## 1. 目标
 
