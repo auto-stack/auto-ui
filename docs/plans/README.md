@@ -18,6 +18,7 @@
 | [PLAN-170](archive/170-age-w1-ac-a2r-three-backend-parity.md) | AGE Wave 1 收口门（一）：W1-1..W1-3 AC / A2R 三端对齐与批函数 ABI 扩展（协同已归档 [age-examples/PLAN-036](../../../age-examples/docs/plans/archived/036-age-w1-closing-gate-track-b-and-three-backend.md) `cd45ff4`；`auto-lang` `344ca261d9`、`auto-ui` `a2948227`） | archived, 10/10 |
 | [PLAN-171](archive/171-age-3d-interactive-game-window.md) | AGE 3D 交互式桌面游戏窗口（`age-3d-window` `31c4548a`）与完整试玩游戏循环（协同已归档 [age-examples/PLAN-037](../../../age-examples/docs/plans/archived/037-neon-tunnel-runner-playable-window-polish.md) `521d22a`） | archived, 8/8 |
 | [PLAN-173](archive/173-age-3d-window-smooth-steering-and-multi-obstacles.md) | `age-3d-window`（`eddd059b`）持续线性转向、多型陨石碰撞与护眼配色升级（协同已归档 [age-examples/PLAN-038](../../../age-examples/docs/plans/archived/038-neon-tunnel-runner-gameplay-and-visual-overhaul.md) `5d6c369`） | archived, 8/8 |
+| [PLAN-174](174-age-3d-window-direct-exe-and-explosion-fx.md) | `age-3d-window` 零参数 `.exe` 直启与撞击爆炸播放支持（协同 [age-examples/PLAN-039](../../../age-examples/docs/plans/039-neon-tunnel-runner-explosion-fx-and-direct-exe.md)） | executing, 1/8 |
 
 ## AV 全量启动与首屏修复批次（2026-12-08）
 
@@ -29,7 +30,7 @@
 | [PLAN-158](archived/158-av-examples-packages-and-app-fixes.md) | AV 示例、共用包与应用定点修复 | archived |
 | [PLAN-159](archived/159-av-full-matrix-reverification-and-diff.md) | AV 全量矩阵复测与前后对比交付 | archived (67/71 出窗) |
 | [PLAN-160](archived/160-av-external-back-autobuild-and-remaining-four.md) | AV 外部后端自动构建与剩余 4 项验证收口 | archived (原 4 项全部出窗，总 67/71) |
-| [PLAN-172](172-av-backend-and-40-demos-closure.md) | AV `av_backend` 共性、外部 Rust 后端跳过与 40 项 Demo 收口 | executing |
+| [PLAN-172](archived/172-av-backend-and-40-demos-closure.md) | AV `av_backend` 共性、外部 Rust 后端混合桥与 40 项 Demo 收口（`auto-lang@8437af87b4`、`auto-ui@3f1370c5`） | archived (40/40 Demo + widgets-gallery = 41/42 SHOT；os-config 转 PLAN-173) |
 
 [PLAN-132 ACE AutoUI 基础样式双端对齐](132-ace-ui-base-style-parity.md) 已立项，草案 r1、0/8。先用同源 .at Demo 拍两端浅色／深色基线，再对齐 Vue 首帧主题与字体和基础控件默认样式，最后用同一页重拍。
 
