@@ -68,6 +68,8 @@ pub fn render(
     }
 
     let overlay = core.ape_frame(&config.lang);
+    let range_highlight = core.range_highlight();
+    let base_line = core.paged.lock().unwrap().as_ref().map_or(0, |window| window.base_line);
     let mut editor = core.editor_lock();
 
     // ── gutter width (line numbers + fold column) ─────────────────────────
@@ -300,6 +302,26 @@ pub fn render(
         });
     }
 
+    if let Some(range) = range_highlight {
+        editor.with_buffer(|buffer| {
+            for run in buffer.layout_runs() {
+                let line = base_line + run.line_i;
+                if line < range.start.line || line > range.end.line || fold_map.is_hidden(run.line_i) {
+                    continue;
+                }
+                let lo = if line == range.start.line { range.start.byte } else { 0 };
+                let hi = if line == range.end.line { range.end.byte } else { run.text.len() };
+                if let Some((x0, x1)) = run_highlight_x(&run, lo, hi) {
+                    list.search_matches.push((
+                        Rect::new(text_rect.x + x0.min(x1), proj(run.line_i, run.line_top),
+                            (x1 - x0).abs().max(2.0), run.line_height),
+                        dimmed(theme.selection, 0.7),
+                    ));
+                }
+            }
+        });
+    }
+
     // ── regex search highlights ───────────────────────────────────────────
     if let Some(regex) = core.search_regex() {
         editor.with_buffer(|b| {
@@ -312,19 +334,7 @@ pub fn render(
                 };
                 for m in regex.find_iter(text) {
                     let (lo, hi) = (m.start(), m.end());
-                    if hi <= lo {
-                        continue;
-                    }
-                    // Soft-wrapped lines repeat the line text per run;
-                    // clamp the match to this run's glyph span.
-                    let run_start = run.glyphs.first().map(|g| g.start).unwrap_or(lo);
-                    let run_end = run.glyphs.last().map(|g| g.end).unwrap_or(hi);
-                    let lo_c = lo.clamp(run_start, run_end);
-                    let hi_c = hi.clamp(run_start, run_end);
-                    if hi_c <= lo_c {
-                        continue;
-                    }
-                    if let (Some(x0), Some(x1)) = (index_x(&run, lo_c), index_x(&run, hi_c)) {
+                    if let Some((x0, x1)) = run_highlight_x(&run, lo, hi) {
                         list.search_matches.push((
                             Rect::new(
                                 text_rect.x + x0.min(x1),
@@ -511,6 +521,16 @@ fn gutter_probe_layout(
 
 /// Byte index → x offset within a laid-out run (walks glyph clusters,
 /// interpolating inside multi-char clusters).
+fn run_highlight_x(run: &cosmic_text::LayoutRun, lo: usize, hi: usize) -> Option<(f32, f32)> {
+    // Each soft-wrapped run refers to the full line, but paints only its glyphs.
+    let lo = lo.max(run.glyphs.iter().map(|glyph| glyph.start).min()?);
+    let hi = hi.min(run.glyphs.iter().map(|glyph| glyph.end).max()?);
+    if lo >= hi {
+        return None;
+    }
+    Some((index_x(run, lo)?, index_x(run, hi)?))
+}
+
 fn index_x(run: &cosmic_text::LayoutRun, index: usize) -> Option<f32> {
     let mut prev_end = 0.0f32;
     for glyph in run.glyphs {

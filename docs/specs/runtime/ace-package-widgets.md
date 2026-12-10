@@ -495,6 +495,12 @@ Version publication discards retired replies and cached overlays, including thos
 
 For `PLAN-1199` publisher-trust and ABC isolation, a dedicated `auto-ape-watch` thread polls `catalog.json` updates, flips `AtomicBool` cancellation flags (`CancelFlag`) for any retired or revoked generation, publishes the new `Catalog` (including `policy_version`), and discards retired tab slots. Worker execution stores `Arc<ActiveProvider>`, passes the generation's `CancelFlag` into `highlight_with_cancel`, re-checks `published.is_active(generation)` before emitting results, records `cancelled_runs`, `budget_rejections`, and `dropped_providers` in `Stats`, and drops retired `Arc<ActiveProvider>` instances on revocation or replacement without disrupting editor text or editing.
 
+## Native Rust editor selection and source markers (PLAN-168)
+
+For a live `code_editor` instance, `code_editor_selection` returns the ordered, half-open endpoints of the user's nonempty selection. Each endpoint is a zero-based document line and a UTF-8 byte offset within that line. Forward and reverse selections have the same endpoints. An absent instance or an empty selection returns `None`.
+
+`code_editor_set_range_highlight` paints a single half-open document range independently of search matches or the user's caret and selection. The range must use valid UTF-8 boundaries and be nonempty. Passing `None` clears it. Invalid input or an absent instance returns `false`. Editing the document invalidates its marker, and a disposed instance's marker is unavailable to subsequent users of the same key. The visible part of the range follows wrapping and folding.
+
 ## ACE desktop launcher package-lane routing (PLAN-146)
 
 When `auto-ui-tool` runs the ACE Iced desktop entry (`--internal-vm-exec-ace` or `AUTO_UI_ENGINE=ace|a2r|ac`), the launcher resolves the entry to a normalized absolute path (stripping Windows `\\?\` verbatim prefixes) and routes it to the checked package lane (`prepare_checked_back_topology` -> `run_ace_node_desktop_app_entry_with_access` -> `NodeDesktopBridge::load_app`) if any of three package-intent criteria holds at the entry's actual product root:

@@ -306,6 +306,21 @@ pub struct TextDelta {
     pub replacement: String,
 }
 
+/// A document position, using a zero-based line and a UTF-8 byte offset within
+/// that line, before its line ending.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct EditorPosition {
+    pub line: usize,
+    pub byte: usize,
+}
+
+/// An ordered, half-open range in the editor document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EditorRange {
+    pub start: EditorPosition,
+    pub end: EditorPosition,
+}
+
 /// The editor state machine. Shared through the global registry as
 /// `&'static CodeEditorCore` (interior mutability via Mutex/atomics — iced
 /// is single-threaded on the UI thread, and MCP automation may call the
@@ -338,6 +353,8 @@ pub struct CodeEditorCore {
     applied_theme: Mutex<Option<String>>,
     /// Regex search state: (pattern source, compiled). Empty pattern = off.
     search: Mutex<SearchState>,
+    /// A consumer-owned marker, valid only for the document revision it marks.
+    range_highlight: Mutex<Option<(u64, EditorRange)>>,
     /// Monotonic revision — bumped on every text change; adapters key
     /// raster caches on it.
     revision: AtomicU64,
@@ -605,6 +622,7 @@ impl CodeEditorCore {
             layout_info: Mutex::new(LayoutInfo::default()),
             applied_theme: Mutex::new(None),
             search: Mutex::new(SearchState::default()),
+            range_highlight: Mutex::new(None),
             revision: AtomicU64::new(0),
             ape: Mutex::new(ape::EditorHighlight::default()),
             ape_outline: Mutex::new(ape::EditorOutline::default()),
@@ -1170,6 +1188,44 @@ impl CodeEditorCore {
             })
             .unwrap_or(0);
         (cursor.line, col, sel)
+    }
+
+    fn selection_range(&self) -> Option<EditorRange> {
+        let paged = self.paged.lock().unwrap();
+        let base = paged.as_ref().map_or(0, |window| window.base_line);
+        let editor = self.editor_lock();
+        let (start, end) = editor.selection_bounds()?;
+        if start.line == end.line && start.index == end.index {
+            return None;
+        }
+        Some(EditorRange {
+            start: EditorPosition { line: base + start.line, byte: start.index },
+            end: EditorPosition { line: base + end.line, byte: end.index },
+        })
+    }
+
+    fn set_range_highlight(&self, range: Option<EditorRange>) -> bool {
+        let expected_revision = self.revision();
+        if let Some(range) = range {
+            let doc = self.doc_snapshot();
+            let valid = |point: EditorPosition| {
+                point.line < doc.line_count()
+                    && doc.line(point.line).trim_end_matches(['\r', '\n']).is_char_boundary(point.byte)
+            };
+            if range.start >= range.end || !valid(range.start) || !valid(range.end) {
+                return false;
+            }
+        }
+        *self.range_highlight.lock().unwrap() = range.map(|range| (expected_revision, range));
+        true
+    }
+
+    fn range_highlight(&self) -> Option<EditorRange> {
+        let mut highlight = self.range_highlight.lock().unwrap();
+        if highlight.is_some_and(|(rev, _)| rev != self.revision()) {
+            *highlight = None;
+        }
+        highlight.map(|(_, range)| range)
     }
 
     /// PLAN-701 供②a: programmatic cursor placement (session restore /
@@ -2795,6 +2851,17 @@ pub fn code_editor_cursor(key: &str) -> Option<(usize, usize, usize)> {
     map.get(&key).map(|core| core.cursor_info())
 }
 
+/// Read the bounds of the real selection, independent of drag direction.
+pub fn code_editor_selection(key: &str) -> Option<EditorRange> {
+    code_editor_with(key, CodeEditorCore::selection_range).flatten()
+}
+
+/// Show a verified range independently of the caret, selection and search.
+/// A text revision invalidates the marker. Passing `None` clears it explicitly.
+pub fn code_editor_set_range_highlight(key: &str, range: Option<EditorRange>) -> bool {
+    code_editor_with(key, |core| core.set_range_highlight(range)).unwrap_or(false)
+}
+
 /// Programmatic set-text by key (MCP automation / app code). Returns true
 /// when the text changed. The diff is against the last EXTERNAL value, not
 /// the live editor text: the DSL content binding re-pushes its value on
@@ -3095,6 +3162,51 @@ mod tests {
             shift: true,
             ..EditorModifiers::none()
         }
+    }
+
+    #[test]
+    fn component_source_range_uses_selection_bounds_and_paints_only_that_range() {
+        let key = "plan-168-range";
+        ensure_font_system_call();
+        let mut fs = FontSystem::new();
+        let core = code_editor(&storage_key(key), &CodeEditorConfig::default());
+        let source = "中😀abc\n中😀abc\n末行";
+        core.set_text(source, &mut fs);
+
+        let marked = EditorRange {
+            start: EditorPosition { line: 1, byte: 3 },
+            end: EditorPosition { line: 1, byte: 7 },
+        };
+        let selected = EditorRange {
+            start: EditorPosition { line: 0, byte: 3 },
+            end: EditorPosition { line: 1, byte: 7 },
+        };
+        for (anchor, caret) in [(Cursor::new(0, 3), Cursor::new(1, 7)), (Cursor::new(1, 7), Cursor::new(0, 3))] {
+            let mut editor = core.editor_lock();
+            editor.set_cursor(caret);
+            editor.set_selection(Selection::Normal(anchor));
+            drop(editor);
+            assert_eq!(code_editor_selection(key), Some(selected));
+        }
+        let invalid = EditorRange { start: EditorPosition { line: 1, byte: 4 }, ..marked };
+        let rev = core.revision();
+        assert!(!code_editor_set_range_highlight(key, Some(invalid)));
+        assert!(code_editor_set_range_highlight(key, Some(marked)));
+        let marked_draw = render::render(core, &mut fs, 640.0, 320.0, None);
+        assert_eq!(marked_draw.search_matches.len(), 1);
+        core.set_search("abc");
+        let both_draw = render::render(core, &mut fs, 640.0, 320.0, None);
+        assert_eq!(both_draw.search_matches.len(), 3);
+        assert_eq!(code_editor_selection(key), Some(selected));
+        assert_eq!(core.revision(), rev);
+        assert_eq!(core.text(), source);
+
+        core.set_text("更改", &mut fs);
+        core.set_search("");
+        assert!(render::render(core, &mut fs, 640.0, 320.0, None).search_matches.is_empty());
+        assert_eq!(code_editor_selection(key), None);
+        code_editor_dispose(key);
+        assert!(!code_editor_set_range_highlight(key, None));
     }
 
     #[test]
