@@ -10352,7 +10352,7 @@ pub fn download() http.FileResponse { return http.file_response("sample.txt", "{
         std::fs::create_dir_all(&back).unwrap();
         std::fs::write(back.join("db.at"), "pub fn seed() int { return 1 }\n").unwrap();
         std::fs::write(
-            back.join("reply.at"),
+            back.join("upload_impl.at"),
             r#"pub fn reject() UploadReceipt {
     return http.upload_error(409, "conflict")
 }
@@ -10367,7 +10367,7 @@ pub fn download() http.FileResponse { return http.file_response("sample.txt", "{
 pub fn note() Note { return Note { body: "draft" } }
 
 #[api(method = "POST", path = "/upload")]
-pub fn upload(req UploadRequest) ~UploadReceipt { return reply.reject() }
+pub fn upload(req UploadRequest) ~UploadReceipt { return upload_impl.reject() }
 "#,
         )
         .unwrap();
@@ -10379,8 +10379,8 @@ pub fn upload(req UploadRequest) ~UploadReceipt { return reply.reject() }
             .find(|(name, _)| name == "api_impl")
             .unwrap();
         assert!(implementation.1.contains("async fn upload("), "{}", implementation.1);
-        assert!(implementation.1.contains("crate::reply::reject()"), "{}", implementation.1);
-        assert!(absorbed.modules.iter().any(|(name, _)| name == "reply"));
+        assert!(implementation.1.contains("crate::upload_impl::reject()"), "{}", implementation.1);
+        assert!(absorbed.modules.iter().any(|(name, _)| name == "upload_impl"));
     }
 
     #[test]
