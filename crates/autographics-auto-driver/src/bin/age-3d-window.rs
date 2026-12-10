@@ -699,7 +699,12 @@ impl WindowHost {
             axis(KeyCode::KeyW, KeyCode::KeyS),
         );
         pointer.input.roll = axis(KeyCode::KeyE, KeyCode::KeyQ);
-        if let Err(error) = scene.step_camera(&mut self.runtime, dt, pointer.input) {
+        let input = if scene.camera_controls().is_some() {
+            pointer.input
+        } else {
+            CameraControlInput::default()
+        };
+        if let Err(error) = scene.step_camera(&mut self.runtime, dt, input) {
             eprintln!("{error}");
         }
         pointer.input.look = Vec2::ZERO;
@@ -1148,8 +1153,20 @@ impl ApplicationHandler for WindowHost {
                             self.release_pointer();
                             return;
                         }
-                        if matches!(code, KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS
-                            | KeyCode::KeyR | KeyCode::KeyC | KeyCode::KeyQ | KeyCode::KeyE) {
+                        let mode = match &self.session {
+                            ActiveSession::Lighting(scene) => scene.camera_controls().map(|control| control.mode),
+                            ActiveSession::Procedural(_) => None,
+                        };
+                        let camera_key = match code {
+                            KeyCode::KeyA | KeyCode::KeyD | KeyCode::KeyW | KeyCode::KeyS => {
+                                matches!(mode, Some(CameraMode::FirstPerson | CameraMode::Fly))
+                            }
+                            KeyCode::KeyR | KeyCode::KeyC | KeyCode::KeyQ | KeyCode::KeyE => {
+                                mode == Some(CameraMode::Fly)
+                            }
+                            _ => false,
+                        };
+                        if camera_key {
                             if event.state == ElementState::Pressed {
                                 pointer.held.insert(code);
                             } else {

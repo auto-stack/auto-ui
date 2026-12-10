@@ -93,6 +93,13 @@ fn plan175_pointer_payload_reaches_av_handler_with_current_viewport() {
     assert!((hit.distance - 5.5).abs() < 1e-4);
     assert_eq!(session.current_frame().batches[0].items[0].color[0], 1.0);
 
+    let unchanged = session.stage_update(&modules, "main").unwrap();
+    session.publish_update(&mut runtime, unchanged).unwrap();
+    assert_eq!(session.current_frame().batches[0].items[0].color[0], 1.0);
+    let invalid = [("main".into(), SCENE.replace("orbit", "unknown"))];
+    assert!(session.stage_update(&invalid, "main").is_err());
+    assert_eq!(session.current_frame().batches[0].items[0].color[0], 1.0);
+
     let previous = session.camera().clone();
     session
         .step_camera(
@@ -213,5 +220,44 @@ fn plan175_pick_only_scene_uses_the_published_orthographic_projection() {
     let resized = session.raycast3d(Vec2::new(125.0, 25.0), 2.0).unwrap();
     assert_eq!(resized.node_id, hit.node_id);
     assert!(Vec3::from_array(resized.point).abs_diff_eq(Vec3::from_array(hit.point), 1e-4));
+    session.close(&mut runtime).unwrap();
+}
+
+#[test]
+fn plan175_pick_only_scene_recovers_perspective_origin_from_projection() {
+    let mut runtime = SurfaceRuntime::new(GpuDevice::new().expect("GPU device")).unwrap();
+    let source = r#"node World {
+        view-3d {
+            primitive3d marker {
+                kind: "box"
+                pickable: true
+            }
+        }
+    }"#;
+    let camera = Camera3d {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Perspective {
+            fov_y_deg: 45.0,
+            aspect: 2.0,
+            near: 0.1,
+            far: 30.0,
+        },
+    };
+    let mut session = LightingEnvSession::mount_interaction_camera(
+        &mut runtime,
+        &[("main".into(), source.into())],
+        "main",
+        PathBuf::from("."),
+        [200.0, 100.0],
+        Vec3::new(4.0, 0.0, 6.0),
+        camera.view_proj(),
+    )
+    .expect("mount with a host scene eye distinct from the published projection");
+    let hit = session.raycast3d(Vec2::new(100.0, 50.0), 1.0).unwrap();
+    assert_eq!(hit.node_id, "marker");
+    assert!(Vec3::from_array(hit.point).abs_diff_eq(Vec3::new(0.0, 0.0, 0.5), 1e-4));
+    assert!((hit.distance - 5.5).abs() < 1e-4);
     session.close(&mut runtime).unwrap();
 }

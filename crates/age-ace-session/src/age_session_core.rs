@@ -206,6 +206,10 @@ impl AgeSession {
         )
     }
 
+    pub fn has_module_set(&self, modules: &[(String, String)], entry: &str) -> bool {
+        self.entry == entry && self.modules == modules
+    }
+
     pub fn stage_modules(
         &self,
         modules: &[(String, String)],

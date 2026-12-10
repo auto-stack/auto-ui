@@ -65,14 +65,13 @@ impl ScreenRay {
         }
         let mut camera = camera.clone();
         camera.set_aspect(width as f32 / height.max(1) as f32);
-        Self::from_render_projection(camera.view_proj(), camera.eye, viewport, position)
+        Self::from_render_projection(camera.view_proj(), viewport, position)
     }
 
     /// Use the exact matrix published with the rendered scene, including
     /// custom host projections and viewport dimensions.
     pub fn from_render_projection(
         view_projection: Mat4,
-        eye: Vec3,
         viewport: Viewport3d,
         position: Vec2,
     ) -> Result<Option<Self>, RaycastError> {
@@ -104,7 +103,9 @@ impl ScreenRay {
         let origin = if view_projection.row(3).truncate() == Vec3::ZERO {
             near
         } else {
-            eye
+            // A perspective camera's center maps to the homogeneous clip Z axis.
+            let center = inverse * Vec4::Z;
+            center.truncate() / center.w
         };
         let ray = Self {
             origin,
@@ -112,7 +113,7 @@ impl ScreenRay {
             near: (near - origin).dot(direction).max(0.0),
             far: (far - origin).dot(direction),
         };
-        if !ray.far.is_finite() || ray.far <= ray.near {
+        if !ray.origin.is_finite() || !ray.far.is_finite() || ray.far <= ray.near {
             return Err(RaycastError::InvalidCamera);
         }
         Ok(Some(ray))

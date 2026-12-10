@@ -887,8 +887,9 @@ impl LightingEnvSession {
         }
         let profile = self.interaction.as_ref().ok_or("missing interaction profile")?;
         let events = profile.events.as_ref().ok_or("missing interaction event session")?;
-        let (candidate, uploads) = events.transaction(|| {
-            dispatch(events, &ExecLimits::default())?;
+        let limits = ExecLimits::default();
+        let (candidate, uploads) = events.transaction(&limits, || {
+            dispatch(events, &limits)?;
             let mut candidate = self.project_for(
                 (next_elapsed > 0.0).then_some(next_elapsed), self.pixels, self.default_vp,
             )?;
@@ -1059,9 +1060,12 @@ impl LightingEnvSession {
         }
         let compiled = self.session.stage_modules(modules, entry).map_err(join)?;
         let time_override = (self.elapsed > 0.0).then_some(self.elapsed);
-        let interaction = self.interaction.as_ref()
-            .map(|_| InteractionProfile::open(&compiled, modules)).transpose()?;
-        let mut projected = if let Some(profile) = &interaction {
+        let interaction = if self.interaction.is_some() && !self.session.has_module_set(modules, entry) {
+            Some(InteractionProfile::open(&compiled, modules)?)
+        } else {
+            None
+        };
+        let mut projected = if let Some(profile) = interaction.as_ref().or(self.interaction.as_ref()) {
             project_interaction(
                 profile, &compiled, time_override, self.project_root.as_deref(),
                 self.pixels, self.default_eye, self.default_vp, None,
@@ -1098,7 +1102,9 @@ impl LightingEnvSession {
             .commit_modules(candidate.modules, candidate.entry, candidate.compiled)
             .map_err(join)?;
         self.current = candidate.projected;
-        self.interaction = candidate.interaction;
+        if let Some(interaction) = candidate.interaction {
+            self.interaction = Some(interaction);
+        }
         self.mesh_uploads += uploads;
         self.generation = next;
         Ok(())

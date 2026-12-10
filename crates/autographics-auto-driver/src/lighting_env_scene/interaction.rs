@@ -144,7 +144,6 @@ impl LightingEnvSession {
         }
         let ray = ScreenRay::from_render_projection(
             self.current.view_proj,
-            self.current.camera.eye,
             Viewport3d::surface_size(self.pixels, scale_factor),
             logical,
         )
