@@ -90,3 +90,5 @@ Windows Vue 工厂生成和 ACE Upload 能力拆到实际的受检入口验证�
 ## 11. 固定输入消费证据
 
 使用 AutoUI `388c70e3`、AutoLang `cf671e6033` 和已修正本地依赖投影的 AutoMan `81f4537`，Windows 与 Linux 从干净检出生成并编译 Notes `565cb09`。Windows 同源 Vue 包也完成类型检查和打包。Windows ACE 上传拒绝仍影响产品回归。命令、产物哈希和环境验收记于 [OS-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)。
+
+Windows Vue 初轮冒烟 5 过、8 败。后台返回有效笔记，受检 App 模型中有 6 条，NavTree 对同一 Store 的模型仍为空。候选在受检组件元数据携带 Store 所属模块与名称。同一个 Store 的子件从根模型读取共享字段，并以原有事务提交修改，实例其他字段保持独立。诊断包按实际 Notes 源的三个导入点应用该运行时，原冒烟 13/13，正式生成器及同源包回放待验证。ACE 原生合并上传由 [PLAN-182](182-ace-av-merged-upload.md) 验收。

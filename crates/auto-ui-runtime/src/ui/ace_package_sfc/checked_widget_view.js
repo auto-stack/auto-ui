@@ -1685,6 +1685,35 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     Object.values(component.handlers).some(handler => handler.suspends));
   let nextTransition = 0;
 
+  // A child that imports the same checked Store sees the root's current
+  // fields. Widget fields outside a checked Store stay on the instance.
+  const rootStores = aceComponents[root].stores ?? [];
+  const sharedFields = new Map();
+  for (const definition of Object.values(aceComponents)) {
+    if (definition === aceComponents[root]) continue;
+    const pairs = [];
+    for (const [module, name, fields] of definition.stores ?? []) {
+      const shared = rootStores.find(([rootModule, rootName]) => module === rootModule && name === rootName);
+      if (shared === undefined) continue;
+      const [, , rootFields] = shared;
+      if (!sameWidgetValue(fields, rootFields)) {
+        throw new Error('ace.widget.store: incompatible nested checked fields');
+      }
+      pairs.push(...fields);
+    }
+    if (pairs.length !== 0) sharedFields.set(definition, pairs);
+  }
+
+  function shareStoreFields(model, source, fields) {
+    let projected = model;
+    for (const field of fields) {
+      if (sameWidgetValue(model[field], source[field])) continue;
+      if (projected === model) projected = { ...model };
+      projected[field] = source[field];
+    }
+    return projected;
+  }
+
   function installRoutedStore(model, data) {
     if (data === null) return model;
     const installed = {};
@@ -1737,12 +1766,16 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
             }
           }
         }
+        const fields = sharedFields.get(definition);
+        if (fields !== undefined) {
+          context.model = shareStoreFields(context.model, frame.models.get('root').model, fields);
+        }
         const inputsChanged = previous === undefined ||
           inputs.some((value, index) => !sameWidgetValue(value, previous.inputs[index]));
         if (inputsChanged && Object.hasOwn(definition.handlers, 'Init')) {
           const handler = definition.handlers.Init;
           if (handler.types.length !== 0) throw new Error('ace.widget.init: Init must take no payload');
-          if (handler.suspends) {
+          if (handler.suspends || fields !== undefined) {
             frame.initActions.set(path, [{ path, handler, types: [], values: [] }]);
           } else {
             context.model = handler.run(...widgetArguments(context));
@@ -2321,11 +2354,21 @@ function render(items, owner, parentPath, suppliedSlot) {
   function* applyWidgetAction(transition, action) {
     if (transition.budget.remaining-- === 0) throw new Error('ace.widget.outbound: transition limit exceeded');
     transition.touched.add(action.path);
-    if (transition.controller !== null && !httpOwnersCurrent(transition, current)) return;
     const instance = transition.models.get(action.path);
+    const fields = sharedFields.get(instance?.definition);
+    if (fields !== undefined) transition.touched.add('root');
+    if (transition.controller !== null && !httpOwnersCurrent(transition, current)) return;
     let model = transition.changes.get(action.path) ?? instance.model;
     let inputs = instance.inputs;
-    if (hasHttp || routedStore !== null) {
+    let rootModel;
+    if (fields !== undefined) {
+      rootModel = transition.changes.get('root') ?? installRoutedStore(
+        transition.models.get('root').model,
+        transition.storeBase === current.storeBase ? null : transition.storeBase,
+      );
+      model = shareStoreFields(model, rootModel, fields);
+    }
+    if (hasHttp || routedStore !== null || fields !== undefined) {
       if (transition.inputs.has(action.path)) {
         inputs = transition.inputs.get(action.path);
       } else {
@@ -2342,6 +2385,10 @@ function render(items, owner, parentPath, suppliedSlot) {
     const result = action.handler.run(...widgetArguments({ ...instance, inputs, model: previous }), ...payload);
     model = action.handler.suspends ? yield* result : result;
     transition.changes.set(action.path, model);
+    if (fields !== undefined) {
+      const updatedRoot = shareStoreFields(rootModel, model, fields);
+      if (updatedRoot !== rootModel) transition.changes.set('root', updatedRoot);
+    }
     collectWidgetEffects(instance, model, transition.effects);
     for (const target of outboundWidgetActions(instance, model)) {
       yield* applyWidgetAction(transition, target);
