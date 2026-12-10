@@ -95,7 +95,11 @@ fn lit_vertex(
     uv: vec2<f32>,
 ) -> VertexOut {
     let inst = instances[ii];
-    let world = inst.model * vec4<f32>(position, 1.0);
+    let billboard = (u32(inst.pbr.w + 0.5) & 64u) != 0u;
+    var world = inst.model * vec4<f32>(position, 1.0);
+    if billboard {
+        world = particle_billboard(scene.vp, inst.model, position.xy);
+    }
     return VertexOut(
         scene.vp * world,
         transform_normal(inst.model, normal),
@@ -385,6 +389,9 @@ fn fs_maps(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if (flags & 1u) != 0u {
         base *= alb.rgb;
         alpha *= alb.a;
+    }
+    if (flags & 64u) != 0u {
+        return vec4<f32>(base, alpha);
     }
     var metallic = in.pbr.x;
     if (flags & 8u) != 0u {

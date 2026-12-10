@@ -7,6 +7,12 @@
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use std::path::{Path, PathBuf};
 
+mod deformation;
+pub use deformation::{
+    DeformAsset, DeformMesh, DeformNode, DeformPrimitive, MorphTarget, Skin, VertexInfluence,
+    MAX_MORPH_TARGETS, MAX_SKIN_JOINTS,
+};
+
 /// Classified asset failures (mirror the renderer taxonomy; the probe maps
 /// them 1:1 into failure-injection reports).
 #[derive(Debug)]

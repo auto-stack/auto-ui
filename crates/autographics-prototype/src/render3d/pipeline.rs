@@ -556,6 +556,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
 pub struct Render3dStats {
     pub draw_calls: u32,
     pub instances: u32,
+    pub active_particles: u32,
     pub shadow_enabled: bool,
 }
 
@@ -1481,6 +1482,7 @@ impl MeshPipeline {
         let stats = Render3dStats {
             draw_calls: draws,
             instances: model_bytes.len() as u32 / 64,
+            active_particles: 0,
             shadow_enabled: shadows,
         };
         self.last_stats = Some(stats.clone());

@@ -582,6 +582,7 @@ pub struct InstancedLitBatch {
     pub transparent: bool,
     pub blending: BlendMode,
     pub maps: MaterialMaps,
+    billboards: bool,
 }
 
 impl InstancedLitBatch {
@@ -601,6 +602,7 @@ impl InstancedLitBatch {
             transparent: false,
             blending: BlendMode::Opaque,
             maps: MaterialMaps::default(),
+            billboards: false,
         })
     }
 
@@ -617,6 +619,11 @@ impl InstancedLitBatch {
             blending
         };
         self.maps = maps;
+        self
+    }
+
+    pub(super) fn with_billboards(mut self) -> Self {
+        self.billboards = true;
         self
     }
 }
@@ -668,7 +675,8 @@ impl LightingEnvFrame {
         if spots.len() > MAX_SPOT_LIGHTS {
             return Err(LightingEnvError::Budget("spot lights exceed 8"));
         }
-        let mut total = 0usize;
+        let mut geometry = 0usize;
+        let mut particles = 0usize;
         for batch in &batches {
             if batch.items.is_empty() {
                 return Err(LightingEnvError::Invalid("instanced batch cannot be empty"));
@@ -676,10 +684,15 @@ impl LightingEnvFrame {
             if batch.items.len() > MAX_INSTANCED_BATCH {
                 return Err(LightingEnvError::Budget("instanced batch exceeds 16384 instances"));
             }
-            total = total
-                .checked_add(batch.items.len())
-                .filter(|n| *n <= MAX_SURFACE_INSTANCES)
-                .ok_or(LightingEnvError::Budget("surface instances exceed 65536"))?;
+            if batch.billboards {
+                particles = particles.checked_add(batch.items.len())
+                    .filter(|n| *n <= super::particles::MAX_SURFACE_PARTICLES)
+                    .ok_or(LightingEnvError::Budget("particles.surface: particle capacity exceeds 65536"))?;
+            } else {
+                geometry = geometry.checked_add(batch.items.len())
+                    .filter(|n| *n <= MAX_SURFACE_INSTANCES)
+                    .ok_or(LightingEnvError::Budget("surface instances exceed 65536"))?;
+            }
         }
         Ok(Self {
             eye_pos,
@@ -692,7 +705,7 @@ impl LightingEnvFrame {
             env,
             fog,
             batches,
-            total_instances: total,
+            total_instances: geometry + particles,
             postfx: None,
         })
     }
@@ -743,7 +756,9 @@ impl LightingEnvGpu {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("agp3d lighting env"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("lighting_env.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(
+                include_str!("lighting_env.wgsl"), "\n", include_str!("particles.wgsl")
+            ).into()),
         });
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("agp3d procedural sky"),
@@ -1294,6 +1309,7 @@ impl LightingEnvGpu {
         uploads: &UploadCounters,
     ) -> Result<Render3dStats, LightingEnvError> {
         let mut total = 0usize;
+        let mut active_particles = 0usize;
         let mut resolved_meshes = Vec::with_capacity(frame.batches.len());
         for batch in &frame.batches {
             let Some(mesh) = store.get(&batch.mesh.0, &batch.mesh.1) else {
@@ -1308,14 +1324,20 @@ impl LightingEnvGpu {
                 ));
             }
             resolved_meshes.push(mesh);
+            if batch.billboards {
+                active_particles += batch.items.len();
+            }
             total += batch.items.len();
         }
-        if total > MAX_SURFACE_INSTANCES {
+        if active_particles > super::particles::MAX_SURFACE_PARTICLES {
+            return Err(LightingEnvError::Budget("particles.surface: particle capacity exceeds 65536"));
+        }
+        if total - active_particles > MAX_SURFACE_INSTANCES {
             return Err(LightingEnvError::Budget("surface instances exceed 65536"));
         }
 
         if total > self.instance_capacity {
-            let next_cap = total.next_power_of_two().min(MAX_SURFACE_INSTANCES);
+            let next_cap = total.next_power_of_two();
             self.instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("agp3d lighting env storage"),
                 size: (next_cap * INSTANCE_LIT_STRIDE_BYTES) as u64,
@@ -1416,6 +1438,7 @@ impl LightingEnvGpu {
             return Ok(Render3dStats {
                 draw_calls,
                 instances: total as u32,
+                active_particles: 0,
                 shadow_enabled: false,
             });
         }
@@ -1438,13 +1461,17 @@ impl LightingEnvGpu {
 
         let mut map_keys = Vec::with_capacity(frame.batches.len());
         let mut opaque_draws: Vec<(usize, u32, u32)> = Vec::new();
-        struct TransItem {
+        enum TransparentItems<'a> {
+            Mesh(&'a InstancedLitItem),
+            Billboards(Vec<&'a InstancedLitItem>),
+        }
+        struct TransItem<'a> {
             batch_idx: usize,
             dist_sq: f32,
-            item: InstancedLitItem,
+            items: TransparentItems<'a>,
             flags: u32,
         }
-        let mut trans_items: Vec<TransItem> = Vec::new();
+        let mut trans_items = Vec::new();
         let mut inst_bytes = Vec::with_capacity(total * INSTANCE_LIT_STRIDE_BYTES);
         let mut next_first = 0u32;
 
@@ -1468,6 +1495,18 @@ impl LightingEnvGpu {
                 }
                 opaque_draws.push((b_idx, first, count));
                 next_first += count;
+            } else if batch.billboards {
+                let dist_sq = |item: &InstancedLitItem| (item.model.w_axis.truncate() - frame.eye_pos).length_squared();
+                let mut sorted: Vec<_> = batch.items.iter().collect();
+                sorted.sort_by(|a, b| dist_sq(b).total_cmp(&dist_sq(a)));
+                let center = sorted.iter().map(|item| item.model.w_axis.truncate().as_dvec3())
+                    .sum::<glam::DVec3>() / sorted.len() as f64;
+                trans_items.push(TransItem {
+                    batch_idx: b_idx,
+                    dist_sq: (center.as_vec3() - frame.eye_pos).length_squared(),
+                    items: TransparentItems::Billboards(sorted),
+                    flags: flags | 64,
+                });
             } else {
                 for item in &batch.items {
                     // A fully transparent normal blend contributes neither color nor depth.
@@ -1479,7 +1518,7 @@ impl LightingEnvGpu {
                     trans_items.push(TransItem {
                         batch_idx: b_idx,
                         dist_sq,
-                        item: *item,
+                        items: TransparentItems::Mesh(item),
                         flags,
                     });
                 }
@@ -1490,13 +1529,25 @@ impl LightingEnvGpu {
         trans_items.sort_by(|a, b| b.dist_sq.total_cmp(&a.dist_sq));
         let mut trans_draws: Vec<(usize, u32, u32)> = Vec::new();
         for ti in trans_items {
-            push_lit_item(&mut inst_bytes, &ti.item, ti.flags);
+            let count = match ti.items {
+                TransparentItems::Mesh(item) => {
+                    push_lit_item(&mut inst_bytes, item, ti.flags);
+                    1
+                }
+                TransparentItems::Billboards(items) => {
+                    let count = items.len() as u32;
+                    for item in items {
+                        push_lit_item(&mut inst_bytes, item, ti.flags);
+                    }
+                    count
+                }
+            };
             if let Some(last) = trans_draws.last_mut().filter(|d| d.0 == ti.batch_idx) {
-                last.2 += 1;
+                last.2 += count;
             } else {
-                trans_draws.push((ti.batch_idx, next_first, 1));
+                trans_draws.push((ti.batch_idx, next_first, count));
             }
-            next_first += 1;
+            next_first += count;
         }
 
         if !inst_bytes.is_empty() {
@@ -1607,6 +1658,7 @@ impl LightingEnvGpu {
         Ok(Render3dStats {
             draw_calls,
             instances: next_first,
+            active_particles: active_particles as u32,
             shadow_enabled: false,
         })
     }
