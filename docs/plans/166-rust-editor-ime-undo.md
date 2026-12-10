@@ -1,0 +1,75 @@
+---
+plan_id: PLAN-166
+status: drafting
+feature_name: rust-editor-ime-undo
+author: [codex]
+created_at: 2026-12-10
+updated_at: 2026-12-10
+plan_revision: 1
+current_step: 0
+total_steps: 2
+depends_on: []
+affects: [auto-ui, auto-pub]
+supersedes_spec_components: [docs/specs/runtime/ace-package-widgets.md]
+new_spec_components: []
+touched_goals: []
+---
+
+# PLAN-166 · 修复原生代码编辑器中文输入提交后的撤销
+
+## 0. 变更摘要
+
+承接 AutoPub G-02。复现、工具版本和截图索引见 [AutoPub 上游复现记录](../../../auto-pub/docs/plans/evidence/upstream-gaps.md)。
+
+## 1. 目标
+
+单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。撤销只恢复提交前的状态（含换行和选区）；重做只重放该次提交。真实 Windows 中文输入法与核心测试各留证。
+
+## 2. 架构方案
+
+沿用现有 Rust 组件、宿主和状态，复核 `crates/auto-ui-runtime/src/ui/code_editor/core/mod.rs` 的 `EditorInput::ImeCommit` 和编辑事务。 将一次提交纳入编辑器已有撤销事务，覆盖选区替换。预编辑只更新合成状态；确认提交进入同一历史，下游变更事件按现有语义产生。
+
+## 3. 技术栈
+
+Rust、AutoUI Runtime、iced 原生组件入口。
+
+## 4. 需求分析与背景调查
+
+取号时 auto-ui 基线为 `17f39bcf`。AutoPub 的 `cargo test --test editor_ime` 中的 `ime_commit_should_be_undoable` 是既有失败对照。2026-12-05 的真实输入法证据已复现 G-02。 用户于 2026-12-10 授权 AutoPub 005 复审交付，并为已确认的上游缺口取号。本计划记录上游的执行和验收入口，状态为草案。
+
+## 5. 详细设计
+
+将一次提交纳入编辑器已有撤销事务，覆盖选区替换。预编辑只更新合成状态；确认提交进入同一历史，下游变更事件按现有语义产生。
+
+### 规范增量
+
+| delta_id | 操作 | 位置 | 规则 | 验收 |
+| --- | --- | --- | --- | --- |
+| SD-01 | modify | `docs/specs/runtime/ace-package-widgets.md`、对应组件入口的现行规范 | 记录公开 Rust 组件入口上的行为及失效条件。 | AC-01 |
+
+## 6. 测试设计
+
+单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。撤销只恢复提交前的状态（含换行和选区）；重做只重放该次提交。真实 Windows 中文输入法与核心测试各留证。 待执行。记录输入和依赖版本、可区分错误实现的对照以及实际用时。
+
+## 7. 验收标准
+
+| ID | 可观察的通过条件 | owner_stage |
+| --- | --- | --- |
+| AC-01 | 单行连续输入、已有换行后输入和替换选区分别执行合成、提交、Ctrl+Z、Ctrl+Y。撤销只恢复提交前的状态（含换行和选区）；重做只重放该次提交。真实 Windows 中文输入法与核心测试各留证。 | work |
+
+## 8. 执行步骤
+
+有原生 TODO 工具时登记 T-01、T-02。后续使用 `D:/autostack/.wt/ui-166/auto-ui` 的计划树，分支 `plan-ui-166-dev`。
+
+- [ ] T-01 重放组件入口并冻结失败对照
+  - owner_stage 为 work。用上述 AutoPub 既有用例和当前 AutoUI 版本对照，记录实际结果、精确代码位置及端点契约。关联 AC-01。
+- [ ] T-02 修复公开入口并验证 AutoPub 消费路径
+  - owner_stage 为 work，依赖 T-01。按 §6 验收并记录移除兼容限制所需的 AutoUI 提交。关联 AC-01。
+
+## 9. 复审记录
+
+2026-12-10 取号。stage 为 new，PLAN-166 r1，outcome 为 pass（草案就绪），next 为 T-01。产品实现及测试待执行。
+
+## 10. 待澄清事项
+
+T-01 核实当前主检出与历史复现的差异，以当前公开 API 和原生组件程序结果确认接入边界。
