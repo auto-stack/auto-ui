@@ -114,7 +114,7 @@ impl SurfaceStore {
         &mut self,
         surface: u64,
         slot: u8,
-        payload: crate::ui::desktop_protocol::message::DisplayList,
+        mut payload: crate::ui::desktop_protocol::message::DisplayList,
     ) -> Result<Option<u8>, crate::ui::desktop_protocol::message::AdmissionError> {
         payload.admit(&self.capabilities)?;
         let Some(s) = self.surfaces.get_mut(&surface) else {
@@ -122,6 +122,20 @@ impl SurfaceStore {
         };
         if slot as usize >= s.v2_slots.len() {
             return Ok(None);
+        }
+        if let Some(crate::ui::desktop_protocol::message::DisplayOp::AgeScene(scene)) = payload
+            .ops
+            .iter_mut()
+            .find(|op| matches!(op, crate::ui::desktop_protocol::message::DisplayOp::AgeScene(_)))
+        {
+            let prior = s.v2_slots[s.front as usize]
+                .as_ref()
+                .and_then(crate::ui::desktop_protocol::message::DisplayList::age_scene);
+            if scene.viewport.x + scene.viewport.w > s.width || scene.viewport.y + scene.viewport.h > s.height {
+                return Err(crate::ui::desktop_protocol::message::AdmissionError::InvalidAgeScene("viewport exceeds surface"));
+            }
+            scene.resolve_mesh(prior)
+                .map_err(crate::ui::desktop_protocol::message::AdmissionError::InvalidAgeScene)?;
         }
         s.v2_slots[slot as usize] = Some(payload);
         let freed = s.front;

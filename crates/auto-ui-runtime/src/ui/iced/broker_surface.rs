@@ -733,18 +733,36 @@ pub fn displaylist_element<'a, M: 'a>(
     .into()
 }
 
-impl<M> iced::widget::canvas::Program<M> for DisplayListPainter<M> {
+#[cfg(feature = "age-renderqueue")]
+pub fn displaylist_wgpu_element<'a, M: 'a>(
+    list: &DisplayList,
+    device_scale: f32,
+) -> iced::Element<'a, M, iced::Theme, iced_wgpu::Renderer> {
+    iced::widget::Canvas::new(DisplayListPainter::<M> {
+        list: list.clone(),
+        device_scale: device_scale.max(1.0),
+        _message: std::marker::PhantomData,
+    })
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .into()
+}
+
+impl<M, R> iced::widget::canvas::Program<M, iced::Theme, R> for DisplayListPainter<M>
+where
+    R: iced::advanced::graphics::geometry::Renderer,
+{
     type State = ();
 
     fn draw(
         &self,
         _state: &Self::State,
-        _renderer: &iced::Renderer,
+        renderer: &R,
         _theme: &iced::Theme,
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
-    ) -> Vec<iced::widget::canvas::Geometry> {
-        paint_display_list(_renderer, &self.list, bounds.size(), self.device_scale)
+    ) -> Vec<R::Geometry> {
+        paint_display_list(renderer, &self.list, bounds.size(), self.device_scale)
     }
 }
 
@@ -898,6 +916,7 @@ pub(crate) fn paint_ops_v2<R>(
     let mut i = 0;
     while i < ops.len() {
         match &ops[i] {
+            DisplayOp::AgeScene(_) => i += 1,
             DisplayOp::Scissor { rect } => {
                 let mut depth = 1usize;
                 let mut end = ops.len();

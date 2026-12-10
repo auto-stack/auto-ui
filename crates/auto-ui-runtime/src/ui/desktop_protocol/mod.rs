@@ -25,6 +25,11 @@
 // 不变量（本 Stage 验收）：同一消息 encode→decode 恒等；状态机拒绝一切
 // 非法迁移；loopback demo 的 App 行为与直挂（in-process 直调）无差。
 
+#[cfg(feature = "age-renderqueue")]
+pub mod age_render_client;
+#[cfg(feature = "age-renderqueue")]
+pub mod age_render_host;
+pub mod age_scene;
 pub mod broker;
 pub mod client_entry;
 pub mod client_runtime;

@@ -56,6 +56,7 @@ pub enum CodecError {
     UnknownTag(u8),
     /// 字符串载荷不是合法 UTF-8。
     BadUtf8,
+    InvalidPayload(&'static str),
     /// 消息解码后仍有剩余字节（携带剩余数——结构漂移的哨兵）。
     TrailingBytes(usize),
 }

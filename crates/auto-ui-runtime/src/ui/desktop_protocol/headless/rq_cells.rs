@@ -194,6 +194,7 @@ fn inventory(list: &DisplayList) -> serde_json::Value {
             }
             DisplayOp::Scissor { .. } | DisplayOp::ScissorPop => clip += 1,
             DisplayOp::Transform { .. } | DisplayOp::TransformPop => xform += 1,
+            DisplayOp::AgeScene(_) => {}
         }
     }
     serde_json::json!({

@@ -1008,12 +1008,13 @@ pub(super) fn case_inventory(list: &super::super::message::DisplayList) -> serde
             DisplayOp::Image { .. } => img += 1,
             DisplayOp::Scissor { .. } | DisplayOp::ScissorPop => clip += 1,
             DisplayOp::Transform { .. } | DisplayOp::TransformPop => xform += 1,
+            DisplayOp::AgeScene(_) => {}
         }
     }
     serde_json::json!({
         "ops": list.ops.len(), "quad": quad, "text": text, "path": path,
         "segments_or_glyphs": segments, "image": img, "clip": clip, "transform": xform,
-        "payload_tag": if list.requires_v3() { 3 } else { 2 },
+        "payload_tag": list.payload_kind(),
         "capabilities": list.required_capabilities(),
     })
 }

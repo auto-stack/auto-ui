@@ -7,6 +7,7 @@
 // `FontBlob` 在 `HandshakeMsg::Hello`；按行缓存失效 `CacheControl` 在
 // `FrameMsg`。
 
+use super::age_scene::{AgeScene, AGE_DISPLAY_LIST, AGE_SCENE_OP, CAP_AGE_SCENE};
 use super::codec::*;
 
 /// 线格式矩形（宿主窗坐标或 widget 本地坐标，按消息语义标注）。
@@ -364,6 +365,7 @@ pub fn rf_textdump(tag: &str, list: &DisplayList) {
             DisplayOp::Image { .. } => im += 1,
             DisplayOp::Path { .. } => pa += 1,
             DisplayOp::GlyphRun { .. } => pa += 1,
+            DisplayOp::AgeScene(_) => {}
         }
     }
     eprintln!(
@@ -519,6 +521,7 @@ pub struct GlyphInstance {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DisplayOp {
+    AgeScene(Box<AgeScene>),
     /// 全参 quad（v1 Quad/QuadR 合并超集）：`radius` = 四角 [TL,TR,BR,BL]。
     Quad {
         rect: WRect,
@@ -665,12 +668,19 @@ impl DisplayList {
             .any(|op| matches!(op, DisplayOp::Path { .. } | DisplayOp::GlyphRun { .. }))
     }
 
+    /// The existing UI-only tags retain their encoding. AGE uses its own negotiated tag.
+    pub fn payload_kind(&self) -> u8 {
+        if self.age_scene().is_some() {
+            AGE_DISPLAY_LIST
+        } else if self.requires_v3() {
+            3
+        } else {
+            2
+        }
+    }
+
     pub fn encode(&self, out: &mut Vec<u8>) {
-        // 载荷种类 tag：2 = DisplayList v2（七原语）、3 = v3（v2 超集 +
-        // Path）。纯 v2 词汇仍以 2 编码，旧 Host 可继续双读；
-        // 仅当出现 v3 专属原语才升 3（旧端按 UnknownTag(3) 明确拒绝并保旧帧）。
-        let v3 = self.requires_v3();
-        put_u8(out, if v3 { 3 } else { 2 });
+        put_u8(out, self.payload_kind());
         match self.clear {
             Some(c) => {
                 put_bool(out, true);
@@ -681,6 +691,10 @@ impl DisplayList {
         put_u32(out, self.ops.len() as u32);
         for op in &self.ops {
             match op {
+                DisplayOp::AgeScene(scene) => {
+                    put_u8(out, AGE_SCENE_OP);
+                    scene.encode(out);
+                }
                 DisplayOp::Quad {
                     rect,
                     fill,
@@ -816,7 +830,7 @@ impl DisplayList {
         let kind = r.u8()?;
         let v3 = match kind {
             2 => false,
-            3 => true,
+            3 | AGE_DISPLAY_LIST => true,
             other => return Err(CodecError::UnknownTag(other)),
         };
         let clear = if r.bool()? {
@@ -964,6 +978,9 @@ impl DisplayList {
                         glyphs,
                     });
                 }
+                AGE_SCENE_OP if kind == AGE_DISPLAY_LIST => {
+                    ops.push(DisplayOp::AgeScene(Box::new(AgeScene::decode(r)?)));
+                }
                 tag => return Err(CodecError::UnknownTag(tag)),
             }
         }
@@ -1093,6 +1110,7 @@ impl CapabilitySet {
 pub enum AdmissionError {
     /// 帧需要、而对端未声明支持的能力（required 语义）。
     UnknownRequiredCapability(String),
+    InvalidAgeScene(&'static str),
 }
 
 impl std::fmt::Display for AdmissionError {
@@ -1101,14 +1119,25 @@ impl std::fmt::Display for AdmissionError {
             AdmissionError::UnknownRequiredCapability(cap) => {
                 write!(f, "对端不支持必需能力：{cap}")
             }
+            AdmissionError::InvalidAgeScene(reason) => write!(f, "age.scene: {reason}"),
         }
     }
 }
 
 impl DisplayList {
+    pub fn age_scene(&self) -> Option<&AgeScene> {
+        self.ops.iter().find_map(|op| match op {
+            DisplayOp::AgeScene(scene) => Some(scene.as_ref()),
+            _ => None,
+        })
+    }
+
     /// 载荷依赖的能力 ID（v3 增量：路径填充/描边、字形 run）。
     pub fn required_capabilities(&self) -> Vec<&'static str> {
         let mut caps = Vec::new();
+        if self.age_scene().is_some() {
+            caps.push(CAP_AGE_SCENE);
+        }
         if self
             .ops
             .iter()
@@ -1133,6 +1162,16 @@ impl DisplayList {
             if !peer.supports(cap) {
                 return Err(AdmissionError::UnknownRequiredCapability(cap.to_string()));
             }
+        }
+        let mut scenes = self.ops.iter().filter_map(|op| match op {
+            DisplayOp::AgeScene(scene) => Some(scene),
+            _ => None,
+        });
+        if let Some(scene) = scenes.next() {
+            if scenes.next().is_some() {
+                return Err(AdmissionError::InvalidAgeScene("multiple AGE scenes in one frame"));
+            }
+            scene.validate().map_err(AdmissionError::InvalidAgeScene)?;
         }
         Ok(())
     }

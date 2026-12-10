@@ -12,6 +12,7 @@ keywords = ["ui", "runtime", "renderer", "desktop"]
 # 默认重后端"，§5.7）。
 [features]
 default = ["ui-iced"]
+age-renderqueue = ["dep:agp", "dep:autographics-auto-driver", "dep:glam", "dep:winit", "dep:iced_wgpu"]
 # PLAN-980（STATE/HELLO/RUST）：ACE 桥接线（组件面状态执行/首窗/A2R AXR0）。
 # 默认关闭——交付闭包（792 受管 bundle）不含 experimental/ace 树；交付投影
 # 剥除这些 optional path 行并把本 feature 改写为空（autodown-core 同型先例）。
@@ -185,6 +186,10 @@ iced = { version = "0.14.0", default-features = false, features = [
 iced_widget = { version = "0.14" }
 iced_futures = { version = "0.14" }
 iced_wgpu = { version = "0.14", optional = true }
+agp = { path = "../autographics-prototype", optional = true }
+autographics-auto-driver = { path = "../autographics-auto-driver", optional = true }
+glam = { version = "0.34", optional = true }
+winit = { version = "0.30.13", optional = true }
 libloading = { version = "0.8", optional = true }
 iced_runtime = { version = "0.14" }
 iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland"] }
@@ -447,3 +452,7 @@ required-features = ["ace-bridge"]
 [[example]]
 name = "ase_m0_text_window"
 required-features = ["ace-bridge"]
+
+[[example]]
+name = "age_renderqueue"
+required-features = ["age-renderqueue"]

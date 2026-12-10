@@ -129,8 +129,12 @@ mod p063_clipboard_tests {
 /// 帧循环（T-02 扩展 revision 门控）：`render_frame` = view() →
 /// UserInterface::build（复用 Cache 状态树 diff）→ draw（tiny_skia 记录）
 /// → 降格 DrawList。
+type IcedView<C> = for<'a> fn(&'a C) -> Element<'a, <C as Component>::Msg>;
+
 pub struct HeadlessSurface<C: Component> {
     pub component: C,
+    iced_view: Option<IcedView<C>>,
+    theme: Option<iced::Theme>,
     width: f32,
     height: f32,
     cursor: mouse::Cursor,
@@ -424,6 +428,8 @@ where
         ensure_headless_fonts();
         Self {
             component,
+            iced_view: None,
+            theme: None,
             width,
             height,
             cursor: mouse::Cursor::Unavailable,
@@ -569,9 +575,14 @@ where
     /// 驱动一轮 iced 帧循环：view → UI::build（Cache 复用）→ RedrawRequested
     /// → draw（tiny_skia 记录）→ 消息回灌组件。返回记录层快照（Clone）。
     fn drive_and_draw(&mut self) -> Vec<Layer> {
-        let mut view = self.component.view();
-        crate::ui::iced::renderer::rewrite_viewport_units(&mut view);
-        let element: Element<'_, C::Msg> = view.into_iced();
+        let element = match self.iced_view {
+            Some(build) => build(&self.component),
+            None => {
+                let mut view = self.component.view();
+                crate::ui::iced::renderer::rewrite_viewport_units(&mut view);
+                view.into_iced()
+            }
+        };
 
         // tiny_skia Secondary 臂：纯 CPU 记录器（iced::Renderer 的合法值）。
         // PLAN-073 T-03（A5）：常驻复用——Engine 字体/排版缓存跨帧热，消除
@@ -610,16 +621,16 @@ where
         );
         // PLAN-690 T-01：State::Updated.input_method / mouse_interaction
         // 截获（IME 激活门控 + 光标形状的下行源头）。
-        self.capture_ui_state(state);
-
         // 主题单源（PLAN-679）：与独立轨 run 链同款 shadcn 调色板。
-        let theme =
-            crate::ui::iced::renderer::shadcn_theme(crate::ui::style_iced_adapter::dark_mode());
+        let theme = self.theme.clone().unwrap_or_else(|| {
+            crate::ui::iced::renderer::shadcn_theme(crate::ui::style_iced_adapter::dark_mode())
+        });
         let style = advanced_renderer::Style {
             text_color: theme.base().text_color,
         };
         ui.draw(&mut renderer, &theme, &style, self.cursor);
         self.cache = ui.into_cache();
+        self.capture_ui_state(state);
         for msg in messages {
             self.component.on(msg);
         }
@@ -635,9 +646,14 @@ where
 
     /// 远程事件注入（T-02 事件回路径主入口；T-00 首帧 spike 仅渲染）。
     pub fn update(&mut self, events: &[iced::Event]) -> Vec<C::Msg> {
-        let mut view = self.component.view();
-        crate::ui::iced::renderer::rewrite_viewport_units(&mut view);
-        let element: Element<'_, C::Msg> = view.into_iced();
+        let element = match self.iced_view {
+            Some(build) => build(&self.component),
+            None => {
+                let mut view = self.component.view();
+                crate::ui::iced::renderer::rewrite_viewport_units(&mut view);
+                view.into_iced()
+            }
+        };
 
         let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
             crate::ui::iced::renderer::INTER_FONT,
@@ -1389,6 +1405,13 @@ where
             tick_last: None,
             observations: Vec::new(),
         }
+    }
+
+    /// Reuse the current recorder and input path for an existing Iced view.
+    pub fn with_iced_view(mut self, view: IcedView<C>, theme: iced::Theme) -> Self {
+        self.surface.iced_view = Some(view);
+        self.surface.theme = Some(theme);
+        self
     }
 
     /// 组件只读访问（调用侧装载/观测）。

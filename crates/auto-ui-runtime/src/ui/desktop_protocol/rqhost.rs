@@ -522,6 +522,20 @@ pub struct RqClient {
     pub last_perf_frames: u64,
 }
 
+impl RqClient {
+    pub fn forward_input(&mut self, message: impl FnOnce(u64) -> InputMsg) {
+        if let Some(wid) = self.inner.wid {
+            let _ = self.inner.end.send(&ProtocolMsg::Input(message(wid.0)));
+        }
+    }
+
+    pub fn forward_focus(&mut self, focused: bool) {
+        if let Some(wid) = self.inner.wid {
+            let _ = self.inner.end.send(&ProtocolMsg::Control(ControlMsg::Focus { wid: wid.0, focused }));
+        }
+    }
+}
+
 /// rqhost 域 id 分配器（app_id/wid 与桌面会话无关的自增序）。
 #[derive(Default)]
 pub struct RqIds {
@@ -921,9 +935,19 @@ fn apply_actions(
 /// 预算内未收敛返回 None（调用方弃置连接——broker_attach_one 同则）。
 pub fn adopt_one(
     app_name: String,
-    mut end: Box<dyn Transport + Send>,
+    end: Box<dyn Transport + Send>,
     ids: &mut RqIds,
     budget_ms: u32,
+) -> Option<(RqClient, Vec<RqEvent>)> {
+    adopt_one_with_capabilities(app_name, end, ids, budget_ms, super::message::CapabilitySet::all_optional())
+}
+
+pub fn adopt_one_with_capabilities(
+    app_name: String,
+    end: Box<dyn Transport + Send>,
+    ids: &mut RqIds,
+    budget_ms: u32,
+    capabilities: super::message::CapabilitySet,
 ) -> Option<(RqClient, Vec<RqEvent>)> {
     let mut client = RqClient {
         inner: BrokerClient::new(String::new(), end),
@@ -940,6 +964,8 @@ pub fn adopt_one(
         scale: 1.0,
         last_perf_frames: 0,
     };
+    client.inner.endpoint.set_supported(capabilities.clone());
+    client.inner.surfaces.set_capabilities(capabilities);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms as u64);
     let mut events = Vec::new();
     while std::time::Instant::now() < deadline {
@@ -952,6 +978,10 @@ pub fn adopt_one(
                     Ok(a) => a,
                     Err(_) => return None,
                 };
+                if let Err(error) = client.inner.endpoint.admit_hello() {
+                    eprintln!("[rqhost] capability admission for {}: {error:?}", client.app_name);
+                    return None;
+                }
                 let (to_app, mut ev) = apply_actions(&mut client, ids, actions);
                 events.append(&mut ev);
                 for reply in to_app {
@@ -1576,10 +1606,7 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
         // 生产者——客户端 iced focus/blur 沿与 direct 同律）。
         RqMessage::WindowFocus { window, focused } => {
             if let Some(client) = state.client_of(window) {
-                if let Some(wid) = client.inner.wid.map(|w| w.0) {
-                    let msg = ProtocolMsg::Control(ControlMsg::Focus { wid, focused });
-                    let _ = client.inner.end.send(&msg);
-                }
+                client.forward_focus(focused);
             }
             pump_window(state, window)
         }
@@ -1615,12 +1642,7 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
         RqMessage::CursorMoved { window, x, y } => {
             state.last_cursor.insert(window, (x, y));
             if let Some(client) = state.client_of(window) {
-                if let Some(wid) = client.inner.wid.map(|w| w.0) {
-                    let _ = client
-                        .inner
-                        .end
-                        .send(&ProtocolMsg::Input(InputMsg::PointerMoved { wid, x, y }));
-                }
+                client.forward_input(|wid| InputMsg::PointerMoved { wid, x, y });
             }
             pump_window(state, window)
         }
@@ -1633,18 +1655,13 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
             // PLAN-063 T-03（G-03）：修饰位先取（client_of 可变借用冲突）。
             let modifiers = state.last_modifiers;
             if let Some(client) = state.client_of(window) {
-                if let Some(wid) = client.inner.wid.map(|w| w.0) {
-                    let _ = client
-                        .inner
-                        .end
-                        .send(&ProtocolMsg::Input(InputMsg::PointerPressed {
-                            wid,
-                            button: wire_button(button),
-                            x: at.0,
-                            y: at.1,
-                            modifiers,
-                        }));
-                }
+                client.forward_input(|wid| InputMsg::PointerPressed {
+                    wid,
+                    button: wire_button(button),
+                    x: at.0,
+                    y: at.1,
+                    modifiers,
+                });
             }
             pump_window(state, window)
         }
@@ -1656,18 +1673,13 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
                 .unwrap_or((0.0, 0.0));
             let modifiers = state.last_modifiers;
             if let Some(client) = state.client_of(window) {
-                if let Some(wid) = client.inner.wid.map(|w| w.0) {
-                    let _ = client
-                        .inner
-                        .end
-                        .send(&ProtocolMsg::Input(InputMsg::PointerReleased {
-                            wid,
-                            button: wire_button(button),
-                            x: at.0,
-                            y: at.1,
-                            modifiers,
-                        }));
-                }
+                client.forward_input(|wid| InputMsg::PointerReleased {
+                    wid,
+                    button: wire_button(button),
+                    x: at.0,
+                    y: at.1,
+                    modifiers,
+                });
             }
             pump_window(state, window)
         }

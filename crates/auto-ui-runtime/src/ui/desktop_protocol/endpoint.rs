@@ -114,6 +114,14 @@ pub fn bitmap_src(local: &str) -> String {
 /// app 侧会话抽象：帧的产出 + 输入/控制的消费。
 /// （Stage 1 的实现绑定 `DynamicComponent`，见 `host` 测试与 demo。）
 pub trait FrameSource {
+    fn required_capabilities(&self) -> &[&str] {
+        &[]
+    }
+
+    /// The peer copied the frame out of the transport; this is not a GPU fence.
+    fn on_frame_sent(&mut self, _frame_id: u64) {}
+    fn on_frame_ack(&mut self, _frame_id: u64) {}
+
     /// 内容单调版本（每次可观测状态变化 +1；宿主缓存键，413 §7.3 同源）。
     fn revision(&self) -> u64;
     /// 产一帧载荷。
@@ -399,6 +407,7 @@ impl<S: FrameSource> AppEndpoint<S> {
                 caps.push(format!("optional:{}", super::message::CAP_GLYPH_RUN));
                 // 声明“我会读宿主的能力声明”，宿主才会在 Welcome 之后补发。
                 caps.push(format!("optional:{}", super::message::CAP_WELCOME_CAPS));
+                caps.extend(self.session.required_capabilities().iter().map(|cap| format!("required:{cap}")));
                 caps
             },
         }))
@@ -723,11 +732,12 @@ impl<S: FrameSource> AppEndpoint<S> {
                     }
                 }
             }
-            (Active, ProtocolMsg::Frame(super::message::FrameMsg::FrameAck { slot, .. })) => {
+            (Active, ProtocolMsg::Frame(super::message::FrameMsg::FrameAck { slot, frame_id, .. })) => {
                 // PLAN-062 T-04：ACK 只归还传输槽并清在途标记（GPU 寿命由
                 // Host fence 管理，App 不得据 ACK 判资源已完成）。
                 self.in_flight.remove(&slot);
                 self.free_slots.push(slot);
+                self.session.on_frame_ack(frame_id);
                 Ok(vec![])
             }
             // PLAN-034（D3）：位图槽归还——同 FrameAck 纪律。
@@ -973,7 +983,7 @@ impl HostEndpoint {
     }
 
     /// Hello 声明的必需能力是否全部被宿主支持（否则具名拒绝）。
-    fn admit_hello(&self) -> Result<(), ProtocolError> {
+    pub(crate) fn admit_hello(&self) -> Result<(), ProtocolError> {
         for cap in &self.app_caps.required {
             if !self.supported.supports(cap) {
                 return Err(ProtocolError::Admission(cap.clone()));

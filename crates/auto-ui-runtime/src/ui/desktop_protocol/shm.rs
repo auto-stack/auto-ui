@@ -338,7 +338,7 @@ pub fn frame_payload_kind(payload: &[u8]) -> u8 {
 /// **静默丢弃**（同进程矩阵不经过传输，掩盖了该缺陷）。能力准入与保旧帧
 /// 语义都在 `compose_v2` 里，故 v3 必须与 v2 同臂分派。
 pub fn is_display_list_payload(kind: u8) -> bool {
-    matches!(kind, 2 | 3)
+    matches!(kind, 2 | 3 | super::age_scene::AGE_DISPLAY_LIST)
 }
 
 #[cfg(test)]
