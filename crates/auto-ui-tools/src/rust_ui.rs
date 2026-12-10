@@ -1681,6 +1681,7 @@ fn merged_absorb(
         queue.extend(crate_refs(&rs));
         modules.push((name, rs));
     }
+    let api_impl_code = rewrite_calls_in(&api_impl_code, &[("db", parse_db_fn_sigs(&db_code))], 0);
     let api_impl_fns = parse_db_fn_sigs(&api_impl_code);
     let api_impl_code = match api_impl_code.split_once('\n') {
         Some((attributes, body)) if attributes.starts_with("#![") => {
@@ -1692,7 +1693,7 @@ fn merged_absorb(
     let companions_for_rewrite: Vec<(String, String)> =
         modules.iter().filter(|(n, _)| n != "db").cloned().collect();
     let mut db_code = db_code;
-    rewrite_companion_str_args(&mut db_code, &companions_for_rewrite);
+    rewrite_companion_args(&mut db_code, &companions_for_rewrite);
     let db_fns = parse_db_fn_sigs(&db_code);
     modules.push(("db".to_string(), db_code));
     Some(MergedAbsorb {
@@ -1702,37 +1703,32 @@ fn merged_absorb(
     })
 }
 
-/// PLAN-060 T-04（workaround）：内嵌 back 模块时，db 代码对 companion
-/// （repository/p2probe…）的调用未带 `&`（a2r 生成 back 时的 import 签名
-/// 解析在 front 侧不可得）；按 companion 转译件的 `&str` 形参位置给实参补
-/// `&`（已是 &/字面量则跳过）。纯机械改写，仅作用于内嵌副本。
-fn rewrite_companion_str_args(db_code: &mut String, companions: &[(String, String)]) {
-    let sigs: Vec<DbFnSig> = companions
+/// Align the generated calls with the signatures of the embedded backend modules.
+fn rewrite_companion_args(db_code: &mut String, companions: &[(String, String)]) {
+    let modules: Vec<_> = companions
         .iter()
-        .flat_map(|(_, src)| parse_db_fn_sigs(src))
+        .map(|(name, src)| (name.as_str(), parse_db_fn_sigs(src)))
         .collect();
-    let names: Vec<String> = companions.iter().map(|(n, _)| n.clone()).collect();
-    *db_code = rewrite_calls_in(db_code, &names, &sigs, 0);
+    *db_code = rewrite_calls_in(db_code, &modules, 0);
 }
 
-/// 递归改写 `mod::fn(...)` 调用的 `&str` 实参（含嵌套调用）。
-fn rewrite_calls_in(text: &str, names: &[String], sigs: &[DbFnSig], depth: u8) -> String {
+fn rewrite_calls_in(text: &str, modules: &[(&str, Vec<DbFnSig>)], depth: u8) -> String {
     if depth > 6 {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
-        let mut best: Option<(usize, &String)> = None;
-        for n in names {
-            let pat = format!("{n}::");
+        let mut best: Option<(usize, &str, &[DbFnSig])> = None;
+        for (name, signatures) in modules {
+            let pat = format!("{name}::");
             if let Some(p) = rest.find(&pat) {
-                if best.map_or(true, |(bp, _)| p < bp) {
-                    best = Some((p, n));
+                if best.is_none_or(|(position, _, _)| p < position) {
+                    best = Some((p, name, signatures));
                 }
             }
         }
-        let Some((pos, name)) = best else {
+        let Some((pos, name, signatures)) = best else {
             out.push_str(rest);
             break;
         };
@@ -1765,23 +1761,28 @@ fn rewrite_calls_in(text: &str, names: &[String], sigs: &[DbFnSig], depth: u8) -
             break;
         };
         let args = split_top_level_args(&after[..end]);
-        let sig = sigs.iter().find(|s| s.name == fname);
+        let sig = signatures.iter().find(|s| s.name == fname);
         let rewritten: Vec<String> = args
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                let inner = rewrite_calls_in(a, names, sigs, depth + 1);
-                let wants_ref = sig
+                let inner = rewrite_calls_in(a, modules, depth + 1);
+                let parameter = sig
                     .and_then(|s| s.params.get(i))
-                    .map(|(_, ty)| ty == "&str")
-                    .unwrap_or(false);
-                if wants_ref
-                    && !inner.trim_start().starts_with('&')
-                    && !inner.trim_start().starts_with('"')
-                {
-                    format!("&{inner}")
-                } else {
-                    inner
+                    .map(|(_, ty)| ty.as_str());
+                match parameter {
+                    Some("&str") if !inner.starts_with('&') && !inner.starts_with('"') => {
+                        format!("&{inner}")
+                    }
+                    Some("bool" | "i32" | "i64" | "u32" | "u64" | "f32" | "f64") => {
+                        // The API transpiler may borrow a scalar argument. Only
+                        // remove a borrow around a plain identifier or literal.
+                        inner.strip_prefix('&').filter(|value| {
+                            !value.is_empty()
+                                && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                        }).map(str::to_owned).unwrap_or(inner)
+                    }
+                    _ => inner,
                 }
             })
             .collect();
