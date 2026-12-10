@@ -102,6 +102,7 @@ fn view_decl_has_pascal_child(node: &auto_ui_dialect::ast::ViewNode) -> bool {
 /// 编译，调用点按声明序重排需要跨文件视图；生成期组件自注册仍在 =
 /// 双保险，幂等）。klondike CardFace 参数错位株的配套面。
 fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
+    let mut front_records = std::collections::HashMap::new();
     for at_path in at_files {
         if let Ok(code) = std::fs::read_to_string(at_path) {
             let session = CompilerSession::ui().with_backend("rust");
@@ -111,6 +112,19 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
                 .map(auto_ui_dialect::UiCode)
                 .and_then(|ui| auto_ui_compiler::ui_ast::lower_ui(&ui).map(|lowered| lowered.ui))
             {
+                for stmt in ast.core_stmts() {
+                    if let auto_ui_dialect::ir::Stmt::TypeDecl(decl) = stmt {
+                        if is_plain_front_record(decl) {
+                            front_records.insert(
+                                decl.name.to_string(),
+                                decl.members.iter().map(|field| (
+                                    field.name.to_string(),
+                                    auto_ui_compiler::ui_gen::rust::rust_type_of(&field.ty),
+                                )).collect(),
+                            );
+                        }
+                    }
+                }
                 for stmt in ast.domain_stmts() {
                     if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
                         let order: Vec<String> = widget_decl
@@ -195,6 +209,7 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
             }
         }
     }
+    RustGenerator::new().register_front_records(front_records);
 }
 
 /// PLAN-052：路由页 canonical store / Init 处理器**文本级**预扫——不解析
@@ -301,6 +316,11 @@ fn register_api_typed_fns_for(project_dir: &Path) {
             .map(|e| (e.fn_name.clone(), auto_type_to_rust(e.return_type.trim())))
             .collect();
         primer.register_api_fn_ret_types(ret_types);
+    } else {
+        let mut primer = RustGenerator::new();
+        primer.register_api_typed_fns(Default::default());
+        primer.register_api_structs(Default::default(), Default::default());
+        primer.register_api_fn_ret_types(Default::default());
     }
 }
 
@@ -1343,12 +1363,7 @@ fn compile_at_file(
         }
     }
 
-    // Plan 374: Generate Rust type aliases from Auto type declarations.
-    // User-defined types (like Note) are aliased to serde_json::Value since
-    // the code generator uses Value-based dynamic field access (["field"]).
-    // PLAN-052 F2：back api.at `pub type` 已由 generate_api_type_structs
-    // 直编为实体 struct（typed store/点访问语义的依赖面）——同名再发
-    // Value alias 会撞 E0428/E0117；api 型名集合内的 TypeDecl 跳过。
+    // Back API records already have a declaration in the generated client.
     for stmt in ast.core_stmts() {
         if let auto_ui_dialect::ir::Stmt::TypeDecl(type_decl) = stmt {
             if api_type_names.contains(type_decl.name.as_str()) {
@@ -8620,11 +8635,27 @@ fn apply_pac_theme_decl(project_dir: &Path) -> Option<String> {
     }
 }
 
-/// Generate a Rust type alias from an Auto TypeDecl.
-/// Uses serde_json::Value as the underlying type to maintain compatibility
-/// with the dynamic-typing code generator (field access via ["field"]).
+fn is_plain_front_record(decl: &auto_ui_dialect::ir::TypeDecl) -> bool {
+    decl.kind == auto_ui_dialect::ir::TypeDeclKind::UserType
+        && decl.parent.is_none()
+        && decl.has.is_empty()
+        && decl.generic_params.is_empty()
+        && !decl.members.is_empty()
+        && decl.members.iter().all(|member| member.value.is_none())
+}
+
 fn generate_type_struct(type_decl: &auto_ui_dialect::ir::TypeDecl) -> String {
-    format!("pub type {} = serde_json::Value;\n", type_decl.name)
+    if !is_plain_front_record(type_decl) {
+        return format!("pub type {} = serde_json::Value;\n", type_decl.name);
+    }
+    let fields = type_decl.members.iter().map(|member| {
+        let ty = auto_ui_compiler::ui_gen::rust::rust_type_of(&member.ty);
+        format!("    pub {}: {ty},\n", member.name)
+    }).collect::<String>();
+    format!(
+        "#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]\npub struct {} {{\n{fields}}}\n",
+        type_decl.name
+    )
 }
 
 /// PLAN-039 T-12（批次 E，E-D4）：`.at` 内建方法的 Value 接收者 shim 家族
@@ -10329,6 +10360,28 @@ pub struct Timer {
     /// PLAN-648 T-03 生成器行为锁定 ①:db.at 吸收臂优先于 CRUD 原型。
     /// api.at 端点在 db.at 有同名实现且标量面 → 生成的 merged client
     /// 直接委托 `db::<fn>`,零 API_DATA 运行时触碰(路由语义 = 真实现)。
+    #[test]
+    fn rust_ui_resolves_http_resource_identity_before_generating_wrappers() {
+        let app = tempfile::tempdir().unwrap();
+        let back = app.path().join("src/back");
+        std::fs::create_dir_all(&back).unwrap();
+        std::fs::write(back.join("api.at"), r#"
+pub type FileResponse = { label: str }
+
+#[api(method = "GET", path = "/label")]
+pub fn read_label() FileResponse { return FileResponse { label: "hello" } }
+
+#[api(method = "GET", path = "/download")]
+pub fn download() http.FileResponse { return http.file_response("sample.txt", "{}") }
+"#).unwrap();
+
+        let code = super::generate_api_client(app.path(), &["read_label".into()]).unwrap();
+        assert!(code.contains("fn read_label("), "{code}");
+        assert!(!code.contains("fn download("), "{code}");
+        let error = super::generate_api_client(app.path(), &["download".into()]).unwrap_err();
+        assert!(error.to_string().contains("endpoint download requires a resource HTTP client"));
+    }
+
     #[test]
     fn merged_api_client_db_absorption_wins_over_crud() {
         let tmp = tempfile::tempdir().unwrap();

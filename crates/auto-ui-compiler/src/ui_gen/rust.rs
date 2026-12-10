@@ -804,6 +804,19 @@ impl RustGenerator {
         });
     }
 
+    pub fn register_front_records(
+        &mut self,
+        fields: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    ) {
+        API_TYPE_NAMES.with(|types| types.borrow_mut().extend(fields.keys().cloned()));
+        API_STRUCT_FIELDS.with(|types| {
+            let mut types = types.borrow_mut();
+            for (record, members) in fields {
+                types.entry(record).or_insert(members);
+            }
+        });
+    }
+
     /// PLAN-052：集合（state/store 字段）的元素实体型——
     /// state_types/STORE_FIELD_TYPES 的 `Vec<X>` 剥层；点链基座
     /// （`store.notes` 形）再按末段回退查一次（E0608 残留株：view 侧
@@ -1983,15 +1996,8 @@ fn collect_local_elems(
         let is_store_itself =
             STORE_NAMES.with(|sn| sn.borrow().values().any(|s| s.as_str() == widget.name));
         let has_store_field = STORE_NAMES.with(|sn| !sn.borrow().is_empty()) && !is_store_itself;
-        let has_persistent_child = self
-            .child_instances()
-            .any(|(name, site)| self.is_persistent_child(name, site));
-        let has_callbacks = self.prop_types.values().any(|ty| ty == "msg");
-        if is_store_itself || has_store_field || has_persistent_child || has_callbacks {
-            code.push_str("#[derive(Clone, Debug)]\n");
-        } else {
-            code.push_str("#[derive(Debug)]\n");
-        }
+        // Any widget can be used from another file as a persistent child.
+        code.push_str("#[derive(Clone, Debug)]\n");
         code.push_str(&format!("pub struct {} {{\n", widget.name));
         CHILD_PROP_RUST_TYPES.with(|m| { m.borrow_mut().insert(widget.name.clone(), widget.props.iter().map(|p| (p.name.clone(), self.prop_rust_type(p))).collect()); });
         if widget.props.iter().any(|p| self.prop_rust_type(p) == "msg") {
