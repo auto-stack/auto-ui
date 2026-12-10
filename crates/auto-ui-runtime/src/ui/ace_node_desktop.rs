@@ -4523,15 +4523,20 @@ impl NodeDesktopBridge {
             match bridge.engine.as_mut() {
                 Some(BridgeEngine::Package(engine)) => {
                     if super::ace_state_bridge::checked_back_split_base().is_none() {
-                        engine.set_app_backend(spec);
+                        engine.set_app_backend(spec.clone());
                     }
                 }
                 Some(BridgeEngine::Ac(engine)) => {
                     if super::ace_state_bridge::checked_back_split_base().is_none() {
-                        engine.set_app_backend(spec)?;
+                        engine.set_app_backend(spec.clone())?;
                     }
                 }
                 _ => return Err("checked backend requires a desktop package".into()),
+            }
+            if super::ace_state_bridge::checked_back_split_base().is_none() {
+                if let Some(overlay) = bridge.a2r_overlay.as_mut() {
+                    overlay.set_app_backend(spec)?;
+                }
             }
         } else if super::ace_state_bridge::checked_back_split_base().is_none()
             && crate::native_proxy::has_checked_photos("checked-desktop")
@@ -4546,6 +4551,9 @@ impl NodeDesktopBridge {
                     engine.set_photo_backend("checked-desktop")?;
                 }
                 _ => {}
+            }
+            if let Some(overlay) = bridge.a2r_overlay.as_mut() {
+                overlay.set_photo_backend("checked-desktop")?;
             }
         }
         Ok(())

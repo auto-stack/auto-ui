@@ -205,7 +205,21 @@ pub fn all_videos() []Video {
 pub fn find_video(id int) ?Video {
     for v in videos {
         if v.id == id {
-            return Some(v)
+            return Some(Video {
+                id: v.id,
+                title: v.title.clone(),
+                author: v.author.clone(),
+                category: v.category.clone(),
+                duration: v.duration.clone(),
+                views: v.views,
+                likes: v.likes,
+                views_fmt: v.views_fmt.clone(),
+                likes_fmt: v.likes_fmt.clone(),
+                desc: v.desc.clone(),
+                followed: v.followed,
+                cover_color: v.cover_color.clone(),
+                video_url: v.video_url.clone(),
+            })
         }
     }
     return None
@@ -241,23 +255,51 @@ pub fn add_view(id int) int {
             let nv = v.views + 1
             let updated = Video {
                 id: v.id,
-                title: v.title,
-                author: v.author,
-                category: v.category,
-                duration: v.duration,
+                title: v.title.clone(),
+                author: v.author.clone(),
+                category: v.category.clone(),
+                duration: v.duration.clone(),
                 views: nv,
                 likes: v.likes,
                 views_fmt: format_count(nv),
-                likes_fmt: v.likes_fmt,
-                desc: v.desc,
+                likes_fmt: v.likes_fmt.clone(),
+                desc: v.desc.clone(),
                 followed: v.followed,
-                cover_color: v.cover_color,
-                video_url: v.video_url,
+                cover_color: v.cover_color.clone(),
+                video_url: v.video_url.clone(),
             }
             new_views = updated.views
-            new_videos.push(updated)
+            new_videos.push(Video {
+                id: updated.id,
+                title: updated.title.clone(),
+                author: updated.author.clone(),
+                category: updated.category.clone(),
+                duration: updated.duration.clone(),
+                views: updated.views,
+                likes: updated.likes,
+                views_fmt: updated.views_fmt.clone(),
+                likes_fmt: updated.likes_fmt.clone(),
+                desc: updated.desc.clone(),
+                followed: updated.followed,
+                cover_color: updated.cover_color.clone(),
+                video_url: updated.video_url.clone(),
+            })
         } else {
-            new_videos.push(v)
+            new_videos.push(Video {
+                id: v.id,
+                title: v.title.clone(),
+                author: v.author.clone(),
+                category: v.category.clone(),
+                duration: v.duration.clone(),
+                views: v.views,
+                likes: v.likes,
+                views_fmt: v.views_fmt.clone(),
+                likes_fmt: v.likes_fmt.clone(),
+                desc: v.desc.clone(),
+                followed: v.followed,
+                cover_color: v.cover_color.clone(),
+                video_url: v.video_url.clone(),
+            })
         }
     }
     videos = new_videos
@@ -272,23 +314,51 @@ pub fn toggle_like(id int) int {
             let nl = v.likes + 1
             let updated = Video {
                 id: v.id,
-                title: v.title,
-                author: v.author,
-                category: v.category,
-                duration: v.duration,
+                title: v.title.clone(),
+                author: v.author.clone(),
+                category: v.category.clone(),
+                duration: v.duration.clone(),
                 views: v.views,
                 likes: nl,
-                views_fmt: v.views_fmt,
+                views_fmt: v.views_fmt.clone(),
                 likes_fmt: format_count(nl),
-                desc: v.desc,
+                desc: v.desc.clone(),
                 followed: v.followed,
-                cover_color: v.cover_color,
-                video_url: v.video_url,
+                cover_color: v.cover_color.clone(),
+                video_url: v.video_url.clone(),
             }
             new_likes = updated.likes
-            new_videos.push(updated)
+            new_videos.push(Video {
+                id: updated.id,
+                title: updated.title.clone(),
+                author: updated.author.clone(),
+                category: updated.category.clone(),
+                duration: updated.duration.clone(),
+                views: updated.views,
+                likes: updated.likes,
+                views_fmt: updated.views_fmt.clone(),
+                likes_fmt: updated.likes_fmt.clone(),
+                desc: updated.desc.clone(),
+                followed: updated.followed,
+                cover_color: updated.cover_color.clone(),
+                video_url: updated.video_url.clone(),
+            })
         } else {
-            new_videos.push(v)
+            new_videos.push(Video {
+                id: v.id,
+                title: v.title.clone(),
+                author: v.author.clone(),
+                category: v.category.clone(),
+                duration: v.duration.clone(),
+                views: v.views,
+                likes: v.likes,
+                views_fmt: v.views_fmt.clone(),
+                likes_fmt: v.likes_fmt.clone(),
+                desc: v.desc.clone(),
+                followed: v.followed,
+                cover_color: v.cover_color.clone(),
+                video_url: v.video_url.clone(),
+            })
         }
     }
     videos = new_videos
@@ -315,7 +385,21 @@ pub fn filter_videos(category str, tab str, q str) []Video {
             }
         }
         if ok {
-            filtered.push(v)
+            filtered.push(Video {
+                id: v.id,
+                title: v.title.clone(),
+                author: v.author.clone(),
+                category: v.category.clone(),
+                duration: v.duration.clone(),
+                views: v.views,
+                likes: v.likes,
+                views_fmt: v.views_fmt.clone(),
+                likes_fmt: v.likes_fmt.clone(),
+                desc: v.desc.clone(),
+                followed: v.followed,
+                cover_color: v.cover_color.clone(),
+                video_url: v.video_url.clone(),
+            })
         }
     }
 
@@ -332,9 +416,38 @@ pub fn filter_videos(category str, tab str, q str) []Video {
                     break
                 }
                 if filtered[j].views > filtered[i].views {
-                    let temp = filtered[i]
-                    filtered[i] = filtered[j]
-                    filtered[j] = temp
+                    let left = Video {
+                        id: filtered[i].id,
+                        title: filtered[i].title.clone(),
+                        author: filtered[i].author.clone(),
+                        category: filtered[i].category.clone(),
+                        duration: filtered[i].duration.clone(),
+                        views: filtered[i].views,
+                        likes: filtered[i].likes,
+                        views_fmt: filtered[i].views_fmt.clone(),
+                        likes_fmt: filtered[i].likes_fmt.clone(),
+                        desc: filtered[i].desc.clone(),
+                        followed: filtered[i].followed,
+                        cover_color: filtered[i].cover_color.clone(),
+                        video_url: filtered[i].video_url.clone(),
+                    }
+                    let right = Video {
+                        id: filtered[j].id,
+                        title: filtered[j].title.clone(),
+                        author: filtered[j].author.clone(),
+                        category: filtered[j].category.clone(),
+                        duration: filtered[j].duration.clone(),
+                        views: filtered[j].views,
+                        likes: filtered[j].likes,
+                        views_fmt: filtered[j].views_fmt.clone(),
+                        likes_fmt: filtered[j].likes_fmt.clone(),
+                        desc: filtered[j].desc.clone(),
+                        followed: filtered[j].followed,
+                        cover_color: filtered[j].cover_color.clone(),
+                        video_url: filtered[j].video_url.clone(),
+                    }
+                    filtered[i] = right
+                    filtered[j] = left
                 }
                 j = j + 1
             }

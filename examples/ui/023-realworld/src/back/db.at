@@ -75,7 +75,6 @@ fn mint_token(email str) str {
 /// the old stub matched on email alone and ignored the password entirely.
 pub fn login(email str, password str) User {
     var result User = User { id: 0, email: "", username: "", bio: "", image: "", token: "" }
-    let empty User = result
     var credentials_match bool = false
     for cred in creds {
         if cred.email == email && cred.password == password {
@@ -157,7 +156,7 @@ pub fn get_article(slug str) ?Article {
 
 pub fn create_article(slug str, title str, description str, body str, tagList str, author str) Article {
     let a = Article { slug: slug, title: title, description: description, body: body, tagList: tagList, author: author, favoritesCount: 0, createdAt: "2026-08-09" }
-    articles.push(a)
+    articles.push(Article { slug: a.slug.clone(), title: a.title.clone(), description: a.description.clone(), body: a.body.clone(), tagList: a.tagList.clone(), author: a.author.clone(), favoritesCount: a.favoritesCount, createdAt: a.createdAt.clone() })
     return a
 }
 
@@ -167,7 +166,7 @@ pub fn update_article(slug str, title str, description str, body str) Article {
     for article in articles {
         if article.slug == slug {
             let updated = Article { slug: article.slug, title: title, description: description, body: body, tagList: article.tagList, author: article.author, favoritesCount: article.favoritesCount, createdAt: article.createdAt }
-            new_articles.push(updated)
+            new_articles.push(Article { slug: updated.slug.clone(), title: updated.title.clone(), description: updated.description.clone(), body: updated.body.clone(), tagList: updated.tagList.clone(), author: updated.author.clone(), favoritesCount: updated.favoritesCount, createdAt: updated.createdAt.clone() })
             result = updated
         } else {
             let kept = Article { slug: article.slug, title: article.title, description: article.description, body: article.body, tagList: article.tagList, author: article.author, favoritesCount: article.favoritesCount, createdAt: article.createdAt }
@@ -221,7 +220,7 @@ pub fn create_comment(slug str, body str, author str) Comment {
     let id int = nextcommentid
     nextcommentid = nextcommentid + 1
     let c = Comment { id: id, slug: slug, body: body, author: author, createdAt: "2026-08-09" }
-    comments.push(c)
+    comments.push(Comment { id: c.id, slug: c.slug.clone(), body: c.body.clone(), author: c.author.clone(), createdAt: c.createdAt.clone() })
     return c
 }
 
@@ -249,7 +248,7 @@ pub fn favorite_article(slug str) Article {
         if article.slug == slug {
             let count int = article.favoritesCount + 1
             let updated = Article { slug: article.slug, title: article.title, description: article.description, body: article.body, tagList: article.tagList, author: article.author, favoritesCount: count, createdAt: article.createdAt }
-            new_articles.push(updated)
+            new_articles.push(Article { slug: updated.slug.clone(), title: updated.title.clone(), description: updated.description.clone(), body: updated.body.clone(), tagList: updated.tagList.clone(), author: updated.author.clone(), favoritesCount: updated.favoritesCount, createdAt: updated.createdAt.clone() })
             result = updated
         } else {
             let kept = Article { slug: article.slug, title: article.title, description: article.description, body: article.body, tagList: article.tagList, author: article.author, favoritesCount: article.favoritesCount, createdAt: article.createdAt }
@@ -270,7 +269,7 @@ pub fn unfavorite_article(slug str) Article {
                 count = 0
             }
             let updated = Article { slug: article.slug, title: article.title, description: article.description, body: article.body, tagList: article.tagList, author: article.author, favoritesCount: count, createdAt: article.createdAt }
-            new_articles.push(updated)
+            new_articles.push(Article { slug: updated.slug.clone(), title: updated.title.clone(), description: updated.description.clone(), body: updated.body.clone(), tagList: updated.tagList.clone(), author: updated.author.clone(), favoritesCount: updated.favoritesCount, createdAt: updated.createdAt.clone() })
             result = updated
         } else {
             let kept = Article { slug: article.slug, title: article.title, description: article.description, body: article.body, tagList: article.tagList, author: article.author, favoritesCount: article.favoritesCount, createdAt: article.createdAt }

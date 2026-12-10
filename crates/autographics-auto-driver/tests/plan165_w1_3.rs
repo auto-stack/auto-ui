@@ -241,30 +241,50 @@ fn plan165_age_scene_player_cli_postfx_and_negative_controls() {
         output.status.success(),
         "age-scene-player --postfx failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
-    assert!(!fs::read(&out_png).unwrap().is_empty());
+    let av_png = fs::read(&out_png).unwrap();
+    assert!(!av_png.is_empty());
     let stats_text = fs::read_to_string(&stats_json).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&stats_text).unwrap();
     assert!(parsed["draw_calls"].as_u64().unwrap_or(0) >= 2);
     assert_eq!(parsed["instances"], 2);
 
-    // Negative controls: --postfx with --ac-modules or --a2r-modules must fail closed
-    for flag in ["--ac-modules", "--a2r-modules"] {
-        let neg_png = dir.join(format!("neg_{}.png", flag.trim_start_matches('-')));
-        let neg = Command::new(exe)
+    // PLAN-170: --postfx with --ac-modules and --a2r-modules match AV identically
+    for (flag, tag) in [("--ac-modules", "ac"), ("--a2r-modules", "a2r")] {
+        let out_b_png = dir.join(format!("out_{tag}.png"));
+        let mod_dir = dir.join(format!("mod_{tag}"));
+        let run_b = Command::new(exe)
             .arg(&src_dir)
-            .arg(&neg_png)
+            .arg(&out_b_png)
             .arg("--postfx")
             .arg(flag)
-            .arg(&src_dir)
+            .arg(&mod_dir)
+            .arg("--send")
+            .arg("DisableBloom")
             .output()
-            .expect("run negative backend check");
-        assert!(!neg.status.success());
-        let neg_err = String::from_utf8_lossy(&neg.stderr);
+            .expect("run postfx backend parity");
+        let b_stdout = String::from_utf8_lossy(&run_b.stdout);
+        let b_stderr = String::from_utf8_lossy(&run_b.stderr);
         assert!(
-            neg_err.contains("postfx.backend-unsupported"),
-            "expected postfx.backend-unsupported for {flag}, got: {neg_err}"
+            run_b.status.success(),
+            "age-scene-player --postfx {flag} failed:\nstdout: {b_stdout}\nstderr: {b_stderr}"
+        );
+        assert_eq!(
+            fs::read(&out_b_png).unwrap(),
+            av_png,
+            "postfx {tag} output must match AV"
         );
     }
+
+    // Negative control: --postfx --ac-load on missing directory fails closed
+    let missing_ac = Command::new(exe)
+        .arg(&src_dir)
+        .arg(dir.join("missing.png"))
+        .arg("--postfx")
+        .arg("--ac-load")
+        .arg(dir.join("nonexistent-ac"))
+        .output()
+        .expect("run negative backend check");
+    assert!(!missing_ac.status.success());
 
     let _ = fs::remove_dir_all(&dir);
 }

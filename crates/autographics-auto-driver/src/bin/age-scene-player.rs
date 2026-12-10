@@ -4,7 +4,11 @@ use std::path::PathBuf;
 use agp::host::surface_runtime::SurfaceRuntime;
 use agp::render3d::{Camera3d, Projection};
 use agp::renderer::device::GpuDevice;
+#[cfg(windows)]
+use autographics_auto_driver::lighting_env_scene::PreparedLightingEnv;
 use autographics_auto_driver::lighting_env_scene::LightingEnvSession;
+#[cfg(windows)]
+use autographics_auto_driver::procedural_scene::PreparedProceduralScene;
 use autographics_auto_driver::procedural_scene::ProceduralSceneSession;
 #[cfg(windows)]
 use autographics_auto_driver::scene_asset::SceneAssetProfile;
@@ -137,35 +141,197 @@ fn run() -> Result<(), String> {
     let project = PathBuf::from(project);
     let output = PathBuf::from(output);
 
-    if postfx {
+    if postfx || lighting_env {
+        #[cfg(not(windows))]
         if backend_input.is_some() {
-            return Err(
-                "postfx.backend-unsupported: W1-3 --postfx currently supports AV backend; AC/A2R parity lands at Wave 1 closing gate"
-                    .into(),
-            );
+            return Err("the AC/A2R scene player requires Windows x64".into());
         }
         let modules = load_instancing_modules(&project)?;
-        let tex_root = if project.file_name().and_then(|s| s.to_str()) == Some("src")
-            && !project.join("textures").is_dir()
-        {
-            project
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| project.clone())
+        let tex_root = if postfx {
+            Some(
+                if project.file_name().and_then(|s| s.to_str()) == Some("src")
+                    && !project.join("textures").is_dir()
+                {
+                    project
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| project.clone())
+                } else {
+                    project.clone()
+                },
+            )
         } else {
-            project.clone()
+            None
+        };
+        let label = if postfx { "postfx" } else { "lighting-env" };
+        let pixels = [480.0, 320.0];
+        let default_vp = default_instancing_view_proj();
+        #[cfg(windows)]
+        let prepared = match (&backend_input, postfx) {
+            (
+                Some(BackendInput::Ac {
+                    prebuilt: true,
+                    directory,
+                }),
+                true,
+            ) => Some(PreparedLightingEnv::load_ac_materials_postfx(
+                &modules,
+                "main",
+                tex_root.clone(),
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::Ac {
+                    prebuilt: false,
+                    directory,
+                }),
+                true,
+            ) => Some(PreparedLightingEnv::prepare_ac_materials_postfx(
+                &modules,
+                "main",
+                tex_root.clone(),
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::A2r {
+                    prebuilt: true,
+                    directory,
+                }),
+                true,
+            ) => Some(PreparedLightingEnv::load_a2r_materials_postfx(
+                &modules,
+                "main",
+                tex_root.clone(),
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::A2r {
+                    prebuilt: false,
+                    directory,
+                }),
+                true,
+            ) => Some(PreparedLightingEnv::prepare_a2r_materials_postfx(
+                &modules,
+                "main",
+                tex_root.clone(),
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::Ac {
+                    prebuilt: true,
+                    directory,
+                }),
+                false,
+            ) => Some(PreparedLightingEnv::load_ac(
+                &modules,
+                "main",
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::Ac {
+                    prebuilt: false,
+                    directory,
+                }),
+                false,
+            ) => Some(PreparedLightingEnv::prepare_ac(
+                &modules,
+                "main",
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::A2r {
+                    prebuilt: true,
+                    directory,
+                }),
+                false,
+            ) => Some(PreparedLightingEnv::load_a2r(
+                &modules,
+                "main",
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (
+                Some(BackendInput::A2r {
+                    prebuilt: false,
+                    directory,
+                }),
+                false,
+            ) => Some(PreparedLightingEnv::prepare_a2r(
+                &modules,
+                "main",
+                directory,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?),
+            (None, _) => None,
         };
         let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
         let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
-        let mut scene = LightingEnvSession::mount_materials_postfx(
-            &mut runtime,
-            &modules,
-            "main",
-            Some(tex_root),
-            [480.0, 320.0],
-            DEFAULT_EYE,
-            default_instancing_view_proj(),
-        )?;
+        #[cfg(windows)]
+        let mut scene = match prepared {
+            Some(prepared) => prepared.mount(&mut runtime, pixels, DEFAULT_EYE, default_vp)?,
+            None if postfx => LightingEnvSession::mount_materials_postfx(
+                &mut runtime,
+                &modules,
+                "main",
+                tex_root,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?,
+            None => LightingEnvSession::mount(
+                &mut runtime,
+                &modules,
+                "main",
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?,
+        };
+        #[cfg(not(windows))]
+        let mut scene = if postfx {
+            LightingEnvSession::mount_materials_postfx(
+                &mut runtime,
+                &modules,
+                "main",
+                tex_root,
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?
+        } else {
+            LightingEnvSession::mount(
+                &mut runtime,
+                &modules,
+                "main",
+                pixels,
+                DEFAULT_EYE,
+                default_vp,
+            )?
+        };
+        let backend = scene.backend();
+        let module_sha = scene.module_sha256().map(str::to_owned);
         for action in actions {
             match action {
                 Action::Send(message) => scene.send(&mut runtime, message)?,
@@ -173,47 +339,13 @@ fn run() -> Result<(), String> {
                 Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
             }
         }
-        return finish_av_scene_player(
+        return finish_w1_scene_player(
             &mut runtime,
             scene.surface(),
             scene.mesh_uploads(),
-            "postfx",
-            &output,
-            stats_json.as_ref(),
-            |rt| scene.close(rt),
-        );
-    }
-
-    if lighting_env {
-        if backend_input.is_some() {
-            return Err(
-                "lighting-env.backend-unsupported: W1-2 --lighting-env currently supports AV backend; AC/A2R parity lands at Wave 1 closing gate"
-                    .into(),
-            );
-        }
-        let modules = load_instancing_modules(&project)?;
-        let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
-        let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
-        let mut scene = LightingEnvSession::mount(
-            &mut runtime,
-            &modules,
-            "main",
-            [480.0, 320.0],
-            DEFAULT_EYE,
-            default_instancing_view_proj(),
-        )?;
-        for action in actions {
-            match action {
-                Action::Send(message) => scene.send(&mut runtime, message)?,
-                Action::Tick(seconds) => scene.advance(&mut runtime, seconds)?,
-                Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
-            }
-        }
-        return finish_av_scene_player(
-            &mut runtime,
-            scene.surface(),
-            scene.mesh_uploads(),
-            "lighting-env",
+            label,
+            backend,
+            module_sha.as_deref(),
             &output,
             stats_json.as_ref(),
             |rt| scene.close(rt),
@@ -221,15 +353,55 @@ fn run() -> Result<(), String> {
     }
 
     if instancing {
+        #[cfg(not(windows))]
         if backend_input.is_some() {
-            return Err(
-                "instancing.backend-unsupported: W1-1 --instancing currently supports AV backend; AC/A2R parity lands at Wave 1 closing gate"
-                    .into(),
-            );
+            return Err("the AC/A2R scene player requires Windows x64".into());
         }
         let modules = load_instancing_modules(&project)?;
+        #[cfg(windows)]
+        let prepared = match &backend_input {
+            Some(BackendInput::Ac {
+                prebuilt: true,
+                directory,
+            }) => Some(PreparedProceduralScene::load_ac(&modules, "main", directory)?),
+            Some(BackendInput::Ac {
+                prebuilt: false,
+                directory,
+            }) => Some(PreparedProceduralScene::prepare_ac(
+                &modules,
+                "main",
+                directory,
+            )?),
+            Some(BackendInput::A2r {
+                prebuilt: true,
+                directory,
+            }) => Some(PreparedProceduralScene::load_a2r(&modules, "main", directory)?),
+            Some(BackendInput::A2r {
+                prebuilt: false,
+                directory,
+            }) => Some(PreparedProceduralScene::prepare_a2r(
+                &modules,
+                "main",
+                directory,
+            )?),
+            None => None,
+        };
         let gpu = GpuDevice::new().map_err(|error| error.to_string())?;
         let mut runtime = SurfaceRuntime::new(gpu).map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let mut scene = match prepared {
+            Some(prepared) => {
+                prepared.mount(&mut runtime, [480.0, 320.0], default_instancing_view_proj())?
+            }
+            None => ProceduralSceneSession::mount(
+                &mut runtime,
+                &modules,
+                "main",
+                [480.0, 320.0],
+                default_instancing_view_proj(),
+            )?,
+        };
+        #[cfg(not(windows))]
         let mut scene = ProceduralSceneSession::mount(
             &mut runtime,
             &modules,
@@ -237,6 +409,8 @@ fn run() -> Result<(), String> {
             [480.0, 320.0],
             default_instancing_view_proj(),
         )?;
+        let backend = scene.backend();
+        let module_sha = scene.module_sha256().map(str::to_owned);
         for action in actions {
             match action {
                 Action::Send(message) => scene.send(&mut runtime, message)?,
@@ -244,11 +418,13 @@ fn run() -> Result<(), String> {
                 Action::Step(seconds) => scene.step(&mut runtime, seconds)?,
             }
         }
-        return finish_av_scene_player(
+        return finish_w1_scene_player(
             &mut runtime,
             scene.surface(),
             scene.mesh_uploads(),
             "procedural-instancing",
+            backend,
+            module_sha.as_deref(),
             &output,
             stats_json.as_ref(),
             |rt| scene.close(rt),
@@ -379,11 +555,14 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn finish_av_scene_player(
+#[allow(clippy::too_many_arguments)]
+fn finish_w1_scene_player(
     runtime: &mut SurfaceRuntime,
     surface: agp::core::composition::SurfaceId,
     mesh_uploads: u64,
     label: &str,
+    backend: &str,
+    module_sha: Option<&str>,
     output: &PathBuf,
     stats_json: Option<&PathBuf>,
     close_fn: impl FnOnce(&mut SurfaceRuntime) -> Result<(), String>,
@@ -408,13 +587,23 @@ fn finish_av_scene_player(
             .map_err(|error| format!("{}: {error}", stats_path.display()))?;
     }
     close_fn(runtime)?;
-    println!(
-        "{width}x{height} {digest} {} backend=av draw_calls={} instances={} mesh_uploads={}",
-        output.display(),
-        stats.draw_calls,
-        stats.instances,
-        mesh_uploads,
-    );
+    if let Some(sha) = module_sha {
+        println!(
+            "{width}x{height} {digest} {} backend={backend} module_sha256={sha} draw_calls={} instances={} mesh_uploads={}",
+            output.display(),
+            stats.draw_calls,
+            stats.instances,
+            mesh_uploads,
+        );
+    } else {
+        println!(
+            "{width}x{height} {digest} {} backend={backend} draw_calls={} instances={} mesh_uploads={}",
+            output.display(),
+            stats.draw_calls,
+            stats.instances,
+            mesh_uploads,
+        );
+    }
     Ok(())
 }
 

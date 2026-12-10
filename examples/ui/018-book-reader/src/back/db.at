@@ -39,7 +39,16 @@ pub fn all_books() []Book {
 pub fn find_book(id int) ?Book {
     for book in books {
         if book.id == id {
-            return Some(book)
+            return Some(Book {
+                id: book.id,
+                title: book.title.clone(),
+                author: book.author.clone(),
+                chapter_count: book.chapter_count,
+                word_count: book.word_count,
+                progress: book.progress,
+                status: book.status.clone(),
+                cover_color: book.cover_color.clone(),
+            })
         }
     }
     return None
@@ -50,7 +59,7 @@ pub fn create_book(title str, author str) Book {
     nextid = nextid + 1
     let book = Book {
         id: id,
-        title: title,
+        title: title.clone(),
         author: author,
         chapter_count: 3,
         word_count: 9000,
@@ -58,7 +67,16 @@ pub fn create_book(title str, author str) Book {
         status: "unread",
         cover_color: "from-sky-400 to-blue-500",
     }
-    books.push(book)
+    books.push(Book {
+        id: book.id,
+        title: book.title.clone(),
+        author: book.author.clone(),
+        chapter_count: book.chapter_count,
+        word_count: book.word_count,
+        progress: book.progress,
+        status: book.status.clone(),
+        cover_color: book.cover_color.clone(),
+    })
     // Seed three placeholder chapters so the new book is browsable.
     var i int = 1
     loop {
@@ -85,7 +103,16 @@ pub fn delete_book(id int) bool {
         if book.id == id {
             found = true
         } else {
-            new_books.push(book)
+            new_books.push(Book {
+                id: book.id,
+                title: book.title.clone(),
+                author: book.author.clone(),
+                chapter_count: book.chapter_count,
+                word_count: book.word_count,
+                progress: book.progress,
+                status: book.status.clone(),
+                cover_color: book.cover_color.clone(),
+            })
         }
     }
     books = new_books
@@ -93,7 +120,13 @@ pub fn delete_book(id int) bool {
     var new_chapters List<Chapter> = List<Chapter>.new([])
     for ch in chapters {
         if ch.book_id != id {
-            new_chapters.push(ch)
+            new_chapters.push(Chapter {
+                book_id: ch.book_id,
+                number: ch.number,
+                title: ch.title.clone(),
+                body: ch.body.clone(),
+                word_count: ch.word_count,
+            })
         }
     }
     chapters = new_chapters
@@ -116,19 +149,37 @@ pub fn update_progress(id int, progress int) Book {
             }
             let updated = Book {
                 id: book.id,
-                title: book.title,
-                author: book.author,
+                title: book.title.clone(),
+                author: book.author.clone(),
                 chapter_count: book.chapter_count,
                 word_count: book.word_count,
                 progress: p,
                 status: status,
-                cover_color: book.cover_color,
+                cover_color: book.cover_color.clone(),
             }
-            new_books.push(updated)
+            new_books.push(Book {
+                id: updated.id,
+                title: updated.title.clone(),
+                author: updated.author.clone(),
+                chapter_count: updated.chapter_count,
+                word_count: updated.word_count,
+                progress: updated.progress,
+                status: updated.status.clone(),
+                cover_color: updated.cover_color.clone(),
+            })
             result = updated
             ok = true
         } else {
-            new_books.push(book)
+            new_books.push(Book {
+                id: book.id,
+                title: book.title.clone(),
+                author: book.author.clone(),
+                chapter_count: book.chapter_count,
+                word_count: book.word_count,
+                progress: book.progress,
+                status: book.status.clone(),
+                cover_color: book.cover_color.clone(),
+            })
         }
     }
     books = new_books
@@ -146,7 +197,13 @@ pub fn chapters_of(book_id int) []Chapter {
     var result List<Chapter> = List<Chapter>.new([])
     for ch in chapters {
         if ch.book_id == book_id {
-            result.push(ch)
+            result.push(Chapter {
+                book_id: ch.book_id,
+                number: ch.number,
+                title: ch.title.clone(),
+                body: ch.body.clone(),
+                word_count: ch.word_count,
+            })
         }
     }
     return result

@@ -11,6 +11,7 @@ use ace_syntax_runtime::{
     lexer::lex_all,
     snapshot::{PageStore, Snapshot},
 };
+use a2r_std::sys;
 use auto_host_runtime::a2r_std::{fs, re};
 use serde_json::{json, Value};
 
@@ -29,12 +30,76 @@ const OPERATIONS: &[Operation] = &[
         "path str, bytes List",
         "int",
     ),
+    ("fs.read_text", "fs_read_text", "path str", "str"),
+    ("fs.session_root", "fs_session_root", "", "str"),
+    ("fs.session_list", "fs_session_list", "path str", "str"),
+    (
+        "fs.session_mutate",
+        "fs_session_mutate",
+        "operation str, path str, target str",
+        "bool",
+    ),
     ("fs.metadata", "file_size", "path str", "int"),
     ("fs.list_dir", "walk", "path str", "str"),
     ("fs.is_dir", "is_dir", "path str", "bool"),
     ("fs.copy_recursive", "copy_tree", "src str, dst str", "bool"),
     ("fs.remove_dir", "remove_dir", "path str", "bool"),
     ("fs.delete", "delete", "path str", "int"),
+    ("sys.cpu_usage", "sys_cpu_usage", "", "float"),
+    ("sys.cpu_count", "sys_cpu_count", "", "int"),
+    ("sys.cpu_brand", "sys_cpu_brand", "", "str"),
+    ("sys.mem_used_mb", "sys_mem_used_mb", "", "int"),
+    ("sys.mem_total_mb", "sys_mem_total_mb", "", "int"),
+    ("sys.net_sent_kbs", "sys_net_sent_kbs", "", "float"),
+    ("sys.net_recv_kbs", "sys_net_recv_kbs", "", "float"),
+    ("sys.os_name", "sys_os_name", "", "str"),
+    ("sys.os_version", "sys_os_version", "", "str"),
+    ("sys.kernel_version", "sys_kernel_version", "", "str"),
+    ("sys.hostname", "sys_hostname", "", "str"),
+    ("sys.uptime_s", "sys_uptime_s", "", "int"),
+    (
+        "sys.cpu_core_usage",
+        "sys_cpu_core_usage",
+        "index int",
+        "float",
+    ),
+    (
+        "sys.processes",
+        "sys_processes",
+        "",
+        "List<__DesktopAvProc>",
+    ),
+    ("sys.disks", "sys_disks", "", "List<__DesktopAvDisk>"),
+    ("sys.users", "sys_users", "", "List<__DesktopAvUser>"),
+    ("sys.kill", "sys_kill", "pid int", "bool"),
+    ("image.open_session", "image_open_session", "path str", "str"),
+    ("image.snapshot", "image_snapshot", "session str", "str"),
+    ("image.current_uri", "image_current_uri", "session str", "str"),
+    ("image.names", "image_names", "session str", "List<Str>"),
+    (
+        "image.navigate",
+        "image_navigate",
+        "session str, delta int",
+        "str",
+    ),
+    (
+        "image.request_view",
+        "image_request_view",
+        "session str, index int, viewport_width int, viewport_height int, quality int",
+        "str",
+    ),
+    (
+        "image.close_session",
+        "image_close_session",
+        "session str",
+        "bool",
+    ),
+    (
+        "image.session_stats",
+        "image_session_stats",
+        "session str",
+        "str",
+    ),
     ("Regex.test", "regex_test", "text str, pattern str", "bool"),
     (
         "Regex.replace",
@@ -55,7 +120,52 @@ const OPERATIONS: &[Operation] = &[
 pub(super) const MODULE: &str = "__desktop_av_host";
 const PREFIX: &str = "auto:backend-host:";
 
+fn hoist_top_level_uses(source: &str) -> String {
+    let mut uses = Vec::new();
+    let mut rest = Vec::new();
+    let mut depth: i32 = 0;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let is_top_use = depth == 0
+            && trimmed.starts_with("use ")
+            && !trimmed.starts_with("use {")
+            && !trimmed.contains('{');
+        if is_top_use {
+            if trimmed == "use auto.image" {
+                continue;
+            }
+            uses.push(line.to_string());
+            continue;
+        }
+        let mut in_str = false;
+        let mut escaped = false;
+        for ch in trimmed.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' if in_str => escaped = true,
+                '"' => in_str = !in_str,
+                '{' if !in_str => depth += 1,
+                '}' if !in_str => depth = depth.saturating_sub(1),
+                '/' if !in_str && trimmed.starts_with("//") => break,
+                _ => {}
+            }
+        }
+        rest.push(line.to_string());
+    }
+    if uses.is_empty() {
+        return rest.join("\n") + if source.ends_with('\n') { "\n" } else { "" };
+    }
+    let mut out = uses;
+    out.extend(rest);
+    out.join("\n") + if source.ends_with('\n') { "\n" } else { "" }
+}
+
 pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<String, String> {
+    let hoisted = hoist_top_level_uses(source);
+    let source = hoisted.as_str();
     let grammar = packages_age_grammar()?;
     let pages = std::rc::Rc::new(PageStore::new());
     let snapshot = Snapshot::from_text(&pages, source);
@@ -74,6 +184,101 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
         .collect::<Vec<_>>();
     let mut edits = Vec::new();
     let mut imports = BTreeSet::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let (start, _, token) = tokens[i];
+        // Rewrite `List<T>.new([ ... ])` -> `[ ... ]` for ACE package mode.
+        if token == "List"
+            && tokens.get(i + 1).is_some_and(|t| t.2 == "<")
+            && tokens.get(i + 3).is_some_and(|t| t.2 == ">")
+            && tokens.get(i + 4).is_some_and(|t| t.2 == ".")
+            && tokens.get(i + 5).is_some_and(|t| t.2 == "new")
+            && tokens.get(i + 6).is_some_and(|t| t.2 == "(")
+            && tokens.get(i + 7).is_some_and(|t| t.2 == "[")
+        {
+            let mut paren_depth = 0i32;
+            let mut close_paren = None;
+            for (k, &(_, _, tok)) in tokens[i + 6..].iter().enumerate() {
+                match tok {
+                    "(" => paren_depth += 1,
+                    ")" => {
+                        paren_depth -= 1;
+                        if paren_depth == 0 {
+                            close_paren = Some(i + 6 + k);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(cp) = close_paren {
+                let open_bracket_start = tokens[i + 7].0;
+                let (cp_start, cp_end, _) = tokens[cp];
+                edits.push((start..open_bracket_start, String::new()));
+                edits.push((cp_start..cp_end, String::new()));
+                i += 7;
+                continue;
+            }
+        }
+        // Rewrite void functions `fn foo(...) { ... }` (no return type) -> `fn foo(...) int { ... return 0 }`
+        if token == "fn" {
+            if let Some(open_rel) = tokens[i + 1..].iter().position(|t| t.2 == "(") {
+                let open_idx = i + 1 + open_rel;
+                let mut pdepth = 0i32;
+                let mut close_idx = None;
+                for (k, &(_, _, tok)) in tokens[open_idx..].iter().enumerate() {
+                    match tok {
+                        "(" => pdepth += 1,
+                        ")" => {
+                            pdepth -= 1;
+                            if pdepth == 0 {
+                                close_idx = Some(open_idx + k);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(ci) = close_idx {
+                    if let Some(&(lb_start, lb_end, "{")) = tokens.get(ci + 1) {
+                        edits.push((lb_start..lb_end, "int {".to_string()));
+                        let mut bdepth = 0i32;
+                        let mut rb_idx = None;
+                        for (k, &(rs, re, tok)) in tokens[ci + 1..].iter().enumerate() {
+                            match tok {
+                                "{" => bdepth += 1,
+                                "}" => {
+                                    bdepth -= 1;
+                                    if bdepth == 0 {
+                                        rb_idx = Some((ci + 1 + k, rs, re));
+                                        break;
+                                    }
+                                }
+                                "return" if bdepth == 1 => {
+                                    let is_bare = tokens
+                                        .get(ci + 1 + k + 1)
+                                        .is_some_and(|nxt| nxt.2 == "}" || source[re..nxt.0].contains('\n'));
+                                    if is_bare {
+                                        edits.push((rs..re, "return 0".to_string()));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some((rbi, rbs, _)) = rb_idx {
+                            let body_tail = source[lb_end..rbs].trim_end();
+                            let last_line = body_tail.lines().last().map(str::trim_start).unwrap_or("");
+                            let already_returns = last_line == "return" || last_line.starts_with("return ");
+                            if !already_returns && rbi > 0 {
+                                edits.push((rbs..rbs, "    return 0\n".to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
     for (index, &(start, end, token)) in tokens.iter().enumerate() {
         if token == "type"
             && tokens
@@ -161,19 +366,41 @@ pub(super) fn adapt(source: &str, used: &mut BTreeSet<&'static str>) -> Result<S
 
 pub(super) fn bindings(used: &BTreeSet<&str>) -> String {
     let mut source = String::new();
+    if used.contains("sys_processes") {
+        source.push_str(
+            "pub type __DesktopAvProc {\n    pid int\n    name Str\n    cpu float\n    mem_mb int\n    disk_kbs float\n    net_kbs float\n    status Str\n    user Str\n}\n\n",
+        );
+    }
+    if used.contains("sys_disks") {
+        source.push_str(
+            "pub type __DesktopAvDisk {\n    name Str\n    mount Str\n    total_mb int\n    avail_mb int\n}\n\n",
+        );
+    }
+    if used.contains("sys_users") {
+        source.push_str("pub type __DesktopAvUser {\n    name Str\n}\n\n");
+    }
     for &(_, name, parameters, result) in OPERATIONS {
         if !used.contains(name) {
             continue;
         }
-        let fields = parameters
-            .split(", ")
-            .map(|parameter| {
-                let (name, _) = parameter.split_once(' ').unwrap();
-                format!("{name}: {name}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(source, "pub fn __desktop_av_{name}({parameters}) {result} {{\n    let response = json.parse(Http.post_json(\"{PREFIX}{name}\", json.stringify({{{fields}}})))\n    let result {result} = response\n    return result\n}}\n").unwrap();
+        let body_json = if parameters.trim().is_empty() {
+            "\"{}\"".to_string()
+        } else {
+            let fields = parameters
+                .split(", ")
+                .map(|parameter| {
+                    let (param_name, _) = parameter.split_once(' ').unwrap();
+                    format!("{param_name}: {param_name}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("json.stringify({{{fields}}})")
+        };
+        writeln!(
+            source,
+            "pub fn __desktop_av_{name}({parameters}) {result} {{\n    let response = json.parse(Http.post_json(\"{PREFIX}{name}\", {body_json}))\n    let result {result} = response\n    return result\n}}\n"
+        )
+        .unwrap();
     }
     source
 }
@@ -241,6 +468,10 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
             text("path")?,
             args.get("bytes")?.as_array()?.clone()
         )),
+        "fs_read_text" => json!(std::fs::read_to_string(text("path")?).unwrap_or_default()),
+        "fs_session_root" => json!(""),
+        "fs_session_list" => json!(""),
+        "fs_session_mutate" => json!(false),
         "file_size" => json!(fs::file_size(text("path")?)),
         "walk" => {
             let mut paths = Vec::new();
@@ -251,6 +482,48 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "copy_tree" => json!(fs::copy_recursive(text("src")?, text("dst")?)),
         "remove_dir" => json!(fs::remove_dir(text("path")?)),
         "delete" => json!(fs::delete(text("path")?)),
+        "sys_cpu_usage" => json!(sys::cpu_usage()),
+        "sys_cpu_count" => json!(sys::cpu_count()),
+        "sys_cpu_brand" => json!(sys::cpu_brand()),
+        "sys_mem_used_mb" => json!(sys::mem_used_mb()),
+        "sys_mem_total_mb" => json!(sys::mem_total_mb()),
+        "sys_net_sent_kbs" => json!(sys::net_sent_kbs()),
+        "sys_net_recv_kbs" => json!(sys::net_recv_kbs()),
+        "sys_os_name" => json!(sys::os_name()),
+        "sys_os_version" => json!(sys::os_version()),
+        "sys_kernel_version" => json!(sys::kernel_version()),
+        "sys_hostname" => json!(sys::hostname()),
+        "sys_uptime_s" => json!(sys::uptime_s()),
+        "sys_cpu_core_usage" => {
+            let idx = unsigned("index").unwrap_or(0) as i32;
+            json!(sys::cpu_core_usage(idx))
+        }
+        "sys_processes" => json!(sys::processes()),
+        "sys_disks" => json!(sys::disks()),
+        "sys_users" => json!(sys::users()),
+        "sys_kill" => json!(sys::kill(number("pid")? as i32)),
+        "image_open_session" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .open_session(text("path")?)),
+        "image_snapshot" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .session_snapshot(text("session")?)),
+        "image_current_uri" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .session_uri(text("session")?)),
+        "image_names" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .session_names(text("session")?)),
+        "image_navigate" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .navigate_session(text("session")?, number("delta")? as i32)),
+        "image_request_view" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .request_view(
+                text("session")?,
+                number("index")? as i32,
+                number("viewport_width")? as i32,
+                number("viewport_height")? as i32,
+                number("quality")? as i32,
+            )),
+        "image_close_session" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .close_session(text("session")?)),
+        "image_session_stats" => json!(auto_media_core::image_pipeline::global_media_runtime()
+            .session_stats(text("session")?)),
         "regex_test" => json!(re::test(text("text")?, text("pattern")?)),
         "regex_replace" => json!(re::replace(
             text("text")?,

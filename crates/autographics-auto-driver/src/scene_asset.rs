@@ -240,7 +240,10 @@ impl PreparedSceneAsset {
             | AssetProfile::Topdown
             | AssetProfile::Model
             | AssetProfile::Material
-            | AssetProfile::Editor => {
+            | AssetProfile::Editor
+            | AssetProfile::Instancing
+            | AssetProfile::LightingEnv
+            | AssetProfile::PostFx => {
                 return Err("scene-asset.ac.profile: expected a scene asset module".into());
             }
         };
@@ -333,7 +336,10 @@ impl PreparedSceneAsset {
                 | AssetProfile::Topdown
                 | AssetProfile::Model
                 | AssetProfile::Material
-                | AssetProfile::Editor => {
+                | AssetProfile::Editor
+                | AssetProfile::Instancing
+                | AssetProfile::LightingEnv
+                | AssetProfile::PostFx => {
                     return Err("scene-asset.a2r.profile: expected a scene asset module".into());
                 }
             };
