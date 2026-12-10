@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 pub mod age_session;
+pub mod camera_sample;
 #[cfg(windows)]
 pub mod ac_asset;
 #[cfg(windows)]
