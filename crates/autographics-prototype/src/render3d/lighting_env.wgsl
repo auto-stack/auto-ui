@@ -89,20 +89,26 @@ fn transform_normal(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
 
 fn lit_vertex(
     ii: u32,
+    vi: u32,
     position: vec3<f32>,
     normal: vec3<f32>,
     vert_color: vec4<f32>,
     uv: vec2<f32>,
 ) -> VertexOut {
     let inst = instances[ii];
-    let billboard = (u32(inst.pbr.w + 0.5) & 64u) != 0u;
-    var world = inst.model * vec4<f32>(position, 1.0);
+    let flags = u32(inst.pbr.w + 0.5);
+    let billboard = (flags & 64u) != 0u;
+    var local = DeformedVertex(position, normal);
+    if (flags & 128u) != 0u {
+        local = deform_vertex(u32(inst.emissive.w), vi, local);
+    }
+    var world = inst.model * vec4<f32>(local.position, 1.0);
     if billboard {
         world = particle_billboard(scene.vp, inst.model, position.xy);
     }
     return VertexOut(
         scene.vp * world,
-        transform_normal(inst.model, normal),
+        transform_normal(inst.model, local.normal),
         world.xyz,
         inst.color * vert_color,
         inst.pbr,
@@ -114,22 +120,24 @@ fn lit_vertex(
 @vertex
 fn vs_plain(
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) vert_color: vec4<f32>,
 ) -> VertexOut {
-    return lit_vertex(ii, position, normal, vert_color, vec2<f32>(0.0));
+    return lit_vertex(ii, vi, position, normal, vert_color, vec2<f32>(0.0));
 }
 
 @vertex
 fn vs_textured(
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) vert_color: vec4<f32>,
     @location(3) uv: vec2<f32>,
 ) -> VertexOut {
-    return lit_vertex(ii, position, normal, vert_color, uv);
+    return lit_vertex(ii, vi, position, normal, vert_color, uv);
 }
 
 fn geometry_term(cosine: f32, a_squared: f32) -> f32 {

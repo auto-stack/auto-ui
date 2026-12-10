@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use super::instancing::{MAX_INSTANCED_BATCH, MAX_SURFACE_INSTANCES};
 use super::pipeline::{MeshStore, Render3dStats};
 use super::postfx::{PostFxDef, PostFxGpu, HDR_FORMAT};
+use super::skinning::{DeformDraw, SkinningGpu};
 
 pub const MAX_DIR_LIGHTS: usize = 4;
 pub const MAX_POINT_LIGHTS: usize = 16;
@@ -583,6 +584,7 @@ pub struct InstancedLitBatch {
     pub blending: BlendMode,
     pub maps: MaterialMaps,
     billboards: bool,
+    deformation: Option<DeformDraw>,
 }
 
 impl InstancedLitBatch {
@@ -603,6 +605,7 @@ impl InstancedLitBatch {
             blending: BlendMode::Opaque,
             maps: MaterialMaps::default(),
             billboards: false,
+            deformation: None,
         })
     }
 
@@ -624,6 +627,11 @@ impl InstancedLitBatch {
 
     pub(super) fn with_billboards(mut self) -> Self {
         self.billboards = true;
+        self
+    }
+
+    pub fn with_deformation(mut self, deformation: DeformDraw) -> Self {
+        self.deformation = Some(deformation);
         self
     }
 }
@@ -742,6 +750,7 @@ pub(super) struct LightingEnvGpu {
     uniform_buf: wgpu::Buffer,
     sky_uniform_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
+    skinning: SkinningGpu,
     instance_capacity: usize,
     postfx: Option<PostFxGpu>,
 }
@@ -757,7 +766,8 @@ impl LightingEnvGpu {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("agp3d lighting env"),
             source: wgpu::ShaderSource::Wgsl(concat!(
-                include_str!("lighting_env.wgsl"), "\n", include_str!("particles.wgsl")
+                include_str!("lighting_env.wgsl"), "\n",
+                include_str!("particles.wgsl"), "\n", include_str!("skinning.wgsl")
             ).into()),
         });
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -783,7 +793,18 @@ impl LightingEnvGpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let skinning = SkinningGpu::new(device);
 
+        let vertex_storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agp3d lighting env bgl"),
             entries: &[
@@ -797,16 +818,9 @@ impl LightingEnvGpu {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                vertex_storage(1),
+                vertex_storage(2),
+                vertex_storage(3),
             ],
         });
         let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -822,7 +836,7 @@ impl LightingEnvGpu {
                 count: None,
             }],
         });
-        let bind_group = make_scene_bg(device, &scene_layout, &uniform_buf, &instance_buf);
+        let bind_group = make_scene_bg(device, &scene_layout, &uniform_buf, &instance_buf, &skinning);
         let sky_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agp3d sky bg"),
             layout: &sky_layout,
@@ -1034,6 +1048,7 @@ impl LightingEnvGpu {
             uniform_buf,
             sky_uniform_buf,
             instance_buf,
+            skinning,
             instance_capacity: initial_cap,
             postfx: None,
         })
@@ -1045,6 +1060,7 @@ impl LightingEnvGpu {
         self.uniform_buf.size()
             + self.sky_uniform_buf.size()
             + self.instance_buf.size()
+            + self.skinning.buffer_bytes()
             + maps_bytes
             + pf_bytes
     }
@@ -1336,7 +1352,11 @@ impl LightingEnvGpu {
             return Err(LightingEnvError::Budget("surface instances exceed 65536"));
         }
 
-        if total > self.instance_capacity {
+        let (deform_poses, skin_buffers_changed) = self.skinning.stage(
+            device, queue, frame.batches.iter().map(|batch| batch.deformation.as_ref()), uploads,
+        )?;
+        let resize_instances = total > self.instance_capacity;
+        if resize_instances {
             let next_cap = total.next_power_of_two();
             self.instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("agp3d lighting env storage"),
@@ -1344,9 +1364,12 @@ impl LightingEnvGpu {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.bind_group =
-                make_scene_bg(device, &self.scene_layout, &self.uniform_buf, &self.instance_buf);
             self.instance_capacity = next_cap;
+        }
+        if resize_instances || skin_buffers_changed {
+            self.bind_group = make_scene_bg(
+                device, &self.scene_layout, &self.uniform_buf, &self.instance_buf, &self.skinning,
+            );
         }
 
         let active_vp = frame.camera_vp.as_ref().unwrap_or(default_vp);
@@ -1371,9 +1394,9 @@ impl LightingEnvGpu {
         if !use_w13 {
             if total > 0 {
                 let mut inst_bytes = Vec::with_capacity(total * INSTANCE_LIT_STRIDE_BYTES);
-                for batch in &frame.batches {
+                for (batch, deformation) in frame.batches.iter().zip(&deform_poses) {
                     for item in &batch.items {
-                        push_lit_item(&mut inst_bytes, item, 0);
+                        push_lit_item(&mut inst_bytes, item, 0, *deformation);
                     }
                 }
                 queue.write_buffer(&self.instance_buf, 0, &inst_bytes);
@@ -1491,7 +1514,7 @@ impl LightingEnvGpu {
                 let first = next_first;
                 let count = batch.items.len() as u32;
                 for item in &batch.items {
-                    push_lit_item(&mut inst_bytes, item, flags);
+                    push_lit_item(&mut inst_bytes, item, flags, deform_poses[b_idx]);
                 }
                 opaque_draws.push((b_idx, first, count));
                 next_first += count;
@@ -1531,13 +1554,13 @@ impl LightingEnvGpu {
         for ti in trans_items {
             let count = match ti.items {
                 TransparentItems::Mesh(item) => {
-                    push_lit_item(&mut inst_bytes, item, ti.flags);
+                    push_lit_item(&mut inst_bytes, item, ti.flags, deform_poses[ti.batch_idx]);
                     1
                 }
                 TransparentItems::Billboards(items) => {
                     let count = items.len() as u32;
                     for item in items {
-                        push_lit_item(&mut inst_bytes, item, ti.flags);
+                        push_lit_item(&mut inst_bytes, item, ti.flags, None);
                     }
                     count
                 }
@@ -1664,11 +1687,12 @@ impl LightingEnvGpu {
     }
 }
 
-fn push_lit_item(out: &mut Vec<u8>, item: &InstancedLitItem, flags: u32) {
+fn push_lit_item(out: &mut Vec<u8>, item: &InstancedLitItem, flags: u32, deform_pose: Option<u32>) {
+    let flags = if deform_pose.is_some() { flags | 128 } else { flags };
     push_f32s(out, &item.model.to_cols_array());
     push_f32s(out, &item.color);
     push_f32s(out, &[item.metallic, item.roughness, item.normal_scale, flags as f32]);
-    push_f32s(out, &[item.emissive[0], item.emissive[1], item.emissive[2], 0.0]);
+    push_f32s(out, &[item.emissive[0], item.emissive[1], item.emissive[2], deform_pose.unwrap_or(0) as f32]);
 }
 
 fn tex_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1925,6 +1949,7 @@ fn make_scene_bg(
     layout: &wgpu::BindGroupLayout,
     uniform_buf: &wgpu::Buffer,
     instance_buf: &wgpu::Buffer,
+    skinning: &SkinningGpu,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("agp3d lighting env bg"),
@@ -1937,6 +1962,14 @@ fn make_scene_bg(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: instance_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: skinning.vertices.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: skinning.poses.as_entire_binding(),
             },
         ],
     })

@@ -15,6 +15,7 @@ pub mod instancing;
 pub mod light;
 pub mod lighting_env;
 pub mod particles;
+pub mod skinning;
 pub mod pbr;
 pub mod pipeline;
 pub mod postfx;

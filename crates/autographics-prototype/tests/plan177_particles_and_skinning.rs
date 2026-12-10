@@ -1,8 +1,10 @@
 use agp::assets::glb::DeformAsset;
+use agp::assets::node_animation::deformation::{DeformAnimation, DeformPhase};
 use agp::render3d::lighting_env::{
     InstancedLitBatch, InstancedLitItem, LightingEnvFrame, MaterialImage, MaterialMaps,
 };
 use agp::render3d::particles::{EmitShape, EmitterSpec, ParticleBlend, ParticleEmitter};
+use agp::render3d::skinning::DeformDraw;
 use agp::render3d::{
     generate_primitive, Camera3d, MeshPipeline, MeshStore, PrimitiveKind, PrimitiveSpec, Projection,
 };
@@ -242,6 +244,122 @@ fn plan177_gltf_skin_morph_payload_is_checked_and_normalized() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("Morph Target count at most 8"), "{error}");
+}
+
+#[test]
+fn plan177_skin_gpu_matches_joint_blend_and_morph_target_geometry() {
+    let (document, bin, _) = two_joint_fixture();
+    let bytes = pack_glb(&document, &bin);
+    let asset = DeformAsset::from_glb(&bytes).unwrap();
+    let animation = DeformAnimation::from_parts(&document, &bin, &asset).unwrap();
+    let phase = |clip, seconds| DeformPhase {
+        clip: Some(clip),
+        seconds,
+        looping: false,
+    };
+    let idle = phase(0, 0.5);
+    let reach = phase(1, 0.5);
+    let palette_and_weights = |weight| {
+        let pose = animation.sample(idle, Some(reach), weight).unwrap();
+        let palette = pose.joint_palette(&asset, 0).unwrap();
+        (palette, pose.morph_weights[0].clone())
+    };
+    let (base, initial_weights) = palette_and_weights(0.0);
+    let (mixed, mixed_weights) = palette_and_weights(0.5);
+    let (full, full_weights) = palette_and_weights(1.0);
+    assert_eq!(base, [Mat4::IDENTITY; 2]);
+    assert!((mixed[1].w_axis.x - 0.25).abs() < 1e-6);
+    assert!((full[1].w_axis.x - 0.50).abs() < 1e-6);
+    assert!((initial_weights[0] - 0.10).abs() < 1e-6);
+    assert!((mixed_weights[0] - 0.325).abs() < 1e-6);
+    assert!((full_weights[0] - 0.55).abs() < 1e-6);
+    assert!(animation.sample(idle, Some(reach), f32::NAN).is_err());
+
+    let gpu = GpuDevice::new().unwrap();
+    let target = OffscreenTarget::new(&gpu, 128, 128).unwrap();
+    let mut renderer = MeshPipeline::new_scene(&gpu, target.format).unwrap();
+    let model = agp::assets::load_glb_bytes(&bytes).unwrap();
+    let mut store = MeshStore::default();
+    let mesh = (
+        model.source_sha256.clone(),
+        store.get_or_upload_scene(&gpu, &model, 0).unwrap().0,
+    );
+    let geometry = asset.meshes[0].primitives[0].as_ref().unwrap();
+    let camera = Camera3d {
+        eye: Vec3::Z * 6.0,
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Orthographic {
+            size: 3.2,
+            aspect: 1.0,
+            near: 0.1,
+            far: 100.0,
+        },
+    };
+    let vp = camera.view_proj();
+    let draw = |renderer: &mut MeshPipeline, palette, weights| {
+        let item = InstancedLitItem::admit(
+            Mat4::IDENTITY,
+            [0.0, 0.0, 0.0, 1.0],
+            0.0,
+            1.0,
+            [0.0, 0.6, 0.0],
+        )
+        .unwrap();
+        let deformation = DeformDraw::admit(geometry.clone(), palette, weights).unwrap();
+        let batch = InstancedLitBatch::admit(mesh.clone(), vec![item])
+            .unwrap()
+            .with_deformation(deformation);
+        let frame = LightingEnvFrame::admit(
+            camera.eye,
+            Some(vp),
+            None,
+            vec![],
+            vec![],
+            vec![],
+            None,
+            None,
+            None,
+            vec![batch],
+        )
+        .unwrap();
+        let stats = renderer
+            .render_lighting_env(
+                &gpu,
+                target.view(),
+                128,
+                128,
+                [0.0, 0.0, 0.0, 1.0],
+                &vp,
+                &store,
+                &frame,
+            )
+            .unwrap();
+        assert_eq!(
+            (stats.draw_calls, stats.instances, stats.active_particles),
+            (1, 1, 0)
+        );
+        let (png, pixels) = capture_png(&gpu, &target).unwrap();
+        let covered = pixels
+            .enumerate_pixels()
+            .filter(|(_, _, pixel)| pixel.0[1] > 80);
+        let (mut min_y, mut max_x) = (128, 0);
+        for (x, y, _) in covered {
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+        }
+        (png, min_y, max_x)
+    };
+    let original = draw(&mut renderer, base.clone(), vec![0.0]);
+    let buffer_size = renderer.lighting_env_buffer_bytes();
+    let half_skin = draw(&mut renderer, mixed, vec![0.0]);
+    let full_skin = draw(&mut renderer, full, vec![0.0]);
+    assert!(half_skin.2 >= original.2 + 9 && full_skin.2 >= half_skin.2 + 9);
+    let morph = draw(&mut renderer, base.clone(), vec![1.0]);
+    assert!(morph.1 + 21 < original.1 && morph.2 == original.2);
+    assert_eq!(original, draw(&mut renderer, base, vec![0.0]));
+    assert_eq!(renderer.lighting_env_buffer_bytes(), buffer_size);
+    assert_eq!(store.uploaded_count(), 1);
 }
 
 fn pack_glb(document: &Value, bin: &[u8]) -> Vec<u8> {
