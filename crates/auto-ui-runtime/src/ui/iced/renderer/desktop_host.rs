@@ -897,6 +897,7 @@ impl DesktopHostState {
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         let mut changed = false;
         let mut still_running = Vec::with_capacity(self.spawned.len());
+        #[cfg(windows)]
         let mut idx = 0usize;
         for mut item in self.spawned.drain(..) {
             let proc_exited = matches!(item.child.try_wait(), Ok(Some(_)));
@@ -920,6 +921,7 @@ impl DesktopHostState {
                 continue;
             }
 
+            #[cfg(windows)]
             if item.record.hwnd.is_none() {
                 if let Some(hwnd) = native_dock::win32::find_top_level_by_pid(item.record.pid) {
                     let (ox, oy) = native_dock::win32::find_largest_own_window()
@@ -937,7 +939,10 @@ impl DesktopHostState {
                     changed = true;
                 }
             }
-            idx += 1;
+            #[cfg(windows)]
+            {
+                idx += 1;
+            }
             still_running.push(item);
         }
         self.spawned = still_running;
